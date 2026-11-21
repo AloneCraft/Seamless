@@ -25,7 +25,7 @@
     @if(編集基準 is not null&&元の列 is null){@列入力()}
     else if(構造を編集できるか&&編集可能か){
         @* 既存の列を編集している間もボタンを残し(押せない状態)、下の行の位置を動かさない。 *@
-        <button type="button" class="テキストボタン ツリー列追加" disabled="@(編集操作停止中か||編集基準 is not null||保存中か)" @onclick="追加開始Async"><操作アイコン 種類="列を追加"/>@表示文言.取得(引数か?"引数を追加":"列を追加")</button>
+        <ツリー新規行 説明="@(引数か?"引数を追加":"列を追加")" 無効か="@(編集操作停止中か||編集基準 is not null||保存中か)" 入力開始時="追加開始Async"/>
     }
     @if(案内 is not null){<p class="ツリー列診断" role="status">@案内</p>}
 </section>
@@ -61,11 +61,11 @@
         }catch(ManagementException 例外){this.案内=例外.Message;}
         finally{this.保存中か=false;}
     }
-    private RenderFragment 列表示(ColumnDesign 列,string クラス)=>@<span class="@("ツリー列表示 "+クラス)"><span>@列.Name</span><small>@列.Type</small>@if(列.PrimaryKey){<span title="@表示文言.取得("主キー")">◆</span>}</span>;
+    private RenderFragment 列表示(ColumnDesign 列,string クラス)=>@<span class="@("ツリー列表示 "+クラス)"><span>@列.Name</span><small>@列.Type</small>@if(列.PrimaryKey){<span class="主キー印" role="img" aria-label="@表示文言.取得("主キー")" title="@表示文言.取得("主キー")"><操作アイコン 種類="主キー"/></span>}</span>;
     // 表示中の列と同じ1行・同じ高さで編集する。初期値・変換式は行の上へ重ねて開き、他の行の位置を動かさない。
     private RenderFragment 列入力()=>@<text>
         <div class="ツリー列外枠 ツリー列編集中" data-column-editor role="group" aria-label="@表示文言.取得(編集文言)" @onkeydown="列編集キー時Async">
-            <span class="ツリー列ドラッグ" aria-hidden="true"><操作アイコン 種類="ドラッグ"/></span>
+            <span class="ツリー列ドラッグ" aria-hidden="true">@if(元の列 is null){<span class="新規入力印">＊</span>}else{<操作アイコン 種類="ドラッグ"/>}</span>
             <div class="ツリー列行 ツリー列編集行">
                 <input @ref="名前入力" data-column-name-input aria-label="@表示文言.取得(引数か?"引数名":"列名")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind="列名" @bind:event="oninput" @onkeydown="名前キー時Async"/>
                 <型入力 ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="型候補" 値変更時="型=>列型=型"/>

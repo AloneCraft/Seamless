@@ -9,30 +9,80 @@
 .管理ワークスペース .ページ位置{display:flex;align-items:center;gap:12px;min-width:0}
 
 .ナビゲーション{
-    --ツリー開閉幅:20px;
+    --ツリー開閉幅:12px;
+    --ツリー三角幅:9px;
     --ツリー間隔:4px;
     --ツリーアイコン幅:16px;
-    --ツリー分類字下げ:calc(var(--ツリー開閉幅) + var(--ツリー間隔));
-    --ツリー対象字下げ:calc(var(--ツリー分類字下げ) + var(--ツリーアイコン幅) + var(--ツリー間隔));
+    --ツリーアイコン位置:calc(var(--ツリー開閉幅) + var(--ツリー間隔));
+    --ツリー字下げ:calc(var(--ツリーアイコン位置) + (var(--ツリーアイコン幅) - var(--ツリー三角幅)) / 2);
+    --ツリー列字下げ:calc(var(--ツリーアイコン位置) + var(--ツリーアイコン幅) + var(--ツリー間隔));
+    --ツリー線位置:calc((var(--ツリー三角幅) - 1px) / 2);
+    --ツリー線色:#d6d5ce;
 }
 .ナビゲーション>[data-対象-id="databases"]>.操作帯{order:1}
 .DB一覧 .対象行>.対象内容{gap:var(--ツリー間隔)}
+.DB一覧 .DBツリー公開版,.DB一覧 .DBツリー保存状態{font-size:11px;color:#536454}
+.DB一覧 .DBツリー公開版{flex:none;white-space:nowrap}
+.DB一覧 .DBツリー保存状態{min-width:0;overflow-wrap:anywhere}
+.DB一覧>.対象行>.対象内容>.対象名{flex-shrink:0;max-width:38%}
 .DB一覧 .枝の開閉{
     flex-basis:var(--ツリー開閉幅);
     justify-content:flex-start;
-    font-size:10px;
+    width:var(--ツリー開閉幅);
+    font-size:0;
+}
+.DB一覧 .枝の開閉::before{
+    content:"";
+    width:var(--ツリー三角幅);
+    height:8px;
+    background:currentColor;
+    clip-path:polygon(0 0,100% 50%,0 100%);
+}
+.DB一覧 .枝の開閉[aria-expanded=true]::before{
+    clip-path:polygon(0 0,100% 0,50% 100%);
 }
 .DB一覧 .DBアイコン{display:inline-flex;flex:0 0 var(--ツリーアイコン幅)}
-.DB一覧 .対象内容:not(:has(>.枝の開閉))>.DBアイコン{margin-inline-start:var(--ツリー分類字下げ)}
+.DB一覧 .対象内容:not(:has(>.枝の開閉))>.DBアイコン{margin-inline-start:var(--ツリーアイコン位置)}
 .DB一覧 .対象行.下書き削除行{padding-inline-start:0}
-.DB一覧 [data-対象-id="relationships"]>.対象内容>.操作アイコン{margin-inline-end:calc(var(--ツリー開閉幅) - var(--ツリーアイコン幅))}
 
-/* 子の開閉記号や操作ハンドルは親の名前の列から始める。 */
-.DB一覧 :is(.DB子一覧,.スキーマ子一覧,.オブジェクト子一覧,.ツリー列一覧){
-    --ツリー字下げ:var(--ツリー対象字下げ);
-    margin-inline-start:calc(var(--ツリー字下げ) - 5px);
+/* 枝の線は三角の中央から伸ばし、子の三角は親のアイコンの中央に揃える。 */
+.DB一覧 .対象行:has(>.対象内容>.枝の開閉[aria-expanded=true]):has(+[data-tree-children]:not([hidden]))::after{
+    content:"";
+    position:absolute;
+    inset-block:calc(50% + 4px) -1px;
+    inset-inline-start:var(--ツリー線位置);
+    width:1px;
+    background:var(--ツリー線色);
+    pointer-events:none;
 }
-.DB一覧 .オブジェクト子一覧{--ツリー字下げ:var(--ツリー分類字下げ)}
+.DB一覧 :is(.DB子一覧,.スキーマ子一覧,.オブジェクト子一覧,.ツリー列一覧){
+    padding-inline-start:var(--ツリー字下げ);
+    background:linear-gradient(var(--ツリー線色),var(--ツリー線色)) var(--ツリー線位置) 0/1px 100% no-repeat;
+}
+.DB一覧 .ツリー列一覧{
+    padding-inline-start:var(--ツリー列字下げ);
+}
+.DB一覧 .ツリー列ドラッグ{
+    justify-content:flex-start;
+}
+.DB一覧 .ツリー列ドラッグ>.操作アイコン{
+    /* 16pxのSVG内で点の描画は左端から6pxの位置で始まる。 */
+    transform:translateX(-6px);
+}
+.DB一覧 .新規入力印{
+    display:inline-flex;
+    align-items:center;
+    width:var(--ツリー開閉幅);
+    flex:none;
+    font-size:0;
+}
+.DB一覧 .新規入力印::before{
+    content:"";
+    width:10px;
+    height:10px;
+    background:
+        linear-gradient(currentColor,currentColor) center/1px 100% no-repeat,
+        linear-gradient(30deg,transparent 45%,currentColor 45% 55%,transparent 55%),
+        linear-gradient(-30deg,transparent 45%,currentColor 45% 55%,transparent 55%);
+}
 .DB一覧 :is(.ツリー新規行,.ツリー追加行):has(>.新規入力印){padding-inline-start:0!important}
-.DB一覧 :is(.ツリー新規行,.ツリー追加行)>.新規入力印{width:var(--ツリー開閉幅);flex:none;text-align:start}
-.DB一覧 .ツリー列一覧>.ツリー新規行>.新規入力印{text-align:center}

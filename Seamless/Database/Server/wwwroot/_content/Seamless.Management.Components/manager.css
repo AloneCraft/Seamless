@@ -6,7 +6,7 @@
 .メニュー項目[data-破壊的=true] .コマンドアイコン{color:inherit}
 .ソース入口{justify-content:flex-start}
 .表アイコン .操作アイコン{width:21px;height:21px}
-.DB子一覧{margin-left:12px;border-left:1px solid #d6d5ce;padding-left:4px}/* 開いた見出し・スキーマの子の範囲も DB と同じ縦の線で囲み、どの階層の子かを示す(Notion の字下げにならう)。 */.スキーマ子一覧,.オブジェクト子一覧{margin-left:12px;border-left:1px solid #d6d5ce;padding-left:4px}.分類名{font-size:11px;color:var(--補助)}.枝の開閉{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;min-height:24px;padding:0!important;width:20px;color:var(--補助)!important;border-radius:4px}.枝の開閉:hover{background:#dce5d8}.枝の開閉:focus-visible{outline:2px solid var(--強調);outline-offset:1px}.所属パンくず{display:flex;gap:6px;align-items:center;color:var(--補助);margin:16px 0 8px}.処理本体ラベル{display:block;margin-top:16px}.問い合わせ本体{display:block;width:100%;min-height:190px;padding:12px;border:1px solid var(--線);border-radius:6px;font-family:Consolas,monospace;font-size:12px;line-height:1.6;resize:vertical;background:#fafbf8;color:var(--文字)}
+.分類名{font-size:11px;color:var(--補助)}.枝の開閉{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;min-height:24px;padding:0!important;width:20px;color:var(--補助)!important;border-radius:4px}.枝の開閉:hover{background:#dce5d8}.枝の開閉:focus-visible{outline:2px solid var(--強調);outline-offset:1px}.所属パンくず{display:flex;gap:6px;align-items:center;color:var(--補助);margin:16px 0 8px}.処理本体ラベル{display:block;margin-top:16px}.問い合わせ本体{display:block;width:100%;min-height:190px;padding:12px;border:1px solid var(--線);border-radius:6px;font-family:Consolas,monospace;font-size:12px;line-height:1.6;resize:vertical;background:#fafbf8;color:var(--文字)}
 body:has(.管理ワークスペース){margin:0}
 .管理ワークスペース{--線:#e9e8e3;--薄:#f7f7f3;--文字:#373832;--補助:#697164;--強調:#267768;display:flex;min-height:100vh;background:#fff;color:var(--文字);font-size:13px;line-height:1.5}
 .管理ワークスペース *{box-sizing:border-box}
@@ -31,7 +31,7 @@ body:has(.管理ワークスペース){margin:0}
 .対象行:focus-visible{outline:2px solid #82afa3;outline-offset:-2px}
 .DB一覧 .対象行>.対象内容{order:0;flex:1;min-width:0}
 .DB一覧 .対象行>.操作帯{order:1}
-/* 表の列の一覧も、ほかの子の範囲と同じ縦の線で囲む。 */.ツリー列一覧{margin-left:12px;border-left:1px solid #d6d5ce;padding:2px 8px 5px 4px;min-width:0}
+.ツリー列一覧{padding:2px 8px 5px 0;min-width:0}
 .ツリー列行{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;text-align:left;padding:4px;color:inherit}
 .ツリー列行:hover,.ツリー列行:focus-visible{background:#eeeee8}
 .ツリー列行 span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -46,7 +46,8 @@ body:has(.管理ワークスペース){margin:0}
 .下書き削除行{padding-inline-start:24px}
 .ツリー列外枠.下書き削除行{padding-inline-start:0}
 .ツリー列行 .下書き二段{flex:1}
-.ツリー列表示{display:flex;align-items:center;gap:6px;flex:1;min-width:0}
+.ツリー列表示{display:grid;grid-template-columns:minmax(0,1fr) fit-content(50%) 15px;align-items:center;gap:6px;flex:1;min-width:0}
+.ツリー列表示>.主キー印{align-self:center}
 .ツリー列表示.下書き変更前 small,.ツリー列表示.下書き削除 small{color:inherit}
 .ツリー列外枠:has(.下書き二段){min-height:54px}
 .ツリー列入力 fieldset{display:grid;gap:6px;min-width:0;border:0;padding:4px 0}
@@ -182,6 +183,8 @@ body:has(.管理ワークスペース){margin:0}
 .新規行{background:#f3f9ed}
 .新規入力行{background:#fbfdf8}
 .新規入力印{display:block;text-align:center;font-size:14px;font-weight:700;color:#4c633c}
+.主キー印{display:inline-flex;align-self:flex-start;color:#4c633c}
+.主キー印 .操作アイコン{width:15px;height:15px}
 .ツリー関数戻り型{display:inline-flex;align-items:center;flex-shrink:0;gap:3px;color:#526552}
 .ツリー関数戻り型:has(.型入力){flex:0 1 10rem;min-width:7rem}
 .ツリー関数戻り型:has(.型入力)+.未適用印{display:none}
@@ -316,9 +319,10 @@ body:has(.管理ワークスペース){margin:0}
 /* 左ツリーのインプレース編集(2026-11-11): 表示行と編集行・追加行を同じ高さに固定し、編集の開始・終了で位置を1pxも動かさない。 */
 .ツリー列外枠{position:relative;height:30px;box-sizing:border-box}
 .ツリー列外枠>.ツリー列行{height:100%;box-sizing:border-box;padding:2px 4px}
-.ツリー列一覧>.ツリー列追加{display:flex;align-items:center;gap:6px;height:30px;box-sizing:border-box;padding:0 8px 0 3px!important}
-button.テキストボタン.ツリー列追加{color:#80857e}
-button.テキストボタン.ツリー列追加:hover{color:#405b49}
+.ツリー新規行{display:flex;align-items:center;width:100%;min-height:30px;box-sizing:border-box;padding:0 6px;border:1px solid #dce4d6;border-radius:4px;background:#f8faf5;text-align:left}
+.ツリー新規行:not(:disabled){cursor:text}
+.ツリー新規行:not(:disabled):hover,.ツリー新規行:focus-visible{background:#eaf2e8;border-color:#779b83}
+.ツリー新規行:disabled{opacity:.6}
 .ツリー列外枠>.ツリー列編集行{display:flex;align-items:center;gap:3px;min-width:0}
 .ツリー列外枠>.ツリー列編集行>input:not([type=checkbox]),.ツリー列外枠>.ツリー列編集行 .型入力 input{height:24px;min-height:0;box-sizing:border-box;padding:2px 5px;font-size:12px}
 .ツリー列外枠>.ツリー列編集行>input:not([type=checkbox]){flex:1 1 70px;width:auto}

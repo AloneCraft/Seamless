@@ -2,6 +2,7 @@
     var 削除済み=削除項目.Where(項目=>分類(項目.Kind)==組.Key).ToArray();
     <div @key="組.Key" class="オブジェクト分類">
         <対象操作ホスト 追加ボタンを表示するか="false" メニュー要求時="メニュー要求時" ID="@("group:"+組.Key+":"+所属)" 名前="@表示文言.取得(表示名(組.Key))" 展開中か="展開状態.分類展開中か(所属,組.Key)" 展開変更時="展開=>展開状態.分類を開閉(所属,組.Key,展開)">
+            <span class="DBアイコン"><操作アイコン 種類="@アイコン(組.Key)"/></span>
             <span class="分類名">@表示文言.取得(表示名(組.Key))</span><span class="件数">@(組.Count()+削除済み.Length)</span>
         </対象操作ホスト>
         <div data-tree-children class="オブジェクト子一覧" hidden="@(!展開状態.分類展開中か(所属,組.Key))">
@@ -169,6 +170,6 @@
     private static string 表示名(string 種類)=>種類 switch{"Table"=>"テーブル","Set"=>"取引を通さない表","View"=>"ビュー","Function"=>"関数","Property"=>"プロパティ","SystemView"=>"システムビュー",_=>"その他"};
     private static string 追加文言(string 種類)=>種類 switch{"Table"=>"テーブルを追加","View"=>"ビューを追加","Property"=>"プロパティを追加",_=>"関数を追加"};
     private static string 新しい名前の説明(string 種類)=>種類 switch{"Table"=>"新しいテーブル名","View"=>"新しいビュー名","Property"=>"新しいプロパティ名",_=>"新しい関数名"};
-    private static string アイコン(string 種類)=>種類 switch{"Table" or "Set"=>"テーブル","View" or "SystemView" or "Property"=>"ビュー",_=>"関数"};
+    private static string アイコン(string 種類)=>種類 switch{"Table" or "Set"=>"テーブル","View" or "SystemView"=>"ビュー","Property"=>"型",_=>"関数"};
     private static string 項目ID(CatalogObject 項目){if(項目.Kind=="Table"){return "table:"+項目.Id;}if(項目.Kind=="Set"){return "set:"+項目.Id;}return "query:"+項目.Id;}
 }
