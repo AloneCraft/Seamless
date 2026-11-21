@@ -77,6 +77,49 @@ public sealed class TreeExpansion{
         Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","first"));
         Invoke(workspace,"クエリ一覧表示時");Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","first"));
     }
+    [Theory]
+    [InlineData("Table","Table")]
+    [InlineData("View","View")]
+    [InlineData("Function","ScalarFunction")]
+    [InlineData("Property","Property")]
+    public async Task CreatingATreeObjectOpensItsDocumentInTheCorrectDatabase(string group,string kind){
+        await using var workspace=Workspace(DispatchProxy.Create<IManagementOperations,TreeOperations>());
+        var documents=Get<Dictionary<string,Document>>(workspace,"文書一覧");
+        foreach(var id in new[]{"first","second"}){
+            var definition=Designer.AddSchema(Designer.Empty(id,id),"dbo0");
+            documents.Add(id,new(new(id,id,id,1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null));
+        }
+        var first=(ツリー対象操作)Invoke(workspace,"ツリー操作","first")!;
+        var second=(ツリー対象操作)Invoke(workspace,"ツリー操作","second")!;
+        Assert.Null((await first.作成("dbo0",group,"Item")).案内);
+        Assert.Null((await second.作成("dbo0",group,"Item")).案内);
+
+        Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","first"));
+        var selection=Assert.IsType<CatalogObject>(Invoke(workspace,"ツリー選択オブジェクト","second"));
+        Assert.Equal("dbo0.Item",selection.Id);
+        Assert.Equal(kind,selection.Kind);
+        var selectedId=Get<string>(workspace,"選択作業文書ID");
+        var document=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[selectedId];
+        Assert.Equal("second",document.DBID);
+        Assert.Equal(selection,document.対象);
+
+        Assert.NotNull((await first.作成("dbo0",group,"invalid-name")).案内);
+        Assert.Equal(selectedId,Get<string>(workspace,"選択作業文書ID"));
+    }
+    [Fact]public async Task CreatingASchemaSelectsItsTreeRowAndOpensItsDocument(){
+        await using var workspace=Workspace(DispatchProxy.Create<IManagementOperations,TreeOperations>());
+        var definition=Designer.Empty("first","first");
+        Get<Dictionary<string,Document>>(workspace,"文書一覧").Add("first",new(new("first","first","first",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null));
+        var actions=(ツリー対象操作)Invoke(workspace,"ツリー操作","first")!;
+        Assert.Null((await actions.スキーマ作成("dbo0")).案内);
+        Assert.Equal("dbo0",Invoke(workspace,"ツリー選択スキーマ","first"));
+        Assert.Null(Invoke(workspace,"ツリー選択オブジェクト","first"));
+        var selectedId=Get<string>(workspace,"選択作業文書ID");
+        var document=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[selectedId];
+        Assert.Equal("dbo0",document.スキーマ);
+        Assert.Equal("first",document.DBID);
+    }
+
     [Fact]public async Task SchemaAndKindCollapseKeepTheirOwnStateWhenTheirParentIsReopened(){
         var state=new ツリー展開状態();
         state.スキーマを開閉("dbo0",true);state.分類を開閉("","Table",true);state.分類を開閉("dbo0","Table",true);state.分類を開閉("dbo0","View",true);state.分類を開閉("dbo0","Function",true);

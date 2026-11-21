@@ -7,3 +7,32 @@
 .管理ワークスペース .サイドバー開閉:hover{background:#e7ece5}
 .管理ワークスペース .ブランド>.サイドバー開閉{margin-left:2px}
 .管理ワークスペース .ページ位置{display:flex;align-items:center;gap:12px;min-width:0}
+
+.ナビゲーション{
+    --ツリー開閉幅:20px;
+    --ツリー間隔:4px;
+    --ツリーアイコン幅:16px;
+    --ツリー分類字下げ:calc(var(--ツリー開閉幅) + var(--ツリー間隔));
+    --ツリー対象字下げ:calc(var(--ツリー分類字下げ) + var(--ツリーアイコン幅) + var(--ツリー間隔));
+}
+.ナビゲーション>[data-対象-id="databases"]>.操作帯{order:1}
+.DB一覧 .対象行>.対象内容{gap:var(--ツリー間隔)}
+.DB一覧 .枝の開閉{
+    flex-basis:var(--ツリー開閉幅);
+    justify-content:flex-start;
+    font-size:10px;
+}
+.DB一覧 .DBアイコン{display:inline-flex;flex:0 0 var(--ツリーアイコン幅)}
+.DB一覧 .対象内容:not(:has(>.枝の開閉))>.DBアイコン{margin-inline-start:var(--ツリー分類字下げ)}
+.DB一覧 .対象行.下書き削除行{padding-inline-start:0}
+.DB一覧 [data-対象-id="relationships"]>.対象内容>.操作アイコン{margin-inline-end:calc(var(--ツリー開閉幅) - var(--ツリーアイコン幅))}
+
+/* 子の開閉記号や操作ハンドルは親の名前の列から始める。 */
+.DB一覧 :is(.DB子一覧,.スキーマ子一覧,.オブジェクト子一覧,.ツリー列一覧){
+    --ツリー字下げ:var(--ツリー対象字下げ);
+    margin-inline-start:calc(var(--ツリー字下げ) - 5px);
+}
+.DB一覧 .オブジェクト子一覧{--ツリー字下げ:var(--ツリー分類字下げ)}
+.DB一覧 :is(.ツリー新規行,.ツリー追加行):has(>.新規入力印){padding-inline-start:0!important}
+.DB一覧 :is(.ツリー新規行,.ツリー追加行)>.新規入力印{width:var(--ツリー開閉幅);flex:none;text-align:start}
+.DB一覧 .ツリー列一覧>.ツリー新規行>.新規入力印{text-align:center}

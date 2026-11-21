@@ -42,9 +42,11 @@
     private async Task スキーマ確定Async(string 名前){
         if(this.対象操作 is null||this.編集操作停止中か||this.スキーマ処理中か){return;}
         this.スキーマ処理中か=true;
-        try{var 結果=await this.対象操作.スキーマ作成(名前);this.スキーマ案内=結果.案内;if(結果.案内 is null){this.スキーマ作成中か=false;this.展開状態.分類を開閉(固定所属,ツリー展開状態.スキーマ分類,true);
-            // 表・ビューの作成と同じく、親へ未保存の変更を知らせて描き直させる(知らせないと木のスキーマの一覧が古いまま残る)。
-            await this.未保存変更時.InvokeAsync();}}
+        try{
+            var 結果=await this.対象操作.スキーマ作成(名前);
+            this.スキーマ案内=結果.案内;
+            if(結果.案内 is null){this.スキーマ作成中か=false;await this.未保存変更時.InvokeAsync();}
+        }
         catch(ManagementException 例外){this.スキーマ案内=例外.Message;}
         finally{this.スキーマ処理中か=false;}
     }

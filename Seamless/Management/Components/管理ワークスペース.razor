@@ -58,7 +58,6 @@
         @if(管理ソースを開けるか&&選択DBID is{} ソースDB&&文書一覧.TryGetValue(ソースDB,out var ソース文書)&&ソース文書.DB変更 is not{Delete:true}){
             <button class="ソース入口" disabled="@操作中か" @onclick="()=>管理ソースを開くAsync(ソース文書)"><操作アイコン 種類="ソースを開く"/>@(表示文言.取得("ソースを開く"))</button>
         }
-        <div class="ナビ区分">@(表示文言.取得("ワークスペース"))</div>
         <対象操作ホスト 追加ボタンを表示するか="false" ID="databases" 名前="@表示文言.取得("データベース")" 選択中か="DB変更一覧表示か" 選択時="DB変更一覧を開くAsync" メニュー要求時="メニュー要求時Async">
             <span class="区分見出し">@(表示文言.取得("データベース"))</span><span class="件数">@DB一覧.Count(項目=>!項目.IsSystem)</span>
         </対象操作ホスト>
@@ -132,7 +131,7 @@
     </aside>
     <div class="サイドバー幅調整" data-sidebar-resize role="separator" tabindex="0" aria-orientation="vertical" aria-controls="@サイドバーID" aria-label="@表示文言.取得("サイドバーの幅")" aria-valuemin="200" aria-valuemax="600" aria-valuenow="254" title="@表示文言.取得("ドラッグまたは左右矢印で幅を変更 · Home・Endで最小・最大 · Escで取消")"></div>
     <main class="作業領域">
-        <header class="上部バー"><div class="ページ位置"><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを開閉")" title="@表示文言.取得("サイドバーを開閉")"><操作アイコン 種類="右"/></button><span class="パンくず">@(表示文言.取得("ワークスペース"))<span>／</span> @表示文言.取得(作業場所)</span></div><span class="環境ラベル">@接続方式</span></header>
+        <header class="上部バー"><div class="ページ位置"><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを開閉")" title="@表示文言.取得("サイドバーを開閉")"><操作アイコン 種類="右"/></button><span class="パンくず">@表示文言.取得(作業場所)</span></div><span class="環境ラベル">@接続方式</span></header>
         @if(!ロール表示か&&!設定表示か&&!監査表示か&&!利用者管理表示か){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
         @if(!ロール表示か&&!設定表示か&&!監査表示か&&!利用者管理表示か&&適用バックアップ先 is{} 保存先){
             <section class="適用カード" aria-label="@表示文言.取得("バックアップの保存先")">
@@ -157,7 +156,7 @@
             </section>
         }else if(!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か&&現在文書 is{} 文書&&現在対象文書?.対象 is null){
             <section class="文書領域">
-                <div class="文書見出し"><div>@if(現在対象文書?.スキーマ is{} スキーマ見出し){<div class="種類ラベル">@表示文言.取得("スキーマ")</div><h1>@スキーマ見出し</h1>}<p class="文書説明">@(表示文言.取得("構造を整え、変更を確認してから公開します。"))</p>
+                <div class="文書見出し"><div>@if(現在対象文書?.スキーマ is{} スキーマ見出し){<div class="種類ラベル">@表示文言.取得("スキーマ")</div><h1>@スキーマ見出し</h1>}else{<h1>@表示文言.取得("データベース")</h1>}<p class="文書説明">@(表示文言.取得("構造を整え、変更を確認してから公開します。"))</p>
                     @if(文書.DB.PlacementError is{} 保存先の問題){<p role="status">@保存先の問題</p>}
                 </div>
                     <div class="文書操作"><span class="版ラベル">@(文書.基準版==0?表示文言.取得("未公開"):表示文言.取得("公開版 v{0}",文書.基準版))</span>

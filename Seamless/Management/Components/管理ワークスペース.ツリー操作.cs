@@ -62,14 +62,21 @@ public partial class 管理ワークスペース{
         }
         if(結果.案内 is null){
             var 経路=所属.Length==0?名前:所属+"."+名前;
-            this.DBツリー状態(DBID).テーブルを開閉(経路,true);
+            var 項目=文書.オブジェクト.Single(対象=>対象.Id==経路);
+            this.DBツリー状態(DBID).テーブルを開閉(項目.Id,true);
+            await this.ツリー項目選択時(DBID,項目);
         }
         return 結果;
     }
 
-    private Task<ツリー操作結果> ツリースキーマ作成Async(string DBID,string 名前){
-        if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return Task.FromResult(拒否!);}
-        return this.下書きを更新Async(文書,定義=>DatabaseDesigner.AddSchema(定義,名前));
+    private async Task<ツリー操作結果> ツリースキーマ作成Async(string DBID,string 名前){
+        if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return 拒否!;}
+        var 結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.AddSchema(定義,名前));
+        if(結果.案内 is null){
+            this.DBツリー状態(DBID).分類を開閉("",ツリー展開状態.スキーマ分類,true);
+            this.ツリースキーマ選択時(DBID,名前);
+        }
+        return 結果;
     }
 
     // 空のスキーマを下書きから消す。消したスキーマを開いている文書のタブは閉じる。

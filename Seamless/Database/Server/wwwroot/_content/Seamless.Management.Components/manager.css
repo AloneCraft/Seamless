@@ -26,7 +26,6 @@ body:has(.管理ワークスペース){margin:0}
 .接続点{display:inline-block;width:6px;height:6px;background:#579b80;border-radius:50%;margin-left:auto}
 .検索入口{display:flex;gap:8px;align-items:center;width:100%;padding:9px 12px!important;border-radius:6px;color:#73756c!important;text-align:left;font-size:12px!important}
 .検索入口:hover{background:#ecece5}.検索入口>span{font-size:22px;line-height:16px}.検索入口 kbd{margin-left:auto;font-size:10px;color:#9a9b92}
-.ナビ区分{color:#999a90;text-transform:uppercase;font-size:10px;letter-spacing:1.4px;padding:25px 12px 9px}
 .対象行{position:relative;display:flex;align-items:center;min-height:35px;border-radius:5px;cursor:pointer;margin:1px 0;outline:none}
 .対象行:hover{background:#eeeee8}.対象行[data-選択中=true]{background:#e7ece5;color:#286c5c}
 .対象行:focus-visible{outline:2px solid #82afa3;outline-offset:-2px}
@@ -64,7 +63,7 @@ body:has(.管理ワークスペース){margin:0}
 .DB一覧>.対象行 .対象内容{font-size:12px}.DBアイコン{color:#90978a;font-size:16px;font-weight:400}.小案内{font-size:10px;color:#96998e;padding-left:44px;margin:4px 0}
 .インライン作成,.インライン保存先{display:flex;align-items:center;gap:7px;padding:5px 8px 0 44px}.インライン作成 input,.インライン保存先 input{min-width:0;width:100%;border:1px solid #b2c9b9;border-radius:4px;padding:5px;font:inherit;outline-color:#559c83}
 .システム区分{margin-top:25px;color:#8a8e80;font-size:11px}.システム区分 summary{cursor:pointer;padding:7px 13px}.接続フッター{margin-top:auto;border-top:1px solid #e5e4dc;padding:16px 10px 1px;display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:10px;color:#83887a}.接続フッター .接続点{margin:0}.利用者名{display:block;width:100%;padding-left:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.作業領域{min-width:0;flex:1;display:flex;flex-direction:column}.上部バー{display:flex;justify-content:space-between;align-items:center;min-height:57px;border-bottom:1px solid var(--線);padding:0 30px;color:#6d7266;font-size:11px}.パンくず>span{padding:0 10px;color:#b4b9ad}.環境ラベル{font-size:10px;color:#909486;border:1px solid #e9ebe4;border-radius:20px;padding:3px 10px}
+.作業領域{min-width:0;flex:1;display:flex;flex-direction:column}.上部バー{display:flex;justify-content:space-between;align-items:center;min-height:57px;border-bottom:1px solid var(--線);padding:0 30px;color:#6d7266;font-size:11px}.環境ラベル{font-size:10px;color:#909486;border:1px solid #e9ebe4;border-radius:20px;padding:3px 10px}
 .変更印{color:#be8e43;font-weight:700}
 .状態通知{min-height:26px;padding:6px 34px 0;font-size:11px;color:#697563}.状態通知[data-エラー=true]{color:#a64d43;background:#fff7f4;padding-bottom:6px}
 .文書領域{max-width:1140px;width:100%;margin:0 auto;padding:34px 65px 60px;flex:1}.文書見出し{display:flex;justify-content:space-between;align-items:center;gap:20px}.種類ラベル{font-size:9px;font-weight:600;letter-spacing:2px;color:#9ca68e;margin:0 0 9px}h1{font-size:34px;line-height:1.25;font-weight:650;letter-spacing:-1.3px;margin:0 0 10px}.文書説明{font-size:13px;color:#727b6b;margin:0 0 12px}.文書操作{display:flex;align-items:center;gap:10px;flex-shrink:0}.版ラベル{color:#979e8c;font-size:10px;white-space:nowrap}.省略ボタン{font-size:17px!important;color:#8b9382!important;padding:5px 8px!important;border-radius:5px}.省略ボタン:hover{background:#f0f2eb!important}
@@ -279,7 +278,7 @@ body:has(.管理ワークスペース){margin:0}
 /* 小さな補助文字と操作アイコンを読み取りやすくする。 */
 .管理ワークスペース{--文字:#252e28;--補助:#46574a;font-size:15px}
 .検索入口,.ソース入口,.DB一覧>.対象行 .対象内容,.区分見出し,.表示切替 button,.管理ワークスペース select:not([multiple]),.管理ワークスペース input[type=file]{font-size:14px!important}
-.ナビ区分,.件数,.小案内,.接続フッター,.環境ラベル,.版ラベル,.種類ラベル{font-size:12px;color:#536454}
+.件数,.小案内,.接続フッター,.環境ラベル,.版ラベル,.種類ラベル{font-size:12px;color:#536454}
 .状態通知,.上部バー,.下書き状態,.テキストボタン,.控えめボタン,.主要ボタン,.グリッド操作案内{font-size:13px!important}
 .分類名,.システム区分{font-size:13px;color:#536454}.文書説明{font-size:15px;color:#46574a}
 .検索入口,.ソース入口,.テキストボタン,.控えめボタン{color:#405b49!important}

@@ -26,12 +26,12 @@ public partial class 管理ワークスペース{
         this.DBツリー状態(対象.ID).展開中か=true;
         this.文書を選ぶ(対象.ID);this.作成入力を閉じる();this.DB名編集中か=false;this.表示=表示種別.構造;this.スキーマ作成DBID=対象.ID;this.スキーマ入力中か=true;
     }
-    private void スキーマ名確定時(string 名前){
-        if(!this.スキーマ入力中か||this.スキーマ作成DBID is null||!this.文書一覧.TryGetValue(this.スキーマ作成DBID,out var 文書)){return;}
+    private async Task スキーマ名確定時(string 名前){
+        if(!this.スキーマ入力中か||this.スキーマ作成DBID is not{} DBID){return;}
         if(string.IsNullOrWhiteSpace(名前)){this.作成入力を閉じる();return;}
-        if(文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){this.案内=表示文言.取得("スキーマを作成する権限または操作状態を確認してください。");this.エラーか=true;return;}
-        try{文書.定義=DatabaseDesigner.AddSchema(文書.定義,名前);文書.プレビュー=null;this.選択スキーマ名=名前;this.スキーマ入力中か=false;this.スキーマ作成DBID=null;this.案内=表示文言.取得("スキーマを下書きへ反映しました。");this.エラーか=false;}
-        catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
+        var 結果=await this.ツリースキーマ作成Async(DBID,名前);
+        this.案内=結果.案内??表示文言.取得("スキーマを下書きへ反映しました。");
+        this.エラーか=結果.案内 is not null;
     }
     private void スキーマを選ぶ(string 名前){this.ツリー所属選択中か=true;this.作成入力を閉じる();this.選択スキーマ名=名前;this.表示=表示種別.構造;this.プロジェクト表示か=false;if(this.選択DBID is{} DBID&&(this.文書一覧.ContainsKey(DBID)||this.公開情報表示か(DBID))){対象文書状態 文書;if(名前.Length==0){文書=this.対象文書を取得(DBID);}else{文書=this.対象文書を取得(DBID,スキーマ:名前);}this.選択作業文書ID=文書.ID;this.タブ順序.追加(文書.ID);}}
     private void DB直下を選ぶ時()=>this.スキーマを選ぶ("");

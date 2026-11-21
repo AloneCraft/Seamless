@@ -69,7 +69,7 @@
         if(引数.Key=="F2"&&this.名前変更時.HasDelegate){return this.名前変更時.InvokeAsync();}
         return this.枝キー押下時Async(引数);
     }
-    private string 開閉記号{get{if(this.展開中か is true){return "▾";}return "▸";}}
+    private string 開閉記号{get{if(this.展開中か is true){return "▼";}return "▶";}}
     private Task 枝キー押下時Async(KeyboardEventArgs 引数){
         if(this.展開中か is null){return Task.CompletedTask;}
         if(引数.Key=="ArrowRight"&&this.展開中か is false){return this.展開変更時.InvokeAsync(true);}
