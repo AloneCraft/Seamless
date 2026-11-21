@@ -18,6 +18,20 @@ public sealed class SqlBatchInterpreterTests{
     }
 
     [Fact,Trait("Category","Unit")]
+    public void ExecuteLiteralSharesSessionTemporaryTable(){
+        var (engine,session)=Open();
+        using(session){
+            foreach(var result in engine.ExecuteBatch("CREATE TABLE #ids(id int); INSERT INTO #ids VALUES(7)",session)){_=result.Rows.ToArray();}
+            foreach(var sql in new[]{"SELECT id FROM #ids","EXEC 'SELECT id FROM #ids'","EXECUTE (N'SELECT id FROM #ids');"}){
+                Assert.Equal(7,Assert.Single(Assert.Single(engine.ExecuteBatch(sql,session)).Rows)[0]);
+            }
+            Assert.Equal("O'Brien",Assert.Single(Assert.Single(engine.ExecuteBatch("EXEC N'SELECT N''O''''Brien'''",session)).Rows)[0]);
+            var built=engine.ExecuteBatch("DECLARE @sql nvarchar(80)=N'SELECT id'; EXEC(@sql + N' FROM #ids')",session);
+            Assert.Equal(7,Assert.Single(Assert.Single(built).Rows)[0]);
+        }
+    }
+
+    [Fact,Trait("Category","Unit")]
     public void VariablesAndControlFlow(){
         var (engine,session)=Open();
         using(session){

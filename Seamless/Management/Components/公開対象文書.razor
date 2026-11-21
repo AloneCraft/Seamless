@@ -1,8 +1,17 @@
 @implements IDisposable
 @inject IManagementOperations 管理
 <section class="文書領域 対象文書 公開対象文書" aria-label="@見出し" data-文書対象="@見出し">
-    <div class="文書見出し"><div>@if(!状態.DBか){<div class="種類ラベル">@表示文言.取得(状態.アイコン)</div>}<h1>@見出し</h1><p>@表示文言.取得("公開メタデータ・読取専用")</p></div><span class="版ラベル">v@(DB.Version)</span></div>
-    @if(状態.対象 is null){<section aria-label="@表示文言.取得("DB情報")"><dl><dt>@表示文言.取得("公開版")</dt><dd>v@(DB.Version)</dd><dt>@表示文言.取得("成果物")</dt><dd>@DB.ArtifactHash</dd></dl></section>}
+    <div class="文書見出し"><p>@表示文言.取得("公開メタデータ・読取専用")</p><span class="版ラベル">v@(DB.Version)</span></div>
+    @if(状態.対象 is null){<section aria-label="@表示文言.取得("DB情報")"><dl><dt>@表示文言.取得("公開版")</dt><dd>v@(DB.Version)</dd><dt>@表示文言.取得("成果物")</dt><dd>@DB.ArtifactHash</dd></dl>
+        @if(下書き対応か){
+            <button disabled="@下書き処理中か" @onclick="()=>下書き操作Async(false)">C# 下書きを確認</button>
+            @if(確認下書き is{SourceHash:not null,Published:false}&&確認DB==DB.Id&&確認版==DB.Version){
+                <button disabled="@下書き処理中か" @onclick="()=>下書き操作Async(true)">C# 下書きを適用</button>
+            }
+            @if(下書き案内 is not null){<p role="status">@下書き案内</p>}
+            @if(確認下書き is not null&&確認DB==DB.Id){<dl><dt>スキーマ DLL の名前空間</dt><dd><code>@確認下書き.TypeNamespace</code></dd></dl>}
+        }
+    </section>}
     else{
         <nav class="表示切替" aria-label="@表示文言.取得("文書の表示")"><button role="tab" aria-selected="true">@表示文言.取得("データ")</button></nav>
         @if(案内 is not null){<p role="status">@案内</p>}
@@ -25,6 +34,24 @@
     [Parameter]public string カタログ版{get;set;}="";
     [Parameter]public bool 表示中か{get;set;}
     [Parameter]public bool 行参照可能か{get;set;}
+    [Parameter]public bool 下書き対応か{get;set;}
+    private GatewaySchemaDraft? 確認下書き;
+    private string? 確認DB,下書き案内;
+    private long 確認版;
+    private bool 下書き処理中か;
+    private async Task 下書き操作Async(bool 適用){
+        if(下書き処理中か){return;}
+        var db=DB;
+        下書き処理中か=true;
+        try{
+            var hash=適用?確認下書き?.SourceHash:null;
+            if(適用&&(hash is null||確認DB!=db.Id||確認版!=db.Version)){return;}
+            確認下書き=await 管理.GatewaySchemaDraftAsync(new(db.Id,db.Version,hash));
+            確認DB=db.Id;確認版=db.Version;
+            下書き案内=確認下書き.Published?"適用済み":確認下書き.SourceHash is null?"下書きの保存先 "+確認下書き.Path:確認下書き.Path+"  "+確認下書き.SourceHash;
+        }catch(Exception error){確認下書き=null;下書き案内=error.Message;}
+        finally{下書き処理中か=false;}
+    }
     [Parameter]public bool 実行可能か{get;set;}
     private CatalogObjectDetails? 詳細;
     private string? 案内,読込キー;

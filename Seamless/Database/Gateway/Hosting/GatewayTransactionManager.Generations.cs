@@ -10,10 +10,38 @@ public sealed partial class GatewayTransactionManager{
     private readonly Dictionary<int,PublishedGeneration> published=[];
     private long nextGenerationEpoch;
     internal bool TypedDdlEnabled=>this.generationStore is not null;
+    internal void ApplyAuthorSource(string database,long expectedEpoch,string source,CancellationToken cancellation){
+        using var session=new SessionContext(Interlocked.Decrement(ref this.nextNativeSessionId),database){CancellationToken=cancellation};
+        this.Begin(session);
+        try{
+            using var binding=DatabaseRegistry.EnterSqlSession(session);
+            var registration=this.generationRegistry!.Resolve(database);
+            this.AcquireSchema(session,[registration]);
+            var adapter=(InProcessDatabaseAdapter)registration.Adapter;
+            if(this.GenerationEpoch(adapter)!=expectedEpoch){throw new InvalidOperationException("下書きの基準となる公開版が変わりました。");}
+            var current=this.DdlBaseSchema(session,database);
+            if(current.AuthorSource!=source){
+                this.StageSchema(session,database,current with{AuthorSource=source},new(cancellationToken:cancellation));
+            }
+            cancellation.ThrowIfCancellationRequested();
+            this.Commit(session);
+        }catch{if(session.IsInTransaction){this.Rollback(session);}throw;}
+    }
+    internal sealed record CatalogPublication(string Name,long Epoch,int Id,string Hash,Type DatabaseType,GatewaySchemaCatalog Schema,InProcessDatabaseAdapter Adapter,GeneratedDatabase Generated);
+    internal CatalogPublication[] PublishedCatalog(){
+        lock(this.gate){
+            return this.published.Values.Select(item=>{
+                var current=item.State.Current;
+                var prepared=item.Prepared;
+                return new CatalogPublication(current.Name,current.Epoch,current.Reference.DatabaseId,prepared.Artifact.Sha256,
+                    prepared.Loaded.Database.GetType(),prepared.Schema,prepared.Loaded.Adapter,prepared.Artifact.Generated);
+            }).OrderBy(item=>item.Id).ToArray();
+        }
+    }
     internal IReadOnlyDictionary<string,object?> CompleteInsert(SessionContext session,InProcessDatabaseAdapter adapter,TableMetadata table,IReadOnlyDictionary<string,object?> supplied){
         if(this.generationStore is null){return supplied;}var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var database=this.databases[id].Name;var schema=this.TransactionSchema(session,database);var definition=schema.Definition.Schemas.Single(owner=>owner.Name==table.SchemaName).Tables.Single(item=>item.Name==table.TableName);var values=new Dictionary<string,object?>(supplied,StringComparer.OrdinalIgnoreCase);
         using var binding=DatabaseRegistry.EnterSqlSession(session);var queries=new SqlQueryEngine(this.generationRegistry!);
-        if(definition.Columns.Any(column=>column.ComputedDefinition is not null&&values.ContainsKey(column.Name))){throw new SqlQueryException("A computed column cannot be inserted explicitly.",271);}
+        if(table.Columns.Any(column=>column.IsComputed&&values.ContainsKey(column.Name))){throw new SqlQueryException("A computed column cannot be inserted explicitly.",271);}
         foreach(var column in definition.Columns.Where(static column=>column.Type.SqlTypeName is "rowversion" or "timestamp")){if(values.ContainsKey(column.Name)){throw new SqlQueryException("An explicit timestamp value cannot be inserted.",273);}values[column.Name]=new byte[8];}
         var identity=schema.Tables.Single(item=>item.Id==table.StableObjectId);foreach(var column in definition.Columns.Where(static column=>column.IsIdentity)){var enabled=session.IdentityInsertTarget==(id,identity.Id);if(values.TryGetValue(column.Name,out var suppliedIdentity)){if(!enabled){throw new SqlQueryException("An explicit identity value requires IDENTITY_INSERT ON.",544);}values[column.Name]=this.NextIdentity(session,database,identity,identity.Columns.Single(item=>item.Name==column.Name),column,suppliedIdentity,true);}else{if(enabled){throw new SqlQueryException("An explicit identity value is required while IDENTITY_INSERT is ON.",545);}values[column.Name]=this.NextIdentity(session,database,identity,identity.Columns.Single(item=>item.Name==column.Name),column);}}
         foreach(var column in definition.Columns){if(!values.ContainsKey(column.Name)&&column.DefaultDefinition is{} expression){values[column.Name]=queries.Prepare("SELECT "+expression,database).Execute(options:new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp}).Rows.Single()[0];}}
@@ -76,7 +104,7 @@ public sealed partial class GatewayTransactionManager{
     }
     private DatabaseRegistration GenerationRegistration(string name,InProcessDatabaseAdapter adapter,GeneratedAssemblyArtifact artifact,GatewaySchemaCatalog schema){
         var definition=schema.Definition;var views=definition.Schemas.SelectMany(item=>item.Views.Select(view=>new DatabaseViewDefinition(item.Name,view.Name,view.Definition??throw new InvalidDataException("A persisted view definition is missing."),view.Columns.Select(column=>new SqlColumn(column.Name,ComparisonHost.ToSqlType(column.Type),column.Type.IsNullable,new(name,item.Name,view.Name),column.Ordinal)).ToArray(),view.Columns){OwnerName=view.OwnerName})).ToArray();
-        var routines=definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?artifact.Generated.Routines.SingleOrDefault(binding=>binding.SourceSchemaName==item.Name&&binding.SourceName==routine.Name):null))).ToArray();adapter.SetViews(views);adapter.SetRoutines(routines);adapter.ConfigureComputed(definition,this.generationRegistry!);adapter.ConfigureGatewayChanges(schema);return new(name,adapter,false,artifact.Generated.SchemaFingerprint,views,routines,definition.DefaultCollation);
+        var routines=definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?artifact.Generated.Routines.SingleOrDefault(binding=>binding.SourceSchemaName==item.Name&&binding.SourceName==routine.Name):null))).Concat(adapter.AuthorProcedures).ToArray();adapter.SetViews(views);adapter.SetRoutines(routines);adapter.ConfigureComputed(definition,this.generationRegistry!);adapter.ConfigureGatewayChanges(schema);return new(name,adapter,false,artifact.Generated.SchemaFingerprint,views,routines,definition.DefaultCollation);
     }
     private sealed class EmptyLease:IDisposable{internal static EmptyLease Instance{get;}=new();public void Dispose(){}}
     private byte[] SealGenerations(SessionContext session,LogicalTransaction transaction,GatewayTransactionOwner owner){

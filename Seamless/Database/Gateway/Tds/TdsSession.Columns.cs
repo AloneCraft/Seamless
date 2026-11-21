@@ -132,7 +132,7 @@ public sealed partial class TdsSession{
         // 発見権限は式や既定値のソースを取得する権限と分ける。
         return [database,schema,table,field.Name,type,field.SqlTypeName,size,octets,(short?)scale,radix,nullable,null,null,
             type,null,octets,checked(field.Ordinal+1),field.IsNullable?"YES":"NO",(short)0,(short)0,
-            field.ComputedDefinition is null?(short)0:(short)1,field.IsIdentity?(short)1:(short)0,null,null,null,null,null,null,wire];
+            field.IsComputed?(short)1:(short)0,field.IsIdentity?(short)1:(short)0,null,null,null,null,null,null,wire];
     }
 
     private static (short Type,int? Size,short? Radix,int? Octets,byte? Wire) ColumnType(ColumnMetadata field,string name,byte? scale){

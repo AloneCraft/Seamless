@@ -9,10 +9,13 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     Func<GatewayPublicationRequest,AuthorizationLease,GatewayPublicationIdentity>? gatewayPublication,
     Func<GatewayPublicationListRequest,AuthorizationLease,GatewayPublicationList>? gatewayPublications,
     Func<GatewayPublicationApprovalRequest,AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval,bool gatewayApprovalRegistration){
+    internal GatewayManagementCatalog? Catalog{get;init;}
     internal ServerInfo Info{
         get{
             var capabilities=new List<string>{"AuthorizationManagementV1","AuthorizationSubjectStatusV1","AuthorizationDatabaseListV1","AuthorizationScopesV1"};
             if(gatewayPublication is not null){capabilities.Add("GatewayPublicationIdentityV1");}
+            if(this.Catalog is not null){capabilities.Add("PublishedDatabaseCatalogV1");}
+            if(this.Catalog?.SupportsDrafts==true){capabilities.Add("GatewaySchemaDraftV1");}
             if(gatewayPublications is not null){capabilities.Add("GatewayPublicationListV1");}
             if(gatewayApproval is not null){capabilities.Add("GatewayApprovalExportV1");}
             if(gatewayApprovalRegistration){capabilities.Add("GatewayApprovalRegistrationV1");}
@@ -21,6 +24,8 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     }
     internal async Task<object> InvokeAsync(RpcRequest request,CancellationToken cancellation){
         var supported=request.Operation switch{
+            "gatewaySchemaDraft"=>this.Catalog?.SupportsDrafts==true,
+            "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows"=>this.Catalog is not null,
             "authorizationDatabases" or "authorizationDatabase" or "authorizationChange" or "authorizationScope" or "authorizationScopeChange" or "authorizationOperation" or "authorizationSubjectChange" or "authorizationSubjectOperation"=>true,
             "gatewayPublication"=>gatewayPublication is not null,
             "gatewayPublications"=>gatewayPublications is not null,
@@ -37,6 +42,12 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         return await this.InvokeAuthorizedAsync(request,operation).ConfigureAwait(false);
     }
     internal async Task<object> InvokeAuthorizedAsync(RpcRequest request,AuthorizationLease operation){
+        if(request.Operation=="gatewaySchemaDraft"&&this.Catalog is{SupportsDrafts:true} publisher){
+            return publisher.SchemaDraft(ManagementJson.Read<GatewaySchemaDraftRequest>(request.Payload),operation);
+        }
+        if(request.Operation is "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" && this.Catalog is{} catalog){
+            return catalog.Read(request,operation);
+        }
         if(request.Operation=="authorizationSubjectChange"){
             var change=ManagementJson.Read<AuthorizationSubjectChange>(request.Payload);
             if(change.ExpectedInstanceId is{} instance&&instance!=policy.Policy.ServerId){

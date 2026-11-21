@@ -25,6 +25,14 @@ public sealed class ManagerWebHost:IAsyncDisposable{
 
     public static async Task<ManagerWebHost> StartAsync(IManagementOperations operations,int port=0,int sessionCapacity=16,CancellationToken cancellationToken=default)=>
         await StartAsync(operations,null,port,sessionCapacity,cancellationToken).ConfigureAwait(false);
+    internal static async Task<ManagerWebHost> StartGatewayAsync(ManagementClient client,CancellationToken cancellation){
+        var info=await client.InfoAsync(cancellation);
+        if(!info.Capabilities.Contains("PublishedDatabaseCatalogV1",StringComparer.Ordinal)){throw new ManagementException("Unsupported","この接続先は公開DBカタログに対応していません。");}
+        _=await client.DatabasesAsync(cancellationToken:cancellation);
+        var sessions=new LocalBrowserSessions(info.InstanceId,capacity:1){PublishedCatalogOnly=true};
+        return await StartCoreAsync(sessions,IPAddress.Loopback,0,null,null,
+            provider=>new BrowserManagementOperations(sessions,client,SessionId(provider)),null,cancellation);
+    }
     internal static async Task<ManagerWebHost> StartAsync(IManagementOperations operations,Func<DraftSdkBuilder?>? sourceBuilds,int port=0,int sessionCapacity=16,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(operations);
         if(port is <0 or >65535){throw new ArgumentOutOfRangeException(nameof(port));}

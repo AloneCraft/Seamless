@@ -58,8 +58,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     internal static ManagementServer ForAuthorization(StoredAuthorization policy,Seamless.Authentication.OidcTokenVerifier tokens,X509Certificate2 certificate,IPEndPoint endpoint,
         Func<GatewayPublicationRequest,Seamless.Security.AuthorizationLease,GatewayPublicationIdentity>? gatewayPublication=null,
         Func<GatewayPublicationListRequest,Seamless.Security.AuthorizationLease,GatewayPublicationList>? gatewayPublications=null,
-        Func<GatewayPublicationApprovalRequest,Seamless.Security.AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval=null,bool gatewayApprovalRegistration=false)=>
-        new(null,new(policy,tokens,gatewayPublication,gatewayPublications,gatewayApproval,gatewayApprovalRegistration),certificate,endpoint,null,4*1024*1024,4*1024*1024,TimeSpan.FromSeconds(15));
+        Func<GatewayPublicationApprovalRequest,Seamless.Security.AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval=null,bool gatewayApprovalRegistration=false,GatewayManagementCatalog? catalog=null)=>
+        new(null,new ManagementAuthorizationApi(policy,tokens,gatewayPublication,gatewayPublications,gatewayApproval,gatewayApprovalRegistration){Catalog=catalog},certificate,endpoint,null,4*1024*1024,4*1024*1024,TimeSpan.FromSeconds(15));
     private ManagementServer(ManagementService? service,ManagementAuthorizationApi? authorization,X509Certificate2? certificate,IPEndPoint? endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout,LocalOwnerIdentity? localOwner=null,LocalBrowserSessions? localBrowser=null){
         if(certificate is null&&localOwner is null){throw new ArgumentNullException(nameof(certificate));}
         if(certificate is not null&&!certificate.HasPrivateKey){throw new ArgumentException("秘密鍵を持つサーバー証明書が必要です。",nameof(certificate));}

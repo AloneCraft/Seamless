@@ -7,6 +7,8 @@ using System.Globalization;
 using Seamless.Execution;
 using Seamless.Linq;
 using MemoryPack;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Seamless.Database.Gateway.Hosting;
 
@@ -14,21 +16,46 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     private readonly DatabaseContainer database;
     private readonly Dictionary<string,TableBinding>tables=new(StringComparer.OrdinalIgnoreCase);
     private readonly List<TableMetadata>tableMetadataList=new();
+    private readonly Dictionary<string,TableMetadata> procedureTables=new(StringComparer.Ordinal);
     private readonly HashSet<string>ambiguousNames=new(StringComparer.OrdinalIgnoreCase);
 
-    public InProcessDatabaseAdapter(DatabaseContainer database,IReadOnlyList<GeneratedTableBinding>? bindings=null,DatabaseCatalog? catalog=null){
+    public InProcessDatabaseAdapter(DatabaseContainer database,IReadOnlyList<GeneratedTableBinding>? bindings=null,DatabaseCatalog? catalog=null):this(database,bindings,catalog,null){}
+    internal InProcessDatabaseAdapter(DatabaseContainer database,IReadOnlyList<GeneratedTableBinding>? bindings,DatabaseCatalog? catalog,string? authorSource){
         ArgumentNullException.ThrowIfNull(database);
         this.database=database;
         this.DatabaseName=database.GetType().Name;
         this.SourceCatalog=catalog;
-        this.InitializeTables(bindings,catalog);
+        this.AuthorProcedures=authorSource is not null&&catalog is not null?AuthorProcedure.Discover(database,catalog,authorSource):[];
+        var formulas=new HashSet<(string Type,string Property)>();
+        if(authorSource is not null){
+            foreach(var property in CSharpSyntaxTree.ParseText(authorSource).GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>()){
+                if(property.ExpressionBody is null&&property.AccessorList?.Accessors.Any(a=>a.Body is not null||a.ExpressionBody is not null)!=true){continue;}
+                var ns=string.Join(".",property.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(n=>n.Name.ToString()));
+                var type=string.Join("+",property.Ancestors().OfType<TypeDeclarationSyntax>().Reverse().Select(t=>t.Identifier.ValueText));
+                formulas.Add((ns.Length==0?type:ns+"."+type,property.Identifier.ValueText));
+            }
+        }
+        this.InitializeTables(bindings,catalog,formulas);
     }
 
     public DatabaseContainer Database=>this.database;
     internal DatabaseCatalog? SourceCatalog{get;private set;}
+    internal IReadOnlyList<DatabaseRoutineDefinition> AuthorProcedures{get;}
+    internal TableMetadata ProcedureTable(string path)=>this.procedureTables.TryGetValue(path,out var table)?table
+        :throw new SqlQueryException("This procedure relation is unavailable.",208);
+    private readonly HashSet<(int Id,string Schema,string Name)> publishedTables=[];
+    internal bool IsPublishedTable(int id,string schema,string name)=>this.publishedTables.Contains((id,schema,name));
+    internal IEnumerable<ColumnMetadata> AuthorFormulas(string schema,string name)=>this.tableMetadataList.Single(table=>
+        table.SchemaName==schema&&table.TableName==name).Columns.Where(column=>column.IsAuthorFormula);
     internal void ApplyPersistentIdentities(GatewaySchemaCatalog schema){
         this.SourceCatalog=schema.Definition;
-        foreach(var table in this.tableMetadataList){var identity=schema.Tables.Single(item=>item.Schema==table.SchemaName&&item.Name==table.TableName);table.StableObjectId=identity.Id;foreach(var column in table.Columns){column.StableColumnId=identity.Columns.Single(item=>item.Name==column.Name).SqlColumnId;}}
+        this.publishedTables.Clear();
+        foreach(var table in schema.Tables.Where(table=>table.CreatedBySchemaPublisher)){this.publishedTables.Add((table.Id,table.Schema,table.Name));}
+        foreach(var table in this.tableMetadataList){
+            var identity=schema.Tables.Single(item=>item.Schema==table.SchemaName&&item.Name==table.TableName);
+            table.StableObjectId=identity.Id;
+            foreach(var column in table.Columns){column.StableColumnId=column.IsAuthorFormula?identity.AuthorColumnIds![column.Name]:identity.Columns.Single(item=>item.Name==column.Name).SqlColumnId;}
+        }
     }
     internal GatewayTransactionManager? GatewayTransactions{get;set;}
     internal IGatewayDatabaseTransaction BeginGatewayDatabaseTransaction(GatewayTransactionOwner owner,CancellationToken cancellationToken){
@@ -259,7 +286,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         foreach(var id in ids){session.CancellationToken.ThrowIfCancellationRequested();runtime.DeleteRow(table.Schema,table.Name,id);count++;}return count;
     }
 
-    private void InitializeTables(IReadOnlyList<GeneratedTableBinding>? bindings,DatabaseCatalog? catalog){
+    private void InitializeTables(IReadOnlyList<GeneratedTableBinding>? bindings,DatabaseCatalog? catalog,HashSet<(string Type,string Property)> formulas){
         var nullability=new NullabilityInfoContext();
         foreach(var member in Relations(this.database,new List<PropertyInfo>())){
             var prop=member.Path[^1];
@@ -279,18 +306,23 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             var properties=recordType.GetProperties(BindingFlags.Public|BindingFlags.Instance);
             var columns=new List<ColumnMetadata>();
             var propertyNames=new List<string>();
-            foreach(var rp in properties){
+            foreach(var rp in properties.OrderBy(property=>formulas.Contains((recordType.FullName!,property.Name)))){
                 // 生成した行の Key(キーの型そのもの)は列ではない。キーの列は行の型のプロパティとして別にある。
                 if(rp.Name=="Key"&&rp.PropertyType==keyType&&GeneratedRecordShape.IsDeclaredRecord(recordType)){continue;}
                 var bound=source?.Columns.FirstOrDefault(c=>c.PropertyName==rp.Name);
-                if(source is not null&&bound is null){continue;}
+                var formula=formulas.Contains((recordType.FullName!,rp.Name));
+                if(source is not null&&bound is null&&(!formula||rp.SetMethod is not null||rp.GetIndexParameters().Length!=0)){continue;}
                 if(bound?.IsSynthetic==true){continue;}
                 var actual=Nullable.GetUnderlyingType(rp.PropertyType)??rp.PropertyType;
                 var clr=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool):actual;
+                if(formula&&clr!=typeof(string)&&this.GetSqlTypeName(clr)=="nvarchar"){
+                    throw new InvalidDataException($"SQL に公開できない計算列の型です: {schema}.{name}.{rp.Name} ({clr.FullName})");
+                }
                 var nullable=bound?.Type.IsNullable??(Nullable.GetUnderlyingType(rp.PropertyType) is not null||(!actual.IsValueType&&nullability.Create(rp).ReadState!=NullabilityState.NotNull));
                 var primary=sourceTable is not null?sourceTable.PrimaryKey?.Columns.Any(c=>string.Equals(c.Name,bound?.SourceName??rp.Name,StringComparison.OrdinalIgnoreCase))==true:keyType?.GetProperty(rp.Name) is not null;
                 columns.Add(new(bound?.SourceName??rp.Name,clr,bound?.Type.ResultSqlTypeName??bound?.Type.SqlTypeName??this.GetSqlTypeName(clr),nullable,primary,columns.Count,bound?.Type.ResultMaximumLength??bound?.Type.MaximumLength,bound?.Type.Precision,bound?.Type.Scale,bound?.Type.Collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName));
                 var definition=sourceTable?.Columns.SingleOrDefault(column=>column.Name==(bound?.SourceName??rp.Name));columns[^1].DefaultDefinition=definition?.DefaultDefinition;columns[^1].IsIdentity=definition?.IsIdentity??false;columns[^1].ComputedDefinition=definition?.ComputedDefinition;columns[^1].IsComputedPersisted=definition?.IsComputedPersisted??false;columns[^1].IdentitySeed=definition?.IdentitySeed??1;columns[^1].IdentityIncrement=definition?.IdentityIncrement??1;
+                if(bound is null&&formula){columns[^1].IsAuthorFormula=true;}
                 propertyNames.Add(rp.Name);
             }
             object GetTable(DatabaseContainer db){object current=db;foreach(var item in member.Path){current=item.GetValue(current)??throw new InvalidOperationException("A schema relation returned null.");}return current;}
@@ -298,6 +330,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             var binding=new TableBinding(prop,GetTable,recordType,keyType,metadata,columns,propertyNames,this.database.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,source?.Columns.Where(static column=>column.IsSynthetic).Select(static column=>column.PropertyName).ToArray()??[],this.database.Options.GatewayVersionedBinding is not null);
             if(!this.tables.TryAdd(metadata.IdentifierKey,binding)){throw new InvalidOperationException($"Duplicate relation '{metadata.IdentifierKey}'.");}
             this.tableMetadataList.Add(metadata);
+            this.procedureTables.Add(path,metadata);
         }
         // 旧形式のキーは複数の関係に一致するとき使用しない。
         var aliases=new Dictionary<string,List<TableBinding>>(StringComparer.OrdinalIgnoreCase);

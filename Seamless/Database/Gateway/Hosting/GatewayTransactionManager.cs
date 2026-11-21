@@ -87,22 +87,28 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         try{return session.AcquireLock(token=>this.locks.AcquireAsync(owner,databaseId,mode,token).GetAwaiter().GetResult());}
         catch(TransactionDeadlockException){if(session.Transaction?.Manager==this){this.Rollback(session);}throw new SqlQueryException("The transaction was chosen as a deadlock victim.",1205);}
     }
-    private GatewayParticipant Enlist(SessionContext session,InProcessDatabaseAdapter adapter){
+    private GatewayParticipant Enlist(SessionContext session,InProcessDatabaseAdapter adapter,DatabaseLockMode mode=DatabaseLockMode.Read){
         if(this.versioned is not null){return this.EnlistVersioned(session,adapter);}
         var transaction=this.Own(session);var id=adapter.Database.Options.GatewayProfile!.DatabaseId;
         if(transaction.Participants.TryGetValue(id,out var participant)){if(!ReferenceEquals(participant.Adapter,adapter)){throw new SqlQueryException("The SQL binding belongs to an obsolete transaction generation.",3961);}return participant;}
-        var lease=this.Acquire(session,transaction.Id,id,DatabaseLockMode.Read);
-        try{this.ValidatePublishedAdapter(adapter);transaction.Memory!.Resize(checked(transaction.Memory.Bytes+512));participant=new(adapter,lease){Epoch=this.PublishedEpoch(id)};transaction.Participants.Add(id,participant);return participant;}
+        var lease=this.Acquire(session,transaction.Id,id,mode);
+        try{this.ValidatePublishedAdapter(adapter);transaction.Memory!.Resize(checked(transaction.Memory.Bytes+512));participant=new(adapter,lease){Epoch=this.PublishedEpoch(id),InitialWriteLock=mode==DatabaseLockMode.Write};transaction.Participants.Add(id,participant);return participant;}
         catch{lease.Dispose();throw;}
     }
     internal void EnsureWrite(SessionContext session,InProcessDatabaseAdapter adapter){
         if(this.versioned is not null){this.EnsureVersionedWrite(session,adapter);return;}
         var transaction=this.Own(session);if(transaction.Statement){throw new SqlQueryException("The transaction is not writable.",3930);}
         if(transaction.IsRollbackOnly){throw new SqlQueryException("The transaction is rollback-only.",3930);}
-        var participant=this.Enlist(session,adapter);if(participant.Transaction is not null){return;}
-        var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var lease=this.Acquire(session,transaction.Id,id,DatabaseLockMode.Write);
-        try{participant.Transaction=adapter.BeginGatewayDatabaseTransaction(new(transaction.Id,session.SessionId),session.CancellationToken);participant.WriteLease=lease;session.RefreshTransactionContext();}
-        catch{lease.Dispose();throw;}
+        var id=adapter.Database.Options.GatewayProfile!.DatabaseId;
+        var existing=transaction.Participants.ContainsKey(id);
+        var mode=DatabaseLockMode.Write;
+        if(existing){mode=DatabaseLockMode.Read;}
+        var participant=this.Enlist(session,adapter,mode);if(participant.Transaction is not null){return;}
+        IDisposable? lease=null;
+        // 初回の更新参加は排他モードを取得済み。既存の読取参加だけが昇格を必要とする。
+        if(existing&&participant.WriteLease is null&&!participant.InitialWriteLock){lease=this.Acquire(session,transaction.Id,id,DatabaseLockMode.Write);}
+        try{participant.Transaction=adapter.BeginGatewayDatabaseTransaction(new(transaction.Id,session.SessionId),session.CancellationToken);session.RefreshTransactionContext();participant.WriteLease??=lease;}
+        catch{lease?.Dispose();throw;}
     }
     internal IDisposable AcquireRead(SessionContext? session,InProcessDatabaseAdapter adapter){
         if(this.versioned is not null){return this.AcquireVersionedRead(session,adapter);}
@@ -183,7 +189,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         if(participant.Closed){return;}var errors=new List<Exception>();
         void Release(Action action){try{action();}catch(Exception error){participant.Adapter.Database.FaultGateway();errors.Add(error);}}
         Release(()=>{if(participant.Transaction is not null){try{if(commit){participant.Transaction.Commit();}}finally{participant.Transaction.Dispose();participant.Transaction=null;}}});
-        Release(()=>{participant.SchemaLease?.Dispose();participant.SchemaLease=null;});Release(()=>{participant.WriteLease?.Dispose();participant.WriteLease=null;});Release(participant.ReadLease.Dispose);
+        Release(()=>{participant.SchemaLease?.Dispose();participant.SchemaLease=null;});Release(()=>{participant.WriteLease?.Dispose();participant.WriteLease=null;});Release(participant.AdmissionLease.Dispose);
         Release(()=>participant.Candidate?.Dispose());if(!participant.KeepPrepared){Release(()=>participant.Prepared?.Dispose());}participant.Closed=true;if(errors.Count>0){throw new AggregateException("Gateway participant cleanup failed.",errors);}
     }
     public void Checkpoint(){

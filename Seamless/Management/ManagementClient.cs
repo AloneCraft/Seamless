@@ -42,6 +42,11 @@ public sealed partial class ManagementClient(string host,int port,X509Certificat
     public static ManagementClient ForLocalTcp(LocalServerConnection endpoint,X509Certificate2? trustedRoot=null)=>new(endpoint.Host,endpoint.Port,trustedRoot){connectAddress=endpoint.GetLoopbackAddress()};
     public Task<UserInfo> LocalIdentityAsync(CancellationToken cancellationToken=default)=>this.CallAsync<UserInfo>("localIdentity","",new{},cancellationToken);
     public string? Token{get;private set;}
+    /// <summary>認証付き Gateway と同じ公開 DB を参照する管理接続。</summary>
+    public static ManagementClient ForAccessToken(string host,int port,string accessToken,X509Certificate2? trustedRoot=null){
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+        return new(host,port,trustedRoot){Token=accessToken};
+    }
     public async Task<LoginResult> LoginAsync(string user,string password,CancellationToken cancellationToken=default){var result=await this.CallAsync<LoginResult>("login","",new LoginRequest(user,password),cancellationToken);this.Token=result.Token;return result;}
     public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>this.CallAsync<ServerInfo>("info","",new{},cancellationToken);
     public Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default)=>

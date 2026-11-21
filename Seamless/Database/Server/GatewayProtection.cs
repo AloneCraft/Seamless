@@ -108,13 +108,16 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
                 }
             }
         }
-        return new(tokens,BeginOperation,DatabaseResource,TableResource,SqlObjectResource,BeginTransaction);
+        return new(tokens,BeginOperation,DatabaseResource,TableResource,SqlObjectResource,BeginTransaction){PublishedDatabaseResource=AdapterDatabaseResource};
+
+        Guid? AdapterDatabaseResource(IDatabaseAdapter candidate)=>candidate is InProcessDatabaseAdapter adapter
+            &&adapter.Database.Options.GatewayProfile is{} profile&&profile.WalId==settings.GatewayWalId
+            &&databaseResources.TryGetValue(profile.DatabaseId,out var resource)?resource:null;
 
         Guid? DatabaseResource(string name){
             try{
                 var registration=host.Databases.Resolve(name);
-                if(registration.Adapter is InProcessDatabaseAdapter adapter&&adapter.Database.Options.GatewayProfile is{} profile
-                    &&profile.WalId==settings.GatewayWalId&&databaseResources.TryGetValue(profile.DatabaseId,out var id)){return id;}
+                return AdapterDatabaseResource(registration.Adapter);
             }catch(SqlQueryException error)when(error.Number==4060){}
             return null;
         }
@@ -138,10 +141,10 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
         try{using var session=policy.CreateSession(identity);return new(session.BeginOperation(cancellation));}
         catch(Exception error)when(error is ManagementException or InvalidDataException or IOException){return new((AuthorizationLease?)null);}
     }
-    internal ManagementServer? CreateManagementServer(X509Certificate2? certificate){
+    internal ManagementServer? CreateManagementServer(X509Certificate2? certificate,GatewayManagementCatalog? catalog=null){
         if(settings.ManagementEndpoint is not{} endpoint){return null;}
         if(!IPAddress.TryParse(endpoint.ListenAddress,out var address)||endpoint.Port is <0 or >65535||certificate is null){throw new InvalidDataException("Authorization management requires an explicit address, valid port and TLS certificate.");}
-        return ManagementServer.ForAuthorization(policy,tokens,certificate,new(address,endpoint.Port),this.nativePublication,this.nativePublications,this.nativeApproval,settings.Native?.ManageApprovalFile==true);
+        return ManagementServer.ForAuthorization(policy,tokens,certificate,new(address,endpoint.Port),this.nativePublication,this.nativePublications,this.nativeApproval,settings.Native?.ManageApprovalFile==true,catalog);
     }
     private ValueTask<AuthorizationLease?> BeginTransaction(AuthenticatedIdentity identity,CancellationToken cancellation){
         cancellation.ThrowIfCancellationRequested();

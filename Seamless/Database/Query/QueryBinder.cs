@@ -24,7 +24,7 @@ internal sealed partial class QueryBinder{
         if(expression is QueryParenthesisExpression parenthesis){return this.BindQuery(parenthesis.QueryExpression,outer);}
         if(expression is BinaryQueryExpression binary){return this.BindUnion(binary,outer);}
         if(expression is not QuerySpecification query){throw Unsupported(expression);}
-        if(query.ForClause is not null||query.OffsetClause is not null||query.WindowClause is not null){throw Unsupported(query);}
+        if(query.ForClause is not null||query.WindowClause is not null){throw Unsupported(query);}
         BoundSource source=new([],(_,_)=>OneRow());
         if(query.FromClause is{} from){foreach(var table in from.TableReferences){var next=this.BindTable(table,outer);source=Cross(source,next);}}
         var aggregateBindings=new List<AggregateBinding>();
@@ -60,6 +60,13 @@ internal sealed partial class QueryBinder{
         }}
         BoundScalar?top=null;
         if(query.TopRowFilter is{} topClause){if(topClause.Percent||topClause.WithTies){throw Unsupported(topClause);}top=this.BindScalar(topClause.Expression,[],outer,null);}
+        BoundScalar? offset=null;
+        BoundScalar? fetch=null;
+        if(query.OffsetClause is{} page){
+            if(top is not null||order.Count==0){throw new SqlQueryException("OFFSET requires ORDER BY and cannot be combined with TOP.",10741);}
+            offset=this.BindScalar(page.OffsetExpression,[],outer,null);
+            if(page.FetchExpression is{} count){fetch=this.BindScalar(count,[],outer,null);}
+        }
         var grouped=groupExpressions.Count>0||aggregateBindings.Count>0||having is not null;
         if(grouped){
             if(query.SelectElements.Any(x=>x is SelectStarExpression)){throw new SqlQueryException("A grouped SELECT requires explicit projection columns.",40515);}
@@ -84,7 +91,12 @@ internal sealed partial class QueryBinder{
             }
             long remaining=long.MaxValue;
             if(top is not null){var limit=top.Value(new([],outerRow,execution));if(limit is null){throw new SqlQueryException("TOP cannot be NULL.",1014);}remaining=(long)SqlValues.ConvertTo(limit,SqlType.BigInt)!;if(remaining<0){throw new SqlQueryException("TOP cannot be negative.",1014);}}
+            var frame=new EvalFrame([],outerRow,execution);
+            var skip=offset is null?0:PageCount(offset,frame,"OFFSET",0,10742);
+            if(fetch is not null){remaining=PageCount(fetch,frame,"FETCH",1,10744);}
             using var result=projected.GetEnumerator();
+            while(skip>0&&result.MoveNext()){skip--;execution.Scope.ThrowIfUnavailable();}
+            if(skip>0){yield break;}
             while(remaining>0&&result.MoveNext()){remaining--;execution.Scope.ThrowIfUnavailable();yield return result.Current.Values;}
         }
         IEnumerable<(object?[],object?[])>Project(IEnumerable<object?[]>rows,QueryExecution execution,object?[]?outerRow){foreach(var row in rows){var frame=new EvalFrame(row,outerRow,execution);if(having is null||having(frame)==true){yield return(projections.Select(x=>x.Value(frame)).ToArray(),order.Select(x=>x.Value.Value(frame)).ToArray());}}}
@@ -107,6 +119,13 @@ internal sealed partial class QueryBinder{
                 return(projections.Select(x=>x.Value(frame)).ToArray(),order.Select(x=>x.Value.Value(frame)).ToArray());
             }
         }
+    }
+    private static long PageCount(BoundScalar expression,EvalFrame frame,string clause,long minimum,int error){
+        var value=SqlValues.ConvertTo(expression.Value(frame),SqlType.BigInt);
+        if(value is not long count||count<minimum){
+            throw new SqlQueryException(clause+" has an invalid row count.",error);
+        }
+        return count;
     }
     private static IEnumerable<(object?[],object?[])>DistinctRows(IEnumerable<(object?[] Values,object?[] Keys)>rows,QueryExecution execution,SqlType[]types){
         object?[]?previous=null;var hasPrevious=false;

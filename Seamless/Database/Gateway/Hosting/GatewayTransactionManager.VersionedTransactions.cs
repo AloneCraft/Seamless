@@ -115,7 +115,7 @@ public sealed partial class GatewayTransactionManager{
         lock(this.gate){if(transaction.Closed){return;}transaction.Closed=true;this.active.Remove(transaction.Id);}List<Exception>? errors=null;
         foreach(var participant in transaction.Participants.Values.Concat(transaction.RetiredParticipants).Distinct()){
             void Release(Action action){try{action();}catch(Exception error){(errors??=[]).Add(error);}}
-            Release(()=>{if(transaction.Completing){participant.VersionedContext?.Dispose();}});participant.VersionedContext=null;Release(()=>participant.SchemaLease?.Dispose());Release(()=>participant.WriteLease?.Dispose());Release(participant.ReadLease.Dispose);participant.Closed=true;
+            Release(()=>{if(transaction.Completing){participant.VersionedContext?.Dispose();}});participant.VersionedContext=null;Release(()=>participant.SchemaLease?.Dispose());Release(()=>participant.WriteLease?.Dispose());Release(participant.AdmissionLease.Dispose);participant.Closed=true;
             lock(this.gate){if(participant.GenerationChanged&&!this.versioned!.Generations[participant.Prepared!.Reference.GenerationId].Published){this.versioned.Generations[participant.Prepared.Reference.GenerationId].Abandoned=true;}}
         }
         var nativeErrors=new List<Exception>();this.CloseNativeVersions(transaction,nativeErrors);if(nativeErrors.Count!=0){(errors??=[]).AddRange(nativeErrors);}transaction.Participants.Clear();transaction.RetiredParticipants.Clear();transaction.Savepoints.Clear();transaction.Completion?.Dispose();transaction.Completion=null;transaction.Memory?.Dispose();transaction.Memory=null;

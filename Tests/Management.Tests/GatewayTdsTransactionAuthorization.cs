@@ -13,6 +13,8 @@ using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Rdbms;
 using Seamless.Execution;
+using Seamless.Management;
+using Seamless.Management.Server;
 using Seamless.Security;
 using Seamless.Transport.Kestrel;
 
@@ -20,6 +22,257 @@ namespace Management.Tests;
 
 [Collection("AuditStorage")]
 public sealed class GatewayTdsTransactionAuthorization{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ManagerReadsOnlyCommittedGatewayDll(bool optimistic)=>ManagementTransport.WithServerCertificate(async certificate=>{
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(Path.Combine(root,"management"),"admin","TestPassword-123");
+        var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
+        if(optimistic){
+            var versioned=Seamless.Database.Gateway.Tests.GatewayVersionedTransactions.Options();
+            // この実ディスク試験では、世代回収のチェックポイント完了まで次の読取を待てる設定にする。
+            options=versioned with{TransactionHistory=versioned.TransactionHistory! with{MaintenanceWaitTimeout=TimeSpan.FromMinutes(2)}};
+        }
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),CreateCompiler(root),options,[new("sales",[new SchemaCatalog("dbo",[])])]);
+        await using var issuer=await OidcDevelopmentIssuer.StartAsync();
+        using var verifier=new OidcTokenVerifier(issuer.Settings);
+        var subject=new SecuritySubjectId(issuer.Id,"manager");
+        var viewer=new SecuritySubjectId(issuer.Id,"viewer");var viewerRole=Guid.NewGuid();
+        var database=Guid.NewGuid();var schema=Guid.NewGuid();var table=Guid.NewGuid();var role=Guid.NewGuid();
+        var now=DateTimeOffset.UtcNow;
+        using var policy=StoredAuthorization.Initialize(store,new(1,[
+            new(store.InstanceId,null,SecurityResourceKind.Server,"server"),new(database,store.InstanceId,SecurityResourceKind.Database,"sales"),
+            new(schema,database,SecurityResourceKind.Schema,"dbo"),new(table,schema,SecurityResourceKind.Table,"Reserved")],
+            [new(role,"owner",[new(store.InstanceId,SecurityPermission.All)]),new(viewerRole,"reader",[new(schema,SecurityPermission.Read),new(database,SecurityPermission.Discover)])],
+            [new(subject,SecurityPrincipalKind.User,role),new(viewer,SecurityPrincipalKind.User,viewerRole)]),
+            new(subject,"manager",[],now.AddMinutes(5),now),issuer.Settings);
+        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancel)=>{
+            using var session=policy.CreateSession(identity);
+            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancel));
+        },name=>name=="sales"?database:null,(_,_)=>null){PublishedDatabaseResource=adapter=>
+            adapter is InProcessDatabaseAdapter native&&native.Database.Options.GatewayProfile?.WalId==host.Transactions.WalId?database:null};
+        await using var server=Seamless.Management.Server.ManagementServer.ForAuthorization(policy,verifier,certificate,new(IPAddress.Loopback,0),
+            catalog:new GatewayManagementCatalog(host.Transactions,authorization,root));
+        server.Start();
+        using var client=ManagementClient.ForAccessToken("localhost",server.Port,issuer.CreateToken(OidcDevelopmentIssuer.Audience,subject.Value,scope:"seamless.database"),certificate);
+        var before=await client.DatabasesAsync();var db=Assert.Single(before.Items);
+        using var tds=TdsServer.CreateAuthenticated(0,new(host.Databases),certificate,authorization,
+            (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
+        tds.Start();
+        var pin=Path.Combine(root,"gateway.cer");await File.WriteAllBytesAsync(pin,certificate.Export(X509ContentType.Cert));
+        var connectionString=new SqlConnectionStringBuilder{DataSource="127.0.0.1,"+tds.Port,InitialCatalog="sales",Encrypt=SqlConnectionEncryptOption.Strict,Pooling=false,CommandTimeout=180};
+        connectionString["Server Certificate"]=pin;
+        using var writer=new SqlConnection(connectionString.ConnectionString){AccessToken=issuer.CreateToken(OidcDevelopmentIssuer.Audience,subject.Value,scope:"seamless.database")};await writer.OpenAsync();
+        using var reader=new SqlConnection(connectionString.ConnectionString){AccessToken=issuer.CreateToken(OidcDevelopmentIssuer.Audience,viewer.Value,scope:"seamless.database")};await reader.OpenAsync();
+        using(var schemas=new SqlCommand("SELECT name FROM sys.schemas",writer)){Assert.Equal("dbo",schemas.ExecuteScalar());}
+        using(var denied=new SqlCommand("CREATE TABLE dbo.Forbidden(Id int)",reader)){Assert.Equal(229,Assert.Throws<SqlException>(()=>denied.ExecuteNonQuery()).Number);}
+        void Execute(string sql){using var command=new SqlCommand(sql,writer);command.ExecuteNonQuery();}
+        Assert.Equal(229,Assert.Throws<SqlException>(()=>Execute("CREATE TABLE dbo.Reserved(Id int)")).Number);
+        Assert.Equal(229,Assert.Throws<SqlException>(()=>Execute("CREATE TABLE other.dbo.Orders(Id int)")).Number);
+        Execute("USE [sales]");
+        using var depth=new SqlCommand("SELECT @@TRANCOUNT",writer);
+        Execute("SET IMPLICIT_TRANSACTIONS OFF");
+        Assert.Equal(0,depth.ExecuteScalar());
+        Execute("BEGIN TRANSACTION");Execute("SET IMPLICIT_TRANSACTIONS OFF");
+        Assert.Equal(1,depth.ExecuteScalar());Execute("CREATE TABLE dbo.Orders(Id int PRIMARY KEY)");
+        Assert.Empty((await client.ObjectsAsync(new(db.Id,before.VersionToken))).Items);
+        Execute("ROLLBACK");Assert.Equal(before.VersionToken,(await client.DatabasesAsync()).VersionToken);
+        Execute("SET IMPLICIT_TRANSACTIONS ON");
+        Execute("; -- Empty JDBC batch");
+        Assert.Equal(0,depth.ExecuteScalar());
+        Execute("CREATE TABLE dbo.Pending(Id int PRIMARY KEY)");
+        Assert.Equal(1,depth.ExecuteScalar());
+        Assert.Empty((await client.ObjectsAsync(new(db.Id,before.VersionToken))).Items);
+        Execute("IF @@TRANCOUNT > 0 ROLLBACK TRAN");
+        Assert.Equal(0,depth.ExecuteScalar());
+        Assert.Equal(before.VersionToken,(await client.DatabasesAsync()).VersionToken);
+        Execute("SET IMPLICIT_TRANSACTIONS OFF");
+        await using var web=await ManagerWebHost.StartGatewayAsync(client,CancellationToken.None);
+        using var liveBrowser=await OpenLiveTreeAsync(web);
+        try{
+            Assert.Equal(40515,Assert.Throws<SqlException>(()=>Execute("CREATE TABLE dbo.BadKey(Id int PRIMARY KEY WITH (IGNORE_DUP_KEY=ON))")).Number);
+            Execute("SET IMPLICIT_TRANSACTIONS ON");
+            Execute("CREATE TABLE dbo.Orders(Id int NOT NULL, CONSTRAINT PK_Orders PRIMARY KEY CLUSTERED (Id ASC) WITH (PAD_INDEX=OFF,STATISTICS_NORECOMPUTE=OFF,IGNORE_DUP_KEY=OFF,ALLOW_ROW_LOCKS=ON,ALLOW_PAGE_LOCKS=ON,OPTIMIZE_FOR_SEQUENTIAL_KEY=OFF))");
+            Execute("INSERT dbo.Orders VALUES(1)");
+            Execute("SET IMPLICIT_TRANSACTIONS OFF IF @@TRANCOUNT > 0 COMMIT TRAN");
+            Assert.Equal(0,depth.ExecuteScalar());
+            Execute("SET ROWCOUNT 1");
+            using(var limited=new SqlCommand("SELECT 1 AS Id UNION ALL SELECT 2",writer))
+            using(var rows=limited.ExecuteReader()){
+                Assert.True(rows.Read());
+                Assert.False(rows.Read());
+            }
+            Execute("SET ROWCOUNT 0");
+            if(liveBrowser is not null){
+                Assert.Equal("orders",await liveBrowser.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(2)));
+            }
+            var after=await client.DatabasesAsync();var published=Assert.Single(after.Items);
+            Assert.Equal(db.Id,published.Id);Assert.True(published.Version>db.Version);Assert.NotEqual(db.ArtifactHash,published.ArtifactHash);
+            Assert.Equal("CatalogChanged",(await Assert.ThrowsAsync<ManagementException>(()=>client.ObjectsAsync(new(db.Id,before.VersionToken)))).Code);
+            var orders=Assert.Single((await client.ObjectsAsync(new(db.Id,after.VersionToken))).Items);
+            Assert.Equal("Orders",orders.Name);
+            using(var denied=new SqlCommand("SET IDENTITY_INSERT dbo.Orders ON",reader)){Assert.Equal(229,Assert.Throws<SqlException>(()=>denied.ExecuteNonQuery()).Number);}
+            Assert.Equal(8106,Assert.Throws<SqlException>(()=>Execute("SET IDENTITY_INSERT dbo.Orders ON")).Number);
+            var details=await client.GetObjectDetailsAsync(new(db.Id,after.VersionToken,ObjectId:orders.Id));
+            Assert.Equal(published.ArtifactHash,details.Source.ArtifactHash);Assert.Equal("Id",Assert.Single(details.Columns).Name);
+            var records=await client.ReadRowsAsync(new("sales",orders.Id,ExpectedVersion:published.Version));
+            var idColumn=Assert.Single(records.Columns!);
+            Assert.Equal("Id",idColumn.DisplayName??idColumn.Name);
+            Assert.Equal(1,Assert.Single(records.Rows).Values.GetProperty(idColumn.Name).GetInt32());
+            using(var select=new SqlCommand("SELECT Id FROM dbo.Orders",reader)){Assert.Equal(1,await select.ExecuteScalarAsync());}
+            using(var first=new SqlCommand("SELECT t.* FROM sales.dbo.Orders t ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY",reader)){
+                Assert.Equal(1,await first.ExecuteScalarAsync());
+                first.CommandText="SELECT t.* FROM sales.dbo.Orders t ORDER BY (SELECT NULL) OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY";
+                Assert.Null(await first.ExecuteScalarAsync());
+            }
+            await using var renderedWeb=await ManagerWebHost.StartGatewayAsync(client,CancellationToken.None);
+            using var browser=new HttpClient();
+            var launch=renderedWeb.Sessions.CreateLaunch();
+            using var redeem=new HttpRequestMessage(HttpMethod.Post,new Uri(renderedWeb.Origin,renderedWeb.Sessions.PathBase+"session"));
+            redeem.Headers.Add("Origin",renderedWeb.Origin.GetLeftPart(UriPartial.Authority));
+            redeem.Content=new StringContent(new Uri(launch.Url).Fragment[1..],System.Text.Encoding.UTF8,"text/plain");
+            using var response=await browser.SendAsync(redeem);
+            Assert.Equal(HttpStatusCode.NoContent,response.StatusCode);
+            var html=await browser.GetStringAsync(new Uri(renderedWeb.Origin,renderedWeb.Sessions.PathBase));
+            Assert.Contains("Orders",html,StringComparison.Ordinal);
+            var draft=await client.GatewaySchemaDraftAsync(new(db.Id,published.Version));
+            Assert.Null(draft.SourceHash);
+            var path=Path.Combine(root,draft.Path);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var generated=Assert.Single(host.Transactions.PublishedCatalog()).Generated;
+            var typeNamespace=generated.TypeNamespace;
+            var source=$$"""
+                using Seamless.Database;
+                namespace {{typeNamespace}}.Tables.dbo{
+                    public partial struct Orders{
+                        public int Total => Multiply(Id, 7);
+                        private static int Multiply(int value, int factor) => checked(value * factor);
+                    }
+                }
+                namespace {{typeNamespace}}.Procedures{
+                    public readonly record struct Answer(int Value);
+                    public static class Routines{
+                        extension({{generated.DatabaseName}}.IReader db){
+                            [Procedure]
+                            public ProcedureResult<(ResultSet<Answer> Rows, ResultSet More)> FromCSharp(int arg,out int doubled,ref int changed){
+                                doubled=arg*2;
+                                changed+=1;
+                                return new((new ResultSet<Answer>([new Answer(arg+1)]),new ResultSet([new ResultColumn("Second",typeof(int))],[[changed]])),7);
+                            }
+                            [Procedure]
+                            public int StreamCSharp(int arg,IProcedureOutput output){
+                                output.Write(new ResultSet<Answer>([new Answer(arg)]));
+                                output.Write(new ResultSet<Answer>([new Answer(arg+1)]));
+                                return 8;
+                            }
+                        }
+                        extension({{generated.DatabaseName}}.ITransaction db){
+                            [Procedure]
+                            public void RemoveCSharp(int id){
+                                db.dbo.Orders.AssignWhere(row=>row.Id!=id);
+                            }
+                        }
+                    }
+                }
+                """;
+            await File.WriteAllTextAsync(path,source);
+            draft=await client.GatewaySchemaDraftAsync(new(db.Id,published.Version));
+            Assert.NotNull(draft.SourceHash);
+            if(liveBrowser is null){Assert.True((await client.GatewaySchemaDraftAsync(new(db.Id,published.Version,draft.SourceHash))).Published);}
+            else{
+                await liveBrowser.StandardInput.WriteLineAsync("apply");
+                Assert.Equal("applied",await liveBrowser.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMinutes(3)));
+            }
+            var authored=await VerifyFormula();
+            await VerifyProcedure();
+            using(var list=new SqlCommand("EXEC sys.sp_stored_procedures @sp_name=N'FromCSharp',@sp_owner=N'dbo'",writer))
+            await using(var entry=await list.ExecuteReaderAsync()){
+                Assert.True(await entry.ReadAsync());
+                Assert.Equal("FromCSharp;1",entry.GetString(2));
+                Assert.False(await entry.ReadAsync());
+            }
+            using(var denied=new SqlCommand("EXEC dbo.StreamCSharp @arg=41",reader)){
+                Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>denied.ExecuteNonQueryAsync())).Number);
+            }
+            using(var invalid=new SqlCommand("EXEC dbo.StreamCSharp @arg=NULL",writer)){
+                Assert.Equal(515,(await Assert.ThrowsAsync<SqlException>(()=>invalid.ExecuteNonQueryAsync())).Number);
+            }
+            using(var stream=new SqlCommand("DECLARE @status int; EXEC @status=dbo.StreamCSharp @arg=41; SELECT @status AS Status",writer))
+            await using(var result=await stream.ExecuteReaderAsync()){
+                Assert.True(await result.ReadAsync());Assert.Equal(41,result.GetInt32(0));
+                Assert.True(await result.NextResultAsync());Assert.True(await result.ReadAsync());Assert.Equal(42,result.GetInt32(0));
+                Assert.True(await result.NextResultAsync());Assert.True(await result.ReadAsync());Assert.Equal(8,result.GetInt32(0));
+                Assert.False(await result.NextResultAsync());
+            }
+            Execute("BEGIN TRANSACTION");
+            Execute("EXEC dbo.RemoveCSharp @id=1");
+            using(var count=new SqlCommand("SELECT COUNT(*) FROM dbo.Orders",writer)){Assert.Equal(0,await count.ExecuteScalarAsync());}
+            Execute("ROLLBACK");
+            await VerifyFormula();
+            Assert.NotEqual(published.ArtifactHash,authored.ArtifactHash);
+            await File.WriteAllTextAsync(path,source.Replace("Multiply(Id, 7)","Multiply(Id, 9)",StringComparison.Ordinal));
+            var conflict=await Assert.ThrowsAsync<ManagementException>(()=>client.GatewaySchemaDraftAsync(new(db.Id,authored.Version,draft.SourceHash)));
+            Assert.Equal("Conflict",conflict.Code);
+            var formulaId=Assert.Single(host.Transactions.PublishedCatalog()).Schema.Tables.Single().AuthorColumnIds!["Total"];
+            Assert.Equal(2705,Assert.Throws<SqlException>(()=>Execute("ALTER TABLE dbo.Orders ADD Total int NULL")).Number);
+            using(var denied=new SqlCommand("ALTER TABLE dbo.Orders ADD Note int NULL",reader)){Assert.Equal(229,Assert.Throws<SqlException>(()=>denied.ExecuteNonQuery()).Number);}
+            Execute("BEGIN TRANSACTION");
+            Execute("ALTER TABLE dbo.Orders ADD Note int NULL");
+            Execute("COMMIT");
+            var committed=await VerifyFormula();
+            await VerifyProcedure();
+            var updated=Assert.Single(host.Transactions.PublishedCatalog()).Schema.Tables.Single(table=>table.Name=="Orders");
+            Assert.Equal(formulaId,updated.AuthorColumnIds!["Total"]);Assert.Contains(updated.Columns,column=>column.Name=="Note"&&column.SqlColumnId!=formulaId);
+            if(liveBrowser is not null){
+                await liveBrowser.StandardInput.WriteLineAsync("committed");liveBrowser.StandardInput.Close();
+                await liveBrowser.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(1));Assert.True(liveBrowser.ExitCode==0,await liveBrowser.StandardError.ReadToEndAsync());
+            }
+            Assert.NotEqual(authored.ArtifactHash,committed.ArtifactHash);
+            Assert.Equal(source,Assert.Single(host.Transactions.PublishedCatalog()).Schema.AuthorSource);
+            async Task VerifyProcedure(){
+                using var cmd=new SqlCommand("DECLARE @status int,@doubled int,@changed int=9; EXEC @status=dbo.FromCSharp @arg=41,@doubled=@doubled OUTPUT,@changed=@changed OUTPUT; SELECT @status AS Status,@doubled AS Doubled,@changed AS Changed",writer);
+                await using var result=await cmd.ExecuteReaderAsync();
+                Assert.True(await result.ReadAsync());Assert.Equal(42,result.GetInt32(0));
+                Assert.True(await result.NextResultAsync());Assert.True(await result.ReadAsync());Assert.Equal(10,result.GetInt32(0));
+                Assert.True(await result.NextResultAsync());Assert.True(await result.ReadAsync());
+                Assert.Equal(7,result.GetInt32(0));Assert.Equal(82,result.GetInt32(1));Assert.Equal(10,result.GetInt32(2));
+                Assert.False(await result.NextResultAsync());
+            }
+            async Task<CatalogDatabase> VerifyFormula(){
+                var page=await client.DatabasesAsync();var current=Assert.Single(page.Items);
+                var sqlDb=Assert.IsType<InProcessDatabaseAdapter>(host.Databases.Resolve("sales").Adapter).Database;
+                using var dll=File.OpenRead(sqlDb.GetType().Assembly.Location);
+                Assert.Equal(current.ArtifactHash,Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(dll)));
+                using var select=new SqlCommand("SELECT Total FROM dbo.Orders",reader);
+                Assert.Equal(7,await select.ExecuteScalarAsync());
+                var rows=await client.ReadRowsAsync(new("sales",orders.Id,ExpectedVersion:current.Version));
+                var column=Assert.Single(rows.Columns!,c=>(c.DisplayName??c.Name)=="Total");
+                Assert.Equal(7,Assert.Single(rows.Rows).Values.GetProperty(column.Name).GetInt32());
+                Assert.Equal(271,Assert.Throws<SqlException>(()=>Execute("UPDATE dbo.Orders SET Total=42")).Number);
+                return current;
+            }
+        }finally{
+            if(liveBrowser is{HasExited:false}){
+                liveBrowser.StandardInput.Close();
+                try{await liveBrowser.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));}
+                catch(TimeoutException){liveBrowser.Kill(entireProcessTree:true);await liveBrowser.WaitForExitAsync();}
+            }
+        }
+    });
+    private static async Task<System.Diagnostics.Process?> OpenLiveTreeAsync(ManagerWebHost web){
+        if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_GATEWAY_TREE_SCRIPT") is not{} script){return null;}
+        var start=new System.Diagnostics.ProcessStartInfo(Environment.GetEnvironmentVariable("SEAMLESS_TEST_NODE")??"node"){
+            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardErrorEncoding=global::System.Text.Encoding.UTF8,UseShellExecute=false,CreateNoWindow=true
+        };
+        start.ArgumentList.Add(script);
+        var process=System.Diagnostics.Process.Start(start)!;
+        try{
+            await process.StandardInput.WriteLineAsync(web.Sessions.CreateLaunch().Url);
+            Assert.Equal("ready",await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(50)));
+            return process;
+        }catch{if(!process.HasExited){process.Kill(true);}process.Dispose();throw;}
+    }
     private const string ColumnCatalogStatement="""
         DECLARE @cols TABLE (
             TABLE_QUALIFIER sysname,TABLE_OWNER sysname,TABLE_NAME sysname,COLUMN_NAME sysname,
@@ -97,6 +350,23 @@ public sealed class GatewayTdsTransactionAuthorization{
             Interlocked.Increment(ref inspected);
             return resource;
         });
+        var catalog=new Seamless.Management.Server.GatewayManagementCatalog(host.Transactions,authorization);
+        var identity=await verifier.AuthenticateAsync(issuer.CreateToken(OidcDevelopmentIssuer.Audience,subject.Value,scope:"seamless.database"),CancellationToken.None);
+        using(var session=policy.CreateSession(identity))
+        using(var operation=session.BeginOperation(CancellationToken.None)){
+            object Read(string name,object query)=>catalog.Read(new(Guid.NewGuid(),name,null,"",Seamless.Management.ManagementJson.Element(query)),operation);
+            var databases=Assert.IsType<Seamless.Management.CatalogPage<Seamless.Management.CatalogDatabase>>(Read("catalogDatabases",new{}));
+            var db=Assert.Single(databases.Items);
+            Assert.Equal("sales",db.Name);
+            var listed=Assert.IsType<Seamless.Management.CatalogPage<Seamless.Management.CatalogObject>>(Read("catalogObjects",new Seamless.Management.CatalogRequest(db.Id,databases.VersionToken,Kind:"Table")));
+            Assert.Equal(all.Where(item=>!denied.Contains(tableIds[item.StableObjectId!.Value])).Select(item=>item.TableName).Order(),listed.Items.Select(item=>item.Name).Order());
+            var details=Assert.IsType<Seamless.Management.CatalogObjectDetails>(Read("catalogPublishedDetails",new Seamless.Management.CatalogRequest(db.Id,databases.VersionToken,ObjectId:listed.Items.First().Id)));
+            Assert.Equal(db.ArtifactHash,details.Source.ArtifactHash);
+            Assert.NotEmpty(details.Columns);
+            var schemas=Assert.IsType<CatalogPage<CatalogSchema>>(Read("catalogSchemas",new CatalogRequest(db.Id,databases.VersionToken)));
+            Assert.Equal(expectedSchemas.Take(100),schemas.Items.Select(item=>item.Name));
+            Assert.Equal("Permission",Assert.Throws<ManagementException>(()=>Read("readRows",new TableRowsRequest(db.Name,listed.Items.First().Id))).Code);
+        }
         using var server=TdsServer.CreateAuthenticated(0,new(host.Databases),certificate,authorization,
             (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
         server.Start();
@@ -302,7 +572,8 @@ public sealed class GatewayTdsTransactionAuthorization{
                     "CREATE PROCEDURE dbo.SetOutputs @id int, @total bigint OUTPUT, @label nvarchar(20) OUTPUT AS BEGIN SET @total=@total+(SELECT COUNT(*) FROM dbo.Rows); SET @label=CASE WHEN @id=2 THEN N'集計' ELSE NULL END; END",false,0,1),
                 MixedOutput("WriteOutput","SET @work=@id+1; INSERT INTO dbo.Rows VALUES (@work); SELECT Id FROM dbo.Rows WHERE Id=@work; SET @work=@work+100;"),
                 MixedOutput("FailOutput","SET @work=@id+1; INSERT INTO dbo.Rows VALUES (@work); SELECT Id FROM dbo.Rows WHERE Id=@work; SET @work=1/(@id-@id);"),
-                MixedOutput("ReadOutput","SELECT @work AS BeforeValue; SET @work=@id+1; SELECT @work AS AfterValue;",mutation:false)])],"Japanese_CI_AS");
+                MixedOutput("ReadOutput","SELECT @work AS BeforeValue; SET @work=@id+1; SELECT @work AS AfterValue;",mutation:false),
+                MixedOutput("ReturnStatus","SELECT @id AS FirstValue; SET @work=@id+1; SELECT @work AS SecondValue; RETURN @work+1; SELECT -1 AS Unreachable;",mutation:false)])],"Japanese_CI_AS");
         RoutineCatalog MixedOutput(string name,string body,bool mutation=true)=>new("dbo",name,RoutineKind.StoredProcedure,null,
             [new(1,"@id",number,false),new(2,"@work",number,true)],[],$"CREATE PROCEDURE dbo.{name} @id int, @work int OUTPUT AS BEGIN {body} END",mutation,0,1);
         var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
@@ -341,12 +612,83 @@ public sealed class GatewayTdsTransactionAuthorization{
             await using var reader=Connect(server.Port,observer);
             await client.OpenAsync(cancel);await reader.OpenAsync(cancel);
 
+            const string routines="EXEC sys.sp_stored_procedures @sp_name=N'AddRow', @sp_owner=N'dbo', @sp_qualifier=N'sales'";
+            using(var discover=new SqlCommand(routines,client))
+            await using(var result=await discover.ExecuteReaderAsync(cancel)){
+                Assert.True(await result.ReadAsync(cancel));
+                Assert.Equal("AddRow;1",result.GetString(result.GetOrdinal("PROCEDURE_NAME")));
+                Assert.False(await result.ReadAsync(cancel));
+            }
+            using(var discover=new SqlCommand(routines,reader))
+            await using(var result=await discover.ExecuteReaderAsync(cancel)){
+                Assert.False(await result.ReadAsync(cancel));
+            }
+            const string routineColumns="EXEC sys.sp_sproc_columns_100 N'AddRow;1',N'dbo',N'sales',N'@id',3";
+            using(var describe=new SqlCommand(routineColumns,client))
+            await using(var result=await describe.ExecuteReaderAsync(cancel)){
+                Assert.True(await result.ReadAsync(cancel));
+                Assert.Equal("@id",result.GetString(result.GetOrdinal("COLUMN_NAME")));
+                Assert.Equal((short)4,result.GetInt16(result.GetOrdinal("DATA_TYPE")));
+                Assert.False(await result.ReadAsync(cancel));
+            }
+            using(var describe=new SqlCommand(routineColumns,reader))
+            await using(var result=await describe.ExecuteReaderAsync(cancel)){
+                Assert.False(await result.ReadAsync(cancel));
+            }
+            const string routineSource="USE [sales]; EXEC sp_helptext N'sales.dbo.AddRow'";
+            using(var describe=new SqlCommand(routineSource,client)){
+                Assert.Contains("CREATE PROCEDURE dbo.AddRow",(string)(await describe.ExecuteScalarAsync(cancel))!,StringComparison.Ordinal);
+            }
+            using(var describe=new SqlCommand(routineSource,reader)){
+                Assert.Equal(15197,(await Assert.ThrowsAsync<SqlException>(()=>describe.ExecuteScalarAsync(cancel))).Number);
+            }
+            using(var invoke=new SqlCommand("dbo.ReturnStatus",client){CommandType=CommandType.StoredProcedure}){
+                invoke.Parameters.Add("@id",SqlDbType.Int).Value=5;
+                var output=invoke.Parameters.Add("@work",SqlDbType.Int);
+                output.Direction=ParameterDirection.InputOutput;
+                output.Value=0;
+                var status=invoke.Parameters.Add("@RETURN_VALUE",SqlDbType.Int);
+                status.Direction=ParameterDirection.ReturnValue;
+                await using(var result=await invoke.ExecuteReaderAsync(cancel)){
+                    Assert.True(await result.ReadAsync(cancel));
+                    Assert.Equal(5,result.GetInt32(0));
+                    Assert.True(await result.NextResultAsync(cancel));
+                    Assert.True(await result.ReadAsync(cancel));
+                    Assert.Equal(6,result.GetInt32(0));
+                    Assert.False(await result.NextResultAsync(cancel));
+                }
+                Assert.Equal(6,output.Value);
+                Assert.Equal(7,status.Value);
+            }
+            using(var invoke=new SqlCommand("DECLARE @status int, @work int=0; EXEC @status=dbo.ReturnStatus @id=5,@work=@work OUTPUT; SELECT @status AS Status,@work AS Work",client))
+            await using(var result=await invoke.ExecuteReaderAsync(cancel)){
+                Assert.True(await result.NextResultAsync(cancel));
+                Assert.True(await result.NextResultAsync(cancel));
+                Assert.True(await result.ReadAsync(cancel));
+                Assert.Equal(7,result.GetInt32(0));
+                Assert.Equal(6,result.GetInt32(1));
+                Assert.False(await result.NextResultAsync(cancel));
+            }
+            using(var invoke=new SqlCommand("EXEC @status=dbo.ReturnStatus @id=5,@work=@work OUTPUT",client)){
+                var status=invoke.Parameters.Add("@status",SqlDbType.Int);
+                status.Direction=ParameterDirection.Output;
+                var output=invoke.Parameters.Add("@work",SqlDbType.Int);
+                output.Direction=ParameterDirection.InputOutput;
+                output.Value=0;
+                await invoke.ExecuteNonQueryAsync(cancel);
+                Assert.Equal(7,status.Value);
+                Assert.Equal(6,output.Value);
+            }
+
             // SqlClientの取引管理要求と、SQL文のセーブポイントを同じ認可リースで実行する。
             await using(var tx=(SqlTransaction)await client.BeginTransactionAsync(cancel)){
                 using var insert=new SqlCommand("INSERT INTO dbo.Rows VALUES (@id)",client,tx);
                 var id=insert.Parameters.Add("@id",SqlDbType.Int);
                 id.Value=1;insert.Prepare();
                 Assert.Equal(1,await insert.ExecuteNonQueryAsync(cancel));
+                using(var dynamicRead=new SqlCommand("EXEC N'SELECT COUNT(*) FROM dbo.Rows'",client,tx)){
+                    Assert.Equal(1,await dynamicRead.ExecuteScalarAsync(cancel));
+                }
                 await AssertMetadata(client,tx);
                 await Sql(client,"SAVE TRANSACTION before_extra",tx);
                 await Sql(client,"INSERT INTO dbo.Rows VALUES (99)",tx);
@@ -359,6 +701,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>insert.ExecuteNonQueryAsync(cancel))).Number);
             }
             Assert.Equal(2,await Count(reader));
+            Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,"EXEC(N'INSERT INTO dbo.Rows VALUES (77)')"))).Number);
             await AssertOutputs(client,reader);
             await AssertReadTwice(client,2,2);
             Assert.Equal(8134,(await Assert.ThrowsAsync<SqlException>(()=>Sql(client,"EXEC dbo.ReadFault @id=2"))).Number);
@@ -809,10 +1152,12 @@ public sealed class GatewayTdsTransactionAuthorization{
                 new(schemaId,databaseId,SecurityResourceKind.Schema,"dbo"),new(tableId,schemaId,SecurityResourceKind.Table,"Rows"),
                 ..procedures.Select(pair=>new SecurityResource(pair.Value,schemaId,SecurityResourceKind.Procedure,pair.Key))],
             [new(writerRole,"writer",[new(databaseId,SecurityPermission.Discover),
-                ..procedures.Values.Select(id=>new PermissionRule(id,SecurityPermission.Execute)),
+                ..procedures.Select(pair=>new PermissionRule(pair.Value,SecurityPermission.Execute|
+                    (pair.Key=="AddRow"?SecurityPermission.Discover|SecurityPermission.ReadSource:SecurityPermission.None))),
                 new(tableId,SecurityPermission.Read|(insert?SecurityPermission.Insert|SecurityPermission.Update:SecurityPermission.None)
                     |(insert&&delete?SecurityPermission.Delete:SecurityPermission.None),delete?SecurityPermission.None:SecurityPermission.Delete)]),
-                new(observerRole,"observer",[new(databaseId,SecurityPermission.Discover),new(tableId,SecurityPermission.Read|SecurityPermission.Insert|SecurityPermission.Delete,SecurityPermission.Discover)])],
+                new(observerRole,"observer",[new(databaseId,SecurityPermission.Discover),new(tableId,SecurityPermission.Read|SecurityPermission.Insert|SecurityPermission.Delete,SecurityPermission.Discover),
+                    new(procedures["AddRow"],SecurityPermission.None,SecurityPermission.Discover)])],
             [new(writer,SecurityPrincipalKind.User,writerRole),new(observer,SecurityPrincipalKind.User,observerRole)]);
     },includeLoopbackAddress:true);
 

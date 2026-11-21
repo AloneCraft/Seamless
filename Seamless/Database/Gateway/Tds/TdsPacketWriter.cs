@@ -99,7 +99,9 @@ public sealed partial class TdsPacketWriter{
         await this.SendQueryResultsAsync(new[]{result},cancellationToken);
     }
 
-    public async ValueTask SendQueryResultsAsync(IReadOnlyList<QueryResult> results,CancellationToken cancellationToken=default,bool rpc=false,IReadOnlyList<TdsRpcParameter>? output=null,Func<CancellationToken,ValueTask>? observe=null,CancellationToken transportCancellation=default){
+    public ValueTask SendQueryResultsAsync(IReadOnlyList<QueryResult> results,CancellationToken cancellationToken=default,bool rpc=false,IReadOnlyList<TdsRpcParameter>? output=null,Func<CancellationToken,ValueTask>? observe=null,CancellationToken transportCancellation=default)
+        =>this.SendQueryResultsAsync(results,cancellationToken,rpc,output,observe,transportCancellation,0);
+    internal async ValueTask SendQueryResultsAsync(IReadOnlyList<QueryResult> results,CancellationToken cancellationToken,bool rpc,IReadOnlyList<TdsRpcParameter>? output,Func<CancellationToken,ValueTask>? observe,CancellationToken transportCancellation,int returnStatus){
         using var token=new MemoryStream();
         var combineDoneTokens=results.Any(static result=>result.StatementKind==SqlCommandKind.Select);
         for(var index=0;index<results.Count;index++){
@@ -139,7 +141,7 @@ public sealed partial class TdsPacketWriter{
             await this.WriteFragmentAsync(TdsConstants.PacketTypeTabularResult,token.ToArray(),!rpc&&index+1==results.Count,transportCancellation);token.SetLength(0);
         }
         if(rpc){
-            token.WriteByte(0x79);WriteInt32LE(token,0);
+            token.WriteByte(0x79);WriteInt32LE(token,returnStatus);
             if(output is not null){
                 for(var index=0;index<output.Count;index++){
                     var value=output[index];

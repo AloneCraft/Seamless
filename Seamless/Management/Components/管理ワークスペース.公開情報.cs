@@ -2,6 +2,37 @@ namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     private readonly Dictionary<string,公開DB表示状態> 公開DB一覧=new(StringComparer.Ordinal);
+    private bool Gateway下書き対応か;
+    private async Task 公開カタログ監視Async(CancellationToken cancellation){
+        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
+        var retry=false;
+        try{
+            while(await timer.WaitForNextTickAsync(cancellation)){
+                if(this.操作中か||!this.認証有効か){continue;}
+                try{
+                    var page=await this.管理操作.DatabasesAsync(cancellationToken:cancellation);
+                    if(page.VersionToken==this.カタログ版&&!retry){continue;}
+                    var databases=page.Items.ToList();
+                    while(page.HasMore){page=await this.管理操作.DatabasesAsync(page.NextCursor,page.VersionToken,cancellation);databases.AddRange(page.Items);}
+                    if(cancellation.IsCancellationRequested){return;}
+                    var ids=databases.Select(db=>db.Id).ToHashSet(StringComparer.Ordinal);
+                    foreach(var old in this.DB一覧.Where(db=>!ids.Contains(db.Id)).ToArray()){this.公開DB一覧.Remove(old.Id);}
+                    this.DB一覧=databases.ToArray();this.カタログ版=page.VersionToken;
+                    this.次カーソル=page.NextCursor;this.次ページがあるか=false;
+                    foreach(var db in this.DB一覧.Where(db=>this.公開DB一覧.ContainsKey(db.Id)).ToArray()){await this.公開DBを読むAsync(db,true);}
+                    if(retry){this.エラーか=false;this.案内="";}
+                    retry=false;
+                }catch(Exception error)when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
+                    retry=true;this.エラーか=true;this.案内=error.Message;
+                    if(error is ManagementException{Code:"Authentication" or "Permission"}){
+                        this.認証有効か=false;this.公開DB一覧.Clear();this.DB一覧=[];
+                    }
+                }
+                if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
+            }
+        }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
+    }
+    private readonly Dictionary<string,公開DB表示状態> 公開DB一覧=new(StringComparer.Ordinal);
     private bool 公開情報表示か(string ID)=>this.公開DB一覧.ContainsKey(ID)&&!this.権限があるか(this.公開DB一覧[ID].DB.Name,ManagementPermission.Edit);
     private async Task 公開DBを読むAsync(CatalogDatabase DB,bool 強制か=false){
         if(!this.権限があるか(DB.Name,ManagementPermission.View)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}

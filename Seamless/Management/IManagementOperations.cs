@@ -2,6 +2,7 @@ namespace Seamless.Management;
 
 /// <summary>画面が共用する管理操作。実行先の所有権と認証は各実行形態が管理する。</summary>
 public interface IManagementOperations{
+    Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>throw new ManagementException("Unsupported","この接続は Gateway の下書きに対応していません。");
     Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>Task.FromException<CatalogPage<CatalogSchema>>(new ManagementException("Unsupported","この接続は公開スキーマ一覧に対応していません。"));
     Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>Task.FromException<CatalogObjectDetails>(new ManagementException("Unsupported","この接続は公開オブジェクト詳細に対応していません。"));
     Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("Unsupported","この接続は共通関数一覧に対応していません。"));

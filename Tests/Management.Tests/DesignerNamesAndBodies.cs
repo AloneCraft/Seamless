@@ -37,6 +37,11 @@ public sealed class ManagedTableCompoundAssignments{
                         tx.Renamed -= rows;
                         tx.Renamed &= rows;
                     }
+                    extension(Database.ITransaction tx){
+                        public void RunProcedure(Tables.Items row){
+                            tx.Database.Renamed.Add(row);
+                        }
+                    }
                 }
             }
             """};
@@ -60,7 +65,18 @@ public sealed partial class DatabaseDesigner{
             Assert.Equal(name+".cs",file.Path);
             Assert.Equal(name+".Database",definition.EntryType);
             Assert.Contains("Catalog.Items",Seamless.Management.DatabaseDesigner.Tables(definition));
-            using var compiled=new Seamless.Management.Server.RuntimeCompiler().Compile(definition.Source);
+            var withProcedureReceiver=file with{Text=file.Text+$$"""
+                namespace {{name}}.Procedures{
+                    public static class UpdateProcedures{
+                        extension(global::{{name}}.Database.ITransaction transaction){
+                            public void InsertItem(global::{{name}}.Tables.Catalog_Items row){
+                                transaction.Catalog.Database.Catalog.Items.Add(row);
+                            }
+                        }
+                    }
+                }
+                """};
+            using var compiled=new Seamless.Management.Server.RuntimeCompiler().Compile(definition.Source with{Files=[withProcedureReceiver]});
             Assert.DoesNotContain(compiled.Result.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
             var renamed=Seamless.Management.DatabaseDesigner.PrepareManagedDatabase(definition,"Renamed");
             Assert.Equal("Renamed.cs",Assert.Single(renamed.Source.Files).Path);

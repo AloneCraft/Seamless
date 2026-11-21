@@ -1,5 +1,8 @@
 namespace Seamless.Management;
 
+public sealed record GatewaySchemaDraftRequest(string DatabaseId,long Version,string? ExpectedSourceHash=null);
+public sealed record GatewaySchemaDraft(string Path,string TypeNamespace,string? SourceHash,bool Published);
+
 public sealed record CatalogDatabase(string Id,string Name,string DefinitionId,long Version,string ArtifactHash,bool IsSystem){
     public string? PlacementError{get;init;}
 }

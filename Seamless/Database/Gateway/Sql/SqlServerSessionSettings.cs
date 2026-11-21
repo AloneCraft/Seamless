@@ -23,8 +23,12 @@ internal static class SqlServerSessionSettings{
             if(value!=-1&&value<=0){throw new SqlQueryException("SET LOCK_TIMEOUT supports -1 or a positive Int32 integer literal. Immediate acquisition (0) and expressions are not supported.",40515);}
             session.LockTimeoutMilliseconds=value;return true;
         }
+        return TryRead(statement,session,out result);
+    }
+    internal static bool TryRead(TSqlStatement statement,SessionContext session,out QueryResult result){
+        result=QueryResult.Empty;
         if(statement is SelectStatement{Into:null,WithCtesAndXmlNamespaces:null,ComputeClauses.Count:0,OptimizerHints.Count:0,QueryExpression:QuerySpecification{SelectElements.Count:1,FromClause:null,WhereClause:null,GroupByClause:null,HavingClause:null,WindowClause:null,TopRowFilter:null,OrderByClause:null,OffsetClause:null,ForClause:null,UniqueRowFilter:UniqueRowFilter.NotSpecified} query}&&query.SelectElements[0] is SelectScalarExpression{Expression:GlobalVariableExpression variable} selected){
-            int value;if(variable.Name.Equals("@@LOCK_TIMEOUT",StringComparison.OrdinalIgnoreCase)){value=session.LockTimeoutMilliseconds;}else if(variable.Name.Equals("@@TEXTSIZE",StringComparison.OrdinalIgnoreCase)){value=int.MaxValue;}else{return false;}
+            int value;if(variable.Name.Equals("@@TRANCOUNT",StringComparison.OrdinalIgnoreCase)){value=session.TransactionCount;}else if(variable.Name.Equals("@@LOCK_TIMEOUT",StringComparison.OrdinalIgnoreCase)){value=session.LockTimeoutMilliseconds;}else if(variable.Name.Equals("@@TEXTSIZE",StringComparison.OrdinalIgnoreCase)){value=int.MaxValue;}else{return false;}
             result=new([new ColumnMetadata(selected.ColumnName?.Value??"",typeof(int),"int",false,false,0)],[new object?[]{value}],1);return true;
         }
         return false;

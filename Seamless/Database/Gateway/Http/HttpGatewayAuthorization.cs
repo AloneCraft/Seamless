@@ -14,6 +14,7 @@ public sealed class HttpGatewayAuthorization{
     private readonly Func<AuthenticatedIdentity,CancellationToken,ValueTask<AuthorizationLease?>>? beginTransaction;
     private readonly Func<string,Guid?> databaseId;
     private readonly Func<IDatabaseAdapter,int,Guid?>? tableId;
+    internal Func<IDatabaseAdapter,Guid?>? PublishedDatabaseResource{get;init;}
     private readonly Func<IDatabaseAdapter,SecurityResourceKind,string,string,HttpSqlObjectBinding?>? sqlObject;
     internal bool SupportsTableAuthorization=>this.tableId is not null;
     internal bool SupportsSqlAuthorization=>this.tableId is not null||this.sqlObject is not null;
@@ -86,15 +87,44 @@ public sealed class HttpGatewayAuthorization{
         return this.FindDatabase(operation.Snapshot,database) is{} resource
             &&operation.Snapshot.Evaluate(resource.Id,SecurityPermission.Discover).Allowed;
     }
+    internal bool CanApplySource(AuthorizationLease operation,string database){
+        operation.ThrowIfCancellationRequested();
+        return this.FindDatabase(operation.Snapshot,database) is{} db&&operation.Snapshot.Evaluate(db.Id,
+            SecurityPermission.Discover|SecurityPermission.Edit|SecurityPermission.Apply).Allowed;
+    }
     internal bool CanAccessTable(AuthorizationLease operation,string database,IDatabaseAdapter adapter,TableMetadata table,SecurityPermission permission,IReadOnlyList<Guid>? delegatedRead=null){
         operation.ThrowIfCancellationRequested();
-        return table.StableObjectId is{} objectId&&this.tableId?.Invoke(adapter,objectId) is{} id
-            &&this.CanAccessObject(operation.Snapshot,database,id,SecurityResourceKind.Table,table.SchemaName,table.TableName,permission,delegatedRead);
+        if(table.StableObjectId is not{} objectId||this.tableId is null){return false;}
+        if(this.tableId(adapter,objectId) is{} id){return this.CanAccessObject(operation.Snapshot,database,id,SecurityResourceKind.Table,table.SchemaName,table.TableName,permission,delegatedRead);}
+        return adapter is InProcessDatabaseAdapter native&&native.IsPublishedTable(objectId,table.SchemaName,table.TableName)
+            &&this.CanAccessNewTable(operation,database,adapter,table.SchemaName,table.TableName,permission);
+    }
+    private SecurityResource? PublishedSchema(AuthorizationLease operation,string database,IDatabaseAdapter adapter,string schema){
+        operation.ThrowIfCancellationRequested();
+        var snapshot=operation.Snapshot;
+        if(this.FindDatabase(snapshot,database) is not{} db||this.PublishedDatabaseResource?.Invoke(adapter)!=db.Id){return null;}
+        var owners=snapshot.NamedChildren(db.Id,schema).Take(2).ToArray();
+        return owners is [{Kind:SecurityResourceKind.Schema} owner]?owner:null;
+    }
+    internal bool CanDiscoverSchema(AuthorizationLease operation,string database,IDatabaseAdapter adapter,string schema)
+        =>this.PublishedSchema(operation,database,adapter,schema) is{} owner&&operation.Snapshot.Evaluate(owner.Id,SecurityPermission.Discover).Allowed;
+    internal bool CanAccessNewTable(AuthorizationLease operation,string database,IDatabaseAdapter adapter,string schema,string name,SecurityPermission permission){
+        var snapshot=operation.Snapshot;
+        if(this.PublishedSchema(operation,database,adapter,schema) is not{} owner||snapshot.NamedChildren(owner.Id,name).Any()){return false;}
+        return snapshot.Evaluate(owner.Id,permission).Allowed;
     }
     internal HttpSqlObjectBinding? AccessSqlObject(AuthorizationLease operation,IDatabaseAdapter adapter,SqlObjectName name,SecurityResourceKind kind,SecurityPermission permission){
         operation.ThrowIfCancellationRequested();
         if(this.sqlObject?.Invoke(adapter,kind,name.Schema,name.Name) is{} binding
             &&this.CanAccessObject(operation.Snapshot,name.Database,binding.ResourceId,kind,name.Schema,name.Name,permission)){return binding;}
+        if(kind==SecurityResourceKind.Procedure&&adapter is InProcessDatabaseAdapter native&&
+            native.AuthorProcedures.Any(item=>item.Schema.Equals(name.Schema,StringComparison.OrdinalIgnoreCase)&&item.Name.Equals(name.Name,StringComparison.OrdinalIgnoreCase))&&
+            this.PublishedSchema(operation,name.Database,adapter,name.Schema) is{} owner){
+            var snapshot=operation.Snapshot;
+            var selected=snapshot.NamedChildren(owner.Id,name.Name).Take(2).ToArray();
+            if(selected is [{Kind:SecurityResourceKind.Procedure} resource]&&snapshot.Evaluate(resource.Id,permission).Allowed){return new(resource.Id,[]);}
+            if(selected.Length==0&&snapshot.Evaluate(owner.Id,permission).Allowed){return new(owner.Id,[]);}
+        }
         return null;
     }
     private bool CanAccessObject(AuthorizationSnapshot snapshot,string database,Guid id,SecurityResourceKind kind,string schemaName,string name,SecurityPermission permission,IReadOnlyList<Guid>? delegatedRead=null){

@@ -22,9 +22,11 @@ public sealed partial class GeneratedAssemblyBuilder{
         if(!File.Exists(options.DotNetExecutable)||!File.Exists(options.GeneratorAssemblyPath)||options.ReferencePaths.Concat(options.NativeAnalyzerPaths).Any(static path=>!File.Exists(path))){throw new FileNotFoundException("A configured generation build dependency is missing.");}
         if(options.Timeout<=TimeSpan.Zero){throw new ArgumentOutOfRangeException(nameof(options));}
     }
-    public async Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,CancellationToken cancellationToken=default){
+    public Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,CancellationToken cancellationToken=default)=>this.BuildAsync(catalog,null,cancellationToken);
+    internal async Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,string? authorSource,CancellationToken cancellationToken){
         ArgumentNullException.ThrowIfNull(catalog);cancellationToken.ThrowIfCancellationRequested();
         var generated=CSharpDatabaseGenerator.Generate(catalog,true,true,false,true);var id=Guid.NewGuid().ToString("N");
+        if(authorSource is not null){generated=generated with{Files=[..generated.Files,new("Manager/Definition.cs",authorSource)]};}
         var root=Path.Combine(this.options.WorkingDirectory,id);var cache=Path.Combine(this.options.CacheDirectory,id);Directory.CreateDirectory(root);Directory.CreateDirectory(cache);
         foreach(var source in generated.Files){
             var path=Path.GetFullPath(Path.Combine(root,"Sources",source.RelativePath));var prefix=Path.GetFullPath(Path.Combine(root,"Sources"))+Path.DirectorySeparatorChar;
@@ -44,7 +46,7 @@ public sealed partial class GeneratedAssemblyBuilder{
         await using(var file=new FileStream(manifest,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){
             await JsonSerializer.SerializeAsync(file,new Manifest(1,id,Path.GetRelativePath(root,assembly),hash,typeName,generated.SchemaFingerprint),cancellationToken:cancellationToken).ConfigureAwait(false);file.Flush(true);
         }
-        return new(id,assembly,hash,typeName,generated,cache){Catalog=catalog};
+        return new(id,assembly,hash,typeName,generated,cache){Catalog=catalog,AuthorSource=authorSource};
     }
     private async Task CompileProjectAsync(string root,string cache,string project,CancellationToken cancellationToken){
         var outputLog=Path.Combine(cache,"build.stdout.log");var errorLog=Path.Combine(cache,"build.stderr.log");
@@ -70,6 +72,7 @@ public sealed partial class GeneratedAssemblyBuilder{
 }
 
 public sealed record GeneratedAssemblyArtifact(string Id,string AssemblyPath,string Sha256,string TypeName,GeneratedDatabase Generated,string LogDirectory){
+    internal string? AuthorSource{get;init;}
     public DatabaseCatalog? Catalog{get;init;}
     public LoadedDatabaseGeneration Load(DatabaseContainerOptions options)=>new(this,options);
 }
@@ -89,7 +92,7 @@ public sealed class LoadedDatabaseGeneration:IDisposable{
             if(type.GetField("GeneratedSchemaFingerprint")?.GetRawConstantValue() as string!=artifact.Generated.SchemaFingerprint){throw new InvalidDataException("The generated schema fingerprint does not match.");}
             options=options with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
             this.database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
-            var initialize=type.GetMethod("EnsureTablesCreated",Type.EmptyTypes)??throw new InvalidDataException("The generated database has no table initializer.");initialize.Invoke(this.database,null);this.adapter=new(this.database,artifact.Generated.Tables,artifact.Catalog);
+            var initialize=type.GetMethod("EnsureTablesCreated",Type.EmptyTypes)??throw new InvalidDataException("The generated database has no table initializer.");initialize.Invoke(this.database,null);this.adapter=new(this.database,artifact.Generated.Tables,artifact.Catalog,artifact.AuthorSource);
         }catch(TargetInvocationException error)when(error.InnerException is not null){this.Dispose();global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
         catch{this.Dispose();throw;}
     }

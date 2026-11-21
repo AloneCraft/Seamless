@@ -696,7 +696,7 @@ public static partial class SystemCatalogEmulator{
                     foreach(var c in routine.ResultColumns){var type=ComparisonHost.ToSqlType(c.Type);AddColumn(RoutineId(i),new(c.Name,type.ClrType,type.Name,c.Type.IsNullable,false,c.Ordinal,type.Length,type.Precision,type.Scale,type.Collation,c.Type.SourceMaximumLength,c.Type.SourcePrecision,c.Type.SourceScale,sourceSqlTypeName:c.Type.SqlTypeName));}
                 }break;
             case "computed_columns":
-                columns=[Col("object_id",typeof(int),"int",0),Col("name",typeof(string),"nvarchar",1),Col("column_id",typeof(int),"int",2),Col("is_nullable",typeof(bool),"bit",3),Col("definition",typeof(string),"nvarchar",4),Col("is_persisted",typeof(bool),"bit",5)];for(var index=0;index<tables.Count;index++){foreach(var column in tables[index].Columns.Where(static column=>column.ComputedDefinition is not null)){rows.Add([TableId(index),column.Name,column.StableColumnId??column.Ordinal+1,column.IsNullable,column.ComputedDefinition,column.IsComputedPersisted]);}}break;
+                columns=[Col("object_id",typeof(int),"int",0),Col("name",typeof(string),"nvarchar",1),Col("column_id",typeof(int),"int",2),Col("is_nullable",typeof(bool),"bit",3),Col("definition",typeof(string),"nvarchar",4),Col("is_persisted",typeof(bool),"bit",5)];for(var index=0;index<tables.Count;index++){foreach(var column in tables[index].Columns.Where(static column=>column.IsComputed)){rows.Add([TableId(index),column.Name,column.StableColumnId??column.Ordinal+1,column.IsNullable,column.ComputedDefinition,column.IsComputedPersisted]);}}break;
             case "identity_columns":
                 columns=[Col("object_id",typeof(int),"int",0),Col("name",typeof(string),"nvarchar",1),Col("column_id",typeof(int),"int",2),Col("seed_value",typeof(object),"sql_variant",3),Col("increment_value",typeof(object),"sql_variant",4),Col("last_value",typeof(object),"sql_variant",5)];
                 for(var index=0;index<tables.Count;index++){foreach(var column in tables[index].Columns.Where(static column=>column.IsIdentity)){
@@ -739,7 +739,7 @@ public static partial class SystemCatalogEmulator{
                 if(max<0){length=-1;}else{var bytes=max;if(type.Name is "nvarchar" or "nchar"){bytes=checked(bytes*2);}length=checked((short)bytes);}
             }
             if(type.Name is "decimal" or "numeric"){length=(short)(precision<=9?5:precision<=19?9:precision<=28?13:17);}
-            rows.Add([objectId,c.Name,c.StableColumnId??c.Ordinal+1,type.Id,c.SourceMaximumLength??length,c.SourcePrecision??precision,c.SourceScale??scale,c.IsNullable,UserTypeId(type.Name,type.Id),c.Collation,false,c.IsIdentity,c.ComputedDefinition is not null]);
+            rows.Add([objectId,c.Name,c.StableColumnId??c.Ordinal+1,type.Id,c.SourceMaximumLength??length,c.SourcePrecision??precision,c.SourceScale??scale,c.IsNullable,UserTypeId(type.Name,type.Id),c.Collation,false,c.IsIdentity,c.IsComputed]);
         }
     }
     private static (string? Type,string? Description) RoutineType(DatabaseRoutineDefinition routine){

@@ -21,8 +21,10 @@ public sealed class ColumnMetadata{
     public decimal IdentityIncrement{get;internal set;}=1;
     public bool IsComputedPersisted{get;internal set;}
     public string? ComputedDefinition{get;internal set;}
+    internal bool IsAuthorFormula{get;set;}
+    internal bool IsComputed=>this.IsAuthorFormula||this.ComputedDefinition is not null;
     public bool IsRowVersion=>this.SqlTypeName is "timestamp" or "rowversion";
-    public bool HasInsertDefault=>this.DefaultDefinition is not null||this.IsIdentity||this.IsRowVersion||this.ComputedDefinition is not null;
+    public bool HasInsertDefault=>this.DefaultDefinition is not null||this.IsIdentity||this.IsRowVersion||this.IsComputed;
     public int? MaximumLength{get;}
     public byte? Precision{get;}
     public byte? Scale{get;}

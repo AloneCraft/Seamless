@@ -62,7 +62,8 @@ public static partial class Program{
         }
         using var gateway=new GatewayServer(host.Databases,configuration.Endpoints,httpAuthorization);
         gateway.Start();
-        await using var authorizationServer=protection?.CreateManagementServer(httpCertificate??nativeCertificate??tdsCertificate);authorizationServer?.Start();
+        await using var authorizationServer=protection?.CreateManagementServer(httpCertificate??nativeCertificate??tdsCertificate,
+            sqlAuthorization is null?null:new Seamless.Management.Server.GatewayManagementCatalog(host.Transactions,sqlAuthorization,configuration.StorageDirectory));authorizationServer?.Start();
         var nativeAddress=configuration.Endpoints.NativeEnabled?gateway.Native.ListenAddress:null;
         if(ready is not null){
             using var process=global::System.Diagnostics.Process.GetCurrentProcess();

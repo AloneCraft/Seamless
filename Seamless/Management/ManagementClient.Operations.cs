@@ -3,6 +3,8 @@ using System.Text.Json;
 namespace Seamless.Management;
 
 public sealed partial class ManagementClient{
+    public Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>
+        this.CallAsync<GatewaySchemaDraft>("gatewaySchemaDraft","",request,cancellationToken);
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<CatalogPage<CatalogSchema>>("catalogSchemas","",request,cancellationToken);
     public Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<CatalogObjectDetails>("catalogPublishedDetails","",request,cancellationToken);
     public Task<QueryTracePage> QueryTraceAsync(QueryTraceQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<QueryTracePage>("queryTrace","system",query,cancellationToken);

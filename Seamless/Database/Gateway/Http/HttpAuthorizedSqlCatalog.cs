@@ -73,6 +73,13 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         if(!authorization.CanAccessTable(operation,database,adapter,table,SecurityPermission.Read,delegated)){throw Denied();}
     }
 
+    internal void DemandProcedureTable(string database,InProcessDatabaseAdapter adapter,string path,bool write){
+        this.DemandDatabase(database);
+        var table=adapter.ProcedureTable(path);
+        this.DemandTable(database,adapter,table);
+        if(write&&!authorization.CanAccessTable(operation,database,adapter,table,SecurityPermission.Insert|SecurityPermission.Update|SecurityPermission.Delete)){throw Denied();}
+    }
+
     internal void DemandMutation(string database,IDatabaseAdapter adapter,TableMetadata table,SqlCommandKind kind){
         this.DemandDatabase(database);
         if(table.SchemaName.Equals("sys",StringComparison.OrdinalIgnoreCase)||table.TableName.StartsWith('#')){throw Denied();}
@@ -83,6 +90,14 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
             _=>throw Denied()
         };
         if(!authorization.CanAccessTable(operation,database,adapter,table,permission)){throw Denied();}
+    }
+
+    internal void DemandIdentityInsert(string database,IDatabaseAdapter adapter,TableMetadata table){
+        this.DemandDatabase(database);
+        if(table.SchemaName.Equals("sys",StringComparison.OrdinalIgnoreCase)||table.TableName.StartsWith('#')
+            ||!authorization.CanAccessTable(operation,database,adapter,table,SecurityPermission.Edit|SecurityPermission.Apply)){
+            throw Denied();
+        }
     }
 
     private void DemandView(IDatabaseAdapter adapter,SqlObjectName name){

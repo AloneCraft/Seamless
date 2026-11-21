@@ -84,7 +84,8 @@ public sealed class LocalBrowserSessions:IManagerBrowserSessions{
 
     public void RevokeAll(){lock(this.gate){this.launches.Clear();this.sessions.Clear();}}
     public void Dispose(){lock(this.gate){this.disposed=true;this.launches.Clear();this.sessions.Clear();}}
-    private UserInfo Owner(){var account=this.owner.Account();return new(account.Name,account.Grants,false);}
+    internal bool PublishedCatalogOnly{get;init;}
+    private UserInfo Owner(){var account=this.owner.Account();return new(account.Name,this.PublishedCatalogOnly?[new("*",ManagementPermission.View)]:account.Grants,false);}
     private static ManagementException Denied()=>new("Authentication","ブラウザーセッションが無効か期限切れです。所有者の画面から開き直してください。");
     private static string? Key(string? credential){
         if(credential is null||credential.Length!=64){return null;}

@@ -5,6 +5,8 @@ using Microsoft.JSInterop;
 namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
+    private bool Gateway公開カタログか;
+    private Task? 公開カタログ監視;
     [Parameter]public UserInfo? 利用者{get;set;}
     [Parameter]public string 接続方式{get;set;}="ローカルIPC";
     [Parameter]public string? ログアウト先{get;set;}
@@ -129,7 +131,7 @@ public partial class 管理ワークスペース{
             new("スキーマ削除","削除",対象=>対象.種類=="スキーマ",対象=>this.作成できるか(対象),対象=>this.スキーマ削除をメニューから実行Async(対象),["delete","remove","schema"],アイコン:"削除"),
             new("対象削除","削除",対象=>対象.種類 is "表" or "問い合わせ",対象=>this.作成できるか(対象),対象=>this.ツリー操作をメニューから実行Async(対象,(操作,項目)=>操作.削除(項目)),["delete","remove"],アイコン:"削除"),
         }.Select(操作=>操作 with{表示するか=対象=>操作.表示するか(対象)&&this.公開メニュー操作か(対象,操作.ID)&&this.ツリーメニュー操作か(対象,操作.ID)}));
-        await this.処理Async(async()=>{var 情報=await this.管理操作.InfoAsync(this.寿命.Token);this.表示状態インスタンスID=情報.InstanceId;this.資源計測対応か=情報.Capabilities.Contains("ResourceHeatV1",StringComparer.Ordinal);this.ロール対応か=情報.Capabilities.Contains("DatabaseAuthorizationV1",StringComparer.Ordinal);this.設定対応か=情報.Capabilities.Contains("ServerSettingsV1",StringComparer.Ordinal);this.利用者管理対応か=情報.Capabilities.Contains("UserProfilesV1",StringComparer.Ordinal);this.監査対応か=情報.Capabilities.Contains("AuditSearchV1",StringComparer.Ordinal);this.DB確認時ビルド対応か=情報.Capabilities.Contains("DatabaseSdkConfirmationV1",StringComparer.Ordinal);this.DB一括適用対応か=情報.Capabilities.Contains("DatabaseDraftV1",StringComparer.Ordinal);this.ソース構成できるか=情報.Capabilities.Contains("OwnerSourceConfigurationsV1",StringComparer.Ordinal);this.ソース競合できるか=情報.Capabilities.Contains("OwnerSourceConflictsV1",StringComparer.Ordinal);this.ソース操作できるか=情報.Capabilities.Contains("OwnerSourceProjectsV1",StringComparer.Ordinal);this.外部取り込みできるか=情報.Capabilities.Contains("OwnerExternalTransferV1",StringComparer.Ordinal)&&this.管理操作 is IManagementTransferOperations;this.ソース参照できるか=情報.Capabilities.Contains("OwnerSourceDirectoryV1",StringComparer.Ordinal);this.ソース下書きできるか=情報.Capabilities.Contains("OwnerSourceDraftsV1",StringComparer.Ordinal);this.ソース成果物できるか=情報.Capabilities.Contains("OwnerSourceBuildsV1",StringComparer.Ordinal);this.ソースSDKビルドできるか=情報.Capabilities.Contains("OwnerSourceSdkBuildV1",StringComparer.Ordinal);this.ソース成果物取込できるか=情報.Capabilities.Contains("OwnerSourceBuildImportsV1",StringComparer.Ordinal)&&情報.Capabilities.Contains("OwnerSourceBuildPublicationV1",StringComparer.Ordinal);await this.更新Async();var 最初=this.DB一覧.FirstOrDefault(DB=>!DB.IsSystem);if(最初 is not null){await this.DBを開くAsync(最初.Id);}});
+        await this.処理Async(async()=>{var 情報=await this.管理操作.InfoAsync(this.寿命.Token);this.表示状態インスタンスID=情報.InstanceId;this.Gateway下書き対応か=情報.Capabilities.Contains("GatewaySchemaDraftV1",StringComparer.Ordinal);this.Gateway公開カタログか=情報.Capabilities.Contains("PublishedDatabaseCatalogV1",StringComparer.Ordinal);this.資源計測対応か=情報.Capabilities.Contains("ResourceHeatV1",StringComparer.Ordinal);this.ロール対応か=情報.Capabilities.Contains("DatabaseAuthorizationV1",StringComparer.Ordinal);this.設定対応か=情報.Capabilities.Contains("ServerSettingsV1",StringComparer.Ordinal);this.利用者管理対応か=情報.Capabilities.Contains("UserProfilesV1",StringComparer.Ordinal);this.監査対応か=情報.Capabilities.Contains("AuditSearchV1",StringComparer.Ordinal);this.DB確認時ビルド対応か=情報.Capabilities.Contains("DatabaseSdkConfirmationV1",StringComparer.Ordinal);this.DB一括適用対応か=情報.Capabilities.Contains("DatabaseDraftV1",StringComparer.Ordinal);this.ソース構成できるか=情報.Capabilities.Contains("OwnerSourceConfigurationsV1",StringComparer.Ordinal);this.ソース競合できるか=情報.Capabilities.Contains("OwnerSourceConflictsV1",StringComparer.Ordinal);this.ソース操作できるか=情報.Capabilities.Contains("OwnerSourceProjectsV1",StringComparer.Ordinal);this.外部取り込みできるか=情報.Capabilities.Contains("OwnerExternalTransferV1",StringComparer.Ordinal)&&this.管理操作 is IManagementTransferOperations;this.ソース参照できるか=情報.Capabilities.Contains("OwnerSourceDirectoryV1",StringComparer.Ordinal);this.ソース下書きできるか=情報.Capabilities.Contains("OwnerSourceDraftsV1",StringComparer.Ordinal);this.ソース成果物できるか=情報.Capabilities.Contains("OwnerSourceBuildsV1",StringComparer.Ordinal);this.ソースSDKビルドできるか=情報.Capabilities.Contains("OwnerSourceSdkBuildV1",StringComparer.Ordinal);this.ソース成果物取込できるか=情報.Capabilities.Contains("OwnerSourceBuildImportsV1",StringComparer.Ordinal)&&情報.Capabilities.Contains("OwnerSourceBuildPublicationV1",StringComparer.Ordinal);await this.更新Async();var 最初=this.DB一覧.FirstOrDefault(DB=>!DB.IsSystem);if(最初 is not null){await this.DBを開くAsync(最初.Id);}});
         this.表示状態情報読込済みか=true;
     }
     protected override async Task OnAfterRenderAsync(bool firstRender){
@@ -148,6 +150,7 @@ public partial class 管理ワークスペース{
             if(this.保存先フォーカス待ちか&&this.操作受付中か){this.保存先フォーカス待ちか=false;await this.新保存先入力.FocusAsync();}
             await this.システム追加を反映Async();
             await this.ブラウザー表示状態を反映Async();
+            if(this.Gateway公開カタログか&&this.表示状態情報読込済みか){this.公開カタログ監視??=this.公開カタログ監視Async(this.寿命.Token);}
             if(!this.操作受付中か&&this.表示状態情報読込済みか&&!this.表示状態復元中か&&!this.破棄済みか){this.操作受付中か=true;await this.InvokeAsync(this.StateHasChanged);}
         }catch(JSDisconnectedException){}
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
@@ -404,7 +407,7 @@ public partial class 管理ワークスペース{
         if(this.破棄済みか){return;}
         this.破棄済みか=true;
         try{this.寿命.Cancel();try{await スクリプト参照.解放Async(this.オブジェクト順操作,this.オブジェクト順モジュール);}finally{try{await スクリプト参照.解放Async(this.サイドバー操作,this.サイドバーモジュール);}finally{try{await スクリプト参照.解放Async(this.表示状態操作,this.表示状態モジュール);}finally{await スクリプト参照.解放Async(this.相互操作,this.モジュール);}}}}
-        finally{this.参照?.Dispose();this.寿命.Dispose();}
+        finally{try{if(this.公開カタログ監視 is{} 監視){await 監視;}}finally{this.参照?.Dispose();this.寿命.Dispose();}}
     }
     private sealed record 管理対象(string 種類,string ID,string? 表=null,string スキーマ="",string? 追加種類=null){public string? 文書ID{get;init;}}
     private sealed class 列入力{public string 名前{get;set;}="Column";public string 型{get;set;}="int";public bool 主キーか{get;set;}public string? 元の名前{get;set;}public string? 式{get;set;}}

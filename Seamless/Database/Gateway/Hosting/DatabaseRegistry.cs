@@ -118,8 +118,8 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         if(!this.databases.TryGetValue(name.Database,out var registration)){return null;}
         registration=this.GatewayTransactions?.ResolveGeneration(registration)??registration;
         using var read=ReadSqlDatabase(registration.Adapter);
-        if(FindRegisteredRoutine(registration,name) is not{Catalog:{} catalog,Definition:not null,Native:null,GeneratedMethod:null} routine
-            ||catalog.Kind!=kind||catalog.HasMutation&&kind!=RoutineKind.StoredProcedure){return null;}
+        if(FindRegisteredRoutine(registration,name) is not{Catalog:{} catalog,Native:null,GeneratedMethod:null} routine
+            ||routine.Definition is null&&routine.Author is null||catalog.Kind!=kind||catalog.HasMutation&&kind!=RoutineKind.StoredProcedure){return null;}
         var resolved=new SqlObjectName(registration.Name,routine.Schema,routine.Name);demand(registration.Adapter,resolved);
         return(resolved,routine);
     }
@@ -294,4 +294,6 @@ public sealed record DatabaseRegistration(string Name,IDatabaseAdapter Adapter,b
     public string SchemaFingerprint{get=>DatabaseRegistry.EffectiveSchemaFingerprint(this.Adapter,this.originalFingerprint);init=>this.originalFingerprint=value;}
 }
 public sealed record DatabaseViewDefinition(string Schema,string Name,string Definition,IReadOnlyList<SqlColumn> Columns,IReadOnlyList<ColumnCatalog>? SourceColumns=null){public string? OwnerName{get;init;}}
-public sealed record DatabaseRoutineDefinition(string Schema,string Name,string? Definition,RoutineCatalog? Catalog=null,GeneratedRoutineBinding? GeneratedMethod=null,SqlNativeRoutine? Native=null);
+public sealed record DatabaseRoutineDefinition(string Schema,string Name,string? Definition,RoutineCatalog? Catalog=null,GeneratedRoutineBinding? GeneratedMethod=null,SqlNativeRoutine? Native=null){
+    internal AuthorProcedure? Author{get;init;}
+}

@@ -81,3 +81,17 @@ GUI編集の未対応を成功へ数えない。表構造ダイアログは開�
 段階2ではJDBCの標準CRUDだけで完了とせず、DataGrip側のDBMS／方言・SQL生成拡張と、言語を明示したSQLフロントエンドを扱う。任意SQLの正規表現置換やSQL Serverプロファイルの偽装で回避しない。
 
 最終検証の成果物: `D:/CodexTemp/datagrip-stage1-20261102-02/`。8件のCLI回帰・正常停止・再初期化拒否の証跡: `F:/CodexTemp/datagrip-stage1-20261102-04/`。GUI調査と修正前のタイムアウト: `F:/CodexTemp/datagrip-stage1-20261102-03/`。編集前の有効なオフラインバックアップは `D:/CodexTemp/datagrip-stage1-20261102-01/backup-before-gui-offline-02/`、ハッシュ台帳は `F:/CodexTemp/datagrip-stage1-20261102-02/gui-backup-manifest.json`。DataGrip接続は `D:/CodexTemp/datagrip-stage1-20261102-01/run-01/ready.json` に対応する。
+## DataGrip から SQL Server 互換接続で手続きを表示する
+
+DataGrip の SQL Server データソースで `Introspect using JDBC metadata` を有効にする。SeamlessDB 用のカスタム JDBC ドライバーには、Microsoft SQL Server JDBC の JAR と `SeamlessSqlServerDriver` をビルドした JAR の両方を設定し、ドライバークラスに `dev.seamless.jdbc.SeamlessSqlServerDriver` を指定する。接続 URL、認証、TLS、SQL 実行は既存の Microsoft JDBC 接続を使う。
+
+```powershell
+New-Item -ItemType Directory -Path $classes -Force | Out-Null
+javac -encoding UTF-8 --release 21 -d $classes tools/Seamless.DataGrip/jdbc/src/dev/seamless/jdbc/SeamlessSqlServerDriver.java
+if($LASTEXITCODE -ne 0){throw 'JDBC compilation failed'}
+jar --create --file $jar -C $classes .
+```
+
+`$classes` と `$jar` には検証用の出力ディレクトリと JAR のパスを指定する。DataGrip 2026.3 と Microsoft JDBC 13.6.0.jre11 で確認した。
+
+Microsoft JDBC が返す SQL Server の番号付きルーチンを `;1` の手続きと `;0` の関数に分ける。DataGrip の JDBC イントロスペクターは `PROCEDURE_TYPE=2` を関数として描画するため、SeamlessDB の手続き一覧に限り、番号で特定した手続きを DataGrip の手続き区分へ写す。結果セット、`OUTPUT` 引数、終了コードは通常の SQL 実行から受け取れる。このドライバーは DataGrip のカタログ表示用に使用する。

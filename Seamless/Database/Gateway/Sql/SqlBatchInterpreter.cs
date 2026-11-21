@@ -244,6 +244,30 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
     // レジストリを読む拡張ストアドは、本物で値が無いときと同じく OUTPUT の変数を NULL にする。
     // それ以外の手続きで OUTPUT を使うものはまだ扱えない。OUTPUT が無ければ共通エンジンへ任せる。
     private bool TryExecuteProcedure(ExecuteStatement execute){
+        if(execute.ExecuteSpecification.ExecutableEntity is ExecutableStringList strings){
+            if(execute.Options.Count!=0||execute.ExecuteSpecification is not {Variable:null,LinkedServer:null,ExecuteContext:null}||strings.Parameters.Count!=0){
+                throw new SqlQueryException("Unsupported dynamic EXEC options.",40515);
+            }
+            var parts=new List<string>();
+            foreach(var expression in strings.Strings){
+                object? part=expression switch{
+                    StringLiteral literal=>literal.Value,
+                    VariableReference variable=>this.Single("SELECT "+variable.Name),
+                    _=>throw new SqlQueryException("Dynamic EXEC requires a character string.",214),
+                };
+                if(part is null or DBNull){return true;}
+                if(part is not string text){throw new SqlQueryException("Dynamic EXEC requires a character string.",214);}
+                parts.Add(text);
+            }
+            if(session.DynamicSqlDepth>=32){throw new SqlQueryException("Maximum SQL nesting level exceeded.",217);}
+            session.DynamicSqlDepth++;
+            try{
+                foreach(var result in engine.ExecuteModuleBatch(string.Concat(parts),session)){
+                    this.results.Add(new QueryResult(result.Columns,result.Rows.ToList(),result.RowsAffected));
+                }
+            }finally{session.DynamicSqlDepth--;}
+            return true;
+        }
         if(execute.ExecuteSpecification.ExecutableEntity is not ExecutableProcedureReference procedure||procedure.ProcedureReference?.ProcedureReference is null){return false;}
         var name=procedure.ProcedureReference.ProcedureReference.Name.BaseIdentifier.Value;
         var outputs=procedure.Parameters.Where(static p=>p.IsOutput).ToArray();
@@ -353,6 +377,7 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
         public override void Visit(InsertStatement node){if(node.InsertSpecification.Target is NamedTableReference target&&IsTemporary(target.SchemaObject)){this.Found=true;}}
         public override void Visit(SelectStatement node){if(node.Into is not null&&IsTemporary(node.Into)){this.Found=true;}}
         public override void Visit(ExecuteParameter node){if(node.IsOutput){this.Found=true;}}
+        public override void Visit(ExecutableStringList node){this.Found=true;}
         public override void Visit(IIfCall node){this.Found=true;}
         public override void Visit(FunctionCall node){if(node.CallTarget is null&&node.FunctionName.Value.StartsWith("ERROR_",StringComparison.OrdinalIgnoreCase)){this.Found=true;}}
     }

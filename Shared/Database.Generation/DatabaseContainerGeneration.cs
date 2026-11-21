@@ -187,6 +187,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                     else{kind="Property";result=property.Type;}
                 }
                 else if(member is IMethodSymbol{MethodKind:MethodKind.Ordinary,IsGenericMethod:false,ReturnsVoid:false} method){
+                    if(method.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ProcedureAttribute")){continue;}
                     parameters=[..method.Parameters];
                     if(TryGetRecordType(method.ReturnType,"ISet",out var functionRecord)){kind="TableFunction";result=functionRecord;}
                     else{kind="ScalarFunction";result=method.ReturnType;}
@@ -693,10 +694,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         // 入口の形(IReader・Reader・TypedTransaction)には、表の無いスキーマも入れる(ビュー・関数の受け手になるため)。
         var readerItems=tables.Concat(schemaMarkers).ToArray();
         AppendReaders(builder,indent,className,readerItems);
+        AppendTransactionInterfaces(builder,indent,readerItems,"");
+        AppendProcedureReceiver(builder,indent,className,readerItems);
         builder.AppendLine("#if DEBUG");
         builder.AppendLine($"{indent}    [global::System.Diagnostics.DebuggerDisplayAttribute(\"Id={{Id}}\")]");
         builder.AppendLine("#endif");
-        builder.AppendLine($"{indent}    public sealed class TypedTransaction:IReader,global::System.IAsyncDisposable,global::System.IDisposable{{");
+        builder.AppendLine($"{indent}    public sealed class TypedTransaction:ITransaction,global::System.IAsyncDisposable,global::System.IDisposable{{");
         builder.AppendLine($"{indent}        // [所有権] owner/scopeを同じ取引の全表ビューで共有。表ごとに独立COMMITや別snapshotを作らない。");
         builder.AppendLine($"{indent}        private readonly {className} owner;");
         builder.AppendLine($"{indent}        private readonly global::Seamless.Transactions.TransactionScope scope;");
@@ -704,6 +707,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         builder.AppendLine($"{indent}        // [入口/ルート] スキーマの中からもこの取引そのものへ戻る。具体的な型で返し、書ける表と FLinq の取引用の経路を保つ。");
         builder.AppendLine($"{indent}        public TypedTransaction {RootAccessName}=>this;");
         builder.AppendLine($"{indent}        IReader IReader.{RootAccessName}=>this;");
+        builder.AppendLine($"{indent}        ITransaction ITransaction.{RootAccessName}=>this;");
         builder.AppendLine($"{indent}        // [区分] 開始時に確定したreadonly区分。読取操作だけを行った通常取引をreadonlyへ昇格/変更しない。");
         builder.AppendLine($"{indent}        public bool IsReadOnly=>this.scope.IsReadOnly;");
         builder.AppendLine($"{indent}        public global::System.Guid Id=>this.scope.Id;");
@@ -808,6 +812,83 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             builder.AppendLine($"{indent}}}");
         }
     }
+    private static string TransactionInterface(string prefix)=>prefix.Length==0?"ITransaction":"I"+string.Concat(prefix.TrimEnd('.').Split('.'))+"Transaction";
+    private static void AppendProcedureReceiver(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables){
+        const string scope="global::Seamless.Transactions.TransactionScope?";
+        const string demand="global::System.Action<string,bool>";
+        builder.AppendLine($"{indent}    private object __OpenProcedureReceiver(global::System.Type receiver,{scope} scope,{demand} demand)=>new __ProcedureScope(this,scope,demand).Open(receiver);");
+        builder.AppendLine($"{indent}    private sealed class __ProcedureRows<T>(global::System.Collections.Generic.IEnumerable<T> rows):global::Seamless.Collections.ISet<T>{{");
+        builder.AppendLine($"{indent}        public int Count=>global::System.Linq.Enumerable.Count(rows);");
+        builder.AppendLine($"{indent}        public bool Contains(T row)=>global::System.Linq.Enumerable.Contains(rows,row);");
+        builder.AppendLine($"{indent}        public global::System.Collections.Generic.IEnumerator<T> GetEnumerator()=>rows.GetEnumerator();");
+        builder.AppendLine($"{indent}        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();");
+        builder.AppendLine($"{indent}    }}");
+        var entries=new List<(string Prefix,string Type)>();
+        Emit(tables,"","__ProcedureScope",indent+"    ");
+        void Emit(ObjectDeclaration[] items,string prefix,string type,string level){
+            var root=prefix.Length==0;
+            var parameters=root?$"{className} owner,{scope} scope,{demand} demand":"__ProcedureScope root";
+            if(!root){entries.Add((prefix,type));}
+            builder.AppendLine($"{level}private sealed class {type}({parameters}):{TransactionInterface(prefix)}{{");
+            var parent=root?"this":"root";
+            if(root){
+                builder.AppendLine($"{level}    internal readonly {className} Owner=owner;");
+                builder.AppendLine($"{level}    internal readonly {scope} Scope=scope;");
+                builder.AppendLine($"{level}    internal readonly {demand} Demand=demand;");
+            }
+            builder.AppendLine($"{level}    IReader {ReaderInterface(prefix)}.{RootAccessName}=>{parent};");
+            builder.AppendLine($"{level}    ITransaction {TransactionInterface(prefix)}.{RootAccessName}=>{parent};");
+            foreach(var table in items.Where(t=>t.Kind!=SchemaMarkerKind&&!t.Name.Substring(prefix.Length).Contains('.'))){
+                var name=Identifier(table.Name.Substring(prefix.Length));
+                var key=table.KeyTypeName??table.RecordTypeName;
+                var source=$"{parent}.Owner.{MemberAccess(table.Name)}";
+                var transaction=$"{parent}.Owner.GetTransactionCollection({parent}.Scope!,{source})";
+                var access=$"{parent}.Demand({Literal(table.Name)},";
+                if(table.ImportKind=="MaterializedView"){
+                    builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);return {transaction};}}}}");
+                }else{
+                    var tableType=$"global::Seamless.Database.Table<{key},{table.RecordTypeName}>";
+                    builder.AppendLine($"{level}    private {tableType} {name}Table=>{parent}.Scope is null?{source}:{transaction};");
+                    builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);return new __ProcedureRows<{table.RecordTypeName}>(this.{name}Table);}}}}");
+                    builder.AppendLine($"{level}    {tableType} {TransactionInterface(prefix)}.{name}{{get{{{access}true);return this.{name}Table;}}set{{{access}true);this.{name}Table.Assign(value);}}}}");
+                }
+            }
+            var groups=items.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
+            foreach(var group in groups){
+                var name=Identifier(group.Key);
+                var child=prefix+group.Key+".";
+                var childType="__ProcedureSchema"+entries.Count;
+                builder.AppendLine($"{level}    {ReaderInterface(child)} {ReaderInterface(prefix)}.{name}=>new {childType}({parent});");
+                builder.AppendLine($"{level}    {TransactionInterface(child)} {TransactionInterface(prefix)}.{name}=>new {childType}({parent});");
+                Emit(group.ToArray(),child,childType,level+"    ");
+            }
+            if(root){
+                builder.AppendLine($"{level}    internal object Open(global::System.Type receiver){{");
+                builder.AppendLine($"{level}        if(receiver==typeof(IReader)||receiver==typeof(ITransaction))return this;");
+                foreach(var entry in entries){
+                    builder.AppendLine($"{level}        if(receiver==typeof({ReaderInterface(entry.Prefix)})||receiver==typeof({TransactionInterface(entry.Prefix)}))return ((ITransaction)this).{MemberAccess(entry.Prefix.TrimEnd('.'))};");
+                }
+                builder.AppendLine($"{level}        throw new global::System.InvalidOperationException(\"Unknown procedure receiver.\");");
+                builder.AppendLine($"{level}    }}");
+            }
+            builder.AppendLine($"{level}}}");
+        }
+    }
+    private static void AppendTransactionInterfaces(StringBuilder builder,string indent,ObjectDeclaration[] tables,string prefix){
+        builder.AppendLine($"{indent}    public interface {TransactionInterface(prefix)}:{ReaderInterface(prefix)}{{");
+        builder.AppendLine($"{indent}        new ITransaction {RootAccessName}{{get;}}");
+        foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&t.ImportKind!="MaterializedView"&&!t.Name.Substring(prefix.Length).Contains('.'))){
+            var name=Identifier(table.Name.Substring(prefix.Length));
+            var key=table.KeyTypeName??table.RecordTypeName;
+            builder.AppendLine($"{indent}        new global::Seamless.Database.Table<{key},{table.RecordTypeName}> {name}{{get;set;}}");
+        }
+        var groups=tables.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
+        foreach(var group in groups){
+            builder.AppendLine($"{indent}        new {TransactionInterface(prefix+group.Key+".")} {Identifier(group.Key)}{{get;}}");
+        }
+        builder.AppendLine($"{indent}    }}");
+        foreach(var group in groups){AppendTransactionInterfaces(builder,indent,group.ToArray(),prefix+group.Key+".");}
+    }
     // root: AppendReaderProperties と同じ。ここではルートの入口は TypedTransaction。
     private static void AppendTransactionProperties(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string prefix,ref int number,string root){
         foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&!t.Name.Substring(prefix.Length).Contains('.'))){
@@ -830,12 +911,14 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var schemaPrefix=prefix+group.Key+".";
             builder.AppendLine($"{indent}public {type} {Identifier(group.Key)}=>new(this.owner,this.scope,{root});");
             builder.AppendLine($"{indent}{ReaderInterface(schemaPrefix)} {ReaderInterface(prefix)}.{Identifier(group.Key)}=>this.{Identifier(group.Key)};");
-            builder.AppendLine($"{indent}public sealed class {type}:{ReaderInterface(schemaPrefix)}{{");
+            builder.AppendLine($"{indent}{TransactionInterface(schemaPrefix)} {TransactionInterface(prefix)}.{Identifier(group.Key)}=>this.{Identifier(group.Key)};");
+            builder.AppendLine($"{indent}public sealed class {type}:{TransactionInterface(schemaPrefix)}{{");
             builder.AppendLine($"{indent}    private readonly {className} owner;");builder.AppendLine($"{indent}    private readonly global::Seamless.Transactions.TransactionScope scope;");
             builder.AppendLine($"{indent}    private readonly TypedTransaction root;");
             builder.AppendLine($"{indent}    internal {type}({className} owner,global::Seamless.Transactions.TransactionScope scope,TypedTransaction root){{this.owner=owner;this.scope=scope;this.root=root;}}");
             builder.AppendLine($"{indent}    public TypedTransaction {RootAccessName}=>this.root;");
             builder.AppendLine($"{indent}    {ReaderInterface("")} {ReaderInterface(schemaPrefix)}.{RootAccessName}=>this.root;");
+            builder.AppendLine($"{indent}    ITransaction {TransactionInterface(schemaPrefix)}.{RootAccessName}=>this.root;");
             AppendTransactionProperties(builder,indent+"    ",className,group.ToArray(),schemaPrefix,ref number,"this.root");
             builder.AppendLine($"{indent}}}");
         }

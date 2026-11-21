@@ -12,10 +12,7 @@ internal sealed partial class NativeRuntime{
     private const int MaximumRowBatch=1000;
 
     internal async Task<TableRows> ReadRowsAsync(TableRowsRequest request,string admittedId,CancellationToken cancellation,Action? authorize=null){
-        if(request.Limit is <1 or >MaximumRowBatch||string.IsNullOrWhiteSpace(request.Table)||
-            request.Cursor is{} cursor&&(request.Key is not null||request.ExpectedVersion is null||cursor.Offset<1||cursor.PrefixHash is not{Length:64}||!cursor.PrefixHash.All(Uri.IsHexDigit))){
-            throw new ManagementException("InvalidRequest","表と1〜1000行の表示上限を指定してください。");
-        }
+        ValidateReadRows(request);
         var gate=this.Gate("db:"+admittedId);
         await gate.WaitAsync(cancellation).ConfigureAwait(false);
         try{
@@ -29,11 +26,20 @@ internal sealed partial class NativeRuntime{
                 var readSet=RowHandler<Func<object,TableRowsRequest,long,CancellationToken,TableRows>>(direct,DirectSetHandler(direct,nameof(ReadDirectSetRows),nameof(ReadDirectSetRowsKeyless)));
                 var rows=readSet(direct.GetTable(database),request,version.Version,cancellation);authorize?.Invoke();return rows;
             }
-            var declaration=FindRowTable(tables,request.Table);
-            var read=RowHandler<Func<object,TableRowsRequest,long,CancellationToken,TableRows>>(declaration,nameof(ReadTypedRows));
             using var snapshot=database.BeginReadSession(cancellation);
-            var result=read(declaration.GetTable(database),request,version.Version,cancellation);authorize?.Invoke();return result;
+            var result=ReadPublishedTable(database,tables,request,version.Version,cancellation);authorize?.Invoke();return result;
         }finally{gate.Release();}
+    }
+    internal static void ValidateReadRows(TableRowsRequest request){
+        if(request.Limit is <1 or >MaximumRowBatch||string.IsNullOrWhiteSpace(request.Table)||
+            request.Cursor is{} cursor&&(request.Key is not null||request.ExpectedVersion is null||cursor.Offset<1||cursor.PrefixHash is not{Length:64}||!cursor.PrefixHash.All(Uri.IsHexDigit))){
+            throw new ManagementException("InvalidRequest","表と1〜1000行の表示上限を指定してください。");
+        }
+    }
+    internal static TableRows ReadPublishedTable(DatabaseContainer database,DatabaseTableDeclaration[] tables,TableRowsRequest request,long version,CancellationToken cancellation){
+        var declaration=FindRowTable(tables,request.Table);
+        var read=RowHandler<Func<object,TableRowsRequest,long,CancellationToken,TableRows>>(declaration,nameof(ReadTypedRows));
+        return read(declaration.GetTable(database),request,version,cancellation);
     }
 
     internal async Task<TableRowCommit> CommitRowsAsync(TableRowBatch request,string admittedId,UserAccount user,CancellationToken cancellation){

@@ -2,6 +2,8 @@ namespace Seamless.Management.Server;
 
 /// <summary>画面の回線が残っていても、新しい管理操作の受付時にセッションを検査する。</summary>
 public sealed partial class BrowserManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations{
+    public Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.GatewaySchemaDraftAsync(request,cancellationToken));
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>
         this.operations is IManagedDatabaseSourceOperations{CanOpenManagedDatabaseSource:true};
     Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>

@@ -25,9 +25,10 @@ public sealed partial class LogicalTransaction:IDisposable{
     public void Dispose(){if(!this.Closed&&this.Manager is not null){this.Manager.Rollback(this.Session!);}}
 }
 
-internal sealed class GatewayParticipant(InProcessDatabaseAdapter adapter,IDisposable readLease){
+internal sealed class GatewayParticipant(InProcessDatabaseAdapter adapter,IDisposable admissionLease){
+    internal bool InitialWriteLock{get;init;}
     internal InProcessDatabaseAdapter Adapter{get;set;}=adapter;
-    internal IDisposable ReadLease{get;}=readLease;
+    internal IDisposable AdmissionLease{get;}=admissionLease;
     internal IDisposable? WriteLease{get;set;}
     internal IGatewayDatabaseTransaction? Transaction{get;set;}
     internal IDisposable? SchemaLease{get;set;}

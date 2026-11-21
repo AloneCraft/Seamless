@@ -36,6 +36,7 @@ internal static class NativeCatalog{
             .OfType<INamedTypeSymbol>().SelectMany(type=>type.GetTypeMembers().Where(member=>member.IsExtension)).ToArray()??[];
         foreach(var type in container.Assembly.GetTypes().Where(type=>type.IsAbstract&&type.IsSealed&&!type.IsNested).OrderBy(type=>type.FullName,StringComparer.Ordinal)){
             foreach(var method in type.GetMethods(BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly).OrderBy(method=>method.Name,StringComparer.Ordinal)){
+                if(method.IsDefined(typeof(ProcedureAttribute),false)){continue;}
                 var parameters=method.GetParameters();
                 if(method.ContainsGenericParameters||method.ReturnType==typeof(void)||parameters.Length==0||!interfaces.TryGetValue(parameters[0].ParameterType,out var prefix)){continue;}
                 // 拡張プロパティの getter の実装は get_名前 という静的メソッドになる(特別な名前の印は付かない)。

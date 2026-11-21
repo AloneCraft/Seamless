@@ -13,6 +13,7 @@ public sealed class SessionContext:IDisposable{
         public void Dispose(){if(!this.disposed){session.CurrentIdentityScope=previous;this.disposed=true;}}
     }
     internal int ConstraintStatementDepth{get;set;}
+    internal int DynamicSqlDepth{get;set;}
     private IDisposable? retainedResults;
     private IDisposable? currentTransaction;
     private ExecutionContext? transactionContext;

@@ -24,11 +24,23 @@ public sealed partial class GatewayGenerationStore{
     public async Task<GatewayGenerationCandidate> BuildAsync(GatewaySchemaCatalog schema,GatewayDatabaseProfile profile,GatewayTransactionOwner owner,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(schema);schema.Validate();if(profile.WalId==Guid.Empty||profile.DatabaseId<=0||owner.TransactionId==Guid.Empty){throw new ArgumentException("A WAL, database and owner identity are required.");}
         var encoded=JsonSerializer.SerializeToUtf8Bytes(schema,json);using var memory=this.budget.ReserveMemory(checked(encoded.LongLength*4));var owned=JsonSerializer.Deserialize<GatewaySchemaCatalog>(encoded,json)??throw new InvalidDataException("Missing schema.");owned.Validate();
-        var generated=await this.builder.BuildAsync(owned.Definition,cancellationToken).ConfigureAwait(false);var generationId=Guid.ParseExact(generated.Id,"N");profile=profile with{GenerationId=generationId};var root=this.Resolve(Path.Combine(profile.DatabaseId.ToString(global::System.Globalization.CultureInfo.InvariantCulture),generated.Id));
+        var generated=await this.builder.BuildAsync(owned.Definition,owned.AuthorSource,cancellationToken).ConfigureAwait(false);var generationId=Guid.ParseExact(generated.Id,"N");profile=profile with{GenerationId=generationId};var root=this.Resolve(Path.Combine(profile.DatabaseId.ToString(global::System.Globalization.CultureInfo.InvariantCulture),generated.Id));
         if(Directory.Exists(root)){throw new IOException("The generation directory already exists.");}Directory.CreateDirectory(root);var assembly=Path.Combine(root,"database.dll");CopyFile(generated.AssemblyPath,assembly,cancellationToken);
         var artifact=generated with{AssemblyPath=assembly};LoadedDatabaseGeneration? loaded=null;
-        try{var options=this.DatabaseOptions(profile,Path.Combine(root,"seed"));if(this.options.TransactionHistory is not null){options=options with{GatewayVersionedSeed=new(profile,owner)};}loaded=artifact.Load(options);loaded.Adapter.ApplyPersistentIdentities(owned);if(this.options.TransactionHistory is null){loaded.Database.ConfigureUnpublishedGatewayGeneration(owner);}return new(this,root,owned,profile,owner,artifact,loaded);}
+        try{var options=this.DatabaseOptions(profile,Path.Combine(root,"seed"));if(this.options.TransactionHistory is not null){options=options with{GatewayVersionedSeed=new(profile,owner)};}loaded=artifact.Load(options);
+            if(owned.AuthorSource is not null){owned=BindAuthorColumns(owned,loaded.Adapter);owned.Validate();}
+            loaded.Adapter.ApplyPersistentIdentities(owned);if(this.options.TransactionHistory is null){loaded.Database.ConfigureUnpublishedGatewayGeneration(owner);}return new(this,root,owned,profile,owner,artifact,loaded);}
         catch{loaded?.Dispose();throw;}
+    }
+    private static GatewaySchemaCatalog BindAuthorColumns(GatewaySchemaCatalog schema,InProcessDatabaseAdapter adapter){
+        return schema with{Tables=schema.Tables.Select(table=>{
+            var next=table.NextSqlColumnId;
+            var ids=new Dictionary<string,int>(StringComparer.Ordinal);
+            foreach(var column in adapter.AuthorFormulas(table.Schema,table.Name)){
+                ids.Add(column.Name,table.AuthorColumnIds is{} previous&&previous.TryGetValue(column.Name,out var id)?id:checked(next++));
+            }
+            return table with{AuthorColumnIds=ids.Count==0?null:ids,NextSqlColumnId=next};
+        }).ToArray()};
     }
     internal GatewayPreparedGeneration Seal(GatewayGenerationCandidate candidate,IGatewayDatabaseTransaction transaction,CancellationToken token){
         if(this.options.TransactionHistory is not null){throw new InvalidOperationException("Seal a versioned private seed before opening its common live binding.");}
@@ -60,7 +72,7 @@ public sealed partial class GatewayGenerationStore{
         var root=Path.GetDirectoryName(path)!;var expected=Path.Combine(this.directory,reference.DatabaseId.ToString(global::System.Globalization.CultureInfo.InvariantCulture),reference.GenerationId,"manifest.json");if(!Path.GetFullPath(path).Equals(expected,StringComparison.OrdinalIgnoreCase)){throw new InvalidDataException("Generation path/identity mismatch.");}
         foreach(var file in manifest.Files){var seed=Inside(Path.Combine(root,"seed"),file.Path);if(new FileInfo(seed).Length!=file.Length||Hash(seed)!=file.Sha256){throw new InvalidDataException("Prepared generation data hash mismatch: "+file.Path);}}
         var generated=new GeneratedDatabase(manifest.Generated.SourceName,manifest.Generated.DatabaseName,manifest.Generated.Fingerprint,[],manifest.Generated.Tables){RootNamespace=manifest.Generated.Namespace,Routines=manifest.Generated.Routines,IsCollectible=true};
-        var artifact=new GeneratedAssemblyArtifact(reference.GenerationId,Inside(root,manifest.Assembly),manifest.AssemblySha256,manifest.TypeName,generated,string.Empty){Catalog=manifest.Schema.Definition};LoadedDatabaseGeneration? loaded=null;GatewayVersionedBinding? binding=null;
+        var artifact=new GeneratedAssemblyArtifact(reference.GenerationId,Inside(root,manifest.Assembly),manifest.AssemblySha256,manifest.TypeName,generated,string.Empty){Catalog=manifest.Schema.Definition,AuthorSource=manifest.Schema.AuthorSource};LoadedDatabaseGeneration? loaded=null;GatewayVersionedBinding? binding=null;
         try{
             if(!Directory.Exists(Path.Combine(root,"live"))){throw new InvalidDataException("The generation live dataset is missing; recovery cannot fall back to an old snapshot.");}
             var options=this.DatabaseOptions(manifest.Profile,Path.Combine(root,"live"));if(this.options.TransactionHistory is not null){binding=this.versionedBindings!(manifest.Profile);options=options with{GatewayVersionedBinding=binding};}

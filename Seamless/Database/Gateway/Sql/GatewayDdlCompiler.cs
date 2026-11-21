@@ -34,13 +34,14 @@ internal static partial class GatewayDdlCompiler{
                 var columns=create.Definition.ColumnDefinitions.Select((column,index)=>Column(column,index,sql,definition.DefaultCollation)).ToArray();var constraints=create.Definition.TableConstraints.Concat(create.Definition.ColumnDefinitions.SelectMany(static column=>column.Constraints).Where(static constraint=>constraint is not NullableConstraintDefinition)).ToArray();
                 var primary=Primary(constraints,create.Definition.ColumnDefinitions.ToArray(),columns,create.SchemaObjectName.BaseIdentifier.Value);ForcePrimaryNotNull(columns,primary,create.Definition.ColumnDefinitions.ToArray());
                 if(columns.Count(static column=>column.IsIdentity)>1){throw new SqlQueryException("A table can have only one identity column.",2744);}if(columns.Select(static column=>column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=columns.Length){throw new SqlQueryException("Column names must be unique.",2705);}var table=Constraints(new TableCatalog(create.SchemaObjectName.BaseIdentifier.Value,columns,primary){CreateDate=DateTime.UtcNow},constraints,create.Definition.ColumnDefinitions.ToArray(),sql,database,schemas,schemas[found.Schema].Name,resolution);var columnIds=new List<GatewayColumnIdentity>();foreach(var column in columns){columnIds.Add(new(nextColumn++,column.Ordinal+1,column.Name));}
-                var identity=new GatewayTableIdentity(nextTable++,schemas[found.Schema].Name,table.Name,columnIds.ToArray(),columns.Length+1);identities.Add(identity);Replace(found.Schema,-1,table);break;
+                var identity=new GatewayTableIdentity(nextTable++,schemas[found.Schema].Name,table.Name,columnIds.ToArray(),columns.Length+1){CreatedBySchemaPublisher=true};identities.Add(identity);Replace(found.Schema,-1,table);break;
             }
             case AlterTableAddTableElementStatement add:{
                 Guard(add.Definition,"ColumnDefinitions","TableConstraints");
                 var found=Find(add.SchemaObjectName);var table=found.Definition??throw new SqlQueryException("The table does not exist.",4902);var identity=found.Identity!;var columns=table.Columns.ToList();var ids=identity.Columns.ToList();var nextSql=identity.NextSqlColumnId;
                 foreach(var column in add.Definition.ColumnDefinitions){
-                    if(columns.Any(item=>item.Name.Equals(column.ColumnIdentifier.Value,StringComparison.OrdinalIgnoreCase))){throw new SqlQueryException("Column names must be unique.",2705);}
+                    if(columns.Any(item=>item.Name.Equals(column.ColumnIdentifier.Value,StringComparison.OrdinalIgnoreCase))
+                        ||identity.AuthorColumnIds?.Keys.Contains(column.ColumnIdentifier.Value,StringComparer.OrdinalIgnoreCase)==true){throw new SqlQueryException("Column names must be unique.",2705);}
                     var added=Column(column,columns.Count,sql,definition.DefaultCollation);columns.Add(added);var id=nextColumn++;ids.Add(new(id,nextSql++,added.Name));defaults[id]=column.DefaultConstraint is{} value&&(value.WithValues||!added.Type.IsNullable)?added.DefaultDefinition:null;
                 }
                 if(columns.Count(static column=>column.IsIdentity)>1){throw new SqlQueryException("A table can have only one identity column.",2744);}identities[identities.IndexOf(identity)]=identity with{Columns=ids.ToArray(),NextSqlColumnId=nextSql};var addedConstraints=add.Definition.TableConstraints.Concat(add.Definition.ColumnDefinitions.SelectMany(static column=>column.Constraints).Where(static constraint=>constraint is not NullableConstraintDefinition)).ToArray();
@@ -67,7 +68,7 @@ internal static partial class GatewayDdlCompiler{
             }
             default:throw Unsupported("This DDL form is not connected to typed migration yet.");
         }
-        var result=new GatewaySchemaCatalog(new(definition.Name,schemas.ToArray(),definition.DefaultCollation),identities.ToArray(),nextTable,nextColumn);result=ResolveComputed(original,result);result.Validate();GatewayConstraintDefinitions.Validate(result);ValidateSchemaBinding(original,result);return new(result,defaults);
+        var result=original with{Definition=new(definition.Name,schemas.ToArray(),definition.DefaultCollation),Tables=identities.ToArray(),NextTableId=nextTable,NextColumnId=nextColumn};result=ResolveComputed(original,result);result.Validate();GatewayConstraintDefinitions.Validate(result);ValidateSchemaBinding(original,result);return new(result,defaults);
     }
     private static TableCatalog WithColumns(TableCatalog table,IReadOnlyList<ColumnCatalog> columns)=>new(table.Name,columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints,table.Triggers){CreateDate=table.CreateDate};
     private static TableCatalog Constraints(TableCatalog table,IReadOnlyList<ConstraintDefinition> constraints,IReadOnlyList<ColumnDefinition> definitions,string sql,string database,IReadOnlyList<SchemaCatalog> schemas,string ownerSchema,SqlSchemaResolution resolution){
@@ -115,7 +116,7 @@ internal static partial class GatewayDdlCompiler{
     }
     private static decimal IdentityNumber(ScalarExpression? expression)=>expression switch{null=>1,IntegerLiteral literal=>decimal.Parse(literal.Value,CultureInfo.InvariantCulture),NumericLiteral literal when decimal.TryParse(literal.Value,global::System.Globalization.NumberStyles.Number,CultureInfo.InvariantCulture,out var value)&&value==decimal.Truncate(value)=>value,UnaryExpression{UnaryExpressionType:UnaryExpressionType.Negative} unary=>-IdentityNumber(unary.Expression),UnaryExpression{UnaryExpressionType:UnaryExpressionType.Positive} unary=>IdentityNumber(unary.Expression),_=>throw new SqlQueryException("Invalid IDENTITY seed or increment.",102)};
     private static PrimaryKeyCatalog? Primary(IReadOnlyList<ConstraintDefinition> constraints,IReadOnlyList<ColumnDefinition> definitions,IReadOnlyList<ColumnCatalog> columns,string table){
-        PrimaryKeyCatalog? result=null;foreach(var constraint in constraints){if(constraint is not UniqueConstraintDefinition{IsPrimaryKey:true} primary){continue;}Guard(primary,"ConstraintIdentifier","IsPrimaryKey","Columns","Clustered");if(result is not null){throw new SqlQueryException("A table may have only one primary key.",1779);}var names=primary.Columns.Select(column=>new KeyColumnCatalog(column.Column.MultiPartIdentifier.Identifiers.Last().Value,column.SortOrder==SortOrder.Descending)).ToArray();if(names.Length==0){var owner=definitions.Single(definition=>definition.Constraints.Contains(primary));names=[new(owner.ColumnIdentifier.Value,false)];}if(names.Select(static column=>column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=names.Length||names.Any(name=>!columns.Any(column=>column.Name.Equals(name.Name,StringComparison.OrdinalIgnoreCase)))){throw new SqlQueryException("Primary key column is missing or repeated.",1911);}result=new(primary.ConstraintIdentifier?.Value??"PK_"+table,names,primary.Clustered==false?(byte)2:(byte)1){IsSystemNamed=primary.ConstraintIdentifier is null};}
+        PrimaryKeyCatalog? result=null;foreach(var constraint in constraints){if(constraint is not UniqueConstraintDefinition{IsPrimaryKey:true} primary){continue;}ValidatePrimaryKeyOptions(primary);if(result is not null){throw new SqlQueryException("A table may have only one primary key.",1779);}var names=primary.Columns.Select(column=>new KeyColumnCatalog(column.Column.MultiPartIdentifier.Identifiers.Last().Value,column.SortOrder==SortOrder.Descending)).ToArray();if(names.Length==0){var owner=definitions.Single(definition=>definition.Constraints.Contains(primary));names=[new(owner.ColumnIdentifier.Value,false)];}if(names.Select(static column=>column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=names.Length||names.Any(name=>!columns.Any(column=>column.Name.Equals(name.Name,StringComparison.OrdinalIgnoreCase)))){throw new SqlQueryException("Primary key column is missing or repeated.",1911);}result=new(primary.ConstraintIdentifier?.Value??"PK_"+table,names,primary.Clustered==false?(byte)2:(byte)1){IsSystemNamed=primary.ConstraintIdentifier is null};}
         return result;
     }
     private static void ForcePrimaryNotNull(ColumnCatalog[] columns,PrimaryKeyCatalog? primary,IReadOnlyList<ColumnDefinition> definitions){if(primary is null){return;}foreach(var key in primary.Columns){var index=Array.FindIndex(columns,column=>column.Name.Equals(key.Name,StringComparison.OrdinalIgnoreCase));if(definitions[index].Constraints.OfType<NullableConstraintDefinition>().Any(static constraint=>constraint.Nullable)){throw new SqlQueryException("A primary key column cannot be NULL.",8111);}columns[index]=columns[index] with{Type=columns[index].Type with{IsNullable=false}};}}
@@ -139,6 +140,26 @@ internal static partial class GatewayDdlCompiler{
         Temporal:var fraction=Parameter(0,7);if(fraction is<0 or>7){throw new SqlQueryException("Invalid temporal scale.",2750);}return new(kind,nullable,Scale:(byte)fraction,SqlTypeName:name);
     }
     private static SqlQueryException Unsupported(string message)=>new(message,40515);
+    private static void ValidatePrimaryKeyOptions(UniqueConstraintDefinition primary){
+        Guard(primary,"ConstraintIdentifier","IsPrimaryKey","Columns","Clustered","IndexType","IndexOptions");
+        if(primary.IndexType is{} index&&index.IndexTypeKind!=(primary.Clustered==true?IndexTypeKind.Clustered:IndexTypeKind.NonClustered)){
+            throw Unsupported("Unsupported primary key index type: "+index.IndexTypeKind);
+        }
+        // SMO が明記する SQL Server の標準値だけを受け入れる。
+        var seen=new HashSet<IndexOptionKind>();
+        foreach(var option in primary.IndexOptions){
+            if(option is not IndexStateOption state||!seen.Add(option.OptionKind)
+                ||option is IgnoreDupKeyIndexOption{SuppressMessagesOption:not null}){
+                throw Unsupported("Unsupported or repeated primary key option: "+option.OptionKind);
+            }
+            var expected=state.OptionKind switch{
+                IndexOptionKind.AllowRowLocks or IndexOptionKind.AllowPageLocks=>OptionState.On,
+                IndexOptionKind.PadIndex or IndexOptionKind.StatisticsNoRecompute or IndexOptionKind.IgnoreDupKey or IndexOptionKind.OptimizeForSequentialKey=>OptionState.Off,
+                _=>throw Unsupported("Unsupported primary key option: "+state.OptionKind)
+            };
+            if(state.OptionState!=expected){throw Unsupported("Unsupported primary key option value: "+state.OptionKind+" "+state.OptionState);}
+        }
+    }
     private static void Guard(TSqlFragment fragment,params string[] consumed){
         foreach(var property in fragment.GetType().GetProperties(BindingFlags.Public|BindingFlags.Instance)){
             if(property.DeclaringType==typeof(TSqlFragment)||property.GetIndexParameters().Length!=0||consumed.Contains(property.Name,StringComparer.Ordinal)){continue;}var value=property.GetValue(fragment);if(value is null){continue;}

@@ -17,6 +17,7 @@ public sealed partial class SqlExecutionEngine{
     private Seamless.Execution.ExecutionOptions QueryOptions(SessionContext session)=>this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken,session.StatementTimestamp)??new(){CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp};
     public IReadOnlyList<QueryResult> ExecuteBatch(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters=null,IReadOnlyDictionary<string,object?>? values=null){
         if(string.IsNullOrWhiteSpace(sql)){return [QueryResult.Empty];}
+        if(TryReadExecuteLiteral(sql,out var innerSql)){return this.ExecuteModuleBatch(innerSql,session);}
         // 既知のSSMSバッチを全トークンで照合し、利用者の複文はAST境界で分割する。
         var parser=new TSql160Parser(true);
         var script=parser.Parse(new StringReader(sql),out var errors) as TSqlScript;
@@ -60,6 +61,22 @@ public sealed partial class SqlExecutionEngine{
         if(results.Count==0){results.Add(QueryResult.Empty);}
         return results;
     }
+    internal static bool TryReadExecuteLiteral(string sql,out string innerSql){
+        innerSql=string.Empty;
+        if(!sql.Contains("exec",StringComparison.OrdinalIgnoreCase)){return false;}
+        var parser=new TSql160Parser(true);
+        var tokens=parser.GetTokenStream(new StringReader(sql),out var errors);
+        if(errors.Count!=0){return false;}
+        var significant=tokens.Where(token=>token.TokenType is not (TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment or TSqlTokenType.EndOfFile)).ToList();
+        if(significant.Count>0&&significant[^1].TokenType==TSqlTokenType.Semicolon){significant.RemoveAt(significant.Count-1);}
+        if(significant.Count is not (2 or 4)||!(significant[0].Text.Equals("EXEC",StringComparison.OrdinalIgnoreCase)||significant[0].Text.Equals("EXECUTE",StringComparison.OrdinalIgnoreCase))){return false;}
+        if(significant.Count==4&&(significant[1].Text!="("||significant[3].Text!=")")){return false;}
+        var literal=significant[significant.Count==4?2:1];
+        if(literal.TokenType is not (TSqlTokenType.AsciiStringLiteral or TSqlTokenType.UnicodeStringLiteral)){return false;}
+        var start=literal.TokenType==TSqlTokenType.UnicodeStringLiteral?2:1;
+        innerSql=literal.Text[start..^1].Replace("''","'",StringComparison.Ordinal);
+        return true;
+    }
     public QueryResult Execute(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters=null,IReadOnlyDictionary<string,object?>? values=null){
         return session.Run(()=>{using var context=DatabaseRegistry.EnterSqlSession(session);if(this.registry.GatewayTransactions is{IsVersioned:true} manager&&session.SnapshotTransaction is null&&IsReadStatement(sql)){return manager.ExecuteReadStatement(session,()=>this.ExecuteCore(sql,session,parameters,values));}return this.ExecuteCore(sql,session,parameters,values);});
     }
@@ -82,7 +99,12 @@ public sealed partial class SqlExecutionEngine{
             localBatch=statements;
             return statements[0];
         }
-        throw new SqlQueryException("Exactly one SQL statement is required.",102);
+        var kinds=parsed?.Batches.SelectMany(static batch=>batch.Statements).Take(5).Select(static statement=>statement switch{
+            PredicateSetStatement setting=>setting.Options.ToString(),
+            _=>statement.GetType().Name,
+        }).ToArray();
+        var detail=kinds is {Length:>0}?" Received: "+string.Join(", ",kinds)+".":string.Empty;
+        throw new SqlQueryException("Exactly one SQL statement is required."+detail,102);
     }
     internal QueryResult ExecuteAuthorizedStatement(string sql,TSqlStatement statement,SessionContext session,ISqlCatalog catalog,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind> demandMutation,
         IReadOnlyList<SqlParameter>? parameters=null,IReadOnlyDictionary<string,object?>? values=null,bool metadataOnly=false){
@@ -93,7 +115,21 @@ public sealed partial class SqlExecutionEngine{
             if(statement is InsertStatement or UpdateStatement or DeleteStatement){
                 return this.ExecuteMutation(statement,sql,session,this.Resolve(session),parameters,values,protectedQueries,demandMutation);
             }
-            if(statement is not SelectStatement){throw new SqlQueryException("This statement is unavailable through the protected SQL endpoint.",40515);}
+            if(statement is UseStatement use&&use.DatabaseName.Value.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){return QueryResult.Empty;}
+            if(statement is SetIdentityInsertStatement identityInsert&&catalog is HttpAuthorizedSqlCatalog authorized){
+                var database=identityInsert.Table.DatabaseIdentifier?.Value;
+                if(database is not null&&!database.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){
+                    throw new SqlQueryException("The table must belong to the selected database.",229);
+                }
+                return this.SetIdentityInsert(identityInsert,session,authorized.DemandIdentityInsert);
+            }
+            if(statement is PredicateSetStatement predicate){
+                throw new SqlQueryException("The protected SQL endpoint does not support "+predicate.Options+(predicate.IsOn?" ON.":" OFF."),40515);
+            }
+            if(statement is not SelectStatement){throw new SqlQueryException("The protected SQL endpoint does not support "+statement.GetType().Name+".",40515);}
+            if(SqlServerSessionSettings.TryRead(statement,session,out var setting)){
+                return metadataOnly?new(setting.Columns,[],0):setting;
+            }
             if(this.registry.GatewayTransactions is{IsVersioned:true} manager&&session.SnapshotTransaction is null){return manager.ExecuteReadStatement(session,Select,metadataOnly);}
             return Select();
         });
@@ -107,11 +143,12 @@ public sealed partial class SqlExecutionEngine{
 
     internal IReadOnlyList<QueryResult> ExecuteAuthorizedProcedure(SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog catalog,
         Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
-        Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs=null){
+        Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs=null,Action<int>? publishReturnStatus=null){
         return session.Run<IReadOnlyList<QueryResult>>(()=>{
             using var context=DatabaseRegistry.EnterSqlSession(session);
             var generation=catalog.Generation;
             using var scope=catalog.EnterProcedure(name,out var routine);
+            if(routine.Author is{} authored){return this.ExecuteAuthorProcedure(name,authored,routine,session,catalog,bindArguments,publishOutputs,publishReturnStatus);}
             var definition=routine.Definition!;
             if(ParseAuthorizedStatement(definition) is not ProcedureStatementBody{Options.Count:0,IsForReplication:false,StatementList:{} list} procedure){
                 throw UnsupportedProcedure();
@@ -121,7 +158,8 @@ public sealed partial class SqlExecutionEngine{
             if(statements.Count is <1 or >MaximumProcedureStatements){throw UnsupportedProcedure();}
             var mutation=statements.Any(static statement=>statement is InsertStatement or UpdateStatement or DeleteStatement);
             var assignments=statements.Any(IsOutputAssignment);
-            if(statements.Any(static statement=>statement is not(SelectStatement or InsertStatement or UpdateStatement or DeleteStatement)&&!IsOutputAssignment(statement))
+            var hasReturn=statements.Any(static statement=>statement is ReturnStatement);
+            if(statements.Any(static statement=>statement is not(SelectStatement or InsertStatement or UpdateStatement or DeleteStatement or ReturnStatement)&&!IsOutputAssignment(statement))
                 ||mutation!=routine.Catalog!.HasMutation){throw UnsupportedProcedure();}
             var catalogParameters=routine.Catalog!.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
             if(catalogParameters.Length!=procedure.Parameters.Count||catalogParameters.Any(parameter=>parameter.IsTableValued)){
@@ -153,7 +191,7 @@ public sealed partial class SqlExecutionEngine{
                 return ExecuteMutationBatch(registration);
             }
             var manager=this.registry.GatewayTransactions;
-            if(assignments){
+            if(assignments||hasReturn){
                 return manager is not null&&session.SnapshotTransaction is null
                     ?manager.ExecuteReadResults(session,()=>RunBatch(null),materialized:true):RunBatch(null);
             }
@@ -166,14 +204,18 @@ public sealed partial class SqlExecutionEngine{
             }
             return [Select(statements[0],values)];
 
+            object? EvaluateScalar(ScalarExpression expression,IReadOnlyDictionary<string,object?> currentValues){
+                var plan=queries.Prepare("SELECT "+definition.Substring(expression.StartOffset,expression.FragmentLength),session.DatabaseName,parameters);
+                if(catalog.Generation!=generation){throw ObsoleteProcedure();}
+                using var row=plan.Execute(currentValues,this.QueryOptions(session)).Rows.GetEnumerator();
+                if(!row.MoveNext()){throw UnsupportedProcedure();}
+                return row.Current[0];
+            }
+
             void AssignOutput(SetVariableStatement statement,Dictionary<string,object?> assigned){
                 var target=parameters.FirstOrDefault(parameter=>string.Equals(parameter.Name,statement.Variable.Name,StringComparison.OrdinalIgnoreCase));
                 if(target is null||outputNames?.Contains(target.Name)!=true){throw UnsupportedProcedure();}
-                var plan=queries.Prepare("SELECT "+definition.Substring(statement.Expression.StartOffset,statement.Expression.FragmentLength),session.DatabaseName,parameters);
-                if(catalog.Generation!=generation){throw ObsoleteProcedure();}
-                using var row=plan.Execute(assigned,this.QueryOptions(session)).Rows.GetEnumerator();
-                if(!row.MoveNext()){throw UnsupportedProcedure();}
-                assigned[target.Name]=SqlScalarConversion.Assign(row.Current[0],target.Type);
+                assigned[target.Name]=SqlScalarConversion.Assign(EvaluateScalar(statement.Expression,assigned),target.Type);
             }
 
             QueryResult[] SelectAll()=>statements.Select(statement=>Select(statement,values)).ToArray();
@@ -227,8 +269,15 @@ public sealed partial class SqlExecutionEngine{
                     currentValues=assigned;
                 }
                 var results=new List<QueryResult>(statements.Count);
+                var returnStatus=0;
                 foreach(var statement in statements){
                     session.CancellationToken.ThrowIfCancellationRequested();
+                    if(statement is ReturnStatement returned){
+                        if(returned.Expression is{} expression){
+                            returnStatus=(int?)SqlScalarConversion.Assign(EvaluateScalar(expression,currentValues),SqlType.Int)??0;
+                        }
+                        break;
+                    }
                     if(statement is SetVariableStatement assignment){AssignOutput(assignment,assigned!);}
                     else if(statement is SelectStatement){
                         var result=Select(statement,currentValues);
@@ -238,8 +287,10 @@ public sealed partial class SqlExecutionEngine{
                         results.Add(this.ExecuteMutation(statement,StatementText(statement),session,registration!,parameters,currentValues,queries,catalog.DemandMutation));
                     }
                 }
+                var completed=new ProcedureResult<IReadOnlyList<QueryResult>>(results.Count==0?[QueryResult.Empty]:results,returnStatus);
                 if(assigned is not null){publishOutputs?.Invoke(parameters,assigned);}
-                return results.Count==0?[QueryResult.Empty]:results;
+                publishReturnStatus?.Invoke(completed.ReturnStatus);
+                return completed.Results;
             }
             static IEnumerable<object?[]> ValidateRows(QueryResult result){
                 foreach(var row in result.Rows){
@@ -251,6 +302,60 @@ public sealed partial class SqlExecutionEngine{
         static SqlQueryException UnsupportedProcedure()=>new("This procedure body or parameter declaration is unavailable in protected TDS.",40515);
         static SqlQueryException ObsoleteProcedure()=>new("Catalog generation changed while binding the procedure.",3961);
     }
+
+    private IReadOnlyList<QueryResult> ExecuteAuthorProcedure(SqlObjectName name,AuthorProcedure author,DatabaseRoutineDefinition routine,SessionContext session,
+        HttpAuthorizedSqlCatalog catalog,Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
+        Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs,Action<int>? publishReturnStatus){
+        var definition=routine.Catalog!;
+        var parameters=definition.Parameters.Select(parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type),
+            parameter.Type.IsNullable)).ToArray();
+        var output=definition.Parameters.Where(parameter=>parameter.IsOutput).Select(parameter=>parameter.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var input=bindArguments(parameters,output);
+        var manager=this.registry.GatewayTransactions??throw new SqlQueryException("A published Gateway database is required.",40515);
+        if(!definition.HasMutation){
+            return session.SnapshotTransaction is null?manager.ExecuteReadResults(session,Run,materialized:true):Run();
+        }
+        var owns=!session.IsInTransaction;
+        var registration=this.Resolve(session);
+        this.EnsureWritable(registration);
+        var savepoint="procedure/"+Guid.NewGuid().ToString("N");
+        if(owns){registration.Adapter.BeginTransaction(session);}else{session.CreateSavepoint(savepoint);}
+        try{
+            var results=Run();
+            session.CancellationToken.ThrowIfCancellationRequested();
+            if(owns){registration.Adapter.CommitTransaction(session);}else{session.ReleaseSavepoint(savepoint);}
+            return results;
+        }catch{
+            if(owns&&session.IsInTransaction){registration.Adapter.RollbackTransaction(session);}
+            else if(!owns&&session.TransactionState>0){session.RollbackToSavepoint(savepoint);session.ReleaseSavepoint(savepoint);}
+            throw;
+        }
+
+        IReadOnlyList<QueryResult> Run(){
+            using var current=catalog.EnterProcedure(name,out var active);
+            if(!ReferenceEquals(active,routine)){throw new SqlQueryException("Catalog generation changed while binding the procedure.",3961);}
+            if(this.Resolve(session).Adapter is not InProcessDatabaseAdapter adapter){throw new SqlQueryException("The procedure database is unavailable.",208);}
+            if(definition.HasMutation){manager.EnsureWrite(session,adapter);}
+            using var read=manager.AcquireRead(session,adapter);
+            return manager.ExecuteNativeOperation(session,()=>{
+                using var receiver=new ProcedureReceiverLease(adapter,author,session.SnapshotTransaction?.Scope,
+                    (path,write)=>{
+                        session.CancellationToken.ThrowIfCancellationRequested();
+                        if(write&&!definition.HasMutation){throw new SqlQueryException("The procedure is read only.",229);}
+                        catalog.DemandProcedureTable(name.Database,adapter,path,write);
+                    });
+                var storage=new ExecutionScope(this.QueryOptions(session));
+                session.RetainResults(storage);
+                using var result=new AuthorProcedureOutput(storage,session.CancellationToken);
+                var values=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
+                var status=author.Invoke(receiver.Value,parameters,input,values,result);
+                session.CancellationToken.ThrowIfCancellationRequested();
+                publishOutputs?.Invoke(parameters,values);
+                publishReturnStatus?.Invoke(status);
+                return result.Results.Count==0?[QueryResult.Empty]:result.Results;
+            });
+        }
+    }
     private static bool IsOutputAssignment(TSqlStatement statement)=>statement is SetVariableStatement{
         AssignmentKind:AssignmentKind.Equals,FunctionCallExists:false,Expression:not null,Variable:not null};
 
@@ -261,6 +366,27 @@ public sealed partial class SqlExecutionEngine{
         "nvarchar" or "nchar" or "varchar" or "char" or "binary" or "varbinary"=>type.Length is >0 and <=4000,
         _=>false
     };
+    private QueryResult SetIdentityInsert(SetIdentityInsertStatement statement,SessionContext session,
+        Action<string,IDatabaseAdapter,TableMetadata>? demand=null){
+        if(this.registry.GatewayTransactions is not{TypedDdlEnabled:true} manager){
+            throw new SqlQueryException("IDENTITY_INSERT requires the typed Gateway profile.",40515);
+        }
+        if(statement.Table.ServerIdentifier is not null){throw new SqlQueryException("IDENTITY_INSERT cannot target another server.",40515);}
+        var registration=this.registry.Resolve(statement.Table.DatabaseIdentifier?.Value??session.DatabaseName);
+        if(registration.Adapter is not InProcessDatabaseAdapter adapter){throw new SqlQueryException("The identity table is unavailable.",208);}
+        using var read=manager.AcquireRead(session,adapter);
+        var table=this.FindTable(adapter,statement.Table)??throw (demand is null
+            ?new SqlQueryException("The table does not exist.",208)
+            :new SqlQueryException("The identity is not permitted to use this SQL target.",229));
+        demand?.Invoke(registration.Name,adapter,table);
+        if(!table.Columns.Any(static column=>column.IsIdentity)){throw new SqlQueryException("The table has no identity column.",8106);}
+        var selected=(adapter.Database.Options.GatewayProfile!.DatabaseId,table.StableObjectId??throw new InvalidDataException("Missing table identity."));
+        if(statement.IsOn){
+            if(session.IdentityInsertTarget is{} previous&&previous!=selected){throw new SqlQueryException("IDENTITY_INSERT is already ON for another table.",8107);}
+            session.IdentityInsertTarget=selected;
+        }else if(session.IdentityInsertTarget==selected){session.IdentityInsertTarget=null;}
+        return QueryResult.NonQuery(0);
+    }
     private QueryResult SelectResult(SqlQueryResult result,SessionContext session)=>new(
         ResultColumns(result.Columns,session.DatabaseName),
         session.Enumerate(this.registry.EnumerateSql(session,result.Rows)),-1);
@@ -290,9 +416,7 @@ public sealed partial class SqlExecutionEngine{
             return QueryResult.Empty;
         }
         var current=this.Resolve(session);
-        if(statement is SetIdentityInsertStatement identityInsert){
-            if(this.registry.GatewayTransactions is not{TypedDdlEnabled:true} manager){throw new SqlQueryException("IDENTITY_INSERT requires the typed Gateway profile.",40515);}if(identityInsert.Table.ServerIdentifier is not null){throw new SqlQueryException("IDENTITY_INSERT cannot target another server.",40515);}var registration=this.registry.Resolve(identityInsert.Table.DatabaseIdentifier?.Value??session.DatabaseName);if(registration.Adapter is not InProcessDatabaseAdapter adapter){throw new SqlQueryException("The identity table is unavailable.",208);}using var read=manager.AcquireRead(session,adapter);var table=this.FindTable(adapter,identityInsert.Table)??throw new SqlQueryException("The table does not exist.",208);if(!table.Columns.Any(static column=>column.IsIdentity)){throw new SqlQueryException("The table has no identity column.",8106);}var selected=(adapter.Database.Options.GatewayProfile!.DatabaseId,table.StableObjectId??throw new InvalidDataException("Missing table identity."));if(identityInsert.IsOn){if(session.IdentityInsertTarget is{} previous&&previous!=selected){throw new SqlQueryException("IDENTITY_INSERT is already ON for another table.",8107);}session.IdentityInsertTarget=selected;}else if(session.IdentityInsertTarget==selected){session.IdentityInsertTarget=null;}return QueryResult.NonQuery(0);
-        }
+        if(statement is SetIdentityInsertStatement identityInsert){return this.SetIdentityInsert(identityInsert,session);}
         if(statement is SelectStatement){
             if(TryDatabaseName(sql,session,out var databaseName)){return databaseName;}
 
