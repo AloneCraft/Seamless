@@ -412,4 +412,4 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .データ表 tr[aria-selected="true"]>td{background:#e4efe8;box-shadow:inset 0 1px #6f9f8c,inset 0 -1px #6f9f8c}
 .データ表 .行選択ボタン{min-inline-size:2ch;font-variant-numeric:tabular-nums}
 .行選択ボタン[aria-pressed="true"]{background:#dcebe3;color:#204d40}
-.比較エディター .cm-editor :is(.cm-content,.cm-gutter){line-height:16px}
+.比較エディター .cm-editor :is(.cm-content,.cm-gutter){line-height:15px}
