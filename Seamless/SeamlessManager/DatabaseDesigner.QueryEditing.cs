@@ -56,7 +56,8 @@ public static partial class DatabaseDesigner{
     internal static Definition RenameQuery(Definition definition,string path,string name,CSharpCompilation compilation){
         ObjectName(name);
         var schemas=Schemas(definition);
-        var selected=QueryMembers(compilation,Container(compilation,definition),schemas).Where(item=>item.Path==path).ToArray();
+        var container=Container(compilation,definition);
+        var selected=QueryMembers(compilation,container,schemas).Where(item=>item.Path==path).ToArray();
         if(selected.Length!=1){throw new ManagementException("Validation","名前を変更するビュー・関数を一意に特定できません。");}
         var query=selected[0];
         if(query.Member.Name==name){return definition;}
@@ -68,9 +69,16 @@ public static partial class DatabaseDesigner{
         var resultFolder=query.Kind=="View"?"Views/":"Functions/";
         var rowFile=resultFolder+path.Replace('.','/')+".cs";
         var row=query.Result as INamedTypeSymbol;
+        var viewNamespace=container.ContainingNamespace.ToDisplayString()+".Views"+
+            (query.Schema.Length==0?"":"."+query.Schema);
         var ownRow=query.Kind!="ScalarFunction"&&row is not null&&row.Name==query.Member.Name
-            &&row.DeclaringSyntaxReferences is [var declaration]&&declaration.SyntaxTree.FilePath==rowFile
-            &&declaration.SyntaxTree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Count()==1;
+            &&row.DeclaringSyntaxReferences is [var declaration]
+            &&(declaration.SyntaxTree.FilePath==rowFile
+                &&declaration.SyntaxTree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Count()==1
+                ||query.Kind=="View"&&declaration.SyntaxTree.FilePath==ManagedFilePath(definition)
+                &&row is{IsRecord:true,IsReadOnly:true,TypeKind:TypeKind.Struct,ContainingType:null}
+                &&row.ContainingNamespace.ToDisplayString()==viewNamespace
+                &&declaration.GetSyntax() is RecordDeclarationSyntax{ParameterList:not null});
         var rowSymbol=ownRow?row:null;
         if(rowSymbol?.ContainingNamespace.GetTypeMembers(name).Length>0){
             throw new ManagementException("Conflict","結果の行型と同名のC#型があります。");

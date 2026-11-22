@@ -167,6 +167,28 @@ public sealed class DatabaseDesignerQueryMembers{
     }
 
     [Fact]
+    public void RenamingManagedViewCopyUpdatesTheInlineResultTypeAndItsReferences(){
+        var definition=Designer.EmptyManagedDatabase("db1","db1");
+        definition=Designer.CreateStarterView(definition,"v1","",row=>"return global::Seamless.Linq.Set.Empty<"+row+">();");
+        var copy=Designer.ReadQuery(definition,"v1") with{
+            Name="v1Copy",OriginalPath=null,Body="return global::Seamless.Linq.Set.Empty<global::db1.Views.v1Copy>();"
+        };
+        definition=Designer.ApplyQuery(definition,copy);
+        var compiler=new RuntimeCompiler();
+        var original=Assert.Single(definition.Source.Files);
+        var renamed=Designer.RenameQuery(definition,"v1Copy","v2",compiler.CompileSchemaForEditing(definition.Source));
+        var updated=Assert.Single(renamed.Source.Files);
+        Assert.Equal(original.Path,updated.Path);
+        Assert.Contains("record struct @v2(",updated.Text);
+        Assert.Contains("ISet<global::db1.Views.@v2> @v2",updated.Text);
+        Assert.Contains("Set.Empty<global::db1.Views.@v2>()",updated.Text);
+        Assert.Contains("record struct @v1(",updated.Text);
+        Assert.DoesNotContain("v1Copy",updated.Text);
+        using var compiled=compiler.Compile(renamed.Source);
+        Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
+    }
+
+    [Fact]
     public void BodyEditsReplaceOnlyTheBodyAndKeepTheDeclarationAroundIt(){
         var definition=WithItems("");
         definition=Designer.ApplyQuery(definition,new("Amount","",DatabaseQueryKind.ScalarFunction,[],[new("id","int")],"decimal","return q.Items.Where(row=>row.Id==id).Sum(row=>row.Value);"));
