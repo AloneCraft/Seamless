@@ -1,11 +1,6 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
-<div @ref="根" class="色付きコード @追加クラス" style="--コード行数:@行数;--入力行数:@入力行数" data-completion-scope="@補完範囲版">
-    @if(this.外側宣言 is not null){
-        <div class="固定行案内">
-            <small class="固定行凡例">@表示文言.取得("外側の宣言（読み取り専用）")</small>
-        </div>
-    }
+<div @ref="根" class="色付きコード @追加クラス" style="--コード行数:@行数;--入力行数:@入力行数" data-completion-scope="@補完範囲版" data-宣言表示="@this.宣言表示か.ToString().ToLowerInvariant()" data-code-edit-start="@編集を囲む?.Prefix.Length" data-code-edit-suffix="@編集を囲む?.Suffix.Length">
     @if(this.外側宣言 is not null){
         <pre class="固定コード番号" aria-hidden="true">@外側番号</pre>
         <pre class="固定コード行" aria-label="@表示文言.取得("外側の宣言（読み取り専用）")"><code>@foreach(var 断片 in this.外側色){<span class="@断片.Style">@断片.Text</span>}</code></pre>
@@ -13,13 +8,14 @@
     <div class="コード行番号" aria-hidden="true"><pre @ref="番号">@番号文字列</pre></div>
     <div class="コード編集枠">
         <pre @ref="色表示" class="コード色表示" aria-hidden="true"><code>@foreach(var 断片 in 色一覧){<span class="@断片.Style">@断片.Text</span>}@("\n")</code></pre>
-        <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@読み取り専用か" spellcheck="false" wrap="off" @bind:get="this.値" @bind:set="this.入力時Async" @bind:event="oninput"></textarea>
+        <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@(this.読み取り専用か||this.宣言表示か)" spellcheck="false" wrap="off" @oninput="引数=>this.入力時Async(引数.Value?.ToString())">@初期本文</textarea>
     </div>
     @if(this.外側宣言 is{} 終端){
         <pre class="固定コード番号" aria-hidden="true">@終端番号</pre>
         <pre class="固定コード行" aria-label="@表示文言.取得("外側の宣言（読み取り専用）")"><code>@終端.Closing</code></pre>
     }
-    @if(this.補完範囲 is not null&&!this.読み取り専用か){
+    @if(this.補完範囲 is not null&&!this.読み取り専用か&&!this.宣言表示か){
+        <div class="コンストラクター案内" data-code-signature role="status" aria-label="@表示文言.取得("コンストラクターの引数")" data-inferred-note="@表示文言.取得("ビューの戻り型からの候補です。型を明示して呼び出せます。")" hidden></div>
         <div class="コード補完" data-code-completion>
             <p class="小案内">@表示文言.取得("ドット・:: の入力または Ctrl+Space で意味解析補完。外部参照DLLの補完は未対応です。")</p>
             @if(this.補完中か){<p role="status">@表示文言.取得("補完候補を解析中")</p>}
@@ -28,7 +24,7 @@
                 <div @key="結果" class="コード補完候補" role="listbox" aria-label="@表示文言.取得("C#補完候補")">
                     @for(var 番号=0;番号<結果.Items.Length;番号++){
                         var 候補=結果.Items[番号];
-                        <button type="button" role="option" tabindex="-1" data-code-completion-index="@番号" data-completion-name="@候補.InsertText" data-completion-kind="@候補.Kind" aria-selected="@(番号==0)">
+                        <button type="button" role="option" tabindex="-1" data-code-completion-index="@番号" data-completion-name="@候補.InsertText" data-completion-kind="@候補.Kind" data-completion-group="@(候補.DeclaredProperty?"declared":"other")" aria-selected="@(番号==0)">
                             <span>@候補.InsertText</span><small>@候補.Kind</small><span class="コード補完詳細">@候補.DisplayText</span>
                         </button>
                     }
@@ -43,13 +39,17 @@
     [Parameter]public string? 値{get;set;}
     [Parameter]public string ラベル{get;set;}="C#ソース";
     [Parameter]public bool 読み取り専用か{get;set;}
+    [Parameter]public bool 宣言表示か{get;set;}
     [Parameter]public EventCallback<string> 値変更時{get;set;}
     [Parameter]public int 行数{get;set;}=18;
+    [Parameter]public int 開始行番号{get;set;}=1;
     [Parameter]public string 追加クラス{get;set;}="";
     [Parameter]public (string Opening,string Closing)? 外側宣言{get;set;}
+    [Parameter]public (string Prefix,string Suffix)? 編集を囲む{get;set;}
     public ElementReference 入力要素=>this.入力;
     private ElementReference 根,入力,色表示,番号;
     private string? 解析済み;
+    private string? 初期本文,確認した入力;
     private string 番号文字列="1";
     private string 外側番号="",終端番号="";
     private int 外側行数,終端行数,入力行数=1;
@@ -58,6 +58,7 @@
     private readonly SemaphoreSlim 初期化=new(1,1);
     private IJSObjectReference? モジュール,操作;
     private bool 破棄済みか;
+    protected override void OnInitialized()=>this.初期本文=this.値;
     protected override void OnParametersSet(){
         this.補完の入力を照合();
         var text=this.値??"";
@@ -68,17 +69,21 @@
             this.外側行数=開始行 is null?0:開始行.Count(文字=>文字=='\n')+1;
             var 終端=this.外側宣言?.Closing;
             this.終端行数=終端 is null?0:終端.Count(文字=>文字=='\n')+1;
-            this.外側番号=string.Join('\n',Enumerable.Range(1,this.外側行数));
         }
         if(this.解析済み!=text){
             this.解析済み=text;this.色一覧=CSharpHighlighting.Parse(text);
             this.入力行数=text.Count(文字=>文字=='\n')+1;
         }
-        this.番号文字列=string.Join('\n',Enumerable.Range(1+this.外側行数,this.入力行数));
-        this.終端番号=string.Join('\n',Enumerable.Range(1+this.外側行数+this.入力行数,this.終端行数));
+        this.外側番号=string.Join('\n',Enumerable.Range(this.開始行番号,this.外側行数));
+        this.番号文字列=string.Join('\n',Enumerable.Range(this.開始行番号+this.外側行数,this.入力行数));
+        this.終端番号=string.Join('\n',Enumerable.Range(this.開始行番号+this.外側行数+this.入力行数,this.終端行数));
     }
     private Task 入力時Async(string? 値){
+        if(this.読み取り専用か||this.宣言表示か){return Task.CompletedTask;}
         var 入力値=値??"";
+        if(this.編集を囲む is{} 枠&&(入力値.Length<枠.Prefix.Length+枠.Suffix.Length||
+            !入力値.StartsWith(枠.Prefix,StringComparison.Ordinal)||!入力値.EndsWith(枠.Suffix,StringComparison.Ordinal))){return Task.CompletedTask;}
+        this.確認した入力=入力値;
         if(this.直前補完入力!=入力値){this.補完を取消(候補を保持か:true);}
         this.直前補完入力=入力値;
         return this.値変更時.InvokeAsync(入力値);
@@ -91,7 +96,7 @@
                 this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
                 this.操作=await this.モジュール.InvokeAsync<IJSObjectReference>("コード表示を初期化",this.根,this.入力,this.色表示,this.番号);
             }
-            await this.操作.InvokeVoidAsync("update");
+            await this.操作.InvokeVoidAsync("update",this.値??"",this.確認した入力);
             await this.補完を初期化Async();
         }catch(JSDisconnectedException){}
         finally{this.初期化.Release();}

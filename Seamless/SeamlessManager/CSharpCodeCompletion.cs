@@ -4,8 +4,14 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Seamless.Management;
 
-public sealed record CodeCompletionItem(string DisplayText,string InsertText,string Kind);
+public sealed record CodeCompletionItem(string DisplayText,string InsertText,string Kind){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeclaredProperty{get;init;}
+}
 public sealed record CodeCompletionResult(string SourceHash,string Path,int Start,int Length,CodeCompletionItem[] Items,bool Limited=false,string? UnavailableReason=null);
+internal sealed record ConstructorHint(string Type,string[] Parameters,int ActiveParameter,bool FromReturnType);
+internal sealed record CodeQuickFix(string Title,int Start,int Length,string Insert,string Before,string After);
+internal sealed record IdentifierHint(int Start,int Length,string? Declaration,string? Explanation);
 
 /// <summary>許可済みメタデータと入力ソースだけを用いる意味解析補完。実行や成果物の生成は行わない。</summary>
 public sealed class CSharpCodeCompletion{
@@ -70,28 +76,371 @@ public sealed class CSharpCodeCompletion{
             var symbol=model.GetSymbolInfo(receiver,cancellationToken).Symbol;
             if(symbol is IAliasSymbol aliasSymbol){symbol=aliasSymbol.Target;}
             if(symbol is INamespaceOrTypeSymbol namespaceOrType){container=namespaceOrType;staticOnly=true;}
-            else{container=model.GetTypeInfo(receiver,cancellationToken).Type;staticOnly=false;}
+            else{
+                container=model.GetTypeInfo(receiver,cancellationToken).Type;staticOnly=false;
+                if(compileSchema is not null&&symbol is IParameterSymbol parameter&&
+                    ProjectionSourceRow(parameter,model,cancellationToken) is{} sourceRow){container=sourceRow;}
+                if(symbol is IRangeVariableSymbol range&&RangeSource(range,cancellationToken) is{} sourceClause){
+                    if(model.GetSymbolInfo(sourceClause.Expression,cancellationToken).Symbol is ITypeSymbol){
+                        var reason=compileSchema is null?"クエリの in には、行の集合を指定してください。"
+                            :"クエリの in には、行の集合を指定してください。DB直下のテーブルは q.テーブル名（例：q.t1）で参照できます。";
+                        return new(hash,path,start,end-start,[],UnavailableReason:reason);
+                    }
+                    if(compileSchema is not null&&sourceClause.ExplicitType is null&&
+                        model.GetTypeInfo(sourceClause.Expression,cancellationToken).Type is INamedTypeSymbol collection&&
+                        compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is{} set&&
+                        collection.AllInterfaces.Prepend(collection).FirstOrDefault(type=>
+                            SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set)) is{} rows){
+                        // 未完成の select 式を束縛し直すと、Roslyn が行型の暗黙変換先を採用することがある。
+                        container=rows.TypeArguments[0];
+                    }
+                }
+            }
         }
         if((receiver is not null||staticOnly==true)&&(container is null||container is ITypeSymbol{TypeKind:TypeKind.Error})){
-            return new(hash,path,start,end-start,[],UnavailableReason:"対象の型または名前空間を解決できません。");
+            var union=receiver is InvocationExpressionSyntax call&&UnionAccess(call) is not null;
+            return new(hash,path,start,end-start,[],UnavailableReason:union
+                ?"Union の戻り型を解決できません。両側の行型を確認してください。Ctrl+. で修正候補を確認できます。"
+                :"対象の型または名前空間を解決できません。");
         }
         var symbols=model.LookupSymbols(start,container,includeReducedExtensionMethods:true);
-        var items=new Dictionary<(string,string),CodeCompletionItem>();
+        var files=source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
+        var items=new Dictionary<(string,string),(CodeCompletionItem Item,(int File,int Offset) Declaration)>();
         foreach(var symbol in symbols){
             cancellationToken.ThrowIfCancellationRequested();
             if(!CanSuggest(symbol,staticOnly)||!symbol.Name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)){continue;}
             var insertion=symbol.Name;
             if(SyntaxFacts.GetKeywordKind(insertion)!=SyntaxKind.None||SyntaxFacts.GetContextualKeywordKind(insertion)!=SyntaxKind.None){insertion="@"+insertion;}
-            var item=new CodeCompletionItem(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),insertion,symbol.Kind.ToString());
-            items.TryAdd((symbol.Name,item.Kind),item);
+            var declaration=PropertyDeclarationOrder(symbol,container,files);
+            var item=new CodeCompletionItem(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),insertion,symbol.Kind.ToString()){
+                DeclaredProperty=declaration.File!=int.MaxValue
+            };
+            var key=(symbol.Name,item.Kind);
+            if(!items.TryGetValue(key,out var existing)||declaration.CompareTo(existing.Declaration)<0){items[key]=(item,declaration);}
         }
-        var ordered=items.Values.OrderBy(item=>item.InsertText,StringComparer.Ordinal).ThenBy(item=>item.Kind,StringComparer.Ordinal).Take(MaximumItems+1).ToArray();
+        var ordered=items.Values.OrderBy(candidate=>candidate.Declaration)
+            .ThenByDescending(candidate=>candidate.Item.InsertText.TrimStart('@').StartsWith(prefix,StringComparison.Ordinal))
+            .ThenBy(candidate=>candidate.Item.InsertText,StringComparer.Ordinal).ThenBy(candidate=>candidate.Item.Kind,StringComparer.Ordinal)
+            .Take(MaximumItems+1).Select(candidate=>candidate.Item).ToArray();
         return new(hash,path,start,end-start,ordered.Take(MaximumItems).ToArray(),ordered.Length>MaximumItems);
+    }
+
+    private static ITypeSymbol? ProjectionSourceRow(IParameterSymbol parameter,SemanticModel model,CancellationToken cancellation){
+        if(parameter.Ordinal!=0||parameter.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(cancellation) is not ParameterSyntax{Type:null} syntax||
+            syntax.Ancestors().OfType<LambdaExpressionSyntax>().FirstOrDefault() is not{} lambda||
+            lambda.Parent?.Parent?.Parent is not InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Select"} access} call||
+            model.GetSymbolInfo(call,cancellation).Symbol is not null||
+            model.GetTypeInfo(access.Expression,cancellation).Type is not INamedTypeSymbol collection||
+            model.Compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is not{} set){return null;}
+        return collection.AllInterfaces.Prepend(collection)
+            .FirstOrDefault(type=>SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set))?.TypeArguments[0];
+    }
+
+    private static (ExpressionSyntax Expression,TypeSyntax? ExplicitType)? RangeSource(IRangeVariableSymbol range,CancellationToken cancellationToken){
+        foreach(var reference in range.DeclaringSyntaxReferences){
+            switch(reference.GetSyntax(cancellationToken)){
+                case FromClauseSyntax from:return(from.Expression,from.Type);
+                case JoinClauseSyntax join:return(join.InExpression,join.Type);
+            }
+        }
+        return null;
+    }
+
+    private static (int File,int Offset) PropertyDeclarationOrder(ISymbol symbol,INamespaceOrTypeSymbol? receiver,IReadOnlyDictionary<string,int> files){
+        var order=(File:int.MaxValue,Offset:int.MaxValue);
+        if(symbol is not IPropertySymbol property||receiver is not ITypeSymbol||
+            !SymbolEqualityComparer.Default.Equals(property.ContainingType,receiver)){return order;}
+        foreach(var location in (property.PartialDefinitionPart??property).Locations){
+            if(location.IsInSource&&location.SourceTree is{} tree&&files.TryGetValue(tree.FilePath,out var file)){
+                var candidate=(file,location.SourceSpan.Start);
+                if(candidate.CompareTo(order)<0){order=candidate;}
+            }
+        }
+        return order;
     }
 
     public SourceSnapshot Apply(SourceSnapshot latest,CodeCompletionResult result,int itemIndex){
         if(itemIndex<0||itemIndex>=result.Items.Length){throw new ManagementException("InvalidRequest","補完候補が不正です。");}
         return new SourceEditor(this.references).Apply(latest,new(result.SourceHash,result.Path,result.Start,result.Length,result.Items[itemIndex].InsertText));
+    }
+
+    internal IdentifierHint? Hover(SourceSnapshot source,string path,int position,Func<SourceSnapshot,CSharpCompilation> compileSchema){
+        SourceEditor.Validate(source);
+        var file=source.Files.Single(item=>item.Path==path);
+        if(position<0||position>=file.Text.Length){return null;}
+        var compilation=compileSchema(source);
+        var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==path);
+        var root=tree.GetRoot();
+        if(IsNonCode(root,position)){return null;}
+        var token=root.FindToken(position);
+        if(!token.Span.Contains(position)||!token.IsKind(SyntaxKind.IdentifierToken)||token.Parent is not{} node){return null;}
+        var model=compilation.GetSemanticModel(tree);
+        var name=node as SimpleNameSyntax;
+        var symbol=name is null?null:model.GetSymbolInfo(name).Symbol;
+        if(symbol is null&&node is ParameterSyntax or VariableDeclaratorSyntax or MemberDeclarationSyntax){symbol=model.GetDeclaredSymbol(node);}
+        var declaration=symbol?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        var receiver=name?.Parent is MemberAccessExpressionSyntax access&&access.Name==name?model.GetTypeInfo(access.Expression).Type:null;
+        string? explanation=null;
+        if(symbol is null&&receiver is not null&&receiver.TypeKind!=TypeKind.Error){
+            explanation=$"`{receiver.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)}` 型の値から `{token.ValueText}` を参照しています。";
+        }
+        var creation=node.Ancestors().OfType<ImplicitObjectCreationExpressionSyntax>().FirstOrDefault();
+        var lambda=creation?.Parent as LambdaExpressionSyntax;
+        if(creation is null&&node.AncestorsAndSelf().OfType<LambdaExpressionSyntax>().FirstOrDefault()?.Body is ImplicitObjectCreationExpressionSyntax body){
+            creation=body;lambda=(LambdaExpressionSyntax)body.Parent!;
+        }
+        if(creation is not null&&lambda is not null&&ProjectionResultType(creation,model,CancellationToken.None) is{} projection&&
+            ProjectionRepair(creation,projection,model) is{} repair&&
+            VerifyRepair(source,path,repair,creation.Ancestors().OfType<ReturnStatementSyntax>().First(),model,null)){
+            explanation="型を省略した new から Select の結果型を推論できません。Ctrl+. で修正候補を確認できます。";
+        }
+        return declaration is null&&explanation is null?null:new(token.SpanStart,token.Span.Length,declaration,explanation);
+    }
+
+    internal ConstructorHint[] Constructors(SourceSnapshot source,string path,int position,Func<SourceSnapshot,CSharpCompilation>? compileSchema,CancellationToken cancellation,bool includeMethods=false){
+        SourceEditor.Validate(source);
+        var file=source.Files.Single(item=>item.Path==path);
+        if(position<=0||position>file.Text.Length){return [];}
+        var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
+        var tree=CSharpSyntaxTree.ParseText(file.Text,options,path,cancellationToken:cancellation);
+        var root=tree.GetRoot(cancellation);
+        ArgumentListSyntax? Arguments(SyntaxNode node)=>node.FindToken(position-1).Parent?.AncestorsAndSelf().OfType<ArgumentListSyntax>()
+            .FirstOrDefault(list=>(list.Parent is BaseObjectCreationExpressionSyntax||includeMethods&&list.Parent is InvocationExpressionSyntax)&&list.OpenParenToken.Span.End<=position&&
+                (list.CloseParenToken.IsMissing||position<=list.CloseParenToken.SpanStart));
+        if(IsNonCode(root,position)||Arguments(root) is not{} arguments){return [];}
+        CSharpCompilation compilation;
+        if(compileSchema is null){
+            var trees=source.Files.Select(item=>item.Path==path?tree:CSharpSyntaxTree.ParseText(item.Text,options,item.Path,cancellationToken:cancellation));
+            compilation=CSharpCompilation.Create("ManagementSignature",trees,this.references,new(OutputKind.DynamicallyLinkedLibrary));
+        }else{
+            compilation=compileSchema(source);
+            tree=compilation.SyntaxTrees.Single(item=>item.FilePath==path);
+            arguments=Arguments(tree.GetRoot(cancellation))!;
+        }
+        var model=compilation.GetSemanticModel(tree);
+        if(arguments?.Parent is InvocationExpressionSyntax invocation){
+            var info=model.GetSymbolInfo(invocation,cancellation);
+            var argumentIndex=arguments.Arguments.GetSeparators().Count(token=>token.SpanStart<position);
+            var argumentName=arguments.Arguments.ElementAtOrDefault(argumentIndex)?.NameColon?.Name.Identifier.ValueText;
+            return model.GetMemberGroup(invocation.Expression,cancellation).Concat(info.CandidateSymbols)
+                .OfType<IMethodSymbol>().Distinct<IMethodSymbol>(SymbolEqualityComparer.Default)
+                .OrderByDescending(method=>SymbolEqualityComparer.Default.Equals(method,info.Symbol))
+                .ThenByDescending(method=>argumentIndex<method.Parameters.Length||method.Parameters.LastOrDefault()?.IsParams==true)
+                .Take(8).Select(method=>new ConstructorHint(method.Name,
+                    method.Parameters.Select(parameter=>parameter.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)).ToArray(),
+                    argumentName is not null?Array.FindIndex(method.Parameters.ToArray(),parameter=>parameter.Name==argumentName)
+                        :method.Parameters.LastOrDefault()?.IsParams==true?Math.Min(argumentIndex,method.Parameters.Length-1):argumentIndex,false)).ToArray();
+        }
+        if(arguments?.Parent is not BaseObjectCreationExpressionSyntax creation){return [];}
+        var resolved=model.GetSymbolInfo(creation,cancellation).Symbol as IMethodSymbol;
+        var bound=model.GetTypeInfo(creation,cancellation);
+        var type=(bound.Type??bound.ConvertedType) as INamedTypeSymbol;
+        if(creation is ObjectCreationExpressionSyntax explicitCreation){
+            type=model.GetTypeInfo(explicitCreation.Type,cancellation).Type as INamedTypeSymbol;
+        }
+        var fromReturnType=false;
+        if((type is null||type.TypeKind==TypeKind.Error)&&creation is ImplicitObjectCreationExpressionSyntax){
+            type=ProjectionResultType(creation,model,cancellation);
+            fromReturnType=type is not null;
+        }
+        if(type is null||type.TypeKind==TypeKind.Error){return [];}
+        var argument=arguments.Arguments.GetSeparators().Count(token=>token.SpanStart<position);
+        var named=arguments.Arguments.ElementAtOrDefault(argument)?.NameColon?.Name.Identifier.ValueText;
+        ISymbol within=compilation.Assembly;
+        if(model.GetEnclosingSymbol(position,cancellation)?.ContainingType is{} enclosing){within=enclosing;}
+        var positionalRecord=type.IsRecord&&type.TypeKind==TypeKind.Struct&&type.DeclaringSyntaxReferences.Any(reference=>
+            reference.GetSyntax(cancellation) is RecordDeclarationSyntax{ParameterList.Parameters.Count:>0});
+        return type.InstanceConstructors.Where(method=>compilation.IsSymbolAccessibleWithin(method,within)&&
+                !(positionalRecord&&method.IsImplicitlyDeclared&&method.Parameters.IsEmpty))
+            .OrderByDescending(method=>SymbolEqualityComparer.Default.Equals(method,resolved))
+            .ThenByDescending(method=>argument<method.Parameters.Length||method.Parameters.LastOrDefault()?.IsParams==true)
+            .ThenBy(method=>method.Parameters.Length).Take(8).Select(method=>{
+                var active=argument;
+                if(named is not null){active=Array.FindIndex(method.Parameters.ToArray(),parameter=>parameter.Name==named);}
+                else if(active>=method.Parameters.Length&&method.Parameters.LastOrDefault()?.IsParams==true){active=method.Parameters.Length-1;}
+                return new ConstructorHint(type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                    method.Parameters.Select(parameter=>parameter.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)).ToArray(),active,fromReturnType);
+            }).ToArray();
+    }
+
+    internal CodeQuickFix[] QuickFixes(SourceSnapshot source,string path,int position,Func<SourceSnapshot,CSharpCompilation> compileSchema,Func<SourceSnapshot,bool> validates){
+        SourceEditor.Validate(source);
+        var compilation=compileSchema(source);
+        var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==path);
+        var root=tree.GetRoot();
+        if(position<0||position>=root.FullSpan.End||IsNonCode(root,position)){return [];}
+        var model=compilation.GetSemanticModel(tree);
+        var token=root.FindToken(position);
+        var statement=token.Parent?.AncestorsAndSelf().FirstOrDefault(node=>node is StatementSyntax or ArrowExpressionClauseSyntax);
+        if(statement is null){return [];}
+        var originalModel=model;
+        var trailingDot=statement is ReturnStatementSyntax{
+            Expression:MemberAccessExpressionSyntax{Expression:InvocationExpressionSyntax unfinished,Name.IsMissing:true} member
+        }&&UnionAccess(unfinished) is not null?member.OperatorToken.SpanStart:-1;
+        if(trailingDot>=0){
+            // 入力途中の末尾のピリオドだけを除いて束縛する。元ソース上の位置は保つ。
+            var probe=tree.WithChangedText(tree.GetText().WithChanges(new Microsoft.CodeAnalysis.Text.TextChange(new(trailingDot,1)," ")));
+            model=compilation.ReplaceSyntaxTree(tree,probe).GetSemanticModel(probe);
+            statement=probe.GetRoot().FindToken(statement.SpanStart).Parent?.FirstAncestorOrSelf<ReturnStatementSyntax>();
+        }
+        if(statement is null||statement.ContainsDiagnostics){return [];}
+        var candidates=new List<CodeQuickFix>();
+        if(statement is ReturnStatementSyntax{Expression:InvocationExpressionSyntax union}&&UnionAccess(union) is{} unionAccess&&
+            (union.Span.Contains(position)||trailingDot>=0&&position>=union.Span.End&&position<=trailingDot+1)&&
+            UnionRepair(union,unionAccess,model,tree,trailingDot) is{} unionRepair){
+            candidates.Add(unionRepair);
+        }
+        if(trailingDot>=0){return candidates.Where(candidate=>VerifyRepair(source,path,candidate,statement,originalModel,validates)).ToArray();}
+        var errors=model.GetDiagnostics(statement.Span).Where(item=>item.Severity==DiagnosticSeverity.Error&&
+            position>=item.Location.SourceSpan.Start&&position<=item.Location.SourceSpan.End).ToArray();
+        if(errors.Length>0&&statement is ReturnStatementSyntax{Expression:InvocationExpressionSyntax call}&&
+            call.ArgumentList.Arguments is [{Expression:LambdaExpressionSyntax{Body:ImplicitObjectCreationExpressionSyntax creation}}]&&
+            ProjectionResultType(creation,model,CancellationToken.None) is{} projection&&ProjectionRepair(creation,projection,model) is{} typeRepair){
+            candidates.Add(typeRepair);
+        }
+        foreach(var error in errors.Where(item=>item.Id=="CS1061")){
+            var name=root.FindToken(error.Location.SourceSpan.Start).Parent;
+            foreach(var access in name?.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>()??[]){
+                if(access.Expression is not MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Key",Expression:IdentifierNameSyntax receiver} key||
+                    access.Name!=name&&key.Name!=name){continue;}
+                var from=receiver.Span.End;
+                var to=key.Span.End;
+                if(key.DescendantTrivia().Any(trivia=>trivia.SpanStart>=from&&trivia.Span.End<=to&&
+                    !trivia.IsKind(SyntaxKind.WhitespaceTrivia)&&!trivia.IsKind(SyntaxKind.EndOfLineTrivia))){continue;}
+                var before=access.ToString();
+                candidates.Add(new("行のメンバーを直接参照する",from,to-from,"",before,before.Remove(from-access.SpanStart,to-from)));
+            }
+        }
+        return candidates.Distinct().Where(candidate=>VerifyRepair(source,path,candidate,statement,model,validates)).ToArray();
+    }
+
+    private static MemberAccessExpressionSyntax? UnionAccess(InvocationExpressionSyntax call)=>
+        call.Expression is MemberAccessExpressionSyntax{Name:IdentifierNameSyntax{Identifier.ValueText:"Union"}} access&&
+        call.ArgumentList.Arguments is [{NameColon:null,RefKindKeyword.RawKind:0}]?access:null;
+
+    private static CodeQuickFix? UnionRepair(InvocationExpressionSyntax call,MemberAccessExpressionSyntax access,SemanticModel model,SyntaxTree original,int trailingDot){
+        if(model.GetSymbolInfo(call).Symbol is not null||
+            !model.GetDiagnostics(call.Span).Any(diagnostic=>diagnostic.Id is "CS1929" or "CS0411")||
+            model.Compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is not{} set||
+            call.Ancestors().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not{} property||
+            model.GetDeclaredSymbol(property)?.Type is not INamedTypeSymbol result||
+            !SymbolEqualityComparer.Default.Equals(result.OriginalDefinition,set)||
+            result.TypeArguments[0] is not INamedTypeSymbol{IsRecord:true} row||
+            row.DeclaringSyntaxReferences.Select(reference=>reference.GetSyntax()).OfType<RecordDeclarationSyntax>()
+                .FirstOrDefault(record=>record.ParameterList is{Parameters.Count:>0})?.ParameterList is not{} columns){return null;}
+        var argument=call.ArgumentList.Arguments[0].Expression;
+        ITypeSymbol? Element(ExpressionSyntax expression)=>model.GetTypeInfo(expression).Type is INamedTypeSymbol collection
+            ?collection.AllInterfaces.Prepend(collection).FirstOrDefault(type=>SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set))?.TypeArguments[0]:null;
+        var left=Element(access.Expression);
+        var right=Element(argument);
+        if(left is null||right is null||SymbolEqualityComparer.Default.Equals(left,right)){return null;}
+        var columnNames=columns.Parameters.Select(parameter=>parameter.Identifier.ValueText).ToArray();
+        var occupied=model.LookupSymbols(call.SpanStart).Select(symbol=>symbol.Name).ToHashSet(StringComparer.Ordinal);
+        var parameterName="row";
+        for(var i=1;occupied.Contains(parameterName);i++){parameterName="row"+i.ToString(System.Globalization.CultureInfo.InvariantCulture);}
+        var typeName=row.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        string? Project(ExpressionSyntax operand,ITypeSymbol element){
+            var arguments=new List<string>();
+            foreach(var column in columnNames){
+                if(element.GetMembers(column).OfType<IPropertySymbol>().Where(member=>!member.IsStatic&&member.GetMethod is not null).ToArray() is not [var member]){return null;}
+                var identifier=SyntaxFacts.GetKeywordKind(member.Name)!=SyntaxKind.None||SyntaxFacts.GetContextualKeywordKind(member.Name)!=SyntaxKind.None
+                    ?"@"+member.Name:member.Name;
+                arguments.Add(parameterName+"."+identifier);
+            }
+            return operand+".Select("+parameterName+" => new "+typeName+"("+string.Join(", ",arguments)+"))";
+        }
+        if(Project(access.Expression,left) is not{} first||Project(argument,right) is not{} second){return null;}
+        var end=trailingDot<0?call.Span.End:trailingDot+1;
+        var span=Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(call.SpanStart,end);
+        if(original.GetRoot().DescendantTrivia(span).Any(trivia=>span.Contains(trivia.Span)&&
+            !trivia.IsKind(SyntaxKind.WhitespaceTrivia)&&!trivia.IsKind(SyntaxKind.EndOfLineTrivia))){return null;}
+        var insert=first+".Union("+second+")";
+        return new("両側をビューの行型にそろえる",span.Start,span.Length,insert,original.GetText().ToString(span),insert);
+    }
+
+    private static CodeQuickFix? ProjectionRepair(ImplicitObjectCreationExpressionSyntax creation,INamedTypeSymbol projection,SemanticModel model){
+        if(creation.Parent?.Parent?.Parent?.Parent is not InvocationExpressionSyntax{Parent:ReturnStatementSyntax originalReturn} call||
+            originalReturn.ContainsDiagnostics||model.GetSymbolInfo(call).Symbol is not null){return null;}
+        var typeName=projection.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var from=creation.NewKeyword.Span.End;
+        var insert=" "+typeName;
+        var before=call.ToString();
+        return new("ビューの行型を補う",from,0,insert,before,before.Insert(from-call.SpanStart,insert));
+    }
+
+    private static bool VerifyRepair(SourceSnapshot source,string path,CodeQuickFix fix,SyntaxNode statement,SemanticModel model,Func<SourceSnapshot,bool>? validates){
+        var tree=model.SyntaxTree;
+        var revised=tree.WithChangedText(tree.GetText().WithChanges(new Microsoft.CodeAnalysis.Text.TextChange(new(fix.Start,fix.Length),fix.Insert)));
+        var updated=model.Compilation.ReplaceSyntaxTree(tree,revised).GetSemanticModel(revised);
+        var span=new Microsoft.CodeAnalysis.Text.TextSpan(statement.SpanStart,statement.Span.Length+fix.Insert.Length-fix.Length);
+        if(updated.GetDiagnostics(span).Any(item=>item.Severity==DiagnosticSeverity.Error)){return false;}
+        return validates is null||validates(source with{Files=source.Files.Select(file=>file.Path==path?file with{Text=revised.GetText().ToString()}:file).ToArray()});
+    }
+
+    internal static (string Text,string Insert,int Advance)? ConstructorPreview(SourceSnapshot source,string path,int position,
+        Func<SourceSnapshot,CSharpCompilation> compileSchema){
+        var file=source.Files.Single(item=>item.Path==path);
+        if(position<=0||position>file.Text.Length){return null;}
+        var end=position;
+        while(end>0&&file.Text[end-1] is ' ' or '\t'){end--;}
+        if(end==position||!file.Text.AsSpan(0,end).EndsWith("new",StringComparison.Ordinal)){return null;}
+        if(position<file.Text.Length&&SyntaxFacts.IsIdentifierPartCharacter(file.Text[position])){return null;}
+        var reuseOpening=position<file.Text.Length&&file.Text[position]=='(';
+        var probe=reuseOpening?source:source with{Files=source.Files.Select(item=>item.Path==path
+            ?item with{Text=item.Text.Insert(position,"()")}:item).ToArray()};
+        var compilation=compileSchema(probe);
+        var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==path);
+        var root=tree.GetRoot();
+        if(IsNonCode(root,end-1)||root.FindToken(end-1).Parent is not ImplicitObjectCreationExpressionSyntax creation||
+            creation.NewKeyword.Span.End!=end||creation.ArgumentList.OpenParenToken.SpanStart!=position){return null;}
+        var model=compilation.GetSemanticModel(tree);
+        if(ProjectionResultType(creation,model,CancellationToken.None) is not{} type){return null;}
+        var typeName=type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        if(type.ContainingNamespace.Name=="Views"&&type.ContainingType is null){
+            var shortName="Views."+type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            var binding=model.GetSpeculativeTypeInfo(position,SyntaxFactory.ParseTypeName(shortName),SpeculativeBindingOption.BindAsTypeOrNamespace);
+            if(SymbolEqualityComparer.Default.Equals(binding.Type,type)){typeName=shortName;}
+        }
+        return reuseOpening?(typeName,typeName,typeName.Length+1):(typeName+"(",typeName+"()",typeName.Length+1);
+    }
+
+    internal static (string Text,int Existing)? ClosingStatement(string source,int position,string[]? defines){
+        if(position<=0||position>source.Length||char.IsWhiteSpace(source[position-1])){return null;}
+        var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:defines??[]);
+        var root=CSharpSyntaxTree.ParseText(source,options).GetRoot();
+        if(IsNonCode(root,position)){return null;}
+        var token=root.FindToken(position-1);
+        if(token.Span.End!=position){return null;}
+        var statement=token.Parent?.AncestorsAndSelf().OfType<StatementSyntax>().FirstOrDefault();
+        if(statement is not (ReturnStatementSyntax or ExpressionStatementSyntax or LocalDeclarationStatementSyntax or ThrowStatementSyntax or YieldStatementSyntax)){return null;}
+        var end=position;
+        var closing=new System.Text.StringBuilder();
+        foreach(var next in statement.DescendantTokens().Where(value=>value.SpanStart>=position)){
+            if(next.Kind() is not (SyntaxKind.CloseParenToken or SyntaxKind.CloseBracketToken or SyntaxKind.SemicolonToken)){return null;}
+            if(!next.IsMissing){
+                if(next.SpanStart!=end){return null;}
+                end=next.Span.End;
+            }
+            closing.Append(SyntaxFacts.GetText(next.Kind()));
+        }
+        var suffix=closing.ToString();
+        if(suffix.Length==0||!suffix.EndsWith(';')||suffix.Length==end-position&&suffix.Length==1){return null;}
+        var completed=SyntaxFactory.ParseStatement(source[statement.SpanStart..position]+suffix,options:options);
+        return completed.ContainsDiagnostics?null:(suffix,end-position);
+    }
+
+    private static INamedTypeSymbol? ProjectionResultType(BaseObjectCreationExpressionSyntax creation,SemanticModel model,CancellationToken cancellation){
+        // Select の TResult が未確定なら、ビューの戻り型が示す行型を候補として案内する。
+        if(creation.Parent is not LambdaExpressionSyntax lambda||lambda.Body!=creation||
+            lambda.Parent?.Parent?.Parent is not InvocationExpressionSyntax{Parent:ReturnStatementSyntax} invocation||
+            invocation.Expression is not MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Select"} select||
+            creation.Ancestors().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not{} property||
+            model.GetDeclaredSymbol(property,cancellation)?.Type is not INamedTypeSymbol result||
+            model.Compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1") is not{} set||
+            !SymbolEqualityComparer.Default.Equals(result.OriginalDefinition,set)||
+            model.GetTypeInfo(select.Expression,cancellation).Type is not{} receiver||
+            !receiver.AllInterfaces.Any(contract=>contract.OriginalDefinition.SpecialType==SpecialType.System_Collections_Generic_IEnumerable_T)){return null;}
+        return result.TypeArguments[0] as INamedTypeSymbol;
     }
 
     private static bool CanSuggest(ISymbol symbol,bool? staticOnly){

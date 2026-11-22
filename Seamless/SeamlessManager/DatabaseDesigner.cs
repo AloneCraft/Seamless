@@ -13,6 +13,8 @@ public static partial class DatabaseDesigner{
     internal static Definition EmptyManagedDatabase(string id,string name){
         ValidateManagedDatabaseName(name);
         var source="namespace "+name+"{\n"+
+            "    using global::System.Linq;\n"+
+            "    using global::Seamless.Linq;\n"+
             "    internal static partial class DatabaseGenerator;\n"+
             "    public sealed partial class Database(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options){\n"+
             "    }\n}\n";
@@ -30,7 +32,8 @@ public static partial class DatabaseDesigner{
     }
     internal static Definition PrepareManagedDatabase(Definition definition,string name){
         ValidateManagedDatabaseName(name);
-        if(ManagedFilePath(definition)==name+".cs"){return definition;}
+        var managedPath=ManagedFilePath(definition);
+        if(managedPath==name+".cs"){return definition;}
         var compilation=Compilation(definition);
         var database=Container(compilation,definition);
         var oldNamespace=database.ContainingNamespace;
@@ -45,6 +48,11 @@ public static partial class DatabaseDesigner{
             }
             var rewrite=new ManagedDatabaseRename(compilation.GetSemanticModel(tree),database,oldNamespace,name);
             var updated=(CompilationUnitSyntax)rewrite.Visit(unit)!;
+            if(managedPath is not null){
+                // 名前だけを変更する1ファイル定義は、末尾コメントを含めてソース全体を引き継ぐ。
+                var renamed=definition.Source with{Files=[file with{Path=name+".cs",Text=updated.ToFullString()}]};
+                return definition with{EntryType=name+".Database",Source=renamed};
+            }
             foreach(var member in updated.Members.OfType<BaseNamespaceDeclarationSyntax>()){
                 var block=member as NamespaceDeclarationSyntax??SyntaxFactory.NamespaceDeclaration(member.Name)
                     .WithLeadingTrivia(member.GetLeadingTrivia()).WithMembers(member.Members)
@@ -171,8 +179,57 @@ public static partial class DatabaseDesigner{
     private static INamedTypeSymbol[] RowTypes(IPropertySymbol property){if(property.Type is not INamedTypeSymbol{TypeArguments.Length:2} table||table.Name!="Table"||table.TypeArguments.Any(type=>type is not INamedTypeSymbol)){throw new ManagementException("Unsupported","この表はC#で編集してください。");}return table.TypeArguments.Cast<INamedTypeSymbol>().ToArray();}
     private static string TypeName(ITypeSymbol type)=>type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions|SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
     private static TypeDeclarationSyntax Declaration(INamedTypeSymbol type)=>type.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() as TypeDeclarationSyntax??throw new ManagementException("Unsupported","複数の宣言や外部型はC#で編集してください: "+type.Name);
-    public static TableDesign Read(Definition definition,string path){
-        var compilation=Compilation(definition);var property=Property(Container(compilation,definition),path);var types=RowTypes(property);var keyNames=KeyColumns(types[1]);var keys=keyNames.ToHashSet(StringComparer.Ordinal);
+    public static TableDesign Read(Definition definition,string path)=>ReadTable(definition,path,Property(Container(Compilation(definition),definition),path));
+    internal static TableDesign[] ReadTables(Definition definition)=>TableProperties(Container(Compilation(definition),definition))
+        .Select(item=>ReadTable(definition,item.Key,item.Value)).ToArray();
+    internal static MigrationDefinition? RecoverTableMigration(Definition published,Definition draft){
+        var beforeCompilation=Compilation(published);
+        var afterCompilation=Compilation(draft);
+        if(beforeCompilation.GetTypeByMetadataName(published.EntryType) is not{} before||
+            afterCompilation.GetTypeByMetadataName(draft.EntryType) is not{} after){return null;}
+        var oldTables=TableProperties(before);
+        var newTables=TableProperties(after);
+        var additions=newTables.Keys.Except(oldTables.Keys,StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        if(additions.Count==0){return null;}
+        var oldRows=UniqueManagedRowTypes(oldTables,before.ContainingNamespace.ToDisplayString());
+        var newRows=UniqueManagedRowTypes(newTables,after.ContainingNamespace.ToDisplayString());
+        var renames=new List<TableMigration>();
+        foreach(var (row,source) in oldRows){
+            if(!newTables.ContainsKey(source)&&newRows.TryGetValue(row,out var target)&&additions.Remove(target)){
+                renames.Add(new(target,source,[],[]));
+            }
+        }
+        return new(1,renames.ToArray(),[],additions.ToArray());
+
+        static Dictionary<string,string> UniqueManagedRowTypes(Dictionary<string,IPropertySymbol> tables,string root){
+            var prefix=root+".Tables.";
+            return tables.Select(item=>(Path:item.Key,Row:((INamedTypeSymbol)item.Value.Type).TypeArguments[1]))
+                .Where(item=>item.Row.TypeKind!=TypeKind.Error&&item.Row.DeclaringSyntaxReferences.Length>0)
+                .Select(item=>(item.Path,Type:item.Row.ToDisplayString()))
+                .Where(item=>item.Type.StartsWith(prefix,StringComparison.Ordinal))
+                .GroupBy(item=>item.Type[prefix.Length..],StringComparer.Ordinal)
+                .Where(group=>group.Count()==1)
+                .ToDictionary(group=>group.Key,group=>group.Single().Path,StringComparer.Ordinal);
+        }
+    }
+    internal static Definition CopyTable(Definition definition,string path,string name){
+        var properties=TableProperties(Container(Compilation(definition),definition));
+        var original=ReadTable(definition,path,properties[path]);
+        var usedNames=properties.Values.SelectMany(property=>property.GetAttributes())
+            .Where(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ForeignKeyAttribute")
+            .Select(attribute=>attribute.ConstructorArguments.FirstOrDefault().Value as string)
+            .OfType<string>().ToHashSet(StringComparer.Ordinal);
+        var relations=original.ForeignKeys.Select(relation=>{
+            var prefix=relation.Name+"_"+name;
+            var candidate=prefix;
+            for(var suffix=2;!usedNames.Add(candidate);suffix++){candidate=prefix+"_"+suffix;}
+            return relation with{Name=candidate};
+        }).ToArray();
+        var columns=original.Columns.Select(column=>new ColumnDesign(column.Name,column.Type,column.PrimaryKey)).ToArray();
+        return Apply(definition,new TableDesign(name,original.Schema,columns,relations));
+    }
+    private static TableDesign ReadTable(Definition definition,string path,IPropertySymbol property){
+        var types=RowTypes(property);var keyNames=KeyColumns(types[1]);var keys=keyNames.ToHashSet(StringComparer.Ordinal);
         if(keyNames.Length==0){throw new ManagementException("Unsupported","主キー([Key])の無い表はC#で編集してください。");}
         if(!IsGeneratedTable(property)){
             var syntax=(PropertyDeclarationSyntax)property.DeclaringSyntaxReferences.Single().GetSyntax();

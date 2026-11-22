@@ -26,18 +26,25 @@ public static partial class DatabaseDesigner{
     public static CatalogObject[] Objects(Definition definition){
         var compilation=Compilation(definition);var container=Container(compilation,definition);
         var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
+        var positions=new Dictionary<string,(int File,int Offset)>(StringComparer.Ordinal);
+        var files=definition.Source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
+        void Remember(string path,string? file,int offset){
+            if(file is not null&&files.TryGetValue(file,out var index)){positions[path]=(index,offset);}
+        }
         var ancestors=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         // [共存] 手書きの表のプロパティが使う行の型は、DB の生成器が表のプロパティを作らないので、宣言だけの表として数えない。
         var handWritten=new HashSet<string>(StringComparer.Ordinal);
         Walk(container,"","");
         foreach(var item in SourceStructure.Read(definition.Source).Objects.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&!handWritten.Contains(item.Type))){
             var path=string.Join(".",new[]{item.Schema,item.Name}.Where(value=>value.Length>0));
-            objects.TryAdd(path,new(path,item.Name,item.Schema,"Table",item.Type));
+            if(objects.TryAdd(path,new(path,item.Name,item.Schema,"Table",item.Type))){Remember(path,item.File,item.Start);}
         }
         foreach(var query in QueryMembers(compilation,container,Schemas(definition))){
-            objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)));
+            if(objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)))){
+                Remember(query.Path,query.Syntax.SyntaxTree.FilePath,query.Syntax.SpanStart);
+            }
         }
-        return objects.Values.OrderBy(item=>item.Schema,StringComparer.Ordinal).ThenBy(item=>item.Kind,StringComparer.Ordinal).ThenBy(item=>item.Name,StringComparer.Ordinal).ToArray();
+        return objects.Values.OrderBy(item=>positions.GetValueOrDefault(item.Id,(int.MaxValue,int.MaxValue))).ToArray();
 
         void Walk(INamedTypeSymbol owner,string prefix,string schema){
             if(!ancestors.Add(owner)){return;}
@@ -54,6 +61,9 @@ public static partial class DatabaseDesigner{
                     var kind=type.Name switch{"Table"=>"Table","MaterializedView"=>"View","Set"=>"Set",_=>null};
                     if(kind is null||type.TypeArguments.Length==0){continue;}
                     objects.Add(path,new(path,member.Name,schema,kind,TypeName(type.TypeArguments[^1])));
+                    var declared=member is IPropertySymbol table&&IsGeneratedTable(table)?type.TypeArguments[^1]:member;
+                    var location=declared.Locations.FirstOrDefault(value=>value.IsInSource);
+                    Remember(path,location?.SourceTree?.FilePath,location?.SourceSpan.Start??0);
                     if(kind=="Table"){handWritten.Add(type.TypeArguments[^1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));}
                 }
             }finally{ancestors.Remove(owner);}
@@ -135,11 +145,11 @@ public static partial class DatabaseDesigner{
     }
 
     public static Definition ApplyQuery(Definition definition,QueryDesign design)=>ApplyQuery(definition,design,formatBody:false);
-    internal static Definition CreateStarterView(Definition definition,string name,string schema,Func<string,string> starterBody)=>
-        ApplyQuery(definition,new(name,schema,DatabaseQueryKind.View,[new("Id","int",false)],[],"",starterBody(name)),formatBody:true,starterBody);
+    internal static Definition CreateStarterView(Definition definition,string name,string schema,Func<string,string> starterBody,Func<SourceSnapshot,CSharpCompilation>? compileSchema=null)=>
+        ApplyQuery(ConsolidateManagedQueryNamespaces(definition,compileSchema),new(name,schema,DatabaseQueryKind.View,[new("Id","int",false)],[],"",starterBody(name)),formatBody:true,starterBody);
 
     internal static Definition ApplyQuery(Definition definition,QueryDesign design,bool formatBody)=>ApplyQuery(definition,design,formatBody,null);
-    private static Definition ApplyQuery(Definition definition,QueryDesign design,bool formatBody,Func<string,string>? starterBody){
+    internal static Definition ApplyQuery(Definition definition,QueryDesign design,bool formatBody,Func<string,string>? starterBody){
         ObjectName(design.Name);foreach(var part in design.Schema.Split('.',StringSplitOptions.RemoveEmptyEntries)){ObjectName(part);}
         if(!Enum.IsDefined(design.Kind)||SyntaxFactory.ParseStatement("{\n"+design.Body+"\n}").ContainsDiagnostics){throw new ManagementException("Validation","処理本体のC#構文を確認してください。");}
         // [本体] FLinq は本体が式1つ(return 文1つ)のビュー・関数だけを呼び出し側へ展開し、展開できなければコンパイルエラー(FLINQ007)にする。
@@ -183,22 +193,26 @@ public static partial class DatabaseDesigner{
         }
         var resultType=design.ReturnType;
         var queryBody=design.Body;
-        // 本体と戻り型から結果の行型を名前だけで書けるよう、行型の名前空間を読み込む(型の名前の探索はプロパティ名と衝突しない)。
         string[] usings=["global::System.Linq","global::Seamless.Linq"];
         if(design.Kind is DatabaseQueryKind.View or DatabaseQueryKind.TableFunction||design.Kind==DatabaseQueryKind.Property&&design.Columns.Length>0){
-            usings=[..usings,"global::"+rowNamespace];
+            var qualifyViewResult=design.Kind==DatabaseQueryKind.View&&ManagedFilePath(definition) is not null;
+            if(!qualifyViewResult){usings=[..usings,"global::"+rowNamespace];}
             var rowName=design.Name;
             if(starterBody is not null){
                 rowName=AvailableQueryResultName(definition,compilation,rowNamespace,folder,rowName);
-                queryBody=starterBody(rowName);
             }
             if(design.Kind==DatabaseQueryKind.TableFunction){
                 var element=FunctionElementType(design.ReturnType)??throw new ManagementException("Validation","テーブル関数の戻り型は ISet<行> にしてください。");
                 rowName=SyntaxFactory.ParseTypeName(element).GetLastToken().ValueText;Identifier(rowName);
             }
             var row="public readonly record struct @"+rowName+"("+string.Join(",",design.Columns.Select(column=>column.Type+" @"+column.Name))+");";
-            definition=WriteNewFile(definition,folder+rowName+".cs",["System.Linq"],rowNamespace,row);
             var qualified="global::"+rowNamespace+".@"+rowName;
+            if(starterBody is not null){queryBody=starterBody(qualifyViewResult?qualified:rowName);}
+            if(qualifyViewResult){
+                definition=WriteNewFile(definition,folder+rowName+".cs",[],rowNamespace,row);
+            }else{
+                definition=WriteNewFile(definition,folder+rowName+".cs",["System.Linq"],rowNamespace,row);
+            }
             resultType=design.Kind==DatabaseQueryKind.Property?qualified:SetTypePrefix+qualified+">";
         }
         // 本体: 生成される入口(IReader・I<スキーマ>Reader)への拡張メンバー。<コンテナ名>Queries という静的クラスへ、ビュー・関数ごとのファイルで足す。
@@ -306,7 +320,160 @@ public static partial class DatabaseDesigner{
         builder.Append(text).Append(newLine);foreach(var _ in parts){builder.Append('}').Append(newLine);}
         var source=FormatCompactSource(builder.ToString());
         if(body is{} replacement){source=source.Replace(replacement.Marker,replacement.Body,StringComparison.Ordinal);}
-        if(managed is not null){return AppendManagedSource(definition,managed,source);}
+        if(managed is not null){
+            definition=ConsolidateManagedQueryNamespaces(definition);
+            return InsertManagedQueryNamespace(definition,managed,source)??AppendManagedSource(definition,managed,source);
+        }
         return definition with{Source=definition.Source with{Files=[..definition.Source.Files,new(path,source)]}};
     }
+
+    private static Definition ConsolidateManagedQueryNamespaces(Definition definition,Func<SourceSnapshot,CSharpCompilation>? compileSchema=null){
+        if(ManagedFilePath(definition) is not{} path){return definition;}
+        var file=definition.Source.Files.Single();
+        var text=file.Text;
+        while(true){
+            var root=SyntaxFactory.ParseCompilationUnit(text);
+            var destination=ManagedQueryRoot(root,definition);
+            if(destination is null){break;}
+            string? merged=null;
+            foreach(var block in root.Members.OfType<NamespaceDeclarationSyntax>()){
+                if(block==destination||NamespaceName(block)!=NamespaceName(destination)||!IsQueryNamespaceBlock(block)){continue;}
+                merged=MergeManagedQueryNamespace(text,destination,block,existing:true);
+                if(merged is null&&compileSchema is not null){merged=MergeLegacyLinqNamespace(definition,file with{Text=text},destination,block,compileSchema);}
+                if(merged is not null){break;}
+            }
+            if(merged is null){break;}
+            text=merged;
+        }
+        if(text==file.Text){return definition;}
+        return definition with{Source=definition.Source with{Files=[file with{Text=text}]}};
+    }
+
+    private static Definition? InsertManagedQueryNamespace(Definition definition,string path,string source){
+        var file=definition.Source.Files.Single(item=>item.Path==path);
+        var root=SyntaxFactory.ParseCompilationUnit(file.Text);
+        var destination=ManagedQueryRoot(root,definition);
+        if(destination is null||SyntaxFactory.ParseCompilationUnit(source).Members is not [NamespaceDeclarationSyntax block]||
+            NamespaceName(block)!=NamespaceName(destination)){return null;}
+        var text=MergeManagedQueryNamespace(file.Text,destination,block,existing:false);
+        if(text is null){return null;}
+        return definition with{Source=definition.Source with{Files=[file with{Text=text}]}};
+    }
+
+    private static NamespaceDeclarationSyntax? ManagedQueryRoot(CompilationUnitSyntax root,Definition definition){
+        if(root.ContainsDiagnostics||root.ContainsDirectives){return null;}
+        var ns=definition.EntryType[..definition.EntryType.LastIndexOf('.')];
+        var matches=root.Members.OfType<NamespaceDeclarationSyntax>().Where(block=>NamespaceName(block)==ns&&
+            block.Members.OfType<ClassDeclarationSyntax>().Any(type=>type.Identifier.ValueText=="Database")).Take(2).ToArray();
+        if(matches.Length==1){return matches[0];}
+        return null;
+    }
+
+    private static string? MergeManagedQueryNamespace(string text,NamespaceDeclarationSyntax destination,NamespaceDeclarationSyntax block,bool existing,bool mergeLinqImports=false){
+        var original=block;
+        // 既存のコードを移すときは、すべての外側の using の有効範囲を一致させる。
+        // 新規の結果型は、生成先のDB名前空間の内側に置く。
+        if(!mergeLinqImports&&!SameNamespaceImports(destination,block)&&(existing||block.Usings.Count!=0||block.Externs.Count!=0||
+            block.Members.Any(item=>item is not NamespaceDeclarationSyntax))){return null;}
+        while(block.Members is [NamespaceDeclarationSyntax child]){
+            var matching=destination.Members.OfType<NamespaceDeclarationSyntax>()
+                .FirstOrDefault(item=>NamespaceName(item)==NamespaceName(child)&&SameNamespaceImports(item,child));
+            if(matching is null){break;}
+            if(!OnlyWhitespaceOutsideMembers(child)){break;}
+            destination=matching;
+            block=child;
+        }
+        if(block.ContainsDiagnostics||block.ContainsDirectives||block.Members.Count==0||
+            block.Members.SelectMany(item=>item.DescendantTokens()).Any(token=>token.Text.Contains('\n')||token.Text.Contains('\r'))){return null;}
+        var snippet=string.Join("\n",block.Members.Select(member=>FormatCompactSource(member.ToFullString()).TrimEnd()));
+        var insertion=AppendMember(destination,snippet);
+        if(!existing){return text.Remove(insertion.Start,insertion.Length).Insert(insertion.Start,insertion.Text);}
+        var edits=new[]{insertion,(Start:original.FullSpan.Start,Length:original.FullSpan.Length,Text:"")};
+        foreach(var edit in edits.OrderByDescending(edit=>edit.Start)){text=text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Text);}
+        return text;
+    }
+
+    private static string? MergeLegacyLinqNamespace(Definition definition,SourceFile file,NamespaceDeclarationSyntax destination,NamespaceDeclarationSyntax block,Func<SourceSnapshot,CSharpCompilation> compileSchema){
+        if(block.Members.Any(member=>member is not ClassDeclarationSyntax)||block.Externs.Count!=0||destination.Externs.Count!=0){return null;}
+        string[] linq=["using global::System.Linq;","using global::Seamless.Linq;"];
+        var destinationImports=destination.Usings.Select(item=>item.NormalizeWhitespace().ToString()).ToArray();
+        var queryImports=block.Usings.Select(item=>item.NormalizeWhitespace().ToString()).ToArray();
+        if(destinationImports.Except(linq,StringComparer.Ordinal).Any()||linq.Except(queryImports,StringComparer.Ordinal).Any()||
+            queryImports.Except(linq.Append("using global::"+NamespaceName(destination)+".Views;"),StringComparer.Ordinal).Any()){return null;}
+        var candidate=MergeManagedQueryNamespace(file.Text,destination,block,existing:true,mergeLinqImports:true);
+        if(candidate is null){return null;}
+        // 旧クエリの using を移す前に、移動元と移動先の両方で型・メソッドの解決が変わらないことを調べる。
+        var index=ManagedQueryRoot(SyntaxFactory.ParseCompilationUnit(candidate),definition)!.OpenBraceToken.Span.End;
+        var newLine=FileNewLine(destination);
+        candidate=candidate.Insert(index,string.Concat(linq.Except(destinationImports,StringComparer.Ordinal).Select(item=>newLine+"    "+item)));
+        return SameQueryBindings(definition,file,destination,block,candidate,compileSchema)?candidate:null;
+    }
+
+    private static bool SameQueryBindings(Definition definition,SourceFile file,NamespaceDeclarationSyntax destination,NamespaceDeclarationSyntax block,string candidate,Func<SourceSnapshot,CSharpCompilation> compileSchema){
+        CSharpCompilation compilation;
+        try{
+            compilation=compileSchema(definition.Source with{Files=[file]});
+        }catch(ManagementException){return false;}
+        var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==file.Path);
+        var oldRoot=(CompilationUnitSyntax)tree.GetRoot();
+        var oldDestination=(NamespaceDeclarationSyntax)oldRoot.FindNode(destination.Span);
+        var oldBlock=(NamespaceDeclarationSyntax)oldRoot.FindNode(block.Span);
+        var newTree=tree.WithChangedText(Microsoft.CodeAnalysis.Text.SourceText.From(candidate));
+        var newDestination=ManagedQueryRoot((CompilationUnitSyntax)newTree.GetRoot(),definition);
+        if(newDestination is null){return false;}
+        var oldMembers=oldDestination.Members.Concat(oldBlock.Members).ToArray();
+        if(oldMembers.Length!=newDestination.Members.Count){return false;}
+        var oldModel=compilation.GetSemanticModel(tree);
+        var newModel=compilation.ReplaceSyntaxTree(tree,newTree).GetSemanticModel(newTree);
+        for(var i=0;i<oldMembers.Length;i++){
+            var before=oldMembers[i];
+            var after=newDestination.Members[i];
+            if(!SyntaxFactory.AreEquivalent(before,after)||!Errors(oldModel,before).SequenceEqual(Errors(newModel,after))){return false;}
+            if(!Bindings(oldModel,before).SequenceEqual(Bindings(newModel,after))){return false;}
+        }
+        return true;
+
+        static IEnumerable<string> Errors(SemanticModel model,SyntaxNode node)=>model.GetDiagnostics(node.Span)
+            .Where(item=>item.Severity==DiagnosticSeverity.Error).Select(item=>item.Id+" "+item.GetMessage()).Order(StringComparer.Ordinal);
+        static IEnumerable<string?> Bindings(SemanticModel model,SyntaxNode member){
+            foreach(var node in member.DescendantNodes()){
+                if(node is ExpressionSyntax expression){
+                    var type=model.GetTypeInfo(expression);
+                    yield return Describe(type.Type);
+                    yield return Describe(type.ConvertedType);
+                    yield return Describe(model.GetSymbolInfo(expression).Symbol);
+                }else if(node is QueryClauseSyntax clause){
+                    var query=model.GetQueryClauseInfo(clause);
+                    yield return Describe(query.CastInfo.Symbol);
+                    yield return Describe(query.OperationInfo.Symbol);
+                }else if(node is SelectOrGroupClauseSyntax terminal){
+                    yield return Describe(model.GetSymbolInfo(terminal).Symbol);
+                }
+            }
+        }
+        static string? Describe(ISymbol? symbol){
+            var display=symbol?.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+            return symbol is IMethodSymbol{ReducedFrom:{} method}
+                ?method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)+" / "+display:display;
+        }
+    }
+
+    private static bool IsQueryNamespaceBlock(NamespaceDeclarationSyntax block){
+        if(!OnlyWhitespaceOutsideMembers(block)||block.Members.Count==0){return false;}
+        return block.Members.All(member=>member switch{
+            NamespaceDeclarationSyntax nested when NamespaceName(nested) is "Views" or "Functions" or "Properties"=>OnlyWhitespaceOutsideMembers(nested),
+            ClassDeclarationSyntax type=>type.Identifier.ValueText.StartsWith("Database",StringComparison.Ordinal)&&
+                type.Identifier.ValueText.EndsWith("Queries",StringComparison.Ordinal)&&type.Members.Count>0&&
+                type.Members.All(item=>item is ExtensionBlockDeclarationSyntax),
+            _=>false
+        });
+    }
+
+    private static bool OnlyWhitespaceOutsideMembers(NamespaceDeclarationSyntax block)=>
+        block.WithMembers(default).DescendantTrivia().All(trivia=>trivia.IsKind(SyntaxKind.WhitespaceTrivia)||trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+    private static string NamespaceName(NamespaceDeclarationSyntax block)=>string.Concat(block.Name.DescendantTokens().Select(token=>token.ValueText));
+    private static bool SameNamespaceImports(NamespaceDeclarationSyntax left,NamespaceDeclarationSyntax right)=>
+        left.Externs.Select(item=>item.ToString()).SequenceEqual(right.Externs.Select(item=>item.ToString()),StringComparer.Ordinal)&&
+        left.Usings.Select(item=>item.NormalizeWhitespace().ToString()).Order(StringComparer.Ordinal)
+            .SequenceEqual(right.Usings.Select(item=>item.NormalizeWhitespace().ToString()).Order(StringComparer.Ordinal),StringComparer.Ordinal);
 }

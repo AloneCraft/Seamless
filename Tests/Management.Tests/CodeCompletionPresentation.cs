@@ -11,6 +11,23 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed class CodeCompletionPresentation{
+    [Fact]
+    public void NodeComparisonKeepsWrappersAndOriginalLineNumbers(){
+        const string source="namespace db1{\r\n    class Unrelated{}\r\n    namespace Views{\r\n        record struct Row(int Id);\r\n    }\r\n    static class Queries{\r\n        extension(string q){\r\n            public int Count(){\r\n                return q.Length;\r\n            }\r\n        }\r\n    }\r\n}";
+        const string record="        record struct Row(int Id);\r\n";
+        const string member="            public int Count(){\r\n                return q.Length;\r\n            }\r\n";
+        var comparison=new 比較ソース範囲(source,[
+            new("row","Record","Db.cs",source.IndexOf(record,StringComparison.Ordinal),record.Length,record),
+            new("query","Member","Db.cs",source.IndexOf(member,StringComparison.Ordinal),member.Length,member)
+        ]);
+        Assert.Equal([1,3,4,5,6,7,8,9,10,11,12,13],comparison.行番号);
+        Assert.DoesNotContain("Unrelated",comparison.本文);
+        Assert.Contains("extension(string q){",comparison.本文);
+        var index=source.ReplaceLineEndings("\n").IndexOf("q.Length",StringComparison.Ordinal);
+        Assert.Equal(comparison.本文.IndexOf("q.Length",StringComparison.Ordinal),comparison.表示位置(index));
+        Assert.Equal(index,comparison.元の位置(comparison.表示位置(index)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

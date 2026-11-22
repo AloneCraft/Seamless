@@ -108,6 +108,11 @@ public static partial class DatabaseDesigner{
                 text=text.Replace("// return q.スキーマ名.テーブル名.Select(row => new @"+query.Member.Name+"(row.Id));",
                     "// return q.スキーマ名.テーブル名.Select(row => new @"+name+"(row.Id));",StringComparison.Ordinal)
                     .Replace("//        select new @"+query.Member.Name+"(a.Id);","//        select new @"+name+"(a.Id);",StringComparison.Ordinal);
+                var prefix="global::"+rowSymbol!.ContainingNamespace.ToDisplayString()+".@";
+                const string methodExample="// return q.スキーマ名.テーブル名.Select(row => new ";
+                const string queryExample="//        select new ";
+                text=text.Replace(methodExample+prefix+query.Member.Name+"(row.Id));",methodExample+prefix+name+"(row.Id));",StringComparison.Ordinal)
+                    .Replace(queryExample+prefix+query.Member.Name+"(a.Id);",queryExample+prefix+name+"(a.Id);",StringComparison.Ordinal);
             }
             return file with{Path=fileName,Text=text};
         }).ToArray();

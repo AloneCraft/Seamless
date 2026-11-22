@@ -56,13 +56,17 @@ public static partial class DatabaseDesigner{
         }
     }
 
-    public static ObjectDefinitionEdit ApplyObjectSource(Definition latest,ObjectDefinitionDesign baseline,string partId,string replacement){
+    public static ObjectDefinitionEdit ApplyObjectSource(Definition latest,ObjectDefinitionDesign baseline,string partId,string replacement)=>
+        ApplyObjectSource(latest,baseline,partId,replacement,null);
+
+    internal static ObjectDefinitionEdit ApplyObjectSource(Definition latest,ObjectDefinitionDesign baseline,string partId,string replacement,Func<SourceSnapshot,CSharpCompilation>? compileSchema,bool allowIncompleteBody=false){
         var current=CheckObjectBaseline(latest,baseline);
         var part=current.Parts.SingleOrDefault(part=>part.Id==partId)??throw new ManagementException("Conflict","対象の宣言が変更されています。入力を保持して再読み込みしてください。");
         var source=new SourceEditor().Apply(latest.Source,new(latest.Source.Hash(),part.Path,part.Start,part.Length,replacement));
         var candidate=latest with{Source=source with{Revision=Guid.NewGuid().ToString("N")}};
         var diagnostics=ObjectSyntaxDiagnostics(candidate);
-        if(diagnostics.Length>0){return new(null,diagnostics);}
+        if(diagnostics.Length>0){return allowIncompleteBody?new(candidate,[]):new(null,diagnostics);}
+        candidate=ConsolidateManagedQueryNamespaces(candidate,compileSchema);
         try{_=ReadObjectDefinition(candidate,baseline.Object);}
         catch(ManagementException exception){return new(null,[new("ObjectBinding",exception.Message,part.Path,part.Start,replacement.Length,"Error")]);}
         return new(candidate,[]);

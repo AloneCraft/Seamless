@@ -11,6 +11,12 @@ public sealed record TypeCompletionItem(string Label,string InsertText,bool IsNa
 /// <summary>型名を実行せずに読み取り、入力中の名前空間と型引数で候補を絞る。</summary>
 public sealed class CSharpTypeCompletion{
     private sealed record Entry(string FullName,string Name,string Scope,bool Namespace,bool Alias);
+    internal static IReadOnlyList<string> CommonTypes{get;}=[
+        "int","string","bool","long","decimal","double","DateTime","Guid",
+        "short","byte","sbyte","ushort","uint","ulong","nint","nuint","float",
+        "DateTimeOffset","DateOnly","TimeOnly","TimeSpan","char","byte[]"];
+    private static readonly Dictionary<string,int> typeOrder=CommonTypes.Select((name,index)=>(name,index))
+        .ToDictionary(item=>item.name,item=>item.index,StringComparer.Ordinal);
     private static readonly Lazy<Entry[]> platform=new(()=>Entries(ReadMetadataTypes(
         Directory.EnumerateFiles(RuntimeEnvironment.GetRuntimeDirectory(),"*.dll")),true));
     private readonly Entry[] additional;
@@ -44,7 +50,8 @@ public sealed class CSharpTypeCompletion{
         else if(prefix.Length==0||all){entries=entries.Where(entry=>entry.Scope.Length==0);}
         if(!all){entries=entries.Where(entry=>entry.Name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase));}
         return entries.DistinctBy(entry=>(entry.FullName,entry.Namespace))
-            .OrderBy(entry=>!entry.Namespace).ThenBy(entry=>entry.Name,StringComparer.OrdinalIgnoreCase)
+            .OrderBy(entry=>entry.Alias?typeOrder.GetValueOrDefault(entry.Name,int.MaxValue):int.MaxValue)
+            .ThenBy(entry=>!entry.Namespace).ThenBy(entry=>entry.Name,StringComparer.OrdinalIgnoreCase)
             .Select(entry=>{
                 var insert=entry.Name;var label=entry.Name;var length=end-start;
                 if(!qualified&&!entry.Alias){insert="global::"+entry.FullName;if(entry.Scope.Length>0){label+=" — "+entry.Scope;}}

@@ -16,6 +16,7 @@ public partial class コードエディター{
     private コード補完範囲? 直前補完範囲;
     private string? 直前補完入力,補完案内;
     private CancellationTokenSource? 補完取消;
+    private CancellationTokenSource? 署名取消;
     private IJSObjectReference? 補完モジュール,補完操作;
     private DotNetObjectReference<コードエディター>? 補完参照;
     private long 補完世代,補完範囲版;
@@ -80,6 +81,19 @@ public partial class コードエディター{
         }
     }
     [JSInvokable]public Task 補完取消Async(){this.補完を取消();return this.InvokeAsync(this.StateHasChanged);}
+    [JSInvokable]public async Task<object?> コンストラクター案内Async(int 位置,string 入力値){
+        this.署名取消?.Cancel();
+        if(this.破棄済みか||this.読み取り専用か||this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
+        using var 取消=new CancellationTokenSource();this.署名取消=取消;
+        try{
+            var ソース=this.補完入力を作る(入力値);
+            Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? 解析=null;
+            if(範囲.DB定義 is not null){解析=new Server.RuntimeCompiler().CompileSchemaForEditing;}
+            return await Task.Run(()=>this.補完器.Constructors(ソース,範囲.パス,範囲.開始+位置,解析,取消.Token),取消.Token);
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){return null;}
+        catch(ManagementException){return null;}
+        finally{if(ReferenceEquals(this.署名取消,取消)){this.署名取消=null;}}
+    }
     private async Task 補完を初期化Async(){
         if(this.補完範囲 is null||this.読み取り専用か){return;}
         if(this.補完操作 is null){
@@ -90,6 +104,7 @@ public partial class コードエディター{
         await this.補完操作.InvokeVoidAsync("update");
     }
     private async Task 補完を破棄Async(){
+        this.署名取消?.Cancel();
         await スクリプト参照.解放Async(this.補完操作,this.補完モジュール);
         this.補完参照?.Dispose();
     }

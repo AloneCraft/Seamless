@@ -3,6 +3,15 @@ using Seamless.Management;
 namespace Management.Tests;
 
 public sealed class CSharpTypeCompletionTests{
+    [Fact]
+    public void CommonTypesAppearFirstAndKeepTheirOrderWhenFiltered(){
+        var completion=new CSharpTypeCompletion(["global::Sample.Row",..CSharpTypeCompletion.CommonTypes.Reverse()]);
+        Assert.Equal(new[]{"int","string","bool","long","decimal","double","DateTime","Guid"},
+            completion.Complete("",0,all:true).Take(8).Select(item=>item.InsertText));
+        Assert.Equal(new[]{"decimal","double","DateTime","DateTimeOffset","DateOnly"},
+            completion.Complete("d",1).Take(5).Select(item=>item.InsertText));
+        Assert.Contains(completion.Complete("Sample.",7),item=>item.InsertText=="Row");
+    }
     [Fact]public void GlobalRootShowsNamespacesAndRealGlobalTypes(){
         var completion=new CSharpTypeCompletion(["int","string","Guid","global::RootType","global::Sample.Tables.Row"]);
         var items=completion.Complete("global::",8);

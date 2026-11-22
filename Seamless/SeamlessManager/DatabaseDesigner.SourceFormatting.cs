@@ -46,9 +46,10 @@ public static partial class DatabaseDesigner{
     }
 
     internal sealed record QueryEditingFrame(string Prefix,string Body,string Suffix,string Opening,string Closing,int OpenEnd,int ClosingOffset){
-        internal bool PreservesFrame(string input){
+        internal bool PreservesFrame(string input,bool allowIncomplete=false){
             var declaration=SyntaxFactory.ParseMemberDeclaration(this.Prefix+input+this.Suffix);
-            return declaration is{ContainsDiagnostics:false}&&QueryBodyTokens(declaration) is{} tokens
+            return declaration is not null&&(allowIncomplete||!declaration.ContainsDiagnostics)&&
+                QueryBodyTokens(declaration) is{} tokens&&!tokens.Open.IsMissing&&!tokens.Close.IsMissing
                 &&tokens.Open.Span.End==this.OpenEnd&&tokens.Close.SpanStart==this.Prefix.Length+input.Length+this.ClosingOffset;
         }
     }
@@ -103,22 +104,53 @@ public static partial class DatabaseDesigner{
         return(indent+text[extension.SpanStart..extension.OpenBraceToken.SpanStart].TrimEnd()+"{",indent+extension.CloseBraceToken.Text);
     }
 
+    internal static int ObjectPartFirstLine(SourceSnapshot source,ObjectDefinitionPart part,bool includeExtension){
+        var text=source.Files.Single(file=>file.Path==part.Path).Text;
+        var span=new TextSpan(part.Start,part.Length);
+        var node=SyntaxFactory.ParseCompilationUnit(text).FindNode(span,getInnermostNodeForTie:true);
+        var start=part.Start;
+        if(node.FullSpan==span){
+            start=node.SpanStart;
+            if(includeExtension&&node.Parent is ExtensionBlockDeclarationSyntax extension){start=extension.SpanStart;}
+        }
+        return SourceText.From(text).Lines.GetLineFromPosition(start).LineNumber+1;
+    }
+
     // ファイルの構造を使い、部分宣言だけを切り出しても名前空間やextensionの字下げを保つ。
     internal static string FormatObjectPart(SourceSnapshot source,ObjectDefinitionPart part){
         var text=source.Files.Single(file=>file.Path==part.Path).Text;
         var formatted=FormatCompactSource(text);
-        if(formatted==text){return part.Text;}
+        return LocateFormattedPart(text,formatted,part).Text;
+    }
+
+    internal static ObjectDefinitionPart LocateFormattedPart(string text,string formatted,ObjectDefinitionPart part){
+        if(formatted==text){return part;}
         var span=new TextSpan(part.Start,part.Length);
         var root=SyntaxFactory.ParseCompilationUnit(text);
         var declaration=root.FindNode(span,getInnermostNodeForTie:true);
-        if(declaration is not MemberDeclarationSyntax||declaration.FullSpan!=span){return part.Text;}
+        if(declaration is not MemberDeclarationSyntax||declaration.FullSpan!=span){return part;}
         var positions=new Stack<int>();
         for(var node=declaration;node.Parent is{} parent;node=parent){
             positions.Push(parent.ChildNodes().TakeWhile(child=>child.FullSpan!=node.FullSpan||child.RawKind!=node.RawKind).Count());
         }
         SyntaxNode result=SyntaxFactory.ParseCompilationUnit(formatted);
         foreach(var position in positions){result=result.ChildNodes().ElementAt(position);}
-        return result.ToFullString();
+        return part with{Start=result.FullSpan.Start,Length=result.FullSpan.Length,Text=result.ToFullString()};
+    }
+
+    internal static int[] FormattedPositions(string original,string formatted,int[] positions){
+        if(positions.Length==0||original==formatted){return positions;}
+        var before=SyntaxFactory.ParseCompilationUnit(original).DescendantTokens().ToArray();
+        var after=SyntaxFactory.ParseCompilationUnit(formatted).DescendantTokens().ToArray();
+        if(before.Length!=after.Length){return positions;}
+        return positions.Select(position=>{
+            var lower=0;var upper=before.Length-1;
+            while(lower<upper){
+                var middle=(lower+upper)/2;
+                if(before[middle].Span.End<=position){lower=middle+1;}else{upper=middle;}
+            }
+            return after[lower].SpanStart+Math.Clamp(position-before[lower].SpanStart,0,after[lower].Span.Length);
+        }).ToArray();
     }
 
     internal static string FormatCompactSource(string text){

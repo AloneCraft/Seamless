@@ -31,10 +31,23 @@ export function 初期化(root, input, receiver, failureMessage) {
     let pendingRequest = null;
     let requested = null;
     let pendingChoice = null;
+    let signatureGeneration = 0;
+    let signatureTimer = 0;
+    const signature = () => root.querySelector('[data-code-signature]');
     const list = () => root.querySelector('[role="listbox"]');
     const options = () => Array.from(root.querySelectorAll('[data-code-completion-index]:not([hidden])'));
     const ownsFocus = () => root.contains(document.activeElement);
     const place = () => {
+        const advice = signature();
+        if (advice && !advice.hidden && document.activeElement === input) {
+            const { x, y, height, bounds } = caretBounds(input);
+            const onScreen = x >= Math.max(0, bounds.left) && x <= bounds.right
+                && y + height >= Math.max(0, bounds.top) && y <= Math.min(innerHeight, bounds.bottom);
+            advice.style.visibility = onScreen ? 'visible' : 'hidden';
+            const size = advice.getBoundingClientRect();
+            advice.style.left = `${Math.max(8, Math.min(x, innerWidth - size.width - 8))}px`;
+            advice.style.top = `${y >= size.height + 8 ? y - size.height - 4 : y + height + 4}px`;
+        }
         const popup = list();
         if (!popup || popup.hidden || document.activeElement !== input) return;
         const { x, y, height, bounds } = caretBounds(input);
@@ -74,6 +87,49 @@ export function 初期化(root, input, receiver, failureMessage) {
         const popup = list(); if (popup) popup.hidden = true;
         input.removeAttribute('aria-activedescendant');
         return receiver.invokeMethodAsync('補完取消Async').catch(report);
+    };
+    const hideSignature = () => {
+        signatureGeneration++;
+        clearTimeout(signatureTimer);
+        const advice = signature();
+        if (advice) advice.hidden = true;
+    };
+    const updateSignature = () => {
+        hideSignature();
+        if (disposed || composing || input.readOnly || document.activeElement !== input) return;
+        const snapshot = capture();
+        const current = signatureGeneration;
+        if (!/\bnew\b[^;\r\n]*\(/u.test(snapshot.text.slice(0, snapshot.position))
+            && signature()?.childElementCount === 0) return;
+        signatureTimer = setTimeout(async () => {
+            if (!matches(snapshot) || current !== signatureGeneration) return;
+            try {
+                const hints = await receiver.invokeMethodAsync('コンストラクター案内Async', snapshot.position, snapshot.text);
+                const advice = signature();
+                if (!advice || !matches(snapshot) || current !== signatureGeneration) return;
+                const rows = [];
+                for (const hint of hints ?? []) {
+                    const row = document.createElement('div');
+                    row.append(hint.type, '(');
+                    hint.parameters.forEach((text, index) => {
+                        if (index > 0) row.append(', ');
+                        const parameter = document.createElement(index === hint.activeParameter ? 'strong' : 'span');
+                        parameter.textContent = text;
+                        row.append(parameter);
+                    });
+                    row.append(')');
+                    rows.push(row);
+                }
+                if (hints?.some(hint => hint.fromReturnType)) {
+                    const note = document.createElement('small');
+                    note.textContent = advice.dataset.inferredNote;
+                    rows.push(note);
+                }
+                advice.replaceChildren(...rows);
+                advice.hidden = rows.length === 0;
+                place();
+            } catch (error) { report(error); }
+        }, 120);
     };
     const update = () => {
         if (disposed) return;
@@ -159,6 +215,9 @@ export function 初期化(root, input, receiver, failureMessage) {
         if (disposed || event.target !== input || input.readOnly || composing || event.isComposing || event.keyCode === 229) return;
         if (compositionEnded && ['Enter', 'Escape'].includes(event.key)) { compositionEnded = false; return; }
         compositionEnded = false;
+        if (event.key === 'Escape' && signature() && !signature().hidden) {
+            event.preventDefault(); event.stopPropagation(); hideSignature(); await cancel(); return;
+        }
         if (event.ctrlKey && !event.altKey && !event.metaKey && event.code === 'Space') {
             event.preventDefault(); event.stopPropagation();
             await request(capture());
@@ -198,7 +257,13 @@ export function 初期化(root, input, receiver, failureMessage) {
         generation++; pendingRequest = null; requested = null; pendingChoice = null;
         const popup = list(); if (popup) popup.hidden = true;
         input.removeAttribute('aria-activedescendant');
-        if (composing || event.isComposing || event.inputType !== 'insertText') return;
+        updateSignature();
+        if (composing || event.isComposing) return;
+        if (event.inputType === 'insertReplacementText' && event.data === '.') {
+            requestAfterInput(event.data);
+            return;
+        }
+        if (event.inputType !== 'insertText') return;
         const snapshot = capture();
         const added = snapshot.position - (previous?.position ?? snapshot.position);
         if (popup && previous && previous.scope === snapshot.scope && added > 0) {
@@ -216,14 +281,37 @@ export function 初期化(root, input, receiver, failureMessage) {
         }
         requestAfterInput(event.data);
     };
-    const compositionStart = () => { composing = true; compositionEnded = false; void cancel(); };
+    const beforeinput = event => {
+        const character = event.data;
+        if (event.inputType !== 'insertText' || !['+', '.'].includes(character) || event.isComposing || composing || !event.cancelable
+            || !requested || !matches(requested) || list()?.hidden !== false) return;
+        const entry = options()[selected];
+        if (!entry) return;
+        const cursor = input.selectionStart;
+        const prefix = input.value.slice(0, cursor).match(/@?[\p{ID_Continue}]+$/u)?.[0] ?? '';
+        const name = entry.dataset.completionName;
+        if (!prefix || !name.replace(/^@/, '').toLowerCase().startsWith(prefix.replace(/^@/, '').toLowerCase())) return;
+        const suffix = input.value.slice(cursor).match(/^[\p{ID_Continue}]+/u)?.[0] ?? '';
+        event.preventDefault();
+        input.setRangeText(name + character, cursor - prefix.length, cursor + suffix.length, 'end');
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: character }));
+    };
+    const compositionStart = () => { composing = true; compositionEnded = false; hideSignature(); void cancel(); };
     const compositionEnd = event => {
         composing = false; compositionEnded = true;
         if (event.data) requestAfterInput(event.data);
+        updateSignature();
     };
-    const focusout = event => { if (!root.contains(event.relatedTarget)) void cancel(); };
+    const focusout = event => { if (!root.contains(event.relatedTarget)) { hideSignature(); void cancel(); } };
     input.addEventListener('keydown', keydown);
+    input.addEventListener('beforeinput', beforeinput);
     input.addEventListener('input', inputChanged);
+    input.addEventListener('select', updateSignature);
+    input.addEventListener('click', updateSignature);
+    const caretMoved = event => {
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) updateSignature();
+    };
+    input.addEventListener('keyup', caretMoved);
     input.addEventListener('compositionstart', compositionStart);
     input.addEventListener('compositionend', compositionEnd);
     root.addEventListener('pointerdown', pointerdown);
@@ -234,8 +322,13 @@ export function 初期化(root, input, receiver, failureMessage) {
         update,
         dispose() {
             disposed = true; generation++; pendingRequest = null; requested = null; pendingChoice = null;
+            hideSignature();
             input.removeEventListener('keydown', keydown);
+            input.removeEventListener('beforeinput', beforeinput);
             input.removeEventListener('input', inputChanged);
+            input.removeEventListener('select', updateSignature);
+            input.removeEventListener('click', updateSignature);
+            input.removeEventListener('keyup', caretMoved);
             input.removeEventListener('compositionstart', compositionStart);
             input.removeEventListener('compositionend', compositionEnd);
             root.removeEventListener('pointerdown', pointerdown);

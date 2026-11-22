@@ -3,15 +3,17 @@ using Microsoft.AspNetCore.Components;
 namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
-    internal static string 新規ビュー本体(string 名前)=>
-        "// q はこのビューの読取口です。スキーマ名・テーブル名・Id を実際の名前に置き換えます。\n"+
+    internal static string 新規ビュー本体(string 名前){
+        var 結果型=名前.StartsWith("global::",StringComparison.Ordinal)?名前:"@"+名前;
+        return "// q はこのビューの読取口です。スキーマ名・テーブル名・Id を実際の名前に置き換えます。\n"+
         "// メソッド構文\n"+
-        "// return q.スキーマ名.テーブル名.Select(row => new @"+名前+"(row.Id));\n"+
+        "// return q.スキーマ名.テーブル名.Select(row => new "+結果型+"(row.Id));\n"+
         "// クエリ構文\n"+
         "// return from a in q.スキーマ名.テーブル名\n"+
-        "//        select new @"+名前+"(a.Id);\n"+
+        "//        select new "+結果型+"(a.Id);\n"+
         "// DB直下や現在のスキーマのテーブルは、読取口で直接参照できる場合に q.テーブル名 と書けます。\n"+
-        "return global::Seamless.Linq.Set.Empty<@"+名前+">();";
+        "return global::Seamless.Linq.Set.Empty<"+結果型+">();";
+    }
     private string 選択スキーマ名="";
     private string? スキーマ作成DBID;
     private bool スキーマ入力中か;
@@ -81,7 +83,12 @@ public partial class 管理ワークスペース{
     }
     private Task 問い合わせを下書きに追加時Async(QueryDesign 設計){
         if(this.現在文書 is not{} 文書||!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){return Task.CompletedTask;}
-        try{文書.定義=DatabaseDesigner.ApplyQuery(文書.定義,設計);文書.プレビュー=null;this.新規作成入力=null;this.問い合わせ入力=null;this.案内=表示文言.取得("問い合わせを下書きへ反映しました。");this.エラーか=false;this.対象を文書で開く(文書.オブジェクト.Single(項目=>項目.Id==設計.Path),"構造");}
+        try{
+            Func<string,string>? 雛形=null;
+            if(設計.Kind==DatabaseQueryKind.View&&設計.OriginalPath is null&&設計.Body==新規ビュー本体(設計.Name)){雛形=新規ビュー本体;}
+            文書.定義=DatabaseDesigner.ApplyQuery(文書.定義,設計,formatBody:雛形 is not null,雛形);
+            文書.プレビュー=null;this.新規作成入力=null;this.問い合わせ入力=null;this.案内=表示文言.取得("問い合わせを下書きへ反映しました。");this.エラーか=false;this.対象を文書で開く(文書.オブジェクト.Single(項目=>項目.Id==設計.Path),"構造");
+        }
         catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
         return Task.CompletedTask;
     }

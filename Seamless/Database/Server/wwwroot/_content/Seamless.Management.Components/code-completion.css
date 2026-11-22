@@ -2,6 +2,11 @@
 .コード補完候補:not([data-caret-positioned]){visibility:hidden}
 .コード補完候補 button{display:flex;gap:10px;align-items:baseline;width:100%;padding:5px 9px;text-align:left;min-width:0;border:0;background:transparent;color:inherit}
 .コード補完候補 button[hidden]{display:none}
+.コード補完候補 button[data-completion-group=declared]:not([hidden]) ~ button:nth-child(1 of [data-completion-group=other]:not([hidden])){border-top:1px solid #cdd8ca}
 .コード補完候補 button[aria-selected=true]{background:#e7eee8;outline:1px solid #719879;outline-offset:-1px}
 .コード補完候補 small{color:#6d776a;font-size:11px}
 .コード補完詳細{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#6d776a;font-size:11px}
+.コンストラクター案内{position:fixed;z-index:111;max-width:min(600px,calc(100vw - 16px));max-height:45vh;overflow:auto;padding:7px 10px;border:1px solid #cdd8ca;border-radius:5px;background:#fff;color:#293c20;box-shadow:0 6px 18px #293c2026;font:12px/1.7 Consolas,"Cascadia Code",monospace;overflow-wrap:anywhere}
+.コンストラクター案内[hidden]{display:none}
+.コンストラクター案内 strong{padding:1px 2px;background:#e4eee4;border-radius:2px;font-weight:700}
+.コンストラクター案内 small{display:block;color:#53624f}

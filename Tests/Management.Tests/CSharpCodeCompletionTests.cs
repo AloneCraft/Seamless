@@ -1,3 +1,6 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
@@ -5,6 +8,380 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class CSharpCodeCompletionTests{
+    [Theory]
+    [InlineData("return F(x$$", ");", 0)]
+    [InlineData("return F(G(x$$);", "));", 2)]
+    [InlineData("return F(x$$);", ");", 2)]
+    [InlineData("return F(x +$$);", null, 0)]
+    [InlineData("return F(x$$, y);", null, 0)]
+    [InlineData("return F(\"x$$\");", null, 0)]
+    public void ClosingPreviewOnlyCompletesAStatementAtTheCaret(string input,string? expected,int existing){
+        var position=input.IndexOf("$$",StringComparison.Ordinal);
+        var source="class C{int M(){"+input.Remove(position,2)+"\n}}";
+        var result=CSharpCodeCompletion.ClosingStatement(source,position+"class C{int M(){".Length,null);
+        Assert.Equal(expected,result?.Text);
+        Assert.Equal(existing,result?.Existing??0);
+    }
+
+    [Fact]
+    public void CompletionPrefersCandidatesThatMatchTheTypedCase(){
+        var (source,position)=Input("class C{int t1; int M(C q)=>q.t$$;}");
+        var result=new CSharpCodeCompletion().Complete(source,"Code.cs",position);
+        Assert.Equal("t1",result.Items[0].InsertText);
+        Assert.Contains(result.Items,item=>item.InsertText=="ToString");
+    }
+
+    [Fact]
+    public void MethodSignatureHighlightsTheArgumentAfterAComma(){
+        var (source,position)=Input("class C{void Call(string name,int count){} void Run()=>Call(\"value\",$$);}");
+        var hints=new CSharpCodeCompletion().Constructors(source,"Code.cs",position,null,default,includeMethods:true);
+        var hint=Assert.Single(hints);
+        Assert.Equal("Call",hint.Type);
+        Assert.Equal(1,hint.ActiveParameter);
+        Assert.Equal("int count",hint.Parameters[1]);
+    }
+
+    [Fact]
+    public void CompletionListsDeclaredRecordPropertiesBeforeOtherMembers(){
+        var (source,position)=Input("""
+            namespace D;
+            public readonly record struct Row(int Zebra,int Id){
+                public int Alpha=>Id;
+                public int AMethod()=>0;
+            }
+            public static class Extensions{
+                extension(Row row){public int Anchor=>0;}
+            }
+            class Test{int Read(Row row)=>row.$$;}
+            """);
+        var result=new CSharpCodeCompletion().Complete(source,"Code.cs",position);
+        Assert.Equal(new[]{"Zebra","Id","Alpha"},result.Items.Take(3).Select(item=>item.InsertText));
+        Assert.All(result.Items.Take(3),item=>Assert.True(item.DeclaredProperty));
+        Assert.All(result.Items.Skip(3),item=>Assert.False(item.DeclaredProperty));
+        Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="Anchor");
+        Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="AMethod");
+    }
+
+    [Theory]
+    [InlineData("q.t1",true,false)]
+    [InlineData("q.t1",true,true)]
+    [InlineData("Tables.t1",false,true)]
+    public void QueryRangeCompletionDistinguishesATableFromItsRowType(string collection,bool valid,bool singleColumn){
+        ColumnDesign[] columns=singleColumn?[new("Id","int",true)]:
+            [new("Id","int",true),new("Zebra","int",false),new("Alpha","int",false)];
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db0","db0"),new("t1","",columns,[]));
+        definition=Designer.CreateStarterView(definition,"v1","",type=>"return from row in "+collection+" select new "+type+"(row.__marker__);");
+        var file=Assert.Single(definition.Source.Files);
+        var position=file.Text.IndexOf("__marker__",StringComparison.Ordinal);
+        Assert.True(position>=0);
+        var source=definition.Source with{Files=[file with{Text=file.Text.Remove(position,"__marker__".Length)}]};
+        var result=new CSharpCodeCompletion().Complete(source,file.Path,position,new RuntimeCompiler().CompileSchemaForEditing,CancellationToken.None);
+        if(!valid){
+            Assert.Empty(result.Items);
+            Assert.Contains("q.テーブル名",result.UnavailableReason);
+            return;
+        }
+        Assert.Equal(columns.Select(column=>column.Name),result.Items.Take(columns.Length).Select(item=>item.InsertText));
+        Assert.Contains(result.Items.Skip(columns.Length),item=>item.InsertText=="ToString");
+    }
+
+    [Theory]
+    [InlineData("new global::D.Row(",0)]
+    [InlineData("new(",0)]
+    [InlineData("new global::D.Row(1,",1)]
+    [InlineData("new(1,",1)]
+    public void ConstructorHintUsesTheActualTypeAndCurrentArgument(string expression,int active){
+        var (source,position)=Input("namespace D; record Row(int Id,string Name); class C{Row Get()=>"+expression+"$$;}");
+        var hints=new CSharpCodeCompletion().Constructors(source,"Code.cs",position,null,CancellationToken.None);
+        var signature=Assert.Single(hints,item=>item.Parameters.Length==2);
+        Assert.Equal(new[]{"int Id","string Name"},signature.Parameters);
+        Assert.Equal(active,signature.ActiveParameter);
+        Assert.False(signature.FromReturnType);
+    }
+
+    [Theory]
+    [InlineData("new global::D.Row(1)$$")]
+    [InlineData("new(1)$$")]
+    public void ConstructorHintClosesAfterTheArgumentList(string expression){
+        var (source,position)=Input("namespace D; record Row(int Id); class C{Row Get()=>"+expression+";}");
+        Assert.Empty(new CSharpCodeCompletion().Constructors(source,"Code.cs",position,null,CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(";",false)]
+    [InlineData("{public Row():this(0,0){}}",true)]
+    public void PositionalRecordShowsOnlyDeclaredConstructorChoices(string declaration,bool explicitDefault){
+        var (source,position)=Input("namespace D; readonly record struct Row(int Id,int Column)"+declaration+" class C{Row Get()=>new Row(42,$$);}");
+        var hints=new CSharpCodeCompletion().Constructors(source,"Code.cs",position,null,CancellationToken.None);
+        Assert.Equal(explicitDefault,hints.Any(item=>item.Parameters.Length==0));
+        var positional=Assert.Single(hints,item=>item.Parameters.Length==2);
+        Assert.Equal(1,positional.ActiveParameter);
+    }
+
+    [Fact]
+    public void ViewProjectionCanSuggestItsDeclaredRowTypeWhenTargetTypedNewIsUnbound(){
+        var (definition,path,position)=Query("q.aa.Select(p=>new(",view:true);
+        var hints=new CSharpCodeCompletion().Constructors(definition.Source,path,position,new RuntimeCompiler().CompileSchemaForEditing,CancellationToken.None);
+        var signature=Assert.Single(hints,item=>item.Parameters.Contains("int Id"));
+        Assert.True(signature.FromReturnType);
+        Assert.Equal(0,signature.ActiveParameter);
+    }
+
+    [Fact]
+    public void ViewProjectionPreviewsAnExplicitConstructorWithoutConsumingExistingParentheses(){
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db0","db0"),new("t1","",[new("Id","int",true)],[]));
+        definition=Designer.CreateStarterView(definition,"v1","",type=>"return q.t1.Select(p=>new "+type+"(p.Id));");
+        var file=Assert.Single(definition.Source.Files);
+        var position=file.Text.LastIndexOf("new ",StringComparison.Ordinal)+4;
+        var arguments=file.Text.IndexOf("(p.Id)",position,StringComparison.Ordinal);
+        var compiler=new RuntimeCompiler();
+        foreach(var hasOpening in new[]{false,true}){
+            var text=file.Text.Remove(position,arguments-position+(hasOpening?0:"(p.Id)".Length));
+            var source=definition.Source with{Files=[file with{Text=text}]};
+            var preview=CSharpCodeCompletion.ConstructorPreview(source,file.Path,position,compiler.CompileSchemaForEditing);
+            Assert.NotNull(preview);
+            Assert.Equal(hasOpening?"Views.v1":"Views.v1(",preview.Value.Text);
+            var accepted=text.Insert(position,preview.Value.Insert);
+            var argumentStart=position+preview.Value.Advance;
+            Assert.Equal('(',accepted[argumentStart-1]);
+            if(!hasOpening){accepted=accepted.Insert(argumentStart,"p.Id");}
+            Assert.Contains("new Views.v1(p.Id));",accepted);
+            var final=source with{Files=[file with{Text=accepted}]};
+            Assert.DoesNotContain(compiler.CompileSchemaForEditing(final).GetDiagnostics(),item=>item.Severity==DiagnosticSeverity.Error);
+        }
+    }
+
+    [Fact]
+    public void ViewProjectionCompletesRowPropertiesBeforeTheClosingParenthesis(){
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db0","db0"),new("t1","",[new("Id","int",true)],[]));
+        definition=Designer.CreateStarterView(definition,"v1","",type=>"return q.t1.Select(p=>new "+type+"(p.Id));");
+        var file=Assert.Single(definition.Source.Files);
+        var position=file.Text.LastIndexOf("p.Id));",StringComparison.Ordinal)+2;
+        var incomplete=definition.Source with{Files=[file with{Text=file.Text.Remove(position,2)}]};
+        var result=new CSharpCodeCompletion().Complete(incomplete,file.Path,position,new RuntimeCompiler().CompileSchemaForEditing,CancellationToken.None);
+        var candidate=Assert.IsType<CodeCompletionItem>(result.Items.FirstOrDefault());
+        Assert.Equal("Id",candidate.InsertText);
+        Assert.True(candidate.DeclaredProperty);
+    }
+
+    [Fact]
+    public void ManagedProjectionWithAnExplicitResultTypeResolvesTheRowId(){
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db0","db0"),new("t1","",[new("Id","int",true)],[]));
+        definition=Designer.CreateStarterView(definition,"v1","",_=>"return q.t1.Select(p=>new(p.Id+1));");
+        var compiler=new RuntimeCompiler();
+        var original=compiler.CompileSchemaForEditing(definition.Source);
+        var file=Assert.Single(definition.Source.Files);
+        var position=file.Text.LastIndexOf("p.Id+1",StringComparison.Ordinal)+2;
+        Assert.Contains(original.GetDiagnostics(),item=>item.Id=="CS1061"&&item.Location.SourceSpan.Contains(position));
+        var hints=new CSharpCodeCompletion();
+        var hint=Assert.IsType<IdentifierHint>(hints.Hover(definition.Source,file.Path,position,compiler.CompileSchemaForEditing));
+        Assert.Equal("Id",file.Text.Substring(hint.Start,hint.Length));
+        Assert.Contains("Select の結果型",hint.Explanation);
+        Assert.Contains("Ctrl+.",hint.Explanation);
+        bool Validate(SourceSnapshot snapshot){
+            using var compiled=compiler.Compile(snapshot);
+            return compiled.AssemblyBytes.Length>0;
+        }
+        var signatures=hints.Constructors(definition.Source,file.Path,position,compiler.CompileSchemaForEditing,CancellationToken.None);
+        Assert.Contains(signatures,signature=>signature.FromReturnType&&signature.Parameters.Contains("int Id"));
+        var repair=Assert.Single(hints.QuickFixes(definition.Source,file.Path,position,compiler.CompileSchemaForEditing,Validate));
+        Assert.Equal("q.t1.Select(p=>new(p.Id+1))",repair.Before);
+        Assert.Equal("q.t1.Select(p=>new global::db0.Views.v1(p.Id+1))",repair.After);
+        Assert.Empty(hints.QuickFixes(definition.Source,file.Path,position,compiler.CompileSchemaForEditing,_=>false));
+        Assert.Equal(" global::db0.Views.v1",repair.Insert);
+        Assert.Equal(file.Text.LastIndexOf("new(",StringComparison.Ordinal)+3,repair.Start);
+        Assert.Equal(0,repair.Length);
+        var explicitDefinition=definition with{Source=definition.Source with{
+            Files=[file with{Text=file.Text.Insert(repair.Start,repair.Insert)}]
+        }};
+        using var built=compiler.Compile(explicitDefinition.Source);
+        Assert.DoesNotContain(built.Result.Diagnostics,item=>item.Severity=="Error");
+        file=Assert.Single(explicitDefinition.Source.Files);
+        position=file.Text.LastIndexOf("p.Id+1",StringComparison.Ordinal)+2;
+        var member=Assert.IsType<IdentifierHint>(hints.Hover(explicitDefinition.Source,file.Path,position,compiler.CompileSchemaForEditing));
+        Assert.Equal("int t1.Id",member.Declaration);
+        Assert.Null(member.Explanation);
+        var parameter=Assert.IsType<IdentifierHint>(hints.Hover(explicitDefinition.Source,file.Path,position-2,compiler.CompileSchemaForEditing));
+        Assert.Contains("t1",parameter.Declaration);
+        Assert.Null(hints.Hover(explicitDefinition.Source,file.Path,file.Text.IndexOf("Select(row",StringComparison.Ordinal),compiler.CompileSchemaForEditing));
+    }
+
+    [Theory]
+    [InlineData("new(p.Missing)")]
+    [InlineData("new(p.Id,p.Id)")]
+    public void ProjectionDoesNotOfferATypeNameWhenItCannotRepairTheCode(string expression){
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db0","db0"),new("t1","",[new("Id","int",true)],[]));
+        definition=Designer.CreateStarterView(definition,"v1","",_=>"return q.t1.Select(p=>"+expression+");");
+        var file=Assert.Single(definition.Source.Files);
+        var position=file.Text.LastIndexOf(expression,StringComparison.Ordinal)+expression.IndexOf('(')+1;
+        var compiler=new RuntimeCompiler();
+        Assert.Empty(new CSharpCodeCompletion().QuickFixes(definition.Source,file.Path,position,compiler.CompileSchemaForEditing,
+            _=>throw new InvalidOperationException("The invalid edit must be rejected before full compilation.")));
+    }
+
+    [Theory]
+    [InlineData("record Row(int Id);","p.K$$ey.Id",true)]
+    [InlineData("record Row(int Id){public int Key=>0;}","p.Key.I$$d",true)]
+    [InlineData("record Row(int Id){public Row Key=>this;}","p.K$$ey.Id",false)]
+    [InlineData("record Row(int Value);","p.K$$ey.Id",false)]
+    [InlineData("record Row(int Id);","p./* separator */K$$ey.Id",false)]
+    public void QuickFixOffersDirectRowAccessOnlyWhenItCompiles(string row,string member,bool valid){
+        var (source,position)=Input(row+" class C{int M(Row p)=>"+member+";}");
+        var compiler=new RuntimeCompiler();
+        var fixes=new CSharpCodeCompletion().QuickFixes(source,"Code.cs",position,compiler.CompileSchemaForEditing,snapshot=>{
+            using var compiled=compiler.Compile(snapshot);
+            return compiled.AssemblyBytes.Length>0;
+        });
+        if(!valid){Assert.Empty(fixes);return;}
+        var repair=Assert.Single(fixes);
+        Assert.Equal("p.Key.Id",repair.Before);
+        Assert.Equal("p.Id",repair.After);
+        Assert.Equal(".Key",Assert.Single(source.Files).Text.Substring(repair.Start,repair.Length));
+        Assert.Empty(repair.Insert);
+    }
+
+    [Theory]
+    [InlineData("Id","int",false,true)]
+    [InlineData("Id","int",true,true)]
+    [InlineData("OtherId","int",true,false)]
+    [InlineData("Id","string",false,false)]
+    public void UnionRepairProjectsBothOperandsOnlyWhenTheViewCompiles(string column,string type,bool trailingDot,bool valid){
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db1","db1"),new("t1","",[new("Id","int",true)],[]));
+        definition=Designer.Apply(definition,new("t2","",[new(column,type,true)],[]));
+        const string call="q.t1.Union(q.t2)";
+        var expression=call+(trailingDot?".":"");
+        definition=Designer.CreateStarterView(definition,"Union","",_=>"return "+call+";");
+        var source=definition.Source;
+        var file=Assert.Single(source.Files);
+        if(trailingDot){file=file with{Text=file.Text.Replace(call+";",expression+";")};source=source with{Files=[file]};}
+        var start=file.Text.LastIndexOf(expression,StringComparison.Ordinal);
+        Assert.True(start>=0);
+        var position=trailingDot?start+expression.Length:start;
+        var compiler=new RuntimeCompiler();
+        var hints=new CSharpCodeCompletion();
+        if(trailingDot){
+            var completion=hints.Complete(source,file.Path,position,compiler.CompileSchemaForEditing,CancellationToken.None);
+            Assert.Empty(completion.Items);
+            Assert.Contains("Union の戻り型",completion.UnavailableReason);
+        }else{
+            Assert.Contains(compiler.CompileSchemaForEditing(definition.Source).GetDiagnostics(),diagnostic=>diagnostic.Id is "CS1929" or "CS0411");
+        }
+        var fixes=hints.QuickFixes(source,file.Path,position,compiler.CompileSchemaForEditing,snapshot=>{
+            using var built=compiler.Compile(snapshot);
+            return built.AssemblyBytes.Length>0;
+        });
+        if(!valid){Assert.Empty(fixes);return;}
+        var fix=Assert.Single(fixes);
+        Assert.Equal(expression,fix.Before);
+        Assert.Equal(start,fix.Start);
+        Assert.Equal(expression.Length,fix.Length);
+        Assert.Contains("q.t1.Select(row => new global::db1.Views.Union(row.Id)).Union(q.t2.Select(row => new global::db1.Views.Union(row.Id)))",fix.After);
+
+        var text=file.Text.Remove(fix.Start,fix.Length).Insert(fix.Start,fix.Insert+".");
+        var revised=definition.Source with{Files=[file with{Text=text}]};
+        var continued=hints.Complete(revised,file.Path,fix.Start+fix.Insert.Length+1,compiler.CompileSchemaForEditing,CancellationToken.None);
+        Assert.Contains(continued.Items,item=>item.InsertText=="Select");
+    }
+
+    [Fact]
+    public void UnionWithTheSameInputTypeStillOffersMemberCompletion(){
+        var definition=Designer.Apply(Designer.EmptyManagedDatabase("db1","db1"),new("t1","",[new("Id","int",true)],[]));
+        const string call="q.t1.Union(q.t1)";
+        const string expression=call+".";
+        definition=Designer.CreateStarterView(definition,"Union","",_=>"return "+call+";");
+        var file=Assert.Single(definition.Source.Files);
+        file=file with{Text=file.Text.Replace(call+";",expression+";")};
+        var source=definition.Source with{Files=[file]};
+        var position=file.Text.LastIndexOf(expression,StringComparison.Ordinal)+expression.Length;
+        var compiler=new RuntimeCompiler();
+        var hints=new CSharpCodeCompletion();
+        Assert.Contains(hints.Complete(source,file.Path,position,compiler.CompileSchemaForEditing,CancellationToken.None).Items,item=>item.InsertText=="Select");
+        Assert.Empty(hints.QuickFixes(source,file.Path,position,compiler.CompileSchemaForEditing,_=>true));
+    }
+
+    [Fact]
+    public void NewManagedViewQualifiesItsOwnResultTypeWithoutImportingTheNamespace(){
+        var definition=Designer.CreateStarterView(Designer.EmptyManagedDatabase("db0","db0"),"v1","",Seamless.Management.Components.管理ワークスペース.新規ビュー本体);
+        var text=Assert.Single(definition.Source.Files).Text;
+        Assert.DoesNotContain("using global::db0.Views;",text);
+        Assert.Contains("Set.Empty<global::db0.Views.@v1>()",text);
+        Assert.Contains("new global::db0.Views.@v1(row.Id)",text);
+        using var built=new RuntimeCompiler().Compile(definition.Source);
+        Assert.DoesNotContain(built.Result.Diagnostics,item=>item.Severity=="Error");
+        var member=Designer.ReadObjectDefinition(definition,Designer.Objects(definition).Single(item=>item.Id=="v1")).Parts.Single(part=>part.Role=="Member");
+        var line=Designer.ObjectPartFirstLine(definition.Source,member,includeExtension:true);
+        Assert.Contains("extension(",text.Replace("\r\n","\n",StringComparison.Ordinal).Split('\n')[line-1]);
+    }
+
+    [Fact]
+    public void ManagedViewsShareOneNamespaceAndCompileWithLinq(){
+        var definition=Designer.EmptyManagedDatabase("db0","db0");
+        definition=Designer.Apply(definition,new("t0","",[new("Id","int",true)],[]));
+        definition=Designer.CreateStarterView(definition,"v1","",type=>"return q.t0.Where(row=>row.Id>0).Select(row=>new "+type+"(row.Id));");
+        definition=Designer.CreateStarterView(definition,"v2","",type=>"return from row in q.t0 select new "+type+"(row.Id);");
+        var text=Assert.Single(definition.Source.Files).Text;
+        var root=Assert.IsType<NamespaceDeclarationSyntax>(Assert.Single(SyntaxFactory.ParseCompilationUnit(text).Members));
+        Assert.Equal("db0",root.Name.ToString());
+        Assert.Equal(new[]{"global::System.Linq","global::Seamless.Linq"},root.Usings.Select(item=>item.Name!.ToString()));
+        var views=Assert.Single(root.Members.OfType<NamespaceDeclarationSyntax>(),item=>item.Name is IdentifierNameSyntax name&&name.Identifier.ValueText=="Views");
+        Assert.Equal(new[]{"v1","v2"},views.Members.OfType<RecordDeclarationSyntax>().Select(item=>item.Identifier.ValueText));
+        using var built=new RuntimeCompiler().Compile(definition.Source);
+        Assert.DoesNotContain(built.Result.Diagnostics,item=>item.Severity=="Error");
+    }
+
+    [Theory]
+    [InlineData(true,false)]
+    [InlineData(false,false)]
+    [InlineData(true,true)]
+    public void ManagedViewsConsolidateLegacyNamespacesWhenBindingsArePreserved(bool qualified,bool targetTyped){
+        var definition=Designer.EmptyManagedDatabase("db0","db0");
+        definition=Designer.Apply(definition,new("t0","",[new("Id","int",true)],[]));
+        var file=Assert.Single(definition.Source.Files);
+        var original=file.Text.Replace("    using global::System.Linq;\n","",StringComparison.Ordinal)
+            .Replace("    using global::Seamless.Linq;\n","",StringComparison.Ordinal);
+        var legacy="""
+            namespace @db0{
+                namespace @Views{
+                    using System.Linq;
+                    // This declaration must keep its comment and imports.
+                    public readonly record struct @v1(int @Id);
+                }
+            }
+            namespace @db0{
+                using global::System.Linq;
+                using global::Seamless.Linq;
+                using global::db0.Views;
+                public static partial class DatabaseQueries{
+                    extension(global::db0.Database.IReader q){
+                        public global::Seamless.Collections.ISet<global::db0.Views.@v1> Legacy{
+                            get{return q.t0.Where(row=>row.Id>0).Select(row=>new global::db0.Views.@v1(row.Id));}
+                        }
+                    }
+                }
+            }
+            """;
+        const string projection="q.t0.Select(p=>new(p.Key.Id+1))";
+        if(targetTyped){legacy=legacy.Replace("q.t0.Where(row=>row.Id>0).Select(row=>new global::db0.Views.@v1(row.Id))",projection,StringComparison.Ordinal);}
+        if(!qualified){legacy=legacy.Replace("global::db0.Views.@v1","@v1",StringComparison.Ordinal);}
+        definition=definition with{Source=definition.Source with{Files=[file with{Text=original+"\n"+legacy}]}};
+        using var baseline=new RuntimeCompiler().Compile(definition.Source);
+        var view=Designer.ReadObjectDefinition(definition,Designer.Objects(definition).Single(item=>item.Id=="Legacy"));
+        var member=view.Parts.Single(item=>item.Role=="Member");
+        var edit=Designer.ApplyObjectSource(definition,view,member.Id,member.Text.Replace("row.Id>0","row.Id>1",StringComparison.Ordinal),new RuntimeCompiler().CompileSchemaForEditing);
+        definition=Assert.IsType<Definition>(edit.Definition);
+        var text=Assert.Single(definition.Source.Files).Text;
+        var roots=SyntaxFactory.ParseCompilationUnit(text).Members.OfType<NamespaceDeclarationSyntax>().ToArray();
+        var database=Assert.Single(roots,block=>block.Members.OfType<ClassDeclarationSyntax>().Any(type=>type.Identifier.ValueText=="Database"));
+        Assert.Contains(database.Members.OfType<NamespaceDeclarationSyntax>(),block=>block.Members.OfType<RecordDeclarationSyntax>().Any(record=>record.Identifier.ValueText=="v1"));
+        Assert.Contains("// This declaration must keep its comment and imports.",database.ToFullString());
+        Assert.Contains(targetTyped?projection:"row.Id>1",text);
+        Assert.Equal(qualified?1:2,roots.Length);
+        Assert.Equal(!qualified,text.Contains("using global::db0.Views;",StringComparison.Ordinal));
+        using var built=new RuntimeCompiler().Compile(definition.Source);
+        var errors=built.Result.Diagnostics.Where(item=>item.Severity=="Error").Select(item=>(item.Code,item.Message)).ToArray();
+        if(targetTyped){Assert.Equal(baseline.Result.Diagnostics.Where(item=>item.Severity=="Error").Select(item=>(item.Code,item.Message)),errors);}
+        else{Assert.Empty(errors);}
+    }
     [Theory]
     [InlineData("q.","aa,ab,Sales")]
     [InlineData("q.Sales.","aa")]
