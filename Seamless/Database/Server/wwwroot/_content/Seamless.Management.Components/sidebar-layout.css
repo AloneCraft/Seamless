@@ -18,9 +18,19 @@
     --ツリー列字下げ:calc(var(--ツリーアイコン位置) + var(--ツリーアイコン幅) + var(--ツリー間隔));
     --ツリー線位置:calc((var(--ツリー三角幅) - 1px) / 2);
     --ツリー線色:#d6d5ce;
+    --ツリー行高:24px;
 }
 .ナビゲーション>[data-対象-id="databases"]>.操作帯{order:1}
+.ナビゲーション>[data-対象-id="databases"],.DB一覧 .対象行{min-height:var(--ツリー行高)}
+.DB一覧 :is(.対象行,.ツリー列外枠,.ツリー新規行,.ツリー追加行){margin-block:0 2px}
+.ナビゲーション>[data-対象-id="databases"]>.対象内容,.DB一覧 .対象行>.対象内容{padding-block:1px;line-height:18px}
 .DB一覧 .対象行>.対象内容{gap:var(--ツリー間隔)}
+.DB一覧 .対象内容:has(.下書き二段){min-height:0}
+.DB一覧 .下書き二段{grid-auto-rows:auto;row-gap:2px;line-height:18px}
+.DB一覧 .操作ハンドル,.DB一覧 .ハンドル余白{height:var(--ツリー行高)}
+.DB一覧 .ツリー列外枠{height:auto;min-height:var(--ツリー行高)}
+.DB一覧 .ツリー列外枠>.ツリー列行{min-height:var(--ツリー行高);padding-block:0;line-height:18px}
+.DB一覧 :is(.ツリー新規行,.ツリー追加行){height:var(--ツリー行高);min-height:var(--ツリー行高)}
 .DB一覧 .DBツリー公開版,.DB一覧 .DBツリー保存状態{font-size:11px;color:#536454}
 .DB一覧 .DBツリー公開版{flex:none;white-space:nowrap}
 .DB一覧 .DBツリー保存状態{min-width:0;overflow-wrap:anywhere}
@@ -49,7 +59,7 @@
 .DB一覧 .対象行:has(>.対象内容>.枝の開閉[aria-expanded=true]):has(+[data-tree-children]:not([hidden]))::after{
     content:"";
     position:absolute;
-    inset-block:calc(50% + 4px) -1px;
+    inset-block:calc(50% + 4px) -2px;
     inset-inline-start:var(--ツリー線位置);
     width:1px;
     background:var(--ツリー線色);
@@ -61,6 +71,7 @@
 }
 .DB一覧 .ツリー列一覧{
     padding-inline-start:var(--ツリー列字下げ);
+    padding-block:0;
 }
 .DB一覧 .ツリー列ドラッグ{
     justify-content:flex-start;
