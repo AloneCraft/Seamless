@@ -6,7 +6,12 @@
     <h3>@表示文言.取得("FLinq生成C#の構造")</h3>
     <p class="小案内">@this.コード.MethodKey · @this.コード.Status</p>
     <p class="小案内">@表示文言.取得("配置は基本ブロック番号順です。矢印は静的な制御フローです。")</p>
-    <p class="小案内">@表示文言.取得("ヘルパー呼出しの内部と、元演算から生成ブロックへの対応は未収集です。")</p>
+    @if(this.元演算ID is not null){
+        <div aria-label="@表示文言.取得("対応する生成分岐")">
+            @foreach(var 分岐 in this.対応分岐){<button type="button" class="控えめボタン" @onclick="()=>this.対応分岐を選ぶ時(分岐)">Where · B@(分岐.Id)</button>}
+            @if(!this.対応分岐.Any()){<p role="status">@表示文言.取得("選択した演算に対応する生成分岐の記録がありません。")</p>}
+        </div>
+    }
     <p class="小案内">@表示文言.取得("ノード別時間、CPU、I/O、詳細イベントは未収集です。")</p>
     @if(this.コード.BodyText is not null&&!this.ハッシュ適合か){<p class="計画グラフ警告" role="alert">@表示文言.取得("生成本文のハッシュが一致しないため、コード対応を表示できません。")</p>}
     @if(this.コード.Status!="Available"){<p role="status">@表示文言.取得("生成構造の収集状態") · @this.コード.Status · @表示文言.取得("省略ブロック{0}件・操作{1}件",this.コード.OmittedBlockCount,this.コード.OmittedOperationCount)</p>}

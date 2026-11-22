@@ -13,8 +13,11 @@ namespace Seamless.Execution;
 public sealed record QueryProfileCallSite(string Path,int Start,int Length,string Caller);
 public sealed record QueryProfileTarget(string MethodKey,string SourceHash,string GeneratedBodyHash,QueryProfileCallSite CallSite,string NodeId);
 public enum QueryProfileDiagnostic{WorkerNotCollected,HelperBodiesNotExpanded,UnsupportedQueryShape,InputCountNotCollected,ActiveRegionsAtComplete,DisposedBeforeComplete,RegionLimit,OutOfOrderDispose}
+public sealed record QueryProfileWhereCount(string NodeId,long InputCount,long OutputCount);
 public sealed record QueryProfileRegion(long InstanceId,QueryProfileTarget Target,long StartTimestamp,long EndTimestamp,int ManagedThreadId,
-    long InputCount,long OutputCount,bool InputCountKnown,bool OutputCountKnown,bool Complete,string Outcome,string Scope="FusedPipelineInclusive");
+    long InputCount,long OutputCount,bool InputCountKnown,bool OutputCountKnown,bool Complete,string Outcome,string Scope="FusedPipelineInclusive"){
+    public QueryProfileWhereCount[]? WhereCounts{get;init;}
+}
 public sealed record QueryProfileSnapshot(Guid ExecutionId,long StopwatchFrequency,DateTimeOffset StartedAtUtc,long StartedTimestamp,
     ImmutableArray<QueryProfileRegion> Regions,long DroppedRegions,bool Complete,ImmutableArray<QueryProfileDiagnostic> Diagnostics);
 
@@ -47,12 +50,15 @@ public sealed class QueryProfiler:IDisposable{
         budget??=new(checked(4096L+maximumRegions*512L),0);
         var value=new QueryProfiler(budget,executionId??Guid.NewGuid(),maximumRegions);ambient.Value=value.holder;return value;
     }
-    public QueryProfileRegionScope Enter(QueryProfileTarget target,bool countInputs,bool countOutputs=true){
+    public QueryProfileRegionScope Enter(QueryProfileTarget target,bool countInputs,bool countOutputs=true)=>this.Enter(target,countInputs,countOutputs,[]);
+    public QueryProfileRegionScope Enter(QueryProfileTarget target,bool countInputs,bool countOutputs,string[] whereNodeIds){
         ArgumentNullException.ThrowIfNull(target);Validate(target);
+        ArgumentNullException.ThrowIfNull(whereNodeIds);
+        if(whereNodeIds.Length>4||whereNodeIds.Any(id=>string.IsNullOrWhiteSpace(id)||id.Length>32)||whereNodeIds.Distinct(StringComparer.Ordinal).Count()!=whereNodeIds.Length){throw new ArgumentException("The generated Where targets are invalid.",nameof(whereNodeIds));}
         lock(this.gate){
             if(this.closed!=0){return new(null,target,0,false,false);}
             if(this.count==this.regions.Length){this.dropped++;this.diagnostics.Add(QueryProfileDiagnostic.RegionLimit);return new(null,target,0,false,false);}
-            var region=new QueryProfileRegionScope(this,target,this.count+1,countInputs,countOutputs);this.regions[this.count++]=region;
+            var region=new QueryProfileRegionScope(this,target,this.count+1,countInputs,countOutputs,whereNodeIds);this.regions[this.count++]=region;
             if(!countInputs){this.diagnostics.Add(QueryProfileDiagnostic.InputCountNotCollected);}return region;
         }
     }
@@ -89,15 +95,30 @@ public sealed class QueryProfileRegionScope:IDisposable{
     private readonly QueryProfileTarget target;
     private readonly long instance;
     private readonly bool inputKnown,outputKnown;
+    private readonly string[] whereNodeIds;
+    private readonly (long Input,long Output)[]? whereCounts;
     private readonly long started=Stopwatch.GetTimestamp();
     private readonly int thread=Environment.CurrentManagedThreadId;
     private long input,output,ended;
     private int finished,succeeded;
     private string outcome="Incomplete";
-    internal QueryProfileRegionScope(QueryProfiler? owner,QueryProfileTarget target,long instance,bool inputKnown,bool outputKnown){this.owner=owner;this.target=target;this.instance=instance;this.inputKnown=inputKnown;this.outputKnown=outputKnown;}
+    internal QueryProfileRegionScope(QueryProfiler? owner,QueryProfileTarget target,long instance,bool inputKnown,bool outputKnown,string[]? whereNodeIds=null){
+        this.owner=owner;this.target=target;this.instance=instance;this.inputKnown=inputKnown;this.outputKnown=outputKnown;
+        this.whereNodeIds=whereNodeIds is {Length:>0}?(string[])whereNodeIds.Clone():[];
+        if(this.whereNodeIds.Length>0){this.whereCounts=new (long,long)[this.whereNodeIds.Length];}
+    }
     internal bool Finished=>Volatile.Read(ref this.finished)!=0;
     public void Input(){if(this.owner is not null&&!this.owner.Closed&&!this.Finished){Interlocked.Increment(ref this.input);}}
     public void Output(){if(this.owner is not null&&!this.owner.Closed&&!this.Finished){Interlocked.Increment(ref this.output);}}
+    internal void Where(int index,bool passed){
+        if(this.owner is null||this.owner.Closed||this.whereCounts is null||this.Finished){return;}
+        lock(this.gate){
+            if(this.Finished){return;}
+            ref var counter=ref this.whereCounts[index];
+            counter.Input++;
+            if(passed){counter.Output++;}
+        }
+    }
     public void Succeeded(){Volatile.Write(ref this.succeeded,1);this.outcome="Succeeded";}
     public void Fail(Exception error){Volatile.Write(ref this.succeeded,0);this.outcome="Failed";if(error is OperationCanceledException){this.outcome="Cancelled";}}
     public void Dispose(){lock(this.gate){if(this.finished!=0){return;}this.ended=Stopwatch.GetTimestamp();Volatile.Write(ref this.finished,1);}}
@@ -105,7 +126,12 @@ public sealed class QueryProfileRegionScope:IDisposable{
         lock(this.gate){
             var end=this.ended;var complete=this.Finished&&end<=now&&Volatile.Read(ref this.succeeded)!=0;
             var outcome=this.outcome;if(!this.Finished||end>now){end=now;outcome="Incomplete";complete=false;}
-            return new(this.instance,this.target,this.started,end,this.thread,Interlocked.Read(ref this.input),Interlocked.Read(ref this.output),this.inputKnown,this.outputKnown,complete,outcome);
+            QueryProfileWhereCount[]? counts=null;
+            if(this.whereCounts is{} values){
+                counts=new QueryProfileWhereCount[values.Length];
+                for(var index=0;index<values.Length;index++){counts[index]=new(this.whereNodeIds[index],values[index].Input,values[index].Output);}
+            }
+            return new(this.instance,this.target,this.started,end,this.thread,Interlocked.Read(ref this.input),Interlocked.Read(ref this.output),this.inputKnown,this.outputKnown,complete,outcome){WhereCounts=counts};
         }
     }
 }

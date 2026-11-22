@@ -22,6 +22,9 @@ public sealed class QueryProfiler{
         Assert.Equal(plan.CallSite!.Start,region.Target.CallSite.Start);Assert.Equal(plan.CallSite.Path,region.Target.CallSite.Path);
         Assert.Contains(plan.Nodes,node=>node.Id==region.Target.NodeId&&node.Kind=="Fragment");Assert.Equal("FusedPipelineInclusive",region.Scope);
         Assert.True(region.InputCountKnown);Assert.Equal(2,region.InputCount);Assert.True(region.OutputCountKnown);Assert.Equal(1,region.OutputCount);Assert.True(region.Complete);
+        var filter=Assert.Single(region.WhereCounts!);
+        Assert.Equal(3,filter.InputCount);Assert.Equal(2,filter.OutputCount);
+        Assert.Contains(plan.Nodes,node=>node.Id==filter.NodeId&&node.Label=="Where");
         Assert.True(region.EndTimestamp>=region.StartTimestamp);Assert.Equal(System.Diagnostics.Stopwatch.Frequency,snapshot.StopwatchFrequency);
         Assert.Contains(QueryProfileDiagnostic.WorkerNotCollected,snapshot.Diagnostics);Assert.Contains(QueryProfileDiagnostic.HelperBodiesNotExpanded,snapshot.Diagnostics);
         var normal=program.Methods.Single(method=>method.Identifier.ValueText.EndsWith("__Normal",StringComparison.Ordinal));
@@ -35,6 +38,7 @@ public sealed class QueryProfiler{
         using var program=Generate();Assert.Equal(0,program.Invoke([]));
         using(var empty=Profiler.Begin()){
             Assert.Equal(0,program.Invoke([]));var region=Assert.Single(empty.Complete().Regions);Assert.True(region.InputCountKnown);Assert.Equal(0,region.InputCount);Assert.Equal(1,region.OutputCount);
+            var filter=Assert.Single(region.WhereCounts!);Assert.Equal(0,filter.InputCount);Assert.Equal(0,filter.OutputCount);
         }
         using var throwing=Generate(enumerable:true);var cause=new InvalidOperationException("expected");var input=new FailingEnumerable(cause);
         var expected=Assert.Throws<TargetInvocationException>(()=>throwing.InvokeEnumerable(input)).InnerException;

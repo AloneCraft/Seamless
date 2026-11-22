@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Seamless.FLinq.Generator;
 
-/// <summary>最初の計測対象は一つの同期Sum消費区間。元演算への時間配分や未訪問helperの計測を追加しない。</summary>
+/// <summary>同期Sumの消費区間と、生成位置を記録したWhereの入出力件数を計測する。</summary>
 internal static class QueryProfileSource{
     private const string Runtime="global::Seamless.Execution.QueryProfiler";
     internal static bool Available(FLinqIncrementalGenerator.Linq傍受対象型 target)=>target.SemanticModel.Compilation.GetTypeByMetadataName("Seamless.Execution.QueryProfiler") is not null;
@@ -34,8 +34,12 @@ internal static class QueryProfileSource{
         }
         // [計測点] 部品が出した目印(QueryProbeMarkers)の位置へだけ記録を差し込む。生成したコードの形から位置を推測しない。
         const string probeType="__TFlinqProbe";
-        var rewriter=new Rewriter(probe,localProbe,probeType,computeName);var rewritten=(BlockSyntax)rewriter.Visit(block)!;
         var doc=binding.Document;var site=doc.CallSite!;
+        var supportsWhere=target.SemanticModel.Compilation.GetTypeByMetadataName("Seamless.Execution.IQueryProbe")?.GetMembers("Where").Length>0;
+        var whereNodes=doc.Nodes.Where(node=>supportsWhere&&node.Kind=="PipelineStage"&&node.Label=="Where"&&node.SourcePath is not null)
+            .GroupBy(node=>ExecutionPlanWriter.ConditionMarker(node.SourcePath!,node.Start,node.Length),StringComparer.Ordinal)
+            .Where(group=>group.Count()==1).ToDictionary(group=>group.Key,group=>group.Single().Id,StringComparer.Ordinal);
+        var rewriter=new Rewriter(probe,localProbe,probeType,computeName,whereNodes);var rewritten=(BlockSyntax)rewriter.Visit(block)!;
         string Literal(string value)=>Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(value,true);
         var metadata="new global::Seamless.Execution.QueryProfileTarget("+Literal(doc.MethodKey)+","+Literal(doc.SourceHash)+","+Literal(doc.GeneratedBodyHash)+",new global::Seamless.Execution.QueryProfileCallSite("+Literal(site.Path)+","+site.Start+","+site.Length+","+Literal(site.Caller)+"),"+Literal(binding.NodeId)+")";
         var countInputs="false";if(rewriter.CounterLoops>0&&!rewriter.MissingInputBoundary){countInputs="true";}
@@ -57,7 +61,9 @@ internal static class QueryProfileSource{
         output.AppendLine(rewritten.ToFullString());output.AppendLine("    }");
         var profileParameters=helperParameters.Substring(0,helperParameters.Length-1);if(parameters.Parameters.Count>0){profileParameters+=",";}profileParameters+=$"{Runtime} {profiler})";
         output.AppendLine($"    private static {target.ReturnTypeName} {profiled}{target.MethodTypeParameterList}{profileParameters}{target.TypeParameterConstraintClause}{{");
-        output.AppendLine($"        using var {region}={profiler}.Enter({metadata},{countInputs});");
+        var whereArguments="";
+        if(rewriter.WhereTargets.Count>0){whereArguments=",true,new string[]{"+string.Join(",",rewriter.WhereTargets.Select(Literal))+"}";}
+        output.AppendLine($"        using var {region}={profiler}.Enter({metadata},{countInputs}{whereArguments});");
         output.AppendLine($"        try{{var {probe}=new global::Seamless.Execution.RegionProbe({region});var {result}={normal}{TypeArguments("global::Seamless.Execution.RegionProbe")}({bodyCalls}ref {probe});{region}.Output();{region}.Succeeded();return {result};}}");
         output.AppendLine($"        catch(global::System.Exception {error}){{{region}.Fail({error});throw;}}");output.AppendLine("    }");
         profiledName=profiled;return true;
@@ -67,9 +73,11 @@ internal static class QueryProfileSource{
     private sealed class Rewriter:CSharpSyntaxRewriter{
         private readonly string probe,localProbe,probeType;
         private readonly string? computeName;
+        private readonly IReadOnlyDictionary<string,string> whereNodes;
         private string activeRegion;
         private int localDepth;
-        internal Rewriter(string probe,string localProbe,string probeType,string? computeName){this.probe=probe;this.localProbe=localProbe;this.probeType=probeType;this.computeName=computeName;this.activeRegion=probe;}
+        internal Rewriter(string probe,string localProbe,string probeType,string? computeName,IReadOnlyDictionary<string,string> whereNodes){this.probe=probe;this.localProbe=localProbe;this.probeType=probeType;this.computeName=computeName;this.activeRegion=probe;this.whereNodes=whereNodes;}
+        internal List<string> WhereTargets{get;}=[];
         internal int CounterLoops{get;private set;}
         internal bool MissingInputBoundary{get;private set;}
         public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)=>node;
@@ -102,8 +110,14 @@ internal static class QueryProfileSource{
             var statements=new List<StatementSyntax>();
             foreach(var statement in next.Statements){
                 if(Has(statement,QueryProbeMarkers.Unknown)){this.MissingInputBoundary=true;}
-                if(Has(statement,QueryProbeMarkers.Input)){this.CounterLoops++;statements.Add(this.InputStatement());statements.Add(Strip(statement));continue;}
-                statements.Add(statement);
+                if(Has(statement,QueryProbeMarkers.Input)){this.CounterLoops++;statements.Add(this.InputStatement());}
+                var clean=Strip(statement);
+                if(clean is IfStatementSyntax{Else:null,Statement:ContinueStatementSyntax} filter&&this.WhereIndex(filter.Condition) is{} index){
+                    statements.Add(filter.WithStatement(SyntaxFactory.Block(this.WhereStatement(index,false),filter.Statement)));
+                    statements.Add(this.WhereStatement(index,true));
+                    continue;
+                }
+                statements.Add(clean);
             }
             return next.WithStatements(SyntaxFactory.List(statements));
         }
@@ -118,6 +132,18 @@ internal static class QueryProfileSource{
         }
         private string? Marker(SyntaxTriviaList trivia)=>this.localDepth>1?null:trivia.Where(item=>item.IsKind(SyntaxKind.MultiLineCommentTrivia)).Select(item=>item.ToString()).FirstOrDefault(text=>text==QueryProbeMarkers.Input||text==QueryProbeMarkers.Unknown);
         private static SyntaxTriviaList StripTrivia(SyntaxTriviaList trivia)=>SyntaxFactory.TriviaList(trivia.Where(item=>!(item.IsKind(SyntaxKind.MultiLineCommentTrivia)&&item.ToString().StartsWith(QueryProbeMarkers.Prefix,StringComparison.Ordinal))));
+        private int? WhereIndex(ExpressionSyntax condition){
+            foreach(var mark in condition.DescendantTrivia()){
+                if(!mark.IsKind(SyntaxKind.MultiLineCommentTrivia)||!this.whereNodes.TryGetValue(mark.ToString(),out var node)){continue;}
+                var index=this.WhereTargets.IndexOf(node);
+                if(index>=0){return index;}
+                if(this.WhereTargets.Count==4){return null;}
+                this.WhereTargets.Add(node);
+                return this.WhereTargets.Count-1;
+            }
+            return null;
+        }
+        private StatementSyntax WhereStatement(int index,bool passed)=>SyntaxFactory.ParseStatement(this.activeRegion+".Where("+index+","+(passed?"true":"false")+");");
         private StatementSyntax InputStatement()=>SyntaxFactory.ParseStatement(this.activeRegion+".Input();");
         private static bool Has(StatementSyntax statement,string marker)=>statement.GetLeadingTrivia().Any(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)&&trivia.ToString()==marker);
         private static StatementSyntax Strip(StatementSyntax statement)=>statement.WithLeadingTrivia(statement.GetLeadingTrivia().Where(trivia=>!(trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)&&trivia.ToString().StartsWith(QueryProbeMarkers.Prefix,StringComparison.Ordinal))));

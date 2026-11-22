@@ -20,6 +20,9 @@ namespace Seamless.Execution;
 public interface IQueryProbe{
     /// <summary>計測の対象(集計など)が入力の値を1件受け取った。</summary>
     void Input();
+
+    /// <summary>Whereの述語が一件の判定を終えた。</summary>
+    void Where(int index,bool passed){}
 }
 
 /// <summary>計測しないときの口。何もしない。</summary>
@@ -27,6 +30,8 @@ public interface IQueryProbe{
 public struct NoProbe:IQueryProbe{
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Input(){}
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Where(int index,bool passed){}
 }
 
 /// <summary>今の区間の計測(<see cref="QueryProfileRegionScope"/>)へ記録する口。</summary>
@@ -34,4 +39,7 @@ public struct NoProbe:IQueryProbe{
 public struct RegionProbe(QueryProfileRegionScope region):IQueryProbe{
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Input()=>region.Input();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Where(int index,bool passed)=>region.Where(index,passed);
 }

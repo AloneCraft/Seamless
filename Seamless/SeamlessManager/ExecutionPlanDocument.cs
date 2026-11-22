@@ -16,6 +16,8 @@ public sealed record ExecutionPlanCallSite(string Path,int Start,int Length,stri
 public sealed record ExecutionPlanDocument(int SchemaVersion,string MethodKey,string GeneratorVersion,string SourceHash,string GeneratedBodyHash,ExecutionPlanNode[] Nodes,JsonElement Trace,string GeneratorBuild=""){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ExecutionPlanCallSite? CallSite{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StandaloneView{get;init;}
     public ExecutionPlanEdge[] Edges{get;init;}=[];
     public bool MetadataComplete{get;init;}=true;
     public int OmittedNodeCount{get;init;}

@@ -872,7 +872,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 var condName = $"__preCond{this.result}_{i+1}";
                 builder.AppendLine($"{indent}bool {condName}=default!;");
                 builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentName),indent));
-                builder.AppendLine($"{indent}if(!{condName}) continue;");
+                builder.AppendLine($"{indent}if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
             } else if(stage.Kind==PipelineStageKind.Select) {
                 var nextName = $"__preItem{this.result}_{i+1}";
                 builder.AppendLine($"{indent}{stage.OutputType} {nextName}=default!;");
@@ -932,7 +932,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 var condName = $"__pipelineCond{this.result}_{i+1}";
                 builder.AppendLine($"{indent}bool {condName}=default!;");
                 builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentName),indent));
-                builder.AppendLine($"{indent}if(!{condName}) continue;");
+                builder.AppendLine($"{indent}if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
             } else if(stage.Kind==PipelineStageKind.Select) {
                 var nextName = $"__pipelineItem{this.result}_{i+1}";
                 builder.AppendLine($"{indent}{stage.OutputType} {nextName}=default!;");
@@ -2318,7 +2318,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                     var condName = $"__pipelineCond{this.result}_{index+1}";
                     builder.AppendLine($"{indent}bool {condName}=default!;");
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentName),indent));
-                    builder.AppendLine($"{indent}if(!{condName}) continue;");
+                builder.AppendLine($"{indent}if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
                     break;
                 }
                 case PipelineStageKind.Take: {
@@ -3710,7 +3710,7 @@ if({{arrayExprFod}}.Length==0) {
                     var condName = $"__pipelineCond{this.result}_{stageIdx+1}";
                     builder.AppendLine($"            bool {condName}=default!;");
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentItemVar),"            "));
-                    builder.AppendLine($"            if(!{condName}) continue;");
+                    builder.AppendLine($"            if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
                     break;
                 }
                 case PipelineStageKind.Select: {
@@ -5507,7 +5507,7 @@ if({{arrayExprFod}}.Length==0) {
                     var condName = $"__stageCond{this.result}_{i+1}";
                     sb.AppendLine($"{indent}bool {condName}=default!;");
                     sb.AppendLine(IndentLines(this.FuncAssignStatic(st.Func!,nameof(PipelineStageKind.Where),condName,currentItem),indent));
-                    sb.AppendLine($"{indent}if(!{condName}) continue;");
+                    sb.AppendLine($"{indent}if(!{PlanConditionMarker(st.Func!)}{condName}) continue;");
                 } else if(st.Kind==PipelineStageKind.Skip) {
                     var skipVar = $"__stageSkip{this.result}_{i+1}";
                     sb.AppendLine($"{indent}if({skipVar}<{st.Value}) {{");

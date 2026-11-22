@@ -13,6 +13,7 @@ public partial class 計画グラフ{
     [Parameter]public EventCallback<PlanSnapshotDisplaySettings> 表示設定変更時{get;set;}
     [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
     [Parameter]public string? 初期表示層{get;set;}
+    [Parameter]public bool 表示層固定か{get;set;}
     [Parameter]public bool 選択制御か{get;set;}
     [Parameter]public string? 共有選択ID{get;set;}
     [Parameter]public string? 共有検索語{get;set;}
@@ -90,6 +91,10 @@ public partial class 計画グラフ{
     private void 配置を更新(){
         this.配置=計画グラフ配置.作成(this.計画,this.表示層);this.位置一覧.Clear();
         foreach(var ノード in this.配置.ノード){this.位置一覧.Add(ノード.元.Id,ノード);}
+        if(this.表示層固定か&&(this.選択ID is null||!this.位置一覧.ContainsKey(this.選択ID))){
+            this.選択ID=(this.配置.ノード.FirstOrDefault(値=>値.元.Kind is "SourceOperator" or "PipelineStage")
+                ??this.配置.ノード.FirstOrDefault())?.元.Id;
+        }
         this.描画世代++;this.最終通知番号=0;this.現在窓=null;this.実表示倍率=0;this.検索を更新();this.描画を更新();
     }
     private void 描画を更新(){

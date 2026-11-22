@@ -7,7 +7,7 @@
         @foreach(var 値 in 数量){
             var 区間=データ?.Intervals.FirstOrDefault(項目=>項目.InstanceId==値.InstanceId&&項目.Node==値.Node);
             var 時計=データ?.Clocks.FirstOrDefault(項目=>項目.Id==区間?.ClockId);
-            <tr data-ノード="@値.Node.NodeId" data-区間="@値.InstanceId" title="@値.Scope"><td>@区間?.LaneId</td><td>@時間(区間?.StartTicks,時計)</td><td>@時間差(区間,時計)</td><td>@数量表示(値.InputRows)</td><td>@数量表示(値.OutputRows)</td><td>@表示文言.取得(状態名(区間?.Outcome))</td></tr>
+            <tr data-ノード="@値.Node.NodeId" data-区間="@値.InstanceId" title="@値.Scope"><td>@区間?.LaneId</td><td>@時間(区間?.StartTicks,時計)</td><td>@時間差(区間,時計)</td><td>@数量表示(値.InputRows)</td><td>@数量表示(値.OutputRows)</td><td>@表示文言.取得(状態名(区間?.Outcome,値))</td></tr>
         }
         </tbody></table></div>
     </section>
@@ -22,5 +22,5 @@
     }
     private static string 時間(long? 値,VisualizationClock? 時計){if(値 is null||時計 is null||時計.TicksPerSecond<=0){return 表示文言.取得("未収集");}return ((decimal)値.Value*1000/時計.TicksPerSecond).ToString("0.###",CultureInfo.CurrentCulture)+" ms";}
     private static string 時間差(VisualizationInterval? 区間,VisualizationClock? 時計){if(区間 is null||時計 is null||時計.TicksPerSecond<=0){return 表示文言.取得("未収集");}return (((decimal)区間.EndTicks-区間.StartTicks)*1000/時計.TicksPerSecond).ToString("0.###",CultureInfo.CurrentCulture)+" ms";}
-    private static string 状態名(string? 値)=>値 switch{"Succeeded"=>"正常完了","Failed"=>"失敗","Cancelled"=>"取消済み",_=>"部分取得"};
+    private static string 状態名(string? 結果,NodeQuantities 値)=>結果 switch{"Succeeded"=>"正常完了","Failed"=>"失敗","Cancelled"=>"取消済み",null when 値.Scope=="WherePredicate"&&値.InputRows.Complete&&値.OutputRows.Complete=>"正常完了",_=>"部分取得"};
 }

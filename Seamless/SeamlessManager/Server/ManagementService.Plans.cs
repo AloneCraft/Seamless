@@ -22,6 +22,14 @@ public sealed partial class ManagementService{
             build=this.runtime.PublishedPlans(version);
         }
         var selection=DatabaseDesigner.SelectQueryPlans(definition,request.ObjectId,build.Plans);
+        if(selection.Plans.Length==0){
+            try{
+                var compilation=new RuntimeCompiler().CompileSchemaForEditing(definition.Source);
+                if(DatabaseDesigner.ReadUnexpandedQueryPlan(definition,request.ObjectId,compilation) is{} sourcePlan){
+                    selection=selection with{UnavailableReason=null,UnexpandedSourcePlan=sourcePlan};
+                }
+            }catch(ManagementException){/* 公開成果物の参照を編集解析で解決できない場合は取得済みの案内を維持する。 */}
+        }
         if(!request.IncludeGeneratedCode){selection=selection with{Plans=selection.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null}).ToArray()};}
         SourceSnapshot? historicalSource=null;
         if(request.HistoricalVersion is not null){historicalSource=definition.Source;}

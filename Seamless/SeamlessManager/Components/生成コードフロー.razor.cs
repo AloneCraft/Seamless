@@ -10,6 +10,7 @@ namespace Seamless.Management.Components;
 
 public partial class 生成コードフロー{
     [Parameter,EditorRequired]public GeneratedExecutionCode コード{get;set;}=default!;
+    [Parameter]public string? 元演算ID{get;set;}
     private GeneratedExecutionCode? 前コード;
     private 生成コード配置 配置=new();
     private int? 選択ID;
@@ -31,6 +32,7 @@ public partial class 生成コードフロー{
     private readonly SemaphoreSlim 初期化=new(1,1);
     private readonly string 矢印ID="generated-flow-"+Guid.NewGuid().ToString("N");
     private 生成配置ブロック? 選択=>this.配置.ブロック.FirstOrDefault(項目=>項目.元.Id==this.選択ID);
+    private IEnumerable<GeneratedBasicBlock> 対応分岐=>this.コード.Blocks.Where(ブロック=>this.ハッシュ適合か&&this.元演算ID is not null&&ブロック.SourceOperatorIds.Contains(this.元演算ID,StringComparer.Ordinal));
     private string 図寸法{get{if(this.全体表示か){return "width:100%;height:620px";}return FormattableString.Invariant($"width:{this.配置.幅*this.倍率/100}px;height:{this.配置.高さ*this.倍率/100}px");}}
     private string 倍率名{get{if(this.全体表示か){return 表示文言.取得("全体表示");}return this.倍率.ToString("0.#",CultureInfo.CurrentCulture)+"%";}}
     private static string 到達性名(bool 到達か){if(到達か){return "静的に到達可能";}return "静的に到達不能";}
@@ -49,8 +51,12 @@ public partial class 生成コードフロー{
             this.説明一覧.Add(ブロック.元.Id,説明);
         }
         var 最初=this.配置.ブロック.FirstOrDefault(項目=>項目.元.Operations.Length>0)??this.配置.ブロック.FirstOrDefault();
-        if(最初 is not null){this.ブロック選択時(最初.元.Id);}
+        if(this.対応分岐.FirstOrDefault() is{} 分岐){this.対応分岐を選ぶ時(分岐);}
+        else if(最初 is not null){this.ブロック選択時(最初.元.Id);}
         this.描画を更新();
+    }
+    private void 対応分岐を選ぶ時(GeneratedBasicBlock 分岐){
+        this.ブロック選択時(分岐.Id);this.選択操作=分岐.BranchValue;
     }
     private string? 範囲本文(GeneratedOperation? 項目,int 上限=int.MaxValue){
         if(!this.ハッシュ適合か||this.コード.BodyText is not{} 本文||項目 is null||項目.Start<0||項目.Length<=0||項目.Start>本文.Length-項目.Length){return null;}

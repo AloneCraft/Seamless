@@ -1,0 +1,23 @@
+<div class="最適化比較" aria-label="@表示文言.取得("最適化前後の実行計画")">
+    @foreach(var (見出し,表示層,層) in new[]{("最適化前","Original",計画表示層.元のクエリ),("最適化後",論理処理か?"Logical":"Selected",計画表示層.処理)}){
+        <section @key="表示層" aria-label="@表示文言.取得(見出し)">
+            <h4>@表示文言.取得(見出し)</h4>
+            @if(!this.計画.Nodes.Any(ノード=>計画グラフ配置.層を取得(ノード)==層)){
+                <p>@表示文言.取得(層==計画表示層.処理&&this.展開記録なしか?"この公開成果物にFLinqの展開記録がありません。":"この段階のノードは未収集です。")</p>
+            }else{
+                <計画グラフ 計画="計画" 初期表示層="@表示層" 表示層固定か="true" 対応コード一覧="対応コード一覧"
+                    ノード選択時="ノード選択時" 実測データ="実測データ" 共有検索語="@共有検索語" 共有検索変更時="共有検索変更時"/>
+            }
+        </section>
+    }
+</div>
+@code{
+    [Parameter,EditorRequired]public ExecutionPlanDocument 計画{get;set;}=default!;
+    [Parameter]public bool 展開記録なしか{get;set;}
+    [Parameter]public bool 論理処理か{get;set;}
+    [Parameter]public string? 共有検索語{get;set;}
+    [Parameter]public EventCallback<string> 共有検索変更時{get;set;}
+    [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
+    [Parameter]public EventCallback<ExecutionPlanNode?> ノード選択時{get;set;}
+    [Parameter]public QueryVisualizationData? 実測データ{get;set;}
+}

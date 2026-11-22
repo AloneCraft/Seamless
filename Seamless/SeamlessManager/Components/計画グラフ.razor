@@ -6,13 +6,13 @@
     <details class="図の読み方"><summary>@表示文言.取得("図の読み方")</summary><p>@表示文言.取得("ノードを選ぶと、この要素の意味、型、入力参照、記録されたC#式を確認できます。説明は演算の一般的な意味で、実際の条件・キーは対応コードに従います。")</p><p>@表示文言.取得("矢印は静的な依存関係です。線の色・破線は接続種別、太さは固定です。実行アニメーションはありません。")</p><p>@表示文言.取得("Resultは表示用のまとめです。実際の配列や戻り値の生成はToArrayなどの記録された演算で確認します。")</p></details>
     <div class="計画グラフ操作">
         <グラフ表示操作/>
-        <label>@表示文言.取得("表示層")
+        @if(!this.表示層固定か){<label>@表示文言.取得("表示層")
             <select aria-label="@表示文言.取得("計画の表示層")" value="@this.表示層" @onchange="this.表示層変更時Async">
                 @foreach(var 層 in Enum.GetValues<計画表示層>()){
                     <option value="@層">@表示文言.取得(層名(層))</option>
                 }
             </select>
-        </label>
+        </label>}
         <label class="計画グラフ検索">@表示文言.取得("ノードを検索")<input type="search" aria-label="@表示文言.取得("ノードを検索")" value="@this.検索" @oninput="this.検索変更時" @onkeydown="this.検索キー時Async"/></label>
         <button type="button" class="控えめボタン" disabled="@(this.一致.Count==0)" @onclick="this.次の一致時Async">@表示文言.取得("次の一致") <span>@this.一致.Count</span></button>
         <div class="計画グラフ拡大">
@@ -73,7 +73,8 @@
                 }
                 @foreach(var ノード in this.詳細ノード){
                     <foreignObject @key="ノード.元.Id" x="@ノード.X" y="@ノード.Y" width="@計画配置ノード.幅" height="@計画配置ノード.高さ">
-                        <button xmlns="http://www.w3.org/1999/xhtml" type="button" class="計画グラフノード" data-ノード-id="@ノード.元.Id" data-選択中="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" data-検索一致="@this.検索状態(ノード.元.Id)" aria-pressed="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" aria-label="@表示文言.取得("{0}、ノード{1}",ノード.元.Label,ノード.元.Id)" title="@this.ノード説明(ノード.元)" @onclick="()=>this.ノード選択時Async(ノード.元)">
+                        <button xmlns="http://www.w3.org/1999/xhtml" type="button" class="計画グラフノード 計画演算ノード" data-ノード-id="@ノード.元.Id" data-選択中="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" data-検索一致="@this.検索状態(ノード.元.Id)" aria-pressed="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" aria-label="@表示文言.取得("{0}、ノード{1}",ノード.元.Label,ノード.元.Id)" title="@this.ノード説明(ノード.元)" @onclick="()=>this.ノード選択時Async(ノード.元)">
+                            <計画演算アイコン ノード="ノード.元"/>
                             <small>@ノード.元.Kind <code>#@ノード.元.Id</code></small>
                             <strong>@ノード.元.Label</strong>
                             <span>@this.型表示(ノード.元)</span>

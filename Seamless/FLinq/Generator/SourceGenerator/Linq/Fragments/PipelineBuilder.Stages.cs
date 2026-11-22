@@ -27,6 +27,7 @@ internal static partial class PipelineBuilder {
                 if(!services.CanUseFunc(predicate)) {
                     return false;
                 }
+                predicate.PlanSource=(invocation.SyntaxTree.FilePath,invocation.SpanStart,invocation.Span.Length);
                 stages.Add(new PipelineStage(PipelineStageKind.Where,predicate,null,currentElementType,currentElementType,usesIndex: predicateType.TypeArguments.Length==3));
                 return true;
             case "Select":

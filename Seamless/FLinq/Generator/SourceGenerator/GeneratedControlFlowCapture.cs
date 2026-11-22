@@ -23,12 +23,14 @@ internal static class GeneratedControlFlowCapture{
         foreach(var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>()){
             foreach(var attribute in method.AttributeLists.SelectMany(list=>list.Attributes)){
                 if(!attribute.Name.ToString().EndsWith(".ExecutionPlanAttribute",StringComparison.Ordinal)||attribute.ArgumentList?.Arguments.Count!=2||attribute.ArgumentList.Arguments[1].Expression is not LiteralExpressionSyntax literal||!plans.TryGetValue(literal.Token.ValueText,out var draft)){continue;}
-                var captured=Capture(method,model,tree);
+                var sourceOperators=draft.Document.Nodes.Where(node=>node.Kind=="SourceOperator"&&node.Label=="Where"&&node.SourcePath is not null)
+                    .ToDictionary(node=>ExecutionPlanWriter.ConditionMarker(node.SourcePath!,node.Start,node.Length),node=>node.Id,StringComparer.Ordinal);
+                var captured=Capture(method,model,tree,sourceOperators);
                 GeneratedExecutionCode? profiled=null;
                 if(draft.ProfiledMethodName is{} name){
                     var profileMethod=method.Parent?.ChildNodes().OfType<MethodDeclarationSyntax>().SingleOrDefault(candidate=>candidate.Identifier.ValueText==name);
                     profiled=Empty("Unknown",null,null,null,"GeneratedCode.ProfiledBodyUnavailable");
-                    if(profileMethod is not null){profiled=Capture(profileMethod,model,tree);}
+                    if(profileMethod is not null){profiled=Capture(profileMethod,model,tree,sourceOperators);}
                 }
                 var json=Serialize(draft.Document,captured,profiled);
                 var expression=SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(json));
@@ -38,7 +40,7 @@ internal static class GeneratedControlFlowCapture{
         }
         return root.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]).ToFullString();
     }
-    private static GeneratedExecutionCode Capture(MethodDeclarationSyntax method,SemanticModel model,SyntaxTree tree){
+    private static GeneratedExecutionCode Capture(MethodDeclarationSyntax method,SemanticModel model,SyntaxTree tree,IReadOnlyDictionary<string,string> sourceOperators){
         var symbol=model.GetDeclaredSymbol(method);
         var key=symbol?.ToDisplayString();
         if(key is{Length:>DetailLimit}){key=null;}
@@ -53,7 +55,7 @@ internal static class GeneratedControlFlowCapture{
         try{
             var graph=ControlFlowGraph.Create(body);
             var collector=new Collector(method.Body.Span,tree);
-            return collector.Read(graph,key,hash,text);
+            return collector.Read(graph,key,hash,text,sourceOperators);
         }catch(GraphLimit error){return Empty("Limited",key,hash,text,error.Message) with{OmittedBlockCount=error.Blocks,OmittedOperationCount=error.Operations};}
         catch(ArgumentException){return Empty("Unknown",key,hash,text,"GeneratedCode.ControlFlowGraphUnsupportedArgument");}
         catch(InvalidOperationException){return Empty("Unknown",key,hash,text,"GeneratedCode.ControlFlowGraphUnavailable");}
@@ -84,7 +86,7 @@ internal static class GeneratedControlFlowCapture{
         private readonly HashSet<string> diagnostics=new(StringComparer.Ordinal);
         private int operationCount,detailCharacters,localCount;
         private bool limited;
-        internal GeneratedExecutionCode Read(ControlFlowGraph graph,string key,string hash,string text){
+        internal GeneratedExecutionCode Read(ControlFlowGraph graph,string key,string hash,string text,IReadOnlyDictionary<string,string> sourceOperators){
             if(graph.Blocks.Length>BlockLimit){throw new GraphLimit("GeneratedCode.BlockLimit=2048",graph.Blocks.Length,0);}
             if(graph.LocalFunctions.Length>0){this.diagnostics.Add("GeneratedCode.LocalFunctionBodiesNotExpanded");}
             this.Regions(graph.Root);
@@ -94,12 +96,21 @@ internal static class GeneratedControlFlowCapture{
                 foreach(var operation in block.Operations){operations.AddRange(this.Operations(operation));}
                 GeneratedOperation? branch=null;
                 if(block.BranchValue is not null){var values=this.Operations(block.BranchValue);branch=values[0];operations.AddRange(values.Skip(1));}
-                blocks.Add(new(block.Ordinal,block.Kind.ToString(),block.IsReachable,block.ConditionKind.ToString(),operations.ToArray(),branch));
+                blocks.Add(new(block.Ordinal,block.Kind.ToString(),block.IsReachable,block.ConditionKind.ToString(),operations.ToArray(),branch){
+                    SourceOperatorIds=FindSourceOperators(block,sourceOperators)
+                });
                 this.Edge(block.Ordinal,block.FallThroughSuccessor,"FallThrough",edges);
                 this.Edge(block.Ordinal,block.ConditionalSuccessor,"Conditional",edges);
             }
             var status="Available";if(this.limited){status="Limited";}
             return new(status,key,hash,text,blocks.ToArray(),edges.ToArray(),this.regions.ToArray(),this.diagnostics.OrderBy(value=>value,StringComparer.Ordinal).Take(128).ToArray());
+        }
+        private static string[] FindSourceOperators(BasicBlock block,IReadOnlyDictionary<string,string> sourceOperators){
+            if(sourceOperators.Count==0||block.ConditionKind==ControlFlowConditionKind.None||block.BranchValue?.Syntax is not{} syntax){return [];}
+            var condition=syntax.AncestorsAndSelf().OfType<IfStatementSyntax>().FirstOrDefault(statement=>statement.Condition.Span.Contains(syntax.Span))?.Condition;
+            if(condition is null){return [];}
+            return condition.DescendantTrivia().Where(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))
+                .Select(trivia=>sourceOperators.TryGetValue(trivia.ToString(),out var id)?id:null).OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
         }
         private string? Text(string? value){
             if(value is null){return null;}

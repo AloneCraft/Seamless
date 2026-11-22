@@ -369,6 +369,7 @@ internal abstract class Fragment(
     // 単純ラムダなら直接式として展開（一時変数なし）。
     // RequiresStatementInlining=true（InlinedScalarFuncなど）なら一時変数経由にフォールバック。
     private protected (string preCode,string conditionExpr) FuncInvokeCondition(FuncFragment func,string methodName,string tempVar,params string[] arguments) {
+        var marker=PlanConditionMarker(func);
         // capture fieldの修飾とnested lambda用copyはGeneratedThisQualifierがmember単位で行う。
         // predicateごとの同名local挿入は、先行selectorの参照を隠し複数predicateで重複する。
         if(func.RequiresStatementInlining) {
@@ -377,34 +378,38 @@ internal abstract class Fragment(
             var assignStatement = this.RenderInlineAssign(func,tempVar,arguments);
             var counterCall = this.CounterCall("IncrementLogicalDelegate");
             var pre = $"{counterCall}\n{declaration}\n{assignStatement}";
-            return (pre,tempVar);
+            return (pre,marker+tempVar);
         }
         if(func.CanInvokeAsDelegate) {
-            return (string.Empty,this.CountPhysicalDelegateInvocation($"this.{func.DelegateFieldName}",arguments));
+            return (string.Empty,marker+this.CountPhysicalDelegateInvocation($"this.{func.DelegateFieldName}",arguments));
         }
         if(func.CanInlineAssign) {
             // 単純ラムダなら直接式として展開
-            return (string.Empty,this.CountLogicalDelegateExpression(this.RenderInlineExpression(func,arguments)));
+            return (string.Empty,marker+this.CountLogicalDelegateExpression(this.RenderInlineExpression(func,arguments)));
         }
         throw LambdaInlineUnsupported(func,methodName);
     }
 
     // static メソッド本体内（this. が使えない文脈）での述語評価。
     private protected (string preCode,string conditionExpr) FuncInvokeConditionStatic(FuncFragment func,string methodName,string tempVar,params string[] arguments) {
+        var marker=PlanConditionMarker(func);
         if(func.RequiresStatementInlining) {
             var declaration = $"{func.ReturnTypeName} {tempVar} = default!;";
             var assignStatement = func.RenderInlineAssign(tempVar,番号,arguments);
             var counterCall = this.CounterCall("IncrementLogicalDelegate");
-            return ($"{counterCall}\n{declaration}\n{assignStatement}",tempVar);
+            return ($"{counterCall}\n{declaration}\n{assignStatement}",marker+tempVar);
         }
         if(func.CanInvokeAsDelegate) {
-            return (string.Empty,this.CountPhysicalDelegateInvocation($"{func.DelegateFieldName}",arguments));
+            return (string.Empty,marker+this.CountPhysicalDelegateInvocation($"{func.DelegateFieldName}",arguments));
         }
         if(func.CanInlineAssign) {
-            return (string.Empty,this.CountLogicalDelegateExpression(func.RenderInlineExpression(arguments)));
+            return (string.Empty,marker+this.CountLogicalDelegateExpression(func.RenderInlineExpression(arguments)));
         }
         throw LambdaInlineUnsupported(func,methodName);
     }
+
+    private protected static string PlanConditionMarker(FuncFragment func)=>func.PlanSource is{} origin
+        ?ExecutionPlanWriter.ConditionMarker(origin.Path,origin.Start,origin.Length):string.Empty;
 
     // auto-property のイニシャライザ式。All のように true で初期化したい場合は override する。
     protected virtual string GetCurrentPropertyDefaultExpression => "default!";

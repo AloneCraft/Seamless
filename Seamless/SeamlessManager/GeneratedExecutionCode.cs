@@ -5,7 +5,9 @@ namespace Seamless.Management;
 
 /// <summary>最終生成メソッド本文と、型解決済みの制御フロー。範囲は本文先頭からのUTF16位置。</summary>
 public sealed record GeneratedExecutionCode(string Status,string? MethodKey,string? BodyHash,string? BodyText,GeneratedBasicBlock[] Blocks,GeneratedControlEdge[] Edges,GeneratedControlRegion[] Regions,string[] Diagnostics,int OmittedBlockCount=0,int OmittedOperationCount=0);
-public sealed record GeneratedBasicBlock(int Id,string Kind,bool IsReachable,string ConditionKind,GeneratedOperation[] Operations,GeneratedOperation? BranchValue);
+public sealed record GeneratedBasicBlock(int Id,string Kind,bool IsReachable,string ConditionKind,GeneratedOperation[] Operations,GeneratedOperation? BranchValue){
+    public string[] SourceOperatorIds{get;init;}=[];
+}
 public sealed record GeneratedOperation(string Id,string Kind,int Start,int Length,string? OutputType,string? Symbol,bool IsImplicit);
 public sealed record GeneratedControlEdge(int From,int? To,string Kind,string Semantics,int[] EnteringRegions,int[] LeavingRegions,int[] FinallyRegions);
 public sealed record GeneratedControlRegion(int Id,string Kind,int FirstBlock,int LastBlock,int? ParentId,string[] Locals);
@@ -29,6 +31,11 @@ internal static class GeneratedExecutionCodeValidator{
         var operations=new HashSet<string>(StringComparer.Ordinal);
         foreach(var block in code.Blocks){
             if(block is null||block.Id<0||!blocks.Add(block.Id)||block.Operations is null){throw new InvalidDataException("生成コードの基本ブロックが不正です。");}
+            if(block.SourceOperatorIds is null||block.SourceOperatorIds.Length>ExecutionPlanDocument.MaximumNodes||
+                block.SourceOperatorIds.Any(id=>string.IsNullOrEmpty(id)||id.Length>128)||
+                block.SourceOperatorIds.Length>0&&(block.BranchValue is null||block.ConditionKind=="None")){
+                throw new InvalidDataException("生成分岐に対応する元の演算が不正です。");
+            }
             if(block.Operations.Length>MaximumOperations-operations.Count){throw new InvalidDataException("生成コードの操作数が上限を超えています。");}
             RequiredText(block.Kind);RequiredText(block.ConditionKind);
             foreach(var operation in block.Operations){Operation(operation,code.BodyText,operations);}

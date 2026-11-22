@@ -49,6 +49,21 @@ public sealed class QueryProfileProjection{
         var bytes=JsonSerializer.SerializeToUtf8Bytes(legacy,ManagementJson.Options);Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)),snapshot.ContentHash);
         Assert.Null(PlanSnapshot.Read(snapshot.ToJson()).Visualization()!.NodeQuantities);
     }
+    [Fact]public void WhereCountsAttachOnlyToTheirOwnStageAndKeepTheFusedIntervalSeparate(){
+        var (target,data,profile)=Example();
+        var filter=new ExecutionPlanNode("filter","PipelineStage","Where",[],null,null,0,0,[]){Layer="Selected"};
+        var plan=data.Plan with{Nodes=[..data.Plan.Nodes,filter]};
+        target=target with{Selection=target.Selection with{Plans=[plan]}};
+        data=QueryVisualizationData.FromPlan(target,plan,profile.ExecutionId);
+        profile=profile with{Regions=[profile.Regions[0] with{WhereCounts=[new(filter.Id,3,2)]}]};
+        var projection=Projection.Apply(data,profile);
+        Assert.Single(projection.Intervals);
+        var observed=Assert.Single(projection.NodeQuantities!,value=>value.Scope=="WherePredicate");
+        Assert.Equal(filter.Id,observed.Node.NodeId);Assert.Equal("3",observed.InputRows.DecimalValue);Assert.Equal("2",observed.OutputRows.DecimalValue);
+        var saved=PlanSnapshot.CreateVisualization(target,plan,projection);
+        var restored=PlanSnapshot.Read(saved.ToJson()).Visualization()!;
+        Assert.Contains(restored.NodeQuantities!,value=>value.Scope=="WherePredicate"&&value.OutputRows.DecimalValue=="2");
+    }
     private static (QueryPlanResult Target,QueryVisualizationData Data,ObjectExecutionProfile Profile) Example(){
         var source=new ExecutionPlanNode("private-source-secret","SourceOperator","private-source-secret",[],null,"private/path.cs",10,4,[]){Layer="Original"};
         var node=new ExecutionPlanNode("private-node-secret","Fragment","PipelineTerminal",[source.Id],null,null,0,0,[]){Layer="Selected"};

@@ -17,6 +17,11 @@ public sealed class GeneratedControlFlow{
         using var program=Generate("private static int Compute(int[] values)=>values.Where(x=>x>1).Select(x=>x*2).Sum();");
         Assert.Equal(10,program.Invoke());var plan=Assert.Single(program.Plans);var code=Assert.IsType<GeneratedExecutionCode>(plan.GeneratedCode);
         Assert.Equal("Available",code.Status);Assert.Contains("[手順 ",code.BodyText!);Assert.NotEqual(plan.GeneratedBodyHash,code.BodyHash);
+        var where=Assert.Single(plan.Nodes,node=>node.Kind=="SourceOperator"&&node.Label=="Where");
+        Assert.Contains(plan.Edges,edge=>edge.Kind=="SourceMapping"&&edge.From==where.Id&&plan.Nodes.Any(node=>node.Id==edge.To&&node.Label=="Where"));
+        var branches=code.Blocks.Where(block=>block.SourceOperatorIds.Contains(where.Id)).ToArray();
+        Assert.True(branches.Length>0,code.BodyText);
+        Assert.All(branches,block=>Assert.NotNull(block.BranchValue));
         var method=program.Interceptor(plan);var actual=method.SyntaxTree.GetText().ToString(method.Body!.Span);
         Assert.Equal(actual,code.BodyText);Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(actual))),code.BodyHash);
         var annotations=Regex.Matches(actual,@"\[手順 (\d+)\]").Select(match=>match.Groups[1].Value).ToArray();Assert.NotEmpty(annotations);Assert.Equal(annotations.Length,annotations.Distinct().Count());
@@ -67,7 +72,7 @@ public sealed class GeneratedControlFlow{
     private static JsonElement Capture(string text){
         var tree=CSharpSyntaxTree.ParseText(text,new(LanguageVersion.CSharp14));var compilation=CSharpCompilation.Create("CaptureFixture",[tree],global::Seamless.Management.SourceEditor.PlatformReferences(),new(OutputKind.DynamicallyLinkedLibrary));
         var type=typeof(global::Seamless.FLinq.Generator.FLinqIncrementalGenerator).Assembly.GetType("Seamless.FLinq.Generator.GeneratedControlFlowCapture",throwOnError:true)!;
-        var method=tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Single();var value=type.GetMethod("Capture",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[method,compilation.GetSemanticModel(tree),tree]);return JsonSerializer.SerializeToElement(value,value!.GetType(),ManagementJson.Options);
+        var method=tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Single();var value=type.GetMethod("Capture",BindingFlags.Static|BindingFlags.NonPublic)!.Invoke(null,[method,compilation.GetSemanticModel(tree),tree,new Dictionary<string,string>()]);return JsonSerializer.SerializeToElement(value,value!.GetType(),ManagementJson.Options);
     }
     private static GeneratedProgram Generate(string method){
         var parse=new CSharpParseOptions(LanguageVersion.CSharp14).WithFeatures([new("InterceptorsNamespaces","Intercept"),new("InterceptorsPreviewNamespaces","Intercept")]);

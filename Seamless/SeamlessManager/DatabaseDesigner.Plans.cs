@@ -7,6 +7,71 @@ using System.Text;
 namespace Seamless.Management;
 
 public static partial class DatabaseDesigner{
+    internal static ExecutionPlanDocument? ReadUnexpandedQueryPlan(Definition definition,string objectId,Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation){
+        var query=definition.Kind==DefinitionKind.Database?FindQueryMember(compilation,definition,objectId):null;
+        ISymbol? member=query?.Member;
+        SyntaxNode? declaration=query?.Syntax;
+        if(definition.Kind==DefinitionKind.Query){
+            member=PlanTargetMethod(compilation.GetTypeByMetadataName(definition.EntryType)?.GetMembers(definition.EntryMember).OfType<IMethodSymbol>()??[]);
+            declaration=member?.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax();
+        }
+        if(member is null||declaration is null){return null;}
+        var body=declaration switch{
+            MethodDeclarationSyntax method=>method.Body as SyntaxNode??method.ExpressionBody?.Expression,
+            PropertyDeclarationSyntax property=>property.ExpressionBody?.Expression??Getter(property),
+            _=>null
+        };
+        if(body is BlockSyntax{Statements:[ReturnStatementSyntax{Expression:{} expression}]}){body=expression;}
+        if(body is null){return null;}
+        var model=compilation.GetSemanticModel(declaration.SyntaxTree);
+        if(model.GetDiagnostics(body.Span).Any(item=>item.Severity==DiagnosticSeverity.Error)){return null;}
+        var nodes=new List<ExecutionPlanNode>();
+        var edges=new List<ExecutionPlanEdge>();
+        void Add(SyntaxNode source,string label,string kind,string? implementation=null){
+            var index=nodes.Count;
+            var original="source"+index;
+            var previousOriginal=index==0?Array.Empty<string>():["source"+(index-1)];
+            var type=source is ExpressionSyntax value?model.GetTypeInfo(value).ConvertedType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat):null;
+            var path=source.SyntaxTree.FilePath;
+            var properties=new Dictionary<string,string>();if(implementation is not null){properties.Add("Implementation",implementation);}
+            properties.Add("Expression",source.ToString());
+            var node=new ExecutionPlanNode(original,kind,label,previousOriginal,null,path,source.SpanStart,source.Span.Length,properties){Layer="Original",OutputType=type};
+            nodes.Add(node);
+            if(index>0){edges.Add(new(previousOriginal[0],original,"OriginalDataFlow"));}
+            if(kind=="Constant"){
+                var constant="constant"+index;
+                nodes.Add(node with{Id=constant,Layer="Selected"});
+                edges.Add(new(original,constant,"SourceMapping"));
+            }
+        }
+        var operators=new Stack<(InvocationExpressionSyntax Call,IMethodSymbol Method)>();
+        var input=body;
+        while(input is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} call&&
+            model.GetSymbolInfo(call).Symbol is IMethodSymbol{ReducedFrom:{} method}&&IsPlanOperator(method)){
+            if(operators.Count>=64){return null;}
+            operators.Push((call,method));
+            input=access.Expression;
+        }
+        if(operators.Count>0){
+            Add(input,input.ToString(),"SourceInput");
+            foreach(var (call,method) in operators){Add(call,method.Name,"SourceOperator",method.ContainingType.ToDisplayString()+"."+method.Name);}
+        }else if(body is ExpressionSyntax value&&(model.GetConstantValue(value).HasValue||value is CollectionExpressionSyntax{Elements.Count:0}||
+            value is InvocationExpressionSyntax&&model.GetSymbolInfo(value).Symbol is IMethodSymbol{Name:"Empty",Parameters.Length:0} empty&&
+            empty.ContainingType.ToDisplayString()=="Seamless.Linq.Set")){
+            Add(body,value is InvocationExpressionSyntax?"空集合":body.ToString(),"Constant");
+        }else{
+            Add(body,body is ExpressionSyntax single?single.ToString():"C#","SourceBody");
+        }
+        return new(2,member.ToDisplayString(),"",Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(declaration.ToFullString()))),"",
+            nodes.ToArray(),System.Text.Json.JsonSerializer.SerializeToElement(new{})){Edges=edges.ToArray()};
+
+        static SyntaxNode? Getter(PropertyDeclarationSyntax property){
+            var getter=property.AccessorList?.Accessors.SingleOrDefault(item=>item.Keyword.ValueText=="get");
+            return getter?.Body as SyntaxNode??getter?.ExpressionBody?.Expression;
+        }
+    }
+    private static bool IsPlanOperator(IMethodSymbol method)=>method.ContainingType.ToDisplayString() is "System.Linq.Enumerable" or "Seamless.Linq.Set" or "Seamless.Linq.Enumerable";
+
     public static QueryPlanSelection SelectQueryPlans(Definition definition,string objectId,IReadOnlyList<ExecutionPlanDocument> plans){
         var compilation=Compilation(definition);
         IMethodSymbol? method;
@@ -62,8 +127,9 @@ public static partial class DatabaseDesigner{
                 }
             }
         }
-        var selected=new List<ExecutionPlanDocument>();
-        foreach(var group in plans.Where(plan=>methods.TryGetValue(plan.MethodKey,out var hash)&&hash==plan.SourceHash).GroupBy(plan=>(plan.MethodKey,plan.SourceHash))){
+        var selected=plans.Where(plan=>plan.StandaloneView&&plan.MethodKey==method.ToDisplayString()&&
+            methods.TryGetValue(plan.MethodKey,out var hash)&&hash==plan.SourceHash).ToList();
+        foreach(var group in plans.Where(plan=>!plan.StandaloneView&&methods.TryGetValue(plan.MethodKey,out var hash)&&hash==plan.SourceHash).GroupBy(plan=>(plan.MethodKey,plan.SourceHash))){
             foreach(var plan in group.Where(plan=>plan.CallSite is not null)){
                 var site=plan.CallSite!;
                 var path=ResolvePlanSourcePath(definition.Source,site.Path);

@@ -118,6 +118,7 @@ public sealed partial class FLinqIncrementalGenerator {
         public string ContainingMethodName { get; } = containingMethodName;
         public string InterceptsLocationAttributeText { get; } = interceptsLocationAttributeText;
         public IMethodSymbol Method { get; } = method;
+        internal IMethodSymbol? StandaloneView { get; init; }
         private IMethodSymbol TemplateMethod { get; } = templateMethod;
         public InvocationExpressionSyntax Invocation { get; } = invocation;
         public string SourcePath => this.Invocation.SyntaxTree.FilePath;

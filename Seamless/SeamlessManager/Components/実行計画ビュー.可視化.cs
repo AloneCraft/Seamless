@@ -32,9 +32,11 @@ public partial class 実行計画ビュー{
             this.可視化元計画=計画;this.可視化元対象=対象;this.可視化元実測=実測;this.可視化元観測=観測;this.可視化元ノード実測=ノード実測;this.可視化元実行=実行;this.可視化キャッシュ=null;this.可視化案内=null;
             if(計画 is null||対象 is null){return null;}
             try{
-                var 値=QueryVisualizationData.FromPlan(対象,計画,実行);
+                var 表示対象=this.表示用対象;
+                if(表示対象 is null){return null;}
+                var 値=QueryVisualizationData.FromPlan(表示対象,計画,実行);
                 if(実測 is not null){値=実行時間モデル.実測を投影(値,実測,観測);}
-                if(ノード実測 is not null){値=QueryProfileProjection.Apply(値,ノード実測);}
+                if(ノード実測 is not null){値=QueryProfileProjection.Apply(値,ノード実測,this.表示計画 is{元計画.Length:>1} 統合?統合.実測ID:null);}
                 this.可視化キャッシュ=値;
             }catch(InvalidDataException 例外){this.可視化案内=例外.Message;}
             return this.可視化キャッシュ;

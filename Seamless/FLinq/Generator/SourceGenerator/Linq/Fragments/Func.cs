@@ -63,6 +63,7 @@ internal abstract class FuncFragment {
     // Anchor を含む式は生成コード上では identity だが、評価回数・評価順を変え得る最適化では境界として扱う。
     public bool ContainsAnchor;
     public string? ExecutionNote;
+    internal (string Path,int Start,int Length)? PlanSource;
     // 二番目の引数を同期的な標準LINQ集計の入力にしか使わない。
     public bool BorrowsGroupOnly;
     public bool ReadsGroupCountOnly;

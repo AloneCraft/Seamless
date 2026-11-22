@@ -109,7 +109,7 @@ public sealed partial record PlanSnapshot{
         var clocks=extension.Clocks.Select((clock,index)=>(clock.Id,Safe:ClockId(clock,index))).ToDictionary(item=>item.Id,item=>item.Safe,StringComparer.Ordinal);
         PlanNodeRef? Node(PlanNodeRef? node){if(node is null){return null;}return new(next.Identity.PlanKey,nodes[node.NodeId]);}
         string Safe(string value,params string[] allowed){if(allowed.Contains(value,StringComparer.Ordinal)){return value;}return "Unknown";}
-        FlowQuantity Quantity(FlowQuantity value)=>value with{Scope=Safe(value.Scope,"Unknown","Logical","Physical","LogicalOutput","PhysicalTransfer","Port","Link","ConsumerInput","ScalarReturn"),MissingReason=Reason(value.MissingReason),ByteFormat=ByteFormat(value.ByteFormat)};
+        FlowQuantity Quantity(FlowQuantity value)=>value with{Scope=Safe(value.Scope,"Unknown","Logical","Physical","LogicalOutput","PhysicalTransfer","Port","Link","ConsumerInput","ScalarReturn","PredicateCompleted","PredicatePassed"),MissingReason=Reason(value.MissingReason),ByteFormat=ByteFormat(value.ByteFormat)};
         ResourceHeatTrace? heat=null;
         if(extension.ResourceHeat is{} source){
             var heatLanes=source.Lanes.Select((lane,index)=>(lane.Id,Safe:"resource"+index)).ToDictionary(item=>item.Id,item=>item.Safe,StringComparer.Ordinal);
@@ -123,7 +123,7 @@ public sealed partial record PlanSnapshot{
         result=result with{Extension=extension with{
             PortQuantities=extension.PortQuantities.Select(value=>new PortQuantities(ports[value.PortId],Quantity(value.EstimatedRows),Quantity(value.ObservedRows),Quantity(value.EstimatedBytes),Quantity(value.ObservedBytes))).ToArray(),
             LinkQuantities=extension.LinkQuantities.Select(value=>new LinkQuantities(links[value.LinkId],Quantity(value.EstimatedRows),Quantity(value.ObservedRows),Quantity(value.EstimatedBytes),Quantity(value.ObservedBytes))).ToArray(),
-            NodeQuantities=extension.NodeQuantities?.Select(item=>new NodeQuantities(Node(item.Node)!,instances[item.InstanceId],Quantity(item.InputRows),Quantity(item.OutputRows),Safe(item.Scope,"FusedPipelineInclusive"))).ToArray(),
+            NodeQuantities=extension.NodeQuantities?.Select(item=>new NodeQuantities(Node(item.Node)!,instances[item.InstanceId],Quantity(item.InputRows),Quantity(item.OutputRows),Safe(item.Scope,"FusedPipelineInclusive","WherePredicate"))).ToArray(),
             Clocks=extension.Clocks.Select(clock=>clock with{Id=clocks[clock.Id],Origin=Safe(clock.Origin,"ExecutionRelativeDerived","Stopwatch","Unknown")}).ToArray(),
             Intervals=extension.Intervals.Select((item,index)=>item with{Id="interval"+index,InstanceId=instances[item.InstanceId],LaneId=lanes[item.LaneId],ClockId=clocks[item.ClockId],Node=Node(item.Node),LaneKind=Safe(item.LaneKind,"Query","Wait","Worker","Task","ManagedThread","Unknown"),Scope=Safe(item.Scope,"QueryInclusive","DatabaseGateWait","TaskExecution","FusedPipelineInclusive","Unknown"),Outcome=Outcome(item.Outcome)}).ToArray(),
             Events=extension.Events.Select((item,index)=>item with{Id="event"+index,InstanceId=instances[item.InstanceId],LaneId=lanes[item.LaneId],ClockId=clocks[item.ClockId],Node=Node(item.Node),Kind=Safe(item.Kind,"Started","GateAcquired","FirstOutput","Completed","Unknown")}).ToArray(),

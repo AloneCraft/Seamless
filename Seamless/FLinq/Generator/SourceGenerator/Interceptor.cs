@@ -114,6 +114,20 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
         });
         context.RegisterSourceOutput(discoveryDiagnostics,static (productionContext,diagnostic) =>
             productionContext.ReportDiagnostic(diagnostic));
+        context.RegisterSourceOutput(analysisCompilation.Combine(context.CompilationProvider).Combine(generationEnabled),
+            static (productionContext,input)=>{
+                if(!input.Right){return;}
+                var (analysis,original)=input.Left;
+                var index=0;
+                foreach(var tree in analysis.SyntaxTrees.Except(original.SyntaxTrees)){
+                    if(!tree.FilePath.EndsWith(".Queries.g.cs",StringComparison.Ordinal)){continue;}
+                    var model=analysis.GetSemanticModel(tree);
+                    foreach(var declaration in tree.GetRoot(productionContext.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>()){
+                        var source=BuildStandaloneView(declaration,model,productionContext.CancellationToken);
+                        if(source is not null){productionContext.AddSource("StandaloneView"+index+++".g.cs",SourceText.From(source,Encoding.UTF8));}
+                    }
+                }
+            });
         context.RegisterSourceOutput(interceptTargets.Collect(),static (productionContext,interceptTargets) => {
             foreach(var error in OperatorRegistry.ValidationErrors) {
                 productionContext.ReportDiagnostic(Diagnostic.Create(RegistryConsistencyDescriptor,Location.None,error));

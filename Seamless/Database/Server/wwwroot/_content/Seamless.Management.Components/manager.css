@@ -369,3 +369,40 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .backup-location label { flex: 1 1 22rem; min-width: 0; }
 .backup-location input { display: block; width: 100%; font-family: monospace; }
 .backup-location p { flex-basis: 100%; margin: 0; }
+
+.計画メタデータ詳細{flex:1;min-width:0}
+.計画メタデータ詳細>summary{width:max-content;cursor:pointer}
+.計画メタデータ項目{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:8px;overflow-wrap:anywhere}
+.計画成果物ハッシュ{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;flex-basis:100%;min-width:0}
+.計画成果物ハッシュ code{min-width:0;overflow-wrap:anywhere}
+.最適化比較{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:12px;margin-block:12px 18px}
+.最適化比較>section{display:grid;align-content:start;gap:10px;min-width:0;padding:10px;border:1px solid #dbe2d3;border-radius:7px;background:#f8faf6}
+.最適化比較 h4{margin:0}
+.最適化比較 .計画グラフ:not(.グラフ最大化)>.計画グラフ配置{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(310px,43vh) minmax(160px,30vh);height:auto}
+.最適化比較 .計画グラフ:not(.グラフ最大化) .計画グラフ詳細{border-left:0;border-top:1px solid #e0e8db}
+.計画演算アイコン{--演算色:#465469;--演算背景:#edf0f5;pointer-events:none}
+.計画演算アイコン[data-operator=source],.計画演算アイコン[data-operator=root]{--演算色:#176957;--演算背景:#e5f4ec}
+.計画演算アイコン[data-operator=filter],.計画演算アイコン[data-operator=limit]{--演算色:#94531c;--演算背景:#fff1da}
+.計画演算アイコン[data-operator=project],.計画演算アイコン[data-operator=sort]{--演算色:#225c99;--演算背景:#e8f1fc}
+.計画演算アイコン[data-operator=join],.計画演算アイコン[data-operator=combine]{--演算色:#684293;--演算背景:#f1eafa}
+.計画演算アイコン[data-operator=aggregate],.計画演算アイコン[data-operator=constant]{--演算色:#923b61;--演算背景:#faeaf2}
+.計画演算アイコン .計画演算背景{fill:var(--演算背景);stroke:none}
+.計画演算アイコン .計画演算形状,.計画演算アイコン .計画演算動作{fill:none;stroke:var(--演算色);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.計画演算アイコン .計画演算動作{opacity:0;stroke-dasharray:2 12}
+.計画グラフ .計画グラフノード.計画演算ノード{position:relative;padding-inline-start:58px}
+.計画グラフ .計画グラフノード.計画演算ノード[data-選択中=true]{padding-inline-start:57px}
+.計画演算ノード>.計画演算アイコン{position:absolute;inset-inline-start:14px;top:50%;transform:translateY(-50%)}
+@media (prefers-reduced-motion:no-preference){
+    .計画演算アイコン .計画演算動作{animation:計画演算動作 1.05s ease-out infinite}
+}
+@keyframes 計画演算動作{
+    from{opacity:0;stroke-dashoffset:14}
+    25%,70%{opacity:1;stroke-width:2.8}
+    to{opacity:0;stroke-dashoffset:-14}
+}
+.データ実行操作{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:10px 14px}
+.データ計測設定{position:relative}
+.データ計測設定>summary{display:inline-flex;list-style:none;cursor:pointer}
+.データ計測設定>summary::-webkit-details-marker{display:none}
+.データ計測パネル{position:absolute;inset-block-start:calc(100% + 6px);inset-inline-start:0;z-index:12;width:min(25rem,70vw);max-block-size:65vh;overflow:auto;padding:14px;border:1px solid var(--線,#dbe2d3);border-radius:8px;background:#fff;box-shadow:0 8px 24px #293c2026}
+.データ実行統計{margin-block-start:10px}

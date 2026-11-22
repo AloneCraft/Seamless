@@ -17,6 +17,7 @@ internal sealed record ExecutionPlanEdge(string From,string To,string Kind,strin
 internal sealed record ExecutionPlanCallSite(string Path,int Start,int Length,string Caller);
 internal sealed record ExecutionPlanDocument(int SchemaVersion,string MethodKey,string GeneratorVersion,string SourceHash,string GeneratedBodyHash,ExecutionPlanNode[] Nodes,OptimizationTraceDocument Trace,string GeneratorBuild){
     public ExecutionPlanCallSite? CallSite{get;init;}
+    public bool StandaloneView{get;init;}
     public GeneratedExecutionCode? GeneratedCode{get;init;}
     public GeneratedExecutionCode? ProfiledGeneratedCode{get;init;}
     public ExecutionPlanEdge[] Edges{get;init;}=Array.Empty<ExecutionPlanEdge>();
@@ -28,16 +29,26 @@ internal sealed record ExecutionPlanOrigin(string QueryId,string Path,int Start,
 
 /// <summary>採用されたFragmentからのみスナップショットを作る。生成候補や説明コメントを逆解析しない。</summary>
 internal static class ExecutionPlanWriter{
+    internal static string ConditionMarker(string path,int start,int length)=>
+        FormattableString.Invariant($"/*flinq-condition:{start}:{length}:{Convert.ToBase64String(Encoding.UTF8.GetBytes(path))}*/");
     internal static void Append(StringBuilder builder,FLinqIncrementalGenerator.Linq傍受対象型 target,GenerationState state,string body,List<ExecutionPlanDraft> drafts,out ExecutionProfileBinding? profile){
         profile=null;
         var nodes=new List<ExecutionPlanNode>();
         var executionNotes=new List<string>();
-        var source=target.Method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+        var planMethod=target.StandaloneView??target.Method;
+        var source=planMethod.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
         if(source is not null){
             var semanticModel=target.SemanticModel.Compilation.GetSemanticModel(source.SyntaxTree);
             foreach(var invocation in source.DescendantNodes().OfType<InvocationExpressionSyntax>()){
-                if(semanticModel.GetSymbolInfo(invocation).Symbol is not IMethodSymbol symbol||(symbol.ReducedFrom??symbol).ContainingType.ToDisplayString()!="System.Linq.Enumerable"){continue;}
-                var inputs=new List<string>();var candidates=new List<ExpressionSyntax>();if(invocation.Expression is MemberAccessExpressionSyntax access){candidates.Add(access.Expression);}candidates.AddRange(invocation.ArgumentList.Arguments.Select(argument=>argument.Expression));foreach(var candidate in candidates.OfType<InvocationExpressionSyntax>()){if(semanticModel.GetSymbolInfo(candidate).Symbol is IMethodSymbol child&&(child.ReducedFrom??child).ContainingType.ToDisplayString()=="System.Linq.Enumerable"){inputs.Add("source"+candidate.SpanStart+"_"+candidate.Span.Length);}}
+                if(semanticModel.GetSymbolInfo(invocation).Symbol is not IMethodSymbol symbol||!IsOriginalOperator(symbol)){continue;}
+                var inputs=new List<string>();var candidates=new List<ExpressionSyntax>();if(invocation.Expression is MemberAccessExpressionSyntax access){candidates.Add(access.Expression);}candidates.AddRange(invocation.ArgumentList.Arguments.Select(argument=>argument.Expression));foreach(var candidate in candidates.OfType<InvocationExpressionSyntax>()){if(IsOriginalOperator(semanticModel.GetSymbolInfo(candidate).Symbol)){inputs.Add("source"+candidate.SpanStart+"_"+candidate.Span.Length);}}
+                if(target.StandaloneView is not null&&symbol.ReducedFrom is not null&&invocation.Expression is MemberAccessExpressionSyntax{Expression:var receiver}&&
+                    semanticModel.GetSymbolInfo(receiver).Symbol is IPropertySymbol){
+                    var input="input"+receiver.SpanStart+"_"+receiver.Span.Length;
+                    inputs.Add(input);
+                    nodes.Add(new(input,"SourceInput",receiver.ToString(),[],"method",source.SyntaxTree.FilePath,receiver.SpanStart,receiver.Span.Length,
+                        new(){{"OutputType",semanticModel.GetTypeInfo(receiver).Type?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)??""}}));
+                }
                 nodes.Add(new("source"+invocation.SpanStart+"_"+invocation.Span.Length,"SourceOperator",symbol.Name,inputs.Distinct().ToArray(),"method",source.SyntaxTree.FilePath,invocation.SpanStart,invocation.Span.Length,new(){{"Expression",invocation.ToString()},{"Role","Original source; not a selected physical algorithm"}}));
             }
         }
@@ -61,7 +72,8 @@ internal static class ExecutionPlanWriter{
                             foreach(var callback in new[]{stage.Func,stage.SecondFunc,stage.ThirdFunc}){
                                 if(callback?.ExecutionNote is not null){executionNotes.Add(callback.ExecutionNote);}
                             }
-                            nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,origin?.Path,origin?.Start??0,origin?.Length??0,new(){{"InputType",stage.InputType},{"OutputType",stage.OutputType},{"Implementation","Selected pipeline stage"},{"InnerIsArray",stage.InnerIsArray.ToString()},{"InnerIsList",stage.InnerIsList.ToString()},{"UsesIndex",stage.UsesIndex.ToString()},{"Descending",stage.Descending.ToString()},{"AggregatePlan",stage.AggregatePlan?.ToString()??"Unknown / not fused"}}));
+                            var stageSource=stage.Func?.PlanSource;
+                            nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,stageSource?.Path??origin?.Path,stageSource?.Start??origin?.Start??0,stageSource?.Length??origin?.Length??0,new(){{"InputType",stage.InputType},{"OutputType",stage.OutputType},{"Implementation","Selected pipeline stage"},{"InnerIsArray",stage.InnerIsArray.ToString()},{"InnerIsList",stage.InnerIsList.ToString()},{"UsesIndex",stage.UsesIndex.ToString()},{"Descending",stage.Descending.ToString()},{"AggregatePlan",stage.AggregatePlan?.ToString()??"Unknown / not fused"}}));
                             inputs.Add(stageId);
                         }
                     }
@@ -89,8 +101,9 @@ internal static class ExecutionPlanWriter{
         if(source is not null){semantics.ReadExpressions(source,target.SemanticModel.Compilation.GetSemanticModel(source.SyntaxTree));}
         var caller=target.SemanticModel.GetEnclosingSymbol(target.Invocation.SpanStart);
         while(caller is IMethodSymbol{MethodKind:MethodKind.AnonymousFunction}){caller=caller.ContainingSymbol;}
-        var document=new ExecutionPlanDocument(2,target.Method.ToDisplayString(),GeneratedExecutionAnnotations.ToolVersion,Hash(source?.ToFullString()??""),Hash(body),Array.Empty<ExecutionPlanNode>(),semantics.LimitTrace((state.Trace??new OptimizationTraceCollector(target.Method.ToDisplayString())).CreateDocument()),GeneratedExecutionAnnotations.ToolBuild){
-            CallSite=new(target.SourcePath,target.Invocation.SpanStart,target.Invocation.Span.Length,caller?.ToDisplayString()??target.ContainingMethodName)
+        var document=new ExecutionPlanDocument(2,planMethod.ToDisplayString(),GeneratedExecutionAnnotations.ToolVersion,Hash(source?.ToFullString()??""),Hash(body),Array.Empty<ExecutionPlanNode>(),semantics.LimitTrace((state.Trace??new OptimizationTraceCollector(planMethod.ToDisplayString())).CreateDocument()),GeneratedExecutionAnnotations.ToolBuild){
+            StandaloneView=target.StandaloneView is not null,
+            CallSite=target.StandaloneView is null?new(target.SourcePath,target.Invocation.SpanStart,target.Invocation.Span.Length,caller?.ToDisplayString()??target.ContainingMethodName):null
         };
         var json=semantics.Serialize(document,out var captured);
         if(json is null){builder.AppendLine("    // Execution plan omitted: essential metadata exceeds the 2 MiB budget.");return;}
@@ -99,6 +112,8 @@ internal static class ExecutionPlanWriter{
         var literal=Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true);
         builder.AppendLine("    [global::Seamless.FLinq.ExecutionPlanAttribute(2,"+literal+")]");
     }
+    private static bool IsOriginalOperator(ISymbol? symbol)=>symbol is IMethodSymbol method&&
+        (method.ReducedFrom??method).ContainingType.ToDisplayString() is "System.Linq.Enumerable" or "Seamless.Linq.Set" or "Seamless.Linq.Enumerable";
     private sealed class SemanticCapture{
         private const int NodeLimit=2048;
         private const int EdgeLimit=8192;
@@ -119,7 +134,7 @@ internal static class ExecutionPlanWriter{
             foreach(var node in original.Take(NodeLimit)){
                 var layer="Unknown";var edgeKind="Unknown";
                 switch(node.Kind){
-                    case "SourceOperator":layer="Original";edgeKind="OriginalDataFlow";break;
+                    case "SourceOperator":case "SourceInput":layer="Original";edgeKind="OriginalDataFlow";break;
                     case "Fragment":case "PipelineStage":layer="Selected";edgeKind="SelectedReference";break;
                     case "LoweringDecision":layer="Optimization";break;
                     case "RuntimeCondition":layer="GeneratedControl";break;

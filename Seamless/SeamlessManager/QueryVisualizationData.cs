@@ -80,7 +80,12 @@ public sealed record QueryVisualizationData(QueryVisualizationIdentity Identity,
             foreach(var item in quantities){
                 if(item is null||item.Node is null||!keys.Add((item.Node,item.InstanceId))||item.InputRows is null||item.OutputRows is null){throw new InvalidDataException("ノード数量の識別が不正です。");}
                 Node(item.Node);Text(item.InstanceId,4096);Text(item.Scope,128);item.InputRows.Validate();item.OutputRows.Validate();
-                if(item.Scope!="FusedPipelineInclusive"||item.InputRows.Scope!="ConsumerInput"||item.OutputRows.Scope!="ScalarReturn"||item.InputRows.Evidence is not("Unknown" or "Observed")||item.OutputRows.Evidence is not("Unknown" or "Observed")){throw new InvalidDataException("ノード数量の消費境界が不正です。");}
+                var valid=item.Scope switch{
+                    "FusedPipelineInclusive"=>item.InputRows.Scope=="ConsumerInput"&&item.OutputRows.Scope=="ScalarReturn"&&item.InputRows.Evidence is("Unknown" or "Observed")&&item.OutputRows.Evidence is("Unknown" or "Observed"),
+                    "WherePredicate"=>item.InputRows.Scope=="PredicateCompleted"&&item.OutputRows.Scope=="PredicatePassed"&&item.InputRows.Evidence=="Observed"&&item.OutputRows.Evidence=="Observed",
+                    _=>false
+                };
+                if(!valid){throw new InvalidDataException("ノード数量の消費境界が不正です。");}
             }
         }
         var clocks=Unique(this.Clocks.Select(value=>value.Id));_=Unique(this.Intervals.Select(value=>value.Id));_=Unique(this.Events.Select(value=>value.Id));
