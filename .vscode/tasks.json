@@ -141,7 +141,7 @@
             "label": "build-seamless-standalone",
             "command": "${env:ProgramFiles}\\dotnet\\dotnet.exe",
             "type": "process",
-            "args": ["build", "${workspaceFolder}/Seamless/Management/Manager.csproj", "-m:1", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+            "args": ["build", "${workspaceFolder}/Seamless/SeamlessManager/SeamlessManager.csproj", "-m:1", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
             "problemMatcher": "$msCompile"
         },
         {

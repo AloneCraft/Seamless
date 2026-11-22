@@ -16,7 +16,7 @@
     <Compile Include="Results/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../Security/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../Authentication/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
-    <Compile Include="../../Management/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;../../Management/Server/**;../../Management/Components/**;../../Management/ManagerProgram.cs" />
+    <Compile Include="../../SeamlessManager/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;../../SeamlessManager/Server/**;../../SeamlessManager/Components/**;../../SeamlessManager/ManagerProgram.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MemoryPack" Version="1.*" />

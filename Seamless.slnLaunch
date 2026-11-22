@@ -16,7 +16,7 @@
     "Name": "SeamlessDB + Manager (Standalone)",
     "Projects": [
       {
-        "Path": "Seamless\\Management\\Manager.csproj",
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
         "Action": "Start"
       }
     ]

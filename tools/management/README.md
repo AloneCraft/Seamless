@@ -12,7 +12,7 @@ Windows/Linuxのサーバーと同じプロセス内のKestrelが、共通のRaz
 |---|---|
 | `Seamless/Database/Client/Client.csproj` | 通信契約、TLSクライアント、Roslynの編集投影、ソース交換形式、計画のPE読取とDOT出力 |
 | `Seamless/Database/Server/Server.csproj` | 認証・権限、永続システムDB、ビルド、検証DB、世代公開、CLI、共通Razor管理画面 |
-| `Seamless/Management/Manager.csproj` | 管理ホストの起動用EXEと同梱SDK |
+| `Seamless/SeamlessManager/SeamlessManager.csproj` | 管理ホストの起動用EXEと同梱SDK |
 | `Tests/Management.Tests` | 単体・実TLS・永続化・移行・公開境界でのプロセス停止試験 |
 
 `Seamless.Management.slnx`から関連プロジェクトを開ける。既存の管理対象DBへこのホストを自動接続したり、既存の保存形式を起動時に変換したりする機能は持たない。新しい管理領域でDB定義を明示的に公開する。
@@ -21,7 +21,7 @@ Windows/Linuxのサーバーと同じプロセス内のKestrelが、共通のRaz
 
 `Publish.ps1`はWindows／Linuxサーバーのframework-dependent ZIPを作成する。このZIPには.NETランタイムを別途導入する。
 
-Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の入口で発行する。配布先の`distribution`には`Manager.exe`が1個入り、SDK、ソースパッケージ、管理画面の資産、自己完結ランタイムはEXEへ収録される。起動時にこれらを展開し、DBと設定は指定した保存先へ作成する。対象は.NET 10である。
+Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の入口で発行する。配布先の`distribution`には`SeamlessManager.exe`が1個入り、SDK、ソースパッケージ、管理画面の資産、自己完結ランタイムはEXEへ収録される。起動時にこれらを展開し、DBと設定は指定した保存先へ作成する。対象は.NET 10である。
 
 ```powershell
 ./tools/management/New-BundledDotNetSdk.ps1 -Destination F:/Seamless/manager-sdk -SdkVersion 10.0.404
@@ -94,7 +94,7 @@ DBの閲覧権限で、テーブルの列・型・キーや、関数の引数・
 「変更を確認」が公開済み世代の共有依存DLL不一致で止まる場合、製品の空DBテンプレートだけで公開されたDBには、明示的なオフライン保守を使えます。管理領域を停止し、公開時のDLLをハッシュ照合済みの検証用ホストと、互いに独立した空のバックアップ先・検証先を用意します。検証用の実行ファイルは `verify-empty-database` に対応した同じ保守コマンドと、公開時の依存DLLを組み合わせたものです。
 
 ```powershell
-.\Manager.exe rebuild-empty-database --root <停止済み管理領域> --database-id <定義ID> --version <現在の公開版> --artifact <成果物SHA-256> --backup <空のバックアップ先> --verification-copy <空の検証先> --verifier <検証用Manager.exe>
+.\SeamlessManager.exe rebuild-empty-database --root <停止済み管理領域> --database-id <定義ID> --version <現在の公開版> --artifact <成果物SHA-256> --backup <空のバックアップ先> --verification-copy <空の検証先> --verifier <検証用SeamlessManager.exe>
 ```
 
 検証ホストは複製した世代を開きます。現ホストは新世代をビルドして再オープンし、成功時に公開版を一つ進めます。対象DBのID、現在名、権限、旧公開版、履歴と下書きの内容を保持します。結果未確定の操作、登録クエリ、空DBテンプレート以外の定義がある場合は停止します。復旧後の下書きは Manager から変更を確認して適用します。

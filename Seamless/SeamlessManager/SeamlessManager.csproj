@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
-    <AssemblyName>Manager</AssemblyName>
+    <AssemblyName>SeamlessManager</AssemblyName>
     <RootNamespace>Seamless.Management</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <EnableDefaultRazorGenerateItems>false</EnableDefaultRazorGenerateItems>

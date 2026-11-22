@@ -33,7 +33,7 @@ foreach($file in $manifest.files){
     $path=[IO.Path]::GetFullPath((Join-Path $sdk $file.path))
     if(!$path.StartsWith($sdk+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or (Get-FileHash -LiteralPath $path).Hash -cne $file.sha256){throw ('SDKの指紋が一致しません。 '+$file.path)}
 }
-$project=Join-Path $repository 'Seamless/Management/Manager.csproj'
+$project=Join-Path $repository 'Seamless/SeamlessManager/SeamlessManager.csproj'
 $common=@($project,'-c',$Configuration,'-r','win-x64','--artifacts-path',$artifacts,'-p:PublishSingleFile=true','-p:SelfContained=true','-p:UseSharedCompilation=false','-p:NuGetAudit=false','-m:1')
 if($PackageFallbackRoot){$common+=('-p:RestoreFallbackFolders='+[IO.Path]::GetFullPath($PackageFallbackRoot))}
 function Invoke-PublishStage([string]$Name,[string[]]$CommandArguments){
@@ -42,7 +42,7 @@ function Invoke-PublishStage([string]$Name,[string[]]$CommandArguments){
 }
 Invoke-PublishStage 'build' (@('build')+$common)
 $configurationDirectory=$Configuration.ToLowerInvariant()+'_win-x64'
-$built=Join-Path $artifacts ('bin/Manager/'+$configurationDirectory)
+$built=Join-Path $artifacts ('bin/SeamlessManager/'+$configurationDirectory)
 & (Join-Path $PSScriptRoot 'New-SourcePackageFeed.ps1') -PublishedDirectory $built -ArtifactsPath $artifacts -LogRoot (Join-Path $run 'sdk-feed') -Configuration $Configuration -RuntimeIdentifier win-x64 -SingleFile -NoBuild -PackageFallbackRoot $PackageFallbackRoot|Out-Host
 $feed=Join-Path $built 'packages'
 $cohort=Get-Content -LiteralPath (Join-Path $feed 'source-packages.json') -Raw|ConvertFrom-Json
@@ -52,7 +52,7 @@ Invoke-PublishStage 'publish-log' $arguments
 foreach($assembly in $cohort.assemblies.PSObject.Properties){
     if((Get-FileHash -LiteralPath (Join-Path $built $assembly.Name)).Hash -cne $assembly.Value){throw ('発行中にSDKの入力が変わりました。 '+$assembly.Name)}
 }
-$executable=Join-Path $distribution 'Manager.exe'
-Copy-Item -LiteralPath (Join-Path $publish 'Manager.exe') -Destination $executable
+$executable=Join-Path $distribution 'SeamlessManager.exe'
+Copy-Item -LiteralPath (Join-Path $publish 'SeamlessManager.exe') -Destination $executable
 [ordered]@{configuration=$Configuration;runtime='win-x64';files=1;executable=$executable;bytes=(Get-Item -LiteralPath $executable).Length;sha256=(Get-FileHash -LiteralPath $executable).Hash;sdkVersion=$manifest.sdkVersion;sourcePackageVersion=$cohort.version}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $run 'distribution.json')
 Write-Output $distribution

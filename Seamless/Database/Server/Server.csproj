@@ -25,8 +25,8 @@
     <Compile Include="**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../Gateway/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../Transport/Kestrel/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
-    <Compile Include="../../Management/Server/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
-    <Compile Include="../../Management/Components/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
+    <Compile Include="../../SeamlessManager/Server/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
+    <Compile Include="../../SeamlessManager/Components/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../Tool/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
   </ItemGroup>
   <ItemGroup>
@@ -64,10 +64,10 @@
     <InternalsVisibleTo Include="Management.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../Management/Components/表示文言.resx" LogicalName="Seamless.Management.Components.表示文言.resources" />
-    <EmbeddedResource Include="../../Management/Components/表示文言.en.resx" LogicalName="Seamless.Management.Components.表示文言.en.resources" />
-    <RazorComponent Include="../../Management/Components/**/*.razor" Link="Components/%(RecursiveDir)%(Filename)%(Extension)" />
-    <RazorComponent Include="../../Management/Server/ManagerWeb/**/*.razor" Link="ManagerWeb/%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../SeamlessManager/Components/表示文言.resx" LogicalName="Seamless.Management.Components.表示文言.resources" />
+    <EmbeddedResource Include="../../SeamlessManager/Components/表示文言.en.resx" LogicalName="Seamless.Management.Components.表示文言.en.resources" />
+    <RazorComponent Include="../../SeamlessManager/Components/**/*.razor" Link="Components/%(RecursiveDir)%(Filename)%(Extension)" />
+    <RazorComponent Include="../../SeamlessManager/Server/ManagerWeb/**/*.razor" Link="ManagerWeb/%(RecursiveDir)%(Filename)%(Extension)" />
     <Content Include="wwwroot/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="SetSeamlessSdkPackageInputs" BeforeTargets="GenerateNuspec" DependsOnTargets="GetTargetPath">

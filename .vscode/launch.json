@@ -29,8 +29,8 @@
       "name": "SeamlessDB + Manager (Standalone)",
       "type": "coreclr",
       "request": "launch",
-      "program": "${workspaceFolder}/Seamless/Management/bin/Debug/net10.0/Manager.exe",
-      "cwd": "${workspaceFolder}/Seamless/Management/bin/Debug/net10.0",
+      "program": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0/SeamlessManager.exe",
+      "cwd": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0",
       "console": "internalConsole",
       "args": ["ide-standalone", "--root", "Work/IdeLaunch/standalone"],
       "preLaunchTask": "build-seamless-standalone"

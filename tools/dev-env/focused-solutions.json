@@ -10,7 +10,7 @@
     ],
     "Seamless.Management.slnx": [
       "Seamless/Database/Server/Server.csproj",
-      "Seamless/Management/Manager.csproj",
+      "Seamless/SeamlessManager/SeamlessManager.csproj",
       "Samples/Sample.Management.Client/Sample.Management.Client.csproj",
       "Tests/Management.Tests/Management.Tests.csproj"
     ],
@@ -63,7 +63,7 @@
   },
   "launchExclude": [
     "Seamless/Database/Server/Server.csproj",
-    "Seamless/Management/Manager.csproj",
+    "Seamless/SeamlessManager/SeamlessManager.csproj",
     "Samples/Sample.Management.Client/",
     "MultiProjectTemplate/",
     "Template/"
