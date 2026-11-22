@@ -32,7 +32,7 @@
       "program": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0/SeamlessManager.exe",
       "cwd": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0",
       "console": "internalConsole",
-      "args": ["ide-standalone", "--root", "Work/IdeLaunch/standalone"],
+      "args": ["ide-standalone", "--root", "Work/IdeLaunch/standalone", "--build-work-memfs", "R:"],
       "preLaunchTask": "build-seamless-standalone"
     },
     {

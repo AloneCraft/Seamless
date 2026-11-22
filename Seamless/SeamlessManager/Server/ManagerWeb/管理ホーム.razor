@@ -1,13 +1,23 @@
 @page "/"
 @inject AuthenticationStateProvider 認証状態
 @inject IManagerBrowserSessions セッション
-<管理ワークスペース @rendermode="InteractiveServer" 利用者="利用者" 接続方式="@表示文言.取得("ホスト内の管理API")" ログアウト先="ログアウト先"/>
+@inject Func<DraftSdkBuilder?> SDKビルド
+@inject ManagerSolutionStartup 起動設定
+<管理ワークスペース @rendermode="InteractiveServer" 利用者="利用者" 接続方式="@表示文言.取得("ホスト内の管理API")" ビルド作業先="@ビルド作業先" ビルド作業パス="@ビルド作業パス" ログアウト先="ログアウト先" 起動ソリューション="@起動設定.Solution" 起動プロジェクト="@起動プロジェクト"/>
 @code{
     private UserInfo? 利用者;
     private string? ログアウト先;
+    private string? ビルド作業先,ビルド作業パス;
+    private SourceProjectOpenRequest? 起動プロジェクト=>this.起動設定.Project is{} パス
+        ?new(パス,this.起動設定.TargetFramework){Configuration=this.起動設定.Configuration}:null;
     protected override async Task OnInitializedAsync(){
         var 主体=(await this.認証状態.GetAuthenticationStateAsync()).User;
         this.利用者=this.セッション.Authenticate(主体.FindFirst("browserSession")?.Value);
+        if(this.SDKビルド() is{} ビルド){
+            var 文言=ビルド.WorkLocationLabel;
+            this.ビルド作業先=表示文言.取得(文言);
+            if(this.セッション is LocalBrowserSessions&&文言!="ビルド作業先：MEMFS"){this.ビルド作業パス=ビルド.WorkDirectory;}
+        }
         if(this.セッション is UserBrowserSessions){this.ログアウト先=this.セッション.PathBase+"logout";}
     }
 }

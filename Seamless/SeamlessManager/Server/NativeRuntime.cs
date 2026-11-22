@@ -49,7 +49,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal Assembly Assembly{get;private set;}=null!;
     internal DatabaseContainer Database{get;private set;}=null!;
     internal Guid? AuditDestination{get;private set;}
-    internal void Open(DatabaseContainerOptions? debugOptions=null){
+    internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false){
         using var stream=new MemoryStream(this.Compiled.AssemblyBytes,false);
         if(this.Compiled.ImportedBuild is{} imported&&imported.Build.PdbSha256.Length!=0){using var pdb=new MemoryStream(imported.PdbBytes,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
         else{this.Assembly=this.Context.LoadFromStream(stream);}
@@ -57,7 +57,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
         if(!typeof(DatabaseContainer).IsAssignableFrom(type)){throw new ManagementException("Validation","DBの入口はDatabaseContainer派生型にしてください。");}
         var options=DatabaseContainerOptions.OnStorage(this.Path) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=TableMemoryBytes,ManagedMemoryLimitBytes=MemoryLimit(type),TemporaryDirectory=System.IO.Path.Combine(this.Path,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount)};
         Dictionary<string,string>? directories=null;
-        if(debugOptions is null){using var manifestFile=File.OpenRead(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.Path)!,"manifest.json"));var manifest=JsonSerializer.Deserialize<ArtifactManifest>(manifestFile,ManagementJson.Options)??throw new InvalidDataException("DBのmanifestがありません。");if(manifest.ReadDefinition(System.IO.Path.GetDirectoryName(this.Path)!).Hash()!=this.Definition.Hash()||manifest.Sha256!=this.Compiled.Result.ArtifactHash||manifest.MetadataConsumer is not null&&(manifest.MetadataConsumer!="audit-v1"||manifest.AuditDestination is null||manifest.AuditDestination==Guid.Empty)||manifest.MetadataConsumer is null&&manifest.AuditDestination is not null){throw new InvalidDataException("DBの監査プロファイルが一致しません。");}options=options with{TransactionMetadataConsumer=manifest.MetadataConsumer};this.AuditDestination=manifest.AuditDestination;
+        if(debugOptions is null&&!scratch){using var manifestFile=File.OpenRead(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.Path)!,"manifest.json"));var manifest=JsonSerializer.Deserialize<ArtifactManifest>(manifestFile,ManagementJson.Options)??throw new InvalidDataException("DBのmanifestがありません。");if(manifest.ReadDefinition(System.IO.Path.GetDirectoryName(this.Path)!).Hash()!=this.Definition.Hash()||manifest.Sha256!=this.Compiled.Result.ArtifactHash||manifest.MetadataConsumer is not null&&(manifest.MetadataConsumer!="audit-v1"||manifest.AuditDestination is null||manifest.AuditDestination==Guid.Empty)||manifest.MetadataConsumer is null&&manifest.AuditDestination is not null){throw new InvalidDataException("DBの監査プロファイルが一致しません。");}options=options with{TransactionMetadataConsumer=manifest.MetadataConsumer};this.AuditDestination=manifest.AuditDestination;
             directories=TableStorage.OpenDirectories(System.IO.Path.GetDirectoryName(this.Path)!,manifest.TableStorageId);
             if(directories is not null){options=options with{SharedStoreOptions=new(){ComponentDirectories=directories}};}
         }
@@ -389,6 +389,17 @@ internal sealed partial class NativeRuntime:IDisposable{
         CopyDirectory(source,destination,"");
         if(bundleTables){TableStorage.Bundle(source,destination,cancellation);}
     }
+    internal void ValidateSnapshot(Definition definition,CompiledSource compiled){
+        var directory=System.IO.Path.Combine(this.store.BuildWorkRoot,"source-builds",".validation-"+Guid.NewGuid().ToString("N"));
+        var path=System.IO.Path.Combine(directory,"data");
+        try{
+            using var instance=new DatabaseInstance(definition,path,compiled);
+            instance.Open(scratch:true);
+        }finally{
+            if(Directory.Exists(directory)){SourceWorkspace.CheckLinks(directory);Directory.Delete(directory,true);}
+        }
+    }
+
     internal ValidationDatabase CreateValidation(DefinitionVersion version,string owner){
         if(version.Definition.Kind!=DefinitionKind.Database){throw new ManagementException("Validation","DB定義を選択してください。");}
         using var compiled=this.ReadArtifact(version);

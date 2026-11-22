@@ -9,6 +9,7 @@ public sealed class 対象文書状態{
     public FunctionSummary? 関数{get;set;}
     public string 表示{get;set;}="データ";
     public bool 編集中か{get;set;}
+    internal (Definition 定義,string 部分ID,DiagnosticInfo[] 診断)? CSharp診断{get;set;}
     public bool データ編集中か{get;set;}
     public bool 編集部品を開いたか{get;set;}
     public bool データを開いたか{get;set;}

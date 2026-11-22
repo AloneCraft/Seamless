@@ -1,19 +1,20 @@
 # Seamlessアプリケーションのテンプレート
 
-`Seamless.Application/Seamless.Application.slnx`は、編集・ビルドできるテンプレートの正本です。リポジトリの`Seamless.slnx`の`Template`フォルダーからも、同じ4プロジェクトを開けます。
+`Seamless.Application/Seamless.Application.slnx`は、編集・ビルドできるテンプレートの正本です。リポジトリの`Seamless.slnx`の`Template`フォルダーからも、同じ5プロジェクトを開けます。
 
 | プロジェクト | 役割 |
 |---|---|
 | Server | EXE。利用者の具体的なスキーマ型をコードから参照せず、collectible AssemblyLoadContextでServerSchemaの入口を読み込む。 |
 | Schema | 利用者が書く公開スキーマ・契約。partialプロパティの実体・コンストラクター・MemoryPack処理を生成する。 |
-| ServerSchema | DBコンテナーとプログラマーが書く処理本体。Schemaを参照する。 |
+| DatabaseDefinitions | DBコンテナーとDB定義。Schemaの行型・公開契約を参照する。 |
+| ServerSchema | サーバー側の起動、Nativeクエリと業務処理。DatabaseDefinitionsとSchemaを参照する。 |
 | ClientSchema | 公開メソッドの通信クライアントを生成する。ServerSchemaを参照しない。 |
 
 ServerのProjectReferenceはモジュールのビルド・配置にも使いますが、ProgramはSchema/ServerSchemaの具体型を使用しません。Schemaのpartial型を別DLLから完成させる構成ではありません。
 
 ## 開発と生成
 
-VS Codeでテンプレートまたは生成したアプリのフォルダーを開くと、`.vscode/tasks.json`の「ビルド (Debug)」「ビルド (Release)」で四プロジェクトをビルドできる。既定のビルドタスクはDebugとする。必要なのは.NET 10 SDKであり、ManagerからのDB定義のコンパイルや稼働版への適用とは別の操作である。外部保存の自動取り込み・Managerの未適用タブ表示は[外部ソースの設計](../Document/DB定義のCSharpプロジェクト連携.md)を参照し、テンプレートのビルド成功だけでその同期機能が実装済みとは扱わない。
+VS Codeでテンプレートまたは生成したアプリのフォルダーを開くと、`.vscode/tasks.json`の「ビルド (Debug)」「ビルド (Release)」でソリューションをビルドできます。既定のビルドタスクはDebugです。
 
 .NET 10 SDKを使用します。リポジトリ内では既存のSeamlessプロジェクトを参照します。リポジトリ外へ生成した場合は、`SeamlessRepositoryRoot`で開発リポジトリを指定するか、対応版のSeamlessパッケージを取得できるNuGetフィードと`SeamlessPackageVersion`を設定してください。未公開版が公開NuGetフィードに存在すると仮定しません。
 
@@ -24,6 +25,16 @@ dotnet build ./MyApplication/MyApplication.slnx -c Debug -p:SeamlessRepositoryRo
 ```
 
 インストールされる表示名は「Seamlessプロジェクト」です。VS CodeではCLIで生成したslnxを開けます。Visual Studioの新規プロジェクト画面での表示・生成は、対応するテンプレートエンジン・登録環境で別に検証します。
+
+### Managerで開く
+
+Windowsの開発ビルドでは、Seamlessの開発リポジトリを参照しているとServerの出力先の `manager` に `SeamlessManager.exe` と `Manager.solution.json` が出力されます。ビルド済みの同版Managerを使う場合は、`SeamlessManagerDirectory` にその出力フォルダーを設定します。Visual StudioではServerの「Manager」起動プロファイル、VS Codeでは「Manager」起動構成を選びます。
+
+Managerは元のソリューションから `DatabaseDefinitions` のC#を開きます。「ソリューションを開く」から既存の `.sln` と `.slnx` も参照できます。構成とフレームワークを選び、IDEで保存した変更を「再読み込み」で表示してから「DB下書きに取り込む」を押します。取り込みは `DatabaseContainer` を継承するDB宣言が1つのプロジェクトを対象にします。
+
+DB画面で、選んだ定義プロジェクトとその参照先を検証します。「この変更を適用」で稼働DBを更新し、Managerで編集したソースをプロジェクトに書き戻します。検証後にIDEで保存すると、適用前に競合を表示します。DB更新後にファイルの書き戻しが保留された場合は、次回起動時に再試行します。
+
+Serverを発行すると、`manager/solution` にソリューションを初回だけコピーします。発行先を移動した後も、`manager/SeamlessManager.exe` はこのコピーを開きます。再発行では既存の `manager/solution` と管理データを保持します。
 
 ## ビルド済みNativeパッケージ
 

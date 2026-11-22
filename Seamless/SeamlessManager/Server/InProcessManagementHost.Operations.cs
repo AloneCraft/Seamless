@@ -49,6 +49,8 @@ public sealed partial class InProcessManagementHost{
         this.InvokeAsync((service,user)=>service.Preview(user,key),cancellationToken).AsTask();
     public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.CancelConfirmation(user,key),cancellationToken).AsTask();
+    public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.DiscardUnpublishedDatabase(user,key),cancellationToken).AsTask();
     public OperationInfo Apply(ApplyRequest request)=>this.Invoke((service,user)=>service.Apply(user,request));
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.Apply(user,request),cancellationToken).AsTask();

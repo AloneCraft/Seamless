@@ -5,6 +5,7 @@ public sealed record GatewaySchemaDraft(string Path,string TypeNamespace,string?
 
 public sealed record CatalogDatabase(string Id,string Name,string DefinitionId,long Version,string ArtifactHash,bool IsSystem){
     public string? PlacementError{get;init;}
+    public bool DeletionPending{get;init;}
 }
 public sealed record RenameDatabaseRequest(string DatabaseId,string ExpectedName,string Name,Guid OperationId);
 public sealed record CatalogRequest(string DatabaseId,string VersionToken="",long Cursor=0,string? Schema=null,string? Kind=null,string? ObjectId=null,string? NameFilter=null,bool IncludeSystemObjects=true);

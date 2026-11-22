@@ -6,7 +6,17 @@ public sealed partial class InProcessManagementHost:IManagementSourceOperations{
     public Task<SourceProjectConflict> InspectSourceConflictAsync(SourceProjectConflictRequest request,CancellationToken cancellationToken=default)=>this.sourceProjects.InspectSourceConflictAsync(request,cancellationToken);
     public Task<SourceProjectConflictResult> ResolveSourceConflictAsync(SourceProjectConflictResolution request,CancellationToken cancellationToken=default)=>this.sourceProjects.ResolveSourceConflictAsync(request,cancellationToken);
     public Task<SourceProjectLocation> OpenSourceLocationAsync(string path,CancellationToken cancellationToken=default)=>this.sourceProjects.OpenSourceLocationAsync(path,cancellationToken);
-    public Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default)=>this.sourceProjects.OpenSourceProjectAsync(request,cancellationToken);
+    public async Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default){
+        var document=await this.sourceProjects.OpenSourceProjectAsync(request,cancellationToken).ConfigureAwait(false);
+        if(!request.PreviewOnly){return document;}
+        var pending=await this.InvokeAsync((service,_)=>service.PendingSolutionPublication(document.ProjectPath),cancellationToken).ConfigureAwait(false);
+        return document with{PendingPublication=pending};
+    }
+    public async Task<Draft> ImportSolutionDraftAsync(SourceProjectOpenRequest request,string sourceHash,CancellationToken cancellationToken=default){
+        var input=await SourceProjectService.ReadSolutionInputAsync(request,cancellationToken).ConfigureAwait(false);
+        if(input.Source.Hash()!=sourceHash){throw new ManagementException("Conflict","IDEでソースが更新されました。再読み込みして確認してください。");}
+        return await this.InvokeAsync((service,user)=>service.ImportSolutionDraft(user,input),cancellationToken).ConfigureAwait(false);
+    }
     public Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default)=>this.sourceProjects.SynchronizeSourceProjectAsync(request,cancellationToken);
     public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sourceProjects.CreateSourceProjectAsync(request,this.GetDraftAsync,cancellationToken);
     public Task<Draft> SaveSourceProjectDraftAsync(string id,CancellationToken cancellationToken=default)=>

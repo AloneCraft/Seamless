@@ -1,6 +1,10 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
-<input @ref="入力" class="@クラス" aria-label="@表示文言.取得(名前)" title="@表示文言.取得("Enterで確定 · Escで取消")" placeholder="@表示文言.取得(プレースホルダー)" value="@編集値" @oninput="入力時" @onkeydown="キー時Async" disabled="@(無効か||確定中か)" autocomplete="off"/>
+<span data-tree-inline-editor data-tree-edit-revision="@処理番号">
+    <input @ref="入力" data-tree-name-editor data-tree-original-name="@初期値" class="@クラス" aria-label="@表示文言.取得(名前)" title="@表示文言.取得("Enterで確定 · Escで取消")" placeholder="@表示文言.取得(プレースホルダー)" value="@編集値" @oninput="入力時" @onkeydown="キー時Async" disabled="@(無効か||確定中か)" autocomplete="off"/>
+    <button type="button" hidden data-tree-edit-commit @onclick="確定Async"></button>
+    <button type="button" hidden data-tree-edit-discard @onclick="取消Async"></button>
+</span>
 @code{
     [Parameter]public string 名前{get;set;}="名前";
     [Parameter]public string プレースホルダー{get;set;}="名前";
@@ -13,10 +17,14 @@
     private IJSObjectReference? モジュール,IME保護;
     private readonly SemaphoreSlim 表示更新=new(1,1);
     private string 編集値="";
-    private bool 確定中か,取消済みか,破棄済みか;
+    private int 処理番号;
+    private bool 確定中か,取消済みか,破棄済みか,入力に戻すか;
     protected override void OnInitialized()=>this.編集値=this.初期値;
     protected override async Task OnAfterRenderAsync(bool firstRender){
-        if(!firstRender){return;}
+        if(!firstRender){
+            if(this.入力に戻すか&&!this.無効か&&!this.破棄済みか){this.入力に戻すか=false;await this.入力.FocusAsync(preventScroll:true);}
+            return;
+        }
         await this.表示更新.WaitAsync();
         try{
             if(this.破棄済みか){return;}
@@ -42,7 +50,7 @@
         if(名前.Length==0){await this.取消Async();return;}
         this.確定中か=true;
         try{await this.確定時.InvokeAsync(名前);}
-        finally{this.確定中か=false;}
+        finally{this.確定中か=false;this.処理番号++;this.入力に戻すか=true;}
     }
     public async ValueTask DisposeAsync(){
         if(this.破棄済みか){return;}

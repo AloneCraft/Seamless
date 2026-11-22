@@ -10,19 +10,30 @@ public partial class 管理ワークスペース{
     private long 対象選択世代;
     private IEnumerable<文書状態> 全定義文書=>this.文書一覧.Values.Concat(this.関数定義文書.Values);
     private bool DBに変更があるか(string ID){
-        if(this.DBツリー画面.GetValueOrDefault(ID)?.未保存か is true||this.対象文書一覧.Values.Any(文書=>文書.DBID==ID&&(文書.編集中か||文書.データ編集中か))){return true;}
+        if(this.DBツリー画面.GetValueOrDefault(ID)?.未保存か is true||this.対象文書一覧.Values.Any(文書=>文書.DBID==ID&&文書.編集中か)){return true;}
         if(this.公開情報表示か(ID)){return false;}
         return this.文書一覧.GetValueOrDefault(ID)?.未適用か is true||this.関数定義文書.Values.Any(文書=>文書.DB.Id==ID&&文書.未適用か);
     }
     private static long? 適用前の版(文書状態 文書){if(文書.未適用か&&文書.下書き版>0){return 文書.下書き版;}return null;}
+    private string DB行の保存状態(文書状態 文書){
+        var ID=文書.DB.Id;
+        if(文書.未保管か||this.DBツリー画面.GetValueOrDefault(ID)?.未保存か is true||
+            this.対象文書一覧.Values.Any(対象=>対象.DBID==ID&&対象.編集中か)||
+            this.関数定義文書.Values.Any(関数=>関数.DB.Id==ID&&関数.未保管か)){return "未保管の変更";}
+        if(this.DBに変更があるか(ID)){return "下書き · 稼働DBへ未適用";}
+        if(this.開いた管理ソース.Contains(ID)){return "編集中・変更なし";}
+        return 文書.状態;
+    }
     private string 対象の保存状態(文書状態 文書){if(this.対象文書一覧.Values.Any(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){return "未保管の変更";}return 文書.状態;}
     private async Task 対象表示を開くAsync(string 名前,string 表示){
         if(this.現在文書?.オブジェクト.FirstOrDefault(項目=>項目.Id==名前) is not{} 項目){return;}
         this.対象を文書で開く(項目,表示);
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&表示=="構造"){return;}
-        if(this.現在対象文書 is{} 文書){
-            if(this.対象画面.TryGetValue(文書.ID,out var 画面)){await 画面.表示変更時Async(表示);}else{文書.表示=表示;}
-        }
+        if(this.現在対象文書 is{} 文書){await this.対象タブを開くAsync(文書,表示);}
+    }
+    private Task 対象タブを開くAsync(対象文書状態 文書,string 表示){
+        if(this.対象画面.TryGetValue(文書.ID,out var 画面)){return 画面.表示変更時Async(表示);}
+        文書.表示=表示;return Task.CompletedTask;
     }
     private 対象文書状態? 現在対象文書{get{if(this.選択作業文書ID is{} ID&&this.対象文書一覧.TryGetValue(ID,out var 文書)){return 文書;}return null;}}
     private 文書状態 対象の定義文書(対象文書状態 対象){if(対象.登録関数か){return this.関数定義文書[対象.定義ID];}return this.文書一覧[対象.DBID];}
@@ -50,7 +61,7 @@ public partial class 管理ワークスペース{
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&表示=="構造"){this.左の構造を開く(ID,項目);}
         else if(初回){対象.表示=表示;}
     }
-    private async Task 登録関数を開くAsync(string DBID,CatalogObject 項目){
+    private async Task 登録関数を開くAsync(string DBID,CatalogObject 項目,string 表示){
         var 世代=++this.対象選択世代;
         var 関数=this.登録関数一覧.GetValueOrDefault(DBID,[]).Single(関数=>"registered:"+関数.Target.DefinitionId==項目.Id);
         if(!this.関数定義文書.ContainsKey(関数.Target.DefinitionId)){
@@ -61,6 +72,7 @@ public partial class 管理ワークスペース{
         }
         if(this.破棄済みか||世代!=this.対象選択世代){return;}
         var 文書=this.対象文書を取得(DBID,項目,関数:関数);this.作業文書を選ぶ(文書.ID);
+        await this.対象タブを開くAsync(文書,表示);
     }
     private async Task 登録関数表示時Async(管理対象 対象,string 表示){
         if(this.公開情報表示か(対象.ID)){
@@ -68,9 +80,7 @@ public partial class 管理ワークスペース{
             var 公開項目=this.公開ツリー項目(this.公開DB一覧[対象.ID]).Single(項目=>項目.Id==対象.表);this.公開対象を開く(対象.ID,公開項目);return;
         }
         var 項目=this.ツリーオブジェクト(this.文書一覧[対象.ID]).Single(項目=>項目.Id==対象.表);
-        await this.登録関数を開くAsync(対象.ID,項目);
-        if(this.現在対象文書 is not{} 現在||現在.DBID!=対象.ID||現在.対象?.Id!=項目.Id){return;}
-        if(this.現在対象文書 is{} 文書){if(this.対象画面.TryGetValue(文書.ID,out var 画面)){await 画面.表示変更時Async(表示);}else{文書.表示=表示;}}
+        await this.登録関数を開くAsync(対象.ID,項目,表示);
     }
     private async Task 登録関数を読むAsync(CatalogDatabase DB){
         try{
@@ -91,12 +101,15 @@ public partial class 管理ワークスペース{
         ..this.登録関数一覧.GetValueOrDefault(文書.DB.Id,[]).Select(関数=>new CatalogObject("registered:"+関数.Target.DefinitionId,関数.Name,"","RegisteredFunction",""))];
     private bool 対象公開済みか(対象文書状態 対象){if(対象.登録関数か||対象.対象?.Kind is "SystemView" or "SystemProperty"){return true;}return this.文書一覧[対象.DBID].公開済みか(対象.対象!.Kind,対象.対象.Id);}
     private Task 対象定義変更時Async(対象文書状態 対象,Definition 定義){var 文書=this.対象の定義文書(対象);文書.定義=定義;文書.プレビュー=null;return Task.CompletedTask;}
-    private async Task 定義編集を同期Async(文書状態 文書){
+    private async Task<bool> 定義編集を同期Async(文書状態 文書,bool DBへ移動か=false){
+        var 完了か=true;
         foreach(var 対象 in this.対象文書一覧.Values.Where(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){
-            if(this.対象画面.TryGetValue(対象.ID,out var 画面)&&!await 画面.同期Async()){
-                this.作業文書を選ぶ(対象.ID);throw new ManagementException("Validation",表示文言.取得("C#の入力を確認してください。"));
-            }
+            if(this.対象画面.TryGetValue(対象.ID,out var 画面)&&await 画面.同期Async(DBへ移動か)){continue;}
+            if(DBへ移動か){完了か=false;continue;}
+            this.作業文書を選ぶ(対象.ID);
+            throw new ManagementException("Validation",表示文言.取得("C#の入力を確認してください。"));
         }
+        return 完了か;
     }
     private void 作業文書を閉じる(string ID){
         this.タブ順序.削除(ID);

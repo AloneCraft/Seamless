@@ -2,9 +2,9 @@
 @inject IManagementOperations 管理操作
 @inject IJSRuntime スクリプト
 <section class="ソース領域" hidden="@(!表示中か)" aria-label="@表示文言.取得("開発ソース")">
-    <header class="ソース見出し"><div><div class="種類ラベル">DEVELOPMENT</div><h1>@(表示文言.取得("開発ソース"))</h1><p>@(表示文言.取得("サーバー側のプロジェクトを、IDEと同じファイルで編集します。"))</p></div><button class="控えめボタン" @onclick="閉じる時"><操作アイコン 種類="DBへ戻る"/>@(表示文言.取得("DBへ戻る"))</button></header>
+    <header class="ソース見出し"><div><h1>@表示文言.取得(ソリューション参照か?"ソリューション":"開発ソース")</h1>@if(!ソリューション参照か){<p>@(表示文言.取得("サーバー側のプロジェクトを、IDEと同じファイルで編集します。"))</p>}</div><button class="控えめボタン" @onclick="閉じる時"><操作アイコン 種類="DBへ戻る"/>@(表示文言.取得("DBへ戻る"))</button></header>
     <form class="場所入力" @onsubmit="場所を開く時Async" @onsubmit:preventDefault>
-        <label>@(表示文言.取得("ソリューション・フォルダー・プロジェクト"))<input aria-label="@表示文言.取得("サーバー側のソースパス")" placeholder="@表示文言.取得(".slnx / フォルダー / .csproj")" @bind="場所" @bind:event="oninput"/></label>
+        <label>@(表示文言.取得("ソリューション・フォルダー・プロジェクト"))<input aria-label="@表示文言.取得("サーバー側のソースパス")" placeholder="@表示文言.取得(".slnx / .sln / フォルダー / .csproj")" @bind="場所" @bind:event="oninput"/></label>
         @if(参照可能か){<button @ref="参照ボタン" class="控えめボタン" disabled="@処理中か" type="button" aria-expanded="@参照中か.ToString().ToLowerInvariant()" @onclick="参照を開く時Async"><操作アイコン 種類="参照"/>@(表示文言.取得("参照"))</button>}
         <button class="主要ボタン" disabled="@処理中か" type="submit"><操作アイコン 種類="開く"/>@(表示文言.取得("開く"))</button>
     </form>
@@ -24,7 +24,7 @@
                     }
                     @if(!フォルダー.Entries.Any(項目=>項目.Name.Contains(参照検索,StringComparison.OrdinalIgnoreCase))){<p class="小案内">@(表示文言.取得("該当するフォルダー・ソリューション・プロジェクトはありません。"))</p>}
                 </div>
-                <footer><span>@(表示文言.取得(".slnx / .csproj は選択すると開きます。"))</span>@if(フォルダー.Path.Length>0){<button type="button" class="主要ボタン" disabled="@処理中か" @onclick="()=>参照場所を開く時Async(フォルダー.Path)"><操作アイコン 種類="このフォルダーを開く"/>@(表示文言.取得("このフォルダーを開く"))</button>}</footer>
+                <footer><span>@(表示文言.取得(".slnx / .sln / .csproj は選択すると開きます。"))</span>@if(フォルダー.Path.Length>0){<button type="button" class="主要ボタン" disabled="@処理中か" @onclick="()=>参照場所を開く時Async(フォルダー.Path)"><操作アイコン 種類="このフォルダーを開く"/>@(表示文言.取得("このフォルダーを開く"))</button>}</footer>
             }
         </section>
     }
@@ -51,6 +51,12 @@
         </aside>
         <div class="ソース編集面">
             @if(現在 is{} 編集文書){
+                @if(編集文書.情報.PendingPublication is{} 保留中){<p class="状態通知" role="status" data-エラー="true">@保留中</p>}
+                @if(ソリューション参照か&&ソリューション取り込み可能か){
+                    <div class="ソース操作">
+                        <button class="主要ボタン" disabled="@処理中か" @onclick="()=>ソリューション取り込み時Async(編集文書)">DB下書きに取り込む</button>
+                    </div>
+                }
                 @if(下書き反映可能か&&編集文書.情報.Database is{} DB){
                     <div class="ソース操作" aria-label="@表示文言.取得("作成元DBの下書き")"><div><strong>@DB.Name</strong><small>@表示文言.取得("同期基準 v{0} · 保管記録 r{1}",DB.BaseVersion,DB.DraftRevision)</small></div><button class="主要ボタン" disabled="@処理中か" title="@表示文言.取得("同期したファイルをDBの個人下書きへ反映")" @onclick="()=>DB下書きへ反映時Async(編集文書)"><操作アイコン 種類="DB下書きへ反映"/>@(表示文言.取得("DB下書きへ反映"))</button></div>
                     @if(編集文書.下書き案内 is{} 結果){<p class="状態通知" role="status" data-エラー="@編集文書.下書きエラーか.ToString().ToLowerInvariant()">@結果</p>}
@@ -77,23 +83,29 @@
                         }
                     </details>
                 }
-                <div class="ソース操作"><div><strong>@名前空間表示(編集文書.表示名前空間)</strong><small>@編集文書.ファイル</small></div><span>@表示文言.取得(保存表示(編集文書))</span>
+                <div class="ソース操作"><div><strong>@名前空間表示(編集文書.表示名前空間)</strong><small>@編集文書.ファイル</small></div>@if(!ソリューション参照か){<span>@表示文言.取得(保存表示(編集文書))</span>}
                     @if(構成選択可能か){<label class="ビルド構成入力">@(表示文言.取得("ビルド構成"))<select aria-label="@表示文言.取得("プロジェクトのビルド構成")" disabled="@(処理中か||編集文書.競合ありか)" @bind:get="編集文書.情報.Configuration" @bind:set="値=>構成変更時Async(編集文書,値)">@foreach(var 候補 in 編集文書.情報.Configurations){<option value="@候補">@候補</option>}</select></label>}
-                    @if(編集文書.同期停止か){<button class="控えめボタン" disabled="@処理中か" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="プロジェクトを再評価"/>@(表示文言.取得("プロジェクトを再評価"))</button>}<button class="控えめボタン" disabled="@処理中か" @onclick="()=>同期時Async(編集文書)"><操作アイコン 種類="同期"/>@(表示文言.取得("同期"))</button></div>
+                    @if(ソリューション参照か){<button class="控えめボタン" disabled="@処理中か" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="更新"/>@(表示文言.取得("再読み込み"))</button>}
+                    else{if(編集文書.同期停止か){<button class="控えめボタン" disabled="@処理中か" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="プロジェクトを再評価"/>@(表示文言.取得("プロジェクトを再評価"))</button>}<button class="控えめボタン" disabled="@処理中か" @onclick="()=>同期時Async(編集文書)"><操作アイコン 種類="同期"/>@(表示文言.取得("同期"))</button>}</div>
                 @if(編集文書.情報.TypeCompletionDiagnostic is{} 型補完案内){<p class="小案内" role="status" aria-label="@表示文言.取得("型補完の状態")">@型補完案内</p>}
                 @if(編集文書.構造.Objects.FirstOrDefault(対象=>対象.Type==編集文書.選択型) is{} 選択宣言){
                     <div class="宣言概要" aria-label="@表示文言.取得("選択した宣言の列")"><strong>@選択宣言.Name</strong>@foreach(var 列 in 選択宣言.Columns){<span><b>@列.Name</b><code>@列.Type</code></span>}</div>
                 }
                 @if(競合解消可能か&&編集文書.競合ありか){<button class="控えめボタン" disabled="@処理中か" @onclick="()=>競合を確認時Async(編集文書)"><操作アイコン 種類="C#同期の競合を確認"/>@(表示文言.取得("C#同期の競合を確認"))</button>}
                 @if(編集文書.競合 is{Conflict:{} 比較} 詳細){<ソース競合表示 競合="比較" 追加入力か="詳細.AdditionalEditorChanges" 処理中か="処理中か" 取消時="()=>編集文書.競合=null" 保存時="解決=>競合を保存時Async(編集文書,解決)"/>}
-                <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,new ChangeEventArgs{Value=値})"/>
-                <footer class="ソース保存案内">@(表示文言.取得("ファイル保存と稼働DBへの適用は別の操作です。IDEの未保存バッファは、IDEで保存後に同期します。"))</footer>
+                <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,new ChangeEventArgs{Value=値})"/>
+                @if(!ソリューション参照か){<footer class="ソース保存案内">@(表示文言.取得("ファイル保存と稼働DBへの適用は別の操作です。IDEの未保存バッファは、IDEで保存後に同期します。"))</footer>}
             }else{<div class="ソース空表示"><span>〈〉</span><h2>@(表示文言.取得("プロジェクトを開いて始める"))</h2><p>@(表示文言.取得("名前空間とC#ソースを確認し、IDEからの保存も取り込みます。"))</p></div>}
         </div>
     </div>
 </section>
 @code{
     [Parameter]public bool 表示中か{get;set;}
+    [Parameter]public bool ソリューション参照か{get;set;}
+    [Parameter]public bool ソリューション取り込み可能か{get;set;}
+    [Parameter]public string? 起動ソリューション{get;set;}
+    [Parameter]public SourceProjectOpenRequest? 起動プロジェクト{get;set;}
+    private bool 起動場所を開いたか;
     [Parameter]public bool 参照可能か{get;set;}
     [Parameter]public bool 下書き反映可能か{get;set;}
     [Parameter]public bool 競合解消可能か{get;set;}
@@ -104,6 +116,7 @@
     [Parameter]public bool 成果物取込可能か{get;set;}
     [Parameter]public EventCallback<ImportedSourceBuild> 成果物取込後{get;set;}
     [Parameter]public SourceProjectDocument? 作成済みプロジェクト{get;set;}
+    [Parameter]public string? 対象定義ID{get;set;}
     [Parameter]public EventCallback 閉じる時{get;set;}
     [Parameter]public EventCallback<bool> 未保存変更時{get;set;}
     [Parameter]public EventCallback<string[]> 型候補変更時{get;set;}
@@ -142,7 +155,8 @@
     private ソース文書? 現在;
     private SourceProjectDocument? ターゲット待ち;
     private SourceProjectDocument? 取込済みプロジェクト;
-    private bool 処理中か,エラーか;
+    private string? 表示対象定義ID;
+    private bool 処理中か,エラーか,表示ソリューション参照か;
     private readonly SemaphoreSlim 操作ゲート=new(1,1);
     private bool 参照中か,参照へフォーカスか,参照ボタンへフォーカスか;
     private ElementReference 参照ボタン,参照入力;
@@ -161,13 +175,30 @@
     private IManagementSourceOperations 操作=>this.管理操作 as IManagementSourceOperations??throw new ManagementException("Unsupported","この接続は開発ソースに対応していません。");
     protected override void OnInitialized(){this.自動同期=this.自動同期Async();}
     protected override void OnParametersSet(){
-        if(this.作成済みプロジェクト is not{Source:not null} 情報||ReferenceEquals(情報,this.取込済みプロジェクト)){return;}
+        if(this.表示対象定義ID!=this.対象定義ID||this.表示ソリューション参照か!=this.ソリューション参照か){
+            this.表示対象定義ID=this.対象定義ID;
+            this.表示ソリューション参照か=this.ソリューション参照か;
+            this.参照中か=false;this.ターゲット待ち=null;
+            var 候補=this.文書一覧.Values.Where(文書=>this.対象と一致するか(文書.情報)).ToArray();
+            this.現在=候補.LastOrDefault();
+            this.場所=this.現在?.情報.ProjectPath??"";
+            this.プロジェクト一覧=候補.Select(文書=>文書.情報.ProjectPath).Distinct(StringComparer.Ordinal).ToArray();
+            this.エラーか=false;
+            this.案内=this.現在 is{} 再表示?表示文言.取得("接続済み · ")+再表示.情報.ProjectPath:表示文言.取得("サーバー側の場所を指定してください。");
+        }
+        if(this.作成済みプロジェクト is not{Source:not null} 情報||ReferenceEquals(情報,this.取込済みプロジェクト)||!this.対象と一致するか(情報)){return;}
         this.取込済みプロジェクト=情報;
         if(!this.文書一覧.TryGetValue(情報.Id,out var 文書)){文書=new(情報);this.文書一覧.Add(情報.Id,文書);}
         this.現在=文書;
         this.場所=情報.ProjectPath;
         this.プロジェクト一覧=[..this.プロジェクト一覧.Append(情報.ProjectPath).Distinct(StringComparer.Ordinal)];
         this.案内=表示文言.取得("接続済み · ")+情報.ProjectPath+" · "+情報.TargetFramework;
+    }
+    private bool 対象と一致するか(SourceProjectDocument 情報)=>情報.PreviewOnly==this.ソリューション参照か&&(this.対象定義ID is null||情報.Database?.DefinitionId==this.対象定義ID);
+    private void 対象を確認(SourceProjectDocument 情報){
+        if(!this.対象と一致するか(情報)){
+            throw new ManagementException("Conflict",表示文言.取得("このデータベースの専用C#プロジェクトを選択してください。"));
+        }
     }
     private static string 保存表示(ソース文書 文書){if(文書.同期停止か){return "同期を停止・編集を保持";}if(文書.未保存か){return "ファイル未保存";}return "ファイル保存済み";}
     private async Task 実行Async(Func<Task> 処理,bool 同期を止めるか=true,bool 案内を維持するか=false){
@@ -195,12 +226,26 @@
         }
     }
     private Task 場所を開く時Async()=>this.実行Async(()=>this.場所を開くAsync(this.場所));
-    private async Task 場所を開くAsync(string パス){
-        var 場所=await this.操作.OpenSourceLocationAsync(パス,this.寿命.Token);this.プロジェクト一覧=場所.Projects;
+    private async Task 場所を開くAsync(string パス,SourceProjectOpenRequest? 起動時の要求=null){
+        var 対象=this.対象定義ID;
+        var 場所=await this.操作.OpenSourceLocationAsync(パス,this.寿命.Token);
+        if(対象!=this.対象定義ID){return;}
+        this.プロジェクト一覧=場所.Projects;
         this.案内=表示文言.取得("{0}件のプロジェクト · {1}",場所.Projects.Length,場所.Path);
-        if(場所.Projects.Length==1){await this.プロジェクトを開くAsync(new(場所.Projects[0]));}
+        if(起動時の要求 is not null){
+            if(!場所.Projects.Contains(起動時の要求.Path,OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal)){
+                throw new ManagementException("NotFound","起動設定のプロジェクトがソリューションにありません。対象のプロジェクトを選択してください。");
+            }
+            await this.プロジェクトを開くAsync(起動時の要求);
+        }else if(場所.Projects.Length==1){await this.プロジェクトを開くAsync(new(場所.Projects[0]));}
     }
     protected override async Task OnAfterRenderAsync(bool firstRender){
+        if(this.表示中か&&!this.起動場所を開いたか&&this.起動ソリューション is{} 起動場所){
+            this.起動場所を開いたか=true;
+            this.場所=起動場所;
+            await this.実行Async(()=>this.場所を開くAsync(起動場所,this.起動プロジェクト));
+            await this.InvokeAsync(this.StateHasChanged);
+        }
         if(this.参照へフォーカスか){this.参照へフォーカスか=false;await this.参照入力.FocusAsync();}
         else if(this.参照ボタンへフォーカスか){this.参照ボタンへフォーカスか=false;await this.参照ボタン.FocusAsync();}
         if(this.宣言フォーカス待ち is{} 待ち){
@@ -255,10 +300,14 @@
     private static string 項目種類(SourceDirectoryEntry 項目){if(項目.IsDirectory){return "フォルダー";}return System.IO.Path.GetExtension(項目.Path);}
     private Task プロジェクトを開く時Async(string パス)=>this.実行Async(()=>this.プロジェクトを開くAsync(new(パス)));
     private async Task プロジェクトを開くAsync(SourceProjectOpenRequest 要求){
-        var 既存=this.文書一覧.Values.FirstOrDefault(文書=>文書.情報.ProjectPath==要求.Path&&文書.情報.Configuration==要求.Configuration&&(要求.TargetFramework.Length==0||文書.情報.TargetFramework==要求.TargetFramework));
-        if(既存 is not null){this.現在=既存;return;}
-        var 情報=await this.操作.OpenSourceProjectAsync(要求,this.寿命.Token);
+        var 対象=this.対象定義ID;
+        var 参照のみ=this.ソリューション参照か;
+        var 既存=参照のみ?null:this.文書一覧.Values.FirstOrDefault(文書=>!文書.情報.PreviewOnly&&文書.情報.ProjectPath==要求.Path&&文書.情報.Configuration==要求.Configuration&&(要求.TargetFramework.Length==0||文書.情報.TargetFramework==要求.TargetFramework));
+        if(既存 is not null){this.対象を確認(既存.情報);this.現在=既存;return;}
+        var 情報=await this.操作.OpenSourceProjectAsync(要求 with{PreviewOnly=参照のみ},this.寿命.Token);
+        if(対象!=this.対象定義ID||参照のみ!=this.ソリューション参照か){return;}
         if(情報.Source is null){this.ターゲット待ち=情報;this.案内=表示文言.取得("ターゲットを選択してください。");return;}
+        this.対象を確認(情報);
         this.ターゲット待ち=null;this.現在=new(情報);this.文書一覧[情報.Id]=this.現在;
         this.案内=表示文言.取得("接続済み · ")+情報.ProjectPath+" · "+情報.TargetFramework;
     }
@@ -268,13 +317,14 @@
         return this.実行Async(()=>this.プロジェクトを開くAsync(new(待ち.ProjectPath,ターゲット){Configuration=待ち.Configuration}));
     }
     private async Task ソース入力時Async(ソース文書 文書,ChangeEventArgs 引数){
+        if(文書.情報.PreviewOnly){return;}
         var 入力=引数.Value?.ToString()??"";
         文書.現在=文書.現在 with{Files=文書.現在.Files.Select(ファイル=>{if(ファイル.Path==文書.ファイル){return ファイル with{Text=入力};}return ファイル;}).ToArray()};
         await this.未保存変更時.InvokeAsync(true);
     }
     private Task 同期時Async(ソース文書 文書,bool 自動か=false)=>this.実行Async(()=>this.同期Async(文書),案内を維持するか:自動か);
     private Task 再評価時Async(ソース文書 文書)=>this.実行Async(async()=>{
-        var 応答=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration},this.寿命.Token);
+        var 応答=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,PreviewOnly=文書.情報.PreviewOnly},this.寿命.Token);
         var 統合=SourceWorkspace.Merge(文書.基準,文書.現在,応答.Source!);
         文書.基準=応答.Source!;文書.現在=応答.Source! with{Files=統合.Files};文書.情報=応答;文書.同期停止か=false;
         if(!文書.現在.Files.Any(ファイル=>ファイル.Path==文書.ファイル)){文書.ファイル=文書.現在.Files.First().Path;}
@@ -290,6 +340,11 @@
         this.案内=表示文言.取得("ファイル保存済み · IDEと同期しています。稼働DBへの適用は別操作です。");
     }
     private Task DB下書きへ反映時Async(ソース文書 文書)=>this.実行Async(()=>this.DB下書きへ反映Async(文書),false);
+    private Task ソリューション取り込み時Async(ソース文書 文書)=>this.実行Async(async()=>{
+        var request=new SourceProjectOpenRequest(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,PreviewOnly=true};
+        var draft=await this.操作.ImportSolutionDraftAsync(request,文書.現在.Hash(),this.寿命.Token);
+        await this.下書き反映後.InvokeAsync(draft);
+    },false);
     private async Task DB下書きへ反映Async(ソース文書 文書){
         var DB=文書.情報.Database??throw new InvalidOperationException("作成元DBの同期記録が必要です。");
         await this.下書き反映中変更時.InvokeAsync(true);
@@ -321,7 +376,7 @@
         using var 時計=new PeriodicTimer(TimeSpan.FromSeconds(2));
         try{while(await 時計.WaitForNextTickAsync(this.寿命.Token)){
             await this.InvokeAsync(async()=>{
-                if(this.表示中か&&!this.参照中か&&!this.処理中か&&this.現在 is{同期停止か:false} 文書){var 同期=this.同期時Async(文書,自動か:true);this.StateHasChanged();await 同期;this.StateHasChanged();}
+                if(this.表示中か&&!this.ソリューション参照か&&!this.参照中か&&!this.処理中か&&this.現在 is{同期停止か:false} 文書){var 同期=this.同期時Async(文書,自動か:true);this.StateHasChanged();await 同期;this.StateHasChanged();}
             });
         }}catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
     }

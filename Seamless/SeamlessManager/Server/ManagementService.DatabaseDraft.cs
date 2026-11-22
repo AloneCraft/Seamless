@@ -8,11 +8,24 @@ internal sealed record DeletedDatabase(DefinitionVersion Database,DefinitionVers
 
 public sealed partial class ManagementService{
     // 稼働用カタログには混ぜず、作成者が保管した未公開DBだけを返す。
-    public Page<DraftSummary> UnpublishedDatabases(UserAccount user,long cursor=0)=>this.store.SelectPage<Draft,DraftSummary>("draft",cursor,100,
+    public Page<DraftSummary> UnpublishedDatabases(UserAccount user,long cursor=0)=>this.DraftPage(cursor,
         draft=>draft.DatabaseChange is{ExpectedName:null}&&draft.BaseVersion==0&&draft.Definition.Kind==DefinitionKind.Database
             &&ManagementStore.Normalize(draft.Owner)==ManagementStore.Normalize(user.Name)&&Can(user,draft.Definition.Database,ManagementPermission.Edit)
             &&this.store.Read<DefinitionVersion>("active",draft.Definition.Id) is null&&this.store.Read<string>("retiredDatabase",draft.Definition.Id) is null,
         draft=>new(new(draft.Definition.Id,draft.Definition.Database,draft.Definition.Kind,draft.Definition.EntryType,draft.Definition.EntryMember,draft.Definition.WritesData),draft.Revision,0,draft.SavedAt));
+
+    internal bool DiscardUnpublishedDatabase(UserAccount user,DraftKey key){
+        lock(this.store.Gate){
+            var draft=this.GetDraft(this.CurrentActor(user),key.Id,key.Revision);
+            if(draft.Definition.Kind!=DefinitionKind.Database||draft.BaseVersion!=0||this.store.Read<DefinitionVersion>("active",key.Id) is not null||
+                this.running.Keys.Any(id=>this.store.Read<OperationInfo>("operation",id.ToString("N"))?.DefinitionId==key.Id)){
+                throw new ManagementException("Conflict","公開処理中、または公開済みのDBは下書き破棄できません。");
+            }
+            this.store.DeleteDraftFile(draft.Owner,key.Id);
+            this.ReleaseSourceBuilds(key.Id,0);
+            return true;
+        }
+    }
 
     private void CheckDatabaseDraft(UserAccount user,Definition definition,DatabaseDraftChange? change,DefinitionVersion? active){
         if(definition.Kind==DefinitionKind.Database&&active is null&&this.store.Read<string>("retiredDatabase",definition.Id) is not null){
@@ -48,7 +61,8 @@ public sealed partial class ManagementService{
     private ChangePreview PreviewDatabaseDeletion(Draft draft,DefinitionVersion active){
         var dependencies=this.runtime.Dependencies(draft.Definition);
         var diagnostics=active.Version==draft.BaseVersion?Array.Empty<DiagnosticInfo>():[new("Conflict","共有版が進んでいます。差分を確認し基準版を更新してください。")];
-        var intent=JsonSerializer.Serialize(new{Kind="DeleteDatabaseV1",draft.Revision,active.Version,active.Database,active.ArtifactHash,Dependencies=dependencies.Order(StringComparer.Ordinal)},ManagementJson.Options);
+        var link=this.LinkedSolution(draft.Definition.Id);
+        var intent=JsonSerializer.Serialize(new{Kind="DeleteDatabaseV1",draft.Revision,active.Version,active.Database,active.ArtifactHash,Dependencies=dependencies.Order(StringComparer.Ordinal),Solution=link is null?null:SolutionInputHash(link)},ManagementJson.Options);
         return new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(intent))),draft.Definition.Id,draft.Revision,active.Version,
             [$"データベース「{active.Database}」とその公開済みの定義・行データをバックアップし、稼働一覧から削除します。"],
             dependencies,diagnostics.Length==0,diagnostics,RequiresBackup:true);
@@ -73,6 +87,7 @@ public sealed partial class ManagementService{
                     .ToDictionary(account=>ManagementStore.Normalize(account.Name),account=>account.Grants.Where(grant=>grant.Database==baseline.Database).ToArray(),StringComparer.Ordinal);
                 var deleted=new DeletedDatabase(baseline,queries,grants);
                 var finished=operation with{State=OperationState.Succeeded};
+                var solution=this.PrepareSolutionPublication(draft,draft.Definition,operation.Id);
                 this.store.Write(()=>{
                     this.store.AddHistory(user.Name,baseline.Database,"DatabaseDeleted",baseline.Definition.Id,baseline.Version);
                     foreach(var accountName in grants.Keys){
@@ -82,10 +97,13 @@ public sealed partial class ManagementService{
                     foreach(var definition in queries.Prepend(baseline)){this.store.Put<DefinitionVersion?>("active",definition.Definition.Id,null);}
                     this.store.Put("retiredDatabase",baseline.Definition.Id,operation.Id.ToString("N"));
                     this.store.RetireDatabasePlacement(baseline);
-                    this.store.Put<Draft?>("draft",DraftSubject(draft.Owner,draft.Definition.Id),null);
                     this.store.Put("deletedDatabase",operation.Id.ToString("N"),deleted);
                     this.store.Put("operation",operation.Id.ToString("N"),finished);
+                    if(solution is not null){this.store.Put(SolutionPublicationKind,draft.Definition.Id,solution);}
                 });
+                this.store.SetDeletionMarker(baseline.Database,false);
+                this.store.DeleteDraftFile(draft.Owner,draft.Definition.Id);
+                if(solution is not null){return this.FinishSolutionPublication(solution);}
                 return finished;
             }
 

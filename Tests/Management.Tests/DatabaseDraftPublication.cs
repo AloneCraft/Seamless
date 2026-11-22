@@ -10,6 +10,177 @@ public sealed class DatabaseDraftPublication{
     private static UserAccount Admin(HostService service)=>service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
     private static ApplyRequest Request(ChangePreview preview,bool confirm=false)=>new(preview.Id,preview.DraftRevision,preview.Token,Guid.NewGuid(),confirm);
 
+    [Fact]
+    public void RecreatedDatabasePublishesAndReopensAlongsideRetiredGenerations(){
+        var root=Root();
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var original=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"SameName");
+        var replacement=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"SameName");
+        string firstPath,secondPath;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new HostService(store)){
+            DefinitionVersion Publish(Definition definition,long basis){
+                var saved=service.SaveDraft(owner,new(definition,0,basis){DatabaseChange=basis==0?new(null):null});
+                var preview=service.Preview(owner,new(definition.Id,saved.Revision));
+                var result=service.Apply(owner,Request(preview));
+                Assert.True(result.State==OperationState.Succeeded,result.Error);
+                return service.GetDefinition(owner,definition.Id);
+            }
+            firstPath=Publish(original,0).StoragePath;
+            var second=Publish(Designer.AddSchema(original,"Added"),1);
+            secondPath=second.StoragePath;
+            var deletion=service.SaveDraft(owner,new(second.Definition,0,2){DatabaseChange=new("SameName",Delete:true)});
+            Assert.Equal(OperationState.Succeeded,service.Apply(owner,Request(service.Preview(owner,new(original.Id,deletion.Revision)),true)).State);
+            Assert.Equal(1,Publish(replacement,0).Version);
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store)){
+            var published=service.GetDefinition(owner,replacement.Id);
+            Assert.Equal(1,published.Version);
+            Assert.Equal(replacement.Id,Assert.Single(service.Databases(owner).Items,item=>item.Name=="SameName").DefinitionId);
+            Assert.NotEqual(firstPath,published.StoragePath);
+            Assert.True(File.Exists(Path.Combine(root,firstPath,"manifest.json")));
+            Assert.True(File.Exists(Path.Combine(root,secondPath,"manifest.json")));
+        }
+    }
+
+    [Fact]
+    public async Task ReopenedTableRenameMovesSavedRowsAndKeepsTheCopyEmpty(){
+        var root=Root();
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"db0");
+        definition=Designer.Apply(definition,new("Parent","",[new("Id","int",true)],[]));
+        definition=Designer.Apply(definition,new("Child","",[new("Id","int",true),new("ParentId","int",false)],[]));
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new HostService(store){UseSdkBuilds=true}){
+            var saved=service.SaveDraft(owner,new(definition,0,0){DatabaseChange=new(null)});
+            var first=service.Preview(owner,new(definition.Id,saved.Revision));
+            Assert.True(first.CanApply,string.Join("\n",first.Diagnostics.Select(item=>item.Message)));
+            Assert.Equal(OperationState.Succeeded,service.Apply(owner,Request(first) with{BundleHash=first.BundleHash}).State);
+            await service.CommitRowsAsync(owner,new("db0",1,Guid.NewGuid(),[
+                new("Parent",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1})),
+                new("Child",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=2,ParentId=1}))]));
+            var published=service.GetDefinition(owner,definition.Id).Definition with{Migration=null};
+            var child=Designer.Read(published,"Child");
+            var draft=Designer.Apply(published,child with{Name="Child0",ForeignKeys=[new("FK_Child_Parent","Parent",["ParentId"],["Id"])]});
+            draft=Designer.CopyTable(draft,"Child0","Child1");
+            service.SaveDraft(owner,new(draft,0,1));
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store){UseSdkBuilds=true}){
+            var draft=service.GetDraft(owner,definition.Id);
+            // 再起動後に関係を編集しても、移行元は公開版の Child のままにする。
+            var child=Designer.Read(draft.Definition,"Child0");
+            var changed=Designer.Apply(draft.Definition,child with{ForeignKeys=[child.ForeignKeys.Single() with{Name="FK_Child0_Parent"}]});
+            var saved=service.SaveDraft(owner,new(changed,draft.Revision,1));
+            var preview=service.Preview(owner,new(definition.Id,saved.Revision));
+            Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+            Assert.Contains(preview.Changes,change=>change.Contains("Child → Child0",StringComparison.Ordinal));
+            Assert.Equal(OperationState.Succeeded,service.Apply(owner,Request(preview) with{BundleHash=preview.BundleHash}).State);
+            var rows=await service.ReadRowsAsync(owner,new("db0","Child0"));
+            Assert.Equal(2,Assert.Single(rows.Rows).Values.GetProperty("id").GetInt32());
+            Assert.Empty((await service.ReadRowsAsync(owner,new("db0","Child1"))).Rows);
+        }
+    }
+
+    [Fact]
+    public void PlainDatabaseDraftAndDeletionMarkerRestoreThePendingRenameAfterRestart(){
+        var root=Root();
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"OriginalDb");
+        var draftFile=Path.Combine(root,"drafts","OriginalDb","OriginalDb.cs");
+        var marker=Path.Combine(root,"drafts","OriginalDb.delete");
+        var pending=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"PendingDb");
+        string source;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new HostService(store){UseSdkBuilds=true}){
+            var saved=service.SaveDraft(owner,new(definition,0,0){DatabaseChange=new(null)});
+            var preview=service.Preview(owner,new(definition.Id,saved.Revision));
+            var applied=service.Apply(owner,Request(preview) with{BundleHash=preview.BundleHash});
+            Assert.Equal(OperationState.Succeeded,applied.State);
+            var published=service.GetDefinition(owner,definition.Id);
+            Assert.Equal(published.Definition.Source.Files[0].Text,File.ReadAllText(service.ManagedSourcePath(owner,definition.Id)));
+            Assert.Empty(service.Drafts(owner).Items);
+            Assert.False(service.EndManagedSourceEditing(owner,definition.Id));
+            var deletion=service.SaveDraft(owner,new(published.Definition,0,1){DatabaseChange=new("OriginalDb",Delete:true)});
+            Assert.Equal(0,new FileInfo(marker).Length);
+            Assert.False(File.Exists(draftFile));
+            var cancelled=service.SaveDraft(owner,new(published.Definition,deletion.Revision,1){ClearDatabaseChange=true});
+            Assert.Null(service.FindDraft(owner,definition.Id));
+            Assert.False(File.Exists(marker));
+            var renamed=service.SaveDraft(owner,new(published.Definition,cancelled.Revision,1){DatabaseChange=new("OriginalDb","RenamedDb")});
+            source=File.ReadAllText(draftFile);
+            Assert.StartsWith("namespace RenamedDb",source);
+            service.SaveDraft(owner,new(renamed.Definition,renamed.Revision,1){
+                DatabaseChange=new("OriginalDb",Delete:true){NameBeforeDeletion="RenamedDb"}
+            });
+            Assert.Equal(source,File.ReadAllText(draftFile));
+            service.SaveDraft(owner,new(pending,0,0){DatabaseChange=new(null)});
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store)){
+            Assert.True(service.Databases(owner).Items.Single(item=>item.Name=="OriginalDb").DeletionPending);
+            var deleted=service.GetDraft(owner,definition.Id);
+            Assert.True(deleted.DatabaseChange?.Delete);
+            Assert.Equal("RenamedDb",deleted.DatabaseChange!.NameBeforeDeletion);
+            var restored=service.SaveDraft(owner,new(deleted.Definition,deleted.Revision,1){DatabaseChange=new("OriginalDb","RenamedDb")});
+            Assert.False(File.Exists(marker));
+            Assert.Equal(source,File.ReadAllText(draftFile));
+            Assert.Equal("RenamedDb",restored.DatabaseChange?.NewName);
+            var unopened=Assert.Single(service.UnpublishedDatabases(owner).Items);
+            Assert.True(service.DiscardUnpublishedDatabase(owner,new(unopened.Definition.Id,unopened.Revision)));
+            Assert.False(File.Exists(Path.Combine(root,"drafts","PendingDb","PendingDb.cs")));
+            Assert.Empty(service.UnpublishedDatabases(owner).Items);
+        }
+    }
+
+    [Fact]
+    public void MissingPublishedEntryDoesNotReserveItsNameAndAnUnpublishedRenameMovesItsFile(){
+        var root=Root();
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new HostService(store);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var old=Designer.EmptyManagedDatabase("old","db0");
+        store.Write(()=>store.Put("active",old.Id,new DefinitionVersion(old,1,owner.Name,DateTimeOffset.UtcNow,
+            StoragePath:Path.Combine("generations","db0","v000001"))));
+        var fresh=Designer.EmptyManagedDatabase("fresh","db0");
+        var saved=service.SaveDraft(owner,new(fresh,0,0){DatabaseChange=new(null)});
+        Assert.NotNull(service.GetDraft(owner,fresh.Id));
+        Assert.Null(store.FindDatabase("db0"));
+        var renamed=Designer.PrepareManagedDatabase(fresh,"db00") with{Database="db00"};
+        var final=service.SaveDraft(owner,new(renamed,saved.Revision,0));
+        Assert.False(Directory.Exists(Path.Combine(root,"drafts","db0")));
+        Assert.Equal(Path.Combine(root,"drafts","db00","db00.cs"),Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts","db00"))));
+        Assert.Equal(fresh.Id,final.Definition.Id);
+    }
+
+    [Fact]
+    public void PublishedDraftStaysAtTheSamePathUntilExternalEditingEnds(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"external-editor-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=NativeWorkflow.Database();
+        NativeWorkflow.Publish(service,owner,definition);
+        Assert.Null(service.FindDraft(owner,definition.Id));
+        var path=service.ManagedSourcePath(owner,definition.Id);
+        var original=service.GetDraft(owner,definition.Id).Definition.Source.Files[0].Text;
+        File.AppendAllText(path,"\n// first save\n");
+        var draft=service.GetDraft(owner,definition.Id);
+        var preview=service.Preview(owner,new(definition.Id,draft.Revision));
+        Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+        var applied=service.Apply(owner,new(definition.Id,draft.Revision,preview.Token,Guid.NewGuid()));
+        Assert.Equal(OperationState.Succeeded,applied.State);
+        Assert.Equal(2,service.GetDraft(owner,definition.Id).BaseVersion);
+        Assert.Equal(original+"\n// first save\n",service.GetDraft(owner,definition.Id).Definition.Source.Files[0].Text);
+        File.AppendAllText(path,"// second save\n");
+        Assert.Contains("// second save",service.GetDraft(owner,definition.Id).Definition.Source.Files[0].Text);
+        File.WriteAllText(path,File.ReadLines(path).First()+"\n"+original+"\n// first save\n");
+        Assert.False(service.EndManagedSourceEditing(owner,definition.Id));
+        Assert.False(Directory.Exists(Path.GetDirectoryName(path)));
+        Assert.False(Directory.Exists(Path.Combine(root,"editor-sources")));
+    }
+
     [Fact]public void QueryRenameHistoryIsPrivateToTheDraftAndClearsOnPublication(){
         var root=Root();
         var original=Designer.ApplyQuery(Designer.Empty("query-draft","QueryDraft"),new("ById","",DatabaseQueryKind.ScalarFunction,[],[new("id","int")],"int","return default;"));

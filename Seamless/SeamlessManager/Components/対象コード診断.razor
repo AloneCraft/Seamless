@@ -1,0 +1,33 @@
+@implements IAsyncDisposable
+@inject IJSRuntime スクリプト
+<div class="変更ソース表示" @ref="根">
+    @if(診断.Length>0){
+        <div class="コード診断吹き出し一覧" aria-label="@表示文言.取得("下書きのコードエラー")">
+            @foreach(var 項目 in 診断){
+                <button type="button" class="コード診断吹き出し" data-diagnostic-start="@(項目.Start-開始)" data-diagnostic-length="@項目.Length">
+                    <strong>@項目.Code · @変更ソース表示.行番号(ソース,項目.Start) 行目</strong>
+                    <span>@変更ソース表示.読みやすい診断(項目)</span>
+                </button>
+            }
+        </div>
+        <svg class="コード診断接続" aria-hidden="true"></svg>
+    }
+    @ChildContent
+</div>
+@code{
+    [Parameter]public DiagnosticInfo[] 診断{get;set;}=[];
+    [Parameter]public string ソース{get;set;}="";
+    [Parameter]public int 開始{get;set;}
+    [Parameter]public RenderFragment? ChildContent{get;set;}
+    private ElementReference 根;
+    private IJSObjectReference? モジュール,操作;
+    protected override async Task OnAfterRenderAsync(bool 初回){
+        if(this.診断.Length==0&&this.操作 is null){return;}
+        try{
+            this.モジュール??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+            this.操作??=await this.モジュール.InvokeAsync<IJSObjectReference>("コード診断を初期化",this.根);
+            await this.操作.InvokeVoidAsync("update");
+        }catch(JSDisconnectedException){}
+    }
+    public ValueTask DisposeAsync()=>スクリプト参照.解放Async(this.操作,this.モジュール);
+}

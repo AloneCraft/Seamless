@@ -1,7 +1,6 @@
 namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
-    private readonly Dictionary<string,公開DB表示状態> 公開DB一覧=new(StringComparer.Ordinal);
     private bool Gateway下書き対応か;
     private async Task 公開カタログ監視Async(CancellationToken cancellation){
         using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
@@ -16,7 +15,7 @@ public partial class 管理ワークスペース{
                     while(page.HasMore){page=await this.管理操作.DatabasesAsync(page.NextCursor,page.VersionToken,cancellation);databases.AddRange(page.Items);}
                     if(cancellation.IsCancellationRequested){return;}
                     var ids=databases.Select(db=>db.Id).ToHashSet(StringComparer.Ordinal);
-                    foreach(var old in this.DB一覧.Where(db=>!ids.Contains(db.Id)).ToArray()){this.公開DB一覧.Remove(old.Id);}
+                    foreach(var old in this.DB一覧.Where(db=>!ids.Contains(db.Id)).ToArray()){this.DB文書を外す(old);}
                     this.DB一覧=databases.ToArray();this.カタログ版=page.VersionToken;
                     this.次カーソル=page.NextCursor;this.次ページがあるか=false;
                     foreach(var db in this.DB一覧.Where(db=>this.公開DB一覧.ContainsKey(db.Id)).ToArray()){await this.公開DBを読むAsync(db,true);}
@@ -25,7 +24,7 @@ public partial class 管理ワークスペース{
                 }catch(Exception error)when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
                     retry=true;this.エラーか=true;this.案内=error.Message;
                     if(error is ManagementException{Code:"Authentication" or "Permission"}){
-                        this.認証有効か=false;this.公開DB一覧.Clear();this.DB一覧=[];
+                        this.認証有効か=false;foreach(var db in this.DB一覧){this.DB文書を外す(db);}this.DB一覧=[];
                     }
                 }
                 if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}

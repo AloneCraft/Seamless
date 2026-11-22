@@ -4,11 +4,11 @@
   "classifications": ["Database", "Seamless"],
   "identity": "Seamless.Application.CSharp",
   "name": "Seamlessプロジェクト",
-  "description": "Server、Schema、ServerSchema、ClientSchemaを含むSeamlessソリューション。",
+  "description": "DB定義、公開スキーマ、サーバー、クライアントを含むSeamlessソリューション。",
   "shortName": "seamless",
   "sourceName": "Seamless.Application",
   "preferNameDirectory": true,
   "tags": {"language": "C#", "type": "solution"},
   "primaryOutputs": [{"path": "Seamless.Application.slnx"}],
-  "sources": [{"exclude": ["**/bin/**", "**/obj/**", ".template.config/**", "**/*.user"]}]
+  "sources": [{"exclude": ["**/bin/**", "**/obj/**", "**/.seamless/**", "**/.vs/**", ".template.config/**", "**/*.user"]}]
 }

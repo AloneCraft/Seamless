@@ -14,9 +14,23 @@ namespace Seamless.Management.Server;
 /// ビルド単位の一時フォルダーに対象のソースだけを書き出し、検査・保管後に回収する。
 /// 設計：Document/refactoring-designs/20261115-Managerの設計と実装の照合.md の段階7。
 /// </summary>
-internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactStore artifacts){
+internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactStore artifacts,bool usesDefaultWorkRoot){
     internal const string PdbRoot="/_/seamless-draft";
     private readonly string workspaceRoot=BuildWorkspace.Recover(root);
+    internal string WorkDirectory=>Path.GetDirectoryName(this.workspaceRoot)!;
+    internal string WorkLocationLabel{
+        get{
+            if(usesDefaultWorkRoot){return "ビルド作業先：通常ディスク";}
+            if(OperatingSystem.IsWindows()){
+                try{
+                    if(ManagementPlacement.IsMemfs(new DriveInfo(Path.GetPathRoot(this.workspaceRoot)!))){
+                        return "ビルド作業先：MEMFS";
+                    }
+                }catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+            return "ビルド作業先：指定フォルダー";
+        }
+    }
     private static readonly string[] AnalyzerAssemblies=["Seamless.Database.Generator","Seamless.FLinq.Generator"];
     // 参照の根：DB の部品・Seamless.Linq と、取り込んだ DB が使う SQL Server の組み込み関数と bit の型(使わない DB の成果物には入らない)。
     private static readonly Assembly[] ReferenceRoots=[typeof(DatabaseContainer).Assembly,typeof(global::Seamless.Linq.Enumerable).Assembly,typeof(global::Seamless.Database.SqlServer.Types.Bit).Assembly];
@@ -259,15 +273,15 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
     }
 
     // 失敗したらビルドの出力を返す。成功なら null。
-    private static string? Run(BuildWorkspace workspace,string project,CancellationToken cancellationToken){
+    private static string? Run(BuildWorkspace workspace,string project,CancellationToken cancellationToken,string[]? solutionArguments=null){
         var executable=SourceProjectService.DotnetHost();
         using var process=new Process{StartInfo=new(executable){
-            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=AppContext.BaseDirectory,
+            UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=solutionArguments is null?AppContext.BaseDirectory:Path.GetDirectoryName(project)!,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
         }};
         // A mounted work directory can have unrelated MSBuild settings in its parent directories.
-        foreach(var argument in new[]{"build",project,"-nologo","-v:minimal","-m:1","-nodeReuse:false","-p:UseSharedCompilation=false",
-            "-p:Configuration=Release","-p:ImportDirectoryBuildProps=false","-p:ImportDirectoryBuildTargets=false"}){
+        foreach(var argument in new[]{"build",project,"-nologo","-v:minimal","-m:1","-nodeReuse:false","-p:UseSharedCompilation=false"}
+            .Concat(solutionArguments??["-p:Configuration=Release","-p:ImportDirectoryBuildProps=false","-p:ImportDirectoryBuildTargets=false"])){
             process.StartInfo.ArgumentList.Add(argument);
         }
         workspace.Launching();

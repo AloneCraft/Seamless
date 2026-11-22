@@ -33,7 +33,7 @@ public static class TemplateEntryPoint{
         server.Start();
         try{
             if(args.Contains("--self-test")){
-                if(!ReferenceEquals(published.Module.GetType().Assembly,typeof(ApplicationDatabase).Assembly)
+                if(published.Module.GetType().FullName!=typeof(ApplicationQueriesModule).FullName
                     ||exported.Manifest.Queries.Any(query=>query.SchemaFingerprint!=fingerprint)){
                     throw new InvalidOperationException("ビルド時のNativeメタデータと実行中のDBが一致しません。");
                 }

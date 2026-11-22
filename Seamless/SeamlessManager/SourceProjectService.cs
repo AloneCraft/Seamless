@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -47,7 +48,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             var directory=(item.Attributes&FileAttributes.Directory)!=0;
             if(directory){
                 if(item.Name is "bin" or "obj" or ".git" or ".vs" or ".seamless" or "node_modules"){continue;}
-            }else if(!item.Extension.Equals(".slnx",StringComparison.OrdinalIgnoreCase)&&!item.Extension.Equals(".csproj",StringComparison.OrdinalIgnoreCase)){continue;}
+            }else if(!IsSolution(item.FullName)&&!item.Extension.Equals(".csproj",StringComparison.OrdinalIgnoreCase)){continue;}
             entries.Add(new(item.Name,item.FullName,directory));
             if(entries.Count>4096){throw new ManagementException("Limit","表示対象が多すぎます。サーバー側のパスを直接指定してください。");}
         }
@@ -62,17 +63,25 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             return await Task.Run(()=>ReadLocation(path,cancellation.Token),cancellation.Token).ConfigureAwait(false);
         }finally{this.gate.Release();}
     }
+    internal static bool IsSolution(string path)=>Path.GetExtension(path).Equals(".slnx",StringComparison.OrdinalIgnoreCase)||Path.GetExtension(path).Equals(".sln",StringComparison.OrdinalIgnoreCase);
+    private static IEnumerable<string> ReadSolutionProjectPaths(string path){
+        if(Path.GetExtension(path).Equals(".slnx",StringComparison.OrdinalIgnoreCase)){
+            using var reader=XmlReader.Create(path,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=4*1024*1024});
+            var solution=XDocument.Load(reader);
+            if(solution.Root?.Name!="Solution"){throw new ManagementException("InvalidRequest","ソリューションの形式を確認してください。");}
+            return solution.Descendants("Project").Select(item=>(string?)item.Attribute("Path")).OfType<string>();
+        }
+        if(new FileInfo(path).Length>4*1024*1024){throw new ManagementException("Limit","ソリューションファイルが大きすぎます。");}
+        return File.ReadLines(path).Select(line=>Regex.Match(line,"^Project\\(\"[^\"]+\"\\)\\s*=\\s*\"[^\"]*\",\\s*\"([^\"]+)\"",RegexOptions.CultureInvariant|RegexOptions.NonBacktracking)).Where(match=>match.Success).Select(match=>match.Groups[1].Value);
+    }
     private static SourceProjectLocation ReadLocation(string path,CancellationToken cancellationToken){
             path=FullPath(path);
             if(File.Exists(path)&&Path.GetExtension(path).Equals(".csproj",StringComparison.OrdinalIgnoreCase)){return new(path,[path]);}
             var result=new List<string>();
-            if(File.Exists(path)&&Path.GetExtension(path).Equals(".slnx",StringComparison.OrdinalIgnoreCase)){
-                using var reader=XmlReader.Create(path,new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=4*1024*1024});
-                var solution=XDocument.Load(reader);
-                foreach(var item in solution.Descendants("Project")){
+            if(File.Exists(path)&&IsSolution(path)){
+                foreach(var relative in ReadSolutionProjectPaths(path)){
                     cancellationToken.ThrowIfCancellationRequested();
-                    var relative=(string?)item.Attribute("Path");
-                    if(relative is null||!relative.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase)){continue;}
+                    if(!relative.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase)){continue;}
                     var project=FullPath(Path.Combine(Path.GetDirectoryName(path)!,relative.Replace('\\',Path.DirectorySeparatorChar)));
                     if(!File.Exists(project)){throw new ManagementException("NotFound","プロジェクトがありません: "+project);}
                     result.Add(project);if(result.Count>512){throw new ManagementException("Limit","一度に開けるプロジェクトは512件までです。");}
@@ -89,7 +98,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
                         pending.Push(child);
                     }
                 }
-            }else{throw new ManagementException("InvalidRequest","サーバー側の.slnx・フォルダー・.csprojを指定してください。");}
+            }else{throw new ManagementException("InvalidRequest","サーバー側の.slnx・.sln・フォルダー・.csprojを指定してください。");}
             return new(path,result.Distinct(PathComparer).Order(PathComparer).ToArray());
     }
     public async Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default){
@@ -106,12 +115,15 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             var target=properties.GetProperty("TargetFramework").GetString()??"";
             if(frameworks.Length==0){frameworks=[target];}
             var id=ProjectId(path);
-            if(frameworks.Length>1&&request.TargetFramework.Length==0){return new(id,path,frameworks,"",[],null){Configuration=request.Configuration,Configurations=configurations};}
+            if(frameworks.Length>1&&request.TargetFramework.Length==0){return new(id,path,frameworks,"",[],null){Configuration=request.Configuration,Configurations=configurations,PreviewOnly=request.PreviewOnly};}
             if(!frameworks.Contains(target,StringComparer.Ordinal)||request.TargetFramework.Length>0&&target!=request.TargetFramework){throw new ManagementException("InvalidRequest","プロジェクトのターゲットが一致しません。");}
             if(target!="net10.0"){throw new ManagementException("Unsupported","現在のDBソース同期はnet10.0を対象にしています。");}
             var files=ReadFiles(path,evaluation);
             var source=new SourceSnapshot("project",files.Select(file=>new SourceFile(file.Path,File.ReadAllText(file.FullPath))).ToArray(),[],Defines:Defines(evaluation));
             SourceEditor.Validate(source);
+            if(request.PreviewOnly){
+                return new("preview-"+id,path,frameworks,target,Namespaces(source),source){Configuration=request.Configuration,Configurations=configurations,PreviewOnly=true};
+            }
             if(this.projects.Count>=16&&!this.projects.ContainsKey(id)){throw new ManagementException("Limit","同時に開けるソースプロジェクトは16件までです。");}
             var workspace=SourceWorkspace.ImportProject(new(path,files){Configuration=request.Configuration},source);
             var pending=workspace.PendingConflictSource();
@@ -122,6 +134,36 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             this.projects[id]=opened;
             return Document(id,opened,pending??current.Definition.Source) with{HasConflict=pending is not null};
         }finally{this.gate.Release();}
+    }
+    internal sealed record SolutionInput(SourceProjectOpenRequest Request,SourceProjectFile[] Files,SourceSnapshot Source,string[] Hashes,string ProjectHash);
+    internal static async Task<SolutionInput> ReadSolutionInputAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken){
+        var path=FullPath(request.Path);
+        if(!path.EndsWith(".csproj",StringComparison.OrdinalIgnoreCase)||request.TargetFramework!="net10.0"){
+            throw new ManagementException("InvalidRequest","DB定義のプロジェクトと net10.0 を選択してください。");
+        }
+        var projectHash=HashSourceFile(path)??throw new ManagementException("NotFound","定義プロジェクトがありません。");
+        var evaluation=await EvaluateAsync(path,request.TargetFramework,cancellationToken,request.Configuration).ConfigureAwait(false);
+        var files=ReadFiles(path,evaluation);
+        var sources=new List<SourceFile>(files.Length);
+        var hashes=new List<string>(files.Length);
+        foreach(var file in files){
+            cancellationToken.ThrowIfCancellationRequested();
+            SourceWorkspace.CheckLinks(file.FullPath);
+            var bytes=File.ReadAllBytes(file.FullPath);
+            using var reader=new StreamReader(new MemoryStream(bytes,false),Encoding.UTF8,true);
+            sources.Add(new(file.Path,reader.ReadToEnd()));
+            hashes.Add(Convert.ToHexString(SHA256.HashData(bytes)));
+        }
+        if(HashSourceFile(path)!=projectHash){throw new ManagementException("Conflict","評価中にプロジェクトが更新されました。");}
+        var source=new SourceSnapshot("project",sources.ToArray(),[],Defines:Defines(evaluation));
+        SourceEditor.Validate(source);
+        return new(request with{Path=path},files,source,hashes.ToArray(),projectHash);
+    }
+    internal static string? HashSourceFile(string path){
+        SourceWorkspace.CheckLinks(path);
+        if(!File.Exists(path)){return null;}
+        using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+        return Convert.ToHexString(SHA256.HashData(stream));
     }
     public async Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default){
         var baseline=request.Baseline.Freeze();var source=request.Source.Freeze();

@@ -5,6 +5,34 @@ using モデル=Seamless.Management.Components.文書状態;
 namespace Management.Tests;
 
 public sealed class 文書状態{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 保管版の競合を確認しても編集中の定義を保持できる(bool 編集中か){
+        var 基準=設計器.EmptyManagedDatabase("db","sample");
+        var 初期=new Draft(基準,"owner",1,0,DateTimeOffset.UtcNow);
+        var 状態=new モデル(new("db","sample","db",0,"",false),null,初期);
+        var 新しい保管=初期 with{Revision=2,Definition=設計器.AddSchema(基準,"Saved")};
+        var 編集=設計器.AddSchema(基準,"Editing");
+        if(編集中か){状態.定義=編集;}
+
+        Assert.True(状態.下書き版を照合(新しい保管));
+
+        if(編集中か){
+            Assert.Same(新しい保管,状態.競合した下書き);
+            Assert.Same(編集,状態.定義);
+            Assert.Equal(1,状態.下書き版);
+            状態.競合した下書きの版を採用(新しい保管);
+            Assert.Same(編集,状態.定義);
+            Assert.True(状態.未保管か);
+        }else{
+            Assert.Equal(新しい保管.Definition.Hash(),状態.定義.Hash());
+            Assert.False(状態.未保管か);
+        }
+        Assert.Null(状態.競合した下書き);
+        Assert.Equal(2,状態.下書き版);
+    }
+
     [Fact]public void DraftTablesBecomeReadableOnlyAfterPublication(){
         var published=設計器.Empty("db","sample");
         published=設計器.Apply(published,new("Existing","",[new("Id","int",true)],[]));

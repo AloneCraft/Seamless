@@ -4,6 +4,10 @@ public partial class プロジェクト作業領域{
     private bool 構成変更中か;
     private Task 構成変更時Async(ソース文書 文書,string 構成)=>this.実行Async(async()=>{
         if(構成==文書.情報.Configuration){return;}
+        if(文書.情報.PreviewOnly){
+            await this.プロジェクトを開くAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=構成});
+            return;
+        }
         this.構成変更中か=true;
         try{
             await this.同期Async(文書);

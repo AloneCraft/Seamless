@@ -143,7 +143,7 @@ public sealed class ManagerPresentation{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"presentation-"+Guid.NewGuid().ToString("N"));
         using var host=InProcessManagementHost.Create(root);
         await using var web=await ManagerWebHost.StartAsync(host);
-        async Task Verify(string? language,string expected,string workspace){
+        async Task Verify(string? language,string expected,string commandSearch){
             using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false});
             if(language is not null){client.DefaultRequestHeaders.AcceptLanguage.ParseAdd(language);}
             var launch=new Uri(web.Sessions.CreateLaunch().Url);
@@ -161,15 +161,15 @@ public sealed class ManagerPresentation{
             Assert.Equal(HttpStatusCode.OK,page.StatusCode);
             var html=WebUtility.HtmlDecode(await page.Content.ReadAsStringAsync());
             Assert.Contains("<html lang=\""+expected+"\"",html);
-            Assert.Contains(workspace,html);
+            Assert.Contains(commandSearch,html);
             Assert.Contains("<svg",html);
         }
-        await Task.WhenAll(Verify("ja-JP, en;q=0.8","ja","ワークスペース"),Verify("en-GB, ja;q=0.7","en","Workspace"));
-        await Verify("fr-FR, en-US;q=0.8, ja;q=0.4","en","Workspace");
-        await Verify("fr-FR, de-DE;q=0.9, es-ES;q=0.8, ja-JP;q=0.7","ja","ワークスペース");
-        await Verify("fr-FR, ja;q=0","en","Workspace");
-        await Verify("fr-FR","en","Workspace");
-        await Verify(null,"en","Workspace");
+        await Task.WhenAll(Verify("ja-JP, en;q=0.8","ja","コマンドを検索"),Verify("en-GB, ja;q=0.7","en","Search commands"));
+        await Verify("fr-FR, en-US;q=0.8, ja;q=0.4","en","Search commands");
+        await Verify("fr-FR, de-DE;q=0.9, es-ES;q=0.8, ja-JP;q=0.7","ja","コマンドを検索");
+        await Verify("fr-FR, ja;q=0","en","Search commands");
+        await Verify("fr-FR","en","Search commands");
+        await Verify(null,"en","Search commands");
     }
 
     private sealed class NoScript:IJSRuntime{

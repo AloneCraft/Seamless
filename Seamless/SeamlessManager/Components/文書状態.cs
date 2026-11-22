@@ -66,16 +66,14 @@ internal sealed class 文書状態{
     private string 公開ハッシュ;
     private string 保存済みハッシュ;
     private DatabaseDraftChange? 保存済みDB変更;
+    private QueryDraftRename[] 保存済み改名=[];
     public DatabaseDraftChange? DB変更{get;set;}
+    internal Draft? 競合した下書き{get;set;}
     public long 下書き版{get;private set;}
     public long 基準版{get;private set;}
+    public long 公開版{get;private set;}
     public string 選択ファイル{get;set;}
-    private ChangePreview? 確認内容;
-    public ChangePreview? プレビュー{
-        get=>this.確認内容;
-        set{this.確認内容=value;this.データ削除確認済みか=false;}
-    }
-    public bool データ削除確認済みか{get;set;}
+    public ChangePreview? プレビュー{get;set;}
     public ApplyRequest? 未確定操作{get;set;}
     private ImportedSourceBuild? 取込済み成果物;
     public SourceProjectBuild? 選択成果物{
@@ -105,7 +103,7 @@ internal sealed class 文書状態{
         this.DB=DB;
         this.定義=公開 is null?下書き!.Definition.Freeze():公開.Definition.Freeze() with{Migration=null};
         this.公開定義=公開 is null?null:this.定義;
-        this.基準版=公開?.Version??0;
+        this.基準版=公開?.Version??0;this.公開版=this.基準版;
         this.公開ハッシュ=公開 is null?"":this.定義.Hash();
         if(下書き is not null){
             this.下書き版=下書き.Revision;
@@ -117,6 +115,7 @@ internal sealed class 文書状態{
             if(公開?.Version==下書き.BaseVersion){this.問い合わせ改名=下書き.QueryRenames??[];}
         }
         this.保存済みDB変更=this.DB変更;
+        this.保存済み改名=下書き?.QueryRenames??[];
         this.保存済みハッシュ=公開 is null&&this.下書き版==0?"":this.定義.Hash();
         this.選択ファイル=this.定義.Source.Files[0].Path;
     }
@@ -125,7 +124,32 @@ internal sealed class 文書状態{
         this.下書き版=結果.Revision;
         this.保存済みハッシュ=結果.Definition.Hash();
         this.保存済みDB変更=結果.DatabaseChange;
+        this.保存済み改名=結果.QueryRenames??[];
+        this.競合した下書き=null;
         this.プレビュー=null;
+    }
+    internal bool 下書き版を照合(Draft 保存){
+        if(保存.BaseVersion!=this.基準版||保存.Revision==this.下書き版){return false;}
+        var hash=保存.Definition.Hash();
+        var renames=保存.QueryRenames??[];
+        var 編集中の改名=this.保管する問い合わせ改名??[];
+        if(hash==this.定義.Hash()&&保存.DatabaseChange==this.DB変更&&renames.SequenceEqual(編集中の改名)||
+            !this.未保管か&&編集中の改名.SequenceEqual(this.保存済み改名)){
+            this.管理ソースの下書きを反映(保存);
+        }else if(hash==this.保存済みハッシュ&&保存.DatabaseChange==this.保存済みDB変更&&renames.SequenceEqual(this.保存済み改名)){
+            this.下書き版=保存.Revision;
+            this.競合した下書き=null;
+        }else{
+            this.競合した下書き=保存;
+        }
+        return true;
+    }
+    internal void 競合した下書きの版を採用(Draft 保存){
+        this.下書き版=保存.Revision;
+        this.保存済みハッシュ=保存.Definition.Hash();
+        this.保存済みDB変更=保存.DatabaseChange;
+        this.保存済み改名=保存.QueryRenames??[];
+        this.競合した下書き=null;
     }
     internal void 管理ソースの下書きを反映(Draft 下書き){
         this.保管完了(this.定義,下書き);
@@ -139,15 +163,18 @@ internal sealed class 文書状態{
         this.プレビュー=結果;
         return true;
     }
-    public void 公開完了(long 版){
+    public void 公開完了(long 版,long? 適用下書き版=null){
+        this.下書き版=適用下書き版??this.下書き版;
         this.未確定操作=null;
-        this.基準版=版;
+        this.基準版=版;this.公開版=版;
         this.DB変更=null;this.保存済みDB変更=null;
         // 適用済みの移行設定を次の編集へ持ち越すと、既存の表を新規表として扱ってしまう。
         this.定義=this.定義 with{Migration=null};
         this.公開定義=this.定義;this.公開オブジェクト=null;this.公開スキーマ=null;this.問い合わせ改名=[];
         this.公開ハッシュ=this.定義.Hash();
         this.保存済みハッシュ=this.公開ハッシュ;
+        this.保存済み改名=[];
+        this.競合した下書き=null;
         this.プレビュー=null;
         this.取込済み成果物=null;
     }

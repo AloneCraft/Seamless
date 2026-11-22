@@ -1,14 +1,16 @@
+using Microsoft.JSInterop;
+
 namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     private readonly Dictionary<string,ツリー対象操作> ツリー操作一覧=new(StringComparer.Ordinal);
 
-    // 左ツリーのメニュー(ボタン・右クリック・Shift+F10)に出す操作。作成は子ノードの「＋…を追加」行で行うため、メニューには出さない。
+    // 左ツリーのメニュー(ボタン・右クリック・Shift+F10)に出す操作。作成は子ノードの末尾の新規行で行うため、メニューには出さない。
     // 見出し・DBは全ソース、分類・スキーマ・テーブル・ビュー・関数はその対象の生成コードを表示できる。
-    // コマンドパレット(Ctrl+K)は従来どおり全操作を検索できる。
+    // コマンドパレットの候補は、右クリックメニューとは別に絞り込む。
     private bool ツリーメニュー操作か(管理対象 対象,string ID){
         if(this.パレットか){return true;}
-        if(対象.種類=="DB"){return ID is "DB削除" or "全ソース";}
+        if(対象.種類=="DB"){return ID is "DB削除" or "全ソース" or "プロジェクト" or "プロジェクト保存";}
         if(対象.種類=="分類"){return ID=="全ソース";}
         if(対象.種類 is "表" or "問い合わせ"){return ID is "対象コピー" or "対象削除" or "生成コード";}
         if(対象.種類=="スキーマ"){return ID is "生成コード" or "スキーマ削除";}
@@ -40,27 +42,46 @@ public partial class 管理ワークスペース{
         return 文書;
     }
 
-    private Task<ツリー操作結果> 下書きを更新Async(文書状態 文書,Func<Definition,Definition> 変更){
+    private async Task<ツリー操作結果> 下書きを更新Async(文書状態 文書,Func<Definition,Definition> 変更,bool 名前を検査=false,(string Old,string New)? 改名=null){
         try{
-            文書.定義=変更(文書.定義);文書.プレビュー=null;
-        }catch(ManagementException 例外){return Task.FromResult(new ツリー操作結果(例外.Message));}
+            var 候補=変更(文書.定義);
+            if(名前を検査){
+                var 選択=await this.名前変更候補を確認Async(文書,候補,改名);
+                if(選択 is null){return new(){キャンセルか=true};}
+                候補=選択;
+            }
+            文書.定義=候補;文書.プレビュー=null;
+        }catch(ManagementException 例外){return new(例外.Message);}
         // 再描画は、操作したツリー部品からの未保存変更の通知で行う。
-        return Task.FromResult(ツリー操作結果.成功);
+        return ツリー操作結果.成功;
+    }
+
+    private async Task<Definition?> 名前変更候補を確認Async(文書状態 文書,Definition 候補,(string Old,string New)? 改名=null){
+        var 元=文書.定義;
+        var 結果=Server.NameChangeBindings.Analyze(元,候補,new Server.RuntimeCompiler().CompileSchemaForEditing,改名);
+        if(!結果.NeedsChoice){return 結果.Candidate;}
+        var モジュール=this.モジュール??throw new ManagementException("Busy","確認画面の準備が完了してから再度操作してください。");
+        var 選択=await モジュール.InvokeAsync<string>("名前参照確認",this.寿命.Token,this.根,結果.Short?.Preview,結果.Full?.Preview);
+        if(選択 is not ("short" or "full")){return null;}
+        if(!ReferenceEquals(元,文書.定義)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){
+            throw new ManagementException("Conflict","確認中に定義が変わりました。入力した名前のまま、もう一度確定してください。");
+        }
+        return (選択=="short"?結果.Short:結果.Full)?.Definition;
     }
 
     private async Task<ツリー操作結果> ツリー作成Async(string DBID,string 所属,string 分類,string 名前){
         if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return 拒否!;}
         ツリー操作結果 結果;
         if(分類=="Table"){
-            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.Apply(定義,new TableDesign(名前,所属,[new ColumnDesign("Id","int",true)],[])));
+            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.Apply(定義,new TableDesign(名前,所属,[new ColumnDesign("Id","int",true)],[])),名前を検査:true);
         }else if(分類=="Property"){
-            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.ApplyQuery(定義,new(名前,所属,DatabaseQueryKind.Property,[new("Value","int",false)],[],"int","return default;")));
+            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.ApplyQuery(定義,new(名前,所属,DatabaseQueryKind.Property,[new("Value","int",false)],[],"int","return default;")),名前を検査:true);
         }else if(分類=="View"){
-            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.CreateStarterView(定義,名前,所属,新規ビュー本体));
+            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.CreateStarterView(定義,名前,所属,新規ビュー本体,new Server.RuntimeCompiler().CompileSchemaForEditing),名前を検査:true);
         }else{
-            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.ApplyQuery(定義,new(名前,所属,DatabaseQueryKind.ScalarFunction,[new("Id","int",false)],[],"int","return default;")));
+            結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.ApplyQuery(定義,new(名前,所属,DatabaseQueryKind.ScalarFunction,[new("Id","int",false)],[],"int","return default;")),名前を検査:true);
         }
-        if(結果.案内 is null){
+        if(結果 is{案内:null,キャンセルか:false}){
             var 経路=所属.Length==0?名前:所属+"."+名前;
             var 項目=文書.オブジェクト.Single(対象=>対象.Id==経路);
             this.DBツリー状態(DBID).テーブルを開閉(項目.Id,true);
@@ -71,8 +92,8 @@ public partial class 管理ワークスペース{
 
     private async Task<ツリー操作結果> ツリースキーマ作成Async(string DBID,string 名前){
         if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return 拒否!;}
-        var 結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.AddSchema(定義,名前));
-        if(結果.案内 is null){
+        var 結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.AddSchema(定義,名前),名前を検査:true);
+        if(結果 is{案内:null,キャンセルか:false}){
             this.DBツリー状態(DBID).分類を開閉("",ツリー展開状態.スキーマ分類,true);
             this.ツリースキーマ選択時(DBID,名前);
         }
@@ -112,8 +133,8 @@ public partial class 管理ワークスペース{
                 定義=編集.Definition!;
             }
             return 定義;
-        });
-        if(結果.案内 is not null){return 結果;}
+        },名前を検査:true,改名:(項目.Id,項目.Schema.Length==0?名前:項目.Schema+"."+名前));
+        if(結果.案内 is not null||結果.キャンセルか){return 結果;}
         var 次=文書.オブジェクト.Single(対象=>対象.Schema==項目.Schema&&対象.Name==名前);
         if(項目.Kind!="Table"){文書.問い合わせ改名を記録(項目.Id,次.Id);}
         foreach(var 開いた文書 in this.対象文書一覧.Values.Where(対象=>対象.DBID==DBID&&対象.対象?.Id==項目.Id&&対象.対象.Kind==項目.Kind)){開いた文書.対象=次;}
@@ -143,7 +164,7 @@ public partial class 管理ワークスペース{
         var 名前=this.コピー名(文書.定義,項目);
         if(項目.Kind=="Table"){
             // 構造だけを複製する。行データは複製しない。
-            return this.下書きを更新Async(文書,定義=>{var 元=DatabaseDesigner.Read(定義,項目.Id);return DatabaseDesigner.Apply(定義,new TableDesign(名前,元.Schema,元.Columns.Select(列=>new ColumnDesign(列.Name,列.Type,列.PrimaryKey)).ToArray(),元.ForeignKeys));});
+            return this.下書きを更新Async(文書,定義=>DatabaseDesigner.CopyTable(定義,項目.Id,名前));
         }
         return this.下書きを更新Async(文書,定義=>DatabaseDesigner.ApplyQuery(定義,DatabaseDesigner.ReadQuery(定義,項目.Id) with{Name=名前,OriginalPath=null}));
     }

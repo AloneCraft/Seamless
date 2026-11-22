@@ -149,7 +149,7 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.True(selectedPreview.CanApply,string.Join("\n",selectedPreview.Diagnostics.Select(item=>item.Message)));
             Assert.Equal(result.BundleHash,selectedPreview.BundleHash);
             Assert.Equal(result.BundleHash,selectedPreview.Validation?.BundleHash);
-            var package=Path.Combine(root,"store","source-builds",result.BundleHash);
+            var package=Path.Combine(root,"store","Temp","source-builds",result.BundleHash);
             using var storedManifest=System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(package,"manifest.json")));
             var privateDependency=Assert.Single(storedManifest.RootElement.GetProperty("files").EnumerateArray(),file=>file.GetProperty("name").GetString()=="ExternalBuildHelper").GetProperty("file").GetString()!;
             foreach(var file in new[]{"module.dll","module.pdb",privateDependency,"manifest.json"}){
@@ -161,7 +161,7 @@ public sealed partial class SourceProjectBuildInspection{
                 }finally{await File.WriteAllBytesAsync(path,original);}
             }
             File.Delete(sentinel);
-            var storedBuild=new SourceBuildArtifactStore(Path.Combine(root,"store"),new object());
+            var storedBuild=new SourceBuildArtifactStore(Path.Combine(root,"store","Temp"),new object());
             Assert.ThrowsAny<OperationCanceledException>(()=>storedBuild.Read(result,cancellation.Token));
             Assert.Equal(0,budget.MemoryBytes);
             using(var captured=storedBuild.Read(result)){

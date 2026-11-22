@@ -4,4 +4,9 @@
     <ProjectReference Include="../ServerSchema/ServerSchema.csproj" />
     <ProjectReference Include="../ClientSchema/ClientSchema.csproj" />
   </ItemGroup>
+  <!--/-:msbuild-conditional:noEmit -->
+  <ItemGroup Condition="'$(OS)'=='Windows_NT' And '$(SeamlessRepositoryRoot)'!='' And '$(SeamlessManagerDirectory)'==''">
+    <ProjectReference Include="$(SeamlessRepositoryRoot)/Seamless/SeamlessManager/SeamlessManager.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+  <!--/+:msbuild-conditional:noEmit -->
 </Project>

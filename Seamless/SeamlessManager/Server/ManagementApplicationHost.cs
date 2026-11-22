@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 namespace Seamless.Management.Server;
 
 public sealed record ManagementHostOptions(string Root,ManagementExecutionMode Mode){
+    internal ManagerSolutionStartup? SolutionStartup{get;init;}
     public string? Certificate{get;init;}
     public string? CertificatePassword{get;init;}
     public ManagementServerSettings? Defaults{get;init;}
@@ -52,7 +53,7 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
                 // 組み込み型でも、DB の下書きと生成コードの表示は SDK のビルドを使う(11/12・11/15 の決定)。
                 DraftSdkBuilder? sourceBuilds=null;
                 await host.Embedded.InvokeAsync((service,_)=>{service.UseSdkBuilds=true;sourceBuilds=service.SdkBuilder;return true;},cancellation).ConfigureAwait(false);
-                host.Manager=await ManagerWebHost.StartAsync(host.Embedded,()=>sourceBuilds,host.RunningSettings.ManagerPort,sessionCapacity:1,cancellationToken:cancellation).ConfigureAwait(false);
+                host.Manager=await ManagerWebHost.StartAsync(host.Embedded,()=>sourceBuilds,host.RunningSettings.ManagerPort,sessionCapacity:1,cancellationToken:cancellation,solutionStartup:options.SolutionStartup).ConfigureAwait(false);
                 await host.Embedded.InvokeAsync((service,_)=>{
                     service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0,host.Manager.Origin.AbsoluteUri){Mode=ManagementExecutionMode.Embedded});return true;
                 },cancellation).ConfigureAwait(false);

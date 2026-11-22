@@ -5,8 +5,11 @@ public sealed record SourceDirectoryEntry(string Name,string Path,bool IsDirecto
 public sealed record SourceDirectory(string Path,string? Parent,SourceDirectoryEntry[] Entries);
 public sealed record SourceProjectOpenRequest(string Path,string TargetFramework=""){
     public string Configuration{get;init;}="Debug";
+    public bool PreviewOnly{get;init;}
 }
 public sealed record SourceProjectDocument(string Id,string ProjectPath,string[] TargetFrameworks,string TargetFramework,string[] Namespaces,SourceSnapshot? Source){
+    public bool PreviewOnly{get;init;}
+    public string? PendingPublication{get;init;}
     public string[] ReferenceTypes{get;init;}=[];
     public string? TypeCompletionDiagnostic{get;init;}
     public SourceProjectDatabase? Database{get;init;}
@@ -44,6 +47,8 @@ public interface IManagementSourceOperations{
     Task<SourceDirectory> BrowseSourceDirectoryAsync(string path,CancellationToken cancellationToken=default);
     Task<SourceProjectLocation> OpenSourceLocationAsync(string path,CancellationToken cancellationToken=default);
     Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default);
+    Task<Draft> ImportSolutionDraftAsync(SourceProjectOpenRequest request,string sourceHash,CancellationToken cancellationToken=default)=>
+        Task.FromException<Draft>(new ManagementException("Unsupported","ローカルManagerでソリューションから取り込んでください。"));
     Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default);
     Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default);
     Task<Draft> SaveSourceProjectDraftAsync(string id,CancellationToken cancellationToken=default)=>

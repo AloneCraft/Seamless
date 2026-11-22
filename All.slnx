@@ -29,6 +29,7 @@
     <Project Path="Template/Seamless.Application/Schema/Schema.csproj" />
     <Project Path="Template/Seamless.Application/ServerSchema/ServerSchema.csproj" />
     <Project Path="Template/Seamless.Application/ClientSchema/ClientSchema.csproj" />
+    <Project Path="Template/Seamless.Application/DatabaseDefinitions/DatabaseDefinitions.csproj" />
   </Folder>
   <Folder Name="/MultiProjectTemplate/">
     <File Path="MultiProjectTemplate/README.md" />

@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Schema/Schema.csproj" />
+    <ProjectReference Include="../DatabaseDefinitions/DatabaseDefinitions.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(SeamlessRepositoryRoot)'!=''">
     <ProjectReference Include="$(SeamlessRepositoryRoot)/Seamless/Database/Database.csproj" />

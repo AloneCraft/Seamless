@@ -3,6 +3,36 @@ using Seamless.Management;
 namespace Management.Tests;
 
 public sealed partial class SourceProjectConfigurations{
+    [Theory][InlineData(".sln")][InlineData(".slnx")]
+    public async Task SolutionPreviewReadsSelectedConfigurationWithoutCreatingSynchronizationState(string extension){
+        var project=CreateProject();
+        var directory=Path.GetDirectoryName(project)!;
+        var solution=Path.Combine(directory,"Config"+extension);
+        var text=extension==".slnx"?"<Solution><Project Path=\"Config.csproj\" /></Solution>":
+            """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Display, Name", "Config.csproj", "{A01E8ACF-462D-4169-9A25-B28A57F36455}"
+            EndProject
+            Global
+            EndGlobal
+            """;
+        await File.WriteAllTextAsync(solution,text);
+        using var service=new SourceProjectService();
+        var location=await service.OpenSourceLocationAsync(solution);
+        Assert.Equal(project,Assert.Single(location.Projects));
+        var request=new SourceProjectOpenRequest(project,"net10.0"){Configuration="Release",PreviewOnly=true};
+        var opened=await service.OpenSourceProjectAsync(request);
+        Assert.True(opened.PreviewOnly);
+        Assert.Equal(new[]{"ReleaseModel"},opened.Namespaces);
+        Assert.Equal(new[]{"Common.cs","Release.cs"},opened.Source!.Files.Select(file=>file.Path));
+        var sourcePath=Path.Combine(directory,"Release.cs");
+        var edited=(await File.ReadAllTextAsync(sourcePath)).Replace("Value=1","Value=2");
+        await File.WriteAllTextAsync(sourcePath,edited);
+        var reloaded=await service.OpenSourceProjectAsync(request);
+        Assert.Equal(edited,reloaded.Source!.Files.Single(file=>file.Path=="Release.cs").Text);
+        Assert.False(Directory.Exists(Path.Combine(directory,".seamless")));
+        Assert.Equal(edited,await File.ReadAllTextAsync(sourcePath));
+    }
     [Theory][InlineData("Debug","DebugModel","Debug.cs","DEBUG")][InlineData("Release","ReleaseModel","Release.cs","RELEASE")][InlineData("QA Test","QaModel","Qa.cs","QA_TEST")]
     public async Task SdkConfigurationControlsDefinesCompileFilesAndNamespaces(string configuration,string ns,string file,string symbol){
         var project=CreateProject();using var service=new SourceProjectService();

@@ -13,9 +13,30 @@ public partial class 管理ワークスペース{
         if(文書.未保管か){await this.下書き保管本体Async(文書);}
         await this.管理ソースの下書きを読むAsync(文書);
         var ファイル=await ((IManagedDatabaseSourceOperations)this.管理操作).OpenManagedDatabaseSourceAsync(文書.定義.Id,this.寿命.Token);
-        this.開いた管理ソース.Add(文書.DB.Id);
-        this.管理ソース監視??=this.管理ソース監視Async(this.寿命.Token);
+        this.管理ソース監視を開始(文書.DB.Id);
         this.案内="VS Codeで開きました · "+ファイル;
+    });
+
+    private void 管理ソース監視を開始(string ID){
+        this.開いた管理ソース.Add(ID);
+        this.管理ソース監視??=this.管理ソース監視Async(this.寿命.Token);
+    }
+
+    private Task 管理ソース編集を終了Async(文書状態 文書)=>this.処理Async(async()=>{
+        this.ツリーの入力を確認(文書);
+        await this.定義編集を同期Async(文書);
+        if(文書.未保管か){await this.下書き保管本体Async(文書);}
+        var 残ったか=await ((IManagedDatabaseSourceOperations)this.管理操作).EndManagedSourceEditingAsync(文書.定義.Id,this.寿命.Token);
+        this.開いた管理ソース.Remove(文書.DB.Id);
+        if(残ったか){
+            await this.管理ソースの下書きを読むAsync(文書);
+            this.案内=表示文言.取得("ソース編集を終了しました。未公開の変更は下書きに残っています。");
+        }else{
+            var version=await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token);
+            文書.管理ソースの下書きを反映(new(version.Definition with{Migration=null},version.Owner,0,version.Version,version.CreatedAt));
+            文書.公開完了(version.Version);
+            this.案内=表示文言.取得("ソース編集を終了しました。公開版と同じ下書きを片付けました。");
+        }
     });
 
     private async Task<bool> 管理ソースの下書きを読むAsync(文書状態 文書){

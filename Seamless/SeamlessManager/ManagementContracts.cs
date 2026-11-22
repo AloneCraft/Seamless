@@ -26,6 +26,8 @@ public sealed record Definition(string Id,string Database,DefinitionKind Kind,st
     public string Hash()=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this,ManagementJson.Options)));
 }
 public sealed record DefinitionVersion(Definition Definition,long Version,string Owner,DateTimeOffset CreatedAt,string ArtifactHash="",string StoragePath=""){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? AppliedDraftRevision{get;init;}
     // 現在の接続名を、成果物のハッシュ対象である世代ごとのDefinitionから分離する。
     public string Database{get;init;}=Definition.Database;
 }
@@ -59,6 +61,8 @@ public sealed record SaveDraftRequest(Definition Definition,long ExpectedRevisio
 public sealed record DraftKey(string Id,long Revision){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BundleHash{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SaveDraftRequest? Snapshot{get;init;}
 }
 public sealed record TableDraftKey(DraftKey Draft,string Table);
 public sealed record DiagnosticInfo(string Code,string Message,string? Path=null,int Start=0,int Length=0,string Severity="Error");
@@ -76,6 +80,8 @@ public sealed record ChangePreview(string Token,string Id,long DraftRevision,lon
 public sealed record ApplyRequest(string Id,long DraftRevision,string PreviewToken,Guid OperationId,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]bool ConfirmDataLoss=false){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BundleHash{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SaveDraftRequest? Snapshot{get;init;}
 }
 public sealed record TableChangePreview(ChangePreview Preview,TableSelection[] Tables);
 public sealed record ApplyTableRequest(ApplyRequest Apply,string Table);

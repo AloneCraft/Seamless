@@ -1,4 +1,52 @@
 <Project>
+  <!--/-:msbuild-conditional:noEmit -->
+  <Target Name="ResolveSeamlessManager" Condition="'$(OS)'=='Windows_NT' And '$(SeamlessNativeExport)'=='true' And '$(DesignTimeBuild)'!='true'">
+    <MSBuild Projects="$(SeamlessRepositoryRoot)/Seamless/SeamlessManager/SeamlessManager.csproj" Targets="GetTargetPath"
+             Condition="'$(SeamlessManagerDirectory)'=='' And '$(SeamlessRepositoryRoot)'!=''">
+      <Output TaskParameter="TargetOutputs" PropertyName="_SeamlessManagerAssembly" />
+    </MSBuild>
+    <PropertyGroup>
+      <_SeamlessManagerDirectory Condition="'$(SeamlessManagerDirectory)'!=''">$([MSBuild]::EnsureTrailingSlash('$(SeamlessManagerDirectory)'))</_SeamlessManagerDirectory>
+      <_SeamlessManagerDirectory Condition="'$(_SeamlessManagerAssembly)'!=''">$([MSBuild]::EnsureTrailingSlash($([System.IO.Path]::GetDirectoryName('$(_SeamlessManagerAssembly)'))))</_SeamlessManagerDirectory>
+      <_SeamlessSolutionRoot>$(MSBuildThisFileDirectory)</_SeamlessSolutionRoot>
+      <_SeamlessSolution>Seamless.Application.slnx</_SeamlessSolution>
+      <_SeamlessDefinitionProject>DatabaseDefinitions/DatabaseDefinitions.csproj</_SeamlessDefinitionProject>
+    </PropertyGroup>
+    <Error Condition="'$(_SeamlessManagerDirectory)'!='' And !Exists('$(_SeamlessManagerDirectory)SeamlessManager.exe')" Text="同じ構成の SeamlessManager.exe が見つかりません。" />
+    <ItemGroup Condition="'$(_SeamlessManagerDirectory)'!=''">
+      <_SeamlessManagerFile Include="$(_SeamlessManagerDirectory)**/*" Exclude="$(_SeamlessManagerDirectory)Manager.solution.json" />
+    </ItemGroup>
+  </Target>
+  <Target Name="StageSeamlessDevelopmentManager" AfterTargets="Build" DependsOnTargets="ResolveSeamlessManager"
+          Condition="'$(OS)'=='Windows_NT' And '$(SeamlessNativeExport)'=='true' And '$(DesignTimeBuild)'!='true'">
+    <Copy SourceFiles="@(_SeamlessManagerFile)" DestinationFiles="@(_SeamlessManagerFile->'$(TargetDir)manager/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <WriteLinesToFile File="$(TargetDir)manager/Manager.solution.json" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Condition="'$(_SeamlessManagerDirectory)'!=''"
+                      Lines='{ "solution": "$(_SeamlessSolutionRoot.Replace("\", "/"))$(_SeamlessSolution)", "managementRoot": "$(_SeamlessSolutionRoot.Replace("\", "/")).seamless/manager", "project": "$(_SeamlessDefinitionProject)", "configuration": "$(Configuration)", "targetFramework": "$(TargetFramework)" }' />
+  </Target>
+  <Target Name="StageSeamlessPublishedManager" AfterTargets="Publish" DependsOnTargets="ResolveSeamlessManager"
+          Condition="'$(OS)'=='Windows_NT' And '$(SeamlessNativeExport)'=='true' And '$(DesignTimeBuild)'!='true'">
+    <PropertyGroup>
+      <_SeamlessPublishedManager>$([MSBuild]::EnsureTrailingSlash('$(PublishDir)'))manager/</_SeamlessPublishedManager>
+      <_SeamlessPublishedSource>$(_SeamlessPublishedManager)solution</_SeamlessPublishedSource>
+      <_SeamlessSnapshotId>$([System.Guid]::NewGuid())</_SeamlessSnapshotId>
+      <_SeamlessSnapshot>$(_SeamlessPublishedManager)solution-$(_SeamlessSnapshotId)</_SeamlessSnapshot>
+    </PropertyGroup>
+    <MSBuild Projects="$(SeamlessRepositoryRoot)/Seamless/SeamlessManager/SeamlessManager.csproj" Targets="Publish"
+             Properties="PublishDir=$([System.IO.Path]::GetFullPath('$(_SeamlessPublishedManager)', '$(MSBuildProjectDirectory)'))"
+             Condition="'$(_SeamlessManagerAssembly)'!=''" />
+    <Copy SourceFiles="@(_SeamlessManagerFile)" DestinationFiles="@(_SeamlessManagerFile->'$(_SeamlessPublishedManager)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true"
+          Condition="'$(SeamlessManagerDirectory)'!=''" />
+    <ItemGroup Condition="'$(_SeamlessManagerDirectory)'!='' And !Exists('$(_SeamlessPublishedSource)')">
+      <_SeamlessSolutionFile Include="$(_SeamlessSolutionRoot)**/*.cs;$(_SeamlessSolutionRoot)**/*.csproj;$(_SeamlessSolutionRoot)**/*.props;$(_SeamlessSolutionRoot)**/*.targets;$(_SeamlessSolutionRoot)$(_SeamlessSolution);$(_SeamlessSolutionRoot)global.json"
+          Exclude="$(_SeamlessSolutionRoot)**/bin/**;$(_SeamlessSolutionRoot)**/obj/**;$(_SeamlessSolutionRoot)**/.seamless/**;$(_SeamlessSolutionRoot)**/.git/**;$(_SeamlessSolutionRoot)**/.vs/**;$([System.IO.Path]::GetFullPath('$(_SeamlessPublishedManager)', '$(MSBuildProjectDirectory)'))**" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_SeamlessSolutionFile)" DestinationFiles="@(_SeamlessSolutionFile->'$(_SeamlessSnapshot)/%(RecursiveDir)%(Filename)%(Extension)')" />
+    <Exec Condition="'@(_SeamlessSolutionFile)'!=''" Command='&quot;$(_SeamlessPublishedManager)SeamlessManager.exe&quot; --stage-template-solution &quot;$(_SeamlessSnapshot)&quot; &quot;$(_SeamlessPublishedSource)&quot;' />
+    <WriteLinesToFile File="$(_SeamlessPublishedManager)Manager.solution.json" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Condition="'$(_SeamlessManagerDirectory)'!=''"
+                      Lines='{ "solution": "solution/$(_SeamlessSolution)", "managementRoot": ".seamless/manager", "project": "$(_SeamlessDefinitionProject)", "configuration": "$(Configuration)", "targetFramework": "$(TargetFramework)" }' />
+  </Target>
   <Target Name="ExportSeamlessNativeMetadata" AfterTargets="Build"
           Condition="'$(SeamlessNativeExport)'=='true' And '$(DesignTimeBuild)'!='true' And '$(IsCrossTargetingBuild)'!='true'">
     <PropertyGroup>
@@ -11,4 +59,5 @@
     <Error Condition="!Exists('$(SeamlessNativeDotNetHost)')" Text="The .NET host for Native metadata export is missing." />
     <Exec Command="&quot;$(SeamlessNativeDotNetHost)&quot; &quot;$(TargetPath)&quot; --export-native &quot;$(SeamlessNativeExportDirectory)&quot;" />
   </Target>
+  <!--/+:msbuild-conditional:noEmit -->
 </Project>

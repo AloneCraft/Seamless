@@ -33,13 +33,13 @@ public sealed class ManagerWebHost:IAsyncDisposable{
         return await StartCoreAsync(sessions,IPAddress.Loopback,0,null,null,
             provider=>new BrowserManagementOperations(sessions,client,SessionId(provider)),null,cancellation);
     }
-    internal static async Task<ManagerWebHost> StartAsync(IManagementOperations operations,Func<DraftSdkBuilder?>? sourceBuilds,int port=0,int sessionCapacity=16,CancellationToken cancellationToken=default){
+    internal static async Task<ManagerWebHost> StartAsync(IManagementOperations operations,Func<DraftSdkBuilder?>? sourceBuilds,int port=0,int sessionCapacity=16,CancellationToken cancellationToken=default,ManagerSolutionStartup? solutionStartup=null){
         ArgumentNullException.ThrowIfNull(operations);
         if(port is <0 or >65535){throw new ArgumentOutOfRangeException(nameof(port));}
         var info=await operations.InfoAsync(cancellationToken).ConfigureAwait(false);
         if(!info.Capabilities.Contains("OwnerSourceProjectsV1",StringComparer.Ordinal)){throw new ManagementException("Permission","OS所有者のホストからローカルManagerを起動してください。");}
         var sessions=new LocalBrowserSessions(info.InstanceId,capacity:sessionCapacity);
-        return await StartCoreAsync(sessions,IPAddress.Loopback,port,null,null,provider=>new BrowserManagementOperations(sessions,operations,SessionId(provider)),sourceBuilds,cancellationToken).ConfigureAwait(false);
+        return await StartCoreAsync(sessions,IPAddress.Loopback,port,null,null,provider=>new BrowserManagementOperations(sessions,operations,SessionId(provider)),sourceBuilds,cancellationToken,solutionStartup).ConfigureAwait(false);
     }
     public static async Task<ManagerWebHost> StartExternalAsync(ManagementService service,ConcurrentManagementOperations execution,X509Certificate2 certificate,IPAddress address,int port,Uri? publicOrigin=null,int sessionCapacity=64,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(service);ArgumentNullException.ThrowIfNull(execution);ArgumentNullException.ThrowIfNull(certificate);ArgumentNullException.ThrowIfNull(address);
@@ -57,7 +57,7 @@ public sealed class ManagerWebHost:IAsyncDisposable{
         var state=await provider.GetRequiredService<AuthenticationStateProvider>().GetAuthenticationStateAsync();
         return state.User.FindFirst("browserSession")?.Value;
     };
-    private static async Task<ManagerWebHost> StartCoreAsync(IManagerBrowserSessions sessions,IPAddress address,int port,X509Certificate2? certificate,Uri? publicOrigin,Func<IServiceProvider,IManagementOperations> resolveOperations,Func<DraftSdkBuilder?>? sourceBuilds,CancellationToken cancellationToken){
+    private static async Task<ManagerWebHost> StartCoreAsync(IManagerBrowserSessions sessions,IPAddress address,int port,X509Certificate2? certificate,Uri? publicOrigin,Func<IServiceProvider,IManagementOperations> resolveOperations,Func<DraftSdkBuilder?>? sourceBuilds,CancellationToken cancellationToken,ManagerSolutionStartup? solutionStartup=null){
         WebApplication? application=null;
         try{
             var assembly=typeof(ManagerWebHost).Assembly;
@@ -67,6 +67,8 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             builder.WebHost.UseStaticWebAssets();
             builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics",LogLevel.Warning);
             builder.Services.AddSingleton(sessions);
+            builder.Services.AddSingleton(solutionStartup??new ManagerSolutionStartup());
+            builder.Services.AddSingleton<Func<DraftSdkBuilder?>>(sourceBuilds??(()=>null));
             builder.Services.AddCascadingAuthenticationState();
             builder.Services.AddScoped<IManagementOperations>(resolveOperations);
             builder.Services.AddSingleton<global::Seamless.Management.Components.I生成ソース取得>(new 生成ソース取得サービス(sourceBuilds));

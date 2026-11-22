@@ -9,41 +9,102 @@ namespace Management.Tests;
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class DraftSdkBuilds{
     [Fact]
-    public void ConfiguredWorkRootKeepsEachManagementAreaAndItsRecoverySeparate(){
-        const string setting="SEAMLESS_BUILD_WORK_ROOT";
+    public void LinkedTempKeepsBuildFilesOutsidePersistentData(){
         var basePath=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"work-location-"+Guid.NewGuid().ToString("N"));
         var work=Directory.CreateDirectory(Path.Combine(basePath,"build")).FullName;
-        var data=Path.GetFullPath(Path.Combine(basePath,"data"));
-        var previous=Environment.GetEnvironmentVariable(setting);
-        try{
-            Environment.SetEnvironmentVariable(setting,Path.Combine(work,"missing"));
-            Assert.Equal("Unavailable",Assert.Throws<ManagementException>(()=>ManagementStore.Initialize(data,"admin","TestPassword-123")).Code);
-            Assert.False(Directory.Exists(data));
-            Environment.SetEnvironmentVariable(setting,work);
-            string configured;
-            using(var store=ManagementStore.Initialize(data,"admin","TestPassword-123")){
-                configured=store.BuildWorkRoot;
-                Assert.Equal(work,Path.GetDirectoryName(configured));
-                Assert.Equal(Path.Combine(configured,"sdk-drafts"),store.SdkBuildWorkRoot);
-                Assert.Equal(data,store.Root);
-            }
-            using var other=ManagementStore.Initialize(Path.Combine(basePath,"other"),"admin","TestPassword-123");
-            Assert.NotEqual(configured,other.BuildWorkRoot);
-            var otherPackage=Directory.CreateDirectory(Path.Combine(other.BuildWorkRoot,"source-builds","in-use")).FullName;
-            var stale=Directory.CreateDirectory(Path.Combine(configured,"source-builds","interrupted")).FullName;
-            var legacy=Directory.CreateDirectory(Path.Combine(data,"source-builds","old")).FullName;
-            using var reopened=new ManagementStore(data);
-            Assert.Equal(configured,reopened.BuildWorkRoot);
+        var data=Directory.CreateDirectory(Path.Combine(basePath,"data")).FullName;
+        var entry=Path.Combine(data,"Temp");
+        Directory.CreateDirectory(entry);
+        var diskFile=Path.Combine(entry,"keep.txt");
+        File.WriteAllText(diskFile,"disk");
+        ManagementPlacement.CreateDirectoryLink(entry+".link",work);
+        var shortcutWork=Directory.CreateDirectory(Path.Combine(basePath,"shortcut-build")).FullName;
+        if(OperatingSystem.IsWindows()){ManagementPlacement.CreateShortcut(entry+".lnk",shortcutWork);}
+        using(var store=ManagementStore.Initialize(data,"admin","TestPassword-123")){
+            Assert.Equal(work,store.BuildWorkRoot);
+            Assert.Equal(Path.Combine(work,"sdk-drafts"),store.SdkBuildWorkRoot);
+            Assert.Equal(data,store.Root);
+            Assert.False(store.UsesDefaultBuildWorkRoot);
+        }
+        var stale=Directory.CreateDirectory(Path.Combine(work,"source-builds","interrupted")).FullName;
+        var legacy=Directory.CreateDirectory(Path.Combine(data,"source-builds","old")).FullName;
+        var backup=Path.Combine(basePath,"backup");
+        Program.CopyLocked(data,backup);
+        Assert.False(Path.Exists(Path.Combine(backup,"Temp")));
+        Assert.False(Path.Exists(Path.Combine(backup,"Temp.lnk")));
+        Assert.False(Path.Exists(Path.Combine(backup,"Temp.link")));
+        using(var reopened=new ManagementStore(data)){
+            Assert.Equal(work,reopened.BuildWorkRoot);
             Assert.False(Directory.Exists(stale));
             Assert.False(Directory.Exists(legacy));
-            Assert.True(Directory.Exists(otherPackage));
-        }finally{Environment.SetEnvironmentVariable(setting,previous);}
+        }
+        Assert.Equal("disk",File.ReadAllText(diskFile));
+        Directory.Move(work,work+"-offline");
+        Assert.Equal("Unavailable",Assert.Throws<ManagementException>(()=>new ManagementStore(data)).Code);
+        // Restore the target before removing the link on platforms that require a live junction.
+        Directory.Move(work+"-offline",work);
+        Directory.Delete(entry+".link");
+        if(OperatingSystem.IsWindows()){
+            using(var reopened=new ManagementStore(data)){Assert.Equal(shortcutWork,reopened.BuildWorkRoot);}
+            Directory.Move(shortcutWork,shortcutWork+"-offline");
+            Assert.Equal("Unavailable",Assert.Throws<ManagementException>(()=>new ManagementStore(data)).Code);
+            File.Delete(entry+".lnk");
+        }
+        using var local=new ManagementStore(data);
+        Assert.Equal(entry,local.BuildWorkRoot);
+        Assert.True(local.UsesDefaultBuildWorkRoot);
+        Assert.Equal("disk",File.ReadAllText(diskFile));
+    }
+
+    [Fact]
+    public void SnapshotValidationDoesNotSaveAndApplyRequiresTheSameInputAndBase(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"snapshot-"+Guid.NewGuid().ToString("N"));
+        var user=LocalOwnerIdentity.Capture().Account();
+        var id="db-"+Guid.NewGuid().ToString("N");
+        var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase(id,"SnapshotDb");
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
+        var request=new SaveDraftRequest(definition,0,0){DatabaseChange=new(null)};
+        var file=Assert.Single(definition.Source.Files);
+        var invalid=definition with{Source=definition.Source with{Files=[file with{Text=file.Text.TrimEnd()[..^1]}]}};
+        var errors=service.Preview(user,new(id,0){Snapshot=request with{Definition=invalid}});
+        Assert.False(errors.CanApply);
+        Assert.Contains(errors.Diagnostics,item=>item.Code=="CS1513"&&item.Path==file.Path);
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
+        Assert.Null(service.FindDraft(user,id));
+
+        var checkedDraft=service.Preview(user,new(id,0){Snapshot=request});
+        Assert.True(checkedDraft.CanApply,string.Join("\n",checkedDraft.Diagnostics.Select(item=>item.Message)));
+        Assert.NotNull(checkedDraft.BundleHash);
+        Assert.Null(service.FindDraft(user,id));
+        Assert.False(Directory.Exists(Path.Combine(root,"generations","SnapshotDb")));
+        var apply=new ApplyRequest(id,checkedDraft.DraftRevision,checkedDraft.Token,Guid.NewGuid()){
+            BundleHash=checkedDraft.BundleHash,Snapshot=request
+        };
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.Apply(user,apply with{Snapshot=request with{Definition=invalid}})).Code);
+        Assert.Null(service.FindDraft(user,id));
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.Apply(user,apply with{BundleHash=null})).Code);
+        var first=service.Apply(user,apply);
+        Assert.True(first.State==OperationState.Succeeded,first.Error);
+        Assert.Equal(first,service.Apply(user,apply));
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
+
+        var published=service.GetDefinition(user,id);
+        var next=Seamless.Management.DatabaseDesigner.AddSchema(published.Definition,"Next");
+        var nextRequest=new SaveDraftRequest(next,checkedDraft.DraftRevision,1){ClearDatabaseChange=true};
+        var review=service.Preview(user,new(id,nextRequest.ExpectedRevision){Snapshot=nextRequest});
+        Assert.True(review.CanApply,string.Join("\n",review.Diagnostics.Select(item=>item.Message)));
+        var competing=service.SaveDraft(user,nextRequest with{Definition=Seamless.Management.DatabaseDesigner.AddSchema(published.Definition,"Competing")});
+        var stale=new ApplyRequest(id,review.DraftRevision,review.Token,Guid.NewGuid()){BundleHash=review.BundleHash,Snapshot=nextRequest};
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.Apply(user,stale)).Code);
+        Assert.Equal(1,service.GetDefinition(user,id).Version);
+        Assert.Equal(competing.Definition.Source.Hash(),service.GetDraft(user,id).Definition.Source.Hash());
     }
 
     [Fact]
     public async Task ConfirmationArtifactsAreReclaimedAndTheDraftCanBeConfirmedAfterRestart(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"confirmation-"+Guid.NewGuid().ToString("N"));
-        var artifacts=Path.Combine(root,"source-builds");
+        var artifacts=Path.Combine(root,"Temp","source-builds");
         var user=LocalOwnerIdentity.Capture().Account();
         var id="db-"+Guid.NewGuid().ToString("N");
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase(id,"ReviewDb");
@@ -104,18 +165,18 @@ public sealed class DraftSdkBuilds{
         definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Rows","",[new("Id","int",true),new("Value","int",false)],[]));
         // 旧版はソースだけで決めた場所にある DLL を、ホストが更新されても再利用する。
         var sourceHash=definition.Source.Hash();
-        var previousBin=Path.Combine(root,"sdk-drafts",sourceHash[..32],"bin");
+        var previousBin=Path.Combine(root,"Temp","sdk-drafts",sourceHash[..32],"bin");
         Directory.CreateDirectory(previousBin);
         var previousModule=Path.Combine(previousBin,"Seamless.Managed_"+sourceHash[..24]+".dll");
         File.WriteAllBytes(previousModule,[1,2,3]);
         var saved=service.SaveDraft(user,new(definition,0,0){DatabaseChange=new(null)});
-        Assert.DoesNotContain(Directory.EnumerateDirectories(Path.Combine(root,"sdk-drafts")),path=>Path.GetFileName(path).StartsWith("build-",StringComparison.Ordinal));
+        Assert.DoesNotContain(Directory.EnumerateDirectories(Path.Combine(root,"Temp","sdk-drafts")),path=>Path.GetFileName(path).StartsWith("build-",StringComparison.Ordinal));
         var confirmation=service.Preview(user,new(definition.Id,saved.Revision));
         Assert.True(confirmation.CanApply,string.Join("\n",confirmation.Diagnostics.Select(item=>item.Message)));
         Assert.NotNull(confirmation.BundleHash);
-        Assert.True(Directory.Exists(Path.Combine(root,"source-builds",confirmation.BundleHash)));
+        Assert.True(Directory.Exists(Path.Combine(root,"Temp","source-builds",confirmation.BundleHash)));
         Assert.Contains(confirmation.GeneratedSources,file=>file.Kind=="Database"&&file.Text.Contains("Rows",StringComparison.Ordinal));
-        Assert.DoesNotContain(Directory.EnumerateDirectories(Path.Combine(root,"sdk-drafts")),path=>Path.GetFileName(path).StartsWith("build-",StringComparison.Ordinal));
+        Assert.DoesNotContain(Directory.EnumerateDirectories(Path.Combine(root,"Temp","sdk-drafts")),path=>Path.GetFileName(path).StartsWith("build-",StringComparison.Ordinal));
         var applied=service.Apply(user,new(definition.Id,saved.Revision,confirmation.Token,Guid.NewGuid()){BundleHash=confirmation.BundleHash});
         Assert.True(applied.State==OperationState.Succeeded,applied.Error);
         Assert.Equal(new byte[]{1,2,3},File.ReadAllBytes(previousModule));
@@ -131,9 +192,9 @@ public sealed class DraftSdkBuilds{
             Assert.Contains(pe.ReadDebugDirectory(),entry=>entry.Type==System.Reflection.PortableExecutable.DebugDirectoryEntryType.EmbeddedPortablePdb);
         }
         Assert.Equal(64,published.ArtifactHash.Length);
-        Assert.False(Directory.Exists(Path.Combine(root,"source-builds")));
-        Assert.True(Directory.Exists(Path.Combine(root,"sdk-drafts")));
-        Assert.Equal(new[]{sourceHash[..32]},Directory.EnumerateDirectories(Path.Combine(root,"sdk-drafts")).Select(Path.GetFileName).ToArray());
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
+        Assert.True(Directory.Exists(Path.Combine(root,"Temp","sdk-drafts")));
+        Assert.Equal(new[]{sourceHash[..32]},Directory.EnumerateDirectories(Path.Combine(root,"Temp","sdk-drafts")).Select(Path.GetFileName).ToArray());
         // 生成コードの表示は、同じソースの SDK のビルドが書き出した生成ファイルを読む(ビルドを使い回す)。
         var generated=service.SdkBuilder!.GenerateSources(definition.Source);
         Assert.Contains(generated,file=>file.Kind=="User");
@@ -159,7 +220,7 @@ public sealed class DraftSdkBuilds{
 
     [Fact]
     public async Task ManagedSourceSaveStaysDraftAndCannotReferenceAnotherDatabase(){
-        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"managed-source-"+Guid.NewGuid().ToString("N"));
+        var root=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"managed-source-"+Guid.NewGuid().ToString("N")));
         var user=LocalOwnerIdentity.Capture().Account();
         var firstId="db-"+Guid.NewGuid().ToString("N");
         var secondId="db-"+Guid.NewGuid().ToString("N");
@@ -167,8 +228,10 @@ public sealed class DraftSdkBuilds{
         using(var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true}){
             Publish(firstId,"db1");Publish(secondId,"db2");
             var first=service.GetDefinition(user,firstId);
+            Assert.False(Directory.Exists(Path.Combine(root,"drafts","db1")));
             var path=service.ManagedSourcePath(user,firstId);
-            Assert.Equal("db1.cs",Path.GetFileName(path));
+            Assert.Equal(Path.Combine(root,"drafts","db1","db1.cs"),path);
+            Assert.True(service.IsManagedSourceEditing(user,firstId));
             Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!,"*.cs"));
             Assert.Equal("db2.cs",Path.GetFileName(service.ManagedSourcePath(user,secondId)));
             var previous=service.GetDraft(user,firstId);
@@ -176,12 +239,15 @@ public sealed class DraftSdkBuilds{
             Assert.Equal(first.Definition.Hash(),service.GetDefinition(user,firstId).Definition.Hash());
             var saved=service.GetDraft(user,firstId);
             Assert.Equal(previous.Revision+1,saved.Revision);
+            Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts","db1")));
             Assert.Equal(first.Version,saved.BaseVersion);
             Assert.Contains("global::db2.Database",Assert.Single(saved.Definition.Source.Files).Text);
             var rejected=service.Preview(user,new(firstId,saved.Revision));
             Assert.False(rejected.CanApply);
             Assert.Contains(rejected.Diagnostics,item=>item.Code=="CS0400"&&item.Path=="db1.cs");
             Assert.Equal(1,service.GetDefinition(user,firstId).Version);
+            Assert.True(service.EndManagedSourceEditing(user,firstId));
+            Assert.False(service.IsManagedSourceEditing(user,firstId));
 
             void Publish(string id,string name){
                 var definition=Seamless.Management.DatabaseDesigner.Apply(Seamless.Management.DatabaseDesigner.EmptyManagedDatabase(id,name),new("Rows","",[new("Id","int",true)],[]));
@@ -192,9 +258,13 @@ public sealed class DraftSdkBuilds{
                 Assert.True(result.State==OperationState.Succeeded,result.Error);
             }
         }
+        Directory.Move(Path.Combine(root,"generations","db1"),Path.Combine(root,"generations","RenamedDb"));
         using var reopenedStore=new ManagementStore(root);
         using var reopened=new Seamless.Management.Server.ManagementService(reopenedStore);
-        Assert.Empty((await reopened.ReadRowsAsync(user,new("db1","Rows"))).Rows);
+        Assert.Empty((await reopened.ReadRowsAsync(user,new("RenamedDb","Rows"))).Rows);
+        Assert.Equal(Path.Combine(root,"drafts","RenamedDb","RenamedDb.cs"),reopened.ManagedSourcePath(user,firstId));
+        Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts","RenamedDb")));
+        Assert.False(Directory.Exists(Path.Combine(root,"drafts","db1")));
         Assert.Empty((await reopened.ReadRowsAsync(user,new("db2","Rows"))).Rows);
         Assert.Contains("global::db2.Database",reopened.GetDraft(user,firstId).Definition.Source.Files[0].Text);
     }
@@ -215,8 +285,8 @@ public sealed class DraftSdkBuilds{
         var sum=Query("sum","return context.GetDatabase<Db>().Rows.Sum(row=>row.Value);");
         NativeWorkflow.Publish(service,user,sum);
         var published=service.GetDefinition(user,"sum");
-        Assert.False(Directory.Exists(Path.Combine(root,"source-builds")));
-        Assert.False(Directory.Exists(Path.Combine(root,"sdk-drafts")));
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","sdk-drafts")));
         var publishedQuery=Path.Combine(root,published.StoragePath);
         // 共有依存は版とハッシュを記録し、利用者の成果物へ重複保存しない。
         var bundled=Directory.EnumerateFiles(publishedQuery,"*",SearchOption.AllDirectories).ToArray();

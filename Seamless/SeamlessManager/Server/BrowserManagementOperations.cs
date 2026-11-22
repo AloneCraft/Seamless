@@ -8,6 +8,10 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
         this.operations is IManagedDatabaseSourceOperations{CanOpenManagedDatabaseSource:true};
     Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).OpenManagedDatabaseSourceAsync(id,cancellationToken));
+    Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).IsManagedSourceEditingAsync(id,cancellationToken));
+    Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).EndManagedSourceEditingAsync(id,cancellationToken));
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.SchemasAsync(request,cancellationToken));
     public Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetObjectDetailsAsync(request,cancellationToken));
     public Task<QueryTracePage> QueryTraceAsync(QueryTraceQuery query,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.QueryTraceAsync(query,cancellationToken));
@@ -62,6 +66,7 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task DropValidationAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.DropValidationAsync(id,cancellationToken));
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.PreviewAsync(key,cancellationToken));
     public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.CancelConfirmationAsync(key,cancellationToken));
+    public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.DiscardUnpublishedDatabaseAsync(key,cancellationToken));
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ApplyAsync(request,cancellationToken));
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetOperationAsync(id,cancellationToken));
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.FunctionsAsync(request,cancellationToken));
@@ -90,6 +95,8 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<SourceProjectConflictResult> ResolveSourceConflictAsync(SourceProjectConflictResolution request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.Sources.ResolveSourceConflictAsync(request,cancellationToken));
     public Task<SourceProjectLocation> OpenSourceLocationAsync(string path,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.Sources.OpenSourceLocationAsync(path,cancellationToken));
     public Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.Sources.OpenSourceProjectAsync(request,cancellationToken));
+    public Task<Draft> ImportSolutionDraftAsync(SourceProjectOpenRequest request,string sourceHash,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.Sources.ImportSolutionDraftAsync(request,sourceHash,cancellationToken));
     public Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default){
         var frozen=request with{Baseline=request.Baseline.Freeze(),Source=request.Source.Freeze()};
         return this.InvokeAsync(()=>this.Sources.SynchronizeSourceProjectAsync(frozen,cancellationToken));

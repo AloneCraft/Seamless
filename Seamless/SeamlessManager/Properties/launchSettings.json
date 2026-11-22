@@ -2,7 +2,7 @@
   "profiles": {
     "SeamlessDB + Manager (Standalone)": {
       "commandName": "Project",
-      "commandLineArgs": "ide-standalone --root Work/IdeLaunch/standalone"
+      "commandLineArgs": "ide-standalone --root Work/IdeLaunch/standalone --build-work-memfs R:"
     }
   }
 }

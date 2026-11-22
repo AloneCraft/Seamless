@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,10 +16,12 @@ public sealed class 対象文書ビュー{
     [InlineData("Table","ja-JP")]
     [InlineData("View","ja-JP")]
     [InlineData("ScalarFunction","ja-JP")]
+    [InlineData("TableFunction","ja-JP")]
+    [InlineData("RegisteredFunction","ja-JP")]
     [InlineData("Table","en-US")]
     [InlineData("View","en-US")]
     [InlineData("ScalarFunction","en-US")]
-    public async Task UnappliedDataShowsTheSameNeutralNextStep(string kind,string language){
+    public async Task UnappliedDataShowsTheSameNavigationActions(string kind,string language){
         var previous=CultureInfo.CurrentUICulture;
         CultureInfo.CurrentUICulture=CultureInfo.GetCultureInfo(language);
         try{
@@ -33,12 +36,22 @@ public sealed class 対象文書ビュー{
                 }));
                 return WebUtility.HtmlDecode(root.ToHtmlString());
             });
+            var tabs=Regex.Matches(html,"<button role=\"tab\"[^>]*>(.*?)</button>",RegexOptions.Singleline)
+                .Select(match=>Regex.Replace(match.Groups[1].Value,"<[^>]+>","").Trim()).ToArray();
+            string[] expected=kind switch{
+                "Table"=>["C#","データ","アクセス履歴"],
+                "RegisteredFunction"=>["C#","データ","実行計画","実行履歴","構造"],
+                _=>["C#","データ","実行計画","実行履歴"]
+            };
+            Assert.Equal(expected.Select(tab=>表示文言.取得(tab)),tabs);
+            Assert.Contains(表示文言.取得("未適用"),html);
+            Assert.Contains(表示文言.取得("定義を編集"),html);
+            Assert.Contains(表示文言.取得("DBを開く"),html);
+            Assert.Contains("data-navigation-source=\"database\"",html);
             if(language=="en-US"){
-                Assert.Contains("This definition is in the draft. Review the changes and apply them to the running database.",html);
-                Assert.DoesNotContain("view and edit its data",html);
+                Assert.DoesNotContain("This definition is in the draft.",html);
             }else{
-                Assert.Contains("この定義は下書きにあります。変更を確認して稼働DBへ適用してください。",html);
-                Assert.DoesNotContain("データを表示・編集できます",html);
+                Assert.DoesNotContain("この定義は下書きにあります。",html);
             }
         }finally{CultureInfo.CurrentUICulture=previous;}
     }

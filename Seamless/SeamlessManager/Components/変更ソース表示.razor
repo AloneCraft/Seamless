@@ -1,29 +1,355 @@
-@if(ファイル.Length>0){
-    var 選択=ファイル[選択番号];
-    var 変更前を表示=選択.After is null||変更前か&&選択.Before is not null;
-    var 本文=DatabaseDesigner.FormatCompactSource((変更前を表示?選択.Before:選択.After)??"");
-    <section class="変更ソース表示">
+@implements IAsyncDisposable
+@inject IJSRuntime スクリプト
+@{
+    var ファイル=選択ファイル;
+    var 診断=ファイル is null?[]:診断一覧.Where(項目=>位置がある(項目,ファイル)&&(this.下書き部分一覧 is null||this.現在の部分.Any(部分=>範囲に含む(部分,項目)))).Distinct().OrderBy(項目=>優先度(項目.Code)).ThenBy(項目=>項目.Start).ToArray();
+}
+@foreach(var 項目 in 診断一覧.Where(項目=>this.下書き部分一覧 is null&&!ファイル一覧.Any(値=>位置がある(項目,値)))){
+    @if(項目.Code!="ValidationNotRun"||!診断一覧.Any(値=>値.Severity=="Error")){
+        <p class="変更診断要約" data-severity="@項目.Severity" role="status">@項目.Message</p>
+    }
+}
+<section class="変更ソース表示 比較ソース" @ref="根">
+    @if(ファイル一覧.Length>1){
         <div class="コード見出し">
-            <select aria-label="@表示文言.取得("変更ファイル")" @bind="選択番号" @bind:after="ファイル選択後">
-                @for(var 番号=0;番号<ファイル.Length;番号++){
-                    var 項目=ファイル[番号];
-                    <option value="@番号">@区分(項目) · @項目.Path</option>
+            <select aria-label="@表示文言.取得("変更ファイル")" @bind="選択パス">
+                @foreach(var 値 in ファイル一覧){
+                    <option value="@値.Path">@値.Path</option>
                 }
             </select>
-            @if(選択 is {Before:not null,After:not null}){
-                <select aria-label="@表示文言.取得("表示する版")" @bind="変更前か">
-                    <option value="false">@表示文言.取得("変更後")</option>
-                    <option value="true">@表示文言.取得("変更前")</option>
-                </select>
+        </div>
+    }
+    @if(診断.Length>0&&ファイル?.After is{} 本文){
+        var 診断表示範囲=this.表示範囲(ファイル.Path,本文);
+        <div class="コード診断吹き出し一覧" aria-label="下書きのコードエラー">
+            @foreach(var 項目 in 診断){
+                var 位置=比較位置(本文,項目.Start,診断表示範囲);
+                <div class="コード診断吹き出し" data-diagnostic-start="@位置" data-diagnostic-end="@比較位置(本文,Math.Min(本文.Length,項目.Start+項目.Length),診断表示範囲)">
+                    <button type="button" class="コード診断参照" @onclick="()=>診断を開くAsync(項目)">
+                        <strong>@項目.Code · @行番号(本文,項目.Start) 行目</strong>
+                        <span>@読みやすい診断(項目)</span>
+                    </button>
+                    @if(this.編集可能か&&!this.削除予定か&&(項目.Code is "CS1061" or "CS0411" or "CS1929")&&
+                        this.編集候補.Any(範囲=>範囲.部分.Path==ファイル.Path&&範囲.開始<=項目.Start&&項目.Start<範囲.終了)){
+                        <button type="button" class="控えめボタン コード診断修正" title="Ctrl+." @onclick="()=>修正候補を開くAsync(位置)">@表示文言.取得("修正候補を確認")</button>
+                    }
+                </div>
             }
         </div>
-        <コードエディター @key="(選択番号,変更前を表示)" 値="@本文" 読み取り専用か="true" ラベル="@(変更前を表示?"変更前のC#":"変更後のC#")" 行数="@Math.Clamp(本文.Count(文字=>文字=='\n')+1,4,22)"/>
-    </section>
-}
+        <svg class="コード診断接続" aria-hidden="true"></svg>
+    }
+    @if(ファイル is not null){
+        <div class="比較スクロール">
+            <div class="比較内側">
+                <div class="比較見出し">
+                    <span>@(左見出し??(公開版>0?表示文言.取得("現在 v{0}",公開版):表示文言.取得("現在 · 未公開")))</span>
+                    <span>@表示文言.取得(ファイル.After is null?"削除予定":"下書き")</span>
+                </div>
+                <div @ref="比較欄" class="比較エディター"></div>
+            </div>
+        </div>
+    }
+    @if(編集案内 is not null){<p role="alert">@編集案内</p>}
+</section>
+
 @code{
-    [Parameter,EditorRequired]public SourceFileChange[] ファイル{get;set;}=[];
-    private int 選択番号;
-    private bool 変更前か;
-    private void ファイル選択後()=>this.変更前か=false;
-    private static string 区分(SourceFileChange ファイル)=>表示文言.取得(ファイル.Before is null?"追加":ファイル.After is null?"削除":"変更");
+    [Parameter]public SourceSnapshot? 公開{get;set;}
+    [Parameter]public long 公開版{get;set;}
+    [Parameter]public string? 左見出し{get;set;}
+    [Parameter,EditorRequired]public Definition 定義{get;set;}=null!;
+    [Parameter]public CatalogObject[] 対象一覧{get;set;}=[];
+    [Parameter]public DiagnosticInfo[] 診断一覧{get;set;}=[];
+    [Parameter]public bool 診断への初回スクロールか{get;set;}=true;
+    [Parameter]public bool 削除予定か{get;set;}
+    [Parameter]public bool 編集可能か{get;set;}
+    [Parameter]public Func<(Definition 元,Definition 更新),bool>? 変更時{get;set;}
+    [Parameter]public ObjectDefinitionPart[]? 下書き部分一覧{get;set;}
+    [Parameter]public ObjectDefinitionPart[] 公開部分一覧{get;set;}=[];
+    [Parameter]public EventCallback<(CatalogObject 対象,string 部分ID,DiagnosticInfo[] 診断)> 診断対象を開く時{get;set;}
+
+    private sealed record 編集対象(CatalogObject 対象,ObjectDefinitionPart 部分,DatabaseDesigner.QueryEditingFrame 枠){
+        public int 開始=>this.部分.Start+this.枠.Prefix.Length;
+        public int 終了=>this.開始+this.枠.Body.Length;
+    }
+
+    private SourceFileChange[] ファイル一覧=[];
+    private 編集対象[] 編集候補=[];
+    private Definition? 読み込み済み;
+    private string? 選択パス,編集案内;
+    private SourceFileChange? 選択ファイル=>this.ファイル一覧.FirstOrDefault(項目=>項目.Path==this.選択パス);
+    private ElementReference 根,比較欄;
+    private IJSObjectReference? モジュール,操作;
+    private DotNetObjectReference<変更ソース表示>? 参照;
+    private bool 切断済みか;
+    private Task? 初期化;
+    private readonly CSharpCodeCompletion 補完器=new();
+    private ObjectDefinitionPart[] 現在の部分=>this.下書き部分一覧?.Select(部分=>
+        this.編集候補.FirstOrDefault(候補=>候補.部分.Id==部分.Id)?.部分??部分).ToArray()??[];
+    private 比較ソース範囲? 表示範囲(string パス,string 本文)=>this.下書き部分一覧 is null
+        ?null:new(本文,this.現在の部分.Where(部分=>部分.Path==パス).ToArray());
+
+    protected override void OnParametersSet(){
+        this.ファイル一覧=ファイル比較(this.公開,this.削除予定か?[]:this.定義.Source.Files);
+        if(this.下書き部分一覧 is not null){
+            var 下書きパス=this.下書き部分一覧.Select(部分=>部分.Path).ToHashSet(StringComparer.Ordinal);
+            var 公開パス=this.公開部分一覧.Select(部分=>部分.Path).ToHashSet(StringComparer.Ordinal);
+            this.ファイル一覧=this.ファイル一覧.Where(ファイル=>下書きパス.Contains(ファイル.Path)||公開パス.Contains(ファイル.Path))
+                .Select(ファイル=>ファイル with{
+                    Before=公開パス.Contains(ファイル.Path)?ファイル.Before:null,
+                    After=下書きパス.Contains(ファイル.Path)?ファイル.After:null
+                }).ToArray();
+        }
+        if(this.選択ファイル is null){
+            this.選択パス=this.ファイル一覧.FirstOrDefault(項目=>項目.Before!=項目.After)?.Path??this.ファイル一覧.FirstOrDefault()?.Path;
+        }
+        if(!ReferenceEquals(this.読み込み済み,this.定義)){
+            this.読み込み済み=this.定義;
+            var 候補=new List<編集対象>();
+            foreach(var 対象 in this.対象一覧.Where(項目=>項目.Kind is "View" or "TableFunction" or "ScalarFunction" or "Property")){
+                try{
+                    var 部分=DatabaseDesigner.ReadObjectDefinition(this.定義,対象).Parts.FirstOrDefault(値=>値.Role=="Member");
+                    if(部分 is not null&&DatabaseDesigner.ReadQueryEditingFrame(this.定義.Source,部分,部分.Text) is{} 枠){候補.Add(new(対象,部分,枠));}
+                }catch(ManagementException){/* 構文エラーのある本体は、入力開始時の編集範囲を維持する。 */}
+            }
+            foreach(var 継続 in this.編集候補.Where(this.編集範囲が一致するか)){
+                // 構文が未完成でも、宣言と本体の範囲が分かっている間は編集を続けられる。
+                候補.RemoveAll(項目=>項目.対象.Id==継続.対象.Id);
+                候補.Add(継続);
+            }
+            this.編集候補=候補.OrderBy(項目=>項目.開始).ToArray();
+        }
+    }
+
+    private static SourceFileChange[] ファイル比較(SourceSnapshot? 公開,SourceFile[] 下書き){
+        var 左=(公開?.Files??[]).ToDictionary(項目=>項目.Path,項目=>項目.Text,StringComparer.Ordinal);
+        var 比較=下書き.Select(項目=>new SourceFileChange(項目.Path,左.Remove(項目.Path,out var 元)?元:null,項目.Text)).ToList();
+        比較.AddRange(左.Select(項目=>new SourceFileChange(項目.Key,項目.Value,null)));
+        return 比較.ToArray();
+    }
+    private bool 編集範囲が一致するか(編集対象 対象){
+        var 本文=this.定義.Source.Files.FirstOrDefault(項目=>項目.Path==対象.部分.Path)?.Text;
+        var 部分=対象.部分;
+        return 本文 is not null&&部分.Start<=本文.Length-部分.Text.Length&&本文.AsSpan(部分.Start,部分.Text.Length).SequenceEqual(部分.Text.AsSpan());
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender){
+        if(this.選択ファイル is null||this.切断済みか){return;}
+        try{
+            if(this.操作 is null){
+                if(this.初期化 is not null){return;}
+                this.初期化=this.比較を初期化Async();
+                await this.初期化;
+            }
+            if(this.切断済みか||this.操作 is null||this.選択ファイル is not{} ファイル){return;}
+            var 左=ファイル.Before??"";
+            var 右=ファイル.After??"";
+            var 右表示=this.表示範囲(ファイル.Path,右);
+            var 左表示=this.下書き部分一覧 is not null&&ファイル.Before is not null
+                ?new 比較ソース範囲(左,this.公開部分一覧.Where(部分=>部分.Path==ファイル.Path).ToArray()):null;
+            var 範囲=this.編集可能か&&ファイル.After is not null
+                ?this.編集候補.Where(項目=>項目.部分.Path==ファイル.Path)
+                    .Select(項目=>new[]{比較位置(右,項目.開始,右表示),比較位置(右,項目.終了,右表示)}).ToArray():[];
+            await this.操作.InvokeVoidAsync("update",ファイル.Path,左表示?.本文??左.ReplaceLineEndings("\n"),右表示?.本文??右.ReplaceLineEndings("\n"),
+                範囲,ファイル.Before is null,ファイル.After is null,左表示?.行番号,右表示?.行番号,this.診断への初回スクロールか);
+        }catch(JSDisconnectedException){this.切断済みか=true;}
+    }
+
+    private async Task 比較を初期化Async(){
+        this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/source-merge.js");
+        if(this.切断済みか){return;}
+        this.参照=DotNetObjectReference.Create(this);
+        this.操作=await this.モジュール.InvokeAsync<IJSObjectReference>("mount",this.根,this.比較欄,this.参照);
+    }
+
+    public sealed record 比較入力変更(int From,int To,string Insert);
+
+    [JSInvokable]public async Task<bool> Edit(string パス,string 元,比較入力変更[] 変更){
+        var 定義=this.定義;
+        if(!this.編集可能か||this.削除予定か||定義.Source.Files.FirstOrDefault(項目=>項目.Path==パス) is not{} ファイル||変更.Length==0){return false;}
+        var 全文=ファイル.Text.ReplaceLineEndings("\n");
+        var 範囲=this.表示範囲(パス,ファイル.Text);
+        if(元!=(範囲?.本文??全文)){return false;}
+        if(範囲 is not null){
+            if(変更.Any(値=>値.From<0||値.To<値.From||値.To>元.Length)){return false;}
+            変更=変更.Select(値=>値 with{From=範囲.元の位置(値.From),To=範囲.元の位置(値.To)}).ToArray();
+            元=全文;
+        }
+        var 原文=ファイル.Text;
+        var 本文=new System.Text.StringBuilder(原文.Length);
+        var 更新範囲=new List<編集対象>();
+        var 改行=SourceNewLine.Of(原文);
+        var 変更番号=0;
+        var 前回位置=0;
+        foreach(var 対象 in this.編集候補.Where(項目=>項目.部分.Path==パス)){
+            var 開始=表示位置(原文,対象.開始);
+            var 終了=表示位置(原文,対象.終了);
+            var 次の本体=対象.枠.Body;
+            if(変更番号<変更.Length&&変更[変更番号].From<=終了){
+                var 編集=new System.Text.StringBuilder();
+                var 位置=開始;
+                while(変更番号<変更.Length&&変更[変更番号].From<=終了){
+                    var 入力=変更[変更番号++];
+                    if(入力.From<位置||入力.To<入力.From||入力.To>終了){return false;}
+                    編集.Append(元.AsSpan(位置,入力.From-位置)).Append(入力.Insert.ReplaceLineEndings("\n"));
+                    位置=入力.To;
+                }
+                編集.Append(元.AsSpan(位置,終了-位置));
+                次の本体=編集.ToString().ReplaceLineEndings(改行);
+            }
+            本文.Append(原文.AsSpan(前回位置,対象.開始-前回位置));
+            var 次の枠=対象.枠 with{Body=次の本体};
+            var 次の宣言=次の枠.Prefix+次の本体+次の枠.Suffix;
+            更新範囲.Add(対象 with{枠=次の枠,部分=対象.部分 with{
+                Start=本文.Length-次の枠.Prefix.Length,Length=次の宣言.Length,Text=次の宣言}});
+            本文.Append(次の本体);
+            前回位置=対象.終了;
+        }
+        if(変更番号!=変更.Length){return false;}
+        本文.Append(原文.AsSpan(前回位置));
+        var 次の本文=本文.ToString();
+        // 構文の入力途中は保持する。完成した構文が本体の外に宣言を作る編集は拒否する。
+        if(更新範囲.Any(対象=>!対象.枠.PreservesFrame(対象.枠.Body,allowIncomplete:true))&&
+            !Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(次の本文).GetDiagnostics().Any(項目=>項目.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error)){
+            this.編集案内=表示文言.取得("処理本体の外に宣言を追加できません。");
+            await this.InvokeAsync(this.StateHasChanged);return false;
+        }
+        var 更新=定義 with{Source=定義.Source with{Files=定義.Source.Files.Select(項目=>項目.Path==パス?項目 with{Text=次の本文}:項目).ToArray()}};
+        var 元の範囲=this.編集候補;
+        this.編集候補=[..元の範囲.Where(項目=>項目.部分.Path!=パス),..更新範囲];
+        this.編集案内=null;
+        if(this.変更時?.Invoke((定義,更新))!=true){this.編集候補=元の範囲;return false;}
+        this.定義=更新;
+        this.読み込み済み=更新;
+        return true;
+    }
+
+    [JSInvokable]public async Task<CodeCompletionResult?> Complete(string パス,string 入力,int 位置){
+        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        try{
+            var 結果=await Task.Run(()=>this.補完器.Complete(解析.Source,パス,位置+解析.Offset,new Server.RuntimeCompiler().CompileSchemaForEditing,CancellationToken.None));
+            return 結果 with{Start=結果.Start-解析.Offset};
+        }
+        catch(ManagementException){return null;}
+    }
+    [JSInvokable]public async Task<object?> Signature(string パス,string 入力,int 位置){
+        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        try{return await Task.Run(()=>this.補完器.Constructors(解析.Source,パス,位置+解析.Offset,
+            new Server.RuntimeCompiler().CompileSchemaForEditing,CancellationToken.None,includeMethods:true));}
+        catch(ManagementException){return null;}
+    }
+    [JSInvokable]public async Task<object?> QuickFixes(string パス,string 入力,int 位置){
+        if(this.選択ファイル?.Path!=パス||this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        var 依頼時の定義=this.定義;
+        try{
+            var コンパイラー=new Server.RuntimeCompiler();
+            var 候補=await Task.Run(()=>this.補完器.QuickFixes(解析.Source,パス,位置+解析.Offset,コンパイラー.CompileSchemaForEditing,ソース=>{
+                using var 結果=コンパイラー.Compile(ソース);
+                return 結果.AssemblyBytes.Length>0;
+            }));
+            return ReferenceEquals(依頼時の定義,this.定義)&&this.選択ファイル?.Path==パス
+                ?候補.Select(値=>値 with{Start=値.Start-解析.Offset}).ToArray():null;
+        }catch(ManagementException){return null;}
+    }
+    [JSInvokable]public async Task<object?> Closing(string パス,string 入力,int 位置){
+        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        if(位置>0&&入力[位置-1] is ' ' or '\t'){
+            try{
+                var 候補=await Task.Run(()=>CSharpCodeCompletion.ConstructorPreview(解析.Source,パス,位置+解析.Offset,
+                    new Server.RuntimeCompiler().CompileSchemaForEditing));
+                return 候補 is{} 型名?new{text=型名.Text,insert=型名.Insert,advance=型名.Advance,existing=0,tabOnly=true}:null;
+            }catch(ManagementException){return null;}
+        }
+        var 結果=CSharpCodeCompletion.ClosingStatement(解析.Source.Files.Single(項目=>項目.Path==パス).Text,位置+解析.Offset,解析.Source.Defines);
+        return 結果 is{} 閉じ?new{text=閉じ.Text,existing=閉じ.Existing}:null;
+    }
+    [JSInvokable]public async Task<object?> Hover(string パス,string 入力,int 位置,bool 下書き){
+        var ソース=下書き?this.定義.Source:this.公開;
+        if(this.選択ファイル?.Path!=パス||位置<0||位置>=入力.Length||
+            ソース?.Files.FirstOrDefault(項目=>項目.Path==パス) is not{} ファイル){return null;}
+        var 範囲=下書き?this.表示範囲(パス,ファイル.Text):this.下書き部分一覧 is null?null
+            :new 比較ソース範囲(ファイル.Text,this.公開部分一覧.Where(項目=>項目.Path==パス).ToArray());
+        var 全文=ファイル.Text.ReplaceLineEndings("\n");
+        if(入力!=(範囲?.本文??全文)){return null;}
+        var 元位置=範囲?.元の位置(位置)??位置;
+        if(元位置<0){return null;}
+        var 解析=ソース with{Files=ソース.Files.Select(項目=>項目.Path==パス?項目 with{Text=全文}:項目).ToArray()};
+        try{
+            var 結果=await Task.Run(()=>this.補完器.Hover(解析,パス,元位置,new Server.RuntimeCompiler().CompileSchemaForEditing));
+            return 結果 is null?null:結果 with{Start=範囲?.表示位置(結果.Start)??結果.Start};
+        }catch(ManagementException){return null;}
+    }
+    private (SourceSnapshot Source,int Offset)? 補助の入力(string パス,string 入力,int 位置){
+        if(!this.編集可能か||this.削除予定か||!this.編集候補.Any(項目=>項目.部分.Path==パス)||位置<0||位置>入力.Length){return null;}
+        var Offset=0;
+        if(this.下書き部分一覧 is not null){
+            var 全文=this.定義.Source.Files.Single(項目=>項目.Path==パス).Text;
+            var 対象=this.編集候補.First(項目=>項目.部分.Path==パス);
+            var 範囲=this.表示範囲(パス,全文)!;
+            var 開始=表示位置(全文,対象.開始);
+            var 終了=表示位置(全文,対象.終了);
+            var 表示開始=範囲.表示位置(開始);
+            var 表示終了=範囲.表示位置(終了);
+            var 前=範囲.本文[..表示開始];
+            var 後=範囲.本文[表示終了..];
+            if(入力.Length<前.Length+後.Length||!入力.StartsWith(前,StringComparison.Ordinal)||!入力.EndsWith(後,StringComparison.Ordinal)
+                ||位置<表示開始||位置>入力.Length-後.Length){return null;}
+            Offset=開始-表示開始;
+            全文=全文.ReplaceLineEndings("\n");
+            入力=全文[..開始]+入力[前.Length..(入力.Length-後.Length)]+全文[終了..];
+        }
+        return (this.定義.Source with{Files=this.定義.Source.Files.Select(項目=>項目.Path==パス?項目 with{Text=入力}:項目).ToArray()},Offset);
+    }
+
+    private async Task 診断を開くAsync(DiagnosticInfo 診断){
+        if(this.下書き部分一覧 is not null&&this.選択ファイル?.After is{} 本文&&this.操作 is not null){
+            await this.操作.InvokeVoidAsync("goTo",this.比較位置(本文,診断.Start));
+            return;
+        }
+        foreach(var 対象 in this.対象一覧.Where(項目=>項目.Kind is "View" or "TableFunction" or "ScalarFunction" or "Property" or "Table")){
+            try{
+                var 部分=DatabaseDesigner.ReadObjectDefinition(this.定義,対象).Parts.Where(項目=>範囲に含む(項目,診断)).MinBy(項目=>項目.Length);
+                if(部分 is not null){
+                    await this.診断対象を開く時.InvokeAsync((対象,部分.Id,[診断,..this.診断一覧.Where(項目=>項目!=診断&&範囲に含む(部分,項目))]));
+                    return;
+                }
+            }catch(ManagementException){/* 他の宣言に属する診断を調べる。 */}
+        }
+    }
+    private async Task 修正候補を開くAsync(int 位置){
+        if(this.操作 is not null&&!this.切断済みか){await this.操作.InvokeVoidAsync("goTo",位置,true);}
+    }
+    internal async Task 入力を待つAsync(){
+        if(this.操作 is not null&&!this.切断済みか){await this.操作.InvokeVoidAsync("flush");}
+    }
+    public async ValueTask DisposeAsync(){
+        this.切断済みか=true;
+        try{
+            if(this.初期化 is not null){await this.初期化;}
+        }catch(JSDisconnectedException){}
+        finally{
+            try{await スクリプト参照.解放Async(this.操作,this.モジュール);}
+            finally{this.参照?.Dispose();}
+        }
+    }
+    private static int 表示位置(string 本文,int 位置)=>本文[..位置].ReplaceLineEndings("\n").Length;
+    private int 比較位置(string 本文,int 位置)=>比較位置(本文,位置,this.選択パス is{} パス?this.表示範囲(パス,本文):null);
+    private static int 比較位置(string 本文,int 位置,比較ソース範囲? 範囲){
+        var 元=表示位置(本文,位置);
+        return 範囲?.表示位置(元)??元;
+    }
+    private static bool 範囲に含む(ObjectDefinitionPart 部分,DiagnosticInfo 診断)=>診断.Severity=="Error"&&同じパス(診断.Path,部分.Path)&&診断.Start>=部分.Start&&診断.Start<部分.Start+部分.Length;
+    private static bool 同じパス(string? 左,string 右)=>左?.Replace('\\','/')==右.Replace('\\','/');
+    private static bool 位置がある(DiagnosticInfo 診断,SourceFileChange ファイル)=>診断.Severity=="Error"&&同じパス(診断.Path,ファイル.Path)&&ファイル.After is{} 本文&&診断.Start>=0&&診断.Start<=本文.Length;
+    internal static int 行番号(string 本文,int 開始)=>本文.AsSpan(0,開始).Count('\n')+1;
+    private static int 優先度(string コード)=>コード switch{
+        "CS1001" or "CS1002" or "CS1003" or "CS1513" or "CS1525"=>0,
+        "CS0103" or "CS0234" or "CS0246" or "CS1061"=>1,
+        _=>2
+    };
+    internal static string 読みやすい診断(DiagnosticInfo 診断){
+        if(診断.Code!="CS1061"){return 診断.Message;}
+        var 対象=System.Text.RegularExpressions.Regex.Matches(診断.Message,"'([^']+)'");
+        if(対象.Count<2){return 診断.Message;}
+        return 表示文言.取得("{1} の参照元は {0} 型と解釈されています。この型の値から {1} を参照できません。",対象[0].Groups[1].Value,対象[1].Groups[1].Value);
+    }
 }

@@ -28,22 +28,25 @@ public partial class 管理ワークスペース{
         if(既存 is not null&&this.ソース反映基準.TryGetValue(下書き.Definition.Id,out var 基準)){
             定義=SourceWorkspace.MergeDefinitions(基準,定義,既存.定義);
         }
-        var 公開=await this.管理操作.GetDefinitionAsync(下書き.Definition.Id,this.寿命.Token);
+        DefinitionVersion? 公開=null;
+        if(下書き.BaseVersion>0){公開=await this.管理操作.GetDefinitionAsync(下書き.Definition.Id,this.寿命.Token);}
         var DB=既存?.DB;
+        if(DB is null&&公開 is null){DB=new("db:"+定義.Id,定義.Database,定義.Id,0,"",false);}
         if(DB is null){
             long カーソル=0;var 版="";
             while(true){
                 var ページ=await this.管理操作.DatabasesAsync(カーソル,版,this.寿命.Token);
-                DB=ページ.Items.FirstOrDefault(候補=>候補.DefinitionId==下書き.Definition.Id||公開.Definition.Kind==DefinitionKind.Query&&候補.Name==公開.Database);
+                DB=ページ.Items.FirstOrDefault(候補=>候補.DefinitionId==下書き.Definition.Id||公開?.Definition.Kind==DefinitionKind.Query&&候補.Name==公開.Database);
                 if(DB is not null||!ページ.HasMore){break;}
                 カーソル=ページ.NextCursor;版=ページ.VersionToken;
             }
         }
         if(DB is null){throw new ManagementException("NotFound","反映先DBの一覧を更新してください。");}
-        if(公開.Definition.Kind==DefinitionKind.Query){this.関数定義文書[定義.Id]=new(DB,公開,下書き){定義=定義};}
+        if(公開?.Definition.Kind==DefinitionKind.Query){this.関数定義文書[定義.Id]=new(DB,公開,下書き){定義=定義};}
         else{this.文書一覧[DB.Id]=new(DB,公開,下書き){定義=定義};}
         if(!this.DB一覧.Any(候補=>候補.Id==DB.Id)){this.DB一覧=[..this.DB一覧,DB];}
         this.タブ順序.追加(DB.Id);this.文書を選ぶ(DB.Id);this.ソース表示か=false;this.保持計画=[];
+        this.プロジェクト表示か=false;
         this.ソース反映基準.Remove(下書き.Definition.Id);
         this.案内=表示文言.取得("{0} · 下書き r{1}に反映しました。",DB.Name,下書き.Revision);
     }

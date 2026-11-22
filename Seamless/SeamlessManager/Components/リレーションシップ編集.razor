@@ -1,0 +1,212 @@
+@implements IAsyncDisposable
+@inject IJSRuntime スクリプト
+<section class="文書領域 関係文書" aria-label="@表示文言.取得("リレーションシップ")">
+    @if(案内 is not null){<p role="alert">@案内</p>}
+    <div class="関係図操作">
+        <input type="range" class="関係図倍率" min="10" max="200" value="100" aria-label="@表示文言.取得("拡大・縮小")" aria-valuetext="100%"/>
+        <button type="button" class="控えめボタン" data-relation-zoom="fit">@表示文言.取得("全体表示")</button>
+        @if(編集可能か&&先.Length==0){<span role="status">@表示文言.取得(元.Length==0?"参照元の列から参照先の鍵へつなぎます。":"参照先の鍵を選んでください。")</span>}
+    </div>
+    <div @ref="図" class="関係図" tabindex="0" aria-label="@表示文言.取得("リレーションシップ図")" @onkeydown="図のキー">
+        <canvas aria-hidden="true"></canvas>
+        <div class="関係図面" data-relation-stage>
+            @foreach(var 表 in 表一覧){
+                <article @key="表.Path" class="関係表" data-relation-table="@表.Path" aria-label="@表.Path">
+                    <h2><操作アイコン 種類="テーブル"/> @表.Path</h2>
+                    @foreach(var 列 in 表.Columns){
+                        var 選択か=元==表.Path&&元列==列.Name;
+                        <button @key="列.Name" type="button" class="関係端子" disabled="@(!編集可能か||操作中か)" data-relation-column="@列.Name" data-relation-key="@(列.PrimaryKey?"true":null)" aria-label="@(表.Path+"."+列.Name)" aria-pressed="@選択か.ToString().ToLowerInvariant()" @onclick="()=>列を選ぶ(表,列)">
+                            <span>@列.Name</span><small>@列.Type</small>
+                            @if(列.PrimaryKey){<span class="主キー印" title="@表示文言.取得("主キー")"><操作アイコン 種類="主キー"/></span>}
+                        </button>
+                    }
+                </article>
+            }
+            @foreach(var 表 in 表一覧){
+                @foreach(var 参照 in 表.ForeignKeys){
+                    var 接続ID=表.Path+"#"+Array.IndexOf(表.ForeignKeys,参照);
+                    <button @key="接続ID" type="button" class="関係図接続名" data-relation-edge="@参照.Name" data-relation-id="@接続ID" data-from-table="@表.Path" data-to-table="@参照.ReferencedTable" aria-haspopup="menu" aria-pressed="@((表示関係?.参照==参照).ToString().ToLowerInvariant())" @onclick="()=>関係を選ぶ(表,参照)" @oncontextmenu="引数=>メニューを開く(表,参照,引数)">@参照.Name</button>
+                    @for(var 番号=0;番号<Math.Min(参照.Columns.Length,参照.ReferencedColumns.Length);番号++){
+                        <i hidden data-relation-pair="@接続ID" data-from-column="@参照.Columns[番号]" data-to-column="@参照.ReferencedColumns[番号]"></i>
+                    }
+                }
+            }
+            @if(元表 is not null&&先表 is not null){
+                <button type="button" class="関係図接続名" data-relation-edge="__preview" data-relation-preview data-from-table="@元" data-to-table="@先" aria-pressed="false" tabindex="-1">@名前</button>
+                @foreach(var 組 in 対応列.Where(組=>!string.IsNullOrEmpty(組.Value))){
+                    <i hidden data-relation-pair="__preview" data-from-column="@組.Value" data-to-column="@組.Key"></i>
+                }
+            }
+        </div>
+        @if(表一覧.Length==0){<p class="関係図空">@表示文言.取得("テーブルを追加すると、ここで列をつなげます。")</p>}
+    </div>
+    @if(メニュー is{} 対象){
+        <操作メニュー T対象="string" 登録="コマンド" 対象="@対象.参照.Name" 見出し="@対象.参照.Name" 起点="図" X="対象.X" Y="対象.Y" 選択時="メニュー実行Async" 閉鎖時="()=>メニュー=null"/>
+    }
+    @if(表示関係 is{} 表示){
+        <div class="関係の詳細">
+            <strong>@表示.参照.Name</strong>
+            <span>@表示.表.Path (@string.Join(", ",表示.参照.Columns)) → @表示.参照.ReferencedTable (@string.Join(", ",表示.参照.ReferencedColumns))</span>
+            @if(編集可能か){
+                @if(関係名入力 is not null){
+                    <label>@表示文言.取得("名前") <input @bind="関係名入力" @bind:event="oninput"/></label>
+                    <button type="button" class="主要ボタン" disabled="@操作中か" @onclick="名前変更Async">@表示文言.取得("下書きに反映")</button>
+                    <button type="button" class="控えめボタン" @onclick="()=>関係名入力=null">@表示文言.取得("取消")</button>
+                }else{
+                    <button type="button" class="省略ボタン" disabled="@操作中か" aria-label="@表示文言.取得("名前の変更")" title="@表示文言.取得("名前の変更")" @onclick="()=>関係名入力=表示.参照.Name"><操作アイコン 種類="編集"/></button>
+                }
+                <button type="button" class="省略ボタン" disabled="@操作中か" aria-label="@表示文言.取得("{0}を削除",表示.参照.Name)" @onclick="()=>削除Async(表示.表,表示.参照)"><操作アイコン 種類="削除"/></button>
+            }
+        </div>
+    }
+    @if(編集可能か&&元表 is{} 参照元&&先表 is{} 参照先){
+        <fieldset class="参照関係入力" disabled="@操作中か">
+            <legend>@(参照元.Path+" → "+参照先.Path)</legend>
+            <label>@表示文言.取得("名前")<input @bind="名前" @bind:event="oninput"/></label>
+            @foreach(var キー in 参照先.Columns.Where(列=>列.PrimaryKey)){
+                <label @key="(元,先,キー.Name)">@参照先.Path.@キー.Name
+                    <select aria-label="@表示文言.取得("{0}に対応する参照元の列",キー.Name)" @bind:get="対応列.GetValueOrDefault(キー.Name)" @bind:set="値=>対応列[キー.Name]=値??string.Empty">
+                        <option value=""></option>
+                        @foreach(var 列 in 参照元.Columns){<option value="@列.Name">@列.Name (@列.Type)</option>}
+                    </select>
+                </label>
+            }
+            <button type="button" class="主要ボタン" disabled="@(!追加可能か)" @onclick="追加Async">@表示文言.取得("下書きに反映")</button>
+            <button type="button" class="控えめボタン" @onclick="入力取消">@表示文言.取得("取消")</button>
+        </fieldset>
+    }
+</section>
+@code{
+    [Parameter,EditorRequired]public Definition 定義{get;set;}=default!;
+    [Parameter]public bool 編集可能か{get;set;}
+    [Parameter]public bool 操作中か{get;set;}
+    [Parameter]public Func<string,ForeignKeyDesign[],Task<ツリー操作結果>>? 反映時{get;set;}
+    private Definition? 読取定義;
+    private TableDesign[] 表一覧=[];
+    private string 名前="",元="",元列="",先="";
+    private string? 案内;
+    private (TableDesign 表,ForeignKeyDesign 参照)? 表示関係;
+    private (TableDesign 表,ForeignKeyDesign 参照,double X,double Y)? メニュー;
+    private string? 関係名入力;
+    private コマンド登録<string> コマンド=default!;
+    protected override void OnInitialized(){
+        this.コマンド=new([
+            new("詳細","詳細",_=>true,_=>true,_=>Task.CompletedTask,[],アイコン:"詳細"),
+            new("名前の変更","名前の変更",_=>this.編集可能か,_=>!this.操作中か,名前=>{this.関係名入力=名前;return Task.CompletedTask;},[],アイコン:"編集"),
+            new("削除","削除",_=>this.編集可能か,_=>!this.操作中か,_=>this.表示関係 is{} 対象?this.削除Async(対象.表,対象.参照):Task.CompletedTask,[],破壊的か:true,アイコン:"削除")
+        ]);
+    }
+    private readonly Dictionary<string,string> 対応列=new(StringComparer.Ordinal);
+    private TableDesign? 元表=>this.表一覧.FirstOrDefault(表=>表.Path==this.元);
+    private TableDesign? 先表=>this.表一覧.FirstOrDefault(表=>表.Path==this.先);
+    private bool 追加可能か=>this.名前.Trim().Length>0&&this.先表 is{} 表&&
+        表.Columns.Where(列=>列.PrimaryKey).All(列=>!string.IsNullOrEmpty(this.対応列.GetValueOrDefault(列.Name)));
+    private ElementReference 図;
+    private IJSObjectReference? モジュール,操作;
+    private DotNetObjectReference<リレーションシップ編集>? 参照;
+    private bool 破棄済みか;
+
+    protected override void OnParametersSet(){
+        if(ReferenceEquals(this.読取定義,this.定義)){return;}
+        this.読取定義=this.定義;
+        try{this.表一覧=DatabaseDesigner.ReadTables(this.定義).OrderBy(表=>表.Path,StringComparer.Ordinal).ToArray();}
+        catch(ManagementException 例外){this.表一覧=[];this.案内=例外.Message;}
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender){
+        if(!firstRender){return;}
+        var モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/relationship-graph.js");
+        if(this.破棄済みか){await スクリプト参照.解放Async(null,モジュール);return;}
+        this.モジュール=モジュール;
+        this.参照=DotNetObjectReference.Create(this);
+        var 操作=await モジュール.InvokeAsync<IJSObjectReference>("関係図を初期化",this.図,this.参照);
+        if(this.破棄済みか){await スクリプト参照.解放Async(操作,null);return;}
+        this.操作=操作;
+    }
+    public async ValueTask DisposeAsync(){
+        this.破棄済みか=true;
+        this.参照?.Dispose();
+        await スクリプト参照.解放Async(this.操作,this.モジュール);
+    }
+    private void 図のキー(KeyboardEventArgs 引数){if(引数.Key=="Escape"){this.入力取消();}}
+    private void 入力取消(){
+        this.名前=this.元=this.元列=this.先="";
+        this.対応列.Clear();
+        this.案内=null;
+    }
+    private void 関係を選ぶ(TableDesign 表,ForeignKeyDesign 参照){
+        this.入力取消();
+        this.関係名入力=null;
+        this.表示関係=(表,参照);
+    }
+    private void メニューを開く(TableDesign 表,ForeignKeyDesign 参照,MouseEventArgs 引数){
+        this.メニュー=(表,参照,引数.ClientX,引数.ClientY);
+    }
+    private async Task メニュー実行Async(string 操作){
+        if(this.メニュー is not{} 対象){return;}
+        this.メニュー=null;
+        this.関係を選ぶ(対象.表,対象.参照);
+        await this.コマンド.実行Async(操作,対象.参照.Name);
+    }
+    private async Task 名前変更Async(){
+        if(this.表示関係 is not{} 対象||string.IsNullOrWhiteSpace(this.関係名入力)){return;}
+        var 名前=this.関係名入力.Trim();
+        if(this.表一覧.SelectMany(表=>表.ForeignKeys).Any(参照=>!ReferenceEquals(参照,対象.参照)&&参照.Name==名前)){
+            this.案内=表示文言.取得("同名のリレーションシップがあります。");
+            return;
+        }
+        var 更新=対象.表.ForeignKeys.Select(参照=>ReferenceEquals(参照,対象.参照)?参照 with{Name=名前}:参照).ToArray();
+        if(await this.下書きへ反映Async(対象.表,更新)){
+            this.関係名入力=null;
+            this.表示関係=null;
+        }
+    }
+    private void 列を選ぶ(TableDesign 表,ColumnDesign 列){
+        if(this.元.Length==0||this.先.Length>0){
+            this.入力取消();
+            this.表示関係=null;
+            this.元=表.Path;
+            this.元列=列.Name;
+        }else{
+            this.列を接続(this.元,this.元列,表.Path,列.Name);
+        }
+    }
+    [JSInvokable]public Task ConnectRelationshipColumns(string 元表,string 元列,string 先表,string 先列)=>this.InvokeAsync(()=>{
+        this.列を接続(元表,元列,先表,先列);
+        this.StateHasChanged();
+    });
+    private void 列を接続(string 元表,string 元列,string 先表,string 先列){
+        if(!this.編集可能か||this.操作中か){return;}
+        if(!this.表一覧.Any(表=>表.Path==元表&&表.Columns.Any(列=>列.Name==元列))||
+           !this.表一覧.Any(表=>表.Path==先表&&表.Columns.Any(列=>列.Name==先列&&列.PrimaryKey))){
+            this.案内=表示文言.取得("参照先の主キー列を選んでください。");
+            return;
+        }
+        this.入力取消();
+        this.表示関係=null;
+        this.元=元表;
+        this.元列=元列;
+        this.先=先表;
+        this.名前="FK_"+元表.Replace('.','_')+"_"+先表.Replace('.','_');
+        this.対応列[先列]=元列;
+    }
+    private async Task 追加Async(){
+        if(!this.追加可能か||this.元表 is not{} 元||this.先表 is not{} 先){return;}
+        var 名前=this.名前.Trim();
+        var キー=先.Columns.Where(列=>列.PrimaryKey).Select(列=>列.Name).ToArray();
+        var 元列=キー.Select(列=>this.対応列[列]).ToArray();
+        if(this.表一覧.Any(表=>表.ForeignKeys.Any(参照=>参照.Name==名前))){this.案内=表示文言.取得("同名のリレーションシップがあります。");return;}
+        if(元列.Distinct(StringComparer.Ordinal).Count()!=元列.Length){this.案内=表示文言.取得("同じ参照元の列は一度だけ指定してください。");return;}
+        if(await this.下書きへ反映Async(元,[..元.ForeignKeys,new(名前,先.Path,元列,キー)])){this.入力取消();}
+    }
+    private async Task 削除Async(TableDesign 表,ForeignKeyDesign 参照){
+        if(await this.下書きへ反映Async(表,表.ForeignKeys.Where(項目=>!ReferenceEquals(項目,参照)).ToArray())){
+            this.表示関係=null;
+        }
+    }
+    private async Task<bool> 下書きへ反映Async(TableDesign 表,ForeignKeyDesign[] 設計){
+        if(!this.編集可能か||this.操作中か||this.反映時 is null){return false;}
+        var 結果=await this.反映時(表.Path,設計);
+        this.案内=結果.案内;
+        return 結果.案内 is null;
+    }
+}

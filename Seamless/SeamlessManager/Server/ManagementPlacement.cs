@@ -7,17 +7,21 @@ using Microsoft.Win32.SafeHandles;
 namespace Seamless.Management.Server;
 
 internal static class ManagementPlacement{
-    internal static string DirectoryPath(string path,bool allowShortcut=false){
-        var link=new DirectoryInfo(path);
-        var target=link.LinkTarget;
+    internal static bool IsMemfs(DriveInfo drive)=>drive.DriveFormat is{} format&&
+        (format.Equals("MEMFS",StringComparison.OrdinalIgnoreCase)||format.Equals("WinFsp-MEMFS",StringComparison.OrdinalIgnoreCase));
+
+    internal static string DirectoryPath(string path,bool allowShortcut=false,bool preferShortcut=false){
+        string? target;
         var shortcut=OperatingSystem.IsWindows()?path+".lnk":null;
         if(shortcut is not null&&File.Exists(shortcut)){
             if(!allowShortcut){throw new IOException("この場所ではショートカットを使用できません。"+shortcut);}
-            if(target is not null||File.Exists(path)||Directory.Exists(path)){
+            if(!preferShortcut&&(new DirectoryInfo(path).LinkTarget is not null||Path.Exists(path))){
                 throw new IOException("配置が重複しています。"+path+" / "+shortcut);
             }
             SourceWorkspace.CheckLinks(shortcut);
             target=ReadShortcut(shortcut);
+        }else{
+            target=new DirectoryInfo(path).LinkTarget;
         }
         if(target is null){
             SourceWorkspace.CheckLinks(path);
@@ -31,7 +35,7 @@ internal static class ManagementPlacement{
         return resolved;
     }
 
-    private static string ReadShortcut(string path){
+    internal static string ReadShortcut(string path){
         if(!OperatingSystem.IsWindows()){throw new PlatformNotSupportedException();}
         var type=Type.GetTypeFromProgID("WScript.Shell",throwOnError:true)!;
         dynamic shell=Activator.CreateInstance(type)!;
@@ -43,6 +47,19 @@ internal static class ManagementPlacement{
                     throw new IOException("ローカルフォルダーを指すショートカットを指定してください。"+path);
                 }
                 return target;
+            }finally{Marshal.FinalReleaseComObject(shortcut);}
+        }finally{Marshal.FinalReleaseComObject(shell);}
+    }
+
+    internal static void CreateShortcut(string path,string target){
+        if(!OperatingSystem.IsWindows()){throw new PlatformNotSupportedException();}
+        var type=Type.GetTypeFromProgID("WScript.Shell",throwOnError:true)!;
+        dynamic shell=Activator.CreateInstance(type)!;
+        try{
+            dynamic shortcut=shell.CreateShortcut(path);
+            try{
+                shortcut.TargetPath=target;
+                shortcut.Save();
             }finally{Marshal.FinalReleaseComObject(shortcut);}
         }finally{Marshal.FinalReleaseComObject(shell);}
     }

@@ -2,7 +2,7 @@ namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     private string? DB名前変更ID;
-    private bool DB名を変更できるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&!this.操作中か&&
+    private bool DB名を変更できるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&!this.操作中か&&!this.DB削除予定か(DB)&&
         this.権限があるか(DB.Name,DB.Version==0?ManagementPermission.Edit:ManagementPermission.Manage|ManagementPermission.Edit)&&
         (!this.文書一覧.TryGetValue(DB.Id,out var 文書)||文書.未確定操作 is null&&文書.DB変更 is not{Delete:true});
     private void DB名前変更開始時(CatalogDatabase DB){

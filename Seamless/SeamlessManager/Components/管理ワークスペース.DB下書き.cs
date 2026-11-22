@@ -1,3 +1,5 @@
+using Microsoft.JSInterop;
+
 namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
@@ -50,40 +52,58 @@ public partial class 管理ワークスペース{
         await this.DB文書を読み込むAsync(DB);
         var 文書=this.文書一覧[DB.Id];
         if(文書.未確定操作 is not null||文書.DB変更 is{Delete:true}){return;}
+        var 修正後=await this.名前変更候補を確認Async(文書,DatabaseDesigner.PrepareManagedDatabase(文書.定義,名前));
+        if(修正後 is null){return;}
         if(DB.Version==0){
             if(!this.権限があるか(名前,ManagementPermission.Edit)){throw new ManagementException("Permission",表示文言.取得("権限がありません。"));}
-            var 定義=DatabaseDesigner.PrepareManagedDatabase(文書.定義,名前) with{Database=名前};
+            var 定義=修正後 with{Database=名前};
             var 更新=DB with{Name=名前};
             文書.DB情報を更新(更新);文書.定義=定義;
             this.DB一覧=this.DB一覧.Select(項目=>項目.Id==DB.Id?更新:項目).ToArray();
         }else{
+            文書.定義=修正後;
             文書.DB変更=DB.Name==名前?null:new(DB.Name,名前);
         }
         文書.プレビュー=null;this.DB名前変更ID=null;
         this.案内=表示文言.取得("DB名の変更を下書きに反映しました。");
     });
 
-    private bool DB削除を下書きにできるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&DB.Version>0
-        &&this.権限があるか(DB.Name,ManagementPermission.Manage|ManagementPermission.Edit)
+    private bool DB削除予定か(CatalogDatabase DB)=>this.文書一覧.TryGetValue(DB.Id,out var 文書)
+        ?文書.DB変更 is{Delete:true}:DB.DeletionPending;
+
+    private bool DB削除を下書きにできるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&DB.DefinitionId.Length>0
+        &&this.権限があるか(DB.Name,DB.Version==0?ManagementPermission.Edit:ManagementPermission.Manage|ManagementPermission.Edit)
         &&this.文書一覧.GetValueOrDefault(DB.Id)?.未確定操作 is null;
 
     private Task DB削除を切り替えるAsync(CatalogDatabase DB)=>this.処理Async(async()=>{
         if(!this.DB削除を下書きにできるか(DB)){return;}
         await this.DB文書を読み込むAsync(DB);
         var 文書=this.文書一覧[DB.Id];
+        if(DB.Version==0){
+            if(!await this.スクリプト.InvokeAsync<bool>("confirm",this.寿命.Token,[表示文言.取得("「{0}」の下書きを破棄しますか？",DB.Name)])){return;}
+            if(文書.下書き版>0){await this.管理操作.DiscardUnpublishedDatabaseAsync(new(DB.DefinitionId,文書.下書き版),this.寿命.Token);}
+            this.DB文書を外す(DB);
+            this.DB一覧=this.DB一覧.Where(項目=>項目.Id!=DB.Id).ToArray();
+            this.案内=表示文言.取得("未公開DBの下書きを破棄しました。");
+            return;
+        }
+        var 変更前=文書.DB変更;
         if(文書.DB変更 is{Delete:true} 削除){
             文書.DB変更=削除.NameBeforeDeletion is{} 名前?new(DB.Name,名前):null;
-            this.案内=表示文言.取得("DBの削除予定を取り消しました。");
         }else{
             this.ツリーの入力を確認(文書);
             if(this.対象文書一覧.Values.Any(項目=>項目.DBID==DB.Id&&項目.データ編集中か)){
                 throw new ManagementException("Validation",表示文言.取得("行の編集を保存するか取り消してからDBを削除してください。"));
             }
             文書.DB変更=new(DB.Name,Delete:true){NameBeforeDeletion=文書.DB変更?.NewName};
-            this.案内=表示文言.取得("DBの削除を下書きに追加しました。");
         }
+        try{
+            var 保存=await this.下書き保管本体Async(文書);
+            文書.管理ソースの下書きを反映(保存);
+        }catch{文書.DB変更=変更前;throw;}
         文書.プレビュー=null;
         this.文書を選ぶ(DB.Id);
+        this.案内=表示文言.取得(文書.DB変更 is{Delete:true}?"DBの削除を下書きに追加しました。":"DBの削除予定を取り消しました。");
     });
 
     private async Task DB適用完了時Async(文書状態 文書,OperationInfo 結果){
@@ -94,10 +114,11 @@ public partial class 管理ワークスペース{
                 var 公開=await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token);
                 if(公開.Version==公開版){文書.定義=公開.Definition.Freeze();}
             }
-            文書.公開完了(公開版);
+            文書.公開完了(公開版,文書.未確定操作?.DraftRevision);
             if(文書.定義.Kind==DefinitionKind.Database){
                 文書.DB情報を更新(DB with{Name=結果.Database,Version=公開版});
                 if(DB.Name!=結果.Database){
+                    this.開いた管理ソース.Remove(DB.Id);
                     if(this.利用者 is{} 利用者){this.利用者=利用者 with{Grants=利用者.Grants.Select(許可=>許可.Database==DB.Name?許可 with{Database=結果.Database}:許可).ToArray()};}
                     this.登録関数一覧.Remove(DB.Id);
                 }
@@ -105,14 +126,19 @@ public partial class 管理ワークスペース{
             await this.更新Async();
             this.案内=表示文言.取得("変更を公開しました · v")+公開版;
         }else if(文書.DB変更 is{Delete:true}){
-            foreach(var 項目 in this.対象文書一覧.Values.Where(項目=>項目.DBID==DB.Id).ToArray()){
-                this.タブ順序.削除(項目.ID);this.対象文書一覧.Remove(項目.ID);this.対象画面.Remove(項目.ID);
-            }
-            foreach(var ID in this.関数定義文書.Where(項目=>項目.Value.DB.Id==DB.Id).Select(項目=>項目.Key).ToArray()){this.関数定義文書.Remove(ID);}
-            this.文書一覧.Remove(DB.Id);this.登録関数一覧.Remove(DB.Id);this.公開DB一覧.Remove(DB.Id);
-            if(this.選択DBID==DB.Id){this.選択DBID=null;this.選択作業文書ID=null;}
+            this.DB文書を外す(DB);
             await this.更新Async();
             this.案内=表示文言.取得("データベースを削除しました。");
         }else{throw new InvalidOperationException(表示文言.取得("公開版を確認できませんでした。"));}
+        if(結果.Error is{} 警告){this.案内=警告;this.エラーか=true;}
+    }
+
+    private void DB文書を外す(CatalogDatabase DB){
+        foreach(var 項目 in this.対象文書一覧.Values.Where(項目=>項目.DBID==DB.Id).ToArray()){
+            this.タブ順序.削除(項目.ID);this.対象文書一覧.Remove(項目.ID);this.対象画面.Remove(項目.ID);
+        }
+        foreach(var ID in this.関数定義文書.Where(項目=>項目.Value.DB.Id==DB.Id).Select(項目=>項目.Key).ToArray()){this.関数定義文書.Remove(ID);}
+        this.文書一覧.Remove(DB.Id);this.登録関数一覧.Remove(DB.Id);this.公開DB一覧.Remove(DB.Id);this.開いた管理ソース.Remove(DB.Id);
+        if(this.選択DBID==DB.Id){this.選択DBID=null;this.選択作業文書ID=null;}
     }
 }

@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "Manager": {
+      "commandName": "Executable",
+      "executablePath": "$(TargetDir)manager\\SeamlessManager.exe",
+      "workingDirectory": "$(TargetDir)manager"
+    },
+    "Server": {
+      "commandName": "Project"
+    }
+  }
+}

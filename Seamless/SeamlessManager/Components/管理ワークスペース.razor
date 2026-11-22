@@ -2,33 +2,68 @@
 @inject IManagementOperations 管理操作
 @inject IJSRuntime スクリプト
 @code{
-    private RenderFragment 変更確認カード(文書状態 適用文書)=> @<text>
-                @if(適用文書.未確定操作 is{} 未確定){<section class="適用カード"><p>@表示文言.取得("操作ID {0}",未確定.OperationId)</p><button class="控えめボタン" @onclick="()=>操作結果照会Async(適用文書)"><操作アイコン 種類="操作結果を照会"/>@(表示文言.取得("操作結果を照会"))</button></section>}
-                @if(適用文書.プレビュー is{} 確認){
-                    <section class="適用カード" aria-label="@表示文言.取得("変更の確認")"><div><h2>@(表示文言.取得("変更を確認"))</h2><p>@表示文言.取得("基準の公開版 v{0} → 次の公開版",確認.CurrentVersion)</p></div>
-                        @foreach(var 変更 in 確認.Changes){<p class="変更内容">@変更</p>}
-                        @foreach(var 診断 in 確認.Diagnostics){<p>@診断.Message</p>}
-                        <変更ソース表示 @key="確認" ファイル="確認.SourceChanges"/>
-                        @if(確認.GeneratedSources.Length>0){
-                            <details>
-                                <summary>@表示文言.取得("生成コード")</summary>
-                                <変更ソース表示 @key="確認.GeneratedSources" ファイル="@(確認.GeneratedSources.Select(項目=>new SourceFileChange(項目.Path,null,項目.Text)).ToArray())"/>
-                            </details>
-                        }
-                        @if(確認.CanApply&&確認.RequiresBackup){
-                            <label class="変更内容"><input type="checkbox" @bind="適用文書.データ削除確認済みか" disabled="@操作中か"/> @表示文言.取得("適用前にバックアップを作成し、一覧に示したデータを削除します。")</label>
-                        }
-                        <div class="適用操作"><button class="控えめボタン" disabled="@操作中か" @onclick="()=>変更確認を閉じるAsync(適用文書)"><操作アイコン 種類="閉じる"/>@(表示文言.取得("閉じる"))</button><button class="主要ボタン" disabled="@(!確認.CanApply||操作中か||確認.RequiresBackup&&!適用文書.データ削除確認済みか)" @onclick="()=>変更を適用Async(適用文書)"><操作アイコン 種類="この変更を適用"/>@(表示文言.取得("この変更を適用"))</button></div>
-                    </section>
+    private RenderFragment 変更の比較(文書状態 文書,bool 公開ソース表示か=false)=> @<text>
+        @{
+            var 未確定=文書.未確定操作;
+            var 下書き=文書.未適用か;
+            var 確認=現在の検証(文書);
+            var 競合=文書.競合した下書き;
+        }
+        @if(下書き||未確定 is not null||公開ソース表示か){
+            <section class="変更比較" aria-label="@表示文言.取得("現在の公開版と下書き")">
+                @if(下書き||未確定 is not null||権限があるか(文書.DB.Name,ManagementPermission.Edit)){
+                    <div class="変更操作欄">
+                        <div class="適用結果照会" data-visible="@(未確定 is not null ? "true" : "false")" inert="@(未確定 is null)">
+                            <p title="@未確定?.OperationId">@表示文言.取得("操作ID {0}",未確定?.OperationId??Guid.Empty)</p>
+                            <button type="button" class="控えめボタン" disabled="@(未確定 is null||操作中か)" @onclick="()=>操作結果照会Async(文書)">@表示文言.取得("操作結果を照会")</button>
+                        </div>
+                        <div class="適用操作" data-visible="@(下書き ? "true" : "false")" inert="@(!下書き)">
+                            <span class="変更検証中" role="status" data-visible="@(下書き&&確認 is null&&未確定 is null&&競合 is null&&権限があるか(文書.DB.Name,ManagementPermission.Apply) ? "true" : "false")">@表示文言.取得("検証中…")</span>
+                            <button class="控えめボタン" disabled="@(!下書き||未確定 is not null||競合 is not null||操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Edit))" @onclick="()=>下書きを保管Async(文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
+                            <button class="主要ボタン" disabled="@(!下書き||確認?.CanApply!=true||操作中か||未確定 is not null)" @onclick="()=>変更を適用Async(文書)"><操作アイコン 種類="この変更を適用"/>@表示文言.取得("この変更を適用")</button>
+                        </div>
+                    </div>
                 }
+                @if(下書き){
+                    var 定義=文書.定義;
+                    var 公開版=文書.公開定義 is null?文書.DB.Version:文書.公開版;
+                    var 編集可能か=未確定 is null&&文書.DB変更 is not{Delete:true}&&権限があるか(文書.DB.Name,ManagementPermission.Edit);
+                    @if(競合 is not null){
+                        <div class="コード診断一覧" role="status">
+                            <p>@表示文言.取得("保管された下書きが更新されました。差分を確認して使用する下書きを選んでください。")</p>
+                            <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>下書き競合を解消Async(文書,true)">@表示文言.取得("保管済みを使う")</button>
+                            <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>下書き競合を解消Async(文書,false)">@表示文言.取得("編集中の内容を使う")</button>
+                        </div>
+                    }
+                    <変更ソース表示 @key="文書" 公開="@(競合?.Definition.Source??文書.公開定義?.Source)" 公開版="公開版" 左見出し="@(競合 is not null?表示文言.取得("保管済みの下書き"):null)" 定義="定義" 対象一覧="文書.オブジェクト"
+                        削除予定か="@(文書.DB変更 is{Delete:true})" 編集可能か="@(編集可能か&&!操作中か)" 診断一覧="@(確認?.Diagnostics??[])"
+                        変更時="値=>比較本文を反映(文書,値)"
+                        診断対象を開く時="値=>診断対象を開くAsync(文書,定義,値.対象,値.部分ID,値.診断)"/>
+                    @if(確認 is not null){
+                        @foreach(var 変更 in 確認.Changes){<p class="変更内容">@変更</p>}
+                    }
+                    @if(確認?.GeneratedSources is { Length:>0 } 生成){
+                        <details><summary>@表示文言.取得("生成コード")</summary>
+                            @foreach(var 項目 in 生成){
+                                <details @key="(項目.Kind,項目.Path)"><summary>@項目.Path</summary>
+                                    <コードエディター 値="@項目.Text" 読み取り専用か="true" 行数="16" ラベル="生成C#"/>
+                                </details>
+                            }
+                        </details>
+                    }
+                }else if(公開ソース表示か){
+                    <構造クラス表示 定義="文書.定義"/>
+                }
+            </section>
+        }
     </text>;
     private RenderFragment? DB行操作(CatalogDatabase DB){
         var 変更=this.文書一覧.GetValueOrDefault(DB.Id)?.DB変更;
         var 名前変更取消か=変更?.NewName is not null;
         var 削除可能か=this.DB削除を下書きにできるか(DB);
         if(!削除可能か&&!名前変更取消か){return null;}
-        var 削除予定か=変更 is{Delete:true};
-        var ラベル=表示文言.取得(削除予定か?"DBの削除予定を取り消す":"{0}を削除",this.DB表示名(DB));
+        var 削除予定か=this.DB削除予定か(DB);
+        var ラベル=表示文言.取得(DB.Version==0?"下書きを破棄":削除予定か?"DBの削除予定を取り消す":"{0}を削除",this.DB表示名(DB));
         return @<text>
             @if(名前変更取消か&&DB名を変更できるか(DB)){
                 <button type="button" class="行右ボタン" aria-label="@表示文言.取得("変更を取り消す")" title="@表示文言.取得("変更を取り消す")" disabled="@(DB名前変更ID==DB.Id)" @onclick="()=>DB名前変更を下書きに追加Async(DB,DB.Name)"><操作アイコン 種類="戻す"/></button>
@@ -52,52 +87,93 @@
     </section>
 }
 <div @ref="根" class="管理ワークスペース" data-interactive-ready="@操作受付中か.ToString().ToLowerInvariant()" aria-busy="@((!操作受付中か).ToString().ToLowerInvariant())" inert="@(!操作受付中か)" data-未保管="@未保管の作業があるか.ToString().ToLowerInvariant()">
+    <template data-tree-leave-dialog>
+        <dialog class="ツリー列確認" aria-label="@表示文言.取得("編集中の変更をどうしますか？")">
+            <h2><操作アイコン 種類="編集"/> @表示文言.取得("編集中の変更をどうしますか？")</h2>
+            <form method="dialog" class="ツリー列確認操作">
+                <button class="主要ボタン" value="commit">@表示文言.取得("下書きに反映")</button>
+                <button class="控えめボタン" value="discard">@表示文言.取得("入力を破棄")</button>
+                <button class="控えめボタン" value="cancel" autofocus>@表示文言.取得("キャンセル")</button>
+            </form>
+        </dialog>
+    </template>
+    <template data-tree-reference-dialog>
+        <dialog class="ツリー列確認 名前参照確認" aria-label="@表示文言.取得("参照先を維持するにはコードの修正が必要です")">
+            <h2><操作アイコン 種類="C#"/> @表示文言.取得("参照先を維持するにはコードの修正が必要です")</h2>
+            <form method="dialog">
+                <div data-reference-option="short"><pre></pre><button class="主要ボタン" value="short">@表示文言.取得("呼び出し形式を変更")</button></div>
+                <div data-reference-option="full"><pre></pre><button class="控えめボタン" value="full">@表示文言.取得("完全修飾名を使う")</button></div>
+                <div class="ツリー列確認操作"><button class="控えめボタン" value="cancel" autofocus>@表示文言.取得("キャンセル")</button></div>
+            </form>
+        </dialog>
+    </template>
+    <template data-apply-backup-dialog>
+        <dialog class="ツリー列確認" aria-label="@表示文言.取得("データを削除しますか？")">
+            <h2><操作アイコン 種類="削除"/> @表示文言.取得("データを削除しますか？")</h2>
+            <p data-backup-target></p>
+            <p>@表示文言.取得("バックアップを作成してから削除します。")</p>
+            <form method="dialog" class="ツリー列確認操作">
+                <button class="控えめボタン" value="cancel" autofocus>@表示文言.取得("キャンセル")</button>
+                <button class="主要ボタン" value="apply">@表示文言.取得("バックアップして適用")</button>
+            </form>
+        </dialog>
+    </template>
     <aside id="@サイドバーID" class="ナビゲーション">
         <div class="ブランド"><span class="ブランド印">S</span><strong>Seamless</strong><span class="接続点"></span><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを閉じる")" title="@表示文言.取得("サイドバーを閉じる")"><操作アイコン 種類="左"/></button></div>
         <button class="検索入口" @onclick="パレットを開くAsync"><操作アイコン 種類="検索"/>@(表示文言.取得("コマンドを検索"))<kbd>Ctrl K</kbd></button>
         @if(管理ソースを開けるか&&選択DBID is{} ソースDB&&文書一覧.TryGetValue(ソースDB,out var ソース文書)&&ソース文書.DB変更 is not{Delete:true}){
             <button class="ソース入口" disabled="@操作中か" @onclick="()=>管理ソースを開くAsync(ソース文書)"><操作アイコン 種類="ソースを開く"/>@(表示文言.取得("ソースを開く"))</button>
+            @if(開いた管理ソース.Contains(ソースDB)){
+                <button class="ソース入口" disabled="@(操作中か||ソース文書.未確定操作 is not null)" title="@表示文言.取得("VS Codeで保存してから終了します。")" @onclick="()=>管理ソース編集を終了Async(ソース文書)">@表示文言.取得("ソース編集を終了")</button>
+            }
         }
+        @if(ソース操作できるか){<button class="ソース入口" disabled="@操作中か" @onclick="ソリューションを開く時"><操作アイコン 種類="開く"/>@(表示文言.取得("ソリューションを開く"))</button>}
         <対象操作ホスト 追加ボタンを表示するか="false" ID="databases" 名前="@表示文言.取得("データベース")" 選択中か="DB変更一覧表示か" 選択時="DB変更一覧を開くAsync" メニュー要求時="メニュー要求時Async">
             <span class="区分見出し">@(表示文言.取得("データベース"))</span><span class="件数">@DB一覧.Count(項目=>!項目.IsSystem)</span>
         </対象操作ホスト>
         <div class="DB一覧" role="navigation" aria-label="@表示文言.取得("データベース")">
             @foreach(var DB in 表示DB一覧){
-                <対象操作ホスト DB表示順対象か="true" 表示順ドラッグ可能か="DB表示順を保存できるか(DB.Id)" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 名前="@DB表示名(DB)" 展開中か="DBツリー状態(DB.Id).展開中か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DBを開く時Async(DB.Id)" 名前変更時="()=>DB名前変更開始時(DB)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
+                <対象操作ホスト DB表示順対象か="true" 表示順ドラッグ可能か="DB表示順を保存できるか(DB.Id)" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 名前="@DB表示名(DB)" 展開中か="DBツリー状態(DB.Id).展開中か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&!テーブル一覧選択中か(DB.Id)&&!リレーションシップ選択中か(DB.Id)&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DBを開く時Async(DB.Id)" 名前変更時="()=>DB名前変更開始時(DB)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
                     <span class="DBアイコン"><操作アイコン 種類="DB"/></span>
                     @if(DB名前変更ID==DB.Id){
                         <span class="DB名前変更" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><インライン名前入力 名前="データベース名を変更" 初期値="@DB表示名(DB)" クラス="DB名前入力" 無効か="操作中か" 確定時="DB名前変更確定時Async" 取消時="DB名前変更取消時"/></span>
-                    }else if(文書一覧.GetValueOrDefault(DB.Id)?.DB変更 is{Delete:true}){
+                    }else if(DB削除予定か(DB)){
                         <del class="対象名 下書き削除">@DB表示名(DB)</del>
                     }else if(DB表示名(DB)!=DB.Name){
                         <span class="下書き二段"><del class="下書き変更前">@DB.Name</del><span class="対象名 下書き変更後" @ondblclick="()=>DB名前変更開始時(DB)">@DB表示名(DB)</span></span>
                     }else{<span class="対象名" @ondblclick="()=>DB名前変更開始時(DB)">@DB表示名(DB)</span>}
                     @if(DB.Version==0){<span class="未適用印">@表示文言.取得("未公開")</span>}
                     @if(DB.PlacementError is{} 配置エラー){<span class="未適用印" title="@配置エラー">@表示文言.取得("保存先エラー")</span>}
-                    @if(文書一覧.GetValueOrDefault(DB.Id)?.DB変更 is{Delete:true}){<span class="未適用印">@表示文言.取得("削除予定")</span>}
-                    @if(DBに変更があるか(DB.Id)){<span class="変更印" role="img" title="@表示文言.取得("未適用の変更")" aria-label="@表示文言.取得("未適用の変更")">*</span>}
+                    @if(DB削除予定か(DB)){<span class="未適用印">@表示文言.取得("削除予定")</span>}
+                    @if(DB削除予定か(DB)||DBに変更があるか(DB.Id)){<span class="変更印" role="img" title="@表示文言.取得("未適用の変更")" aria-label="@表示文言.取得("未適用の変更")">*</span>}
+                    @if(DB名前変更ID!=DB.Id){
+                        @if(DB.Version>0){<span class="DBツリー公開版">@表示文言.取得("公開版 v{0}",DB.Version)</span>}
+                        @if(!公開情報表示か(DB.Id)&&文書一覧.TryGetValue(DB.Id,out var 状態文書)){
+                            <span class="DBツリー保存状態">@表示文言.取得(DB行の保存状態(状態文書))</span>
+                        }
+                    }
                 </対象操作ホスト>
                 @if(公開情報表示か(DB.Id)){
                     var 公開=公開DB一覧[DB.Id];
                     <div @key="@("tree:"+DB.Id)" data-tree-children data-db-tree="@DB.Id" hidden="@(!DBツリー状態(DB.Id).展開中か)">
-                        <DBオブジェクトツリー @ref="DBツリー画面[DB.Id]" DBID="@DB.Id" 表示版="@カタログ版" 表示順可能か="オブジェクト表示順を使えるか(DB.Id)" スキーマ="公開.スキーマ" オブジェクト="公開ツリー項目(公開)" 展開状態="DBツリー状態(DB.Id)" 選択オブジェクト="ツリー選択オブジェクト(DB.Id)" 選択スキーマ="@ツリー選択スキーマ(DB.Id)" 編集可能か="false" 公開済みか="@(_=>true)" 選択時="項目=>ツリー項目選択時(DB.Id,項目)" 所属選択時="名前=>ツリースキーマ選択時(DB.Id,名前)" メニュー要求時="要求=>ツリーメニュー要求時Async(DB.Id,要求)"/>
+                        <DBオブジェクトツリー @ref="DBツリー画面[DB.Id]" DBID="@DB.Id" 表示版="@カタログ版" スキーマ="公開.スキーマ" オブジェクト="公開ツリー項目(公開)" 展開状態="DBツリー状態(DB.Id)" 選択オブジェクト="ツリー選択オブジェクト(DB.Id)" 選択スキーマ="@ツリー選択スキーマ(DB.Id)" 編集可能か="false" 公開済みか="@(_=>true)" 選択時="項目=>ツリー項目選択時(DB.Id,項目)" 所属選択時="名前=>ツリースキーマ選択時(DB.Id,名前)" メニュー要求時="要求=>ツリーメニュー要求時Async(DB.Id,要求)"/>
                     </div>
                 }else if(文書一覧.TryGetValue(DB.Id,out var 木文書)){
                     <div @key="@("tree:"+DB.Id)" data-tree-children data-db-tree="@DB.Id" hidden="@(!DBツリー状態(DB.Id).展開中か)">
                     @if(スキーマ入力中か&&スキーマ作成DBID==DB.Id){
                         <div class="DB子一覧"><div class="インライン作成" role="group" aria-label="@表示文言.取得("スキーマを作成")"><span>▱</span><インライン名前入力 名前="新しいスキーマ名" プレースホルダー="スキーマ名" 確定時="スキーマ名確定時" 取消時="作成入力を閉じる"/></div></div>
                     }
-                    <DBオブジェクトツリー @key="木文書" @ref="DBツリー画面[DB.Id]" DBID="@DB.Id" 表示版="@カタログ版" 表示順可能か="オブジェクト表示順を使えるか(DB.Id)" 定義="木文書.定義" 公開定義="木文書.公開定義" 公開時の項目="木文書.公開時の項目" 公開時の問い合わせ列="木文書.公開時の問い合わせ列" 削除項目="木文書.削除したオブジェクト()" 削除スキーマ="木文書.公開スキーマ一覧.Except(木文書.スキーマ).ToArray()" 型候補="型候補" 列確定時="要求=>ツリー列確定時Async(DB.Id,要求)" 未保存変更時="()=>InvokeAsync(StateHasChanged)" 選択オブジェクト="ツリー選択オブジェクト(DB.Id)" 展開状態="DBツリー状態(DB.Id)" スキーマ="木文書.スキーマ" オブジェクト="ツリーオブジェクト(木文書)" 公開済みか="@(項目=>(項目.Kind is "RegisteredFunction" or "SystemView" or "SystemProperty")||木文書.公開済みか(項目.Kind,項目.Id))" 選択スキーマ="@ツリー選択スキーマ(DB.Id)" 編集可能か="@(権限があるか(DB.Name,ManagementPermission.Edit))" 編集操作停止中か="操作中か" 所属選択時="名前=>ツリースキーマ選択時(DB.Id,名前)" 選択時="項目=>ツリー項目選択時(DB.Id,項目)" 作成要求時="要求=>ツリー追加要求時Async(DB.Id,要求)" メニュー要求時="要求=>ツリーメニュー要求時Async(DB.Id,要求)" 対象操作="ツリー操作(DB.Id)"/>
+                    <DBオブジェクトツリー @key="木文書" @ref="DBツリー画面[DB.Id]" リレーションシップ選択時="()=>リレーションシップを開くAsync(DB.Id)" リレーションシップ選択中か="@リレーションシップ選択中か(DB.Id)" テーブル一覧選択時="()=>テーブル一覧を開くAsync(DB.Id)" テーブル一覧選択中か="@テーブル一覧選択中か(DB.Id)" 行変更ありか="@行変更表(DB.Id).Any()" DBID="@DB.Id" 表示版="@カタログ版" 定義="木文書.定義" 公開定義="木文書.公開定義" 公開時の項目="木文書.公開時の項目" 公開時の問い合わせ列="木文書.公開時の問い合わせ列" 削除項目="木文書.削除したオブジェクト()" 削除スキーマ="木文書.公開スキーマ一覧.Except(木文書.スキーマ).ToArray()" 型候補="型候補" 列確定時="要求=>ツリー列確定時Async(DB.Id,要求)" 未保存変更時="()=>InvokeAsync(StateHasChanged)" 選択オブジェクト="ツリー選択オブジェクト(DB.Id)" 展開状態="DBツリー状態(DB.Id)" スキーマ="木文書.スキーマ" オブジェクト="ツリーオブジェクト(木文書)" 公開済みか="@(項目=>(項目.Kind is "RegisteredFunction" or "SystemView" or "SystemProperty")||木文書.公開済みか(項目.Kind,項目.Id))" 選択スキーマ="@ツリー選択スキーマ(DB.Id)" 編集可能か="@(権限があるか(DB.Name,ManagementPermission.Edit))" 編集操作停止中か="操作中か" 所属選択時="名前=>ツリースキーマ選択時(DB.Id,名前)" 選択時="項目=>ツリー項目選択時(DB.Id,項目)" 作成要求時="要求=>ツリー追加要求時Async(DB.Id,要求)" メニュー要求時="要求=>ツリーメニュー要求時Async(DB.Id,要求)" 対象操作="ツリー操作(DB.Id)"/>
                     </div>
                 }
             }
             @if(DB名編集中か){
                 <div class="ツリー追加行" role="group" aria-label="@表示文言.取得("データベースを追加")">
-                    <操作アイコン 種類="DB"/>
+                    <span class="新規入力印" aria-hidden="true">＊</span>
                     <インライン名前入力 名前="新しいデータベース名" プレースホルダー="データベース名" クラス="ツリー追加入力" 無効か="操作中か" 確定時="DB名確定時Async" 取消時="()=>DB名編集中か=false"/>
                 </div>
             }else if(DB作成できるか){
-                @if(DB一括適用対応か){<button type="button" class="テキストボタン ツリー追加行" disabled="@操作中か" @onclick="新規DB開始時"><操作アイコン 種類="追加"/>@表示文言.取得("データベースを追加")</button>}
+                @if(DB一括適用対応か){<ツリー新規行 説明="データベースを追加" 無効か="@操作中か" 入力開始時="新規DB開始時"/>}
                 @if(外部取り込みできるか){<button type="button" class="テキストボタン ツリー追加行" disabled="@操作中か" @onclick="外部取り込み開始時"><操作アイコン 種類="DB"/>@表示文言.取得("外部DBから取り込む")</button>}
             }
             @if(DB保存先指定中か){
@@ -106,13 +182,12 @@
             }
             @if(次ページがあるか){<button class="控えめボタン" @onclick="次ページ時Async"><操作アイコン 種類="続きを取得"/>@(表示文言.取得("続きを取得"))</button>}
         </div>
-        <p class="小案内">@表示文言.取得("DBの表示順はこのブラウザーに保存します。テーブル・ビュー・関数の同じ所属・分類内の表示順は、この画面内のみで未保存です。再読み込みや定義変更で戻ります。所属をまたぐ移動は未対応です。")</p>
         <p class="小案内">@表示文言.取得("文書は同じ定義版・成果物・下書きで復元します。構造変更や名前変更をまたぐ復元には対応していません。入力内容や実行結果は保存しません。")</p>
         @foreach(var 診断 in 文書復元案内){<p class="小案内" role="status">@表示文言.取得(診断)</p>}
         @if(文書復元待ち.Count>0){<p class="小案内" role="status">@表示文言.取得("未読込のDBに属する文書は、一覧の次ページを読み込んだ後に復元します。")</p>}
         @if(文書保存診断 is not null){<p class="小案内" role="status">@表示文言.取得(文書保存診断)</p>}
         <div class="システム区分">
-        <追加メニューホスト ID="system" 名前="@表示文言.取得("システム")" 登録="システム追加" 実行時="@(ID=>システム追加.実行Async(ID,"system"))" 選択時="()=>システム展開か=!システム展開か" 追加可能か="@(ロールを利用できるか||設定を利用できるか||利用者管理を利用できるか||監査を利用できるか)"><button class="枝の開閉" aria-expanded="@システム展開か.ToString().ToLowerInvariant()" aria-label="@表示文言.取得("システム")" @onclick:stopPropagation="true" @onclick="()=>システム展開か=!システム展開か">@(システム展開か?"▾":"▸")</button><span>@表示文言.取得("システム")</span></追加メニューホスト>
+        <追加メニューホスト ID="system" 名前="@表示文言.取得("システム")" 登録="システム追加" 実行時="@(ID=>システム追加.実行Async(ID,"system"))" 選択時="()=>システム展開か=!システム展開か" 追加可能か="@(設定を利用できるか||利用者管理を利用できるか||監査を利用できるか)"><button class="枝の開閉" aria-expanded="@システム展開か.ToString().ToLowerInvariant()" aria-label="@表示文言.取得("システム")" @onclick:stopPropagation="true" @onclick="()=>システム展開か=!システム展開か">@(システム展開か?"▾":"▸")</button><span>@表示文言.取得("システム")</span></追加メニューホスト>
         @if(システム展開か){
             <div class="システム操作">
             @if(ロールを利用できるか){<追加メニューホスト ID="roles" 名前="@表示文言.取得("ロールと権限")" 登録="システム追加" 実行時="@(ID=>システム追加.実行Async(ID,"roles"))" 選択時="ロールを開く"><操作アイコン 種類="ロールと権限"/><span>@表示文言.取得("ロールと権限")</span></追加メニューホスト>}
@@ -125,24 +200,24 @@
             }
         }
         </div>
-        <p class="小案内" data-browser-state="@表示状態初期化済みか.ToString().ToLowerInvariant()">@表示文言.取得("表示状態は同じブラウザー・同じ接続先で復元します。自動ポートでは、再起動で引き継がれない場合があります。")</p>
+        <span hidden data-browser-state="@表示状態初期化済みか.ToString().ToLowerInvariant()"></span>
         @if(表示状態診断 is not null){<p class="小案内" role="status">@表示文言.取得(表示状態診断)</p>}
         <footer class="接続フッター"><span class="接続点"></span><span>@接続方式</span><span class="利用者名">@利用者?.Name</span>@if(ログアウト先 is not null){<form method="post" action="@ログアウト先"><button class="テキストボタン" type="submit"><操作アイコン 種類="ログアウト"/>@(表示文言.取得("ログアウト"))</button></form>}</footer>
     </aside>
     <div class="サイドバー幅調整" data-sidebar-resize role="separator" tabindex="0" aria-orientation="vertical" aria-controls="@サイドバーID" aria-label="@表示文言.取得("サイドバーの幅")" aria-valuemin="200" aria-valuemax="600" aria-valuenow="254" title="@表示文言.取得("ドラッグまたは左右矢印で幅を変更 · Home・Endで最小・最大 · Escで取消")"></div>
     <main class="作業領域">
-        <header class="上部バー"><div class="ページ位置"><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを開閉")" title="@表示文言.取得("サイドバーを開閉")"><操作アイコン 種類="右"/></button><span class="パンくず">@表示文言.取得(作業場所)</span></div><span class="環境ラベル">@接続方式</span></header>
-        @if(!ロール表示か&&!設定表示か&&!監査表示か&&!利用者管理表示か){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
+        <header class="上部バー"><div class="ページ位置"><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを開閉")" title="@表示文言.取得("サイドバーを開閉")"><操作アイコン 種類="右"/></button><span class="パンくず">@表示文言.取得(作業場所)</span></div><div class="文書操作">@if(ビルド作業先 is not null){<span class="環境ラベル" data-build-work-location>@ビルド作業先@if(ビルド作業パス is not null){<span> (@ビルド作業パス)</span>}</span>}<span class="環境ラベル">@接続方式</span></div></header>
+        @if(!ロール表示か&&!設定表示か&&!監査表示か&&!利用者管理表示か){<div class="状態通知" data-操作結果 role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
         @if(!ロール表示か&&!設定表示か&&!監査表示か&&!利用者管理表示か&&適用バックアップ先 is{} 保存先){
             <section class="適用カード" aria-label="@表示文言.取得("バックアップの保存先")">
                 <バックアップ保存先 @key="保存先" パス="@保存先"/>
                 <button type="button" class="控えめボタン" @onclick="()=>適用バックアップ先=null">@表示文言.取得("閉じる")</button>
             </section>
         }
-        @if(ロールを利用できるか){<ロール管理ビュー @ref="ロール画面" 表示中か="ロール表示か" 未保存変更時="値=>ロール未保存か=値"/>}
+        @if(ロールを利用できるか){<ロール管理ビュー 表示中か="ロール表示か" 未保存変更時="値=>ロール未保存か=値"/>}
         @if(設定を利用できるか){<サーバー設定ビュー 表示中か="設定表示か" 未保存変更時="値=>設定未保存か=値"/>}
         @if(利用者管理を利用できるか){<利用者管理ビュー @ref="利用者画面" 表示中か="利用者管理表示か" DB候補="@(DB一覧.Where(DB=>!DB.IsSystem).Select(DB=>DB.Name).ToArray())" 未保存変更時="値=>管理未保存か=値"/>}
-        <プロジェクト作業領域 構成選択可能か="ソース構成できるか" 競合解消可能か="ソース競合できるか" 表示中か="プロジェクト表示か" 参照可能か="ソース参照できるか" 下書き反映可能か="ソース下書きできるか" 成果物検査可能か="ソース成果物できるか" SDKビルド可能か="ソースSDKビルドできるか" 成果物取込可能か="ソース成果物取込できるか" 成果物取込後="ソース成果物取込後Async" 作成済みプロジェクト="作成済みプロジェクト" 閉じる時="()=>プロジェクト表示か=false" 未保存変更時="値=>プロジェクト未保存か=値" 型候補変更時="候補=>プロジェクト型候補=候補" 下書き反映前="ソース下書き反映前Async" 下書き反映後="ソース下書き反映後Async" 下書き反映中変更時="値=>ソース下書き処理中か=値"/>
+        <プロジェクト作業領域 ソリューション取り込み可能か="@(ソリューション取り込み可能か&&!全定義文書.Any(文書=>文書.未保管か||文書.未確定操作 is not null))" ソリューション参照か="ソリューション参照か" 起動ソリューション="@起動ソリューション" 起動プロジェクト="起動プロジェクト" 構成選択可能か="ソース構成できるか" 競合解消可能か="ソース競合できるか" 表示中か="プロジェクト表示か" 参照可能か="ソース参照できるか" 下書き反映可能か="ソース下書きできるか" 成果物検査可能か="ソース成果物できるか" SDKビルド可能か="ソースSDKビルドできるか" 成果物取込可能か="ソース成果物取込できるか" 成果物取込後="ソース成果物取込後Async" 作成済みプロジェクト="作成済みプロジェクト" 対象定義ID="@プロジェクト対象定義ID" 閉じる時="()=>プロジェクト表示か=false" 未保存変更時="値=>プロジェクト未保存か=値" 型候補変更時="候補=>プロジェクト型候補=候補" 下書き反映前="ソース下書き反映前Async" 下書き反映後="ソース下書き反映後Async" 下書き反映中変更時="値=>ソース下書き処理中か=値"/>
         @if(監査表示か){
             <監査ビュー @ref="監査画面"/>
         }else if(!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か&&選択DBID=="system"&&システムビュー表示 is{} システムビュー){
@@ -154,25 +229,50 @@
                 </nav>
                 <結果グリッド @key="システムビュー" DB名="system" テーブル名="@システムビュー" 公開版="0" 表示中か="true" 編集可能か="false"/>
             </section>
+        }else if(選択DBID is{} 関係DB&&リレーションシップ選択中か(関係DB)&&現在文書 is{} 関係文書){
+            <リレーションシップ編集 @key="関係DB" 定義="関係文書.定義" 操作中か="操作中か" 編集可能か="@(関係文書.DB変更 is not{Delete:true}&&権限があるか(関係文書.DB.Name,ManagementPermission.Edit))" 反映時="(表,設計)=>リレーションシップ変更Async(関係文書,表,設計)"/>
+        }else if(テーブル一覧表示か&&現在文書 is{} データ文書){
+            var ID=データ文書.DB.Id;
+            var 編集表=一括編集対象(データ文書).ToArray();
+            var 変更表=行変更表(ID).ToArray();
+            var 件数=変更表.Sum(表=>表.変更件数);
+            <section class="文書領域 テーブル一括" aria-label="@表示文言.取得("テーブルのデータ")">
+                @if(件数>0){
+                    <div class="文書見出し">
+                        <div class="グリッド操作">
+                            <button class="控えめボタン" disabled="@(操作中か||変更表.Any(表=>表.行確定中か))" @onclick="()=>行変更を一括取消Async(ID)"><操作アイコン 種類="戻す"/>@表示文言.取得("元に戻す ({0})",件数)</button>
+                            <button class="主要ボタン" data-grid-batch-save disabled="@(操作中か||変更表.Any(表=>!表.保存可能か))" @onclick="()=>行変更を一括保存Async(ID)"><操作アイコン 種類="保存"/>@表示文言.取得("変更を保存 ({0})",件数)</button>
+                        </div>
+                    </div>
+                }
+                @if(編集表.Length==0){<p class="小案内">@表示文言.取得("公開済みのテーブルがありません。")</p>}
+                else{
+                    <label class="一括表示選択">
+                        <span>@表示文言.取得("表示するテーブル")</span>
+                        <select @bind:get="一括選択表.GetValueOrDefault(ID)" @bind:set="値=>一括表示を切り替える(ID,値)" disabled="@操作中か">
+                            @foreach(var 表 in 編集表){
+                                var 行件数=一括表の変更件数(ID,表.Id);
+                                <option value="@表.Id">@表.Id@if(行件数>0){<text> ＊ (@行件数)</text>}</option>
+                            }
+                        </select>
+                    </label>
+                }
+            </section>
         }else if(!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か&&現在文書 is{} 文書&&現在対象文書?.対象 is null){
-            <section class="文書領域">
-                <div class="文書見出し"><div>@if(現在対象文書?.スキーマ is{} スキーマ見出し){<div class="種類ラベル">@表示文言.取得("スキーマ")</div><h1>@スキーマ見出し</h1>}else{<h1>@表示文言.取得("データベース")</h1>}<p class="文書説明">@(表示文言.取得("構造を整え、変更を確認してから公開します。"))</p>
+            <section class="文書領域 @(文書.未適用か?"コード文書":null)">
+                <div class="文書見出し"><div>
                     @if(文書.DB.PlacementError is{} 保存先の問題){<p role="status">@保存先の問題</p>}
                 </div>
-                    <div class="文書操作"><span class="版ラベル">@(文書.基準版==0?表示文言.取得("未公開"):表示文言.取得("公開版 v{0}",文書.基準版))</span>
+                    <div class="文書操作">
                         <button @ref="文書操作起点" class="省略ボタン" aria-label="@表示文言.取得("文書の操作")" @onclick="文書のメニュー時Async"><操作アイコン 種類="その他"/></button>
                     </div>
                 </div>
-                <section class="DB情報" aria-label="@表示文言.取得("DB情報")">
-                    <dl class="対象情報">
-                    <dt>@表示文言.取得("公開版")</dt><dd>@(文書.基準版==0?表示文言.取得("未公開"):"v"+文書.基準版)</dd><dt>@表示文言.取得("下書き")</dt><dd>@表示文言.取得(対象の保存状態(文書))</dd>
-                    @if(文書.DB変更 is not{Delete:true}){
-                        <dt>@表示文言.取得("ソースプロジェクト")</dt><dd>@文書.定義.Source.TargetFramework · @文書.定義.Source.Files.Length @表示文言.取得("ファイル")</dd>
-                    }</dl>
-                    <div class="適用操作"><button class="控えめボタン" disabled="@(操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Edit))" @onclick="()=>下書きを保管Async(文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
-                    </div>
-                </section>
                 @if(文書.DB変更 is not{Delete:true}){
+                    <section class="DB情報" aria-label="@表示文言.取得("DB情報")">
+                        <dl class="対象情報"><dt>@表示文言.取得("ソースプロジェクト")</dt><dd>@文書.定義.Source.TargetFramework · @文書.定義.Source.Files.Length @表示文言.取得("ファイル")</dd></dl>
+                    </section>
+                }
+                @if(現在対象文書 is{スキーマか:true}){
                     <構造クラス表示 定義="文書.定義" スキーマ="@(現在対象文書?.スキーマ)"/>
                 }
                     @if(作成入力表示中か&&問い合わせ入力 is{} 問い合わせ){var 作成ID=新規作成入力?.ID;<問い合わせ設計 @key="作成ID" 定義="問い合わせ" 型候補="型候補" 入力変更時="値=>問い合わせ入力変更時(作成ID,値)" 確定時="問い合わせを下書きに追加時Async" 取消時="作成入力を取消す"/>}
@@ -188,39 +288,30 @@
                         </div>
                     }
                 @if(文書.構造診断 is not null){<p role="status">@文書.構造診断</p>}
-                @foreach(var 適用文書 in new[]{文書}.Concat(関数定義文書.Values.Where(項目=>項目.DB.Id==文書.DB.Id&&項目.未適用か))){
+                @foreach(var 適用文書 in 現在対象文書 is{スキーマか:true}?[]:new[]{文書}.Concat(関数定義文書.Values.Where(項目=>項目.DB.Id==文書.DB.Id&&項目.未適用か))){
                     <section class="変更対象" aria-label="@適用文書.定義.Id">
                     @if(適用文書.定義.Kind==DefinitionKind.Query){<h2><操作アイコン 種類="関数"/>@適用文書.定義.Id</h2>}
-                    <div class="適用操作">
-                    @if(適用文書.未適用か){<button class="主要ボタン" disabled="@(操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Apply))" @onclick="()=>変更を確認Async(適用文書)"><操作アイコン 種類="変更を確認"/>@表示文言.取得("変更を確認")</button>}
-                    @if(適用文書.定義.Kind==DefinitionKind.Query){<button class="控えめボタン" disabled="@(操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Edit))" @onclick="()=>下書きを保管Async(適用文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>}
-                    </div>
-                    @変更確認カード(適用文書)
-
+                    @変更の比較(適用文書,ReferenceEquals(文書,適用文書))
                     </section>
                 }
             </section>
         }else if(DB変更一覧表示か&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か){
-            <section class="文書領域" aria-label="@表示文言.取得("データベースの下書き")">
+            <section class="文書領域 コード文書" aria-label="@表示文言.取得("データベースの下書き")">
                 @{var 下書き一覧=DB変更一覧.ToArray();}
                 @if(下書き一覧.Length==0){
                     @if(!操作中か){<p>@表示文言.取得("確認するデータベースの下書きがありません。")</p>}
                 }else{
-                    <div class="適用操作">
-                        <button type="button" class="主要ボタン" disabled="@(操作中か||!下書き一覧.Any(DB=>DB.未確定操作 is null&&権限があるか(DB.DB.Name,ManagementPermission.Apply)))" @onclick="DB変更をまとめて確認Async">@表示文言.取得("変更を確認")</button>
-                    </div>
                     @foreach(var 下書き in 下書き一覧){
                         <section @key="下書き.DB.Id" class="変更対象">
                             <h2>@DB表示名(下書き.DB) @if(下書き.DB変更 is{Delete:true}){<span class="未適用印">@表示文言.取得("削除予定")</span>}</h2>
                             <p>@表示文言.取得(対象の保存状態(下書き))</p>
-                            @if(下書き.プレビュー is null&&DB確認エラー.TryGetValue(下書き.DB.Id,out var 確認エラー)){<p role="status">@確認エラー</p>}
-                            @変更確認カード(下書き)
+                            @変更の比較(下書き)
                         </section>
                     }
                 }
             </section>
         }else if(!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か&&現在対象文書?.対象 is null){
-            <section class="文書領域"><p class="文書説明">@(表示文言.取得("左からデータベースを選択してください。"))</p><div class="概要カード"><span>▤</span><strong>@DB一覧.Count(項目=>!項目.IsSystem)</strong><p>@(表示文言.取得("利用者データベース"))</p><button class="控えめボタン" @onclick="新規DB開始時"><操作アイコン 種類="データベースを作成"/>@(表示文言.取得("データベースを作成"))</button></div></section>
+            <section class="文書領域"><p class="文書説明">@(表示文言.取得("左からデータベースを選択してください。"))</p><div class="概要カード"><span>▤</span><strong>@DB一覧.Count(項目=>!項目.IsSystem)</strong><p>@(表示文言.取得("利用者データベース"))</p></div></section>
         }
         @if(現在対象文書 is{対象:null} 公開文書&&公開情報表示か(公開文書.DBID)&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!監査表示か&&!プロジェクト表示か){
             <公開対象文書 DB="公開DB一覧[公開文書.DBID].DB" 状態="公開文書" 表示中か="true" 下書き対応か="@Gateway下書き対応か"/>
@@ -229,13 +320,14 @@
             if(公開情報表示か(開いた文書.DBID)){
                 var 公開=公開DB一覧[開いた文書.DBID];
                 <div @key="開いた文書.ID" hidden="@(選択作業文書ID!=開いた文書.ID||ロール表示か||設定表示か||利用者管理表示か||監査表示か||プロジェクト表示か)">
-                    <公開対象文書 DB="公開.DB" 状態="開いた文書" カタログ版="@公開.カタログ版" 表示中か="@(選択作業文書ID==開いた文書.ID)" 行参照可能か="@(Gateway公開カタログか||権限があるか(公開.DB.Name,ManagementPermission.ReadRows))" 実行可能か="権限があるか(公開.DB.Name,ManagementPermission.Execute)" 下書き対応か="@Gateway下書き対応か"/>
+                    <公開対象文書 DB="公開.DB" 状態="開いた文書" カタログ版="@公開.カタログ版" 表示中か="@(選択作業文書ID==開いた文書.ID)" 行参照可能か="@(Gateway公開カタログか||権限があるか(公開.DB.Name,ManagementPermission.ReadRows))" 実行可能か="権限があるか(公開.DB.Name,ManagementPermission.Execute)"/>
                 </div>
             }else{
             var 所有=対象の定義文書(開いた文書);
-            var 表示中=選択作業文書ID==開いた文書.ID&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!監査表示か&&!プロジェクト表示か;
+            var 一括表示=テーブル一覧選択中か(開いた文書.DBID)&&開いた文書.対象?.Kind is "Table" or "Set"&&一括表示表か(開いた文書.DBID,開いた文書.対象.Id);
+            var 表示中=一括表示||選択作業文書ID==開いた文書.ID&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!監査表示か&&!プロジェクト表示か;
             <div @key="開いた文書.ID" hidden="@(!表示中)">
-                <対象文書ビュー データ編集可能か="行変更権限があるか(所有.DB.Name)" 表示変更通知="()=>InvokeAsync(StateHasChanged)" @ref="対象画面[開いた文書.ID]" 状態="開いた文書" 定義="所有.定義" DB名="@所有.DB.Name" 公開版="所有.基準版" 下書き版="適用前の版(所有)" 成果物ハッシュ="@所有.選択成果物?.BundleHash" 保存状態="@対象の保存状態(所有)" 公開済みか="対象公開済みか(開いた文書)" 未保管か="所有.未保管か" 表示中か="表示中" 編集可能か="@(権限があるか(所有.DB.Name,ManagementPermission.Edit)&&所有.未確定操作 is null)" 実行可能か="権限があるか(所有.DB.Name,ManagementPermission.Execute)" 資源計測可能か="@(資源計測対応か&&権限があるか(所有.DB.Name,ManagementPermission.Manage))" 型候補="型候補" 定義変更時="値=>対象定義変更時Async(開いた文書,値)" DBを開く時="()=>DBを開く時Async(開いた文書.DBID)" 左の構造を開く時="()=>左の構造を開く(開いた文書.DBID,開いた文書.対象!)" 未保存変更時="()=>InvokeAsync(StateHasChanged)"/>
+                <対象文書ビュー 一括データ表示か="一括表示" 単独保存可能か="()=>単独行保存可能か(開いた文書.DBID)" データ編集可能か="行変更権限があるか(所有.DB.Name)" 表示変更通知="()=>InvokeAsync(StateHasChanged)" @ref="対象画面[開いた文書.ID]" 状態="開いた文書" 定義="所有.定義" 公開定義="所有.公開定義" 公開対象="@(開いた文書.対象 is{} 選択対象?所有.公開時の項目(選択対象):null)" 比較本文変更時="値=>比較本文を反映(所有,値)" 検証診断="@(現在の検証(所有)?.Diagnostics??[])" DB名="@所有.DB.Name" 公開版="所有.基準版" 下書き版="適用前の版(所有)" 成果物ハッシュ="@所有.選択成果物?.BundleHash" 公開済みか="対象公開済みか(開いた文書)" 未保管か="所有.未保管か" 表示中か="表示中" 編集可能か="@(権限があるか(所有.DB.Name,ManagementPermission.Edit)&&所有.未確定操作 is null)" 実行可能か="権限があるか(所有.DB.Name,ManagementPermission.Execute)" 資源計測可能か="@(資源計測対応か&&権限があるか(所有.DB.Name,ManagementPermission.Manage))" 型候補="型候補" 定義変更時="値=>対象定義変更時Async(開いた文書,値)" DBを開く時="()=>DBを開く時Async(開いた文書.DBID)" 左の構造を開く時="()=>左の構造を開く(開いた文書.DBID,開いた文書.対象!)" 未保存変更時="()=>InvokeAsync(StateHasChanged)"/>
             </div>
             }
         }

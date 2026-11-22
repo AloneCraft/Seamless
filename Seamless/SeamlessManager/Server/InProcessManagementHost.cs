@@ -8,6 +8,10 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
     Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.OpenManagedDatabaseSource(user,id),cancellationToken).AsTask();
+    Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.IsManagedSourceEditing(user,id),cancellationToken).AsTask();
+    Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.EndManagedSourceEditing(user,id),cancellationToken).AsTask();
     private ManagementStore? store;
     private ManagementService? service;
     private readonly ExecutionThread execution;
@@ -44,7 +48,7 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
     public ServerInfo Info=>this.Invoke(static(service,_)=>OwnerInfo(service.Info));
     public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(static(service,_)=>OwnerInfo(service.Info),cancellationToken).AsTask();
-    private static ServerInfo OwnerInfo(ServerInfo info)=>info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1"]};
+    private static ServerInfo OwnerInfo(ServerInfo info)=>info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerSolutionDraftsV1"]};
     public CatalogPage<CatalogDatabase> Databases(long cursor=0,string versionToken="")=>this.Invoke((service,user)=>service.Databases(user,cursor,versionToken));
     public Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.Databases(user,cursor,versionToken),cancellationToken).AsTask();

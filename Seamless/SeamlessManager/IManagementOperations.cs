@@ -37,6 +37,8 @@ public interface IManagementOperations{
     Task DropValidationAsync(string id,CancellationToken cancellationToken=default);
     Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default);
     Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>Task.FromResult(false);
+    Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
+        Task.FromException<bool>(new ManagementException("Unsupported","この接続は未公開DBの下書き破棄に対応していません。"));
     Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default);
     Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default);
     Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default);

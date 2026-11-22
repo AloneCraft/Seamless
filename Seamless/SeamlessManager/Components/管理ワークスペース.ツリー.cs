@@ -21,12 +21,26 @@ public partial class 管理ワークスペース{
         this.タブ順序.追加(ID);
     }
     private void ツリースキーマ選択時(string ID,string 名前){this.ツリー文書を選ぶ(ID);this.スキーマを選ぶ(名前);}
-    private Task ツリー項目選択時(string ID,CatalogObject 項目){
+    private async Task ツリー項目選択時(string ID,CatalogObject 項目){
         this.ツリー文書を選ぶ(ID);
-        if(this.公開情報表示か(ID)){this.公開対象を開く(ID,項目);return Task.CompletedTask;}
-        if(項目.Kind is "SystemView" or "SystemProperty"){this.対象を文書で開く(項目);return Task.CompletedTask;}
-        if(項目.Kind=="RegisteredFunction"){return this.処理Async(()=>this.登録関数を開くAsync(ID,項目));}
-        this.オブジェクトを選ぶ時(項目);return Task.CompletedTask;
+        if(this.公開情報表示か(ID)){this.公開対象を開く(ID,項目);return;}
+        if(項目.Kind is "SystemView" or "SystemProperty"){this.対象を文書で開く(項目);return;}
+        if(項目.Kind=="RegisteredFunction"){
+            await this.処理Async(()=>this.登録関数を開くAsync(ID,項目,"C#"));return;
+        }
+        this.オブジェクトを選ぶ時(項目);
+        if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&
+            this.現在対象文書 is{} 文書&&文書.DBID==ID&&文書.対象?.Id==項目.Id){
+            await this.対象タブを開くAsync(文書,"C#");
+        }
+    }
+    private async Task 診断対象を開くAsync(文書状態 文書,Definition 確認定義,CatalogObject 対象,string 部分ID,DiagnosticInfo[] 診断){
+        if(!ReferenceEquals(文書.定義,確認定義)){return;}
+        this.左の構造を開く(文書.DB.Id,対象);
+        await this.ツリー項目選択時(文書.DB.Id,対象);
+        if(this.現在対象文書 is not{} 開いた文書||開いた文書.対象?.Id!=対象.Id){return;}
+        開いた文書.CSharp診断=(確認定義,部分ID,診断);
+        await this.対象タブを開くAsync(開いた文書,"C#");
     }
     private Task ツリー追加要求時Async(string ID,対象操作要求 要求){this.ツリー文書を選ぶ(ID);return this.追加メニュー要求時Async(要求);}
     private Task ツリーメニュー要求時Async(string ID,対象操作要求 要求){this.ツリー文書を選ぶ(ID);return this.メニュー要求時Async(要求);}

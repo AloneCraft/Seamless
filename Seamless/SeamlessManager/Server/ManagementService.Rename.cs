@@ -43,14 +43,27 @@ public sealed partial class ManagementService{
                     this.store.Put("databaseRename",key,new DatabaseRenameReceipt(request,ManagementStore.Normalize(user.Name),result));
                     this.store.AddHistory(user.Name,request.Name,"DatabaseRenamed",id,current.Version);
                 });
+                this.store.RenameUnpublishedQueryDrafts(current.Database,request.Name);
+                foreach(var draft in this.store.DraftHeaders().Where(draft=>draft.Definition.Id==id).ToArray()){
+                    this.store.ReadDraft(draft.Owner,id,refresh:true);
+                }
                 return result;
             }
         });
     }
     private void CheckDatabaseNameAvailable(DefinitionVersion current,string name){
         var id=current.Definition.Id;
-        if(this.Records<DefinitionVersion>("active").Any(version=>version.Definition.Kind==DefinitionKind.Database&&version.Database==name&&version.Definition.Id!=id)){
+        if(this.Records<DefinitionVersion>("active").Any(version=>version.Definition.Kind==DefinitionKind.Database&&string.Equals(version.Database,name,StringComparison.OrdinalIgnoreCase)&&version.Definition.Id!=id&&this.store.IsPresentDatabase(version))){
             throw new ManagementException("Conflict","同じ名前のDBがあります。");
+        }
+        if(current.Definition.Kind==DefinitionKind.Database&&ManagementPlacement.IsEntryName(name)){
+            var destination=Path.Combine(this.store.Root,"drafts",name);
+            if(!ManagementStore.SameDraftPath(Path.Combine(this.store.Root,"drafts",current.Database),destination)){
+                SourceWorkspace.CheckLinks(destination);
+                if(Directory.Exists(destination)&&Directory.EnumerateFileSystemEntries(destination).Any()){
+                    throw new ManagementException("Conflict","新しい名前の下書きフォルダーがすでに使用されています。"+destination);
+                }
+            }
         }
         if(this.Records<UserAccount>("user").Any(account=>account.Grants.Any(grant=>grant.Database==name))){
             throw new ManagementException("Conflict","新しい名前には既存の権限設定があります。権限設定を確認してください。");
@@ -72,10 +85,6 @@ public sealed partial class ManagementService{
         foreach(var account in this.Records<UserAccount>("user").Where(account=>account.Grants.Any(grant=>grant.Database==current.Database))){
             var grants=account.Grants.Select(grant=>{if(grant.Database==current.Database){return grant with{Database=name};}return grant;}).ToArray();
             this.store.Put("user",ManagementStore.Normalize(account.Name),account with{Grants=grants});
-        }
-        foreach(var draft in this.Records<Draft>("draft").Where(draft=>draft.Definition.Kind==DefinitionKind.Query&&draft.Definition.Database==current.Database&&this.store.Read<DefinitionVersion>("active",draft.Definition.Id) is null)){
-            var updated=draft with{Definition=draft.Definition with{Database=name},Revision=checked(draft.Revision+1),SavedAt=DateTimeOffset.UtcNow};
-            this.store.Put("draft",DraftSubject(draft.Owner,draft.Definition.Id),updated);
         }
         foreach(var validation in this.Records<ValidationDatabase>("validation").Where(validation=>validation.Database==current.Database)){
             this.store.Put("validation",validation.Id,validation with{Database=name});

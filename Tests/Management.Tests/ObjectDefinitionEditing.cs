@@ -78,7 +78,7 @@ public sealed class ObjectDefinitionEditing{
                 {"定義",definition},{"対象",Target()},{"表示モード","Source"},{"Capture",(Action<TestEditor>)(value=>editor=value)},
                 {"定義変更時",EventCallback.Factory.Create<Definition>(updates,(Definition value)=>updates.Add(value))},{"未保存変更時",EventCallback.Factory.Create<bool>(dirty,(bool value)=>dirty.Add(value))}
             }));
-            Assert.Matches("<textarea[^>]*readonly",rendered.ToHtmlString());
+            Assert.Contains("比較エディター",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
             var original=editor!.Code;
             await editor.Change("public record struct Item(");Assert.True(await editor.同期Async());
             Assert.Equal(original,editor.Code);Assert.Empty(updates);Assert.Empty(dirty);
@@ -151,8 +151,7 @@ public sealed class ObjectDefinitionEditing{
             }));
             var originalPart=Designer.ReadObjectDefinition(definition,target).Parts.Single(part=>part.Role=="Member");
             var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
-            Assert.Matches("<pre class=\"固定コード行\"[^>]*><code>.*extension.*ManagedDb.*IReader.*q.*\\{",html);
-            Assert.Contains("@F(",html);
+            Assert.Contains("比較エディター",html);
             Assert.DoesNotContain("extension(",editor!.Code);
             Assert.Equal("                return n;",editor.Code);
             Assert.Empty(updates);
@@ -167,6 +166,68 @@ public sealed class ObjectDefinitionEditing{
             var edited=Assert.Single(updates).Source.Files.Single(file=>file.Path==path).Text;
             Assert.Equal(legacy.Remove(originalPart.Start,originalPart.Length).Insert(originalPart.Start,frame.Prefix+replacement+frame.Suffix),edited);
         });
+    }
+    [Fact]public async Task ViewSourceShowsRecordAndEditableMemberTogetherEvenWhenTheRecordHasADiagnostic(){
+        var definition=Designer.CreateStarterView(Designer.EmptyManagedDatabase("db","DB"),"Recent","",_=>"throw new System.NotImplementedException();");
+        var target=Designer.Objects(definition).Single(item=>item.Name=="Recent");
+        var record=Designer.ReadObjectDefinition(definition,target).Parts.Single(part=>part.Role=="Record");
+        var diagnostic=new DiagnosticInfo("CS0246","結果型の診断",record.Path,record.Start+record.Text.IndexOf("int",StringComparison.Ordinal),3);
+        var updates=new List<Definition>();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestEditor? editor=null;
+            var rendered=await renderer.RenderComponentAsync<TestEditor>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"定義",definition},{"対象",target},{"表示モード","Source"},{"Capture",(Action<TestEditor>)(value=>editor=value)},
+                {"検証診断",new[]{diagnostic}},
+                {"定義変更時",EventCallback.Factory.Create<Definition>(updates,(Definition value)=>updates.Add(value))}
+            }));
+            var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.DoesNotContain("<select",html);
+            Assert.DoesNotContain("タブ切替時に定義を同期します",html);
+            Assert.DoesNotContain("構造は左のツリーで編集できます",html);
+            Assert.Contains("比較エディター",html);
+            Assert.Contains("結果型の診断",html);
+            Assert.Contains("throw new System.NotImplementedException();",editor!.Code);
+            await editor.Change("                throw new System.NotSupportedException();");
+            Assert.True(await editor.同期Async());
+            var updated=Designer.ReadObjectDefinition(Assert.Single(updates),target);
+            Assert.Equal(record.Text,updated.Parts.Single(part=>part.Role=="Record").Text);
+            Assert.Contains("NotSupportedException",updated.Parts.Single(part=>part.Role=="Member").Text);
+        });
+    }
+    [Fact]public async Task IncompleteViewBodyCanMoveToTheDatabaseDraft(){
+        var definition=Designer.ApplyQuery(Designer.Empty("db","DB"),
+            new("Recent","",DatabaseQueryKind.View,[new("Id","int",false)],[],"","throw new System.NotImplementedException();"));
+        var target=Designer.Objects(definition).Single(item=>item.Name=="Recent");
+        var updates=new List<Definition>();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestEditor? editor=null;
+            await renderer.RenderComponentAsync<TestEditor>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"定義",definition},{"対象",target},{"表示モード","Source"},{"Capture",(Action<TestEditor>)(value=>editor=value)},
+                {"定義変更時",EventCallback.Factory.Create<Definition>(updates,(Definition value)=>updates.Add(value))}
+            }));
+            await editor!.Change("                return default");
+            Assert.False(await editor.同期Async());
+            Assert.Empty(updates);
+            Assert.True(await editor.同期Async(DBへ移動か:true));
+            Assert.Contains("return default",Designer.ReadObjectDefinition(Assert.Single(updates),target).Parts.Single(part=>part.Role=="Member").Text);
+            await editor.Change("return default;} public int Extra(){return 1");
+            Assert.False(await editor.同期Async(DBへ移動か:true));
+            Assert.Single(updates);
+        });
+    }
+    [Fact]public void ReviewFormattingKeepsTheDiagnosticOnTheSameToken(){
+        const string source="namespace DB{\r\n    public partial struct Row{\r\n        [global::Seamless.Database.Key]        public partial int Id{get;}\r\n\r\npublic int Find()=>Id.vKey;\r\n}\r\n}\r\n";
+        var display=Designer.FormatCompactSource(source);
+        Assert.Contains("[global::Seamless.Database.Key]\n        public partial int Id",display);
+        Assert.Contains("\n        public int Find()=>Id.vKey;",display);
+        Assert.DoesNotContain("\n\n",display);
+        var position=source.IndexOf("vKey",StringComparison.Ordinal);
+        var mapped=Designer.FormattedPositions(source,display,[position,position+3]);
+        Assert.Equal("vKey",display[mapped[0]..(mapped[1]+1)]);
     }
     public sealed class TestEditor:対象定義エディター{
         [Parameter]public Action<TestEditor> Capture{get;set;}=null!;

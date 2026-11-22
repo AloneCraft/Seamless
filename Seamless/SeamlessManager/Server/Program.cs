@@ -9,6 +9,10 @@ namespace Seamless.Management.Server;
 public static partial class Program{
     public static async Task<int> Main(string[] args){
         try{
+            if(args.Length==0&&File.Exists(Path.Combine(AppContext.BaseDirectory,ManagerSolutionStartup.FileName))){
+                return await RunIdeAsync(["ide-standalone"]);
+            }
+            if(args.Length>0&&args[0]=="--solution"){return await RunIdeAsync(["ide-standalone",..args]);}
             if(args.Length>0&&args[0] is "ide-server" or "ide-standalone"){
                 return await RunIdeAsync(args);
             }
