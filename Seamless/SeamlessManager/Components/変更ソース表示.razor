@@ -4,11 +4,6 @@
     var ファイル=選択ファイル;
     var 診断=ファイル is null?[]:診断一覧.Where(項目=>位置がある(項目,ファイル)&&(this.下書き部分一覧 is null||this.現在の部分.Any(部分=>範囲に含む(部分,項目)))).Distinct().OrderBy(項目=>優先度(項目.Code)).ThenBy(項目=>項目.Start).ToArray();
 }
-@foreach(var 項目 in 診断一覧.Where(項目=>this.下書き部分一覧 is null&&!ファイル一覧.Any(値=>位置がある(項目,値)))){
-    @if(項目.Code!="ValidationNotRun"||!診断一覧.Any(値=>値.Severity=="Error")){
-        <p class="変更診断要約" data-severity="@項目.Severity" role="status">@項目.Message</p>
-    }
-}
 <section class="変更ソース表示 比較ソース" @ref="根">
     @if(ファイル一覧.Length>1){
         <div class="コード見出し">
@@ -17,6 +12,17 @@
                     <option value="@値.Path">@値.Path</option>
                 }
             </select>
+        </div>
+    }
+    @if(ファイル is not null){
+        <div class="比較スクロール">
+            <div class="比較内側">
+                <div class="比較見出し">
+                    <span>@(左見出し??(公開版>0?表示文言.取得("現在 v{0}",公開版):表示文言.取得("現在 · 未公開")))</span>
+                    <span>@表示文言.取得(ファイル.After is null?"削除予定":"下書き")</span>
+                </div>
+                <div @ref="比較欄" class="比較エディター"></div>
+            </div>
         </div>
     }
     @if(診断.Length>0&&ファイル?.After is{} 本文){
@@ -38,16 +44,10 @@
         </div>
         <svg class="コード診断接続" aria-hidden="true"></svg>
     }
-    @if(ファイル is not null){
-        <div class="比較スクロール">
-            <div class="比較内側">
-                <div class="比較見出し">
-                    <span>@(左見出し??(公開版>0?表示文言.取得("現在 v{0}",公開版):表示文言.取得("現在 · 未公開")))</span>
-                    <span>@表示文言.取得(ファイル.After is null?"削除予定":"下書き")</span>
-                </div>
-                <div @ref="比較欄" class="比較エディター"></div>
-            </div>
-        </div>
+    @foreach(var 項目 in 診断一覧.Where(項目=>this.下書き部分一覧 is null&&!ファイル一覧.Any(値=>位置がある(項目,値)))){
+        @if(項目.Code!="ValidationNotRun"||!診断一覧.Any(値=>値.Severity=="Error")){
+            <p class="変更診断要約" data-severity="@項目.Severity" role="status">@項目.Message</p>
+        }
     }
     @if(編集案内 is not null){<p role="alert">@編集案内</p>}
 </section>

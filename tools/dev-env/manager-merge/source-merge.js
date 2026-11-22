@@ -387,14 +387,16 @@ export function mount(root, host, dotnet) {
             const sameLine = merge.b.state.doc.lineAt(start).number === merge.b.state.doc.lineAt(Math.min(end, merge.b.state.doc.length)).number;
             const width = Math.min(edge - x, Math.max(5, sameLine ? b.right - a.left : 5));
             if (width <= 0) continue;
-            const y = Math.max(a.top - 2, clip.top, vertical.top) - base.top;
             const box = bubble.getBoundingClientRect();
-            const anchor = Math.min(Math.max(a.left, box.left + 9), box.right - 9) - base.left;
-            const top = box.bottom - base.top;
-            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-            path.setAttribute("d", "M " + anchor + " " + top + " C " + anchor + " " + ((top + y) / 2) + " " + (x + width / 2) + " " + ((top + y) / 2) + " " + (x + width / 2) + " " + y);
-            layer.append(path);
             const underline = Math.min(a.bottom + 2, a.top + merge.b.defaultLineHeight - 1);
+            const anchor = Math.min(Math.max(a.left, box.left + 9), box.right - 9) - base.left;
+            const below = box.top >= a.bottom;
+            const origin = (below ? box.top : box.bottom) - base.top;
+            const y = (below ? Math.min(underline + 1, clip.bottom, vertical.bottom) : Math.max(a.top - 2, clip.top, vertical.top)) - base.top;
+            const middle = (origin + y) / 2;
+            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+            path.setAttribute("d", "M " + anchor + " " + origin + " C " + anchor + " " + middle + " " + (x + width / 2) + " " + middle + " " + (x + width / 2) + " " + y);
+            layer.append(path);
             if (underline < Math.min(clip.bottom, vertical.bottom)) {
                 const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
                 for (const [key, value] of Object.entries({x1: x, x2: x + width, y1: underline - base.top, y2: underline - base.top})) line.setAttribute(key, value);
