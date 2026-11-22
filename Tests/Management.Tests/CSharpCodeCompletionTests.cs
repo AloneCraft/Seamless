@@ -202,7 +202,8 @@ public sealed class CSharpCodeCompletionTests{
         Assert.Equal("int t1.Id",member.Declaration);
         Assert.Null(member.Explanation);
         var parameter=Assert.IsType<IdentifierHint>(hints.Hover(explicitDefinition.Source,file.Path,position-2,compiler.CompileSchemaForEditing));
-        Assert.Contains("t1",parameter.Declaration);
+        Assert.Equal("global::db0.Tables.t1 p",parameter.Declaration);
+        Assert.Equal("Parameter",parameter.Kind);
         Assert.Null(hints.Hover(explicitDefinition.Source,file.Path,file.Text.IndexOf("Select(row",StringComparison.Ordinal),compiler.CompileSchemaForEditing));
     }
 

@@ -220,11 +220,23 @@ export function mount(root, host, dotnet) {
             return {pos: hint.start, end: hint.start + hint.length, above: true, create() {
                 const dom = document.createElement("div");
                 dom.className = "比較識別子ヒント";
-                for (const [text, tag] of [[hint.declaration, "code"], [hint.explanation, "div"]]) {
-                    if (!text) continue;
-                    const line = document.createElement(tag);
-                    line.textContent = text;
+                if (hint.declaration) {
+                    const line = document.createElement("div");
+                    if (hint.kind) {
+                        const icon = document.createElement("span");
+                        icon.className = `cm-completionIcon cm-completionIcon-${iconTypes[hint.kind] ?? hint.kind.toLowerCase()}`;
+                        icon.setAttribute("aria-hidden", "true");
+                        line.append(icon);
+                    }
+                    const code = document.createElement("code");
+                    code.textContent = hint.declaration;
+                    line.append(code);
                     dom.append(line);
+                }
+                if (hint.explanation) {
+                    const explanation = document.createElement("div");
+                    explanation.textContent = hint.explanation;
+                    dom.append(explanation);
                 }
                 return {dom};
             }};

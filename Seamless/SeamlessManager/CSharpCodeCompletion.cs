@@ -11,7 +11,7 @@ public sealed record CodeCompletionItem(string DisplayText,string InsertText,str
 public sealed record CodeCompletionResult(string SourceHash,string Path,int Start,int Length,CodeCompletionItem[] Items,bool Limited=false,string? UnavailableReason=null);
 internal sealed record ConstructorHint(string Type,string[] Parameters,int ActiveParameter,bool FromReturnType);
 internal sealed record CodeQuickFix(string Title,int Start,int Length,string Insert,string Before,string After);
-internal sealed record IdentifierHint(int Start,int Length,string? Declaration,string? Explanation);
+internal sealed record IdentifierHint(int Start,int Length,string? Declaration,string? Explanation,string? Kind);
 
 /// <summary>許可済みメタデータと入力ソースだけを用いる意味解析補完。実行や成果物の生成は行わない。</summary>
 public sealed class CSharpCodeCompletion{
@@ -178,7 +178,13 @@ public sealed class CSharpCodeCompletion{
         var name=node as SimpleNameSyntax;
         var symbol=name is null?null:model.GetSymbolInfo(name).Symbol;
         if(symbol is null&&node is ParameterSyntax or VariableDeclaratorSyntax or MemberDeclarationSyntax){symbol=model.GetDeclaredSymbol(node);}
-        var declaration=symbol?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+        var displayFormat=symbol is IParameterSymbol or ILocalSymbol
+            ?SymbolDisplayFormat.FullyQualifiedFormat
+                .WithParameterOptions(SymbolDisplayFormat.MinimallyQualifiedFormat.ParameterOptions)
+                .WithLocalOptions(SymbolDisplayFormat.MinimallyQualifiedFormat.LocalOptions)
+                .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier)
+            :SymbolDisplayFormat.MinimallyQualifiedFormat;
+        var declaration=symbol?.ToDisplayString(displayFormat);
         var receiver=name?.Parent is MemberAccessExpressionSyntax access&&access.Name==name?model.GetTypeInfo(access.Expression).Type:null;
         string? explanation=null;
         if(symbol is null&&receiver is not null&&receiver.TypeKind!=TypeKind.Error){
@@ -194,7 +200,7 @@ public sealed class CSharpCodeCompletion{
             VerifyRepair(source,path,repair,creation.Ancestors().OfType<ReturnStatementSyntax>().First(),model,null)){
             explanation="型を省略した new から Select の結果型を推論できません。Ctrl+. で修正候補を確認できます。";
         }
-        return declaration is null&&explanation is null?null:new(token.SpanStart,token.Span.Length,declaration,explanation);
+        return declaration is null&&explanation is null?null:new(token.SpanStart,token.Span.Length,declaration,explanation,symbol?.Kind.ToString());
     }
 
     internal ConstructorHint[] Constructors(SourceSnapshot source,string path,int position,Func<SourceSnapshot,CSharpCompilation>? compileSchema,CancellationToken cancellation,bool includeMethods=false){
