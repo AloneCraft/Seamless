@@ -1,8 +1,22 @@
 @using System.Text.Json
-<div class="結果表スクロール"><table class="設計表" aria-label="@表示文言.取得("問い合わせ結果")">
-    <thead><tr>@if(this.単一列か){<th>@表示文言.取得("値")</th>}else{@foreach(var 列 in this.結果.Columns){<th>@(列.DisplayName??列.Name)</th>}}</tr></thead>
-    <tbody>@foreach(var 行 in this.結果.Rows){<tr>@if(this.単一列か){<td>@セル文字列(行)</td>}else{@foreach(var 列 in this.結果.Columns){<td>@セル値(行,列.Name)</td>}}</tr>}</tbody>
-</table></div>
+<編集グリッド @key="結果" 枠クラス="グリッド枠" 表クラス="データ表" 名前="問い合わせ結果" データ入力か="true" 読み取り専用か="true">
+    <見出し>
+        <th class="操作列 行操作列" aria-label="@表示文言.取得("行を選択")"></th>
+        @if(this.単一列か){<th>@表示文言.取得("値")</th>}
+        else{@foreach(var 列 in this.結果.Columns){<th><div class="列見出し"><span>@(列.DisplayName??列.Name)</span><small>@列.Type</small></div></th>}}
+    </見出し>
+    <行>
+        @for(var i=0;i<this.結果.Rows.Length;i++){
+            var 行=this.結果.Rows[i];
+            var 番号=i+1;
+            <tr>
+                <td class="操作列 行操作列"><button type="button" class="省略ボタン 行選択ボタン" data-grid-row-select aria-pressed="false" aria-label="@表示文言.取得("行を選択") @番号">@番号</button></td>
+                @if(this.単一列か){<td><input class="セル入力" readonly value="@セル文字列(行)" aria-label="@表示文言.取得("値")"/></td>}
+                else{@foreach(var 列 in this.結果.Columns){<td><input class="セル入力" readonly value="@セル値(行,列.Name)" aria-label="@表示文言.取得("行{0} {1}",番号,列.DisplayName??列.Name)"/></td>}}
+            </tr>
+        }
+    </行>
+</編集グリッド>
 <p class="小案内">@表示文言.取得("{0} 行を表示",this.結果.Rows.Length)@if(this.結果.HasMore){<span>@表示文言.取得("· 表示上限に達しました")</span>}</p>
 @code{
     [Parameter,EditorRequired]public ObjectExecutionResult 結果{get;set;}=default!;

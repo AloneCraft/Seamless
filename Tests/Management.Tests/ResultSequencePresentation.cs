@@ -38,7 +38,8 @@ public sealed class 問い合わせ結果表{
         Assert.Equal(new[]{"Name","Id"},Headers(html));
         Assert.Equal(new[]{"first","1","","","second","2"},Cells(html));
         Assert.Equal(3,Rows(html).Length);
-        Assert.Equal(2,Regex.Matches(Rows(html)[1],"<td(?:\\s[^>]*)?>",RegexOptions.Singleline).Count);
+        Assert.Equal(new[]{"1","2","3"},Regex.Matches(html,"data-grid-row-select[^>]*>([0-9]+)</button>").Select(match=>match.Groups[1].Value));
+        Assert.Contains("aria-multiselectable=\"true\"",html,StringComparison.Ordinal);
     }
 
     [Fact]
@@ -101,8 +102,11 @@ public sealed class 問い合わせ結果表{
         }finally{CultureInfo.CurrentUICulture=previous;}
     }
 
-    private static string[] Headers(string html)=>Regex.Matches(html,"<th(?:\\s[^>]*)?>(.*?)</th>",RegexOptions.Singleline).Select(match=>Text(match.Groups[1].Value)).ToArray();
-    private static string[] Cells(string html)=>Regex.Matches(html,"<td(?:\\s[^>]*)?>(.*?)</td>",RegexOptions.Singleline).Select(match=>Text(match.Groups[1].Value)).ToArray();
+    private static string[] Headers(string html)=>Regex.Matches(html,"<th(?:\\s[^>]*)?>(.*?)</th>",RegexOptions.Singleline)
+        .Select(match=>Text(Regex.Replace(match.Groups[1].Value,"<small>.*?</small>","",RegexOptions.Singleline)))
+        .Where(header=>header.Length>0).ToArray();
+    private static string[] Cells(string html)=>Regex.Matches(html,"<input\\b(?=[^>]*\\sreadonly(?:\\s|=|>))[^>]*?\\svalue=\"([^\"]*)\"")
+        .Select(match=>WebUtility.HtmlDecode(match.Groups[1].Value)).ToArray();
     private static string[] Rows(string html)=>Regex.Matches(Regex.Match(html,"<tbody[^>]*>(.*?)</tbody>",RegexOptions.Singleline).Groups[1].Value,"<tr(?:\\s[^>]*)?>.*?</tr>",RegexOptions.Singleline).Select(match=>match.Value).ToArray();
     private static string Text(string html)=>WebUtility.HtmlDecode(Regex.Replace(html,"<[^>]*>","",RegexOptions.Singleline)).Trim();
 }

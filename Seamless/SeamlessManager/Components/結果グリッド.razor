@@ -14,11 +14,12 @@
         </div>
         <div class="グリッド操作">
             @if(!string.IsNullOrEmpty(テーブル名)){
-                @if(変更件数 > 0){
+                @if(変更件数>0&&単独保存可能か()){
                     <button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="変更取消"><操作アイコン 種類="戻す"/>@表示文言.取得("元に戻す ({0})",変更件数)</button>
                     <button class="主要ボタン" data-grid-save disabled="@(読込中か||保存中か||!編集可能か||版更新待ちか||競合ありか)" @onclick="保存実行Async"><操作アイコン 種類="保存"/>@表示文言.取得("変更を保存 ({0})",変更件数)</button>
                 }
                 <button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="再読込Async"><操作アイコン 種類="再読込"/>@(表示文言.取得("再読込"))</button>
+                @if(変更件数>0&&!単独保存可能か()&&!一括画面か){<span class="小案内">@表示文言.取得("テーブルの一覧でまとめて保存できます。")</span>}
                 @if(版更新待ちか&&変更件数>0){<button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="破棄再読込Async">@表示文言.取得("未保存の変更を破棄して再読込")</button>}
             }
         </div>
@@ -41,14 +42,14 @@
     }else if(読込完了か&&列一覧.Count==0){
         <div class="空の構造"><span>▦</span><h3>@(表示文言.取得("列が定義されていません"))</h3><p>@(表示文言.取得("テーブルの定義を確認してください。"))</p></div>
     }else if(読込完了か){
-        <編集グリッド 名前="@(テーブル名!)" 表クラス="データ表" 枠クラス="グリッド枠" データ入力か="true" 読み取り専用か="@(!編集可能か)">
+        <編集グリッド 名前="@(テーブル名!)" 表クラス="データ表" 枠クラス="グリッド枠" データ入力か="true" 読み取り専用か="@(!編集可能か)" 行貼付時="行貼付">
                 <見出し>
-                        @if(編集可能か){<th class="操作列 行操作列"></th>}
+                        <th class="操作列 行操作列" aria-label="@表示文言.取得("行の操作")"></th>
                         @foreach(var 列 in 列一覧){
                             <th class="@(列.主キーか ? "主キー列" : "")">
                                 <div class="列見出し">
                                     <span>@列.表示名</span>
-                                    @if(列.主キーか){<span class="PK印">PK</span>}
+                                    @if(列.主キーか){<span class="主キー印" role="img" aria-label="@表示文言.取得("主キー")" title="@表示文言.取得("主キー")"><操作アイコン 種類="主キー"/></span>}
                                     <small>@列.型</small>
                                 </div>
                             </th>
@@ -58,21 +59,20 @@
                     @for(var i=0; i<行一覧.Count; i++){
                         var 行 = 行一覧[i];
                         <tr @key="行" class="@(行.削除予定か ? "削除行" : 行.変更ありか ? "変更行" : "")">
-                            @if(編集可能か){
                             <td class="操作列 行操作列">
-                                @if(行.行競合!=行競合なし){
+                                @行選択ボタン(i+1)
+                                @if(編集可能か&&行.行競合!=行競合なし){
                                     <div class="セル競合">
                                         <small>@表示文言.取得(行.行競合==DBで削除 ? "DBで行が削除されました" : "削除予定の行がDBで変更されました")</small>
                                         <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>行競合を解決(行,false)">@表示文言.取得("DBの状態を採用")</button>
                                         <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>行競合を解決(行,true)">@表示文言.取得(行.行競合==DBで削除 ? "新規行として残す" : "この行を削除する")</button>
                                     </div>
                                 }else if(行.削除予定か){
-                                    <button class="テキストボタン" title="@表示文言.取得("復元")" disabled="@(読込中か||保存中か)" @onclick="()=>行.削除予定か=false"><操作アイコン 種類="戻す"/>@(表示文言.取得("戻す"))</button>
-                                }else{
+                                    <button class="テキストボタン" title="@表示文言.取得("削除を取り消す")" aria-label="@表示文言.取得("削除を取り消す")" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>行.削除予定か=false"><操作アイコン 種類="戻す"/>@表示文言.取得("削除予定")</button>
+                                }else if(編集可能か){
                                     <button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か||!編集可能か||行.競合セル.Count>0)" @onclick="()=>行.削除予定か=true"><操作アイコン 種類="削除"/></button>
                                 }
                             </td>
-                            }
                             @foreach(var 列 in 列一覧){
                                 <td>
                                     @if(行.削除予定か||行.行競合==DBで削除){
@@ -92,12 +92,16 @@
                             }
                         </tr>
                     }
+                    @{var 行番号=行一覧.Count;}
                     @foreach(var 新規 in 編集可能か ? 新規行.Append(次の新規行) : 新規行){
                         var 空行か=ReferenceEquals(新規,次の新規行);
                         <tr @key="新規" class="@(空行か?"新規入力行":"新規行")" data-grid-new="@(空行か?null:"")" data-grid-placeholder="@(空行か?"":null)">
                             <td class="操作列 行操作列">
                                 @if(空行か){<span class="新規入力印" title="@表示文言.取得("新規行")" aria-label="@表示文言.取得("新規行")">＊</span>}
-                                else{<button class="省略ボタン" title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@(読込中か||保存中か)" @onclick="()=>新規行.Remove(新規)"><操作アイコン 種類="取消"/></button>}
+                                else{
+                                    @行選択ボタン(++行番号)
+                                    @if(編集可能か){<button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か)" @onclick="()=>新規行.Remove(新規)"><操作アイコン 種類="削除"/></button>}
+                                }
                             </td>
                             @foreach(var 列 in 列一覧){
                                 <td>
@@ -123,7 +127,9 @@
     [Parameter]public bool 編集可能か{get;set;}=true;
     [Parameter] public long? 公開版 { get; set; }
     [Parameter] public EventCallback<bool> 未保存変更時 { get; set; }
-    private bool? 通知済み変更か;
+    [Parameter] public Func<bool> 単独保存可能か { get; set; }=static()=>true;
+    [Parameter] public bool 一括画面か { get; set; }
+    private (int 件数,bool 保存可能か)? 通知済み変更;
     private bool 再開読込か;
     private long? 前公開版;
     private bool 版更新待ちか;
@@ -149,15 +155,15 @@
     private 新規行モデル 次の新規行=new(){直接入力か=true};
 
     private bool 行入力可能か=>編集可能か&&読込完了か&&!読込中か&&!保存中か&&!版更新待ちか;
-    private int 変更件数 => 新規行.Count + 行一覧.Count(r => r.変更ありか || r.削除予定か);
+    internal int 変更件数 => 新規行.Count + 行一覧.Count(r => r.変更ありか || r.削除予定か);
     private bool 競合ありか=>this.行一覧.Any(行=>行.行競合!=行競合なし||行.競合セル.Count>0);
     private enum 行競合種別{なし,DBで削除,DBで変更}
     private const 行競合種別 行競合なし=行競合種別.なし;
     private const 行競合種別 DBで削除=行競合種別.DBで削除;
     protected override async Task OnAfterRenderAsync(bool firstRender){
         if(this.版更新待ちか&&this.表示中か&&this.変更件数==0&&!this.読込中か&&!this.保存中か){await this.再読込Async();return;}
-        var 変更か=this.変更件数>0;
-        if(this.通知済み変更か!=変更か){this.通知済み変更か=変更か;await this.未保存変更時.InvokeAsync(変更か);}
+        var 状態=(this.変更件数,this.保存可能か);
+        if(this.通知済み変更!=状態){this.通知済み変更=状態;await this.未保存変更時.InvokeAsync(状態.変更件数>0);}
     }
 
     protected override async Task OnParametersSetAsync(){
@@ -322,12 +328,28 @@
         }
     }
 
-    private void 行追加開始(){
-        if(!this.行入力可能か){return;}
-        新規行.Add(new 新規行モデル());
+    private RenderFragment 行選択ボタン(int 番号)=>@<button type="button" class="省略ボタン 行選択ボタン" data-grid-row-select aria-pressed="false" aria-label="@表示文言.取得("行を選択") @番号" title="@表示文言.取得("行を選択")">@番号</button>;
+
+    private void 行貼付(string[][] 行){
+        if(!this.行入力可能か||行.Length==0){return;}
+        if(行.Any(値=>値.Length!=this.列一覧.Count)){
+            this.エラーか=true;
+            this.案内=表示文言.取得("貼り付ける行は {0} 列にそろえてください。",this.列一覧.Count);
+            return;
+        }
+        foreach(var 値 in 行){
+            var 新規=new 新規行モデル();
+            for(var 番号=0;番号<値.Length;番号++){
+                新規.Values[this.列一覧[番号].名前]=値[番号];
+            }
+            this.新規行.Add(新規);
+        }
+        this.エラーか=false;
+        this.案内="";
     }
 
-    private async Task 変更取消(){
+    internal async Task 変更取消(){
+        if(this.保存中か){return;}
         新規行.Clear();
         行一覧.RemoveAll(行=>行.行競合==DBで削除);
         foreach(var row in 行一覧){
@@ -338,6 +360,7 @@
         }
         案内 = "";
         if(this.版更新待ちか){await this.再読込Async();}
+        this.StateHasChanged();
     }
     private Task 破棄再読込Async(){this.新規行.Clear();this.行一覧.Clear();return this.再読込Async();}
 
@@ -354,57 +377,74 @@
     }
 
     private void 行セル変更(行モデル row, string key, string? val){
-        if(!this.編集可能か){return;}
+        if(!this.行入力可能か){return;}
         var value=val??"";
         if(value==row.GetOriginalDisplayValue(key)){row.Values.Remove(key);}else{row.Values[key]=value;}
     }
 
-    public async Task 保存実行Async(){
-        if(!this.編集可能か){this.案内=表示文言.取得("行を変更する権限がありません。");return;}
-        if(string.IsNullOrEmpty(this.テーブル名)||this.変更件数==0||this.保存中か||this.読込中か){return;}
-        if(this.競合ありか){return;}
-        if(this.版更新待ちか){this.案内=表示文言.取得("公開版が更新されました。未保存の行編集を保持しています。変更を破棄してから最新のデータを読み込んでください。");return;}
-        var 世代=this.読込世代;
-        保存中か = true;
-        案内 = "";
-        エラーか = false;
-        StateHasChanged();
+    internal bool 保存可能か=>this.行入力可能か&&this.変更件数>0&&!this.競合ありか;
+    internal long 保存する版=>this.版;
+    internal bool 取引なし表か=>this.値比較だけか;
+    internal bool 行確定中か=>this.保存中か;
 
-        try {
-            var changes = new List<TableRowChange>();
-            var 型一覧=列一覧.ToDictionary(列=>列.名前,列=>列.型,StringComparer.Ordinal);
-            // 新規追加
-            foreach(var n in 新規行){
-                var vals=n.元の行 is{} 元の行?元の行.CreateMergedValues(型一覧,n.Values):JsonSerializer.SerializeToElement(n.Values.ToDictionary(値=>値.Key,値=>セル値(値.Value,型一覧.GetValueOrDefault(値.Key,"")),StringComparer.Ordinal));
-                changes.Add(new TableRowChange(テーブル名, TableRowChangeKind.Insert, Values: vals));
-            }
-            // 更新・削除
-            foreach(var r in 行一覧){
-                if(r.削除予定か){
-                    changes.Add(new TableRowChange(テーブル名, TableRowChangeKind.Delete, Key: r.Snapshot.Key, ExpectedStamp: r.Snapshot.Stamp));
-                }else if(r.変更ありか){
-                    // 既存値に変更差分をマージ
-                    var merged = r.CreateMergedValues(型一覧);
-                    changes.Add(new TableRowChange(テーブル名, TableRowChangeKind.Replace, Key: r.Snapshot.Key, ExpectedStamp: r.Snapshot.Stamp, Values: merged));
-                }
-            }
-
-            var batch = new TableRowBatch(DB名, 版, Guid.NewGuid(), [..changes]);
-            var commit = await 管理操作.CommitRowsAsync(batch);
-            if(世代!=this.読込世代){return;}
-            this.版更新待ちか=false;
-            this.新規行.Clear();this.行一覧.Clear();this.読込完了か=false;this.さらにあるか=false;this.次カーソル=null;
-            var 再読込世代=世代+1;
-            await 再読込Async();
-            if(再読込世代==this.読込世代){
-                世代=再読込世代;
-                this.案内=表示文言.取得("{0} 行の変更を保存しました (v{1})。",commit.ChangedRows,commit.Version)+this.案内;
-            }
-        }catch(Exception ex){
-            if(世代==this.読込世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました: ")+ex.Message;}
-        }finally{
-            if(世代==this.読込世代){this.保存中か=false;this.StateHasChanged();}
+    internal TableRowChange[] 保存する変更(){
+        var 表=this.テーブル名??throw new InvalidOperationException();
+        var changes = new List<TableRowChange>();
+        var 型一覧=列一覧.ToDictionary(列=>列.名前,列=>列.型,StringComparer.Ordinal);
+        // 新規追加
+        foreach(var n in 新規行){
+            var vals=n.元の行 is{} 元の行?元の行.CreateMergedValues(型一覧,n.Values):JsonSerializer.SerializeToElement(n.Values.ToDictionary(値=>値.Key,値=>セル値(値.Value,型一覧.GetValueOrDefault(値.Key,"")),StringComparer.Ordinal));
+            changes.Add(new TableRowChange(表, TableRowChangeKind.Insert, Values: vals));
         }
+        // 更新・削除
+        foreach(var r in 行一覧){
+            if(r.削除予定か){
+                changes.Add(new TableRowChange(表, TableRowChangeKind.Delete, Key: r.Snapshot.Key, ExpectedStamp: r.Snapshot.Stamp));
+            }else if(r.変更ありか){
+                // 既存値に変更差分をマージ
+                var merged = r.CreateMergedValues(型一覧);
+                changes.Add(new TableRowChange(表, TableRowChangeKind.Replace, Key: r.Snapshot.Key, ExpectedStamp: r.Snapshot.Stamp, Values: merged));
+            }
+        }
+
+        return [..changes];
+    }
+
+    internal void 保存開始(){
+        this.保存中か=true;
+        this.案内="";
+        this.エラーか=false;
+        this.StateHasChanged();
+    }
+
+    internal void 保存終了(){
+        this.保存中か=false;
+        this.StateHasChanged();
+    }
+
+    internal async Task 保存反映Async(TableRowCommit 確定,int 件数){
+        this.版更新待ちか=false;
+        this.新規行.Clear();
+        this.行一覧.Clear();
+        this.読込完了か=false;
+        this.さらにあるか=false;
+        this.次カーソル=null;
+        var 世代=this.読込世代+1;
+        await this.再読込Async();
+        if(世代==this.読込世代){this.案内=表示文言.取得("{0} 行の変更を保存しました (v{1})。",件数,確定.Version)+this.案内;}
+    }
+
+    public async Task 保存実行Async(){
+        if(!this.保存可能か||!this.単独保存可能か()){return;}
+        var 世代=this.読込世代;
+        this.保存開始();
+        try{
+            var 変更=this.保存する変更();
+            var 確定=await this.管理操作.CommitRowsAsync(new(this.DB名,this.版,Guid.NewGuid(),変更));
+            if(世代==this.読込世代){await this.保存反映Async(確定,変更.Length);}
+        }catch(Exception 例外){
+            if(世代==this.読込世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました: ")+例外.Message;}
+        }finally{this.保存終了();}
     }
 
     // 名前は値のJSONキー、表示名は見出し・読み上げに使う宣言名。

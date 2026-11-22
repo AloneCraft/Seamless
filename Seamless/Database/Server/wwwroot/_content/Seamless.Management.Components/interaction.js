@@ -113,7 +113,191 @@ export function 型候補を表示(一覧) {
     一覧.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
 }
 
-export function 編集グリッドを初期化(根, データ入力か = false) {
+function 貼付行を読む(本文) {
+    const 行一覧 = [];
+    let 行 = [], 値 = '', 引用中 = false;
+    for (let 位置 = 0; 位置 < 本文.length; 位置++) {
+        const 文字 = 本文[位置];
+        if (引用中) {
+            if (文字 !== '"') 値 += 文字;
+            else if (本文[位置 + 1] === '"') { 値 += '"'; 位置++; }
+            else 引用中 = false;
+        } else if (文字 === '"' && !値 && (位置 === 0 || /[\t\r\n]/.test(本文[位置 - 1]))) 引用中 = true;
+        else if (文字 === '\t') { 行.push(値); 値 = ''; }
+        else if (文字 === '\r' || 文字 === '\n') {
+            行.push(値); 行一覧.push(行); 行 = []; 値 = '';
+            if (文字 === '\r' && 本文[位置 + 1] === '\n') 位置++;
+            if (位置 === 本文.length - 1) return 行一覧;
+        } else 値 += 文字;
+    }
+    行.push(値); 行一覧.push(行);
+    return 行一覧;
+}
+
+function 行クリップボードを初期化(根, 行貼付先, セル編集, 編集セルか) {
+    const 終了 = new AbortController();
+    const 設定 = { signal: 終了.signal };
+    const 選択子 = '[data-grid-row-select]';
+    const ボタン一覧 = () => [...根.querySelectorAll(選択子)];
+    let 基準 = null;
+    let 押下 = null, スクロール予約 = 0;
+    const 操作対象 = 'button:not([data-grid-row-select]),a,.セル競合';
+    const 行ボタン = 要素 => {
+        const 行 = 要素?.closest('tr');
+        return 行?.closest('table') === 根 ? 行.querySelector(選択子) : null;
+    };
+    const 選択を設定 = (ボタン, 選択か) => {
+        ボタン.setAttribute('aria-pressed', String(選択か));
+        ボタン.closest('tr').setAttribute('aria-selected', String(選択か));
+    };
+    const 行を選ぶ = (ボタン, 範囲か, 追加か) => {
+        const 一覧 = ボタン一覧();
+        const 位置 = 一覧.indexOf(ボタン);
+        const 基準位置 = 一覧.indexOf(基準);
+        if (範囲か && 基準位置 >= 0) {
+            const 開始 = Math.min(位置, 基準位置), 終了 = Math.max(位置, 基準位置);
+            一覧.forEach((項目, 番号) => {
+                if (番号 >= 開始 && 番号 <= 終了) 選択を設定(項目, true);
+                else if (!追加か) 選択を設定(項目, false);
+            });
+        } else {
+            if (!追加か) 一覧.forEach(項目 => 選択を設定(項目, 項目 === ボタン));
+            else 選択を設定(ボタン, ボタン.getAttribute('aria-pressed') !== 'true');
+            基準 = ボタン;
+        }
+    };
+    const スクロール先 = (() => {
+        for (let 要素 = 根.parentElement; 要素; 要素 = 要素.parentElement) {
+            if (/auto|scroll/.test(getComputedStyle(要素).overflowY) && 要素.scrollHeight > 要素.clientHeight) return 要素;
+        }
+        return document.scrollingElement;
+    });
+    const 範囲を表示 = () => {
+        if (!押下?.ドラッグか) return;
+        const 一覧 = ボタン一覧();
+        const 開始 = 一覧.indexOf(押下.ボタン);
+        if (開始 < 0) return;
+        const 表 = 根.getBoundingClientRect();
+        const x = Math.max(0, Math.min(innerWidth - 1, Math.max(表.left + 1, Math.min(表.right - 1, 押下.現在X))));
+        const y = Math.max(0, Math.min(innerHeight - 1, 押下.現在Y));
+        let 末尾 = 一覧.indexOf(行ボタン(document.elementFromPoint(x, y)));
+        if (末尾 < 0 && 一覧.length) {
+            if (y <= 一覧[0].closest('tr').getBoundingClientRect().top) 末尾 = 0;
+            else if (y >= 一覧.at(-1).closest('tr').getBoundingClientRect().bottom) 末尾 = 一覧.length - 1;
+        }
+        if (末尾 < 0 || 押下.末尾 === 一覧[末尾]) return;
+        押下.末尾 = 一覧[末尾];
+        一覧.forEach((ボタン, 番号) => 選択を設定(ボタン, 押下.元の選択.has(ボタン) ||
+            番号 >= Math.min(開始, 末尾) && 番号 <= Math.max(開始, 末尾)));
+    };
+    const 自動スクロール = () => {
+        スクロール予約 = 0;
+        if (!押下?.ドラッグか) return;
+        const 要素 = スクロール先();
+        if (要素) {
+            const 枠 = 要素 === document.scrollingElement ? { top: 0, bottom: innerHeight } : 要素.getBoundingClientRect();
+            const 上 = Math.max(0, 枠.top), 下 = Math.min(innerHeight, 枠.bottom);
+            const 距離 = 押下.現在Y < 上 + 24 ? 押下.現在Y - 上 - 24
+                : 押下.現在Y > 下 - 24 ? 押下.現在Y - 下 + 24 : 0;
+            if (距離) {
+                要素.scrollTop += Math.max(-20, Math.min(20, 距離));
+                範囲を表示();
+                スクロール予約 = requestAnimationFrame(自動スクロール);
+            }
+        }
+    };
+    根.addEventListener('pointerdown', 引数 => {
+        if (!引数.isPrimary || 引数.button !== 0 || 引数.target.closest(操作対象)) return;
+        const ボタン = 行ボタン(引数.target);
+        if (!ボタン) return;
+        const セル = 引数.target.closest('td:not(.行操作列)');
+        const Ctrl = 引数.ctrlKey || 引数.metaKey;
+        if (!Ctrl && !引数.shiftKey && 編集セルか(セル, 引数.target)) return;
+        引数.preventDefault();
+        押下 = { ID: 引数.pointerId, ボタン, セル, X: 引数.clientX, Y: 引数.clientY, Ctrl, Shift: 引数.shiftKey,
+            選択済みか: ボタン.getAttribute('aria-pressed') === 'true',
+            元の選択: new Set(Ctrl ? ボタン一覧().filter(項目 => 項目.getAttribute('aria-pressed') === 'true') : []) };
+    }, 設定);
+    document.addEventListener('pointermove', 引数 => {
+        if (押下?.ID !== 引数.pointerId) return;
+        if (!押下.ドラッグか && Math.hypot(引数.clientX - 押下.X, 引数.clientY - 押下.Y) < 4) return;
+        if (引数.pointerType === 'touch') { 押下 = null; return; }
+        if (!押下.ドラッグか) {
+            押下.ドラッグか = true;
+            根.setPointerCapture(引数.pointerId);
+            押下.ボタン.focus({ preventScroll: true });
+        }
+        押下.現在X = 引数.clientX;
+        押下.現在Y = 引数.clientY;
+        範囲を表示();
+        if (!スクロール予約) スクロール予約 = requestAnimationFrame(自動スクロール);
+    }, 設定);
+    document.addEventListener('pointerup', 引数 => {
+        if (押下?.ID !== 引数.pointerId) return;
+        const { ボタン, セル, Ctrl, Shift, 選択済みか, ドラッグか } = 押下;
+        押下 = null;
+        if (!ボタン.isConnected) return;
+        if (ドラッグか) { 基準 = ボタン; return; }
+        if (行ボタン(引数.target) !== ボタン) return;
+        行を選ぶ(ボタン, Shift, Ctrl);
+        if (!Shift && !Ctrl && 選択済みか && セル?.contains(引数.target) && セル編集(セル)) return;
+        ボタン.focus({ preventScroll: true });
+    }, 設定);
+    document.addEventListener('pointercancel', 引数 => {
+        if (押下?.ID === 引数.pointerId) 押下 = null;
+    }, 設定);
+    根.addEventListener('lostpointercapture', 引数 => {
+        if (押下?.ID === 引数.pointerId) 押下 = null;
+    }, 設定);
+    window.addEventListener('blur', () => { 押下 = null; }, 設定);
+    終了.signal.addEventListener('abort', () => cancelAnimationFrame(スクロール予約), { once: true });
+    根.addEventListener('click', 引数 => {
+        const ボタン = 引数.target.closest(選択子);
+        if (ボタン && 引数.detail === 0) 行を選ぶ(ボタン, 引数.shiftKey, 引数.ctrlKey || 引数.metaKey);
+    }, 設定);
+    根.addEventListener('keydown', 引数 => {
+        const ボタン = 引数.target;
+        if (!ボタン.matches(選択子)) return;
+        const 追加か = 引数.ctrlKey || 引数.metaKey;
+        if ((引数.key === ' ' || 引数.key === 'Enter') && (引数.shiftKey || 追加か)) {
+            引数.preventDefault();
+            行を選ぶ(ボタン, 引数.shiftKey, 追加か);
+        } else if (引数.key === 'ArrowUp' || 引数.key === 'ArrowDown') {
+            const 一覧 = ボタン一覧();
+            const 次 = 一覧[一覧.indexOf(ボタン) + (引数.key === 'ArrowUp' ? -1 : 1)];
+            if (!次) return;
+            引数.preventDefault();
+            if (引数.shiftKey) {
+                if (!一覧.includes(基準)) 基準 = ボタン;
+                行を選ぶ(次, true, 追加か);
+            } else if (!追加か) 行を選ぶ(次, false, false);
+            次.focus();
+        }
+    }, 設定);
+    根.addEventListener('copy', 引数 => {
+        if (!引数.clipboardData || !引数.target.matches(選択子)) return;
+        const 行一覧 = ボタン一覧().filter(ボタン => ボタン.getAttribute('aria-pressed') === 'true').map(ボタン => ボタン.closest('tr'));
+        if (!行一覧.length) return;
+        const TSV = 行一覧.map(行 => [...行.cells].slice(1)
+            .map(セル => セル.querySelector('.セル入力')?.value ?? セル.querySelector('.削除セル')?.textContent ?? '')
+            .map(値 => /[\t\r\n"]/.test(値) || 値 === '' ? '"' + 値.replaceAll('"', '""') + '"' : 値)
+            .join('\t')).join('\r\n');
+        引数.clipboardData.setData('text/plain', TSV);
+        引数.preventDefault();
+    }, 設定);
+    根.addEventListener('paste', 引数 => {
+        const 本文 = 引数.clipboardData?.getData('text/plain');
+        if (!本文 || !根.querySelector('[data-grid-placeholder] input:not([readonly])')) return;
+        const 行見出しか = 引数.target.matches('[data-grid-row-select]');
+        const 新規セルか = 引数.target.matches('[data-grid-placeholder] input');
+        if (!行見出しか && (!新規セルか || !/[\t\r\n]/.test(本文))) return;
+        引数.preventDefault();
+        void 行貼付先.invokeMethodAsync('PasteGridRows', 貼付行を読む(本文)).catch(console.error);
+    }, 設定);
+    return 終了;
+}
+
+export function 編集グリッドを初期化(根, データ入力か = false, 行貼付先 = null) {
     let 選択セル = null, 編集セル = null, 開始値 = [], 行位置 = 0, 列位置 = 0;
     const 領域 = データ入力か ? 根.closest('.結果グリッド領域') : null;
     let 追加前の最終行;
@@ -195,10 +379,11 @@ export function 編集グリッドを初期化(根, データ入力か = false) 
         }
     };
     const ポインター = 引数 => {
+        if (引数.defaultPrevented) return;
         if (文字入力か(引数.target)) 移動選択入力.delete(引数.target);
         const セル = 対象セル(引数.target);
         if (!セル) return;
-        if (データ入力か && 引数.button === 0 && セル !== 選択セル && 引数.target.matches('input:not([readonly])')) {
+        if (データ入力か && 引数.button === 0 && 引数.target !== document.activeElement && 文字入力か(引数.target)) {
             引数.preventDefault(); 移動(セル);
         } else if (データ入力か && 引数.button === 0 && 引数.target === document.activeElement && 文字入力か(引数.target)) {
             文字編集入力.add(引数.target);
@@ -227,11 +412,11 @@ export function 編集グリッドを初期化(根, データ入力か = false) 
             let 操作ボタン = null;
             if ((引数.ctrlKey || 引数.metaKey) && !引数.altKey && 引数.key.toLowerCase() === 's') {
                 引数.preventDefault();
-                操作ボタン = 領域?.querySelector('[data-grid-save]:enabled');
+                操作ボタン = 領域?.querySelector('[data-grid-save]:enabled') ?? 領域?.closest('main')?.querySelector('[data-grid-batch-save]:enabled');
             } else if (!引数.altKey && 引数.key === 'Enter' && (引数.ctrlKey || 引数.metaKey || 引数.target === 根 && !行一覧().length)) {
                 操作ボタン = 領域?.querySelector('[data-grid-add]:enabled');
             } else if (引数.altKey && !引数.ctrlKey && 引数.key === 'Delete') {
-                操作ボタン = セル?.parentElement.querySelector('.行操作列 button:enabled:not(.セル競合 button)');
+                操作ボタン = セル?.parentElement.querySelector('.行操作列 button:enabled:not(.セル競合 button,[data-grid-row-select])');
             }
             if (操作ボタン) {
                 引数.preventDefault(); 引数.stopPropagation();
@@ -269,7 +454,11 @@ export function 編集グリッドを初期化(根, データ入力か = false) 
             } else if (編集セル && 引数.key === 'Enter') 移動(セル);
             else {
                 編集開始(セル, true, false);
-                if (データ入力か && 文字入力か(document.activeElement)) 文字編集入力.add(document.activeElement);
+                const 入力 = document.activeElement;
+                if (文字入力か(入力)) {
+                    if (引数.key === 'F2') 入力.setSelectionRange(0, 0);
+                    if (データ入力か) 文字編集入力.add(入力);
+                }
             }
             return;
         }
@@ -322,7 +511,7 @@ export function 編集グリッドを初期化(根, データ入力か = false) 
                 let 役割 = 'gridcell'; if (セル.classList.contains('行操作列')) 役割 = 'rowheader';
                 セル.setAttribute('role', 役割); セル.tabIndex = -1;
                 for (const 入力 of セル.querySelectorAll('input,select,textarea,button,[tabindex]')) {
-                    if (!データ入力か || !入力.closest('.セル競合')) 入力.tabIndex = -1;
+                    if (!データ入力か || !入力.closest('.セル競合,[data-grid-row-select]')) 入力.tabIndex = -1;
                 }
             }
         }
@@ -360,13 +549,18 @@ export function 編集グリッドを初期化(根, データ入力か = false) 
     const 入力変更 = 引数 => 移動選択入力.delete(引数.target);
     const 変換開始 = 引数 => 変換中入力.add(引数.target);
     const 変換終了 = 引数 => 変換中入力.delete(引数.target);
+    const 行操作 = 行貼付先 ? 行クリップボードを初期化(根, 行貼付先, セル => {
+        if (!セル.querySelector('input:not([readonly]):not(:disabled)')) return false;
+        編集開始(セル, true);
+        return true;
+    }, (セル, 要素) => 編集セル === セル && 要素 === document.activeElement) : null;
     根.addEventListener('focusin', フォーカス); 根.addEventListener('focusout', 離脱); 根.addEventListener('pointerdown', ポインター); 根.addEventListener('keydown', キー);
     根.addEventListener('keydown', 型セル移動, true);
     根.addEventListener('input', 入力変更); 根.addEventListener('compositionstart', 変換開始); 根.addEventListener('compositionend', 変換終了);
     const 追加クリック = 引数 => { if (引数.target.closest('[data-grid-add]:enabled')) 行追加(); };
     領域?.addEventListener('click', 追加クリック);
     更新();
-    return { dispose() { 監視.disconnect(); 領域?.removeEventListener('click', 追加クリック); 根.removeEventListener('focusin', フォーカス); 根.removeEventListener('focusout', 離脱); 根.removeEventListener('pointerdown', ポインター); 根.removeEventListener('keydown', キー); 根.removeEventListener('keydown', 型セル移動, true); 根.removeEventListener('input', 入力変更); 根.removeEventListener('compositionstart', 変換開始); 根.removeEventListener('compositionend', 変換終了); } };
+    return { dispose() { 行操作?.abort(); 監視.disconnect(); 領域?.removeEventListener('click', 追加クリック); 根.removeEventListener('focusin', フォーカス); 根.removeEventListener('focusout', 離脱); 根.removeEventListener('pointerdown', ポインター); 根.removeEventListener('keydown', キー); 根.removeEventListener('keydown', 型セル移動, true); 根.removeEventListener('input', 入力変更); 根.removeEventListener('compositionstart', 変換開始); 根.removeEventListener('compositionend', 変換終了); } };
 }
 
 export function ツリーを初期化(根, IME) {
