@@ -372,13 +372,17 @@ main:has(>.テーブル一括) .グリッド枠{max-height:min(52vh,36rem);flex:
 .関係図倍率{width:140px;max-width:100%;min-height:36px;margin:0;accent-color:#306958}
 .関係図操作 span{margin-inline-start:8px;color:#526552;font-size:13px}
 .関係図{position:relative;isolation:isolate;height:clamp(340px,59vh,740px);overflow:hidden;border:1px solid #dce4d6;border-radius:8px;background:#f8faf6 radial-gradient(#ccdbd0 1px,transparent 1px) 0 0/18px 18px;cursor:grab;touch-action:none}
+.関係図[data-relation-line-hover],.関係図 .関係図接続名{cursor:pointer}
 .関係図.関係図移動中{cursor:grabbing;user-select:none}
 .関係図 canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .関係図面{position:absolute;inset:0;transform-origin:0 0;pointer-events:none}
-.関係表{position:absolute;box-sizing:border-box;width:190px;border:1px solid #a5bbad;border-radius:7px;background:white;box-shadow:0 2px 6px #18352820;pointer-events:auto}
+.関係表{cursor:default;position:absolute;box-sizing:border-box;width:190px;border:1px solid #a5bbad;border-radius:7px;background:white;box-shadow:0 2px 6px #18352820;pointer-events:auto}
 .関係表 h2{display:flex;align-items:center;gap:7px;margin:0;padding:9px 10px;background:#e8f0e8;border-radius:6px 6px 0 0;font-size:14px;overflow-wrap:anywhere}
 .関係端子{display:flex;align-items:center;gap:5px;min-height:31px;width:100%;padding:4px 8px;box-sizing:border-box;text-align:left;border-top:1px solid #e0e9df;font-size:13px;overflow-wrap:anywhere}
 .関係端子:enabled{cursor:crosshair}
+.関係端子:disabled{cursor:default}
+.関係図[data-relation-drop="true"] [data-relation-caption]{cursor:move;user-select:none;touch-action:none}
+.関係図.関係図移動中 [data-relation-caption]{cursor:grabbing}
 .関係端子:enabled:hover,.関係端子[aria-pressed="true"]{background:#dceee5}
 .関係端子 small{margin-inline-start:auto;color:#526552;text-align:end}
 .関係図接続名{position:absolute;transform:translate(-50%,-50%);max-width:116px;padding:3px 5px;border:1px solid #b9cbbe;border-radius:4px;background:#fbfdf8;color:#285849;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:auto}

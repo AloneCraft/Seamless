@@ -95,13 +95,14 @@ public partial class コードエディター{
         finally{if(ReferenceEquals(this.署名取消,取消)){this.署名取消=null;}}
     }
     private async Task 補完を初期化Async(){
-        if(this.補完範囲 is null||this.読み取り専用か){return;}
+        if(this.破棄済みか||this.補完範囲 is null||this.読み取り専用か){return;}
         if(this.補完操作 is null){
-            this.補完モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/code-completion.js");
-            this.補完参照=DotNetObjectReference.Create(this);
-            this.補完操作=await this.補完モジュール.InvokeAsync<IJSObjectReference>("初期化",this.根,this.入力,this.補完参照,表示文言.取得("補完操作に失敗しました。入力は保持しています。"));
+            this.補完モジュール??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/code-completion.js");
+            if(this.破棄済みか||this.補完範囲 is null||this.読み取り専用か){return;}
+            this.補完参照??=DotNetObjectReference.Create(this);
+            this.補完操作=await this.補完モジュール.InvokeAsync<IJSObjectReference?>("初期化",this.根,this.入力,this.補完参照,表示文言.取得("補完操作に失敗しました。入力は保持しています。"));
         }
-        await this.補完操作.InvokeVoidAsync("update");
+        if(!this.破棄済みか&&this.補完操作 is{} 操作){await 操作.InvokeVoidAsync("update");}
     }
     private async Task 補完を破棄Async(){
         this.署名取消?.Cancel();

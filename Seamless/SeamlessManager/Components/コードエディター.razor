@@ -93,9 +93,11 @@
         try{
             if(this.破棄済みか){return;}
             if(this.操作 is null){
-                this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
-                this.操作=await this.モジュール.InvokeAsync<IJSObjectReference>("コード表示を初期化",this.根,this.入力,this.色表示,this.番号);
+                this.モジュール??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+                if(this.破棄済みか){return;}
+                this.操作=await this.モジュール.InvokeAsync<IJSObjectReference?>("コード表示を初期化",this.根,this.入力,this.色表示,this.番号);
             }
+            if(this.破棄済みか||this.操作 is null){return;}
             await this.操作.InvokeVoidAsync("update",this.値??"",this.確認した入力);
             await this.補完を初期化Async();
         }catch(JSDisconnectedException){}

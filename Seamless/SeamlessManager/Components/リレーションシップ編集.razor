@@ -25,7 +25,7 @@
             @foreach(var 表 in 表一覧){
                 @foreach(var 参照 in 表.ForeignKeys){
                     var 接続ID=表.Path+"#"+Array.IndexOf(表.ForeignKeys,参照);
-                    <button @key="接続ID" type="button" class="関係図接続名" data-relation-edge="@参照.Name" data-relation-id="@接続ID" data-from-table="@表.Path" data-to-table="@参照.ReferencedTable" aria-haspopup="menu" aria-pressed="@((表示関係?.参照==参照).ToString().ToLowerInvariant())" @onclick="()=>関係を選ぶ(表,参照)" @oncontextmenu="引数=>メニューを開く(表,参照,引数)">@参照.Name</button>
+                    <button @key="接続ID" type="button" class="関係図接続名" data-relation-edge="@参照.Name" data-relation-id="@接続ID" data-from-table="@表.Path" data-to-table="@参照.ReferencedTable" aria-pressed="@((表示関係?.参照==参照).ToString().ToLowerInvariant())" @onclick="()=>関係を選ぶ(表,参照)">@参照.Name</button>
                     @for(var 番号=0;番号<Math.Min(参照.Columns.Length,参照.ReferencedColumns.Length);番号++){
                         <i hidden data-relation-pair="@接続ID" data-from-column="@参照.Columns[番号]" data-to-column="@参照.ReferencedColumns[番号]"></i>
                     }
@@ -40,9 +40,6 @@
         </div>
         @if(表一覧.Length==0){<p class="関係図空">@表示文言.取得("テーブルを追加すると、ここで列をつなげます。")</p>}
     </div>
-    @if(メニュー is{} 対象){
-        <操作メニュー T対象="string" 登録="コマンド" 対象="@対象.参照.Name" 見出し="@対象.参照.Name" 起点="図" X="対象.X" Y="対象.Y" 選択時="メニュー実行Async" 閉鎖時="()=>メニュー=null"/>
-    }
     @if(表示関係 is{} 表示){
         <div class="関係の詳細">
             <strong>@表示.参照.Name</strong>
@@ -86,16 +83,7 @@
     private string 名前="",元="",元列="",先="";
     private string? 案内;
     private (TableDesign 表,ForeignKeyDesign 参照)? 表示関係;
-    private (TableDesign 表,ForeignKeyDesign 参照,double X,double Y)? メニュー;
     private string? 関係名入力;
-    private コマンド登録<string> コマンド=default!;
-    protected override void OnInitialized(){
-        this.コマンド=new([
-            new("詳細","詳細",_=>true,_=>true,_=>Task.CompletedTask,[],アイコン:"詳細"),
-            new("名前の変更","名前の変更",_=>this.編集可能か,_=>!this.操作中か,名前=>{this.関係名入力=名前;return Task.CompletedTask;},[],アイコン:"編集"),
-            new("削除","削除",_=>this.編集可能か,_=>!this.操作中か,_=>this.表示関係 is{} 対象?this.削除Async(対象.表,対象.参照):Task.CompletedTask,[],破壊的か:true,アイコン:"削除")
-        ]);
-    }
     private readonly Dictionary<string,string> 対応列=new(StringComparer.Ordinal);
     private TableDesign? 元表=>this.表一覧.FirstOrDefault(表=>表.Path==this.元);
     private TableDesign? 先表=>this.表一覧.FirstOrDefault(表=>表.Path==this.先);
@@ -137,15 +125,6 @@
         this.入力取消();
         this.関係名入力=null;
         this.表示関係=(表,参照);
-    }
-    private void メニューを開く(TableDesign 表,ForeignKeyDesign 参照,MouseEventArgs 引数){
-        this.メニュー=(表,参照,引数.ClientX,引数.ClientY);
-    }
-    private async Task メニュー実行Async(string 操作){
-        if(this.メニュー is not{} 対象){return;}
-        this.メニュー=null;
-        this.関係を選ぶ(対象.表,対象.参照);
-        await this.コマンド.実行Async(操作,対象.参照.Name);
     }
     private async Task 名前変更Async(){
         if(this.表示関係 is not{} 対象||string.IsNullOrWhiteSpace(this.関係名入力)){return;}

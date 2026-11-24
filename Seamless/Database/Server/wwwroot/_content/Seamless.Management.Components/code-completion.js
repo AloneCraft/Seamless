@@ -22,6 +22,7 @@ function caretBounds(input) {
     };
 }
 export function 初期化(root, input, receiver, failureMessage) {
+    if (!root?.isConnected || !input?.isConnected || !root.contains(input)) return null;
     let disposed = false;
     let composing = false;
     let compositionEnded = false;

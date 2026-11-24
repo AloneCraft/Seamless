@@ -1076,6 +1076,7 @@ export function コード診断を初期化(根) {
 }
 
 export function コード表示を初期化(根, 入力, 色, 番号) {
+    if (!根?.isConnected || ![入力, 色, 番号].every(要素 => 要素?.isConnected && 根.contains(要素))) return null;
     let 破棄済みか = false;
     let 更新予約 = 0;
     const 色本文 = 色.querySelector('code');

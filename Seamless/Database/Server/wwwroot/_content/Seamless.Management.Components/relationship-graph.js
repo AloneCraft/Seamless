@@ -8,6 +8,7 @@ export function 関係図を初期化(画面, 参照) {
     const スライダー = 操作欄.querySelector('.関係図倍率');
     let 倍率 = 1, 左 = 24, 上 = 24, 幅 = 0, 高さ = 0, 描き直し = 0, 惰性 = 0;
     let 操作 = null, 接続中 = null, クリック抑止 = false, 初期配置 = true;
+    const 線の一覧 = [];
     const カード一覧 = () => [...面.querySelectorAll('[data-relation-table]')];
     const 接続一覧 = () => [...面.querySelectorAll('[data-relation-edge]')];
     const 座標 = (引数, 枠 = 画面.getBoundingClientRect()) => ({ x: 引数.clientX - 枠.left, y: 引数.clientY - 枠.top });
@@ -87,6 +88,7 @@ export function 関係図を初期化(画面, 参照) {
             if (!対応.has(組.relationPair)) 対応.set(組.relationPair, []);
             対応.get(組.relationPair).push(組);
         }
+        線の一覧.length = 0;
         for (const 辺 of 接続一覧()) {
             const { fromTable, toTable, relationEdge, relationId } = 辺.dataset;
             let 表示位置 = null;
@@ -106,7 +108,11 @@ export function 関係図を初期化(画面, 参照) {
                 線.strokeStyle = 線.fillStyle = 色;
                 線.lineWidth = 辺.getAttribute('aria-pressed') === 'true' ? 2.8 : 1.6;
                 if (辺.hasAttribute('data-relation-preview')) 線.setLineDash([5, 4]);
-                線.beginPath(); 線.moveTo(x1, y1); 線.bezierCurveTo(c1, cz1, c2, cz2, x2, y2); 線.stroke();
+                const 経路 = new Path2D();
+                経路.moveTo(x1, y1);
+                経路.bezierCurveTo(c1, cz1, c2, cz2, x2, y2);
+                線.stroke(経路);
+                if (!辺.hasAttribute('data-relation-preview')) 線の一覧.push({ 辺, 経路 });
                 線.setLineDash([]);
                 const 先端 = 自己 ? -1 : 方向;
                 線.beginPath(); 線.moveTo(x2, y2); 線.lineTo(x2 - 先端 * 7, y2 - 4); 線.lineTo(x2 - 先端 * 7, y2 + 4); 線.fill();
@@ -127,8 +133,19 @@ export function 関係図を初期化(画面, 参照) {
             線.lineTo(x, y); 線.stroke(); 線.setLineDash([]);
         }
     }
+    function 辺を選ぶ(引数) {
+        if (引数.target !== 画面) return;
+        const { x, y } = 座標(引数);
+        線.save();
+        try {
+            線.setTransform(1, 0, 0, 1, 0, 0);
+            線.lineWidth = 10;
+            return 線の一覧.findLast(({ 経路 }) => 線.isPointInStroke(経路, x, y))?.辺;
+        } finally { 線.restore(); }
+    }
     function ポインター開始(引数) {
         if (引数.button !== 0 || 操作) return;
+        if (引数.pointerType === 'mouse' && 辺を選ぶ(引数)) return;
         const 端子 = 引数.target.closest('[data-relation-column]:enabled');
         if (!端子 && 引数.target.closest('[data-relation-stage] article,button')) return;
         cancelAnimationFrame(惰性);
@@ -182,14 +199,20 @@ export function 関係図を初期化(画面, 参照) {
         更新する();
     }
     画面.addEventListener('pointerdown', ポインター開始, 設定);
-    画面.addEventListener('contextmenu', 引数 => 引数.preventDefault(), 設定);
-    画面.addEventListener('pointermove', ポインター移動, 設定);
+    画面.addEventListener('pointermove', 引数 => {
+        if (操作) ポインター移動(引数);
+        else 画面.toggleAttribute('data-relation-line-hover', !!辺を選ぶ(引数));
+    }, 設定);
     画面.addEventListener('pointerup', ポインター終了, 設定);
     画面.addEventListener('pointercancel', ポインター終了, 設定);
     画面.addEventListener('lostpointercapture', ポインター終了, 設定);
-    画面.addEventListener('pointerleave', 引数 => { if (!操作?.移動か) ポインター終了(引数); }, 設定);
+    画面.addEventListener('pointerleave', 引数 => {
+        画面.removeAttribute('data-relation-line-hover');
+        if (!操作?.移動か) ポインター終了(引数);
+    }, 設定);
     画面.addEventListener('click', 引数 => {
-        if (クリック抑止) { 引数.preventDefault(); 引数.stopPropagation(); }
+        if (クリック抑止) { 引数.preventDefault(); 引数.stopPropagation(); return; }
+        辺を選ぶ(引数)?.click();
     }, { ...設定, capture: true });
     画面.addEventListener('wheel', 引数 => {
         引数.preventDefault();
