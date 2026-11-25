@@ -25,7 +25,7 @@ public sealed class EmissionStyleTests{
         Assert.DoesNotContain("Style",QueryIrJson.Serialize(document),StringComparison.OrdinalIgnoreCase);
         var emitted=new Core.QuerySourceEmitter().Emit(document).SourceText;
         Assert.DoesNotContain(".Consume(",emitted,StringComparison.Ordinal);
-        Assert.DoesNotContain(" from value in ",emitted,StringComparison.Ordinal);
+        Assert.DoesNotContain(" from qv",emitted,StringComparison.Ordinal);
     }
 
     [Fact,Trait("Category","Unit")]
@@ -53,9 +53,9 @@ public sealed class EmissionStyleTests{
         var system=Section(emitted,"RunSystem(object? primary");
         var unoptimized=Section(emitted,"RunFLinqUnoptimizedCore(object? primary");
         var optimized=Section(emitted,"RunFLinqCore(object? primary");
-        Assert.DoesNotContain("from value in",system,StringComparison.Ordinal);
-        Assert.Contains("from value in",unoptimized,StringComparison.Ordinal);
-        Assert.Contains("from value in",optimized,StringComparison.Ordinal);
+        Assert.DoesNotContain("from qv",system,StringComparison.Ordinal);
+        Assert.Contains("from qv",unoptimized,StringComparison.Ordinal);
+        Assert.Contains("from qv",optimized,StringComparison.Ordinal);
     }
 
     // 指定したメソッドの宣言から、次の public / private の宣言の手前までを返す。
