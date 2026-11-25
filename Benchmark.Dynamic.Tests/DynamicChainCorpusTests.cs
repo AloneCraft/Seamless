@@ -169,7 +169,7 @@ public sealed class DynamicChainCorpusTests{
                 RandomQueryGenerator.GeneratorVersion,
                 QueryCapabilityProfile.CurrentProfileVersion.ToString(),
                 BuiltInOperatorCatalog.OperatorSetVersion.ToString());
-            var result=await runner.ExecuteAsync(request,query,(int)spec.Ordinal,target,0,CancellationToken.None);
+            var result=await DynamicWorkerRetry.RunAsync(()=>runner.ExecuteAsync(request,query,(int)spec.Ordinal,target,0,CancellationToken.None));
             ChainCorpusProgress.Record(intermediateCount,stride,spec.Ordinal,spec.Operators,spec.Terminal,result.Status,result.AssemblyUnloaded);
             executed++;
             var key=$"{string.Join(" > ",spec.Operators)} > {spec.Terminal}";

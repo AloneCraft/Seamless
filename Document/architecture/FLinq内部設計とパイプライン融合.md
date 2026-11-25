@@ -39,6 +39,9 @@ flowchart TD
 連続する `Select` 操作の関数合成をコンパイル時に展開します。
 - `source.Select(f).Select(g)` → `source.Select(x => g(f(x)))`
 
+### クエリ式の変換(最適化の前段)
+クエリ式は、本体を作り直す段階で `OptimizeVisitor.QueryToExtensionMethodRewriter` が C# コンパイラと同じメソッドの並びへ書き換え、そのあと上の最適化パスを通る。from / let / join は透明識別子の代わりに名前付きの ValueTuple(`__q0`…)を作り、匿名型は使わない。型付きの範囲変数(`from int x in objs`)は `Cast<T>()` を挟み、他の句に続く恒等の `select x` と、要素が範囲変数そのものの `group x by k` の要素選択は呼び出しにしない(仕様どおり)。射影融合の置き換えは、タプルの要素名や匿名型のメンバー名を参照として扱わない。
+
 ### ④ Direct Span Loop（直接ポインタ・スパン展開）
 データソースが配列（`T[]`）、`List<T>`、または連続メモリ（`Span<T>` / `ReadOnlySpan<T>`）であることが判明している場合、エニュメレータオブジェクトの作成を完全にスキップし、生のインデックスベース `for` ループまたはポインタインクリメントループへと直接展開します。
 

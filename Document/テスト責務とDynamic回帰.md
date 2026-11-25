@@ -86,7 +86,10 @@ dotnet <Worker.dll> --regressions
 ## LINQメソッドの網羅と連鎖の検証
 
 - チェイン1(`Chain1`)は `Enumerable` の公開メソッドを1メソッド1ファイルで持つ。`CoreEnumerableSurfaceCoverageTests` がリフレクションで数えるので、.NET を上げて `Enumerable` に新メソッド(例: .NET 11 の `FullJoin`)が増えると失敗する。失敗したら、チェイン1にファイルを足し、`EnumerableComparisonCatalog` へ足し、ランダム生成の演算子表(`OperatorCatalog.cs`)へ載せるか、載せない理由を同テストの `NotInRandomGeneration` に書く。
-- 連鎖(チェイン2相当)は手書きせず、`DynamicChainCorpusTests` が演算子表から組み合わせを列挙して、System / FLinq(最適化なし・あり) / ZLinq で比べる。書き方は IR の `Style` で切り替える(メソッド形、`列.Consume(consumer)` で受ける Consume 形、Where / Select / OrderBy のクエリ構文)。
+- 連鎖(チェイン2相当)は手書きせず、`DynamicChainCorpusTests` が演算子表から組み合わせを列挙して、System / FLinq(最適化なし・あり) / ZLinq で比べる。書き方は IR の `Style` で切り替える(メソッド形、`列.Consume(consumer)` で受ける Consume 形、クエリ構文)。クエリ構文は FLinq の2経路だけに出し、続けて書ける演算子(Where / Select / OrderBy+ThenBy / SelectMany / Join / GroupJoin / GroupBy / Cast)を1つのクエリ式にまとめる。Select は let と `select new{…} into` にも書き分ける(ノード名から決める)。Take など書けない演算子は括弧で閉じてメソッドで続ける。書き出しは `QuerySourceEmitter.QuerySyntax.cs`。
+- クエリ式が拡張メソッドへ正しく変換されるかは3つで見る。①`DynamicChainCorpusTests` のクエリ構文版(1個は全組み合わせ、2個は間引き。夜間は全件)。②`DynamicQuerySyntaxRandomTests`: 乱数の連鎖をクエリ式で書き、メソッド形では通るのにクエリ式で落ちたものだけを失敗にする(普段 64 件、夜間 1000 件、環境変数 `BENCHMARK_QUERY_RANDOM_COUNT` で変更)。1個・2個の次にこれを回す。③`QuerySyntaxLoweringShapeTests`(Migration/SourceGenerator): 書き換え結果がコンパイラの変換と同じ呼び出し列になること、最適化後の生成コードに匿名型・参照型のタプル・展開失敗が残らないこと(値型の ValueTuple の一時変数は許す)。
+- 物理メモリの見張りによる取り消し(Canceled)は結果ではないので、`DynamicWorkerRetry` が待ってやり直す。それでも取り消されたら判定不能として失敗にする。
+- 連鎖の試験は `-p:CoreOnly=true` でも回る(MAUI を入れない)。例: `dotnet test Benchmark.Dynamic.Tests/Benchmark.Dynamic.Tests.csproj -p:CoreOnly=true --filter "FullyQualifiedName~クエリ構文で書く中間演算子"`。
 - 演算子表に載せていないもの: `TryGetNonEnumeratedCount`(列の作り方で結果が正当に変わる)、`Empty` / `Repeat` / `Sequence` / `InfiniteSequence`(元の列の種類)。手書きで残している連鎖は `CountBy_Select` と `AggregateBy_Select` だけ(IR では `CountBy` / `AggregateBy` が終端のため表せない)。
 
 ## 環境依存の確認

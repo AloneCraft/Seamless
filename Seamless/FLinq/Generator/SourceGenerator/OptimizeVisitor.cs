@@ -3,15 +3,13 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.CSharp;
 using static Seamless.FLinq.Generator.CarrierAnalysis;
 namespace Seamless.FLinq.Generator;
-// Query lowering and carrier optimization details.
-// Query lowering and carrier optimization details.
-// Query lowering and carrier optimization details.
-// Query lowering and carrier optimization details.
-// Query lowering and carrier optimization details.
-// Query lowering and carrier optimization details.
+// クエリ式を拡張メソッドの並びへ書き換える段(QueryToExtensionMethodRewriter)と、Where の押し下げなど
+// 連鎖を書き換える最適化の訪問器。クエリ式の書き換えは C# コンパイラの変換に合わせる:
+// 型付きの範囲変数は Cast<T>()、他の句に続く恒等の select は省く、let / from / join の透明識別子は
+// 名前付きの ValueTuple(匿名型にしない)。
 internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
-    // Query lowering and carrier optimization details.
-    // Query lowering and carrier optimization details.
+    // クエリ式(from … select / group)を Where / OrderBy / Select / SelectMany / Join / GroupJoin / GroupBy の呼び出しへ書き換える。
+    // 書き換えられない句を含む式は、そのまま残す。
     private sealed class QueryToExtensionMethodRewriter:CSharpSyntaxRewriter {
         private int transparentNumber;
         public override SyntaxNode? VisitQueryExpression(QueryExpressionSyntax node) =>
@@ -26,10 +24,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             }
             return body.Continuation is null||CanLowerQueryBody(body.Continuation.Body);
         }
-        // Query lowering and carrier optimization details.
-        // Query lowering and carrier optimization details.
-        // Query lowering and carrier optimization details.
-        // Query lowering and carrier optimization details.
+        // 形の制限を足すときの入口。いまは書き換えられる形をすべて通す。
         private static bool CanLowerAdvancedShape(QueryExpressionSyntax query) => true;
         private ExpressionSyntax LowerQueryExpression(QueryExpressionSyntax query) {
             var from = query.FromClause;

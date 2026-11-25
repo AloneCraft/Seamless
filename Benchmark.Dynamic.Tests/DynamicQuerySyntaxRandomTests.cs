@@ -74,7 +74,8 @@ public sealed class DynamicQuerySyntaxRandomTests(ITestOutputHelper output){
             RandomQueryGenerator.GeneratorVersion,
             QueryCapabilityProfile.CurrentProfileVersion.ToString(),
             BuiltInOperatorCatalog.OperatorSetVersion.ToString());
-        var result=await runner.ExecuteAsync(request,query,index,target,0,CancellationToken.None);
+        var result=await DynamicWorkerRetry.RunAsync(()=>runner.ExecuteAsync(request,query,index,target,0,CancellationToken.None));
+        Assert.False(result.Status==WorkerExecutionStatus.Canceled,$"index={index}: 取り消されて判定できなかった(物理メモリの見張りなど): {result.DiagnosticsJson}");
         return result.Status==WorkerExecutionStatus.Succeeded&&result.AssemblyUnloaded
             ?null
             :$"Status={result.Status}, ALC={result.AssemblyUnloaded}{Environment.NewLine}{result.DiagnosticsJson}{Environment.NewLine}{result.ResultJson}";
