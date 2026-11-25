@@ -76,6 +76,12 @@ public sealed class DynamicChainCorpusTests{
         await RunAsync(SourceTarget.SystemArray,2,stride:7,requireKnownDefectsToFail:false,QueryEmissionStyle.Consume,ConsumeTerminals);
     }
 
+    // クエリ構文で書く。続けて書ける演算子は1つのクエリ式にまとめ、書けない演算子(Take など)はメソッドで続ける。
+    [Fact,Trait("Category","ChainCorpus")]
+    public async Task クエリ構文で書く中間演算子1個の全組み合わせがSystemArrayで全経路一致する(){
+        await RunAsync(SourceTarget.SystemArray,1,stride:1,requireKnownDefectsToFail:false,QueryEmissionStyle.QuerySyntax);
+    }
+
     // 手書きのチェイン2の Query() 相当。Where / Select / OrderBy をクエリ構文で書く(それ以外の演算子はメソッド形のまま)。
     [Fact,Trait("Category","ChainCorpus")]
     public async Task クエリ構文で書く中間演算子2個の組み合わせを抜き取ってSystemArrayで全経路一致する(){
@@ -163,7 +169,7 @@ public sealed class DynamicChainCorpusTests{
                 RandomQueryGenerator.GeneratorVersion,
                 QueryCapabilityProfile.CurrentProfileVersion.ToString(),
                 BuiltInOperatorCatalog.OperatorSetVersion.ToString());
-            var result=await runner.ExecuteAsync(request,query,(int)spec.Ordinal,target,0,CancellationToken.None);
+            var result=await DynamicWorkerRetry.RunAsync(()=>runner.ExecuteAsync(request,query,(int)spec.Ordinal,target,0,CancellationToken.None));
             ChainCorpusProgress.Record(intermediateCount,stride,spec.Ordinal,spec.Operators,spec.Terminal,result.Status,result.AssemblyUnloaded);
             executed++;
             var key=$"{string.Join(" > ",spec.Operators)} > {spec.Terminal}";

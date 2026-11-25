@@ -22,7 +22,7 @@ public sealed record QuerySourceEmissionResult(
     string QualifiedTypeName,
     IReadOnlyDictionary<ExecutionPath,string> MethodNames);
 
-public sealed class QuerySourceEmitter{
+public sealed partial class QuerySourceEmitter{
     private static readonly IReadOnlyDictionary<ExecutionPath,string> DefaultMethodNames=
         new Dictionary<ExecutionPath,string>{
             [ExecutionPath.SystemLinq]="RunSystem",
@@ -95,6 +95,7 @@ public sealed class QuerySourceEmitter{
         ExecutionPath path,
         string? attribute){
         var methodName=DefaultMethodNames[path];
+        this.querySerial=0;
         if(attribute is not null){
             builder.Append("    public static global::Benchmark.Dynamic.Core.DynamicQueryValue ")
                 .Append(methodName)
@@ -224,6 +225,9 @@ public sealed class QuerySourceEmitter{
     }
 
     private string EmitSequence(QueryNode node,ElementTypeDescriptor element,ExecutionPath path){
+        if(UsesQuerySyntax(path)&&node is UnaryQueryNode or NestedQueryNode){
+            return this.CloseChain(this.EmitChain(node,element,path));
+        }
         return node switch{
             SourceNode source=>EmitSource(source,path),
             UnaryQueryNode unary=>this.EmitUnary(unary,element,path),
@@ -234,13 +238,11 @@ public sealed class QuerySourceEmitter{
     }
 
     private string EmitUnary(UnaryQueryNode node,ElementTypeDescriptor element,ExecutionPath path){
-        var input=this.EmitSequence(node.Input,element,path);
+        return this.EmitUnaryMethod(node,this.EmitSequence(node.Input,element,path),element,path);
+    }
+
+    private string EmitUnaryMethod(UnaryQueryNode node,string input,ElementTypeDescriptor element,ExecutionPath path){
         if(path!=ExecutionPath.SystemLinq){
-            if(currentStyle==QueryEmissionStyle.QuerySyntax
-                &&path is ExecutionPath.FLinqNoOptimizations or ExecutionPath.FLinqOptimized
-                &&TryEmitQuerySyntax(node,input,element,out var query)){
-                return query;
-            }
             return node.Arguments switch{
                 WhereOperatorArguments where=>$"({input}).Where({element.EmitPredicate(where.Predicate)})",
                 WhereIndexedOperatorArguments where=>$"({input}).Where((value,index)=>index%{where.Modulus}=={where.Remainder})",
@@ -276,31 +278,6 @@ public sealed class QuerySourceEmitter{
             ExtendedUnaryOperatorArguments extended=>EmitExtendedUnary(extended,input,element,path),
             _=>throw new InvalidOperationException($"Unsupported unary arguments at {node.NodeId}."),
         };
-    }
-
-    // Where / Select / OrderBy(降順を含む)を C# のクエリ構文で書く。ラムダが value=>本体 の形のときだけ。
-    // 恒等の select はコンパイラが消すので、where / orderby の直後は select value で受ける。
-    private static bool TryEmitQuerySyntax(UnaryQueryNode node,string input,ElementTypeDescriptor element,out string query){
-        query=string.Empty;
-        // group は C# のクエリ式の中では予約語として読まれるので、入力に group という名前のラムダ引数があるときはメソッド形のままにする。
-        if(input.Contains("group",StringComparison.Ordinal)){
-            return false;
-        }
-        const string Prefix="value=>";
-        static string? Body(string lambda)=>lambda.StartsWith(Prefix,StringComparison.Ordinal)?lambda[Prefix.Length..]:null;
-        switch(node.Arguments){
-            case WhereOperatorArguments where when Body(element.EmitPredicate(where.Predicate)) is { }body:
-                query=$"(from value in {input} where {body} select value)";
-                return true;
-            case SelectOperatorArguments select when Body(element.EmitSelector(select.Selector)) is { }body:
-                query=$"(from value in {input} select {body})";
-                return true;
-            case OrderByOperatorArguments order:
-                query=$"(from value in {input} orderby value{(order.Descending?" descending":string.Empty)} select value)";
-                return true;
-            default:
-                return false;
-        }
     }
 
     // SequenceEqual の比較相手。Value が 1 なら同じチェーン(同一式を2回評価する)、0 なら副Source。
@@ -451,8 +428,10 @@ public sealed class QuerySourceEmitter{
     }
 
     private string EmitNested(NestedQueryNode node,ElementTypeDescriptor element,ExecutionPath path){
-        var outer=this.EmitSequence(node.Outer,element,path);
-        var inner=this.EmitSequence(node.Inner,element,path);
+        return this.EmitNestedMethod(node,this.EmitSequence(node.Outer,element,path),this.EmitSequence(node.Inner,element,path),element,path);
+    }
+
+    private string EmitNestedMethod(NestedQueryNode node,string outer,string inner,ElementTypeDescriptor element,ExecutionPath path){
         if(node.Arguments.Kind==QueryNestedKind.GroupJoinXorCount){
             const string OuterKey="outerValue=>(outerValue%8+8)%8";
             const string InnerKey="innerValue=>(innerValue%8+8)%8";

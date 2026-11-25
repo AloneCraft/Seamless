@@ -37,6 +37,7 @@
     <Compile Include="DynamicFixedDefectTests.cs" />
     <Compile Include="DynamicQueryValidator.cs" />
     <Compile Include="DynamicWorkerTestCollection.cs" />
+    <Compile Include="DynamicChainCorpusTests.cs;DynamicQuerySyntaxRandomTests.cs;DynamicWorkerRetry.cs;ChainCorpusProgress.cs" />
     <Compile Include="StaticBuild*.cs" />
     <Compile Include="RegressionRunStoreTests.cs" />
     <Compile Include="QueryExpressionFormatter.cs" />

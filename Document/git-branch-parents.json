@@ -10,6 +10,11 @@
       "forkPoint": "2f5f7acb185f971b2c9fd807b350eb23e7219aea",
       "purpose": "保証目的を維持したテスト・比較環境のプロジェクト統合"
     },
+    "flinq-query-syntax": {
+      "parent": "main",
+      "forkPoint": "55d4ef13",
+      "purpose": "FLinq のクエリ式が拡張メソッドへ正しく変換・最適化されるかの試験と、見つかった不具合の修正（2026-11-25）"
+    },
     "0.1": {
       "parent": "main"
     },
