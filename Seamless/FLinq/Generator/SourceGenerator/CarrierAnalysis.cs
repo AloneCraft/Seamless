@@ -431,6 +431,11 @@ internal static class CarrierAnalysis {
     }
     private sealed class ParameterRenameRewriter(string from,string to):CSharpSyntaxRewriter {
         public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node) {
+            // タプルの要素名 (x:x,t:-x) の x: や匿名型のメンバー名 new{x=…} は参照ではない。引数名と同じでも置き換えない
+            // (置き換えると、後段の CarrierAccessRewriter が要素名を式に置き換えて型が合わず、生成器が例外で止まった)。
+            if(node.Parent is NameColonSyntax or NameEqualsSyntax) {
+                return node;
+            }
             if(string.Equals(node.Identifier.ValueText,from,StringComparison.Ordinal)) {
                 return SyntaxFactory.IdentifierName(to);
             }
