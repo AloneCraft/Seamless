@@ -33,8 +33,8 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         private static bool CanLowerAdvancedShape(QueryExpressionSyntax query) => true;
         private ExpressionSyntax LowerQueryExpression(QueryExpressionSyntax query) {
             var from = query.FromClause;
-            var source = (ExpressionSyntax)this.Visit(from.Expression)!;
-            var state = QueryState.FromRange(from.Identifier.ValueText,from.Type);
+            var source = CastIfTyped((ExpressionSyntax)this.Visit(from.Expression)!,from.Type);
+            var state = QueryState.FromRange(from.Identifier.ValueText,null);
             return this.LowerQueryBody(source,state,query.Body);
         }
         private ExpressionSyntax LowerQueryBody(ExpressionSyntax source,QueryState state,QueryBodySyntax body) {
@@ -63,7 +63,13 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
                 }
             }
 
-            source=this.LowerSelectOrGroup(source,state,body.SelectOrGroup);
+            // C# の仕様どおり、他の句に続く恒等の select は呼び出しにしない(from x in s select x だけは Select を残す)。
+            var identitySelect = body.Clauses.Count>0
+                &&body.SelectOrGroup is SelectClauseSyntax identity
+                &&IsRangeVariable(state,identity.Expression);
+            if(!identitySelect) {
+                source=this.LowerSelectOrGroup(source,state,body.SelectOrGroup);
+            }
             if(body.Continuation is not { } continuation) {
                 return source;
             }
@@ -100,14 +106,14 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             var collectionSelector = CreateLambda(
                 state.ParameterName,
                 state.ParameterType,
-                state.Rewrite((ExpressionSyntax)this.Visit(fromClause.Expression)!));
+                state.Rewrite(CastIfTyped((ExpressionSyntax)this.Visit(fromClause.Expression)!,fromClause.Type)));
             var resultBindings = state.Bindings.ToDictionary(static pair => pair.Key,static pair => pair.Value,StringComparer.Ordinal);
             resultBindings[fromClause.Identifier.ValueText]=SyntaxFactory.IdentifierName(fromClause.Identifier);
             var resultTuple = CreateTransparentTuple(resultBindings);
             var resultSelector = CreateLambda(
                 new ParameterSyntax[] {
                     CreateParameter(state.ParameterName,state.ParameterType),
-                    CreateParameter(fromClause.Identifier.ValueText,fromClause.Type)
+                    CreateParameter(fromClause.Identifier.ValueText,null)
                 },
                 resultTuple.Expression);
             source=CreateSequenceCall(source,"SelectMany",collectionSelector,resultSelector);
@@ -115,14 +121,14 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             return source;
         }
         private ExpressionSyntax LowerJoinClause(ExpressionSyntax source,ref QueryState state,JoinClauseSyntax joinClause) {
-            var innerSource = (ExpressionSyntax)this.Visit(joinClause.InExpression)!;
+            var innerSource = CastIfTyped((ExpressionSyntax)this.Visit(joinClause.InExpression)!,joinClause.Type);
             var outerKey = CreateLambda(
                 state.ParameterName,
                 state.ParameterType,
                 state.Rewrite((ExpressionSyntax)this.Visit(joinClause.LeftExpression)!));
             var innerKey = CreateLambda(
                 joinClause.Identifier.ValueText,
-                joinClause.Type,
+                null,
                 (ExpressionSyntax)this.Visit(joinClause.RightExpression)!);
             var resultBindings = state.Bindings.ToDictionary(static pair => pair.Key,static pair => pair.Value,StringComparer.Ordinal);
             var method = joinClause.Into is null ? "Join" : "GroupJoin";
@@ -132,7 +138,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             var resultSelector = CreateLambda(
                 new ParameterSyntax[] {
                     CreateParameter(state.ParameterName,state.ParameterType),
-                    CreateParameter(resultName,joinClause.Into is null ? joinClause.Type : null)
+                    CreateParameter(resultName,null)
                 },
                 resultTuple.Expression);
             source=CreateSequenceCall(source,method,innerSource,outerKey,innerKey,resultSelector);
@@ -145,6 +151,10 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
                     source,
                     "Select",
                     CreateLambda(state.ParameterName,state.ParameterType,state.Rewrite((ExpressionSyntax)this.Visit(selectClause.Expression)!))),
+                GroupClauseSyntax groupClause when IsRangeVariable(state,groupClause.GroupExpression) => CreateSequenceCall(
+                    source,
+                    "GroupBy",
+                    CreateLambda(state.ParameterName,state.ParameterType,state.Rewrite((ExpressionSyntax)this.Visit(groupClause.ByExpression)!))),
                 GroupClauseSyntax groupClause => CreateSequenceCall(
                     source,
                     "GroupBy",
@@ -153,6 +163,23 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
                 _ => source,
             };
         }
+        // 型付きの範囲変数(from int x in objs)は、C# の仕様どおり Cast<T>() を挟む。ラムダの引数型にすると要素型と食い違う。
+        private static ExpressionSyntax CastIfTyped(ExpressionSyntax source,TypeSyntax? type) =>
+            type is null
+                ? source
+                : SyntaxFactory.InvocationExpression(
+                    SyntaxFactory.MemberAccessExpression(
+                        SyntaxKind.SimpleMemberAccessExpression,
+                        Wrap(source),
+                        SyntaxFactory.GenericName(SyntaxFactory.Identifier("Cast"))
+                            .WithTypeArgumentList(SyntaxFactory.TypeArgumentList(SyntaxFactory.SingletonSeparatedList(type)))));
+        // 式が、透明識別子を介さない範囲変数そのものか(group x by … や select x の x)。
+        private static bool IsRangeVariable(QueryState state,ExpressionSyntax expression) =>
+            expression is IdentifierNameSyntax name
+            &&name.Identifier.ValueText==state.ParameterName
+            &&state.Bindings.TryGetValue(name.Identifier.ValueText,out var binding)
+            &&binding is IdentifierNameSyntax bound
+            &&bound.Identifier.ValueText==state.ParameterName;
         private string FreshTransparentName() => $"__q{this.transparentNumber++}";
         private static (TupleExpressionSyntax Expression,Dictionary<string,string> Members) CreateTransparentTuple(IReadOnlyDictionary<string,ExpressionSyntax> bindings) {
             var arguments = new List<ArgumentSyntax>();
