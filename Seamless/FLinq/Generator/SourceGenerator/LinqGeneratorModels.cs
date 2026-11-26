@@ -110,7 +110,9 @@ public sealed partial class FLinqIncrementalGenerator {
         public bool Equals(Linq傍受対象型? other) {
             if(other is null) return false;
             if(ReferenceEquals(this,other)) return true;
-            return string.Equals(this.InterceptsLocationAttributeText,other.InterceptsLocationAttributeText,StringComparison.Ordinal);
+            return string.Equals(this.InterceptsLocationAttributeText,other.InterceptsLocationAttributeText,StringComparison.Ordinal)
+                &&this.OptimizeLinq==other.OptimizeLinq&&this.CounterInstrumentation==other.CounterInstrumentation
+                &&this.Configuration==other.Configuration;
         }
         public override bool Equals(object? obj) => obj is Linq傍受対象型 other&&this.Equals(other);
         public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(this.InterceptsLocationAttributeText);

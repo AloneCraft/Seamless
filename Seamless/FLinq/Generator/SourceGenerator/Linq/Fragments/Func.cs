@@ -6,7 +6,9 @@ using System.Text.RegularExpressions;
 namespace Seamless.FLinq.Generator;
 
 // 評価式にはunchecked等の生成用文脈を含める。元のlambdaを再描画する束縛には、その前の式を使う。
-internal readonly record struct HoistedLocal(string Name,string TypeName,string ExpressionText,string BindingExpressionText);
+internal readonly record struct HoistedLocal(string Name,string TypeName,string ExpressionText,string BindingExpressionText,bool Deferred=false){
+    internal string ValueExpression=>this.Deferred?$"{this.Name}.Value":this.Name;
+}
 
 /*
 FuncFragment は predicate/selector/accumulator などの lambda を Fragment 内でどう呼ぶかを表す。

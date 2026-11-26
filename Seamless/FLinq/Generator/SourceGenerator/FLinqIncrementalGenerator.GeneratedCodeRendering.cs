@@ -745,8 +745,8 @@ public sealed partial class FLinqIncrementalGenerator {
 
             var memberText = NormalizeGeneratedExpressionText(memberAccess.ToString());
             var receiverText = RenderExpressionForGeneratedMethod(memberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
+            text=text.Replace($"{receiverText}.{memberAccess.Name.Identifier.ValueText}",receiverText,StringComparison.Ordinal);
             text=text.Replace(memberText,receiverText,StringComparison.Ordinal);
-            text=text.Replace($"{receiverText}.Anchor",receiverText,StringComparison.Ordinal);
         }
 
         foreach(var memberAccess in allMemberAccesses) {

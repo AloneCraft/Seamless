@@ -12,6 +12,9 @@ internal static class AnchorAnalysis {
             .Any(memberAccess => IsAnchorAccess(memberAccess,semanticModel));
 
     public static bool IsAnchorAccess(MemberAccessExpressionSyntax memberAccess,SemanticModel? semanticModel) {
+        if(memberAccess.Name.Identifier.ValueText is "NoHoist" or "NoReuse"){
+            return semanticModel is null||EvaluationMarkAnalysis.IsNoHoistAccess(memberAccess,semanticModel);
+        }
         if(memberAccess.Name.Identifier.ValueText!=AnchorPropertyName) {
             return false;
         }
@@ -30,7 +33,8 @@ internal static class AnchorAnalysis {
     }
 
     public static bool LooksLikeAnchorText(string expression) =>
-        expression.Contains(".Anchor",StringComparison.Ordinal)
+        EvaluationMarkAnalysis.LooksLikeNoHoistText(expression)
+        ||expression.Contains(".Anchor",StringComparison.Ordinal)
         ||expression.Contains("Seamless.Linq.AnchorExtensions.Anchor",StringComparison.Ordinal)
         ||expression.Contains("global::Seamless.Linq.AnchorExtensions.Anchor",StringComparison.Ordinal);
 

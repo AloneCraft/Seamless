@@ -672,13 +672,22 @@ public sealed partial class FLinqIncrementalGenerator {
             }
             return stable;
         }
-        var candidates = body.DescendantNodesAndSelf(descendIntoChildren: node => !IsNestedFunctionBoundary(node))
-            .OfType<ExpressionSyntax>()
-            .Where(expr => !ReferenceEquals(expr,body))
+        var expressions=body.DescendantNodesAndSelf(descendIntoChildren: node=>!IsNestedFunctionBoundary(node))
+            .OfType<ExpressionSyntax>().ToArray();
+        // 描画は式の文字列で置換する。同じ表記の保護対象も変えてしまう場合は置換しない。
+        var protectedTexts=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var mark in expressions.OfType<MemberAccessExpressionSyntax>()
+            .Where(expression=>AnchorAnalysis.IsAnchorAccess(expression,semanticModel))){
+            protectedTexts.UnionWith(mark.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()
+                .Select(expression=>expression.ToString()));
+        }
+        var candidates = expressions
+            .Where(expr => !ReferenceEquals(expr,body)||LambdaExpressionReuse.IsReusableMember(semanticModel.GetOperation(expr)))
             .Where(expr => IsMeaningfulHoistCandidate(expr,semanticModel))
             .Where(expr => !ContainsDisallowedHoistNode(expr))
             .Where(expr => !AnchorAnalysis.ContainsAnchor(expr,semanticModel))
             .Where(expr => !IsInsideAnchorAccess(expr,semanticModel))
+            .Where(expr => !protectedTexts.Contains(expr.ToString()))
             .Where(expr => !ReferencesAnyLambdaParameter(expr,parameterSet,semanticModel))
             .Where(expr => IsSafeInvariantOperation(semanticModel.GetOperation(expr),IsStableReference))
             .Select(expr => (Expression: expr,Type: semanticModel.GetTypeInfo(expr).ConvertedType??semanticModel.GetTypeInfo(expr).Type))
@@ -717,12 +726,19 @@ public sealed partial class FLinqIncrementalGenerator {
             uniqueNumber++;
             var expressionAccessorCodes = new List<string>();
             var expressionText = RenderExpressionForGeneratedMethod(expression,semanticModel,containingType,expressionAccessorCodes);
-            replacements.Add(expressionKey,name);
-            locals.Add(new HoistedLocal(
+            var typeName=type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            var deferred=semanticModel.GetOperation(expression)!.DescendantsAndSelf()
+                .Any(operation=>operation is IInvocationOperation or IPropertyReferenceOperation);
+            var localType=deferred?$"global::System.Lazy<{typeName}>":typeName;
+            var initializer=deferred?$"new {localType}(()=>unchecked({expressionText}))":$"unchecked({expressionText})";
+            var local=new HoistedLocal(
                 name,
-                type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                $"unchecked({expressionText})",
-                expressionText));
+                localType,
+                initializer,
+                expressionText,
+                deferred);
+            locals.Add(local);
+            replacements.Add(expressionKey,local.ValueExpression);
             accessorCodes.AddRange(expressionAccessorCodes);
         }
 
@@ -737,8 +753,16 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     // parameter非参照だけでは、空入力や短絡の前へ評価を移してよいとは限らない。
-    // 無例外のprimitive演算と、囲むmethod内で変更されない値参照だけを許可する。
+    // 関数や getter の値は最初の参照時に確定するため、元の分岐を保てる。
     private static bool IsSafeInvariantOperation(IOperation? operation,Func<ISymbol,bool> isStableReference){
+        if(LambdaExpressionReuse.IsReusableMember(operation)){
+            return operation!.DescendantsAndSelf().All(child=>child switch{
+                ILocalReferenceOperation local=>isStableReference(local.Local),
+                IParameterReferenceOperation parameter=>isStableReference(parameter.Parameter),
+                IPropertyReferenceOperation property when IsAutoProperty(property.Property)=>false,
+                _=>true,
+            });
+        }
         if(operation is null||!IsPrimitiveInvariantType(operation.Type)){
             return false;
         }
@@ -764,6 +788,17 @@ public sealed partial class FLinqIncrementalGenerator {
             _=>false,
         };
     }
+
+    // インライン化しやすい自動 getter に遅延キャッシュを足すと、値の読取りより高くつく。
+    private static bool IsAutoProperty(IPropertySymbol property)=>
+        !property.IsVirtual&&!property.IsOverride&&!property.IsAbstract&&(
+            property.GetMethod?.IsImplicitlyDeclared==true||
+            property.DeclaringSyntaxReferences.Any(reference=>{
+                var declaration=reference.GetSyntax();
+                return declaration is ParameterSyntax||declaration is PropertyDeclarationSyntax{AccessorList:{} accessors}
+                    &&accessors.Accessors.Any(accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration)&&
+                        accessor.Body is null&&accessor.ExpressionBody is null);
+            }));
 
     private static bool IsPrimitiveInvariantType(ITypeSymbol? type)=>type?.SpecialType is
         SpecialType.System_Boolean or SpecialType.System_Char
@@ -1690,6 +1725,7 @@ public sealed partial class FLinqIncrementalGenerator {
         ExpressionSyntax? originalLambdaBodyExpr = null;
         IReadOnlyCollection<ExpressionSyntax> hoistedExpressions = Array.Empty<ExpressionSyntax>();
         IReadOnlyDictionary<string,string>? hoistReplacementMap = null;
+        LambdaExpressionReuse? reuse = null;
         InvocationExpressionSyntax? scalarInvocation=null;
         IMethodSymbol? scalarMethod=null;
         if(semanticModel is not null&&(lambdaBodyExpr=bodyExpression) is not null) {
@@ -1700,7 +1736,7 @@ public sealed partial class FLinqIncrementalGenerator {
             }
             if(containingType is not null) {
                 // 入れ子の query は自身の走査と計測を展開する。外側のラムダの巻き上げでその境界を越えない。
-                if(scalarInvocation is null&&this.state.Configuration.Optimizations!=LinqOptimizations.None&&TryHoistInvariantSubexpressions(
+                if(scalarInvocation is null&&this.state.Configuration.Hoist&&TryHoistInvariantSubexpressions(
                     lambdaBodyExpr,
                     spec.ParameterNames,
                     semanticModel,
@@ -1713,7 +1749,11 @@ public sealed partial class FLinqIncrementalGenerator {
                     bodyAccessorCodes=hoistAccessorCodes;
                 }
                 var bodyCollector = new List<string>();
-                body=RenderExpressionForGeneratedMethod(lambdaBodyExpr,semanticModel,containingType,bodyCollector,hoistReplacementMap);
+                if(scalarInvocation is null&&this.state.Configuration.Reuse){
+                    reuse=LambdaExpressionReuse.Analyze(lambdaBodyExpr,semanticModel,hoistedExpressions,ref uniqueNumber);
+                }
+                string Render(ExpressionSyntax expression)=>RenderExpressionForGeneratedMethod(expression,semanticModel,containingType,bodyCollector,hoistReplacementMap);
+                body=reuse is null?Render(lambdaBodyExpr):reuse.Render(lambdaBodyExpr,Render);
                 bodyAccessorCodes=bodyAccessorCodes.Concat(bodyCollector).ToArray();
             }
             // source generator の生成コードを検証する。
@@ -1808,7 +1848,8 @@ public sealed partial class FLinqIncrementalGenerator {
         // キャプチャなし（this 含む）なら実質 static → struct ゼロコピーでメソッド生成可能。
         if(semanticModel is not null&&containingType is not null&&lambdaBodyExpr is not null&&this.state.Target.CounterInstrumentation){
             var nestedBodyCollector=new List<string>();
-            body=this.RenderExpressionWithNestedCounters(lambdaBodyExpr,semanticModel,containingType,nestedBodyCollector,hoistReplacementMap);
+            string Render(ExpressionSyntax expression)=>this.RenderExpressionWithNestedCounters(expression,semanticModel,containingType,nestedBodyCollector,hoistReplacementMap);
+            body=reuse is null?Render(lambdaBodyExpr):reuse.Render(lambdaBodyExpr,Render);
             bodyAccessorCodes=bodyAccessorCodes.Concat(nestedBodyCollector).Distinct(StringComparer.Ordinal).ToArray();
         }
         var canGenerateMethod = isStaticFunction
@@ -1912,15 +1953,9 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     /// <summary>利用者が [LinqIntercept(false)] を付けたラムダか。付いていれば、展開せずデリゲートのまま呼ぶ。</summary>
-    internal static bool IsExpansionDisabledLambda(LambdaExpressionSyntax lambda,SemanticModel model){
-        foreach(var attribute in lambda.AttributeLists.SelectMany(static list=>list.Attributes)){
-            var type=(model.GetSymbolInfo(attribute).Symbol as IMethodSymbol)?.ContainingType;
-            var named=type?.Name??attribute.Name.ToString().Split('.').Last();
-            if(named is not ("LinqInterceptAttribute" or "LinqIntercept")){continue;}
-            if(attribute.ArgumentList?.Arguments.FirstOrDefault()?.Expression is {} first&&model.GetConstantValue(first) is {HasValue:true,Value:false}){return true;}
-        }
-        return false;
-    }
+    internal static bool IsExpansionDisabledLambda(LambdaExpressionSyntax lambda,SemanticModel model)=>
+        lambda.AttributeLists.Count!=0&&model.GetOperation(lambda) is IAnonymousFunctionOperation function
+        &&TryGetLinqRewriteOverride(function.Symbol.GetAttributes(),out var expand)&&!expand;
 
     /// <summary>生成コードへ写すラムダの頭から、属性の並びを取り除く(生成コードの中では属性の名前を解決できない)。</summary>
     internal static string StripLeadingAttributeLists(string text)=>

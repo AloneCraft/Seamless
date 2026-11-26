@@ -173,13 +173,8 @@ internal static class MemberBodyInlining{
         model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method
         &&(method.ReducedFrom??method).ContainingType.ToDisplayString() is SystemEnumerableTypeName or SeamlessEnumerableTypeName or SeamlessSetTypeName;
 
-    private static bool HasInterceptOff(ISymbol member){
-        foreach(var attribute in member.GetAttributes()){
-            if(attribute.AttributeClass?.Name!="LinqInterceptAttribute"){continue;}
-            if(attribute.ConstructorArguments.Length>0&&attribute.ConstructorArguments[0].Value is false){return true;}
-        }
-        return false;
-    }
+    private static bool HasInterceptOff(ISymbol member)=>
+        FLinqIncrementalGenerator.TryGetLinqRewriteOverride(member.GetAttributes(),out var expand)&&!expand;
 
     /// <summary>DB の生成器が作る入口(IReader など)への拡張メンバー、つまりビュー・関数か。取り込めなければコンパイルエラーにする。</summary>
     private static bool IsDatabaseQueryMember(ISymbol member)=>

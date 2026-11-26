@@ -28,24 +28,6 @@ public sealed partial class FLinqIncrementalGenerator {
         return null;
     }
 
-    private static bool IsLinqInterceptionExplicitlyDisabled(MethodDeclarationSyntax methodSyntax) {
-        if(methodSyntax.AttributeLists.ToFullString().Contains("LinqIntercept(false)",StringComparison.Ordinal)) {
-            return true;
-        }
-        foreach(var attribute in methodSyntax.AttributeLists.SelectMany(static list => list.Attributes)) {
-            var attributeName=attribute.Name.ToString();
-            if(!attributeName.EndsWith("LinqIntercept",StringComparison.Ordinal)
-                &&!attributeName.EndsWith("LinqInterceptAttribute",StringComparison.Ordinal)) {
-                continue;
-            }
-            var firstArgument=attribute.ArgumentList?.Arguments.FirstOrDefault();
-            if(firstArgument?.Expression.IsKind(SyntaxKind.FalseLiteralExpression)==true) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static bool TryCreateLocalMethodInterceptionTarget(
         SemanticModel semanticModel,
         InvocationExpressionSyntax invocation,
@@ -128,8 +110,9 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         // Rewrite属性の優先順位は呼び出し先で解決する。呼び出し側のNoRewriteを
         // 重ねると、method/inner classの明示指定やCounterOnlyまで無効になってしまう。
-        if(invocation.FirstAncestorOrSelf<MethodDeclarationSyntax>() is { } containingMethodSyntax
-            &&IsLinqInterceptionExplicitlyDisabled(containingMethodSyntax)) {
+        if(invocation.FirstAncestorOrSelf<MethodDeclarationSyntax>() is{} containingMethodSyntax
+            &&semanticModel.GetDeclaredSymbol(containingMethodSyntax,cancellationToken) is{} caller
+            &&TryGetLinqRewriteOverride(caller.GetAttributes(),out var expandCaller)&&!expandCaller) {
             return false;
         }
 
@@ -374,16 +357,38 @@ public sealed partial class FLinqIncrementalGenerator {
         return !TryGetLinqRewriteOverride(compilation.Assembly.GetAttributes(),out var assemblyOverride)||assemblyOverride;
     }
 
-    private static bool TryGetLinqRewriteOverride(ImmutableArray<AttributeData> attributes,out bool shouldRewrite) {
+    internal static bool TryGetLinqRewriteOverride(ImmutableArray<AttributeData> attributes,out bool shouldRewrite) {
+        if(TryGetLinqNamedBoolean(attributes,"Expand",out shouldRewrite)){return true;}
         foreach(var attribute in attributes) {
-            if(attribute.AttributeClass?.Name=="LinqInterceptAttribute") {
-                // [LinqIntercept(true)]=展開、[LinqIntercept(false)]=非展開。
-                shouldRewrite=attribute.ConstructorArguments.Length>0
-                    &&attribute.ConstructorArguments[0].Value is bool intercept&&intercept;
+            if(attribute.AttributeClass?.Name=="LinqInterceptAttribute"&&attribute.ConstructorArguments.Length>0
+                &&attribute.ConstructorArguments[0].Value is bool expand) {
+                shouldRewrite=expand;
                 return true;
             }
         }
         shouldRewrite=default;
+        return false;
+    }
+
+    internal static bool ResolveEvaluationOption(IMethodSymbol method,Compilation compilation,string name,bool defaultValue){
+        if(TryGetLinqNamedBoolean(method.GetAttributes(),name,out var option)){return option;}
+        for(var type=method.ContainingType;type is not null;type=type.ContainingType){
+            if(TryGetLinqNamedBoolean(type.GetAttributes(),name,out option)){return option;}
+        }
+        return TryGetLinqNamedBoolean(compilation.Assembly.GetAttributes(),name,out option)?option:defaultValue;
+    }
+
+    private static bool TryGetLinqNamedBoolean(ImmutableArray<AttributeData> attributes,string name,out bool value){
+        foreach(var attribute in attributes){
+            if(attribute.AttributeClass?.Name!="LinqInterceptAttribute"){continue;}
+            foreach(var named in attribute.NamedArguments){
+                if(named.Key==name&&named.Value.Value is bool option){
+                    value=option;
+                    return true;
+                }
+            }
+        }
+        value=default;
         return false;
     }
 

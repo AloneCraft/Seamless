@@ -4,10 +4,14 @@ namespace Seamless.FLinq.Generator;
 
 internal static class LinqConfigurationResolver {
     public static LinqGenerationConfiguration Resolve(IMethodSymbol method,Compilation compilation) {
+        var optimizations=FLinqIncrementalGenerator.LinqOptimizations判定(method,compilation);
+        var optimizeEvaluationByDefault=optimizations!=LinqOptimizations.None;
         return new LinqGenerationConfiguration(
-            FLinqIncrementalGenerator.LinqOptimizations判定(method,compilation),
+            optimizations,
             FLinqIncrementalGenerator.LinqConvergenceMode判定(method,compilation),
-            FLinqIncrementalGenerator.EmitOptimizationTrace判定(method,compilation));
+            FLinqIncrementalGenerator.EmitOptimizationTrace判定(method,compilation),
+            FLinqIncrementalGenerator.ResolveEvaluationOption(method,compilation,"Reuse",optimizeEvaluationByDefault),
+            FLinqIncrementalGenerator.ResolveEvaluationOption(method,compilation,"Hoist",optimizeEvaluationByDefault));
     }
 }
 

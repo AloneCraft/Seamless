@@ -2,14 +2,12 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
-internal sealed class LinqGenerationConfiguration(
-    LinqOptimizations optimizations,
-    LinqConvergenceMode convergenceMode,
-    bool emitOptimizationTrace) {
-    public LinqOptimizations Optimizations { get; } = optimizations;
-    public LinqConvergenceMode ConvergenceMode { get; } = convergenceMode;
-    public bool EmitOptimizationTrace { get; } = emitOptimizationTrace;
-}
+internal sealed record LinqGenerationConfiguration(
+    LinqOptimizations Optimizations,
+    LinqConvergenceMode ConvergenceMode,
+    bool EmitOptimizationTrace,
+    bool Reuse,
+    bool Hoist);
 
 internal sealed class GenerationState(FLinqIncrementalGenerator.Linq傍受対象型 target) {
     public FLinqIncrementalGenerator.Linq傍受対象型 Target { get; } = target;

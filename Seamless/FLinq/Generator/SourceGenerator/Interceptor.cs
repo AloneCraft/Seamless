@@ -50,17 +50,18 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             }
             [global::System.AttributeUsage(global::System.AttributeTargets.Assembly|global::System.AttributeTargets.Class|global::System.AttributeTargets.Method|global::System.AttributeTargets.Field,AllowMultiple=false)]
             internal sealed class LinqInterceptAttribute : global::System.Attribute {
+                public LinqInterceptAttribute(){}
                 public LinqInterceptAttribute(bool optimizeLinq){
-                    this.OptimizeLinq=optimizeLinq;
-                    this.Intercept=optimizeLinq;
+                    this.Expand=optimizeLinq;
                 }
-                public LinqInterceptAttribute(bool optimizeLinq,LinqInstrumentation instrumentation){
-                    this.OptimizeLinq=optimizeLinq;
-                    this.Intercept=optimizeLinq;
+                public LinqInterceptAttribute(bool optimizeLinq,LinqInstrumentation instrumentation):this(optimizeLinq){
                     this.Instrumentation=instrumentation;
                 }
-                public bool OptimizeLinq { get; }
-                public bool Intercept { get; }
+                public bool OptimizeLinq => this.Expand;
+                public bool Intercept => this.Expand;
+                public bool Expand { get; set; } = true;
+                public bool Reuse { get; set; } = true;
+                public bool Hoist { get; set; } = true;
                 public LinqInstrumentation Instrumentation { get; set; }
                 public LinqOptimizations Optimizations { get; set; } = LinqOptimizations.All;
                 public LinqConvergenceMode ConvergenceMode { get; set; } = LinqConvergenceMode.Legacy;
