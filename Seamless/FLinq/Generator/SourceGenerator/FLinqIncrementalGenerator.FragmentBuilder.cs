@@ -1690,10 +1690,17 @@ public sealed partial class FLinqIncrementalGenerator {
         ExpressionSyntax? originalLambdaBodyExpr = null;
         IReadOnlyCollection<ExpressionSyntax> hoistedExpressions = Array.Empty<ExpressionSyntax>();
         IReadOnlyDictionary<string,string>? hoistReplacementMap = null;
+        InvocationExpressionSyntax? scalarInvocation=null;
+        IMethodSymbol? scalarMethod=null;
         if(semanticModel is not null&&(lambdaBodyExpr=bodyExpression) is not null) {
             originalLambdaBodyExpr=lambdaBodyExpr;
+            if(TryFindSystemLinqInvocation(lambdaBodyExpr,semanticModel,out var nestedInvocation,out var nestedMethod)){
+                scalarInvocation=nestedInvocation;
+                scalarMethod=nestedMethod;
+            }
             if(containingType is not null) {
-                if(TryHoistInvariantSubexpressions(
+                // 入れ子の query は自身の走査と計測を展開する。外側のラムダの巻き上げでその境界を越えない。
+                if(scalarInvocation is null&&this.state.Configuration.Optimizations!=LinqOptimizations.None&&TryHoistInvariantSubexpressions(
                     lambdaBodyExpr,
                     spec.ParameterNames,
                     semanticModel,
@@ -1739,8 +1746,7 @@ public sealed partial class FLinqIncrementalGenerator {
         if(semanticModel is not null
             &&containingType is not null
             &&lambdaBodyExpr is not null
-            &&hoistedLocals.Length==0
-            &&TryFindSystemLinqInvocation(lambdaBodyExpr,semanticModel,out var scalarInvocation,out var scalarMethod)) {
+            &&scalarInvocation is not null&&scalarMethod is not null) {
             var snapshot = uniqueNumber;
             var scalarUnsafeAccessorCollector = new List<string>();
             if(呼び出し式からフラグメント生成(
@@ -2852,7 +2858,11 @@ public sealed partial class FLinqIncrementalGenerator {
         if(this.state.Target.CounterInstrumentation&&semanticModel is not null&&containingType is not null){
             nestedCounters=CreateCounterOnlyNestedQueryReplacements(block,semanticModel,containingType,bodyAccessorCodes);
         }
-        var rewritten = (BlockSyntax)new ReturnToResultRewriter(semanticModel,containingType,bodyAccessorCodes,nestedCounters?.Map).Visit(block)!;
+        var anonymousParameters=funcType.TypeArguments.Take(parameterTypeNames.Length).Any(ContainsAnonymousType)
+            &&block.Parent is AnonymousFunctionExpressionSyntax parent
+            &&semanticModel?.GetOperation(parent) is IAnonymousFunctionOperation lambda
+            ?lambda.Symbol.Parameters:default;
+        var rewritten = (BlockSyntax)new ReturnToResultRewriter(semanticModel,containingType,bodyAccessorCodes,nestedCounters?.Map,anonymousParameters).Visit(block)!;
         // rewriterが描画済みの文を再bindingしない。this正規化も既存@thisを再変換しない。
         var bodyText=string.Join("\n",rewritten.Statements.Select(statement=>NormalizeExpressionText(statement.ToString())));
         bodyText=NormalizeGeneratedExpressionText(bodyText);
@@ -2899,7 +2909,8 @@ public sealed partial class FLinqIncrementalGenerator {
         SemanticModel? semanticModel,
         INamedTypeSymbol? containingType,
         List<string>? unsafeAccessorCollector,
-        IReadOnlyDictionary<string,string>? replacementMap=null):CSharpSyntaxRewriter {
+        IReadOnlyDictionary<string,string>? replacementMap=null,
+        ImmutableArray<IParameterSymbol> anonymousParameters=default):CSharpSyntaxRewriter {
         public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node) => node;
         public override SyntaxNode? VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node) => node;
         public override SyntaxNode? VisitAnonymousMethodExpression(AnonymousMethodExpressionSyntax node) => node;
@@ -2925,7 +2936,7 @@ public sealed partial class FLinqIncrementalGenerator {
         public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node) {
             var returnExpression = node.Expression is { } expr
                 ? semanticModel is not null&&containingType is not null
-                    ? RenderExpressionForGeneratedMethod(expr,semanticModel,containingType,unsafeAccessorCollector,replacementMap)
+                    ? this.Render(expr,semanticModel,containingType)
                     : NormalizeGeneratedExpressionText(expr.ToString())
                 : null;
             var statementText = returnExpression is not null
@@ -2942,13 +2953,25 @@ public sealed partial class FLinqIncrementalGenerator {
                 return false;
             }
 
-            var rendered = RenderExpressionForGeneratedMethod(expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
+            var rendered = this.Render(expression,semanticModel,containingType);
             if(rendered==NormalizeGeneratedExpressionText(expression.ToString())) {
                 return false;
             }
 
             rewritten=SyntaxFactory.ParseExpression(rendered).WithTriviaFrom(expression);
             return true;
+        }
+        private string Render(ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol type){
+            var rendered=RenderExpressionForGeneratedMethod(expression,model,type,unsafeAccessorCollector,replacementMap);
+            return anonymousParameters.IsDefaultOrEmpty?rendered:
+                AnonymousTupleRegistry.RewriteMembers(expression,model,rendered,access=>{
+                    ExpressionSyntax receiver=access.Expression;
+                    while(receiver is MemberAccessExpressionSyntax or ParenthesizedExpressionSyntax){
+                        receiver=receiver is MemberAccessExpressionSyntax member?member.Expression:((ParenthesizedExpressionSyntax)receiver).Expression;
+                    }
+                    var symbol=model.GetSymbolInfo(receiver).Symbol;
+                    return anonymousParameters.Any(parameter=>SymbolEqualityComparer.Default.Equals(parameter,symbol));
+                });
         }
     }
 

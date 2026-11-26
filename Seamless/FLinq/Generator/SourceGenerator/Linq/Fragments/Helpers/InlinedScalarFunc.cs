@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
@@ -82,13 +83,17 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
             var enumerator=$"__scalarEnumerator_{suffix}";
             computation=$"{scalarType} {result}=default!;\nusing(var {enumerator}={this.RenderScalarEnumeratorExpression(aliases)}){{{enumerator}.TryGetNext(out {result});}}";
         }
+        var captures=new Dictionary<string,string>(StringComparer.Ordinal);
         for(var index=0;index<this.CapturedLocals.Length;index++){
             var capture=this.CapturedLocals[index];
             var alias=$"__scalarCapture_{suffix}_{index}";
             parameters.Add($"{capture.TypeName} {alias}");
             calls.Add(capture.Name);
-            computation=computation.Replace("this."+capture.Name,alias);
-            computation=System.Text.RegularExpressions.Regex.Replace(computation,$@"(?<![\w.]){System.Text.RegularExpressions.Regex.Escape(capture.Name)}(?!\w)",alias);
+            captures.Add(capture.Name.TrimStart('@'),alias);
+        }
+        if(captures.Count!=0){
+            var rewritten=new CaptureAliases(captures).Visit(SyntaxFactory.ParseStatement("{\n"+computation+"\n}"))!.ToFullString();
+            computation=rewritten.Substring(1,rewritten.Length-2);
         }
         var invocation=function+"("+string.Join(",",calls)+")";
         var body=this.BodyExpression.Replace(this.ScalarExpression,invocation);
@@ -101,6 +106,23 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
             }
             {{destination}}={{body}};
             """;
+    }
+
+    private sealed class CaptureAliases(IReadOnlyDictionary<string,string> captures):CSharpSyntaxRewriter{
+        public override SyntaxNode? VisitLocalFunctionStatement(LocalFunctionStatementSyntax node)=>
+            node.Modifiers.Any(SyntaxKind.StaticKeyword)?node:base.VisitLocalFunctionStatement(node);
+
+        public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node)=>
+            node.Expression is ThisExpressionSyntax&&captures.TryGetValue(node.Name.Identifier.ValueText,out var alias)
+                ?SyntaxFactory.IdentifierName(alias).WithTriviaFrom(node)
+                :base.VisitMemberAccessExpression(node);
+
+        public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node)=>
+            node.Parent is not (NameColonSyntax or NameEqualsSyntax)&&
+            (node.Parent is not MemberAccessExpressionSyntax access||access.Name!=node)&&
+            captures.TryGetValue(node.Identifier.ValueText,out var alias)
+                ?SyntaxFactory.IdentifierName(alias).WithTriviaFrom(node)
+                :node;
     }
 
     public override string RenderInlineExpression(params string[] arguments) {

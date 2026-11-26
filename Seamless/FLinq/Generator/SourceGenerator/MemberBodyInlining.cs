@@ -153,7 +153,7 @@ internal static class MemberBodyInlining{
                 }
                 break;
         }
-        if(expression is null){return false;}
+        if(expression is null||expression is AnonymousFunctionExpressionSyntax){return false;}
         if(member.ContainingType.IsExtension&&member.ContainingType.TypeParameters.Length>0){return false;}
         bodyModel=compilation.GetSemanticModel(expression.SyntaxTree);
         // 中に LINQ の呼び出しかほかのメンバーの呼び出しがあるものだけ(取り込んでも速くならない本体は、そのまま呼ぶ)。

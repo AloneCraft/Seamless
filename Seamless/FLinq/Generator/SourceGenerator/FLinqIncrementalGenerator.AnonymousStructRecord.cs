@@ -97,10 +97,10 @@ public sealed partial class FLinqIncrementalGenerator {
             }))+")";
         }
 
-        internal static IReadOnlyDictionary<string,string> MemberReplacements(ExpressionSyntax expression,SemanticModel model){
+        internal static IReadOnlyDictionary<string,string> MemberReplacements(ExpressionSyntax expression,SemanticModel model,Func<MemberAccessExpressionSyntax,bool>? include=null){
             var replacements=new Dictionary<string,string>(StringComparer.Ordinal);
             foreach(var access in expression.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()){
-                if(IsInsideNameof(access)){continue;}
+                if(IsInsideNameof(access)||include?.Invoke(access)==false){continue;}
                 var mapped=ResolveMemberName(access,model);
                 if(access.Name.ToString()!=mapped){
                     replacements[NormalizeGeneratedExpressionText(access.ToString())]=mapped;
@@ -109,8 +109,8 @@ public sealed partial class FLinqIncrementalGenerator {
             return replacements;
         }
 
-        internal static string RewriteMembers(ExpressionSyntax original,SemanticModel model,string rendered){
-            var replacements=MemberReplacements(original,model);
+        internal static string RewriteMembers(ExpressionSyntax original,SemanticModel model,string rendered,Func<MemberAccessExpressionSyntax,bool>? include=null){
+            var replacements=MemberReplacements(original,model,include);
             if(replacements.Count==0){
                 return rendered;
             }
