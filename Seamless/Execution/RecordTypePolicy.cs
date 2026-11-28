@@ -223,6 +223,18 @@ internal sealed class RecordTypePolicy{
             hash=RecordHash.Add(hash,array.GetLength(dimension));
             hash=RecordHash.Add(hash,array.GetLowerBound(dimension));
         }
+        if(value is byte[] bytes){
+            // A byte's scalar hash is the byte value. Keep the persisted hash and check cancellation per block.
+            const int blockLength=4096;
+            var offset=0;
+            while(offset<bytes.Length){
+                context.Check();
+                var count=Math.Min(blockLength,bytes.Length-offset);
+                foreach(var item in bytes.AsSpan(offset,count)){hash=RecordHash.Add(hash,item);}
+                offset+=count;
+            }
+            return hash;
+        }
         if(value is T[] vector){foreach(var item in vector){hash=RecordHash.Add(hash,context.Hash(item));}}
         else{foreach(T item in array){hash=RecordHash.Add(hash,context.Hash(item));}}
         return hash;
