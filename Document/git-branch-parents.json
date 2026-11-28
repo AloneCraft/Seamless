@@ -74,6 +74,11 @@
       "parent": "main",
       "forkPoint": "632e7945b4103bd1c1cbc6fd1c639659421531e2",
       "purpose": "Managerの左ツリーから表の構造コピーを実行できるようにする"
+    },
+    "codex/expose-tree-rename-shortcut": {
+      "parent": "main",
+      "forkPoint": "41730c61dcc2032c80e2c52399ebb654fc75ec63",
+      "purpose": "Managerの改名用ショートカットを実行可能な行に示す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

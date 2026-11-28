@@ -133,7 +133,7 @@
         </対象操作ホスト>
         <div class="DB一覧" role="navigation" aria-label="@表示文言.取得("データベース")">
             @foreach(var DB in 表示DB一覧){
-                <対象操作ホスト DB表示順対象か="true" 表示順ドラッグ可能か="DB表示順を保存できるか(DB.Id)" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 名前="@DB表示名(DB)" 展開中か="DBツリー状態(DB.Id).展開中か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&!テーブル一覧選択中か(DB.Id)&&!リレーションシップ選択中か(DB.Id)&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DBを開く時Async(DB.Id)" 名前変更時="()=>DB名前変更開始時(DB)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
+                <対象操作ホスト DB表示順対象か="true" 表示順ドラッグ可能か="DB表示順を保存できるか(DB.Id)" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 名前="@DB表示名(DB)" 展開中か="DBツリー状態(DB.Id).展開中か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&!テーブル一覧選択中か(DB.Id)&&!リレーションシップ選択中か(DB.Id)&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DBを開く時Async(DB.Id)" 名前変更時="@(DB名を変更できるか(DB)?EventCallback.Factory.Create(this,()=>DB名前変更開始時(DB)):default)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
                     <span class="DBアイコン"><操作アイコン 種類="DB"/></span>
                     @if(DB名前変更ID==DB.Id){
                         <span class="DB名前変更" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><インライン名前入力 名前="データベース名を変更" 初期値="@DB表示名(DB)" クラス="DB名前入力" 無効か="操作中か" 確定時="DB名前変更確定時Async" 取消時="DB名前変更取消時"/></span>

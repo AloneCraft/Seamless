@@ -10,7 +10,7 @@
             @foreach(var 項目 in 組){
                 var 公開項目=公開時の項目?.Invoke(項目);
                 <div @key="項目.Id" class="所属並び項目">
-                <対象操作ホスト 追加ボタンを表示するか="false" ID="@項目ID(項目)" 名前="@(項目.Schema+" "+項目.Name)" オブジェクト表示順グループ="@並びグループ(組.Key)" オブジェクト表示順可能か="表示順可能か" 展開中か="@表展開状態(項目)" 展開変更時="展開=>展開状態.テーブルを開閉(項目.Id,展開)" 選択中か="@(選択オブジェクト is{} 選択&&選択.Id==項目.Id&&選択.Kind==項目.Kind&&選択.Schema==項目.Schema)" 選択時="()=>選択時.InvokeAsync(項目)" メニュー要求時="メニュー要求時" 名前変更時="()=>名前変更を開始(項目)" 行操作="@行操作(項目)">
+                <対象操作ホスト 追加ボタンを表示するか="false" ID="@項目ID(項目)" 名前="@(項目.Schema+" "+項目.Name)" オブジェクト表示順グループ="@並びグループ(組.Key)" オブジェクト表示順可能か="表示順可能か" 展開中か="@表展開状態(項目)" 展開変更時="展開=>展開状態.テーブルを開閉(項目.Id,展開)" 選択中か="@(選択オブジェクト is{} 選択&&選択.Id==項目.Id&&選択.Kind==項目.Kind&&選択.Schema==項目.Schema)" 選択時="()=>選択時.InvokeAsync(項目)" メニュー要求時="メニュー要求時" 名前変更時="@(名前変更可能か(項目)?EventCallback.Factory.Create(this,()=>名前変更を開始(項目)):default)" 行操作="@行操作(項目)">
                     <span class="DBアイコン"><操作アイコン 種類="@アイコン(項目.Kind)"/></span>
                     @if(名前変更中ID==項目.Id){
                         <span class="ツリー名前変更" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><インライン名前入力 名前="名前の変更" 初期値="@項目.Name" クラス="ツリー名前入力" 無効か="@(編集操作停止中か||処理中か)" 確定時="名前=>名前変更確定Async(項目,名前)" 取消時="名前変更を閉じる"/></span>
@@ -150,7 +150,9 @@
     }
     private void 作成を開始(string 分類){this.名前変更中ID=null;this.案内=null;this.展開状態.分類を開閉(this.所属,分類,true);this.作成中分類=分類;}
     private void 作成を閉じる(){this.作成中分類=null;}
-    public void 名前変更を開始(CatalogObject 項目){if(!this.編集可能か||this.編集操作停止中か||this.対象操作 is null||項目.Kind is "RegisteredFunction" or "Set" or "SystemView" or "SystemProperty"){return;}this.作成中分類=null;this.案内=null;this.展開状態.分類を開閉(this.所属,分類(項目.Kind),true);this.名前変更中ID=項目.Id;this.StateHasChanged();}
+    private bool 名前変更可能か(CatalogObject 項目)=>this.編集可能か&&!this.編集操作停止中か&&this.対象操作 is not null&&
+        項目.Kind is not ("RegisteredFunction" or "Set" or "SystemView" or "SystemProperty");
+    public void 名前変更を開始(CatalogObject 項目){if(!this.名前変更可能か(項目)){return;}this.作成中分類=null;this.案内=null;this.展開状態.分類を開閉(this.所属,分類(項目.Kind),true);this.名前変更中ID=項目.Id;this.StateHasChanged();}
     private void 名前変更を閉じる(){this.名前変更中ID=null;}
     private async Task 作成確定Async(string 分類,string 名前){
         var 結果=await this.操作Async(()=>this.対象操作!.作成(this.所属,分類,名前));
