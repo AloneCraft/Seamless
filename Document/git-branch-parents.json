@@ -39,6 +39,11 @@
       "parent": "main",
       "forkPoint": "0d7ce62cf319981bb201f855c7ef173480662142",
       "purpose": "製品8プロジェクトへの統合、階層配置、単一EXEの検証"
+    },
+    "codex/table-expression-warning": {
+      "parent": "main",
+      "forkPoint": "11db391845ea6fde3440d19665448c71b8635b61",
+      "purpose": "表の関係式のメンバー隠蔽警告を解消する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
