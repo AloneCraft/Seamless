@@ -155,7 +155,7 @@ internal sealed partial class Program{
             await Measure(()=>OrderedComparisonQueries.ListCarrier(list),()=>Ordinary(list));
         }else if(provider=="Persisted"){
             using var set=new global::Seamless.Collections.Persisted.Set<int>(Path.Combine(root,"values"),rows,rows*32L);
-            foreach(var id in input){set.Add(id);}
+            foreach(var id in input){set.Append(id);}
             await Measure(()=>OrderedComparisonQueries.PersistedCarrier(set),()=>Ordinary(set));
         }else{
             var storeOptions=new StoreOptions{Growth=new global::Seamless.Execution.Growth.Policy<global::Seamless.Execution.Growth.Fixed>()};

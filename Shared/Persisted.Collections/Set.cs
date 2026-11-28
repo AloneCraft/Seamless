@@ -49,9 +49,9 @@ public class Set {
         var path = CreatePath("managed-facade-set");
         try {
             using var set = new global::Seamless.Collections.Persisted.Set<ManagedStruct>(path,initialCapacity: 1,initialDataCapacity: 128);
-            set.Add(new ManagedStruct { Name="bravo" });
-            set.Add(new ManagedStruct { Name="alpha" });
-            set.Add(new ManagedStruct { Name="alpha" });
+            set.Append(new ManagedStruct { Name="bravo" });
+            set.Append(new ManagedStruct { Name="alpha" });
+            set.Append(new ManagedStruct { Name="alpha" });
 
             set.CompactSave();
 
@@ -72,11 +72,11 @@ public class Set {
         var path = CreatePath("unmanaged-facade-set");
         try {
             using var set = new global::Seamless.Collections.Persisted.Set<int>(path,initialCapacity: 1,initialDataCapacity: 128);
-            set.Add(5);
-            set.Add(3);
-            set.Add(5);
-            set.Add(1);
-            set.Add(3);
+            set.Append(5);
+            set.Append(3);
+            set.Append(5);
+            set.Append(1);
+            set.Append(3);
 
             set.CompactSave();
 

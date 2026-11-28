@@ -26,7 +26,7 @@ public sealed class Set<T>:Seamless.Collections.ISet<T>, IDisposable {
     public long GetLongCount() => this.list.Count;
     public bool IsDisposed => this.list.IsDisposed;
 
-    public void Add(T item) => this.list.Add(item);
+    public void Append(T item) => this.list.Add(item);
 
     /// <summary>
     /// 重複を除いて並べ替え(ファイルをその場で書き換える)、そのまま保存する。

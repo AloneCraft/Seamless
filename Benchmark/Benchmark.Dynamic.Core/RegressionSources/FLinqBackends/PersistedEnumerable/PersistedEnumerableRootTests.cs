@@ -15,7 +15,7 @@ public sealed class PersistedEnumerableRootTests {
         try {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:128);
             foreach(var value in new[]{1,2,3,4})
-                set.Add(value);
+                set.Append(value);
             set.CompactSave();
             source=set;
 
@@ -48,7 +48,7 @@ public sealed class PersistedEnumerableRootTests {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:4096);
             const int count=2000;
             for(var i=1;i<=count;i++)
-                set.Add(i);
+                set.Append(i);
             set.CompactSave();
             source=set;
 
@@ -97,7 +97,7 @@ public sealed class PersistedEnumerableRootTests {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:4096);
             const int count=64;
             for(var i=1;i<=count;i++)
-                set.Add(i);
+                set.Append(i);
             source=set;
 
             Assert.True(FLinqContainsImpl(count/2));
@@ -128,7 +128,7 @@ public sealed class PersistedEnumerableRootTests {
                 using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:4096);
                 const int count=2000;
                 for(var i=1;i<=count;i++)
-                    set.Add(i);
+                    set.Append(i);
                 if(compact)
                     set.CompactSave();
                 source=set;
@@ -164,7 +164,7 @@ public sealed class PersistedEnumerableRootTests {
                 using var set=global::Seamless.Collections.Persisted.Store.CreateSet<ClassInt32>(path,InitialCapacity:1,InitialDataCapacity:4096);
                 const int count=2000;
                 for(var i=1;i<=count;i++)
-                    set.Add(new ClassInt32{Value=i});
+                    set.Append(new ClassInt32{Value=i});
                 if(compact)
                     set.CompactSave();
                 classSource=set;

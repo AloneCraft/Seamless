@@ -26,7 +26,7 @@ public class StoreExtensions{
                     var directory=Path.Combine(root,tuning.AccessPattern+"-"+tuning.BufferingMode);
                     using(var store=CommonStore.Open(directory)){
                         var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids",tuning:tuning);
-                        set.Add(1);set.Add(2);
+                        set.Append(1);set.Append(2);
                         store.Save();
                     }
                     using(var store=CommonStore.Open(directory)){
@@ -42,7 +42,7 @@ public class StoreExtensions{
                 var directory=store.DirectoryPath!;
                 var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids");
                 for(long i=0;i<1000;i++){
-                    set.Add(i);
+                    set.Append(i);
                 }
                 Assert.True(set.Contains(999));
                 Assert.True(store.Budget.TemporaryStorageBytes>0);
@@ -56,11 +56,11 @@ public class StoreExtensions{
                 using(var store=CommonStore.Open(directory)){
                     var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids");
                     for(long i=0;i<100;i++){
-                        set.Add(i);
+                        set.Append(i);
                     }
                     store.Save();
                     for(long i=100;i<150;i++){
-                        set.Add(i);
+                        set.Append(i);
                     }
                 }
                 using(var store=CommonStore.Open(directory)){
@@ -68,7 +68,7 @@ public class StoreExtensions{
                     Assert.Equal(100,set.GetLongCount());
                     Assert.True(set.Contains(99));
                     Assert.False(set.Contains(120));
-                    set.Add(120);
+                    set.Append(120);
                     Assert.True(set.Contains(120));
                 }
             }
@@ -79,7 +79,7 @@ public class StoreExtensions{
                 long added=0;
                 var error=Assert.Throws<ResourceLimitException>(()=>{
                     for(;added<100_000_000;added++){
-                        set.Add(added);
+                        set.Append(added);
                     }
                 });
                 Assert.Equal(global::Seamless.Execution.ResourceLimitKind.TemporaryStorage,error.Kind);
@@ -95,12 +95,12 @@ public class StoreExtensions{
                     using(var set=tsavorite.Create()){
                         set.Add(1);
                     }
-                    persisted.Add(2);
+                    persisted.Append(2);
                     store.Save();
                     using(var set=tsavorite.Create()){
                         set.Add(3);
                     }
-                    persisted.Add(4);
+                    persisted.Append(4);
                 }
                 using(var store=CommonStore.Open(directory)){
                     using var tsavorite=store.CreateTsavoriteHashSet<long>("hot");
@@ -186,13 +186,13 @@ public class StoreExtensions{
                 using(var store=CommonStore.Open(directory)){
                     var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids");
                     for(long i=0;i<50;i++){
-                        set.Add(i);
-                        set.Add(i);
+                        set.Append(i);
+                        set.Append(i);
                     }
                     store.Save();
                     for(long i=50;i<80;i++){
-                        set.Add(i);
-                        set.Add(i);
+                        set.Append(i);
+                        set.Append(i);
                     }
                     var saved=store.Checkpoints.Count;
                     Assert.Same(set,set.CompactSave());
@@ -229,9 +229,9 @@ public class StoreExtensions{
                 //単独で作った集合では、共通ストアは無いので、その集合だけをコミットする
                 var path=Path.Combine(root,"standalone.dat");
                 using var set=new global::Seamless.Collections.Persisted.Set<long>(path);
-                set.Add(3);
-                set.Add(3);
-                set.Add(4);
+                set.Append(3);
+                set.Append(3);
+                set.Append(4);
                 Assert.Same(set,set.CompactSave());
                 Assert.Equal(2,set.GetLongCount());
             }

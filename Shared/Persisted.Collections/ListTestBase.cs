@@ -230,20 +230,22 @@ public abstract class ListTestBase<TStrategy, T>
                 }
                 using(var list = global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath,InitialDataCapacity: 128,StorageTuning: tuning)) {
                     for(var index = 1;index<=129;index++) {
-                        list.Add(TStrategy.Elem(index));
+                        list.Append(TStrategy.Elem(index));
                     }
                     Assert.Equal(tuning,list.Tuning);
                     Assert.Equal(Enumerable.Range(1,129).Select(static index => TStrategy.Elem(index)),list.ToArray());
                 }
                 //整列IOの余白を要素と誤認せず、方式を変えて開いても同じ末尾へ追記できる。
+                var expected=Enumerable.Range(1,130).Append(130).Select(static index => TStrategy.Elem(index)).ToArray();
                 using(var reopened = global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath)) {
                     Assert.Equal(129,reopened.Count);
-                    reopened.Add(TStrategy.Elem(130));
-                    Assert.Equal(Enumerable.Range(1,130).Select(static index => TStrategy.Elem(index)),reopened.ToArray());
+                    reopened.Append(TStrategy.Elem(130));
+                    reopened.Append(TStrategy.Elem(130));
+                    Assert.Equal(expected,reopened.ToArray());
                 }
                 using var tunedReopen = global::Seamless.Collections.Persisted.Store.CreateAppendOnlyList<T>(tunedPath,StorageTuning: tuning);
-                Assert.Equal(130,tunedReopen.Count);
-                Assert.Equal(Enumerable.Range(1,130).Select(static index => TStrategy.Elem(index)),tunedReopen.ToArray());
+                Assert.Equal(expected.LongLength,tunedReopen.Count);
+                Assert.Equal(expected,tunedReopen.ToArray());
             }
         } finally {
             TryDeleteDirectory(path);
@@ -265,9 +267,9 @@ public abstract class ListTestBase<TStrategy, T>
                     using(var set = global::Seamless.Collections.Persisted.Store.CreateSet<T>(tunedPath,InitialCapacity: 1,InitialDataCapacity: 128,StorageTuning: tuning)) {
                         //初期のハッシュ索引を超えて成長させ、一時ファイル経由の再ハッシュも通す。
                         for(var index = 1;index<=48;index++) {
-                            set.Add(TStrategy.Elem(index));
+                            set.Append(TStrategy.Elem(index));
                         }
-                        set.Add(TStrategy.Elem(1));
+                        set.Append(TStrategy.Elem(1));
                         set.CompactSave();
                         Assert.Equal(48,set.GetLongCount());
                         for(var index = 1;index<=48;index++) {
@@ -297,7 +299,7 @@ public abstract class ListTestBase<TStrategy, T>
     public void Store_CreateTempSet_DeletesDirectoryOnDispose() {
         var set = global::Seamless.Collections.Persisted.Store.CreateTempSet<T>(InitialCapacity: 1,InitialDataCapacity: 128);
         var path = set.Path;
-        set.Add(TStrategy.Elem(1));
+        set.Append(TStrategy.Elem(1));
         set.Dispose();
         Assert.False(Directory.Exists(Path.GetDirectoryName(path)));
     }
@@ -311,8 +313,8 @@ public abstract class ListTestBase<TStrategy, T>
                 global::Seamless.Collections.StorageAccessPattern.Random);
             using var set = new global::Seamless.Collections.Persisted.Set<T>(path,initialCapacity: 1,initialDataCapacity: 128,tuning);
 
-            set.Add(TStrategy.Elem(1));
-            set.Add(TStrategy.Elem(2));
+            set.Append(TStrategy.Elem(1));
+            set.Append(TStrategy.Elem(2));
             set.CompactSave();
 
             Assert.True(set.Contains(TStrategy.Elem(1)));

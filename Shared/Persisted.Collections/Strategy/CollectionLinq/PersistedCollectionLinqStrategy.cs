@@ -68,7 +68,7 @@ public readonly struct PersistedSetCollectionLinqStrategy<TProvider, TElement>
         var path = PersistedCollectionLinqPaths.CreatePath<PersistedSetCollectionLinqStrategy<TProvider,TElement>,TElement>(tag);
         var set = global::Seamless.Collections.Persisted.Store.CreateSet<TElement>(path,InitialCapacity: 1,InitialDataCapacity: 4096);
         for(var index = 0;index<count;index++) {
-            set.Add(TProvider.Create(start+index));
+            set.Append(TProvider.Create(start+index));
         }
         set.CompactSave();
         return new PersistedSetLinqSource<TElement>(path,set);

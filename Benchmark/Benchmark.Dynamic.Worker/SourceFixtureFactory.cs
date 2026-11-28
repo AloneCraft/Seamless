@@ -196,10 +196,10 @@ public sealed class SourceFixtureFactory{
             Primary=global::Seamless.Collections.Persisted.StoreExtensions.CreatePersistedSet<int>(primaryOwner,"primary",settings.InitialCapacity,settings.InitialDataBytes,tuning:WorkerStorage.Storage(settings),expectedCount:PrimaryValues.Length);
             Secondary=global::Seamless.Collections.Persisted.StoreExtensions.CreatePersistedSet<int>(secondaryOwner,"secondary",settings.InitialCapacity,settings.InitialDataBytes,tuning:WorkerStorage.Storage(settings),expectedCount:SecondaryValues.Length);
             foreach(var 値 in PrimaryValues){
-                Primary.Add(値);
+                Primary.Append(値);
             }
             foreach(var 値 in SecondaryValues){
-                Secondary.Add(値);
+                Secondary.Append(値);
             }
             return 作成(
                 対象,

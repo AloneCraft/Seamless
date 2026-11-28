@@ -10,7 +10,7 @@ public class MemoryStore{
             using var store=CommonStore.CreateMemory();
             var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids");
             for(long i=0;i<50_000;i++){
-                set.Add(i);
+                set.Append(i);
             }
             Assert.Equal(50_000,set.Count);
             Assert.True(set.Contains(0));
@@ -49,7 +49,7 @@ public class MemoryStore{
             using var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids");
             var error=Assert.Throws<ResourceLimitException>(()=>{
                 for(long i=0;i<100_000_000;i++){
-                    set.Add(i);
+                    set.Append(i);
                 }
             });
             Assert.Equal(global::Seamless.Execution.ResourceLimitKind.Memory,error.Kind);
@@ -61,7 +61,7 @@ public class MemoryStore{
         using var store=CommonStore.CreateMemory();
         var set=PersistedExtensions.CreatePersistedSet<long>(store,"ids",memoryBacking:global::Seamless.Collections.Persisted.PersistedMemoryBacking.TemporaryFolder);
         for(long i=0;i<50_000;i++){
-            set.Add(i);
+            set.Append(i);
         }
         Assert.Equal(50_000,set.Count);
         Assert.True(set.Contains(49_999));
@@ -73,7 +73,7 @@ public class MemoryStore{
     [Fact,Trait("Category","Unit")]public void StoreDispose_ReleasesInMemoryFiles(){
         //ストアを破棄しても(コレクションを破棄していなくても)、メモリ上の仮想ファイルは解放される
         var store=CommonStore.CreateMemory();
-        PersistedExtensions.CreatePersistedSet<long>(store,"ids").Add(1);
+        PersistedExtensions.CreatePersistedSet<long>(store,"ids").Append(1);
         store.Dispose();
         Assert.Equal(0,store.Budget.MemoryBytes);
     }

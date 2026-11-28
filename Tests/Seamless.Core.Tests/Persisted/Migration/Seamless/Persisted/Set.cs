@@ -9,13 +9,13 @@ public class Set{
         foreach(var self in Selves){
             using var set=PersistedStore.CreateTempSet<int>();
             foreach(var item in self){
-                set.Add(item);
+                set.Append(item);
             }
             var reference=new global::System.Collections.Generic.HashSet<int>(self);
             foreach(var other in Others){
                 using var persistedOther=PersistedStore.CreateTempSet<int>();
                 foreach(var item in other){
-                    persistedOther.Add(item);
+                    persistedOther.Append(item);
                 }
                 var label=$"self=[{string.Join(",",self)}] other=[{string.Join(",",other)}]";
                 Assert.True(expected(reference,other)==actual(set,other),label+" (array)");
@@ -59,8 +59,9 @@ public class Set{
         //件数は列挙される件数と常に一致する(FLinq・ValueLinq が TryGetNonEnumeratedCount で使う)。
         //作っている間は追記した件数(重複を含む)で、重複除去(CompactSave)のあとは異なる要素の数になる(INV-06)
         using var set=PersistedStore.CreateTempSet<int>();
+        Assert.Null(set.GetType().GetMethod("Add"));
         foreach(var item in new[]{3,1,3,2,1,3}){
-            set.Add(item);
+            set.Append(item);
         }
         Assert.Equal(6,set.GetLongCount());
         Assert.Equal(set.GetLongCount(),set.AsEnumerable().LongCount());
