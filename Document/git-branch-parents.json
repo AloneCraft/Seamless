@@ -59,6 +59,11 @@
       "parent": "main",
       "forkPoint": "ca2e812d6f6520e5171af6953ec56bb98c92a3c9",
       "purpose": "管理サーバーの既存呼び出しに必要な内部メンバーをそろえる"
+    },
+    "codex/preserve-renamed-database-on-restart": {
+      "parent": "main",
+      "forkPoint": "667458211e5abb5613c613218d1cfdd770c7db47",
+      "purpose": "名前付き公開世代で確定したDB名を再起動後も維持する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
