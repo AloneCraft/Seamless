@@ -36,6 +36,19 @@ public sealed class UnifiedTreeMenus{
         Assert.Equal(expected.Split(',',StringSplitOptions.RemoveEmptyEntries),ids);
         Assert.False(((ツリー展開状態)Invoke(workspace,"DBツリー状態","db")!).展開中か);
     }
+    [Theory,InlineData(ManagementPermission.All,true),InlineData(ManagementPermission.View,false)]
+    public async Task TreeMenuCopiesTheTableDraftWhenTheUserCanEdit(ManagementPermission permission,bool canCopy){
+        await using var workspace=await Workspace(permission);
+        var document=Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧")["db"];
+        var before=document.定義;
+        await(Task)Invoke(workspace,"メニュー要求時Async",new 対象操作要求("table:Items",default,0,0))!;
+        await(Task)Invoke(workspace,"コマンド選択時Async","対象コピー")!;
+        if(canCopy){
+            var copied=Designer.Read(document.定義,"ItemsCopy");
+            Assert.Equal(Designer.Read(before,"Items").Columns.Select(column=>(column.Name,column.Type,column.PrimaryKey)),
+                copied.Columns.Select(column=>(column.Name,column.Type,column.PrimaryKey)));
+        }else{Assert.Same(before,document.定義);}
+    }
     [Fact]public async Task CommandPaletteStillFindsCreationCommands(){
         await using var workspace=await Workspace(ManagementPermission.All);
         await(Task)Invoke(workspace,"メニュー要求時Async",new 対象操作要求("table:Items",default,0,0))!;

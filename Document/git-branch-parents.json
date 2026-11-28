@@ -69,6 +69,11 @@
       "parent": "main",
       "forkPoint": "5c81adeb918be100b7eba4947cf80ec47983a32d",
       "purpose": "キー付きSetで同じキーの異なる行を例外にする"
+    },
+    "codex/fix-tree-menu-structure-copy": {
+      "parent": "main",
+      "forkPoint": "632e7945b4103bd1c1cbc6fd1c639659421531e2",
+      "purpose": "Managerの左ツリーから表の構造コピーを実行できるようにする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
