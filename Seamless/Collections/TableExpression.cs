@@ -29,9 +29,9 @@ internal abstract class TableExpression<TKey,TRecord> where TKey:notnull{
     }
 
     internal sealed class Filter(TableExpression<TKey,TRecord> source,Func<TRecord,bool> predicate):TableExpression<TKey,TRecord>{
-        internal TableExpression<TKey,TRecord> Source{get;}=source;
+        internal TableExpression<TKey,TRecord> Input{get;}=source;
         internal Func<TRecord,bool> Predicate{get;}=predicate;
-        internal override IEnumerable<TRecord> Evaluate(){foreach(var row in this.Source.Evaluate()){if(this.Predicate(row)){yield return row;}}}
+        internal override IEnumerable<TRecord> Evaluate(){foreach(var row in this.Input.Evaluate()){if(this.Predicate(row)){yield return row;}}}
     }
 
     /// <summary>左の式と、右の行の集まりを組み合わせる演算(Union・Except・Intersect)。</summary>
@@ -77,7 +77,7 @@ internal static class TableAssignment{
         var root=value.AsExpression();
         // 左に連なる演算を外側から集め、根(左端)まで降りる。
         while(true){
-            if(root is TableExpression<TKey,TRecord>.Filter filter){chain.Add(filter);root=filter.Source;continue;}
+            if(root is TableExpression<TKey,TRecord>.Filter filter){chain.Add(filter);root=filter.Input;continue;}
             if(root is TableExpression<TKey,TRecord>.Binary binary){chain.Add(binary);root=binary.Left;continue;}
             break;
         }
