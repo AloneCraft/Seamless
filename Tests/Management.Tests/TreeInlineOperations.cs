@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -168,6 +169,7 @@ public sealed class TreeInlineOperations{
 
         Task<ObjectDefinitionEdit> Confirm(ツリー列編集要求 edit)=>(Task<ObjectDefinitionEdit>)Invoke(workspace,"ツリー列確定時Async","db",edit)!;
     }
+#pragma warning disable BL0006 // 描画済みのイベントへキー入力を送るため、試験でフレームを読む。
     [Fact]public async Task CategoryListShowsAddRowsAndRowButtonsButNoCategoryMenu(){
         var calls=new List<string>();
         var operations=new ツリー対象操作{
@@ -178,23 +180,76 @@ public sealed class TreeInlineOperations{
             削除=item=>Task.FromResult(new ツリー操作結果("unsupported",true)),
         };
         var item=new CatalogObject("Items","Items","","Table","Items");
+        var other=new CatalogObject("Other","Other","","Table","Other");
         using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        var parameters=new Dictionary<string,object?>{{"オブジェクト",new[]{other,item}},{"編集可能か",true},{"対象操作",operations},{"DBID","db"}};
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            var parameters=new Dictionary<string,object?>{{"オブジェクト",new[]{item}},{"編集可能か",true},{"対象操作",operations},{"DBID","db"}};
             var html=System.Net.WebUtility.HtmlDecode((await renderer.RenderComponentAsync<所属オブジェクト一覧>(ParameterView.FromDictionary(parameters))).ToHtmlString());
             //まだ1件もないビュー・関数の分類も、追加行の置き場所として表示する
             Assert.Contains("テーブルを追加",html);Assert.Contains("ビューを追加",html);Assert.Contains("関数を追加",html);
             //分類の行にも操作メニューのボタンを出す(生成コードの表示)。追加の「＋」ボタンは出さない
             Assert.Contains("data-メニュー起点=\"group:",html);
-            //作成したテーブルの右端に名前変更・コピー・削除
-            Assert.Contains("aria-label=\"Itemsの名前を変更\"",html);Assert.Contains("aria-label=\"Itemsをコピー\"",html);Assert.Contains("aria-label=\"Itemsを削除\"",html);
+            //行の右端の操作には対象名を付ける。
+            Assert.Contains("aria-label=\"Itemsをコピー\"",html);Assert.Contains("aria-label=\"Itemsを削除\"",html);
             //閲覧だけなら追加行も右端のボタンも出さない
             parameters["編集可能か"]=false;
             var readOnly=System.Net.WebUtility.HtmlDecode((await renderer.RenderComponentAsync<所属オブジェクト一覧>(ParameterView.FromDictionary(parameters))).ToHtmlString());
             Assert.DoesNotContain("テーブルを追加",readOnly);Assert.DoesNotContain("Itemsを削除",readOnly);
+            Assert.DoesNotContain("aria-keyshortcuts=\"F2\"",readOnly);
+        });
+
+        parameters["編集可能か"]=true;
+        using var interactiveServices=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,DisconnectedTreeScripts>().BuildServiceProvider();
+        await using var interactive=new TreeRenderer(interactiveServices,interactiveServices.GetRequiredService<ILoggerFactory>());
+        await interactive.Dispatcher.InvokeAsync(async()=>{
+            var root=await interactive.RenderAsync(ParameterView.FromDictionary(parameters));
+            var hosts=interactive.Frames(root).Where(frame=>frame.FrameType==RenderTreeFrameType.Component&&frame.ComponentType==typeof(対象操作ホスト)).ToArray();
+            var host=Assert.Single(hosts,frame=>interactive.Frames(frame.ComponentId).Any(attribute=>
+                attribute.FrameType==RenderTreeFrameType.Attribute&&attribute.AttributeName=="data-対象-id"&&Equals(attribute.AttributeValue,"table:Items")));
+            var row=interactive.Frames(host.ComponentId).Skip(1).TakeWhile(frame=>frame.FrameType==RenderTreeFrameType.Attribute).ToArray();
+            Assert.Contains(row,frame=>frame.AttributeName=="aria-label"&&
+                frame.AttributeValue is string accessibleName&&accessibleName.Trim()=="Items");
+            var shortcut=Assert.Single(row,frame=>frame.AttributeName=="aria-keyshortcuts");
+            Assert.Equal("F2",shortcut.AttributeValue);
+            var keyDown=Assert.Single(row,frame=>frame.AttributeName=="onkeydown");
+            await interactive.DispatchEventAsync(keyDown.AttributeEventHandlerId,null,new KeyboardEventArgs{Key="F2"});
+
+            var editor=Assert.Single(interactive.Frames(host.ComponentId),frame=>
+                frame.FrameType==RenderTreeFrameType.Component&&frame.ComponentType==typeof(インライン名前入力));
+            var input=interactive.Frames(editor.ComponentId);
+            Assert.Contains(input,frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="data-tree-original-name"&&Equals(frame.AttributeValue,"Items"));
+            Assert.Empty(calls);
+            var change=Assert.Single(input,frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="oninput");
+            await interactive.DispatchEventAsync(change.AttributeEventHandlerId,null,new ChangeEventArgs{Value="Products"});
+            var confirm=Assert.Single(interactive.Frames(editor.ComponentId),frame=>frame.FrameType==RenderTreeFrameType.Attribute&&frame.AttributeName=="onkeydown");
+            await interactive.DispatchEventAsync(confirm.AttributeEventHandlerId,null,new KeyboardEventArgs{Key="Enter"});
+            Assert.Equal("rename:Items:Products",Assert.Single(calls));
         });
     }
+
+    private sealed class DisconnectedTreeScripts:IJSRuntime{
+        public ValueTask<T> InvokeAsync<T>(string identifier,object?[]? args)=>throw new JSDisconnectedException("ブラウザーを接続しない描画試験です。");
+        public ValueTask<T> InvokeAsync<T>(string identifier,CancellationToken cancellationToken,object?[]? args)=>this.InvokeAsync<T>(identifier,args);
+    }
+
+    private sealed class TreeRenderer(IServiceProvider services,ILoggerFactory logger):Renderer(services,logger){
+        public override Dispatcher Dispatcher{get;}=Dispatcher.CreateDefault();
+        internal async Task<int> RenderAsync(ParameterView parameters){
+            var id=this.AssignRootComponentId(this.InstantiateComponent(typeof(所属オブジェクト一覧)));
+            await this.RenderRootComponentAsync(id,parameters);
+            return id;
+        }
+        internal RenderTreeFrame[] Frames(int id){
+            var range=this.GetCurrentRenderTreeFrames(id);
+            return range.Array.AsSpan(0,range.Count).ToArray();
+        }
+        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch)=>Task.CompletedTask;
+        protected override void HandleException(Exception exception)=>throw new InvalidOperationException("ツリーの描画に失敗しました。",exception);
+    }
+
+#pragma warning restore BL0006
+
     private static ツリー対象操作 Operations(管理ワークスペース workspace)=>(ツリー対象操作)Invoke(workspace,"ツリー操作","db")!;
     private static Definition Draft(管理ワークスペース workspace)=>Get<Dictionary<string,Seamless.Management.Components.文書状態>>(workspace,"文書一覧")["db"].定義;
     private static async Task<管理ワークスペース> Workspace(ManagementPermission permission){
