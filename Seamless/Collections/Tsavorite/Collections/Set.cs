@@ -47,7 +47,11 @@ public class Set<TKey, TRecord>:Collection<TKey,TRecord,global::Seamless.Collect
             case TryAddResult.Success:
                 return true;
             case TryAddResult.KeyAlreadyExists:
-                return false;
+                if(this.TryGetValue(item.Key,out var existing)&&
+                    global::System.Collections.Generic.EqualityComparer<TRecord>.Default.Equals(existing,item)){
+                    return false;
+                }
+                throw new global::Seamless.Database.PrimaryKeyViolationException(item.Key!, $"An item with key '{item.Key}' has different values.");
             default:
                 Debug.Assert(result==TryAddResult.LogFull);
                 throw this.ThrowLogFull();

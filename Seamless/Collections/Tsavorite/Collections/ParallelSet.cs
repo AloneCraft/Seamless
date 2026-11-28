@@ -36,17 +36,17 @@ public sealed class ParallelSet<TKey, TRecord>:Collection<TKey,TRecord,global::S
     where TRecord : IRecord<TKey> {
     internal ParallelSet(CollectionStore<TKey,TRecord> collectionStore,ParallelRegionState region) : base(collectionStore,region) {
     }
-    /// <summary>追加する。同じキーがすでにあれば false。</summary>
+    /// <summary>新規行を追加する。同じ行があれば false を返し、値の異なる同一キーの行があれば例外を送出する。</summary>
     public bool Add(TRecord item) {
-        var result = this.PrivateTryAdd(item.Key,item);
-        switch(result) {
-            case TryAddResult.Success:
-                return true;
-            case TryAddResult.KeyAlreadyExists:
-                return false;
-            default:
-                Debug.Assert(result==TryAddResult.LogFull);
-                throw this.ThrowLogFull();
+        var key=item.Key;
+        while(true){
+            var result=this.PrivateTryAdd(key,item);
+            if(result==TryAddResult.Success){return true;}
+            if(result==TryAddResult.LogFull){throw this.ThrowLogFull();}
+            // 重複の検出後に別スレッドが削除した場合は、新規追加を試し直す。
+            if(!this.TryGetValue(key,out var existing)){continue;}
+            if(global::System.Collections.Generic.EqualityComparer<TRecord>.Default.Equals(existing,item)){return false;}
+            throw new global::Seamless.Database.PrimaryKeyViolationException(key!, $"An item with key '{key}' has different values.");
         }
     }
     public bool Contains(TRecord item) {

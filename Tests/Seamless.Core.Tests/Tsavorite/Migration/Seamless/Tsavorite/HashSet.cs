@@ -2,6 +2,17 @@ using CommonStore=global::Seamless.Execution.Store;
 namespace Test.Seamless.Tsavorite;
 /// <summary>Tsavorite の HashSet が System.Collections.Generic.ISet&lt;T&gt; として BCL の HashSet と同じ答えを返すことの仕様。</summary>
 public class HashSet{
+    [Fact,Trait("Category","Unit")]public void AddReportsWhetherAnElementWasInserted(){
+        using var store=CommonStore.CreateMemory();
+        using var data=store.CreateTsavoriteHashSet<long>("ids");
+        using var set=data.Create();
+        var reference=new global::System.Collections.Generic.HashSet<long>();
+        foreach(var item in new[]{9L,4L,9L,4L,5L}){
+            Assert.Equal(reference.Add(item),set.Add(item));
+        }
+        Assert.Equal(reference.Order(),set.Order());
+    }
+
     private static readonly long[][] Selves=[[],[1],[1,2],[1,2,3],[5,6,7,8]];
     private static readonly long[][] Others=[[],[1],[1,2],[1,2,3],[1,2,3,4],[3,3,2,1],[9],[5,6,7,8,9]];
     private static void Check(Func<global::System.Collections.Generic.ISet<long>,IEnumerable<long>,bool> relation){

@@ -292,7 +292,9 @@ public class StoreExtensions{
                 using(var set=data.Create()){
                     Assert.True(set.Add(new(1,10)));
                     Assert.True(set.Add(new(2,20)));
-                    Assert.False(set.Add(new(1,99)));
+                    Assert.False(set.Add(new(1,10)));
+                    var conflict=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(()=>set.Add(new(1,99)));
+                    Assert.Equal(1,conflict.Key);
                     Assert.True(set.ContainsKey(2));
                     Assert.Equal(2,data.GetLongCount());
                 }
@@ -306,10 +308,26 @@ public class StoreExtensions{
                 using var data=store.CreateTsavoriteSet<int,Score>("scores");
                 using var set=data.Create();
                 Assert.Equal(2,data.GetLongCount());
-                Assert.True(set.ContainsKey(1));
+                Assert.True(set.TryGetValue(1,out var saved));
+                Assert.Equal(new Score(1,10),saved);
                 Assert.False(set.ContainsKey(3));
             }
         }finally{Directory.Delete(root,true);}
+    }
+    [Fact,Trait("Category","Unit")]public void ParallelSetAddChecksTheWholeRowOnKeyCollision(){
+        using var store=CommonStore.CreateMemory();
+        using var data=store.CreateTsavoriteSet<int,Score>("scores");
+        using(var region=data.BeginParallel())
+        using(var set=region.Create()){
+            Assert.True(set.Add(new(2,20)));
+            Assert.False(set.Add(new(2,20)));
+            var conflict=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(()=>set.Add(new(2,99)));
+            Assert.Equal(2,conflict.Key);
+        }
+        using var records=data.Create();
+        Assert.True(records.TryGetValue(2,out var preserved));
+        Assert.Equal(new Score(2,20),preserved);
+        Assert.Equal(1L,data.GetLongCount());
     }
     [Fact,Trait("Category","Unit")]public void Save_RandomOperations_ReopenRestoresSavedState(){
         //追加・上書き・削除・保存・開き直し・追い出しをランダムに繰り返し、標準の辞書(モデル)と照合する。開き直すと、最後に保存した時点へ戻る。

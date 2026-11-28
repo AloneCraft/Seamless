@@ -64,6 +64,11 @@
       "parent": "main",
       "forkPoint": "667458211e5abb5613c613218d1cfdd770c7db47",
       "purpose": "名前付き公開世代で確定したDB名を再起動後も維持する"
+    },
+    "codex/keyed-set-add-conflict": {
+      "parent": "main",
+      "forkPoint": "5c81adeb918be100b7eba4947cf80ec47983a32d",
+      "purpose": "キー付きSetで同じキーの異なる行を例外にする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
