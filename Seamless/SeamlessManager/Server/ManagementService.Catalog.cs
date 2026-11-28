@@ -51,7 +51,7 @@ public sealed partial class ManagementService{
             finally{context.Unload();}
         }
     }
-    private static CatalogPage<T> Slice<T>(IEnumerable<T> source,long cursor,string token){
+    internal static CatalogPage<T> Slice<T>(IEnumerable<T> source,long cursor,string token){
         if(cursor<0||cursor>int.MaxValue){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}
         var items=source.Skip((int)cursor).Take(101).ToArray();var more=items.Length>100;return new(items.Take(100).ToArray(),cursor+Math.Min(100,items.Length),more,token);
     }
