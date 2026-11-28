@@ -44,6 +44,11 @@
       "parent": "main",
       "forkPoint": "11db391845ea6fde3440d19665448c71b8635b61",
       "purpose": "表の関係式のメンバー隠蔽警告を解消する"
+    },
+    "codex/byte-array-record-hash": {
+      "parent": "main",
+      "forkPoint": "5e21942c3cb806a0ffd6428fcc967c145cf924e0",
+      "purpose": "バイト配列のハッシュ互換性を維持して計算を短縮する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

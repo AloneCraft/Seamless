@@ -1,10 +1,22 @@
 using Seamless.Database;
+using Seamless.Execution;
 using Seamless.Transactions;
 using Seamless.Transactions.Collections;
 
 namespace Test.Seamless.Database.RecordGraphs;
 
 public sealed class RecordGraphStorageTests{
+
+    [Fact]
+    public void ByteVectorHash_MatchesThePreviousScalarHashAndHonorsCancellation(){
+        // 固定値は最適化前の RecordValueStrategy<byte[]>.GetHashCode で取得した。
+        foreach(var (length,expected) in new[]{(0,599358214),(1,-116029933),(4096,-864859386),(8193,-1459812845)}){
+            var bytes=new byte[length];
+            for(var index=0;index<bytes.Length;index++){bytes[index]=unchecked((byte)(index*31));}
+            Assert.Equal(expected,RecordValueStrategy<byte[]>.GetHashCode(bytes));
+        }
+        Assert.Throws<OperationCanceledException>(()=>RecordValueStrategy<byte[]>.GetHashCode(new byte[8193],cancellationToken:new CancellationToken(true)));
+    }
 
     [Theory,InlineData(false),InlineData(true)]
     public void RecordOperations_UseNormalizedValuesAndReferenceTopology(bool removeOnly){
