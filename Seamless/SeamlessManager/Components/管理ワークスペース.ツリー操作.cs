@@ -35,10 +35,12 @@ public partial class 管理ワークスペース{
         return 操作;
     }
 
-    private 文書状態? 編集できる文書(string DBID,out ツリー操作結果? 拒否){
+    private 文書状態? 編集できる文書(string DBID,out ツリー操作結果? 拒否,bool メニューから=false){
         拒否=null;
         if(!this.文書一覧.TryGetValue(DBID,out var 文書)){拒否=new(表示文言.取得("DBの下書きを読み込んでから操作してください。"));return null;}
-        if(文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)||this.操作中か){拒否=new(表示文言.取得("現在この操作はできません。権限または実行中の操作を確認してください。"));return null;}
+        // メニュー選択を包む処理1件は、このコピー自身の実行。
+        var 編集処理中か=メニューから?this.処理中数>1||this.ソース下書き処理中か:this.操作中か;
+        if(文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)||編集処理中か){拒否=new(表示文言.取得("現在この操作はできません。権限または実行中の操作を確認してください。"));return null;}
         return 文書;
     }
 
@@ -158,9 +160,9 @@ public partial class 管理ワークスペース{
         return this.下書きを更新Async(文書,定義=>DatabaseDesigner.RestoreRemoved(定義,公開,ID,種類));
     }
 
-    private Task<ツリー操作結果> ツリーコピーAsync(string DBID,CatalogObject 項目){
+    private Task<ツリー操作結果> ツリーコピーAsync(string DBID,CatalogObject 項目,bool メニューから=false){
         if(項目.Kind=="Set"){return Task.FromResult(new ツリー操作結果(表示文言.取得("取引を通さない表の名前の変更・コピー・削除は、C#で編集してください。"),true));}
-        if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return Task.FromResult(拒否!);}
+        if(this.編集できる文書(DBID,out var 拒否,メニューから) is not{} 文書){return Task.FromResult(拒否!);}
         var 名前=this.コピー名(文書.定義,項目);
         if(項目.Kind=="Table"){
             // 構造だけを複製する。行データは複製しない。
