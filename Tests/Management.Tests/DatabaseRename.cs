@@ -127,12 +127,25 @@ public sealed class DatabaseRename{
         var owner=new UserAccount("owner","",[new("*",ManagementPermission.All)]);
         Assert.Equal("After",service.RenameDatabase(owner,Request()).Name);
     }
-    [Fact]public async Task InProcessSynchronousAndAsyncOperationsShareTheRenameContract(){
-        using var host=InProcessManagementHost.Create(Root());
-        host.Invoke((service,owner)=>NativeWorkflow.Publish(service,owner,Designer.Empty("db","Before")));
-        Assert.Equal("After",host.RenameDatabase(Request()).Name);
-        Assert.Equal("Final",(await host.RenameDatabaseAsync(new("db:db","After","Final",Guid.NewGuid()))).Name);
-        Assert.Equal("Final",Assert.Single(host.Databases().Items,item=>!item.IsSystem).Name);
+    [Theory,InlineData("Final"),InlineData("before")]public async Task InProcessSynchronousAndAsyncOperationsShareTheRenameContract(string finalName){
+        var root=Root();
+        var final=new RenameDatabaseRequest("db:db","After",finalName,Guid.NewGuid());
+        CatalogDatabase renamed;
+        using(var host=InProcessManagementHost.Create(root)){
+            host.Invoke((service,owner)=>NativeWorkflow.Publish(service,owner,Designer.Empty("db","Before")));
+        }
+        Assert.Equal(1,DatabasePlacementMigration.Run(root,root+"-fixture-backup",CancellationToken.None));
+        Assert.True(File.Exists(Path.Combine(root,"generations","Before","v000001","manifest.json")));
+        using(var host=InProcessManagementHost.Open(root)){
+            Assert.Equal("After",host.RenameDatabase(Request()).Name);
+            renamed=await host.RenameDatabaseAsync(final);
+            Assert.Equal(finalName,renamed.Name);
+            Assert.Equal(renamed,Assert.Single(host.Databases().Items,item=>!item.IsSystem));
+        }
+        using var store=new ManagementStore(root);using var service=new Service(store,null,startAuditWorker:false);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        Assert.Equal(renamed,Assert.Single(service.Databases(owner).Items,item=>!item.IsSystem));
+        Assert.Equal(renamed,service.RenameDatabase(owner,final));
     }
     [Fact]public void EnablingUpdateAuditPreservesTheCurrentNameOfTheDatabaseAndQueries(){
         var root=Root();

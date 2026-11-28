@@ -163,6 +163,7 @@ public sealed partial class ManagementStore{
                 }
             }
             var duplicates=placements.Where(item=>item.Definition is not null).ToLookup(item=>item.Definition!.Id,StringComparer.Ordinal);
+            var namesTaken=placements.Select(item=>item.Name).ToHashSet(names);
             var unmatched=new List<DatabasePlacement>();
             var changes=new List<(DefinitionVersion? Before,DefinitionVersion After)>();
             var selected=new HashSet<string>(StringComparer.Ordinal);
@@ -187,14 +188,16 @@ public sealed partial class ManagementStore{
                 if(id is null||this.placementErrors.ContainsKey(id)){continue;}
                 selected.Add(id);
                 var stored=this.Read<DefinitionVersion>("version",id+":"+placement.Version);
+                // 同じ公開世代を再検出したときは、名前変更APIで確定したカタログ名を維持する。
+                var name=before is not null&&before.StoragePath==placement.RelativePath&&before.Version==placement.Version&&
+                    before.ArtifactHash==placement.ArtifactHash&&(names.Equals(before.Database,placement.Name)||!namesTaken.Contains(before.Database))?before.Database:placement.Name;
                 var after=new DefinitionVersion(placement.Definition!,placement.Version,stored?.Owner??before?.Owner??"",
-                    stored?.CreatedAt??before?.CreatedAt??DateTimeOffset.UtcNow,placement.ArtifactHash,placement.RelativePath){Database=placement.Name};
+                    stored?.CreatedAt??before?.CreatedAt??DateTimeOffset.UtcNow,placement.ArtifactHash,placement.RelativePath){Database=name};
                 if(before is null||before.StoragePath!=after.StoragePath||before.Database!=after.Database||
                     before.Version!=after.Version||before.ArtifactHash!=after.ArtifactHash||before.Definition.Hash()!=after.Definition.Hash()){
                     changes.Add((before,after));
                 }
             }
-            var namesTaken=placements.Select(item=>item.Name).ToHashSet(names);
             var acceptedNames=placements.Where(item=>item.Definition is{} definition&&selected.Contains(definition.Id))
                 .Select(item=>item.Name).ToHashSet(names);
             foreach(var item in databases.Values){
