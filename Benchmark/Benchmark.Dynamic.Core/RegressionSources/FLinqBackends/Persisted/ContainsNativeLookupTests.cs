@@ -39,7 +39,7 @@ public sealed class ContainsNativeLookupTests {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:4096);
             const int count=4096;
             for(var i=1;i<=count;i++)
-                set.Add(i);
+                set.Append(i);
             source=set;
 
             Assert.True(FLinqContainsImpl(count/2));

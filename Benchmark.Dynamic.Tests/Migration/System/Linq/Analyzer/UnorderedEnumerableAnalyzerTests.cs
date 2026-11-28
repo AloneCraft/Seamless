@@ -27,6 +27,26 @@ public sealed class UnorderedEnumerableAnalyzerTests {
     }
 
     [Fact]
+    public async Task PersistedAppendIsAllowedAndLinqAppendRequiresOrder(){
+        var diagnostics=await Analyze("""
+            namespace Seamless.Collections.Persisted {
+                public sealed class Set<T>:IEnumerable<T> {
+                    public void Append(T item){}
+                    public IEnumerator<T> GetEnumerator()=>throw null!;
+                    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+                }
+            }
+            class C {
+                void Write(Seamless.Collections.Persisted.Set<int> source)=>source.Append(41);
+                void Sequence(Seamless.Collections.Persisted.Set<int> source)=>global::System.Linq.Enumerable.Append(source,41);
+            }
+            """);
+        var diagnostic=Assert.Single(diagnostics);
+        Assert.Equal("SEAMLINQ001",diagnostic.Id);
+        Assert.Equal("global::System.Linq.Enumerable.Append(source,41)",diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+    }
+
+    [Fact]
     public async Task ExplicitAsEnumerableOptsIntoOrder(){
         var diagnostics=await Analyze("""
             class C {

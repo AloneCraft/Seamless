@@ -208,6 +208,9 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
 
     private static bool IsOrderDependent(IMethodSymbol method){
         var name=method.Name;
+        if(name=="Append"&&!method.IsStatic&&method.ReturnsVoid){
+            return false;
+        }
         if(name.StartsWith("Order",StringComparison.Ordinal)||name.StartsWith("ThenBy",StringComparison.Ordinal)||name.StartsWith("First",StringComparison.Ordinal)||name.StartsWith("Last",StringComparison.Ordinal)||name.StartsWith("ElementAt",StringComparison.Ordinal)||name.StartsWith("Skip",StringComparison.Ordinal)||name.StartsWith("Take",StringComparison.Ordinal)){
             return true;
         }

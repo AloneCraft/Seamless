@@ -50,7 +50,7 @@ public class AppendOnlyList<T, TSerializer>:IEnumerable<T>, IDisposable
 
     public long GetLongCount() => this.Count;
 
-    public void Add(T item) {
+    public void Append(T item) {
         this.ThrowIfDisposed();
         var bytes = TSerializer.Serialize(ref item).ToArray();
         Span<byte> lengthBytes = stackalloc byte[sizeof(int)];

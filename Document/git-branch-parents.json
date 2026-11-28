@@ -49,6 +49,11 @@
       "parent": "main",
       "forkPoint": "5e21942c3cb806a0ffd6428fcc967c145cf924e0",
       "purpose": "バイト配列のハッシュ互換性を維持して計算を短縮する"
+    },
+    "codex/persisted-append": {
+      "parent": "main",
+      "forkPoint": "af726b17ab8b0eacdb4eefc0454e91fd666e8070",
+      "purpose": "永続コレクションの追記 API を Append に統一する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

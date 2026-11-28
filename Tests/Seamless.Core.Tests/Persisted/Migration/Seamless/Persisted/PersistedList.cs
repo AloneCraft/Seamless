@@ -1,6 +1,23 @@
 namespace Test.Seamless.Persisted;
 /// <summary>PersistedList の末尾削除(Remove)が、キー索引を持つ派生(Set)でも検索結果と整合することの仕様(BUG-0003)。</summary>
 public class PersistedList{
+    [Fact,Trait("Category","Unit")]public void AppendOnlyListPreservesEveryAppendAcrossReopen(){
+        var directory=Path.Combine(Path.GetTempPath(),"append-only-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try{
+            var path=Path.Combine(directory,"items");
+            using(var list=new global::Seamless.Collections.Persisted.AppendOnlyList<int>(path)){
+                Assert.Null(list.GetType().GetMethod("Add"));
+                list.Append(7);
+                list.Append(3);
+                list.Append(7);
+            }
+            using var reopened=new global::Seamless.Collections.Persisted.AppendOnlyList<int>(path);
+            Assert.Equal(3L,reopened.GetLongCount());
+            Assert.Equal(new[]{7,3,7},reopened.ToArray());
+        }finally{Directory.Delete(directory,true);}
+    }
+
     [Fact,Trait("Category","Unit")]public void Constructor(){
         var directory=Path.Combine(Path.GetTempPath(),"seamless-invalid-persisted-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);

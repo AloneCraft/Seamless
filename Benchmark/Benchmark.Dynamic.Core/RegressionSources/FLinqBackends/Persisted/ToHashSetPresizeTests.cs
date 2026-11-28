@@ -22,7 +22,7 @@ public sealed class ToHashSetPresizeTests {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:4096);
             const int count=2000;
             for(var i=1;i<=count;i++)
-                set.Add(i);
+                set.Append(i);
             source=set;
 
             for(var i=0;i<5;i++) {
@@ -63,7 +63,7 @@ public sealed class ToHashSetPresizeTests {
             using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity:1,InitialDataCapacity:4096);
             const int count=2000;
             for(var i=1;i<=count;i++)
-                set.Add(i);
+                set.Append(i);
             source=set;
 
             for(var i=0;i<5;i++) {

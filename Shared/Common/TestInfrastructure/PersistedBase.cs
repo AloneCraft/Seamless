@@ -85,7 +85,7 @@ public class PersistedBase<T>(int count = 80_000):Base<T>(NormalizeCount(count))
             InitialCapacity: Math.Max(1,count),
             InitialDataCapacity: Math.Max(4096,count*16));
         foreach(var value in values) {
-            set.Add(value);
+            set.Append(value);
         }
         return new SourceHandle<TItem>(path,set);
     }

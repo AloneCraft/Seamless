@@ -8,12 +8,43 @@ public class FLinqNativeIterateTests {
     private static global::Seamless.Collections.Persisted.Set<int>? source;
 
     [Fact, Trait("Category","Unit")]
+    public void InterceptedMethodRetainsAppendAndOptimizesPersistedSetRead() {
+        var path=CreatePath();
+        try {
+            using var set=global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity: 1,InitialDataCapacity: 128);
+            using var list=new global::Seamless.Collections.Persisted.AppendOnlyList<int>(Path.Combine(Path.GetDirectoryName(path)!,"list.dat"));
+            Assert.True(AppendAndReadImpl(set,list));
+            Assert.Equal(new[]{41,41},list.ToArray());
+            Assert.Equal(41,Assert.Single(set.AsEnumerable()));
+
+            var body=InterceptorBody(nameof(AppendAndReadImpl));
+            Assert.Equal(4,body.Split('\n').Count(static line=>{
+                var code=line.Trim();
+                return code is "set.Append(41);" or "list.Append(41);";
+            }));
+            AssertNativeIterateGenerated(nameof(AppendAndReadImpl));
+        } finally {
+            TryDeleteDirectory(path);
+        }
+    }
+
+    [LinqIntercept(true,LinqInstrumentation.Counter)]
+    private static bool AppendAndReadImpl(global::Seamless.Collections.Persisted.Set<int> set,global::Seamless.Collections.Persisted.AppendOnlyList<int> list) {
+        set.Append(41);
+        set.Append(41);
+        list.Append(41);
+        list.Append(41);
+        set.CompactSave();
+        return set.Where(static value=>value>40).Any();
+    }
+
+    [Fact, Trait("Category","Unit")]
     public void PersistedSetRoot_UsesNativeIterateTerminalForAny() {
         var path = CreatePath();
         try {
             using var set = global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity: 1,InitialDataCapacity: 128);
             foreach(var value in new[] { 1,2,3,4 })
-                set.Add(value);
+                set.Append(value);
             set.CompactSave();
 
             source=set;
@@ -32,7 +63,7 @@ public class FLinqNativeIterateTests {
         try {
             using var set = global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity: 1,InitialDataCapacity: 128);
             foreach(var value in new[] { 1,2,3,4 })
-                set.Add(value);
+                set.Append(value);
             set.CompactSave();
 
             source=set;
@@ -57,7 +88,7 @@ public class FLinqNativeIterateTests {
         try {
             using var set = global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity: 1,InitialDataCapacity: 128);
             foreach(var value in new[] { 1,2,3,4 })
-                set.Add(value);
+                set.Append(value);
             set.CompactSave();
 
             source=set;
@@ -91,7 +122,7 @@ public class FLinqNativeIterateTests {
         try {
             using var set = global::Seamless.Collections.Persisted.Store.CreateSet<int>(path,InitialCapacity: 1,InitialDataCapacity: 128);
             foreach(var value in new[] { 1,2,3,4 })
-                set.Add(value);
+                set.Append(value);
             set.CompactSave();
 
             source=set;

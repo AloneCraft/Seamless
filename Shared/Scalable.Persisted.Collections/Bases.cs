@@ -30,7 +30,7 @@ public abstract class PersistedSetScalable<TProvider, T>
         try {
             using var set = global::Seamless.Collections.Persisted.Store.CreateSet<T>(path,InitialCapacity: Initial,InitialDataCapacity: Data);
             foreach(var value in values) {
-                set.Add(value);
+                set.Append(value);
             }
             Assert.Equal(count,set.GetLongCount());
             return set.GetLongCount();
@@ -81,7 +81,7 @@ public abstract class PersistedSetScalable<TProvider, T>
         var path = ScalablePath.Create<TProvider,T>(nameof(Contains));
         var set = global::Seamless.Collections.Persisted.Store.CreateSet<T>(path,InitialCapacity: initial,InitialDataCapacity: data);
         foreach(var value in GetSharedValues<PersistedSetScalable<TProvider,T>,T>(count,static index => TProvider.Create(index))) {
-            set.Add(value);
+            set.Append(value);
         }
         set.CompactSave();
         ScalablePath.RegisterProcessCleanup(path,set);
