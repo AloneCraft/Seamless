@@ -37,12 +37,16 @@ public sealed partial class GatewayGenerationStore{
                 if(views.Count!=0){
                     var files=artifact.Generated.Files.Select(file=>new Compilation.NativeSourceFile(file.RelativePath,file.Content));
                     var analysis=Compilation.PublishedViewSql.Analyze(loaded.Database.GetType(),files,cancellationToken);
+                    var restored=analysis.ViewDependencies.FirstOrDefault(view=>view.Declaration is{} declaration
+                        &&owned.RetiredAuthoredViews?.Any(retired=>retired.Schema==view.Schema&&retired.Name==view.Name&&retired.Sha256==declaration.Sha256)==true);
+                    if(restored is not null){throw new Query.SqlQueryException("The C# definition would restore a dropped view: "+restored.Schema+"."+restored.Name+".",2714);}
                     owned=owned with{
                         ViewSelects=Compilation.PublishedViewSql.ReadSelects(analysis,views)
                             .Select(view=>new GatewayViewSelect(view.Schema,view.Name,view.Sql)).ToArray(),
                         ViewDependencies=analysis.ViewDependencies.Where(view=>views.Contains((view.Schema,view.Name))).ToArray()
                     };
                 }
+                else{owned=owned with{ViewSelects=null,ViewDependencies=null};}
                 owned.Validate();
             }
             loaded.Adapter.ApplyPersistentIdentities(owned);if(this.options.TransactionHistory is null){loaded.Database.ConfigureUnpublishedGatewayGeneration(owner);}return new(this,root,owned,profile,owner,artifact,loaded);}

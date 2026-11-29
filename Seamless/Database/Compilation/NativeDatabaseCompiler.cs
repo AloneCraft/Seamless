@@ -68,6 +68,20 @@ public sealed class NativeDatabaseCompiler{
                 viewSymbols[property.OriginalDefinition]=(Schema(owner),property.Name);
             }
         }
+        NativeViewDeclaration? ReadAuthoredDeclaration(ISymbol view,(string Schema,string Name) identity){
+            var reference=view.DeclaringSyntaxReferences.FirstOrDefault(item=>item.SyntaxTree.FilePath=="Manager/Definition.cs");
+            if(reference?.GetSyntax(cancellationToken) is not PropertyDeclarationSyntax property){return null;}
+            var root=reference.SyntaxTree.GetRoot(cancellationToken);
+            var ordinal=root.DescendantNodes().OfType<PropertyDeclarationSyntax>().TakeWhile(node=>node.Span!=property.Span).Count();
+            var attributes=PublishedViewSql.AssemblyAttributes(root).Select((node,index)=>(node.Span,index)).ToDictionary(item=>item.Span,item=>item.index);
+            var matchingAttributes=compilation.Assembly.GetAttributes().Where(attribute=>
+                attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseViewAttribute"
+                &&attribute.ConstructorArguments[0].Value as string==identity.Schema
+                &&attribute.ConstructorArguments[1].Value as string==identity.Name
+                &&attribute.ApplicationSyntaxReference?.SyntaxTree==reference.SyntaxTree)
+                .Select(attribute=>attributes[attribute.ApplicationSyntaxReference!.Span]).ToArray();
+            return new(ordinal,PublishedViewSql.ViewSignature(property),matchingAttributes);
+        }
         NativeViewDependencies ReadViewDependencies(ISymbol view,(string Schema,string Name) identity){
             var pending=new Stack<ISymbol>();
             pending.Push(view);
@@ -91,6 +105,7 @@ public sealed class NativeDatabaseCompiler{
                 }
             }
             return new(identity.Schema,identity.Name,targets.OrderBy(target=>target.Schema,StringComparer.Ordinal).ThenBy(target=>target.Name,StringComparer.Ordinal).ToArray()){
+                Declaration=ReadAuthoredDeclaration(view,identity),
                 Columns=columns.Count==0?null:columns.OrderBy(target=>target.Schema,StringComparer.Ordinal)
                     .ThenBy(target=>target.Name,StringComparer.Ordinal).ThenBy(target=>target.Column,StringComparer.Ordinal).ToArray()
             };

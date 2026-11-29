@@ -13,7 +13,7 @@ internal sealed record GatewayDdlPlan(GatewaySchemaCatalog Schema,IReadOnlyDicti
 /// <summary>SQL の変更を永続 ID の差分へ変換する。行のコピーや CLR 型の読込は行わない。</summary>
 internal static partial class GatewayDdlCompiler{
     internal static IReadOnlyList<string> Databases(TSqlStatement statement,string database)=>Names(statement).Select(name=>Database(name,database)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-    private static IEnumerable<SchemaObjectName> Names(TSqlStatement statement)=>statement switch{CreateTableStatement create=>[create.SchemaObjectName],AlterTableStatement alter=>[alter.SchemaObjectName],DropTableStatement drop=>drop.Objects,FunctionStatementBody function=>[function.Name],DropFunctionStatement drop=>drop.Objects,_=>throw Unsupported("Unsupported typed DDL statement.")};
+    private static IEnumerable<SchemaObjectName> Names(TSqlStatement statement)=>statement switch{CreateTableStatement create=>[create.SchemaObjectName],AlterTableStatement alter=>[alter.SchemaObjectName],DropTableStatement drop=>drop.Objects,DropViewStatement drop=>drop.Objects,FunctionStatementBody function=>[function.Name],DropFunctionStatement drop=>drop.Objects,_=>throw Unsupported("Unsupported typed DDL statement.")};
     private static string Database(SchemaObjectName name,string current){if(name.ServerIdentifier is not null){throw Unsupported("DDL on another server is not supported.");}return name.DatabaseIdentifier?.Value??current;}
     /// <summary>[名前] スキーマを書かない名前の置き場。作るときは方言の既定、既にある物は探す順で最初に見つかった置き場。どこにも無ければ作るときの置き場。</summary>
     internal static string SchemaOf(SchemaObjectName name,SqlSchemaResolution resolution,IEnumerable<SchemaCatalog> schemas,Func<SchemaCatalog,bool>? exists){
@@ -21,7 +21,7 @@ internal static partial class GatewayDdlCompiler{
         if(exists is not null){foreach(var candidate in resolution.LookupSchemas()){if(schemas.Any(schema=>schema.Name.Equals(candidate,StringComparison.OrdinalIgnoreCase)&&exists(schema))){return candidate;}}}
         return resolution.CreateSchema();
     }
-    internal static GatewayDdlPlan Apply(GatewaySchemaCatalog original,TSqlStatement statement,string sql,string database,string? defaultDatabase=null,SqlSchemaResolution resolution=SqlSchemaResolution.SqlServer){
+    internal static GatewayDdlPlan Apply(GatewaySchemaCatalog original,TSqlStatement statement,string sql,string database,string? defaultDatabase=null,SqlSchemaResolution resolution=SqlSchemaResolution.SqlServer,Func<string,IReadOnlyList<NativeViewDependencies>,string>? removeAuthoredViews=null){
         foreach(var name in Names(statement)){
             if(name.SchemaIdentifier is{} schema&&SystemCatalogEmulator.IsMetadataSchema(schema.Value)){
                 throw new SqlQueryException("The system schema '"+schema.Value+"' is read only.",40515);
@@ -30,6 +30,8 @@ internal static partial class GatewayDdlCompiler{
         if(statement is FunctionStatementBody or DropFunctionStatement){return Function(original,statement,sql,database,resolution);}
         Guard(statement,"Definition","SchemaObjectName","Objects","IsIfExists","AlterTableDropTableElements","ColumnIdentifier","DataType","AlterTableAlterColumnOption","Collation");
         var definition=original.Definition;var identities=original.Tables.ToList();var schemas=definition.Schemas.ToList();var nextTable=original.NextTableId;var nextColumn=original.NextColumnId;var defaults=new Dictionary<long,string?>();
+        var removed=new List<(string Schema,string Name)>();
+        var authoredRemovals=new List<NativeViewDependencies>();
         (int Schema,int Table,TableCatalog? Definition,GatewayTableIdentity? Identity)Find(SchemaObjectName name,bool creating=false){var schemaName=SchemaOf(name,resolution,schemas,creating?null:owner=>owner.Tables.Any(item=>item.Name.Equals(name.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase)));var schema=schemas.FindIndex(item=>item.Name.Equals(schemaName,StringComparison.OrdinalIgnoreCase));if(schema<0){throw new SqlQueryException("The schema '"+schemaName+"' does not exist.",2760);}var table=schemas[schema].Tables.ToList().FindIndex(item=>item.Name.Equals(name.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase));var identity=identities.SingleOrDefault(item=>item.Schema.Equals(schemaName,StringComparison.OrdinalIgnoreCase)&&item.Name.Equals(name.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase));return(schema,table,table<0?null:schemas[schema].Tables[table],identity);}
         void Replace(int schema,int position,TableCatalog? table){var old=schemas[schema];var tables=old.Tables.ToList();if(position<0){tables.Add(table!);}else if(table is null){tables.RemoveAt(position);}else{tables[position]=table;}schemas[schema]=new(old.Name,tables.ToArray(),old.Views,old.Routines);}
         switch(statement){
@@ -69,11 +71,41 @@ internal static partial class GatewayDdlCompiler{
                 if(columns.Count==0){throw new SqlQueryException("ALTER TABLE cannot drop every column.",4923);}identities[identities.IndexOf(identity)]=identity with{Columns=ids.ToArray()};Replace(found.Schema,found.Table,WithColumns(table,columns.Select((column,index)=>column with{Ordinal=index}).ToArray()));break;
             }
             case DropTableStatement drop:{
-                foreach(var name in drop.Objects.Where(name=>Database(name,defaultDatabase??database).Equals(database,StringComparison.OrdinalIgnoreCase))){var found=Find(name);if(found.Definition is null){if(drop.IsIfExists){continue;}throw new SqlQueryException("The table does not exist.",3701);}identities.Remove(found.Identity!);Replace(found.Schema,found.Table,null);}break;
+                foreach(var name in drop.Objects.Where(name=>Database(name,defaultDatabase??database).Equals(database,StringComparison.OrdinalIgnoreCase))){var found=Find(name);if(found.Definition is null){if(drop.IsIfExists){continue;}throw new SqlQueryException("The table does not exist.",3701);}removed.Add((schemas[found.Schema].Name,found.Definition.Name));identities.Remove(found.Identity!);Replace(found.Schema,found.Table,null);}break;
+            }
+            case DropViewStatement drop:{
+                foreach(var name in drop.Objects.Where(name=>Database(name,defaultDatabase??database).Equals(database,StringComparison.OrdinalIgnoreCase))){
+                    var objectName=name.BaseIdentifier.Value;
+                    var owner=SchemaOf(name,resolution,schemas,schema=>schema.Views.Any(view=>EqualName(view.Name,objectName))
+                        ||(original.ViewDependencies??[]).Any(view=>EqualName(view.Schema,schema.Name)&&EqualName(view.Name,objectName)));
+                    var authored=(original.ViewDependencies??[]).FirstOrDefault(view=>view.Declaration is not null
+                        &&EqualName(view.Schema,owner)&&EqualName(view.Name,objectName));
+                    if(authored is not null&&!authoredRemovals.Contains(authored)){
+                        authoredRemovals.Add(authored);
+                        removed.Add((authored.Schema,authored.Name));
+                    }
+                    var index=schemas.FindIndex(schema=>EqualName(schema.Name,owner));
+                    if(index>=0&&schemas[index].Views.FirstOrDefault(candidate=>EqualName(candidate.Name,objectName)) is{} droppedView){
+                        var schema=schemas[index];
+                        if(authored is null){removed.Add((schema.Name,droppedView.Name));}
+                        schemas[index]=new(schema.Name,schema.Tables,schema.Views.Where(candidate=>!ReferenceEquals(candidate,droppedView)).ToArray(),schema.Routines);
+                    }else if(authored is null&&!drop.IsIfExists){throw new SqlQueryException("The view does not exist.",3701);}
+                }
+                break;
             }
             default:throw Unsupported("This DDL form is not connected to typed migration yet.");
         }
-        var result=original with{Definition=definition with{Schemas=schemas.ToArray()},Tables=identities.ToArray(),NextTableId=nextTable,NextColumnId=nextColumn};result=ResolveComputed(original,result);result.Validate();GatewayConstraintDefinitions.Validate(result);ValidateSchemaBinding(original,result);return new(result,defaults);
+        var result=original with{Definition=definition with{Schemas=schemas.ToArray()},Tables=identities.ToArray(),NextTableId=nextTable,NextColumnId=nextColumn};
+        if(statement is DropViewStatement&&removed.Count!=0){
+            result=result with{ViewDependencies=result.ViewDependencies?.Where(view=>!removed.Any(name=>EqualName(name.Schema,view.Schema)&&EqualName(name.Name,view.Name))).ToArray()};
+        }
+        ValidateDroppedRelations(original,result,removed,resolution);
+        if(authoredRemovals.Count!=0){
+            if(removeAuthoredViews is null||result.AuthorSource is null){throw Unsupported("The published C# definition is unavailable.");}
+            result=result with{AuthorSource=removeAuthoredViews(result.AuthorSource,authoredRemovals),
+                RetiredAuthoredViews=[..result.RetiredAuthoredViews??[],..authoredRemovals.Select(view=>new RetiredAuthoredView(view.Schema,view.Name,view.Declaration!.Sha256))]};
+        }
+        result=ResolveComputed(original,result);result.Validate();GatewayConstraintDefinitions.Validate(result);ValidateSchemaBinding(original,result);return new(result,defaults);
     }
     private static TableCatalog WithColumns(TableCatalog table,IReadOnlyList<ColumnCatalog> columns)=>new(table.Name,columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints,table.Triggers){CreateDate=table.CreateDate};
     private static TableCatalog Constraints(TableCatalog table,IReadOnlyList<ConstraintDefinition> constraints,IReadOnlyList<ColumnDefinition> definitions,string sql,string database,IReadOnlyList<SchemaCatalog> schemas,string ownerSchema,SqlSchemaResolution resolution){

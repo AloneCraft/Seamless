@@ -461,6 +461,7 @@ public sealed partial class SqlExecutionEngine{
             if(name is not null&&!string.Equals(name,session.Transaction?.Name,StringComparison.Ordinal)){session.RollbackToSavepoint(name);return QueryResult.NonQuery(0);}
             if(session.Transaction?.Manager is{} manager){manager.Rollback(session);}else{current.Adapter.RollbackTransaction(session);}session.LastTransactionOperation=10;return QueryResult.NonQuery(0);
         }
+        if(statement is DropViewStatement&&this.registry.GatewayTransactions is{TypedDdlEnabled:true}){return this.ExecuteTypedDdl(statement,sql,session);}
         if(statement is CreateTableStatement or AlterTableStatement or DropTableStatement or FunctionStatementBody or DropFunctionStatement){
             if(this.registry.GatewayTransactions is{TypedDdlEnabled:true}){return this.ExecuteTypedDdl(statement,sql,session);}
             this.EnsureWritable(current);

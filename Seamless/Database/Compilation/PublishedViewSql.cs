@@ -1,3 +1,4 @@
+using Microsoft.CodeAnalysis;
 using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Compilation;
@@ -70,4 +71,37 @@ internal static class PublishedViewSql{
         NativeUnaryExpression{Operator:"!"} unary=>IsIntegerPredicate(unary.Operand,columns),
         _=>false
     };
+    internal static IEnumerable<Microsoft.CodeAnalysis.CSharp.Syntax.AttributeSyntax> AssemblyAttributes(SyntaxNode root)=>
+        root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AttributeListSyntax>()
+            .Where(list=>list.Target?.Identifier.ValueText=="assembly").SelectMany(list=>list.Attributes);
+
+    internal static string ViewSignature(Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax property){
+        var text=string.Concat(property.DescendantTokens().Select(token=>token.Text.Length+":"+token.Text));
+        return Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(global::System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    internal static string RemoveGatewayViews(string source,IReadOnlyList<NativeViewDependencies> views,CancellationToken cancellationToken){
+        var options=new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp14);
+        var tree=Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source,options,cancellationToken:cancellationToken);
+        var root=tree.GetRoot(cancellationToken);
+        var properties=root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>().ToArray();
+        var attributes=AssemblyAttributes(root).ToArray();
+        var removals=new HashSet<SyntaxNode>();
+        var removedAttributes=new HashSet<Microsoft.CodeAnalysis.CSharp.Syntax.AttributeSyntax>();
+        foreach(var view in views){
+            if(view.Declaration is not{} declaration||declaration.PropertyOrdinal>=properties.Length
+                ||ViewSignature(properties[declaration.PropertyOrdinal])!=declaration.Sha256
+                ||declaration.AssemblyAttributeOrdinals.Any(index=>index>=attributes.Length)){
+                throw new InvalidDataException("The published C# declaration does not match "+view.Schema+"."+view.Name+".");
+            }
+            removals.Add(properties[declaration.PropertyOrdinal]);
+            foreach(var index in declaration.AssemblyAttributeOrdinals){removedAttributes.Add(attributes[index]);}
+        }
+        foreach(var group in removedAttributes.GroupBy(attribute=>(Microsoft.CodeAnalysis.CSharp.Syntax.AttributeListSyntax)attribute.Parent!)){
+            if(group.Key.Attributes.All(removedAttributes.Contains)){removals.Add(group.Key);}
+            else{removals.UnionWith(group);}
+        }
+        return root.RemoveNodes(removals,SyntaxRemoveOptions.KeepExteriorTrivia|SyntaxRemoveOptions.KeepUnbalancedDirectives)!.ToFullString();
+    }
+
 }

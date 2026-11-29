@@ -6,6 +6,50 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.Gateway.Sql;
 
 internal static partial class GatewayDdlCompiler{
+    private static void ValidateDroppedRelations(GatewaySchemaCatalog original,GatewaySchemaCatalog target,
+        IReadOnlyList<(string Schema,string Name)> removed,SqlSchemaResolution resolution){
+        if(removed.Count==0){return;}
+        var dependents=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool Removed(string schema,string name)=>removed.Any(item=>EqualName(item.Schema,schema)&&EqualName(item.Name,name));
+        foreach(var view in target.ViewDependencies??[]){
+            if(view.References.Any(reference=>Removed(reference.Schema,reference.Name))){dependents.Add(Qualified(view.Schema,view.Name));}
+        }
+        foreach(var schema in target.Definition.Schemas){
+            foreach(var table in schema.Tables){
+                foreach(var key in table.ForeignKeys.Where(key=>Removed(key.ReferencedSchema,key.ReferencedTable))){
+                    dependents.Add(Qualified(schema.Name,table.Name)+" ("+key.Name+")");
+                }
+            }
+            foreach(var view in schema.Views){
+                if(view.Definition is not{} definition){continue;}
+                var script=new TSql160Parser(true).Parse(new StringReader(definition),out var errors);
+                if(errors.Count!=0){throw new SqlQueryException(errors[0].Message,102);}
+                if(ViewRelationNames(script).Any(ReferencesRemoved)){dependents.Add(Qualified(schema.Name,view.Name));}
+            }
+            foreach(var routine in schema.Routines){
+                if(routine.Definition is not{} definition){continue;}
+                var script=new TSql160Parser(true).Parse(new StringReader(definition),out var errors);
+                if(errors.Count==0&&RoutineRelationNames(script).Any(ReferencesRemoved)){dependents.Add(Qualified(schema.Name,routine.Name));}
+            }
+        }
+        bool ReferencesRemoved(SchemaObjectName name){
+            if(name.ServerIdentifier is not null){return false;}
+            if(name.DatabaseIdentifier is{} database&&!EqualName(database.Value,original.Definition.Name)){
+                if(original.Definition.SqlOrigin is not{} origin||!EqualName(database.Value,origin.Database)){return false;}
+            }
+            var relation=name.BaseIdentifier.Value;
+            var owner=SchemaOf(name,resolution,original.Definition.Schemas,candidate=>candidate.Tables.Any(table=>EqualName(table.Name,relation))
+                ||candidate.Views.Any(candidateView=>EqualName(candidateView.Name,relation))
+                ||(original.ViewDependencies??[]).Any(candidateView=>EqualName(candidateView.Schema,candidate.Name)&&EqualName(candidateView.Name,relation)));
+            return Removed(owner,relation);
+        }
+        if(dependents.Count!=0){
+            throw new SqlQueryException("Cannot drop "+string.Join(", ",removed.Select(item=>Qualified(item.Schema,item.Name)))+
+                ". Dependent objects: "+string.Join(", ",dependents)+".",3729);
+        }
+        static string Qualified(string schema,string name)=>schema.Length==0?name:schema+"."+name;
+    }
+
     internal static IEnumerable<SchemaObjectName> RoutineRelationNames(TSqlFragment fragment){
         var references=new RoutineRelationReferences();
         fragment.Accept(references);

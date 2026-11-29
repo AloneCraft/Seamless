@@ -2,6 +2,7 @@ using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Gateway.Hosting;
 
+internal sealed record RetiredAuthoredView(string Schema,string Name,string Sha256);
 internal sealed record GatewayViewSelect(string Schema,string Name,string Sql);
 
 public sealed record GatewayColumnIdentity(long Id,int SqlColumnId,string Name);
@@ -17,6 +18,8 @@ public sealed record GatewaySchemaCatalog(DatabaseCatalog Definition,IReadOnlyLi
     internal GatewayViewSelect[]? ViewSelects{get;init;}
     [global::System.Text.Json.Serialization.JsonInclude]
     internal NativeViewDependencies[]? ViewDependencies{get;init;}
+    [global::System.Text.Json.Serialization.JsonInclude]
+    internal RetiredAuthoredView[]? RetiredAuthoredViews{get;init;}
     [global::System.Text.Json.Serialization.JsonInclude]
     internal string? AuthorSource{get;init;}
     public static GatewaySchemaCatalog Create(DatabaseCatalog definition){

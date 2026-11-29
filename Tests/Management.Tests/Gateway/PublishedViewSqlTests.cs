@@ -65,5 +65,16 @@ public sealed class PublishedViewSqlTests{
         var dependencies=engine.Execute("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEW_TABLE_USAGE WHERE VIEW_NAME='NativeOnly'",session);
         Assert.Equal("Items",Assert.Single(dependencies.Rows)[0]);
         Assert.NotEmpty(engine.Execute("SELECT * FROM dbo.NativeOnly",session).Rows);
+        var blocked=Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>engine.Execute("DROP TABLE dbo.Items",session));
+        Assert.Equal(3729,blocked.Number);
+        Assert.Contains("dbo.NativeOnly",blocked.Message);
+        Assert.Contains("dbo.Imported",blocked.Message);
+        _=engine.Execute("DROP VIEW dbo.NativeOnly",session);
+        Assert.Empty(engine.Execute("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_NAME='NativeOnly'",session).Rows);
+        Assert.Equal(208,Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>engine.Execute("SELECT * FROM dbo.NativeOnly",session)).Number);
+        publication=host.Transactions.PublishedCatalog().Single(item=>item.Name==databaseName);
+        var restored=Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>host.Transactions.ApplyAuthorSource(databaseName,publication.Epoch,source,default));
+        Assert.Equal(2714,restored.Number);
+        Assert.Contains("dbo.NativeOnly",restored.Message);
     }
 }
