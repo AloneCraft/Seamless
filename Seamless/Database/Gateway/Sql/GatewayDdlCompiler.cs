@@ -68,7 +68,7 @@ internal static partial class GatewayDdlCompiler{
             }
             default:throw Unsupported("This DDL form is not connected to typed migration yet.");
         }
-        var result=original with{Definition=new(definition.Name,schemas.ToArray(),definition.DefaultCollation),Tables=identities.ToArray(),NextTableId=nextTable,NextColumnId=nextColumn};result=ResolveComputed(original,result);result.Validate();GatewayConstraintDefinitions.Validate(result);ValidateSchemaBinding(original,result);return new(result,defaults);
+        var result=original with{Definition=definition with{Schemas=schemas.ToArray()},Tables=identities.ToArray(),NextTableId=nextTable,NextColumnId=nextColumn};result=ResolveComputed(original,result);result.Validate();GatewayConstraintDefinitions.Validate(result);ValidateSchemaBinding(original,result);return new(result,defaults);
     }
     private static TableCatalog WithColumns(TableCatalog table,IReadOnlyList<ColumnCatalog> columns)=>new(table.Name,columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints,table.Triggers){CreateDate=table.CreateDate};
     private static TableCatalog Constraints(TableCatalog table,IReadOnlyList<ConstraintDefinition> constraints,IReadOnlyList<ColumnDefinition> definitions,string sql,string database,IReadOnlyList<SchemaCatalog> schemas,string ownerSchema,SqlSchemaResolution resolution){

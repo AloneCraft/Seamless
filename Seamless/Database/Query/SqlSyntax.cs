@@ -2,7 +2,7 @@ namespace Seamless.Database.Query;
 
 public enum SqlDialect{SqlServer,MySql,PostgreSql}
 
-internal enum SqlStatementKind{Select}
+internal enum SqlStatementKind{Select,Insert,Update,Delete}
 internal enum SqlLiteralKind{Null,Integer,Decimal,Real,String,NationalString,Boolean}
 internal enum SqlSyntaxBinaryOperator{Add,Subtract,Multiply,Divide,Modulo,Equal,NotEqual,Greater,Less,GreaterOrEqual,LessOrEqual,And,Or}
 internal enum SqlSyntaxUnaryOperator{Positive,Negative,Not}
@@ -16,6 +16,12 @@ internal sealed record SqlTypeSyntax(string Name,int?Length=null,byte?Precision=
 internal sealed record SqlDocumentSyntax(SqlDialect Dialect,string Source,IReadOnlyList<SqlStatementSyntax>Statements);
 internal abstract record SqlStatementSyntax(SqlStatementKind Kind){internal SqlSourceSpan?Span{get;init;}}
 internal sealed record SqlSelectStatementSyntax(SqlSelectSyntax Query):SqlStatementSyntax(SqlStatementKind.Select);
+internal abstract record SqlMutationSyntax(SqlStatementKind Kind,SqlNameSyntax Target):SqlStatementSyntax(Kind);
+internal sealed record SqlInsertSyntax(SqlNameSyntax Target,IReadOnlyList<SqlIdentifierSyntax> Columns,
+    IReadOnlyList<IReadOnlyList<SqlExpressionSyntax>> Rows,SqlSelectSyntax? Select):SqlMutationSyntax(SqlStatementKind.Insert,Target);
+internal sealed record SqlUpdateSyntax(SqlNameSyntax Target,IReadOnlyList<(SqlNameSyntax Column,SqlExpressionSyntax Value)> Assignments,
+    SqlExpressionSyntax? Where):SqlMutationSyntax(SqlStatementKind.Update,Target);
+internal sealed record SqlDeleteSyntax(SqlNameSyntax Target,SqlExpressionSyntax? Where):SqlMutationSyntax(SqlStatementKind.Delete,Target);
 internal sealed record SqlSelectSyntax(
     IReadOnlyList<SqlProjectionSyntax>Projection,
     SqlSourceSyntax?From,

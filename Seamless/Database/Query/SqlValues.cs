@@ -277,10 +277,16 @@ internal static class SqlValues{
         }
     }
 }
-internal sealed class SqlRowComparer(bool[]?descending=null,SqlType[]?types=null):IComparer<object?[]>{
+internal sealed class SqlRowComparer(bool[]?descending=null,SqlType[]?types=null,bool?[]?nullsFirst=null):IComparer<object?[]>{
     private readonly bool[]?descending=descending;
     private readonly SqlType[]?types=types;
-    public int Compare(object?[]?left,object?[]?right){if(ReferenceEquals(left,right)){return 0;}if(left is null){return -1;}if(right is null){return 1;}for(var i=0;i<Math.Min(left.Length,right.Length);i++){SqlType?type=null;if(this.types is not null){type=this.types[i];}var result=SqlValues.CompareValue(left[i],right[i],type);if(result!=0){if(this.descending is not null&&this.descending[i]){return -result;}return result;}}return left.Length.CompareTo(right.Length);}
+    private readonly bool?[]?nullsFirst=nullsFirst;
+    public int Compare(object?[]?left,object?[]?right){if(ReferenceEquals(left,right)){return 0;}if(left is null){return -1;}if(right is null){return 1;}for(var i=0;i<Math.Min(left.Length,right.Length);i++){
+        if(this.nullsFirst?[i] is bool first&&(left[i] is null)!=(right[i] is null)){
+            if((left[i] is null)==first){return -1;}
+            return 1;
+        }
+        SqlType?type=null;if(this.types is not null){type=this.types[i];}var result=SqlValues.CompareValue(left[i],right[i],type);if(result!=0){if(this.descending is not null&&this.descending[i]){return -result;}return result;}}return left.Length.CompareTo(right.Length);}
 }
 
 

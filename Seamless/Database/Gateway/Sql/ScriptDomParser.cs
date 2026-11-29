@@ -11,19 +11,46 @@ public enum SqlCommandKind{Select,Insert,Update,Delete,BeginTransaction,CommitTr
 public sealed class ParsedCommand(SqlCommandKind kind,string tableName,IReadOnlyList<string>? columns,IReadOnlyDictionary<string,object?>? values,Func<object,bool>? predicate){
     public SqlCommandKind Kind{get;}=kind;public string TableName{get;}=tableName;public IReadOnlyList<string>? Columns{get;}=columns;public IReadOnlyDictionary<string,object?>? Values{get;}=values;public Func<object,bool>? Predicate{get;}=predicate;
     public IReadOnlyList<IReadOnlyDictionary<string,object?>> InsertRows{get;init;}=[];
+    internal IEnumerable<IReadOnlyDictionary<string,object?>>? SelectedInsertRows{get;init;}
     public IReadOnlyDictionary<string,Func<object,object?>> UpdateValues{get;init;}=new Dictionary<string,Func<object,object?>>();
 }
 /// <summary>変更対象を事前に完全検査する。未解釈の条件を無条件更新へ変換しない。</summary>
 public static class ScriptDomParser{
     public static ParsedCommand Parse(string sql,IDatabaseAdapter adapter,IReadOnlyDictionary<string,object?>? parameters=null)=>Parse(sql,adapter,parameters,null);
-    internal static ParsedCommand Parse(string sql,IDatabaseAdapter adapter,IReadOnlyDictionary<string,object?>? parameters,string? database,Func<ScalarExpression,TableMetadata?,bool,Func<object,object?>>? scalarCompiler=null,Func<BooleanExpression,TableMetadata,Func<object,bool?>>? predicateCompiler=null,Action<TableMetadata>? demand=null,SqlSchemaResolution resolution=SqlSchemaResolution.SqlServer){
+    internal static ParsedCommand Parse(string sql,IDatabaseAdapter adapter,IReadOnlyDictionary<string,object?>? parameters,string? database,Func<ScalarExpression,TableMetadata?,bool,Func<object,object?>>? scalarCompiler=null,Func<BooleanExpression,TableMetadata,Func<object,bool?>>? predicateCompiler=null,Action<TableMetadata>? demand=null,SqlSchemaResolution resolution=SqlSchemaResolution.SqlServer,
+        Func<QueryExpression,int,IEnumerable<object?[]>>? selectInsertRows=null){
         var script=new TSql160Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;if(errors.Count>0){throw new SqlQueryException(errors[0].Message,102,errors[0].Line);}
         if(script is null||script.Batches.Sum(b=>b.Statements.Count)!=1){throw new SqlQueryException("One statement is required.");}
         var statement=script.Batches.SelectMany(b=>b.Statements).Single();var binder=new Binder(adapter,parameters,database,scalarCompiler,predicateCompiler,demand,resolution);
         if(statement is SelectStatement select&&select.QueryExpression is QuerySpecification query&&query.FromClause?.TableReferences.Count==1){var table=binder.BindTable(query.FromClause.TableReferences[0]);var names=new List<string>();foreach(var element in query.SelectElements){if(element is SelectStarExpression){names.Add("*");}else if(element is SelectScalarExpression scalar&&scalar.Expression is ColumnReferenceExpression column){names.Add(binder.Column(column).Name);}else{throw Unsupported(element);}}Func<object,bool>? predicate=null;if(query.WhereClause is not null){var condition=binder.Boolean(query.WhereClause.SearchCondition);predicate=row=>condition(row)==true;}return new(SqlCommandKind.Select,table.FullName,names,null,predicate);}
         if(statement is InsertStatement insert){
-            var spec=insert.InsertSpecification;if(spec.TopRowFilter is not null||spec.OutputClause is not null||spec.OutputIntoClause is not null||spec.InsertSource is not ValuesInsertSource source){throw Unsupported(statement);}
-            var table=binder.BindTable(spec.Target);var names=spec.Columns.Select(c=>binder.Column(c).Name).ToArray();if(names.Length==0){names=table.Columns.Where(static column=>!column.IsIdentity&&!column.IsRowVersion&&!column.IsComputed).Select(c=>c.Name).ToArray();}if(names.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=names.Length){throw new SqlQueryException("An INSERT column is repeated.",264);}
+            var spec=insert.InsertSpecification;
+            if(spec.TopRowFilter is not null||spec.OutputClause is not null||spec.OutputIntoClause is not null){throw Unsupported(statement);}
+            var table=binder.BindTable(spec.Target);
+            var targets=spec.Columns.Select(binder.Column).ToArray();
+            if(targets.Length==0){targets=table.Columns.Where(static column=>!column.IsSqlUnsupported&&!column.IsIdentity&&!column.IsRowVersion&&!column.IsComputed).ToArray();}
+            var names=targets.Select(static column=>column.Name).ToArray();
+            if(names.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=names.Length){throw new SqlQueryException("An INSERT column is repeated.",264);}
+            if(spec.InsertSource is SelectInsertSource selection&&selectInsertRows is not null&&insert.WithCtesAndXmlNamespaces is null){
+                foreach(var column in table.Columns){
+                    if(!column.IsNullable&&!column.HasInsertDefault&&!targets.Contains(column)){
+                        throw new SqlQueryException($"Required column '{column.Name}' has no value.",515);
+                    }
+                }
+                var selected=selectInsertRows(selection.Select,names.Length);
+                return new(SqlCommandKind.Insert,binder.TargetName(table),null,null,null){SelectedInsertRows=Map()};
+                IEnumerable<IReadOnlyDictionary<string,object?>> Map(){
+                    foreach(var row in selected){
+                        var result=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
+                        for(var index=0;index<names.Length;index++){
+                            ValidateNull(targets[index],row[index]);
+                            result.Add(names[index],row[index]);
+                        }
+                        yield return result;
+                    }
+                }
+            }
+            if(spec.InsertSource is not ValuesInsertSource source){throw Unsupported(statement);}
             var rows=new List<IReadOnlyDictionary<string,object?>>();foreach(var row in source.RowValues){if(row.ColumnValues.Count!=names.Length){throw new SqlQueryException("INSERT column and value counts differ.",213);}var values=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);for(var i=0;i<names.Length;i++){if(row.ColumnValues[i] is DefaultLiteral){continue;}var value=binder.Scalar(row.ColumnValues[i],false)(null!);ValidateNull(table.Columns.Single(c=>c.Name.Equals(names[i],StringComparison.OrdinalIgnoreCase)),value);values.Add(names[i],value);}foreach(var column in table.Columns){if(!column.IsNullable&&!column.HasInsertDefault&&!values.ContainsKey(column.Name)){throw new SqlQueryException($"Required column '{column.Name}' has no value.",515);}}rows.Add(values);}
             if(source.IsDefaultValues){if(table.Columns.Any(static column=>!column.IsNullable&&!column.HasInsertDefault)){throw new SqlQueryException("A required column has no DEFAULT.",515);}rows.Add(new Dictionary<string,object?>());}
             return new(SqlCommandKind.Insert,binder.TargetName(table),null,rows.FirstOrDefault(),null){InsertRows=rows};

@@ -35,6 +35,7 @@ public sealed record SqlType(string Name,Type ClrType,int? Length=null,byte? Pre
 }
 internal enum SqlCollationCoercibility{Implicit,CoercibleDefault}
 public sealed record SqlColumn(string Name,SqlType Type,bool IsNullable,SqlObjectName? Source=null,int Ordinal=0){
+    internal bool IsSqlUnsupported{get;init;}
     /// <summary>浮動値の全生成経路が計算と確認できる場合だけtrue。直接値や不明な経路はfalse。</summary>
     public bool IsComputedFloatingPoint{get;init;}
 }
@@ -43,11 +44,21 @@ public sealed record SqlColumn(string Name,SqlType Type,bool IsNullable,SqlObjec
 /// Rowsは毎回独立した走査を返し、列順に対応する所有配列とSQL NULLを表すnullを返す。
 /// カタログ世代中はスキーマと定義を固定し、読取の一貫性は供給元が保証する。
 /// </summary>
-public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Columns,Func<CancellationToken,IEnumerable<object?[]>>? Rows=null,string? ViewDefinition=null);
+public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Columns,Func<CancellationToken,IEnumerable<object?[]>>? Rows=null,string? ViewDefinition=null){
+    internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
+    internal Func<IReadOnlySet<int>,ExecutionScope,IEnumerable<object?[]>>? ProjectedRows{get;init;}
+    internal Action<SqlColumn>? ObserveColumnBinding{get;init;}
+    internal Func<ExecutionScope,IEnumerable<object?[]>>? NativeViewRows{get;init;}
+}
+internal sealed record SqlEqualityIndex(string Collation,Func<string,CancellationToken,IEnumerable<object?[]>> Read);
 public sealed record SqlRoutine(SqlObjectName Name,string? Definition,SqlNativeRoutine? Native=null);
 public enum SqlDefinitionKind{View,ScalarFunction}
 /// <summary>生成済みスカラー関数の型契約と、世代に固定された呼出し先。</summary>
 public sealed record SqlNativeRoutine(IReadOnlyList<SqlParameter> Parameters,SqlType ReturnType,bool IsNullable,Func<IReadOnlyList<object?>,object?> Invoke);
+internal sealed record SqlNativeTableRoutine(IReadOnlyList<SqlParameter> Parameters,IReadOnlyList<SqlColumn> Columns,
+    Func<IReadOnlyList<object?>,ExecutionScope,IEnumerable<object?[]>> Invoke){
+    internal Func<IReadOnlyList<object?>,ExecutionScope,bool>? HasRows{get;init;}
+}
 public interface ISqlCatalog{
     long Generation{get;}
     long GetGeneration(string database)=>this.Generation;
@@ -58,16 +69,25 @@ public interface ISqlCatalog{
     SqlSchemaResolution SchemaResolution=>SqlSchemaResolution.SqlServer;
     SqlTable? FindTable(SqlObjectName name);
     SqlRoutine? FindRoutine(SqlObjectName name)=>null;
+    internal SqlNativeTableRoutine? FindTableRoutine(SqlObjectName name)=>null;
     IDisposable? EnterDefinition(SqlObjectName name,SqlDefinitionKind kind)=>null;
     string? GetDatabaseCollation(string database)=>null;
 }
 public sealed record SqlParameter(string Name,SqlType Type,bool IsNullable=true){
+    internal bool HasDefault{get;init;}
+    internal object? DefaultValue{get;init;}
     /// <summary>生成した行の列値を束縛するときだけ true。列の照合優先度を保持し、変数・RPC 引数と区別する。</summary>
     public bool IsColumnValue{get;init;}
 }
+internal sealed record SqlVariantText(string Value,string BaseType,string? Collation,int Length);
 public sealed class SqlQueryException(string message,int number=50000,int line=0):InvalidOperationException(message){
+    internal static SqlQueryException UnsupportedColumnType(string name)=>new($"Column '{name}' has no SQL type mapping.",40515);
     public int Number{get;}=number;
     public int Line{get;}=line;
+    internal (string Message,byte State)? TriggerRollbackNotice{get;init;}
+    internal (string Message,byte State)? TriggerReportedError{get;init;}
+    // トリガー内の PRINT は、失敗した書き込みのエラーより前に送信する。
+    internal IReadOnlyList<string>? TriggerInformation{get;init;}
 }
 public sealed class SqlQueryResult{
     internal SqlQueryResult(IReadOnlyList<SqlColumn> columns,IEnumerable<object?[]> rows){this.Columns=columns;this.Rows=rows;}

@@ -94,7 +94,7 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
                 collections.Add(new(collectionReader.GetString(0),collectionReader.GetString(1),collectionReader.GetString(2)));
             }
         }
-        return new(databaseName,schemas,collation is string value?value:null){XmlSchemaCollections=collections};
+        return new(databaseName,schemas,collation is string value?value:null){XmlSchemaCollections=collections,SqlOrigin=new(databaseName,Query.SqlDialect.SqlServer)};
     }
 
     private static async Task ReadTablesAsync(

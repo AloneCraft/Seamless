@@ -1,4 +1,5 @@
 using Seamless.Database.Rdbms;
+using Seamless.Database.Query;
 
 namespace Seamless.Database.Gateway.Hosting;
 
@@ -11,6 +12,10 @@ public sealed class ColumnMetadata{
     public string Name{get;}
     public Type ClrType{get;}
     public string SqlTypeName{get;}
+    internal bool IsSqlUnsupported{get;init;}
+    internal void DemandSqlType(){
+        if(this.IsSqlUnsupported){throw SqlQueryException.UnsupportedColumnType(this.Name);}
+    }
     public bool IsNullable{get;}
     public bool IsPrimaryKey{get;}
     public int Ordinal{get;}

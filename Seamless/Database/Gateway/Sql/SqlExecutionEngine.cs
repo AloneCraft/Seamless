@@ -8,6 +8,7 @@ using Seamless.Execution;
 namespace Seamless.Database.Gateway.Sql;
 
 public sealed partial class SqlExecutionEngine{
+    private readonly CompiledSqlProjection.CodeCache authorizedExecCode=new();
     private const int MaximumProcedureStatements=64;
     private readonly DatabaseRegistry registry;
     private readonly SqlQueryEngine queries;
@@ -475,7 +476,8 @@ public sealed partial class SqlExecutionEngine{
         throw new SqlQueryException($"SQL statement '{statement?.GetType().Name??"unknown"}' is not supported.",40515);
     }
 
-    private QueryResult ExecuteMutation(TSqlStatement statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null){
+    private QueryResult ExecuteMutation(TSqlStatement statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null,
+        Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default){
             using var statementClock=session.BeginStatement();
             session.ConstraintStatementDepth++;try{
             if(demandMutation is not null&&statement is StatementWithCtesAndXmlNamespaces{WithCtesAndXmlNamespaces:not null}){throw new SqlQueryException("A CTE mutation is unavailable through the protected SQL endpoint.",40515);}
@@ -498,12 +500,30 @@ public sealed partial class SqlExecutionEngine{
                 if(demandMutation is not null){
                     demand=table=>demandMutation(current.Name,current.Adapter,table,kind);
                 }
+                using var insertSource=statement is InsertStatement{InsertSpecification.InsertSource:SelectInsertSource}
+                    ?new ExecutionScope(this.QueryOptions(session)):null;
                 var command=ScriptDomParser.Parse(sql,current.Adapter,values,current.Name,
-                    (expression,table,allowColumn)=>this.CompileDmlScalar(expression,sql,current,table,allowColumn,session,parameters,values,()=>executing=true,protectedQueries),
-                    (condition,table)=>this.CompileDmlPredicate(condition,sql,current,table,session,parameters,values,()=>executing=true,protectedQueries),demand,this.registry.SchemaResolution);executing=true;
+                    (expression,table,allowColumn)=>this.CompileDmlScalar(expression,sql,current,table,allowColumn,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
+                    (condition,table)=>this.CompileDmlPredicate(condition,sql,current,table,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
+                    demand,this.registry.SchemaResolution,insertSource is null?null:ReadInsertSource);executing=true;
+                IEnumerable<object?[]> ReadInsertSource(QueryExpression query,int targetColumns){
+                    var sourceSql=sql.Substring(query.StartOffset,query.FragmentLength);
+                    var plan=prepareInsertSource?.Invoke()??(protectedQueries??this.queries).Prepare(sourceSql,session.DatabaseName,parameters);
+                    if(plan.Columns.Count!=targetColumns){throw new SqlQueryException("INSERT column and value counts differ.",213);}
+                    executing=true;
+                    var result=plan.Execute(prepareInsertSource is null?values:insertSourceValues,this.QueryOptions(session));
+                    var storage=insertSource!;
+                    storage.Codecs.Register<object?[]>(new SqlRowCodec());
+                    var buffered=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<object?[]>(storage);
+                    try{storage.Own(buffered);}
+                    catch{buffered.Dispose();throw;}
+                    foreach(var row in this.registry.EnumerateSql(session,result.Rows)){buffered.Append(row);}
+                    buffered.Seal();
+                    return buffered;
+                }
                 var count=0;IReadOnlyDictionary<string,Func<object,object?>>? pointUpdates=null;if(statement is UpdateStatement){pointUpdates=command.UpdateValues;}
                 if(current.Adapter is InProcessDatabaseAdapter point&&this.registry.GatewayTransactions?.IsVersioned==true&&TryIntegerPoint(statement,values,out var keyColumn,out var key)&&point.TryExecutePointMutation(command.TableName,keyColumn,key,pointUpdates,command.Predicate,session,out var changed)){count=changed;}
-                else if(statement is InsertStatement){foreach(var row in command.InsertRows){count=checked(count+current.Adapter.ExecuteInsert(command.TableName,row,session));}}
+                else if(statement is InsertStatement){foreach(var row in command.SelectedInsertRows??command.InsertRows){count=checked(count+current.Adapter.ExecuteInsert(command.TableName,row,session));}}
                 else if(statement is UpdateStatement){count=current.Adapter.ExecuteUpdateExpressions(command.TableName,command.UpdateValues,command.Predicate,session);}
                 else{count=current.Adapter.ExecuteDelete(command.TableName,command.Predicate,session);}
                 if(session.ConstraintStatementDepth==1&&session.Transaction?.Manager is{TypedDdlEnabled:true} constraints){constraints.ValidateConstraints(session,current.Name);}

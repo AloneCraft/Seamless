@@ -1,3 +1,4 @@
+using Seamless.Database.Gateway.Sql;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Query;
@@ -268,6 +269,100 @@ public sealed class RuntimeSqlCatalogTests{
         transaction.Rollback();
         transaction.Dispose();
         Assert.DoesNotContain(db.DefinitionSchema.Columns,column=>column.TableName=="t");
+    }
+
+    [Theory,Trait("Category","Integration")]
+    [InlineData(SqlDialect.MySql,"?","?","?","?","?1","?2","?3","?4")]
+    [InlineData(SqlDialect.PostgreSql,"$1","$2","$3","$4","$1","$2","$3","$4")]
+    public void NativeExecMutatesInOrderAndReportsTheUnsupportedStatement(SqlDialect dialect,string insert,string update,
+        string copy,string delete,string first,string second,string third,string fourth){
+        using var database=new RuntimeSqlCatalogFixture(Options());
+        using(var transaction=database.RuntimeSql.BeginTransaction()){
+            database.RuntimeSql.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true),new("Points","int",false)]);
+            transaction.Commit();
+        }
+        var registry=new DatabaseRegistry();
+        registry.Register("scores",new InProcessDatabaseAdapter(database));
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"scores");
+        var parameters=new SqlParameter[]{new(first,SqlType.Int),new(second,SqlType.Int),new(third,SqlType.Int),new(fourth,SqlType.Int)};
+        var values=new Dictionary<string,object?>{{first,7},{second,7},{third,7},{fourth,8}};
+        var unsupported="INSERT IGNORE INTO dbo.Scores VALUES (99,0)";
+        if(dialect==SqlDialect.PostgreSql){unsupported="INSERT INTO dbo.Scores VALUES (99,0) RETURNING Id";}
+        using(var results=engine.Exec(
+            $"INSERT INTO dbo.Scores (Id,Points) VALUES ({insert},40),(8,90); "+
+            $"UPDATE dbo.Scores SET Points=Points+2 WHERE Id={update}; "+
+            $"INSERT INTO dbo.Scores (Id,Points) SELECT Id+10,Points FROM dbo.Scores WHERE Id={copy}; "+
+            $"DELETE FROM dbo.Scores WHERE Id={delete}; SELECT Id,Points FROM dbo.Scores ORDER BY Id; "+
+            $"{unsupported}; DELETE FROM dbo.Scores;",session,parameters,values,dialect).GetEnumerator()){
+            Assert.True(results.MoveNext());
+            Assert.Equal(SqlCommandKind.Insert,results.Current.StatementKind);
+            Assert.Equal(2,results.Current.RowsAffected);
+            Assert.True(results.MoveNext());
+            Assert.Equal(1,results.Current.RowsAffected);
+            Assert.True(results.MoveNext());
+            Assert.Equal(1,results.Current.RowsAffected);
+            Assert.True(results.MoveNext());
+            Assert.Equal(SqlCommandKind.Delete,results.Current.StatementKind);
+            Assert.Equal(1,results.Current.RowsAffected);
+            Assert.True(results.MoveNext());
+            Assert.Equal(new object?[]{7,42,17,42},results.Current.Rows.SelectMany(row=>row));
+            var error=Assert.Throws<SqlQueryException>(()=>results.MoveNext());
+            Assert.Contains("statement 6 (Insert)",error.Message);
+            Assert.Contains("Unsupported",error.Message);
+        }
+        var adapter=registry.Resolve("scores").Adapter;
+        session.Run(()=>{adapter.BeginTransaction(session);return 0;});
+        try{
+            using var results=engine.Exec(
+                "INSERT INTO dbo.Scores VALUES (25,5); INSERT INTO dbo.Scores VALUES (26,6),(7,0); DELETE FROM dbo.Scores;",
+                session,dialect:dialect).GetEnumerator();
+            Assert.True(results.MoveNext());
+            Assert.Equal(1,results.Current.RowsAffected);
+            var error=Assert.Throws<SqlQueryException>(()=>results.MoveNext());
+            Assert.Contains("statement 2 (Insert)",error.Message);
+            Assert.Contains("Duplicate primary key",error.Message);
+            var pending=Assert.Single(engine.Exec("SELECT Id FROM dbo.Scores ORDER BY Id;",session,dialect:dialect));
+            Assert.Equal(new object?[]{7,17,25},pending.Rows.Select(row=>row[0]));
+        }finally{
+            if(session.IsInTransaction){session.Run(()=>{adapter.RollbackTransaction(session);return 0;});}
+        }
+        var final=Assert.Single(engine.Exec("SELECT Id,Points FROM dbo.Scores ORDER BY Id;",session,dialect:dialect));
+        Assert.Equal(new object?[]{7,42,17,42},final.Rows.SelectMany(row=>row));
+    }
+
+    [Fact,Trait("Category","Integration")]
+    public void NativeExecUsesOneDatabaseAndStopsAfterTheFailedStatement(){
+        using var database=new RuntimeSqlCatalogFixture(Options());
+        using(var transaction=database.RuntimeSql.BeginTransaction()){
+            database.RuntimeSql.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true),new("Points","int",false)]);
+            transaction.Commit();
+        }
+        using var other=new RuntimeSqlCatalogFixture(Options());
+        var registry=new DatabaseRegistry();
+        registry.Register("scores",new InProcessDatabaseAdapter(database));
+        registry.Register("other",new InProcessDatabaseAdapter(other));
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"scores");
+        var parameters=new SqlParameter[]{new("@id",SqlType.Int,false)};
+        var values=new Dictionary<string,object?>{{"@id",7}};
+        using(var results=engine.Exec(
+            "INSERT INTO dbo.Scores (Id,Points) VALUES (@id,120); "+
+            "UPDATE dbo.Scores SET Points=Points+1 WHERE Id=@id; "+
+            "SELECT Points FROM dbo.Scores WHERE Id=@id; "+
+            "SELECT * FROM other.dbo.Scores; DELETE FROM dbo.Scores;",session,parameters,values).GetEnumerator()){
+            Assert.True(results.MoveNext());
+            Assert.Equal(1,results.Current.RowsAffected);
+            Assert.True(results.MoveNext());
+            Assert.Equal(1,results.Current.RowsAffected);
+            Assert.True(results.MoveNext());
+            Assert.Equal(121,Assert.Single(results.Current.Rows)[0]);
+            var error=Assert.Throws<SqlQueryException>(()=>results.MoveNext());
+            Assert.Contains("statement 4 (SelectStatement)",error.Message);
+            Assert.Contains("other",error.Message);
+        }
+        var final=Assert.Single(engine.Exec("SELECT Points FROM dbo.Scores WHERE Id=@id;",session,parameters,values));
+        Assert.Equal(121,Assert.Single(final.Rows)[0]);
     }
 
     private static DatabaseContainerOptions Options(){var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}var path=Path.Combine(root,"runtime-sql-api-"+Guid.NewGuid().ToString("N"));return DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};}

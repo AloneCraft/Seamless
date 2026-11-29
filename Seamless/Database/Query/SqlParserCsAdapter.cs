@@ -12,6 +12,71 @@ namespace Seamless.Database.Query;
 
 /// <summary>SqlParserCS 0.6.5だけを受け持つ境界。外部ASTはここで所有構文へ写す。</summary>
 internal sealed class SqlParserCsAdapter:ISqlSyntaxParser{
+    internal static IEnumerable<(string Kind,int Line,Func<SqlStatementSyntax> Map)> ReadExecStatements(string sql,SqlDialect dialect){
+        Dialect parserDialect=dialect switch{
+            SqlDialect.MySql=>new MySqlDialect(),SqlDialect.PostgreSql=>new PostgreSqlDialect(),
+            _=>throw new SqlQueryException("Unsupported Exec parser dialect: "+dialect,40515)
+        };
+        Parser parser;
+        TokenizeException? lexicalError=null;
+        try{parser=new Parser().TryWithSql(sql.AsSpan(),parserDialect);}
+        catch(TokenizeException error){
+            lexicalError=error;
+            var length=ConfirmedTokenPrefix(sql,parserDialect,error);
+            if(length==0){throw TokenError(error,1);}
+            parser=new Parser().TryWithSql(sql.AsSpan(0,length),parserDialect);
+        }
+        var mapper=new Mapper(dialect);
+        var ordinal=0;
+        while(true){
+            while(parser.ConsumeToken<SqlParser.Tokens.SemiColon>()){}
+            var first=parser.PeekToken();
+            if(first is SqlParser.Tokens.EOF){
+                if(lexicalError is not null){throw TokenError(lexicalError,ordinal+1);}
+                yield break;
+            }
+            ordinal++;
+            var kind=first is SqlParser.Tokens.Word word?word.Value.ToUpperInvariant():"parse";
+            var line=checked((int)first.Location.Line);
+            Statement statement;
+            try{
+                statement=parser.ParseStatement();
+                if(parser.PeekToken() is not(SqlParser.Tokens.SemiColon or SqlParser.Tokens.EOF)){
+                    parser.ExpectToken<SqlParser.Tokens.SemiColon>();
+                }
+            }catch(ParserException error){
+                throw new SqlQueryException($"Exec {dialect} statement {ordinal} ({kind}): {error.Message}",102,
+                    Math.Max(line,checked((int)error.Line)));
+            }
+            yield return (statement.GetType().Name,line,()=>mapper.ExecStatement(statement));
+        }
+
+        SqlQueryException TokenError(TokenizeException error,int statementNumber)=>
+            new($"Exec {dialect} statement {statementNumber} (tokenize): {error.Message}",102,checked((int)error.Line));
+    }
+
+    private static int ConfirmedTokenPrefix(string sql,Dialect dialect,TokenizeException error){
+        var end=Offset(error.Line,error.Column);
+        if(end<=0){return 0;}
+        try{
+            var tokenizer=new Tokenizer(true);
+            var tokens=tokenizer.Tokenize(sql.AsSpan(0,end),dialect);
+            var delimiter=tokens.OfType<SqlParser.Tokens.SemiColon>().LastOrDefault();
+            return delimiter is null?0:Offset(delimiter.Location.Line,delimiter.Location.Column)+1;
+        }catch(TokenizeException){return 0;}
+
+        int Offset(long line,long column){
+            if(line<=0||column<=0){return 0;}
+            var start=0;
+            for(var current=1L;current<line;current++){
+                var newline=sql.IndexOf('\n',start);
+                if(newline<0){return 0;}
+                start=newline+1;
+            }
+            return checked((int)Math.Min(sql.Length,start+column-1));
+        }
+    }
+
     public SqlDocumentSyntax Parse(string sql,SqlDialect dialect){
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         Dialect parserDialect=dialect switch{SqlDialect.SqlServer=>new MsSqlDialect(),SqlDialect.MySql=>new MySqlDialect(),SqlDialect.PostgreSql=>new PostgreSqlDialect(),_=>throw new SqlQueryException("Unsupported SQL dialect.",40515)};
@@ -47,6 +112,54 @@ internal sealed class SqlParserCsAdapter:ISqlSyntaxParser{
 
     private sealed class Mapper(SqlDialect dialect){
         private int anonymousParameter;
+        internal SqlStatementSyntax ExecStatement(Statement statement){
+            switch(statement){
+                case Statement.Select select:return this.Statement(select);
+                case Statement.Insert insert:{
+                    Guard(insert,"InsertOperation");
+                    var operation=insert.InsertOperation;
+                    Guard(operation,"Name","Into","Columns","Source");
+                    var name=this.Name(operation.Name);
+                    var columns=operation.Columns?.Select(this.Identifier).ToArray()??[];
+                    var source=operation.Source??throw Unsupported(operation);
+                    Guard(source,"Query");
+                    if(source.Query.Body is SetExpression.ValuesExpression values){
+                        Guard(source.Query,"Body");
+                        Guard(values,"Values");
+                        Guard(values.Values,"Rows");
+                        var rows=values.Values.Rows.Select(row=>(IReadOnlyList<SqlExpressionSyntax>)row.Select(this.Expression).ToArray()).ToArray();
+                        return new SqlInsertSyntax(name,columns,rows,null);
+                    }
+                    return new SqlInsertSyntax(name,columns,[],this.Query(source.Query));
+                }
+                case Statement.Update update:{
+                    Guard(update,"Table","Assignments","Selection");
+                    var target=this.MutationTarget(update.Table);
+                    var assignments=update.Assignments.Select(assignment=>{
+                        Guard(assignment,"Target","Value");
+                        if(assignment.Target is not AssignmentTarget.ColumnName column){throw Unsupported(assignment.Target);}
+                        Guard(column,"Name");
+                        return (this.Name(column.Name),this.Expression(assignment.Value));
+                    }).ToArray();
+                    return new SqlUpdateSyntax(target,assignments,this.Optional(update.Selection));
+                }
+                case Statement.Delete delete:{
+                    Guard(delete,"DeleteOperation");
+                    var operation=delete.DeleteOperation;
+                    Guard(operation,"From","Selection");
+                    if(operation.From is not FromTable.WithFromKeyword from||from.From is not{Count:1}){throw Unsupported(operation);}
+                    Guard(from,"From");
+                    return new SqlDeleteSyntax(this.MutationTarget(from.From[0]),this.Optional(operation.Selection));
+                }
+                default:throw Unsupported(statement);
+            }
+        }
+        private SqlNameSyntax MutationTarget(TableWithJoins source){
+            Guard(source,"Relation");
+            if(source.Relation is not TableFactor.Table table){throw Unsupported(source);}
+            Guard(table,"Name");
+            return this.Name(table.Name);
+        }
         internal SqlStatementSyntax Statement(Statement statement){
             Guard(statement,"Query");
             if(statement is not Statement.Select select){throw Unsupported(statement);}
@@ -217,7 +330,10 @@ internal sealed class SqlParserCsAdapter:ISqlSyntaxParser{
         }
         private SqlParameterSyntax Parameter(string value){
             if(dialect==SqlDialect.SqlServer&&Regex.IsMatch(value,@"^@[A-Za-z_][A-Za-z_0-9]*$",RegexOptions.CultureInvariant)){return new(value,SqlParameterStyle.Named);}
-            if(dialect==SqlDialect.MySql&&value=="?"){return new("?",SqlParameterStyle.QuestionMark,++this.anonymousParameter);}
+            if(dialect==SqlDialect.MySql&&value=="?"){
+                var position=++this.anonymousParameter;
+                return new("?"+position.ToString(CultureInfo.InvariantCulture),SqlParameterStyle.QuestionMark,position);
+            }
             if(dialect==SqlDialect.PostgreSql&&Regex.IsMatch(value,@"^\$[1-9][0-9]*$",RegexOptions.CultureInvariant)&&int.TryParse(value[1..],out var number)){return new(value,SqlParameterStyle.DollarNumber,number);}
             throw new SqlQueryException("Unsupported parameter marker for "+dialect+": "+value,40515);
         }

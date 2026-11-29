@@ -290,6 +290,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
 
 }
 public sealed record DatabaseRegistration(string Name,IDatabaseAdapter Adapter,bool IsReadOnly,string SchemaFingerprint,IReadOnlyList<DatabaseViewDefinition> Views,IReadOnlyList<DatabaseRoutineDefinition> Routines,string? DefaultCollation=null){
+    internal ImportedSqlOrigin? SqlOrigin{get;init;}
     private string originalFingerprint=SchemaFingerprint;
     public string SchemaFingerprint{get=>DatabaseRegistry.EffectiveSchemaFingerprint(this.Adapter,this.originalFingerprint);init=>this.originalFingerprint=value;}
 }

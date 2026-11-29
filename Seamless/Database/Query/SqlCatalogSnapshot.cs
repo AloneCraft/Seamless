@@ -20,6 +20,7 @@ internal sealed class SqlCatalogSnapshot:ISqlCatalog{
     public IDisposable? AcquireRead(IReadOnlyCollection<string> databases,CancellationToken cancellationToken=default)=>this.source.AcquireRead(this.dependencies.Keys,cancellationToken);
     public SqlTable?FindTable(SqlObjectName name){this.Capture(name.Database);return this.source.FindTable(name);}
     public SqlRoutine?FindRoutine(SqlObjectName name){this.Capture(name.Database);return this.source.FindRoutine(name);}
+    SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){this.Capture(name.Database);return this.source.FindTableRoutine(name);}
     public IDisposable? EnterDefinition(SqlObjectName name,SqlDefinitionKind kind)=>this.source.EnterDefinition(name,kind);
     public string?GetDatabaseCollation(string database){this.Capture(database);return this.source.GetDatabaseCollation(database);}
     private void Capture(string database){if(!this.dependencies.ContainsKey(database)){this.dependencies.Add(database,this.source.GetGeneration(database));}}

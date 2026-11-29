@@ -3,7 +3,7 @@ using System.Globalization;
 namespace Seamless.Database.Query;
 
 internal sealed partial class QueryBinder{
-    internal BoundQuery BindBasic(SqlSelectSyntax query){
+    internal BoundQuery BindBasic(SqlSelectSyntax query,SqlDialect dialect=SqlDialect.SqlServer,bool compileProjection=false){
         var source=new BoundSource([],(_,_)=>OneRow());if(query.From is not null){source=this.BindBasicSource(query.From);}
         var aggregates=new List<AggregateBinding>();
         Func<EvalFrame,bool?>?predicate=null;if(query.Where is not null){predicate=this.BindBasicBoolean(query.Where,source.Columns,null);}
@@ -13,7 +13,7 @@ internal sealed partial class QueryBinder{
             if(item.IsStar){
                 var qualifier=item.StarQualifier?.Parts.LastOrDefault()?.Value;var matches=0;
                 foreach(var pair in source.Columns.Select((column,index)=>(column,index))){
-                    if(qualifier is not null&&!Equal(qualifier,pair.column.Qualifier)){continue;}
+                    if(pair.column.Column.IsSqlUnsupported||qualifier is not null&&!Equal(qualifier,pair.column.Qualifier)){continue;}
                     var position=pair.index;var column=pair.column.Column;values.Add(new(this.GetColumnType(column),column.IsNullable,frame=>frame.Row[position],column));columns.Add(column with{Ordinal=columns.Count});matches++;
                 }
                 if(matches==0){throw new SqlQueryException("Star qualifier does not resolve.",4104);}
@@ -22,16 +22,18 @@ internal sealed partial class QueryBinder{
             }
         }
         Func<EvalFrame,bool?>?having=null;if(query.Having is not null){having=this.BindBasicBoolean(query.Having,source.Columns,aggregates);}
-        var order=new List<(BoundScalar Value,bool Descending)>();
+        var order=new List<(BoundScalar Value,bool Descending,bool? NullsFirst)>();
         foreach(var item in query.OrderBy){
-            if(item.NullsFirst is not null){throw new SqlQueryException("NULLS FIRST/LAST is outside basic SQL Server syntax.",40515);}
+            if(item.NullsFirst is not null&&dialect!=SqlDialect.PostgreSql){throw new SqlQueryException("NULLS FIRST/LAST is outside "+dialect+" syntax.",40515);}
             BoundScalar value;var projectedOrder=false;
             if(item.Expression is SqlLiteralSyntax{Kind:SqlLiteralKind.Integer}ordinal){
                 if(!int.TryParse(ordinal.Text,NumberStyles.None,CultureInfo.InvariantCulture,out var position)||position<1||position>values.Count){throw new SqlQueryException("ORDER BY position outside select list.",108);}value=values[position-1];projectedOrder=true;
             }else if(item.Expression is SqlColumnSyntax{Name.Parts.Count:1}reference&&columns.FindIndex(column=>Equal(column.Name,reference.Name.Parts[0].Value)) is var index&&index>=0){value=values[index];projectedOrder=true;}
             else{value=this.BindBasicScalar(item.Expression,source.Columns,aggregates);}
             if(query.Distinct&&!projectedOrder&&!query.Projection.Any(projection=>!projection.IsStar&&BasicSame(projection.Expression!,item.Expression))&&(value.Origin is null||!values.Any(projection=>projection.Origin==value.Origin))){throw new SqlQueryException("ORDER BY expressions must appear in the select list when DISTINCT is specified.",145);}
-            order.Add((value,item.Descending));
+            bool? nullsFirst=item.NullsFirst;
+            if(dialect==SqlDialect.PostgreSql&&nullsFirst is null){nullsFirst=item.Descending;}
+            order.Add((value,item.Descending,nullsFirst));
         }
         BoundScalar?top=null;if(query.Limit is not null){top=this.BindBasicScalar(query.Limit,[],null);}
         var grouped=groups.Length>0||aggregates.Count>0||having is not null;
@@ -45,13 +47,24 @@ internal sealed partial class QueryBinder{
                 ValidateBasicGrouping(item.Expression,query.GroupBy);
             }
         }
-        return new(columns,(execution,_)=>Rows(execution));
+        CompiledSqlProjection? compiled=null;
+        if(compileProjection&&!grouped){compiled=CompiledSqlProjection.ForBound(predicate is not null,values,order.Select(item=>item.Value).ToArray());}
+        var compiledGroup=compileProjection&&grouped?CompiledSqlGrouping.For(observe:null):null;
+        var valueReaders=values.Select(value=>value.Value).ToArray();
+        var orderReaders=order.Select(item=>item.Value.Value).ToArray();
+        var comparer=new SqlRowComparer(order.Select(item=>item.Descending).ToArray(),order.Select(item=>item.Value.Type).ToArray(),order.Select(item=>item.NullsFirst).ToArray());
+        return new(columns,(execution,_)=>Rows(execution)){GeneratedCSharp=compiledGroup is null?compiled?.Source:CompiledSqlGrouping.Source};
         IEnumerable<object?[]>Rows(QueryExecution execution){
             var rows=source.Rows(execution,null);
-            if(predicate is not null){rows=rows.Where(row=>predicate(new(row,null,execution))==true);}
-            IEnumerable<(object?[] Values,object?[] Keys)>projected;if(grouped){projected=GroupRows(rows,execution);}else{projected=Project(rows,execution);}
+            IEnumerable<(object?[] Values,object?[] Keys)>projected;
+            if(compiled is not null){
+                projected=compiled.Execute(rows.Select(row=>new EvalFrame(row,null,execution)),predicate,valueReaders,orderReaders);
+            }else{
+                if(predicate is not null){rows=rows.Where(row=>predicate(new(row,null,execution))==true);}
+                if(grouped){projected=GroupRows(rows,execution);}else{projected=Project(rows,execution);}
+            }
             if(query.Distinct){projected=DistinctRows(projected,execution,columns.Select(column=>column.Type).ToArray());}
-            if(order.Count>0){projected=SqlBoundedOperators.Sort(execution,projected,item=>item.Keys,new SqlRowComparer(order.Select(item=>item.Descending).ToArray(),order.Select(item=>item.Value.Type).ToArray()));}
+            if(order.Count>0){projected=SqlBoundedOperators.Sort(execution,projected,item=>item.Keys,comparer);}
             long remaining=long.MaxValue;
             if(top is not null){
                 var limit=top.Value(new([],null,execution));if(limit is null){throw new SqlQueryException("TOP cannot be NULL.",1014);}
@@ -63,28 +76,44 @@ internal sealed partial class QueryBinder{
             foreach(var row in rows){var frame=new EvalFrame(row,null,execution);yield return(values.Select(value=>value.Value(frame)).ToArray(),order.Select(item=>item.Value.Value(frame)).ToArray());}
         }
         IEnumerable<(object?[],object?[])>GroupRows(IEnumerable<object?[]>rows,QueryExecution execution){
-            var ordered=rows;
-            if(groups.Length>0){ordered=SqlBoundedOperators.Sort(execution,rows,row=>groups.Select(group=>group.Value(new(row,null,execution))).ToArray(),new SqlRowComparer(types:groups.Select(group=>group.Type).ToArray()));}
+            var groupComparer=new SqlRowComparer(types:groups.Select(group=>group.Type).ToArray());
+            var ordered=groups.Length==0?rows:SqlBoundedOperators.Sort(execution,rows,row=>Key(new(row,null,execution)),groupComparer);
+            if(compiledGroup is not null){
+                var frames=ordered.Select(row=>new EvalFrame(row,null,execution));
+                var empty=new EvalFrame(new object?[source.Columns.Count],null,execution);
+                foreach(var result in compiledGroup(frames,groups.Length==0?null:Key,groupComparer.Compare,Begin,empty,
+                    static(state,frame)=>state.Add(frame),FinishFrame,ProjectFrame)){
+                    yield return result;
+                }
+                yield break;
+            }
             object?[]?key=null;object?[]?first=null;AggregateState[]?states=null;
             try{
                 foreach(var row in ordered){
-                    var frame=new EvalFrame(row,null,execution);var next=groups.Select(group=>group.Value(frame)).ToArray();
-                    if(states is not null&&new SqlRowComparer(types:groups.Select(group=>group.Type).ToArray()).Compare(key,next)!=0){var result=Finish();if(result is{}completed){yield return completed;}}
+                    var frame=new EvalFrame(row,null,execution);var next=Key(frame);
+                    if(states is not null&&groupComparer.Compare(key,next)!=0){var result=Finish();if(result is{}completed){yield return completed;}}
                     if(states is null){key=next;BeginGroup(row);}
                     foreach(var state in states!){state.Add(frame);}
                 }
                 if(states is null&&groups.Length==0){BeginGroup(new object?[source.Columns.Count]);}
                 if(states is not null){var result=Finish();if(result is{}completed){yield return completed;}}
             }finally{if(states is not null){DisposeBasicAggregates(states);states=null;}}
+            object?[] Key(EvalFrame frame)=>groups.Select(group=>group.Value(frame)).ToArray();
+            AggregateState[] Begin()=>aggregates.Select(aggregate=>new AggregateState(aggregate,execution.Scope,execution.Options)).ToArray();
+            EvalFrame FinishFrame(EvalFrame frame,AggregateState[] current)=>
+                new(frame.Row,null,execution,current.Select(state=>state.Finish()).ToArray());
+            (object?[],object?[])? ProjectFrame(EvalFrame frame){
+                if(having is not null&&having(frame)!=true){return null;}
+                return(values.Select(value=>value.Value(frame)).ToArray(),order.Select(item=>item.Value.Value(frame)).ToArray());
+            }
             void BeginGroup(object?[]row){
-                first=row;states=new AggregateState[aggregates.Count];
-                for(var index=0;index<states.Length;index++){states[index]=new AggregateState(aggregates[index],execution.Scope,execution.Options);}
+                first=row;
+                states=Begin();
             }
             (object?[],object?[])?Finish(){
                 var current=states!;states=null;
                 try{
-                    var frame=new EvalFrame(first!,null,execution,current.Select(state=>state.Finish()).ToArray());
-                    if(having is not null&&having(frame)!=true){return null;}return(values.Select(value=>value.Value(frame)).ToArray(),order.Select(item=>item.Value.Value(frame)).ToArray());
+                    return ProjectFrame(FinishFrame(new(first!,null,execution),current));
                 }finally{DisposeBasicAggregates(current);}
             }
         }
@@ -96,6 +125,10 @@ internal sealed partial class QueryBinder{
                 var schema="";var databaseName=this.database;if(parts.Count>=2){schema=parts[^2].Value;}if(parts.Count==3){databaseName=parts[0].Value;}
                 var name=new SqlObjectName(databaseName,schema,parts[^1].Value);var definition=this.catalog.SchemaResolution.Find(name,parts.Count>=2&&schema.Length>0,this.catalog.FindTable,out name)??throw new SqlQueryException("Invalid object name '"+name+"'.",208);
                 name=definition.Name;var qualifier=table.Alias?.Value??name.Name;
+                if(definition.NativeViewRows is{} nativeView){
+                    return new(definition.Columns.Select(column=>new BindingColumn(column with{Source=name},qualifier)).ToArray(),
+                        (execution,_)=>nativeView(execution.Scope));
+                }
                 if(definition.ViewDefinition is{}view){
                     if(this.viewStack.Count>=32||!this.viewStack.Add(name)){throw new SqlQueryException("Recursive or excessively deep view dependency: "+name,4429);}
                     try{
@@ -182,7 +215,8 @@ internal sealed partial class QueryBinder{
             case SqlUnarySyntax{Operator:SqlSyntaxUnaryOperator.Positive}positive:return this.BindBasicScalar(positive.Value,columns,aggregates);
             case SqlUnarySyntax{Operator:SqlSyntaxUnaryOperator.Negative}negative:{var value=this.BindBasicScalar(negative.Value,columns,aggregates);return new(value.Type,value.Nullable,frame=>SqlValues.Unary(value.Value(frame),SqlUnaryOperator.Negative)){IsComputedFloatingPoint=IsFloating(value.Type)};}
             case SqlBinarySyntax binary when binary.Operator is SqlSyntaxBinaryOperator.Add or SqlSyntaxBinaryOperator.Subtract or SqlSyntaxBinaryOperator.Multiply or SqlSyntaxBinaryOperator.Divide or SqlSyntaxBinaryOperator.Modulo:{
-                var operation=BasicArithmetic(binary.Operator);var left=this.BindBasicScalar(binary.Left,columns,aggregates);var right=this.BindBasicScalar(binary.Right,columns,aggregates);var type=SqlValues.Promote(left.Type,right.Type,operation);return new(type,left.Nullable||right.Nullable,frame=>SqlValues.Binary(left.Value(frame),right.Value(frame),operation,type)){IsComputedFloatingPoint=IsFloating(type)};
+                var operation=BasicArithmetic(binary.Operator);var left=this.BindBasicScalar(binary.Left,columns,aggregates);var right=this.BindBasicScalar(binary.Right,columns,aggregates);var type=SqlValues.Promote(left.Type,right.Type,operation);
+                return BindSqlBinary(left,right,operation,type,left.Nullable||right.Nullable);
             }
             case SqlCaseSyntax conditional:{
                 BoundScalar?input=null;if(conditional.Operand is not null){input=this.BindBasicScalar(conditional.Operand,columns,aggregates);}

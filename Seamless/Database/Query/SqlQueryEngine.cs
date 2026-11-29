@@ -1,5 +1,7 @@
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Execution;
+using System.Security.Cryptography;
+using System.Text;
 namespace Seamless.Database.Query;
 /// <summary>カタログ世代と引数型で分離した有界計画キャッシュ。</summary>
 public sealed partial class SqlQueryEngine{
@@ -10,21 +12,43 @@ public sealed partial class SqlQueryEngine{
     private readonly Queue<CacheKey>cacheOrder=new();
     private sealed record CacheKey(long Generation,string Database,string Sql,string Parameters,string Mode="ScriptDom");
     public SqlQueryEngine(ISqlCatalog catalog,int cacheCapacity=128){ArgumentNullException.ThrowIfNull(catalog);ArgumentOutOfRangeException.ThrowIfNegative(cacheCapacity);this.catalog=catalog;this.cacheCapacity=cacheCapacity;}
-    public SqlQueryPlan Prepare(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null){
+    public SqlQueryPlan Prepare(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null)
+        =>this.Prepare(sql,database,parameters,compileProjection:false);
+    internal SqlQueryPlan PrepareRuntimeCSharp(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null,Action<string,string?>? observe=null)
+        =>this.Prepare(sql,database,parameters,compileProjection:true,observe);
+    internal SqlQueryPlan PrepareExecCSharp(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null)
+        =>this.Prepare(sql,database,parameters,compileProjection:true,specializeProjection:true);
+    internal SqlQueryPlan PrepareAuthorizedExecCSharp(string sql,string database,IReadOnlyList<SqlParameter>? parameters,
+        CompiledSqlProjection.CodeCache codeCache,Action<string,string?>? observe=null)
+        =>this.Prepare(sql,database,parameters,compileProjection:true,observe,specializeProjection:true,codeCache:codeCache);
+    private SqlQueryPlan Prepare(string sql,string database,IReadOnlyList<SqlParameter>? parameters,bool compileProjection,Action<string,string?>? observe=null,
+        bool specializeProjection=false,CompiledSqlProjection.CodeCache? codeCache=null){
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);ArgumentException.ThrowIfNullOrWhiteSpace(database);
         parameters??=[];
         parameters=parameters.Select(parameter=>{var type=parameter.Type;if(type.ClrType==typeof(string)&&type.Name!="xml"){type=type with{Collation=type.Collation??this.catalog.GetDatabaseCollation(database),Coercibility=parameter.IsColumnValue?SqlCollationCoercibility.Implicit:SqlCollationCoercibility.CoercibleDefault};}return parameter with{Type=type};}).ToArray();
         if(sql.Length>1048576||parameters.Count>2100){throw new SqlQueryException("SQL text or parameter count exceeds the query limits.",103);}
-        var key=new CacheKey(this.catalog.Generation,database,sql,string.Join(";",parameters.Select(x=>x.Name+":"+x.Type+":"+x.IsNullable+":"+x.IsColumnValue)));
+        var key=new CacheKey(this.catalog.Generation,database,sql,string.Join(";",parameters.Select(x=>x.Name+":"+x.Type+":"+x.IsNullable+":"+x.IsColumnValue)),
+            specializeProjection?"ExecCSharpProjection":compileProjection?"CSharpProjection":"ScriptDom");
         if(parameters.Any(x=>!x.Name.StartsWith("@",StringComparison.Ordinal))||parameters.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=parameters.Count){throw new SqlQueryException("Invalid or duplicate SQL parameter name.",137);}
         if(this.catalog.CanCachePlans){
             SqlQueryPlan?cached;lock(this.gate){this.cache.TryGetValue(key,out cached);}
             if(cached is not null){if(cached.IsCurrent){return cached;}lock(this.gate){this.cache.Clear();this.cacheOrder.Clear();}}
         }
         var snapshot=new SqlCatalogSnapshot(this.catalog,database,key.Generation);
+        observe?.Invoke("Parse",null);
         var statement=Parse(sql);
-        var binder=new QueryBinder(snapshot,database,parameters);
-        var bound=binder.BindStatement(statement);
+        observe?.Invoke("Translate",null);
+        Func<string,CompiledSqlProjection.ProjectBoundRows>? compileCode=null;
+        if(codeCache is not null){
+            var codeKey=new CompiledSqlProjection.CodeKey(database,this.catalog.GetGeneration(database),
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql))),key.Parameters);
+            compileCode=source=>{
+                observe?.Invoke("Compile",source);
+                return codeCache.GetOrCompile(codeKey,source);
+            };
+        }
+        var binder=new QueryBinder(snapshot,database,parameters,specializeProjection:specializeProjection,compileProjectionCode:compileCode);
+        var bound=binder.BindStatement(statement,compileProjection,observe);
         if(snapshot.Generation!=key.Generation){throw new SqlQueryException("Catalog generation changed while preparing the SQL statement.",3961);}
         var plan=new SqlQueryPlan(bound,parameters.ToArray(),snapshot,key.Generation);
         if(this.cacheCapacity>0&&this.catalog.CanCachePlans){lock(this.gate){if(!this.cache.ContainsKey(key)){while(this.cache.Count>=this.cacheCapacity){this.cache.Remove(this.cacheOrder.Dequeue());}this.cache.Add(key,plan);this.cacheOrder.Enqueue(key);}}}
@@ -45,6 +69,7 @@ public sealed class SqlQueryPlan{
     private readonly long generation;
     internal SqlQueryPlan(BoundQuery query,SqlParameter[]parameters,ISqlCatalog catalog,long generation){this.query=query;this.parameters=parameters;this.catalog=catalog;this.generation=generation;this.Columns=Array.AsReadOnly(query.Columns.ToArray());this.catalog.TrackPlan(this);}
     public IReadOnlyList<SqlColumn>Columns{get;}
+    internal string? GeneratedCSharp=>Volatile.Read(ref this.query)?.GeneratedCSharp;
     public SqlQueryResult Execute(IReadOnlyDictionary<string,object?>? parameters=null,ExecutionOptions? options=null){
         this.VerifyGeneration();
         var values=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
@@ -73,14 +98,24 @@ public sealed class SqlQueryPlan{
     public void ReleaseIfObsolete(){if(this.catalog.Generation!=this.generation){Interlocked.Exchange(ref this.query,null);}}
     private void VerifyGeneration(){if(!this.IsCurrent){throw new SqlQueryException("Catalog generation changed; prepare the SQL statement again.",3961);}}
 }
-internal sealed record BoundQuery(IReadOnlyList<SqlColumn>Columns,Func<QueryExecution,object?[]?,IEnumerable<object?[]>>Rows);
+internal sealed record BoundQuery(IReadOnlyList<SqlColumn>Columns,Func<QueryExecution,object?[]?,IEnumerable<object?[]>>Rows){
+    internal string? GeneratedCSharp{get;init;}
+    internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
+}
 internal sealed record QueryExecution(ExecutionScope Scope,IReadOnlyDictionary<string,object?>Parameters,ExecutionOptions?Options=null,int RoutineDepth=0,DateTime?InheritedTimestamp=null){internal DateTime Timestamp{get;}=InheritedTimestamp??Options?.StatementTimestamp??DateTime.Now;}
-internal sealed record BindingColumn(SqlColumn Column,string? Qualifier);
-internal sealed record BoundSource(IReadOnlyList<BindingColumn>Columns,Func<QueryExecution,object?[]?,IEnumerable<object?[]>>Rows);
+internal sealed record BindingColumn(SqlColumn Column,string? Qualifier){
+    internal Action? MarkRead{get;init;}
+}
+internal sealed record BoundSource(IReadOnlyList<BindingColumn>Columns,Func<QueryExecution,object?[]?,IEnumerable<object?[]>>Rows){
+    internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
+    internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
+}
 internal sealed record EvalFrame(object?[]Row,object?[]?Outer,QueryExecution Execution,object?[]?Aggregates=null);
 internal sealed record BoundScalar(SqlType Type,bool Nullable,Func<EvalFrame,object?>Value,SqlColumn? Origin=null){
     internal bool IsComputedFloatingPoint{get;init;}=Origin?.IsComputedFloatingPoint==true;
+    internal BoundArithmetic? Arithmetic{get;init;}
 }
+internal sealed record BoundArithmetic(BoundScalar Left,BoundScalar Right,Func<object?,object?,object?> Evaluate);
 internal sealed record AggregateBinding(string Name,BoundScalar? Value,bool Distinct,SqlType Type);
 
 
