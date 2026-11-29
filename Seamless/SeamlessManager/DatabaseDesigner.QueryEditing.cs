@@ -68,18 +68,7 @@ public static partial class DatabaseDesigner{
         var queryFile="Queries/"+path.Replace('.','/')+".cs";
         var resultFolder=query.Kind=="View"?"Views/":"Functions/";
         var rowFile=resultFolder+path.Replace('.','/')+".cs";
-        var row=query.Result as INamedTypeSymbol;
-        var viewNamespace=container.ContainingNamespace.ToDisplayString()+".Views"+
-            (query.Schema.Length==0?"":"."+query.Schema);
-        var ownRow=query.Kind!="ScalarFunction"&&row is not null&&row.Name==query.Member.Name
-            &&row.DeclaringSyntaxReferences is [var declaration]
-            &&(declaration.SyntaxTree.FilePath==rowFile
-                &&declaration.SyntaxTree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Count()==1
-                ||query.Kind=="View"&&declaration.SyntaxTree.FilePath==ManagedFilePath(definition)
-                &&row is{IsRecord:true,IsReadOnly:true,TypeKind:TypeKind.Struct,ContainingType:null}
-                &&row.ContainingNamespace.ToDisplayString()==viewNamespace
-                &&declaration.GetSyntax() is RecordDeclarationSyntax{ParameterList:not null});
-        var rowSymbol=ownRow?row:null;
+        var rowSymbol=OwnedQueryResultType(definition,query,container.ContainingNamespace.ToDisplayString());
         if(rowSymbol?.ContainingNamespace.GetTypeMembers(name).Length>0){
             throw new ManagementException("Conflict","結果の行型と同名のC#型があります。");
         }
@@ -108,15 +97,15 @@ public static partial class DatabaseDesigner{
             if(file.Path==queryFile&&root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>().Count()==1
                 &&root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>().Single().Members.Count==1){
                 fileName="Queries/"+nextPath.Replace('.','/')+".cs";
-            }else if(file.Path==rowFile&&ownRow){
+            }else if(file.Path==rowFile&&rowSymbol is not null){
                 fileName=resultFolder+nextPath.Replace('.','/')+".cs";
             }
             var text=updated.ToFullString();
-            if(ownRow&&query.Kind=="View"&&tree==query.Syntax.SyntaxTree){
+            if(rowSymbol is not null&&query.Kind=="View"&&tree==query.Syntax.SyntaxTree){
                 text=text.Replace("// return q.スキーマ名.テーブル名.Select(row => new @"+query.Member.Name+"(row.Id));",
                     "// return q.スキーマ名.テーブル名.Select(row => new @"+name+"(row.Id));",StringComparison.Ordinal)
                     .Replace("//        select new @"+query.Member.Name+"(a.Id);","//        select new @"+name+"(a.Id);",StringComparison.Ordinal);
-                var prefix="global::"+rowSymbol!.ContainingNamespace.ToDisplayString()+".@";
+                var prefix="global::"+rowSymbol.ContainingNamespace.ToDisplayString()+".@";
                 const string methodExample="// return q.スキーマ名.テーブル名.Select(row => new ";
                 const string queryExample="//        select new ";
                 text=text.Replace(methodExample+prefix+query.Member.Name+"(row.Id));",methodExample+prefix+name+"(row.Id));",StringComparison.Ordinal)
@@ -140,5 +129,28 @@ public static partial class DatabaseDesigner{
             var spans=expected.DeclaringSyntaxReferences;
             return actual.DeclaringSyntaxReferences.Any(reference=>spans.Any(item=>item.SyntaxTree==reference.SyntaxTree&&item.Span==reference.Span));
         }
+    }
+    // 改名で追従する行型は、選択した問い合わせが所有する宣言に限る。
+    internal static INamedTypeSymbol? OwnedQueryResultType(Definition definition,CSharpCompilation compilation,string path){
+        if(FindQueryMember(compilation,definition,path) is not{} query){return null;}
+        return OwnedQueryResultType(definition,query,Container(compilation,definition).ContainingNamespace.ToDisplayString());
+    }
+
+    private static INamedTypeSymbol? OwnedQueryResultType(Definition definition,QueryMember query,string rootNamespace){
+        if(query.Kind=="ScalarFunction"||query.Result is not INamedTypeSymbol row||row.Name!=query.Member.Name||
+            row.DeclaringSyntaxReferences is not [var declaration]){return null;}
+        var folder=query.Kind=="View"?"Views/":"Functions/";
+        var rowFile=folder+query.Path.Replace('.','/')+".cs";
+        if(declaration.SyntaxTree.FilePath==rowFile&&declaration.SyntaxTree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Count()==1){
+            return row;
+        }
+        var viewNamespace=rootNamespace+".Views"+(query.Schema.Length==0?"":"."+query.Schema);
+        // 追加ソースがあっても、Manager のビュー行型は主ファイルに残る。
+        var mainFile=ManagedFilePath(definition);
+        if(mainFile is null&&IsManagedDatabaseName(rootNamespace)&&definition.EntryType==rootNamespace+".Database"&&
+            definition.Source.Files is [var primary,..]&&primary.Path==rootNamespace+".cs"){mainFile=primary.Path;}
+        return query.Kind=="View"&&declaration.SyntaxTree.FilePath==mainFile&&
+            row is{IsRecord:true,IsReadOnly:true,TypeKind:TypeKind.Struct,ContainingType:null}&&row.ContainingNamespace.ToDisplayString()==viewNamespace&&
+            declaration.GetSyntax() is RecordDeclarationSyntax{ParameterList:not null}?row:null;
     }
 }

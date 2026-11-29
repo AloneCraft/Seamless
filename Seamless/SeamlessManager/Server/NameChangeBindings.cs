@@ -20,6 +20,8 @@ internal static class NameChangeBindings{
         var after=compile(candidate.Source);
         var oldNamespace=NamespaceOf(original.EntryType);
         var newNamespace=NamespaceOf(candidate.EntryType);
+        (string Old,string New)? renamedRow=renamed is{} paths&&DatabaseDesigner.OwnedQueryResultType(original,before,paths.Old) is{} oldRow&&
+            DatabaseDesigner.OwnedQueryResultType(candidate,after,paths.New) is{} newRow?(Identity(oldRow.OriginalDefinition),Identity(newRow.OriginalDefinition)):null;
         var changes=new List<Change>();
         foreach(var file in original.Source.Files){
             var path=file.Path;
@@ -46,10 +48,10 @@ internal static class NameChangeBindings{
                     matched=matches[0];
                 }
                 var next=Bound(newModel,matched);
-                if(Same(reference.Symbol,next,oldNamespace,newNamespace,before,after)){continue;}
+                if(Same(reference.Symbol,next,oldNamespace,newNamespace,before,after,renamedRow:renamedRow)){continue;}
                 var intended=renamed is{} names&&ReferenceName(reference.Node)==names.Old.Split('.')[^1]&&
                     IsDatabaseMember(reference.Symbol,oldNamespace,before);
-                if(intended&&Same(reference.Symbol,next,oldNamespace,newNamespace,before,after,renamed)){continue;}
+                if(intended&&Same(reference.Symbol,next,oldNamespace,newNamespace,before,after,renamed,renamedRow)){continue;}
                 var line=newTree.GetLineSpan(matched.Span).StartLinePosition.Line+1;
                 changes.Add(new(newTree,matched,reference,$"{path} ({line}): {matched}",intended));
             }
@@ -58,11 +60,11 @@ internal static class NameChangeBindings{
         // 表の改名などで残った参照は、元のDBメンバーを指していた場合だけ追従する。
         var intendedChanges=changes.Where(item=>item.IntendedRename).ToArray();
         if(intendedChanges.Length>0){
-            var repaired=Rewrite(candidate,after,intendedChanges,oldNamespace,newNamespace,before,renamed,fullyQualified:true);
+            var repaired=Rewrite(candidate,after,intendedChanges,oldNamespace,newNamespace,before,renamed,renamedRow,fullyQualified:true);
             if(repaired is not null){return Analyze(original,repaired.Definition,compile,renamed);}
         }
-        var full=Rewrite(candidate,after,changes,oldNamespace,newNamespace,before,renamed,fullyQualified:true);
-        var shortChoice=Rewrite(candidate,after,changes,oldNamespace,newNamespace,before,renamed,fullyQualified:false);
+        var full=Rewrite(candidate,after,changes,oldNamespace,newNamespace,before,renamed,renamedRow,fullyQualified:true);
+        var shortChoice=Rewrite(candidate,after,changes,oldNamespace,newNamespace,before,renamed,renamedRow,fullyQualified:false);
         if(full is null&&shortChoice is null){
             throw new ManagementException("Validation","名前の変更で次のC#の参照先が変わります。元の参照先を保つ自動修正ができません。\n"+
                 string.Join("\n",changes.Select(item=>item.Location).Distinct(StringComparer.Ordinal).Take(8)));
@@ -71,7 +73,7 @@ internal static class NameChangeBindings{
     }
 
     private static Choice? Rewrite(Definition candidate,CSharpCompilation compilation,IReadOnlyList<Change> changes,
-        string oldNamespace,string newNamespace,CSharpCompilation before,(string Old,string New)? renamed,bool fullyQualified){
+        string oldNamespace,string newNamespace,CSharpCompilation before,(string Old,string New)? renamed,(string Old,string New)? renamedRow,bool fullyQualified){
         var files=candidate.Source.Files.ToDictionary(file=>file.Path,StringComparer.Ordinal);
         var preview=new List<string>();
         foreach(var group in changes.GroupBy(item=>item.Tree)){
@@ -130,7 +132,7 @@ internal static class NameChangeBindings{
             foreach(var item in nodes){
                 var result=nextTree.GetRoot().GetAnnotatedNodes(annotations[item.Key]).Single();
                 if(!Same(item.Value.Original.Symbol,Bound(checkedModel,result),oldNamespace,newNamespace,before,checkedCompilation,
-                    item.Value.IntendedRename?renamed:null)){return null;}
+                    item.Value.IntendedRename?renamed:null,renamedRow)){return null;}
             }
             files[tree.FilePath]=files[tree.FilePath] with{Text=nextTree.GetText().ToString()};
 
@@ -200,7 +202,7 @@ internal static class NameChangeBindings{
         SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly,compilation.Assembly)&&
         symbol.ContainingNamespace?.ToDisplayString() is{} value&&(value==ns||value.StartsWith(ns+".",StringComparison.Ordinal));
     private static bool Same(ISymbol before,ISymbol? after,string oldNamespace,string newNamespace,CSharpCompilation oldCompilation,CSharpCompilation newCompilation,
-        (string Old,string New)? renamed=null){
+        (string Old,string New)? renamed=null,(string Old,string New)? renamedRow=null){
         if(after is null||before.Kind!=after.Kind){return false;}
         if(before is IMethodSymbol oldMethod&&after is IMethodSymbol newMethod){
             if(!SameArguments(oldMethod.TypeArguments,newMethod.TypeArguments)){return false;}
@@ -214,7 +216,9 @@ internal static class NameChangeBindings{
         var oldAssembly=before.ContainingAssembly;
         var source=SymbolEqualityComparer.Default.Equals(oldAssembly,oldCompilation.Assembly);
         if(source!=SymbolEqualityComparer.Default.Equals(after.ContainingAssembly,newCompilation.Assembly)||!source&&oldAssembly?.Identity!=after.ContainingAssembly?.Identity){return false;}
-        var old=Remap(Identity(before),oldNamespace,newNamespace,oldAssembly,oldCompilation);
+        var identity=Identity(before);
+        if(source&&before is INamedTypeSymbol&&renamedRow is{} row&&identity==row.Old&&Identity(after)==row.New){return true;}
+        var old=Remap(identity,oldNamespace,newNamespace,oldAssembly,oldCompilation);
         if(renamed is{} names&&before.Name==names.Old.Split('.')[^1]){
             var next=names.New.Split('.')[^1];
             old=Remap(Identity(before.OriginalDefinition),oldNamespace,newNamespace,oldAssembly,oldCompilation);
@@ -223,7 +227,7 @@ internal static class NameChangeBindings{
         return old==Identity(after);
 
         bool SameArguments(System.Collections.Immutable.ImmutableArray<ITypeSymbol> left,System.Collections.Immutable.ImmutableArray<ITypeSymbol> right)=>
-            left.Length==right.Length&&left.Zip(right).All(pair=>Same(pair.First,pair.Second,oldNamespace,newNamespace,oldCompilation,newCompilation));
+            left.Length==right.Length&&left.Zip(right).All(pair=>Same(pair.First,pair.Second,oldNamespace,newNamespace,oldCompilation,newCompilation,renamedRow:renamedRow));
     }
     private static string Identity(ISymbol symbol)=>symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
     private static string NamespaceOf(string entry)=>entry[..Math.Max(0,entry.LastIndexOf('.'))];
