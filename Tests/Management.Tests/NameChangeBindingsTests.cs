@@ -1,4 +1,6 @@
 using System.Reflection;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Components;
@@ -59,6 +61,40 @@ public sealed class NameChangeBindingsTests{
         Assert.Contains("q.Renamed.Where",Assert.Single(result.Candidate.Source.Files).Text);
         using var built=new RuntimeCompiler().Compile(result.Candidate.Source);
         Assert.DoesNotContain(built.Result.Diagnostics,item=>item.Severity=="Error");
+    }
+
+    [Fact]
+    public void ViewRenamePreservesItsOwnRowAsATypeArgumentAndRejectsAnotherSchemasRow(){
+        var original=Designer.EmptyManagedDatabase("db0","db0");
+        original=Designer.CreateStarterView(original,"Recent","",Empty);
+        original=Designer.AddSchema(original,"Sales");
+        original=Designer.CreateStarterView(original,"Latest","Sales",Empty);
+        const string consumer="Consumer.cs";
+        original=original with{Source=original.Source with{Files=[..original.Source.Files,new SourceFile(consumer,
+            "public static class Consumer{public static object Read()=>global::Seamless.Linq.Set.Empty<global::db0.Views.Recent>();}")]}};
+        var compiler=new RuntimeCompiler();
+        var candidate=Designer.RenameQuery(original,"Recent","Latest",compiler.CompileSchemaForEditing(original.Source));
+        var result=NameChangeBindings.Analyze(original,candidate,compiler.CompileSchemaForEditing,("Recent","Latest"));
+        Assert.False(result.NeedsChoice);
+        var reference=result.Candidate.Source.Files.Single(file=>file.Path==consumer);
+        var compilation=compiler.CompileSchemaForEditing(result.Candidate.Source);
+        var consumerTree=compilation.SyntaxTrees.Single(tree=>tree.FilePath==consumer);
+        var argument=consumerTree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.GenericNameSyntax>()
+            .Single(name=>name.Identifier.ValueText=="Empty").TypeArgumentList.Arguments.Single();
+        var bound=compilation.GetSemanticModel(consumerTree).GetTypeInfo(argument).Type;
+        Assert.NotNull(bound);
+        Assert.Equal(Microsoft.CodeAnalysis.TypeKind.Struct,bound.TypeKind);
+        Assert.Equal("db0.Views.Latest",bound.ToDisplayString());
+
+        var redirectedText=reference.Text.Remove(argument.SpanStart,argument.Span.Length)
+            .Insert(argument.SpanStart,"global::db0.Views.Sales.Latest");
+        var redirected=result.Candidate with{Source=result.Candidate.Source with{Files=result.Candidate.Source.Files.Select(file=>file.Path==consumer?
+            file with{Text=redirectedText}:file).ToArray()}};
+        var error=Assert.Throws<ManagementException>(()=>NameChangeBindings.Analyze(original,redirected,compiler.CompileSchemaForEditing,("Recent","Latest")));
+        Assert.Equal("Validation",error.Code);
+        Assert.Contains(consumer,error.Message);
+
+        static string Empty(string row)=>"return global::Seamless.Linq.Set.Empty<"+row+">();";
     }
 
     [Fact]

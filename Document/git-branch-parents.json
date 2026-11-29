@@ -79,6 +79,11 @@
       "parent": "main",
       "forkPoint": "41730c61dcc2032c80e2c52399ebb654fc75ec63",
       "purpose": "Managerの改名用ショートカットを実行可能な行に示す"
+    },
+    "codex/preserve-owned-view-row-on-rename": {
+      "parent": "main",
+      "forkPoint": "efe55123fb4c883804aff2b37051b20815887c9a",
+      "purpose": "ビューの改名時に所有する行型への参照を追従させる"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
