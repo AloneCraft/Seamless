@@ -69,6 +69,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         if(!this.databases.TryGetValue(name.Database,out var registration)){return null;}
         registration=this.GatewayTransactions?.ResolveGeneration(registration)??registration;
         using var read=ReadSqlDatabase(registration.Adapter);
+        if(SystemCatalogEmulator.IsMetadataSchema(name.Schema)){return SystemCatalogEmulator.FindMetadataTable(name,registration,this.SchemaResolution);}
         var isSys=name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase);
         if((isSys||name.Schema.Equals("seamless",StringComparison.OrdinalIgnoreCase)&&name.Name.Equals("generated_methods",StringComparison.OrdinalIgnoreCase))&&SystemCatalogEmulator.TryCatalog(name.Name,registration.Adapter,registration.Views,registration.Routines,out var catalog,registration.Name)){
             if(isSys){
@@ -86,6 +87,16 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         var view=FindView(registration,name);
         if(view is not null){return BindView(registration,view);}
         return FindPhysicalTable(registration,name);
+    }
+
+    internal SqlTable? FindAuthorizedMetadataTable(SqlObjectName name,Func<DatabaseRegistration,TableMetadata,bool> visibleTable,
+        Func<DatabaseRegistration,DatabaseViewDefinition,bool> visibleView,Func<DatabaseRegistration,DatabaseViewDefinition,bool> readViewSource,
+        Func<DatabaseRegistration,DatabaseRoutineDefinition,bool,bool> routineAccess,Func<DatabaseRegistration,string,bool>? visibleSchema=null,
+        Func<DatabaseRegistration,TableMetadata,bool>? readTableSource=null,Func<IReadOnlyList<string>>? enabledRoles=null){
+        this.RejectForeignDatabaseTransaction(name.Database);
+        var registration=this.Resolve(name.Database);
+        using var read=ReadSqlDatabase(registration.Adapter);
+        return SystemCatalogEmulator.FindMetadataTable(name,registration,this.SchemaResolution,visibleTable,visibleView,readViewSource,routineAccess,visibleSchema,readTableSource,enabledRoles);
     }
 
     internal SqlTable? FindAuthorizedTable(SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata> demand,Action<IDatabaseAdapter,SqlObjectName> demandView){
@@ -294,7 +305,14 @@ public sealed record DatabaseRegistration(string Name,IDatabaseAdapter Adapter,b
     private string originalFingerprint=SchemaFingerprint;
     public string SchemaFingerprint{get=>DatabaseRegistry.EffectiveSchemaFingerprint(this.Adapter,this.originalFingerprint);init=>this.originalFingerprint=value;}
 }
-public sealed record DatabaseViewDefinition(string Schema,string Name,string Definition,IReadOnlyList<SqlColumn> Columns,IReadOnlyList<ColumnCatalog>? SourceColumns=null){public string? OwnerName{get;init;}}
+public sealed record DatabaseViewDefinition(string Schema,string Name,string? Definition,IReadOnlyList<SqlColumn> Columns,IReadOnlyList<ColumnCatalog>? SourceColumns=null){
+    public string? OwnerName{get;init;}
+    internal int? StableObjectId{get;init;}
+    internal bool HideSqlDefinition{get;init;}
+    internal Func<global::Seamless.Execution.ExecutionScope,IEnumerable<object?[]>>? NativeRows{get;init;}
+    internal IReadOnlyList<NativeViewReference>? NativeReferences{get;init;}
+    internal IReadOnlyList<NativeViewColumnReference>? NativeColumnReferences{get;init;}
+}
 public sealed record DatabaseRoutineDefinition(string Schema,string Name,string? Definition,RoutineCatalog? Catalog=null,GeneratedRoutineBinding? GeneratedMethod=null,SqlNativeRoutine? Native=null){
     internal AuthorProcedure? Author{get;init;}
 }

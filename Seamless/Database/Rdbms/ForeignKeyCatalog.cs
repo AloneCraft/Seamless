@@ -8,4 +8,8 @@ public sealed record ForeignKeyCatalog(
     string DeleteAction,
     string UpdateAction){
     public bool IsSystemNamed{get;init;}
+    [global::System.Text.Json.Serialization.JsonInclude]
+    internal string? ReferencedIndexName{get;init;}
+    public bool IsDisabled{get;init;}
+    public bool IsNotTrusted{get;init;}
 }

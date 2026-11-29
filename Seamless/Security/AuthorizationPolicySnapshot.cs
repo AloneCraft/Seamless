@@ -11,6 +11,7 @@ public sealed class AuthorizationPolicySnapshot{
     private readonly FrozenDictionary<Guid,Guid[]> paths;
     public long Version{get;}
     public Guid ServerId{get;}
+    internal string RoleName(Guid id)=>this.roles[id].Name;
     internal IEnumerable<SecurityResource> Resources=>this.resources.Values;
     internal IEnumerable<SecurityRole> Roles=>this.roles.Values;
     internal IEnumerable<RoleBinding> Bindings=>this.bindings.SelectMany(static entry=>entry.Value.Select(id=>new RoleBinding(entry.Key.Item1,entry.Key.Item2,id)));
@@ -65,6 +66,7 @@ public sealed class AuthorizationSnapshot{
     public SecurityResource? Resource(Guid id)=>this.policy.Resource(id);
     internal IEnumerable<SecurityResource> NamedChildren(Guid parent,string name)=>this.policy.Resources.Where(resource=>
         resource.ParentId==parent&&string.Equals(resource.Name,name,StringComparison.OrdinalIgnoreCase));
+    internal string[] EnabledRoleNames()=>this.Roles.Select(this.policy.RoleName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     public PermissionDecision Evaluate(Guid resource,SecurityPermission required){
         var path=this.policy.Path(resource);if(path.IsEmpty||required==SecurityPermission.None||(required&~SecurityPermission.All)!=0){return new(false,"UnknownTargetOrOperation",SecurityPermission.None,SecurityPermission.None);}
         var allow=SecurityPermission.None;var deny=SecurityPermission.None;

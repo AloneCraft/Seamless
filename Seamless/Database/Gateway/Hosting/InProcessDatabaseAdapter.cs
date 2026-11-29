@@ -240,6 +240,9 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     public void MarkTransactionFailed(SessionContext? session=null){if(this.GatewayTransactions is null){this.Runtime?.MarkRollbackOnly();}session?.MarkRollbackOnly();}
     private RuntimeSqlCatalog? Runtime=>(this.database as RuntimeSqlDatabaseContainer)?.RuntimeSql;
     public void ExecuteDdl(SqlDdlCommand command){
+        if(global::Seamless.Database.Gateway.Sql.SystemCatalogEmulator.IsMetadataSchema(command.Schema)){
+            throw new SqlQueryException("The system schema '"+command.Schema+"' is read only.",40515);
+        }
         var runtime=this.Runtime??throw new SqlQueryException("Runtime SQL is not enabled.",40515);
         var key=new TableMetadata(command.Schema,command.Name,[]).IdentifierKey;
         if(command is SqlCreateTableCommand create){

@@ -1,11 +1,20 @@
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Gateway.Hosting;
+using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Gateway.Sql;
 
 public static partial class SystemCatalogEmulator{
     internal const int ProfileEngineEdition=3;
+    internal const int ProfileDboSchemaId=1;
+
+    internal static Dictionary<string,int> CreateSchemaIds()=>new(StringComparer.OrdinalIgnoreCase){{"dbo",ProfileDboSchemaId},{"sys",4}};
+    internal static int AddSchemaId(Dictionary<string,int> schemas,string name){
+        var id=schemas.Count+3;
+        schemas.Add(name,id);
+        return id;
+    }
     internal const int ProfileHadrEnabled=0;
     internal static string PropertySqlLiteral(string name){
         var property=EmulateServerPropertyQuery("SELECT SERVERPROPERTY(N'"+name.Replace("'","''",StringComparison.Ordinal)+"')");
@@ -363,8 +372,6 @@ public static partial class SystemCatalogEmulator{
             if(normalized.Contains("sys."+catalogName,StringComparison.OrdinalIgnoreCase)&&TryCatalog(catalogName,adapter,adapter.GetViews(),out result)){return true;}
         }
         if(normalized.Contains("sys.systypes",StringComparison.OrdinalIgnoreCase)&&TryCatalog("types",adapter,adapter.GetViews(),out result)){return true;}
-        if(normalized.Contains("INFORMATION_SCHEMA.TABLES",StringComparison.OrdinalIgnoreCase)&&TryCatalog("tables",adapter,adapter.GetViews(),out result)){return true;}
-        if(normalized.Contains("INFORMATION_SCHEMA.COLUMNS",StringComparison.OrdinalIgnoreCase)&&TryCatalog("columns",adapter,adapter.GetViews(),out result)){return true;}
         if(normalized.Contains("sys.all_views",StringComparison.OrdinalIgnoreCase)&&TryCatalog("views",adapter,adapter.GetViews(),out result)){return true;}
         if(normalized.Contains("sys.all_objects",StringComparison.OrdinalIgnoreCase)&&TryCatalog("objects",adapter,adapter.GetViews(),out result)){return true;}
         if(normalized.Contains("sys.all_columns",StringComparison.OrdinalIgnoreCase)&&TryCatalog("columns",adapter,adapter.GetViews(),out result)){return true;}
@@ -631,14 +638,642 @@ public static partial class SystemCatalogEmulator{
     }
 
     // 各カタログで同じ順序から ID を作り、世代内の参照を一致させる。
+    private static readonly string[] MetadataSchemas=["INFORMATION_SCHEMA","DEFINITION_SCHEMA"];
+    private static readonly SqlType MetadataText=new("nvarchar",typeof(string),128);
+    private static readonly SqlType MetadataBody=new("nvarchar",typeof(string),-1);
+    private static readonly SqlType MetadataTimestamp=new("datetime2",typeof(DateTime),Scale:7);
+    private static readonly Dictionary<string,(string Name,SqlType Type,bool Nullable)[]> MetadataViews=new(StringComparer.OrdinalIgnoreCase){
+        ["INFORMATION_SCHEMA_CATALOG_NAME"]=[("CATALOG_NAME",MetadataText,false)],
+        ["CATALOG_NAME"]=[("CATALOG_NAME",MetadataText,false)],
+        ["ENABLED_ROLES"]=[("ROLE_NAME",MetadataText,false)],
+        ["SCHEMATA"]=[
+            ("CATALOG_NAME",MetadataText,false),("SCHEMA_NAME",MetadataText,false),("SCHEMA_OWNER",MetadataText,true),
+            ("DEFAULT_CHARACTER_SET_CATALOG",MetadataText,true),("DEFAULT_CHARACTER_SET_SCHEMA",MetadataText,true),
+            ("DEFAULT_CHARACTER_SET_NAME",MetadataText,true),("SQL_PATH",MetadataBody,true)
+        ],
+        ["TABLES"]=[
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),("TABLE_TYPE",MetadataText,false),
+            ("SELF_REFERENCING_COLUMN_NAME",MetadataText,true),("REFERENCE_GENERATION",MetadataText,true),
+            ("USER_DEFINED_TYPE_CATALOG",MetadataText,true),("USER_DEFINED_TYPE_SCHEMA",MetadataText,true),("USER_DEFINED_TYPE_NAME",MetadataText,true),
+            ("IS_INSERTABLE_INTO",MetadataText,false),("IS_TYPED",MetadataText,false),("COMMIT_ACTION",MetadataText,true)
+        ],
+        ["VIEWS"]=[
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),
+            ("VIEW_DEFINITION",MetadataBody,true),("CHECK_OPTION",MetadataText,false),("IS_UPDATABLE",MetadataText,false),
+            ("INSERTABLE_INTO",MetadataText,false),("IS_TRIGGER_UPDATABLE",MetadataText,false),
+            ("IS_TRIGGER_DELETABLE",MetadataText,false),("IS_TRIGGER_INSERTABLE_INTO",MetadataText,false)
+        ],
+        ["VIEW_TABLE_USAGE"]=[
+            ("VIEW_CATALOG",MetadataText,false),("VIEW_SCHEMA",MetadataText,false),("VIEW_NAME",MetadataText,false),
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false)
+        ],
+        ["VIEW_COLUMN_USAGE"]=[
+            ("VIEW_CATALOG",MetadataText,false),("VIEW_SCHEMA",MetadataText,false),("VIEW_NAME",MetadataText,false),
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),
+            ("COLUMN_NAME",MetadataText,false)
+        ],
+        ["COLUMNS"]=[
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),
+            ("COLUMN_NAME",MetadataText,false),("ORDINAL_POSITION",SqlType.Int,false),
+            ("COLUMN_DEFAULT",MetadataBody,true),("IS_NULLABLE",MetadataText,false),
+            ("DATA_TYPE",MetadataText,false),("CHARACTER_MAXIMUM_LENGTH",SqlType.Int,true),
+            ("CHARACTER_OCTET_LENGTH",SqlType.Int,true),("NUMERIC_PRECISION",SqlType.Int,true),
+            ("NUMERIC_PRECISION_RADIX",SqlType.Int,true),("NUMERIC_SCALE",SqlType.Int,true),("DATETIME_PRECISION",SqlType.Int,true),
+            ("INTERVAL_TYPE",MetadataText,true),("INTERVAL_PRECISION",SqlType.Int,true),
+            ("CHARACTER_SET_CATALOG",MetadataText,true),("CHARACTER_SET_SCHEMA",MetadataText,true),("CHARACTER_SET_NAME",MetadataText,true),
+            ("COLLATION_CATALOG",MetadataText,true),("COLLATION_SCHEMA",MetadataText,true),("COLLATION_NAME",MetadataText,true),
+            ("DOMAIN_CATALOG",MetadataText,true),("DOMAIN_SCHEMA",MetadataText,true),("DOMAIN_NAME",MetadataText,true),
+            ("UDT_CATALOG",MetadataText,true),("UDT_SCHEMA",MetadataText,true),("UDT_NAME",MetadataText,true),
+            ("SCOPE_CATALOG",MetadataText,true),("SCOPE_SCHEMA",MetadataText,true),("SCOPE_NAME",MetadataText,true),
+            ("MAXIMUM_CARDINALITY",SqlType.BigInt,true),("DTD_IDENTIFIER",MetadataText,true),
+            ("IS_SELF_REFERENCING",MetadataText,false),("IS_IDENTITY",MetadataText,false),("IDENTITY_GENERATION",MetadataText,true),
+            ("IDENTITY_START",MetadataText,true),("IDENTITY_INCREMENT",MetadataText,true),
+            ("IDENTITY_MAXIMUM",MetadataText,true),("IDENTITY_MINIMUM",MetadataText,true),("IDENTITY_CYCLE",MetadataText,true),
+            ("IS_GENERATED",MetadataText,false),("GENERATION_EXPRESSION",MetadataBody,true),("IS_SYSTEM_TIME_PERIOD_START",MetadataText,false),
+            ("IS_SYSTEM_TIME_PERIOD_END",MetadataText,false),("SYSTEM_TIME_PERIOD_TIMESTAMP_GENERATION",MetadataText,true),
+            ("IS_UPDATABLE",MetadataText,false),("DECLARED_DATA_TYPE",MetadataText,true),
+            ("DECLARED_NUMERIC_PRECISION",SqlType.Int,true),("DECLARED_NUMERIC_SCALE",SqlType.Int,true)
+        ],
+        ["TABLE_CONSTRAINTS"]=[
+            ("CONSTRAINT_CATALOG",MetadataText,false),("CONSTRAINT_SCHEMA",MetadataText,false),("CONSTRAINT_NAME",MetadataText,false),
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),
+            ("CONSTRAINT_TYPE",MetadataText,false),("IS_DEFERRABLE",MetadataText,false),("INITIALLY_DEFERRED",MetadataText,false),
+            ("ENFORCED",MetadataText,false),("NULLS_DISTINCT",MetadataText,true)
+        ],
+        ["KEY_COLUMN_USAGE"]=[
+            ("CONSTRAINT_CATALOG",MetadataText,false),("CONSTRAINT_SCHEMA",MetadataText,false),("CONSTRAINT_NAME",MetadataText,false),
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),
+            ("COLUMN_NAME",MetadataText,false),("ORDINAL_POSITION",SqlType.Int,false),
+            ("POSITION_IN_UNIQUE_CONSTRAINT",SqlType.Int,true)
+        ],
+        ["CHECK_CONSTRAINTS"]=[
+            ("CONSTRAINT_CATALOG",MetadataText,false),("CONSTRAINT_SCHEMA",MetadataText,false),("CONSTRAINT_NAME",MetadataText,false),
+            ("CHECK_CLAUSE",MetadataBody,true)
+        ],
+        ["CONSTRAINT_TABLE_USAGE"]=[
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),
+            ("CONSTRAINT_CATALOG",MetadataText,false),("CONSTRAINT_SCHEMA",MetadataText,false),("CONSTRAINT_NAME",MetadataText,false)
+        ],
+        ["CONSTRAINT_COLUMN_USAGE"]=[
+            ("TABLE_CATALOG",MetadataText,false),("TABLE_SCHEMA",MetadataText,false),("TABLE_NAME",MetadataText,false),("COLUMN_NAME",MetadataText,false),
+            ("CONSTRAINT_CATALOG",MetadataText,false),("CONSTRAINT_SCHEMA",MetadataText,false),("CONSTRAINT_NAME",MetadataText,false)
+        ],
+        ["REFERENTIAL_CONSTRAINTS"]=[
+            ("CONSTRAINT_CATALOG",MetadataText,false),("CONSTRAINT_SCHEMA",MetadataText,false),("CONSTRAINT_NAME",MetadataText,false),
+            ("UNIQUE_CONSTRAINT_CATALOG",MetadataText,true),("UNIQUE_CONSTRAINT_SCHEMA",MetadataText,true),("UNIQUE_CONSTRAINT_NAME",MetadataText,true),
+            ("MATCH_OPTION",MetadataText,false),("UPDATE_RULE",MetadataText,false),("DELETE_RULE",MetadataText,false)
+        ],
+        ["ROUTINES"]=[
+            ("SPECIFIC_CATALOG",MetadataText,false),("SPECIFIC_SCHEMA",MetadataText,false),("SPECIFIC_NAME",MetadataText,false),
+            ("ROUTINE_CATALOG",MetadataText,false),("ROUTINE_SCHEMA",MetadataText,false),("ROUTINE_NAME",MetadataText,false),
+            ("ROUTINE_TYPE",MetadataText,false),("MODULE_CATALOG",MetadataText,true),("MODULE_SCHEMA",MetadataText,true),
+            ("MODULE_NAME",MetadataText,true),("UDT_CATALOG",MetadataText,true),("UDT_SCHEMA",MetadataText,true),
+            ("UDT_NAME",MetadataText,true),("DATA_TYPE",MetadataText,true),("CHARACTER_MAXIMUM_LENGTH",SqlType.Int,true),
+            ("CHARACTER_OCTET_LENGTH",SqlType.Int,true),("CHARACTER_SET_CATALOG",MetadataText,true),("CHARACTER_SET_SCHEMA",MetadataText,true),
+            ("CHARACTER_SET_NAME",MetadataText,true),("COLLATION_CATALOG",MetadataText,true),("COLLATION_SCHEMA",MetadataText,true),
+            ("COLLATION_NAME",MetadataText,true),("NUMERIC_PRECISION",SqlType.Int,true),("NUMERIC_PRECISION_RADIX",SqlType.Int,true),
+            ("NUMERIC_SCALE",SqlType.Int,true),("DATETIME_PRECISION",SqlType.Int,true),("INTERVAL_TYPE",MetadataText,true),
+            ("INTERVAL_PRECISION",SqlType.Int,true),("TYPE_UDT_CATALOG",MetadataText,true),("TYPE_UDT_SCHEMA",MetadataText,true),
+            ("TYPE_UDT_NAME",MetadataText,true),("SCOPE_CATALOG",MetadataText,true),("SCOPE_SCHEMA",MetadataText,true),
+            ("SCOPE_NAME",MetadataText,true),("MAXIMUM_CARDINALITY",SqlType.BigInt,true),("DTD_IDENTIFIER",MetadataText,true),
+            ("ROUTINE_BODY",MetadataText,true),("ROUTINE_DEFINITION",MetadataBody,true),("EXTERNAL_NAME",MetadataBody,true),
+            ("EXTERNAL_LANGUAGE",MetadataText,true),("PARAMETER_STYLE",MetadataText,true),("IS_DETERMINISTIC",MetadataText,true),
+            ("SQL_DATA_ACCESS",MetadataText,true),("IS_NULL_CALL",MetadataText,true),("SQL_PATH",MetadataBody,true),
+            ("SCHEMA_LEVEL_ROUTINE",MetadataText,true),("MAX_DYNAMIC_RESULT_SETS",SqlType.Int,true),("IS_USER_DEFINED_CAST",MetadataText,true),
+            ("IS_IMPLICITLY_INVOCABLE",MetadataText,true),("SECURITY_TYPE",MetadataText,true),("TO_SQL_SPECIFIC_CATALOG",MetadataText,true),
+            ("TO_SQL_SPECIFIC_SCHEMA",MetadataText,true),("TO_SQL_SPECIFIC_NAME",MetadataText,true),("AS_LOCATOR",MetadataText,false),
+            ("CREATED",MetadataTimestamp,true),("LAST_ALTERED",MetadataTimestamp,true),("NEW_SAVEPOINT_LEVEL",MetadataText,true),
+            ("IS_UDT_DEPENDENT",MetadataText,true),("RESULT_CAST_FROM_DATA_TYPE",MetadataText,true),("RESULT_CAST_AS_LOCATOR",MetadataText,true),
+            ("RESULT_CAST_CHAR_MAX_LENGTH",SqlType.Int,true),("RESULT_CAST_CHAR_OCTET_LENGTH",SqlType.Int,true),("RESULT_CAST_CHAR_SET_CATALOG",MetadataText,true),
+            ("RESULT_CAST_CHAR_SET_SCHEMA",MetadataText,true),("RESULT_CAST_CHARACTER_SET_NAME",MetadataText,true),("RESULT_CAST_COLLATION_CATALOG",MetadataText,true),
+            ("RESULT_CAST_COLLATION_SCHEMA",MetadataText,true),("RESULT_CAST_COLLATION_NAME",MetadataText,true),("RESULT_CAST_NUMERIC_PRECISION",SqlType.Int,true),
+            ("RESULT_CAST_NUMERIC_RADIX",SqlType.Int,true),("RESULT_CAST_NUMERIC_SCALE",SqlType.Int,true),("RESULT_CAST_DATETIME_PRECISION",SqlType.Int,true),
+            ("RESULT_CAST_INTERVAL_TYPE",MetadataText,true),("RESULT_CAST_INTERVAL_PRECISION",SqlType.Int,true),("RESULT_CAST_TYPE_UDT_CATALOG",MetadataText,true),
+            ("RESULT_CAST_TYPE_UDT_SCHEMA",MetadataText,true),("RESULT_CAST_TYPE_UDT_NAME",MetadataText,true),("RESULT_CAST_SCOPE_CATALOG",MetadataText,true),
+            ("RESULT_CAST_SCOPE_SCHEMA",MetadataText,true),("RESULT_CAST_SCOPE_NAME",MetadataText,true),("RESULT_CAST_MAX_CARDINALITY",SqlType.BigInt,true),
+            ("RESULT_CAST_DTD_IDENTIFIER",MetadataText,true),("DECLARED_DATA_TYPE",MetadataText,true),("DECLARED_NUMERIC_PRECISION",SqlType.Int,true),
+            ("DECLARED_NUMERIC_SCALE",SqlType.Int,true),("RESULT_CAST_FROM_DECLARED_DATA_TYPE",MetadataText,true),("RESULT_CAST_DECLARED_NUMERIC_PRECISION",SqlType.Int,true),
+            ("RESULT_CAST_DECLARED_NUMERIC_SCALE",SqlType.Int,true),("RETURNS_ONLY_PASS_THROUGH",MetadataText,true),("DESCRIBE_PROCEDURE_SPECIFIC_CATALOG",MetadataText,true),
+            ("DESCRIBE_PROCEDURE_SPECIFIC_SCHEMA",MetadataText,true),("DESCRIBE_PROCEDURE_SPECIFIC_NAME",MetadataText,true),("START_PROCEDURE_SPECIFIC_CATALOG",MetadataText,true),
+            ("START_PROCEDURE_SPECIFIC_SCHEMA",MetadataText,true),("START_PROCEDURE_SPECIFIC_NAME",MetadataText,true),("FULFILL_PROCEDURE_SPECIFIC_CATALOG",MetadataText,true),
+            ("FULFILL_PROCEDURE_SPECIFIC_SCHEMA",MetadataText,true),("FULFILL_PROCEDURE_SPECIFIC_NAME",MetadataText,true),("FINISH_PROCEDURE_SPECIFIC_CATALOG",MetadataText,true),
+            ("FINISH_PROCEDURE_SPECIFIC_SCHEMA",MetadataText,true),("FINISH_PROCEDURE_SPECIFIC_NAME",MetadataText,true)
+        ],
+        ["PARAMETERS"]=[
+            ("SPECIFIC_CATALOG",MetadataText,false),("SPECIFIC_SCHEMA",MetadataText,false),("SPECIFIC_NAME",MetadataText,false),
+            ("ORDINAL_POSITION",SqlType.Int,false),("PARAMETER_MODE",MetadataText,true),("IS_RESULT",MetadataText,false),
+            ("AS_LOCATOR",MetadataText,false),("PARAMETER_NAME",MetadataText,true),("FROM_SQL_SPECIFIC_CATALOG",MetadataText,true),
+            ("FROM_SQL_SPECIFIC_SCHEMA",MetadataText,true),("FROM_SQL_SPECIFIC_NAME",MetadataText,true),("TO_SQL_SPECIFIC_CATALOG",MetadataText,true),
+            ("TO_SQL_SPECIFIC_SCHEMA",MetadataText,true),("TO_SQL_SPECIFIC_NAME",MetadataText,true),("DATA_TYPE",MetadataText,false),
+            ("CHARACTER_MAXIMUM_LENGTH",SqlType.Int,true),("CHARACTER_OCTET_LENGTH",SqlType.Int,true),("CHARACTER_SET_CATALOG",MetadataText,true),
+            ("CHARACTER_SET_SCHEMA",MetadataText,true),("CHARACTER_SET_NAME",MetadataText,true),("COLLATION_CATALOG",MetadataText,true),
+            ("COLLATION_SCHEMA",MetadataText,true),("COLLATION_NAME",MetadataText,true),("NUMERIC_PRECISION",SqlType.Int,true),
+            ("NUMERIC_PRECISION_RADIX",SqlType.Int,true),("NUMERIC_SCALE",SqlType.Int,true),("DATETIME_PRECISION",SqlType.Int,true),
+            ("INTERVAL_TYPE",MetadataText,true),("INTERVAL_PRECISION",SqlType.Int,true),("UDT_CATALOG",MetadataText,true),
+            ("UDT_SCHEMA",MetadataText,true),("UDT_NAME",MetadataText,true),("SCOPE_CATALOG",MetadataText,true),
+            ("SCOPE_SCHEMA",MetadataText,true),("SCOPE_NAME",MetadataText,true),("MAXIMUM_CARDINALITY",SqlType.BigInt,true),
+            ("DTD_IDENTIFIER",MetadataText,true),("DECLARED_DATA_TYPE",MetadataText,true),("DECLARED_NUMERIC_PRECISION",SqlType.Int,true),
+            ("DECLARED_NUMERIC_SCALE",SqlType.Int,true),("PARAMETER_DEFAULT",MetadataBody,true),("TABLE_SEMANTICS",MetadataText,true),
+            ("IS_PRUNABLE",MetadataText,true),("HAS_PASS_THROUGH_COLUMNS",MetadataText,true)
+        ]
+    };
+
+    internal static bool IsMetadataSchema(string schema)=>MetadataSchemas.Contains(schema,StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsMetadataViewInSchema(string view,string schema)=>
+        !view.Equals("CATALOG_NAME",StringComparison.OrdinalIgnoreCase)||schema.Equals("DEFINITION_SCHEMA",StringComparison.OrdinalIgnoreCase);
+
+    internal static SqlTable? FindMetadataTable(SqlObjectName requested,DatabaseRegistration database,SqlSchemaResolution resolution,
+        Func<DatabaseRegistration,TableMetadata,bool>? visibleTable=null,Func<DatabaseRegistration,DatabaseViewDefinition,bool>? visibleView=null,
+        Func<DatabaseRegistration,DatabaseViewDefinition,bool>? readViewSource=null,
+        Func<DatabaseRegistration,DatabaseRoutineDefinition,bool,bool>? routineAccess=null,
+        Func<DatabaseRegistration,string,bool>? visibleSchema=null,Func<DatabaseRegistration,TableMetadata,bool>? readTableSource=null,
+        Func<IReadOnlyList<string>>? enabledRoles=null){
+        if(!IsMetadataViewInSchema(requested.Name,requested.Schema)||!MetadataViews.TryGetValue(requested.Name,out var shape)){return null;}
+        var name=new SqlObjectName(database.Name,requested.Schema.ToUpperInvariant(),requested.Name.ToUpperInvariant());
+        var columns=shape.Select((column,index)=>new SqlColumn(column.Name,column.Type,column.Nullable,name,index)).ToArray();
+        var ordinals=name.Name is "ROUTINES" or "PARAMETERS"
+            ?columns.ToDictionary(column=>column.Name,column=>column.Ordinal,StringComparer.Ordinal):null;
+        var allTables=database.Adapter.GetTables().Where(table=>!IsMetadataSchema(table.SchemaName)).ToArray();
+        var allViews=database.Views.Where(view=>!IsMetadataSchema(view.Schema)).ToArray();
+        var tables=allTables.Where(table=>visibleTable?.Invoke(database,table)!=false).ToArray();
+        var views=allViews.Where(view=>visibleView?.Invoke(database,view)!=false).ToArray();
+        var rows=ReadRows().ToArray();
+        return new(name,columns,_=>rows);
+
+        TableCatalog? Definition(TableMetadata table)=>(database.Adapter as InProcessDatabaseAdapter)?.SourceCatalog?.Schemas
+            .FirstOrDefault(schema=>schema.Name.Equals(table.SchemaName,StringComparison.OrdinalIgnoreCase))
+            ?.Tables.FirstOrDefault(item=>item.Name.Equals(table.TableName,StringComparison.OrdinalIgnoreCase));
+
+        IEnumerable<(TableMetadata Table,string Constraint,string Kind,bool Disabled,IReadOnlyList<string> Columns,ForeignKeyCatalog? Foreign,CheckConstraintCatalog? Check)> ReadConstraints(){
+            foreach(var table in tables){
+                foreach(var constraint in ReadTableConstraints(table,Definition(table))){
+                    yield return (table,constraint.Name,constraint.Kind,constraint.Disabled,constraint.Columns,constraint.Foreign,constraint.Check);
+                }
+            }
+        }
+
+        IEnumerable<DatabaseRoutineDefinition> Routines()=>database.Routines.Where(routine=>MetadataRoutineKind(routine) is not null
+            &&!IsMetadataSchema(routine.Schema)&&routineAccess?.Invoke(database,routine,false)!=false);
+
+        TableMetadata? ReferencedTable(ForeignKeyCatalog foreign)=>tables.FirstOrDefault(table=>table.SchemaName.Equals(foreign.ReferencedSchema,StringComparison.OrdinalIgnoreCase)
+                &&table.TableName.Equals(foreign.ReferencedTable,StringComparison.OrdinalIgnoreCase));
+        (string? Schema,string? Name,IReadOnlyList<string> Columns) ReferencedKey(ForeignKeyCatalog foreign){
+            var target=ReferencedTable(foreign);
+            if(target is null){return (null,null,[]);}
+            var definition=Definition(target);
+            var references=foreign.Columns.Select(column=>column.ReferencedColumn).ToArray();
+            var candidates=new List<(string Name,string[] Columns)>();
+            var primary=definition?.PrimaryKey??target.PrimaryKey;
+            if(primary is not null){candidates.Add((primary.Name,primary.Columns.Select(column=>column.Name).ToArray()));}
+            else{
+                var keys=target.Columns.Where(column=>column.IsPrimaryKey).OrderBy(column=>column.Ordinal).Select(column=>column.Name).ToArray();
+                if(keys.Length>0){candidates.Add(("PK_"+target.TableName,keys));}
+            }
+            if(definition is not null){
+                candidates.AddRange(definition.UniqueKeys.Select(key=>(key.Name,key.Columns.Select(column=>column.Name).ToArray())));
+            }
+            var referencedColumns=references.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var matches=candidates.Where(key=>(foreign.ReferencedIndexName is null||key.Name.Equals(foreign.ReferencedIndexName,StringComparison.OrdinalIgnoreCase))
+                &&key.Columns.Length==references.Length&&referencedColumns.SetEquals(key.Columns)).ToArray();
+            if(matches.Length!=1){return (null,null,[]);}
+            return (target.SchemaName,matches[0].Name,matches[0].Columns);
+        }
+
+        HashSet<SqlObjectName> VisibleRelations()=>views.Select(view=>new SqlObjectName(database.Name,view.Schema,view.Name))
+            .Concat(tables.Select(table=>new SqlObjectName(database.Name,table.SchemaName,table.TableName))).ToHashSet();
+
+        IEnumerable<object?[]> ViewTableUsage(){
+            var visibleRelations=VisibleRelations();
+            var relations=allViews.Select(view=>new SqlObjectName(database.Name,view.Schema,view.Name))
+                .Concat(allTables.Select(table=>new SqlObjectName(database.Name,table.SchemaName,table.TableName)))
+                .ToLookup(item=>item.Name,StringComparer.OrdinalIgnoreCase);
+            SqlObjectName? Find(SqlObjectName candidate)=>relations[candidate.Name]
+                .FirstOrDefault(item=>item.Schema.Equals(candidate.Schema,StringComparison.OrdinalIgnoreCase));
+            foreach(var view in views){
+                var seen=new HashSet<SqlObjectName>();
+                foreach(var target in ViewTargets(view)){
+                    if(visibleRelations.Contains(target)&&seen.Add(target)){
+                        yield return [database.Name,view.Schema,view.Name,target.Database,target.Schema,target.Name];
+                    }
+                }
+            }
+            IEnumerable<SqlObjectName> ViewTargets(DatabaseViewDefinition view){
+                if(view.NativeReferences is{} native){
+                    foreach(var reference in native){
+                        if(Find(new(database.Name,reference.Schema,reference.Name)) is{} result){yield return result;}
+                    }
+                    yield break;
+                }
+                if(view.Definition is not{} sql||ParseViewSelect(sql) is not{} select){yield break;}
+                foreach(var reference in GatewayDdlCompiler.ViewRelationNames(select)){
+                    if(reference.ServerIdentifier is not null||reference.DatabaseIdentifier is{} catalog
+                        &&!catalog.Value.Equals(database.Name,StringComparison.OrdinalIgnoreCase)){continue;}
+                    var candidate=new SqlObjectName(database.Name,reference.SchemaIdentifier?.Value??"",reference.BaseIdentifier.Value);
+                    if(resolution.Find(candidate,reference.SchemaIdentifier is not null,Find,out _) is{} result){yield return result;}
+                }
+            }
+        }
+
+        IEnumerable<object?[]> ViewColumnUsage(){
+            var visibleRelations=VisibleRelations();
+            var relations=allViews.Select(view=>new SqlTable(new(database.Name,view.Schema,view.Name),view.Columns))
+                .Concat(allTables.Select(table=>{
+                    var identity=new SqlObjectName(database.Name,table.SchemaName,table.TableName);
+                    var columns=table.Columns.Select(column=>new SqlColumn(column.Name,
+                        new(column.SqlTypeName,column.ClrType,column.MaximumLength,column.Precision,column.Scale,column.Collation),
+                        column.IsNullable,identity,column.Ordinal){IsSqlUnsupported=column.IsSqlUnsupported}).ToArray();
+                    return new SqlTable(identity,columns);
+                })).ToLookup(item=>item.Name.Name,StringComparer.OrdinalIgnoreCase);
+            foreach(var view in views){
+                var columns=new HashSet<(SqlObjectName Table,string Column)>();
+                var sqlBound=false;
+                if(view.Definition is{} sql&&ParseViewSelect(sql) is{} select){
+                    var catalog=new MetadataColumnBindingCatalog(resolution,database.DefaultCollation,candidate=>{
+                        if(!candidate.Database.Equals(database.Name,StringComparison.OrdinalIgnoreCase)){return null;}
+                        return relations[candidate.Name].FirstOrDefault(item=>item.Name.Schema.Equals(candidate.Schema,StringComparison.OrdinalIgnoreCase))
+                            is{} found?found with{
+                                ProjectedRows=static (_,_)=>[],
+                                ObserveColumnBinding=column=>{
+                                    if(column.Source is{} target){columns.Add((target,column.Name));}
+                                }
+                            }:null;
+                    });
+                    // 参照先ビューは列形状で束縛し、定義の展開やデータの読み取りは行わない。
+                    try{_=new QueryBinder(catalog,database.Name,[]).BindStatement(select);sqlBound=true;}
+                    catch(SqlQueryException){columns.Clear();}
+                }
+                if(!sqlBound){
+                    foreach(var reference in view.NativeColumnReferences??[]){
+                        var relation=relations[reference.Name].FirstOrDefault(item=>item.Name.Schema.Equals(reference.Schema,StringComparison.OrdinalIgnoreCase));
+                        var column=relation?.Columns.FirstOrDefault(item=>!item.IsSqlUnsupported&&item.Name.Equals(reference.Column,StringComparison.OrdinalIgnoreCase));
+                        if(relation is not null&&column is not null){columns.Add((relation.Name,column.Name));}
+                    }
+                }
+                foreach(var (table,column) in columns){
+                    if(visibleRelations.Contains(table)){yield return [database.Name,view.Schema,view.Name,table.Database,table.Schema,table.Name,column];}
+                }
+            }
+        }
+
+        IEnumerable<object?[]> ReadRows(){
+            switch(name.Name){
+                case "INFORMATION_SCHEMA_CATALOG_NAME":
+                case "CATALOG_NAME":
+                    yield return [database.Name];
+                    break;
+                case "ENABLED_ROLES":
+                    foreach(var role in enabledRoles?.Invoke()??[]){yield return [role];}
+                    break;
+                case "SCHEMATA":
+                    var declaredSchemas=(database.Adapter as InProcessDatabaseAdapter)?.SourceCatalog?.Schemas
+                        .Select(schema=>schema.Name).Where(schema=>visibleSchema?.Invoke(database,schema)!=false)??[];
+                    foreach(var schema in declaredSchemas.Concat(tables.Select(table=>table.SchemaName)).Concat(views.Select(view=>view.Schema))
+                        .Concat(Routines().Select(routine=>routine.Schema)).Concat(MetadataSchemas)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)){
+                        yield return [database.Name,schema,null,null,null,null,null];
+                    }
+                    break;
+                case "TABLES":
+                    foreach(var table in tables){yield return TableRow(table.SchemaName,table.TableName,isView:false);}
+                    foreach(var view in views){yield return TableRow(view.Schema,view.Name,isView:true);}
+                    foreach(var schema in MetadataSchemas){
+                        foreach(var view in MetadataViews.Keys.Where(view=>IsMetadataViewInSchema(view,schema))){yield return TableRow(schema,view,isView:true);}
+                    }
+                    break;
+                case "COLUMNS":
+                    foreach(var table in tables){
+                        var canReadSource=readTableSource?.Invoke(database,table)!=false;
+                        foreach(var column in table.Columns){
+                            if(column.IsSqlUnsupported){continue;}
+                            yield return ColumnRow(table.SchemaName,table.TableName,column.Name,column.Ordinal,column.IsNullable,
+                                new SqlType(column.SqlTypeName,column.ClrType,column.MaximumLength,column.Precision,column.Scale,column.Collation),column,canReadSource);
+                        }
+                    }
+                    foreach(var view in views){
+                        foreach(var column in view.Columns){
+                            if(column.IsSqlUnsupported){continue;}
+                            yield return ColumnRow(view.Schema,view.Name,column.Name,column.Ordinal,column.IsNullable,column.Type,null);
+                        }
+                    }
+                    foreach(var schema in MetadataSchemas){
+                        foreach(var (view,definition) in MetadataViews){
+                            if(!IsMetadataViewInSchema(view,schema)){continue;}
+                            for(var ordinal=0;ordinal<definition.Length;ordinal++){
+                                var column=definition[ordinal];
+                                yield return ColumnRow(schema,view,column.Name,ordinal,column.Nullable,column.Type,null);
+                            }
+                        }
+                    }
+                    break;
+                case "VIEWS":
+                    foreach(var view in views){
+                        string? definition=null;
+                        if(!view.HideSqlDefinition&&view.Definition is{} sql&&readViewSource?.Invoke(database,view)!=false){definition=ReadViewDefinition(sql);}
+                        yield return ViewRow(view.Schema,view.Name,definition);
+                    }
+                    foreach(var schema in MetadataSchemas){
+                        foreach(var view in MetadataViews.Keys.Where(view=>IsMetadataViewInSchema(view,schema))){yield return ViewRow(schema,view,null);}
+                    }
+                    break;
+                case "VIEW_TABLE_USAGE":
+                    foreach(var row in ViewTableUsage()){yield return row;}
+                    break;
+                case "VIEW_COLUMN_USAGE":
+                    foreach(var row in ViewColumnUsage()){yield return row;}
+                    break;
+                case "TABLE_CONSTRAINTS":
+                    foreach(var (table,constraint,kind,disabled,_,_,_) in ReadConstraints()){
+                        var enforced="YES";
+                        if(disabled){enforced="NO";}
+                        var nullsDistinct=kind=="UNIQUE"?"NO":null;
+                        yield return [database.Name,table.SchemaName,constraint,database.Name,table.SchemaName,table.TableName,kind,"NO","NO",enforced,nullsDistinct];
+                    }
+                    break;
+                case "KEY_COLUMN_USAGE":
+                    foreach(var (table,constraint,_,_,members,foreign,_) in ReadConstraints()){
+                        var referenced=foreign is null?[]:ReferencedKey(foreign).Columns;
+                        for(var ordinal=0;ordinal<members.Count;ordinal++){
+                            int? position=null;
+                            if(foreign is not null){
+                                for(var index=0;index<referenced.Count;index++){
+                                    if(referenced[index].Equals(foreign.Columns[ordinal].ReferencedColumn,StringComparison.OrdinalIgnoreCase)){position=index+1;break;}
+                                }
+                            }
+                            yield return [database.Name,table.SchemaName,constraint,database.Name,table.SchemaName,table.TableName,members[ordinal],ordinal+1,position];
+                        }
+                    }
+                    break;
+                case "CHECK_CONSTRAINTS":
+                    foreach(var (table,constraint,_,_,_,_,check) in ReadConstraints()){
+                        if(check is not null){yield return [database.Name,table.SchemaName,constraint,check.Definition];}
+                    }
+                    break;
+                case "CONSTRAINT_TABLE_USAGE":
+                    foreach(var (table,constraint,_,_,_,foreign,check) in ReadConstraints()){
+                        if(check is not null&&!CheckColumns(check.Definition).Any()){continue;}
+                        var target=table;
+                        if(foreign is not null){
+                            if(ReferencedTable(foreign) is not{} referenced){continue;}
+                            target=referenced;
+                        }
+                        yield return [database.Name,target.SchemaName,target.TableName,database.Name,table.SchemaName,constraint];
+                    }
+                    break;
+                case "CONSTRAINT_COLUMN_USAGE":
+                    foreach(var (table,constraint,_,_,members,foreign,check) in ReadConstraints()){
+                        var target=table;
+                        IEnumerable<string> used=members;
+                        if(foreign is not null){
+                            if(ReferencedTable(foreign) is not{} referenced){continue;}
+                            target=referenced;
+                            used=foreign.Columns.Select(column=>column.ReferencedColumn);
+                        }else if(check is not null){
+                            var expression=check.Definition;
+                            used=CheckColumns(expression).Distinct(StringComparer.OrdinalIgnoreCase);
+                        }
+                        foreach(var column in used){
+                            yield return [database.Name,target.SchemaName,target.TableName,column,database.Name,table.SchemaName,constraint];
+                        }
+                    }
+                    break;
+                case "REFERENTIAL_CONSTRAINTS":
+                    foreach(var (table,constraint,_,_,_,foreign,_) in ReadConstraints()){
+                        if(foreign is null){continue;}
+                        var target=ReferencedKey(foreign);
+                        yield return [database.Name,table.SchemaName,constraint,target.Name is null?null:database.Name,target.Schema,target.Name,"NONE",
+                            ReferentialRule(foreign.UpdateAction),ReferentialRule(foreign.DeleteAction)];
+                    }
+                    break;
+                case "ROUTINES":
+                    foreach(var routine in Routines()){
+                        var kind=MetadataRoutineKind(routine);
+                        var type=RoutineResultType(routine);
+                        string? definition=null;
+                        if(routineAccess?.Invoke(database,routine,true)!=false){definition=routine.Definition??routine.Catalog?.Definition;}
+                        var row=NamedRow(("SPECIFIC_CATALOG",database.Name),("SPECIFIC_SCHEMA",routine.Schema),("SPECIFIC_NAME",routine.Name),
+                            ("ROUTINE_CATALOG",database.Name),("ROUTINE_SCHEMA",routine.Schema),("ROUTINE_NAME",routine.Name),
+                            ("ROUTINE_TYPE",kind==RoutineKind.StoredProcedure?"PROCEDURE":"FUNCTION"),("ROUTINE_DEFINITION",definition),
+                            ("SCHEMA_LEVEL_ROUTINE","YES"),("IS_USER_DEFINED_CAST","NO"),("AS_LOCATOR","NO"));
+                        if(routine.Definition is not null||routine.Catalog?.Definition is not null){
+                            row[ordinals!["ROUTINE_BODY"]]="SQL";
+                        }else if(routine.Native is not null||routine.Author is not null){
+                            row[ordinals!["ROUTINE_BODY"]]="EXTERNAL";
+                            row[ordinals["EXTERNAL_LANGUAGE"]]="C#";
+                        }
+                        if(type is not null){SetStandardType(row,type);}
+                        yield return row;
+                    }
+                    break;
+                case "PARAMETERS":
+                    foreach(var routine in Routines()){
+                        if(MetadataRoutineKind(routine)==RoutineKind.ScalarFunction&&RoutineResultType(routine) is{} result){
+                            yield return ParameterRow(routine,0,null,null,true,result);
+                        }
+                        if(routine.Catalog is{} catalog){
+                            var ordinal=0;
+                            foreach(var parameter in catalog.Parameters.OrderBy(parameter=>parameter.Ordinal)){
+                                yield return ParameterRow(routine,++ordinal,parameter.Name,parameter.IsOutput?"INOUT":"IN",false,ComparisonHost.ToSqlType(parameter.Type));
+                            }
+                        }else if(routine.Native?.Parameters is{} parameters){
+                            for(var index=0;index<parameters.Count;index++){
+                                yield return ParameterRow(routine,index+1,parameters[index].Name,"IN",false,parameters[index].Type);
+                            }
+                        }
+                    }
+                    break;
+            }
+        }
+
+        object?[] TableRow(string schema,string relation,bool isView)=>
+            [database.Name,schema,relation,isView?"VIEW":"BASE TABLE",null,null,null,null,null,YesNo(!isView&&!database.IsReadOnly),"NO",null];
+
+        object?[] ViewRow(string schema,string relation,string? definition)=>
+            [database.Name,schema,relation,definition,"NONE","NO","NO","NO","NO","NO"];
+
+        object?[] ColumnRow(string schema,string relation,string column,int ordinal,bool nullable,SqlType type,ColumnMetadata? metadata,bool readSource=true){
+            var characterLength=type.ClrType==typeof(string)&&type.Length is>0?type.Length:null;
+            int? octets=metadata?.SourceMaximumLength is>0 and var sourceLength&&characterLength is not null?sourceLength:null;
+            if(octets is null&&characterLength is{} count&&type.Name.Equals("nvarchar",StringComparison.OrdinalIgnoreCase)&&count<=int.MaxValue/2){octets=count*2;}
+            var (precision,radix,scale)=MetadataNumericParts(type);
+            var identity=metadata?.IsIdentity==true;
+            var generated=metadata is{IsComputed:true} or {IsRowVersion:true};
+            var updatable=!database.IsReadOnly&&metadata is not null&&!identity&&!generated;
+            return [database.Name,schema,relation,column,checked(ordinal+1),metadata?.DefaultDefinition,YesNo(nullable),MetadataTypeName(type),
+                characterLength,octets,precision,radix,scale,
+                MetadataDateTimePrecision(type),
+                null,null,null,null,null,null,null,type.Collation,
+                null,null,null,null,null,null,null,null,null,null,null,"NO",YesNo(identity),identity?"ALWAYS":null,
+                identity?metadata!.IdentitySeed.ToString(global::System.Globalization.CultureInfo.InvariantCulture):null,
+                identity?metadata!.IdentityIncrement.ToString(global::System.Globalization.CultureInfo.InvariantCulture):null,
+                null,null,identity?"NO":null,generated?"ALWAYS":"NEVER",readSource?metadata?.ComputedDefinition:null,"NO","NO",null,YesNo(updatable),
+                metadata?.SourceSqlTypeName,null,null];
+        }
+
+        static string YesNo(bool value)=>value?"YES":"NO";
+
+        object?[] ParameterRow(DatabaseRoutineDefinition routine,int ordinal,string? parameter,string? mode,bool result,SqlType type){
+            var row=NamedRow(("SPECIFIC_CATALOG",database.Name),("SPECIFIC_SCHEMA",routine.Schema),("SPECIFIC_NAME",routine.Name),
+                ("ORDINAL_POSITION",ordinal),("PARAMETER_MODE",mode),("IS_RESULT",YesNo(result)),("AS_LOCATOR","NO"),("PARAMETER_NAME",parameter));
+            SetStandardType(row,type);
+            return row;
+        }
+
+        object?[] NamedRow(params (string Name,object? Value)[] fields){
+            var row=new object?[shape.Length];
+            foreach(var field in fields){row[ordinals![field.Name]]=field.Value;}
+            return row;
+        }
+
+        void SetStandardType(object?[] row,SqlType type){
+            var indexes=ordinals!;
+            row[indexes["DATA_TYPE"]]=MetadataTypeName(type);
+            if(type.ClrType==typeof(string)&&type.Length is>0 and var count){
+                row[indexes["CHARACTER_MAXIMUM_LENGTH"]]=count;
+                if(type.Name.Equals("nvarchar",StringComparison.OrdinalIgnoreCase)&&count<=int.MaxValue/2){
+                    row[indexes["CHARACTER_OCTET_LENGTH"]]=count*2;
+                }
+            }
+            var (precision,radix,scale)=MetadataNumericParts(type);
+            row[indexes["NUMERIC_PRECISION"]]=precision;
+            row[indexes["NUMERIC_PRECISION_RADIX"]]=radix;
+            row[indexes["NUMERIC_SCALE"]]=scale;
+            row[indexes["DATETIME_PRECISION"]]=MetadataDateTimePrecision(type);
+            row[indexes["COLLATION_NAME"]]=type.Collation;
+        }
+    }
+
+    private static int? MetadataDateTimePrecision(SqlType type)=>
+        type.Name.ToLowerInvariant() is "time" or "datetime2" or "datetimeoffset"?type.Scale:null;
+
+    private static (int? Precision,int? Radix,int? Scale) MetadataNumericParts(SqlType type)=>type.Name.ToLowerInvariant() switch{
+        "tinyint" or "smallint" or "int" or "bigint" when type.Precision is{} stated=>(stated,10,0),
+        "tinyint"=>(8,2,0),
+        "smallint"=>(16,2,0),
+        "int"=>(32,2,0),
+        "bigint"=>(64,2,0),
+        "decimal" or "numeric" or "money" or "smallmoney"=>(type.Precision,10,type.Scale),
+        "real"=>(type.Precision??24,2,null),
+        "float"=>(type.Precision??53,2,null),
+        _=>(null,null,null)
+    };
+
+    internal static IEnumerable<(string Name,string Kind,bool Disabled,IReadOnlyList<string> Columns,ForeignKeyCatalog? Foreign,CheckConstraintCatalog? Check)>
+        ReadTableConstraints(TableMetadata table,TableCatalog? definition){
+        var primary=definition?.PrimaryKey??table.PrimaryKey;
+        if(primary is not null){
+            yield return (primary.Name,"PRIMARY KEY",false,primary.Columns.Select(column=>column.Name).ToArray(),null,null);
+        }else{
+            var keys=table.Columns.Where(column=>column.IsPrimaryKey).OrderBy(column=>column.Ordinal).Select(column=>column.Name).ToArray();
+            if(keys.Length>0){yield return ("PK_"+table.TableName,"PRIMARY KEY",false,keys,null,null);}
+        }
+        if(definition is null){yield break;}
+        foreach(var key in definition.UniqueKeys){
+            yield return (key.Name,"UNIQUE",false,key.Columns.Select(column=>column.Name).ToArray(),null,null);
+        }
+        foreach(var key in definition.ForeignKeys){
+            yield return (key.Name,"FOREIGN KEY",key.IsDisabled,key.Columns.Select(column=>column.Column).ToArray(),key,null);
+        }
+        foreach(var check in definition.CheckConstraints){
+            yield return (check.Name,"CHECK",check.IsDisabled,[],null,check);
+        }
+    }
+
+    private static IEnumerable<string> CheckColumns(string expression){
+        var statement=new TSql170Parser(true).Parse(new StringReader("SELECT 1 WHERE "+expression),out var errors);
+        if(errors.Count!=0){return [];}
+        var references=new CheckColumnReferences();
+        statement.Accept(references);
+        return references.Names;
+    }
+
+    private sealed class CheckColumnReferences:TSqlFragmentVisitor{
+        internal HashSet<string> Names{get;}=new(StringComparer.OrdinalIgnoreCase);
+
+        public override void ExplicitVisit(ColumnReferenceExpression reference){
+            if(reference.MultiPartIdentifier?.Identifiers.LastOrDefault() is{} name){this.Names.Add(name.Value);}
+            base.ExplicitVisit(reference);
+        }
+    }
+
+    internal static RoutineKind? MetadataRoutineKind(DatabaseRoutineDefinition routine)=>routine.Catalog?.Kind??routine.GeneratedMethod?.Kind
+        ??(routine.Native is null?null:RoutineKind.ScalarFunction);
+
+    private static SqlType? RoutineResultType(DatabaseRoutineDefinition routine){
+        if(MetadataRoutineKind(routine)!=RoutineKind.ScalarFunction){return null;}
+        if(routine.Catalog?.ReturnType is{} type){return ComparisonHost.ToSqlType(type);}
+        return routine.Native?.ReturnType;
+    }
+
+    private static string ReferentialRule(string action)=>action.Replace('_',' ').ToUpperInvariant();
+
+    private static string MetadataTypeName(SqlType type)=>type.Name.ToLowerInvariant() switch{
+                "nvarchar"=>"NATIONAL CHARACTER VARYING",
+                "nchar"=>"NATIONAL CHARACTER",
+                "varchar"=>"CHARACTER VARYING",
+                "char"=>"CHARACTER",
+                "int"=>"INTEGER",
+                "varbinary"=>"BINARY VARYING",
+                _=>type.Name.ToUpperInvariant()
+            };
+
+    internal static DatabaseViewDefinition[] ValidateImportedViewDefinitions(string database,string? collation,SqlSchemaResolution resolution,
+        IReadOnlyList<TableMetadata> tables,IReadOnlyList<DatabaseViewDefinition> views){
+        var relations=views.Select(view=>new SqlTable(new(database,view.Schema,view.Name),view.Columns,null,view.Definition){
+            NativeViewRows=view.NativeRows
+        }).Concat(tables.Select(table=>{
+            var name=new SqlObjectName(database,table.SchemaName,table.TableName);
+            var columns=table.Columns.Select(column=>new SqlColumn(column.Name,
+                new(column.SqlTypeName,column.ClrType,column.MaximumLength,column.Precision,column.Scale,column.Collation),
+                column.IsNullable,name,column.Ordinal){IsSqlUnsupported=column.IsSqlUnsupported}).ToArray();
+            return new SqlTable(name,columns,static _=>[]);
+        })).ToLookup(table=>table.Name.Name,StringComparer.OrdinalIgnoreCase);
+        var catalog=new MetadataColumnBindingCatalog(resolution,collation,name=>
+            name.Database.Equals(database,StringComparison.OrdinalIgnoreCase)
+                ?relations[name.Name].FirstOrDefault(table=>table.Name.Schema.Equals(name.Schema,StringComparison.OrdinalIgnoreCase))
+                :null);
+        var engine=new SqlQueryEngine(catalog,cacheCapacity:0);
+        return views.Select(view=>view.Definition is{} sql&&!HasEquivalentSelect(sql,view)
+            ?view with{HideSqlDefinition=true}:view).ToArray();
+
+        bool HasEquivalentSelect(string sql,DatabaseViewDefinition view){
+            if(ReadViewDefinition(sql) is not{} select){return false;}
+            try{
+                var columns=engine.Prepare(select,database).Columns;
+                return columns.Select(column=>column.Name).SequenceEqual(view.Columns.Select(column=>column.Name),StringComparer.Ordinal);
+            }catch(SqlQueryException){return false;}
+        }
+    }
+
+    private static string? ReadViewDefinition(string sql)=>ParseViewSelect(sql) is{} select?sql.Substring(select.StartOffset,select.FragmentLength):null;
+
+    private sealed class MetadataColumnBindingCatalog(SqlSchemaResolution resolution,string? collation,Func<SqlObjectName,SqlTable?> find):ISqlCatalog{
+        public long Generation=>0;
+        public SqlSchemaResolution SchemaResolution=>resolution;
+        public string? GetDatabaseCollation(string database)=>collation;
+        public SqlTable? FindTable(SqlObjectName name)=>find(name);
+    }
+
+    private static SelectStatement? ParseViewSelect(string sql){
+        var parser=new TSql160Parser(true);
+        var script=parser.Parse(new StringReader(sql),out var errors) as TSqlScript;
+        if(errors.Count!=0||script is not {Batches.Count:1}||script.Batches[0].Statements is not {Count:1} statements){return null;}
+        return statements[0] switch{
+            ViewStatementBody view=>view.SelectStatement,
+            SelectStatement body=>body,
+            _=>null
+        };
+    }
+
     public static bool TryCatalog(string name,IDatabaseAdapter adapter,IReadOnlyList<DatabaseViewDefinition>views,out QueryResult result)=>TryCatalog(name,adapter,views,adapter.GetRoutines(),out result,adapter.DatabaseName);
     public static bool TryCatalog(string name,IDatabaseAdapter adapter,IReadOnlyList<DatabaseViewDefinition>views,IReadOnlyList<DatabaseRoutineDefinition>routines,out QueryResult result,string? sourceDatabase=null){
         if(name.Equals("database_mirroring",StringComparison.OrdinalIgnoreCase)){result=SqlServerDatabaseOptionCatalog.Mirroring();return true;}
         var tables=adapter.GetTables();
         var typedTableCount=tables.Count(table=>table.StableObjectId is null);
-        var schemas=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase){{"dbo",1},{"sys",4}};
-        foreach(var schema in tables.Select(t=>t.SchemaName).Concat(views.Select(v=>v.Schema)).Concat(routines.Select(r=>r.Schema))){
-            if(!schemas.ContainsKey(schema)){schemas.Add(schema,schemas.Count+3);}
+        var schemas=CreateSchemaIds();
+        var declared=adapter is InProcessDatabaseAdapter{SourceCatalog:{} published}?published.Schemas.Select(schema=>schema.Name):[];
+        foreach(var schema in tables.Select(t=>t.SchemaName).Concat(views.Select(v=>v.Schema)).Concat(routines.Select(r=>r.Schema)).Concat(declared)){
+            if(!schemas.ContainsKey(schema)){AddSchemaId(schemas,schema);}
         }
         var rows=new List<object?[]>();
         ColumnMetadata[] columns;
@@ -653,12 +1288,14 @@ public static partial class SystemCatalogEmulator{
             case "schemas":
                 columns=[new ColumnMetadata("name",typeof(string),"nvarchar",false,false,0,128),Col("schema_id",typeof(int),"int",1)];
                 foreach(var schema in schemas){rows.Add([schema.Key,schema.Value]);}break;
-            case "tables":case "views":case "objects":
-                columns=[new ColumnMetadata("name",typeof(string),"nvarchar",false,false,0,128),Col("object_id",typeof(int),"int",1),Col("schema_id",typeof(int),"int",2),new ColumnMetadata("type",typeof(string),"char",true,false,3,2),new ColumnMetadata("type_desc",typeof(string),"nvarchar",true,false,4,60),Col("is_ms_shipped",typeof(bool),"bit",5),Col("is_memory_optimized",typeof(bool),"bit",6),Col("is_filetable",typeof(bool),"bit",7),Col("temporal_type",typeof(byte),"tinyint",8),Col("ledger_type",typeof(byte),"tinyint",9),Col("is_external",typeof(bool),"bit",10),Col("is_node",typeof(bool),"bit",11),Col("is_edge",typeof(bool),"bit",12),Col("ledger_view_type",typeof(byte),"tinyint",13),new ColumnMetadata("create_date",typeof(DateTime),"datetime",true,false,14),new ColumnMetadata("principal_id",typeof(int),"int",true,false,15)];
-                if(catalogName=="tables"){columns=[..columns,new ColumnMetadata("history_table_id",typeof(int),"int",true,false,16),Col("durability",typeof(byte),"tinyint",17),Col("is_dropped_ledger_table",typeof(bool),"bit",18)];}
+            case "tables":
+                result=TableCatalogRows(tables,schemas);
+                return true;
+            case "views":case "objects":
+                columns=ObjectCatalogColumns();
                 if(catalogName=="views"){columns=[..columns,Col("is_dropped_ledger_view",typeof(bool),"bit",16)];}
-                if(catalogName!="views"){for(var i=0;i<tables.Count;i++){var t=tables[i];object?[] row=[t.TableName,TableId(i),schemas[t.SchemaName],"U ","USER_TABLE",false,false,false,(byte)0,(byte)0,false,false,false,(byte)0,t.CreateDate,null];rows.Add(catalogName=="tables"?[..row,null,(byte)0,false]:row);}}
-                if(catalogName!="tables"){for(var i=0;i<views.Count;i++){var v=views[i];object?[] row=[v.Name,ViewId(i),schemas[v.Schema],"V ","VIEW",false,false,false,(byte)0,(byte)0,false,false,false,(byte)0,null,OwnerId(v.OwnerName)];rows.Add(catalogName=="views"?[..row,false]:row);}}
+                if(catalogName=="objects"){for(var i=0;i<tables.Count;i++){rows.Add(CatalogTableObject(tables[i],TableId(i),schemas[tables[i].SchemaName]));}}
+                for(var i=0;i<views.Count;i++){var v=views[i];object?[] row=[v.Name,ViewId(i),schemas[v.Schema],"V ","VIEW",false,false,false,(byte)0,(byte)0,false,false,false,(byte)0,null,OwnerId(v.OwnerName)];rows.Add(catalogName=="views"?[..row,false]:row);}
                 if(catalogName=="objects"){
                     for(var i=0;i<routines.Count;i++){var r=routines[i];var (type,description)=RoutineType(r);rows.Add([r.Name,RoutineId(i),schemas[r.Schema],type,description,false,false,false,(byte)0,(byte)0,false,false,false,(byte)0,null,OwnerId(r.Catalog?.OwnerName)]);}
                     columns=[..columns,Col("parent_object_id",typeof(int),"int",16)];for(var index=0;index<rows.Count;index++){rows[index]=[..rows[index],0];}
@@ -690,7 +1327,7 @@ public static partial class SystemCatalogEmulator{
             case "columns":
                 columns=[Col("object_id",typeof(int),"int",0),Col("name",typeof(string),"nvarchar",1),Col("column_id",typeof(int),"int",2),Col("system_type_id",typeof(byte),"tinyint",3),Col("max_length",typeof(short),"smallint",4),Col("precision",typeof(byte),"tinyint",5),Col("scale",typeof(byte),"tinyint",6),Col("is_nullable",typeof(bool),"bit",7),Col("user_type_id",typeof(int),"int",8),new ColumnMetadata("collation_name",typeof(string),"nvarchar",true,false,9),Col("is_sparse",typeof(bool),"bit",10),Col("is_identity",typeof(bool),"bit",11),Col("is_computed",typeof(bool),"bit",12)];
                 for(var i=0;i<tables.Count;i++){foreach(var c in tables[i].Columns){AddColumn(TableId(i),c);}}
-                for(var i=0;i<views.Count;i++){foreach(var c in views[i].Columns){var source=views[i].SourceColumns?.FirstOrDefault(x=>x.Ordinal==c.Ordinal)?.Type;AddColumn(ViewId(i),new(c.Name,c.Type.ClrType,c.Type.Name,c.IsNullable,false,c.Ordinal,c.Type.Length,c.Type.Precision,c.Type.Scale,c.Type.Collation,source?.SourceMaximumLength,source?.SourcePrecision,source?.SourceScale,sourceSqlTypeName:source?.SqlTypeName));}}
+                for(var i=0;i<views.Count;i++){foreach(var c in views[i].Columns){if(c.IsSqlUnsupported){continue;}var source=views[i].SourceColumns?.FirstOrDefault(x=>x.Ordinal==c.Ordinal)?.Type;AddColumn(ViewId(i),new(c.Name,c.Type.ClrType,c.Type.Name,c.IsNullable,false,c.Ordinal,c.Type.Length,c.Type.Precision,c.Type.Scale,c.Type.Collation,source?.SourceMaximumLength,source?.SourcePrecision,source?.SourceScale,sourceSqlTypeName:source?.SqlTypeName));}}
                 for(var i=0;i<routines.Count;i++){
                     var routine=routines[i].Catalog;if(routine?.Kind!=RoutineKind.TableFunction){continue;}
                     foreach(var c in routine.ResultColumns){var type=ComparisonHost.ToSqlType(c.Type);AddColumn(RoutineId(i),new(c.Name,type.ClrType,type.Name,c.Type.IsNullable,false,c.Ordinal,type.Length,type.Precision,type.Scale,type.Collation,c.Type.SourceMaximumLength,c.Type.SourcePrecision,c.Type.SourceScale,sourceSqlTypeName:c.Type.SqlTypeName));}
@@ -720,7 +1357,7 @@ public static partial class SystemCatalogEmulator{
         }
         result=new(columns,rows,rows.Count);return true;
         int TableId(int index)=>tables[index].StableObjectId??(100+index);
-        int ViewId(int index)=>100+typedTableCount+index;
+        int ViewId(int index)=>views[index].StableObjectId??100+typedTableCount+index;
         int RoutineId(int index)=>100+typedTableCount+views.Count+index;
         void AddParameter(int objectId,string parameterName,int ordinal,DatabaseType dataType,bool output){
             var shape=TypeShapes.FirstOrDefault(t=>t.Name.Equals(dataType.SqlTypeName,StringComparison.OrdinalIgnoreCase));
@@ -732,6 +1369,7 @@ public static partial class SystemCatalogEmulator{
             rows.Add([objectId,parameterName,ordinal,shape.Id,UserTypeId(shape.Name,shape.Id),dataType.SourceMaximumLength??length,dataType.SourcePrecision??dataType.Precision??shape.Precision,dataType.SourceScale??dataType.Scale??shape.Scale,output]);
         }
         void AddColumn(int objectId,ColumnMetadata c){
+            if(c.IsSqlUnsupported){return;}
             var type=TypeShapes.FirstOrDefault(t=>t.Name.Equals(c.SourceSqlTypeName??c.SqlTypeName,StringComparison.OrdinalIgnoreCase));
             if(type.Name is null){throw new NotSupportedException($"SQL type '{c.SourceSqlTypeName??c.SqlTypeName}' is not supported by sys.columns.");}
             var length=type.Length;var precision=c.Precision??type.Precision;var scale=c.Scale??type.Scale;
@@ -742,6 +1380,30 @@ public static partial class SystemCatalogEmulator{
             rows.Add([objectId,c.Name,c.StableColumnId??c.Ordinal+1,type.Id,c.SourceMaximumLength??length,c.SourcePrecision??precision,c.SourceScale??scale,c.IsNullable,UserTypeId(type.Name,type.Id),c.Collation,false,c.IsIdentity,c.IsComputed]);
         }
     }
+    private static ColumnMetadata[] ObjectCatalogColumns()=>[
+        new("name",typeof(string),"nvarchar",false,false,0,128),Col("object_id",typeof(int),"int",1),Col("schema_id",typeof(int),"int",2),
+        new("type",typeof(string),"char",true,false,3,2),new("type_desc",typeof(string),"nvarchar",true,false,4,60),Col("is_ms_shipped",typeof(bool),"bit",5),
+        Col("is_memory_optimized",typeof(bool),"bit",6),Col("is_filetable",typeof(bool),"bit",7),Col("temporal_type",typeof(byte),"tinyint",8),
+        Col("ledger_type",typeof(byte),"tinyint",9),Col("is_external",typeof(bool),"bit",10),Col("is_node",typeof(bool),"bit",11),
+        Col("is_edge",typeof(bool),"bit",12),Col("ledger_view_type",typeof(byte),"tinyint",13),new("create_date",typeof(DateTime),"datetime",true,false,14),
+        new("principal_id",typeof(int),"int",true,false,15)];
+
+    internal static ColumnMetadata[] TableCatalogColumns()=>[..ObjectCatalogColumns(),new("history_table_id",typeof(int),"int",true,false,16),
+        Col("durability",typeof(byte),"tinyint",17),Col("is_dropped_ledger_table",typeof(bool),"bit",18)];
+
+    internal static QueryResult TableCatalogRows(IReadOnlyList<TableMetadata> tables,IReadOnlyDictionary<string,int> schemas,Action<long>? reserve=null){
+        var rows=new List<object?[]>();
+        for(var index=0;index<tables.Count;index++){
+            var table=tables[index];
+            reserve?.Invoke(768);
+            rows.Add([..CatalogTableObject(table,table.StableObjectId??100+index,schemas[table.SchemaName]),null,(byte)0,false]);
+        }
+        return new(TableCatalogColumns(),rows,rows.Count);
+    }
+
+    private static object?[] CatalogTableObject(TableMetadata table,int objectId,int schemaId)=>
+        [table.TableName,objectId,schemaId,"U ","USER_TABLE",false,false,false,(byte)0,(byte)0,false,false,false,(byte)0,table.CreateDate,null];
+
     private static (string? Type,string? Description) RoutineType(DatabaseRoutineDefinition routine){
         var sourceType=routine.Catalog?.SourceObjectType;
         if(sourceType is not null){return sourceType.ToUpperInvariant() switch{

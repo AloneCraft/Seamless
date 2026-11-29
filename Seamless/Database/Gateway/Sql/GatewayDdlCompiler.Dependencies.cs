@@ -6,6 +6,45 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.Gateway.Sql;
 
 internal static partial class GatewayDdlCompiler{
+    internal static IEnumerable<SchemaObjectName> RoutineRelationNames(TSqlFragment fragment){
+        var references=new RoutineRelationReferences();
+        fragment.Accept(references);
+        return references.Names;
+    }
+
+    private sealed class RoutineRelationReferences:TSqlFragmentVisitor{
+        private WithCtesAndXmlNamespaces? commonTables;
+        internal List<SchemaObjectName> Names{get;}=[];
+        private void VisitStatement(StatementWithCtesAndXmlNamespaces statement,Action visit){
+            var previous=this.commonTables;
+            this.commonTables=statement.WithCtesAndXmlNamespaces;
+            try{visit();}
+            finally{this.commonTables=previous;}
+        }
+        public override void ExplicitVisit(SelectStatement statement)=>this.VisitStatement(statement,()=>base.ExplicitVisit(statement));
+        public override void ExplicitVisit(InsertStatement statement)=>this.VisitStatement(statement,()=>base.ExplicitVisit(statement));
+        public override void ExplicitVisit(UpdateStatement statement)=>this.VisitStatement(statement,()=>base.ExplicitVisit(statement));
+        public override void ExplicitVisit(DeleteStatement statement)=>this.VisitStatement(statement,()=>base.ExplicitVisit(statement));
+        public override void ExplicitVisit(NamedTableReference reference){
+            var name=reference.SchemaObject;
+            if(name.Identifiers.Count>1||this.commonTables?.CommonTableExpressions.Any(cte=>cte.StartOffset<=reference.StartOffset
+                &&EqualName(cte.ExpressionName.Value,name.BaseIdentifier.Value))!=true){
+                this.Names.Add(name);
+            }
+            base.ExplicitVisit(reference);
+        }
+    }
+
+    internal static IEnumerable<SchemaObjectName> ViewRelationNames(TSqlFragment definition){
+        var references=new SchemaBindingReferences();
+        definition.Accept(references);
+        return references.Tables.Where(reference=>{
+            var name=reference.SchemaObject;
+            return name.Identifiers.Count>1||!references.CommonTables.Any(cte=>cte.StartOffset<=reference.StartOffset
+                &&EqualName(cte.ExpressionName.Value,name.BaseIdentifier.Value));
+        }).Select(reference=>reference.SchemaObject);
+    }
+
     private static bool ConstraintReferencesColumn(string expression,string column){
         var parsed=new TSql160Parser(true).Parse(new StringReader("SELECT 1 WHERE "+expression),out var errors);if(errors.Count!=0){throw new SqlQueryException(errors[0].Message,102);}var visitor=new SchemaBindingReferences();parsed.Accept(visitor);return visitor.Columns.Any(reference=>reference.MultiPartIdentifier.Identifiers.Last().Value.Equals(column,StringComparison.OrdinalIgnoreCase));
     }
@@ -34,6 +73,8 @@ internal static partial class GatewayDdlCompiler{
     }
     private static bool EqualName(string first,string second)=>first.Equals(second,StringComparison.OrdinalIgnoreCase);
     private sealed class SchemaBindingReferences:TSqlFragmentVisitor{
+        internal List<CommonTableExpression> CommonTables{get;}=[];
+        public override void ExplicitVisit(CommonTableExpression node){this.CommonTables.Add(node);base.ExplicitVisit(node);}
         internal List<NamedTableReference> Tables{get;}=[];internal List<ColumnReferenceExpression> Columns{get;}=[];internal List<FunctionCall> Functions{get;}=[];internal bool HasStar{get;private set;}
         public override void ExplicitVisit(NamedTableReference node){this.Tables.Add(node);base.ExplicitVisit(node);}
         public override void ExplicitVisit(ColumnReferenceExpression node){if(node.MultiPartIdentifier is not null){this.Columns.Add(node);}base.ExplicitVisit(node);}

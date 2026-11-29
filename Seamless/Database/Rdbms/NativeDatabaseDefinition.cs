@@ -56,3 +56,6 @@ public sealed record GeneratedVendorQuery(string Name,string Sql,ImmutableArray<
 public sealed record GeneratedVendorDatabase(SqlVendor Vendor,string SourceFingerprint,string SchemaSql,ImmutableArray<GeneratedVendorQuery>Queries,ImmutableArray<NativeDiagnostic>Diagnostics){
     public ImmutableArray<string>Statements{get;init;}=[];
 }
+
+internal sealed record NativeViewReference(string Schema,string Name);
+internal sealed record NativeViewColumnReference(string Schema,string Name,string Column);

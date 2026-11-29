@@ -22,6 +22,11 @@ internal static partial class GatewayDdlCompiler{
         return resolution.CreateSchema();
     }
     internal static GatewayDdlPlan Apply(GatewaySchemaCatalog original,TSqlStatement statement,string sql,string database,string? defaultDatabase=null,SqlSchemaResolution resolution=SqlSchemaResolution.SqlServer){
+        foreach(var name in Names(statement)){
+            if(name.SchemaIdentifier is{} schema&&SystemCatalogEmulator.IsMetadataSchema(schema.Value)){
+                throw new SqlQueryException("The system schema '"+schema.Value+"' is read only.",40515);
+            }
+        }
         if(statement is FunctionStatementBody or DropFunctionStatement){return Function(original,statement,sql,database,resolution);}
         Guard(statement,"Definition","SchemaObjectName","Objects","IsIfExists","AlterTableDropTableElements","ColumnIdentifier","DataType","AlterTableAlterColumnOption","Collation");
         var definition=original.Definition;var identities=original.Tables.ToList();var schemas=definition.Schemas.ToList();var nextTable=original.NextTableId;var nextColumn=original.NextColumnId;var defaults=new Dictionary<long,string?>();

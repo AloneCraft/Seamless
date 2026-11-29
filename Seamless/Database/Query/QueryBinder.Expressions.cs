@@ -30,10 +30,10 @@ internal sealed partial class QueryBinder{
                 var identifiers=reference.MultiPartIdentifier.Identifiers;var name=identifiers[^1].Value;
                 var matches=columns.Select((column,index)=>(column,index)).Where(x=>MatchesColumn(x.column,identifiers)).ToArray();
                 if(matches.Length>1){throw new SqlQueryException("Ambiguous column name '"+name+"'.",209);}
-                if(matches.Length==1){var match=matches[0];return new(this.GetColumnType(match.column.Column),match.column.Column.IsNullable,f=>f.Row[match.index],match.column.Column);}
+                if(matches.Length==1){var match=matches[0];match.column.MarkRead?.Invoke();return new(this.GetColumnType(match.column.Column),match.column.Column.IsNullable,f=>f.Row[match.index],match.column.Column);}
                 var enclosing=outer.Select((column,index)=>(column,index)).Where(x=>MatchesColumn(x.column,identifiers)).ToArray();
                 if(enclosing.Length!=1){throw new SqlQueryException("Invalid column name '"+string.Join(".",identifiers.Select(x=>x.Value))+"'.",207);}
-                var item=enclosing[0];return new(this.GetColumnType(item.column.Column),item.column.Column.IsNullable,f=>f.Outer![item.index],item.column.Column);
+                var item=enclosing[0];item.column.MarkRead?.Invoke();return new(this.GetColumnType(item.column.Column),item.column.Column.IsNullable,f=>f.Outer![item.index],item.column.Column);
             }
             case ParenthesisExpression parenthesis:return this.BindScalar(parenthesis.Expression,columns,outer,aggregates);
             case CastCall cast:{var value=this.BindScalar(cast.Parameter,columns,outer,aggregates);var type=this.DefaultStringType(BindType(cast.DataType),value.Type);return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};}

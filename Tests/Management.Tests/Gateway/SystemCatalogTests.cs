@@ -1,13 +1,145 @@
+using MemoryPack;
 using Sample.NetShop.Core;
 using Sample.NetShop.Core.Shop;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
+using Seamless.Database;
 
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class SystemCatalogTests{
+    [Fact,Trait("Category","Unit")]
+    public void StandardMetadataReportsConstraintTargetsAndRoutineParameters(){
+        var path=Path.Combine(Path.GetTempPath(),"SeamlessCatalog_"+Guid.NewGuid().ToString("N"));
+        using var db=商店DB.開く(path,資源設定.標準);
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var number=new DatabaseType(DatabaseTypeKind.Decimal,true,Precision:12,Scale:3,SqlTypeName:"decimal");
+        var column=new ColumnCatalog(0,"Id",integer,false);
+        var parent=new TableCatalog("Parent",[column,new(1,"Title",integer,false)],new("PK_Parent",[new("Id",false),new("Title",false)]),
+            uniqueKeys:[new("UQ_reverse",[new("Title",false),new("Id",false)])]);
+        var child=new TableCatalog("Child",[column,new(1,"Title",integer,false)],null,
+            foreignKeys:[new("FK_original","sales","Parent",[("Id","Title"),("Title","Id")],"SET_NULL","NO_ACTION"){IsDisabled=true,ReferencedIndexName="PK_Parent"}],
+            checkConstraints:[new("CK_original","([Id] > 0)",true)]);
+        var function=new RoutineCatalog("tools","Compute",RoutineKind.ScalarFunction,integer,
+            [new(2,"@value",number,true),new(1,"@id",integer,false)],[],"RETURN 1",false,0,1);
+        var definition=new DatabaseCatalog("fixture",[new SchemaCatalog("sales",[parent,child]),new SchemaCatalog("EmptySchema",[])]);
+        GeneratedTableBinding[] bindings=[
+            new("商品","sales","Parent",[new("Id","商品ID",integer),new("Title","単価",integer)]),
+            new("注文明細","sales","Child",[new("Id","商品ID",integer),new("Title","行番号",integer)])
+        ];
+        var adapter=new InProcessDatabaseAdapter(db,bindings,definition);
+        var registry=new DatabaseRegistry();
+        registry.Register("fixture",adapter,routines:[new("tools","Compute","RETURN 1",function)]);
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"fixture");
+
+        var schemas=engine.Execute("SELECT CATALOG_NAME,SCHEMA_NAME FROM DEFINITION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME='EmptySchema'",session);
+        Assert.Equal(new object?[]{"fixture","EmptySchema"},Assert.Single(schemas.Rows));
+        var protectedSchemas=registry.FindAuthorizedMetadataTable(new("fixture","INFORMATION_SCHEMA","SCHEMATA"),
+            (_,_)=>true,(_,_)=>true,(_,_)=>false,(_,_,_)=>false,(_,schema)=>schema!="EmptySchema");
+        Assert.DoesNotContain(protectedSchemas!.Rows!(default),row=>Equals(row[1],"EmptySchema"));
+        var referential=engine.Execute("SELECT UNIQUE_CONSTRAINT_NAME, MATCH_OPTION, UPDATE_RULE, DELETE_RULE FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS",session);
+        Assert.Equal(new object?[]{"PK_Parent","NONE","NO ACTION","SET NULL"},Assert.Single(referential.Rows));
+        var key=engine.Execute("SELECT POSITION_IN_UNIQUE_CONSTRAINT FROM DEFINITION_SCHEMA.KEY_COLUMN_USAGE WHERE CONSTRAINT_NAME='FK_original' ORDER BY ORDINAL_POSITION",session);
+        Assert.Equal(new object?[]{2,1},key.Rows.Select(row=>row[0]));
+        var check=engine.Execute("SELECT c.CHECK_CLAUSE,t.ENFORCED FROM DEFINITION_SCHEMA.CHECK_CONSTRAINTS c JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS t ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME",session);
+        Assert.Equal(new object?[]{"([Id] > 0)","NO"},Assert.Single(check.Rows));
+        var tableUsage=engine.Execute("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.CONSTRAINT_TABLE_USAGE WHERE CONSTRAINT_NAME='FK_original'",session);
+        Assert.Equal("Parent",Assert.Single(tableUsage.Rows)[0]);
+        var columnUsage=engine.Execute("SELECT TABLE_NAME,COLUMN_NAME FROM DEFINITION_SCHEMA.CONSTRAINT_COLUMN_USAGE WHERE CONSTRAINT_NAME='CK_original'",session);
+        Assert.Equal(new object?[]{"Child","Id"},Assert.Single(columnUsage.Rows));
+        var arguments=engine.Execute("SELECT PARAMETER_NAME, PARAMETER_MODE, IS_RESULT, NUMERIC_SCALE, NUMERIC_PRECISION_RADIX FROM INFORMATION_SCHEMA.PARAMETERS ORDER BY ORDINAL_POSITION",session);
+        Assert.Collection(arguments.Rows,
+            row=>Assert.Equal(new object?[]{null,null,"YES",0,2},row),
+            row=>Assert.Equal(new object?[]{"@id","IN","NO",0,2},row),
+            row=>Assert.Equal(new object?[]{"@value","INOUT","NO",3,10},row));
+        var visible=registry.FindAuthorizedMetadataTable(new("fixture","INFORMATION_SCHEMA","ROUTINES"),(_,_)=>true,(_,_)=>true,(_,_)=>false,(_,_,readSource)=>!readSource);
+        var definitionOrdinal=Assert.Single(visible!.Columns,column=>column.Name=="ROUTINE_DEFINITION").Ordinal;
+        Assert.Equal(101,visible.Columns.Count);
+        Assert.Null(Assert.Single(visible.Rows!(default))[definitionOrdinal]);
+        var hidden=registry.FindAuthorizedMetadataTable(new("fixture","INFORMATION_SCHEMA","ROUTINES"),(_,_)=>true,(_,_)=>true,(_,_)=>false,(_,_,_)=>false);
+        Assert.Empty(hidden!.Rows!(default));
+        var restricted=registry.FindAuthorizedMetadataTable(new("fixture","INFORMATION_SCHEMA","REFERENTIAL_CONSTRAINTS"),(_,table)=>table.TableName!="Parent",(_,_)=>true,(_,_)=>false,(_,_,_)=>false);
+        Assert.Null(Assert.Single(restricted!.Rows!(default))[5]);
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void StandardMetadataUsesTheResolvedDatabaseAndListsItsOwnColumns(){
+        var registry=new DatabaseRegistry();
+        registry.Register("db1",new MetadataAdapter());
+        registry.Register("db2",new MetadataAdapter(),
+            views:[new("report","Monthly","SELECT 1",[new SqlColumn("Amount",new SqlType("decimal",typeof(decimal),null,12,3),true,null,0)])]);
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"db1");
+
+        var localCatalog=engine.Execute("SELECT CATALOG_NAME FROM INFORMATION_SCHEMA.INFORMATION_SCHEMA_CATALOG_NAME",session);
+        Assert.Equal("db1",Assert.Single(localCatalog.Rows)[0]);
+        var remoteCatalog=engine.Execute("SELECT CATALOG_NAME FROM db2.DEFINITION_SCHEMA.INFORMATION_SCHEMA_CATALOG_NAME",session);
+        Assert.Equal("db2",Assert.Single(remoteCatalog.Rows)[0]);
+        var local=engine.Execute("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME='Monthly'",session);
+        Assert.Empty(local.Rows);
+        var remote=engine.Execute("SELECT TABLE_CATALOG,COLUMN_NAME,ORDINAL_POSITION FROM db2.DEFINITION_SCHEMA.COLUMNS WHERE TABLE_NAME='Monthly'",session);
+        Assert.Equal(new object?[]{"db2","Amount",1},Assert.Single(remote.Rows));
+        var definitions=engine.Execute("SELECT VIEW_DEFINITION FROM db2.INFORMATION_SCHEMA.VIEWS WHERE TABLE_NAME='Monthly'",session);
+        Assert.Equal("SELECT 1",Assert.Single(definitions.Rows)[0]);
+        var columns=engine.Execute("SELECT COLUMN_NAME,CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME='Log'",session);
+        Assert.Equal(new object?[]{"Message",null},Assert.Single(columns.Rows));
+        foreach(var schema in new[]{"INFORMATION_SCHEMA","DEFINITION_SCHEMA"}){
+            var decimalColumn=engine.Execute($"SELECT * FROM db2.{schema}.COLUMNS WHERE TABLE_NAME='Monthly'",session);
+            Assert.Equal(50,decimalColumn.Columns.Count);
+            var decimalRow=Assert.Single(decimalColumn.Rows);
+            Assert.Equal(decimalColumn.Columns.Count,decimalRow.Length);
+            Assert.Equal("CHARACTER_OCTET_LENGTH",decimalColumn.Columns[9].Name);
+            Assert.Equal("NUMERIC_PRECISION_RADIX",decimalColumn.Columns[11].Name);
+            Assert.Equal(new object?[]{12,10,3},decimalRow[10..13]);
+            Assert.Equal("NO",decimalRow[46]);
+            var viewState=engine.Execute($"SELECT CHECK_OPTION,IS_UPDATABLE,INSERTABLE_INTO FROM db2.{schema}.VIEWS WHERE TABLE_NAME='Monthly'",session);
+            Assert.Equal(new object?[]{"NONE","NO","NO"},Assert.Single(viewState.Rows));
+            var tableState=engine.Execute($"SELECT IS_INSERTABLE_INTO,IS_TYPED FROM db2.{schema}.TABLES WHERE TABLE_NAME='Orders'",session);
+            Assert.Equal(new object?[]{"YES","NO"},Assert.Single(tableState.Rows));
+        }
+        var self=engine.Execute("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA='INFORMATION_SCHEMA' AND TABLE_NAME='COLUMNS' AND COLUMN_NAME='COLUMN_NAME'",session);
+        Assert.Equal("COLUMN_NAME",Assert.Single(self.Rows)[0]);
+        var keys=engine.Execute("SELECT CONSTRAINT_NAME,COLUMN_NAME,ORDINAL_POSITION FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_NAME='Orders' ORDER BY ORDINAL_POSITION",session);
+        Assert.Collection(keys.Rows,
+            row=>Assert.Equal(new object?[]{"PK_source","Title",1},row),
+            row=>Assert.Equal(new object?[]{"PK_source","Id",2},row));
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void StandardViewUsageReportsDirectReferencesAndIgnoresCteNames(){
+        var registry=new DatabaseRegistry();
+        registry.Register("db1",new MetadataAdapter());
+        registry.Register("db2",new MetadataAdapter(),views:[
+            new("report","Monthly","CREATE VIEW report.Monthly AS SELECT a.Title FROM sales.Orders a JOIN sales.Orders b ON a.Id=b.Id",
+                [new("Title",new("nvarchar",typeof(string),40),true)]),
+            new("report","Yearly","SELECT Title FROM report.Monthly",[]),
+            new("report","CteOnly","WITH Orders AS (SELECT 'independent' AS Title) SELECT Title FROM Orders",[]),
+            new("report","CteWithTable","WITH Orders AS (SELECT Title FROM sales.Orders) SELECT Title FROM Orders",[])
+        ]);
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"db1");
+        Assert.Empty(engine.Execute("SELECT * FROM INFORMATION_SCHEMA.VIEW_TABLE_USAGE",session).Rows);
+        foreach(var schema in new[]{"INFORMATION_SCHEMA","DEFINITION_SCHEMA"}){
+            var usage=engine.Execute("SELECT * FROM db2."+schema+".VIEW_TABLE_USAGE ORDER BY VIEW_NAME",session);
+            Assert.Equal(new[]{"VIEW_CATALOG","VIEW_SCHEMA","VIEW_NAME","TABLE_CATALOG","TABLE_SCHEMA","TABLE_NAME"},usage.Columns.Select(column=>column.Name));
+            Assert.Collection(usage.Rows,
+                row=>Assert.Equal(new object?[]{"db2","report","CteWithTable","db2","sales","Orders"},row),
+                row=>Assert.Equal(new object?[]{"db2","report","Monthly","db2","sales","Orders"},row),
+                row=>Assert.Equal(new object?[]{"db2","report","Yearly","db2","report","Monthly"},row));
+            Assert.Equal(6,engine.Execute("SELECT COLUMN_NAME FROM db2."+schema+".COLUMNS WHERE TABLE_SCHEMA='"+schema+"' AND TABLE_NAME='VIEW_TABLE_USAGE'",session).Rows.Count());
+            var columns=engine.Execute("SELECT VIEW_NAME, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME FROM db2."+schema+
+                ".VIEW_COLUMN_USAGE ORDER BY VIEW_NAME, COLUMN_NAME",session);
+            Assert.Collection(columns.Rows,
+                row=>Assert.Equal(new object?[]{"CteWithTable","sales","Orders","Title"},row),
+                row=>Assert.Equal(new object?[]{"Monthly","sales","Orders","Id"},row),
+                row=>Assert.Equal(new object?[]{"Monthly","sales","Orders","Title"},row),
+                row=>Assert.Equal(new object?[]{"Yearly","report","Monthly","Title"},row));
+        }
+    }
+
     [Fact,Trait("Category","Unit")]
     public void CatalogRowsReflectRelationsAndColumnTypes(){
         var adapter=new MetadataAdapter();

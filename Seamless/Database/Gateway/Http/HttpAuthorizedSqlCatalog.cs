@@ -31,6 +31,28 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
 
     public SqlTable FindTable(SqlObjectName name){
         this.DemandDatabase(name.Database);
+        if(SystemCatalogEmulator.IsMetadataSchema(name.Schema)){
+            return registry.FindAuthorizedMetadataTable(name,
+                (database,table)=>authorization.CanAccessTable(operation,database.Name,database.Adapter,table,SecurityPermission.Discover),
+                (database,view)=>authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,view.Schema,view.Name),
+                    SecurityResourceKind.View,SecurityPermission.Discover) is not null,
+                (database,view)=>authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,view.Schema,view.Name),
+                    SecurityResourceKind.View,SecurityPermission.Discover|SecurityPermission.ReadSource) is not null,
+                (database,routine,source)=>{
+                    var kind=SystemCatalogEmulator.MetadataRoutineKind(routine) switch{
+                        RoutineKind.StoredProcedure=>SecurityResourceKind.Procedure,
+                        RoutineKind.ScalarFunction=>SecurityResourceKind.ScalarFunction,
+                        RoutineKind.TableFunction=>SecurityResourceKind.TableFunction,
+                        _=>throw new InvalidOperationException("The routine has no catalog kind.")
+                    };
+                    var permission=SecurityPermission.Discover;
+                    if(source){permission|=SecurityPermission.ReadSource;}
+                    return authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,routine.Schema,routine.Name),kind,permission) is not null;
+                },(database,schema)=>authorization.CanDiscoverSchema(operation,database.Name,database.Adapter,schema),
+                (database,table)=>authorization.CanAccessTable(operation,database.Name,database.Adapter,table,SecurityPermission.ReadSource),
+                operation.Snapshot.EnabledRoleNames)
+                ??throw new SqlQueryException("Invalid object name '"+name.Name+"'.",208);
+        }
         return metadata?.Invoke(name)??registry.FindAuthorizedTable(name,this.DemandTable,this.DemandView)??throw Denied();
     }
 
