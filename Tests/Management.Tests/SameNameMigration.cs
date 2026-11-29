@@ -25,8 +25,8 @@ public sealed partial class SameNameMigration{
         Assert.Equal(before.Assembly.FullName,after.Assembly.FullName);Assert.NotEqual(before.Assembly.ManifestModule.ModuleVersionId,after.Assembly.ManifestModule.ModuleVersionId);
         var oldTable=before.Database.GetType().GetProperty("Rows")!.GetValue(before.Database)!;var oldRow=before.Assembly.GetType("Model.Row")!;
         using(var write=before.Database.BeginTransaction()){
-            Assert.Equal(true,oldTable.GetType().GetMethod("Add",[oldRow])!.Invoke(oldTable,[Activator.CreateInstance(oldRow,[1,9])]));
-            Assert.Equal(true,oldTable.GetType().GetMethod("Add",[oldRow])!.Invoke(oldTable,[Activator.CreateInstance(oldRow,[2,10])]));
+            Assert.Null(oldTable.GetType().GetMethod("Insert",[oldRow])!.Invoke(oldTable,[Activator.CreateInstance(oldRow,[1,9])]));
+            Assert.Null(oldTable.GetType().GetMethod("Insert",[oldRow])!.Invoke(oldTable,[Activator.CreateInstance(oldRow,[2,10])]));
             write.Commit();
         }
         MigrationDefinition? migration=null;

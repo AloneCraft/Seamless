@@ -235,6 +235,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
                 new XElement("EnableDefaultCompileItems","false"),new XElement("DebugType","embedded"),new XElement("Deterministic","true"),
                 new XElement("PathMap","$(MSBuildProjectDirectory)="+PdbRoot),
                 new XElement("EnableNETAnalyzers","false"),new XElement("NuGetAudit","false"),new XElement("GenerateDocumentationFile","false"),
+                new XElement("WarningsAsErrors","$(WarningsAsErrors);CS9057"),
                 new XElement("InterceptorsNamespaces","$(InterceptorsNamespaces);Intercept"),new XElement("SeamlessManagedDatabase","true"),
                 new XElement("EmitCompilerGeneratedFiles","true"),new XElement("CompilerGeneratedFilesOutputPath","generated"),
                 new XElement("DefineConstants",string.Join(";",source.Defines??[]))),

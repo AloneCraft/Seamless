@@ -7,7 +7,7 @@
             <span class="分類名">@表示文言.取得(表示名(組.Key))</span>@if(一括対象か&&行変更ありか){<span class="変更印" aria-label="@表示文言.取得("未保存の行データ")" title="@表示文言.取得("未保存の行データ")">＊</span>}<span class="件数">@(組.Count()+削除済み.Length)</span>
         </対象操作ホスト>
         <div data-tree-children class="オブジェクト子一覧" hidden="@(!展開状態.分類展開中か(所属,組.Key))">
-            @foreach(var 項目 in 組){
+            @foreach(var 項目 in 展開状態.表示順序.適用(組,所属,組.Key)){
                 var 公開項目=公開時の項目?.Invoke(項目);
                 <div @key="項目.Id" class="所属並び項目">
                 <対象操作ホスト 追加ボタンを表示するか="false" ID="@項目ID(項目)" 名前="@(項目.Schema+" "+項目.Name)" オブジェクト表示順グループ="@並びグループ(組.Key)" オブジェクト表示順可能か="表示順可能か" 展開中か="@表展開状態(項目)" 展開変更時="展開=>展開状態.テーブルを開閉(項目.Id,展開)" 選択中か="@(選択オブジェクト is{} 選択&&選択.Id==項目.Id&&選択.Kind==項目.Kind&&選択.Schema==項目.Schema)" 選択時="()=>選択時.InvokeAsync(項目)" メニュー要求時="メニュー要求時" 名前変更時="@(名前変更可能か(項目)?EventCallback.Factory.Create(this,()=>名前変更を開始(項目)):default)" 行操作="@行操作(項目)">

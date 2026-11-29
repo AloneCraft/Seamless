@@ -55,7 +55,7 @@ public sealed class ObjectDefinitionEditing{
 
     [Fact]public void PartialDeclarationsAreSelectableAndStructureChangesStayInTheirOriginalFiles(){
         var definition=Declared() with{Source=new("1",[
-            new("Root.cs","namespace Sample{internal static partial class DatabaseGenerator;} namespace Sample.Tables{public partial struct Item{public int Id{get;init;} public string Describe()=>Id.ToString();}}"),
+            new("Root.cs","namespace Sample{internal static partial class DatabaseGenerator;} namespace Sample.Tables{public partial struct Item{[global::Seamless.Database.Key]public int Id{get;init;} public string Describe()=>Id.ToString();}}"),
             new("More.cs","// file comment\nnamespace Sample.Tables{public partial struct Item{public string Title{get;init;}}}")
         ],[])};
         var design=Designer.ReadObjectDefinition(definition,Target());Assert.Equal(2,design.Parts.Length);

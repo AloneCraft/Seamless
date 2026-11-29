@@ -22,19 +22,19 @@ public sealed class ResultsGridCells{
     [InlineData("true","System.String",JsonValueKind.String)]
     [InlineData("001","string",JsonValueKind.String)]
     [InlineData("True","System.Boolean",JsonValueKind.True)]
-    [InlineData("null","System.Nullable`1[System.Int32]",JsonValueKind.Null)]
+    [InlineData(null,"System.Nullable`1[System.Int32]",JsonValueKind.Null)]
     [InlineData("42","System.Int32",JsonValueKind.Number)]
     [InlineData("{\"amount\":14}","UserCode.Payload",JsonValueKind.Object)]
     [InlineData("[1,2]","System.Int32[]",JsonValueKind.Array)]
-    public void NewCellsUseDeclaredStringTypeAndJsonForStructuredValues(string input,string type,JsonValueKind expected){
+    public void NewCellsUseDeclaredStringTypeAndJsonForStructuredValues(string? input,string type,JsonValueKind expected){
         var value=(JsonElement)typeof(Grid).GetMethod("セル値",BindingFlags.NonPublic|BindingFlags.Static)!.Invoke(null,[input,type,JsonValueKind.Undefined])!;
         Assert.Equal(expected,value.ValueKind);if(expected==JsonValueKind.String){Assert.Equal(input,value.GetString());}
     }
-    private static JsonElement Merge(JsonElement values,Dictionary<string,string> edits){
+    private static JsonElement Merge(JsonElement values,Dictionary<string,string?> edits){
         var type=typeof(Grid).GetNestedType("行モデル",BindingFlags.NonPublic)!;
         var row=Activator.CreateInstance(type,[new TableRowSnapshot(ManagementJson.Element(new{Id=1}),values,"stamp")])!;
-        var changes=(Dictionary<string,string>)type.GetProperty("Values")!.GetValue(row)!;
+        var changes=(Dictionary<string,string?>)type.GetProperty("Values")!.GetValue(row)!;
         foreach(var pair in edits){changes.Add(pair.Key,pair.Value);}
-        return(JsonElement)type.GetMethod("CreateMergedValues")!.Invoke(row,[new Dictionary<string,string>(),null])!;
+        return(JsonElement)type.GetMethod("CreateMergedValues")!.Invoke(row,[new Dictionary<string,string>(),null,false])!;
     }
 }

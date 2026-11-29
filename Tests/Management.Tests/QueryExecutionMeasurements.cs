@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
@@ -128,7 +129,7 @@ public sealed class QueryExecutionMeasurements{
     }
 
     private static ObjectExecutionResult Result()=>new(1,true,null,[JsonSerializer.SerializeToElement(new{Id=1})],[new("Id","int")],true){Statistics=new(Guid.NewGuid(),"measurements","ItemList",1,new('A',64),DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch.AddMilliseconds(12),TimeSpan.FromMilliseconds(12),TimeSpan.FromMilliseconds(3),TimeSpan.FromMilliseconds(5),2,1,true)};
-    private static ServiceProvider Provider(IManagementOperations operations)=>new ServiceCollection().AddLogging().AddSingleton(operations).BuildServiceProvider();
+    private static ServiceProvider Provider(IManagementOperations operations)=>new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
     private static ParameterView Parameters(Action<TestResults> capture,Action<ObjectExecutionStatistics> measured,string database="Measurements")=>ParameterView.FromDictionary(new Dictionary<string,object?>{
         {"Capture",capture},{"DB名",database},{"公開版",1L},{"定義",new QueryDesign("ItemList","",DatabaseQueryKind.View,[],[],"","")},{"実測完了時",EventCallback.Factory.Create(measured,measured)}
     });

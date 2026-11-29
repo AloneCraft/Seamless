@@ -207,6 +207,7 @@ public static partial class Program{
         while(directories.TryDequeue(out var directory)){cancellation.ThrowIfCancellationRequested();foreach(var entry in Directory.EnumerateFileSystemEntries(directory.Path)){
             cancellation.ThrowIfCancellationRequested();
             var name=Path.GetFileName(entry);
+            if(directory.Relative==""&&ManagementStore.IsBuildWorkEntry(name)){continue;}
             var shortcut=OperatingSystem.IsWindows()&&name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)&&
                 (directory.Relative=="generations"||directory.Relative==""&&name.Equals("backups.lnk",StringComparison.OrdinalIgnoreCase));
             if(shortcut){name=Path.GetFileNameWithoutExtension(name);}
