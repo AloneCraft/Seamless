@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Seamless.Management.Server;
@@ -7,7 +6,6 @@ namespace Seamless.Management.Server;
 public sealed partial class ManagementService{
     private sealed record DatabaseRow(string DatabaseId,string Name,long PublishedVersion,string Status);
     private sealed record DraftRow(string DatabaseId,string Owner,long BaseVersion,long DraftRevision,string Change,DateTimeOffset SavedAt);
-    private sealed record DraftFile(DraftRow Row,Draft Draft);
     private sealed record LocationRow(string DatabaseId,long PublishedVersion,string Role,string LogicalPath,string? ResolvedPath,string LinkKind,string Status);
     private sealed record ObjectRow(string Schema,string Name,string Kind,string ReturnType);
     private sealed record PermissionRow(string User,string Scope,string Permissions,bool Disabled);
@@ -43,18 +41,6 @@ public sealed partial class ManagementService{
             ManagementPlacement.HasDatabaseEntry(this.store.Root,item))
         .OrderBy(item=>item.Database,StringComparer.Ordinal).ThenBy(item=>item.Definition.Id,StringComparer.Ordinal);
 
-    // WALで確定済みの下書きからファイルを再構成する。停止中や手動コピー後も、古いファイルを下書きとして復活させない。
-    private HashSet<string> SyncDraftFiles(){
-        var directory=Path.Combine(this.store.Root,"drafts");
-        SourceWorkspace.CheckLinks(directory);
-        Directory.CreateDirectory(directory);
-        var names=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var draft in this.Records<Draft>("draft").Where(item=>item.Definition.Kind==DefinitionKind.Database&&this.HasDraftChanges(item))){
-            names.Add(this.WriteDraftFile(draft));
-        }
-        return names;
-    }
-
     private bool HasDraftChanges(Draft draft){
         if(draft.DatabaseChange is not null||draft.QueryRenames is {Length:>0}){return true;}
         var active=this.store.Read<DefinitionVersion>("active",draft.Definition.Id);
@@ -65,30 +51,21 @@ public sealed partial class ManagementService{
         return hash!=current.Hash()&&hash!=(current with{Migration=null}).Hash();
     }
 
-    private string WriteDraftFile(Draft draft){
-        var owner=ManagementStore.Normalize(draft.Owner);
-        var name=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(owner+"\0"+draft.Definition.Id)))+".json";
-        var path=Path.Combine(this.store.Root,"drafts",name);
-        SourceWorkspace.CheckLinks(path);
-        var change=draft.DatabaseChange is{Delete:true}?"Delete":draft.BaseVersion==0?"Create":draft.DatabaseChange?.NewName is not null?"Rename":"Edit";
-        var row=new DraftRow(draft.Definition.Id,draft.Owner,draft.BaseVersion,draft.Revision,change,draft.SavedAt);
-        var content=JsonSerializer.Serialize(new DraftFile(row,draft),ManagementJson.Options);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        if(!File.Exists(path)||File.ReadAllText(path)!=content){SourceWorkspace.Atomic(path,content);}
-        return name;
+    private global::Seamless.Collections.ISet<DraftRow> ReadDraftFiles(UserAccount actor){
+        var owner=ManagementStore.Normalize(actor.Name);
+        return new ViewSet<DraftRow>(this.store.DraftHeaders().Where(draft=>
+            draft.Definition.Kind==DefinitionKind.Database&&ManagementStore.Normalize(draft.Owner)==owner&&
+            Can(actor,this.store.CurrentDatabase(draft.Definition),ManagementPermission.Edit))
+            .Select(header=>this.store.ReadDraft(header.Owner,header.Definition.Id))
+            .OfType<Draft>().Where(this.HasDraftChanges).Select(DescribeDraft));
     }
 
-    private global::Seamless.Collections.ISet<DraftRow> ReadDraftFiles(UserAccount actor){
-        var directory=Path.Combine(this.store.Root,"drafts");
-        var files=this.SyncDraftFiles();
-        return new ViewSet<DraftRow>(Directory.EnumerateFiles(directory,"*.json").Order(StringComparer.Ordinal)
-            .Where(path=>files.Contains(Path.GetFileName(path)))
-            .Select(path=>JsonSerializer.Deserialize<DraftFile>(File.ReadAllText(path),ManagementJson.Options)
-                ??throw new InvalidDataException("下書きの記録がありません。"))
-            .Where(file=>ManagementStore.Normalize(file.Row.Owner)==ManagementStore.Normalize(actor.Name)&&
-                Can(actor,this.store.CurrentDatabase(file.Draft.Definition),ManagementPermission.Edit))
-            .Select(file=>file.Row));
+    private static DraftRow DescribeDraft(Draft draft){
+        var change=draft.DatabaseChange is{Delete:true}?"Delete":draft.BaseVersion==0?"Create":
+            draft.DatabaseChange?.NewName is not null?"Rename":"Edit";
+        return new(draft.Definition.Id,draft.Owner,draft.BaseVersion,draft.Revision,change,draft.SavedAt);
     }
+
 
     private TableRows ReadSystemRows(UserAccount user,TableRowsRequest request,CancellationToken cancellation){
         if(request.Limit is <1 or >500||request.Key is not null||request.Cursor is{Offset:<1}){throw new ManagementException("InvalidRequest","システムビューのページ指定が不正です。");}
