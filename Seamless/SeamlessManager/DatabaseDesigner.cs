@@ -4,7 +4,11 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Seamless.Management;
 
-public sealed record ColumnDesign(string Name,string Type,bool PrimaryKey,string? OriginalName=null,string? Expression=null);
+public sealed record ColumnDesign(string Name,string Type,bool PrimaryKey,string? OriginalName=null,string? Expression=null){
+    internal string? SqlName{get;init;}
+    internal bool AllowsNull{get;init;}
+    internal bool HasNoSqlMapping{get;init;}
+}
 public sealed record ForeignKeyDesign(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns);
 public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){public string Path=>string.Join(".",new[]{this.Schema,this.Name}.Where(value=>value.Length>0));}
 /// <summary>ソースの対象宣言だけを変更する。GUIで解釈できない宣言は拒否し、C#編集へ渡す。</summary>

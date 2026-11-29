@@ -10,6 +10,28 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class ObjectDefinitionEditing{
+    [Fact]public void ColumnDesignUsesTheGatewayTypeMappingAndKeepsTheSourceName(){
+        var definition=Declared();
+        var file=definition.Source.Files[0];
+        var source=file.Text.Replace("string Title","[property:Seamless.Database.ImportedDatabaseColumn(\"source title\")]string Title,ColumnTag Tag,byte[] Data,int? Number",StringComparison.Ordinal)
+            .Replace("public record struct Other","public enum ColumnTag{One} public record struct Other",StringComparison.Ordinal);
+        var design=Designer.ReadObjectDefinition(definition with{Source=definition.Source with{Files=[file with{Text=source}]}},Target());
+        Assert.Equal("source title",Assert.Single(design.Columns,column=>column.Name=="Title").SqlName);
+        Assert.Equal("Tag",Assert.Single(design.Columns,column=>column.HasNoSqlMapping).Name);
+    }
+    [Fact]public void NullableColumnChangesStayInTheDraftAndRespectTheKey(){
+        var definition=Declared();var target=Target();
+        var baseline=Designer.ReadObjectDefinition(definition,target);
+        var columns=baseline.Columns.Select(column=>column.Name=="Title"
+            ?column with{Type=Designer.SetColumnNullability(column.Type,true),PrimaryKey=false}:column).ToArray();
+        var edit=Designer.ApplyObjectStructure(definition,baseline,columns,[],baseline.ReturnType);
+        Assert.True(edit.Succeeded);
+        Assert.True(Assert.Single(Designer.ReadObjectDefinition(edit.Definition!,target).Columns,column=>column.Name=="Title").AllowsNull);
+        Assert.Contains("string Title",definition.Source.Files[0].Text);
+        Assert.Equal("int",Designer.SetColumnNullability("global::System.Nullable<int>",false));
+        var nullableKey=columns.Select(column=>column.Name=="Id"?column with{Type="int?",PrimaryKey=true}:column).ToArray();
+        Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.ApplyObjectStructure(definition,baseline,nullableKey,[],baseline.ReturnType)).Code);
+    }
     [Fact]public void DatabaseAndNestedSchemaUseTheClassOfTheSelectedOwner(){
         var definition=Designer.Apply(Designer.Empty("db","DB"),new("Items","Sales.Archive",[new("Id","int",true)],[]));
         var database=Designer.ReadStructureClassParts(definition,null);

@@ -80,7 +80,7 @@ public static partial class DatabaseDesigner{
             columns=columns.Select(column=>column with{Type=ManagedColumnType(column.Type)}).ToArray();
         }
         if(columns.Select(column=>column.Name).Distinct(StringComparer.Ordinal).Count()!=columns.Length||parameters.Select(parameter=>parameter.Name).Distinct(StringComparer.Ordinal).Count()!=parameters.Length){throw new ManagementException("Validation","列名・引数名の重複を解消してください。");}
-        foreach(var column in columns){Identifier(column.Name);ValidateObjectType(column.Type);}
+        foreach(var column in columns){Identifier(column.Name);ValidateObjectType(column.Type); if(baseline.Object.Kind=="Table"&&column.PrimaryKey&&ExplicitNullableType(column.Type)){                 throw new ManagementException("Validation","主キーをNULL許容にはできません: "+column.Name);             }}
         foreach(var parameter in parameters){Identifier(parameter.Name);ValidateObjectType(parameter.Type);}
         var compilation=Compilation(latest);var selected=ResolveEditableObject(latest,baseline.Object,compilation);
         var edits=new List<(string Path,int Start,int Length,string Text)>();
@@ -246,7 +246,24 @@ public static partial class DatabaseDesigner{
         return SyntaxFactory.SeparatedList<ParameterSyntax>(tokens);
     }
     private static void ValidateObjectType(string type){if(string.IsNullOrWhiteSpace(type)||SyntaxFactory.ParseTypeName(type).ContainsDiagnostics){throw new ManagementException("Validation","C#型を確認してください: "+type);}}
+    internal static bool ExplicitNullableType(string type)=>NullableElement(SyntaxFactory.ParseTypeName(type)) is not null;
+    internal static string SetColumnNullability(string type,bool allowsNull){
+        var syntax=SyntaxFactory.ParseTypeName(type);
+        if(syntax.ContainsDiagnostics){return type;}
+        var element=NullableElement(syntax);
+        if(allowsNull){return element is null?type.TrimEnd()+"?":type;}
+        return element?.ToString()??type;
+    }
+    private static TypeSyntax? NullableElement(TypeSyntax syntax)=>syntax switch{
+        NullableTypeSyntax nullable=>nullable.ElementType,
+        GenericNameSyntax {Identifier.ValueText:"Nullable",TypeArgumentList.Arguments:[var element]}=>element,
+        QualifiedNameSyntax {Left:var owner,Right:GenericNameSyntax {Identifier.ValueText:"Nullable",TypeArgumentList.Arguments:[var element]}}
+            when owner.ToString() is "System" or "global::System"=>element,
+        _=>null
+    };
     private static bool ObjectKeyAttribute(AttributeSyntax attribute)=>attribute.Name.ToString().Split('.').Last() is "Key" or "KeyAttribute" or "PrimaryKey" or "PrimaryKeyAttribute";
+    private static readonly SymbolDisplayFormat SqlMappingTypeFormat=SymbolDisplayFormat.FullyQualifiedFormat
+        .WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted).WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None);
     private static ColumnDesign[] ReadEditableColumns(INamedTypeSymbol? row,INamedTypeSymbol? key,bool table){
         if(row is null){return [];}
         // キーの型が生成される型(設計器から解決できない)なら、行の型の [Key] から主キーを読む。
@@ -259,7 +276,16 @@ public static partial class DatabaseDesigner{
             var syntax=property.DeclaringSyntaxReferences.Select(reference=>reference.GetSyntax()).FirstOrDefault();
             var type=TypeName(property.Type);if(syntax is PropertyDeclarationSyntax declaration){type=declaration.Type.ToString();}else if(syntax is ParameterSyntax parameter&&parameter.Type is{} parameterType){type=parameterType.ToString();}
             var primary=false;if(table){primary=keyNames?.Contains(property.Name)??(attributed.Count==0||attributed.Contains(property.Name));}
-            return new ColumnDesign(property.Name,type,primary,property.Name);
+            var imported=property.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute");
+            var sqlName=imported?.ConstructorArguments.FirstOrDefault().Value as string;
+            var nullable=property.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T
+                ||property.Type.IsReferenceType&&property.NullableAnnotation!=NullableAnnotation.NotAnnotated;
+            var effective=property.Type;
+            if(effective is INamedTypeSymbol named&&named.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){effective=named.TypeArguments[0];}
+            var declaredSqlType=imported?.ConstructorArguments.ElementAtOrDefault(2).Value as string;
+            var unsupported=effective.TypeKind!=TypeKind.Error&&string.IsNullOrWhiteSpace(declaredSqlType)
+                &&global::Seamless.Database.Client.NativeColumnSqlTypes.Find(effective.ToDisplayString(SqlMappingTypeFormat)) is null;
+            return new ColumnDesign(property.Name,type,primary,property.Name){SqlName=sqlName,AllowsNull=nullable,HasNoSqlMapping=unsupported};
         }).ToArray();
     }
     private static EditableObject ResolveEditableObject(Definition definition,CatalogObject target,CSharpCompilation compilation){

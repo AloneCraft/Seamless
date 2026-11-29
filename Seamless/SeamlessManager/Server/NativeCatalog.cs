@@ -94,6 +94,14 @@ internal static class NativeCatalog{
     // Tables と [Key] で書いた行の生成された Key(IRecord<キーの型> の Key)は列ではない(キーの型の列は行の同じ名前の列として並ぶ)。
     // 手で書いた IRecord<TKey> の行(取引を通さない表の行など)の Key は本物の列なので残す(判定は値の JSON 化と同じ)。
     private static bool IsRecordKey(Type type,PropertyInfo property)=>property.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(type);
-    private static CatalogField[] Fields(Type type)=>type.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(property=>property.GetIndexParameters().Length==0&&!IsRecordKey(type,property)).Select(property=>new CatalogField(property.Name,Display(property.PropertyType))).Concat(type.GetFields(BindingFlags.Public|BindingFlags.Instance).Select(field=>new CatalogField(field.Name,Display(field.FieldType)))).ToArray();
+    private static CatalogField[] Fields(Type type)=>DatabaseDefinitionSchema.ReadRowColumns("","",type).Select(entry=>{
+        var column=entry.Column;
+        return new CatalogField(column.ColumnName,Display(column.ClrType)){
+            ClrMemberName=column.MemberName==column.ColumnName?null:column.MemberName,
+            IsNullable=column.IsNullable,
+            IsSqlUnsupported=global::Seamless.Database.Client.NativeColumnSqlTypes.Find(
+                Nullable.GetUnderlyingType(column.ClrType)??column.ClrType) is null
+        };
+    }).ToArray();
     private static string Display(Type type)=>type.FullName??type.ToString();
 }

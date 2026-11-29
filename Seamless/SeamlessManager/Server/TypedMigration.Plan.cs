@@ -11,7 +11,7 @@ namespace Seamless.Management.Server;
 internal static partial class TypedMigration{
     internal sealed record CompiledMigration(byte[] Assembly,byte[] Symbols,string Source);
     // Columns: 行を作るのに要る列の名前(生成した行は作り方の順、手書きの行はコンストラクターの引数の順)。Types・Values は同じ順の列の型と値の式。
-    private sealed record TablePlan(DatabaseTableDeclaration Before,DatabaseTableDeclaration After,string[] Columns,Type[] Types,string[] Values);
+    private sealed record TablePlan(DatabaseTableDeclaration Before,DatabaseTableDeclaration After,string[] Columns,Type[] Types,string[] Values,string?[] RequiredValues);
     private static (TablePlan[] Tables,string[] Changes) Plan(Type? before,Type after,MigrationDefinition? migration){
         if(migration is not null&&migration.Version!=1){throw new ManagementException("Unsupported","未対応の移行定義です。");}
         var previous=new Dictionary<string,DatabaseTableDeclaration>(StringComparer.Ordinal);if(before is not null){previous=DatabaseTableDeclaration.Read(before).ToDictionary(table=>table.Path,StringComparer.Ordinal);}
@@ -28,16 +28,28 @@ internal static partial class TypedMigration{
             var oldFields=Fields(old);var newFields=Fields(table);var columns=mapping?.Columns??[];var removed=mapping?.DroppedColumns??[];
             if(columns.Select(item=>item.Target).Distinct().Count()!=columns.Length||columns.Any(item=>!newFields.ContainsKey(item.Target))||removed.Any(name=>!oldFields.ContainsKey(name))){throw new ManagementException("MigrationRequired","列の移行指定が不正です: "+table.Path);}
             var used=new HashSet<string>(StringComparer.Ordinal);var values=new Dictionary<string,string>(StringComparer.Ordinal);
+            var required=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            var nullability=new NullabilityInfoContext();
             foreach(var field in newFields){
                 var column=columns.SingleOrDefault(item=>item.Target==field.Key);var from=column?.Source??field.Key;
                 if(column?.Expression is{} expression){
                     var syntax=SyntaxFactory.ParseExpression(expression);if(syntax.ContainsDiagnostics||syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().Any(node=>node.Identifier.ValueText is "before" or "after" or "source" or "target" or "cancellation" or "checkpoint" or "snapshot")){throw new ManagementException("MigrationRequired","値の変換式が不正です: "+table.Path+"."+field.Key);}
+                    if(!AllowsNull(field.Value,nullability)){required.Add(field.Key,NullError(table,field.Value));}
                     values.Add(field.Key,expression);if(column.Source is not null){if(!oldFields.ContainsKey(column.Source)){throw new ManagementException("MigrationRequired","変換元の列がありません: "+column.Source);}used.Add(column.Source);}else if(oldFields.ContainsKey(field.Key)){used.Add(field.Key);}
                     changes.Add("値を変換: "+table.Path+"."+field.Key);continue;
                 }
                 if(oldFields.TryGetValue(from,out var oldField)){
-                    if(!MigrationValueConverter.SameTypeName(oldField.PropertyType,field.Value.PropertyType,before!.Assembly,after.Assembly)){throw new ManagementException("MigrationRequired","列の型変更には明示的な変換式が必要です: "+table.Path+"."+field.Key);}
-                    used.Add(from);values.Add(field.Key,"row.@"+from);if(from!=field.Key){changes.Add("列の名前を変更: "+table.Path+"."+from+" → "+field.Key);}continue;
+                    var oldType=Nullable.GetUnderlyingType(oldField.PropertyType)??oldField.PropertyType;
+                    var newType=Nullable.GetUnderlyingType(field.Value.PropertyType)??field.Value.PropertyType;
+                    if(!MigrationValueConverter.SameTypeName(oldType,newType,before!.Assembly,after.Assembly)){throw new ManagementException("MigrationRequired","列の型変更には明示的な変換式が必要です: "+table.Path+"."+field.Key);}
+                    var value="row.@"+from;
+                    var wasNullable=AllowsNull(oldField,nullability);
+                    var allowsNull=AllowsNull(field.Value,nullability);
+                    if(wasNullable&&!allowsNull){
+                        value="("+value+NullCheck(NullError(table,field.Value))+")";
+                    }
+                    if(wasNullable!=allowsNull){changes.Add("NULL許容を変更: "+table.Path+"."+field.Key);}
+                    used.Add(from);values.Add(field.Key,value);if(from!=field.Key){changes.Add("列の名前を変更: "+table.Path+"."+from+" → "+field.Key);}continue;
                 }
                 if(!field.Value.PropertyType.IsValueType){throw new ManagementException("MigrationRequired","追加列の初期値を指定してください: "+table.Path+"."+field.Key);}
                 values.Add(field.Key,"default");changes.Add("列を追加: "+table.Path+"."+field.Key+"（既存行は既定値）");
@@ -52,30 +64,55 @@ internal static partial class TypedMigration{
                 members=parameters.Select(parameter=>parameter.Name??"").ToArray();types=parameters.Select(parameter=>parameter.ParameterType).ToArray();
             }
             if(members.Any(name=>!values.Keys.Any(field=>field.Equals(name,StringComparison.OrdinalIgnoreCase)))){throw new ManagementException("MigrationRequired","行コンストラクターと列の対応を指定してください: "+table.Path);}
-            var arguments=members.Select(name=>values.Single(pair=>pair.Key.Equals(name,StringComparison.OrdinalIgnoreCase)).Value).ToArray();plans.Add(new(old,table,members,types,arguments));
+            var arguments=members.Select(name=>values.Single(pair=>pair.Key.Equals(name,StringComparison.OrdinalIgnoreCase)).Value).ToArray();
+            plans.Add(new(old,table,members,types,arguments,members.Select(name=>required.GetValueOrDefault(name)).ToArray()));
         }
         foreach(var table in previous.Keys.Where(name=>!consumed.Contains(name))){if(!dropped.Contains(table)){throw new ManagementException("MigrationRequired","表の削除または名前変更を明示してください: "+table);}changes.Add("表のデータを削除: "+table);}
         return(plans.ToArray(),changes.ToArray());
     }
     internal static string[] Describe(Type? before,Type after,MigrationDefinition? migration=null)=>Plan(before,after,migration).Changes;
+    private static string NullError(DatabaseTableDeclaration table,PropertyInfo property){
+        var imported=table.Property.GetCustomAttribute<ImportedDatabaseObjectAttribute>();
+        var tableName=table.Path;
+        if(imported is not null){tableName=imported.Schema.Length==0?imported.Name:imported.Schema+"."+imported.Name;}
+        var columnName=property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()?.Name??property.Name;
+        return SymbolDisplay.FormatLiteral("NULL が残っているため公開できません: "+tableName+"."+columnName,true);
+    }
+    private static string NullCheck(string message)=>" ?? throw new global::System.InvalidOperationException("+message+")";
+
+    private static string CheckedExpression(string expression,Type type,string message,Assembly assembly,string alias){
+        var name=ReaderTypeName(type,assembly,alias);
+        var syntax=SyntaxFactory.ParseExpression(expression);
+        if(syntax.IsKind(SyntaxKind.DefaultLiteralExpression)){expression="default("+name+")";}
+        else if(syntax is ImplicitObjectCreationExpressionSyntax creation){
+            expression="new "+name+creation.ArgumentList.ToFullString()+creation.Initializer?.ToFullString();
+        }
+        if(type.IsValueType){name="global::System.Nullable<"+name+">";}
+        return "(("+name+")("+expression+")"+NullCheck(message)+")";
+    }
+    private static bool AllowsNull(PropertyInfo property,NullabilityInfoContext context)=>
+        Nullable.GetUnderlyingType(property.PropertyType) is not null
+        ||!property.PropertyType.IsValueType&&context.Create(property).ReadState!=NullabilityState.NotNull;
     // 生成した行の Key(キーの型そのもの)は列ではない。
     private static Dictionary<string,PropertyInfo> Fields(DatabaseTableDeclaration table){
         var rowType=table.Property.PropertyType.GenericTypeArguments[^1];
         return rowType.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(field=>field.GetIndexParameters().Length==0&&!(field.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(rowType))).ToDictionary(field=>field.Name,StringComparer.Ordinal);
     }
     // 移行先の行を作る式。生成した行はキーの型を先に作る(TablePlan.Columns はキーの列が先)。
-    private static string NewRow(TablePlan table){
+    private static string NewRow(TablePlan table,Assembly after){
         var rowType=table.After.Property.PropertyType.GenericTypeArguments[^1];
-        if(GeneratedRecordShape.TryCreate(rowType) is not{IsKeyed:true} shape){return "new next::"+TypeName(rowType)+"("+string.Join(",",table.Values)+")";}
+        var values=table.Values.Select((value,index)=>table.RequiredValues[index] is{} message
+            ?CheckedExpression(value,table.Types[index],message,after,"next::"):value).ToArray();
+        if(GeneratedRecordShape.TryCreate(rowType) is not{IsKeyed:true} shape){return "new next::"+TypeName(rowType)+"("+string.Join(",",values)+")";}
         var keys=shape.KeyColumns.Count();var keyType=rowType.GetProperty("Key")!.PropertyType;
-        return "new next::"+TypeName(rowType)+"(new next::"+TypeName(keyType)+"("+string.Join(",",table.Values.Take(keys))+")"+string.Concat(table.Values.Skip(keys).Select(value=>","+value))+")";
+        return "new next::"+TypeName(rowType)+"(new next::"+TypeName(keyType)+"("+string.Join(",",values.Take(keys))+")"+string.Concat(values.Skip(keys).Select(value=>","+value))+")";
     }
     internal static CompiledMigration Compile(Type before,Type after,byte[] beforeBytes,byte[] afterBytes,MigrationDefinition? migration,CapturedSourceBuild? beforeBuild=null){
         var plan=Plan(before,after,migration);
         if(UseValueBridge(before,after,plan.Tables)){return CompileReader(before,after,beforeBytes,plan.Tables,beforeBuild);}
         var code=new StringBuilder("extern alias previous;extern alias next;public static class Migration{public static void Copy(object source,object target,global::System.Threading.CancellationToken cancellation,global::System.Action<string,long> checkpoint,global::Seamless.Database.DatabaseContainer.UnpublishedSnapshotBuilder snapshot){var before=(previous::").Append(TypeName(before)).Append(")source;var after=(next::").Append(TypeName(after)).Append(")target;long count=0;");
         foreach(var table in plan.Tables){
-            var value=NewRow(table);var target="after."+Access(table.After.Path);
+            var value=NewRow(table,after.Assembly);var target="after."+Access(table.After.Path);
             code.Append("foreach(var row in before.").Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();if(snapshot is not null){snapshot.Insert(").Append(target).Append(',').Append(value).Append(");}else if(!").Append(target).Append(".Add(").Append(value).Append(")){throw new global::System.InvalidOperationException(\"移行先のキーが重複します。\");}count++;checkpoint?.Invoke(").Append(SyntaxFactory.Literal(table.After.Path).Text).Append(",count);}");
         }
         code.Append("}}");var references=SourceEditor.PlatformReferences().ToList();references.Add(MetadataReference.CreateFromImage(beforeBytes,new MetadataReferenceProperties(aliases:["previous"])));references.Add(MetadataReference.CreateFromImage(afterBytes,new MetadataReferenceProperties(aliases:["next"])));

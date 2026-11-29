@@ -7,6 +7,45 @@ using Seamless.Execution;
 namespace Management.Tests;
 
 public sealed partial class SameNameMigration{
+    [Theory][InlineData("FixedSdkName",null,false)][InlineData("FixedSdkName","Score",false)][InlineData("FixedSdkName","Title",false)]
+    [InlineData("ChangedSdkName",null,false)][InlineData("ChangedSdkName","Score",false)][InlineData("ChangedSdkName","Title",false)]
+    [InlineData("FixedSdkName",null,true)][InlineData("FixedSdkName","Score",true)][InlineData("FixedSdkName","Title",true)]
+    [InlineData("ChangedSdkName",null,true)][InlineData("ChangedSdkName","Score",true)][InlineData("ChangedSdkName","Title",true)]
+    public void TighteningNullabilityChecksExistingRowsBeforePublish(string assemblyName,string? nullColumn,bool explicitExpression){
+        using var before=Create(false,"\n#nullable enable\npublic readonly record struct Row(int Id,int? Score,string? Title);");
+        using var after=Create(true,"\n#nullable enable\npublic readonly record struct Row(int Id,int Score,string Title);",assemblyName);
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"nullable-"+Guid.NewGuid().ToString("N"));
+        OpenCustom(before,Path.Combine(root,"before"),false,true);
+        OpenCustom(after,Path.Combine(root,"after"),false,true);
+        var rowType=before.Assembly.GetType("Model.Row")!;
+        var table=Property(before.Database,"Rows")!;
+        using(var write=before.Database.BeginTransaction()){
+            var row=Activator.CreateInstance(rowType,[1,nullColumn=="Score"?null:7,nullColumn=="Title"||explicitExpression&&nullColumn is null?null:"text"]);
+            Assert.Equal(true,table.GetType().GetMethod("Add",[rowType])!.Invoke(table,[row]));
+            write.Commit();
+        }
+        MigrationDefinition? migration=null;
+        if(explicitExpression){
+            var score=nullColumn is null?"default":"row.Score";
+            var title=nullColumn=="Title"?"default":"row.Title ?? \"text\"";
+            migration=new(1,[new("Rows","Rows",[new("Score","Score",score),new("Title","Title",title)],[])],[]);
+        }
+        if(nullColumn is not null){
+            var failure=Record.Exception(()=>TypedMigration.Copy(before,after,CancellationToken.None,migration));
+            Assert.NotNull(failure);
+            Assert.Contains("NULL が残っているため公開できません: Rows."+nullColumn,failure.ToString());
+            using var original=before.Database.BeginReadSession();
+            Assert.Null(Property(Assert.Single(CustomRows(before)),nullColumn));
+            using var target=after.Database.BeginReadSession();
+            Assert.Empty(CustomRows(after));
+        }else{
+            TypedMigration.Copy(before,after,CancellationToken.None,migration);
+            using var target=after.Database.BeginReadSession();
+            var row=Assert.Single(CustomRows(after));
+            Assert.Equal(explicitExpression?0:7,Property(row,"Score"));
+            Assert.Equal("text",Property(row,"Title"));
+        }
+    }
     [Fact]
     public void CustomValuesKeepPrivateFieldsAndReferenceGraphAcrossGenerations(){
         using var before=Create(false,CustomRecords(false));using var after=Create(true,CustomRecords(true));

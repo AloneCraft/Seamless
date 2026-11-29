@@ -48,11 +48,37 @@ public sealed class PublishedMetadataDocuments{
         var reference=new ブラウザー保存文書("db:db",1,MetadataOperations.Hash,"db",1,MetadataOperations.Hash,"","Table","Rows","","データ"){PublishedOnly=true};reference.検証();
         var state=new ブラウザー表示状態(5,[],false,0){SidebarWidth=254,SidebarCollapsed=false,DatabaseOrder=[],Documents=[reference],SelectedDocument=0};state.検証();Assert.Throws<InvalidOperationException>(()=>(state with{Format=4}).検証());Assert.Throws<InvalidOperationException>(()=>(reference with{View="C#"}).検証());Assert.Throws<InvalidOperationException>(()=>(reference with{DefinitionHash=MetadataOperations.Hash}).検証());
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishedViewShowsSourceTabsOnlyWhenTheDetailsContainSource(bool hasSource){
+        var operations=DispatchProxy.Create<IManagementOperations,MetadataOperations>();
+        var calls=(MetadataOperations)operations;
+        if(hasSource){calls.ViewSource=new("Original body","Generated body","SELECT 42");}
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? workspace=null;
+            var rendered=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["Capture"]=(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value),
+                ["利用者"]=new UserInfo("viewer",[new("Native",ManagementPermission.View)],false)
+            }));
+            typeof(管理ワークスペース).GetMethod("公開対象を開く",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,["db:db",MetadataOperations.View]);
+            workspace!.Refresh();
+            var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Equal(hasSource,html.Contains("最適化前の C#",StringComparison.Ordinal));
+            Assert.Equal(hasSource,html.Contains("最適化後の C#",StringComparison.Ordinal));
+            Assert.Equal(hasSource,html.Contains("取り込み元の SQL",StringComparison.Ordinal));
+            Assert.DoesNotContain("Generated body",html);
+            Assert.Equal(0,calls.SourceCalls);
+        });
+    }
     public class MetadataOperations:DispatchProxy{
         internal static readonly string Hash=new('A',64);
         internal static readonly CatalogObject Table=new("Rows","Rows","","Table","Model.Row");
         internal static readonly CatalogObject View=new("All","All","","View","Model.Row");
         internal int Reads,SourceCalls;
+        internal CatalogViewSource? ViewSource;
         protected override object? Invoke(MethodInfo? method,object?[]? args){
             switch(method!.Name){
                 case nameof(IManagementOperations.InfoAsync):return Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[]));
@@ -60,7 +86,12 @@ public sealed class PublishedMetadataDocuments{
                 case nameof(IManagementOperations.SchemasAsync):return Task.FromResult(new CatalogPage<CatalogSchema>([new(""),new("dbo0")],0,false,"v1"));
                 case nameof(IManagementOperations.ObjectsAsync):return Task.FromResult(new CatalogPage<CatalogObject>([Table,View],0,false,"v1"));
                 case nameof(IManagementOperations.QueriesAsync):return Task.FromResult(new CatalogPage<DefinitionSummary>([],0,false,"v1"));
-                case nameof(IManagementOperations.GetObjectDetailsAsync):var target=Table;if(((CatalogRequest)args![0]!).ObjectId==View.Id){target=View;}return Task.FromResult(new CatalogObjectDetails(target,[new("Value","int")],[new("Id","int")],[],null,new("db",1,Hash,null,0,0,false)));
+                case nameof(IManagementOperations.GetObjectDetailsAsync):
+                    var target=((CatalogRequest)args![0]!).ObjectId==View.Id?View:Table;
+                    return Task.FromResult(new CatalogObjectDetails(target,[new("Value","int")],[new("Id","int")],[],null,new("db",1,Hash,null,0,0,false)){
+                        ViewSource=target==View?this.ViewSource:null,
+                        Constraints=target==Table?[new("CK_disabled","CHECK",true)]:null
+                    });
                 case nameof(IManagementOperations.ReadRowsAsync):this.Reads++;return Task.FromResult(new TableRows(1,[new(ManagementJson.Element(new{Id=1}),ManagementJson.Element(new{Value=7}),Hash)],false,[new("Value","int")]){KeyMembers=[new("Id","int")]});
                 case nameof(IManagementOperations.GetDefinitionAsync):case nameof(IManagementOperations.FindDraftAsync):case nameof(IManagementOperations.QueryPlansAsync):this.SourceCalls++;throw new InvalidOperationException("Source APIs must never be called for published metadata.");
                 default:throw new InvalidOperationException(method.Name);

@@ -1,3 +1,5 @@
+using System.Reflection;
+using Seamless.Database.Gateway.Sql;
 using System.Security.Cryptography;
 using System.Text;
 using Seamless.Database;
@@ -75,12 +77,34 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
             "catalogObjects"=>ManagementService.Slice(objects.Select(item=>item.Object).Where(item=>
                 (query.Schema is null||query.Schema==item.Schema)&&(query.Kind is null||query.Kind==item.Kind)&&
                 (string.IsNullOrEmpty(query.NameFilter)||item.Name.Contains(query.NameFilter,StringComparison.OrdinalIgnoreCase))),query.Cursor,token),
-            "catalogPublishedDetails"=>objects.FirstOrDefault(item=>item.Object.Id==query.ObjectId)??throw new ManagementException("NotFound","公開オブジェクトがありません。"),
+            "catalogPublishedDetails"=>ReadDetails(db,objects.FirstOrDefault(item=>item.Object.Id==query.ObjectId)
+                ??throw new ManagementException("NotFound","公開オブジェクトがありません。"),operation),
             _=>throw new ManagementException("Unsupported","未対応のカタログ操作です。")
         };
         void Check(string? expected){
             if(!string.IsNullOrEmpty(expected)&&expected!=token){throw new ManagementException("CatalogChanged","公開定義または権限が変わりました。一覧を更新してください。");}
         }
+    }
+
+    private CatalogObjectDetails ReadDetails(GatewayTransactionManager.CatalogPublication db,CatalogObjectDetails details,AuthorizationLease operation){
+        var descriptor=details.Object;
+        if(descriptor.Kind=="Table"){
+            var table=db.Schema.Definition.Schemas.SingleOrDefault(schema=>schema.Name==descriptor.Schema)?.Tables
+                .SingleOrDefault(item=>item.Name==descriptor.Name);
+            if(table is null){return details;}
+            var metadata=new TableMetadata(descriptor.Schema,descriptor.Name,[],table.PrimaryKey);
+            return details with{Constraints=SystemCatalogEmulator.ReadTableConstraints(metadata,table)
+                .Select(constraint=>new CatalogTableConstraint(constraint.Name,constraint.Kind,constraint.Disabled)).ToArray()};
+        }
+        if(descriptor.Kind!="View"||authorization.AccessSqlObject(operation,db.Adapter,new(db.Name,descriptor.Schema,descriptor.Name),
+            SecurityResourceKind.View,SecurityPermission.Discover|SecurityPermission.ReadSource) is null){return details;}
+        var view=db.Adapter.GetViews().Single(item=>item.Schema==descriptor.Schema&&item.Name==descriptor.Name);
+        var imported=db.Schema.Definition.Schemas.SingleOrDefault(schema=>schema.Name==view.Schema)?.Views
+            .SingleOrDefault(item=>item.Name==view.Name)?.Definition;
+        imported??=db.DatabaseType.Assembly.GetCustomAttributes<ImportedDatabaseViewAttribute>()
+            .FirstOrDefault(item=>item.Schema==view.Schema&&item.Name==view.Name&&!string.IsNullOrWhiteSpace(item.Definition))?.Definition;
+        if(view.NativeQuery?.OriginalCSharp is null&&view.NativeQuery?.OptimizedCSharp is null&&imported is null){return details;}
+        return details with{ViewSource=new(view.NativeQuery?.OriginalCSharp,view.NativeQuery?.OptimizedCSharp,imported)};
     }
 
     private IEnumerable<CatalogObjectDetails> Objects(GatewayTransactionManager.CatalogPublication db,AuthorizationLease operation){
@@ -101,11 +125,21 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
                 yield return details with{Source=Origin(),ForeignKeys=[]};
             }
         }
+        foreach(var view in db.Adapter.GetViews()){
+            if(!CanSee(view.Schema,view.Name,SecurityResourceKind.View)){continue;}
+            var reflected=view.NativeRowType is not{} rowType?null:DatabaseDefinitionSchema.ReadRowColumns(view.Schema,view.Name,rowType)
+                .ToDictionary(entry=>entry.Column.ColumnName,entry=>entry.Column,StringComparer.Ordinal);
+            var columns=view.Columns.Select(column=>{
+                var member=reflected?.GetValueOrDefault(column.Name);
+                var type=column.IsSqlUnsupported?member?.ClrType.FullName??column.Type.ClrType.FullName??column.Type.ClrType.Name:column.Type.Name;
+                return new CatalogField(column.Name,type){
+                    ClrMemberName=member is not null&&member.MemberName!=column.Name?member.MemberName:null,
+                    IsNullable=column.IsNullable,IsSqlUnsupported=column.IsSqlUnsupported
+                };
+            }).ToArray();
+            yield return new(Descriptor("View",view.Schema,view.Name) with{RecordType=view.NativeRowType?.FullName??""},columns,[],[],null,Origin());
+        }
         foreach(var schema in db.Schema.Definition.Schemas){
-            foreach(var view in schema.Views){
-                if(!CanSee(schema.Name,view.Name,SecurityResourceKind.View)){continue;}
-                yield return new(Descriptor("View",schema.Name,view.Name),Columns(view.Columns),[],[],null,Origin());
-            }
             foreach(var routine in schema.Routines){
                 var kind=routine.Kind switch{RoutineKind.StoredProcedure=>SecurityResourceKind.Procedure,RoutineKind.TableFunction=>SecurityResourceKind.TableFunction,RoutineKind.ScalarFunction=>SecurityResourceKind.ScalarFunction,_=>throw new InvalidDataException("Unknown SQL routine kind.")};
                 if(!CanSee(schema.Name,routine.Name,kind)){continue;}

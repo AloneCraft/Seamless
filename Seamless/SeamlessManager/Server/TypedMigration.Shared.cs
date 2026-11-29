@@ -19,8 +19,11 @@ internal static partial class TypedMigration{
             code.Append("public static global::System.Collections.Generic.IEnumerable<object[]> Read").Append(index).Append("(object source,global::System.Threading.CancellationToken cancellation){var before=(previous::").Append(TypeName(before)).Append(")source;foreach(var row in before.").Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();yield return new object[]{");
             for(var column=0;column<parameters.Length;column++){
                 if(column>0){code.Append(',');}
-                if(table.Values[column]=="default"){code.Append("null");continue;}
+                if(table.Values[column]=="default"&&table.RequiredValues[column] is null){code.Append("null");continue;}
                 var type=converter.Prepare(parameters[column]);
+                if(table.RequiredValues[column] is{} message){
+                    code.Append(CheckedExpression(table.Values[column],type,message,before.Assembly,"previous::"));continue;
+                }
                 code.Append('(').Append(ReaderTypeName(type,before.Assembly)).Append(")(").Append(table.Values[column]).Append(')');
             }
             code.Append("};}}");
@@ -33,9 +36,9 @@ internal static partial class TypedMigration{
         }
         return Emit(code,references);
     }
-    private static string ReaderTypeName(Type type,Assembly before){
-        if(type.IsArray){return ReaderTypeName(type.GetElementType()!,before)+"["+new string(',',type.GetArrayRank()-1)+"]";}
-        var prefix="global::";if(type.Assembly==before){prefix="previous::";}
+    private static string ReaderTypeName(Type type,Assembly? before,string alias="previous::"){
+        if(type.IsArray){return ReaderTypeName(type.GetElementType()!,before,alias)+"["+new string(',',type.GetArrayRank()-1)+"]";}
+        var prefix="global::";if(type.Assembly==before){prefix=alias;}
         var definition=type;if(type.IsGenericType){definition=type.GetGenericTypeDefinition();}
         var arguments=type.GetGenericArguments();var index=0;
         return prefix+string.Join(".",definition.FullName!.Split('+').Select(part=>{
@@ -43,7 +46,7 @@ internal static partial class TypedMigration{
             name=string.Join(".",name.Split('.').Select(identifier=>"@"+identifier));
             if(marker<0){return name;}
             var count=int.Parse(part[(marker+1)..],System.Globalization.CultureInfo.InvariantCulture);
-            var values=arguments.Skip(index).Take(count).Select(argument=>ReaderTypeName(argument,before));index+=count;
+            var values=arguments.Skip(index).Take(count).Select(argument=>ReaderTypeName(argument,before,alias));index+=count;
             return name+"<"+string.Join(",",values)+">";
         }));
     }
@@ -54,7 +57,7 @@ internal static partial class TypedMigration{
             var table=tables[index];readers[index]=readerAssembly.GetType("Migration")!.GetMethod("Read"+index)!.CreateDelegate<Func<object,CancellationToken,IEnumerable<object[]>>>();
             parameters[index]=table.Types;
             for(var parameter=0;parameter<parameters[index].Length;parameter++){
-                if(table.Values[parameter]=="default"){converter.PrepareDefault(parameters[index][parameter]);}
+                if(table.Values[parameter]=="default"&&table.RequiredValues[parameter] is null){converter.PrepareDefault(parameters[index][parameter]);}
                 else{converter.Prepare(parameters[index][parameter]);}
             }
             var types=table.After.Property.PropertyType.GenericTypeArguments;var method=nameof(CreateSetWriter);if(types.Length==2){method=nameof(CreateKeyedWriter);}
