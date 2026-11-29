@@ -57,11 +57,11 @@ namespace MultiProjectTemplate.Server {
                 Console.WriteLine("初期シードデータを投入します...");
                 // 表へは取引(tx)からだけ書ける。
                 using (var transaction = database.BeginTransaction()) {
-                    transaction.Items.Add(new Items { Id = 1, Name = "High-Performance Laptop", Price = 189000m, Version = 1 });
-                    transaction.Items.Add(new Items { Id = 2, Name = "Mechanical Keyboard", Price = 19800m, Version = 1 });
-                    transaction.Items.Add(new Items { Id = 3, Name = "4K Gaming Monitor", Price = 54800m, Version = 1 });
-                    transaction.Items.Add(new Items { Id = 4, Name = "Ergonomic Mouse", Price = 8800m, Version = 1 });
-                    transaction.Items.Add(new Items { Id = 5, Name = "USB-C Multi Hub", Price = 4500m, Version = 1 });
+                    transaction.Items.Insert(new Items { Id = 1, Name = "High-Performance Laptop", Price = 189000m, Version = 1 });
+                    transaction.Items.Insert(new Items { Id = 2, Name = "Mechanical Keyboard", Price = 19800m, Version = 1 });
+                    transaction.Items.Insert(new Items { Id = 3, Name = "4K Gaming Monitor", Price = 54800m, Version = 1 });
+                    transaction.Items.Insert(new Items { Id = 4, Name = "Ergonomic Mouse", Price = 8800m, Version = 1 });
+                    transaction.Items.Insert(new Items { Id = 5, Name = "USB-C Multi Hub", Price = 4500m, Version = 1 });
                     transaction.Commit();
                 }
                 Console.WriteLine($"シード完了: {database.Items.Count} 件のアイテムが利用可能です。");

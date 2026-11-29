@@ -109,6 +109,7 @@ public sealed class GatewayHttpAuthorization{
             using(var databases=JsonDocument.Parse(await client.GetStringAsync("/api/databases"))){Assert.Equal("sales",Assert.Single(databases.RootElement.EnumerateArray()).GetProperty("Name").GetString());}
             using(var tables=JsonDocument.Parse(await client.GetStringAsync("/api/tables?database=sales"))){Assert.Equal("Orders",Assert.Single(tables.RootElement.EnumerateArray()).GetProperty("name").GetString());}
             using(var rows=await client.GetAsync("/api/tables/dbo.Orders?database=sales")){Assert.Equal(HttpStatusCode.OK,rows.StatusCode);}
+            using(var sameDatabase=await SqlAsync("USE sales")){Assert.Equal(HttpStatusCode.OK,sameDatabase.StatusCode);}
             using(var denied=await client.GetAsync("/api/tables/dbo.Payroll?database=sales")){Assert.Equal(HttpStatusCode.Forbidden,denied.StatusCode);}
             const string allowed="WITH OrderRows AS (SELECT Id FROM sales.dbo.Orders) SELECT COUNT(*) AS Total FROM OrderRows";
             using(var sql=await SqlAsync(allowed)){Assert.Equal(HttpStatusCode.OK,sql.StatusCode);}
@@ -117,11 +118,12 @@ public sealed class GatewayHttpAuthorization{
                 var response=await scalar.Content.ReadAsStringAsync();Assert.True(scalar.IsSuccessStatusCode,response);
                 using var result=JsonDocument.Parse(response);Assert.Equal(7,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("Score").GetInt32());
             }
+            var deniedQueryIndex=0;
             foreach(var query in new[]{"SELECT * FROM dbo.Payroll","SELECT * FROM dbo.Orders CROSS JOIN dbo.Payroll",
                 "SELECT * FROM dbo.PayrollView","SELECT dbo.RestrictedScore()","SELECT dbo.ScoreWrapper()",
                 "SELECT * FROM master.sys.databases","SELECT * FROM sales.sys.tables","SELECT dbo.UnregisteredFunction()",
-                "SELECT Id INTO dbo.Copy FROM dbo.Orders","INSERT INTO dbo.Orders VALUES (1)","USE sales"}){
-                using var deniedSql=await SqlAsync(query);Assert.Equal(HttpStatusCode.Forbidden,deniedSql.StatusCode);
+                "SELECT Id INTO dbo.Copy FROM dbo.Orders","INSERT INTO dbo.Orders VALUES (1)","USE master"}){
+                using var deniedSql=await SqlAsync(query);Assert.True(deniedSql.StatusCode==HttpStatusCode.Forbidden,$"Denied SQL check {++deniedQueryIndex} returned HTTP {deniedSql.StatusCode}.");
             }
             using(var batch=await SqlAsync("SELECT * FROM dbo.Orders; DELETE FROM dbo.Orders")){Assert.Equal(HttpStatusCode.BadRequest,batch.StatusCode);}
             using(var large=await SqlAsync("SELECT 1 --"+new string('x',2048))){
@@ -765,7 +767,7 @@ public sealed class GatewayHttpAuthorization{
                 Assert.Equal(42,await execute.ExecuteScalarAsync());
             }
             using(var dynamicSql=new SqlCommand("EXEC ('SELECT Id FROM dbo.ledger')",connection)){
-                Assert.Equal(40515,(await Assert.ThrowsAsync<SqlException>(()=>dynamicSql.ExecuteScalarAsync())).Number);
+                Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>dynamicSql.ExecuteScalarAsync())).Number);
             }
             policy.PublishPolicy(new(2,resources,[new(role.Id,role.Name,[new(database,SecurityPermission.Discover)])],
                 [new(new(issuer.Id,"developers"),SecurityPrincipalKind.Group,role.Id)]));

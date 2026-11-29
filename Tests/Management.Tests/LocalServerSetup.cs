@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Seamless.Management;
 using Seamless.Management.Server;
@@ -6,7 +6,20 @@ using ServerProgram=Seamless.Management.Server.Program;
 
 namespace Management.Tests;
 
+[Collection(SourceBuildBudgetCollection.Name)]
 public sealed class LocalServerSetup{
+    [Fact]public async Task AnExpiredOwnerDoesNotOpenTheLocalStore(){
+        var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
+        var root=Path.Combine(directory,"instance");
+        var config=Path.Combine(directory,"launch.json");
+        Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","SetupPassword-123",config);
+        var ready=Path.Combine(directory,"ready.json");
+        using var operatingStore=new ManagementStore(root);
+        var result=await ServerProgram.Main(["serve","--config",config,"--port","0","--ready-file",ready,
+            "--owner-pid",Environment.ProcessId.ToString(),"--owner-start","0"]);
+        Assert.Equal(0,result);
+        Assert.False(File.Exists(ready));
+    }
     [Fact]public async Task Initialize(){
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));var root=Path.Combine(directory,"instance");var config=Path.Combine(directory,"launch.json");
         Assert.Equal("SetupRequired",Assert.Throws<ManagementException>(()=>ManagementLaunchConfiguration.Read(config)).Code);

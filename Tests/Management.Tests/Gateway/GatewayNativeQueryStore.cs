@@ -41,11 +41,14 @@ public sealed class GatewayNativeQueryStore{
             using var server=new NativeQueryServer(host.Databases,0);server.Start();await Check(server.Port,host);
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(882,"fixture");
             Execute(engine,session,"BEGIN TRANSACTION; CREATE TABLE dbo.Cancelled(Id int PRIMARY KEY); ROLLBACK TRANSACTION");
+            host.Transactions.WaitForVersionedCollection();
             Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);await Check(server.Port,host);
             Execute(engine,session,"CREATE TABLE dbo.Committed(Id int PRIMARY KEY)");
+            host.Transactions.WaitForVersionedCollection();
             Assert.Contains("prebuilt",Assert.Single(host.Transactions.NativeQueries).Diagnostic!,StringComparison.OrdinalIgnoreCase);
             await using(var client=new NativeQueryClient("127.0.0.1",server.Port)){
-                await Assert.ThrowsAsync<NativeQueryException>(()=>new PrebuiltQueriesClient(client,host.Databases.Resolve("fixture").SchemaFingerprint!).EchoAsync(Input()));
+                var error=await Assert.ThrowsAsync<NativeQueryException>(()=>new PrebuiltQueriesClient(client,host.Databases.Resolve("fixture").SchemaFingerprint!).EchoAsync(Input()));
+                Assert.Contains("prebuilt",error.Message,StringComparison.OrdinalIgnoreCase);
             }
             await server.StopAsync();host.Transactions.Checkpoint();
         }
@@ -53,8 +56,10 @@ public sealed class GatewayNativeQueryStore{
             Assert.Contains("prebuilt",Assert.Single(disabled.Transactions.NativeQueries).Diagnostic!,StringComparison.OrdinalIgnoreCase);
             var engine=new SqlExecutionEngine(disabled.Databases);using var session=new SessionContext(883,"fixture");
             Execute(engine,session,"CREATE TABLE dbo.AfterRestart(Id int PRIMARY KEY)");
+            disabled.Transactions.WaitForVersionedCollection();
             Assert.Contains("prebuilt",Assert.Single(disabled.Transactions.NativeQueries).Diagnostic!,StringComparison.OrdinalIgnoreCase);
             var artifact=Artifact(Path.Combine(root,"replacement"),disabled);await disabled.Transactions.InstallPrebuiltNativeQueryAsync(artifact);
+            disabled.Transactions.WaitForVersionedCollection();
             Assert.Null(Assert.Single(disabled.Transactions.NativeQueries).Diagnostic);
             using var server=new NativeQueryServer(disabled.Databases,0);server.Start();await Check(server.Port,disabled);
             File.Delete(artifact.AssemblyPath);File.Delete(artifact.SourceProjectPath);await server.StopAsync();disabled.Transactions.Checkpoint();

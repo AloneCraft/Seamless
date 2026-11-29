@@ -121,6 +121,9 @@ public static partial class Program{
             ManagementLaunchConfiguration? config=null;if(configPath is not null){config=ManagementLaunchConfiguration.Read(configPath);}
             var root=Optional("--root")??config?.Root??Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_ROOT")??AppContext.BaseDirectory;
             var certificatePath=Optional("--certificate")??config?.Certificate??Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_CERTIFICATE")??throw new ArgumentException("サーバー証明書が未設定です。--certificate、SEAMLESS_MANAGEMENT_CERTIFICATE、または--configを指定してください。");
+            var ownerText=Optional("--owner-pid");var ownerStart=Optional("--owner-start");
+            bool OwnerAlive(){if(ownerText is null){return true;}try{using var owner=System.Diagnostics.Process.GetProcessById(int.Parse(ownerText,System.Globalization.CultureInfo.InvariantCulture));return !owner.HasExited&&owner.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)==ownerStart;}catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}}
+            if(!OwnerAlive()){return 0;}
             using var store=new ManagementStore(root);
             var bootstrap=new ManagementServerSettings{Address=config?.Address??"127.0.0.1",Port=config?.Port??14336,
                 MaximumBufferedRequestBytes=config?.MaximumBufferedRequestBytes,MaximumPendingWriteBytes=config?.MaximumPendingWriteBytes,
@@ -144,8 +147,6 @@ public static partial class Program{
             if(auditInterval is not null){running=running with{ReadAuditSaveSeconds=double.Parse(auditInterval,System.Globalization.CultureInfo.InvariantCulture)};overrides.Add(nameof(ManagementServerSettings.ReadAuditSaveSeconds));}
             if(noAudit||auditWindow is not null||auditInterval is not null){running=running with{ReadAuditEnabled=!noAudit};overrides.Add(nameof(ManagementServerSettings.ReadAuditEnabled));}
             running=running.Validate();
-            var ownerText=Optional("--owner-pid");var ownerStart=Optional("--owner-start");
-            bool OwnerAlive(){if(ownerText is null){return true;}try{using var owner=System.Diagnostics.Process.GetProcessById(int.Parse(ownerText,System.Globalization.CultureInfo.InvariantCulture));return !owner.HasExited&&owner.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)==ownerStart;}catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}}
             await using var application=await ManagementApplicationHost.StartServerAsync(store,bootstrap,running,overrides.ToArray(),certificatePath,Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_CERT_PASSWORD"),configPath);
             var manager=application.Manager;
             using var stop=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};Console.CancelKeyPress+=cancel;
