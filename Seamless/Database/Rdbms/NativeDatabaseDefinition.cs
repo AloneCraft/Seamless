@@ -38,6 +38,7 @@ public sealed record NativeProjection(string Name,NativeExpression Expression);
 public sealed record NativeOrdering(NativeExpression Expression,bool Descending);
 public sealed record NativeQuery(NativeTable Table,ImmutableArray<NativeQueryStage>Stages);
 [JsonPolymorphic(TypeDiscriminatorPropertyName="Kind")]
+[JsonDerivedType(typeof(NativeInnerJoin),"InnerJoin")]
 [JsonDerivedType(typeof(NativeFilter),"Filter")]
 [JsonDerivedType(typeof(NativeSelect),"Select")]
 [JsonDerivedType(typeof(NativeOrder),"Order")]
@@ -45,6 +46,7 @@ public sealed record NativeQuery(NativeTable Table,ImmutableArray<NativeQuerySta
 [JsonDerivedType(typeof(NativeDistinct),"Distinct")]
 [JsonDerivedType(typeof(NativeAggregate),"Aggregate")]
 public abstract record NativeQueryStage;
+internal sealed record NativeInnerJoin(NativeQuery Right,NativeColumnExpression LeftKey,NativeColumnExpression RightKey):NativeQueryStage;
 public sealed record NativeFilter(NativeExpression Predicate):NativeQueryStage;
 public sealed record NativeSelect(ImmutableArray<NativeProjection>Columns):NativeQueryStage;
 public sealed record NativeOrder(NativeOrdering Ordering,bool ThenBy):NativeQueryStage;

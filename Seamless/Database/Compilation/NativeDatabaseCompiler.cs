@@ -228,6 +228,17 @@ public sealed class NativeDatabaseCompiler{
             var owner=(method.ReducedFrom??method).ContainingType.ToDisplayString();
             // Seamless.Linq.Set は集合の演算で、Select は結果の重複を除く(SELECT DISTINCT)。それ以外は System.Linq と同じ。
             var setOperation=owner=="Seamless.Linq.Set";
+            if((setOperation||owner=="System.Linq.Enumerable")&&method.Name=="Join"&&method.ReducedFrom is not null
+                &&invocation.Expression is MemberAccessExpressionSyntax join&&invocation.ArgumentList.Arguments is
+                    [var right,var leftKey,var rightKey,{Expression:ParenthesizedLambdaExpressionSyntax result}]
+                &&result.ParameterList.Parameters is [var leftResult,var rightResult]
+                &&result.Body is TupleExpressionSyntax{Arguments:[{Expression:IdentifierNameSyntax leftItem},{Expression:IdentifierNameSyntax rightItem}]}
+                &&leftItem.Identifier.ValueText==leftResult.Identifier.ValueText&&rightItem.Identifier.ValueText==rightResult.Identifier.ValueText
+                &&this.Lambda(leftKey.Expression) is NativeColumnExpression leftColumn
+                &&this.Lambda(rightKey.Expression) is NativeColumnExpression rightColumn){
+                var left=this.Query(join.Expression,stack);
+                return left with{Stages=left.Stages.Add(new NativeInnerJoin(this.Query(right.Expression,stack),leftColumn,rightColumn))};
+            }
             // [関係代入] 表の型(Seamless.Database.Table)が自分で持つ Where は、System.Linq の Where と同じ結果になる。
             var tableOperation=method is{IsStatic:false,ReducedFrom:null,Name:"Where"}&&method.ContainingType.OriginalDefinition.Name=="Table"&&method.ContainingType.OriginalDefinition.ContainingNamespace.ToDisplayString()=="Seamless.Database";
             if(owner is "System.Linq.Enumerable" or "Seamless.Linq.Enumerable"||setOperation&&method.Name is "Where" or "Select" or "Distinct"||tableOperation){
@@ -281,6 +292,12 @@ public sealed class NativeDatabaseCompiler{
             if(constant.HasValue){return new NativeConstantExpression(constant.Value);}
             if(expression is ParenthesizedExpressionSyntax p){return this.Expression(p.Expression);}
             if(expression is IdentifierNameSyntax&&this.Symbol(expression) is IParameterSymbol parameter){return new NativeParameterExpression(parameter.Name);}
+            if(expression is MemberAccessExpressionSyntax access&&access.Expression is MemberAccessExpressionSyntax tuple
+                &&tuple.Name.Identifier.ValueText is "Item1" or "Item2"&&this.Symbol(tuple.Expression) is IParameterSymbol
+                &&this.Model(tuple).GetTypeInfo(tuple.Expression,cancellationToken).Type is INamedTypeSymbol{IsTupleType:true}){
+                if(!this.columns.TryGetValue(this.Symbol(access)!,out var name)){name=access.Name.Identifier.ValueText;}
+                return new NativeColumnExpression(tuple.Name.Identifier.ValueText+"."+name);
+            }
             if(expression is MemberAccessExpressionSyntax member&&this.Symbol(member) is IPropertySymbol or IFieldSymbol){
                 if(this.Symbol(member.Expression) is IParameterSymbol){
                     if(!this.columns.TryGetValue(this.Symbol(member)!,out var name)){name=member.Name.Identifier.ValueText;}

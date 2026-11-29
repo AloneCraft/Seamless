@@ -13,6 +13,7 @@ namespace Seamless.Database.Compilation;
 
 /// <summary>ネイティブの意味モデルからSQLを生成する。元SQLの定義は入力にしない。</summary>
 public sealed class VendorSqlGenerator{
+    internal static string SelectGatewayView(NativeQuery query)=>new Dialect(SqlVendor.SqlServer).Query(query);
     public GeneratedVendorDatabase Generate(NativeDatabaseDefinition database,SqlVendor vendor){
         ArgumentNullException.ThrowIfNull(database);
         var diagnostics=ImmutableArray.CreateBuilder<NativeDiagnostic>();
@@ -115,15 +116,29 @@ public sealed class VendorSqlGenerator{
             }
         }
 
-        public string Query(NativeQuery query){
-            var sql="SELECT "+string.Join(",",query.Table.Columns.Select(c=>this.Quote(c.Name)))+" FROM "+this.Relation(query.Table.Schema,query.Table.Name);
+        public string Query(NativeQuery query)=>this.Query(query,out _);
+        private string Query(NativeQuery query,out string[] columns){
+            columns=query.Table.Columns.Select(c=>c.Name).ToArray();
+            var sql="SELECT "+string.Join(",",columns.Select(this.Quote))+" FROM "+this.Relation(query.Table.Schema,query.Table.Name);
             var orders=new List<NativeOrdering>();
             foreach(var stage in query.Stages){
                 switch(stage){
                     case NativeFilter filter:sql="SELECT * FROM ("+sql+") AS q WHERE "+this.Expression(filter.Predicate);break;
                     case NativeSelect select:
                         if(orders.Any(o=>o.Expression is not NativeColumnExpression c||!select.Columns.Any(p=>p.Name==c.Name&&p.Expression==c))){throw new NotSupportedException("Projection removes an ordering key; order-preserving projection is not implemented.");}
-                        sql="SELECT "+string.Join(",",select.Columns.Select(c=>this.Expression(c.Expression)+" AS "+this.Quote(c.Name)))+" FROM ("+sql+") AS q";break;
+                        sql="SELECT "+string.Join(",",select.Columns.Select(c=>this.Expression(c.Expression)+" AS "+this.Quote(c.Name)))+" FROM ("+sql+") AS q";
+                        columns=select.Columns.Select(c=>c.Name).ToArray();
+                        break;
+                    case NativeInnerJoin join:{
+                        if(!this.Server||orders.Count!=0){throw new NotSupportedException("This join cannot be translated.");}
+                        var rhs=this.Query(join.Right,out var rightColumns);
+                        var projections=columns.Select(name=>"l."+this.Quote(name)+" AS "+this.Quote("Item1."+name))
+                            .Concat(rightColumns.Select(name=>"r."+this.Quote(name)+" AS "+this.Quote("Item2."+name)));
+                        sql="SELECT "+string.Join(",",projections)+" FROM ("+sql+") AS l INNER JOIN ("+rhs+") AS r ON l."+
+                            this.Quote(join.LeftKey.Name)+" = r."+this.Quote(join.RightKey.Name);
+                        columns=columns.Select(name=>"Item1."+name).Concat(rightColumns.Select(name=>"Item2."+name)).ToArray();
+                        break;
+                    }
                     case NativeOrder order:
                         if(!order.ThenBy){orders.Clear();}else if(orders.Count==0){throw new NotSupportedException("ThenBy requires an ordering.");}
                         orders.Add(order.Ordering);break;

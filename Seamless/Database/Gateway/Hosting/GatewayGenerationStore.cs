@@ -28,7 +28,17 @@ public sealed partial class GatewayGenerationStore{
         if(Directory.Exists(root)){throw new IOException("The generation directory already exists.");}Directory.CreateDirectory(root);var assembly=Path.Combine(root,"database.dll");CopyFile(generated.AssemblyPath,assembly,cancellationToken);
         var artifact=generated with{AssemblyPath=assembly};LoadedDatabaseGeneration? loaded=null;
         try{var options=this.DatabaseOptions(profile,Path.Combine(root,"seed"));if(this.options.TransactionHistory is not null){options=options with{GatewayVersionedSeed=new(profile,owner)};}loaded=artifact.Load(options);
-            if(owned.AuthorSource is not null){owned=BindAuthorColumns(owned,loaded.Adapter);owned.Validate();}
+            if(owned.AuthorSource is not null){
+                owned=BindAuthorColumns(owned,loaded.Adapter);
+                var views=loaded.Database.Queries.Where(query=>query.Kind==System.DatabaseObjectKind.View&&query.SupportsSqlRead)
+                    .Select(query=>DatabaseDefinitionSchema.SplitName(query.Name)).ToHashSet();
+                if(views.Count!=0){
+                    var files=artifact.Generated.Files.Select(file=>new Compilation.NativeSourceFile(file.RelativePath,file.Content));
+                    owned=owned with{ViewSelects=Compilation.PublishedViewSql.Analyze(loaded.Database.GetType(),files,views,cancellationToken)
+                        .Select(view=>new GatewayViewSelect(view.Schema,view.Name,view.Sql)).ToArray()};
+                }
+                owned.Validate();
+            }
             loaded.Adapter.ApplyPersistentIdentities(owned);if(this.options.TransactionHistory is null){loaded.Database.ConfigureUnpublishedGatewayGeneration(owner);}return new(this,root,owned,profile,owner,artifact,loaded);}
         catch{loaded?.Dispose();throw;}
     }
