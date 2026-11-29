@@ -361,3 +361,13 @@ article pre > code.hljs {
   font-size:.75rem;
   font-weight:700;
 }
+
+.benchmark-bars { margin-block:1rem; }
+.benchmark-bars > div {
+  display:grid;
+  grid-template-columns:minmax(6.5rem, 9rem) minmax(0, 1fr);
+  gap:.6rem;
+  align-items:center;
+}
+.benchmark-bars meter { width:100%; height:1.15rem; }
+.benchmark-bars meter::-webkit-meter-optimum-value { background:var(--bs-link-color); }

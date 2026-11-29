@@ -41,7 +41,10 @@
     "resource": [
       {
         "files": [
-          "images/**"
+          "images/**",
+          "downloads/benchmarks/**",
+          "benchmarks/adventureworks/Program.cs",
+          "benchmarks/adventureworks/ViewComparison.csproj"
         ]
       },
       {

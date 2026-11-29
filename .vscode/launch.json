@@ -122,6 +122,12 @@
       "projectPath": "${workspaceFolder}/Benchmark/Experiments/Experiments.csproj"
     },
     {
+      "name": "▶ LinqComparison",
+      "type": "dotnet",
+      "request": "launch",
+      "projectPath": "${workspaceFolder}/Document/benchmarks/linq/LinqComparison.csproj"
+    },
+    {
       "name": "▶ Sample.NetShop",
       "type": "dotnet",
       "request": "launch",
@@ -138,6 +144,12 @@
       "type": "dotnet",
       "request": "launch",
       "projectPath": "${workspaceFolder}/TestSeamless/TestSeamless.csproj"
+    },
+    {
+      "name": "▶ ViewComparison",
+      "type": "dotnet",
+      "request": "launch",
+      "projectPath": "${workspaceFolder}/Document/benchmarks/adventureworks/ViewComparison.csproj"
     },
     {
       "name": "▶ Worker",
