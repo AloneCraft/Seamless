@@ -73,6 +73,7 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
         get=>this.TryGetValue(key,out var row)?row:throw new KeyNotFoundException();
         set=>throw this.WriteError();
     }
+    internal virtual void SetStorageRow(TKey key,TRecord row)=>this[key]=row;
     public virtual bool TryGetValue(TKey key,[MaybeNullWhen(false)] out TRecord row){
         if(this.expression is not null){throw new NotSupportedException("A table expression cannot be searched by key. Assign it to a table, or enumerate it.");}
         throw new NotSupportedException("This table does not support key lookup.");

@@ -5,6 +5,13 @@ namespace Seamless.Database;
 
 /// <summary>データベース全体の直列化可能なトランザクションスコープ。</summary>
 public sealed class DatabaseTransaction:IGatewayDatabaseTransaction {
+    internal global::Seamless.Transactions.TransactionScope SharedScope{
+        get{
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            this.database.ValidateTransactionContext(this.state);
+            return this.state.SharedScope??throw new InvalidOperationException("SharedV2 transaction scope is unavailable.");
+        }
+    }
     private readonly DatabaseContainer database;
     private readonly DatabaseTransactionState state;
     private bool commitRequested;

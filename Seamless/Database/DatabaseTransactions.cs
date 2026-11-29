@@ -249,8 +249,42 @@ public abstract partial class DatabaseContainer{
         this.EnsureSharedReady();
         if(this.Options.TransactionHistory is not null){await this.sharedCoordinator!.CheckpointVersionedAsync().ConfigureAwait(false);return;}
         using var lease=this.sharedCoordinator!.EnterRead();
-        await this.SaveShared().ConfigureAwait(false);
+        if(this is global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime&&this.Options.StorageMode==DatabaseStorageMode.Storage){
+            using var read=this.BeginRuntimeMaintenanceRead();
+            runtime.RuntimeSql.OpenCatalogForCheckpoint();
+            await this.SaveShared().ConfigureAwait(false);
+            runtime.RuntimeSql.CollectRetiredRowAssemblies();
+        }else{
+            await this.SaveShared().ConfigureAwait(false);
+        }
     }
+    internal long CaptureRuntimeBackup(Action capture,CancellationToken cancellationToken){
+        this.EnsureAvailable();
+        if(this.Options.StorageMode!=DatabaseStorageMode.Storage||this.Options.GatewayProfile is not null
+            ||this.Options.TransactionHistory is not null||this.Options.SharedStoreOptions?.ComponentDirectories?.Count>0){
+            throw new NotSupportedException("An independent backup requires a standalone current-value storage directory.");
+        }
+        if(this.ambientTransaction.Value is not null||this.ambientReadSession.Value is not null){
+            throw new InvalidOperationException("Finish the current transaction or read session before taking a backup.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        this.EnsureSharedReady();
+        using var maintenance=this.sharedCoordinator!.EnterRead();
+        using var read=this.BeginRuntimeMaintenanceRead();
+        var catalog=((global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)this).RuntimeSql;
+        catalog.OpenCatalogForCheckpoint();
+        this.SaveShared().AsTask().GetAwaiter().GetResult();
+        capture();
+        catalog.CollectRetiredRowAssemblies();
+        return this.sharedCoordinator.AppliedLsn;
+    }
+    private DatabaseReadSession BeginRuntimeMaintenanceRead(){
+        var state=new DatabaseReadSessionState(null){Depth=1};
+        this.ambientReadSession.Value=state;
+        return new(this,state);
+    }
+    internal long RuntimeBackupPosition=>this.sharedCoordinator!.AppliedLsn;
+
     public ValueTask ReclaimTransactionHistoryAsync(CancellationToken cancellationToken=default){if(this.Options.GatewayVersionedBinding is not null){throw new InvalidOperationException("Use the common Gateway history owner.");}this.EnsureSharedReady();return this.sharedCoordinator!.ReclaimHistoryAsync(cancellationToken);}
     /// <summary>Gateway接続時は共通owner、それ以外はこのDBの版付きdomainの診断を返す。障害停止中も既存ownerの状態を取得できる。</summary>
     public TransactionDomainDiagnostics GetTransactionDomainDiagnostics(){

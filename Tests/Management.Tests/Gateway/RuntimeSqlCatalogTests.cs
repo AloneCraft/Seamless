@@ -79,6 +79,181 @@ public sealed class RuntimeSqlCatalogTests{
         Assert.Equal(new object?[]{1,"a",1m},Assert.Single(api.ReadRows("dbo","t",api.SchemaRevision)).Values);
     }
 
+    [Fact,Trait("Category","Integration")]
+    public void RuntimeTextInputUsesTypedParsersAndPreservesRowsAfterInvalidInput(){
+        var options=Options();long rowId;
+        using(var database=new RuntimeSqlCatalogFixture(options)){
+            var api=database.RuntimeSql;
+            using var transaction=api.BeginTransaction();
+            var table=api.CreateTable("dbo","t",[.. Columns(),new("enabled","bit",true),new("bytes","varbinary",true,Length:8),new("total","bigint",true)]);
+            Assert.Equal(typeof(int),table.RowType.GetMethod("ParseText_0")!.ReturnType);
+            Assert.Equal(typeof(bool?),table.RowType.GetMethod("ParseText_3")!.ReturnType);
+            rowId=api.InsertRowFromText("dbo","t",["7","","12.34","true","AQI=","2147483648"]);
+            Assert.Throws<InvalidOperationException>(()=>api.InsertRowFromText("dbo","t",["7","","99.99",null,null,null]));
+            var error=Assert.Throws<InvalidOperationException>(()=>api.UpdateRowFromText("dbo","t",rowId,["7","changed","",null,null,null]));
+            Assert.Contains("price",error.Message);
+            var original=api.ReadRow("dbo","t",rowId,api.SchemaRevision);
+            Assert.Equal("",original.GetValue(1));
+            Assert.Equal(12.34m,original.GetValue(2));
+            Assert.Equal(true,original.GetValue(3));
+            Assert.Equal(new byte[]{1,2},Assert.IsType<byte[]>(original.GetValue(4)));
+            Assert.Equal(2147483648L,original.GetValue(5));
+            transaction.Commit();
+        }
+        using(var database=new RuntimeSqlCatalogFixture(options)){
+            var api=database.RuntimeSql;
+            using var transaction=api.BeginTransaction();
+            api.UpdateRowFromText("dbo","t",rowId,["7",null,"2.50",null,null,null]);
+            var updated=api.ReadRow("dbo","t",rowId,api.SchemaRevision);
+            Assert.Null(updated.GetValue(1));
+            Assert.Equal(2.50m,updated.GetValue(2));
+            Assert.Null(updated.GetValue(3));
+            transaction.Commit();
+        }
+    }
+
+    [Fact,Trait("Category","Integration")]
+    public void ExplicitLegacyMigrationBacksUpAndPreservesTheTableAndRows(){
+        var options=Options();
+        var backup=options.StorageDirectory+"-backup";
+        var currentBackup=options.StorageDirectory+"-current-backup";
+        var retry=options.StorageDirectory+"-retry";
+        long tableId,rowId;
+        Guid migratedModule;
+        using(var db=new RuntimeSqlCatalogFixture(options)){
+            var api=db.RuntimeSql;
+            using(var transaction=api.BeginTransaction()){
+                tableId=api.CreateTable("dbo","Legacy",Columns()).ObjectId;
+                rowId=api.InsertRow("dbo","Legacy",[7,"seven",12.34m]);
+                api.CreateTable("dbo","Current",Columns());
+                transaction.Commit();
+            }
+            using(var transaction=api.BeginTransaction()){
+                api.AddNullableColumn("dbo","Current",new("note","nvarchar",true,Length:5));
+                transaction.Commit();
+            }
+            RewriteWithoutAssembly(db,tableId);
+            var oldType=api.FindTable("dbo","Legacy")!.RowType;
+            Assert.True(oldType.Assembly.IsDynamic);
+            Assert.Throws<IOException>(()=>api.MigrateLegacyRowTypes(options.StorageDirectory!));
+            Assert.Same(oldType,api.FindTable("dbo","Legacy")!.RowType);
+            Assert.Equal(1,api.MigrateLegacyRowTypes(backup));
+            Assert.Equal(0,api.MigrateLegacyRowTypes(retry));
+            Assert.False(Directory.Exists(retry));
+            var table=api.FindTable("dbo","Legacy")!;
+            Assert.Equal(tableId,table.ObjectId);
+            Assert.False(table.RowType.Assembly.IsDynamic);
+            migratedModule=table.RowType.Module.ModuleVersionId;
+            var row=Assert.Single(api.ReadRows("dbo","Legacy",api.SchemaRevision));
+            Assert.Equal(rowId,row.RowId);
+            Assert.Equal(new object?[]{7,"seven",12.34m},row.Values);
+            api.BackupTo(currentBackup);
+        }
+        Assert.False(File.Exists(Path.Combine(backup,"dbo.Legacy.dll")));
+        Assert.True(File.Exists(Path.Combine(backup,"dbo.Current.dll")));
+        Assert.False(Directory.Exists(Path.Combine(backup,"generations")));
+        using(var restored=new RuntimeSqlCatalogFixture(options with{StorageDirectory=backup,TemporaryDirectory=Path.Combine(backup,"scratch")})){
+            var api=restored.RuntimeSql;
+            Assert.Equal(tableId,api.FindTable("dbo","Legacy")!.ObjectId);
+            Assert.True(api.FindTable("dbo","Legacy")!.RowType.Assembly.IsDynamic);
+            Assert.Equal(new object?[]{7,"seven",12.34m},Assert.Single(api.ReadRows("dbo","Legacy",api.SchemaRevision)).Values);
+        }
+        using(var restored=new RuntimeSqlCatalogFixture(options with{StorageDirectory=currentBackup,TemporaryDirectory=Path.Combine(currentBackup,"scratch")})){
+            var api=restored.RuntimeSql;
+            Assert.Equal(migratedModule,api.FindTable("dbo","Legacy")!.RowType.Module.ModuleVersionId);
+            Assert.Equal(rowId,Assert.Single(api.ReadRows("dbo","Legacy",api.SchemaRevision)).RowId);
+        }
+        using var reopened=new RuntimeSqlCatalogFixture(options);
+        Assert.Equal(migratedModule,reopened.RuntimeSql.FindTable("dbo","Legacy")!.RowType.Module.ModuleVersionId);
+
+        static void RewriteWithoutAssembly(RuntimeSqlCatalogFixture database,long id){
+            var legacy=database.RuntimeSql.Tables.Single(table=>table.ObjectId==id);
+            var field=typeof(RuntimeSqlCatalog).GetField("catalog",global::System.Reflection.BindingFlags.Instance|global::System.Reflection.BindingFlags.NonPublic)!;
+            var table=field.GetValue(database.RuntimeSql)!;
+            var types=table.GetType().GetGenericArguments();
+            var key=Activator.CreateInstance(types[0],id)!;
+            var item=table.GetType().GetProperty("Item")!;
+            var record=item.GetValue(table,[key])!;
+            var payload=(byte[])types[1].GetProperty("Payload")!.GetValue(record)!;
+            Assert.Equal(0x32445253,global::System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(payload));
+            var json=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new{
+                Version=1,legacy.ObjectId,legacy.Schema,legacy.Name,legacy.Columns,Dropped=false
+            });
+            var stateKey=Activator.CreateInstance(types[0],0L)!;
+            var stateRecord=item.GetValue(table,[stateKey])!;
+            var state=(byte[])types[1].GetProperty("Payload")!.GetValue(stateRecord)!;
+            Assert.Equal(0x32535253,global::System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(state));
+            var legacyState=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new{
+                Version=1,
+                NextObjectId=global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(state.AsSpan(4)),
+                NextRowId=global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(state.AsSpan(12)),
+                Revision=global::System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian(state.AsSpan(20))
+            });
+            using var transaction=database.BeginTransaction();
+            item.SetValue(table,Activator.CreateInstance(types[1],key,json),[key]);
+            item.SetValue(table,Activator.CreateInstance(types[1],stateKey,legacyState),[stateKey]);
+            transaction.Commit();
+        }
+    }
+
+    [Fact,Trait("Category","Integration")]
+    public async Task CheckpointCollectsRetiredDllAfterRuntimeReferencesEnd(){
+        var options=Options();
+        var backup=options.StorageDirectory+"-before-alter";
+        var (unload,archive,module)=RetireWhileReadersHoldTheType(options,backup);
+        for(var attempt=0;attempt<10&&unload.IsAlive;attempt++){
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            await Task.Delay(20);
+        }
+        Assert.False(unload.IsAlive);
+        using(var database=new RuntimeSqlCatalogFixture(options)){
+            await database.CheckpointTransactionsAsync();
+            Assert.False(File.Exists(archive));
+            var api=database.RuntimeSql;
+            Assert.Equal(new object?[]{7,"seven",12.34m,null},Assert.Single(api.ReadRows("dbo","t",api.SchemaRevision)).Values);
+        }
+        using var restored=new RuntimeSqlCatalogFixture(options with{StorageDirectory=backup,TemporaryDirectory=Path.Combine(backup,"scratch")});
+        Assert.Equal(module,restored.RuntimeSql.FindTable("dbo","t")!.RowType.Module.ModuleVersionId);
+        Assert.Equal(new object?[]{7,"seven",12.34m},Assert.Single(restored.RuntimeSql.ReadRows("dbo","t",restored.RuntimeSql.SchemaRevision)).Values);
+    }
+
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Unload,string Archive,Guid Module) RetireWhileReadersHoldTheType(DatabaseContainerOptions options,string backup){
+        Type type;
+        RuntimeSqlRow row;
+        WeakReference unload;
+        string archive;
+        using(var database=new RuntimeSqlCatalogFixture(options)){
+            var api=database.RuntimeSql;
+            using(var transaction=api.BeginTransaction()){
+                api.CreateTable("dbo","t",Columns());
+                api.InsertRow("dbo","t",[7,"seven",12.34m]);
+                transaction.Commit();
+            }
+            type=api.FindTable("dbo","t")!.RowType;
+            row=Assert.Single(api.ReadRows("dbo","t",api.SchemaRevision));
+            unload=new(global::System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(type.Assembly)!,trackResurrection:true);
+            var generation=type.Assembly.GetName().Name!.Split('.')[^1];
+            archive=Path.Combine(options.StorageDirectory!,"generations",generation,"dbo.t.dll");
+            api.BackupTo(backup);
+            using(var transaction=api.BeginTransaction()){
+                api.AddNullableColumn("dbo","t",new("note","nvarchar",true,Length:5));
+                transaction.Commit();
+            }
+            database.CheckpointTransactionsAsync().AsTask().GetAwaiter().GetResult();
+            Assert.True(File.Exists(archive));
+        }
+        using(var database=new RuntimeSqlCatalogFixture(options)){
+            database.CheckpointTransactionsAsync().AsTask().GetAwaiter().GetResult();
+            Assert.True(File.Exists(archive));
+            Assert.Equal(7,row.GetValue(0));
+        }
+        GC.KeepAlive(row);
+        return(unload,archive,type.Module.ModuleVersionId);
+    }
+
     private static DatabaseContainerOptions Options(){var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}var path=Path.Combine(root,"runtime-sql-api-"+Guid.NewGuid().ToString("N"));return DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};}
     private static RuntimeSqlColumn[] Columns()=>[new("id","int",false,IsPrimaryKey:true),new("title","nvarchar",true,Length:8,Collation:"Japanese_CI_AS"),new("price","decimal",false,Precision:5,Scale:2)];
     [Fact,Trait("Category","Integration")]
