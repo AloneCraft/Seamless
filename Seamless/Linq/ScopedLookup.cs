@@ -52,14 +52,15 @@ internal sealed class ScopedLookup<TKey,TElement>:IDisposable{
         if(this.scope.Codecs.CanEncode<TElement>()){size=checked(size+4L*this.scope.Codecs.Get<TElement>().GetEncodedLength(element));}
         if(this.intKeyReservationBytes!=0){size=checked(size+4L*(this.intKeyReservationBytes-64));}
         else if(this.scope.Codecs.CanEncode<TKey>()){size=checked(size+4L*this.scope.Codecs.Get<TKey>().GetEncodedLength(key));}
-        if(this.canSpill&&this.memory.Bytes+size>this.threshold){
+        var required=checked(this.memory.Bytes+size);
+        if(this.canSpill&&(required>this.threshold||!this.memory.TryResize(required))){
             this.Spill();this.disk!.Add(key,element);return;
         }
-        if(this.spillAllowed&&!this.canSpill&&size>this.scope.Budget.MemoryLimitBytes-this.scope.Budget.MemoryBytes){
+        if(this.spillAllowed&&!this.canSpill&&size>this.scope.Budget.AvailableMemoryBytes){
             if(!this.scope.Codecs.CanEncode<TKey>()){throw new CodecUnavailableException(typeof(TKey));}
             throw new CodecUnavailableException(typeof(TElement));
         }
-        this.memory.Resize(checked(this.memory.Bytes+size));
+        if(!this.canSpill){this.memory.Resize(required);}
         if(this.intKeyReservationBytes!=0){
             using var reservation=this.ReserveIntKey();
             AddOwned(null);
@@ -118,14 +119,14 @@ internal sealed class ScopedLookup<TKey,TElement>:IDisposable{
         if(!found){additional=checked(256L+8L*Unsafe.SizeOf<TKey>());}
         if(nextCapacity!=previousCapacity){additional=checked(additional+24L+(long)nextCapacity*Unsafe.SizeOf<TElement>());}
         var required=checked(this.memory.Bytes+additional);
-        if(this.canSpill&&(required>this.threshold||(this.usesPool&&additional!=0&&!this.memory.TryResize(required)))){
+        if(this.canSpill&&(required>this.threshold||(additional!=0&&!this.memory.TryResize(required)))){
             this.Spill();this.disk!.Add(key,element);return;
         }
         if(this.spillAllowed&&!this.canSpill&&additional>this.scope.Budget.AvailableMemoryBytes){
             if(!this.scope.Codecs.CanEncode<TKey>()){throw new CodecUnavailableException(typeof(TKey));}
             throw new CodecUnavailableException(typeof(TElement));
         }
-        if(additional!=0&&!this.usesPool){this.memory.Resize(required);}
+        if(additional!=0&&!this.canSpill){this.memory.Resize(required);}
         if(!found){group=new(this,key,this.groups!.Count);this.groups.Add(group);this.index.Add(token,group);}
         if(nextCapacity!=previousCapacity){
             group!.Values.Capacity=nextCapacity;
