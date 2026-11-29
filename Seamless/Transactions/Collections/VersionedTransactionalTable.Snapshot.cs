@@ -45,14 +45,24 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             try{this.access=owner.Access();}catch{this.working.Dispose();throw;}
         }
         public long RowCount=>Interlocked.Read(ref this.rowCount);
-        public bool Add(TRecord row){
+        public bool Add(TRecord row)=>this.Write(row,false);
+        internal void Set(TRecord row)=>this.Write(row,true);
+        internal bool TryGetValue(TKey key,out TRecord row){
+            lock(this.owner.snapshotGate){
+                this.Check();
+                var stored=this.owner.ReadStored(this.access!,key);
+                row=stored is{} record?this.owner.DecodeStoreRow(record.Row):default!;
+                return stored.HasValue;
+            }
+        }
+        private bool Write(TRecord row,bool overwrite){
             lock(this.owner.snapshotGate){
                 this.Check();
                 try{
-                    var key=this.owner.keyOf(row);if(this.owner.ReadStored(this.access!,key).HasValue){return false;}
+                    var key=this.owner.keyOf(row);var exists=this.owner.ReadStored(this.access!,key).HasValue;if(exists&&!overwrite){return false;}
                     // 基準版の行はまだ他取引へ公開しない。旧版保持の予約ではなく、単行のnative容量を予約する。
                     using var capacity=this.owner.data.ReserveAppend(this.owner.EstimateAppend(key,row,false));
-                    this.owner.Append(this.access!,key,row,this.baseVersion,false);this.rowCount=checked(this.rowCount+1);return true;
+                    this.owner.Append(this.access!,key,row,this.baseVersion,false);if(!exists){this.rowCount=checked(this.rowCount+1);}return true;
                 }catch{this.owner.snapshotState=3;throw;}
             }
         }

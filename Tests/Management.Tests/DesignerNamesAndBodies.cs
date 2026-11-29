@@ -6,47 +6,136 @@ namespace Management.Tests;
 
 public sealed class ManagedTableCompoundAssignments{
     [Fact]
-    public void NewTablesAndUpgradedGettersCompileWithAllCompoundAssignments(){
+    public void NewTablesRequireRelationDeclarationForAssignment(){
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("compound","CompoundDb");
         definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true)],[]));
-        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Other","",[new("Id","int",true)],[]));
-        var created=definition.Source.Files.Single();
-        Assert.Contains("set=>this.Items.Assign(value);",created.Text);
-        var legacy=created with{Text=created.Text
-            .Replace("Items{get=>","Items=>",StringComparison.Ordinal)
-            .Replace("set=>this.Items.Assign(value);}","",StringComparison.Ordinal)
-            .Replace("Other{get=>","Other=>",StringComparison.Ordinal)
-            .Replace("set=>this.Other.Assign(value);}"," // Keep this comment",StringComparison.Ordinal)};
-        definition=definition with{Source=definition.Source with{Files=[legacy]}};
-        var current=Seamless.Management.DatabaseDesigner.Read(definition,"Items");
-        definition=Seamless.Management.DatabaseDesigner.Apply(definition,current with{Name="Renamed"});
-        var upgraded=definition.Source.Files.Single();
-        Assert.Contains("set=>this.Renamed.Assign(value);",upgraded.Text);
-        Assert.Contains("(row=>row.Key)",upgraded.Text);
-        Assert.Contains("set=>this.Other.Assign(value);} // Keep this comment",upgraded.Text);
-        var combined=upgraded with{Text=upgraded.Text+"""
+        const string probe="""
             namespace CompoundDb{
                 public static class Probe{
                     public static void Update(Database db,Tables.Items[] rows){
-                        db.Renamed += rows;
-                        db.Renamed -= rows;
-                        db.Renamed &= rows;
+                        db.Items = db.Items.Union(rows);
                     }
                     public static void Update(Database.TypedTransaction tx,Tables.Items[] rows){
-                        tx.Renamed += rows;
-                        tx.Renamed -= rows;
-                        tx.Renamed &= rows;
+                        tx.Items += rows;
+                        tx.Items -= rows;
+                        tx.Items &= rows;
                     }
-                    extension(Database.ITransaction tx){
-                        public void RunProcedure(Tables.Items row){
-                            tx.Database.Renamed.Add(row);
-                        }
+                    public static void Update(Database.ITransaction tx,Tables.Items[] rows){
+                        tx.Items = tx.Items.Union(rows);
                     }
                 }
             }
-            """};
-        using var result=new Seamless.Management.Server.RuntimeCompiler().Compile(definition.Source with{Files=[combined]});
-        Assert.DoesNotContain(result.Result.Diagnostics,item=>item.Severity=="Error");
+            """;
+        var compiler=new Seamless.Management.Server.RuntimeCompiler();
+        var table=Assert.Single(definition.Source.Files);
+        using var tableResult=compiler.Compile(definition.Source with{Files=[table with{Text=table.Text+probe}]});
+        Assert.Equal(5,tableResult.Result.Diagnostics.Count(item=>item.Code=="CS0200"));
+
+        var legacy=table.Text.Replace("(row=>row.Key);}","(row=>row.Key);set=>throw new global::System.NotSupportedException();}",StringComparison.Ordinal);
+        Assert.NotEqual(table.Text,legacy);
+        using var legacyResult=compiler.Compile(definition.Source with{Files=[table with{Text=legacy+probe}]});
+        Assert.Contains(legacyResult.Result.Diagnostics,item=>item.Code=="SDB008");
+        Assert.Empty(legacyResult.AssemblyBytes);
+
+        var current=Seamless.Management.DatabaseDesigner.Read(definition,"Items");
+        definition=Seamless.Management.DatabaseDesigner.Apply(definition,current with{UsesRelation=true});
+        var relation=Assert.Single(definition.Source.Files);
+        using var relationResult=compiler.Compile(definition.Source with{Files=[relation with{Text=relation.Text+probe}]});
+        Assert.DoesNotContain(relationResult.Result.Diagnostics,item=>item.Severity=="Error");
+    }
+    [Fact]
+    public void CopyPreservesWriteModeAndRevertingADraftKeepsItsTrigger(){
+        var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("writemodes","WriteModes");
+        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true)],[]));
+        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new TableDesign("Notes","",[new("Id","int",true)],[]){UsesRelation=true});
+        definition=Seamless.Management.DatabaseDesigner.CopyTable(definition,"Items","Items_Copy");
+        definition=Seamless.Management.DatabaseDesigner.CopyTable(definition,"Notes","Notes_Copy");
+        Assert.False(Seamless.Management.DatabaseDesigner.Read(definition,"Items_Copy").UsesRelation);
+        Assert.True(Seamless.Management.DatabaseDesigner.Read(definition,"Notes_Copy").UsesRelation);
+        var relation=Seamless.Management.DatabaseDesigner.Objects(definition).Single(item=>item.Id=="Notes_Copy");
+        var structure=Seamless.Management.DatabaseDesigner.ReadObjectDefinition(definition,relation);
+        Assert.Null(structure.StructureUnavailableReason);
+        Assert.Equal("Id",Assert.Single(structure.Columns).Name);
+
+        const string trigger="""
+            namespace WriteModes.TableRules{
+                internal static partial class Items{
+                    private static class AfterInsert{
+                        public static void Record(Database db,global::Seamless.Database.RowChanges<Tables.Items> changes){}
+                    }
+                }
+            }
+            """;
+        var file=Assert.Single(definition.Source.Files);
+        definition=definition with{Source=definition.Source with{Files=[file with{Text=file.Text+trigger}]}};
+        var compiler=new Seamless.Management.Server.RuntimeCompiler();
+        using var original=compiler.Compile(definition.Source);
+        Assert.DoesNotContain(original.Result.Diagnostics,item=>item.Severity=="Error");
+
+        var draft=Seamless.Management.DatabaseDesigner.Apply(definition,Seamless.Management.DatabaseDesigner.Read(definition,"Items") with{UsesRelation=true});
+        Assert.Contains(trigger,Assert.Single(draft.Source.Files).Text,StringComparison.Ordinal);
+        Assert.False(Seamless.Management.DatabaseDesigner.Read(definition,"Items").UsesRelation);
+        using var invalid=compiler.Compile(draft.Source);
+        Assert.Contains(invalid.Result.Diagnostics,item=>item.Severity=="Error"&&item.Message.Contains("DML トリガー",StringComparison.Ordinal));
+        Assert.Empty(invalid.AssemblyBytes);
+
+        draft=Seamless.Management.DatabaseDesigner.Apply(draft,Seamless.Management.DatabaseDesigner.Read(draft,"Items") with{UsesRelation=false});
+        Assert.Contains(trigger,Assert.Single(draft.Source.Files).Text,StringComparison.Ordinal);
+        using var restored=compiler.Compile(draft.Source);
+        Assert.DoesNotContain(restored.Result.Diagnostics,item=>item.Severity=="Error");
+    }
+    [Fact]
+    public void ImportedTriggerMetadataAlsoPreventsConversionToRelation(){
+        var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("importmode","ImportMode");
+        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true)],[]));
+        const string metadata=""""
+            namespace ImportMode.Tables{
+                [global::Seamless.Database.ImportedDatabaseObject("dbo","Items","""[{"Kind":"Trigger","Definition":{"Name":"AfterUpdate"}}]""")]
+                public partial struct Items{}
+            }
+            """";
+        var file=Assert.Single(definition.Source.Files);
+        definition=definition with{Source=definition.Source with{Files=[file with{Text=file.Text+metadata}]}};
+        var draft=Seamless.Management.DatabaseDesigner.Apply(definition,Seamless.Management.DatabaseDesigner.Read(definition,"Items") with{UsesRelation=true});
+        Assert.Contains(metadata,Assert.Single(draft.Source.Files).Text,StringComparison.Ordinal);
+        using var invalid=new Seamless.Management.Server.RuntimeCompiler().Compile(draft.Source);
+        Assert.Contains(invalid.Result.Diagnostics,item=>item.Code=="SDB006"&&item.Message.Contains("DML トリガー",StringComparison.Ordinal));
+        Assert.Empty(invalid.AssemblyBytes);
+    }
+
+    [Fact]
+    public void ImportedIdentityIsPreservedUntilExplicitlyRemovedFromTheRelationDraft(){
+        var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("identitymode","IdentityMode");
+        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true),new("Value","int",false)],[]));
+        const string identity="""{"Kind":"Identity","Name":"Id","IdentitySeed":31,"IdentityIncrement":7}""";
+        const string defaultValue="""{"Kind":"Default","Name":"Value","DefaultDefinition":"(42)"}""";
+        var file=Assert.Single(definition.Source.Files);
+        var declaration="\nnamespace IdentityMode.Tables{[global::Seamless.Database.ImportedDatabaseObject(\"dbo\",\"Items\",\"\"\"["+
+            identity+","+defaultValue+"]\"\"\")]public partial struct Items{}}";
+        definition=definition with{Source=definition.Source with{Files=[file with{Text=file.Text+declaration}]}};
+        var compiler=new Seamless.Management.Server.RuntimeCompiler();
+
+        var draft=Seamless.Management.DatabaseDesigner.Apply(definition,Seamless.Management.DatabaseDesigner.Read(definition,"Items") with{UsesRelation=true});
+        var draftFile=Assert.Single(draft.Source.Files);
+        Assert.Contains(identity,draftFile.Text,StringComparison.Ordinal);
+        Assert.False(Seamless.Management.DatabaseDesigner.Read(definition,"Items").UsesRelation);
+        using var rejected=compiler.Compile(draft.Source);
+        var error=Assert.Single(rejected.Result.Diagnostics,item=>item.Code=="SDB006");
+        Assert.Contains("Items",error.Message,StringComparison.Ordinal);
+        Assert.Contains("'Id'",error.Message,StringComparison.Ordinal);
+        Assert.Contains("IDENTITY",error.Message,StringComparison.Ordinal);
+        Assert.Empty(rejected.AssemblyBytes);
+
+        var restored=Seamless.Management.DatabaseDesigner.Apply(draft,Seamless.Management.DatabaseDesigner.Read(draft,"Items") with{UsesRelation=false});
+        Assert.Contains(identity,Assert.Single(restored.Source.Files).Text,StringComparison.Ordinal);
+        using var restoredBuild=compiler.Compile(restored.Source);
+        Assert.DoesNotContain(restoredBuild.Result.Diagnostics,item=>item.Severity=="Error");
+
+        var cleared=draftFile with{Text=draftFile.Text.Replace(identity+",","",StringComparison.Ordinal)};
+        Assert.Contains(defaultValue,cleared.Text,StringComparison.Ordinal);
+        using var published=compiler.Compile(draft.Source with{Files=[cleared]});
+        Assert.DoesNotContain(published.Result.Diagnostics,item=>item.Severity=="Error");
+        Assert.NotEmpty(published.AssemblyBytes);
     }
 }
 
@@ -70,7 +159,7 @@ public sealed partial class DatabaseDesigner{
                     public static class UpdateProcedures{
                         extension(global::{{name}}.Database.ITransaction transaction){
                             public void InsertItem(global::{{name}}.Tables.Catalog_Items row){
-                                transaction.Catalog.Database.Catalog.Items.Add(row);
+                                transaction.Catalog.Database.Catalog.Items.Insert(row);
                             }
                         }
                     }
@@ -181,7 +270,7 @@ public sealed partial class DatabaseDesigner{
         Assert.Contains("#endif\n        public global::",normalized);
         Assert.Contains(" t0{get=>this.Table<",normalized);
         Assert.Contains(" t1{get=>this.Table<",normalized);
-        Assert.Contains("set=>this.t0.Assign(value);}\n        public global::Seamless.Database.Table<global::Aa.Keys.t1",normalized);
+        Assert.Contains("(row=>row.Key);}\n        public global::Seamless.Database.Table<global::Aa.Keys.t1",normalized);
         Assert.Contains("        public global::Aa.Schema_Catalog Catalog=>new(this);\n    }",normalized);
         Assert.Contains("\n        public global::Seamless.Database.Table<global::Aa.Keys.Catalog_Items",normalized);
         Assert.Equal(normalized.ReplaceLineEndings(newline),stored);

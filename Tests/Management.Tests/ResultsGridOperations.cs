@@ -17,28 +17,35 @@ public sealed class ResultsGridOperations{
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));
-            var label="削除";
-            var glyph="🗑";
             if(newRow){
-                Invoke(operations.Component!,"行追加開始");
+                EnterNewId(operations.Component!,"2");
                 ((TestGrid)operations.Component!).Refresh();
-                label="取消";
-                glyph="✕";
             }
             var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            if(newRow){
+                var row=System.Text.RegularExpressions.Regex.Match(html,"<tr\\b[^>]*\\bdata-grid-new[^>]*>.*?</tr>",System.Text.RegularExpressions.RegexOptions.Singleline);
+                Assert.True(row.Success);
+                html=row.Value;
+            }
+            const string label="削除";
             var button=System.Text.RegularExpressions.Regex.Match(html,"<button\\b[^>]*\\btitle=\""+label+"\"[^>]*>(.*?)</button>",System.Text.RegularExpressions.RegexOptions.Singleline);
             Assert.True(button.Success);
             Assert.Contains("<svg",button.Value);
             Assert.Contains("aria-label=\""+label+"\"",button.Value);
             Assert.Contains("data-操作アイコン=\""+label+"\"",button.Value);
-            Assert.DoesNotContain(glyph,button.Value);
+            Assert.DoesNotContain("🗑",button.Value);
         });
     }
     [Fact]public async Task ReadonlyRowsStayVisibleAndCannotStartOrSaveEdits(){
         var operations=new GridOperations{Read=(_,_)=>Task.FromResult(Page([Row(1,10)]))};using var provider=Services(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","First"},{"テーブル名","Rows"},{"編集可能か",false}});var rendered=await renderer.RenderComponentAsync<TestGrid>(parameters);var grid=operations.Component!;var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.Contains("readonly",html);Assert.DoesNotContain("行を追加</",html);
-            Invoke(grid,"行追加開始");Assert.Empty((IList)Get(grid,"新規行")!);await grid.保存実行Async();((TestGrid)grid).Refresh();Assert.Null(operations.Saved);Assert.Contains("行を変更する権限がありません。",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","First"},{"テーブル名","Rows"},{"編集可能か",false}});var rendered=await renderer.RenderComponentAsync<TestGrid>(parameters);var grid=operations.Component!;
+            var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("readonly",html);Assert.Contains("value=\"10\"",html);
+            Assert.DoesNotContain("data-grid-placeholder",html);Assert.DoesNotContain("aria-label=\"削除\"",html);
+            EnterNewId(grid,"2");Assert.Empty((IList)Get(grid,"新規行")!);
+            await grid.保存実行Async();((TestGrid)grid).Refresh();
+            Assert.Null(operations.Saved);Assert.DoesNotContain("data-grid-save",rendered.ToHtmlString());
         });
     }
     [Fact]public async Task InitialReadFailureShowsRetryAndOnlySuccessfulEmptyMetadataShowsMissingColumns(){
@@ -93,9 +100,10 @@ public sealed class ResultsGridOperations{
         using var provider=Services(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));var grid=operations.Component!;
-            Assert.Contains("PK",rendered.ToHtmlString());Assert.Contains("0 行",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Contains("role=\"grid\"",rendered.ToHtmlString());Assert.Contains("class=\"データ表\"",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
-            Invoke(grid,"行追加開始");var added=((IList)Get(grid,"新規行")!)[0]!;
-            var values=(Dictionary<string,string>)added.GetType().GetProperty("Values")!.GetValue(added)!;values["id"]="1";values["value"]="10";
+            Assert.Contains("aria-label=\"主キー\"",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Contains("0 行",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Contains("role=\"grid\"",rendered.ToHtmlString());Assert.Contains("class=\"データ表\"",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
+            var added=Get(grid,"次の新規行");
+            Invoke(grid,"新規行セル変更",added,"id","1");
+            Invoke(grid,"新規行セル変更",added,"value","10");
             operations.Read=(_,_)=>Task.FromResult(Page([Row(1,10)]));await grid.保存実行Async();
             Assert.Equal(TableRowChangeKind.Insert,Assert.Single(operations.Saved!.Changes).Kind);Assert.Contains("1 行の変更を保存しました",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
             var row=((IList)Get(grid,"行一覧")!)[0]!;((Dictionary<string,string>)row.GetType().GetProperty("Values")!.GetValue(row)!)["id"]="2";
@@ -152,7 +160,7 @@ public sealed class ResultsGridOperations{
         using var provider=Services(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             var rendered=await renderer.RenderComponentAsync<TestGrid>(Parameters("First"));var grid=operations.Component!;
-            Invoke(grid,"行追加開始");
+            EnterNewId(grid,"3");
             var row=((IList)Get(grid,"行一覧")!)[0]!;
             Invoke(grid,"行セル変更",row,"id","2");
             operations.Read=(_,_)=>Task.FromException<TableRows>(new IOException("read failed"));
@@ -231,6 +239,7 @@ public sealed class ResultsGridOperations{
     private static TableRows Page(TableRowSnapshot[] rows)=>new(1,rows,false,[new("id","System.Int32"),new("value","System.Int32")]){KeyMembers=[new("id","System.Int32")]};
     private static TableRowSnapshot Row(int id,int value)=>new(ManagementJson.Element(new{id}),ManagementJson.Element(new{id,value}),new string('C',64));
     private static object? Get(Grid target,string name)=>typeof(Grid).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target);
+    private static void EnterNewId(Grid target,string value)=>Invoke(target,"新規行セル変更",Get(target,"次の新規行"),"id",value);
     private static void Invoke(Grid target,string name,params object?[] args)=>typeof(Grid).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(target,args);
     public sealed class GridOperations:IManagementOperations{
         internal Grid? Component;

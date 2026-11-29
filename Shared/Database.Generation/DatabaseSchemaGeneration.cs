@@ -92,7 +92,7 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
             var tableNamespace=root.Length==0?"Tables":root+".Tables";
             var keyNamespace=(root.Length==0?"Keys":root+".Keys")+recordNamespace.Substring(tableNamespace.Length);
             var properties=symbol.GetMembers().OfType<IPropertySymbol>()
-                .Where(static property=>!property.IsStatic&&!property.IsImplicitlyDeclared).ToImmutableArray();
+                .Where(static property=>!property.IsStatic&&!property.IsImplicitlyDeclared&&!IsCalculatedGetter(property)).ToImmutableArray();
             var invalidShape=!target.IsPartial||symbol.TypeKind!=TypeKind.Struct||symbol.Arity!=0
                 ||symbol.ContainingType is not null||symbol.IsRefLikeType||properties.IsEmpty;
             var invalidProperties=properties.Any(static property=>!IsPartialDefinition(property)
@@ -360,6 +360,12 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
         }
         return builder.ToImmutable();
     }
+
+    private static bool IsCalculatedGetter(IPropertySymbol property)=>
+        !property.IsIndexer&&property.RefKind==RefKind.None&&property.SetMethod is null&&!IsKeyColumn(property)
+        &&property.DeclaringSyntaxReferences.Any(reference=>reference.GetSyntax() is PropertyDeclarationSyntax syntax
+            &&!syntax.Modifiers.Any(SyntaxKind.PartialKeyword)
+            &&(syntax.ExpressionBody is not null||syntax.AccessorList?.Accessors.Any(accessor=>accessor.Body is not null||accessor.ExpressionBody is not null)==true));
 
     private static bool IsPartialDefinition(IPropertySymbol property) {
         foreach(var reference in property.DeclaringSyntaxReferences) {

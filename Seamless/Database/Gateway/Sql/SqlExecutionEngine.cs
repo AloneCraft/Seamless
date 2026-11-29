@@ -117,6 +117,9 @@ public sealed partial class SqlExecutionEngine{
                 return this.ExecuteMutation(statement,sql,session,this.Resolve(session),parameters,values,protectedQueries,demandMutation);
             }
             if(statement is UseStatement use&&use.DatabaseName.Value.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){return QueryResult.Empty;}
+            if(statement is TruncateTableStatement truncate&&catalog is HttpAuthorizedSqlCatalog truncateCatalog){
+                return this.ExecuteTruncate(truncate,session,(registration,table)=>truncateCatalog.DemandAlterTable(registration.Name,registration.Adapter,table));
+            }
             if(statement is SetIdentityInsertStatement identityInsert&&catalog is HttpAuthorizedSqlCatalog authorized){
                 var database=identityInsert.Table.DatabaseIdentifier?.Value;
                 if(database is not null&&!database.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){
@@ -462,6 +465,7 @@ public sealed partial class SqlExecutionEngine{
             if(session.Transaction?.Manager is{} manager){manager.Rollback(session);}else{current.Adapter.RollbackTransaction(session);}session.LastTransactionOperation=10;return QueryResult.NonQuery(0);
         }
         if(statement is DropViewStatement&&this.registry.GatewayTransactions is{TypedDdlEnabled:true}){return this.ExecuteTypedDdl(statement,sql,session);}
+        if(statement is TruncateTableStatement truncate){return this.ExecuteTruncate(truncate,session);}
         if(statement is CreateTableStatement or AlterTableStatement or DropTableStatement or FunctionStatementBody or DropFunctionStatement){
             if(this.registry.GatewayTransactions is{TypedDdlEnabled:true}){return this.ExecuteTypedDdl(statement,sql,session);}
             this.EnsureWritable(current);

@@ -43,7 +43,7 @@ public abstract partial class DatabaseContainer{
         collection=null!;return false;
     }
 
-    /// <summary>読んでから書く操作(Update・Merge・Replace・MergeWith など)を、取引の外なら1つの暗黙の取引で行う。</summary>
+    /// <summary>読んでから書く操作(Update・Merge・Replace・MergeRange など)を、取引の外なら1つの暗黙の取引で行う。</summary>
     internal TResult InImplicitTransaction<TResult>(Func<TResult> body){
         if(!this.UsesImplicitTransaction){return body();}
         return this.RunImplicitTransaction(_=>body());

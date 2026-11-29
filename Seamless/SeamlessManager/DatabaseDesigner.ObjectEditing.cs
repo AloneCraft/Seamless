@@ -146,7 +146,7 @@ public static partial class DatabaseDesigner{
         var diagnostics=ObjectSyntaxDiagnostics(candidate);if(diagnostics.Length>0){return new(null,diagnostics);}
         if(baseline.Object.Kind=="Table"){
             if(ManagedFilePath(candidate) is{} path){
-                candidate=MergeManagedTableNamespaces(UpgradeManagedTableSetters(candidate),path,candidate.EntryType.Split('.')[0],null);
+                candidate=MergeManagedTableNamespaces(candidate,path,candidate.EntryType.Split('.')[0],null);
             }
             var migration=latest.Migration??new(1,[],[]);
             if(!(migration.NewTables??[]).Contains(baseline.Object.Id,StringComparer.Ordinal)){
@@ -305,7 +305,7 @@ public static partial class DatabaseDesigner{
             if(members.Length>1){throw new ManagementException("Unsupported","対象のオーバーロードを一意に選択できません。");}
             member=members.SingleOrDefault();
         }
-        if(member is IPropertySymbol property&&property.Type is INamedTypeSymbol table&&table.Name=="Table"&&table.TypeArguments.Length==2){
+        if(member is IPropertySymbol property&&property.Type is INamedTypeSymbol table&&(table.Name is "Table" or "Relation")&&table.TypeArguments.Length==2){
             // キーの型が DB の生成器が作る型(設計器から解決できない)なら、主キーは行の型の [Key] で表すので、キーの型は編集の対象にしない。
             key=table.TypeArguments[0] is INamedTypeSymbol{TypeKind:not TypeKind.Error} declaredKey?declaredKey:null;row=table.TypeArguments[1] as INamedTypeSymbol;}
         else{

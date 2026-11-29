@@ -45,6 +45,7 @@ public sealed class TransactionRows<TKey,TRecord>(TransactionCollection<TKey,TRe
     }
     public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TRecord>{collection.Iterate(ref strategy);}
     public void IterateParallel<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{collection.IterateParallel(ref strategy);}
+    internal long GetLongCount()=>collection.GetLongCount();
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     public global::Seamless.Execution.QueryResultBuffer<TResult> CreateResultBuffer<TResult>()=>collection.CreateResultBuffer<TResult>();
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]

@@ -10,7 +10,7 @@ public sealed record ColumnDesign(string Name,string Type,bool PrimaryKey,string
     internal bool HasNoSqlMapping{get;init;}
 }
 public sealed record ForeignKeyDesign(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns);
-public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){public string Path=>string.Join(".",new[]{this.Schema,this.Name}.Where(value=>value.Length>0));}
+public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){public bool UsesRelation{get;init;} public string Path=>string.Join(".",new[]{this.Schema,this.Name}.Where(value=>value.Length>0));}
 /// <summary>ソースの対象宣言だけを変更する。GUIで解釈できない宣言は拒否し、C#編集へ渡す。</summary>
 public static partial class DatabaseDesigner{
     public static Definition Empty(string id,string name)=>new(id,name,DefinitionKind.Database,"UserCode.ManagedDb","",new("1",[new("Database.cs","using Seamless.Database;\nnamespace UserCode;\ninternal static partial class DatabaseGenerator;\npublic sealed partial class ManagedDb(DatabaseContainerOptions options):DatabaseContainer(options){\n}\n")],[]));
@@ -153,7 +153,7 @@ public static partial class DatabaseDesigner{
                 owners.TryAdd(prefix,owner);
                 foreach(var property in owner.GetMembers().OfType<IPropertySymbol>()){
                     if(property.Type is not INamedTypeSymbol named){continue;}
-                    if(named.Name=="Table"&&named.TypeArguments.Length==2&&named.TypeArguments[1] is INamedTypeSymbol record){handWritten.Add(record);}
+                    if((named.Name is "Table" or "Relation")&&named.TypeArguments.Length==2&&named.TypeArguments[1] is INamedTypeSymbol record){handWritten.Add(record);}
                     else if(named.BaseType?.Name=="DatabaseSchema"){Walk(named,prefix.Length==0?property.Name:prefix+"."+property.Name);}
                 }
             }finally{ancestors.Remove(owner);}
@@ -180,7 +180,7 @@ public static partial class DatabaseDesigner{
         var text=syntax.ToFullString()+string.Concat(RowTypes(property).SelectMany(type=>type.DeclaringSyntaxReferences).Select(reference=>reference.GetSyntax().ToFullString()));
         return(syntax.SyntaxTree.FilePath,syntax.SpanStart,syntax.Span.Length,text);
     }
-    private static INamedTypeSymbol[] RowTypes(IPropertySymbol property){if(property.Type is not INamedTypeSymbol{TypeArguments.Length:2} table||table.Name!="Table"||table.TypeArguments.Any(type=>type is not INamedTypeSymbol)){throw new ManagementException("Unsupported","この表はC#で編集してください。");}return table.TypeArguments.Cast<INamedTypeSymbol>().ToArray();}
+    private static INamedTypeSymbol[] RowTypes(IPropertySymbol property){if(property.Type is not INamedTypeSymbol{TypeArguments.Length:2} table||table.Name is not ("Table" or "Relation")||table.TypeArguments.Any(type=>type is not INamedTypeSymbol)){throw new ManagementException("Unsupported","この表はC#で編集してください。");}return table.TypeArguments.Cast<INamedTypeSymbol>().ToArray();}
     private static string TypeName(ITypeSymbol type)=>type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions|SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
     private static TypeDeclarationSyntax Declaration(INamedTypeSymbol type)=>type.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() as TypeDeclarationSyntax??throw new ManagementException("Unsupported","複数の宣言や外部型はC#で編集してください: "+type.Name);
     public static TableDesign Read(Definition definition,string path)=>ReadTable(definition,path,Property(Container(Compilation(definition),definition),path));
@@ -230,21 +230,27 @@ public static partial class DatabaseDesigner{
             return relation with{Name=candidate};
         }).ToArray();
         var columns=original.Columns.Select(column=>new ColumnDesign(column.Name,column.Type,column.PrimaryKey)).ToArray();
-        return Apply(definition,new TableDesign(name,original.Schema,columns,relations));
+        return Apply(definition,new TableDesign(name,original.Schema,columns,relations){UsesRelation=original.UsesRelation});
     }
-    private static TableDesign ReadTable(Definition definition,string path,IPropertySymbol property){
+    private static TableDesign ReadTable(Definition definition,string path,IPropertySymbol property,bool validateEditor=true){
         var types=RowTypes(property);var keyNames=KeyColumns(types[1]);var keys=keyNames.ToHashSet(StringComparer.Ordinal);
-        if(keyNames.Length==0){throw new ManagementException("Unsupported","主キー([Key])の無い表はC#で編集してください。");}
-        if(!IsGeneratedTable(property)){
+        if(validateEditor&&keyNames.Length==0){throw new ManagementException("Unsupported","主キー([Key])の無い表はC#で編集してください。");}
+        if(validateEditor&&!IsGeneratedTable(property)){
             var syntax=(PropertyDeclarationSyntax)property.DeclaringSyntaxReferences.Single().GetSyntax();
-            if(TableGetter(syntax) is not{} getter||getter.ArgumentList.Arguments[0].Expression is not SimpleLambdaExpressionSyntax lambda){throw new ManagementException("Unsupported","カスタム実装の表はC#で編集してください。");}
-            if(!IsKeySelector(lambda,keyNames)){throw new ManagementException("Unsupported","計算を含むキーの定義はC#で編集してください。");}
+            if(!PartialTableDeclaration(syntax)){
+                if(TableGetter(syntax) is not{} getter||getter.ArgumentList.Arguments[0].Expression is not SimpleLambdaExpressionSyntax lambda){throw new ManagementException("Unsupported","カスタム実装の表はC#で編集してください。");}
+                if(!IsKeySelector(lambda,keyNames)){throw new ManagementException("Unsupported","計算を含むキーの定義はC#で編集してください。");}
+            }
         }
         var existing=definition.Migration?.Tables.SingleOrDefault(table=>table.Target==path);
         var columns=Columns(types[1]).Select(item=>new ColumnDesign(item.Name,TypeName(item.Type),keys.Contains(item.Name),item.Name,existing?.Columns.SingleOrDefault(column=>column.Target==item.Name)?.Expression)).ToArray();
         var relations=property.GetAttributes().Where(attribute=>attribute.AttributeClass?.Name=="ForeignKeyAttribute").Select(attribute=>{var args=attribute.ConstructorArguments;return new ForeignKeyDesign((string)args[0].Value!,(string)args[1].Value!,args[2].Values.Select(value=>(string)value.Value!).ToArray(),args[3].Values.Select(value=>(string)value.Value!).ToArray());}).ToArray();
-        var split=path.LastIndexOf('.');if(split<0){return new(path,"",columns,relations,path);}return new(path[(split+1)..],path[..split],columns,relations,path);
+        var split=path.LastIndexOf('.');
+        var design=split<0?new TableDesign(path,"",columns,relations,path):new TableDesign(path[(split+1)..],path[..split],columns,relations,path);
+        return design with{UsesRelation=property.Type.Name=="Relation"};
     }
+    private static bool PartialTableDeclaration(PropertyDeclarationSyntax syntax)=>syntax.Modifiers.Any(SyntaxKind.PartialKeyword)&&
+        syntax.AccessorList is{} accessors&&accessors.Accessors.All(accessor=>accessor.SemicolonToken.IsKind(SyntaxKind.SemicolonToken));
     // [予約名] すべての入口がルートの入口を返す Database を持つので、表・スキーマ・ビュー・関数の名前に使えない(DB生成器の SDB002 と同じ)。
     private const string RootAccessName="Database";
     private static void ObjectName(string value){Identifier(value);if(value==RootAccessName){throw new ManagementException("Validation","名前 Database は、入口からルートへ戻る Database と重なるので使えません。");}}
@@ -291,7 +297,7 @@ public static partial class DatabaseDesigner{
             try{
                 foreach(var property in type.GetMembers().OfType<IPropertySymbol>()){
                     if(property.Type is not INamedTypeSymbol named){continue;}
-                    if(named.Name=="Table"&&named.TypeArguments.Length==2){
+                    if((named.Name is "Table" or "Relation")&&named.TypeArguments.Length==2){
                         if(!result.TryAdd(prefix+property.Name,property)){throw new ManagementException("Conflict","同名の表があります: "+prefix+property.Name);}
                     }else if(named.BaseType?.Name=="DatabaseSchema"){
                         Walk(named,prefix+property.Name+".");
@@ -320,7 +326,7 @@ public static partial class DatabaseDesigner{
         definition=EnsureSchema(definition,design.Schema);
         if(ManagedFilePath(definition) is not null){design=design with{Columns=design.Columns.Select(column=>column with{Type=ManagedColumnType(column.Type)}).ToArray()};}
         ObjectName(design.Name);foreach(var part in design.Schema.Split('.',StringSplitOptions.RemoveEmptyEntries)){ObjectName(part);}if(design.Columns.Length==0||!design.Columns.Any(column=>column.PrimaryKey)||design.Columns.Select(column=>column.Name).Distinct().Count()!=design.Columns.Length){throw new ManagementException("Validation","列と主キーを指定し、列名の重複を解消してください。");}
-        foreach(var column in design.Columns){Identifier(column.Name);if(SyntaxFactory.ParseTypeName(column.Type).ContainsDiagnostics){throw new ManagementException("Validation","列の型が不正です: "+column.Name);}if(column.PrimaryKey&&column.Type.EndsWith('?')){throw new ManagementException("Validation","主キーをnull許容にはできません。");}}
+        foreach(var column in design.Columns){Identifier(column.Name);if(SyntaxFactory.ParseTypeName(column.Type).ContainsDiagnostics){throw new ManagementException("Validation","列の型が不正です: "+column.Name);}if(column.PrimaryKey&&ExplicitNullableType(column.Type)){throw new ManagementException("Validation","主キーをNULL許容にはできません: "+column.Name);}}
         var compilation=Compilation(definition);var container=Container(compilation,definition);var edits=new List<(string File,int Start,int Length,string Text)>();var files=definition.Source.Files.ToList();var ns=container.ContainingNamespace.ToDisplayString();var owner=container;
         if(design.Schema.Length>0){owner=Owner(container,design.Schema);}
         IPropertySymbol? property=null;if(design.OriginalPath is not null){property=Property(container,design.OriginalPath);}if(owner.GetMembers(design.Name).Any(member=>!SymbolEqualityComparer.Default.Equals(member,property))){throw new ManagementException("Conflict","同名のオブジェクトがあります。");}
@@ -350,23 +356,44 @@ public static partial class DatabaseDesigner{
             }
         }
         var attributes=string.Join("\n",design.ForeignKeys.Select(relation=>"[global::Seamless.Database.ForeignKey("+Literal(relation.Name)+","+Literal(relation.ReferencedTable)+",new string[]{"+string.Join(",",relation.Columns.Select(Literal))+"},new string[]{"+string.Join(",",relation.ReferencedColumns.Select(Literal))+"})]"));
-        var declaration=attributes+"\npublic global::Seamless.Database.Table<"+keyType+","+recordType+"> "+design.Name+
-            "{get=>this.Table<"+keyType+","+recordType+">(row=>row.Key);set=>this."+design.Name+".Assign(value);}\n";
-        if(property is null){var type=Declaration(owner);var edit=AppendMember(type,declaration);edits.Add((type.SyntaxTree.FilePath,edit.Start,edit.Length,edit.Text));}
+        var kind=design.UsesRelation?"Relation":"Table";
+        var setterSource=design.UsesRelation?"set=>AssignRelation(this."+design.Name+",value);":"";
+        var declaration=attributes+"\npublic global::Seamless.Database."+kind+"<"+keyType+","+recordType+"> "+design.Name+
+            "{get=>this."+kind+"<"+keyType+","+recordType+">(row=>row.Key);"+setterSource+"}\n";
+        if(property is null||generatedTable&&design.UsesRelation){var type=Declaration(owner);var edit=AppendMember(type,declaration);edits.Add((type.SyntaxTree.FilePath,edit.Start,edit.Length,edit.Text));}
         else if(!generatedTable){var syntax=(PropertyDeclarationSyntax)property.DeclaringSyntaxReferences.Single().GetSyntax();
-            if(shapeChanged&&TableGetter(syntax) is null){throw new ManagementException("Unsupported","カスタム実装の表はC#で編集してください。");}
+            var partial=PartialTableDeclaration(syntax);
+            var originalFactory=TableGetter(syntax);
+            if(shapeChanged&&!partial&&originalFactory is null){throw new ManagementException("Unsupported","カスタム実装の表はC#で編集してください。");}
             var generated=(PropertyDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(declaration)!;
             var original=Read(definition,design.OriginalPath!);
-            if(original.Schema==design.Schema){generated=generated.WithType(syntax.Type);}
-            var standardSetter=generated.AccessorList!.Accessors[1];
-            if(!shapeChanged){
+            var sameKind=original.UsesRelation==design.UsesRelation;
+            if(sameKind&&original.Schema==design.Schema){generated=generated.WithType(syntax.Type);}
+            if(partial){
+                var accessors=syntax.AccessorList;
+                if(!sameKind){
+                    var declarationAccessors=generated.AccessorList!.Accessors.Select(accessor=>accessor.WithExpressionBody(null));
+                    accessors=accessors!.WithAccessors(SyntaxFactory.List(declarationAccessors));
+                }
+                generated=generated.WithModifiers(syntax.Modifiers).WithAccessorList(accessors);
+            }
+            else if(sameKind&&!shapeChanged){
                 var accessors=syntax.AccessorList;
                 if(accessors?.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.SetAccessorDeclaration)) is{} setter){
                     accessors=accessors.ReplaceNode(setter,RenamedSetter(setter));
                 }
                 generated=generated.WithExpressionBody(syntax.ExpressionBody).WithAccessorList(accessors).WithSemicolonToken(syntax.SemicolonToken);
-            }else if(syntax.AccessorList?.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.SetAccessorDeclaration)) is{} originalSetter){
-                generated=generated.ReplaceNode(standardSetter,RenamedSetter(originalSetter));
+            }else if(sameKind&&syntax.AccessorList?.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.SetAccessorDeclaration)) is{} originalSetter){
+                var accessors=generated.AccessorList!;
+                generated=generated.WithAccessorList(accessors.WithAccessors(SyntaxFactory.List([accessors.Accessors[0],RenamedSetter(originalSetter)])));
+            }
+            if(!partial&&(!sameKind||shapeChanged)&&originalFactory is not null&&TableGetterExpression(syntax) is{} originalGetter
+                &&originalGetter!=originalFactory&&TableGetter(generated) is{} newFactory){
+                // 型が変わってもトリガー宣言を下書きに残し、ビルド時に Relation との組み合わせを検査する。
+                var accessors=generated.AccessorList!;
+                var getter=accessors.Accessors.First(static accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration));
+                var chain=originalGetter.ReplaceNode(originalFactory,newFactory.WithTriviaFrom(originalFactory));
+                generated=generated.WithAccessorList(accessors.ReplaceNode(getter,getter.WithExpressionBody(SyntaxFactory.ArrowExpressionClause(chain))));
             }
             AccessorDeclarationSyntax RenamedSetter(AccessorDeclarationSyntax setter){
                 if(syntax.Identifier.ValueText==design.Name||setter.ExpressionBody?.Expression is not InvocationExpressionSyntax{
@@ -395,7 +422,7 @@ public static partial class DatabaseDesigner{
         }
         var result=definition with{Source=definition.Source with{Files=files.ToArray(),Revision=Guid.NewGuid().ToString("N")},Migration=migration with{Tables=mappings.ToArray(),NewTables=newTables.ToArray()}};
         if(ManagedFilePath(result) is{} managedPath){
-            result=MergeManagedTableNamespaces(UpgradeManagedTableSetters(result),managedPath,ns,managedRow);
+            result=MergeManagedTableNamespaces(result,managedPath,ns,managedRow);
         }
         return result;
         void ReplaceFields(INamedTypeSymbol type,ColumnDesign[] columns){
@@ -405,43 +432,20 @@ public static partial class DatabaseDesigner{
         }
     }
     private static string Fields(IEnumerable<ColumnDesign> columns)=>string.Join("\n",columns.Select(Field));
-    private static InvocationExpressionSyntax? TableGetter(PropertyDeclarationSyntax property)=>
-        (property.ExpressionBody??property.AccessorList?.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody)?.Expression is
-            InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:ThisExpressionSyntax,Name:GenericNameSyntax{Identifier.ValueText:"Table"}},ArgumentList.Arguments.Count:1} call?call:null;
-
-    private static Definition UpgradeManagedTableSetters(Definition definition){
-        if(ManagedFilePath(definition) is not{} path){return definition;}
-        var compilation=Compilation(definition);
-        var tables=TableProperties(Container(compilation,definition)).Values;
-        var edits=new Dictionary<PropertyDeclarationSyntax,PropertyDeclarationSyntax>();
-        foreach(var table in tables){
-            if(table.SetMethod is not null||table.IsAbstract||table.IsOverride||table.IsVirtual||
-                table.DeclaringSyntaxReferences.Length!=1||table.DeclaringSyntaxReferences[0].GetSyntax() is not PropertyDeclarationSyntax syntax||
-                syntax.SyntaxTree.FilePath!=path||TableGetter(syntax) is not{} call||
-                call.ArgumentList.Arguments[0].Expression is not SimpleLambdaExpressionSyntax){continue;}
-            var binding=compilation.GetSemanticModel(syntax.SyntaxTree).GetSymbolInfo(call);
-            if(binding.Symbol is{} symbol?!IsTableFactory(symbol):binding.CandidateSymbols.IsEmpty||!binding.CandidateSymbols.All(IsTableFactory)){continue;}
-            var setter=SyntaxFactory.AccessorDeclaration(SyntaxKind.SetAccessorDeclaration)
-                .WithExpressionBody(SyntaxFactory.ArrowExpressionClause(SyntaxFactory.ParseExpression("this."+syntax.Identifier.Text+".Assign(value)")))
-                .WithSemicolonToken(SyntaxFactory.Token(SyntaxKind.SemicolonToken));
-            var accessors=syntax.AccessorList;
-            if(accessors is null&&syntax.ExpressionBody is{} expression){
-                var get=SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration).WithExpressionBody(expression)
-                    .WithSemicolonToken(syntax.SemicolonToken.WithTrailingTrivia(default(SyntaxTriviaList)));
-                accessors=SyntaxFactory.AccessorList(SyntaxFactory.SingletonList(get));
-            }
-            if(accessors is not null){
-                edits[syntax]=syntax.WithExpressionBody(null).WithSemicolonToken(default).WithAccessorList(accessors.AddAccessors(setter)).WithTrailingTrivia(syntax.GetTrailingTrivia());
-            }
+    private static ExpressionSyntax? TableGetterExpression(PropertyDeclarationSyntax property){
+        var getter=property.AccessorList?.Accessors.FirstOrDefault(static accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration));
+        return property.ExpressionBody?.Expression??getter?.ExpressionBody?.Expression??
+            (getter?.Body?.Statements is [ReturnStatementSyntax returned]?returned.Expression:null);
+    }
+    private static InvocationExpressionSyntax? TableGetter(PropertyDeclarationSyntax property){
+        var expression=TableGetterExpression(property);
+        while(expression is InvocationExpressionSyntax{
+            Expression:MemberAccessExpressionSyntax{Expression:var receiver,Name.Identifier.ValueText:"After" or "AfterInsert" or "AfterUpdate" or "AfterDelete"}}){
+            expression=receiver;
         }
-        if(edits.Count==0){return definition;}
-        var file=definition.Source.Files.Single();
-        var root=edits.Keys.First().SyntaxTree.GetRoot();
-        var text=root.ReplaceNodes(edits.Keys,(original,_)=>edits[original]).ToFullString();
-        return definition with{Source=definition.Source with{Files=[file with{Text=text}]}};
-
-        static bool IsTableFactory(ISymbol symbol)=>symbol is IMethodSymbol method&&
-            method.ContainingNamespace.ToDisplayString()=="Seamless.Database"&&method.ContainingType.Name is "DatabaseContainer" or "DatabaseSchema";
+        return expression is InvocationExpressionSyntax{
+            Expression:MemberAccessExpressionSyntax{Expression:ThisExpressionSyntax,Name:GenericNameSyntax{Identifier.ValueText:"Table" or "Relation"}},
+            ArgumentList.Arguments.Count:1} factory?factory:null;
     }
 
     private static string ManagedColumnType(string type){

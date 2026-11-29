@@ -13,6 +13,16 @@ internal sealed partial class QueryBinder{
         var sqlType=this.DefaultStringType(BindType(cast.DataType));var namespaces=new Dictionary<string,string>(this.xmlNamespaces);
         return new(sqlType,true,f=>{var value=source.Value(f);if(value is null){return null;}var(navigator,expression,manager)=XmlContext(value,path.Value,namespaces);if(Regex.IsMatch(expression,@"^string\(\s*\.\s*\)\s*\[1\]$",RegexOptions.CultureInvariant)){return SqlValues.ConvertTo(navigator.Value,sqlType,true);}var nodes=navigator.Select(expression,manager);if(!nodes.MoveNext()){return null;}var text=nodes.Current!.Value;return SqlValues.ConvertTo(text,sqlType,true);}){IsComputedFloatingPoint=IsFloating(sqlType)};
     }
+    private BoundScalar BindXmlExist(BoundScalar source,FunctionCall function){
+        if(!Equal(source.Type.Name,"xml")||function.Parameters is not [StringLiteral path]){throw Unsupported(function);}
+        var namespaces=new Dictionary<string,string>(this.xmlNamespaces);
+        return new(SqlType.Bit,true,frame=>XmlExists(source.Value(frame),path.Value,namespaces));
+    }
+    internal static bool? XmlExists(object? value,string path,IReadOnlyDictionary<string,string>? namespaces=null){
+        if(value is null){return null;}
+        var (navigator,expression,manager)=XmlContext(value,path,namespaces??global::System.Collections.Immutable.ImmutableDictionary<string,string>.Empty,fragment:true);
+        return navigator.Select(expression,manager).MoveNext();
+    }
     private BoundSource BindXmlNodes(SchemaObjectFunctionTableReference nodes,IReadOnlyList<BindingColumn>outer){
         if(nodes.Columns.Count!=1||nodes.Parameters.Count!=1||nodes.Parameters[0] is not StringLiteral path){throw Unsupported(nodes);}
         var parts=new MultiPartIdentifier();foreach(var part in nodes.SchemaObject.Identifiers.Take(nodes.SchemaObject.Identifiers.Count-1)){parts.Identifiers.Add(part);}
@@ -26,8 +36,9 @@ internal sealed partial class QueryBinder{
         }
     }
     private static string XmlDocumentText(object value){if(value is SqlXmlNode node){return node.Document;}if(value is global::System.Data.SqlTypes.SqlXml xml){return xml.Value;}return Convert.ToString(value,global::System.Globalization.CultureInfo.InvariantCulture)??"";}
-    private static (XPathNavigator Navigator,string Expression,XmlNamespaceManager Namespaces)XmlContext(object value,string query,IReadOnlyDictionary<string,string>namespaces){
-        var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,IgnoreWhitespace=false};using var reader=XmlReader.Create(new StringReader(XmlDocumentText(value)),settings);var document=new XPathDocument(reader,XmlSpace.Preserve);var navigator=document.CreateNavigator();
+    private static (XPathNavigator Navigator,string Expression,XmlNamespaceManager Namespaces)XmlContext(object value,string query,IReadOnlyDictionary<string,string>namespaces,bool fragment=false){
+        var settings=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,IgnoreWhitespace=false,
+            ConformanceLevel=fragment?ConformanceLevel.Fragment:ConformanceLevel.Document};using var reader=XmlReader.Create(new StringReader(XmlDocumentText(value)),settings);var document=new XPathDocument(reader,XmlSpace.Preserve);var navigator=document.CreateNavigator();
         if(value is SqlXmlNode node&&node.Path.Length>0){navigator=navigator.SelectSingleNode(node.Path)??throw new SqlQueryException("XML context is no longer available.");}
         var manager=new XmlNamespaceManager(navigator.NameTable);var defaults="";
         foreach(var entry in namespaces){if(entry.Key.Length==0){defaults=entry.Value;manager.AddNamespace("_sql_default",entry.Value);}else{manager.AddNamespace(entry.Key,entry.Value);}}

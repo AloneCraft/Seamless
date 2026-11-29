@@ -35,8 +35,14 @@ public partial class 管理ワークスペース{
             throw new ManagementException("Validation",表示文言.取得("レコードの集合を返すには、関数に結果列を追加してください。"));
         }
         var 形を変更するか=種類=="ScalarFunction"&&列一覧.Length>0||種類=="TableFunction"&&列一覧.Length==0&&基準.Columns.Length>0;
-        var 結果=形を変更するか?DatabaseDesigner.ChangeFunctionResultShape(文書.定義,基準,列一覧):
-            DatabaseDesigner.ApplyObjectStructure(文書.定義,基準,列一覧,要求.引数一覧??基準.Parameters,要求.戻り型??基準.ReturnType);
+        ObjectDefinitionEdit 結果;
+        if(種類=="Table"&&要求.関係代入か is{} 関係代入){
+            var 表=DatabaseDesigner.Read(文書.定義,基準.Object.Id);
+            結果=new(DatabaseDesigner.Apply(文書.定義,表 with{UsesRelation=関係代入}),[]);
+        }else{
+            結果=形を変更するか?DatabaseDesigner.ChangeFunctionResultShape(文書.定義,基準,列一覧):
+                DatabaseDesigner.ApplyObjectStructure(文書.定義,基準,列一覧,要求.引数一覧??基準.Parameters,要求.戻り型??基準.ReturnType);
+        }
         if(結果.Succeeded){
             if(種類=="Table"&&要求.復元する表の列 is{} 復元列&&結果.Definition is{Migration:{} 移行} 定義){
                 var 表一覧=移行.Tables.Select(表=>表.Target!=基準.Object.Id?表:表 with{

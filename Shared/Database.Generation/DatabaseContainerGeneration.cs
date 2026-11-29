@@ -1,6 +1,7 @@
 using static Shared.Database.Generation.DatabaseGenerationHelpers;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Shared.Database.Generation;
 
@@ -24,6 +25,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         category: "Seamless.Database.Generator",
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+    private static readonly DiagnosticDescriptor InvalidTableRule = new(
+        "SDB006","テーブルルールを接続できません","{0}","Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+    private static readonly DiagnosticDescriptor ConnectedTableRule = new(
+        "SDB007","テーブルルールの接続情報","{0}","Seamless.Database.Generator",DiagnosticSeverity.Hidden,true,
+        customTags:[WellKnownDiagnosticTags.NotConfigurable]);
 
     public void Initialize(IncrementalGeneratorInitializationContext context) {
         var types = context.SyntaxProvider
@@ -33,8 +39,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             .Where(static target => target is not null)
             .Select(static (target,_) => target!);
 
-        context.RegisterSourceOutput(types.Collect(),static (productionContext,targets) =>
-            Generate(productionContext,targets));
+        var triggerCalls=context.SyntaxProvider.CreateSyntaxProvider(
+            static (node,_)=>node is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{ Name.Identifier.ValueText:
+                "After" or "AfterInsert" or "AfterUpdate" or "AfterDelete"}},
+            static (syntaxContext,_)=>ReadTriggerCall(syntaxContext))
+            .Where(static call=>call is not null).Select(static (call,_)=>call!);
+        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()),static (productionContext,input)=>
+            Generate(productionContext,input.Left,input.Right));
     }
 
     private static TypeTarget? CreateTypeTarget(GeneratorSyntaxContext context) {
@@ -62,7 +73,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         return builder.ToImmutable();
     }
 
-    private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets) {
+    private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls) {
         if(targets.IsDefaultOrEmpty) {
             return;
         }
@@ -92,9 +103,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             })
             .Distinct(StringComparer.Ordinal);
         foreach(var root in declaredRoots){markerNamespaces.Add(root);}
-        if(markerNamespaces.Count==0) {
-            return;
-        }
+        var ruleTables=new List<(INamedTypeSymbol Database,ObjectDeclaration Table)>();
         foreach(var target in uniqueTypes
             .Where(static target => IsContainer(target))
             .OrderBy(static target => target.Symbol.ToDisplayString(),StringComparer.Ordinal)) {
@@ -140,6 +149,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             if(hasErrors) {
                 continue;
             }
+            foreach(var table in tableObjects.Where(static item=>item.Kind=="Table"&&item.RowSymbol is not null)){
+                ruleTables.Add((target.Symbol,table));
+#if !NETSTANDARD2_0
+                if(IsRelation(table)){ValidateImportedRelationFeatures(context,table);}
+#endif
+            }
 
             var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers);
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
@@ -147,6 +162,493 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries),Encoding.UTF8));
             }
         }
+        ValidateTableRules(context,uniqueTypes,ruleTables);
+        ConnectDeclaredTriggers(context,ruleTables,triggerCalls);
+    }
+
+    private static bool IsTriggerDeclaration(IMethodSymbol method)=>method.Name is "After" or "AfterInsert" or "AfterUpdate" or "AfterDelete"
+        &&method.ContainingType is{ Name:"Table",Arity:1 or 2 } table&&table.ContainingNamespace.ToDisplayString()==DatabaseNamespace;
+
+    private static TriggerCall? ReadTriggerCall(GeneratorSyntaxContext context){
+        var invocation=(InvocationExpressionSyntax)context.Node;
+        var model=context.SemanticModel;
+        if(model.GetOperation(invocation) is not IInvocationOperation call||!IsTriggerDeclaration(call.TargetMethod)){return null;}
+        var location=invocation.GetLocation();
+        ExpressionSyntax outer=invocation;
+        while(outer.Parent is MemberAccessExpressionSyntax access&&access.Expression==outer&&
+            access.Parent is InvocationExpressionSyntax next&&model.GetSymbolInfo(next).Symbol is IMethodSymbol nextMethod&&IsTriggerDeclaration(nextMethod)){
+            outer=next;
+        }
+        var propertySyntax=outer.Parent switch{
+            ArrowExpressionClauseSyntax{Parent:PropertyDeclarationSyntax property}=>property,
+            ArrowExpressionClauseSyntax{Parent:AccessorDeclarationSyntax getter} when getter.IsKind(SyntaxKind.GetAccessorDeclaration)
+                =>getter.Parent?.Parent as PropertyDeclarationSyntax,
+            ReturnStatementSyntax{Parent:BlockSyntax{Statements.Count:1,Parent:AccessorDeclarationSyntax getter}}
+                when getter.IsKind(SyntaxKind.GetAccessorDeclaration)=>getter.Parent?.Parent as PropertyDeclarationSyntax,
+            _=>null
+        };
+        if(propertySyntax is null||model.GetDeclaredSymbol(propertySyntax) is not IPropertySymbol propertySymbol){
+            return Invalid("表プロパティのゲッターで Table(...) に続けてトリガーを宣言してください。");
+        }
+
+        var factory=call;
+        while(IsTriggerDeclaration(factory.TargetMethod)&&factory.Instance is IInvocationOperation previous){factory=previous;}
+        var usesOwnFactory=IsTableFactory(factory.TargetMethod)&&
+            factory.Instance is IInstanceReferenceOperation{ReferenceKind:InstanceReferenceKind.ContainingTypeInstance}&&
+            factory.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="name")?.Value.ConstantValue
+                is{HasValue:true,Value:string name}&&name==propertySymbol.Name;
+        if(!usesOwnFactory&&!UsesFactoryWithGeneratedKey(invocation,propertySymbol,model)){
+            return Invalid("宣言する表自身の Table(...) にトリガーを接続してください。");
+        }
+        var events=call.TargetMethod.Name switch{
+            "AfterInsert"=>1,
+            "AfterUpdate"=>2,
+            "AfterDelete"=>4,
+            _=>call.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="events")?.Value.ConstantValue is{HasValue:true,Value:int mask}?mask:0
+        };
+        if(events is <1 or >7){return Invalid("発火イベントは TriggerEvent の Insert、Update、Delete を定数で指定してください。");}
+        var enabledArgument=call.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="enabled");
+        if(enabledArgument is not null&&enabledArgument.Value.ConstantValue is not {HasValue:true,Value:bool}){
+            return Invalid("トリガーの有効・無効は bool の定数で指定してください。");
+        }
+        if(call.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="handler")?.Value is not
+            IDelegateCreationOperation{Target:IMethodReferenceOperation reference}||reference.Method is not
+            {MethodKind:MethodKind.Ordinary,ReturnsVoid:true,IsAsync:false,IsGenericMethod:false} handler
+            ||!handler.IsStatic&&reference.Instance is not IInstanceReferenceOperation{ReferenceKind:InstanceReferenceKind.ContainingTypeInstance}){
+            return Invalid("同期 void の静的メソッド、または表と同じデータベースのインスタンスメソッドを指定してください。");
+        }
+        return new(location,propertySymbol,events,handler,enabledArgument?.Value.ConstantValue.Value is not false,null);
+
+        TriggerCall Invalid(string message)=>new(location,null,0,null,false,message);
+    }
+
+    private static bool IsTableFactory(IMethodSymbol method)=>method.Name=="Table"
+        &&method.ContainingType.ToDisplayString() is ContainerBaseFullName or SchemaBaseFullName;
+
+    private static bool UsesFactoryWithGeneratedKey(InvocationExpressionSyntax invocation,IPropertySymbol property,SemanticModel model){
+        // 同じ生成パスで作る Keys の型は入力のコンパイルにまだ存在せず、Table(...) の呼び出しが未解決になる。
+        if(property.Type is not INamedTypeSymbol{TypeArguments.Length:2} table||table.TypeArguments[0] is not IErrorTypeSymbol){return false;}
+        ExpressionSyntax expression=invocation;
+        while(expression is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} call
+            &&model.GetSymbolInfo(call).Symbol is IMethodSymbol method&&IsTriggerDeclaration(method)){
+            expression=receiver;
+        }
+        return expression is InvocationExpressionSyntax{
+            Expression:MemberAccessExpressionSyntax{Expression:ThisExpressionSyntax,
+                Name:GenericNameSyntax{Identifier.ValueText:"Table",TypeArgumentList.Arguments.Count:2}} member,
+            ArgumentList.Arguments.Count:1} factory
+            &&factory.ArgumentList.Arguments[0].NameColon is null or {Name.Identifier.ValueText:"keySelector"}
+            &&model.GetMemberGroup(member).OfType<IMethodSymbol>().Any(IsTableFactory);
+    }
+
+    private static void ConnectDeclaredTriggers(SourceProductionContext context,
+        List<(INamedTypeSymbol Database,ObjectDeclaration Table)> tables,ImmutableArray<TriggerCall> calls){
+        var bindings=new List<(INamedTypeSymbol Database,ObjectDeclaration Table,TriggerCall Call)>();
+        foreach(var call in calls){
+            if(call.Error is{} error){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,call.Location,error));
+                continue;
+            }
+            var candidates=tables.Where(item=>SymbolEqualityComparer.Default.Equals(item.Table.SourceProperty,call.Property)
+                ||SymbolEqualityComparer.Default.Equals(item.Table.SourceProperty?.PartialImplementationPart,call.Property)).ToArray();
+            if(candidates.Length!=1||IsRelation(candidates[0].Table)){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,call.Location,"トリガーを宣言する Table のプロパティを一意に解決できません。"));
+                continue;
+            }
+            var (database,table)=candidates[0];
+            var handler=call.Handler!;
+            var changes=handler.Parameters.LastOrDefault();
+            if(handler.Parameters.Length is <1 or >2||handler.Parameters.Any(static parameter=>parameter.RefKind!=RefKind.None)
+                ||changes?.Type is not INamedTypeSymbol{ Name:"RowChanges",Arity:1 } transition
+                ||transition.ContainingNamespace.ToDisplayString()!=DatabaseNamespace
+                ||!SymbolEqualityComparer.Default.Equals(transition.TypeArguments[0],table.RowSymbol)
+                ||handler.Parameters.Length==2&&!SymbolEqualityComparer.Default.Equals(handler.Parameters[0].Type,database)
+                ||!handler.IsStatic&&!SymbolEqualityComparer.Default.Equals(call.Property!.ContainingType,database)){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,call.Location,
+                    $"トリガーは void {handler.Name}(RowChanges<{table.RowSymbol!.Name}> changes) または void {handler.Name}({database.Name} db,RowChanges<{table.RowSymbol.Name}> changes) で宣言してください。"));
+                continue;
+            }
+            if(bindings.Any(item=>SymbolEqualityComparer.Default.Equals(item.Database,database)&&item.Table.Name==table.Name
+                &&string.Equals(item.Call.Handler!.Name,handler.Name,StringComparison.OrdinalIgnoreCase))){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,call.Location,$"表 '{table.Name}' にトリガー '{handler.Name}' が既に宣言されています。"));
+                continue;
+            }
+            bindings.Add((database,table,call));
+        }
+        foreach(var databaseGroup in bindings.GroupBy(static item=>item.Database,SymbolEqualityComparer.Default)){
+            var database=(INamedTypeSymbol)databaseGroup.Key!;
+            var bridge=new StringBuilder();
+            bridge.AppendLine("#nullable enable");
+            var metadataKey="Seamless.TableRule."+database.ToDisplayString();
+            foreach(var (_,table,call) in databaseGroup){
+                var handler=call.Handler!;
+                var events=string.Join(", ",new[]{"INSERT","UPDATE","DELETE"}.Where((_,index)=>(call.Events&(1<<index))!=0));
+                bridge.AppendLine($"[assembly:global::System.Reflection.AssemblyMetadataAttribute({Literal(metadataKey)},{Literal(table.Name+"."+handler.Name+" (AFTER "+events+")")})]");
+                var description=table.Name+"\n"+call.Events.ToString(global::System.Globalization.CultureInfo.InvariantCulture)+"\n"+handler.GetDocumentationCommentId();
+                if(!call.Enabled){description+="\nfalse";}
+                bridge.AppendLine($"[assembly:global::System.Reflection.AssemblyMetadataAttribute({Literal(metadataKey+".DeclaredTrigger")},{Literal(description)})]");
+            }
+            if(!database.ContainingNamespace.IsGlobalNamespace){bridge.AppendLine($"namespace {database.ContainingNamespace.ToDisplayString()};");}
+            bridge.AppendLine($"partial class {Identifier(database.Name)}{{");
+            var operations=new[]{"Insert","Update","Delete"};
+            for(var index=0;index<operations.Length;index++){
+                var operation=operations[index];
+                var handlers=databaseGroup.Where(item=>item.Call.Enabled&&(item.Call.Events&(1<<index))!=0).ToArray();
+                if(handlers.Length==0){continue;}
+                bridge.AppendLine($"    protected override global::System.Action<global::Seamless.Database.RowChanges<TRow>>? GetDeclaredTableAfter{operation}<TRow>(string tableName){{");
+                foreach(var group in handlers.GroupBy(static item=>item.Table.Name,StringComparer.Ordinal)){
+                    var table=group.First().Table;
+                    bridge.AppendLine($"        if(tableName=={Literal(table.Name)} && typeof(TRow)==typeof({table.RecordTypeName})){{");
+                    bridge.AppendLine($"            global::System.Action<global::Seamless.Database.RowChanges<{table.RecordTypeName}>>? invoke=null;");
+                    foreach(var (_,_,call) in group){
+                        var handler=call.Handler!;
+                        var receiver=handler.IsStatic?handler.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat):"this";
+                        var arguments=handler.Parameters.Length==2?"this,changes":"changes";
+                        bridge.AppendLine($"            invoke+=changes=>{receiver}.{Identifier(handler.Name)}({arguments});");
+                    }
+                    bridge.AppendLine($"            return (global::System.Action<global::Seamless.Database.RowChanges<TRow>>)(object)invoke!+base.GetDeclaredTableAfter{operation}<TRow>(tableName);");
+                    bridge.AppendLine("        }");
+                }
+                bridge.AppendLine($"        return base.GetDeclaredTableAfter{operation}<TRow>(tableName);");
+                bridge.AppendLine("    }");
+            }
+            bridge.AppendLine("}");
+            context.AddSource(database.ToDisplayString()+".TableTriggers.g.cs",SourceText.From(bridge.ToString(),Encoding.UTF8));
+        }
+    }
+
+    private sealed record TriggerCall(Location Location,IPropertySymbol? Property,int Events,IMethodSymbol? Handler,bool Enabled,string? Error);
+
+#if !NETSTANDARD2_0
+    private static void ValidateImportedRelationFeatures(SourceProductionContext context,ObjectDeclaration table){
+        var origin=table.RowSymbol!.GetAttributes().FirstOrDefault(static attribute=>
+            attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
+        if(origin is null||origin.ConstructorArguments.Length<3||origin.ConstructorArguments[2].Value is not string features){return;}
+        try{
+            using var document=global::System.Text.Json.JsonDocument.Parse(features);
+            if(document.RootElement.ValueKind!=global::System.Text.Json.JsonValueKind.Array){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,table.Location,$"Relation '{table.Name}' の取り込み属性が配列ではありません。"));
+                return;
+            }
+            var reportedTrigger=false;
+            foreach(var feature in document.RootElement.EnumerateArray()){
+                if(feature.ValueKind!=global::System.Text.Json.JsonValueKind.Object||!feature.TryGetProperty("Kind",out var kind)||
+                    kind.ValueKind!=global::System.Text.Json.JsonValueKind.String){continue;}
+                switch(kind.GetString()){
+                    case "Trigger" when !reportedTrigger:
+                        context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,table.Location,$"Relation '{table.Name}' に DML トリガーは設定できません。"));
+                        reportedTrigger=true;
+                        break;
+                    case "Identity":
+                        var message=$"Relation '{table.Name}' の取り込み属性に列名のない IDENTITY が残っています。";
+                        if(feature.TryGetProperty("Name",out var name)&&name.ValueKind==global::System.Text.Json.JsonValueKind.String){
+                            message=$"Relation '{table.Name}' の列 '{name.GetString()}' に IDENTITY が残っています。Relation として公開するときは下書きの IDENTITY を外してください。";
+                        }
+                        context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,table.Location,message));
+                        break;
+                }
+            }
+        }catch(global::System.Text.Json.JsonException){
+            context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,table.Location,$"Relation '{table.Name}' の取り込み属性が正しい JSON ではありません。"));
+        }
+    }
+#endif
+
+    private static void ValidateTableRules(SourceProductionContext context,TypeTarget[] types,List<(INamedTypeSymbol Database,ObjectDeclaration Table)> tables){
+        var triggerGroups=new (string Group,string Kind,string Label,string Operation)[]{
+            ("AfterInsert","AFTER INSERT","挿入後トリガー","一括 INSERT につき1回"),
+            ("AfterUpdate","AFTER UPDATE","更新後トリガー","一括 UPDATE につき1回"),
+            ("AfterDelete","AFTER DELETE","削除後トリガー","一括 DELETE につき1回")
+        };
+        var connections=new List<(INamedTypeSymbol Database,ObjectDeclaration Table,INamedTypeSymbol Rules,bool Check,HashSet<string> TriggerGroups)>();
+        foreach(var target in types){
+            var rules=target.Symbol;
+            var ns=rules.ContainingNamespace;
+            if(rules.ContainingType is not null){continue;}
+            var ruleNamespace=ns;
+            while(!ruleNamespace.IsGlobalNamespace&&ruleNamespace.Name!="TableRules"){ruleNamespace=ruleNamespace.ContainingNamespace;}
+            if(ruleNamespace.IsGlobalNamespace){continue;}
+            if(!SymbolEqualityComparer.Default.Equals(ns,ruleNamespace)&&!target.IsPartial){continue;}
+            if(rules.TypeKind!=TypeKind.Class||!rules.IsStatic||!target.IsPartial||rules.Arity!=0){
+                Error(rules,"テーブルルールはジェネリックでない static partial class で宣言してください。");
+                continue;
+            }
+            var root=ruleNamespace.ContainingNamespace;
+            string? expectedRowNamespace=null;
+            if(!SymbolEqualityComparer.Default.Equals(ns,ruleNamespace)){
+                var suffix=ns.ToDisplayString().Substring(ruleNamespace.ToDisplayString().Length);
+                expectedRowNamespace=(root.IsGlobalNamespace?"Tables":root.ToDisplayString()+".Tables")+suffix;
+            }
+            var candidates=tables.Where(item=>SymbolEqualityComparer.Default.Equals(item.Database.ContainingNamespace,root)
+                &&item.Table.RowSymbol is{} row&&row.Name==rules.Name
+                &&(expectedRowNamespace is null||row.ContainingNamespace.ToDisplayString()==expectedRowNamespace)).ToArray();
+            if(candidates.Length!=1){
+                var names=string.Join("、",candidates.Select(static item=>item.Database.Name+"."+item.Table.Name));
+                Error(rules,candidates.Length==0?$"行型 {rules.Name} を使うテーブルがありません。":$"行型 {rules.Name} の対象が一意に決まりません。候補: {names}");
+                continue;
+            }
+            var (database,table)=candidates[0];
+            var rowType=table.RowSymbol!;
+            var checkMethods=new List<IMethodSymbol>();
+            var triggers=new List<(string Group,IMethodSymbol Method)>();
+            var defaults=new List<IPropertySymbol>();
+            var defaultColumns=new Dictionary<IPropertySymbol,IPropertySymbol>(SymbolEqualityComparer.Default);
+            foreach(var group in rules.GetMembers().Where(IsExplicitRuleMember)){
+                if(group is IFieldSymbol{IsConst:true}){continue;}
+                if(group is not INamedTypeSymbol type||type.TypeKind!=TypeKind.Class||!type.IsStatic||type.Arity!=0
+                    ||type.Name is not ("Default" or "Check" or "AfterInsert" or "AfterUpdate" or "AfterDelete")){
+                    Error(group,$"'{group.Name}' は指定できません。ルールグループは Default、Check、AfterInsert、AfterUpdate、AfterDelete の static class で宣言してください。");
+                    continue;
+                }
+                foreach(var member in type.GetMembers().Where(IsExplicitRuleMember)){
+                    if(member is IFieldSymbol{IsConst:true}){continue;}
+                    if(type.Name=="Default"&&member is IPropertySymbol{IsStatic:true,DeclaredAccessibility:Accessibility.Public,IsIndexer:false,RefKind:RefKind.None,GetMethod.DeclaredAccessibility:Accessibility.Public,SetMethod:null} property){
+                        var column=rowType.GetMembers(property.Name).OfType<IPropertySymbol>().FirstOrDefault(static column=>!column.IsStatic&&!column.IsIndexer&&column.DeclaredAccessibility==Accessibility.Public);
+                        if(column is null){Error(property,$"{table.Name} に列 {property.Name} がありません。");}
+                        else if(!IsCompatibleDefault(property.Type,column.Type)){Error(property,$"{table.Name}.{column.Name} の型または NULL 許容性と一致しません。");}
+                        else{
+                            defaults.Add(property);
+                            defaultColumns.Add(property,column);
+                        }
+                        continue;
+                    }
+                    if(type.Name=="Check"&&member is IMethodSymbol check&&RuleMethod(check)&&check.ReturnType.SpecialType==SpecialType.System_Boolean
+                        &&check.Parameters.Length==1&&check.Parameters[0].RefKind==RefKind.None
+                        &&SymbolEqualityComparer.Default.Equals(check.Parameters[0].Type,rowType)){
+                        checkMethods.Add(check);
+                        continue;
+                    }
+                    if((type.Name is "AfterInsert" or "AfterUpdate" or "AfterDelete")&&member is IMethodSymbol trigger&&RuleMethod(trigger)&&trigger.ReturnsVoid&&!trigger.IsAsync
+                        &&trigger.Parameters.Length==2&&trigger.Parameters[0].RefKind==RefKind.None
+                        &&trigger.Parameters[1] is {RefKind:RefKind.None,Type:INamedTypeSymbol changes}
+                        &&SymbolEqualityComparer.Default.Equals(trigger.Parameters[0].Type,database)
+                        &&changes.OriginalDefinition.Name=="RowChanges"&&changes.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace
+                        &&changes.TypeArguments.Length==1&&SymbolEqualityComparer.Default.Equals(changes.TypeArguments[0],rowType)){
+                        if(IsRelation(table)){Error(trigger,$"Relation '{table.Name}' に DML トリガーは設定できません。");}
+                        else{triggers.Add((type.Name,trigger));}
+                        continue;
+                    }
+                    var signature=type.Name switch{
+                        "Default"=>"列と同名の public static 読み取り専用プロパティ",
+                        "Check"=>$"public static bool {member.Name}({rowType.Name} row)",
+                        _=>$"public static void {member.Name}({database.Name} db,RowChanges<{rowType.Name}> changes)"
+                    };
+                    Error(member,$"{type.Name}.{member.Name} は {signature} で宣言してください。補助フィールドには const を使ってください。");
+                }
+            }
+            if(checkMethods.Count==0&&triggers.Count==0&&defaults.Count==0){continue;}
+            var bridge=new StringBuilder();
+            bridge.AppendLine("#nullable enable");
+            var factory=DefaultFactory(table,defaults);
+            var metadataKey="Seamless.TableRule."+database.ToDisplayString();
+            foreach(var check in checkMethods){AppendBinding("CHECK","Check",check);}
+            foreach(var (triggerGroup,kind,_,_) in triggerGroups){
+                foreach(var trigger in triggers.Where(item=>item.Group==triggerGroup)){AppendBinding(kind,triggerGroup,trigger.Method);}
+            }
+            if(factory is not null){foreach(var property in defaults){AppendBinding("DEFAULT","Default",property);}}
+            if(!ns.IsGlobalNamespace){bridge.AppendLine($"namespace {ns.ToDisplayString()};");}
+            bridge.AppendLine($"static partial class {Identifier(rules.Name)}{{");
+            if(checkMethods.Count>0){
+                bridge.AppendLine($"    internal static void __SeamlessCheck({table.RecordTypeName} row){{");
+                foreach(var check in checkMethods){
+                    bridge.AppendLine("        try{");
+                    bridge.AppendLine($"            if(!Check.{Identifier(check.Name)}(row)){{throw new global::Seamless.Database.TableCheckException({Literal(database.Name+"."+table.Name)},{Literal(check.Name)});}}");
+                    bridge.AppendLine("        }catch(global::System.NotSupportedException error){");
+                    bridge.AppendLine($"            throw new global::System.NotSupportedException({Literal(database.Name+"."+table.Name+"."+check.Name+": ")}+error.Message,error);");
+                    bridge.AppendLine("        }");
+                }
+                bridge.AppendLine("    }");
+            }
+            foreach(var (triggerGroup,_,_,_) in triggerGroups){
+                var methods=triggers.Where(item=>item.Group==triggerGroup).Select(static item=>item.Method)
+                    .OrderBy(static method=>method.Name,StringComparer.Ordinal).ToArray();
+                if(methods.Length==0){continue;}
+                bridge.AppendLine($"    internal static global::System.Action<global::Seamless.Database.RowChanges<{table.RecordTypeName}>> __Seamless{triggerGroup}({database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)} db){{");
+                bridge.AppendLine($"        global::System.Action<global::Seamless.Database.RowChanges<{table.RecordTypeName}>>? invoke=null;");
+                foreach(var trigger in methods){
+                    bridge.AppendLine($"        invoke+=changes=>{triggerGroup}.{Identifier(trigger.Name)}(db,changes);");
+                }
+                bridge.AppendLine("        return invoke!;");
+                bridge.AppendLine("    }");
+            }
+            if(factory is null){
+                foreach(var property in defaults){Error(property,$"{table.Name}.{property.Name} を引数として受け取る行のコンストラクターを一意に解決できません。");}
+            }else if(defaults.Count>0){
+                bridge.AppendLine($"    internal static {table.RecordTypeName} __SeamlessCreate({factory.Value.Parameters})=>new({factory.Value.Values});");
+            }
+            bridge.AppendLine("}");
+            if(factory is{} invocation&&defaults.Count>0){
+                var tableType=table.KeyTypeName is{} key
+                    ?$"global::Seamless.Database.Table<{key},{table.RecordTypeName}>"
+                    :$"global::Seamless.Database.Table<{table.RecordTypeName}>";
+                var accessibility=database.DeclaredAccessibility==Accessibility.Public?"public":"internal";
+                bridge.AppendLine($"{accessibility} static class {Identifier(rules.Name+"InsertExtensions")}{{");
+                bridge.AppendLine($"    public static void Insert(this {tableType} __table,{invocation.Parameters})=>__table.Insert({Identifier(rules.Name)}.__SeamlessCreate({invocation.Arguments}));");
+                bridge.AppendLine("}");
+            }
+            var hintName=rules.ToDisplayString()+".Rules.g.cs";
+            var generated=bridge.ToString();
+            context.AddSource(hintName,SourceText.From(generated,Encoding.UTF8));
+            connections.Add((database,table,rules,checkMethods.Count>0,new HashSet<string>(triggers.Select(static item=>item.Group),StringComparer.Ordinal)));
+            void AppendBinding(string kind,string group,ISymbol member){
+                bridge.AppendLine($"[assembly:global::System.Reflection.AssemblyMetadataAttribute({Literal(metadataKey)},{Literal(table.Name+"."+member.Name+" ("+kind+")")})]");
+                bridge.AppendLine($"[assembly:global::System.Reflection.AssemblyMetadataAttribute({Literal(metadataKey+".Source")},{Literal(table.Name+"\n"+group+"\n"+rules.ToDisplayString()+"\n"+member.Name)})]");
+            }
+            foreach(var check in checkMethods){
+                ReportBinding(check,"Check","CHECK 制約","INSERT / UPDATE",null);
+            }
+            foreach(var (triggerGroup,_,label,operation) in triggerGroups){
+                foreach(var trigger in triggers.Where(item=>item.Group==triggerGroup)){ReportBinding(trigger.Method,triggerGroup,label,operation,null);}
+            }
+            if(factory is not null){
+                foreach(var property in defaults){
+                    ReportBinding(property,"Default","既定値","INSERT で列を省略したとき",defaultColumns[property]);
+                }
+            }
+            void ReportBinding(ISymbol member,string group,string kind,string operation,IPropertySymbol? column){
+                var target=database.Name+"."+table.Name;
+                if(column is not null){target+="."+column.Name;}
+                var generatedCall=group+"."+Identifier(member.Name);
+                var generatedCallStart=generated.IndexOf(generatedCall+"(",StringComparison.Ordinal);
+                if(column is not null){
+                    var precedingValue=Identifier(member.Name)+".Value:";
+                    generatedCallStart=generated.IndexOf(precedingValue+generatedCall,StringComparison.Ordinal)+precedingValue.Length;
+                }
+                var properties=ImmutableDictionary<string,string?>.Empty
+                    .Add("Database",database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+                    .Add("Table",table.Name)
+                    .Add("Row",table.RecordTypeName)
+                    .Add("Column",column?.Name)
+                    // 列が別プロジェクトにある場合も、IDE は現在のソリューションから宣言を解決できる。
+                    .Add("TableSymbolId",table.SourceProperty?.GetDocumentationCommentId())
+                    .Add("RowSymbolId",rowType.GetDocumentationCommentId())
+                    .Add("ColumnSymbolId",column?.GetDocumentationCommentId())
+                    .Add("Group",group)
+                    .Add("Operation",operation)
+                    .Add("GeneratedHintName",hintName)
+                    .Add("GeneratedCallStart",generatedCallStart.ToString(global::System.Globalization.CultureInfo.InvariantCulture))
+                    .Add("GeneratedCallLength",generatedCall.Length.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
+                var related=new List<Location>();
+                if(table.Location.IsInSource){related.Add(table.Location);}
+                if(column?.Locations.FirstOrDefault(static location=>location.IsInSource) is{} columnLocation){related.Add(columnLocation);}
+                context.ReportDiagnostic(Diagnostic.Create(ConnectedTableRule,member.Locations.First(static location=>location.IsInSource),
+                    related,properties,$"接続済み · {target} の{kind} · {operation}"));
+            }
+        }
+        foreach(var group in connections.GroupBy(static item=>item.Database,SymbolEqualityComparer.Default)){
+            var database=(INamedTypeSymbol)group.Key!;
+            var bridge=new StringBuilder();
+            bridge.AppendLine("#nullable enable");
+            if(!database.ContainingNamespace.IsGlobalNamespace){bridge.AppendLine($"namespace {database.ContainingNamespace.ToDisplayString()};");}
+            bridge.AppendLine($"partial class {Identifier(database.Name)}{{");
+            if(group.Any(static item=>item.Check)){
+                bridge.AppendLine("    protected override global::System.Action<TRow>? GetTableCheck<TRow>(string tableName){");
+                foreach(var (_,table,rules,_,_) in group.Where(static item=>item.Check)){
+                    bridge.AppendLine($"        if(tableName=={Literal(table.Name)} && typeof(TRow)==typeof({table.RecordTypeName})){{");
+                    bridge.AppendLine($"            return (global::System.Action<TRow>)(object)(global::System.Action<{table.RecordTypeName}>){rules.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}.__SeamlessCheck;");
+                    bridge.AppendLine("        }");
+                }
+                bridge.AppendLine("        return base.GetTableCheck<TRow>(tableName);");
+                bridge.AppendLine("    }");
+            }
+            foreach(var (triggerGroup,_,_,_) in triggerGroups){
+                var handlers=group.Where(item=>item.TriggerGroups.Contains(triggerGroup)).ToArray();
+                if(handlers.Length==0){continue;}
+                bridge.AppendLine($"    protected override global::System.Action<global::Seamless.Database.RowChanges<TRow>>? GetTable{triggerGroup}<TRow>(string tableName){{");
+                foreach(var (_,table,rules,_,_) in handlers){
+                    bridge.AppendLine($"        if(tableName=={Literal(table.Name)} && typeof(TRow)==typeof({table.RecordTypeName})){{");
+                    bridge.AppendLine($"            global::System.Action<global::Seamless.Database.RowChanges<{table.RecordTypeName}>> invoke={rules.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}.__Seamless{triggerGroup}(this);");
+                    bridge.AppendLine("            return (global::System.Action<global::Seamless.Database.RowChanges<TRow>>)(object)invoke;");
+                    bridge.AppendLine("        }");
+                }
+                bridge.AppendLine($"        return base.GetTable{triggerGroup}<TRow>(tableName);");
+                bridge.AppendLine("    }");
+            }
+            bridge.AppendLine("}");
+            context.AddSource(database.ToDisplayString()+".TableChecks.g.cs",SourceText.From(bridge.ToString(),Encoding.UTF8));
+        }
+        void Error(ISymbol symbol,string message){
+            context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,symbol.Locations.FirstOrDefault(static location=>location.IsInSource),message));
+        }
+    }
+
+    private static (string Parameters,string Arguments,string Values)? DefaultFactory(ObjectDeclaration table,List<IPropertySymbol> defaults){
+        if(defaults.Count==0||table.RowSymbol is not INamedTypeSymbol row){return null;}
+        var columns=row.GetMembers().OfType<IPropertySymbol>()
+            .Where(static property=>!property.IsStatic&&!property.IsIndexer&&property.DeclaredAccessibility==Accessibility.Public).ToArray();
+        var rules=defaults.ToDictionary(static property=>property.Name,StringComparer.Ordinal);
+        var constructors=row.InstanceConstructors
+            .Where(static method=>method.DeclaredAccessibility==Accessibility.Public&&method.Parameters.Length>0
+                &&method.Parameters.All(static parameter=>parameter.RefKind==RefKind.None&&!parameter.Type.IsRefLikeType))
+            .Select(method=>method.Parameters.Select(parameter=>{
+                var column=columns.FirstOrDefault(property=>property.Name==parameter.Name);
+                if(column is null){
+                    var matches=columns.Where(property=>string.Equals(property.Name,parameter.Name,StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if(matches.Length==1){column=matches[0];}
+                }
+                var name=column?.Name??parameter.Name;
+                return (Parameter:parameter,Name:name,Rule:rules.TryGetValue(name,out var rule)&&column is not null
+                    &&IsCompatibleDefault(column.Type,parameter.Type)&&IsCompatibleDefault(rule.Type,parameter.Type)?rule:null);
+            }).ToArray())
+            .Where(parameters=>parameters.Select(static item=>item.Name).Distinct(StringComparer.Ordinal).Count()==parameters.Length
+                &&parameters.Count(static item=>item.Rule is not null)==rules.Count)
+            .ToArray();
+        if(constructors.Length==1){
+            return BuildFactory(constructors[0].Select(static item=>(item.Parameter.Type,item.Name,item.Rule)).ToArray(),null,null);
+        }
+        if(constructors.Length!=0||table.KeyTypeName is not{} keyType||
+            !row.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute")){
+            return null;
+        }
+        // 取り込み行のコンストラクターは別のジェネレーターが生成する。
+        // 入力にある部分プロパティを使い、キーと値の引数を名前で結び付ける。
+        var stored=columns.Where(static column=>column.IsPartialDefinition).ToArray();
+        if(stored.Length==0||defaults.Any(rule=>!stored.Any(column=>column.Name==rule.Name))){return null;}
+        var keys=new HashSet<string>(stored.Where(static column=>column.GetAttributes().Any(static attribute=>
+            attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")).Select(static column=>column.Name),StringComparer.Ordinal);
+        if(keys.Count==0){keys.UnionWith(stored.Select(static column=>column.Name));}
+        var imported=stored.Select(column=>{
+            rules.TryGetValue(column.Name,out var rule);
+            return (column.Type,column.Name,Rule:(IPropertySymbol?)rule);
+        }).ToArray();
+        return BuildFactory(imported,keyType,keys);
+    }
+
+    private static (string Parameters,string Arguments,string Values) BuildFactory(
+        (ITypeSymbol Type,string Name,IPropertySymbol? Rule)[] parameters,string? keyType,HashSet<string>? keys){
+        var format=SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
+            SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions|SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
+        var ordered=parameters.OrderBy(static parameter=>parameter.Rule is not null).ToArray();
+        var declarations=ordered.Select(parameter=>{
+            var type=parameter.Type.ToDisplayString(format);
+            var name=Identifier(parameter.Name);
+            return parameter.Rule is not null?$"global::Seamless.Database.InsertValue<{type}> {name}=default":$"{type} {name}";
+        });
+        IEnumerable<string> values=parameters.Select(Value);
+        if(keyType is not null&&keys is not null){
+            var keyArguments=parameters.Where(parameter=>keys.Contains(parameter.Name)).Select(NamedValue);
+            values=parameters.Where(parameter=>!keys.Contains(parameter.Name)).Select(NamedValue)
+                .Prepend($"new {keyType}({string.Join(",",keyArguments)})");
+        }
+        return (string.Join(",",declarations),string.Join(",",ordered.Select(parameter=>Identifier(parameter.Name))),string.Join(",",values));
+
+        static string Value((ITypeSymbol Type,string Name,IPropertySymbol? Rule) parameter){
+            var name=Identifier(parameter.Name);
+            if(parameter.Rule is{} property){return $"{name}.IsSpecified?{name}.Value:Default.{Identifier(property.Name)}";}
+            return name;
+        }
+        static string NamedValue((ITypeSymbol Type,string Name,IPropertySymbol? Rule) parameter)=>Identifier(parameter.Name)+":"+Value(parameter);
+    }
+
+    private static bool IsExplicitRuleMember(ISymbol symbol)=>!symbol.IsImplicitlyDeclared&&symbol is not IMethodSymbol{MethodKind:MethodKind.PropertyGet or MethodKind.PropertySet or MethodKind.EventAdd or MethodKind.EventRemove};
+    private static bool RuleMethod(IMethodSymbol method)=>method.IsStatic&&method.DeclaredAccessibility==Accessibility.Public&&method.Arity==0
+        &&method.MethodKind==MethodKind.Ordinary&&method.RefKind==RefKind.None;
+    private static bool IsCompatibleDefault(ITypeSymbol value,ITypeSymbol column){
+        if(SymbolEqualityComparer.IncludeNullability.Equals(value.WithNullableAnnotation(NullableAnnotation.None),column.WithNullableAnnotation(NullableAnnotation.None))){
+            return value.NullableAnnotation!=NullableAnnotation.Annotated||column.NullableAnnotation==NullableAnnotation.Annotated;
+        }
+        return column is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable
+            &&SymbolEqualityComparer.Default.Equals(value,nullable.TypeArguments[0]);
     }
 
     private const string SchemaMarkerKind="Schema";
@@ -315,7 +817,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var name = string.IsNullOrEmpty(schema) ? symbol.Name : $"{schema}.{symbol.Name}";
                 var recordTypeName = "global::" + symbol.ToDisplayString();
                 var keyTypeName = "global::" + keyNs + ".@" + symbol.Name;
-                builder.Add(new ObjectDeclaration(kind, name, recordTypeName, "Table", symbol.Locations.FirstOrDefault() ?? Location.None, keyTypeName){PropertyAttributes=CopiedAttributes(symbol)});
+                builder.Add(new ObjectDeclaration(kind, name, recordTypeName, "Table", symbol.Locations.FirstOrDefault() ?? Location.None, keyTypeName){PropertyAttributes=CopiedAttributes(symbol),RowSymbol=symbol});
             }
         }
         return builder.ToImmutable();
@@ -354,6 +856,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                     break;
                 case IPropertySymbol property when TryGetRecordType(property.Type,"Table",out var tableRecord):
                     builder.Add(CreateObject("Table",path,tableRecord,"Table",property));
+                    break;
+                case IPropertySymbol property when TryGetRecordType(property.Type,"Relation",out var relationRecord):
+                    builder.Add(CreateObject("Table",path,relationRecord,"Table",property));
                     break;
                 case IPropertySymbol property when TryGetMaterializedRecordType(property.Type,out var materializedRecord):
                     builder.Add(CreateObject("View",path,materializedRecord,"MaterializedView",property));
@@ -406,7 +911,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
 
     private static bool TryGetKeyedTableRecordType(ITypeSymbol type,out ITypeSymbol recordType) {
         if(type is INamedTypeSymbol { IsGenericType:true } named
-            &&named.OriginalDefinition.Name=="Table"
+            &&(named.OriginalDefinition.Name is "Table" or "Relation")
             &&named.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace
             &&named.TypeArguments.Length==2) {
             recordType=named.TypeArguments[1];
@@ -465,14 +970,14 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             builder.AppendLine($"{indent}        public new {className} Database => ({className})base.Database;");
             foreach(var item in group) {
                 var propName = Identifier(item.Name.Substring(schemaName.Length + 1));
-                builder.AppendLine($"{indent}        {item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName}, {item.RecordTypeName}> {propName} {{ get => this.Table<{item.KeyTypeName}, {item.RecordTypeName}>(static row=>row.Key); set => this.{propName}.Assign(value); }}");
+                builder.AppendLine($"{indent}        {item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName}, {item.RecordTypeName}> {propName} => this.Table<{item.KeyTypeName}, {item.RecordTypeName}>(static row=>row.Key);");
             }
             builder.AppendLine($"{indent}    }}");
             builder.AppendLine($"{indent}    public {schemaClass} {Identifier(schemaName)} => new(this);");
         }
         foreach(var item in declaredObjects.Where(static d => !d.Name.Contains('.'))) {
             var propName = Identifier(item.Name);
-            builder.AppendLine($"{indent}    {item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName}, {item.RecordTypeName}> {propName} {{ get => this.Table<{item.KeyTypeName}, {item.RecordTypeName}>(static row=>row.Key); set => this.{propName}.Assign(value); }}");
+            builder.AppendLine($"{indent}    {item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName}, {item.RecordTypeName}> {propName} => this.Table<{item.KeyTypeName}, {item.RecordTypeName}>(static row=>row.Key);");
         }
         builder.AppendLine($"{indent}    private static readonly global::Seamless.Database.System.SystemTable<global::Seamless.Database.System.Keys.DatabaseObject,global::Seamless.Database.System.Records.DatabaseObject> GeneratedDatabaseObjects=");
         builder.AppendLine($"{indent}        CreateSystemTable<global::Seamless.Database.System.Keys.DatabaseObject,global::Seamless.Database.System.Records.DatabaseObject>(");
@@ -498,8 +1003,10 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         builder.AppendLine($"{indent}        using var relationBatch=this.BeginRelationImport();");
         foreach(var table in tables) {
             builder.AppendLine($"{indent}        foreach(var row in source.ReadTable<{table.RecordTypeName}>(new global::Seamless.Database.System.Keys.DatabaseObject({Literal(table.Name)}))) {{");
-            if(table.ImportKind=="Table") {
-                builder.AppendLine($"{indent}            _=this.{MemberAccess(table.Name)}.Add(row);");
+            if(IsRelation(table)){
+                builder.AppendLine($"{indent}            ImportRelationRow(this.{MemberAccess(table.Name)},row);");
+            }else if(table.ImportKind=="Table") {
+                builder.AppendLine($"{indent}            ImportTableRow(this.{MemberAccess(table.Name)},row);");
             } else {
                 builder.AppendLine($"{indent}            _=AddMaterializedViewRow(this.{MemberAccess(table.Name)},row);");
             }
@@ -520,7 +1027,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var table=tables[index];var getter="GetTransactionCollection";if(table.ImportKind!="Table"){getter="GetMaterializedViewImportCollection";}
             builder.AppendLine($"{indent}        var import{index}=this.{getter}(scope,this.{MemberAccess(table.Name)});");
             builder.AppendLine($"{indent}        // [資源] 入力を全件保持せず、私有変更の予算/退避を共通runtimeへ委譲。既存キーはAddと同じ扱い。");
-            builder.AppendLine($"{indent}        foreach(var row in source.ReadTable<{table.RecordTypeName}>(new global::Seamless.Database.System.Keys.DatabaseObject({Literal(table.Name)}))){{cancellationToken.ThrowIfCancellationRequested();_=import{index}.Add(row);}}");
+            var insert=IsRelation(table)?$"import{index}.Insert(row)":$"ImportTableRow(import{index},row)";
+            builder.AppendLine($"{indent}        foreach(var row in source.ReadTable<{table.RecordTypeName}>(new global::Seamless.Database.System.Keys.DatabaseObject({Literal(table.Name)}))){{cancellationToken.ThrowIfCancellationRequested();{insert};}}");
         }
         builder.AppendLine($"{indent}    }}");
         AppendTransactions(builder,indent,className,declarations,schemaMarkers);
@@ -538,7 +1046,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             builder.AppendLine($"partial class {Identifier(schema.Name)}{{");
             foreach(var item in group){
                 var propertyName=Identifier(item.Name.Substring(group.Key.Length+1));
-                builder.AppendLine($"{item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName},{item.RecordTypeName}> {propertyName}{{get=>this.Table<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key);set=>this.{propertyName}.Assign(value);}}");
+                builder.AppendLine($"{item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName},{item.RecordTypeName}> {propertyName}=>this.Table<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key);");
             }
             builder.AppendLine("}");
             if(schemaNamespace.Length>0){builder.AppendLine("}");}
@@ -647,13 +1155,28 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var property=item.PartialProperty!;
                 var name=Identifier(property.Name);
                 var type=property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                if(IsRelation(item)){
+                    var relation=item.KeyTypeName is null?$"this.Relation<{item.RecordTypeName}>()":$"this.Relation<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key)";
+                    builder.AppendLine($"{AccessibilityText(property.DeclaredAccessibility)} partial {type} {name}{{get=>{relation};set=>AssignRelation(this.{name},value);}}");
+                    continue;
+                }
                 var open=$"this.Table<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key)";
                 if(item.KeyTypeName is null){open=$"this.Table<{item.RecordTypeName}>()";}
-                builder.AppendLine($"{AccessibilityText(property.DeclaredAccessibility)} partial {type} {name}{{get=>{open};set=>this.{name}.Assign(value);}}");
+                builder.AppendLine($"{AccessibilityText(property.DeclaredAccessibility)} partial {type} {name}{{get=>{open};}}");
             }
             foreach(var _ in chain){builder.AppendLine("}");}
             if(ownerNamespace.Length>0){builder.AppendLine("}");}
         }
+    }
+
+    private static bool IsRelation(ObjectDeclaration table)=>table.SourceProperty?.Type is INamedTypeSymbol named
+        &&named.OriginalDefinition.Name=="Relation"&&named.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace;
+
+    private static string TransactionTableType(ObjectDeclaration table){
+        if(!IsRelation(table)){return $"global::Seamless.Database.Table<{table.KeyTypeName??table.RecordTypeName},{table.RecordTypeName}>";}
+        return table.KeyTypeName is{} key
+            ?$"global::Seamless.Database.Relation<{key},{table.RecordTypeName}>"
+            :$"global::Seamless.Database.Relation<{table.RecordTypeName}>";
     }
 
     private static string AccessibilityText(Accessibility accessibility)=>accessibility switch{
@@ -719,6 +1242,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         // 入口の形(IReader・Reader・TypedTransaction)には、表の無いスキーマも入れる(ビュー・関数の受け手になるため)。
         var readerItems=tables.Concat(schemaMarkers).ToArray();
         AppendReaders(builder,indent,className,readerItems);
+        var hasRelations=tables.Any(IsRootRelation);
+        if(hasRelations){
+            builder.AppendLine($"{indent}    public void AssignRelations<TSelection>(global::System.Func<IReader,TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
+            builder.AppendLine($"{indent}    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+            builder.AppendLine($"{indent}    public void __ApplyPreparedRelations({RelationPreparationCallback} prepare)=>this.ApplyGeneratedRelationAssignments(null,(scope,batch)=>prepare(new Reader(this,scope),new __RelationAssignmentPlan(this,batch,null)));");
+        }
+        AppendRelationPlans(builder,indent,className,tables,"");
         AppendTransactionInterfaces(builder,indent,readerItems,"");
         AppendProcedureReceiver(builder,indent,className,readerItems);
         builder.AppendLine("#if DEBUG");
@@ -729,6 +1259,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         builder.AppendLine($"{indent}        private readonly {className} owner;");
         builder.AppendLine($"{indent}        private readonly global::Seamless.Transactions.TransactionScope scope;");
         builder.AppendLine($"{indent}        internal TypedTransaction({className} owner,global::Seamless.Transactions.TransactionScope scope){{this.owner=owner;this.scope=scope;}}");
+        if(hasRelations){
+            builder.AppendLine($"{indent}        public void AssignRelations<TSelection>(global::System.Func<IReader,TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
+            builder.AppendLine($"{indent}        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+            builder.AppendLine($"{indent}        public void __ApplyPreparedRelations({RelationPreparationCallback} prepare)=>this.owner.ApplyGeneratedRelationAssignments(this.scope,(scope,batch)=>prepare(this,new __RelationAssignmentPlan(this.owner,batch,null)));");
+        }
         builder.AppendLine($"{indent}        // [入口/ルート] スキーマの中からもこの取引そのものへ戻る。具体的な型で返し、書ける表と FLinq の取引用の経路を保つ。");
         builder.AppendLine($"{indent}        public TypedTransaction {RootAccessName}=>this;");
         builder.AppendLine($"{indent}        IReader IReader.{RootAccessName}=>this;");
@@ -837,6 +1372,31 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             builder.AppendLine($"{indent}}}");
         }
     }
+    private const string RelationPreparationCallback="global::System.Action<IReader,__RelationAssignmentPlan>";
+    private static bool IsRootRelation(ObjectDeclaration table)=>!table.Name.Contains('.')&&IsRelation(table);
+    private static bool IsLocalRelation(ObjectDeclaration table,string prefix)=>!table.Name.Substring(prefix.Length).Contains('.')&&IsRelation(table);
+    private static string RelationPlanType(string prefix)=>prefix.Length==0?"__RelationAssignmentPlan":"__RelationAssignmentPlan_"+TransactionInterface(prefix);
+    private static string RelationCallback(string prefix)=>$"global::System.Action<{ReaderInterface(prefix)},{RelationPlanType(prefix)}>";
+    private static void AppendRelationPlans(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string prefix){
+        var local=tables.Where(table=>IsLocalRelation(table,prefix)).ToArray();
+        if(local.Length!=0){
+            var plan=RelationPlanType(prefix);
+            builder.AppendLine($"{indent}    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+            builder.AppendLine($"{indent}    public sealed class {plan}{{");
+            builder.AppendLine($"{indent}        private readonly {className} owner;");
+            builder.AppendLine($"{indent}        private readonly global::Seamless.Database.DatabaseContainer.PreparedRelationAssignments batch;");
+            builder.AppendLine($"{indent}        private readonly global::System.Action<string,bool>? demand;");
+            builder.AppendLine($"{indent}        internal {plan}({className} owner,global::Seamless.Database.DatabaseContainer.PreparedRelationAssignments batch,global::System.Action<string,bool>? demand){{this.owner=owner;this.batch=batch;this.demand=demand;}}");
+            foreach(var relation in local){
+                var name=relation.Name.Substring(prefix.Length);
+                builder.AppendLine($"{indent}        public void Prepare_{name}(global::System.Collections.Generic.IEnumerable<{relation.RecordTypeName}> rows){{this.demand?.Invoke({Literal(relation.Name)},true);this.batch.Prepare(this.owner.{MemberAccess(relation.Name)},rows);}}");
+            }
+            builder.AppendLine($"{indent}    }}");
+        }
+        foreach(var group in tables.Where(table=>table.Name.Substring(prefix.Length).Contains('.')).GroupBy(table=>table.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal)){
+            AppendRelationPlans(builder,indent,className,group.ToArray(),prefix+group.Key+".");
+        }
+    }
     private static string TransactionInterface(string prefix)=>prefix.Length==0?"ITransaction":"I"+string.Concat(prefix.TrimEnd('.').Split('.'))+"Transaction";
     private static void AppendProcedureReceiver(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables){
         const string scope="global::Seamless.Transactions.TransactionScope?";
@@ -862,6 +1422,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 builder.AppendLine($"{level}    internal readonly {scope} Scope=scope;");
                 builder.AppendLine($"{level}    internal readonly {demand} Demand=demand;");
             }
+            if(items.Any(table=>IsLocalRelation(table,prefix))){
+                var transactionType=TransactionInterface(prefix);
+                builder.AppendLine($"{level}    void {transactionType}.AssignRelations<TSelection>(global::System.Func<{ReaderInterface(prefix)},TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
+                builder.AppendLine($"{level}    void {transactionType}.__ApplyPreparedRelations({RelationCallback(prefix)} prepare)=>{parent}.Owner.ApplyGeneratedRelationAssignments({parent}.Scope,(_,batch)=>prepare(this,new {RelationPlanType(prefix)}({parent}.Owner,batch,{parent}.Demand)));");
+            }
             builder.AppendLine($"{level}    IReader {ReaderInterface(prefix)}.{RootAccessName}=>{parent};");
             builder.AppendLine($"{level}    ITransaction {TransactionInterface(prefix)}.{RootAccessName}=>{parent};");
             foreach(var table in items.Where(t=>t.Kind!=SchemaMarkerKind&&!t.Name.Substring(prefix.Length).Contains('.'))){
@@ -871,12 +1436,17 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var transaction=$"{parent}.Owner.GetTransactionCollection({parent}.Scope!,{source})";
                 var access=$"{parent}.Demand({Literal(table.Name)},";
                 if(table.ImportKind=="MaterializedView"){
-                    builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);return {transaction};}}}}");
+                    builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);return {parent}.Scope is null?new __ProcedureRows<{table.RecordTypeName}>({source}):{transaction};}}}}");
                 }else{
-                    var tableType=$"global::Seamless.Database.Table<{key},{table.RecordTypeName}>";
+                    var tableType=TransactionTableType(table);
+                    if(IsRelation(table)){transaction=$"{parent}.Owner.GetRelationCollection({parent}.Scope!,{source})";}
                     builder.AppendLine($"{level}    private {tableType} {name}Table=>{parent}.Scope is null?{source}:{transaction};");
                     builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);return new __ProcedureRows<{table.RecordTypeName}>(this.{name}Table);}}}}");
-                    builder.AppendLine($"{level}    {tableType} {TransactionInterface(prefix)}.{name}{{get{{{access}true);return this.{name}Table;}}set{{{access}true);this.{name}Table.Assign(value);}}}}");
+                    var setter=string.Empty;
+                    if(IsRelation(table)){
+                        setter=$"set{{{access}true);AssignRelation(this.{name}Table,value);}}";
+                    }
+                    builder.AppendLine($"{level}    {tableType} {TransactionInterface(prefix)}.{name}{{get{{{access}true);return this.{name}Table;}}{setter}}}");
                 }
             }
             var groups=items.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
@@ -903,10 +1473,15 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private static void AppendTransactionInterfaces(StringBuilder builder,string indent,ObjectDeclaration[] tables,string prefix){
         builder.AppendLine($"{indent}    public interface {TransactionInterface(prefix)}:{ReaderInterface(prefix)}{{");
         builder.AppendLine($"{indent}        new ITransaction {RootAccessName}{{get;}}");
+        if(tables.Any(table=>IsLocalRelation(table,prefix))){
+            builder.AppendLine($"{indent}        void AssignRelations<TSelection>(global::System.Func<{ReaderInterface(prefix)},TSelection> selector);");
+            builder.AppendLine($"{indent}        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+            builder.AppendLine($"{indent}        void __ApplyPreparedRelations({RelationCallback(prefix)} prepare);");
+        }
         foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&t.ImportKind!="MaterializedView"&&!t.Name.Substring(prefix.Length).Contains('.'))){
             var name=Identifier(table.Name.Substring(prefix.Length));
-            var key=table.KeyTypeName??table.RecordTypeName;
-            builder.AppendLine($"{indent}        new global::Seamless.Database.Table<{key},{table.RecordTypeName}> {name}{{get;set;}}");
+            var setter=IsRelation(table)?"set;":string.Empty;
+            builder.AppendLine($"{indent}        new {TransactionTableType(table)} {name}{{get;{setter}}}");
         }
         var groups=tables.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
         foreach(var group in groups){
@@ -925,8 +1500,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var readerView=$"this.{name}";
             if(table.ImportKind=="MaterializedView"){builder.AppendLine($"{indent}public global::Seamless.Transactions.Collections.ReadOnlyTransactionCollection<{key},{table.RecordTypeName}> {name}=>{open};");}
             else{
-                // [関係代入] 型は基底の Table(get と set が同じ型)。set は関係代入で、この取引の私有の変更として差分だけを書く。
-                builder.AppendLine($"{indent}public global::Seamless.Database.Table<{key},{table.RecordTypeName}> {name}{{get=>{open};set=>{open}.Assign(value);}}");
+                if(IsRelation(table)){
+                    var relation=$"this.owner.GetRelationCollection(this.scope,this.owner.{MemberAccess(table.Name)})";
+                    builder.AppendLine($"{indent}public {TransactionTableType(table)} {name}{{get=>{relation};set=>AssignRelation({relation},value);}}");
+                }else{
+                    builder.AppendLine($"{indent}public {TransactionTableType(table)} {name}=>{open};");
+                }
                 readerView=$"new global::Seamless.Transactions.Collections.ReadOnlyTransactionCollection<{key},{table.RecordTypeName}>({open})";
             }
             builder.AppendLine($"{indent}// [読み取りの形] IReader からは読取専用の集合として見せる。書ける表そのものは集合にしない(FLinqの取引用の経路を保つ)。");
@@ -945,7 +1524,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             builder.AppendLine($"{indent}    public TypedTransaction {RootAccessName}=>this.root;");
             builder.AppendLine($"{indent}    {ReaderInterface("")} {ReaderInterface(schemaPrefix)}.{RootAccessName}=>this.root;");
             builder.AppendLine($"{indent}    ITransaction {TransactionInterface(schemaPrefix)}.{RootAccessName}=>this.root;");
-            AppendTransactionProperties(builder,indent+"    ",className,group.ToArray(),schemaPrefix,ref number,"this.root");
+            var items=group.ToArray();
+            if(items.Any(table=>IsLocalRelation(table,schemaPrefix))){
+                builder.AppendLine($"{indent}    public void AssignRelations<TSelection>(global::System.Func<{ReaderInterface(schemaPrefix)},TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
+                builder.AppendLine($"{indent}    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
+                builder.AppendLine($"{indent}    public void __ApplyPreparedRelations({RelationCallback(schemaPrefix)} prepare)=>this.owner.ApplyGeneratedRelationAssignments(this.scope,(_,batch)=>prepare(this,new {RelationPlanType(schemaPrefix)}(this.owner,batch,null)));");
+            }
+            AppendTransactionProperties(builder,indent+"    ",className,items,schemaPrefix,ref number,"this.root");
             builder.AppendLine($"{indent}}}");
         }
     }

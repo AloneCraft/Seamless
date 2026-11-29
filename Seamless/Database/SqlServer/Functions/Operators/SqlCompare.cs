@@ -20,6 +20,40 @@ public static class SqlCompare{
         }
         return collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '));
     }
+    /// <summary>取り込んだ CHECK の文字列を比較する。照合を再現できない文字は診断する。</summary>
+    public static int? CompareCheckText(string? left,string? right,SqlCollation collation,bool upperLeft,bool upperRight){
+        if(left is null||right is null){return null;}
+        // SQL Server と CLR の言語依存の Unicode 比較では、同一視する文字が異なる。
+        if((!collation.IsBinary||upperLeft||upperRight)&&(!IsPrintableAscii(left)||!IsPrintableAscii(right))){
+            throw new NotSupportedException($"{collation.Name} の文字列 CHECK は ASCII 表示文字以外の照合に未対応です。");
+        }
+        if(upperLeft){left=StringFunctions.Upper(left,collation);}
+        if(upperRight){right=StringFunctions.Upper(right,collation);}
+        return Compare(left,right,collation);
+    }
+    /// <summary>コードページに依存せず SQL の非 Unicode リテラルへ戻せる文字列。</summary>
+    public static string CheckAsciiLiteral(string value){
+        if(!IsPrintableAscii(value)){throw new NotSupportedException("文字列 CHECK の非 Unicode リテラルは ASCII 表示文字に限定されます。");}
+        return value;
+    }
+    internal static bool IsPrintableAscii(string value)=>value.All(static character=>character is >= ' ' and <= '~');
+    /// <summary>SQL の Unicode 値と sql_variant の等価比較。NULL は不明を返す。</summary>
+    public static bool? VariantUnicodeEquals(object? variant,string? text,string collation){
+        if(variant is null||text is null){return null;}
+        if(variant is Query.SqlVariantText stored){
+            if(stored.BaseType is "char" or "varchar" or "nchar" or "nvarchar"){
+                var storedCollation=stored.Collation??SqlCollation.Default.Name;
+                if(Query.SqlValues.IsSupportedCollation(storedCollation)&&Query.SqlValues.IsSupportedCollation(collation)){
+                    return string.Equals(storedCollation,collation,StringComparison.OrdinalIgnoreCase)
+                        &&Compare(stored.Value,text,SqlCollation.Get(collation))==0;
+                }
+            }
+        }else if(variant is bool or byte or short or int or long or decimal or SqlDecimal or float or double
+            or DateOnly or TimeOnly or TimeSpan or DateTime or DateTimeOffset or byte[] or Guid){
+            return false;
+        }
+        throw new Query.SqlQueryException("The sql_variant base type or collation is not supported for this comparison.",40515);
+    }
     /// <summary>バイト列の大小(NULL なら NULL)。末尾の 0x00 の違いは無視する(SQL Server と同じ)。</summary>
     public static int? Compare(byte[]? left,byte[]? right){
         if(left is null||right is null){

@@ -123,9 +123,9 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         if(transaction.Savepoints.Count>=1024){throw new InvalidOperationException("The Gateway savepoint limit was reached.");}
         var physical=Guid.NewGuid().ToString("N");var writers=transaction.Participants.Where(static pair=>pair.Value.Transaction is not null).Select(static pair=>pair.Key).ToArray();
         try{
-            transaction.Memory!.Resize(checked(transaction.Memory.Bytes+128+transaction.Participants.Count*8L));
+            transaction.Memory!.Resize(checked(transaction.Memory.Bytes+128+transaction.Participants.Count*8L+transaction.LegacyIdentityChanges.Count*256L));
             foreach(var id in writers){transaction.Participants[id].Transaction!.CreateSavepoint(physical);}
-            transaction.Savepoints.Add(new(name,physical,transaction.Participants.Keys.ToArray(),writers,new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal)));
+            transaction.Savepoints.Add(new(name,physical,transaction.Participants.Keys.ToArray(),writers,new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal),new Dictionary<ValueKey,ValueReservation>(transaction.LegacyIdentityChanges)));
         }catch{transaction.Doomed=true;throw;}
     }
     internal void RollbackToSavepoint(SessionContext session,string name){
@@ -140,7 +140,9 @@ public sealed partial class GatewayTransactionManager:IDisposable{
                 if(point.Writers.Contains(item.Key)){restored.Transaction!.RollbackToSavepoint(point.PhysicalName);}
                 else if(restored.Transaction is not null){restored.Transaction.Dispose();restored.Transaction=null;restored.SchemaLease?.Dispose();restored.SchemaLease=null;restored.WriteLease?.Dispose();restored.WriteLease=null;}
             }
-            transaction.Savepoints.RemoveRange(index+1,transaction.Savepoints.Count-index-1);this.RestoreNativeSavepoint(transaction,point);this.Resize(transaction);session.RefreshTransactionContext();this.generationRegistry?.ReleaseObsoletePlans();
+            transaction.Savepoints.RemoveRange(index+1,transaction.Savepoints.Count-index-1);this.RestoreNativeSavepoint(transaction,point);
+            transaction.LegacyIdentityChanges=new Dictionary<ValueKey,ValueReservation>(point.IdentityChanges!);
+            this.Resize(transaction);session.RefreshTransactionContext();this.generationRegistry?.ReleaseObsoletePlans();
         }catch{transaction.Doomed=true;throw;}
     }
     internal void ReleaseSavepoint(SessionContext session,string name){
@@ -148,7 +150,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}
         var point=transaction.Savepoints[index];try{foreach(var id in point.Writers){point.Versions[id].Transaction!.ReleaseSavepoint(point.PhysicalName);}transaction.Savepoints.RemoveAt(index);this.PruneNativeVersions(transaction);this.Resize(transaction);}catch{transaction.Doomed=true;throw;}
     }
-    private void Resize(LogicalTransaction transaction)=>transaction.Memory!.Resize(checked(256+(transaction.Participants.Count+transaction.RetiredParticipants.Count)*512L+transaction.NativeVersions.Count*512L+transaction.Savepoints.Sum(static point=>128+(point.Participants.Length+point.Writers.Length)*12L+point.NativeVersions.Count*64L)));
+    private void Resize(LogicalTransaction transaction,int? identityCount=null)=>transaction.Memory!.Resize(checked(256+(transaction.Participants.Count+transaction.RetiredParticipants.Count)*512L+transaction.NativeVersions.Count*512L+(identityCount??transaction.LegacyIdentityChanges.Count)*256L+transaction.Savepoints.Sum(static point=>128+(point.Participants.Length+point.Writers.Length)*12L+point.NativeVersions.Count*64L+(point.IdentityChanges?.Count??0)*256L)));
     internal void Commit(SessionContext session){
         if(this.versioned is not null){this.CommitVersioned(session);return;}
         var transaction=this.Own(session);if(transaction.IsRollbackOnly){throw new SqlQueryException("The transaction is rollback-only.",3930);}if(session.CommitNestedTransaction()){return;}
@@ -159,12 +161,17 @@ public sealed partial class GatewayTransactionManager:IDisposable{
             var prepared=transaction.Participants.Values.Where(static participant=>participant.Candidate is null&&participant.Transaction is not null).OrderBy(static participant=>participant.Adapter.Database.Options.GatewayProfile!.DatabaseId).Select(participant=>(Participant:participant,Rows:participant.Transaction!.PrepareGatewayCommit(owner))).ToArray();
             IEnumerable<WalEntry> Entries(){foreach(var item in prepared){foreach(var entry in item.Rows){yield return entry;}}}
             this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);
-            using var changes=new CommonCommitChanges(Entries,lsn=>{
-                durable=true;this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
-                foreach(var item in prepared){item.Participant.Transaction!.ApplyGatewayCommit(owner,lsn);this.failureInjection?.Invoke(GatewayCommitPhase.DatabaseApplied,item.Participant.Adapter.Database.Options.GatewayProfile!.DatabaseId);}
-                lock(this.gate){this.PublishGenerations(transaction,lsn,retired);this.PublishNativeVersions(transaction);}this.failureInjection?.Invoke(GatewayCommitPhase.AllDatabasesApplied,0);
+            this.CommitLegacyIdentityChanges(transaction,applyIdentity=>{
+                using var changes=new CommonCommitChanges(Entries,lsn=>{
+                    durable=true;this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
+                    foreach(var item in prepared){item.Participant.Transaction!.ApplyGatewayCommit(owner,lsn);this.failureInjection?.Invoke(GatewayCommitPhase.DatabaseApplied,item.Participant.Adapter.Database.Options.GatewayProfile!.DatabaseId);}
+                    lock(this.gate){this.PublishGenerations(transaction,lsn,retired);this.PublishNativeVersions(transaction);}
+                    applyIdentity();
+                    this.failureInjection?.Invoke(GatewayCommitPhase.AllDatabasesApplied,0);
+                });
+                this.commitCoordinator.CommitExternalAsync(transaction.Id,changes,metadata,session.CancellationToken).AsTask().GetAwaiter().GetResult();
             });
-            this.commitCoordinator.CommitExternalAsync(transaction.Id,changes,metadata,session.CancellationToken).AsTask().GetAwaiter().GetResult();this.Close(session,transaction,true);
+            this.Close(session,transaction,true);
         }catch(Exception error){
             var outcome=TransactionOutcomeKind.Aborted;if(durable){outcome=TransactionOutcomeKind.Committed;}else if(error is TransactionCommitException completion){outcome=completion.Outcome;}
             if(outcome==TransactionOutcomeKind.Aborted){this.journal.RecordAborted(transaction.Id);}
@@ -182,7 +189,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         transaction.Closed=true;
         if(transaction.Statement){session.EndStatementTransaction(transaction);}
         else{session.DetachTransaction();}
-        transaction.Participants.Clear();transaction.RetiredParticipants.Clear();transaction.Savepoints.Clear();transaction.Memory?.Dispose();transaction.Memory=null;lock(this.gate){this.active.Remove(transaction.Id);}
+        transaction.Participants.Clear();transaction.RetiredParticipants.Clear();transaction.Savepoints.Clear();transaction.LegacyIdentityChanges.Clear();transaction.Memory?.Dispose();transaction.Memory=null;lock(this.gate){this.active.Remove(transaction.Id);}
         if(errors.Count>0){throw new AggregateException("Gateway transaction cleanup failed.",errors);}
     }
     private static void CloseParticipant(GatewayParticipant participant,bool commit){

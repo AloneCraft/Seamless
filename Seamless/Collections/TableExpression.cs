@@ -7,6 +7,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Seamless.Execution;
+using Seamless.Transactions.Collections;
+using Persisted=Seamless.Collections.Persisted;
 namespace Seamless.Database;
 
 /// <summary>表の式の木。列挙は集合として行う(同じ行は1回だけ返す)。順序は意味を持たない。</summary>
@@ -103,7 +106,8 @@ internal static class TableAssignment{
                 RemoveRejected(target,tests);return;
             }
         }
-        Replace(target,value.AsExpression().Evaluate());
+        var expression=value.AsExpression();
+        Replace(target,target is TransactionCollection<TKey,TRecord>&&expression is TableExpression<TKey,TRecord>.Rows rows?rows.Values:expression.Evaluate());
     }
 
     // T = T.Union(R1).Union(R2)…: 右の行のキーを表で引き、無い行だけを足す。表の全件は読まない。
@@ -155,6 +159,11 @@ internal static class TableAssignment{
 
     // 一般の置き換え: 新しい中身をキーで集め、古い中身と突き合わせて、消す・上書きする・足す行だけを書く。
     internal static void Replace<TKey,TRecord>(Table<TKey,TRecord> target,IEnumerable<TRecord> rows) where TKey:notnull{
+        if(target is TransactionCollection<TKey,TRecord> transaction){
+            using var prepared=PrepareReplacement(transaction,rows);
+            prepared.Apply();
+            return;
+        }
         var comparer=EqualityComparer<TRecord>.Default;
         var next=new Dictionary<TKey,TRecord>();
         foreach(var row in rows){
@@ -173,10 +182,88 @@ internal static class TableAssignment{
             if(!comparer.Equals(row,replacement)){updates.Add(new(key,replacement));}
         }
         foreach(var key in removals){_=target.Remove(key);}
-        foreach(var pair in updates){target[pair.Key]=pair.Value;}
+        foreach(var pair in updates){target.SetStorageRow(pair.Key,pair.Value);}
         foreach(var row in next.Values){
             if(!target.Add(row)){throw Changed();}
         }
+    }
+
+    internal static PreparedReplacement<TKey,TRecord> PrepareReplacement<TKey,TRecord>(TransactionCollection<TKey,TRecord> target,IEnumerable<TRecord> rows) where TKey:notnull=>
+        PrepareReplacement(target,rows,target.CreateQueryScope());
+
+    internal static PreparedReplacement<TKey,TRecord> PrepareReplacement<TKey,TRecord>(Table<TKey,TRecord> target,IEnumerable<TRecord> rows,ExecutionScope scope) where TKey:notnull{
+
+        try{
+            ArgumentNullException.ThrowIfNull(rows);
+            var prepared=new PreparedReplacement<TKey,TRecord>(target,scope);
+            using var next=new global::Seamless.Linq.ScopedLookup<TKey,TRecord>(scope,scope.Codecs.GetEqualityComparer<TKey>(),allowSpill:scope.Budget.TemporaryStorageLimitBytes!=0);
+            var comparer=EqualityComparer<TRecord>.Default;
+            var rowCodec=scope.Codecs.Get<TRecord>();
+            foreach(var row in rows){
+                var key=target.KeyOf(row);
+                if(next.FindGroup(key,out _) is{} group){
+                    if(!comparer.Equals(global::System.Linq.Enumerable.First(group),row)){throw Violation(key);}
+                    continue;
+                }
+                if(RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()){
+                    using var encoded=scope.Encode(row);
+                    var owned=rowCodec.Decode(encoded.Memory.Span);
+                    next.Add(target.KeyOf(owned),owned);
+                }else{next.Add(key,row);}
+            }
+            foreach(var old in target){
+                var key=target.KeyOf(old);
+                if(next.FindGroup(key,out _) is not{} group){
+                    prepared.Removals.Append(key);
+                    continue;
+                }
+                var replacement=global::System.Linq.Enumerable.First(group);
+                if(!comparer.Equals(old,replacement)){prepared.Updates.Append(new(key,replacement));}
+            }
+            foreach(var group in next.Groups()){
+                if(!target.ContainsKey(group.Key)){prepared.Inserts.Append(global::System.Linq.Enumerable.First(group));}
+            }
+            prepared.Seal();
+            return prepared;
+        }catch{
+            scope.Dispose();
+            throw;
+        }
+    }
+
+    internal sealed class PreparedReplacement<TKey,TRecord>:IDisposable where TKey:notnull{
+        private readonly Table<TKey,TRecord> target;
+        private readonly ExecutionScope scope;
+        internal Persisted.ScopedBufferedSequence<TKey> Removals{get;}
+        internal Persisted.ScopedBufferedSequence<KeyValuePair<TKey,TRecord>> Updates{get;}
+        internal Persisted.ScopedBufferedSequence<TRecord> Inserts{get;}
+
+        internal PreparedReplacement(Table<TKey,TRecord> target,ExecutionScope scope){
+            this.target=target;
+            this.scope=scope;
+            this.Removals=new(scope);
+            scope.Own(this.Removals);
+            this.Updates=new(scope);
+            scope.Own(this.Updates);
+            this.Inserts=new(scope);
+            scope.Own(this.Inserts);
+        }
+
+        internal void Seal(){
+            this.Removals.Seal();
+            this.Updates.Seal();
+            this.Inserts.Seal();
+        }
+
+        internal void Apply()=>this.Apply(this.target.Remove,this.target.SetStorageRow,this.target.Add);
+
+        internal void Apply(Func<TKey,bool> remove,Action<TKey,TRecord> update,Func<TRecord,bool> insert){
+            foreach(var key in this.Removals){_=remove(key);}
+            foreach(var pair in this.Updates){update(pair.Key,pair.Value);}
+            foreach(var row in this.Inserts){if(!insert(row)){throw Changed();}}
+        }
+
+        public void Dispose()=>this.scope.Dispose();
     }
 
     private static InvalidOperationException Changed()=>new("The table changed while the relational assignment was being applied.");

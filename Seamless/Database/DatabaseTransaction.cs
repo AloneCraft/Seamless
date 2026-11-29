@@ -229,6 +229,7 @@ internal sealed class UnkeyedTableTransactionOverlay<TRecord>(
     }
 
     public bool Add(TRecord item) {
+        table.CheckNativeInlineKey(item);
         if(this.Contains(item)){return false;}
         this.changes.Set(item,new(false,item));
         return true;
@@ -353,24 +354,32 @@ internal sealed class TableTransactionOverlay<TKey,TRecord>(
         }
     }
 
-    public bool Add(TKey key,TRecord record) {
+    public bool Add(TKey key,TRecord record)=>this.Add(key,record,notifyGateway:true);
+    internal bool Add(TKey key,TRecord record,bool notifyGateway) {
         if(this.TryGetValue(key,out _)) {
             return false;
         }
         this.changes.Set(this.OwnKey(key),new(false,this.OwnRecord(record)));
-        table.GatewayChanged?.Invoke(null,record);
+        if(notifyGateway){table.GatewayChanged?.Invoke(null,record);}
         return true;
     }
 
-    public void Set(TKey key,TRecord record){if(!table.KeysEqual(key,table.RecordKey(record))){throw new ArgumentException("Record key does not match its index key.",nameof(record));}var existed=this.TryGetValue(key,out var previous);this.changes.Set(this.OwnKey(key),new(false,this.OwnRecord(record)));table.GatewayChanged?.Invoke(existed?previous:null,record);}
+    public void Set(TKey key,TRecord record)=>this.Set(key,record,notifyGateway:true);
+    internal void Set(TKey key,TRecord record,bool notifyGateway){
+        if(!table.KeysEqual(key,table.RecordKey(record))){throw new ArgumentException("Record key does not match its index key.",nameof(record));}
+        TRecord? previous=notifyGateway&&table.GatewayChanged is not null&&this.TryGetValue(key,out var old)?old:null;
+        this.changes.Set(this.OwnKey(key),new(false,this.OwnRecord(record)));
+        if(notifyGateway){table.GatewayChanged?.Invoke(previous,record);}
+    }
     public bool Replace(TKey previousKey,TKey key,TRecord record){if(!this.TryGetValue(previousKey,out var previous)){return false;}if(table.KeysEqual(previousKey,key)){this.Set(key,record);return true;}if(this.TryGetValue(key,out _)){return false;}this.changes.Set(this.OwnKey(previousKey),new(true,default));this.changes.Set(this.OwnKey(key),new(false,this.OwnRecord(record)));table.GatewayChanged?.Invoke(previous,record);return true;}
 
-    public bool Remove(TKey key) {
+    public bool Remove(TKey key)=>this.Remove(key,notifyGateway:true);
+    internal bool Remove(TKey key,bool notifyGateway) {
         if(!this.TryGetValue(key,out var previous)) {
             return false;
         }
         this.changes.Set(this.OwnKey(key),new(true,default));
-        table.GatewayChanged?.Invoke(previous,null);
+        if(notifyGateway){table.GatewayChanged?.Invoke(previous,null);}
         return true;
     }
 

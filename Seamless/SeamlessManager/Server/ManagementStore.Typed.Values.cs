@@ -20,7 +20,7 @@ public sealed partial class ManagementStore{
         for(var part=0;part<count;part++){
             cancellation.ThrowIfCancellationRequested();var key=TextKey(kind,subject,ordinal,part);
             if(this.TypedDatabase.ManagedTextParts.TryGetValue(key,out var existing)&&(existing.OwnerKind!=kind||existing.Subject!=subject||existing.Ordinal!=ordinal||existing.Part!=part)){throw new InvalidDataException("管理文字列のキーが衝突しています。");}
-            this.TypedDatabase.ManagedTextParts[key]=new(key.Id,kind,subject,ordinal,part,value.AsSpan(part*TypedTextCharacters,Math.Min(TypedTextCharacters,value.Length-part*TypedTextCharacters)).ToArray());
+            this.TypedDatabase.ManagedTextParts.SetStorageRow(key,new(key.Id,kind,subject,ordinal,part,value.AsSpan(part*TypedTextCharacters,Math.Min(TypedTextCharacters,value.Length-part*TypedTextCharacters)).ToArray()));
         }
         return new(null,value.Length,count,TextHash(value));
     }
@@ -67,10 +67,10 @@ public sealed partial class ManagementStore{
         for(var index=0;index<(account.Grants?.Length??0);index++){
             cancellation.ThrowIfCancellationRequested();var value=account.Grants![index];var grantKey=GrantKey(subject,index);
             if(this.TypedDatabase.UserGrants.TryGetValue(grantKey,out var existing)&&(existing.Subject!=subject||existing.Ordinal!=index)){throw new InvalidDataException("利用者の権限キーが衝突しています。");}
-            if(value is null){this.TypedDatabase.UserGrants[grantKey]=new(grantKey.Id,subject,index,new(null,-1,0,""),0,true);}
-            else{this.TypedDatabase.UserGrants[grantKey]=new(grantKey.Id,subject,index,this.WriteText("grant",subject,index,value.Database,cancellation),value.Permissions,false);}
+            if(value is null){this.TypedDatabase.UserGrants.SetStorageRow(grantKey,new(grantKey.Id,subject,index,new(null,-1,0,""),0,true));}
+            else{this.TypedDatabase.UserGrants.SetStorageRow(grantKey,new(grantKey.Id,subject,index,this.WriteText("grant",subject,index,value.Database,cancellation),value.Permissions,false));}
         }
-        this.TypedDatabase.Users[key]=new(key.Id,subject,account.Name,password,account.Grants?.Length,account.Disabled);
+        this.TypedDatabase.Users.SetStorageRow(key,new(key.Id,subject,account.Name,password,account.Grants?.Length,account.Disabled));
     }
     private static void ValidateUserSize(UserAccount account){
         var maximum=128L+6L*(account.Name.Length+(account.PasswordHash?.Length??0));

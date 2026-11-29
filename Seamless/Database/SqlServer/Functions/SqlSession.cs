@@ -4,6 +4,7 @@ namespace Seamless.Database.SqlServer.Functions;
 /// 既定値は SQL Server を us_english・DATEFIRST 7・DATEFORMAT mdy で使ったときと同じ。
 /// </summary>
 public sealed class SqlSession{
+    private static readonly AsyncLocal<DateTime?> statementTime=new();
     /// <summary>週の始まりの曜日(1=月曜 … 7=日曜)。SET DATEFIRST。</summary>
     public byte DateFirst{get;init;}=7;
     /// <summary>SET LANGUAGE の名前。月名・曜日名に使う。</summary>
@@ -24,4 +25,20 @@ public sealed class SqlSession{
     public IReadOnlyDictionary<string,object?> SessionContext{get;init;}=new Dictionary<string,object?>(StringComparer.Ordinal);
     /// <summary>既定の設定。</summary>
     public static SqlSession Default{get;}=new();
+
+    /// <summary>SQL 文に固定した時刻を取得する。C# から直接呼ぶ場合は呼び出し時刻を取得する。</summary>
+    public static SqlSession ForCurrentStatement()=>ForTimestamp(statementTime.Value??DateTime.Now);
+
+    internal static SqlSession ForTimestamp(DateTime time)=>
+        new(){StatementTime=time,StatementUtcTime=DateTime.SpecifyKind(time.ToUniversalTime(),DateTimeKind.Unspecified)};
+
+    internal static IDisposable EnterStatement(DateTime time){
+        var previous=statementTime.Value;
+        statementTime.Value=time;
+        return new StatementClock(previous);
+    }
+
+    private sealed class StatementClock(DateTime? previous):IDisposable{
+        public void Dispose()=>statementTime.Value=previous;
+    }
 }

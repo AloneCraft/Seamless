@@ -24,18 +24,18 @@ public sealed partial class 商店DB(DatabaseContainerOptions オプション):D
     }
 
     // ---- 表 ----
-    public partial Table<Keys.商品,Tables.商品> 商品{get;set;}
-    public partial Table<Keys.顧客,Tables.顧客> 顧客{get;set;}
+    public partial Table<Keys.商品,Tables.商品> 商品{get;}
+    public partial Table<Keys.顧客,Tables.顧客> 顧客{get;}
 
     // ---- リレーションシップ(外部キー) ----
     // 子の表のプロパティに [ForeignKey(制約名,親の表,子の列,親の主キーの列)] を付ける。
     // 取引の Commit 時に最終状態で検査し、親の行が無ければ ForeignKeyViolationException で全部取り消す。
     // そのため、同じ取引の中なら明細を先に書いて注文を後に書いてもよい。
     [ForeignKey("注文の顧客","顧客",new[]{"顧客ID"},new[]{"顧客ID"})]
-    public partial Table<Keys.注文,Tables.注文> 注文{get;set;}
+    public partial Table<Keys.注文,Tables.注文> 注文{get;}
     [ForeignKey("明細の注文","注文",new[]{"注文ID"},new[]{"注文ID"})]
     [ForeignKey("明細の商品","商品",new[]{"商品ID"},new[]{"商品ID"})]
-    public partial Table<Keys.注文明細,Tables.注文明細> 注文明細{get;set;}
+    public partial Table<Keys.注文明細,Tables.注文明細> 注文明細{get;}
 
     // ---- ビュー・関数: 商店DBの問い合わせ(IReader への拡張メンバー)に書く ----
 
@@ -83,10 +83,10 @@ public sealed partial class 商店DB(DatabaseContainerOptions オプション):D
             }
             取引.商品[new(商品.商品ID)]=new Tables.商品(商品.Key,商品.名前,商品.単価,商品.在庫数-行.数量);
             long 小計=(long)商品.単価*行.数量;
-            取引.注文明細.Add(new Tables.注文明細(new(注文ID,番号+1),商品.商品ID,行.数量,小計));
+            取引.注文明細.Insert(new Tables.注文明細(new(注文ID,番号+1),商品.商品ID,行.数量,小計));
             合計+=小計;
         }
-        取引.注文.Add(new Tables.注文(new(注文ID),顧客ID,注文日時,合計));
+        取引.注文.Insert(new Tables.注文(new(注文ID),顧客ID,注文日時,合計));
         return 注文結果.成功(注文ID,合計);
     }
 
@@ -106,10 +106,10 @@ public sealed partial class 商店DB(DatabaseContainerOptions オプション):D
         }
         using var 取引=this.BeginTransaction();
         foreach(var 商品 in 初期データ.商品一覧){
-            取引.商品.Add(商品);
+            取引.商品.Insert(商品);
         }
         foreach(var 顧客 in 初期データ.顧客一覧){
-            取引.顧客.Add(顧客);
+            取引.顧客.Insert(顧客);
         }
         取引.Commit();
         return true;

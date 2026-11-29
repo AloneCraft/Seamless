@@ -119,6 +119,8 @@ internal static class SqlValues{
         var enumerator=StringInfo.GetTextElementEnumerator(text);
         while(enumerator.MoveNext()){yield return (string)enumerator.Current;}
     }
+    internal static bool IsSupportedCollation(string name)=>name.ToUpperInvariant() is
+        "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8";
     private static string SupportedCollation(string collation){var name=collation.ToUpperInvariant();if(name is "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8"){return name;}throw new SqlQueryException("Unsupported collation: "+collation,40515);}
     private static global::System.Text.Encoding?StringEncoding(SqlType type){
         if(type.Name is not("varchar" or "char" or "text")||type.Collation is null){return null;}

@@ -25,6 +25,8 @@ public sealed record CatalogObjectDetails(CatalogObject Object,CatalogField[] Co
     public CatalogViewSource? ViewSource{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CatalogTableConstraint[]? Constraints{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UsesRelation{get;init;}
 }
 public sealed record CatalogViewSource(string? OriginalCSharp,string? OptimizedCSharp,string? ImportedSql);
 public sealed record CatalogTableConstraint(string Name,string Kind,bool IsDisabled);

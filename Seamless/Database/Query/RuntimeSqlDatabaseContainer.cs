@@ -12,7 +12,7 @@ namespace Seamless.Database.Query;
 
 /// <summary>新規 SharedV2 領域へ動的 SQL 用の固定 backing を事前登録する。</summary>
 public abstract class RuntimeSqlDatabaseContainer:DatabaseContainer{
-    private readonly Table<RuntimeCatalogKey,RuntimeCatalogRecord> catalog;
+    private readonly StoredTable<RuntimeCatalogKey,RuntimeCatalogRecord> catalog;
     private readonly Table<RuntimeRowKey,RuntimeRowRecord> rows;
     protected RuntimeSqlDatabaseContainer(DatabaseContainerOptions options,string schemaIdentity):base(ValidateProfile(options,schemaIdentity)){
         try{

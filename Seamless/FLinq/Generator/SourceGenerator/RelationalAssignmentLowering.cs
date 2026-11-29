@@ -1,38 +1,34 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.CSharp;
-using Microsoft.CodeAnalysis.Operations;
 
 namespace Seamless.FLinq.Generator;
 
-/// <summary>
-/// 関係代入(表のプロパティへの代入 <c>T = …</c>)を、形の分かった差分の処理の呼び出しへ書き換える
-/// (Document/refactoring-designs/20261117-関係代入.md)。
-/// <list type="bullet">
-/// <item><description><c>T = T.Union(R1)…</c> → <c>T.AssignUnion(R1,…)</c>(表に無い行だけを足す。表の全件は読まない)。</description></item>
-/// <item><description><c>T = T.Except(R1)…</c> → <c>T.AssignExcept(R1,…)</c>(全列が等しい行だけを消す。表の全件は読まない)。</description></item>
-/// <item><description><c>T = T.Where(p)</c> → <c>T.AssignWhere(p)</c>。</description></item>
-/// <item><description><c>T = new(q)</c>・<c>T = [..q]</c> → <c>T.AssignRows(q)</c>(差分だけを書く置き換え)。</description></item>
-/// </list>
-/// 代入先は集合なので、右の行の集まりの末尾の並べ替え(OrderBy・ThenBy など)・Distinct・AsEnumerable は結果に影響しない。取り除く。
-/// これ以外の形は書き換えず、表の set が実行時に式を読んで同じ差分を求める。
-/// </summary>
+/// <summary>Relation への代入で、右辺の集合に影響しない並べ替えや重複除去を省く。</summary>
 internal static class RelationalAssignmentLowering{
     private const string SystemEnumerableTypeName="System.Linq.Enumerable";
+    internal static readonly DiagnosticDescriptor InvalidBatch=new("FLINQ008","関係一括代入を展開できません",
+        "{0}","Seamless.FLinq",DiagnosticSeverity.Error,true);
 
-    /// <summary>メソッドの本体に関係代入があるか(FLinq の対象を探す段で使う)。</summary>
-    internal static bool ContainsAssignment(SyntaxNode body,SemanticModel model)=>
-        body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment=>IsTableAssignment(assignment,model)&&
-            (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)||assignment.Parent is ExpressionStatementSyntax&&LowerCompound(assignment,model) is not null));
+    /// <summary>メソッドの本体に展開が必要な関係代入があるか。</summary>
+    internal static bool ContainsLowerableAssignment(SyntaxNode body,SemanticModel model)=>
+        body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Any(assignment=>
+            assignment.Parent is ExpressionStatementSyntax&&IsRelationAssignment(assignment,model)&&LowerRelation(assignment,model) is not null)||
+        ContainsBatch(body,model);
+
+    internal static bool ContainsBatch(SyntaxNode body,SemanticModel model)=>
+        body.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(invocation=>IsAssignRelations(invocation,model));
 
     internal static bool TryLower(MethodDeclarationSyntax method,SemanticModel model,out MethodDeclarationSyntax lowered,out SemanticModel loweredModel,out int count){
         lowered=method;loweredModel=model;count=0;
         var targets=method.DescendantNodes().OfType<AssignmentExpressionSyntax>()
-            .Where(assignment=>assignment.Parent is ExpressionStatementSyntax&&IsTableAssignment(assignment,model)).ToArray();
-        if(targets.Length==0){return false;}
+            .Where(assignment=>assignment.Parent is ExpressionStatementSyntax&&IsRelationAssignment(assignment,model)).ToArray();
         var replacements=new Dictionary<SyntaxNode,SyntaxNode>();
         foreach(var assignment in targets){
-            if(Lower(assignment,model) is{} call){replacements[assignment]=call.WithTriviaFrom(assignment);}
+            if(LowerRelation(assignment,model) is{} loweredAssignment){replacements[assignment]=loweredAssignment.WithTriviaFrom(assignment);}
+        }
+        foreach(var invocation in method.DescendantNodes().OfType<InvocationExpressionSyntax>()){
+            if(LowerBatch(invocation,model) is{} batch){replacements[invocation]=batch.WithTriviaFrom(invocation);}
         }
         if(replacements.Count==0){return false;}
         var rewritten=method.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]);
@@ -43,123 +39,124 @@ internal static class RelationalAssignmentLowering{
         var compilation=model.Compilation.ReplaceSyntaxTree(method.SyntaxTree,newTree);
         var newModel=compilation.GetSemanticModel(newTree);
         if(newTree.GetRoot().GetAnnotatedNodes(annotation).OfType<MethodDeclarationSyntax>().SingleOrDefault() is not{} annotated){return false;}
-        // 書き換えた結果が型の誤りになるなら書き換えない(表の set が実行時に同じ差分を求める)。
+        // 書き換えた結果が型の誤りになるなら書き換えない(Relation の setter が実行時に同じ差分を求める)。
         if(newModel.GetDiagnostics(annotated.Span).Any(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error)){return false;}
         lowered=annotated;loweredModel=newModel;count=replacements.Count;
         return true;
     }
 
     // 左辺が書き込み可能な表のプロパティ。
-    private static bool IsTableAssignment(AssignmentExpressionSyntax assignment,SemanticModel model)=>
+    private static bool IsRelationAssignment(AssignmentExpressionSyntax assignment,SemanticModel model)=>
         assignment.Kind() is SyntaxKind.SimpleAssignmentExpression or SyntaxKind.AddAssignmentExpression or SyntaxKind.SubtractAssignmentExpression or SyntaxKind.AndAssignmentExpression
         &&model.GetSymbolInfo(assignment.Left).Symbol is IPropertySymbol{SetMethod:not null} property
-        &&IsTableType(property.Type);
+        &&IsRelationType(property.Type);
 
-    private static bool IsTableType(ITypeSymbol? type)=>type is INamedTypeSymbol named
+    private static bool IsRelationType(ITypeSymbol? type)=>type is INamedTypeSymbol named
         &&named.OriginalDefinition.ContainingNamespace.ToDisplayString()=="Seamless.Database"
-        &&named.OriginalDefinition.MetadataName is "Table`2" or "Table`1";
+        &&named.OriginalDefinition.MetadataName is "Relation`2" or "Relation`1";
 
-    private static bool IsTableCall(InvocationExpressionSyntax invocation,SemanticModel model,out string name){
-        name=string.Empty;
-        if(model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol{IsStatic:false,ReducedFrom:null} method
-            ||invocation.Expression is not MemberAccessExpressionSyntax
-            ||method.Name is not("Where" or "Union" or "Except" or "Intersect")
-            ||!IsTableType(method.ContainingType)){return false;}
-        name=method.Name;
-        return true;
-    }
+    internal static bool IsAssignRelations(InvocationExpressionSyntax invocation,SemanticModel model)=>
+        BatchOwner(invocation,model) is not null;
 
-    private static InvocationExpressionSyntax? Lower(AssignmentExpressionSyntax assignment,SemanticModel model){
-        if(!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)){return LowerCompound(assignment,model);}
-        var target=assignment.Left;
-        var value=Unparenthesize(assignment.Right);
-        // 置き換え: new(q)・new Table<…>(q)・[..q]
-        if(value is BaseObjectCreationExpressionSyntax{ArgumentList.Arguments.Count:1} creation&&creation.Initializer is null
-            &&IsTableType(model.GetTypeInfo(value).Type)){
-            return Call(target,"AssignRows",[StripOrderAndDuplicates(creation.ArgumentList!.Arguments[0].Expression,model)]);
-        }
-        if(value is CollectionExpressionSyntax{Elements.Count:1} collection&&collection.Elements[0] is SpreadElementSyntax spread){
-            return Call(target,"AssignRows",[StripOrderAndDuplicates(spread.Expression,model)]);
-        }
-        // 左辺と同じ表を根に持つ演算の連鎖。
-        var operations=new List<(string Name,ExpressionSyntax Argument)>();
-        var current=value;
-        while(current is InvocationExpressionSyntax invocation&&IsTableCall(invocation,model,out var name)&&invocation.ArgumentList.Arguments.Count==1){
-            operations.Add((name,invocation.ArgumentList.Arguments[0].Expression));
-            current=Unparenthesize(((MemberAccessExpressionSyntax)invocation.Expression).Expression);
-        }
-        if(operations.Count==0||!SameTable(target,current,model)){return null;}
-        operations.Reverse();
-        if(operations.TrueForAll(static operation=>operation.Name=="Union")){
-            return Call(target,"AssignUnion",[..operations.Select(operation=>StripOrderAndDuplicates(operation.Argument,model))]);
-        }
-        if(operations.TrueForAll(static operation=>operation.Name=="Except")){
-            return Call(target,"AssignExcept",[..operations.Select(operation=>StripOrderAndDuplicates(operation.Argument,model))]);
-        }
-        if(operations.Count==1&&operations[0].Name=="Where"){
-            return Call(target,"AssignWhere",[operations[0].Argument]);
-        }
-        // それ以外の組み合わせは、表の set が実行時に同じ規則で差分を求める。
-        return null;
-    }
+    internal static bool IsAssignRelations(IMethodSymbol? method)=>BatchOwner(method) is not null;
 
-    private static InvocationExpressionSyntax? LowerCompound(AssignmentExpressionSyntax assignment,SemanticModel model){
-        if(model.GetOperation(assignment) is not ICompoundAssignmentOperation{
-                Target:IPropertyReferenceOperation{Property:var property},OperatorMethod:{ } operation}||
-            !IsTableType(operation.ContainingType)||operation.Parameters.Length!=2||
-            !UsesStandardSetter(property,model.Compilation)){return null;}
-
-        // 受け手と右辺はそれぞれ一度だけ評価する。集合式の型付けと null の検査も演算子と同じ順で行う。
-        var rowsType=SyntaxFactory.ParseTypeName(operation.Parameters[1].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-        var right=SyntaxFactory.CastExpression(rowsType,SyntaxFactory.ParenthesizedExpression(assignment.Right.WithoutTrivia()));
-        var missingRows=SyntaxFactory.ThrowExpression(SyntaxFactory.ParseExpression("new global::System.ArgumentNullException(\"rows\")"))
-            .WithThrowKeyword(SyntaxFactory.Token(SyntaxKind.ThrowKeyword).WithTrailingTrivia(SyntaxFactory.Space));
-        var checkedRows=SyntaxFactory.BinaryExpression(SyntaxKind.CoalesceExpression,right,missingRows);
-        var method=assignment.Kind() switch{
-            SyntaxKind.AddAssignmentExpression=>"AssignUnion",
-            SyntaxKind.SubtractAssignmentExpression=>"AssignExcept",
-            _=>"AssignIntersect"
+    private static INamedTypeSymbol? BatchOwner(InvocationExpressionSyntax invocation,SemanticModel model){
+        var name=invocation.Expression switch{
+            MemberAccessExpressionSyntax access=>access.Name,
+            MemberBindingExpressionSyntax binding=>binding.Name,
+            SimpleNameSyntax simple=>simple,
+            _=>null
         };
-        return Call(assignment.Left,method,[checkedRows]);
+        if(name?.Identifier.ValueText!="AssignRelations"){return null;}
+        return BatchOwner(model.GetSymbolInfo(invocation).Symbol as IMethodSymbol);
     }
 
-    private static bool UsesStandardSetter(IPropertySymbol property,Compilation compilation){
-        if(property.IsStatic||property.IsVirtual||property.IsOverride||property.IsAbstract){return false;}
-        if(IsStandardStoredTable(property,compilation)){return true;}
-        // 型付き取引のルート表は、生成された get/set の両方が同じDBの表を開く。
-        if(property.ContainingType.Name!="TypedTransaction"||
-            !property.DeclaringSyntaxReferences.Any(reference=>reference.SyntaxTree.FilePath.EndsWith(".Container.g.cs",StringComparison.Ordinal))||
-            property.ContainingType.ContainingType is not{} database){return false;}
-        return database.GetMembers(property.Name).OfType<IPropertySymbol>().Any(table=>IsStandardStoredTable(table,compilation));
+    private static INamedTypeSymbol? BatchOwner(IMethodSymbol? method){
+        if(method is not {Name:"AssignRelations",Parameters.Length:1}||
+            method.Parameters[0].Type is not INamedTypeSymbol{TypeArguments.Length:2} selector||
+            selector.TypeArguments[0] is not INamedTypeSymbol{ContainingType:not null,TypeKind:TypeKind.Interface} reader||
+            !reader.Name.EndsWith("Reader",StringComparison.Ordinal)||
+            !method.ContainingType.GetMembers("__ApplyPreparedRelations").OfType<IMethodSymbol>().Any()){return null;}
+        return method.ContainingType;
     }
 
-    private static bool IsStandardStoredTable(IPropertySymbol property,Compilation compilation){
-        if(property.IsVirtual||property.IsOverride||property.IsAbstract){return false;}
-        var implementation=property.PartialImplementationPart??property;
-        foreach(var reference in implementation.DeclaringSyntaxReferences){
-            if(reference.GetSyntax() is not PropertyDeclarationSyntax{AccessorList:{ } accessors}){continue;}
-            var getter=accessors.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody?.Expression;
-            var setter=accessors.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.SetAccessorDeclaration))?.ExpressionBody?.Expression;
-            if(getter is not InvocationExpressionSyntax{
-                Expression:MemberAccessExpressionSyntax{Expression:ThisExpressionSyntax,Name:GenericNameSyntax{Identifier.ValueText:"Table"}}} call||
-                call.ArgumentList.Arguments.Count>1||
-                call.ArgumentList.Arguments.Count==1&&call.ArgumentList.Arguments[0].Expression is not SimpleLambdaExpressionSyntax||
-                setter is not InvocationExpressionSyntax{
-                    Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Assign",Expression:MemberAccessExpressionSyntax{Expression:ThisExpressionSyntax} table},
-                    ArgumentList.Arguments.Count:1} assign||
-                table.Name.Identifier.ValueText!=property.Name||
-                assign.ArgumentList.Arguments[0].Expression is not IdentifierNameSyntax{Identifier.ValueText:"value"}){continue;}
-            var model=compilation.GetSemanticModel(reference.SyntaxTree);
-            if(model.GetSymbolInfo(call).Symbol is IMethodSymbol method&&method.ContainingNamespace.ToDisplayString()=="Seamless.Database"&&
-                method.ContainingType.Name is "DatabaseContainer" or "DatabaseSchema"){return true;}
+    internal static bool HasConditionalReceiver(InvocationExpressionSyntax invocation){
+        var expression=invocation.Expression;
+        while(true){
+            switch(expression){
+                case MemberBindingExpressionSyntax or ElementBindingExpressionSyntax:
+                    return true;
+                case MemberAccessExpressionSyntax access:
+                    expression=access.Expression;
+                    break;
+                case ElementAccessExpressionSyntax element:
+                    expression=element.Expression;
+                    break;
+                case InvocationExpressionSyntax receiverCall:
+                    expression=receiverCall.Expression;
+                    break;
+                default:
+                    return false;
+            }
         }
-        return false;
     }
 
-    // 左辺と同じ表か。同じ式で書いた同じプロパティを指すときだけ(取引の表は読むたびに包みが変わるが、同じ取引の同じ表)。
-    private static bool SameTable(ExpressionSyntax target,ExpressionSyntax candidate,SemanticModel model)=>
-        SyntaxFactory.AreEquivalent(Unparenthesize(target),candidate)
-        &&SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(target).Symbol,model.GetSymbolInfo(candidate).Symbol);
+    internal static ExpressionSyntax? LowerBatch(InvocationExpressionSyntax invocation,SemanticModel model){
+        if(BatchOwner(invocation,model) is not{} owner||invocation.ArgumentList.Arguments.Count!=1||
+            HasConditionalReceiver(invocation)||
+            invocation.ArgumentList.Arguments[0].Expression is not LambdaExpressionSyntax{AsyncKeyword.RawKind:0} lambda||
+            lambda.Body is not AnonymousObjectCreationExpressionSyntax{Initializers.Count:>0} selection){return null;}
+        var parameter=lambda switch{
+            SimpleLambdaExpressionSyntax single=>single.Parameter,
+            ParenthesizedLambdaExpressionSyntax{ParameterList.Parameters.Count:1} grouped=>grouped.ParameterList.Parameters[0],
+            _=>null
+        };
+        if(parameter is null){return null;}
+        var sourceNames=new HashSet<string>(invocation.FirstAncestorOrSelf<MethodDeclarationSyntax>()?.DescendantTokens()
+            .Where(static token=>token.IsKind(SyntaxKind.IdentifierToken)).Select(static token=>token.ValueText)??[],StringComparer.Ordinal);
+        var plan=Unique("__relationPlan");
+        var statements=new System.Text.StringBuilder();
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var item in selection.Initializers){
+            if(item.NameEquals is not{} named||!seen.Add(named.Name.Identifier.ValueText)||
+                owner.GetMembers(named.Name.Identifier.ValueText).OfType<IPropertySymbol>().SingleOrDefault() is not {SetMethod:not null,Type:INamedTypeSymbol type}||
+                !IsRelationType(type)||model.Compilation.GetTypeByMetadataName("System.Collections.Generic.IEnumerable`1") is not{} enumerable||
+                model.GetConstantValue(item.Expression) is{HasValue:true,Value:null}||
+                !model.ClassifyConversion(item.Expression,enumerable.Construct(type.TypeArguments.Last())).IsImplicit){return null;}
+            statements.Append(plan).Append(".Prepare_").Append(named.Name.Identifier.ValueText).Append('(')
+                .Append(StripOrderAndDuplicates(item.Expression,model)).Append(");");
+        }
+        var receiver=invocation.Expression is MemberAccessExpressionSyntax access?"("+access.Expression+")":"this";
+        return SyntaxFactory.ParseExpression($"{receiver}.__ApplyPreparedRelations(({parameter.Identifier.Text},{plan})=>{{{statements}}})");
+
+        string Unique(string name){while(!sourceNames.Add(name)){name+="_";}return name;}
+    }
+
+    // Relation の書き込み入口はプロパティの setter。右辺の並べ替えや重複除去だけを省き、代入の評価順序を維持する。
+    private static AssignmentExpressionSyntax? LowerRelation(AssignmentExpressionSyntax assignment,SemanticModel model){
+        var value=Unparenthesize(assignment.Right);
+        var arguments=new List<ExpressionSyntax>();
+        if(!assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)){
+            arguments.Add(value);
+        }else if(value is BaseObjectCreationExpressionSyntax{ArgumentList.Arguments.Count:1,Initializer:null} creation){
+            arguments.Add(creation.ArgumentList!.Arguments[0].Expression);
+        }else if(value is CollectionExpressionSyntax collection){
+            foreach(var spread in collection.Elements.OfType<SpreadElementSyntax>()){arguments.Add(spread.Expression);}
+        }else{
+            while(value is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access,ArgumentList.Arguments.Count:1} invocation&&
+                model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method&&IsRelationType(method.ContainingType)){
+                if(method.Name is "Union" or "Except" or "Intersect"){arguments.Add(invocation.ArgumentList.Arguments[0].Expression);}
+                value=Unparenthesize(access.Expression);
+            }
+        }
+        var replacements=new Dictionary<ExpressionSyntax,ExpressionSyntax>();
+        foreach(var argument in arguments){
+            var stripped=StripOrderAndDuplicates(argument,model);
+            if(stripped!=argument){replacements.Add(argument,stripped.WithTriviaFrom(argument));}
+        }
+        if(replacements.Count==0){return null;}
+        return assignment.WithRight(assignment.Right.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]));
+    }
 
     // 代入先は集合なので、行の集まりの末尾の並べ替え・重複除去・AsEnumerable は結果に影響しない。
     private static ExpressionSyntax StripOrderAndDuplicates(ExpressionSyntax expression,SemanticModel model){
@@ -174,18 +171,9 @@ internal static class RelationalAssignmentLowering{
         return current;
     }
 
-    private static InvocationExpressionSyntax Call(ExpressionSyntax target,string name,ExpressionSyntax[] arguments)=>
-        SyntaxFactory.InvocationExpression(
-            SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,Parenthesize(target.WithoutTrivia()),SyntaxFactory.IdentifierName(name)),
-            SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(arguments.Select(static argument=>SyntaxFactory.Argument(argument.WithoutTrivia())))));
-
     private static ExpressionSyntax Unparenthesize(ExpressionSyntax expression){
         while(expression is ParenthesizedExpressionSyntax parenthesized){expression=parenthesized.Expression;}
         return expression;
     }
 
-    private static ExpressionSyntax Parenthesize(ExpressionSyntax expression)=>
-        expression is IdentifierNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ParenthesizedExpressionSyntax or ThisExpressionSyntax
-            ? expression
-            : SyntaxFactory.ParenthesizedExpression(expression);
 }

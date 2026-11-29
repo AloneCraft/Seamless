@@ -238,7 +238,7 @@ public sealed class NativeRowEditingTests{
         Assert.Empty((await service.ReadRowsAsync(reader,new("Native","Rows"))).Rows);
         Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(async()=>await service.CommitRowsAsync(reader,
             new("Native",1,Guid.NewGuid(),[Insert("Rows",new{Id=1,Value=1})])))).Code);
-        Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(async()=>await service.ReadRowsAsync(admin,new("system","Entries")))).Code);
+        Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(async()=>await service.ReadRowsAsync(admin,new("system","Entries")))).Code);
         var legacyAdministrator=admin with{Grants=[new("*",(ManagementPermission)63)]};
         Assert.Empty((await service.ReadRowsAsync(legacyAdministrator,new("Native","Rows"))).Rows);
     }

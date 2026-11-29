@@ -110,12 +110,14 @@ internal static partial class TypedMigration{
     internal static CompiledMigration Compile(Type before,Type after,byte[] beforeBytes,byte[] afterBytes,MigrationDefinition? migration,CapturedSourceBuild? beforeBuild=null){
         var plan=Plan(before,after,migration);
         if(UseValueBridge(before,after,plan.Tables)){return CompileReader(before,after,beforeBytes,plan.Tables,beforeBuild);}
-        var code=new StringBuilder("extern alias previous;extern alias next;public static class Migration{public static void Copy(object source,object target,global::System.Threading.CancellationToken cancellation,global::System.Action<string,long> checkpoint,global::Seamless.Database.DatabaseContainer.UnpublishedSnapshotBuilder snapshot){var before=(previous::").Append(TypeName(before)).Append(")source;var after=(next::").Append(TypeName(after)).Append(")target;long count=0;");
-        foreach(var table in plan.Tables){
-            var value=NewRow(table,after.Assembly);var target="after."+Access(table.After.Path);
-            code.Append("foreach(var row in before.").Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();if(snapshot is not null){snapshot.Insert(").Append(target).Append(',').Append(value).Append(");}else if(!").Append(target).Append(".Add(").Append(value).Append(")){throw new global::System.InvalidOperationException(\"移行先のキーが重複します。\");}count++;checkpoint?.Invoke(").Append(SyntaxFactory.Literal(table.After.Path).Text).Append(",count);}");
+        var code=new StringBuilder("extern alias previous;extern alias next;public static class Migration{");
+        for(var index=0;index<plan.Tables.Length;index++){
+            var table=plan.Tables[index];var rowType=table.After.Property.PropertyType.GenericTypeArguments[^1];
+            code.Append("public static global::System.Collections.Generic.IEnumerable<next::").Append(TypeName(rowType)).Append("> Read").Append(index)
+                .Append("(object source,global::System.Threading.CancellationToken cancellation){var before=(previous::").Append(TypeName(before)).Append(")source;foreach(var row in before.")
+                .Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();yield return ").Append(NewRow(table,after.Assembly)).Append(";}}");
         }
-        code.Append("}}");var references=SourceEditor.PlatformReferences().ToList();references.Add(MetadataReference.CreateFromImage(beforeBytes,new MetadataReferenceProperties(aliases:["previous"])));references.Add(MetadataReference.CreateFromImage(afterBytes,new MetadataReferenceProperties(aliases:["next"])));
+        code.Append('}');var references=SourceEditor.PlatformReferences().ToList();references.Add(MetadataReference.CreateFromImage(beforeBytes,new MetadataReferenceProperties(aliases:["previous"])));references.Add(MetadataReference.CreateFromImage(afterBytes,new MetadataReferenceProperties(aliases:["next"])));
         return Emit(code,references);
     }
     private static CompiledMigration Emit(StringBuilder code,IEnumerable<MetadataReference> references){
@@ -130,7 +132,7 @@ internal static partial class TypedMigration{
         try{using var pe=new MemoryStream(bytes.Assembly);using var pdb=new MemoryStream(bytes.Symbols);var assembly=context.LoadFromStream(pe,pdb);
             Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?> copy;
             if(UseValueBridge(before.Database.GetType(),after.Database.GetType(),Plan(before.Database.GetType(),after.Database.GetType(),migration).Tables)){copy=CreateSharedCopy(assembly,before,after,migration);}
-            else{copy=assembly.GetType("Migration")!.GetMethod("Copy")!.CreateDelegate<Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?>>();}
+            else{copy=CreateCompiledCopy(assembly,after,Plan(before.Database.GetType(),after.Database.GetType(),migration).Tables);}
             using var read=before.Database.BeginReadSession(cancellation);
             if(after.Database.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){
                 using var snapshot=after.Database.BeginUnpublishedSnapshot();checkpoint?.Invoke("BeforeCopy",0);copy(before.Database,after.Database,cancellation,checkpoint,snapshot);checkpoint?.Invoke("BeforeConstraints",0);cancellation.ThrowIfCancellationRequested();snapshot.Complete();checkpoint?.Invoke("AfterConstraints",0);cancellation.ThrowIfCancellationRequested();

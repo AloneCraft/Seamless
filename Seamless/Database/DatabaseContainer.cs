@@ -70,7 +70,8 @@ public abstract partial class DatabaseContainer:IDisposable {
 
     /// <summary>DB全体writerを直列化し、変更をcommitまでstagingする。</summary>
     public DatabaseTransaction BeginTransaction(global::System.Threading.CancellationToken cancellationToken=default)=>this.BeginLegacyTransaction(null,cancellationToken);
-    internal DatabaseTransaction BeginPlannedRowTransaction(string[] tables,global::System.Threading.CancellationToken cancellationToken)=>this.BeginLegacyTransaction(tables,cancellationToken);
+    internal ValueTask<global::Seamless.Transactions.TransactionScope> BeginPlannedRowTransactionAsync(string[] tables,global::System.Threading.CancellationToken cancellationToken)=>
+        this.BeginPlannedTransactionScopeAsync([],tables,cancellationToken);
     private DatabaseTransaction BeginLegacyTransaction(string[]? writeTables,global::System.Threading.CancellationToken cancellationToken) {
         if(this.Options.TransactionHistory is not null){throw new NotSupportedException("Use the generated BeginTransactionAsync or BeginReadOnlyTransactionAsync entry for the versioned profile.");}
         if(this.Options.GatewayProfile is not null){throw new InvalidOperationException("Use the owning Gateway transaction to update this database.");}
@@ -275,6 +276,41 @@ public abstract partial class DatabaseContainer:IDisposable {
         where TKey:struct
         where TRecord:struct=>this.GetTable(keySelector,name);
 
+    protected Relation<TRecord> Relation<TRecord>([CallerMemberName] string name="") where TRecord:notnull=>
+        this.GetRelation<TRecord>(name);
+
+    protected Relation<TKey,TRecord> Relation<TKey,TRecord>(Func<TRecord,TKey> keySelector,[CallerMemberName] string name="")
+        where TKey:struct where TRecord:struct=>this.GetRelation(keySelector,name);
+
+    internal Relation<TRecord> GetRelation<TRecord>(string name) where TRecord:notnull{
+        this.EnsureRelationHasNoTriggers<TRecord>(name);
+        return new(this.GetTable<TRecord>(name));
+    }
+
+    internal Relation<TKey,TRecord> GetRelation<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name)
+        where TKey:struct where TRecord:struct{
+        this.EnsureRelationHasNoTriggers<TRecord>(name);
+        return new(this.GetTable(keySelector,name));
+    }
+
+    private void EnsureRelationHasNoTriggers<TRecord>(string name){
+        if(this.HasTableDmlTriggers<TRecord>(name)){
+            throw new InvalidOperationException($"Relation '{name}' cannot define DML triggers.");
+        }
+    }
+
+    internal bool HasTableDmlTriggers<TRecord>(string name)=>
+        this.AuthoredTableAfter<TRecord>(name,global::System.Data.StatementType.Insert) is not null||
+        this.AuthoredTableAfter<TRecord>(name,global::System.Data.StatementType.Update) is not null||
+        this.AuthoredTableAfter<TRecord>(name,global::System.Data.StatementType.Delete) is not null||
+        SqlServer.SqlServerImportedInsertTriggers.For<TRecord>.HasTrigger;
+
+    protected static void AssignRelation<TKey,TRecord>(Relation<TKey,TRecord> target,Relation<TKey,TRecord> value) where TKey:notnull=>
+        target.Backing.Assign(value.Backing);
+
+    protected static void ImportRelationRow<TKey,TRecord>(Relation<TKey,TRecord> target,TRecord row) where TKey:notnull=>
+        target.Backing.Insert(row);
+
     internal StoredTable<TKey,TRecord> GetTable<TKey,TRecord>(
         Func<TRecord,TKey> keySelector,
         string name)
@@ -325,6 +361,9 @@ public abstract partial class DatabaseContainer:IDisposable {
             }
         }
     }
+
+    protected static void ImportTableRow<TKey,TRecord>(Table<TKey,TRecord> table,TRecord record) where TKey:notnull=>
+        _=table.Add(record);
 
     /// <summary>generatorが取込中に実体化ビューへ行を追加する。</summary>
     protected static bool AddMaterializedViewRow<TKey,TRecord>(

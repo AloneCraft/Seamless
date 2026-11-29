@@ -77,8 +77,13 @@ internal sealed class GeneratedRecordShape{
     public object Create(Func<string,object?> column){
         ArgumentNullException.ThrowIfNull(column);
         var values=this.members.Select(column).ToList();
-        if(this.keyConstructor is not null){values.Insert(0,this.keyConstructor.Invoke(this.keyMembers.Select(column).ToArray()));}
+        if(this.keyConstructor is not null){values.Insert(0,this.CreateKey(column));}
         return this.constructor.Invoke(values.ToArray());
+    }
+
+    internal object CreateKey(Func<string,object?> column){
+        return (this.keyConstructor??throw new InvalidOperationException("The record has no generated key."))
+            .Invoke(this.keyMembers.Select(column).ToArray());
     }
 
     /// <summary>列の名前から値の式を読み、行を作る式を返す。</summary>

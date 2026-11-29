@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Seamless.Database;
+using Seamless.Transactions;
 using Seamless.Execution.Codecs;
 
 namespace Seamless.Management.Server;
@@ -82,8 +83,8 @@ internal sealed partial class NativeRuntime{
                     ApplyRuntimeRows(runtime.RuntimeSql,request.Changes.Where(change=>IsRuntimeTable(change.Table)),cancellation);
                     foreach(var group in request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal)){
                         var declaration=FindRowTable(declarations,group.Key);
-                        var change=RowHandler<Action<object,IEnumerable<TableRowChange>,CancellationToken>>(declaration,nameof(ApplyTypedRows));
-                        change(declaration.GetTable(database),group,cancellation);
+                        var change=RowHandler<Action<object,TransactionScope,IEnumerable<TableRowChange>,CancellationToken>>(declaration,nameof(ApplyTypedRows));
+                        change(declaration.GetTable(database),runtimeTransaction.SharedScope,group,cancellation);
                     }
                     cancellation.ThrowIfCancellationRequested();
                     if(database.MetadataJournal is{} runtimeJournal){
@@ -97,22 +98,34 @@ internal sealed partial class NativeRuntime{
                 if(auditWal is{} wal){this.NotifyAudit(wal);}
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
-            using var transaction=database.BeginPlannedRowTransaction(targets,cancellation);
-            foreach(var group in request.Changes.GroupBy(change=>change.Table,StringComparer.Ordinal)){
+            var tableChanges=request.Changes.GroupBy(change=>change.Table,StringComparer.Ordinal).Select(group=>{
                 var declaration=FindRowTable(declarations,group.Key);
-                var change=RowHandler<Action<object,IEnumerable<TableRowChange>,CancellationToken>>(declaration,nameof(ApplyTypedRows));
-                change(declaration.GetTable(database),group,cancellation);
-            }
+                return (Rows:group,Declaration:declaration,Table:declaration.GetTable(database));
+            }).ToArray();
+            // 手書きのトリガーは他の表にアクセスできるため、対象表だけの取引では実行できない。
+            await using var transaction=await (tableChanges.Any(change=>change.Table is ILegacyRowTriggerTable{HasDmlTriggers:true})
+                ?database.BeginTransactionScopeAsync(cancellation)
+                :database.BeginPlannedRowTransactionAsync(targets,cancellation)).ConfigureAwait(false);
+            ApplyDeclaredRows(transaction);
             cancellation.ThrowIfCancellationRequested();
             if(database.MetadataJournal is{} journal){
-                var audit=new AuditEvent(Guid.NewGuid(),request.OperationId,started,DateTimeOffset.UtcNow,this.store.InstanceId,
-                    ManagementStore.Normalize(user.Name),request.Database,version.Definition.Id,AuditAction.DataChange,AuditOutcome.Succeeded,
-                    null,version.ArtifactHash,transaction.MetadataTransactionId,"Committed");
-                transaction.CommitWithMetadata(AuditWalPayload.Encode(this.store.InstanceId,journal.Device.WalId,audit));
-                transaction.Dispose();
+                var metadata=AuditWalPayload.Encode(this.store.InstanceId,journal.Device.WalId,RowAudit(transaction.Id));
+                if(metadata.Length>journal.Writer.MaximumFrameBytes-64){throw new ArgumentOutOfRangeException(nameof(metadata));}
+                using var retained=journal.Budget.ReserveMemory(metadata.Length+32L);
+                await transaction.CommitAsync(metadata,cancellation).ConfigureAwait(false);
                 this.NotifyAudit(journal.Device.WalId);
-            }else{transaction.Commit();}
+            }else{await transaction.CommitAsync(ReadOnlyMemory<byte>.Empty,cancellation).ConfigureAwait(false);}
             return new(version.Version,request.OperationId,request.Changes.Length);
+
+            AuditEvent RowAudit(Guid transactionId)=>new(Guid.NewGuid(),request.OperationId,started,DateTimeOffset.UtcNow,this.store.InstanceId,
+                ManagementStore.Normalize(user.Name),request.Database,version.Definition.Id,AuditAction.DataChange,AuditOutcome.Succeeded,
+                null,version.ArtifactHash,transactionId,"Committed");
+            void ApplyDeclaredRows(TransactionScope scope){
+                foreach(var change in tableChanges){
+                    var apply=RowHandler<Action<object,TransactionScope,IEnumerable<TableRowChange>,CancellationToken>>(change.Declaration,nameof(ApplyTypedRows));
+                    apply(change.Table,scope,change.Rows,cancellation);
+                }
+            }
         }finally{gate.Release();}
     }
 
@@ -124,7 +137,7 @@ internal sealed partial class NativeRuntime{
 
     private static DatabaseTableDeclaration FindRowTable(DatabaseTableDeclaration[] declarations,string path){
         var declaration=declarations.SingleOrDefault(item=>item.Path==path)??throw new ManagementException("NotFound","表がありません: "+path);
-        if(declaration.Property.PropertyType.GetGenericTypeDefinition()!=typeof(Table<,>)){throw new ManagementException("Unsupported","主キー付きの表を指定してください。");}
+        if(declaration.Property.PropertyType.GetGenericTypeDefinition()!=typeof(Table<,>)&&declaration.Property.PropertyType.GetGenericTypeDefinition()!=typeof(Relation<,>)){throw new ManagementException("Unsupported","主キー付きの表を指定してください。");}
         return declaration;
     }
 
@@ -211,10 +224,14 @@ internal sealed partial class NativeRuntime{
         }
     }
 
-    private static void ApplyTypedRows<TKey,TRecord>(object source,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
+    private static void ApplyTypedRows<TKey,TRecord>(object source,TransactionScope scope,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
         where TKey:struct where TRecord:struct{
-        var table=(StoredTable<TKey,TRecord>)source;
-        var removals=new HashSet<TKey>(table.GatewayKeyComparer);
+        var stored=(StoredTable<TKey,TRecord>)source;
+        var table=stored.Database.GetTransactionCollection(scope,stored);
+        var comparer=stored.GatewayKeyComparer??stored.Database.ExecutionResources.Codecs.GetEqualityComparer<TKey>();
+        var selectedKeys=new HashSet<TKey>(comparer);
+        var removals=new List<TKey>();
+        var replacements=new Dictionary<TKey,TRecord>(comparer);
         var additions=new List<TRecord>();
         foreach(var change in changes){
             cancellation.ThrowIfCancellationRequested();
@@ -223,32 +240,43 @@ internal sealed partial class NativeRuntime{
                     additions.Add((TRecord)Materialize(inserted,typeof(TRecord)));
                     break;
                 case TableRowChangeKind.Replace when change.Values is{} replacement:
-                    RequireCurrent(change);
-                    additions.Add((TRecord)Materialize(replacement,typeof(TRecord)));
+                    replacements.Add(RequireCurrent(change),(TRecord)Materialize(replacement,typeof(TRecord)));
                     break;
                 case TableRowChangeKind.Delete when change.Values is null:
-                    RequireCurrent(change);
+                    removals.Add(RequireCurrent(change));
                     break;
                 default:throw new ManagementException("InvalidRequest","行変更の種類と値が一致しません: "+change.Table);
             }
         }
-        foreach(var key in removals){
-            cancellation.ThrowIfCancellationRequested();
-            if(!table.Remove(key)){throw new ManagementException("Conflict","更新元の行がありません。");}
-        }
-        foreach(var record in additions){
-            cancellation.ThrowIfCancellationRequested();
-            if(!table.Add(record)){throw new ManagementException("Constraint","主キーが重複しています。");}
+        // 同じ保存内で、削除によって空いたキーを更新と挿入が利用できる。
+        try{
+            if(removals.Count>0&&table.DeleteRange(ObserveCancellation(removals))!=removals.Count){
+                throw new ManagementException("Conflict","削除元の行がありません。");
+            }
+            if(replacements.Count>0&&table.UpdateRange(ObserveCancellation(replacements.Keys),row=>replacements[stored.RecordKey(row)])!=replacements.Count){
+                throw new ManagementException("Conflict","更新元の行がありません。");
+            }
+            if(additions.Count>0){table.InsertRange(ObserveCancellation(additions));}
+        }catch(PrimaryKeyViolationException){
+            throw new ManagementException("Constraint","主キーが重複しています。");
         }
 
-        void RequireCurrent(TableRowChange change){
+        TKey RequireCurrent(TableRowChange change){
             if(change.Key is not{} input||change.ExpectedStamp is not{Length:64} stamp){
                 throw new ManagementException("InvalidRequest","更新・削除には取得時の主キーと行識別値が必要です。");
             }
             var key=(TKey)Materialize(input,typeof(TKey));
-            if(!removals.Add(key)){throw new ManagementException("InvalidRequest","同じ行が複数回指定されています。");}
+            if(!selectedKeys.Add(key)){throw new ManagementException("InvalidRequest","同じ行が複数回指定されています。");}
             if(!table.TryGetValue(key,out var current)||RowStamp(current)!=stamp){
                 throw new ManagementException("RowConflict","取得後に行が変更されました: "+change.Table);
+            }
+            return key;
+        }
+
+        IEnumerable<T> ObserveCancellation<T>(IEnumerable<T> values){
+            foreach(var value in values){
+                cancellation.ThrowIfCancellationRequested();
+                yield return value;
             }
         }
     }

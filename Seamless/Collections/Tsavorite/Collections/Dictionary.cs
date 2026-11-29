@@ -90,6 +90,10 @@ public partial class Dictionary<
     public ICollection<TValue> Values => this.CreateCollectionView<ValueIterator,TValue>();
     IEnumerable<TKey> IReadOnlyDictionary<TKey,TValue>.Keys => this.Keys;
     IEnumerable<TValue> IReadOnlyDictionary<TKey,TValue>.Values => this.Values;
+    IEnumerator<TValue> IDictionary<TKey,TValue>.EnumerateValuesWithShortFirstBatch(){
+        this.VerifyThreadAffinity();
+        return new Enumerator<ValueIterator,TValue>(this.ReadSession,new(this.SerializationBudget),this.Store.Log.TailAddress,this,16);
+    }
     public override bool IsDisposed => this.disposed;
     private bool disposed;
     protected override void Dispose(bool disposing) {

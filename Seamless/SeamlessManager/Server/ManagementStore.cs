@@ -128,10 +128,10 @@ public sealed partial class ManagementStore:IDisposable{
         this.RegisterCatalogSubject(kind,subject,exists);
         var json=JsonSerializer.Serialize(value,ManagementJson.Options);if(json.Length>MaximumJsonCharacters){throw new ManagementException("Limit","管理データの容量上限を超えています。");}var count=0;var hash="";var inline=json;
         if(json.Length>ChunkCharacters){count=(json.Length+ChunkCharacters-1)/ChunkCharacters;hash=PayloadHash(json);inline="";
-            for(var index=0;index<count;index++){var part=ChunkSubject(kind,subject,index);var chunkKey=new ManagementKey(Key("chunk",part));if(this.database.Entries.TryGetValue(chunkKey,out var existing)&&(existing.Kind!="chunk"||existing.Subject!=part)){throw new InvalidDataException("管理キーが衝突しています。");}this.database.Entries[chunkKey]=new(chunkKey.Id,"chunk",part,json.Substring(index*ChunkCharacters,Math.Min(ChunkCharacters,json.Length-index*ChunkCharacters)));}
+            for(var index=0;index<count;index++){var part=ChunkSubject(kind,subject,index);var chunkKey=new ManagementKey(Key("chunk",part));if(this.database.Entries.TryGetValue(chunkKey,out var existing)&&(existing.Kind!="chunk"||existing.Subject!=part)){throw new InvalidDataException("管理キーが衝突しています。");}this.database.Entries.SetStorageRow(chunkKey,new(chunkKey.Id,"chunk",part,json.Substring(index*ChunkCharacters,Math.Min(ChunkCharacters,json.Length-index*ChunkCharacters))));}
         }
         for(var index=count;index<previous.ChunkCount;index++){_=this.database.Entries.Remove(new ManagementKey(Key("chunk",ChunkSubject(kind,subject,index))));}
-        this.database.Entries[key]=new(key.Id,kind,subject,inline,count,json.Length,hash);
+        this.database.Entries.SetStorageRow(key,new(key.Id,kind,subject,inline,count,json.Length,hash));
     }
     private static string ChunkSubject(string kind,string subject,int index)=>kind+"\0"+subject+"\0"+index.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private static string PayloadHash(string json)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));

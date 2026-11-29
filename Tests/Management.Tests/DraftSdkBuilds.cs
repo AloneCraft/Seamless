@@ -280,7 +280,7 @@ public sealed class DraftSdkBuilds{
         NativeWorkflow.Publish(service,user,NativeWorkflow.Database());
         Definition Query(string id,string body,bool writes=false)=>new(id,"Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs","using System.Linq;using Seamless.Management.Server;namespace Model;public static class Query{public static int Run(ManagementExecutionContext context){"+body+"}}")],[]),writes);
         ExecuteRequest Request(string id,string? validation=null,long? revision=null)=>new(id,validation,System.Text.Json.JsonSerializer.SerializeToElement(new{}),DraftRevision:revision);
-        NativeWorkflow.Publish(service,user,Query("insert","context.GetDatabase<Db>().Rows.Add(new Tables.Row(new(1),9));return 9;",true));
+        NativeWorkflow.Publish(service,user,Query("insert","context.GetDatabase<Db>().Rows.Insert(new Tables.Row(new(1),9));return 9;",true));
         Assert.Equal(9,Assert.Single(service.Execute(user,Request("insert"),CancellationToken.None)).Value.GetInt32());
         var sum=Query("sum","return context.GetDatabase<Db>().Rows.Sum(row=>row.Value);");
         NativeWorkflow.Publish(service,user,sum);

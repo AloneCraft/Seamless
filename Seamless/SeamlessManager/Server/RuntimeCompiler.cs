@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Seamless.Management.Server;
 
@@ -89,6 +90,11 @@ public sealed class RuntimeCompiler{
         var schemaCompilation=RunSchemaGenerators(prepared.Compilation,parse,out var schemaDiagnostics);
         var policy=ValidatePolicy((CSharpCompilation)schemaCompilation,prepared.Trees);
         if(policy.Length>0){return new([],new(hash,"",policy,[]));}
+        var databaseDiagnostics=schemaCompilation.WithAnalyzers([new global::Seamless.Database.Generator.RelationalAssignmentAnalyzer()])
+            .GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
+        if(databaseDiagnostics.Any(item=>item.Severity==DiagnosticSeverity.Error)){
+            return new([],new(hash,"",databaseDiagnostics.Select(SourceEditor.ToDiagnostic).ToArray(),[]));
+        }
         IMethodSymbol? auditEntry=null;if(entryType is not null){
             var methods=schemaCompilation.GetTypeByMetadataName(entryType)?.GetMembers(entryMember??"").OfType<IMethodSymbol>().Where(method=>method.IsStatic&&method.DeclaredAccessibility==Accessibility.Public&&!method.IsGenericMethod&&method.Parameters.All(parameter=>parameter.RefKind==RefKind.None)).ToArray()??[];
             if(methods.Length!=1){return new([],new(hash,"",[new("ManagementEntry","公開された一意のstatic入口を指定してください。")],[]));}

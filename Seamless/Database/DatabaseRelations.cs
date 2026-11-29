@@ -3,7 +3,10 @@ using Tsavorite.core;
 using System.Collections;
 using System.Reflection;
 using System.Linq;
+using System.Threading;
 using Seamless.Transactions;
+using Seamless.Execution;
+using Seamless.Transactions.Collections;
 
 namespace Seamless.Database;
 
@@ -12,13 +15,14 @@ internal enum RelationValidationWork{ParentLookup,ChildScan}
 /// <summary>宣言された表の経路。カタログ列挙はgetterを呼ばず、実体化は明示操作に限定する。</summary>
 public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access){
     public PropertyInfo Property=>this.Access[^1];
-    public object GetTable(DatabaseContainer database){object current=database;foreach(var property in this.Access){current=property.GetValue(current)??throw new InvalidOperationException("Null schema/table: "+this.Path);}return current;}
-    public static DatabaseTableDeclaration[] Read(Type type)=>ReadMatching(type,static definition=>definition==typeof(Table<,>)||definition==typeof(Table<>));
+    public object GetTable(DatabaseContainer database){object current=database;foreach(var property in this.Access){current=property.GetValue(current)??throw new InvalidOperationException("Null schema/table: "+this.Path);}return current is IRelationStorage relation?relation.BackingTable:current;}
+    public static DatabaseTableDeclaration[] Read(Type type)=>ReadMatching(type,IsTransactionalTable);
     /// <summary>取引を通さない表(db.X、<see cref="Set{TKey,TRecord}"/>・<see cref="Set{TRecord}"/>)の宣言の経路。</summary>
     public static DatabaseTableDeclaration[] ReadDirectSets(Type type)=>ReadMatching(type,static definition=>definition==typeof(Set<,>)||definition==typeof(Set<>));
     internal static DatabaseTableDeclaration[] ReadStoredCollections(Type type)=>ReadMatching(type,static definition=>
-        definition==typeof(Table<,>)||definition==typeof(Table<>)||definition==typeof(MaterializedView<,>)||
-        definition==typeof(Set<,>)||definition==typeof(Set<>));
+        IsTransactionalTable(definition)||definition==typeof(MaterializedView<,>)||definition==typeof(Set<,>)||definition==typeof(Set<>));
+    private static bool IsTransactionalTable(Type definition)=>definition==typeof(Table<,>)||definition==typeof(Table<>)||
+        definition==typeof(Relation<,>)||definition==typeof(Relation<>);
     private static DatabaseTableDeclaration[] ReadMatching(Type type,Func<Type,bool> matches){var result=new List<DatabaseTableDeclaration>();Walk(type,"",[],new global::System.Collections.Generic.HashSet<Type>());return result.ToArray();
         void Walk(Type owner,string prefix,PropertyInfo[] access,global::System.Collections.Generic.HashSet<Type> ancestors){
             if(!ancestors.Add(owner)){throw new InvalidOperationException("Recursive schema type: "+owner.FullName);}
@@ -32,7 +36,8 @@ public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access)
 }
 
 public abstract partial class DatabaseContainer{
-    private sealed record RelationValidator(string Child,string Parent,Action<DatabaseContainer,TransactionScope?,DatabaseTransactionState?,Dictionary<object,ChildScan>?> Validate);
+    private sealed record RelationValidator(string Constraint,string Child,string Parent,Action<DatabaseContainer,TransactionScope?,DatabaseTransactionState?,Dictionary<object,ChildScan>?> Validate,
+        Action<Func<string,IEnumerable>,Func<string,object,bool>,CancellationToken> ValidateProjected);
     private sealed record ChildScan(IEnumerable Rows,List<Action<object>> Checks);
     private RelationValidator[]? relationValidators;
     internal Action<RelationValidationWork>? ObserveRelationValidation{get;set;}
@@ -69,7 +74,7 @@ public abstract partial class DatabaseContainer{
             return (TParentKey)constructor.Invoke(values);
         }
         ForeignKeyViolationException Violation()=>new(relation.Name,"Foreign key '"+relation.Name+"' has no referenced row: "+child.Path+" -> "+parent.Path);
-        return new(child.Path,parent.Path,(database,scope,legacy,scans)=>{
+        return new(relation.Name,child.Path,parent.Path,(database,scope,legacy,scans)=>{
             var childTable=(StoredTable<TChildKey,TChild>)child.GetTable(database);var parentTable=(StoredTable<TParentKey,TParent>)parent.GetTable(database);
             var childCollection=scope is null?null:database.GetTransactionCollection(scope,childTable);
             var parentCollection=scope is null?null:database.GetTransactionCollection(scope,parentTable);
@@ -102,17 +107,150 @@ public abstract partial class DatabaseContainer{
             if(deleted.Count==0){return;}
             if(!scans.TryGetValue(childTable,out var scan)){scans.Add(childTable,scan=new(rows,[]));}
             scan.Checks.Add(row=>{if(Reference((TChild)row) is{} key&&deleted.Contains(key)){throw Violation();}});
+        },(rows,contains,cancellation)=>{
+            foreach(TChild row in rows(child.Path)){
+                cancellation.ThrowIfCancellationRequested();
+                if(Reference(row) is{} key&&!contains(parent.Path,key)){throw Violation();}
+            }
         });
+    }
+    internal static Action<string> ProjectedRelationValidation(Type databaseType,Func<string,IEnumerable> rows,Func<string,object,bool> contains,CancellationToken cancellation){
+        var validators=BuildRelationValidators(databaseType);
+        var checkedRelations=new global::System.Collections.Generic.HashSet<RelationValidator>();
+        return table=>{
+            foreach(var relation in validators){
+                if((relation.Child==table||relation.Parent==table)&&!checkedRelations.Contains(relation)){
+                    relation.ValidateProjected(rows,contains,cancellation);
+                    checkedRelations.Add(relation);
+                }
+            }
+        };
     }
     /// <summary>未公開の構築結果も通常取引と同じ検査を使用する。</summary>
     public void ValidateRelations(){foreach(var relation in this.RelationValidators){relation.Validate(this,null,null,null);}}
     private void ValidateRelations(TransactionScope scope){
         if(this.ambientTransaction.Value is null){this.ValidateRelationChanges(scope,null);}
     }
-    private void ValidateRelationChanges(TransactionScope? scope,DatabaseTransactionState? legacy){
+
+    private readonly AsyncLocal<Action<Action>?> gatewayRelationAssignments=new();
+
+    internal TResult RunWithGatewayRelationAssignments<TResult>(Action<Action> execute,Func<TResult> action){
+        var previous=this.gatewayRelationAssignments.Value;
+        this.gatewayRelationAssignments.Value=execute;
+        try{return action();}
+        finally{this.gatewayRelationAssignments.Value=previous;}
+    }
+
+    protected void ApplyGeneratedRelationAssignments(TransactionScope? scope,Action<TransactionScope,PreparedRelationAssignments> prepare){
+        if(this.gatewayRelationAssignments.Value is{} execute){
+            if(!ReferenceEquals(scope,this.gatewayVersionedExecution.Value?.Scope)||scope is null&&this.ambientTransaction.Value is null){
+                throw new InvalidOperationException("The relation assignment requires its owning Gateway transaction.");
+            }
+            execute(()=>{
+                using var batch=new PreparedRelationAssignments(this,scope,gateway:true);
+                prepare(scope!,batch);
+                batch.Apply();
+            });
+            return;
+        }
+        this.ApplyRelationAssignments(scope,batch=>prepare(batch.Scope!,batch));
+    }
+
+    internal void ApplyRelationAssignments(TransactionScope? scope,Action<PreparedRelationAssignments> prepare){
+        ArgumentNullException.ThrowIfNull(prepare);
+        if(scope is null){
+            this.RunImplicitTransaction(transaction=>{
+                this.ApplyRelationAssignments(transaction,prepare);
+                return true;
+            });
+            return;
+        }
+        scope.ValidateOwner(this.sharedCoordinator??throw new InvalidOperationException("The database does not own a typed transaction."));
+        if(scope.IsReadOnly){throw new InvalidOperationException("Relational assignments require a writable transaction.");}
+        var savepoint=Guid.NewGuid().ToString("N");
+        scope.CreateSavepoint(savepoint);
+        try{
+            using(var batch=new PreparedRelationAssignments(this,scope)){
+                prepare(batch);
+                batch.Apply();
+                this.ValidateRelationChanges(scope,null,batch.Targets);
+            }
+            scope.ReleaseSavepoint(savepoint);
+        }catch(Exception failure){
+            if(scope.CanRestoreSavepoint){
+                try{
+                    scope.RollbackToSavepoint(savepoint);
+                    scope.ReleaseSavepoint(savepoint);
+                }catch(Exception recovery){
+                    if(scope.CanRestoreSavepoint){scope.MarkRollbackOnly();}
+                    throw new AggregateException(failure,recovery);
+                }
+            }
+            throw;
+        }
+    }
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public sealed class PreparedRelationAssignments:IDisposable{
+        private readonly DatabaseContainer database;
+        private readonly List<(Action Apply,IDisposable Plan)> plans=[];
+        private readonly global::System.Collections.Generic.HashSet<string> targets=new(StringComparer.Ordinal);
+
+        private readonly bool gateway;
+
+        internal PreparedRelationAssignments(DatabaseContainer database,TransactionScope? scope,bool gateway=false){
+            this.database=database;this.Scope=scope;this.gateway=gateway;
+        }
+        internal TransactionScope? Scope{get;}
+        internal IReadOnlySet<string> Targets=>this.targets;
+
+        public void Prepare<TKey,TRecord>(Relation<TKey,TRecord> relation,IEnumerable<TRecord> rows) where TKey:struct where TRecord:struct{
+            var stored=(StoredTable<TKey,TRecord>)relation.Backing;
+            if(this.gateway){
+                this.DemandNewTarget(stored.Name);
+                var plan=TableAssignment.PrepareReplacement(stored,rows,stored.GetQueryRows().CreateQueryScope());
+                Action apply=this.Scope is null
+                    ?()=>plan.Apply(stored.RemoveGatewayRelationRow,stored.UpdateGatewayRelationRow,stored.InsertGatewayRelationRow)
+                    :plan.Apply;
+                this.plans.Add((apply,plan));
+                return;
+            }
+            this.Prepare(stored.Name,this.database.GetTransactionCollection(this.Scope!,stored),rows);
+        }
+
+        public void Prepare<TRecord>(Relation<TRecord> relation,IEnumerable<TRecord> rows) where TRecord:notnull{
+            var stored=(StoredTable<TRecord>)relation.Backing;
+            if(this.gateway){
+                this.DemandNewTarget(stored.Name);
+                var scope=this.database.TryGatewayVersionedCollection(stored,false,out var native)
+                    ?native.CreateQueryScope():this.database.ExecutionResources.CreateChild(this.database.ValidateQueryAccess);
+                var plan=TableAssignment.PrepareReplacement(stored,rows,scope);
+                this.plans.Add((()=>plan.Apply(stored.RemoveGatewayRelationRow,stored.SetStorageRow,stored.Add),plan));
+                return;
+            }
+            this.Prepare(stored.Name,this.database.GetTransactionCollection(this.Scope!,stored),rows);
+        }
+
+        private void Prepare<TKey,TRecord>(string destination,TransactionCollection<TKey,TRecord> target,IEnumerable<TRecord> rows) where TKey:notnull{
+            this.DemandNewTarget(destination);
+            var plan=TableAssignment.PrepareReplacement(target,rows);
+            this.plans.Add((plan.Apply,plan));
+        }
+
+        private void DemandNewTarget(string destination){
+            if(!this.targets.Add(destination)){throw new InvalidOperationException("The same relation cannot be assigned twice in one operation.");}
+        }
+
+        internal void Apply(){foreach(var plan in this.plans){plan.Apply();}}
+
+        void IDisposable.Dispose(){for(var index=this.plans.Count-1;index>=0;index--){this.plans[index].Plan.Dispose();}}
+    }
+
+    private void ValidateRelationChanges(TransactionScope? scope,DatabaseTransactionState? legacy,IReadOnlySet<string>? targets=null){
         var scans=new Dictionary<object,ChildScan>(global::System.Collections.Generic.ReferenceEqualityComparer.Instance);
         var planned=scope??legacy?.SharedScope;
         foreach(var relation in this.RelationValidators){
+            if(targets is not null&&!targets.Contains(relation.Child)&&!targets.Contains(relation.Parent)){continue;}
             if(planned?.HasTablePlan==true&&!planned.CanWriteTable(this.ResolveParticipant(relation.Child))&&!planned.CanWriteTable(this.ResolveParticipant(relation.Parent))){continue;}
             relation.Validate(this,scope,legacy,scans);
         }
@@ -125,6 +263,14 @@ public abstract partial class DatabaseContainer{
         foreach(var relation in this.RelationValidators){
             if(writing.Contains(relation.Child)){yield return relation.Parent;}
             if(writing.Contains(relation.Parent)){yield return relation.Child;}
+        }
+    }
+
+    internal void CheckTruncateReferences(string tableName){
+        foreach(var relation in this.RelationValidators){
+            if(relation.Parent==tableName&&relation.Child!=tableName){
+                throw new ForeignKeyViolationException(relation.Constraint,$"Table '{tableName}' is referenced by foreign key '{relation.Constraint}' on '{relation.Child}'.");
+            }
         }
     }
     // 取引の外の書き込みは暗黙の取引(確定時に外部キーを検査する)で行うので、従来の取引で包むのはそれ以外の経路だけ。

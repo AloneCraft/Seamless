@@ -25,7 +25,7 @@ public sealed partial class DatabaseDesigner{
             namespace UserCode;
             public static class Probe{
                 // 行の投入は試験側の取引で行う(管理サーバーの中の利用者コードは取引を開けない)。
-                public static void Seed(ManagedDb database){database.Items.Add(new(new(1),10m));database.dbo0.Items.Add(new(new(1),20m));database.dbo1.Items.Add(new(new(1),30m));
+                public static void Seed(ManagedDb database){database.Items.Insert(new(new(1),10m));database.dbo0.Items.Insert(new(new(1),20m));database.dbo1.Items.Insert(new(new(1),30m));
                 }
                 public static bool Run(ManagedDb.IReader r){
                     return r.ItemList.Single().Value==10m&&r.dbo0.ItemList.Single().Value==20m&&r.dbo1.ItemList.Single().Value==30m

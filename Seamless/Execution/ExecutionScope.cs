@@ -27,6 +27,7 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
         this.Codecs=new();
     }
     public ResourceBudget Budget{get;}
+    internal string TemporaryDirectory=>Path.GetFullPath(this.options.TemporaryDirectory);
     public CodecRegistry Codecs{get;private set;}
     public CancellationToken CancellationToken=>this.options.CancellationToken;
     public int MaximumQueryWorkers=>this.options.MaximumQueryWorkers;

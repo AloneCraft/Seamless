@@ -778,7 +778,7 @@ public sealed partial class FLinqIncrementalGenerator {
     private static bool ContainsRelationalAssignment(IMethodSymbol method,Compilation compilation,CancellationToken cancellationToken){
         foreach(var reference in method.DeclaringSyntaxReferences){
             var syntax=reference.GetSyntax(cancellationToken);
-            if(RelationalAssignmentLowering.ContainsAssignment(syntax,compilation.GetSemanticModel(syntax.SyntaxTree))){return true;}
+            if(RelationalAssignmentLowering.ContainsLowerableAssignment(syntax,compilation.GetSemanticModel(syntax.SyntaxTree))){return true;}
         }
         return false;
     }

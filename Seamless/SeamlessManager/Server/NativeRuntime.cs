@@ -490,8 +490,11 @@ internal sealed partial class NativeRuntime:IDisposable{
         var gate=this.Gate("validation:"+request.ValidationDatabaseId);gate.Wait();try{
             _=this.Validation(request.ValidationDatabaseId,user);using var instance=new DatabaseInstance(version.Definition,this.Full(System.IO.Path.Combine(version.StoragePath,"data")),this.ReadArtifact(version));instance.Open();
             var declarations=DatabaseTableDeclaration.Read(instance.Database.GetType());using var tx=instance.Database.BeginTransaction();
-            foreach(var input in request.Tables){var declaration=declarations.SingleOrDefault(table=>table.Path==input.Table)??throw new ManagementException("NotFound","テーブルがありません: "+input.Table);var table=declaration.GetTable(instance.Database);var type=declaration.Property.PropertyType.GetGenericArguments()[^1];var add=table.GetType().GetMethod("Add",[type])!;
-                foreach(var row in input.Rows){if(add.Invoke(table,[Materialize(row,type)]) is false){throw new ManagementException("Constraint","キーが重複しています。");}}
+            foreach(var input in request.Tables){var declaration=declarations.SingleOrDefault(table=>table.Path==input.Table)??throw new ManagementException("NotFound","テーブルがありません: "+input.Table);var table=declaration.GetTable(instance.Database);var type=declaration.Property.PropertyType.GetGenericArguments()[^1];var rows=Array.CreateInstance(type,input.Rows.Length);
+                for(var index=0;index<input.Rows.Length;index++){rows.SetValue(Materialize(input.Rows[index],type),index);}
+                var insert=table.GetType().GetMethod(nameof(Table<int>.InsertRange),[typeof(IEnumerable<>).MakeGenericType(type)])!;
+                try{insert.Invoke(table,BindingFlags.DoNotWrapExceptions,null,[rows],null);}
+                catch(PrimaryKeyViolationException){throw new ManagementException("Constraint","キーが重複しています。");}
             }tx.Commit();
         }finally{gate.Release();}
     }

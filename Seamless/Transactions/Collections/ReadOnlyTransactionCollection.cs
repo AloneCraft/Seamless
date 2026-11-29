@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 namespace Seamless.Transactions.Collections;
 /// <summary>実体化ビューと、IReader から見た表の読取専用取引ビュー(読取専用の集合)。操作は同じ取引の所有権・寿命に従う。</summary>
 public sealed class ReadOnlyTransactionCollection<TKey,TRecord>(TransactionCollection<TKey,TRecord> collection):global::Seamless.Collections.ISet<TRecord> where TKey:notnull{
+    internal TransactionCollection<TKey,TRecord> Collection=>collection;
     public TransactionRows<TKey,TRecord> Rows=>collection.Rows;
     public TRecord this[TKey key]=>collection[key];
     public bool TryGetValue(TKey key,[global::System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TRecord row)=>collection.TryGetValue(key,out row);

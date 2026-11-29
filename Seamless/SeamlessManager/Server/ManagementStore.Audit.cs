@@ -24,8 +24,8 @@ public sealed partial class ManagementStore{
             // unmanaged値の未使用バイトは値の同一性ではない。既存の保存形式・ハッシュも維持する。
             if(existing.Hash!=hash&&(!data.AuditEvents.TryGetValue(new(existing.Sequence),out var saved)||!SameAuditValues(saved.Value,value))){throw new ManagementException("Conflict","監査イベントIDが異なる内容で再利用されました。");}return existing.Sequence;
         }
-        data.AuditState.TryGetValue(new(0),out var state);var sequence=checked(state.EventSequence+1);data.AuditEvents[new(sequence)]=new(sequence,value,SearchText(value));data.AuditEventIds[new(value.EventId)]=new(value.EventId,sequence,hash);
-        var day=DateOnly.FromDateTime(value.CompletedAt.UtcDateTime).DayNumber;if(data.AuditDays.TryGetValue(new(day),out var range)){range=range with{FirstSequence=Math.Min(range.FirstSequence,sequence),LastSequence=Math.Max(range.LastSequence,sequence)};}else{range=new(day,sequence,sequence);}data.AuditDays[new(day)]=range;data.AuditState[new(0)]=state with{Id=0,EventSequence=sequence};return sequence;
+        data.AuditState.TryGetValue(new(0),out var state);var sequence=checked(state.EventSequence+1);data.AuditEvents.SetStorageRow(new(sequence),new(sequence,value,SearchText(value)));data.AuditEventIds.SetStorageRow(new(value.EventId),new(value.EventId,sequence,hash));
+        var day=DateOnly.FromDateTime(value.CompletedAt.UtcDateTime).DayNumber;if(data.AuditDays.TryGetValue(new(day),out var range)){range=range with{FirstSequence=Math.Min(range.FirstSequence,sequence),LastSequence=Math.Max(range.LastSequence,sequence)};}else{range=new(day,sequence,sequence);}data.AuditDays.SetStorageRow(new(day),range);data.AuditState.SetStorageRow(new(0),state with{Id=0,EventSequence=sequence});return sequence;
     }
     private static string[] Validate(AuditQuery query){
         ArgumentNullException.ThrowIfNull(query);if(query.Limit is <1 or >100||query.Before<0||query.Ceiling<0||query.FromUtc>query.ToUtc||query.Action.HasValue&&!Enum.IsDefined(query.Action.Value)||query.Outcome.HasValue&&!Enum.IsDefined(query.Outcome.Value)){throw new ManagementException("InvalidRequest","監査の検索範囲が不正です。");}
@@ -60,9 +60,9 @@ public sealed partial class ManagementStore{
             data.AuditState.TryGetValue(new(0),out var state);
             foreach(var delta in frozen){var id=this.SummaryId(delta.Key);AuditSummaryRow row;
                 if(data.ReadSummaryIds.TryGetValue(new(id),out var location)){if(!data.ReadSummaries.TryGetValue(new(location.Sequence),out row)||row.Key!=delta.Key){throw new InvalidDataException("集計キーが衝突しています。");}row=row with{Count=checked(row.Count+delta.Count),SavedAt=DateTimeOffset.UtcNow};}
-                else{state=state with{SummarySequence=checked(state.SummarySequence+1)};row=new(state.SummarySequence,delta.Key,delta.Count,DateTimeOffset.UtcNow);data.ReadSummaryIds[new(id)]=new(id,row.Sequence);}data.ReadSummaries[new(row.Sequence)]=row;
+                else{state=state with{SummarySequence=checked(state.SummarySequence+1)};row=new(state.SummarySequence,delta.Key,delta.Count,DateTimeOffset.UtcNow);data.ReadSummaryIds.SetStorageRow(new(id),new(id,row.Sequence));}data.ReadSummaries.SetStorageRow(new(row.Sequence),row);
             }
-            data.AuditState[new(0)]=state;data.AuditBatches[new(batchId)]=new(batchId,hash);applied=true;
+            data.AuditState.SetStorageRow(new(0),state);data.AuditBatches.SetStorageRow(new(batchId),new(batchId,hash));applied=true;
         });return applied;
     }
     public AuditReadEntry? ReadSummary(AuditReadKey key){Validate(key);lock(this.gate){var data=this.AuditDatabase;using var read=this.database.BeginReadSession();if(!data.ReadSummaryIds.TryGetValue(new(this.SummaryId(key)),out var location)){return null;}if(!data.ReadSummaries.TryGetValue(new(location.Sequence),out var row)||row.Key!=key){throw new InvalidDataException("集計キーが一致しません。");}return ReadAuditEntry(row,this.ReadAuditMethod(key.CodeVersion),true);}}

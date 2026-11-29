@@ -46,6 +46,9 @@
                         </ul>
                     </dd>
                 }else{<dd>@string.Join(", ",詳細.Columns.Select(列=>列.Name+" ("+列.Type+")"))</dd>}
+                @if(詳細.UsesRelation is bool 関係代入か){
+                    <dt>@表示文言.取得("C# での書き込み方式")</dt><dd>@表示文言.取得(関係代入か?"関係代入（Relation）":"行操作（Table）")</dd>
+                }
                 @if(詳細.Constraints is {Length:>0} 制約一覧){
                     <dt>@表示文言.取得("制約")</dt>
                     <dd><ul>

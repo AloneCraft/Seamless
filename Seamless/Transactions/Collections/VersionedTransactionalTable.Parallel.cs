@@ -13,6 +13,12 @@ using Seamless.Execution;
 namespace Seamless.Transactions.Collections;
 
 public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey:notnull{
+    internal long GetLongCount(TransactionScope scope)=>scope.Use<long,Changes>(this,static changes=>{
+        var strategy=new TableCountStrategy<TRecord>();
+        changes.IterateParallel(ref strategy);
+        return strategy.Value;
+    });
+
     private sealed partial class Changes{
         public void IterateParallel<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             this.context.ThrowIfUnavailable();
@@ -69,4 +75,11 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             }
         }
     }
+}
+
+internal record struct TableCountStrategy<TRecord>:IParallelStrategy<TableCountStrategy<TRecord>,TRecord>{
+    internal long Value;
+    public static bool Invoke(ref TableCountStrategy<TRecord> self,TRecord row){self.Value=checked(self.Value+1);return true;}
+    public static TableCountStrategy<TRecord> CreatePartial(in TableCountStrategy<TRecord> seed)=>new();
+    public static void Merge(ref TableCountStrategy<TRecord> result,in TableCountStrategy<TRecord> partial)=>result.Value=checked(result.Value+partial.Value);
 }

@@ -1,10 +1,153 @@
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Sql;
+using Seamless.Database.Gateway.Tds;
+using Microsoft.Data.SqlClient;
 using Seamless.Database.Rdbms;
 using Seamless.Transactions;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed partial class GatewayVersionedTransactions{
+    [Theory,Trait("Category","Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImportedTableTruncateIsIsolatedAcrossTdsConnections(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
+        var directory=Path.Combine(data,"tds-imported-truncate-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=Options() with{ManagedMemoryLimitBytes=128<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var identity=new ColumnCatalog(0,"Id",integer,true){IdentitySeed=10,IdentityIncrement=2};
+        var items=new TableCatalog("Imported",[identity,new(1,"Amount",integer,false)],new("PK_Imported",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("fixture",[new("dbo",[items])]);
+
+        using(var host=await GatewayDatabaseHost.OpenAsync(directory,compiler,options,[catalog])){
+            using var server=Start(host);
+            await using var writer=await Connect(server);
+            await using var observer=await Connect(server);
+            await Execute(writer,"INSERT dbo.Imported(Amount) VALUES(1),(2);");
+            Assert.Equal(new[]{(10,1),(12,2)},await Rows(observer));
+
+            await Execute(writer,"BEGIN TRANSACTION; TRUNCATE TABLE dbo.Imported; INSERT dbo.Imported(Amount) VALUES(3);");
+            Assert.Equal(new[]{(10,3)},await Rows(writer));
+            var duringRollback=Rows(observer);
+            try{await ObserveBeforeFinish(duringRollback,[(10,1),(12,2)]);}
+            finally{await Execute(writer,"ROLLBACK TRANSACTION;");}
+            Assert.Equal(new[]{(10,1),(12,2)},await duringRollback);
+            await Execute(writer,"INSERT dbo.Imported(Amount) VALUES(4);");
+            Assert.Equal(new[]{(10,1),(12,2),(14,4)},await Rows(observer));
+
+            await Execute(writer,"BEGIN TRANSACTION; TRUNCATE TABLE dbo.Imported; INSERT dbo.Imported(Amount) VALUES(5);");
+            var duringCommit=Rows(observer);
+            try{await ObserveBeforeFinish(duringCommit,[(10,1),(12,2),(14,4)]);}
+            finally{await Execute(writer,"COMMIT TRANSACTION;");}
+            if(!versioned){Assert.Equal(new[]{(10,5)},await duringCommit);}
+            Assert.Equal(new[]{(10,5)},await Rows(observer));
+
+            async Task ObserveBeforeFinish(Task<(int Id,int Amount)[]> query,(int Id,int Amount)[] committed){
+                if(versioned){Assert.Equal(committed,await query);}
+                else{
+                    Assert.True(SpinWait.SpinUntil(()=>host.Transactions.PendingLockRequests==1,TimeSpan.FromSeconds(10)),
+                        "別接続の読み取りが書き込み取引のロック待ちに入りませんでした。");
+                    Assert.False(query.IsCompleted);
+                }
+            }
+        }
+
+        using(var host=await GatewayDatabaseHost.OpenAsync(directory,compiler,options)){
+            using var server=Start(host);
+            await using var observer=await Connect(server);
+            Assert.Equal(new[]{(10,5)},await Rows(observer));
+            await Execute(observer,"INSERT dbo.Imported(Amount) VALUES(6);");
+            Assert.Equal(new[]{(10,5),(12,6)},await Rows(observer));
+        }
+
+        static TdsServer Start(GatewayDatabaseHost host){
+            var server=new TdsServer(0,host.Databases.Resolve("fixture").Adapter,new SqlExecutionEngine(host.Databases));
+            server.Start();
+            return server;
+        }
+        static async Task<SqlConnection> Connect(TdsServer server){
+            var settings=new SqlConnectionStringBuilder{DataSource="127.0.0.1,"+server.Port,InitialCatalog="fixture",
+                UserID="sa",Password="local-test",Encrypt=false,TrustServerCertificate=true,Pooling=false,ConnectTimeout=10};
+            var connection=new SqlConnection(settings.ConnectionString);
+            try{await connection.OpenAsync();return connection;}
+            catch{await connection.DisposeAsync();throw;}
+        }
+        static async Task Execute(SqlConnection connection,string sql){
+            using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+        static async Task<(int Id,int Amount)[]> Rows(SqlConnection connection){
+            using var command=connection.CreateCommand();
+            command.CommandText="SELECT Id,Amount FROM dbo.Imported ORDER BY Id;";
+            await using var rows=await command.ExecuteReaderAsync();
+            var result=new List<(int Id,int Amount)>();
+            while(await rows.ReadAsync()){result.Add((rows.GetInt32(0),rows.GetInt32(1)));}
+            return result.ToArray();
+        }
+    }
+
+    [Theory,Trait("Category","Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TruncateCommitsAndRecoversTheIdentityResetWithTheRows(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
+        var path=Path.Combine(data,"mvcc-truncate-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=Options() with{ManagedMemoryLimitBytes=128<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options,[Definition("a")])){
+            Assert.Equal(versioned,host.Transactions.IsVersioned);
+            var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(60,"a");
+            Execute(engine,session,"CREATE TABLE dbo.Generated(Id int IDENTITY(10,2) PRIMARY KEY,N int NOT NULL,ParentId int NULL REFERENCES dbo.Generated(Id)); INSERT dbo.Generated(N)VALUES(1),(2); UPDATE dbo.Generated SET ParentId=10 WHERE Id=12");
+            Execute(engine,session,"BEGIN TRANSACTION; SAVE TRANSACTION before_truncate");
+            Execute(engine,session,"TRUNCATE TABLE dbo.Generated");
+            Assert.Empty(engine.Execute("SELECT Id FROM dbo.Generated",session).Rows);
+            Execute(engine,session,"INSERT dbo.Generated(N)VALUES(3)");
+            Assert.Equal(10,Assert.Single(engine.Execute("SELECT Id FROM dbo.Generated",session).Rows)[0]);
+            Execute(engine,session,"ROLLBACK TRANSACTION before_truncate; COMMIT TRANSACTION");
+            Assert.Equal(new object?[]{10,12},engine.Execute("SELECT Id FROM dbo.Generated ORDER BY Id",session).Rows.Select(static row=>row[0]));
+            Assert.Equal(12m,Assert.Single(engine.Execute("SELECT IDENT_CURRENT(N'dbo.Generated')",session).Rows)[0]);
+
+            Execute(engine,session,"CREATE TABLE dbo.Child(Id int PRIMARY KEY,ParentId int REFERENCES dbo.Generated(Id))");
+            AssertTruncateBlocked();
+            Assert.Empty(engine.Execute("SELECT Id FROM dbo.Child",session).Rows);
+            Execute(engine,session,"INSERT dbo.Child(Id,ParentId)VALUES(1,12)");
+            AssertTruncateBlocked();
+            Assert.Equal(new object?[]{1,12},Assert.Single(engine.Execute("SELECT Id,ParentId FROM dbo.Child",session).Rows));
+            Execute(engine,session,"DROP TABLE dbo.Child");
+
+            Execute(engine,session,"BEGIN TRANSACTION");
+            Execute(engine,session,"TRUNCATE TABLE dbo.Generated");
+            Execute(engine,session,"COMMIT TRANSACTION");
+
+            void AssertTruncateBlocked(){
+                var expected=Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>Execute(engine,session,"TRUNCATE TABLE dbo.Generated"));
+                Assert.Equal(4712,expected.Number);
+                var rows=engine.Execute("SELECT Id,ParentId FROM dbo.Generated ORDER BY Id",session).Rows.ToArray();
+                Assert.Collection(rows,row=>Assert.Equal(new object?[]{10,null},row),row=>Assert.Equal(new object?[]{12,10},row));
+                Assert.Equal(12m,Assert.Single(engine.Execute("SELECT IDENT_CURRENT(N'dbo.Generated')",session).Rows)[0]);
+            }
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options)){
+            var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(61,"a");
+            Assert.Empty(engine.Execute("SELECT Id FROM dbo.Generated",session).Rows);
+            Execute(engine,session,"INSERT dbo.Generated(N)VALUES(4)");
+            Assert.Equal(10,Assert.Single(engine.Execute("SELECT Id FROM dbo.Generated",session).Rows)[0]);
+            Execute(engine,session,"BEGIN TRANSACTION; TRUNCATE TABLE dbo.Generated; INSERT dbo.Generated(N)VALUES(5); COMMIT TRANSACTION");
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options)){
+            var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(62,"a");
+            Assert.Equal(new object?[]{10,5},Assert.Single(engine.Execute("SELECT Id,N FROM dbo.Generated",session).Rows));
+            Execute(engine,session,"INSERT dbo.Generated(N)VALUES(6)");
+            Assert.Equal(new object?[]{10,12},engine.Execute("SELECT Id FROM dbo.Generated ORDER BY Id",session).Rows.Select(static row=>row[0]));
+        }
+    }
+
     [Theory,Trait("Category","Integration")]
     [InlineData(TransactionConcurrencyMode.Optimistic,TransactionConcurrencyMode.Optimistic)]
     [InlineData(TransactionConcurrencyMode.Optimistic,TransactionConcurrencyMode.Exclusive)]

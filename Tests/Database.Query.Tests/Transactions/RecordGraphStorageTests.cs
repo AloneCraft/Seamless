@@ -18,24 +18,22 @@ public sealed class RecordGraphStorageTests{
         Assert.Throws<OperationCanceledException>(()=>RecordValueStrategy<byte[]>.GetHashCode(new byte[8193],cancellationToken:new CancellationToken(true)));
     }
 
-    [Theory,InlineData(false),InlineData(true)]
-    public void RecordOperations_UseNormalizedValuesAndReferenceTopology(bool removeOnly){
+    [Fact]
+    public void RecordOperations_UseNormalizedValuesAndReferenceTopology(){
         using var database=new GraphDatabase(Options(false));
         object[] stored=[-0.0,12.00m,null!];stored[2]=stored;
         using(var transaction=database.BeginTransaction()){
-            Assert.True(database.Items.Add(new(1,stored,stored)));
+            database.Items.Insert(new(1,stored,stored));
             transaction.Commit();
         }
         object[] argument=[0.0,12m,null!];argument[2]=argument;
         object[] separate=[0.0,12m,null!];separate[2]=separate;
         using(var transaction=database.BeginTransaction()){
-            if(!removeOnly){
-                Assert.True(database.Items.Contains(new(1,argument,argument)));
-                Assert.False(database.Items.Contains(new(1,argument,separate)));
-            }
-            Assert.False(database.Items.Remove(new GraphRow(1,argument,separate)));
+            Assert.True(database.Items.Contains(new(1,argument,argument)));
+            Assert.False(database.Items.Contains(new(1,argument,separate)));
+            Assert.False(database.Items.Delete(2));
             Assert.Equal(1,database.Items.Count);
-            Assert.True(database.Items.Remove(new GraphRow(1,argument,argument)));
+            Assert.True(database.Items.Delete(1));
             Assert.Equal(0,database.Items.Count);
             transaction.Commit();
         }

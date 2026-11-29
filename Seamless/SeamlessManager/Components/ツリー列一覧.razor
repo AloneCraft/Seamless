@@ -1,6 +1,14 @@
 <section class="ツリー列一覧" aria-label="@表示文言.取得(引数か?"{0}の引数":"{0}の列",対象.Name)" aria-busy="@保存中か.ToString().ToLowerInvariant()">
     @if(基準 is{} 設計){
         var 現在列=対象項目(設計);
+        @if(表方式 is not null){
+            <label class="ツリー表方式">@表示文言.取得("C# での書き込み方式")
+                <select @bind:get="表方式" @bind:set="表方式変更Async" disabled="@(!編集可能か||編集操作停止中か||編集基準 is not null||保存中か||確定時 is null)">
+                    <option value="Table">@表示文言.取得("行操作（Table）")</option>
+                    <option value="Relation">@表示文言.取得("関係代入（Relation）")</option>
+                </select>
+            </label>
+        }
         @foreach(var 列 in 表示列(現在列)){
             var 旧=公開時の列(列);
             var 差分か=旧 is not null&&列に差分があるか(旧,列);
@@ -103,6 +111,7 @@
     public bool 未保存か=>this.編集基準 is not null;
     private Definition? 読取定義;
     private ObjectDefinitionDesign? 基準,編集基準;
+    private string? 表方式;
     private ColumnDesign? 元の列;
     private bool テーブルか=>this.対象.Kind=="Table";
     private string 編集文言=>this.引数か?"引数を編集":"列を編集";
@@ -159,8 +168,20 @@
         return this.公開列.Where(列=>!残す.Contains(列)).ToArray();
     }
     private bool 読み込む(){
-        try{if(this.定義 is null){throw new ManagementException("Unsupported",表示文言.取得("列の定義を読み取るソースがありません。"));}this.基準=DatabaseDesigner.ReadObjectDefinition(this.定義,this.対象);this.読取定義=this.定義;this.案内=this.構造を編集できるか?null:表示文言.取得(this.基準.StructureUnavailableReason??"結果型をC#で編集してください。");return this.構造を編集できるか;}
-        catch(ManagementException 例外){this.基準=null;this.案内=例外.Message;return false;}
+        try{if(this.定義 is null){throw new ManagementException("Unsupported",表示文言.取得("列の定義を読み取るソースがありません。"));}this.基準=DatabaseDesigner.ReadObjectDefinition(this.定義,this.対象);this.読取定義=this.定義;this.表方式=null;if(this.テーブルか){try{this.表方式=DatabaseDesigner.Read(this.定義,this.対象.Id).UsesRelation?"Relation":"Table";}catch(ManagementException){}}this.案内=this.構造を編集できるか?null:表示文言.取得(this.基準.StructureUnavailableReason??"結果型をC#で編集してください。");return this.構造を編集できるか;}
+        catch(ManagementException 例外){this.基準=null;this.表方式=null;this.案内=例外.Message;return false;}
+    }
+    private async Task 表方式変更Async(string? 方式){
+        if(!this.編集可能か||this.編集操作停止中か||this.編集基準 is not null||this.保存中か||this.確定時 is null||this.基準 is not{} 設計||方式 is not ("Table" or "Relation")||方式==this.表方式){return;}
+        this.保存中か=true;
+        try{
+            var 結果=await this.確定時(new(設計,設計.Columns){関係代入か=方式=="Relation"});
+            if(!結果.Succeeded){this.案内=string.Join("\n",結果.Diagnostics.Select(診断=>診断.Message));return;}
+            this.表方式=方式;
+            this.案内=null;
+            await this.未保存変更時.InvokeAsync();
+        }catch(ManagementException 例外){this.案内=例外.Message;}
+        finally{this.保存中か=false;}
     }
     public async Task 追加開始Async(){
         if(!this.編集可能か||this.編集操作停止中か||this.保存中か||this.編集基準 is not null){return;}

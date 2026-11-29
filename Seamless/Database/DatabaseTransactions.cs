@@ -1,6 +1,8 @@
 using Seamless.Collections.Tsavorite;
 using Tsavorite.core;
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Data;
 using System.Security.Cryptography;
 using System.Linq;
 using System.Threading;
@@ -10,7 +12,17 @@ using Seamless.Transactions;
 using Seamless.Transactions.Collections;
 using ExecutionStore=Seamless.Execution.Store;
 namespace Seamless.Database;
+
+internal interface IGatewayTruncatableTable{
+    void TruncateGatewayRows(Action prepare);
+}
+
+internal interface ILegacyRowTriggerTable{
+    bool HasDmlTriggers{get;}
+}
+
 public abstract partial class DatabaseContainer{
+    private static readonly ActivitySource StoreMoveActivities=new("Seamless.StoreMove");
     private ExecutionStore? sharedStore;
     private TransactionJournal? sharedJournal;
     private PreparedTransactionJournal? preparedSharedJournal;
@@ -18,6 +30,106 @@ public abstract partial class DatabaseContainer{
     internal TransactionJournal? MetadataJournal{get{lock(this.gate){ObjectDisposedException.ThrowIf(this.disposed,this);if(this.Options.TransactionMetadataConsumer is null){return null;}this.EnsureSharedStorage();return this.sharedJournal;}}}
     private TransactionCoordinator? sharedCoordinator;
     private readonly SharedCheckpoint sharedCheckpoint=new();
+    private readonly object importedIdentityGate=new();
+    private const string ImportedIdentityResetsTable="$imported-identity-resets-v1";
+    private StoredTable<ImportedIdentityKey,ImportedIdentityReset>? importedIdentityResets;
+    private readonly Dictionary<(Query.SqlObjectName Table,string Column,Guid Epoch),decimal> importedIdentities=[];
+
+    private readonly record struct ImportedIdentityKey(Guid First,Guid Second);
+    private readonly record struct ImportedIdentityReset(ImportedIdentityKey Key,Guid Epoch,decimal? Last);
+
+    private static ImportedIdentityKey IdentityKey(string schema,string table,string column){
+        var names=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]{schema,table,column});
+        var hash=SHA256.HashData(names);
+        return new(new(hash.AsSpan(0,16)),new(hash.AsSpan(16,16)));
+    }
+
+    private static IEnumerable<string> ImportedIdentityColumns(ImportedDatabaseObjectAttribute origin){
+        if(origin.SourceFeatures is not{} features){yield break;}
+        using var document=global::System.Text.Json.JsonDocument.Parse(features);
+        foreach(var feature in document.RootElement.EnumerateArray()){
+            if(feature.GetProperty("Kind").ValueEquals("Identity")){yield return feature.GetProperty("Name").GetString()!;}
+        }
+    }
+
+    private void EnsureImportedIdentityResets(){
+        if(this.Options.GatewayProfile is not null||this.importedIdentityResets is not null){return;}
+        if(!DatabaseTableDeclaration.Read(this.GetType()).Any(table=>
+            Attribute.GetCustomAttribute(table.Property.PropertyType.GenericTypeArguments[^1],typeof(ImportedDatabaseObjectAttribute))
+                is ImportedDatabaseObjectAttribute origin&&ImportedIdentityColumns(origin).Any())){return;}
+        this.importedIdentityResets=this.GetTable<ImportedIdentityKey,ImportedIdentityReset>(static row=>row.Key,ImportedIdentityResetsTable);
+    }
+
+    private TransactionCollection<ImportedIdentityKey,ImportedIdentityReset> IdentityResets(TransactionScope scope)=>
+        ((ITransactionalTable<ImportedIdentityKey,ImportedIdentityReset>)this.ResolveParticipant(ImportedIdentityResetsTable)).For(scope);
+
+    internal object ReserveImportedTriggerIdentity(TransactionScope? scope,Query.SqlObjectName table,Rdbms.ColumnCatalog column,Func<decimal?> readExistingBoundary){
+        if(this.Options.GatewayProfile is not null||!column.IsIdentity||column.IdentityIncrement==0){
+            throw new Query.SqlQueryException("IDENTITY allocation for a trigger insert is unavailable: "+table.Name+"."+column.Name,40515);
+        }
+        scope??=this.ambientTransaction.Value?.SharedScope;
+        var resets=scope is null||this.importedIdentityResets is null?null:this.IdentityResets(scope);
+        var resetKey=IdentityKey(table.Schema,table.Name,column.Name);
+        ImportedIdentityReset? reset=null;
+        if(resets is not null&&resets.TryGetValue(resetKey,out var existingReset)){reset=existingReset;}
+        var key=(table,column.Name,reset?.Epoch??Guid.Empty);
+        if(reset is{} pendingReset&&pendingReset.Epoch==scope!.Id){
+            var (next,converted)=Next(pendingReset.Last);
+            resets!.SetStorageRow(resetKey,pendingReset with{Last=next});
+            return converted;
+        }
+        lock(this.importedIdentityGate){
+            string? path=null;
+            decimal? last=null;
+            if(this.Options.StorageMode==DatabaseStorageMode.Storage){
+                var directory=Path.Combine(this.ResolveStorageRoot(),"imported-identities-v1");
+                Directory.CreateDirectory(directory);
+                var identityNames=new[]{table.Schema,table.Name,column.Name};
+                if(reset is{} generation){identityNames=[..identityNames,generation.Epoch.ToString("N")];}
+                var identity=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(identityNames);
+                path=Path.Combine(directory,Convert.ToHexString(SHA256.HashData(identity))+".json");
+                try{
+                    using var input=File.OpenRead(path);
+                    if(input.Length>256){throw new InvalidDataException("The imported IDENTITY reservation is invalid.");}
+                    var stored=global::System.Text.Json.JsonSerializer.Deserialize<ImportedIdentityReservation>(input);
+                    if(stored is null||stored.WalId!=this.sharedCheckpoint.WalId){
+                        throw new InvalidDataException("The imported IDENTITY reservation does not belong to this database.");
+                    }
+                    last=stored.Last;
+                }catch(FileNotFoundException){ }
+            }else if(this.importedIdentities.TryGetValue(key,out var value)){
+                last=value;
+            }
+            if(reset is{} committed){last??=committed.Last;}
+            else if(last is null){
+                last=column.InitialIdentityValue;
+                if(readExistingBoundary() is{} existing&&(last is null||(column.IdentityIncrement>0?existing>last:existing<last))){last=existing;}
+            }
+            var (next,converted)=Next(last);
+            if(path is null){this.importedIdentities[key]=next;}
+            else{
+                // SQL Server と同じく採番を行の取引から独立させ、取消でも割り当て済みの値を戻さない。
+                var pending=path+"."+Guid.NewGuid().ToString("N")+".pending";
+                try{
+                    using(var stream=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){
+                        global::System.Text.Json.JsonSerializer.Serialize(stream,new ImportedIdentityReservation(this.sharedCheckpoint.WalId,next));
+                        stream.Flush(flushToDisk:true);
+                    }
+                    File.Move(pending,path,overwrite:true);
+                }finally{File.Delete(pending);}
+            }
+            return converted;
+        }
+
+        (decimal Next,object Converted) Next(decimal? last){
+            decimal next;
+            try{next=last is{} previous?checked(previous+column.IdentityIncrement):column.IdentitySeed;}
+            catch(OverflowException){throw new Query.SqlQueryException("Arithmetic overflow generating an IDENTITY value.",8115);}
+            return(next,Query.SqlScalarConversion.Assign(next,Query.DatabaseSqlType.ToSqlType(column.Type))!);
+        }
+    }
+
+    private sealed record ImportedIdentityReservation(Guid WalId,decimal Last);
     private readonly Dictionary<string,ITransactionParticipant> sharedParticipants=new(StringComparer.Ordinal);
     private readonly List<(Action Release,Action Acquire)> sharedHandles=[];
     private bool sharedReady;
@@ -35,7 +147,10 @@ public abstract partial class DatabaseContainer{
     private void CheckRecordGraphContract(string name,string identity){
         if(this.Options.RecordSerialization!=DatabaseRecordSerialization.RecordGraphV1){return;}
         if(this.sharedCheckpoint.Loaded){
-            if(!this.sharedCheckpoint.RecordContracts.TryGetValue(name,out var saved)||saved!=identity){throw new InvalidDataException("The saved record graph contract differs. Explicit migration is required.");}
+            if(!this.sharedCheckpoint.RecordContracts.TryGetValue(name,out var saved)&&name==ImportedIdentityResetsTable&&!this.sharedStore!.TryGetSavedState(name,out _)){
+                this.sharedCheckpoint.RecordContracts.Add(name,identity);return;
+            }
+            if(saved!=identity){throw new InvalidDataException("The saved record graph contract differs. Explicit migration is required.");}
         }else{this.sharedCheckpoint.RecordContracts[name]=identity;}
     }
     protected string TransactionCodecIdentity<TKey,TRecord>(string name){
@@ -47,7 +162,7 @@ public abstract partial class DatabaseContainer{
         return identity;
     }
     protected virtual void EnsureTransactionSchema(){throw new NotSupportedException("SharedV2 requires a generated typed transaction schema.");}
-    protected ValueTask<TransactionScope> BeginTransactionScopeAsync(CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(false,cancellationToken);
+    protected internal ValueTask<TransactionScope> BeginTransactionScopeAsync(CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(false,cancellationToken);
     protected ValueTask<TransactionScope> BeginReadOnlyTransactionScopeAsync(CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(true,cancellationToken);
     /// <summary>生成された取引の表アクセスを受付前に確定する。</summary>
     protected ValueTask<TransactionScope> BeginPlannedTransactionScopeAsync(string[] reads,string[] writes,CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(writes.Length==0,cancellationToken,reads,writes);
@@ -61,6 +176,7 @@ public abstract partial class DatabaseContainer{
             var writing=writes.ToHashSet(StringComparer.Ordinal);
             foreach(var path in reads!.Concat(this.RelationDependencies(writing))){access[this.ResolveParticipant(path)]=false;}
             foreach(var path in writing){access[this.ResolveParticipant(path)]=true;}
+            if(writing.Count!=0&&this.importedIdentityResets is not null){access[this.ResolveParticipant(ImportedIdentityResetsTable)]=true;}
             return this.sharedCoordinator.BeginPlannedAsync(readOnly,access,cancellationToken);
         }
         if(readOnly){return this.sharedCoordinator!.BeginReadOnlyAsync(cancellationToken);}
@@ -72,7 +188,7 @@ public abstract partial class DatabaseContainer{
         ObjectDisposedException.ThrowIf(this.disposed,this);
         lock(this.gate){
             if(this.sharedReady){return;}
-            this.EnsureTransactionSchema();this.EnsureSharedStorage();
+            this.EnsureTransactionSchema();this.EnsureSharedStorage();this.EnsureImportedIdentityResets();
             if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1&&this.sharedCheckpoint.Loaded&&this.sharedParticipants.Count!=this.sharedCheckpoint.RecordContracts.Count){throw new InvalidDataException("The saved record graph table set differs. Explicit migration is required.");}
             if(this.sharedStore!.Kind==StoreKind.Persistent&&this.sharedStore.CurrentCheckpoint is null){
                 if((this.sharedJournal?.Device.RecoveredLsn??this.preparedSharedJournal?.DurableLsn??0)!=0){throw new InvalidDataException("Committed WAL requires the original initialized Store checkpoint.");}
@@ -133,7 +249,9 @@ public abstract partial class DatabaseContainer{
                 this.sharedCheckpoint.WalId=walId;
             }else{this.sharedStore=ExecutionStore.CreateMemory(options:this.Options.SharedStoreOptions,parentBudget:this.executionResources.Budget);}
             if(this.Options.GatewayVersionedBinding is{} binding){this.sharedCoordinator=binding.Coordinator;}
-            else{this.sharedCoordinator=new(this.sharedJournal,failure,this.preparedSharedJournal,new TransactionCoordinatorOptions{Concurrency=this.Options.TransactionConcurrency,History=this.Options.TransactionHistory,ParentBudget=this.executionResources.Budget});this.sharedCoordinator.RegisterCommitValidator(this.ValidateRelations);if(versioned){this.sharedCoordinator.ConfigureMaintenance(()=>this.SaveShared(false));}}
+            else{this.sharedCoordinator=new(this.sharedJournal,failure,this.preparedSharedJournal,new TransactionCoordinatorOptions{
+                Concurrency=this.Options.TransactionConcurrency,History=this.Options.TransactionHistory,ParentBudget=this.executionResources.Budget
+            });this.sharedCoordinator.RegisterCommitValidator(this.ValidateRelations);if(versioned){this.sharedCoordinator.ConfigureMaintenance(()=>this.SaveShared(false));}}
         }catch(Exception error){
             var errors=new List<Exception>{error};
             void Close(Action close){try{close();}catch(Exception cleanup){errors.Add(cleanup);}}
@@ -147,15 +265,13 @@ public abstract partial class DatabaseContainer{
     }
     private StoredTable<TKey,TRecord> CreateSharedTable<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name) where TKey:struct where TRecord:struct{
         if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant(keySelector,name);return new(this,keySelector,versioned,name);}
-        this.EnsureSharedStorage();var sizing=this.ResolveTableStorage(name);
+        this.EnsureSharedStorage();
         var identity=this.TransactionCodecIdentity<TKey,TRecord>(name);this.CheckRecordGraphContract(name,identity);
-        var tuning=new TsavoriteTuning{IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize};
+        var tuning=this.CurrentTableTuning(name);
         global::Seamless.Collections.Tsavorite.DictionaryStore<TKey,TRecord>? data=null;
         global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Create(){
             data??=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,tuning);
-            if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){return data.Create<global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>();}
-            if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<global::Seamless.Execution.Codecs.CanonicalSerializer<TKey>,global::Seamless.Execution.Codecs.CanonicalSerializer<TRecord>>();}
-            return data.Create();
+            return this.CreateCurrentDictionary(data);
         }
         var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;
         if(id==0){id=1;}
@@ -175,11 +291,220 @@ public abstract partial class DatabaseContainer{
         if(this.lazyTables.ContainsKey(name)){this.sharedCoordinator.DeferReplay(participant,this.TableCheckpointLsn(name));}
         this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
     }
+    private TsavoriteTuning CurrentTableTuning(string name){
+        var sizing=this.ResolveTableStorage(name);
+        return new(){IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize};
+    }
+
+    private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> CreateCurrentDictionary<TKey,TRecord>(DictionaryStore<TKey,TRecord> data){
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){return data.Create<global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>();}
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<global::Seamless.Execution.Codecs.CanonicalSerializer<TKey>,global::Seamless.Execution.Codecs.CanonicalSerializer<TRecord>>();}
+        return data.Create();
+    }
     public TransactionCollection<TKey,TRecord> GetTransactionCollection<TKey,TRecord>(TransactionScope scope,StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct{
         this.EnsureAvailable();
         this.CheckGatewayVersionedAdmission();
         if(!this.tables.TryGetValue(table.Name,out var own)||!ReferenceEquals(own,table)||!this.sharedParticipants.TryGetValue(table.Name,out var participant)||participant is not ITransactionalTable<TKey,TRecord> typed){throw new InvalidOperationException("Table is not part of this typed transaction schema.");}
-        return typed.For(scope);
+        var collection=this.ConnectTableRules(typed.For(scope),scope,table.Name);
+        collection.FullTextSource=table;
+        return collection;
+    }
+    /// <summary>生成器が表の CHECK を通常の書き込みに接続する。</summary>
+    protected virtual Action<TRow>? GetTableCheck<TRow>(string tableName)=>null;
+    /// <summary>生成器が挿入後ルールを取引の表に接続する。</summary>
+    protected virtual Action<RowChanges<TRow>>? GetTableAfterInsert<TRow>(string tableName)=>null;
+    /// <summary>生成器が更新後ルールを取引の表に接続する。</summary>
+    protected virtual Action<RowChanges<TRow>>? GetTableAfterUpdate<TRow>(string tableName)=>null;
+    /// <summary>生成器が削除後ルールを取引の表に接続する。</summary>
+    protected virtual Action<RowChanges<TRow>>? GetTableAfterDelete<TRow>(string tableName)=>null;
+    /// <summary>生成器が表プロパティで宣言された挿入後トリガーを接続する。</summary>
+    protected virtual Action<RowChanges<TRow>>? GetDeclaredTableAfterInsert<TRow>(string tableName)=>null;
+    /// <summary>生成器が表プロパティで宣言された更新後トリガーを接続する。</summary>
+    protected virtual Action<RowChanges<TRow>>? GetDeclaredTableAfterUpdate<TRow>(string tableName)=>null;
+    /// <summary>生成器が表プロパティで宣言された削除後トリガーを接続する。</summary>
+    protected virtual Action<RowChanges<TRow>>? GetDeclaredTableAfterDelete<TRow>(string tableName)=>null;
+    internal Action<RowChanges<TRow>>? AuthoredTableAfter<TRow>(string tableName,StatementType operation)=>RowChanges<TRow>.ScopeEachInvocation(operation switch{
+        StatementType.Insert=>this.GetTableAfterInsert<TRow>(tableName)+this.GetDeclaredTableAfterInsert<TRow>(tableName),
+        StatementType.Update=>this.GetTableAfterUpdate<TRow>(tableName)+this.GetDeclaredTableAfterUpdate<TRow>(tableName),
+        StatementType.Delete=>this.GetTableAfterDelete<TRow>(tableName)+this.GetDeclaredTableAfterDelete<TRow>(tableName),
+        _=>null
+    });
+    private Action<RowChanges<TRow>>? AuthoredAfterRowOperation<TRow>(string tableName,StatementType operation)=>
+        SqlServer.SqlServerImportedAfterTriggers.CollectsPath(this,tableName)?null:this.AuthoredTableAfter<TRow>(tableName,operation);
+    internal Action<RowChanges<TRow>>? TableAfterUpdate<TRow>(string tableName)=>this.AuthoredAfterRowOperation<TRow>(tableName,StatementType.Update);
+    internal Action<RowChanges<TRow>>? TableAfterDelete<TRow>(string tableName)=>this.AuthoredAfterRowOperation<TRow>(tableName,StatementType.Delete);
+
+    internal void InvokeAuthoredTableTrigger<TRow>(TransactionScope? scope,Action<RowChanges<TRow>> trigger,RowChanges<TRow> changes){
+        if(scope is null){trigger(changes);return;}
+        var previous=this.implicitScope.Value;
+        this.implicitScope.Value=scope;
+        try{trigger(changes);}
+        finally{this.implicitScope.Value=previous;}
+    }
+    internal Action<RowChanges<TRow>>? ConnectLegacyAfter<TRow>(StatementType operation,Action<RowChanges<TRow>>? current){
+        if(this.ambientTransaction.Value is not{} legacy||
+           SqlServer.SqlServerImportedAfterTriggers.For<TRow>.Connect(this,null,legacy,operation) is not{} imported){return current;}
+        return operation==StatementType.Insert
+            ?changes=>{current?.Invoke(changes);imported(changes.Inserted,changes.Deleted,operation);}
+            :changes=>{imported(changes.Inserted,changes.Deleted,operation);current?.Invoke(changes);};
+    }
+
+    internal void NotifyLegacyUpdate<TRow>(string tableName,IReadOnlyList<TRow> inserted,IReadOnlyList<TRow> deleted){
+        this.ConnectLegacyAfter(StatementType.Update,this.TableAfterUpdate<TRow>(tableName))?.Invoke(new RowChanges<TRow>(inserted,deleted));
+    }
+    private global::System.Collections.Generic.HashSet<string>? gatewayChangeValidatedChecks;
+    internal void DeferGatewayUntrustedChecks(string tableName)=>
+        (this.gatewayChangeValidatedChecks??=new(StringComparer.Ordinal)).Add(tableName);
+
+    private Action<TRow>? TableChecks<TRow>(string tableName)=>
+        SqlServer.SqlServerImportedXmlChecks.For<TRow>.Connect(tableName,
+            SqlServer.SqlServerImportedTableChecks.For<TRow>.Connect(tableName,this.GetTableCheck<TRow>(tableName),
+                this.gatewayChangeValidatedChecks?.Contains(tableName)==true));
+    internal Action<RowChanges<TRow>>? TableAfterInsert<TRow>(string tableName)=>
+        SqlServer.SqlServerImportedInsertTriggers.For<TRow>.Connect(this,
+            this.AuthoredAfterRowOperation<TRow>(tableName,StatementType.Insert));
+    internal void CheckTableRow<TRow>(string tableName,TRow row)=>this.TableChecks<TRow>(tableName)?.Invoke(row);
+    internal bool ApplyLegacyInsteadOfDelete<TRow>(Func<bool> hasMatch){
+        var rule=SqlServer.SqlServerImportedDeleteTriggers.For<TRow>.Resolve(this.GetType());
+        if(rule is null){return false;}
+        rule.Run(hasMatch()?1:0,()=>{
+            var transaction=this.ambientTransaction.Value
+                ??throw new InvalidOperationException("The delete trigger requires an active transaction.");
+            this.ValidateTransactionContext(transaction);
+            transaction.Aborted=true;
+        });
+        return true;
+    }
+    protected TransactionCollection<TKey,TRecord> GetTransactionCollection<TKey,TRecord>(TransactionScope scope,Relation<TKey,TRecord> relation)
+        where TKey:struct where TRecord:struct=>this.GetTransactionCollection(scope,(StoredTable<TKey,TRecord>)relation.Backing);
+
+    protected TransactionCollection<TRecord,TRecord> GetTransactionCollection<TRecord>(TransactionScope scope,Relation<TRecord> relation)
+        where TRecord:notnull=>this.GetTransactionCollection(scope,(StoredTable<TRecord>)relation.Backing);
+
+    protected Relation<TKey,TRecord> GetRelationCollection<TKey,TRecord>(TransactionScope scope,Relation<TKey,TRecord> relation)
+        where TKey:struct where TRecord:struct=>new(this.GetTransactionCollection(scope,relation));
+
+    protected Relation<TRecord> GetRelationCollection<TRecord>(TransactionScope scope,Relation<TRecord> relation)
+        where TRecord:notnull=>new(this.GetTransactionCollection(scope,relation));
+
+    internal long DeleteLegacyBatch<TKey,TRow>(string tableName,IEnumerable<TKey> keys,Func<TKey,(bool Found,TRow Row)> read,Func<TKey,bool> remove)=>this.RunLegacyRowStatement(()=>{
+        var trigger=this.ConnectLegacyAfter(StatementType.Delete,this.TableAfterDelete<TRow>(tableName));
+        if(trigger is null){return this.RemoveLegacyRows(keys,remove);}
+        using var resources=this.executionResources.CreateChild();
+        using var deleted=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRow>(resources);
+        var count=this.RemoveLegacyRows(keys,key=>{
+            var before=read(key);
+            if(!remove(key)){return false;}
+            if(before.Found){deleted.Append(before.Row);}
+            return true;
+        });
+        deleted.Seal();
+        trigger(new RowChanges<TRow>([],deleted));
+        return count;
+    });
+
+    internal long RemoveLegacyRows<TKey>(IEnumerable<TKey> keys,Func<TKey,bool> remove){
+        using var resources=this.executionResources.CreateChild();
+        using var selected=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TKey>(resources);
+        foreach(var key in keys){selected.Append(key);}
+        selected.Seal();
+        var count=0L;
+        foreach(var key in selected){
+            if(remove(key)){count=checked(count+1);}
+        }
+        return count;
+    }
+
+    internal void PrepareNativeTruncate<TRow>(string tableName,TransactionScope? scope=null){
+        if(this.Options.GatewayProfile is not null){throw new NotSupportedException("The Gateway has no transactional truncate route for this table.");}
+        this.CheckTruncateReferences(tableName);
+        if(Attribute.GetCustomAttribute(typeof(TRow),typeof(ImportedDatabaseObjectAttribute)) is not ImportedDatabaseObjectAttribute origin){return;}
+        foreach(var column in ImportedIdentityColumns(origin)){
+            scope??=this.ambientTransaction.Value?.SharedScope??throw new InvalidOperationException("Truncate requires a write transaction.");
+            var key=IdentityKey(origin.Schema,origin.Name,column);
+            this.IdentityResets(scope).SetStorageRow(key,new(key,scope.Id,null));
+        }
+    }
+
+    internal TResult RunLegacyRowStatement<TResult>(Func<TResult> write){
+        if(this.ambientTransaction.Value is not{} transaction){
+            return this.RelationWrite(()=>this.RunLegacyRowStatement(write));
+        }
+        this.ValidateTransactionContext(transaction);
+        var savepoint=Guid.NewGuid().ToString("N");
+        transaction.CreateSavepoint(savepoint);
+        try{return write();}
+        catch{
+            if(!transaction.Aborted){transaction.RollbackToSavepoint(savepoint);}
+            throw;
+        }finally{transaction.ReleaseSavepoint(savepoint);}
+    }
+
+    internal bool TryInsertLegacy<TRow>(string tableName,IEnumerable<TRow> input,Func<TRow,bool> insert,bool isBatch,out int count){
+        var trigger=this.TableAfterInsert<TRow>(tableName);
+        count=0;
+        if(trigger is null&&!isBatch){return false;}
+        count=checked((int)this.InsertLegacyBatch(tableName,input,insert,trigger,null));
+        return true;
+    }
+    internal long InsertLegacyStrict<TRow>(string tableName,IEnumerable<TRow> input,Func<TRow,bool> insert,Func<TRow,object> keyOf,bool notify=true)=>
+        this.InsertLegacyBatch(tableName,input,insert,notify?this.ConnectLegacyAfter(StatementType.Insert,this.TableAfterInsert<TRow>(tableName)):null,keyOf);
+
+    private long InsertLegacyBatch<TRow>(string tableName,IEnumerable<TRow> input,Func<TRow,bool> insert,Action<RowChanges<TRow>>? trigger,Func<TRow,object>? keyOf){
+        if(this.ambientTransaction.Value is not{} transaction){
+            throw new NotSupportedException($"Table '{tableName}' requires a transaction scope for this insert.");
+        }
+        this.ValidateTransactionContext(transaction);
+        var savepoint=Guid.NewGuid().ToString("N");
+        transaction.CreateSavepoint(savepoint);
+        try{
+            using var resources=trigger is null?null:this.executionResources.CreateChild();
+            using var inserted=resources is null?null:new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRow>(resources);
+            var count=0L;
+            foreach(var row in input){
+                if(!insert(row)){
+                    if(keyOf is not null){
+                        var key=keyOf(row);
+                        throw new PrimaryKeyViolationException(key,$"An item with key '{key}' already exists.");
+                    }
+                    continue;
+                }
+                count=checked(count+1);
+                if(keyOf is null&&count>int.MaxValue){throw new OverflowException();}
+                inserted?.Append(row);
+            }
+            if(inserted is not null&&(keyOf is not null||count>0)){
+                inserted.Seal();
+                trigger!(new RowChanges<TRow>(inserted));
+            }
+            return count;
+        }catch{
+            if(!transaction.Aborted){transaction.RollbackToSavepoint(savepoint);}
+            throw;
+        }finally{
+            transaction.ReleaseSavepoint(savepoint);
+        }
+    }
+    private TransactionCollection<TKey,TRow> ConnectTableRules<TKey,TRow>(TransactionCollection<TKey,TRow> rows,TransactionScope scope,string tableName) where TKey:notnull{
+        var afterInsert=this.TableAfterInsert<TRow>(tableName);
+        var afterUpdate=this.TableAfterUpdate<TRow>(tableName);
+        var afterDelete=this.TableAfterDelete<TRow>(tableName);
+        var statement=SqlServer.SqlServerImportedAfterTriggers.ForWrite(this,scope,tableName);
+        var imported=statement is null
+            ?SqlServer.SqlServerImportedAfterTriggers.For<TRow>.Connect(this,scope)
+            :(Action<IReadOnlyList<TRow>,IReadOnlyList<TRow>,StatementType>)((inserted,deleted,_)=>statement.Capture(inserted,deleted));
+        var afterWrite=imported;
+        if(afterUpdate is not null||afterDelete is not null){afterWrite=NotifyAfterWrite;}
+        var insteadOfDelete=SqlServer.SqlServerImportedDeleteTriggers.For<TRow>.Resolve(this.GetType());
+        rows.CheckTruncate=()=>this.PrepareNativeTruncate<TRow>(tableName,scope);
+        return rows.WithRules(this.TableChecks<TRow>(tableName),afterInsert is null?null:inserted=>this.InvokeAuthoredTableTrigger(scope,afterInsert,new RowChanges<TRow>(inserted)),
+            insteadOfDelete is null?null:count=>insteadOfDelete.Run(count,scope.MarkRollbackOnly),afterWrite);
+
+        void NotifyAfterWrite(IReadOnlyList<TRow> inserted,IReadOnlyList<TRow> deleted,StatementType operation){
+            imported?.Invoke(inserted,deleted,operation);
+            var trigger=operation switch{StatementType.Update=>afterUpdate,StatementType.Delete=>afterDelete,_=>null};
+            if(trigger is not null){this.InvokeAuthoredTableTrigger(scope,trigger,new RowChanges<TRow>(inserted,deleted));}
+        }
     }
     private MaterializedView<TKey,TRecord> CreateSharedMaterializedView<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name) where TKey:struct where TRecord:struct{
         if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant(keySelector,name);return new(this,keySelector,versioned,name);}
@@ -211,15 +536,36 @@ public abstract partial class DatabaseContainer{
         return typed.For(scope);
     }
     private StoredTable<TRecord> CreateSharedTable<TRecord>(string name) where TRecord:notnull{
-        if(this.Options.GatewayVersionedBinding is not null||this.Options.GatewayVersionedSeed is not null){throw new NotSupportedException("Gateway tables require stable keys; generate an internal row ID for SQL tables without primary keys.");}
         if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant<TRecord,TRecord>(static row=>row,name);return new(this,versioned,name);}
-        if(this.Options.RecordSerialization!=DatabaseRecordSerialization.Default){throw new NotSupportedException("Explicit typed storage requires a stable key; generate an internal row ID for keyless SQL tables.");}
-        this.EnsureSharedStorage();var sizing=this.ResolveTableStorage(name);
-        var data=this.sharedStore!.CreateTsavoriteHashSet<TRecord>(name,new TsavoriteTuning{IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize});
-        var table=new StoredTable<TRecord>(this,data.Create(),name,data.Create);
+        this.EnsureSharedStorage();
+        var identity=this.TransactionCodecIdentity<TRecord,TRecord>(name);
+        this.CheckRecordGraphContract(name,identity);
+        var tuning=this.CurrentTableTuning(name);
+        Func<StoredTable<TRecord>.CurrentRows> create;
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.Default){
+            var data=this.sharedStore!.CreateTsavoriteHashSet<TRecord>(name,tuning);
+            create=()=>{
+                var rows=data.Create();
+                return new(rows,rows.GetLongCount,rows.Add,rows.Contains,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
+            };
+        }else{
+            var data=this.sharedStore!.CreateTsavorite<TRecord,EqualityEmpty>(name,tuning,0,"FullRowKey|"+identity);
+            create=()=>{
+                var rows=this.CreateCurrentDictionary(data);
+                return new(rows.Keys,rows.GetLongCount,Add,rows.ContainsKey,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
+                bool Add(TRecord row)=>rows.TryAdd(row,EqualityEmpty.Default) switch{
+                    TryAddResult.Success=>true,
+                    TryAddResult.KeyAlreadyExists=>false,
+                    TryAddResult.LogFull=>throw new TsavoriteLogFullException($"Table '{name}' storage is full."),
+                    _=>throw new InvalidOperationException()
+                };
+            };
+        }
+        var table=new StoredTable<TRecord>(this,create(),name,create);
         var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;if(id==0){id=1;}
-        var participant=new TransactionalTable<TRecord,TRecord>(0,id,this.TransactionCodecIdentity<TRecord,TRecord>(name),this.executionResources,this.Options.TransactionMemoryLimit,
-            key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,()=>table.DirectRows.Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)));
+        var participant=new TransactionalTable<TRecord,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
+            key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,
+            ()=>table.DirectRows.Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)),this.Options.GatewayProfile is null?table.CheckNativeInlineKey:null);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
     }
     // [関係代入] 表のプロパティの型は基底の Table。中身がこのDBの保存された表のときだけ取引の表にできる(式は不可)。
@@ -231,7 +577,7 @@ public abstract partial class DatabaseContainer{
         this.EnsureAvailable();
         this.CheckGatewayVersionedAdmission();
         if(!this.tables.TryGetValue(table.Name,out var own)||!ReferenceEquals(own,table)||!this.sharedParticipants.TryGetValue(table.Name,out var participant)||participant is not ITransactionalTable<TRecord,TRecord> typed){throw new InvalidOperationException("Table is not part of this typed transaction schema.");}
-        return typed.For(scope);
+        return this.ConnectTableRules(typed.For(scope),scope,table.Name);
     }
     public ValueTask<TransactionOutcome> GetTransactionOutcomeAsync(Guid id){
         if(this.Options.GatewayProfile is not null){throw new InvalidOperationException("Query the common Gateway transaction outcome.");}
@@ -345,11 +691,20 @@ public abstract partial class DatabaseContainer{
     private sealed class SharedLegacyChanges(DatabaseContainer owner,ITransactionOverlay[] overlays):ITransactionChanges{
         private readonly ResourceReservation walMemory=owner.executionResources.Budget.ReserveMemory(0);
         public IReadOnlyList<WalEntry> Encode()=>this.EncodeBounded(int.MaxValue);
-        public IEnumerable<WalEntry> EnumerateEncoded(){
+        public IEnumerable<WalEntry> EnumerateEncoded(bool checkGatewayPageSize=false){
             try{
                 foreach(var overlay in overlays){foreach(var operation in overlay.CreateWalOperations()){using(operation){
                     var participant=owner.sharedParticipants[operation.TableName];var key=Convert.FromBase64String(operation.KeyData);byte[]? row=null;var kind=WalMutation.Upsert;
-                    if(operation.Deleted){kind=WalMutation.Delete;}else{row=Convert.FromBase64String(operation.RecordData!);}
+                    if(operation.Deleted){kind=WalMutation.Delete;}else{
+                        row=Convert.FromBase64String(operation.RecordData!);
+                        if(checkGatewayPageSize){
+                            // Gateway の Canonical レコードは SpanByte ログの1ページ内に格納される。
+                            // ページの有効サイズはレコードのアラインメントの倍数なので、丸める前に比較できる。
+                            var available=owner.ResolveTableStorage(operation.TableName).PageSize-PageHeader.Size;
+                            var required=(long)key.Length+row.Length+RecordInfo.Size+RecordDataHeader.Size;
+                            if(required>available){throw new GatewayRecordPageSizeException(operation.TableName,required,available);}
+                        }
+                    }
                     this.walMemory.Resize(checked(key.Length+(row?.Length??0)+128L));yield return new(participant.Partition,participant.TableId,kind,participant.CodecIdentity,key,row);
                 }}}
             }finally{this.walMemory.Resize(0);}
@@ -387,14 +742,22 @@ public abstract partial class DatabaseContainer{
         public Dictionary<string,string> RecordContracts=new(StringComparer.Ordinal);
         // 使う表だけを開く：保存のときに開いていなかった表と、その表が当て直し済みの WAL の位置。無ければ全部の表が Lsn まで当て直し済み。
         public Dictionary<string,long>? TableLsn;
-        public string Save(){
+        public string Save()=>this.SaveWithTablePositions(this.TableLsn);
+        private string SaveWithTablePositions(Dictionary<string,long>? tablePositions){
             var version=2;if(this.DatabaseId!=0){version=3;}if(this.GenerationId!=Guid.Empty){version=4;}if(this.DataSha256 is not null){version=5;}if(this.Versioned){version=6;}
             Dictionary<string,string>? contracts=null;if(this.GraphProfile){version=7;contracts=this.RecordContracts;}
-            return global::System.Text.Json.JsonSerializer.Serialize(new CheckpointData(version,this.WalId,this.Lsn,this.DatabaseId,this.GenerationId,this.DataSha256,this.Versioned,this.CommitVersion,contracts){TableLsn=this.TableLsn});
+            return global::System.Text.Json.JsonSerializer.Serialize(new CheckpointData(version,this.WalId,this.Lsn,this.DatabaseId,this.GenerationId,this.DataSha256,this.Versioned,this.CommitVersion,contracts){TableLsn=tablePositions});
+        }
+        internal static string AddTablePosition(string state,string tableName,long lsn,out Dictionary<string,long> tablePositions){
+            var checkpoint=global::System.Text.Json.JsonSerializer.Deserialize<CheckpointData>(state)??throw new InvalidDataException("Missing transaction checkpoint.");
+            tablePositions=checkpoint.TableLsn??new(StringComparer.Ordinal);
+            tablePositions[tableName]=lsn;
+            return global::System.Text.Json.JsonSerializer.Serialize(checkpoint with{TableLsn=tablePositions});
         }
         public void Load(string state){
             var value=global::System.Text.Json.JsonSerializer.Deserialize<CheckpointData>(state)??throw new InvalidDataException("Missing transaction checkpoint.");
-            if(value.TableLsn is{} lsns&&lsns.Any(pair=>string.IsNullOrWhiteSpace(pair.Key)||pair.Value<0||pair.Value>value.Lsn)){throw new InvalidDataException("Invalid table WAL positions in the transaction checkpoint.");}
+            if(value.TableLsn is{} lsns&&lsns.Any(pair=>string.IsNullOrWhiteSpace(pair.Key)||pair.Value<0||
+                (value.Versioned||value.DatabaseId!=0)&&pair.Value>value.Lsn)){throw new InvalidDataException("Invalid table WAL positions in the transaction checkpoint.");}
             this.TableLsn=value.TableLsn is null?null:new(value.TableLsn,StringComparer.Ordinal);
             if(value.Version==7){
                 if(!this.GraphProfile||value.RecordContracts is null||value.Versioned!=this.Versioned||value.WalId==Guid.Empty||value.Lsn<0||value.CommitVersion<0||!this.Versioned&&value.CommitVersion!=0||value.DatabaseId!=this.DatabaseId||value.GenerationId!=this.GenerationId

@@ -8,6 +8,30 @@ namespace Seamless.Database;
 
 public abstract partial class DatabaseContainer{
     private readonly AsyncLocal<GatewayVersionedExecution?> gatewayVersionedExecution=new();
+
+    internal TResult RunMigrationReadOperation<TResult>(Func<TResult> operation){
+        var scope=this.gatewayVersionedExecution.Value?.Scope??this.implicitScope.Value;
+        return scope is null?operation():scope.ExecuteOwnedOperation(operation);
+    }
+
+    internal DatabaseReadSession BeginMigrationReadSession(CancellationToken cancellation){
+        if(this.implicitScope.Value is null||this.ambientReadSession.Value is not null){return this.BeginReadSession(cancellation);}
+        cancellation.ThrowIfCancellationRequested();
+        // The implicit transaction already owns a read version. Entering the legacy read gate is invalid here.
+        var state=new DatabaseReadSessionState(null){Depth=1};
+        this.ambientReadSession.Value=state;
+        return new(this,state);
+    }
+
+    internal TResult WithMigrationReadSession<TResult>(Func<TResult> operation){
+        // The enclosing migration retains the actual DB read lease until all workers end.
+        var owner=this.ambientReadSession.Value??throw new InvalidOperationException("A migration read session is required.");
+        this.ambientReadSession.Value=new(null){Depth=1};
+        try{return operation();}
+        finally{this.ambientReadSession.Value=owner;}
+    }
+
+    internal string? MigrationStorageDirectory(string name)=>this.sharedStore is{Kind:not StoreKind.Memory} store?store.GetComponentDirectory(name):null;
     internal IDisposable EnterGatewayVersionedExecution(GatewayTransactionOwner owner,TransactionScope scope){
         this.EnsureAvailable();var binding=this.Options.GatewayVersionedBinding??throw new InvalidOperationException("A versioned Gateway binding is required.");binding.CheckAdmission();scope.ValidateOwner(binding.Coordinator);
         if(owner.TransactionId==Guid.Empty||owner.TransactionId!=scope.Id||this.gatewayVersionedExecution.Value is not null||this.ambientTransaction.Value is not null||this.ambientReadSession.Value is not null){
@@ -31,6 +55,26 @@ public abstract partial class DatabaseContainer{
     }
     internal bool TryGatewayVersionedCollection<TKey,TRecord>(StoredTable<TKey,TRecord> table,bool write,[global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out TransactionCollection<TKey,TRecord>? collection) where TKey:struct where TRecord:struct{
         if(this.Options.GatewayVersionedBinding is null&&this.Options.GatewayVersionedSeed is null){collection=null;return false;}var state=this.CurrentGatewayVersionedExecution(write);collection=this.GetTransactionCollection(state.Scope,table);return true;
+    }
+    internal bool TryGatewayVersionedCollection<TRecord>(StoredTable<TRecord> table,bool write,
+        [global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out TransactionCollection<TRecord,TRecord>? collection) where TRecord:notnull{
+        if(this.Options.GatewayVersionedBinding is null&&this.Options.GatewayVersionedSeed is null){collection=null;return false;}
+        var state=this.CurrentGatewayVersionedExecution(write);
+        collection=this.GetTransactionCollection(state.Scope,table);
+        return true;
+    }
+    internal bool TryBindGatewayMigrationRows<TKey,TRecord>(string name,
+        [global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out IEnumerable<TRecord>? rows) where TKey:notnull{
+        if(this.Options.GatewayVersionedBinding is null&&this.Options.GatewayVersionedSeed is null){rows=null;return false;}
+        this.EnsureAvailable();
+        this.CheckGatewayVersionedAdmission();
+        var state=this.CurrentGatewayVersionedExecution(false);
+        if(!this.sharedParticipants.TryGetValue(name,out var participant)||participant is not ITransactionalTable<TKey,TRecord> typed){
+            throw new InvalidOperationException("Table is not part of this typed transaction schema.");
+        }
+        // 世代のコピーは元表を読むだけ。移行先で解決される書き込み規則を元世代へ接続しない。
+        rows=typed.For(state.Scope).BindMigrationRows();
+        return true;
     }
     internal bool TryGatewayVersionedCollection<TKey,TRecord>(MaterializedView<TKey,TRecord> view,bool write,[global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out TransactionCollection<TKey,TRecord>? collection) where TKey:struct where TRecord:struct{
         if(this.Options.GatewayVersionedBinding is null&&this.Options.GatewayVersionedSeed is null){collection=null;return false;}var state=this.CurrentGatewayVersionedExecution(write);collection=this.GetMaterializedViewImportCollection(state.Scope,view);return true;

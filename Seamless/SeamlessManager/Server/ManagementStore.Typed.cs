@@ -32,7 +32,7 @@ public sealed partial class ManagementStore{
             if(settings.Version<1||settings.Settings is null){throw new InvalidDataException("設定版が不正です。");}_=settings.Settings.Validate();
             var table=this.TypedDatabase.ServerSettings;exists=table.TryGetValue(key,out var previous);
             if(exists&&previous.Subject!=subject){throw new InvalidDataException("管理キーが衝突しています。");}
-            this.RegisterCatalogSubject(kind,subject,exists);table[key]=ManagementSettingsRow.From(subject,settings);
+            this.RegisterCatalogSubject(kind,subject,exists);table.SetStorageRow(key,ManagementSettingsRow.From(subject,settings));
         }
     }
     private static void ValidateTypedUser(string subject,UserAccount account){
@@ -53,7 +53,7 @@ public sealed partial class ManagementStore{
             }
             foreach(var subject in source.CatalogSubjects("serverSettings",cancellation)){
                 cancellation.ThrowIfCancellationRequested();var settings=source.Read<StoredServerSettings>("serverSettings",subject);
-                if(settings is not null){this.Write(()=>{if(settings.Version<1){throw new InvalidDataException("設定版が不正です。");}_=settings.Settings.Validate();this.TypedDatabase.ServerSettings[new(Key("serverSettings",subject))]=ManagementSettingsRow.From(subject,settings);});}
+                if(settings is not null){this.Write(()=>{if(settings.Version<1){throw new InvalidDataException("設定版が不正です。");}_=settings.Settings.Validate();this.TypedDatabase.ServerSettings.SetStorageRow(new(Key("serverSettings",subject)),ManagementSettingsRow.From(subject,settings));});}
             }
         }
     }

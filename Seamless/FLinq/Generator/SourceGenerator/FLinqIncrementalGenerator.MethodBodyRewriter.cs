@@ -68,6 +68,7 @@ public sealed partial class FLinqIncrementalGenerator {
             セマンティックモデル=代入を書き換えたモデル;
             包含型=代入を書き換えた包含型;
         }else{関係代入の数=0;}
+        if(RelationalAssignmentLowering.ContainsBatch(メソッド構文,セマンティックモデル)){return false;}
         if(SetCallLowering.TryLower(メソッド構文,セマンティックモデル,out var 下げたメソッド,out var 下げたモデル)
             &&下げたモデル.GetDeclaredSymbol(下げたメソッド)?.ContainingType is {} 下げた包含型){
             メソッド構文=下げたメソッド;

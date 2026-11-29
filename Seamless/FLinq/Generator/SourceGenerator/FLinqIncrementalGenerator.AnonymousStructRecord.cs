@@ -194,6 +194,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     return false;
                 }
                 if(!method.TypeArguments.Any(ContainsAnonymous)){continue;}
+                if(RelationalAssignmentLowering.LowerBatch(invocation,model) is not null){continue;}
                 if(definition.ContainingType.ToDisplayString()=="System.Linq.Enumerable"
                     &&method.Name is "DefaultIfEmpty" or "FirstOrDefault" or "LastOrDefault" or "SingleOrDefault" or "ElementAtOrDefault" or "Min" or "Max" or "MinBy" or "MaxBy"
                     &&ContainsAnonymous(method.ReturnType)){
