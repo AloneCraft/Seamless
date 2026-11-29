@@ -78,5 +78,45 @@
         "Sha256": "66F1D4E44973185519BB4AA8A9718EB22FC7AF2CC532E3AE9CFC4C127EE7FC54"
       }
     ]
+  },
+  {
+    "Package": "Microsoft.NETCore.App.Host.win-x64",
+    "Version": "10.0.15",
+    "Runtime": "win-x64",
+    "Source": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.host.win-x64/10.0.15/microsoft.netcore.app.host.win-x64.10.0.15.nupkg",
+    "ArchiveSha256": "41D6989224D9E273880072041C0FA7A2D8C92F1CF11E989E8967D3D589A066AD",
+    "AppHostSourceSha256": "3D231148F2D1453F35B746C000D875C0938118A94482A19ABD2E9CCB88B881C1",
+    "Notices": [
+      {
+        "Path": "DotNetAppHost-win-x64-10.0.12-LICENSE.TXT",
+        "Name": "LICENSE.TXT",
+        "Sha256": "D7A68596AB69B06F51CA278A6545148E4269A9381C26D597C13DF5D88E08CF5B"
+      },
+      {
+        "Path": "DotNetAppHost-win-x64-10.0.12-THIRD-PARTY-NOTICES.TXT",
+        "Name": "THIRD-PARTY-NOTICES.TXT",
+        "Sha256": "6D15E10A101C6BFFF2AB4429ED061BF76C456FC4B23AD6B03E0D0F8377148A21"
+      }
+    ]
+  },
+  {
+    "Package": "Microsoft.NETCore.App.Host.linux-x64",
+    "Version": "10.0.15",
+    "Runtime": "linux-x64",
+    "Source": "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.host.linux-x64/10.0.15/microsoft.netcore.app.host.linux-x64.10.0.15.nupkg",
+    "ArchiveSha256": "251E96D072DB6CE0BA6ED5CBE2E9B64AFDBD80740E12CC0A954CC3B43472B8F8",
+    "AppHostSourceSha256": "925AE08822485065720DC5B8F4E5ECD3D2DC4B0F13BBB424B11EF56C19AB4912",
+    "Notices": [
+      {
+        "Path": "DotNetAppHost-linux-x64-10.0.12-LICENSE.TXT",
+        "Name": "LICENSE.TXT",
+        "Sha256": "CFC21F5E8BD655AE997EEC916138B707B1D290B83272C02A95C9F821B8C87310"
+      },
+      {
+        "Path": "DotNetAppHost-linux-x64-10.0.12-THIRD-PARTY-NOTICES.TXT",
+        "Name": "THIRD-PARTY-NOTICES.TXT",
+        "Sha256": "66F1D4E44973185519BB4AA8A9718EB22FC7AF2CC532E3AE9CFC4C127EE7FC54"
+      }
+    ]
   }
 ]

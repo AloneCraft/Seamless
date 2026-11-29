@@ -40,6 +40,9 @@
   <ItemGroup>
     <None Include="$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll" TargetPath="Garnet.common.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="lib/net10.0/" />
     <None Include="$(PkgMicrosoft_Garnet)/lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll" TargetPath="Tsavorite.devices.AzureStorageDevice.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="lib/net10.0/" />
+    <!-- Runtime の参照で発行する場合は同じ DLL を二重に登録しない。 -->
+    <None Update="$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll;$(PkgMicrosoft_Garnet)/lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll"
+          Condition="'$(SeamlessPublishGarnetFromRuntime)' == 'true'" CopyToPublishDirectory="Never" />
     <None Include="$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.xml" Pack="true" PackagePath="lib/net10.0/" />
     <None Include="$(PkgMicrosoft_Garnet)/lib/net10.0/Tsavorite.devices.AzureStorageDevice.xml" Pack="true" PackagePath="lib/net10.0/" />
     <None Include="$(PkgMicrosoft_Garnet)/runtimes/linux-arm64/native/libnative_device_libaio.so" TargetPath="runtimes/linux-arm64/native/libnative_device_libaio.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-arm64/native/" />

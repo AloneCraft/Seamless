@@ -3,6 +3,8 @@
 ###############################################################################
 * text=auto
 tools/management/Prepare-LinuxNativeCompatibility.sh text eol=lf
+# Preserve the exact bytes of the official apphost notices verified during publishing.
+tools/management/Licenses/DotNetAppHost-*.TXT -text whitespace=cr-at-eol
 .githooks/* text eol=lf
 
 ###############################################################################

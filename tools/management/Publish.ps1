@@ -24,14 +24,14 @@ foreach($target in $Targets){
     $project=Join-Path $repository 'Seamless/Database/Server/Server.csproj';$rid='win-x64'
     if($target -eq 'ServerLinux'){$rid='linux-x64'}
     $destination=Join-Path $output $target
-    $arguments=@('publish',$project,'-c','Release','-r',$rid,'--self-contained','false','--artifacts-path',(Join-Path $work 'artifacts'),'-o',$destination,'-p:UseSharedCompilation=false','-m:1')+$fallback
+    $arguments=@('publish',$project,'-c','Release','-r',$rid,'--self-contained','false','--artifacts-path',(Join-Path $work 'artifacts'),'-o',$destination,'-p:SeamlessPublishGarnetFromRuntime=true','-p:UseSharedCompilation=false','-m:1')+$fallback
     $result=& (Join-Path $repository 'TestSeamless/Invoke-LocalProcess.ps1') -Executable (Get-Command dotnet).Source -Arguments $arguments -WorkingDirectory $work -ArtifactDirectory (Join-Path $logs $target) -TimeoutSeconds 900
     if($result.Outcome -ne 'Passed'){Get-Content -LiteralPath (Join-Path $logs ($target+'/stdout.log')) -Tail 20;throw ('配布ビルドが失敗しました: '+$target)}
     & (Join-Path $PSScriptRoot 'Copy-NativeAssetLayout.ps1') -PublishedDirectory $destination
     if($target -eq 'ServerLinux'){
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Prepare-LinuxNativeCompatibility.sh') -Destination $destination
     }
-    & (Join-Path $PSScriptRoot 'New-SourcePackageFeed.ps1') -PublishedDirectory $destination -ArtifactsPath (Join-Path $work 'artifacts') -LogRoot (Join-Path $logs ($target+'-source-packages')) -Configuration Release -PackageFallbackRoot $PackageFallbackRoot | Out-Host
+    & (Join-Path $PSScriptRoot 'New-SourcePackageFeed.ps1') -PublishedDirectory $destination -ArtifactsPath (Join-Path $work 'artifacts') -LogRoot (Join-Path $logs ($target+'-source-packages')) -Configuration Release -RuntimeIdentifier $rid -NoBuild -PackageFallbackRoot $PackageFallbackRoot | Out-Host
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination $destination
     $hostArguments=@('msbuild',$project,'-t:ResolveFrameworkReferences','-getProperty:AppHostSourcePath','-p:Configuration=Release',('-p:RuntimeIdentifier='+$rid),'-p:SelfContained=false',('-p:ArtifactsPath='+(Join-Path $work 'artifacts')),'-p:UseArtifactsOutput=true','-p:UseSharedCompilation=false','-m:1')+$fallback
     $hostLog=Join-Path $logs ($target+'-apphost-source')
