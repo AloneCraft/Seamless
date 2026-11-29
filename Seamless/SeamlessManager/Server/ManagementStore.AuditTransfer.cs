@@ -7,7 +7,7 @@ public sealed partial class ManagementStore{
         if((source.Format!=4||this.Format!=5)&&(source.Format!=5||this.Format!=6)&&(source.Format!=6||this.Format!=7)){throw new InvalidOperationException("集計索引の更新元・更新先の形式が不正です。");}
         lock(source.gate){using var read=source.database.BeginReadSession();var from=source.AuditDatabase;var to=this.AuditDatabase;
             void Copy<TKey,TRow>(Table<TKey,TRow> input,Table<TKey,TRow> output,Func<TRow,TKey> key,Action<TRow>? custom=null) where TKey:struct where TRow:struct{
-                var rows=new List<TRow>(64);void Flush(){this.Write(()=>{foreach(var row in rows){if(custom is not null){custom(row);}else{output[key(row)]=row;}}});rows.Clear();}
+                var rows=new List<TRow>(64);void Flush(){this.Write(()=>{foreach(var row in rows){if(custom is not null){custom(row);}else{output.SetStorageRow(key(row),row);}}});rows.Clear();}
                 foreach(var row in input){cancellationToken.ThrowIfCancellationRequested();rows.Add(row);if(rows.Count==64){Flush();}}if(rows.Count>0){Flush();}
             }
             Copy(from.AuditEvents,to.AuditEvents,static row=>new AuditSequenceKey(row.Sequence));Copy(from.AuditEventIds,to.AuditEventIds,static row=>new ManagementKey(row.Id));Copy(from.AuditDays,to.AuditDays,static row=>new AuditDayKey(row.Day));Copy(from.AuditBatches,to.AuditBatches,static row=>new ManagementKey(row.Id));Copy(from.AuditState,to.AuditState,static row=>new AuditSequenceKey(row.Id));

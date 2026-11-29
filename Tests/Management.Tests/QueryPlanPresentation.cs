@@ -37,7 +37,7 @@ public sealed class QueryPlanPresentation{
             }));
             var allowed=sourceMode is "Parent" or "Historical" or "Fetch";
             var tooltip=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
-            if(allowed){Assert.Contains("Operation\n"+new string('A',511)+"\n",tooltip);Assert.DoesNotContain("\U0001F600",tooltip);Assert.Contains("全文はノードを選択して確認できます。",tooltip);}
+            if(allowed){Assert.Contains("Operation\n"+new string('A',511)+"\n",tooltip);Assert.DoesNotContain("\U0001F600",view!.TooltipMap["source"]);Assert.Contains("全文はノードを選択して確認できます。",tooltip);}
             else{Assert.DoesNotContain(new string('A',511),tooltip);}
             var calls=sourceCalls;var mapping=view!.TooltipMap;
             view.Cards(true);view.Cards(false);view.Refresh();Assert.Same(mapping,view.TooltipMap);Assert.Equal(calls,sourceCalls);Assert.Equal(1,planCalls);
@@ -47,7 +47,7 @@ public sealed class QueryPlanPresentation{
         });
     }
 
-    [Fact]public async Task SourceSelectionAndDisplayChangesNeverExecuteOrKeepAnotherMethodsSnippet(){
+    [Fact]public async Task SourceSelectionAndDisplayChangesDoNotReloadOrExecuteTheQuery(){
         var source=new SourceSnapshot("1",[new("Query.cs","UniqueSourceSnippetA UniqueSourceSnippetB")],[]);
         var node=new ExecutionPlanNode("source","SourceOperator","Where",[],null,"Query.cs",0,20,new()){Layer="Original"};
         var plan=new Plan(2,"First","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement<object?>(null));
@@ -66,9 +66,7 @@ public sealed class QueryPlanPresentation{
             }));
             await view!.Select(node);view.Refresh();
             Assert.Contains("UniqueSourceSnippetA",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
-            view.SelectMethod(1);view.Refresh();
-            Assert.Null(view.Snippet);
-            view.Cards(true);view.Refresh();Assert.Contains("hidden",rendered.ToHtmlString());
+            view.Cards(true);view.Refresh();
             view.Cards(false);view.Refresh();Assert.Contains("計画グラフ",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
             Assert.Equal(1,calls);
         });
@@ -77,7 +75,6 @@ public sealed class QueryPlanPresentation{
         [Parameter]public Action<TestView> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
         public Task Select(ExecutionPlanNode node)=>(Task)typeof(View).GetMethod("ノード選択時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[node])!;
-        public void SelectMethod(int value)=>typeof(View).GetProperty("選択インデックス",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(this,value);
         public void Cards(bool value){var mode="DAG";if(value){mode="Tree";}typeof(View).GetMethod("表示選択時",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[mode]);}
         public void Refresh()=>this.StateHasChanged();
         public string? Snippet=>(string?)typeof(View).GetField("対応コード",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(this);

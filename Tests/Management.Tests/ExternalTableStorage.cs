@@ -70,7 +70,7 @@ public sealed class ExternalTableStorage{
         using(var store=new ManagementStore(root))
         using(var service=new Service(store)){
             var user=User(service);
-            var draft=service.SaveDraft(user,new(expanded,service.GetDraft(user,expanded.Id).Revision,2,2){DatabaseChange=new("Native",Delete:true)});
+            var draft=service.SaveDraft(user,new(expanded,0,2){DatabaseChange=new("Native",Delete:true)});
             var preview=service.Preview(user,new(expanded.Id,draft.Revision));
             Assert.True(preview.CanApply);
             var outcome=service.Apply(user,new(expanded.Id,draft.Revision,preview.Token,deletion,true));
@@ -88,7 +88,7 @@ public sealed class ExternalTableStorage{
             Assert.True(TableStorage.Read(Path.Combine(restored,published.StoragePath))!.Bundled);
             await AssertRows(service,user);
             var next=expanded with{Source=expanded.Source with{Revision="3"}};
-            NativeWorkflow.Publish(service,user,next,service.GetDraft(user,expanded.Id).Revision,2);
+            NativeWorkflow.Publish(service,user,next,service.FindDraft(user,expanded.Id)?.Revision??0,2);
             var republished=service.GetDefinition(user,expanded.Id);
             var layout=TableStorage.Read(Path.Combine(restored,republished.StoragePath))!;
             Assert.False(layout.Bundled);

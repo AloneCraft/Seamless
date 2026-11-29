@@ -198,10 +198,11 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.Contains(updated.Rows,item=>item.Values.GetProperty("id").GetInt32()==1&&item.Values.GetProperty("value").GetInt32()==8);
             Assert.Contains(updated.Rows,item=>item.Values.GetProperty("id").GetInt32()==2&&item.Values.GetProperty("value").GetInt32()==42);
         }finally{Directory.Move(movedDirectory,outputDirectory);}
-        var competing=draft.Definition with{Source=draft.Definition.Source with{Files=draft.Definition.Source.Files.Select(file=>file with{Text=file.Text+"\n// server draft edit\n"}).ToArray()}};
-        var latest=await operations.GetDraftAsync(definition.Id);
+        Assert.Null(await operations.FindDraftAsync(definition.Id));
         var activeVersion=await operations.GetDefinitionAsync(definition.Id);
-        await operations.SaveDraftAsync(new(competing,latest.Revision,activeVersion.Version,activeVersion.Version));
+        var activeDefinition=activeVersion.Definition;
+        var competing=activeDefinition with{Source=activeDefinition.Source with{Files=activeDefinition.Source.Files.Select(file=>file with{Text=file.Text+"\n// server draft edit\n"}).ToArray()}};
+        await operations.SaveDraftAsync(new(competing,0,activeVersion.Version,activeVersion.Version));
         Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>sources.InspectSourceProjectBuildAsync(request))).Code);
     }
     private static async Task Build(string project,string artifacts,string configuration="Debug"){

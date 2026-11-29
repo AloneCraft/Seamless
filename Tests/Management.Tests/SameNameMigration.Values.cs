@@ -21,7 +21,7 @@ public sealed partial class SameNameMigration{
         var table=Property(before.Database,"Rows")!;
         using(var write=before.Database.BeginTransaction()){
             var row=Activator.CreateInstance(rowType,[1,nullColumn=="Score"?null:7,nullColumn=="Title"||explicitExpression&&nullColumn is null?null:"text"]);
-            Assert.Equal(true,table.GetType().GetMethod("Add",[rowType])!.Invoke(table,[row]));
+            Assert.Null(table.GetType().GetMethod("Insert",[rowType])!.Invoke(table,[row]));
             write.Commit();
         }
         MigrationDefinition? migration=null;
@@ -103,7 +103,7 @@ public sealed partial class SameNameMigration{
         var array=Array.CreateInstance(payloadType,1);array.SetValue(payload,0);var rowType=before.Assembly.GetType("Model.Row")!;
         var generic=Activator.CreateInstance(before.Assembly.GetType("Model.Outer`1+Inner`1")!.MakeGenericType(typeof(int),payloadType),[3,payload])!;
         using(var write=before.Database.BeginTransaction()){
-            var table=Property(before.Database,"Rows")!;Assert.Equal(true,table.GetType().GetMethod("Add",[rowType])!.Invoke(table,[Activator.CreateInstance(rowType,[1,payload,payload,array,generic])]));write.Commit();
+            var table=Property(before.Database,"Rows")!;Assert.Null(table.GetType().GetMethod("Insert",[rowType])!.Invoke(table,[Activator.CreateInstance(rowType,[1,payload,payload,array,generic])]));write.Commit();
         }
         TypedMigration.Copy(before,after,CancellationToken.None);
         using var read=after.Database.BeginReadSession();var row=Assert.Single(CustomRows(after));var value=Property(row,"Value")!;
@@ -130,7 +130,7 @@ public sealed partial class SameNameMigration{
         var list=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(payloadType))!;list.Add(payload);
         var rowType=assembly.GetType("Model.Row")!;var row=Activator.CreateInstance(rowType,[1,payload,node,payload,list]);
         var table=Property(instance.Database,"Rows")!;
-        using var transaction=instance.Database.BeginTransaction();Assert.Equal(true,table.GetType().GetMethod("Add",[rowType])!.Invoke(table,[row]));transaction.Commit();
+        using var transaction=instance.Database.BeginTransaction();Assert.Null(table.GetType().GetMethod("Insert",[rowType])!.Invoke(table,[row]));transaction.Commit();
     }
     private static object? Property(object value,string name)=>value.GetType().GetProperty(name)!.GetValue(value);
     private static IEnumerable<object> CustomRows(DatabaseInstance instance)=>((IEnumerable)Property(instance.Database,"Rows")!).Cast<object>();
