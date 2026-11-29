@@ -307,7 +307,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
     let 次行待ち = null;
     const 行一覧 = () => [...根.tBodies].flatMap(本体 => [...本体.rows]);
     const セル一覧 = 行 => [...行.cells].filter(セル => !セル.classList.contains('行操作列'));
-    const 入力一覧 = セル => [...セル.querySelectorAll('input:not([type="hidden"]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
+    const 入力一覧 = セル => [...セル.querySelectorAll('input:not([type="hidden"]):not([data-grid-accessory]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
     const 文字入力か = 入力 => 入力?.matches('input,textarea') && typeof 入力.selectionStart === 'number';
     const 全文選択か = 入力 => {
         if (!文字入力か(入力)) return false;

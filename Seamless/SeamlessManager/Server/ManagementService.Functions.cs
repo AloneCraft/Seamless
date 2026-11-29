@@ -13,7 +13,7 @@ public sealed partial class ManagementService{
             if(request.Cursor<RegisteredFunctionCursor){
                 var members=this.CatalogRead(user,request,(_,items)=>items.Select(item=>item.Details.Object).Where(item=>item.Kind is "ScalarFunction" or "TableFunction")
                     .Where(item=>(request.Schema is null||item.Schema==request.Schema)&&(string.IsNullOrEmpty(request.NameFilter)||item.Name.Contains(request.NameFilter,StringComparison.OrdinalIgnoreCase)))
-                    .Select(item=>new FunctionSummary(new(FunctionOrigin.DatabaseMember,request.DatabaseId,database.Definition.Id,item.Id),item.Name,item.Schema,database.Version,database.ArtifactHash,false)).ToArray());
+                    .Select(item=>new FunctionSummary(new(FunctionOrigin.DatabaseMember,request.DatabaseId,database.Definition.Id,item.Id),item.Name,item.Schema,database.Version,database.ArtifactHash,false)).ToArray(),includeRuntimeTables:false);
                 var page=Slice(members,request.Cursor,token);
                 if(page.HasMore){return page;}
                 if(request.Schema is{Length:>0}){return page;}
@@ -36,6 +36,9 @@ public sealed partial class ManagementService{
         target.Validate();
         lock(this.store.Gate){
             var (database,definition)=this.ResolveFunction(user,target,false);
+            if(target.Origin==FunctionOrigin.DatabaseMember&&NativeRuntime.IsRuntimeTable(target.ObjectId)){
+                throw new ManagementException("NotFound","関数がありません。");
+            }
             if(target.Origin==FunctionOrigin.RegisteredEntry){return this.runtime.RegisteredFunctionDetails(definition,database,target);}
             var details=this.ObjectDetails(user,new(target.DatabaseId,ObjectId:target.ObjectId));
             if(details.Object.Kind is not("ScalarFunction" or "TableFunction" or "Property")){throw new ManagementException("NotFound","関数がありません。");}

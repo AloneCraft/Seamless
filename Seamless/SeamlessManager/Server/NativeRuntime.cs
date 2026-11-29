@@ -290,7 +290,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             var instance=new DatabaseInstance(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());
             try{
                 // 外部DBの取り込み(fill)は、古い世代から写さずに、取り込み元の行で新しい世代を作る(置き換えるときの古い世代はバックアップに残す)。
-                instance.Open();if(fill is not null){fill(instance,cancellationToken);}else if(old is not null){if(enableAuditGeneration is not null){TypedMigration.Copy(this.Open(old),instance,cancellationToken,migration:null,checkpoint:migrationCheckpoint);}else{this.Copy(this.Open(old),instance,cancellationToken);}CopyDirectSets(this.Open(old).Database,instance.Database,cancellationToken);}
+                instance.Open();if(fill is not null){fill(instance,cancellationToken);}else if(old is not null){if(enableAuditGeneration is not null){TypedMigration.Copy(this.Open(old),instance,cancellationToken,migration:null,checkpoint:migrationCheckpoint);}else{this.Copy(this.Open(old),instance,cancellationToken);}CopyDirectSets(this.Open(old).Database,instance.Database,cancellationToken);CopyRuntimeSql(this.Open(old).Database,instance.Database,cancellationToken);}
                 var rebuilt=new List<PreparedDefinition>();long cursor=0;
                 do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);
                     foreach(var query in page.Items){
@@ -326,6 +326,15 @@ internal sealed partial class NativeRuntime:IDisposable{
     private void Copy(DatabaseInstance source,DatabaseInstance target,CancellationToken cancellationToken)=>TypedMigration.Copy(source,target,cancellationToken,target.Definition.Migration);
     // 取引を通さない表(Set<T>)を写す。新旧の両方に同じ経路の宣言がある表だけを、行を JSON にして新しい行の型へ読み直して足す。
     // 新しい定義から消えた表は写さない。行の形が合わなければ公開を止める(黙って欠けさせない)。
+    private static void CopyRuntimeSql(DatabaseContainer before,DatabaseContainer after,CancellationToken cancellation){
+        if(before is not global::Seamless.Database.Query.RuntimeSqlDatabaseContainer source){return;}
+        if(after is global::Seamless.Database.Query.RuntimeSqlDatabaseContainer target){
+            source.RuntimeSql.CopyInto(target.RuntimeSql,cancellation);
+        }else if(source.RuntimeSql.Tables.Any()){
+            throw new ManagementException("MigrationRequired","公開中の動的表を移行先のDB定義で保持できません。");
+        }
+    }
+
     private static void CopyDirectSets(DatabaseContainer before,DatabaseContainer after,CancellationToken cancellation){
         var targets=DatabaseTableDeclaration.ReadDirectSets(after.GetType()).ToDictionary(item=>item.Path,StringComparer.Ordinal);
         foreach(var source in DatabaseTableDeclaration.ReadDirectSets(before.GetType())){
@@ -352,16 +361,68 @@ internal sealed partial class NativeRuntime:IDisposable{
     internal void BackupGeneration(DefinitionVersion version,string destination,CancellationToken cancellation){
         var generation=this.Full(version.StoragePath);
         if(version.Definition.Kind==DefinitionKind.Database){ManagementPlacement.CheckData(generation);}
-        if(this.databases.TryRemove(version.Definition.Id,out var active)){active.Dispose();}
+        global::Seamless.Database.Query.RuntimeSqlCatalog? runtime=null;
+        if(version.Definition.Kind==DefinitionKind.Database&&File.Exists(Path.Combine(generation,"data","runtime-sql-v1.profile"))){
+            runtime=((global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)this.Open(version).Database).RuntimeSql;
+        }else if(this.databases.TryRemove(version.Definition.Id,out var active)){active.Dispose();}
         var backups=System.IO.Path.Combine(this.store.Root,"backups");
         var relative=System.IO.Path.GetRelativePath(backups,destination);
         if(!System.IO.Path.IsPathRooted(relative)&&relative!=".."&&!relative.StartsWith(".."+System.IO.Path.DirectorySeparatorChar,StringComparison.Ordinal)){
             destination=System.IO.Path.Combine(ManagementPlacement.DirectoryPath(backups,allowShortcut:true),relative);
         }
-        CopyGenerationDirectory(generation,destination,cancellation);
-        File.WriteAllText(System.IO.Path.Combine(destination,"definition-version.json"),JsonSerializer.Serialize(version,ManagementJson.Options));
+        try{
+            WriteBackupDirectory(destination,cancellation,staging=>{
+                if(runtime is null){CopyGenerationDirectory(generation,staging,cancellation);}
+                else{runtime.CaptureGenerationBackup(Path.Combine(staging,"data"),
+                    exclude=>CopyGenerationDirectory(generation,staging,cancellation,excludeRuntimeDataEntry:exclude),cancellation);}
+                File.WriteAllText(Path.Combine(staging,"definition-version.json"),JsonSerializer.Serialize(version,ManagementJson.Options));
+            });
+        }finally{
+            if(runtime is not null&&this.databases.TryRemove(version.Definition.Id,out var opened)){opened.Dispose();}
+        }
     }
-    internal static void CopyGenerationDirectory(string source,string destination,CancellationToken cancellation,bool bundleTables=true){
+
+    internal static void WriteBackupDirectory(string destination,CancellationToken cancellation,Action<string> write){
+        cancellation.ThrowIfCancellationRequested();
+        destination=Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        SourceWorkspace.CheckLinks(destination);
+        if(Path.Exists(destination)){throw new IOException("バックアップ先は未使用の場所を指定してください。");}
+        var parent=Path.GetDirectoryName(destination)??throw new IOException("バックアップ先に親フォルダーが必要です。");
+        var staging=Path.Combine(parent,".backup-"+Guid.NewGuid().ToString("N")+".pending");
+        try{
+            write(staging);
+            PublishBackupDirectory(staging,destination,cancellation);
+        }catch{
+            try{
+                if(Directory.Exists(staging)){
+                    SourceWorkspace.CheckLinks(staging);
+                    Directory.Delete(staging,recursive:true);
+                }
+            }catch(IOException){
+                // 一時名を残し、コピーを失敗させた元の例外を呼び出し元へ返す。
+            }catch(UnauthorizedAccessException){
+            }
+            throw;
+        }
+    }
+    private static void PublishBackupDirectory(string staging,string destination,CancellationToken cancellation){
+        var started=System.Diagnostics.Stopwatch.GetTimestamp();
+        var retryWindow=TimeSpan.FromSeconds(4);
+        while(true){
+            cancellation.ThrowIfCancellationRequested();
+            try{
+                Directory.Move(staging,destination);
+                return;
+            }catch(Exception error) when(OperatingSystem.IsWindows()&&
+                error is IOException or UnauthorizedAccessException&&(error.HResult&0xffff) is 5 or 32 or 33&&
+                Directory.Exists(staging)&&!Path.Exists(destination)){
+                if(System.Diagnostics.Stopwatch.GetElapsedTime(started)>=retryWindow){throw;}
+                // Windows のファイル監視などがコピー先を読む間は、ディレクトリの改名が拒否されることがある。
+                if(cancellation.WaitHandle.WaitOne(TimeSpan.FromMilliseconds(100))){cancellation.ThrowIfCancellationRequested();}
+            }
+        }
+    }
+    internal static void CopyGenerationDirectory(string source,string destination,CancellationToken cancellation,bool bundleTables=true,Predicate<string>? excludeRuntimeDataEntry=null){
         var relative=System.IO.Path.GetRelativePath(source,destination);
         if(!System.IO.Path.IsPathRooted(relative)&&relative!=".."&&!relative.StartsWith(".."+System.IO.Path.DirectorySeparatorChar,StringComparison.Ordinal)){
             throw new IOException("バックアップ先はコピー元から独立した場所を指定してください。");
@@ -373,6 +434,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             foreach(var entry in Directory.EnumerateFileSystemEntries(from)){
                 cancellation.ThrowIfCancellationRequested();
                 var name=System.IO.Path.GetFileName(entry);
+                if(excludeRuntimeDataEntry is not null&&(name is "store.lock" or "wal.lock"||area=="data"&&excludeRuntimeDataEntry(entry))){continue;}
                 var allowed=bundleTables&&(area==""&&name=="data"||area=="data"&&name is "store-v2" or "wal-v2");
                 var actual=allowed?ManagementPlacement.DirectoryPath(entry):entry;
                 if(allowed&&ManagementPlacement.Overlaps(actual,destination)){

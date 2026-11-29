@@ -45,8 +45,9 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         string? reason=null;
         if(node is TypeSyntax syntax&&model.GetTypeInfo(syntax).Type is INamedTypeSymbol referenced&&!AllowedSystemType(referenced)){reason="DB処理・計算の対応範囲外の型です: "+referenced.ToDisplayString();}
         if(node is WithExpressionSyntax withExpression&&model.GetTypeInfo(withExpression).Type?.Name=="DatabaseContainerOptions"){reason="DBの実行設定はサーバーから渡された値をそのまま使用してください。";}
-        if(node is PrimaryConstructorBaseTypeSyntax primaryBase&&model.GetTypeInfo(primaryBase.Type).Type is INamedTypeSymbol primaryType&&IsDatabaseType(primaryType)&&!PassesOptions(primaryBase.ArgumentList.Arguments,model)){reason="DBの基底コンストラクターにはサーバーから渡されたoptionsだけを渡してください。";}
-        if(node is ConstructorDeclarationSyntax constructor&&model.GetDeclaredSymbol(constructor)?.ContainingType is{} constructorType&&IsDatabaseType(constructorType)&&(constructor.Initializer is null||!PassesOptions(constructor.Initializer.ArgumentList.Arguments,model))){reason="DBコンストラクターはoptionsを基底へ直接引き渡してください。";}
+        if(node is PrimaryConstructorBaseTypeSyntax primaryBase&&model.GetTypeInfo(primaryBase.Type).Type is INamedTypeSymbol primaryType&&IsDatabaseType(primaryType)&&!PassesOptions(primaryBase.ArgumentList.Arguments,model,primaryType)){reason="DBの基底コンストラクターにはサーバーから渡されたoptionsだけを渡してください。";}
+        if(node is ConstructorDeclarationSyntax constructor&&model.GetDeclaredSymbol(constructor)?.ContainingType is{} constructorType&&IsDatabaseType(constructorType)&&(constructor.Initializer is null||!PassesOptions(constructor.Initializer.ArgumentList.Arguments,model,
+            (model.GetSymbolInfo(constructor.Initializer).Symbol as IMethodSymbol)?.ContainingType))){reason="DBコンストラクターはoptionsを基底へ直接引き渡してください。";}
         if(node is ClassDeclarationSyntax declaration&&model.GetDeclaredSymbol(declaration) is{} declaredType&&IsDatabaseType(declaredType)){
             if(declaration.ParameterList is not null&&declaration.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().Any()!=true||declaration.ParameterList is null&&declaredType.InstanceConstructors.All(item=>item.IsImplicitlyDeclared)){reason="DBにはoptionsを直接引き渡す明示コンストラクターが必要です。";}
         }
@@ -69,6 +70,8 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
     }
     private static bool ControlsDatabaseTransaction(ISymbol? symbol){
         if(symbol?.ContainingType is not{} type){return false;}
+        if(type.ToDisplayString()=="Seamless.Database.Query.RuntimeSqlDatabaseContainer"&&symbol.Name=="RuntimeSql"
+            ||type.ToDisplayString() is "Seamless.Database.Query.RuntimeSqlCatalog" or "Seamless.Database.Query.RuntimeSqlCatalog.RuntimeSqlTransaction"){return true;}
         if(type.ToDisplayString()=="Seamless.Database.DatabaseQuery"&&symbol.Name=="Execute"){return true;}
         if(type.ContainingType is{} owner&&IsDatabaseType(owner)&&type.IsImplicitlyDeclared==false&&
             type.Name is "TypedTransaction" or "Reader"&&symbol.Name is "BeginTransaction" or "BeginTransactionAsync" or "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync" or "Dispose" or "DisposeAsync" or "ImportTablesAsync"){
@@ -78,7 +81,14 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
             "BeginTransaction" or "BeginTransactionAsync" or "BeginReadOnlyTransactionAsync" or "BeginRead" or "BeginReadAsync" or "BeginReadSession" or
             "BeginTransactionScopeAsync" or "BeginReadOnlyTransactionScopeAsync" or "BeginRelationImport" or "BeginUnpublishedSnapshot" or "ImportTablesAsync";
     }
-    private static bool PassesOptions(SeparatedSyntaxList<ArgumentSyntax> arguments,SemanticModel model)=>arguments.Count==1&&arguments[0].Expression is IdentifierNameSyntax&&model.GetSymbolInfo(arguments[0].Expression).Symbol is IParameterSymbol parameter&&parameter.Type.Name=="DatabaseContainerOptions"&&parameter.Type.ContainingNamespace.ToDisplayString()=="Seamless.Database";
+    private static bool PassesOptions(SeparatedSyntaxList<ArgumentSyntax> arguments,SemanticModel model,INamedTypeSymbol? baseType){
+        var runtime=baseType?.ToDisplayString()=="Seamless.Database.Query.RuntimeSqlDatabaseContainer";
+        if(arguments.Count!=(runtime?2:1)||arguments[0].Expression is not IdentifierNameSyntax
+            ||model.GetSymbolInfo(arguments[0].Expression).Symbol is not IParameterSymbol parameter
+            ||parameter.Type.ToDisplayString()!="Seamless.Database.DatabaseContainerOptions"){return false;}
+        return !runtime||arguments[1].NameColon is null&&arguments[1].Expression is LiteralExpressionSyntax literal
+            &&literal.IsKind(SyntaxKind.StringLiteralExpression)&&!string.IsNullOrWhiteSpace(literal.Token.ValueText);
+    }
     private static bool IsDatabaseType(INamedTypeSymbol type){for(var parent=type.BaseType;parent is not null;parent=parent.BaseType){if(parent.ToDisplayString()=="Seamless.Database.DatabaseContainer"){return true;}}return type.ToDisplayString()=="Seamless.Database.DatabaseContainer";}
     private static bool AllowedSystemType(INamedTypeSymbol type){
         var ns=type.ContainingNamespace.ToDisplayString();if(ns=="System"){return type.Name is not "AppDomain" and not "AppContext" and not "Environment" and not "GC" and not "Console" and not "Type" and not "Activator" and not "Delegate" and not "RuntimeMethodHandle" and not "RuntimeTypeHandle";}

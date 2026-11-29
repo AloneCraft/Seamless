@@ -9,15 +9,20 @@ namespace Seamless.Management.Server;
 
 /// <summary>生成型を共有JSONメタデータへ登録せず、安定した値の木へ投影してから送信する。</summary>
 internal static class RuntimeValueJson{
-    internal static CatalogField[] Columns(Type type)=>Members(type).Select(Column).ToArray();
+    internal static CatalogField[] Columns(Type type){
+        var nullability=new NullabilityInfoContext();
+        return Members(type).Select(member=>Column(member,nullability)).ToArray();
+    }
     // 値のキーは管理JSONの命名規則に従う公開契約なので変えず、画面には構造画面と同じ宣言名を出す。
-    private static CatalogField Column(MemberInfo member){
-        var key=Name(member);var column=new CatalogField(key,MemberType(member).ToString());
-        if(key!=member.Name){
-            column=column with{DisplayName=member.Name};
-        }else{
-        }
-        return column;
+    private static CatalogField Column(MemberInfo member,NullabilityInfoContext nullability){
+        var key=Name(member);
+        var type=MemberType(member);
+        var allowsNull=type.IsValueType?Nullable.GetUnderlyingType(type) is not null:member switch{
+            PropertyInfo property=>nullability.Create(property).ReadState!=NullabilityState.NotNull,
+            FieldInfo field=>nullability.Create(field).ReadState!=NullabilityState.NotNull,
+            _=>throw new InvalidOperationException()
+        };
+        return new(key,type.ToString()){DisplayName=key==member.Name?null:member.Name,IsNullable=allowsNull};
     }
     internal static JsonElement Serialize(object? value)=>JsonSerializer.SerializeToElement(Project(value,new HashSet<object>(ReferenceEqualityComparer.Instance),0),ManagementJson.Options);
     internal static object? Deserialize(JsonElement value,Type type,int depth=0){

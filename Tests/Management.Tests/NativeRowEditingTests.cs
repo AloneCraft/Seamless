@@ -5,6 +5,125 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class NativeRowEditingTests{
+    [Fact]
+    public async Task ManagerEditsRuntimeRowsUsingPublishedSchemaAndRejectsStaleEdits(){
+        var root=Root();
+        var template=NativeWorkflow.Database();
+        var source=template.Source.Files.Single();
+        var definition=template with{Source=template.Source with{Files=[source with{
+            Text=source.Text.Replace("DatabaseContainer(options)",
+                "global::Seamless.Database.Query.RuntimeSqlDatabaseContainer(options, \"manager-runtime-rows\")",StringComparison.Ordinal)
+        }]}};
+        using(var denied=new RuntimeCompiler().Compile(definition.Source with{Files=[definition.Source.Files.Single() with{
+            Text=definition.Source.Files.Single().Text.Replace("public Table<Keys.Row,Tables.Row> Rows",
+                "public void Disallowed(){RuntimeSql.BeginTransaction();} public Table<Keys.Row,Tables.Row> Rows",StringComparison.Ordinal)
+        }]})){
+            Assert.Empty(denied.AssemblyBytes);
+            Assert.Contains(denied.Result.Diagnostics,issue=>issue.Code=="ManagementCodePolicy");
+        }
+        DefinitionVersion version;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var user=Admin(service);
+            NativeWorkflow.Publish(service,user,definition);
+            version=service.GetDefinition(user,definition.Id);
+        }
+        ChangeRuntime(catalog=>{
+            catalog.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true),new("SQL Label","nvarchar",true,Length:32)]);
+            catalog.InsertRow("dbo","Scores",[7,"original"]);
+        });
+
+        TableRowChange earlier;
+        using(var store=new ManagementStore(root))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var user=Admin(service);
+            var databases=service.Databases(user);
+            var database=Assert.Single(databases.Items,item=>item.Name=="Native");
+            var table=Assert.Single(service.Objects(user,new(database.Id,databases.VersionToken)).Items,item=>item.Name=="Scores");
+            var metadata=service.PublishedObjectDetails(user,new(database.Id,databases.VersionToken,ObjectId:table.Id));
+            Assert.Equal(["Id","SQL Label"],metadata.Columns.Select(column=>column.Name));
+            Assert.True(metadata.Columns[1].IsNullable);
+            Assert.Equal("Id",Assert.Single(metadata.KeyMembers).Name);
+            var page=await service.ReadRowsAsync(user,new("Native",table.Id));
+            Assert.NotNull(page.RuntimeSchemaRevision);
+            var row=Assert.Single(page.Rows);
+            var changed=RuntimeEdit(table.Id,row,page.RuntimeSchemaRevision,7,"");
+            earlier=changed;
+            await service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[changed,Insert("Rows",new{Id=1,Value=10})]));
+            Assert.Equal("",(await Current(service,user,table.Id)).Values.GetProperty("SQL Label").GetString());
+            Assert.Single((await service.ReadRowsAsync(user,new("Native","Rows"))).Rows);
+            Assert.Equal("RowConflict",(await Assert.ThrowsAsync<ManagementException>(()=>
+                service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[earlier])))).Code);
+            var fresh=await Current(service,user,table.Id);
+            var invalid=RuntimeEdit(table.Id,fresh,page.RuntimeSchemaRevision,"bad","broken");
+            Assert.Equal("Validation",(await Assert.ThrowsAsync<ManagementException>(()=>
+                service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[invalid,Insert("Rows",new{Id=2,Value=20})])))).Code);
+            Assert.Single((await service.ReadRowsAsync(user,new("Native","Rows"))).Rows);
+            var insert=new TableRowChange(table.Id,TableRowChangeKind.Insert,Values:ManagementJson.Element(
+                new Dictionary<string,object?>{["Id"]="0008",["SQL Label"]="delete me"})){RuntimeSchemaRevision=page.RuntimeSchemaRevision};
+            await service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[insert]));
+            var inserted=Assert.Single((await service.ReadRowsAsync(user,new("Native",table.Id))).Rows,
+                item=>item.Values.GetProperty("Id").GetInt32()==8);
+            var deletion=new TableRowChange(table.Id,TableRowChangeKind.Delete,inserted.Key,inserted.Stamp){RuntimeSchemaRevision=page.RuntimeSchemaRevision};
+            await service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[deletion]));
+            Assert.Equal(7,(await Current(service,user,table.Id)).Values.GetProperty("Id").GetInt32());
+            earlier=RuntimeEdit(table.Id,fresh,page.RuntimeSchemaRevision,7,null);
+        }
+
+        ChangeRuntime(catalog=>catalog.AddNullableColumn("dbo","Scores",new("Qty","int",true)));
+        var backup=Path.Combine(root,"backups","runtime-rows");
+        using(var store=new ManagementStore(root))
+        using(var runtime=new NativeRuntime(store,startAuditWorker:false)){
+            runtime.BackupGeneration(version,backup,CancellationToken.None);
+            var archivedData=Path.Combine(backup,"data");
+            Assert.True(File.Exists(Path.Combine(archivedData,"dbo.Scores.dll")));
+            Assert.False(Directory.Exists(Path.Combine(archivedData,"staging")));
+            Assert.False(Directory.Exists(Path.Combine(archivedData,"generations")));
+            using var restored=new DatabaseInstance(version.Definition,archivedData,runtime.ReadArtifact(version));
+            restored.Open();
+            var runtimeCatalog=((Seamless.Database.Query.RuntimeSqlDatabaseContainer)restored.Database).RuntimeSql;
+            var restoredRow=Assert.Single(runtimeCatalog.ReadRows("dbo","Scores",runtimeCatalog.SchemaRevision));
+            Assert.Equal(earlier.Key!.Value.GetInt64(),restoredRow.RowId);
+            Assert.Equal(new object?[]{7,"",null},restoredRow.Values);
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var user=Admin(service);
+            Assert.Equal("SchemaMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>
+                service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[earlier])))).Code);
+            var latest=await service.ReadRowsAsync(user,new("Native",earlier.Table));
+            Assert.NotEqual(earlier.RuntimeSchemaRevision,latest.RuntimeSchemaRevision);
+            var edit=RuntimeEdit(earlier.Table,Assert.Single(latest.Rows),latest.RuntimeSchemaRevision,7,null);
+            await service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[edit]));
+            var saved=await Current(service,user,earlier.Table);
+            Assert.Equal(System.Text.Json.JsonValueKind.Null,saved.Values.GetProperty("SQL Label").ValueKind);
+            Assert.Equal(System.Text.Json.JsonValueKind.Null,saved.Values.GetProperty("Qty").ValueKind);
+            NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Revision="2"}},1,version.Version);
+            var carried=await service.ReadRowsAsync(user,new("Native",earlier.Table));
+            Assert.Equal(latest.RuntimeSchemaRevision,carried.RuntimeSchemaRevision);
+            Assert.Equal(saved.Key.GetInt64(),Assert.Single(carried.Rows).Key.GetInt64());
+            Assert.Equal(System.Text.Json.JsonValueKind.Null,carried.Rows[0].Values.GetProperty("SQL Label").ValueKind);
+        }
+
+
+        void ChangeRuntime(Action<Seamless.Database.Query.RuntimeSqlCatalog> change){
+            using var store=new ManagementStore(root);
+            using var runtime=new NativeRuntime(store,startAuditWorker:false);
+            using var instance=new DatabaseInstance(version.Definition,
+                Path.Combine(ManagementPlacement.GenerationPath(root,version.StoragePath),"data"),runtime.ReadArtifact(version));
+            instance.Open();
+            var catalog=((Seamless.Database.Query.RuntimeSqlDatabaseContainer)instance.Database).RuntimeSql;
+            using var transaction=catalog.BeginTransaction();
+            change(catalog);
+            transaction.Commit();
+        }
+
+        static async Task<TableRowSnapshot> Current(Seamless.Management.Server.ManagementService service,UserAccount user,string table)=>
+            Assert.Single((await service.ReadRowsAsync(user,new("Native",table))).Rows);
+        static TableRowChange RuntimeEdit(string table,TableRowSnapshot row,long? revision,object id,string? label)=>
+            new(table,TableRowChangeKind.Replace,row.Key,row.Stamp,ManagementJson.Element(
+                new Dictionary<string,object?>{["Id"]=id,["SQL Label"]=label})){RuntimeSchemaRevision=revision};
+    }
     [Fact]public async Task PagesCoverEveryRowOnceAndRejectChangedPrefixes(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"paging-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");

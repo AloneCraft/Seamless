@@ -15,9 +15,19 @@ public sealed record CatalogObject(string Id,string Name,string Schema,string Ki
 public sealed record CatalogField(string Name,string Type){
     /// <summary>NameはJSONの値キー。宣言上の名前と異なる場合だけ、画面表示用にC#の宣言名を持つ。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]public string? DisplayName{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]public string? ClrMemberName{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]public bool? IsNullable{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]public bool IsSqlUnsupported{get;init;}
 }
 public sealed record CatalogSource(string DefinitionId,long Version,string ArtifactHash,string? Path,int Start,int Length,bool Available){public string? UnavailableReason{get;init;}}
-public sealed record CatalogObjectDetails(CatalogObject Object,CatalogField[] Columns,CatalogField[] KeyMembers,CatalogField[] Parameters,string? ReturnType,CatalogSource Source,ForeignKeyDesign[]? ForeignKeys=null);
+public sealed record CatalogObjectDetails(CatalogObject Object,CatalogField[] Columns,CatalogField[] KeyMembers,CatalogField[] Parameters,string? ReturnType,CatalogSource Source,ForeignKeyDesign[]? ForeignKeys=null){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogViewSource? ViewSource{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogTableConstraint[]? Constraints{get;init;}
+}
+public sealed record CatalogViewSource(string? OriginalCSharp,string? OptimizedCSharp,string? ImportedSql);
+public sealed record CatalogTableConstraint(string Name,string Kind,bool IsDisabled);
 public sealed record CatalogObjectSource(CatalogSource Location,DefinitionVersion? Definition);
 
 internal static class DatabaseSystemObjects{

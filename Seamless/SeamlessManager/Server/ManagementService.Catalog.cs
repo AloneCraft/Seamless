@@ -32,7 +32,21 @@ public sealed partial class ManagementService{
     public CatalogObjectDetails ObjectDetails(UserAccount user,CatalogRequest request)=>this.CatalogRead(user,request,(_,items)=>items.FirstOrDefault(item=>item.Details.Object.Id==(request.DatabaseId==SystemDatabaseId?request.ObjectId:DatabaseSystemObjects.CanonicalId(request.ObjectId)))?.Details??throw new ManagementException("NotFound","オブジェクトがありません。"));
     public CatalogObjectDetails PublishedObjectDetails(UserAccount user,CatalogRequest request){var details=this.ObjectDetails(user,request);return details with{Source=details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="PublishedMetadata"}};}
     public CatalogObjectSource ObjectSource(UserAccount user,CatalogRequest request){
-        lock(this.store.Gate){var version=this.CatalogVersion(user,request.DatabaseId);if(version is not null){RequireSource(user,version);}var details=this.ObjectDetails(user,request);if(!details.Source.Available){version=null;}return new(details.Source,version);}
+        lock(this.store.Gate){
+            user=this.CurrentActor(user);
+            if(this.CatalogVersion(user,request.DatabaseId) is{} visible){RequireSource(user,visible);}
+        }
+        var details=this.ObjectDetails(user,request);
+        lock(this.store.Gate){
+            user=this.CurrentActor(user);
+            var version=this.CatalogVersion(user,request.DatabaseId);
+            if(version is not null){RequireSource(user,version);}
+            if(!details.Source.Available){return new(details.Source,null);}
+            if(version is null||version.Version!=details.Source.Version||version.ArtifactHash!=details.Source.ArtifactHash){
+                throw new ManagementException("CatalogChanged","対象の公開定義が変わりました。");
+            }
+            return new(details.Source,version);
+        }
     }
     private string CatalogToken(string expected){var token=this.store.InstanceId.ToString("N")+":"+this.store.CatalogRevision;if(expected.Length>0&&expected!=token){throw new ManagementException("CatalogChanged","一覧取得後に公開定義または権限が変わりました。一覧を更新してください。");}return token;}
     private DefinitionVersion? CatalogVersion(UserAccount user,string id){
@@ -41,15 +55,42 @@ public sealed partial class ManagementService{
         var version=this.store.Read<DefinitionVersion>("active",id[3..])??throw new ManagementException("NotFound","稼働DBがありません。");Require(user,version.Database,ManagementPermission.View);
         if(version.Definition.Kind!=DefinitionKind.Database){throw new ManagementException("InvalidRequest","DB定義ではありません。");}return version;
     }
-    private T CatalogRead<T>(UserAccount user,CatalogRequest request,Func<Type,IEnumerable<NativeCatalog.Item>,T> read){
-        lock(this.store.Gate){user=this.CurrentActor(user);_=this.CatalogToken(request.VersionToken);var version=this.CatalogVersion(user,request.DatabaseId);
-            if(version is null){return read(this.store.SystemCatalogType,NativeCatalog.Read(this.store.SystemCatalogType,null).Concat(SystemViews()));}
-            using var compiled=this.runtime.ReadArtifact(version);var context=new ManagedLoadContext(imported:compiled.ImportedBuild);
-            try{using var stream=new MemoryStream(compiled.AssemblyBytes);var type=context.LoadFromStream(stream).GetType(version.Definition.EntryType,true)!;var items=NativeCatalog.Read(type,version)
-                .Where(item=>!DatabaseSystemObjects.Contains(item.Details.Object.Id)).Concat(DatabaseMetadata(user,version));
-                if(!Can(user,version.Database,ManagementPermission.Edit)){items=items.Select(static item=>item with{Details=item.Details with{Source=item.Details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="Permission"}}});}return read(type,items);}
-            finally{context.Unload();}
+    private T CatalogRead<T>(UserAccount user,CatalogRequest request,Func<Type,IEnumerable<NativeCatalog.Item>,T> read,bool includeRuntimeTables=true){
+        DefinitionVersion version;
+        CompiledSource compiled;
+        lock(this.store.Gate){
+            user=this.CurrentActor(user);_=this.CatalogToken(request.VersionToken);
+            if(this.CatalogVersion(user,request.DatabaseId) is not{} basis){
+                return read(this.store.SystemCatalogType,NativeCatalog.Read(this.store.SystemCatalogType,null).Concat(SystemViews()));
+            }
+            version=basis;
+            compiled=this.runtime.ReadArtifact(version);
         }
+        using var image=compiled;
+        var context=new ManagedLoadContext(imported:compiled.ImportedBuild);
+        try{
+            using var stream=new MemoryStream(compiled.AssemblyBytes);
+            var type=context.LoadFromStream(stream).GetType(version.Definition.EntryType,true)!;
+            var includesRuntimeTables=request.ObjectId is{} id?NativeRuntime.IsRuntimeTable(id):request.Kind is null or "Table";
+            var dynamicItems=includeRuntimeTables&&includesRuntimeTables&&typeof(global::Seamless.Database.Query.RuntimeSqlDatabaseContainer).IsAssignableFrom(type)
+                ?this.runtime.ReadRuntimeTableCatalog(version):[];
+            lock(this.store.Gate){
+                user=this.CurrentActor(user);
+                _=this.CatalogToken(request.VersionToken);
+                var actual=this.CatalogVersion(user,request.DatabaseId);
+                if(actual is null||actual.Version!=version.Version||actual.ArtifactHash!=version.ArtifactHash){
+                    throw new ManagementException("CatalogChanged","対象の公開定義が変わりました。");
+                }
+                var items=NativeCatalog.Read(type,version).Where(item=>!DatabaseSystemObjects.Contains(item.Details.Object.Id))
+                    .Concat(dynamicItems).Concat(DatabaseMetadata(user,version));
+                if(!Can(user,version.Database,ManagementPermission.Edit)){
+                    items=items.Select(static item=>item with{Details=item.Details with{
+                        Source=item.Details.Source with{Path=null,Start=0,Length=0,Available=false,UnavailableReason="Permission"}
+                    }});
+                }
+                return read(type,items);
+            }
+        }finally{context.Unload();}
     }
     internal static CatalogPage<T> Slice<T>(IEnumerable<T> source,long cursor,string token){
         if(cursor<0||cursor>int.MaxValue){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}

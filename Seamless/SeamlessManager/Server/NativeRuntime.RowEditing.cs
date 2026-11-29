@@ -37,6 +37,9 @@ internal sealed partial class NativeRuntime{
         }
     }
     internal static TableRows ReadPublishedTable(DatabaseContainer database,DatabaseTableDeclaration[] tables,TableRowsRequest request,long version,CancellationToken cancellation){
+        if(database is global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime&&IsRuntimeTable(request.Table)){
+            return ReadRuntimeRows(runtime.RuntimeSql,request,version,cancellation);
+        }
         var declaration=FindRowTable(tables,request.Table);
         var read=RowHandler<Func<object,TableRowsRequest,long,CancellationToken,TableRows>>(declaration,nameof(ReadTypedRows));
         return read(declaration.GetTable(database),request,version,cancellation);
@@ -68,6 +71,30 @@ internal sealed partial class NativeRuntime{
                 }).ToArray();
                 cancellation.ThrowIfCancellationRequested();
                 foreach(var write in writes){write();}
+                return new(version.Version,request.OperationId,request.Changes.Length);
+            }
+            if(targets.Any(IsRuntimeTable)){
+                if(database is not global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime){
+                    throw new ManagementException("SchemaMismatch","現在のDBでは動的表を開けません。");
+                }
+                Guid? auditWal=null;
+                using(var runtimeTransaction=runtime.RuntimeSql.BeginTransaction(cancellation)){
+                    ApplyRuntimeRows(runtime.RuntimeSql,request.Changes.Where(change=>IsRuntimeTable(change.Table)),cancellation);
+                    foreach(var group in request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal)){
+                        var declaration=FindRowTable(declarations,group.Key);
+                        var change=RowHandler<Action<object,IEnumerable<TableRowChange>,CancellationToken>>(declaration,nameof(ApplyTypedRows));
+                        change(declaration.GetTable(database),group,cancellation);
+                    }
+                    cancellation.ThrowIfCancellationRequested();
+                    if(database.MetadataJournal is{} runtimeJournal){
+                        var audit=new AuditEvent(Guid.NewGuid(),request.OperationId,started,DateTimeOffset.UtcNow,this.store.InstanceId,
+                            ManagementStore.Normalize(user.Name),request.Database,version.Definition.Id,AuditAction.DataChange,AuditOutcome.Succeeded,
+                            null,version.ArtifactHash,runtimeTransaction.MetadataTransactionId,"Committed");
+                        runtimeTransaction.CommitWithMetadata(AuditWalPayload.Encode(this.store.InstanceId,runtimeJournal.Device.WalId,audit));
+                        auditWal=runtimeJournal.Device.WalId;
+                    }else{runtimeTransaction.Commit();}
+                }
+                if(auditWal is{} wal){this.NotifyAudit(wal);}
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
             using var transaction=database.BeginPlannedRowTransaction(targets,cancellation);
@@ -134,10 +161,11 @@ internal sealed partial class NativeRuntime{
         return ReadRows(set,static record=>record,keyed,typeof(TRecord),request,version,cancellation) with{ValueComparisonOnly=true};
     }
 
-    internal static TableRows ReadRows<TRecord>(IEnumerable<TRecord> source,Func<TRecord,object?> recordKey,TRecord[]? keyed,Type keyType,TableRowsRequest request,long version,CancellationToken cancellation,Func<TRecord,string>? stamp=null){
+    internal static TableRows ReadRows<TRecord>(IEnumerable<TRecord> source,Func<TRecord,object?> recordKey,TRecord[]? keyed,Type keyType,TableRowsRequest request,long version,CancellationToken cancellation,Func<TRecord,string>? stamp=null,
+        Func<TRecord,JsonElement>? project=null,CatalogField[]? fields=null){
         stamp??=RowStamp;
         var rows=new List<TableRowSnapshot>();
-        var columns=RuntimeValueJson.Columns(typeof(TRecord));
+        var columns=fields??RuntimeValueJson.Columns(typeof(TRecord));
         var keyMembers=RuntimeValueJson.Columns(keyType);
         var bytes=0;
         if(keyed is not null){
@@ -171,7 +199,7 @@ internal sealed partial class NativeRuntime{
 
         bool Add(TRecord record){
             var key=RuntimeValueJson.Serialize(recordKey(record));
-            var values=RuntimeValueJson.Serialize(record);
+            var values=project is null?RuntimeValueJson.Serialize(record):project(record);
             var size=(long)Encoding.UTF8.GetByteCount(key.GetRawText())+Encoding.UTF8.GetByteCount(values.GetRawText())+256;
             if(size>MaximumRowResponseBytes-bytes){
                 if(rows.Count==0){throw new ManagementException("Limit","1行の表示データが応答上限を超えています。");}
