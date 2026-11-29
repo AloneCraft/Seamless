@@ -67,14 +67,17 @@ Seamless は、C# 最速のシリアライザである **MemoryPack** を基盤�
 
 CPU のベクトル命令（AVX2, AVX-512, ARM Neon）を活用し、複数のデータ（例: 8個の 32bit 整数）を 1 サイクルで同時に比較・集計します。
 
-```text
-[ 通常のスカラー処理 (1要素ずつ処理) ]
-Item 0 -> CMP -> ADD
-Item 1 -> CMP -> ADD
-Item 2 -> CMP -> ADD
-
-[ AVX-512 ベクトル処理 (16要素を同時処理) ]
-[ 16個の整数 ] -> vcmpps -> vpaddd -> 1クロックで完了
+```mermaid
+flowchart TB
+    subgraph Scalar["通常のスカラー処理"]
+        direction LR
+        S1["要素を1個ずつ"] --> S2["比較"] --> S3["加算"]
+    end
+    subgraph Vector["AVX-512 のベクトル処理"]
+        direction LR
+        V1["32ビット整数を16個まとめて"] --> V2["レーンごとに比較"] --> V3["レーンごとに加算"]
+    end
+    Scalar ~~~ Vector
 ```
 
 Seamless のデータ構造は、メモリが常に 64 バイト境界でキャッシュアラインされるよう配置されているため、SIMD 命令による並列演算の恩恵を 100% 受けることができます。
