@@ -84,6 +84,11 @@
       "parent": "main",
       "forkPoint": "efe55123fb4c883804aff2b37051b20815887c9a",
       "purpose": "ビューの改名時に所有する行型への参照を追従させる"
+    },
+    "codex/spill-lookup-on-shared-budget-pressure": {
+      "parent": "main",
+      "forkPoint": "28648432b8bd6b5467b1a631fdb20d39dbcdc821",
+      "purpose": "共有メモリ予算の空きが足りないときに検索結果を作業領域へ退避する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
