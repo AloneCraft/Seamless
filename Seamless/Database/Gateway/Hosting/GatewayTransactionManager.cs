@@ -6,7 +6,7 @@ using Seamless.Transactions;
 
 namespace Seamless.Database.Gateway.Hosting;
 
-public enum GatewayCommitPhase{BeforeWal,WalDurable,DatabaseApplied,AllDatabasesApplied,DatabaseCheckpointed,PreparationDurable,BeforeCandidateBuild,CandidateBuilt,CandidateCopied,GenerationSealed,BeforePublication,AfterPublication,TransactionStarted,BeforeCommonCheckpointPublication,AfterCommonCheckpointPublication}
+public enum GatewayCommitPhase{BeforeWal,WalDurable,DatabaseApplied,AllDatabasesApplied,DatabaseCheckpointed,PreparationDurable,BeforeCandidateBuild,CandidateBuilt,CandidateCopied,GenerationSealed,BeforePublication,AfterPublication,TransactionStarted,BeforeCommonCheckpointPublication,AfterCommonCheckpointPublication,AssemblyPlacementPending,AssemblyPlacedInDatabaseDirectory,AssemblyLocationDurable}
 
 /// <summary>接続所有の論理取引。各 DB の準備と反映を、一つの共通 WAL commit で束ねる。</summary>
 public sealed partial class GatewayTransactionManager:IDisposable{

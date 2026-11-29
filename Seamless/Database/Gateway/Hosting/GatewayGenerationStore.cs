@@ -10,22 +10,24 @@ public sealed record GatewayGenerationReference(int DatabaseId,string Generation
 /// <summary>確定時の seed と更新用 live を分離し、commit が参照するデータ・型・カタログを検証する。</summary>
 public sealed partial class GatewayGenerationStore{
     private readonly string directory;
+    private readonly string? activeAssemblyRoot;
     private readonly GeneratedAssemblyBuilder builder;
     private readonly DatabaseContainerOptions options;
     private readonly ResourceBudget budget;
     private readonly Func<GatewayDatabaseProfile,GatewayVersionedBinding>? versionedBindings;
     private static readonly JsonSerializerOptions json=new(){IncludeFields=true,DefaultIgnoreCondition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull};
     public GatewayGenerationStore(string directory,GeneratedAssemblyBuilder builder,DatabaseContainerOptions options,ResourceBudget? budget=null):this(directory,builder,options,budget,null){}
-    internal GatewayGenerationStore(string directory,GeneratedAssemblyBuilder builder,DatabaseContainerOptions options,ResourceBudget? budget,Func<GatewayDatabaseProfile,GatewayVersionedBinding>? versionedBindings){
+    internal GatewayGenerationStore(string directory,GeneratedAssemblyBuilder builder,DatabaseContainerOptions options,ResourceBudget? budget,Func<GatewayDatabaseProfile,GatewayVersionedBinding>? versionedBindings,string? activeAssemblyRoot=null){
         ArgumentNullException.ThrowIfNull(builder);ArgumentNullException.ThrowIfNull(options);if(!Path.IsPathFullyQualified(directory)){throw new ArgumentException("Generation storage requires an absolute path.",nameof(directory));}
         if(options.TransactionHistory is not null&&versionedBindings is null){throw new ArgumentException("A versioned generation store requires its common domain owner.",nameof(versionedBindings));}
-        this.directory=Path.GetFullPath(directory);this.builder=builder;this.options=options;this.budget=budget??new(256L<<20,16L<<30);this.versionedBindings=versionedBindings;Directory.CreateDirectory(this.directory);
+        this.directory=Path.GetFullPath(directory);this.builder=builder;this.options=options;this.budget=budget??new(256L<<20,16L<<30);this.versionedBindings=versionedBindings;this.activeAssemblyRoot=activeAssemblyRoot is null?null:Path.GetFullPath(activeAssemblyRoot);Directory.CreateDirectory(this.directory);
     }
     public async Task<GatewayGenerationCandidate> BuildAsync(GatewaySchemaCatalog schema,GatewayDatabaseProfile profile,GatewayTransactionOwner owner,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(schema);schema.Validate();if(profile.WalId==Guid.Empty||profile.DatabaseId<=0||owner.TransactionId==Guid.Empty){throw new ArgumentException("A WAL, database and owner identity are required.");}
         var encoded=JsonSerializer.SerializeToUtf8Bytes(schema,json);using var memory=this.budget.ReserveMemory(checked(encoded.LongLength*4));var owned=JsonSerializer.Deserialize<GatewaySchemaCatalog>(encoded,json)??throw new InvalidDataException("Missing schema.");owned.Validate();
         var generated=await this.builder.BuildAsync(owned.Definition,owned.AuthorSource,cancellationToken).ConfigureAwait(false);var generationId=Guid.ParseExact(generated.Id,"N");profile=profile with{GenerationId=generationId};var root=this.Resolve(Path.Combine(profile.DatabaseId.ToString(global::System.Globalization.CultureInfo.InvariantCulture),generated.Id));
         if(Directory.Exists(root)){throw new IOException("The generation directory already exists.");}Directory.CreateDirectory(root);var assembly=Path.Combine(root,"database.dll");CopyFile(generated.AssemblyPath,assembly,cancellationToken);
+        if(this.activeAssemblyRoot is not null){StageAssemblyImage(assembly,root,cancellationToken);}
         var artifact=generated with{AssemblyPath=assembly};LoadedDatabaseGeneration? loaded=null;
         try{var options=this.DatabaseOptions(profile,Path.Combine(root,"seed"));if(this.options.TransactionHistory is not null){options=options with{GatewayVersionedSeed=new(profile,owner)};}loaded=artifact.Load(options);
             if(owned.AuthorSource is not null){

@@ -30,6 +30,7 @@ internal sealed record GatewayWorkerOwner(Guid TransactionId,int ParentPid,DateT
 internal sealed record GatewayFaultHit(Guid TransactionId,int Pid,DateTime CreatedUtc,GatewayCommitPhase Phase,bool Versioned);
 
 public sealed class GatewayProcessTermination{
+    private static string ImageHash(string path)=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
     internal static bool IsCommonCheckpointBoundary(GatewayCommitPhase phase)=>phase is GatewayCommitPhase.BeforeCommonCheckpointPublication or GatewayCommitPhase.AfterCommonCheckpointPublication;
     internal static GeneratedAssemblyBuilder Compiler()=>GeneratedAssemblyBuilderTests.Compiler(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root."),Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing cache root."));
     internal static DatabaseContainerOptions Options(bool versioned=false){if(versioned){return GatewayVersionedTransactions.Options();}return new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TransactionMemoryLimit=1024};}
@@ -47,6 +48,12 @@ public sealed class GatewayProcessTermination{
     [InlineData(GatewayCommitPhase.AllDatabasesApplied,true)]
     [InlineData(GatewayCommitPhase.DatabaseCheckpointed,true)]
     public Task ProcessKillNeverPublishesOnlyOneDatabaseOrSchema(GatewayCommitPhase phase,bool committed)=>VerifyProcessKill(phase,committed,false);
+    [Theory,Trait("Category","Integration")]
+    [InlineData(GatewayCommitPhase.AssemblyPlacementPending)]
+    [InlineData(GatewayCommitPhase.AssemblyPlacedInDatabaseDirectory)]
+    [InlineData(GatewayCommitPhase.AssemblyLocationDurable)]
+    public Task ActualProcessKillRecoversDatabaseAssembly(GatewayCommitPhase phase)=>VerifyProcessKill(phase,true,true);
+
     internal static async Task VerifyProcessKill(GatewayCommitPhase phase,bool committed,bool versioned){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root."),"gateway-kill-"+Guid.NewGuid().ToString("N"));
         var checkpointPath=Path.Combine(root,"transactions","common-checkpoint.json");
@@ -58,6 +65,10 @@ public sealed class GatewayProcessTermination{
             await host.Transactions.InstallNativeQueryAsync(new("crash-query","Query",[new("Query.cs",source)],[new("qty","a","","System.Int32","System.Int64")],["a","b"]));
             if(IsCommonCheckpointBoundary(phase)){host.Transactions.Checkpoint();}
         }
+        var verifyAssembly=phase is GatewayCommitPhase.AssemblyPlacementPending
+            or GatewayCommitPhase.AssemblyPlacedInDatabaseDirectory or GatewayCommitPhase.AssemblyLocationDurable;
+        var activeAssembly=Path.Combine(root,"generate","a","Database.dll");
+        var oldAssemblyHash=verifyAssembly?ImageHash(activeAssembly):null;
         var previousCheckpoint=IsCommonCheckpointBoundary(phase)?File.ReadAllText(checkpointPath):null;
         string? oldGeneration=null,oldStoreManifest=null,oldStoreContents=null;
         if(previousCheckpoint is not null){
@@ -72,6 +83,18 @@ public sealed class GatewayProcessTermination{
         try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));}catch{if(!child.HasExited){using var live=Process.GetProcessById(child.Id);if(live.StartTime.ToUniversalTime()==created){child.Kill(entireProcessTree:true);}}throw;}
         var output=await stdout;var errors=await stderr;await File.WriteAllTextAsync(Path.Combine(logs,"stdout.log"),output);await File.WriteAllTextAsync(Path.Combine(logs,"stderr.log"),errors);Assert.True(child.ExitCode is not (0 or 2 or 3 or 4),output+errors);
         var hit=JsonSerializer.Deserialize<GatewayFaultHit>(File.ReadAllText(Path.Combine(root,"fault-hit.json")));Assert.NotNull(hit);Assert.Equal(transaction,hit.TransactionId);Assert.Equal(child.Id,hit.Pid);Assert.Equal(created,hit.CreatedUtc);Assert.Equal(phase,hit.Phase);Assert.Equal(versioned,hit.Versioned);
+        string? stagedImage=null;
+        if(verifyAssembly){
+            stagedImage=Assert.Single(Directory.EnumerateDirectories(Path.Combine(root,"generations","1"))
+                .Select(generation=>Path.Combine(generation,"staging","Database.dll")),File.Exists);
+            var stagedHash=ImageHash(stagedImage);
+            Assert.NotEqual(oldAssemblyHash,stagedHash);
+            Assert.Equal(phase==GatewayCommitPhase.AssemblyPlacementPending?oldAssemblyHash:stagedHash,ImageHash(activeAssembly));
+            using var location=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"generate","a","Database.location")));
+            Assert.Equal(phase==GatewayCommitPhase.AssemblyLocationDurable?stagedHash:oldAssemblyHash,
+                location.RootElement.GetProperty("Sha256").GetString());
+        }
+
         if(previousCheckpoint is not null){
             Assert.Equal(oldStoreContents,File.ReadAllText(oldStoreManifest!));
             var currentCheckpoint=File.ReadAllText(checkpointPath);
@@ -115,6 +138,12 @@ public sealed class GatewayProcessTermination{
             Assert.Equal(committed?2:1,second.Length);
             Assert.Equal(committed?TransactionOutcomeKind.Committed:TransactionOutcomeKind.Unknown,host.Transactions.GetOutcome(transaction).Kind);
             Assert.All(first,row=>Assert.Equal(committed?typeof(long):typeof(int),row[1]!.GetType()));Assert.All(second,row=>Assert.IsType<int>(row[1]));
+            if(verifyAssembly){
+                var recovered=host.Transactions.PublishedCatalog().Single(item=>item.Name=="a");
+                Assert.Equal(recovered.Hash,ImageHash(activeAssembly));
+                Assert.False(File.Exists(stagedImage));
+            }
+
             const string readRowVersion="SELECT Rv FROM a.dbo.Items";
             const string readWatermark="SELECT @@DBTS";
             var versions=Observe(readRowVersion,()=>engine.Execute(readRowVersion,session).Rows.Select(row=>global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(Assert.IsType<byte[]>(row[0]))).ToArray());

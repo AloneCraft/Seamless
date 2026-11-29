@@ -130,6 +130,10 @@ public sealed partial class GatewayTransactionManager{
             this.generationRegistry!.Publish(replacements.Select(static item=>item.Registration!).ToArray());
         }
         this.failureInjection?.Invoke(GatewayCommitPhase.AfterPublication,0);
+        foreach(var participant in replacements){this.generationStore!.CompleteAssemblyPlacement(participant.Prepared!,this.failureInjection);}
+    }
+    internal void CompleteStartupAssemblyPlacement(){
+        foreach(var generation in this.published.Values){this.generationStore!.CompleteAssemblyPlacement(generation.Prepared);}
     }
     internal void ConfigureGenerations(GatewayGenerationStore store,DatabaseRegistry registry){
         lock(this.gate){if(this.recovered||this.databases.Count!=0||!ReferenceEquals(registry.GatewayTransactions,this)){throw new InvalidOperationException("Configure generation storage before registering or recovering databases.");}this.generationStore=store;this.generationRegistry=registry;}
