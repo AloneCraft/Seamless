@@ -11,6 +11,8 @@
 - 型やメソッドを調べたい → [API リファレンス](api/index.md)
 - データベースの使い方を知りたい → [型付き DB アクセス入門](guides/型付きDBアクセス入門.md)
 - 内部の仕組みを知りたい → [全体アーキテクチャ](architecture/全体アーキテクチャ.md)
+- パッケージやサンプルを入手したい → [最新版をダウンロード](https://github.com/AloneCraft/Seamless/releases/latest)
+- ソースコードを読みたい → [GitHub](https://github.com/AloneCraft/Seamless)
 
 <!-- benchmark-examples:start -->
 
