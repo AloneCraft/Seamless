@@ -44,6 +44,9 @@ public sealed partial class FLinqIncrementalGenerator{
         var implementation=helper.Name+"_"+method.Name;
         builder.AppendLine($"internal static partial class {helper.Name}{{");
         builder.AppendLine($"    static partial void Optimize{entryName}({reader} reader,ref {target.ReturnTypeName}? rows)=>rows={implementation}.Read(reader);");
+        if(helper.GetMembers("Capture"+entryName).Length!=0){
+            builder.AppendLine($"    static partial void Capture{entryName}(ref string? source)=>source={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(body,true)};");
+        }
         builder.AppendLine("}");
         builder.AppendLine($"file static class {implementation}{{");
         builder.AppendLine(QueryProbeMarkers.Strip(helpers));

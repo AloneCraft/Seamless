@@ -2,6 +2,8 @@ using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Gateway.Hosting;
 
+internal sealed record GatewayViewSelect(string Schema,string Name,string Sql);
+
 public sealed record GatewayColumnIdentity(long Id,int SqlColumnId,string Name);
 public sealed record GatewayTableIdentity(int Id,string Schema,string Name,IReadOnlyList<GatewayColumnIdentity> Columns,int NextSqlColumnId){
     public bool CreatedBySchemaPublisher{get;init;}
@@ -11,6 +13,10 @@ public sealed record GatewayTableIdentity(int Id,string Schema,string Name,IRead
 
 /// <summary>SQL 名とは独立した永続 ID。CLR 型や delegate を保存しない。</summary>
 public sealed record GatewaySchemaCatalog(DatabaseCatalog Definition,IReadOnlyList<GatewayTableIdentity> Tables,int NextTableId,long NextColumnId){
+    [global::System.Text.Json.Serialization.JsonInclude]
+    internal GatewayViewSelect[]? ViewSelects{get;init;}
+    [global::System.Text.Json.Serialization.JsonInclude]
+    internal NativeViewDependencies[]? ViewDependencies{get;init;}
     [global::System.Text.Json.Serialization.JsonInclude]
     internal string? AuthorSource{get;init;}
     public static GatewaySchemaCatalog Create(DatabaseCatalog definition){

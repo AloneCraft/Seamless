@@ -72,6 +72,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     private IReadOnlyList<DatabaseViewDefinition>views=[];
     private IReadOnlyList<DatabaseRoutineDefinition>routines=[];
     public IReadOnlyList<TableMetadata>GetTables()=>this.EnumerateTables().ToArray();
+    internal IReadOnlyList<TableMetadata> GenerationTableMetadata=>this.tableMetadataList;
     internal IEnumerable<TableMetadata> EnumerateTables(){
         using var read=this.GatewayTransactions?.AcquireRead(DatabaseRegistry.CurrentSqlSession,this);
         foreach(var table in this.tableMetadataList){yield return table;}

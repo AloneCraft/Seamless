@@ -59,3 +59,10 @@ public sealed record GeneratedVendorDatabase(SqlVendor Vendor,string SourceFinge
 
 internal sealed record NativeViewReference(string Schema,string Name);
 internal sealed record NativeViewColumnReference(string Schema,string Name,string Column);
+
+internal sealed record NativeViewDeclaration(int PropertyOrdinal,string Sha256,int[] AssemblyAttributeOrdinals);
+internal sealed record NativeViewDependencies(string Schema,string Name,IReadOnlyList<NativeViewReference> References){
+    [JsonInclude]internal NativeViewDeclaration? Declaration{get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal NativeViewColumnReference[]? Columns{get;init;}
+}

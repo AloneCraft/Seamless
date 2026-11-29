@@ -27,6 +27,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
             if(this.GatewayTransactions is not null){if(candidate.Database.Options.GatewayProfile is null){throw new InvalidOperationException("All registered Gateway databases must use the common storage profile.");}this.GatewayTransactions.Register(name,candidate);}
             else if(candidate.Database.Options.GatewayProfile is not null){throw new InvalidOperationException("The database requires its owning Gateway transaction manager.");}
         }
+        if(adapter is InProcessDatabaseAdapter native){views=native.IncludeNativeViews(name,views??[]);}
         var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase){{name,new(name,adapter,readOnly,schemaFingerprint,views??[],routines??[],defaultCollation)}};
         if(adapter is InProcessDatabaseAdapter inProcess){inProcess.SetViews(views??[]);inProcess.SetRoutines(routines??[]);}
         if(next.Count==1){this.DefaultDatabaseName=name;}Volatile.Write(ref this.databases,next);
@@ -115,7 +116,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     }
 
     private static DatabaseViewDefinition? FindView(DatabaseRegistration registration,SqlObjectName name)=>registration.Views.FirstOrDefault(view=>string.Equals(view.Schema,name.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(view.Name,name.Name,StringComparison.OrdinalIgnoreCase));
-    private static SqlTable BindView(DatabaseRegistration registration,DatabaseViewDefinition view)=>new(new(registration.Name,view.Schema,view.Name),view.Columns,null,view.Definition);
+    private static SqlTable BindView(DatabaseRegistration registration,DatabaseViewDefinition view)=>new(new(registration.Name,view.Schema,view.Name),view.Columns,null,view.Definition){NativeViewRows=view.NativeRows};
 
     internal SqlRoutine? FindAuthorizedScalarFunction(SqlObjectName name,Action<IDatabaseAdapter,SqlObjectName> demand){
         var routine=this.FindAuthorizedSqlRoutine(name,RoutineKind.ScalarFunction,demand);
@@ -309,6 +310,8 @@ public sealed record DatabaseViewDefinition(string Schema,string Name,string? De
     public string? OwnerName{get;init;}
     internal int? StableObjectId{get;init;}
     internal bool HideSqlDefinition{get;init;}
+    internal DatabaseQuery? NativeQuery{get;init;}
+    internal Type? NativeRowType=>this.NativeQuery?.ResultType;
     internal Func<global::Seamless.Execution.ExecutionScope,IEnumerable<object?[]>>? NativeRows{get;init;}
     internal IReadOnlyList<NativeViewReference>? NativeReferences{get;init;}
     internal IReadOnlyList<NativeViewColumnReference>? NativeColumnReferences{get;init;}

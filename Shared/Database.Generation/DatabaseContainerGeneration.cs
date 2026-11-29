@@ -195,7 +195,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var declaration=CreateObject(kind,prefix+member.Name,result,null,member);
                 builder.Add(declaration.WithQuery(new(receiver.Namespace,member.Name,member is IPropertySymbol,
                     [..parameters.Select(static parameter=>(parameter.Name,parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier))))],
-                    prefix)));
+                    prefix,kind=="View"&&member.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is PropertyDeclarationSyntax view
+                        ?(view.ExpressionBody?.Expression as SyntaxNode??view.AccessorList)?.ToString():null)));
             }
         }
         return builder.ToImmutable();
@@ -228,6 +229,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                     var readerType=containerType+"."+ReaderInterface(info.SchemaPrefix);
                     builder.AppendLine($"    private static {sequence} {readMethod}({readerType} reader)=>reader.{Identifier(info.Member)};");
                     builder.AppendLine($"    static partial void {hookMethod}({readerType} reader,ref {sequence}? rows);");
+                    builder.AppendLine($"    static partial void Capture{method}(ref string? source);");
+                    builder.AppendLine($"    internal static string? Source{method}(){{string? source=null;Capture{method}(ref source);return source;}}");
                 }
                 builder.AppendLine($"    internal static global::Seamless.Database.DatabaseQueryResult {method}(global::Seamless.Database.DatabaseContainer database,object?[] arguments){{");
                 builder.AppendLine($"        var reader=(({containerType})database).BeginRead();");
@@ -236,8 +239,17 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 }else{builder.AppendLine($"        try{{return new global::Seamless.Database.DatabaseQueryResult(reader,{call});}}catch{{reader.Dispose();throw;}}");}
                 builder.AppendLine("    }");
                 var ns=group.Key.Length==0?"global::":"global::"+group.Key+".";
+                var sqlReader="";
+                if(isView){
+                    var readerType=containerType+"."+ReaderInterface(info.SchemaPrefix);
+                    builder.AppendLine($"    internal static global::System.Collections.IEnumerable Sql{method}(global::Seamless.Database.DatabaseContainer database,global::Seamless.Transactions.TransactionScope? scope){{");
+                    builder.AppendLine($"        var reader=({readerType})(({containerType})database).__OpenViewReader(typeof({readerType}),scope);");
+                    builder.AppendLine($"        {sequence}? rows=null;{hookMethod}(reader,ref rows);return rows??{readMethod}(reader);");
+                    builder.AppendLine("    }");
+                    sqlReader=$",{ns}{helper}.Sql{method},{(info.OriginalCSharp is{} original?Literal(original):"null")},{ns}{helper}.Source{method}()";
+                }
                 var parameters=string.Join(",",info.Parameters.Select(static parameter=>$"new({Literal(parameter.Name)},typeof({parameter.RuntimeType}))"));
-                entries.Add($"new({Literal(query.Name)},global::Seamless.Database.System.DatabaseObjectKind.{query.Kind},typeof({query.RecordTypeName}),[{parameters}],{ns}{helper}.{method})");
+                entries.Add($"new({Literal(query.Name)},global::Seamless.Database.System.DatabaseObjectKind.{query.Kind},typeof({query.RecordTypeName}),[{parameters}],{ns}{helper}.{method}{sqlReader})");
             }
             builder.AppendLine("}");
             if(group.Key.Length>0){builder.AppendLine("}");}
@@ -675,7 +687,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private sealed record ExtensionReceiver(INamedTypeSymbol Container,string InterfaceName,INamedTypeSymbol Extension,string Namespace);
 
     /// <summary>ビュー・関数として呼ぶ拡張メンバー。</summary>
-    private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix);
+    private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp);
 
     private sealed class ObjectDeclaration(
         string kind,string name,string recordTypeName,string? importKind,Location location,string? keyTypeName) {
@@ -830,6 +842,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         const string scope="global::Seamless.Transactions.TransactionScope?";
         const string demand="global::System.Action<string,bool>";
         builder.AppendLine($"{indent}    private object __OpenProcedureReceiver(global::System.Type receiver,{scope} scope,{demand} demand)=>new __ProcedureScope(this,scope,demand).Open(receiver);");
+        builder.AppendLine($"{indent}    internal object __OpenViewReader(global::System.Type receiver,{scope} scope)=>this.__OpenProcedureReceiver(receiver,scope,static (_,write)=>{{if(write)throw new global::System.InvalidOperationException(\"A view cannot write to the database.\");}});");
         builder.AppendLine($"{indent}    private sealed class __ProcedureRows<T>(global::System.Collections.Generic.IEnumerable<T> rows):global::Seamless.Collections.ISet<T>{{");
         builder.AppendLine($"{indent}        public int Count=>global::System.Linq.Enumerable.Count(rows);");
         builder.AppendLine($"{indent}        public bool Contains(T row)=>global::System.Linq.Enumerable.Contains(rows,row);");

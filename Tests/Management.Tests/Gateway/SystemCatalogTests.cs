@@ -10,6 +10,55 @@ using Seamless.Database;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class SystemCatalogTests{
+    [Fact,Trait("Category","Integration")]
+    public void NativeViewUsesItsCSharpBodyAndPublishesItsResultColumns(){
+        const string definition="""
+            using Seamless.Database;
+            using Seamless.Linq;
+            namespace NativeViewFixture{
+                internal static partial class DatabaseGenerator;
+                public readonly record struct Item(int Id,int Score);
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options){
+                    public Table<int,Item> Items=>this.Table<int,Item>(row=>row.Id);
+                }
+                public static class Queries{
+                    extension(Db.IReader q){
+                        public Seamless.Collections.ISet<Views.AbsoluteScores> AbsoluteScores=>
+                            q.Items.Select(row=>new Views.AbsoluteScores(row.Id,global::System.Math.Abs(row.Score)));
+                    }
+                }
+            }
+            namespace NativeViewFixture.Views{
+                public readonly record struct AbsoluteScores(int Id,int Score);
+            }
+            """;
+        var source=new global::Seamless.Management.SourceSnapshot("1",[new("Db.cs",definition)],[]);
+        using var compiled=new global::Seamless.Management.Server.RuntimeCompiler().Compile(source);
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join("\n",compiled.Result.Diagnostics.Select(issue=>issue.Message)));
+        var context=new global::Seamless.Management.Server.ManagedLoadContext();
+        try{
+            using var image=new MemoryStream(compiled.AssemblyBytes);
+            var type=context.LoadFromStream(image).GetType("NativeViewFixture.Db",true)!;
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{
+                RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
+            }])!;
+            var registry=new DatabaseRegistry();
+            registry.Register("fixture",new InProcessDatabaseAdapter(database));
+            var engine=new SqlExecutionEngine(registry);
+            using var session=new SessionContext(1,"fixture");
+            _=engine.Execute("INSERT Items(Id, Score) VALUES (7, -91)",session).Rows.ToArray();
+            foreach(var schema in new[]{"INFORMATION_SCHEMA","DEFINITION_SCHEMA"}){
+                var definitions=engine.Execute($"SELECT VIEW_DEFINITION FROM {schema}.VIEWS WHERE TABLE_NAME='AbsoluteScores'",session);
+                Assert.Null(Assert.Single(definitions.Rows)[0]);
+                var columns=engine.Execute($"SELECT COLUMN_NAME FROM {schema}.COLUMNS WHERE TABLE_NAME='AbsoluteScores' ORDER BY ORDINAL_POSITION",session);
+                Assert.Equal(new object?[]{"Id","Score"},columns.Rows.Select(row=>row[0]));
+            }
+            var result=engine.Execute("SELECT * FROM AbsoluteScores WHERE Id=7",session);
+            Assert.Equal(new object?[]{7,91},Assert.Single(result.Rows));
+            var postgres=Assert.Single(engine.Exec("SELECT Score FROM AbsoluteScores",session,dialect:SqlDialect.PostgreSql));
+            Assert.Equal(91,Assert.Single(postgres.Rows)[0]);
+        }finally{context.Unload();}
+    }
     [Fact,Trait("Category","Unit")]
     public void StandardMetadataReportsConstraintTargetsAndRoutineParameters(){
         var path=Path.Combine(Path.GetTempPath(),"SeamlessCatalog_"+Guid.NewGuid().ToString("N"));
