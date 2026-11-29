@@ -254,6 +254,22 @@ public sealed class RuntimeSqlCatalogTests{
         return(unload,archive,type.Module.ModuleVersionId);
     }
 
+    [Fact]
+    public void DefinitionSchemaReadsTheActiveRuntimeType(){
+        using var db=new RuntimeSqlCatalogFixture(Options());
+        var catalog=db.RuntimeSql;
+        using var transaction=catalog.BeginTransaction();
+        var table=catalog.CreateTable("dbo","t",Columns());
+        var columns=db.DefinitionSchema.Columns.Where(column=>column.TableName=="t").ToArray();
+        Assert.Equal(new[]{"id","title","price"},columns.Select(column=>column.ColumnName));
+        Assert.Equal(table.RowType.GetProperty("title")!.PropertyType,columns[1].ClrType);
+        Assert.True(columns[1].IsNullable);
+        Assert.False(columns[0].IsNullable);
+        transaction.Rollback();
+        transaction.Dispose();
+        Assert.DoesNotContain(db.DefinitionSchema.Columns,column=>column.TableName=="t");
+    }
+
     private static DatabaseContainerOptions Options(){var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}var path=Path.Combine(root,"runtime-sql-api-"+Guid.NewGuid().ToString("N"));return DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};}
     private static RuntimeSqlColumn[] Columns()=>[new("id","int",false,IsPrimaryKey:true),new("title","nvarchar",true,Length:8,Collation:"Japanese_CI_AS"),new("price","decimal",false,Precision:5,Scale:2)];
     [Fact,Trait("Category","Integration")]

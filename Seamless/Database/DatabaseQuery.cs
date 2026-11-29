@@ -24,6 +24,35 @@ public sealed class DatabaseQuery{
         this.Name=name;this.Kind=kind;this.ResultType=resultType;this.Parameters=parameters;this.execute=execute;
     }
 
+    private readonly Func<DatabaseContainer,global::Seamless.Transactions.TransactionScope?,global::System.Collections.IEnumerable>? readInSql;
+
+    /// <summary>生成されたビューに、SQL セッションが所有する読み取りコンテキストから呼ぶ入口を設定する。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public DatabaseQuery(string name,global::Seamless.Database.System.DatabaseObjectKind kind,Type resultType,DatabaseQueryParameter[] parameters,
+        Func<DatabaseContainer,object?[],DatabaseQueryResult> execute,
+        Func<DatabaseContainer,global::Seamless.Transactions.TransactionScope?,global::System.Collections.IEnumerable> readInSql)
+        :this(name,kind,resultType,parameters,execute,readInSql,null,null){}
+
+    /// <summary>生成されたビューの実行入口と、同じビルドに含まれるC#実装を登録する。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public DatabaseQuery(string name,global::Seamless.Database.System.DatabaseObjectKind kind,Type resultType,DatabaseQueryParameter[] parameters,
+        Func<DatabaseContainer,object?[],DatabaseQueryResult> execute,
+        Func<DatabaseContainer,global::Seamless.Transactions.TransactionScope?,global::System.Collections.IEnumerable> readInSql,
+        string? originalCSharp,string? optimizedCSharp)
+        :this(name,kind,resultType,parameters,execute){
+        ArgumentNullException.ThrowIfNull(readInSql);
+        if(kind!=global::Seamless.Database.System.DatabaseObjectKind.View){throw new ArgumentException("Only views support SQL session reads.",nameof(kind));}
+        this.readInSql=readInSql;
+        this.OriginalCSharp=originalCSharp;
+        this.OptimizedCSharp=optimizedCSharp;
+    }
+
+    internal string? OriginalCSharp{get;}
+    internal string? OptimizedCSharp{get;}
+    internal bool SupportsSqlRead=>this.readInSql is not null;
+    internal global::System.Collections.IEnumerable ReadInSql(DatabaseContainer database,global::Seamless.Transactions.TransactionScope? scope)=>
+        this.readInSql!(database,scope);
+
     /// <summary>目録(<c>DatabaseObjects</c>)と同じ名前。スキーマに属するものは「スキーマ.名前」。</summary>
     public string Name{get;}
     public global::Seamless.Database.System.DatabaseObjectKind Kind{get;}

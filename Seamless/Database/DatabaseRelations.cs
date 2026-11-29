@@ -16,6 +16,9 @@ public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access)
     public static DatabaseTableDeclaration[] Read(Type type)=>ReadMatching(type,static definition=>definition==typeof(Table<,>)||definition==typeof(Table<>));
     /// <summary>取引を通さない表(db.X、<see cref="Set{TKey,TRecord}"/>・<see cref="Set{TRecord}"/>)の宣言の経路。</summary>
     public static DatabaseTableDeclaration[] ReadDirectSets(Type type)=>ReadMatching(type,static definition=>definition==typeof(Set<,>)||definition==typeof(Set<>));
+    internal static DatabaseTableDeclaration[] ReadStoredCollections(Type type)=>ReadMatching(type,static definition=>
+        definition==typeof(Table<,>)||definition==typeof(Table<>)||definition==typeof(MaterializedView<,>)||
+        definition==typeof(Set<,>)||definition==typeof(Set<>));
     private static DatabaseTableDeclaration[] ReadMatching(Type type,Func<Type,bool> matches){var result=new List<DatabaseTableDeclaration>();Walk(type,"",[],new global::System.Collections.Generic.HashSet<Type>());return result.ToArray();
         void Walk(Type owner,string prefix,PropertyInfo[] access,global::System.Collections.Generic.HashSet<Type> ancestors){
             if(!ancestors.Add(owner)){throw new InvalidOperationException("Recursive schema type: "+owner.FullName);}

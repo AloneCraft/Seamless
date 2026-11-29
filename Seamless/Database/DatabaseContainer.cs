@@ -248,6 +248,14 @@ public abstract partial class DatabaseContainer:IDisposable {
     /// <summary>generator が <c>IReader</c> への拡張メンバーから作るビュー・関数の入口(名前で呼ぶ Manager・Gateway 用)。生成前は空。</summary>
     public virtual IReadOnlyList<DatabaseQuery> Queries=>[];
 
+    /// <summary>このインスタンスから見える表とビューの定義。</summary>
+    public DatabaseDefinitionSchema DefinitionSchema{
+        get{
+            this.EnsureAvailable();
+            return new(this);
+        }
+    }
+
     /// <summary>source generatorが読み取り専用システムテーブルを構築する。</summary>
     protected static global::Seamless.Database.System.SystemTable<TKey,TRecord> CreateSystemTable<TKey,TRecord>(
         IEnumerable<TRecord> rows,Func<TRecord,TKey> keySelector)
