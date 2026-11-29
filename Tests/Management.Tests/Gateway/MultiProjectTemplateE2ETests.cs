@@ -134,31 +134,19 @@ namespace Seamless.Database.Gateway.Tests {
             };
 
             using var clientProcess = new Process { StartInfo = clientStartInfo };
-            var clientOutput = new List<string>();
-            var clientError = new List<string>();
-
-            clientProcess.OutputDataReceived += (sender, args) => {
-                if (args.Data != null) {
-                    lock (clientOutput) { clientOutput.Add(args.Data); }
+            Assert.True(clientProcess.Start(), "Failed to start Client process.");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var output = clientProcess.StandardOutput.ReadToEndAsync(timeout.Token);
+            var error = clientProcess.StandardError.ReadToEndAsync(timeout.Token);
+            try {
+                await clientProcess.WaitForExitAsync(timeout.Token);
+                return (clientProcess.ExitCode, await output, await error);
+            } catch (OperationCanceledException) when (timeout.IsCancellationRequested) {
+                if (!clientProcess.HasExited) {
+                    clientProcess.Kill(entireProcessTree: true);
+                    await clientProcess.WaitForExitAsync();
                 }
-            };
-            clientProcess.ErrorDataReceived += (sender, args) => {
-                if (args.Data != null) {
-                    lock (clientError) { clientError.Add(args.Data); }
-                }
-            };
-
-            var clientStarted = clientProcess.Start();
-            Assert.True(clientStarted, "Failed to start Client process.");
-            clientProcess.BeginOutputReadLine();
-            clientProcess.BeginErrorReadLine();
-
-            var clientExited = await Task.Run(() => clientProcess.WaitForExit(30000));
-            Assert.True(clientExited, "Client process timed out.");
-
-            lock (clientOutput)
-            lock (clientError) {
-                return (clientProcess.ExitCode, string.Join("\n", clientOutput), string.Join("\n", clientError));
+                throw new TimeoutException("Client process or its output reading timed out.");
             }
         }
 
@@ -190,6 +178,14 @@ namespace Seamless.Database.Gateway.Tests {
         }
 
         private static string FindRepositoryRoot() {
+            var configured = Environment.GetEnvironmentVariable("SEAMLESS_SOURCE_REPOSITORY");
+            if (!string.IsNullOrWhiteSpace(configured)) {
+                var path = Path.GetFullPath(configured);
+                if (!File.Exists(Path.Combine(path, "Seamless.slnx"))) {
+                    throw new InvalidOperationException($"The configured repository has no Seamless.slnx: {path}");
+                }
+                return path;
+            }
             var current = AppContext.BaseDirectory;
             while (current != null) {
                 if (File.Exists(Path.Combine(current, "Seamless.slnx"))) {
@@ -197,7 +193,7 @@ namespace Seamless.Database.Gateway.Tests {
                 }
                 current = Path.GetDirectoryName(current);
             }
-            return @"G:\GitHub\Seamless";
+            throw new InvalidOperationException("The template repository root could not be found.");
         }
     }
 }

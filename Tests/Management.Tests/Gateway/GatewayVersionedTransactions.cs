@@ -103,7 +103,9 @@ public sealed partial class GatewayVersionedTransactions{
         using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options,[Definition("a")])){
             Assert.Equal(versioned,host.Transactions.IsVersioned);
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(60,"a");
-            Execute(engine,session,"CREATE TABLE dbo.Generated(Id int IDENTITY(10,2) PRIMARY KEY,N int NOT NULL,ParentId int NULL REFERENCES dbo.Generated(Id)); INSERT dbo.Generated(N)VALUES(1),(2); UPDATE dbo.Generated SET ParentId=10 WHERE Id=12");
+            Execute(engine,session,"CREATE TABLE dbo.Generated(Id int IDENTITY(10,2) PRIMARY KEY,N int NOT NULL,ParentId int NULL REFERENCES dbo.Generated(Id))");
+            host.Transactions.WaitForVersionedCollection();
+            Execute(engine,session,"INSERT dbo.Generated(N)VALUES(1),(2); UPDATE dbo.Generated SET ParentId=10 WHERE Id=12");
             Execute(engine,session,"BEGIN TRANSACTION; SAVE TRANSACTION before_truncate");
             Execute(engine,session,"TRUNCATE TABLE dbo.Generated");
             Assert.Empty(engine.Execute("SELECT Id FROM dbo.Generated",session).Rows);
@@ -114,12 +116,14 @@ public sealed partial class GatewayVersionedTransactions{
             Assert.Equal(12m,Assert.Single(engine.Execute("SELECT IDENT_CURRENT(N'dbo.Generated')",session).Rows)[0]);
 
             Execute(engine,session,"CREATE TABLE dbo.Child(Id int PRIMARY KEY,ParentId int REFERENCES dbo.Generated(Id))");
+            host.Transactions.WaitForVersionedCollection();
             AssertTruncateBlocked();
             Assert.Empty(engine.Execute("SELECT Id FROM dbo.Child",session).Rows);
             Execute(engine,session,"INSERT dbo.Child(Id,ParentId)VALUES(1,12)");
             AssertTruncateBlocked();
             Assert.Equal(new object?[]{1,12},Assert.Single(engine.Execute("SELECT Id,ParentId FROM dbo.Child",session).Rows));
             Execute(engine,session,"DROP TABLE dbo.Child");
+            host.Transactions.WaitForVersionedCollection();
 
             Execute(engine,session,"BEGIN TRANSACTION");
             Execute(engine,session,"TRUNCATE TABLE dbo.Generated");

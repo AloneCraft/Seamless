@@ -36,7 +36,7 @@ public sealed partial class GatewayTransactionManager{
         // 復旧で判明した回収待ちを、最初の要求から起動時へ移す。
         this.CheckpointVersioned();
     }
-    private void WaitForVersionedCollection(){Task? pending;lock(this.gate){pending=this.versionedCollectionTask;}pending?.GetAwaiter().GetResult();}
+    internal void WaitForVersionedCollection(){Task? pending;lock(this.gate){pending=this.versionedCollectionTask;}pending?.GetAwaiter().GetResult();}
     private void CheckpointVersioned(){
         this.versionedCollection.Wait();
         try{

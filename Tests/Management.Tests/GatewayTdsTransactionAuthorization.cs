@@ -170,7 +170,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                         extension({{generated.DatabaseName}}.ITransaction db){
                             [Procedure]
                             public void RemoveCSharp(int id){
-                                db.dbo.Orders.AssignWhere(row=>row.Id!=id);
+                                db.dbo.Orders.Delete(new(id));
                             }
                         }
                     }

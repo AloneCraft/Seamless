@@ -38,7 +38,11 @@ public sealed partial class GatewayVersionedTransactions{
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,Options(),[Definition("a"),Definition("b")],budget:budget,failureInjection:Inject)){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(70,"a");Execute(engine,session,"INSERT a.dbo.Items VALUES(1,100); INSERT b.dbo.Items VALUES(1,200); BEGIN TRANSACTION; UPDATE a.dbo.Items SET N=110 WHERE Id=1; ALTER TABLE b.dbo.Items ADD Extra int NOT NULL DEFAULT 7; UPDATE b.dbo.Items SET N=220 WHERE Id=1");id=session.Transaction!.Id;armed=true;
             var error=Assert.Throws<TransactionCommitException>(()=>Execute(engine,session,"COMMIT TRANSACTION"));var expected=TransactionOutcomeKind.Aborted;if(committed){expected=TransactionOutcomeKind.Committed;}Assert.Equal(expected,error.Outcome);Assert.Equal(id,error.TransactionId);Assert.False(session.IsInTransaction);armed=false;
-            if(committed){Assert.ThrowsAny<Exception>(()=>engine.Execute("SELECT N FROM a.dbo.Items",session).Rows.ToArray());}else{Assert.Equal(100,Assert.Single(engine.Execute("SELECT N FROM a.dbo.Items",session).Rows)[0]);}
+            if(committed){Assert.ThrowsAny<Exception>(()=>engine.Execute("SELECT N FROM a.dbo.Items",session).Rows.ToArray());}
+            else{
+                host.Transactions.WaitForVersionedCollection();
+                Assert.Equal(100,Assert.Single(engine.Execute("SELECT N FROM a.dbo.Items",session).Rows)[0]);
+            }
         }
         Assert.Equal(0,budget.MemoryBytes);Assert.Equal(0,budget.TemporaryStorageBytes);
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,Options(),budget:budget)){

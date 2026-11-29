@@ -45,6 +45,7 @@ public sealed class PublishedViewSqlTests{
             }
             """;
         host.Transactions.ApplyAuthorSource(databaseName,publication.Epoch,source,default);
+        host.Transactions.WaitForVersionedCollection();
 
         var engine=new SqlExecutionEngine(host.Databases);
         using var session=new SessionContext(612,databaseName);
@@ -70,6 +71,7 @@ public sealed class PublishedViewSqlTests{
         Assert.Contains("dbo.NativeOnly",blocked.Message);
         Assert.Contains("dbo.Imported",blocked.Message);
         _=engine.Execute("DROP VIEW dbo.NativeOnly",session);
+        host.Transactions.WaitForVersionedCollection();
         Assert.Empty(engine.Execute("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_NAME='NativeOnly'",session).Rows);
         Assert.Equal(208,Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>engine.Execute("SELECT * FROM dbo.NativeOnly",session)).Number);
         publication=host.Transactions.PublishedCatalog().Single(item=>item.Name==databaseName);
