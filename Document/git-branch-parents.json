@@ -89,6 +89,11 @@
       "parent": "main",
       "forkPoint": "28648432b8bd6b5467b1a631fdb20d39dbcdc821",
       "purpose": "共有メモリ予算の空きが足りないときに検索結果を作業領域へ退避する"
+    },
+    "codex/read-current-drafts-in-system-view": {
+      "parent": "main",
+      "forkPoint": "79d384f627036ad79f15e9f780d91876fc202178",
+      "purpose": "公開システムビューの下書き一覧を現行ファイルから読む"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

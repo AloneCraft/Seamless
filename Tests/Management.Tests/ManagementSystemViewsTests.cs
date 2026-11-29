@@ -6,7 +6,7 @@ namespace Management.Tests;
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class ManagementSystemViewsTests{
     [Fact]
-    public async Task SavedLegacyDraftIsMaterializedWithoutChangingItsOwnerOrRevision(){
+    public async Task SavedLegacyDraftIsNotLoadedOrRecreated(){
         var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"legacy-draft-"+Guid.NewGuid().ToString("N"));
         var definition=global::Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("legacy","Legacy");
         var draft=new Draft(definition,"admin",4,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)};
@@ -17,12 +17,32 @@ public sealed class ManagementSystemViewsTests{
         using var reopened=new ManagementStore(work);
         using var service=new global::Seamless.Management.Server.ManagementService(reopened);
         var admin=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
-        var view=await service.ReadRowsAsync(admin,new("system","Draft"));
-        var row=Assert.Single(view.Rows).Values;
-        Assert.Equal("admin",row.GetProperty("owner").GetString());
-        Assert.Equal(4,row.GetProperty("draftRevision").GetInt64());
-        Assert.Single(Directory.GetFiles(Path.Combine(work,"drafts"),"*.json"));
-        Assert.Equal(draft.Definition.Hash(),service.GetDraft(admin,definition.Id).Definition.Hash());
+        Assert.Empty((await service.ReadRowsAsync(admin,new("system","Draft"))).Rows);
+        Assert.Null(service.FindDraft(admin,definition.Id));
+        Assert.False(Directory.Exists(Path.Combine(work,"drafts")));
+    }
+
+    [Fact]
+    public async Task MovingTheDraftFolderAsideDoesNotRecreateTheOldRecord(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"file-draft-"+Guid.NewGuid().ToString("N"));
+        var definition=global::Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("file-draft","LiveDraft");
+        var orphan=global::Seamless.Management.DatabaseDesigner.Empty("obsolete","44");
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){
+            store.Write(()=>{
+                store.Put("draft","ADMIN:"+definition.Id,new Draft(definition,"admin",1,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)});
+                store.Put("draft","ADMIN:"+orphan.Id,new Draft(orphan,"admin",1,0,DateTimeOffset.UtcNow));
+            });
+            store.SaveDraftFile(new Draft(definition,"admin",1,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)});
+        }
+        Directory.Move(Path.Combine(root,"drafts","LiveDraft"),Path.Combine(root,"archived-draft"));
+        using var reopened=new ManagementStore(root);
+        using var service=new global::Seamless.Management.Server.ManagementService(reopened);
+        var admin=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        Assert.Null(service.FindDraft(admin,definition.Id));
+        Assert.Empty(service.UnpublishedDatabases(admin).Items);
+        Assert.Empty((await service.ReadRowsAsync(admin,new("system","Draft"))).Rows);
+        Assert.False(Directory.Exists(Path.Combine(root,"drafts","LiveDraft")));
+        Assert.False(Directory.Exists(Path.Combine(root,"drafts","44")));
     }
 
     [Fact]
@@ -51,7 +71,7 @@ public sealed class ManagementSystemViewsTests{
             Assert.Empty(drafts.Rows);
             var draft=service.SaveDraft(admin,new(definition,0,0){DatabaseChange=new(null)});
             Assert.Single((await service.ReadRowsAsync(admin,new("system","Draft"))).Rows);
-            Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts"),"*.json"));
+            Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts","Reports","users"),"Reports.cs",SearchOption.AllDirectories));
             Directory.CreateDirectory(Path.Combine(root,"generations"));
             ManagementPlacement.CreateDirectoryLink(Path.Combine(root,"generations","Reports"),databasePath);
             var preview=service.Preview(admin,new(definition.Id,draft.Revision));
