@@ -10,6 +10,7 @@ public sealed record ツリー操作結果(string? 案内=null,bool 未対応か
 public sealed class ツリー対象操作{
     /// <summary>所属(DB直下は空文字)・分類(Table/View/Function)・名前を受け取り、下書きへ追加する。</summary>
     public required Func<string,string,string,Task<ツリー操作結果>> 作成{get;init;}
+    internal Func<string,Task<ツリー操作結果>>? 表作成開始{get;init;}
     public required Func<string,Task<ツリー操作結果>> スキーマ作成{get;init;}
     public required Func<CatalogObject,string,Task<ツリー操作結果>> 名前変更{get;init;}
     public required Func<CatalogObject,Task<ツリー操作結果>> コピー{get;init;}

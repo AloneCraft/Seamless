@@ -114,7 +114,9 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         if(!authorization.CanAccessTable(operation,database,adapter,table,permission)){throw Denied();}
     }
 
-    internal void DemandIdentityInsert(string database,IDatabaseAdapter adapter,TableMetadata table){
+    internal void DemandIdentityInsert(string database,IDatabaseAdapter adapter,TableMetadata table)=>this.DemandAlterTable(database,adapter,table);
+
+    internal void DemandAlterTable(string database,IDatabaseAdapter adapter,TableMetadata table){
         this.DemandDatabase(database);
         if(table.SchemaName.Equals("sys",StringComparison.OrdinalIgnoreCase)||table.TableName.StartsWith('#')
             ||!authorization.CanAccessTable(operation,database,adapter,table,SecurityPermission.Edit|SecurityPermission.Apply)){

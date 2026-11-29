@@ -12,6 +12,7 @@ namespace Seamless.Database.Generator;
 /// <list type="bullet">
 /// <item><description>SDB004: 表ではない式(Where・Union・Except・Intersect の結果、new(…)、コレクション式)への書き込み(決定7)。</description></item>
 /// <item><description>SDB005: 同じメソッドの中で取引(tx)を開いている範囲から、db 側の表(コンテナ・スキーマの表のプロパティ)に触る(決定4)。</description></item>
+/// <item><description>SDB008: Table の表プロパティに集合式を代入する。</description></item>
 /// </list>
 /// 別のメソッドを経由するなど、ここで見えないものは実行時の例外で守る。
 /// </summary>
@@ -21,32 +22,39 @@ public sealed class RelationalAssignmentAnalyzer:DiagnosticAnalyzer{
     internal static readonly DiagnosticDescriptor WriteToExpression=new(
         id:"SDB004",
         title:"A table expression cannot be written",
-        messageFormat:"'{0}' writes to a table expression, not a table. Assign the expression to a table property instead",
+        messageFormat:"Assign the expression in '{0}' to a Relation property before writing",
         category:Category,defaultSeverity:DiagnosticSeverity.Error,isEnabledByDefault:true);
     internal static readonly DiagnosticDescriptor DatabaseTableInTransaction=new(
         id:"SDB005",
         title:"A database table is used while a transaction is open",
-        messageFormat:"'{0}' uses a database table while transaction '{1}' is open. Use the transaction's table instead",
+        messageFormat:"Use the transaction's table for '{0}' while transaction '{1}' is open",
+        category:Category,defaultSeverity:DiagnosticSeverity.Error,isEnabledByDefault:true);
+    internal static readonly DiagnosticDescriptor AssignmentToTable=new(
+        id:"SDB008",
+        title:"A table property cannot be assigned",
+        messageFormat:"Declare '{0}' as Relation to assign a relational expression",
         category:Category,defaultSeverity:DiagnosticSeverity.Error,isEnabledByDefault:true);
 
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics=>[WriteToExpression,DatabaseTableInTransaction];
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics=>[WriteToExpression,DatabaseTableInTransaction,AssignmentToTable];
 
     public override void Initialize(AnalysisContext context){
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
         context.RegisterOperationAction(AnalyzeInvocation,OperationKind.Invocation);
-        context.RegisterOperationAction(AnalyzeAssignment,OperationKind.SimpleAssignment,OperationKind.CompoundAssignment);
+        context.RegisterOperationAction(AnalyzeAssignment,OperationKind.SimpleAssignment,OperationKind.CompoundAssignment,OperationKind.DeconstructionAssignment);
         context.RegisterOperationAction(AnalyzePropertyReference,OperationKind.PropertyReference);
     }
 
     private static readonly HashSet<string> WritingMethods=new(StringComparer.Ordinal){
-        "Add","Remove","Assign","AssignUnion","AssignExcept","AssignIntersect","AssignWhere","AssignRows","Update","Merge","Replace",
+        "Add","AddRange","Remove",
+        "Insert","InsertRange","Delete","DeleteRange","DeleteAll","Truncate","Update","UpdateRange","Merge","MergeRange","Replace",
     };
 
-    // 表の型(Seamless.Database.Table`1・Table`2)か、その派生。
+    // データベースの表の型またはその派生型。
     private static bool IsTableType(ITypeSymbol? type){
         for(var current=type as INamedTypeSymbol;current is not null;current=current.BaseType){
-            if(current.OriginalDefinition.ContainingNamespace?.ToDisplayString()=="Seamless.Database"&&current.OriginalDefinition.MetadataName is "Table`2" or "Table`1"){return true;}
+            if(current.OriginalDefinition.ContainingNamespace?.ToDisplayString()=="Seamless.Database"&&
+                current.OriginalDefinition.MetadataName is "Table`2" or "Table`1" or "Relation`2" or "Relation`1"){return true;}
         }
         return false;
     }
@@ -56,8 +64,9 @@ public sealed class RelationalAssignmentAnalyzer:DiagnosticAnalyzer{
         var method=invocation.TargetMethod;
         if(!WritingMethods.Contains(method.Name)){return;}
         IOperation? receiver=invocation.Instance;
-        // 拡張メソッド Remove(行)(TableExtensions)は最初の引数が表。
-        if(method.IsExtensionMethod&&method.ContainingType.Name=="TableExtensions"&&invocation.Arguments.Length>0){receiver=invocation.Arguments[0].Value;}
+        if(receiver is null&&method.IsExtensionMethod&&
+            (method.Name=="Insert"||method.ContainingType.Name=="SetMergeWithExtensions")&&
+            invocation.Arguments.Length>0){receiver=invocation.Arguments[0].Value;}
         if(receiver is null||!IsTableType(receiver.Type)){return;}
         if(IsExpression(receiver)){context.ReportDiagnostic(Diagnostic.Create(WriteToExpression,invocation.Syntax.GetLocation(),invocation.Syntax.ToString()));}
     }
@@ -67,6 +76,21 @@ public sealed class RelationalAssignmentAnalyzer:DiagnosticAnalyzer{
         // 添字の set(T.Union(rows)[key] = row)。
         if(assignment.Target is IPropertyReferenceOperation{Property.IsIndexer:true,Instance:{ } instance}&&IsTableType(instance.Type)&&IsExpression(instance)){
             context.ReportDiagnostic(Diagnostic.Create(WriteToExpression,assignment.Syntax.GetLocation(),assignment.Syntax.ToString()));
+        }
+        CheckTarget(assignment.Target,context);
+    }
+
+    private static void CheckTarget(IOperation target,OperationAnalysisContext context){
+        if(target is ITupleOperation tuple){
+            foreach(var element in tuple.Elements){CheckTarget(element,context);}
+            return;
+        }
+        if(target is not IPropertyReferenceOperation{Property:{IsIndexer:false,SetMethod:not null} property}||
+            property.Type is not INamedTypeSymbol type||type.OriginalDefinition.MetadataName is not("Table`1" or "Table`2")||
+            type.ContainingNamespace.ToDisplayString()!="Seamless.Database"){return;}
+        var owner=property.ContainingType;
+        if(IsDatabaseOwner(owner)||IsDatabaseOwner(owner.ContainingType)){
+            context.ReportDiagnostic(Diagnostic.Create(AssignmentToTable,target.Syntax.GetLocation(),property.Name));
         }
     }
 

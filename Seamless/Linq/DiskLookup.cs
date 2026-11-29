@@ -92,6 +92,11 @@ internal sealed class DiskLookup<TKey,TElement>:IDisposable{
         if(group<0){return System.Linq.Enumerable.Empty<TElement>();}
         return this.ReadValues(group);
     }
+    internal bool ContainsKey(TKey key){
+        this.Check();
+        using var encoded=this.scope.Encode(key);
+        return this.Find(key,encoded.Memory.Span)>=0;
+    }
     internal IGrouping<TKey,TElement>? FindGroup(TKey key,out long identity){
         this.Check();
         using var encoded=this.scope.Encode(key);

@@ -82,8 +82,11 @@ public static class StoreExtensions{
         }
     }
     /// <summary>指定した詳細設定で、Tsavorite の辞書のデータ本体を作る。</summary>
-    public static DictionaryStore<TKey,TValue> CreateTsavorite<TKey,TValue>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount=0){
-        var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,$"{typeof(TKey).FullName}|{typeof(TValue).FullName}");
+    public static DictionaryStore<TKey,TValue> CreateTsavorite<TKey,TValue>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount=0)=>
+        CreateTsavorite<TKey,TValue>(store,name,tuning,expectedCount,null);
+
+    internal static DictionaryStore<TKey,TValue> CreateTsavorite<TKey,TValue>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount,string? recordFormat){
+        var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,$"{typeof(TKey).FullName}|{typeof(TValue).FullName}",recordFormat);
         DictionaryStore<TKey,TValue>? data=null;
         try{
             data=new DictionaryStore<TKey,TValue>(layout);

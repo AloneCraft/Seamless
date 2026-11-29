@@ -5,4 +5,5 @@ public sealed record ツリー列編集要求(ObjectDefinitionDesign 基準,Colu
     public string? 戻り型{get;init;}
     internal (string 元,string? 次)? 名前編集{get;init;}
     internal string? 復元する表の列{get;init;}
+    internal bool? 関係代入か{get;init;}
 }

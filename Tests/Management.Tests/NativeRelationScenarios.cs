@@ -26,22 +26,20 @@ public sealed class NativeRelationScenarios{
         """;
     private static DatabaseContainerOptions Options()=>new(){IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
     private static (AssemblyLoadContext Context,System.Reflection.Assembly Assembly) Load(string source){var compiled=new RuntimeCompiler().Compile(new("1",[new("shape.cs",source)],[]));Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");var context=new AssemblyLoadContext("Shape_"+Guid.NewGuid(),true);return(context,context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes)));}
-    [Fact]public async Task CompoundAssignmentDefersSelfReferenceAndMultiTableCycles(){
+    [Fact]public async Task BatchInsertDefersSelfReferenceAndMultiTableCycles(){
         const string actions="""
             namespace Relations{
                 public static class CompoundWrites{
-                    public static void AddToDatabase(Db db,Tables.Row[] rows)=>db.As += rows;
+                    public static void AddToDatabase(Db db,Tables.Row[] rows)=>db.As.InsertRange(rows);
                     public static void AddToTransaction(Db.TypedTransaction tx,Tables.Row[] a,Tables.Row[] b){
-                        tx.As += a;
-                        tx.Bs += b;
+                        tx.As.InsertRange(a);
+                        tx.Bs.InsertRange(b);
                     }
                 }
             }
             """;
-        var writable=NativeRelations.Source.Replace(" As=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));",
-            " As{get=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));set=>this.As.Assign(value);}",StringComparison.Ordinal);
-        var self=Load(writable.Replace("\"AB\",\"Bs\"","\"AB\",\"As\"",StringComparison.Ordinal)+actions);
-        var cycle=Load(writable+actions);
+        var self=Load(NativeRelations.Source.Replace("\"AB\",\"Bs\"","\"AB\",\"As\"",StringComparison.Ordinal)+actions);
+        var cycle=Load(NativeRelations.Source+actions);
         try{
             using(var database=(DatabaseContainer)Activator.CreateInstance(self.Assembly.GetType("Relations.Db")!,Options())!){
                 var rows=Rows(self.Assembly,(1,2),(2,1));
@@ -80,11 +78,11 @@ public sealed class NativeRelationScenarios{
             using var database=(DatabaseContainer)Activator.CreateInstance(loaded.Assembly.GetType("Shapes.Db")!,options)!;dynamic db=database;
             dynamic row(int id,int other,int tenant=3)=>Activator.CreateInstance(loaded.Assembly.GetType("Shapes.Tables.Row")!,Activator.CreateInstance(loaded.Assembly.GetType("Shapes.Keys.Row")!,tenant,id),other)!;
             dynamic key(int id)=>Activator.CreateInstance(loaded.Assembly.GetType("Shapes.Keys.Row")!,3,id)!;
-            using(var tx=database.BeginTransaction()){db.As.Add(row(1,2));db.Bs.Add(row(2,3));db.Nested.Cs.Add(row(3,1));tx.Commit();}
-            using(var tx=database.BeginTransaction()){tx.CreateSavepoint("unchanged");db.Nested.Cs.Remove(key(3));tx.RollbackToSavepoint("unchanged");tx.Commit();}
-            Assert.Throws<ForeignKeyViolationException>(()=>db.As.Add(row(8,2,4)));
+            using(var tx=database.BeginTransaction()){db.As.Insert(row(1,2));db.Bs.Insert(row(2,3));db.Nested.Cs.Insert(row(3,1));tx.Commit();}
+            using(var tx=database.BeginTransaction()){tx.CreateSavepoint("unchanged");db.Nested.Cs.Delete(key(3));tx.RollbackToSavepoint("unchanged");tx.Commit();}
+            Assert.Throws<ForeignKeyViolationException>(()=>{db.As.Insert(row(8,2,4));});
             using(var tx=database.BeginTransaction()){Assert.True((bool)db.As.Replace(key(1),row(7,2)));Assert.True((bool)db.Nested.Cs.Replace(key(3),row(3,7)));tx.Commit();}
-            using(var tx=database.BeginTransaction()){db.As.Remove(key(7));db.Bs.Remove(key(2));db.Nested.Cs.Remove(key(3));tx.Commit();}
+            using(var tx=database.BeginTransaction()){db.As.Delete(key(7));db.Bs.Delete(key(2));db.Nested.Cs.Delete(key(3));tx.Commit();}
             Assert.Equal(0,(int)db.As.Count+(int)db.Bs.Count+(int)db.Nested.Cs.Count);
         }finally{loaded.Context.Unload();}
     }
@@ -94,9 +92,9 @@ public sealed class NativeRelationScenarios{
             using var database=(DatabaseContainer)Activator.CreateInstance(loaded.Assembly.GetType("Relations.Db")!,options)!;dynamic db=database;
             dynamic row(int id,int other)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Tables.Row")!,key(id),other)!;
             dynamic key(int id)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Keys.Row")!,id)!;
-            dynamic seed=await db.BeginTransactionAsync();try{seed.As.Add(row(1,1));await seed.CommitAsync();}finally{await seed.DisposeAsync();}
+            dynamic seed=await db.BeginTransactionAsync();try{seed.As.Insert(row(1,1));await seed.CommitAsync();}finally{await seed.DisposeAsync();}
             dynamic delete=await db.BeginTransactionAsync();try{
-                delete.As.Remove(key(1));Task writer;using(ExecutionContext.SuppressFlow()){writer=Task.Run(async()=>{dynamic insert=await db.BeginTransactionAsync();try{insert.As.Add(row(2,1));await insert.CommitAsync();}finally{await insert.DisposeAsync();}});}await writer.WaitAsync(TimeSpan.FromSeconds(10));
+                delete.As.Delete(key(1));Task writer;using(ExecutionContext.SuppressFlow()){writer=Task.Run(async()=>{dynamic insert=await db.BeginTransactionAsync();try{insert.As.Insert(row(2,1));await insert.CommitAsync();}finally{await insert.DisposeAsync();}});}await writer.WaitAsync(TimeSpan.FromSeconds(10));
                 await Assert.ThrowsAsync<TransactionAbortedException>(async()=>{await delete.CommitAsync();});
             }finally{await delete.DisposeAsync();}
             dynamic read=await db.BeginReadOnlyTransactionAsync();try{Assert.True((bool)read.As.ContainsKey(key(1)));Assert.True((bool)read.As.ContainsKey(key(2)));}finally{await read.DisposeAsync();}
@@ -120,18 +118,18 @@ public sealed class NativeRelationScenarios{
             var probe=loaded.Assembly.GetType("Relations.NavigationProbe")!;
             var seed=await db.BeginTransactionAsync(new string[0],new[]{"Bs","As"});
             try{
-                seed.As.Add(Row(1,2));
+                seed.As.Insert(Row(1,2));
                 var missing=Assert.Throws<global::System.Reflection.TargetInvocationException>(()=>probe.GetMethod("ParentId")!.Invoke(null,[(object)Row(1,2),(object)seed]));
                 Assert.IsType<KeyNotFoundException>(missing.InnerException);
-                seed.Bs.Add(Row(2,1));
+                seed.Bs.Insert(Row(2,1));
                 Assert.Equal(2,probe.GetMethod("ParentId")!.Invoke(null,[(object)Row(1,2),(object)seed]));
                 Assert.Equal(1,probe.GetMethod("ChildCount")!.Invoke(null,[(object)Row(2,1),(object)seed]));
                 await seed.CommitAsync();
             }finally{await seed.DisposeAsync();}
             dynamic keep=await db.BeginTransactionAsync(new[]{"Bs"},new[]{"As"});
             try{
-                keep.As.Add(Row(3,99));
-                keep.As.Remove(Key(3));
+                keep.As.Insert(Row(3,99));
+                keep.As.Delete(Key(3));
                 using var cancel=new CancellationTokenSource();
                 Task waiter;var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using(ExecutionContext.SuppressFlow()){
@@ -148,7 +146,7 @@ public sealed class NativeRelationScenarios{
             }finally{await keep.DisposeAsync();}
             dynamic invalid=await db.BeginTransactionAsync(new string[0],new[]{"Bs"});
             try{
-                invalid.Bs.Remove(Key(2));
+                invalid.Bs.Delete(Key(2));
                 await Assert.ThrowsAsync<ForeignKeyViolationException>(async()=>await invalid.CommitAsync());
             }finally{await invalid.DisposeAsync();}
             Assert.True((bool)db.Bs.ContainsKey(Key(2)));
@@ -172,7 +170,7 @@ public sealed class NativeRelationScenarios{
             dynamic db=database;
             dynamic Key(int id)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Keys.Row")!,id)!;
             dynamic Row(int id,int other)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Tables.Row")!,Key(id),other)!;
-            db.Bs.Add(Row(2,0));
+            db.Bs.Insert(Row(2,0));
             dynamic first=await db.BeginTransactionAsync(new string[0],new[]{childFirst?"As":"Bs"});
             try{
                 Change(first,childFirst);
@@ -197,14 +195,15 @@ public sealed class NativeRelationScenarios{
             }finally{await first.DisposeAsync();}
 
             void Change(dynamic tx,bool insert){
-                if(insert){Assert.True((bool)tx.As.Add(Row(1,2)));}
-                else{Assert.True((bool)tx.Bs.Remove(Key(2)));}
+                if(insert){tx.As.Insert(Row(1,2));}
+                else{Assert.True((bool)tx.Bs.Delete(Key(2)));}
             }
         }finally{loaded.Context.Unload();}
     }
     [Fact]public void HundredThousandChangesCheckDistinctParentKeysAndScanChildOnce(){
         const string source="""
             using Seamless.Database;
+            using System.Linq;
             namespace BulkRelations{
                 internal static partial class DatabaseGenerator;
                 public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options){
@@ -212,13 +211,14 @@ public sealed class NativeRelationScenarios{
                     [ForeignKey("FK_Child_Parent","Parents",new[]{"ParentId"},new[]{"Id"})]
                     public Table<Keys.Child,Tables.Child> Children=>this.Table<Keys.Child,Tables.Child>(row=>row.Key);
                     public void Change(int step){
-                        if(step==3){this.Parents.Remove(new(1));this.Parents.Remove(new(3));}
-                        else{
-                            for(var id=0;id<100000;id++){
-                                var key=new Keys.Child(id);
-                                this.Children[key]=new Tables.Child(key,step==2?2:1,step);
-                            }
-                            if(step==0){for(var key=1;key<=3;key++){this.Parents.Add(new(new Keys.Parent(key)));}}
+                        if(step==0){
+                            this.Children.InsertRange(Enumerable.Range(0,100000).Select(static id=>new Tables.Child(new Keys.Child(id),1,0)));
+                            this.Parents.InsertRange(Enumerable.Range(1,3).Select(static id=>new Tables.Parent(new Keys.Parent(id))));
+                        }else if(step==3){
+                            this.Parents.DeleteRange([new(1),new(3)]);
+                        }else{
+                            this.Children.UpdateRange(Enumerable.Range(0,100000).Select(static id=>new Keys.Child(id)),
+                                row=>new Tables.Child(row.Key,step==2?2:1,step));
                         }
                     }
                 }

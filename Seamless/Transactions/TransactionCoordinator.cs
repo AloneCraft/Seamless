@@ -386,13 +386,20 @@ public sealed partial class TransactionScope:IAsyncDisposable{
     private TransactionScope(State state,TransactionScope parent){this.state=state;this.parent=parent;this.metadata=state.Context.Domain?.ReserveMetadata(state.Context,128);}
     public Guid Id=>this.state.Id;
     public bool IsReadOnly=>this.state.Context.IsReadOnly;
+    internal bool IsRollbackOnly=>this.state.Aborted;
+    internal bool CanRestoreSavepoint=>!this.state.Aborted&&!this.state.Context.IsAborted;
+    internal void MarkRollbackOnly(){
+        using var access=this.Enter();
+        this.state.Aborted=true;
+    }
     internal void ValidateOwner(TransactionCoordinator owner){if(!ReferenceEquals(this.state.Owner,owner)){throw new ArgumentException("The scope belongs to another transaction owner.",nameof(owner));}using var access=this.Enter(allowQuery:true);}
     public TransactionScope BeginNested(){
         using var access=this.Enter();var child=new TransactionScope(this.state,this);this.state.Current=child;return child;
     }
-    public void CreateSavepoint(string name){
+    public void CreateSavepoint(string name)=>this.CreateSavepoint(name,allowOwnedOperation:false);
+    internal void CreateSavepoint(string name,bool allowOwnedOperation){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        using var access=this.Enter();
+        using var access=this.Enter(allowQuery:allowOwnedOperation);
         if(this.state.Aborted){throw new InvalidOperationException("The transaction is rollback-only.");}
         var point=new Savepoint(name,this.SavepointMetadata(name));
         try{
@@ -401,9 +408,10 @@ public sealed partial class TransactionScope:IAsyncDisposable{
             this.state.Savepoints.Add(point);
         }catch{point.Dispose();throw;}
     }
-    public void RollbackToSavepoint(string name){
+    public void RollbackToSavepoint(string name)=>this.RollbackToSavepoint(name,allowOwnedOperation:false);
+    internal void RollbackToSavepoint(string name,bool allowOwnedOperation){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        using var access=this.Enter();
+        using var access=this.Enter(allowQuery:allowOwnedOperation);
         if(this.state.Aborted){throw new InvalidOperationException("The transaction is rollback-only.");}
         var index=this.state.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));
         if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}
@@ -419,8 +427,9 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         restored.Dispose();
         for(var item=this.state.Savepoints.Count-1;item>index;item--){this.state.Savepoints[item].Dispose();this.state.Savepoints.RemoveAt(item);}
     }
-    public void ReleaseSavepoint(string name){
-        using var access=this.Enter();var index=this.state.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));
+    public void ReleaseSavepoint(string name)=>this.ReleaseSavepoint(name,allowOwnedOperation:false);
+    internal void ReleaseSavepoint(string name,bool allowOwnedOperation){
+        using var access=this.Enter(allowQuery:allowOwnedOperation);var index=this.state.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));
         if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}
         this.state.Savepoints[index].Dispose();this.state.Savepoints.RemoveAt(index);
     }
@@ -517,12 +526,13 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         if(Interlocked.Exchange(ref this.state.Retired,1)!=0){return;}
         this.closed=true;
         var errors=new List<Exception>();
+        CompletionRegistration[] completions=[];
         try{
             foreach(var change in this.state.Changes.Values.Concat(this.state.Extra)){try{change.Dispose();}catch(Exception error){errors.Add(error);}}
             foreach(var point in this.state.Savepoints){try{point.Dispose();}catch(Exception error){errors.Add(error);}}
             this.state.Savepoints.Clear();
-            CompletionRegistration[] completions;lock(this.state.Completions){completions=this.state.Completions.ToArray();this.state.Completions.Clear();}
-            foreach(var completion in completions){try{completion.Run();}catch(Exception error){errors.Add(error);}}
+            lock(this.state.Completions){completions=this.state.Completions.ToArray();this.state.Completions.Clear();}
+            RunCompletions(afterRelease:false);
             var current=this.state.Current;this.state.Current=null;
             while(current is not null){current.closed=true;current.metadata?.Dispose();current=current.parent;}
         }
@@ -531,7 +541,15 @@ public sealed partial class TransactionScope:IAsyncDisposable{
             this.state.Changes.Clear();this.state.Extra.Clear();
             try{if(this.state.Aborted){this.state.Owner.RecordAborted(this.Id);}}finally{this.state.Owner.Release(this.state.Marker);}
         }
+        RunCompletions(afterRelease:true);
         if(errors.Count>0){var error=new AggregateException("Transaction cleanup failed.",errors);this.state.Owner.Failure.Fail(error);throw error;}
+
+        void RunCompletions(bool afterRelease){
+            foreach(var completion in completions){
+                if(completion.AfterRelease!=afterRelease){continue;}
+                try{completion.Run();}catch(Exception error){errors.Add(error);}
+            }
+        }
     }
     private sealed class State{
         internal State(TransactionCoordinator owner,TransactionCoordinator.Marker marker,TransactionContext context){this.Owner=owner;this.Marker=marker;this.Context=context;}

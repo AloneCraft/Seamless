@@ -90,6 +90,7 @@ public abstract class Collection<
         public T[] Chunk = ScanChunks.Rent(Math.Max(Const.Chunk_Length,MinimumScanChunkLength));
         public int Count;
         private long LastAcceptedAddress;
+        internal int ReadAheadLimit { get; set; } = int.MaxValue;
         public void ResetChunk() {
             // Dispose 済みの列挙子を Reset() して再利用する経路では返却済みなので、ここで借り直す。
             // 借り直さないと Accept が常に EndBatch を返し、MoveNext の while(true) が抜けられない。
@@ -118,7 +119,7 @@ public abstract class Collection<
             where TSourceLogRecord : ISourceLogRecord;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private protected bool Accept(T value,RecordMetadata recordMetadata,out CursorRecordResult cursorRecordResult) {
-            if(this.Count>=this.Chunk.Length) {
+            if(this.Count>=Math.Min(this.Chunk.Length,this.ReadAheadLimit)) {
                 if(recordMetadata.Address==this.LastAcceptedAddress) {
                     cursorRecordResult=CursorRecordResult.Skip|CursorRecordResult.EndBatch;
                 } else {
@@ -1147,6 +1148,10 @@ public abstract class Collection<
 
 
 
+internal interface IEncodedKeyLength<TKey>{
+    int GetEncodedKeyLength(TKey key);
+}
+
 public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer, TMode>:Collection<
     TKey,//TKey
     TValue,//TValue
@@ -1158,9 +1163,11 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
     SpanByteStoreFunctions,//TStoreFunctions
     SpanByteStoreAllocator,//TAllocator
     TMode
-> where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
+>,IEncodedKeyLength<TKey> where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
     where TValueSerializer : global::Seamless.Collections.Serializers.IStrategy<TValue>
     where TMode : struct, IAccessMode {
+    int IEncodedKeyLength<TKey>.GetEncodedKeyLength(TKey key)=>this.keySerializer.GetEncodedLength(ref key);
+
     public sealed class KeyIterator:IterateLookupIteratorFunctions_List<TKey>, ICreate<KeyIterator> {
         public KeyIterator():this(null){}
         public KeyIterator(global::Seamless.Execution.ResourceBudget? budget){this.keySerializer=new(budget);}
@@ -1266,6 +1273,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             SpanByteStoreAllocator
         > _session;
         private readonly long _untilAddress;
+        private readonly int initialReadAhead;
         private TIterator _iterator;
         public Enumerator(ClientSession<
             FixedSpanByteKey,//TKey
@@ -1289,8 +1297,10 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             SpanByteStoreFunctions,
             SpanByteStoreAllocator,
             TMode
-        > collection) {
+        > collection,
+        int initialReadAhead=int.MaxValue) {
             this.CollectionInstance=collection;
+            this.initialReadAhead=initialReadAhead;
             this._session=session;
             this._untilAddress=untilAddress;
             this._iterator=iterator;
@@ -1322,6 +1332,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
 
             while(true) {
                 this._iterator.ResetChunk();
+                this._iterator.ReadAheadLimit=this.Cursor==0?this.initialReadAhead:int.MaxValue;
                 bool mayHaveMore;
                 using(this.CollectionInstance.BeginScan()) {
                     mayHaveMore=this.CollectionInstance.ScanNext(ref this._iterator,ref this.Cursor,this._untilAddress);

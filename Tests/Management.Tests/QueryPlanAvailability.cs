@@ -15,7 +15,7 @@ public sealed class QueryPlanAvailability{
         definition=Designer.CreateStarterView(definition,"Empty","",type=>"return global::Seamless.Linq.Set.Empty<"+type+">();");
         var table=schema.Length==0?"db.Items":"db."+schema+".Items";
         definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("Seed.cs",
-            "namespace SourcePlans; public static class Seed{public static void Add(Database db){"+table+".Add(new(new(1)));"+table+".Add(new(new(2)));}}")]}};
+            "namespace SourcePlans; public static class Seed{public static void Add(Database db){"+table+".Insert(new(new(1)));"+table+".Insert(new(new(2)));}}")]}};
         var compiler=new Seamless.Management.Server.RuntimeCompiler();
         using var compiled=compiler.Compile(definition.Source);
         Assert.Empty(compiled.Result.Diagnostics.Where(item=>item.Severity=="Error").Select(item=>item.Message));

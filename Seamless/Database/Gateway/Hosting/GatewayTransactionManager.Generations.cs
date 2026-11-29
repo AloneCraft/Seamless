@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Query;
 
@@ -119,7 +120,9 @@ public sealed partial class GatewayTransactionManager{
             this.failureInjection?.Invoke(GatewayCommitPhase.GenerationSealed,prepared.Reference.DatabaseId);
         }
         this.RebindNativeVersions(session);var native=transaction.NativeChanges.Select(static pair=>new NativeChange(pair.Key,pair.Value.Reference)).ToArray();
-        return changes.Count==0&&native.Length==0?[]:JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v1",changes.ToArray(),native));
+        var identityChanges=transaction.LegacyIdentityChanges.Values.ToArray();
+        return changes.Count==0&&native.Length==0&&identityChanges.Length==0?[]:
+            JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit(identityChanges.Length==0?"seamless-gateway-generations-v1":"seamless-gateway-generations-legacy-v2",changes.ToArray(),native,IdentityChanges:identityChanges.Length==0?null:identityChanges));
     }
     private void PublishGenerations(LogicalTransaction transaction,long lsn,List<GatewayPreparedGeneration> retired){
         var replacements=transaction.Participants.Values.Where(static item=>item.Prepared is not null).ToArray();if(replacements.Length==0){return;}
@@ -159,7 +162,16 @@ public sealed partial class GatewayTransactionManager{
             if(!metadata.IsEmpty){
                 if(this.RestoreValueCommit(metadata)){foreach(var entry in entries){throw new InvalidDataException("A value reservation cannot contain data changes.");}return;}
                 var commit=JsonSerializer.Deserialize<GenerationCommit>(metadata.Span)??throw new InvalidDataException("Missing generation commit metadata.");
-                if(commit.Format!="seamless-gateway-generations-v1"||commit.Changes.Length==0&&(commit.NativeChanges?.Length??0)==0||commit.Changes.Length>1024||commit.Changes.Select(static item=>item.Reference.DatabaseId).Distinct().Count()!=commit.Changes.Length){throw new InvalidDataException("Invalid generation commit metadata.");}
+                var hasIdentity=commit.IdentityChanges is{Length:>0};
+                var supportedFormat=hasIdentity?commit.Format=="seamless-gateway-generations-legacy-v2":commit.Format=="seamless-gateway-generations-v1";
+                if(!supportedFormat||commit.Changes.Length==0&&(commit.NativeChanges?.Length??0)==0&&(commit.IdentityChanges?.Length??0)==0||commit.Changes.Length>1024||commit.Changes.Select(static item=>item.Reference.DatabaseId).Distinct().Count()!=commit.Changes.Length){throw new InvalidDataException("Invalid generation commit metadata.");}
+                if(commit.IdentityChanges is{} identities){
+                    if(identities.Any(value=>value.Key.Kind!="identity"||value.Key.Epoch!=Guid.Empty)||
+                        identities.Select(static value=>value.Key).Distinct().Count()!=identities.Length){
+                        throw new InvalidDataException("Invalid transactional identity changes.");
+                    }
+                    this.ApplyValues(identities);
+                }
                 if(commit.NativeChanges is{} native){if(native.Length>1024||native.Select(static change=>change.ModuleId).Distinct(StringComparer.Ordinal).Count()!=native.Length){throw new InvalidDataException("Invalid native publication metadata.");}foreach(var change in native){nativeStates.TryGetValue(change.ModuleId,out var previous);nativeStates[change.ModuleId]=new(change.ModuleId,change.Reference,previous?.Current);}}
                 foreach(var change in commit.Changes){
                     states.TryGetValue(change.Reference.DatabaseId,out var previous);if(change.Epoch<=0||previous is not null&&(previous.Current.Name!=change.Name||previous.Current.Epoch>=change.Epoch)){throw new InvalidDataException("Generation identity or epoch regressed.");}
@@ -181,7 +193,8 @@ public sealed partial class GatewayTransactionManager{
         this.RestoreNativePublications(nativeStates.Values);
     }
     private sealed record GenerationChange(string Name,long Epoch,GatewayGenerationReference Reference);
-    private sealed record GenerationCommit(string Format,GenerationChange[] Changes,NativeChange[]? NativeChanges=null,GatewayGenerationReference[]? Retained=null);
+    private sealed record GenerationCommit(string Format,GenerationChange[] Changes,NativeChange[]? NativeChanges=null,GatewayGenerationReference[]? Retained=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ValueReservation[]? IdentityChanges=null);
     private sealed record PublishedGenerationDescriptor(string Name,long Epoch,long PublicationLsn,GatewayGenerationReference Reference);
     private sealed record PublishedGenerationState(PublishedGenerationDescriptor Current,PublishedGenerationDescriptor? Previous);
     private sealed record PublishedGeneration(PublishedGenerationState State,GatewayPreparedGeneration Prepared);

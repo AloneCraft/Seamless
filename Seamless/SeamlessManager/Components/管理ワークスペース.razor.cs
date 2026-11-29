@@ -63,6 +63,7 @@ public partial class 管理ワークスペース{
     private string? 計画対象名;
     private ObjectExecutionStatistics? 最新実測;
     private string 新プロジェクト保存先="",表名="NewTable",スキーマ名="";
+    private string 表入力方式="Table";
     private Definition? 作成完了定義;
     private string? 作成完了DB名;
     private SourceProjectDocument? 作成済みプロジェクト;
@@ -487,13 +488,13 @@ public partial class 管理ワークスペース{
         this.DB保存先指定中か=true;this.保存先フォーカス待ちか=true;this.プロジェクト表示か=false;
     }
     private void 表データ表示時(string 表){if(this.選択DBID is{} ID&&this.公開情報表示か(ID)){var 公開項目=this.公開DB一覧[ID].オブジェクト.FirstOrDefault(項目=>項目.Kind is "Table" or "Set"&&項目.Id==表);if(公開項目 is not null){this.公開対象を開く(ID,公開項目);}return;}this.ツリー所属選択中か=false;this.選択表名=表;this.実行問い合わせ=null;this.計画対象=null;this.計画対象名=null;this.表示=表示種別.データ;if(this.現在文書?.オブジェクト.FirstOrDefault(項目=>項目.Id==表&&項目.Kind is "Table" or "Set") is{} 項目){this.対象を文書で開く(項目);}}
-    private void 表作成開始時(文書状態 文書,string? 所属=null){var スキーマ=所属??this.選択スキーマ名;this.作成入力を閉じる();if(!this.作成場所を開く(文書.DB.Id,スキーマ,"Table")){return;}this.表示=表示種別.構造;this.編集前の表=null;this.表名="NewTable";this.スキーマ名=スキーマ;this.選択スキーマ名=this.スキーマ名;this.入力列.Clear();this.入力列.Add(new(){名前="Id",主キーか=true});this.入力列.Add(new(){名前="Name",型="string"});this.表入力中か=true;}
+    private void 表作成開始時(文書状態 文書,string? 所属=null){var スキーマ=所属??this.選択スキーマ名;this.作成入力を閉じる();if(!this.作成場所を開く(文書.DB.Id,スキーマ,"Table")){return;}this.表示=表示種別.構造;this.編集前の表=null;this.表入力方式="Table";this.表名="NewTable";this.スキーマ名=スキーマ;this.選択スキーマ名=this.スキーマ名;this.入力列.Clear();this.入力列.Add(new(){名前="Id",主キーか=true});this.入力列.Add(new(){名前="Name",型="string"});this.表入力中か=true;}
     private void 表編集開始時(文書状態 文書,string 表){
         if(!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)||文書.未確定操作 is not null){this.案内=表示文言.取得("現在このテーブルを編集できません。");return;}
         try{
             var 設計=DatabaseDesigner.Read(文書.定義,表);
             this.表示=表示種別.構造;
-            this.作成入力を閉じる();this.編集前の表=設計;this.表名=設計.Name;this.スキーマ名=設計.Schema;this.選択スキーマ名=設計.Schema;this.入力列.Clear();
+            this.作成入力を閉じる();this.編集前の表=設計;this.表入力方式=設計.UsesRelation?"Relation":"Table";this.表名=設計.Name;this.スキーマ名=設計.Schema;this.選択スキーマ名=設計.Schema;this.入力列.Clear();
             this.入力列.AddRange(設計.Columns.Select(列=>new 列入力{名前=列.Name,型=列.Type,主キーか=列.PrimaryKey,元の名前=列.OriginalName,式=列.Expression}));
             this.ソース表示か=false;this.表入力中か=true;
             if(文書.オブジェクト.FirstOrDefault(項目=>項目.Id==表&&項目.Kind=="Table") is{} 項目){this.対象を文書で開く(項目,"構造");this.表入力中か=false;}
@@ -501,7 +502,7 @@ public partial class 管理ワークスペース{
     }
     private void 表を下書きに追加時(文書状態 文書){
         if(!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){this.案内=表示文言.取得("現在このテーブルを編集できません。");return;}
-        try{文書.定義=DatabaseDesigner.Apply(文書.定義,new(this.表名,this.スキーマ名,this.入力列.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元の名前,列.式)).ToArray(),this.編集前の表?.ForeignKeys??[],this.編集前の表?.OriginalPath));文書.プレビュー=null;this.新規作成入力=null;this.表入力中か=false;this.案内=表示文言.取得("テーブルを下書きへ反映しました。稼働DBへ未適用です。");var 項目=文書.オブジェクト.Single(項目=>項目.Kind=="Table"&&項目.Id==string.Join(".",new[]{this.スキーマ名,this.表名}.Where(値=>値.Length>0)));this.対象を文書で開く(項目,"構造");}
+        try{文書.定義=DatabaseDesigner.Apply(文書.定義,new TableDesign(this.表名,this.スキーマ名,this.入力列.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元の名前,列.式)).ToArray(),this.編集前の表?.ForeignKeys??[],this.編集前の表?.OriginalPath){UsesRelation=this.表入力方式=="Relation"});文書.プレビュー=null;this.新規作成入力=null;this.表入力中か=false;this.案内=表示文言.取得("テーブルを下書きへ反映しました。稼働DBへ未適用です。");var 項目=文書.オブジェクト.Single(項目=>項目.Kind=="Table"&&項目.Id==string.Join(".",new[]{this.スキーマ名,this.表名}.Where(値=>値.Length>0)));this.対象を文書で開く(項目,"構造");}
         catch(Exception 例外){this.エラーか=true;this.案内=例外.Message;}
     }
     private async Task メニュー要求時Async(対象操作要求 要求){

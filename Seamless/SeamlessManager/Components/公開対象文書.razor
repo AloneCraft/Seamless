@@ -17,7 +17,11 @@
         @if(案内 is not null){<p role="status">@案内</p>}
         @if(読込中か){<p role="status">@表示文言.取得("読み込み中...")</p>}
         @if(詳細 is not null){
-            <dl class="対象情報"><dt>@表示文言.取得("種類")</dt><dd>@状態.対象.Kind</dd><dt>@表示文言.取得("列")</dt><dd>@string.Join(", ",詳細.Columns.Select(列=>列.Name+" ("+列.Type+")"))</dd></dl>
+            <dl class="対象情報"><dt>@表示文言.取得("種類")</dt><dd>@状態.対象.Kind</dd><dt>@表示文言.取得("列")</dt><dd>@string.Join(", ",詳細.Columns.Select(列=>列.Name+" ("+列.Type+")"))</dd>
+                @if(詳細.UsesRelation is bool 関係代入か){
+                    <dt>@表示文言.取得("C# での書き込み方式")</dt><dd>@表示文言.取得(関係代入か?"関係代入（Relation）":"行操作（Table）")</dd>
+                }
+            </dl>
             @if(!行参照可能か&&状態.対象.Kind is not ("SystemView" or "SystemProperty")){<p role="status">@表示文言.取得("データの参照にはReadRows権限が必要です。")</p>}
             else if(状態.対象.Kind is "Table" or "Set" or "SystemView" or "SystemProperty"){
                 <結果グリッド DB名="@DB.Name" テーブル名="@状態.対象.Id" 公開版="DB.Version" 表示中か="表示中か" 編集可能か="false"/>

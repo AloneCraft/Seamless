@@ -5,6 +5,50 @@ using Seamless.Database.Query;
 namespace Seamless.Database.Gateway.Sql;
 
 public sealed partial class SqlExecutionEngine{
+    private QueryResult ExecuteTruncate(TruncateTableStatement statement,SessionContext session,Action<DatabaseRegistration,TableMetadata>? authorize=null){
+        if(this.registry.GatewayTransactions is not{TypedDdlEnabled:true} manager||statement.PartitionRanges.Count!=0){
+            throw new SqlQueryException("TRUNCATE TABLE requires a typed Gateway and an unpartitioned operation.",40515);
+        }
+        var name=statement.TableName;
+        var database=name.DatabaseIdentifier?.Value??session.DatabaseName;
+        if(name.ServerIdentifier is not null||authorize is not null&&!database.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){
+            throw new SqlQueryException("The table must belong to the selected database.",229);
+        }
+        var implicitTransaction=!session.IsInTransaction;
+        if(implicitTransaction){manager.Begin(session);}
+        try{
+            var registration=this.registry.Resolve(database);
+            this.EnsureWritable(registration);
+            var adapter=(InProcessDatabaseAdapter)registration.Adapter;
+            // 従来方式ではスキーマを読取参加で保持し、権限と制約の確認後に書き込みへ昇格する。
+            GatewaySchemaCatalog current;
+            using(var read=manager.IsVersioned?null:adapter.AcquireReadSession(session)){
+                current=manager.TransactionSchema(session,registration.Name);
+            }
+            var tableName=name.BaseIdentifier.Value;
+            var schema=GatewayDdlCompiler.SchemaOf(name,this.registry.SchemaResolution,current.Definition.Schemas,
+                owner=>owner.Tables.Any(table=>table.Name.Equals(tableName,StringComparison.OrdinalIgnoreCase)));
+            var table=current.Tables.FirstOrDefault(item=>item.Name.Equals(tableName,StringComparison.OrdinalIgnoreCase)&&item.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase))
+                ??throw new SqlQueryException("The table does not exist in the current database.",4701);
+            var metadata=new TableMetadata(table.Schema,table.Name,[],null,table.Id);
+            authorize?.Invoke(registration,metadata);
+            var definition=current.Definition.Schemas.Single(owner=>owner.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
+            if(current.Definition.Schemas.Any(owner=>owner.Tables.Any(child=>
+                !(owner.Name.Equals(table.Schema,StringComparison.OrdinalIgnoreCase)&&child.Name.Equals(table.Name,StringComparison.OrdinalIgnoreCase))&&
+                child.ForeignKeys.Any(key=>key.ReferencedSchema.Equals(table.Schema,StringComparison.OrdinalIgnoreCase)&&key.ReferencedTable.Equals(table.Name,StringComparison.OrdinalIgnoreCase))))){
+                throw new SqlQueryException("Cannot truncate a table referenced by a foreign key.",4712);
+            }
+            if(definition.TemporalPeriod is not null){throw new SqlQueryException("Cannot truncate a system-versioned temporal table.",13545);}
+            adapter.PrepareGatewayWrite(session);
+            adapter.TruncateGatewayTable(metadata,()=>manager.ResetTableIdentity(session,adapter.Database.Options.GatewayProfile!.DatabaseId,table,definition));
+            if(implicitTransaction){manager.Commit(session);}
+            return QueryResult.NonQuery(0);
+        }catch{
+            if(implicitTransaction&&session.IsInTransaction){manager.Rollback(session);}
+            throw;
+        }
+    }
+
     internal QueryResult ExecuteAuthorizedTableDefinition(string sql,TSqlStatement statement,SessionContext session,Action<DatabaseRegistration,GatewaySchemaCatalog> authorize){
         var definition=statement switch{CreateTableStatement create=>create.Definition,AlterTableAddTableElementStatement add=>add.Definition,_=>null};
         // 外部オブジェクトを参照する式や制約は、参照先の認可を実装するまで実行しない。

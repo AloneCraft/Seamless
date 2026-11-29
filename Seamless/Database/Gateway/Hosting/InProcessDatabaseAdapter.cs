@@ -67,6 +67,13 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         if(session is null){return this.database.BeginReadSession();}return session.AcquireLock(token=>this.database.BeginReadSession(token));
     }
     internal void PrepareGatewayWrite(SessionContext session)=>this.GatewayTransactions?.EnsureWrite(session,this);
+
+    internal void TruncateGatewayTable(TableMetadata table,Action prepare){
+        if(!this.tables.TryGetValue(table.IdentifierKey,out var binding)||binding.GetTable(this.database) is not IGatewayTruncatableTable stored){
+            throw new SqlQueryException("The table does not support transactional truncate.",40515);
+        }
+        stored.TruncateGatewayRows(prepare);
+    }
     public string DatabaseName{get;}
 
     private IReadOnlyList<DatabaseViewDefinition>views=[];
@@ -295,7 +302,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         foreach(var member in Relations(this.database,new List<PropertyInfo>())){
             var prop=member.Path[^1];
             var generic=prop.PropertyType.GetGenericTypeDefinition();
-            var keyed=generic.Name.StartsWith("Table`2",StringComparison.Ordinal);
+            var keyed=generic==typeof(Table<,>)||generic==typeof(Relation<,>);
             var args=prop.PropertyType.GetGenericArguments();
             var recordType=keyed?args[1]:args[0];
             var keyType=keyed?args[0]:null;
@@ -329,7 +336,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(bound is null&&formula){columns[^1].IsAuthorFormula=true;}
                 propertyNames.Add(rp.Name);
             }
-            object GetTable(DatabaseContainer db){object current=db;foreach(var item in member.Path){current=item.GetValue(current)??throw new InvalidOperationException("A schema relation returned null.");}return current;}
+            object GetTable(DatabaseContainer db){object current=db;foreach(var item in member.Path){current=item.GetValue(current)??throw new InvalidOperationException("A schema relation returned null.");}return current is IRelationStorage relation?relation.BackingTable:current;}
             var metadata=new TableMetadata(schema,name,columns,sourceTable?.PrimaryKey){CreateDate=sourceTable?.CreateDate};
             var binding=new TableBinding(prop,GetTable,recordType,keyType,metadata,columns,propertyNames,this.database.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,source?.Columns.Where(static column=>column.IsSynthetic).Select(static column=>column.PropertyName).ToArray()??[],this.database.Options.GatewayVersionedBinding is not null);
             if(!this.tables.TryAdd(metadata.IdentifierKey,binding)){throw new InvalidOperationException($"Duplicate relation '{metadata.IdentifierKey}'.");}
@@ -350,7 +357,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 var next=new List<PropertyInfo>(path){prop};
                 if(typeof(DatabaseSchema).IsAssignableFrom(prop.PropertyType)){
                     if(prop.GetValue(owner) is DatabaseSchema child){foreach(var item in Relations(child,next)){yield return item;}}
-                }else if(prop.PropertyType.IsGenericType&&(prop.PropertyType.GetGenericTypeDefinition().Name is "Table`1" or "Table`2")){
+                }else if(prop.PropertyType.IsGenericType&&(prop.PropertyType.GetGenericTypeDefinition().Name is "Table`1" or "Table`2" or "Relation`1" or "Relation`2")){
                     var schema=owner is DatabaseSchema named?named.Name:"";
                     yield return(next.ToArray(),schema);
                 }
@@ -400,8 +407,9 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         private readonly ConstructorInfo? constructor;
         // 生成した行の作り方(キーの型を先に作る)。手書きの行など生成コンストラクターの無い型では null で、constructor を使う。
         private readonly GeneratedRecordShape? shape;
-        private readonly MethodInfo addMethod;
-        private readonly MethodInfo? removeMethod;
+        private readonly MethodInfo insertMethod;
+        private readonly MethodInfo deleteMethod;
+        private readonly bool IsRelation;
         private readonly MethodInfo? replaceMethod;
         private readonly PropertyInfo? indexerProperty;
         private readonly ConstructorInfo? keyConstructor;
@@ -434,12 +442,14 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             this.keyType=keyType;
             this.Metadata=metadata;
 
-            var tableObjType=property.PropertyType;
-            this.addMethod=tableObjType.GetMethod("Add",new[]{recordType})??throw new InvalidOperationException($"Add method not found on {tableObjType.Name}");
+            var definition=property.PropertyType.GetGenericTypeDefinition();
+            this.IsRelation=definition==typeof(Relation<>)||definition==typeof(Relation<,>);
+            var tableObjType=typeof(Table<,>).MakeGenericType(keyType??recordType,recordType);
+            this.insertMethod=tableObjType.GetMethod(nameof(Table<int>.Insert),[recordType])!;
+            this.deleteMethod=tableObjType.GetMethod(nameof(Table<int>.Delete),[keyType??recordType])!;
+            this.replaceMethod=tableObjType.GetMethod(nameof(Table<int>.Replace),[keyType??recordType,recordType]);
 
             if(keyType is not null){
-                this.removeMethod=tableObjType.GetMethod("Remove",new[]{keyType});
-                this.replaceMethod=tableObjType.GetMethod("Replace",new[]{keyType,recordType});
                 this.indexerProperty=tableObjType.GetProperty("Item",new[]{keyType});
                 var kProps=keyType.GetProperties(BindingFlags.Public|BindingFlags.Instance);
                 this.keyProperties=new PropertyInfo[kProps.Length];
@@ -455,7 +465,6 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                     }
                 }
             }else{
-                this.removeMethod=tableObjType.GetMethod("Remove",new[]{recordType});
                 this.indexerProperty=null;
                 this.keyProperties=null;
                 this.keyConstructor=null;
@@ -525,29 +534,34 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
 
         public void InsertRecord(DatabaseContainer db,object record){
             var tableObj=this.getTable(db);
-            var added=this.addMethod.Invoke(tableObj,new[]{record});
-            if(added is false){throw new SqlQueryException("Duplicate primary key.",2627);}
+            try{
+                this.insertMethod.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[record],null);
+            }catch(PrimaryKeyViolationException){
+                throw new SqlQueryException("Duplicate primary key.",2627);
+            }
         }
 
         public void RemoveRecord(DatabaseContainer db,object record){
             var tableObj=this.getTable(db);
-            if(this.keyType is not null&&this.removeMethod is not null){
-                var key=this.CreateKeyFromRecord(record);
-                this.removeMethod.Invoke(tableObj,new[]{key});
-            }else if(this.removeMethod is not null){
-                this.removeMethod.Invoke(tableObj,new[]{record});
-            }else{
-            }
+            var key=this.keyType is not null?this.CreateKeyFromRecord(record):record;
+            this.deleteMethod.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[key],null);
         }
 
         public void SetOrUpdateRecord(DatabaseContainer db,object oldRecord,object updatedRecord){
             var tableObj=this.getTable(db);
             if(this.indexerProperty is not null&&this.keyType is not null){
                 var key=this.CreateKeyFromRecord(updatedRecord);
-                var oldKey=this.CreateKeyFromRecord(oldRecord);if(!Equals(oldKey,key)){if(this.replaceMethod is null){throw new NotSupportedException("This table cannot replace an indexed key atomically.");}try{if(this.replaceMethod.Invoke(tableObj,[oldKey,updatedRecord]) is false){throw new SqlQueryException("Duplicate primary key.",2627);}}catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}}else{this.indexerProperty.SetValue(tableObj,updatedRecord,new[]{key});}
-            }else{
-                this.RemoveRecord(db,oldRecord);
-                this.InsertRecord(db,updatedRecord);
+                var oldKey=this.CreateKeyFromRecord(oldRecord);
+                if(this.IsRelation||!Equals(oldKey,key)){
+                    if(this.replaceMethod is null){throw new NotSupportedException("This table cannot replace an indexed key atomically.");}
+                    if(this.replaceMethod.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[oldKey,updatedRecord],null) is false){
+                        throw new SqlQueryException("Duplicate primary key.",2627);
+                    }
+                }else{
+                    this.indexerProperty.SetValue(tableObj,updatedRecord,BindingFlags.DoNotWrapExceptions,null,[key],null);
+                }
+            }else if(this.replaceMethod!.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[oldRecord,updatedRecord],null) is false){
+                throw new SqlQueryException("Duplicate primary key.",2627);
             }
         }
 

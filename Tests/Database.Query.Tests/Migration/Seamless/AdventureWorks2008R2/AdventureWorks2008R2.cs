@@ -15,11 +15,11 @@ namespace Test.Seamless.AdventureWorks2008R2 {
             })) {
         public AdventureWorks() : this(null) {
         }
-        public partial global::Seamless.Database.Table<Rows.Customer> Customers{get;set;}
-        public partial global::Seamless.Database.Table<Rows.SalesOrderHeader> SalesOrderHeaders{get;set;}
-        public partial global::Seamless.Database.Table<Rows.Store> Stores{get;set;}
-        public partial global::Seamless.Database.Table<Rows.StateProvince> StateProvinces{get;set;}
-        public partial global::Seamless.Database.Table<Rows.CountryRegion> CountryRegions{get;set;}
+        public partial global::Seamless.Database.Table<Rows.Customer> Customers{get;}
+        public partial global::Seamless.Database.Table<Rows.SalesOrderHeader> SalesOrderHeaders{get;}
+        public partial global::Seamless.Database.Table<Rows.Store> Stores{get;}
+        public partial global::Seamless.Database.Table<Rows.StateProvince> StateProvinces{get;}
+        public partial global::Seamless.Database.Table<Rows.CountryRegion> CountryRegions{get;}
 
         // dbo.ufnCustomerTotalDue 相当の計算。コンテナの普通のメソッドなので目録には載らない。
         public decimal CustomerTotalDue(int customerId) =>

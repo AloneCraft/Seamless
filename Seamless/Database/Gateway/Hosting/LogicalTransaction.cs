@@ -16,6 +16,7 @@ public sealed partial class LogicalTransaction:IDisposable{
     internal List<GatewayParticipant> RetiredParticipants{get;}=[];
     internal long NextVersion{get;set;}
     internal List<GatewaySavepoint> Savepoints{get;}=[];
+    internal Dictionary<GatewayTransactionManager.ValueKey,GatewayTransactionManager.ValueReservation> LegacyIdentityChanges{get;set;}=[];
     internal Dictionary<string,GatewayNativeQueryVersion> NativeChanges{get;}=new(StringComparer.Ordinal);
     internal List<GatewayNativeQueryVersion> NativeVersions{get;}=[];
     internal bool Doomed{get;set;}
@@ -42,4 +43,5 @@ internal sealed class GatewayParticipant(InProcessDatabaseAdapter adapter,IDispo
     internal IDisposable? VersionedContext{get;set;}
     internal bool Written,GenerationChanged;
 }
-internal sealed record GatewaySavepoint(string Name,string PhysicalName,int[] Participants,int[] Writers,IReadOnlyDictionary<int,GatewayParticipant> Versions,IReadOnlyDictionary<string,GatewayNativeQueryVersion> NativeVersions);
+internal sealed record GatewaySavepoint(string Name,string PhysicalName,int[] Participants,int[] Writers,IReadOnlyDictionary<int,GatewayParticipant> Versions,IReadOnlyDictionary<string,GatewayNativeQueryVersion> NativeVersions,
+    IReadOnlyDictionary<GatewayTransactionManager.ValueKey,GatewayTransactionManager.ValueReservation>? IdentityChanges=null);

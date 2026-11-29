@@ -2958,12 +2958,22 @@ public sealed partial class FLinqIncrementalGenerator {
             => this.TryRewriteGeneratedExpression(node,out var rewritten)
                 ? rewritten
                 : base.VisitMemberAccessExpression(node);
-        // var f=… の var は式として描き直さない。描き直すと推論された型の global::A.B のような式になり、型の位置へ戻せない(InvalidCastException)。
-        // 型の名前を書いた位置(非公開の型を近づける形へ置き換えるもの)は従来どおり描き直す。
-        public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node)
-            => !node.IsVar&&this.TryRewriteGeneratedExpression(node,out var rewritten)
-                ? rewritten
-                : base.VisitIdentifierName(node);
+        public override SyntaxNode? VisitIdentifierName(IdentifierNameSyntax node){
+            if(node.IsVar||node.Parent is QualifiedNameSyntax or AliasQualifiedNameSyntax
+                ||node.Parent is MemberAccessExpressionSyntax access&&access.Name==node){return node;}
+            if(this.RewriteTypeName(node) is{} type){return type;}
+            return this.TryRewriteGeneratedExpression(node,out var rewritten)?rewritten:base.VisitIdentifierName(node);
+        }
+        public override SyntaxNode? VisitQualifiedName(QualifiedNameSyntax node)
+            => this.RewriteTypeName(node)??base.VisitQualifiedName(node);
+        public override SyntaxNode? VisitAliasQualifiedName(AliasQualifiedNameSyntax node)
+            => this.RewriteTypeName(node)??base.VisitAliasQualifiedName(node);
+
+        // 修飾名は型全体を置き換える。右側だけを完全修飾すると SimpleNameSyntax の位置へ戻せない。
+        private TypeSyntax? RewriteTypeName(NameSyntax node){
+            if(semanticModel?.GetSymbolInfo(node).Symbol is not ITypeSymbol type){return null;}
+            return SyntaxFactory.ParseTypeName(type.ToDisplayString(完全修飾形式)).WithTriviaFrom(node);
+        }
         public override SyntaxNode? VisitObjectCreationExpression(ObjectCreationExpressionSyntax node)
             => this.TryRewriteGeneratedExpression(node,out var rewritten)
                 ? rewritten

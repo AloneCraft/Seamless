@@ -146,7 +146,7 @@ public static partial class DatabaseDesigner{
         var diagnostics=ObjectSyntaxDiagnostics(candidate);if(diagnostics.Length>0){return new(null,diagnostics);}
         if(baseline.Object.Kind=="Table"){
             if(ManagedFilePath(candidate) is{} path){
-                candidate=MergeManagedTableNamespaces(UpgradeManagedTableSetters(candidate),path,candidate.EntryType.Split('.')[0],null);
+                candidate=MergeManagedTableNamespaces(candidate,path,candidate.EntryType.Split('.')[0],null);
             }
             var migration=latest.Migration??new(1,[],[]);
             if(!(migration.NewTables??[]).Contains(baseline.Object.Id,StringComparer.Ordinal)){
@@ -246,6 +246,21 @@ public static partial class DatabaseDesigner{
         return SyntaxFactory.SeparatedList<ParameterSyntax>(tokens);
     }
     private static void ValidateObjectType(string type){if(string.IsNullOrWhiteSpace(type)||SyntaxFactory.ParseTypeName(type).ContainsDiagnostics){throw new ManagementException("Validation","C#型を確認してください: "+type);}}
+    internal static bool ExplicitNullableType(string type)=>NullableElement(SyntaxFactory.ParseTypeName(type)) is not null;
+    internal static string SetColumnNullability(string type,bool allowsNull){
+        var syntax=SyntaxFactory.ParseTypeName(type);
+        if(syntax.ContainsDiagnostics){return type;}
+        var element=NullableElement(syntax);
+        if(allowsNull){return element is null?type.TrimEnd()+"?":type;}
+        return element?.ToString()??type;
+    }
+    private static TypeSyntax? NullableElement(TypeSyntax syntax)=>syntax switch{
+        NullableTypeSyntax nullable=>nullable.ElementType,
+        GenericNameSyntax {Identifier.ValueText:"Nullable",TypeArgumentList.Arguments:[var element]}=>element,
+        QualifiedNameSyntax {Left:var owner,Right:GenericNameSyntax {Identifier.ValueText:"Nullable",TypeArgumentList.Arguments:[var element]}}
+            when owner.ToString() is "System" or "global::System"=>element,
+        _=>null
+    };
     private static bool ObjectKeyAttribute(AttributeSyntax attribute)=>attribute.Name.ToString().Split('.').Last() is "Key" or "KeyAttribute" or "PrimaryKey" or "PrimaryKeyAttribute";
     private static ColumnDesign[] ReadEditableColumns(INamedTypeSymbol? row,INamedTypeSymbol? key,bool table){
         if(row is null){return [];}
@@ -279,7 +294,7 @@ public static partial class DatabaseDesigner{
             if(members.Length>1){throw new ManagementException("Unsupported","対象のオーバーロードを一意に選択できません。");}
             member=members.SingleOrDefault();
         }
-        if(member is IPropertySymbol property&&property.Type is INamedTypeSymbol table&&table.Name=="Table"&&table.TypeArguments.Length==2){
+        if(member is IPropertySymbol property&&property.Type is INamedTypeSymbol table&&(table.Name is "Table" or "Relation")&&table.TypeArguments.Length==2){
             // キーの型が DB の生成器が作る型(設計器から解決できない)なら、主キーは行の型の [Key] で表すので、キーの型は編集の対象にしない。
             key=table.TypeArguments[0] is INamedTypeSymbol{TypeKind:not TypeKind.Error} declaredKey?declaredKey:null;row=table.TypeArguments[1] as INamedTypeSymbol;}
         else{

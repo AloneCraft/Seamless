@@ -85,7 +85,8 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         var runtime=baseType?.ToDisplayString()=="Seamless.Database.Query.RuntimeSqlDatabaseContainer";
         if(arguments.Count!=(runtime?2:1)||arguments[0].Expression is not IdentifierNameSyntax
             ||model.GetSymbolInfo(arguments[0].Expression).Symbol is not IParameterSymbol parameter
-            ||parameter.Type.ToDisplayString()!="Seamless.Database.DatabaseContainerOptions"){return false;}
+            ||!SymbolEqualityComparer.Default.Equals(parameter.Type,
+                model.Compilation.GetTypeByMetadataName("Seamless.Database.DatabaseContainerOptions"))){return false;}
         return !runtime||arguments[1].NameColon is null&&arguments[1].Expression is LiteralExpressionSyntax literal
             &&literal.IsKind(SyntaxKind.StringLiteralExpression)&&!string.IsNullOrWhiteSpace(literal.Token.ValueText);
     }

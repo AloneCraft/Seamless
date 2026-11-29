@@ -46,6 +46,31 @@ public abstract partial class DatabaseContainer{
                 }catch{this.failed=true;throw;}
             }
         }
+        /// <summary>公開前のスナップショットに、行全体をキーとする表の行を追加する。</summary>
+        public void Insert<TRecord>(Table<TRecord> table,TRecord record) where TRecord:notnull{
+            if(table is not StoredTable<TRecord> stored){throw new InvalidOperationException("Only a stored table of this database can be built.");}
+            lock(this.owner.gate){
+                this.Check();
+                if(!this.owner.tables.TryGetValue(stored.Name,out var registered)||!ReferenceEquals(registered,stored)){
+                    throw new ArgumentException("The table does not belong to this snapshot.",nameof(table));
+                }
+                try{
+                    this.owner.CheckGatewayInlineKey(stored.Name,record);
+                    bool added;
+                    if(this.owner.Options.TransactionHistory is not null){
+                        if(!this.owner.sharedParticipants.TryGetValue(stored.Name,out var participant)||participant is not VersionedTransactionalTable<TRecord,TRecord> typed){
+                            throw new InvalidOperationException("The snapshot table is not in the versioned schema.");
+                        }
+                        added=this.Snapshot(typed,stored.Name).Add(record);
+                    }else{added=stored.DirectAdd(record);}
+                    if(!added){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+stored.Name);}
+                    stored.SeedEqualityIndexes?.Invoke(this,record);
+                    this.rowCount=checked(this.rowCount+1);
+                }catch{this.failed=true;throw;}
+            }
+        }
+
+
         public void Complete(){
             lock(this.owner.gate){
                 this.Check();

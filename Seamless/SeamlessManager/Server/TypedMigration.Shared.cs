@@ -70,6 +70,52 @@ internal static partial class TypedMigration{
             }
         };
     }
+    private delegate void CompiledRowWriter(object source,CancellationToken cancellation,Action rowCopied,
+        DatabaseContainer.UnpublishedSnapshotBuilder? snapshot);
+    private static Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?>
+        CreateCompiledCopy(Assembly readerAssembly,DatabaseInstance after,TablePlan[] tables){
+        var reader=readerAssembly.GetType("Migration")!;
+        var writers=new CompiledRowWriter[tables.Length];
+        for(var index=0;index<tables.Length;index++){
+            var table=tables[index].After;
+            var types=table.Property.PropertyType.GenericTypeArguments;
+            var factory=typeof(TypedMigration).GetMethod(types.Length==2?nameof(CreateCompiledKeyedWriter):nameof(CreateCompiledFullRowWriter),
+                BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types).CreateDelegate<Func<object,MethodInfo,CompiledRowWriter>>();
+            writers[index]=factory(table.GetTable(after.Database),reader.GetMethod("Read"+index)!);
+        }
+        return(source,_,cancellation,checkpoint,snapshot)=>{
+            long count=0;
+            for(var index=0;index<writers.Length;index++){
+                var path=tables[index].After.Path;
+                writers[index](source,cancellation,()=>checkpoint?.Invoke(path,++count),snapshot);
+            }
+        };
+    }
+    private static CompiledRowWriter CreateCompiledKeyedWriter<TKey,TRecord>(object target,MethodInfo reader)
+        where TKey:struct where TRecord:struct{
+        var table=(Table<TKey,TRecord>)target;
+        var rows=reader.CreateDelegate<Func<object,CancellationToken,IEnumerable<TRecord>>>();
+        return(source,cancellation,rowCopied,snapshot)=>{
+            foreach(var row in rows(source,cancellation)){
+                if(snapshot is not null){snapshot.Insert(table,row);}
+                else if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
+                rowCopied();
+            }
+        };
+    }
+    private static CompiledRowWriter CreateCompiledFullRowWriter<TRecord>(object target,MethodInfo reader) where TRecord:notnull{
+        var table=(Table<TRecord>)target;
+        var rows=reader.CreateDelegate<Func<object,CancellationToken,IEnumerable<TRecord>>>();
+        return(source,cancellation,rowCopied,snapshot)=>{
+            foreach(var row in rows(source,cancellation)){
+                if(snapshot is not null){snapshot.Insert(table,row);}
+                else if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
+                rowCopied();
+            }
+        };
+    }
+
+
     // 列の値の配列(TablePlan.Columns の順)から行を作る。生成した行は作り方に従い、手書きの行は同じ型の並びのコンストラクターを呼ぶ。
     private static Func<object[],TRecord> Constructor<TRecord>(TablePlan table){
         var values=Expression.Parameter(typeof(object[]),"values");

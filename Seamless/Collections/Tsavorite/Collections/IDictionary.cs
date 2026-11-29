@@ -60,4 +60,5 @@ public interface IDictionary<TKey, TValue>:global::System.Collections.Generic.ID
     new int Count { get; }
     new ICollection<TKey> Keys { get; }
     new ICollection<TValue> Values { get; }
+    internal IEnumerator<TValue> EnumerateValuesWithShortFirstBatch()=>this.Values.GetEnumerator();
 }

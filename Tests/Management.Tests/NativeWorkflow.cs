@@ -21,11 +21,11 @@ public sealed class NativeWorkflow{
         var root=Root();
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))using(var service=new Seamless.Management.Server.ManagementService(store)){
             var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);Publish(service,user,Database());
-            var insert=Query("insert","context.GetDatabase<Db>().Rows.Add(new Tables.Row(new(1),9));return 9;",true);Publish(service,user,insert);
+            var insert=Query("insert","context.GetDatabase<Db>().Rows.Insert(new Tables.Row(new(1),9));return 9;",true);Publish(service,user,insert);
             Assert.Equal(9,Assert.Single(service.Execute(user,Request("insert"),CancellationToken.None)).Value.GetInt32());
-            var failure=Query("fail","context.GetDatabase<Db>().Rows.Add(new Tables.Row(new(2),90));throw new System.InvalidOperationException(\"failure\");",true);Publish(service,user,failure);
+            var failure=Query("fail","context.GetDatabase<Db>().Rows.Insert(new Tables.Row(new(2),90));throw new System.InvalidOperationException(\"failure\");",true);Publish(service,user,failure);
             Assert.ThrowsAny<Exception>(()=>service.Execute(user,Request("fail"),CancellationToken.None).ToArray());
-            var forbidden=Query("readonly","context.GetDatabase<Db>().Rows.Add(new Tables.Row(new(3),900));return 1;");Publish(service,user,forbidden);
+            var forbidden=Query("readonly","context.GetDatabase<Db>().Rows.Insert(new Tables.Row(new(3),900));return 1;");Publish(service,user,forbidden);
             Assert.ThrowsAny<Exception>(()=>service.Execute(user,Request("readonly"),CancellationToken.None).ToArray());
             var sum=Query("sum","return context.GetDatabase<Db>().Rows.Sum(row=>row.Value);");Publish(service,user,sum);Assert.Equal(9,Assert.Single(service.Execute(user,Request("sum"),CancellationToken.None)).Value.GetInt32());
             var draft=service.SaveDraft(user,new(Database() with{Source=Database().Source with{Revision="2"}},1,1));var validation=service.CreateValidationDraft(user,new("db",draft.Revision));Assert.True(validation.FromDraft);Assert.Equal(draft.Definition.Source.Hash(),validation.SourceHash);

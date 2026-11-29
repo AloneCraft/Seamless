@@ -86,6 +86,8 @@ namespace Tsavorite.core
         // ── KeyLength field (low kKeyLengthBits bits after FillerWords) ─────────────
         const int kKeyLengthShift = 14;
         internal const int kKeyLengthBits = 10;
+        /// <summary>The maximum encoded byte length of a key stored inline in this record format.</summary>
+        public const int MaximumInlineKeySize = (1 << kKeyLengthBits) - 2;
         internal const ulong kKeyLengthLowBitsMask = (1UL << kKeyLengthBits) - 1;       // The bit mask at the low bit positions of the shifted ulong
         const ulong kKeyLengthMask = kKeyLengthLowBitsMask << kKeyLengthShift;
 

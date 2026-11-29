@@ -25,6 +25,15 @@ public abstract class DatabaseSchema {
         where TKey:struct
         where TRecord:struct=>this.database.GetTable(keySelector,$"{this.Name}.{name}");
 
+    protected Relation<TRecord> Relation<TRecord>([CallerMemberName] string name="") where TRecord:notnull=>
+        this.database.GetRelation<TRecord>($"{this.Name}.{name}");
+
+    protected Relation<TKey,TRecord> Relation<TKey,TRecord>(Func<TRecord,TKey> keySelector,[CallerMemberName] string name="")
+        where TKey:struct where TRecord:struct=>this.database.GetRelation(keySelector,$"{this.Name}.{name}");
+
+    protected static void AssignRelation<TKey,TRecord>(Relation<TKey,TRecord> target,Relation<TKey,TRecord> value) where TKey:notnull=>
+        target.Backing.Assign(value.Backing);
+
     protected MaterializedView<TKey,TRecord> MaterializedView<TKey,TRecord>(
         Func<TRecord,TKey> keySelector,
         [CallerMemberName] string name="")

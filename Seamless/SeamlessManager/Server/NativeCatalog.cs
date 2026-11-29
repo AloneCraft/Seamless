@@ -73,7 +73,8 @@ internal static class NativeCatalog{
                     foreach(var nested in Walk(value,id+".",id,ancestors,(memberSymbol as IPropertySymbol)?.Type as INamedTypeSymbol,version)){yield return nested;}continue;
                 }
                 if(!value.IsGenericType){continue;}var generic=value.GetGenericTypeDefinition();string? kind=null;
-                if(generic==typeof(Table<,>)||generic==typeof(Table<>)){kind="Table";if(typeof(ManagementDatabase).IsAssignableFrom(type)){kind="SystemTable";}}
+                var usesRelation=generic==typeof(Relation<,>)||generic==typeof(Relation<>);
+                if(generic==typeof(Table<,>)||generic==typeof(Table<>)||usesRelation){kind="Table";if(typeof(ManagementDatabase).IsAssignableFrom(type)){kind="SystemTable";}}
                 else if(generic==typeof(MaterializedView<,>)){kind="View";}
                 else if(generic==typeof(StoredProcedure<>)){kind="StoredProcedure";}
                 else if(generic.FullName=="Seamless.Database.System.SystemTable`2"){kind="SystemTable";}
@@ -87,7 +88,7 @@ internal static class NativeCatalog{
                 var source=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
                 var descriptor=new CatalogObject(id,name,actualSchema,kind,Display(record),key is null?null:Display(key));
                 var relations=member.GetCustomAttributesData().Where(attribute=>attribute.AttributeType.FullName==typeof(ForeignKeyAttribute).FullName).Select(attribute=>{var args=attribute.ConstructorArguments;return new ForeignKeyDesign((string)args[0].Value!,(string)args[1].Value!,((IEnumerable<CustomAttributeTypedArgument>)args[2].Value!).Select(item=>(string)item.Value!).ToArray(),((IEnumerable<CustomAttributeTypedArgument>)args[3].Value!).Select(item=>(string)item.Value!).ToArray());}).ToArray();
-                yield return new(new(descriptor,kind is "ScalarFunction" or "StoredProcedure"?[]:Fields(record),key is null?[]:Fields(key),parameters.Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind is "TableFunction" or "ScalarFunction" or "StoredProcedure"?Display(record):null,source,relations));
+                yield return new(new(descriptor,kind is "ScalarFunction" or "StoredProcedure"?[]:Fields(record),key is null?[]:Fields(key),parameters.Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind is "TableFunction" or "ScalarFunction" or "StoredProcedure"?Display(record):null,source,relations){UsesRelation=kind=="Table"?usesRelation:null});
             }
         }finally{ancestors.Remove(type);}
     }

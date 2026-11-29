@@ -94,6 +94,11 @@
       "parent": "main",
       "forkPoint": "79d384f627036ad79f15e9f780d91876fc202178",
       "purpose": "公開システムビューの下書き一覧を現行ファイルから読む"
+    },
+    "codex/table-relation-writing-contract": {
+      "parent": "main",
+      "forkPoint": "88357463494171a5623f24d7d1d46f9ca4e1bdad",
+      "purpose": "表の行操作とリレーションの集合代入を分ける"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

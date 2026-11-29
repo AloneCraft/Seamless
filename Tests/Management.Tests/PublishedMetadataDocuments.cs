@@ -29,7 +29,7 @@ public sealed class PublishedMetadataDocuments{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             WorkspaceStartup.TestWorkspace? workspace=null;
             var rendered=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("viewer",[new("Native",ManagementPermission.View)],false)}}));
-            var overview=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.DoesNotContain("<h1>Native</h1>",overview);Assert.Contains("<h1>データベース</h1>",overview);
+            var overview=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.DoesNotContain("<h1>Native</h1>",overview);Assert.Contains("role=\"navigation\" aria-label=\"データベース\"",overview);
             typeof(管理ワークスペース).GetMethod("公開対象を開く",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,["db:db",MetadataOperations.Table]);workspace!.Refresh();
             var html=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.Contains("公開メタデータ・読取専用",html);Assert.Contains("ReadRows",html);Assert.DoesNotContain("対象のC#",html);Assert.DoesNotContain("role=\"tab\" aria-selected=\"false\"",html);Assert.Equal(0,calls.Reads);Assert.Equal(0,calls.SourceCalls);
             Assert.DoesNotContain("Native · ",html);

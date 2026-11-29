@@ -53,11 +53,20 @@ public sealed partial class GatewayTransactionManager{
         internal static string NativeKey(string id)=>"N/"+id;
         internal static string NativeDependenciesKey(int id)=>"ND/"+id.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
         internal void ObserveNativeDependencies(TransactionScope scope,int id)=>this.Catalogue.For(scope).TryGetValue(NativeDependenciesKey(id),out _);
-        internal void TouchNativeDependencies(TransactionScope scope,int id)=>this.Catalogue.For(scope)[NativeDependenciesKey(id)]=new(NativeDependenciesKey(id),scope.Id.ToString("N"));
+        internal void TouchNativeDependencies(TransactionScope scope,int id)=>this.Catalogue.For(scope).SetStorageRow(NativeDependenciesKey(id),new(NativeDependenciesKey(id),scope.Id.ToString("N")));
         internal GenerationChange ReadDatabase(TransactionScope scope,int id){var rows=this.Catalogue.For(scope);if(!rows.TryGetValue(DatabaseKey(id),out var row)){throw new InvalidDataException("The logical database has no visible generation.");}return JsonSerializer.Deserialize<GenerationChange>(row.Value)??throw new InvalidDataException("The catalogue generation is missing.");}
         internal GatewayNativeQueryReference? ReadNative(TransactionScope scope,string id){if(!this.Catalogue.For(scope).TryGetValue(NativeKey(id),out var row)){return null;}return JsonSerializer.Deserialize<GatewayNativeQueryReference>(row.Value)??throw new InvalidDataException("The catalogue native reference is missing.");}
-        internal void WriteDatabase(TransactionScope scope,GenerationChange change)=>this.Catalogue.For(scope)[DatabaseKey(change.Reference.DatabaseId)]=new(DatabaseKey(change.Reference.DatabaseId),JsonSerializer.Serialize(change));
-        internal void WriteNative(TransactionScope scope,string id,GatewayNativeQueryReference reference)=>this.Catalogue.For(scope)[NativeKey(id)]=new(NativeKey(id),JsonSerializer.Serialize(reference));
+        internal void WriteDatabase(TransactionScope scope,GenerationChange change)=>this.Catalogue.For(scope).SetStorageRow(DatabaseKey(change.Reference.DatabaseId),new(DatabaseKey(change.Reference.DatabaseId),JsonSerializer.Serialize(change)));
+        internal void WriteNative(TransactionScope scope,string id,GatewayNativeQueryReference reference)=>this.Catalogue.For(scope).SetStorageRow(NativeKey(id),new(NativeKey(id),JsonSerializer.Serialize(reference)));
+        private static string IdentityResetKey(ValueKey key)=>FormattableString.Invariant($"I/{key.DatabaseId}/{key.ObjectId}/{key.ColumnId}");
+        internal IdentityReset? ReadIdentityReset(TransactionScope scope,ValueKey key)=>
+            this.Catalogue.For(scope).TryGetValue(IdentityResetKey(key),out var row)
+                ?JsonSerializer.Deserialize<IdentityReset>(row.Value)??throw new InvalidDataException("The identity reset state is missing.")
+                :null;
+        internal void WriteIdentityReset(TransactionScope scope,ValueKey key,IdentityReset reset){
+            var name=IdentityResetKey(key);
+            this.Catalogue.For(scope).SetStorageRow(name,new(name,JsonSerializer.Serialize(reset)));
+        }
         internal void Start(long lsn,long version){this.Coordinator.RecoverVersioned(lsn,Math.Max(1,version));this.Started=true;}
         internal void Save(long lsn,long version){this.Saved.Lsn=lsn;this.Saved.CommitVersion=version;this.store.Save();}
         public void Dispose(){

@@ -1,0 +1,83 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using global::System.Xml;
+using global::System.Xml.Schema;
+using Seamless.Database.Query;
+
+namespace Seamless.Database.SqlServer;
+
+internal static class SqlServerImportedXmlChecks{
+    private static readonly ConditionalWeakTable<Assembly,Dictionary<(string Schema,string Name),Lazy<XmlSchemaSet>>> Collections=new();
+
+    internal static XmlSchemaSet Compile(string definition){
+        var schemas=new XmlSchemaSet{XmlResolver=null};
+        using var text=new StringReader(definition);
+        using var reader=XmlReader.Create(text,new XmlReaderSettings{
+            ConformanceLevel=ConformanceLevel.Fragment,DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null
+        });
+        while(reader.Read()){
+            if(reader.MoveToContent()==XmlNodeType.None){break;}
+            if(!reader.IsStartElement("schema",XmlSchema.Namespace)){
+                throw new XmlSchemaException("XML スキーマコレクションに xs:schema 以外の内容があります。");
+            }
+            using var schema=reader.ReadSubtree();
+            schemas.Add(XmlSchema.Read(schema,null)!);
+        }
+        if(schemas.Count==0){throw new XmlSchemaException("XML スキーマコレクションにスキーマがありません。");}
+        schemas.Compile();
+        return schemas;
+    }
+
+    internal static class For<TRow>{
+        private static readonly (PropertyInfo Property,ImportedDatabaseColumnAttribute Column)[] Columns=typeof(TRow)
+            .GetProperties(BindingFlags.Public|BindingFlags.Instance)
+            .Select(static property=>(Property:property,Column:property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()))
+            .Where(static entry=>entry.Column?.XmlSchemaCollectionName is not null)
+            .Select(static entry=>(entry.Property,entry.Column!)).ToArray();
+
+        internal static Action<TRow>? Connect(string tableName,Action<TRow>? checks){
+            if(Columns.Length==0){return checks;}
+            var schemas=Collections.GetValue(typeof(TRow).Assembly,static assembly=>
+                assembly.GetCustomAttributes<ImportedDatabaseXmlSchemaCollectionAttribute>().ToDictionary(
+                    static collection=>(collection.Schema,collection.Name),
+                    static collection=>new Lazy<XmlSchemaSet>(()=>Compile(collection.Definition))));
+            return row=>{
+                foreach(var (property,column) in Columns){
+                    var value=property.GetValue(row);
+                    if(value is null){continue;}
+                    var schema=column.XmlSchemaCollectionSchema??"dbo";
+                    var collection=column.XmlSchemaCollectionName!;
+                    try{
+                        if(!schemas.TryGetValue((schema,collection),out var set)){
+                            throw new XmlSchemaException("取り込んだ XML スキーマコレクションの定義がありません。");
+                        }
+                        if(value is not string xml){
+                            throw new XmlSchemaException("XML 列の値を文字列として読み取れません。");
+                        }
+                        Validate(xml,set.Value,column.IsXmlDocument);
+                    }catch(Exception error)when(error is XmlException or XmlSchemaException){
+                        throw new SqlQueryException($"{tableName}.{column.Name}: XML スキーマ {schema}.{collection} による検証に失敗しました。{error.Message}");
+                    }
+                }
+                checks?.Invoke(row);
+            };
+        }
+    }
+
+    private static void Validate(string xml,XmlSchemaSet schemas,bool document){
+        using var text=new StringReader(xml);
+        using var reader=XmlReader.Create(text,new XmlReaderSettings{
+            ConformanceLevel=document?ConformanceLevel.Document:ConformanceLevel.Fragment,
+            DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,ValidationType=ValidationType.Schema,Schemas=schemas
+        });
+        while(reader.Read()){
+            if(reader.Depth==0&&reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA){
+                throw new XmlSchemaException("型付き XML の最上位にはテキストを含められません。");
+            }
+            if(reader.NodeType==XmlNodeType.Element&&reader.Depth==0&&
+                !schemas.GlobalElements.Contains(new XmlQualifiedName(reader.LocalName,reader.NamespaceURI))){
+                throw new XmlSchemaException($"要素 '{reader.Name}'（名前空間 '{reader.NamespaceURI}'）がスキーマで宣言されていません。");
+            }
+        }
+    }
+}

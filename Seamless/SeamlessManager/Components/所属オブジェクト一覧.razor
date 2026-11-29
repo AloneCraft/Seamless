@@ -52,7 +52,7 @@
                 @if(作成中分類==組.Key){
                     <div class="ツリー追加行" role="group" aria-label="@表示文言.取得(追加文言(組.Key))"><span class="新規入力印" aria-hidden="true">＊</span><インライン名前入力 名前="@新しい名前の説明(組.Key)" プレースホルダー="@新しい名前の説明(組.Key)" クラス="ツリー追加入力" 無効か="@(編集操作停止中か||処理中か)" 確定時="名前=>作成確定Async(組.Key,名前)" 取消時="作成を閉じる"/></div>
                 }else{
-                    <ツリー新規行 説明="@追加文言(組.Key)" 無効か="@(編集操作停止中か||処理中か)" 入力開始時="()=>作成を開始(組.Key)"/>
+                    <ツリー新規行 説明="@追加文言(組.Key)" 無効か="@(編集操作停止中か||処理中か||組.Key=="Table"&&対象操作?.表作成開始 is null)" 入力開始時="()=>作成を開始Async(組.Key)"/>
                 }
             }
         </div>
@@ -148,7 +148,15 @@
             <button type="button" class="行右ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("{0}を削除",項目.Name)" disabled="@(編集操作停止中か||処理中か)" @onclick="()=>操作Async(()=>this.対象操作!.削除(項目))"><操作アイコン 種類="削除"/></button>
         </text>;
     }
-    private void 作成を開始(string 分類){this.名前変更中ID=null;this.案内=null;this.展開状態.分類を開閉(this.所属,分類,true);this.作成中分類=分類;}
+    private async Task 作成を開始Async(string 分類){
+        this.名前変更中ID=null;this.案内=null;this.展開状態.分類を開閉(this.所属,分類,true);
+        if(分類=="Table"){
+            this.作成中分類=null;
+            if(this.対象操作?.表作成開始 is{} 開く){await this.操作Async(()=>開く(this.所属));}
+            return;
+        }
+        this.作成中分類=分類;
+    }
     private void 作成を閉じる(){this.作成中分類=null;}
     private bool 名前変更可能か(CatalogObject 項目)=>this.編集可能か&&!this.編集操作停止中か&&this.対象操作 is not null&&
         項目.Kind is not ("RegisteredFunction" or "Set" or "SystemView" or "SystemProperty");

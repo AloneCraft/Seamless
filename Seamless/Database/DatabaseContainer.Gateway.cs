@@ -5,7 +5,19 @@ using global::System.Linq;
 
 namespace Seamless.Database;
 
+internal sealed class GatewayRecordPageSizeException(string table,long required,long available)
+    :InvalidOperationException($"The stored row in '{table}' requires {required} bytes, but only {available} bytes fit on its storage page.");
+
 public abstract partial class DatabaseContainer{
+    internal void CheckGatewayInlineKey<TKey>(string table,TKey key){
+        if(this.Options.GatewayProfile is null){return;}
+        var length=this.executionResources.Codecs.Get<TKey>().GetEncodedLength(key);
+        if(length>RecordDataHeader.MaximumInlineKeySize){
+            throw new global::Seamless.Database.Query.SqlQueryException(
+                $"The encoded key for '{table}' requires {length} bytes. The storage format can hold up to {RecordDataHeader.MaximumInlineKeySize} bytes.",40515);
+        }
+    }
+
     private bool gatewayRecovered;
     private readonly global::System.Threading.AsyncLocal<int> gatewayInitializing=new();
     private Dictionary<int,ITransactionParticipant>? gatewayParticipants;
@@ -73,7 +85,7 @@ public abstract partial class DatabaseContainer{
         return Encode();
         IEnumerable<WalEntry> Encode(){
             using var changes=new SharedLegacyChanges(this,state.Overlays.Values.ToArray());
-            foreach(var entry in changes.EnumerateEncoded()){yield return entry with{Partition=this.Options.GatewayProfile!.DatabaseId};}
+            foreach(var entry in changes.EnumerateEncoded(checkGatewayPageSize:true)){yield return entry with{Partition=this.Options.GatewayProfile!.DatabaseId};}
         }
     }
     internal void ApplyGatewayCommit(DatabaseTransactionState state,GatewayTransactionOwner owner,long lsn){

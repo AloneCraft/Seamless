@@ -18,7 +18,7 @@ public sealed partial class SourceWorkspace{
         }
         var current=MergeDefinitions(saved,this.Current.Definition,latest);
         this.Commit(this.State with{
-            Current=this.Current with{Definition=current,BaseVersion=published.Version},Published=latest.Source,
+            Current=this.Current with{Definition=current,BaseVersion=published.Version,DraftRevision=0},Published=latest.Source,
             SavedDraftDefinition=latest,SavedDraftHash=latest.Hash()
         },[]);
     }

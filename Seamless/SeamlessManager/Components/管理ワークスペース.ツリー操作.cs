@@ -22,6 +22,11 @@ public partial class 管理ワークスペース{
         if(!this.ツリー操作一覧.TryGetValue(DBID,out var 操作)){
             操作=new(){
                 作成=(所属,分類,名前)=>this.ツリー作成Async(DBID,所属,分類,名前),
+                表作成開始=所属=>{
+                    if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return Task.FromResult(拒否!);}
+                    this.表作成開始時(文書,所属);
+                    return Task.FromResult(ツリー操作結果.成功);
+                },
                 スキーマ作成=名前=>this.ツリースキーマ作成Async(DBID,名前),
                 名前変更=(項目,名前)=>this.ツリー名前変更Async(DBID,項目,名前),
                 変更取消=項目=>this.ツリー変更取消Async(DBID,項目),

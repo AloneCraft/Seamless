@@ -20,6 +20,7 @@ public sealed record ExportSourceDefinition(string Schema,string Name,string Def
 public sealed record SeamlessCatalog(DatabaseCatalog Catalog,IReadOnlyList<ExportTable> Tables,IReadOnlyList<ExportSourceDefinition> Views,IReadOnlyList<CompatibilityIssue> Issues){
     /// <summary>取り込んだ関数・手続きの元の定義。</summary>
     public IReadOnlyList<ExportSourceDefinition> Routines{get;init;}=[];
+    internal IReadOnlySet<(string Schema,string Table)> FullRowTables{get;init;}=new HashSet<(string,string)>();
 }
 
 /// <summary>
@@ -128,7 +129,9 @@ public static class SeamlessCatalogReader{
         var views=Definitions(ViewAttribute);
         // DB の既定の照合順序は生成物に残していない。列ごとの照合順序は元の型と一緒に戻す。
         var collections=Definitions(XmlSchemaCollectionAttribute).Select(static item=>new XmlSchemaCollectionCatalog(item.Schema,item.Name,item.Definition)).ToArray();
-        return new(new DatabaseCatalog(containerType.Name,schemas){XmlSchemaCollections=collections},exports,views,issues){Routines=Definitions(RoutineAttribute)};
+        var fullRowTables=pending.Where(static item=>item.Declaration.Property.PropertyType.GetGenericTypeDefinition()==typeof(Table<>))
+            .Select(static item=>(item.Schema,item.Name)).ToHashSet();
+        return new(new DatabaseCatalog(containerType.Name,schemas){XmlSchemaCollections=collections},exports,views,issues){Routines=Definitions(RoutineAttribute),FullRowTables=fullRowTables};
     }
 
     // C# で書いた表は、コンテナからたどる名前の最後が表、その前がスキーマ。スキーマの無い表は dbo。
@@ -261,5 +264,9 @@ public static class SeamlessCatalogReader{
         Kind(features,"Check").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>new CheckConstraintCatalog(String(definition,"Name")!,String(definition,"Definition")!,Boolean(definition,"IsDisabled")){IsSystemNamed=Boolean(definition,"IsSystemNamed"),ParentColumn=String(definition,"ParentColumn")}).ToArray();
 
     private static IReadOnlyList<TriggerCatalog> Triggers(IReadOnlyList<JsonElement> features)=>
-        Kind(features,"Trigger").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>new TriggerCatalog(String(definition,"Name")!,String(definition,"Definition")!,Boolean(definition,"IsInsteadOf"),Boolean(definition,"IsDisabled"))).ToArray();
+        Kind(features,"Trigger").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>
+            new TriggerCatalog(String(definition,"Name")!,String(definition,"Definition")??string.Empty,Boolean(definition,"IsInsteadOf"),Boolean(definition,"IsDisabled")){
+                Program=definition.TryGetProperty("Program",out var program)?program.Deserialize<SqlServer.SqlServerTriggerProgram>():null,
+                UsesPublishedTriggerRule=Boolean(definition,"UsesPublishedTriggerRule")
+            }).ToArray();
 }

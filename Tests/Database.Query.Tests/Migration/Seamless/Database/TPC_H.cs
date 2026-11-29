@@ -30,14 +30,14 @@ namespace Test.Seamless.Database.TPC_H {
                 MemorySize=1L<<24,
             };
 
-        public partial global::Seamless.Database.Table<Rows.region> regions{get;set;}
-        public partial global::Seamless.Database.Table<Rows.nation> nations{get;set;}
-        public partial global::Seamless.Database.Table<Rows.supplier> suppliers{get;set;}
-        public partial global::Seamless.Database.Table<Rows.customer> customers{get;set;}
-        public partial global::Seamless.Database.Table<Rows.part> parts{get;set;}
-        public partial global::Seamless.Database.Table<Rows.partsupp> partsupps{get;set;}
-        public partial global::Seamless.Database.Table<Rows.orders> orders{get;set;}
-        public partial global::Seamless.Database.Table<Rows.lineitem> lineitems{get;set;}
+        public partial global::Seamless.Database.Table<Rows.region> regions{get;}
+        public partial global::Seamless.Database.Table<Rows.nation> nations{get;}
+        public partial global::Seamless.Database.Table<Rows.supplier> suppliers{get;}
+        public partial global::Seamless.Database.Table<Rows.customer> customers{get;}
+        public partial global::Seamless.Database.Table<Rows.part> parts{get;}
+        public partial global::Seamless.Database.Table<Rows.partsupp> partsupps{get;}
+        public partial global::Seamless.Database.Table<Rows.orders> orders{get;}
+        public partial global::Seamless.Database.Table<Rows.lineitem> lineitems{get;}
 
         public static string Row(int query,params object?[] values) =>
             $"Q{query:D2}|"+string.Join("|",values.Select(FormatValue));

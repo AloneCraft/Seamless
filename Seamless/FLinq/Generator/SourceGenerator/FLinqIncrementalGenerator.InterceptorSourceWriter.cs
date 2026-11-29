@@ -141,10 +141,14 @@ public sealed partial class FLinqIncrementalGenerator {
         var emittedMethodNames = new HashSet<string>(StringComparer.Ordinal);
         var emittedUnsafeAccessors = new HashSet<string>(StringComparer.Ordinal);
         foreach(var target in targets) {
+            var hasRelationBatch=target.IsLocalMethodInterception&&target.Method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is{} declaration&&
+                RelationalAssignmentLowering.ContainsBatch(declaration,target.SemanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree));
+            var declarationLocation=target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
             // [中間値] 匿名型を名前のある構造体へ置き換えると、null・参照の同一性・文字列表現・既定値の意味が変わる。
             // それを観測するメソッドは差し替えず、元の System.Linq の経路で動かし、理由を生成コードに残す。
             if(target.IsLocalMethodInterception&&target.OptimizeLinq
                 &&!AnonymousTupleRegistry.IsSafeTarget(target,out var anonymousReason)){
+                if(hasRelationBatch){diagnostics.Add(Diagnostic.Create(RelationalAssignmentLowering.InvalidBatch,declarationLocation,anonymousReason));}
                 builder.AppendLine($"    // [中間値/元の経路] {target.Method.ToDisplayString()}: {anonymousReason}");
                 continue;
             }
@@ -159,6 +163,10 @@ public sealed partial class FLinqIncrementalGenerator {
                     var builtLocalMethodBody = target.OptimizeLinq
                         ? fragmentBuilder.TryBuild(target,out ローカル静的メソッド群,out ローカル本体,state.EmittedUnsafeAccessors)
                         : TryBuildCounterOnlyLocalMethodBody(state,target,out ローカル静的メソッド群,out ローカル本体,state.EmittedUnsafeAccessors);
+                    if(hasRelationBatch&&!builtLocalMethodBody){
+                        diagnostics.Add(Diagnostic.Create(RelationalAssignmentLowering.InvalidBatch,declarationLocation,"AssignRelations を含むメソッドの本体を生成できません。"));
+                        continue;
+                    }
                     if(builtLocalMethodBody) {
                         // [計測点] 目印付きの本体は計測版の組み立てにだけ渡す。通常版・実行計画・ハッシュは目印のない本体で作る。
                         var 目印付き本体 = ローカル本体;
@@ -213,6 +221,10 @@ public sealed partial class FLinqIncrementalGenerator {
                     builder.AppendLine();
                 }
             } catch(Exception ex) {
+                if(hasRelationBatch){
+                    diagnostics.Add(Diagnostic.Create(RelationalAssignmentLowering.InvalidBatch,declarationLocation,"AssignRelations を含むメソッドの生成中にエラーが発生しました。"));
+                    continue;
+                }
                 if(emittedMethodNames.Contains(target.MethodName)) {
                     continue;
                 }

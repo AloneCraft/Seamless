@@ -15,6 +15,8 @@ public sealed class ResourceBudget{
     private long storage;
     private long peakMemory;
     private long peakStorage;
+    private long temporaryReadBytes;
+    private long temporaryWrittenBytes;
     public ResourceBudget(long memoryLimitBytes,long temporaryStorageLimitBytes):this(memoryLimitBytes,temporaryStorageLimitBytes,null){}
     private ResourceBudget(long memoryLimitBytes,long temporaryStorageLimitBytes,ResourceBudget? parent){
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryLimitBytes);
@@ -32,6 +34,16 @@ public sealed class ResourceBudget{
     public long TemporaryStorageBytes{get{lock(this.Gate){return this.storage;}}}
     public long PeakMemoryBytes{get{lock(this.Gate){return this.peakMemory;}}}
     public long PeakTemporaryStorageBytes{get{lock(this.Gate){return this.peakStorage;}}}
+    /// <summary>この予算の一時ファイルと子予算で読み出した論理バイト数。</summary>
+    public long TemporaryReadBytes=>Volatile.Read(ref this.temporaryReadBytes);
+    /// <summary>この予算の一時ファイルと子予算で書き込んだ論理バイト数。</summary>
+    public long TemporaryWrittenBytes=>Volatile.Read(ref this.temporaryWrittenBytes);
+    internal void RecordTemporaryRead(int bytes){
+        for(var budget=this;budget is not null;budget=budget.Parent){Interlocked.Add(ref budget.temporaryReadBytes,bytes);}
+    }
+    internal void RecordTemporaryWrite(int bytes){
+        for(var budget=this;budget is not null;budget=budget.Parent){Interlocked.Add(ref budget.temporaryWrittenBytes,bytes);}
+    }
     public ResourceReservation ReserveMemory(long bytes)=>new(this,ResourceLimitKind.Memory,bytes);
     public ResourceReservation ReserveTemporaryStorage(long bytes)=>new(this,ResourceLimitKind.TemporaryStorage,bytes);
     // 共同枠は保持量に対する追加制約。祖先のメモリ使用量には実予約だけを加える。

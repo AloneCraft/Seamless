@@ -8,7 +8,16 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.ComponentModel;
+using Seamless.Execution;
 namespace Seamless.Database;
+
+/// <summary>表の宣言で指定する DML トリガーの発火イベント。</summary>
+[Flags]
+public enum TriggerEvent{
+    Insert=1,
+    Update=2,
+    Delete=4
+}
 
 /// <summary>
 /// 表(関係)。保存された表・取引の中の表・表の式(Where/Union/Except/Intersect の結果や行の集まり)を同じ型で表す。
@@ -33,6 +42,24 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
     }
 
     private protected Table(TableExpression<TKey,TRecord> expression){this.expression=expression;}
+
+    // 生成器が表のプロパティから発火先を作る。ゲッターを読むたびに登録すると、取引ごとの呼び出し回数が変わる。
+    /// <summary>表の宣言で、挿入後のハンドラーを指定する。</summary>
+    public Table<TKey,TRecord> AfterInsert<THandler>(THandler handler) where THandler:Delegate=>this;
+    /// <summary>表の宣言で、更新後のハンドラーを指定する。</summary>
+    public Table<TKey,TRecord> AfterUpdate<THandler>(THandler handler) where THandler:Delegate=>this;
+    /// <summary>表の宣言で、削除後のハンドラーを指定する。</summary>
+    public Table<TKey,TRecord> AfterDelete<THandler>(THandler handler) where THandler:Delegate=>this;
+    /// <summary>表の宣言で、指定したイベントを一つのハンドラーに接続する。</summary>
+    public Table<TKey,TRecord> After<THandler>(TriggerEvent events,THandler handler) where THandler:Delegate=>this;
+
+    public Table<TKey,TRecord> AfterInsert<THandler>(THandler handler,bool enabled) where THandler:Delegate=>this;
+
+    public Table<TKey,TRecord> AfterUpdate<THandler>(THandler handler,bool enabled) where THandler:Delegate=>this;
+
+    public Table<TKey,TRecord> AfterDelete<THandler>(THandler handler,bool enabled) where THandler:Delegate=>this;
+
+    public Table<TKey,TRecord> After<THandler>(TriggerEvent events,THandler handler,bool enabled) where THandler:Delegate=>this;
 
     internal TableExpression<TKey,TRecord>? Expression=>this.expression;
     internal TableExpression<TKey,TRecord> AsExpression()=>this.expression??new TableExpression<TKey,TRecord>.Source(this);
@@ -92,8 +119,21 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
     public virtual long LongCount{get{long count=0;foreach(var _ in this){count++;}return count;}}
     public int Count=>checked((int)this.LongCount);
     /// <summary>行を足す。同じキーの行が既にあれば何もせず false を返す。</summary>
-    public virtual bool Add(TRecord row)=>throw this.WriteError();
-    public virtual bool Remove(TKey key)=>throw this.WriteError();
+    internal virtual bool Add(TRecord row)=>throw this.WriteError();
+    /// <summary>同じキーの行を除き、追加された行数を返す。</summary>
+    internal virtual int AddRange(IEnumerable<TRecord> rows)=>throw this.WriteError();
+    /// <summary>1行を挿入する。行キーが重複すると例外を送出する。</summary>
+    public void Insert(TRecord row)=>this.InsertRange([row]);
+
+    /// <summary>行を1操作で挿入し、挿入件数を返す。行キーが重複すると操作全体を取り消す。</summary>
+    public virtual long InsertRange(IEnumerable<TRecord> rows)=>throw this.WriteError();
+    public bool Delete(TKey key)=>this.DeleteRange([key])!=0;
+    public virtual long DeleteRange(IEnumerable<TKey> keys)=>throw this.WriteError();
+    public virtual long DeleteAll()=>throw this.WriteError();
+    /// <summary>同じ取引で全行を消去し、削除トリガーは呼び出さない。</summary>
+    public virtual void Truncate()=>throw this.WriteError();
+    public virtual long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>throw this.WriteError();
+    internal virtual bool Remove(TKey key)=>throw this.WriteError();
 
     // [共通の操作] 保存された表だけが持っていた操作を、2026-11-17 利用者決定で基底に置く。
     // 基底の実装は TryGetValue・添字・Add・Remove の組み合わせ。保存された表は今の実装で上書きする。
@@ -104,9 +144,6 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
     /// <summary>行のキー。</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public TKey GetKey(TRecord row)=>this.KeyOf(row);
-
-    /// <summary>行全体が等しいか(Remove(行) の判定)。保存された表は保存形式での比較で上書きする。</summary>
-    protected internal virtual bool RowsEqual(TRecord first,TRecord second)=>EqualityComparer<TRecord>.Default.Equals(first,second);
 
     /// <summary>2つのキーが同じ行を指すか。</summary>
     protected internal virtual bool AreSameKey(TKey first,TKey second)=>EqualityComparer<TKey>.Default.Equals(first,second);
@@ -122,23 +159,52 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
         return true;
     }
 
-    public virtual void Update(TKey key,Func<TRecord,TRecord> updater){
+    public virtual bool Update(TKey key,Func<TRecord,TRecord> updater)=>this.UpdateRange([key],updater)!=0;
+    internal void PlanUpdates(ExecutionScope resources,IEnumerable<TKey> keys,Func<TRecord,TRecord> updater,IEqualityComparer<TKey> comparer,
+        Action<TRecord>? check,global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord> original,
+        global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord> updated){
+        ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(updater);
-        if(!this.TryGetValue(key,out var current)){throw new KeyNotFoundException($"Key '{key}' was not found.");}
-        var updated=updater(current);var newKey=this.KeyOf(updated);
-        if(this.AreSameKey(key,newKey)){this[key]=updated;return;}
-        if(!this.Replace(key,updated)){throw new InvalidOperationException($"Cannot replace key '{key}' with '{newKey}': destination key already exists or conflict occurred.");}
+        using var selected=new BufferedKeys<TKey>(resources,comparer);
+        foreach(var key in keys){
+            if(!selected.Contains(key)&&this.TryGetValue(key,out var row)){
+                selected.Add(key);
+                original.Append(row);
+            }
+        }
+        original.Seal();
+        using var destinations=new BufferedKeys<TKey>(resources,comparer);
+        foreach(var before in original){
+            var row=updater(before);
+            var destination=this.KeyOf(row);
+            if(destinations.Contains(destination)){throw DuplicateKey(destination);}
+            destinations.Add(destination);
+            check?.Invoke(row);
+            updated.Append(row);
+        }
+        updated.Seal();
+        foreach(var row in updated){
+            var key=this.KeyOf(row);
+            if(!selected.Contains(key)&&this.ContainsKey(key)){throw DuplicateKey(key);}
+        }
     }
+
+    internal IEnumerable<TKey> ReplacedKeys(IEnumerable<TRecord> original,IEnumerable<TRecord> updated,IEqualityComparer<TKey> comparer){
+        foreach(var (before,after) in original.Zip(updated)){
+            var key=this.KeyOf(before);
+            if(!comparer.Equals(key,this.KeyOf(after))){yield return key;}
+        }
+    }
+
+    private static PrimaryKeyViolationException DuplicateKey(TKey key)=>new(key,$"An item with key '{key}' already exists.");
 
     public virtual MergeResult Merge(TKey key,Func<TKey,TRecord> create,Func<TRecord,TRecord> update){
         ArgumentNullException.ThrowIfNull(create);ArgumentNullException.ThrowIfNull(update);
-        if(this.TryGetValue(key,out var current)){
-            var updated=update(current);var newKey=this.KeyOf(updated);
-            if(this.AreSameKey(key,newKey)){this[key]=updated;}
-            else if(!this.Replace(key,updated)){throw new InvalidOperationException($"Cannot replace key '{key}' with '{newKey}' during merge: destination key already exists.");}
+        if(this.ContainsKey(key)){
+            this.Update(key,update);
             return MergeResult.Updated;
         }
-        if(!this.Add(create(key))){throw new InvalidOperationException($"Cannot add created record with key '{key}' during merge.");}
+        this.Insert(create(key));
         return MergeResult.Added;
     }
 
@@ -152,32 +218,14 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
     protected internal virtual bool RefersToSameTable(Table<TKey,TRecord> other)=>ReferenceEquals(this,other);
 
     /// <summary>関係代入の入口。表のプロパティの set から呼ぶ。中身を value にするための差分(追加・削除・上書き)だけを書く。</summary>
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public virtual void Assign(Table<TKey,TRecord> value){
+    internal virtual void Assign(Table<TKey,TRecord> value){
         ArgumentNullException.ThrowIfNull(value);
         if(this.expression is not null){throw this.WriteError();}
         TableAssignment.Apply(this,this,value);
     }
 
-    // [関係代入/FLinq] FLinq が関係代入の文を書き換えた後に呼ぶ入口。式の木を作らずに、形の分かった差分の処理を直接行う。
-    // T = T.Union(R1)…Union(Rn) を書き換えた形。右の行のうち表に無い行だけを足す。
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public virtual void AssignUnion(params IEnumerable<TRecord>[] rows){ArgumentNullException.ThrowIfNull(rows);if(this.expression is not null){throw this.WriteError();}TableAssignment.AddMissing(this,rows);}
-    // T = T.Except(R1)…Except(Rn) を書き換えた形。右の行のうち表にあって全列が等しい行だけを消す。
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public virtual void AssignExcept(params IEnumerable<TRecord>[] rows){ArgumentNullException.ThrowIfNull(rows);if(this.expression is not null){throw this.WriteError();}TableAssignment.RemoveListed(this,rows);}
-    // FLinq の複合代入から、通常の積集合と同じ差分経路を呼ぶ。
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public void AssignIntersect(IEnumerable<TRecord> rows)=>this.Assign(this.Intersect(rows));
-    // T = T.Where(p) を書き換えた形。条件を満たさない行を消す。
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public virtual void AssignWhere(Func<TRecord,bool> keep){ArgumentNullException.ThrowIfNull(keep);if(this.expression is not null){throw this.WriteError();}TableAssignment.RemoveRejected(this,[keep]);}
-    // T = new(rows)・[..rows] を書き換えた形。中身を rows にする差分だけを書く。
-    [EditorBrowsable(EditorBrowsableState.Never)]
-    public virtual void AssignRows(IEnumerable<TRecord> rows){ArgumentNullException.ThrowIfNull(rows);if(this.expression is not null){throw this.WriteError();}TableAssignment.Replace(this,rows);}
-
     /// <summary>派生の表が、書き込み先(target)を取引の中の表に替えて関係代入を適用するときに使う。identity は「左辺と同じ表」を見分ける表。</summary>
-    protected static void ApplyAssignment(Table<TKey,TRecord> target,Table<TKey,TRecord> identity,Table<TKey,TRecord> value){
+    internal static void ApplyAssignment(Table<TKey,TRecord> target,Table<TKey,TRecord> identity,Table<TKey,TRecord> value){
         ArgumentNullException.ThrowIfNull(target);ArgumentNullException.ThrowIfNull(identity);ArgumentNullException.ThrowIfNull(value);
         if(target.expression is not null){throw target.WriteError();}
         TableAssignment.Apply(target,identity,value);
@@ -208,6 +256,23 @@ public class Table<TRecord>:Table<TRecord,TRecord> where TRecord:notnull{
     public static Table<TRecord> operator -(Table<TRecord> table,IEnumerable<TRecord> rows)=>table.Except(rows);
     public static Table<TRecord> operator &(Table<TRecord> table,IEnumerable<TRecord> rows)=>table.Intersect(rows);
 
+    /// <inheritdoc/>
+    public new Table<TRecord> AfterInsert<THandler>(THandler handler) where THandler:Delegate=>this;
+    /// <inheritdoc/>
+    public new Table<TRecord> AfterUpdate<THandler>(THandler handler) where THandler:Delegate=>this;
+    /// <inheritdoc/>
+    public new Table<TRecord> AfterDelete<THandler>(THandler handler) where THandler:Delegate=>this;
+    /// <inheritdoc/>
+    public new Table<TRecord> After<THandler>(TriggerEvent events,THandler handler) where THandler:Delegate=>this;
+
+    public new Table<TRecord> AfterInsert<THandler>(THandler handler,bool enabled) where THandler:Delegate=>this;
+
+    public new Table<TRecord> AfterUpdate<THandler>(THandler handler,bool enabled) where THandler:Delegate=>this;
+
+    public new Table<TRecord> AfterDelete<THandler>(THandler handler,bool enabled) where THandler:Delegate=>this;
+
+    public new Table<TRecord> After<THandler>(TriggerEvent events,THandler handler,bool enabled) where THandler:Delegate=>this;
+
     public new Table<TRecord> Where(Func<TRecord,bool> predicate){
         ArgumentNullException.ThrowIfNull(predicate);
         return new(new TableExpression<TRecord,TRecord>.Filter(this.AsExpression(),predicate));
@@ -227,10 +292,7 @@ public class Table<TRecord>:Table<TRecord,TRecord> where TRecord:notnull{
 
     public override TRecord this[TRecord key]{
         get=>this.Contains(key)?key:throw new KeyNotFoundException();
-        set{
-            if(!EqualityComparer<TRecord>.Default.Equals(key,value)){throw new ArgumentException("A keyless table uses the row itself as its key.",nameof(value));}
-            _=this.Add(value);
-        }
+        set=>_=this.Update(key,_=>value);
     }
     public override bool TryGetValue(TRecord key,[MaybeNullWhen(false)] out TRecord row){
         if(this.Contains(key)){row=key;return true;}
@@ -252,13 +314,30 @@ public sealed class PrimaryKeyViolationException(object key,string message):Inva
     public object Key{get;}=key;
 }
 
-/// <summary>表の操作のうち、キーの無い表で呼び分けがぶつかるもの。</summary>
-public static class TableExtensions{
-    /// <summary>行全体が等しい行があれば消す。キーだけ一致して中身が違う行は消さない。</summary>
-    /// <remarks>キーの無い表では Remove(キー) と同じ形になるので、拡張メソッドにして呼び分けがぶつからないようにする。</remarks>
-    public static bool Remove<TKey,TRecord>(this Table<TKey,TRecord> table,TRecord row) where TKey:notnull{
-        ArgumentNullException.ThrowIfNull(table);
-        var key=table.GetKey(row);
-        return table.TryGetValue(key,out var existing)&&table.RowsEqual(existing,row)&&table.Remove(key);
+internal sealed class BufferedKeys<TKey>(ExecutionScope resources,IEqualityComparer<TKey> comparer,long? maximumRetainedBytes):IDisposable where TKey:notnull{
+    internal BufferedKeys(ExecutionScope resources,IEqualityComparer<TKey> comparer):this(resources,comparer,null){}
+    private HashSet<TKey>? keys=new(comparer);
+    private readonly ResourceReservation memory=resources.Budget.ReserveMemory(0);
+    private readonly bool canSpill=resources.Budget.TemporaryStorageLimitBytes!=0&&resources.Codecs.CanEncode<TKey>();
+    private global::Seamless.Linq.DiskLookup<TKey,int>? disk;
+
+    internal bool Contains(TKey key)=>this.disk?.ContainsKey(key)??this.keys!.Contains(key);
+    internal void Add(TKey key){
+        if(this.disk is not null){this.disk.Add(key,0);return;}
+        var bytes=checked(this.memory.Bytes+96+Unsafe.SizeOf<TKey>());
+        if(this.canSpill&&RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()){
+            bytes=checked(bytes+4L*resources.Codecs.Get<TKey>().GetEncodedLength(key));
+        }
+        if(this.canSpill&&(bytes>(maximumRetainedBytes??Math.Max(1,resources.Budget.MemoryLimitBytes/4))||!this.memory.TryResize(bytes))){
+            this.disk=new(resources,comparer);
+            foreach(var existing in this.keys!){this.disk.Add(existing,0);}
+            this.keys=null;
+            this.memory.Resize(0);
+            this.disk.Add(key,0);
+            return;
+        }
+        if(!this.canSpill){this.memory.Resize(bytes);}
+        this.keys!.Add(key);
     }
+    public void Dispose(){try{this.disk?.Dispose();}finally{this.keys=null;this.memory.Dispose();}}
 }

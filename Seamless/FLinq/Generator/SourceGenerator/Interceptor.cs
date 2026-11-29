@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 // #define Tsavorite_ENUMERATOR_MODE  // コメントを外すと常に Enumerator struct 方式になる（フラットループ無効化）
 using Microsoft.CodeAnalysis.Text;
 namespace Seamless.FLinq.Generator;
@@ -115,6 +116,47 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
         });
         context.RegisterSourceOutput(discoveryDiagnostics,static (productionContext,diagnostic) =>
             productionContext.ReportDiagnostic(diagnostic));
+        var relationBatches=context.SyntaxProvider.CreateSyntaxProvider(
+            static(node,_)=>node is SimpleNameSyntax{Identifier.ValueText:"AssignRelations"},
+            static(syntax,_) => (SimpleNameSyntax)syntax.Node).Combine(analysisCompilation);
+        context.RegisterSourceOutput(relationBatches.Collect().Combine(interceptTargets.Collect()),static(productionContext,input)=>{
+            if(input.Left.IsDefaultOrEmpty){return;}
+            var methods=new HashSet<(SyntaxTree Tree,int Start)>();
+            foreach(var target in input.Right){
+                if(target.IsLocalMethodInterception&&target.OptimizeLinq&&target.Method.DeclaringSyntaxReferences.FirstOrDefault() is{} declaration){
+                    methods.Add((declaration.SyntaxTree,declaration.Span.Start));
+                }
+            }
+            foreach(var (name,analysis) in input.Left){
+                var model=analysis.GetSemanticModel(name.SyntaxTree);
+                ExpressionSyntax reference=name.Parent switch{
+                    MemberAccessExpressionSyntax access when access.Name==name=>access,
+                    MemberBindingExpressionSyntax binding when binding.Name==name=>binding,
+                    _=>name
+                };
+                string? problem=null;
+                var location=reference.GetLocation();
+                if(reference.Parent is InvocationExpressionSyntax call&&call.Expression==reference){
+                    if(!RelationalAssignmentLowering.IsAssignRelations(call,model)){continue;}
+                    location=call.GetLocation();
+                    if(RelationalAssignmentLowering.HasConditionalReceiver(call)){
+                        problem="AssignRelations を条件付きアクセスで呼び出すことはできません。";
+                    }else if(RelationalAssignmentLowering.LowerBatch(call,model) is null){
+                        problem="AssignRelations には、書き込み可能な Relation と関係式を指定する名前付き匿名型初期化式を渡してください。";
+                    }else if(call.FirstAncestorOrSelf<MethodDeclarationSyntax>() is not{} syntax||!methods.Contains((syntax.SyntaxTree,syntax.SpanStart))){
+                        problem="AssignRelations は FLinq が展開するメソッドの本体で呼び出してください。";
+                    }
+                }else{
+                    if(reference.FirstAncestorOrSelf<InvocationExpressionSyntax>() is {Expression:IdentifierNameSyntax{Identifier.ValueText:"nameof"}} enclosing&&
+                        model.GetOperation(enclosing) is INameOfOperation){continue;}
+                    var method=model.GetSymbolInfo(reference).Symbol as IMethodSymbol;
+                    if(method is null&&model.GetOperation(reference) is IMethodReferenceOperation methodReference){method=methodReference.Method;}
+                    if(!RelationalAssignmentLowering.IsAssignRelations(method)){continue;}
+                    problem="AssignRelations はデリゲートを経由せず、FLinq が展開するメソッドの本体で直接呼び出してください。";
+                }
+                if(problem is not null){productionContext.ReportDiagnostic(Diagnostic.Create(RelationalAssignmentLowering.InvalidBatch,location,problem));}
+            }
+        });
         context.RegisterSourceOutput(analysisCompilation.Combine(context.CompilationProvider).Combine(generationEnabled),
             static (productionContext,input)=>{
                 if(!input.Right){return;}

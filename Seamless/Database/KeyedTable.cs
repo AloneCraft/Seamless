@@ -1,18 +1,18 @@
+using Seamless.Collections.Persisted;
 using Seamless.Collections.Tsavorite;
+using Seamless.Transactions.Collections;
 using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>候補キーで探索できる物理テーブル。</summary>
-public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable
+public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IGatewayTruncatableTable,ILegacyRowTriggerTable
     where TKey:struct
     where TRecord:struct {
     private readonly DatabaseContainer database;
+    bool ILegacyRowTriggerTable.HasDmlTriggers=>this.database.HasTableDmlTriggers<TRecord>(this.Name);
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>? legacyRows;
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows{
-        get{
-            var current=this.legacyRows;
-            return current is not null&&!this.opening?current:this.OpenRows();
-        }
+        get=>this.legacyRows is{} current&&!this.opening?current:this.OpenRows();
         set=>this.legacyRows=value;
     }
     // 使う表だけを開く(設計 20261116-使う表だけを開く.md)：保存の仕組みを初めて使うときに開く処理。開いた後に onOpened(当て直し)を呼ぶ。
@@ -47,7 +47,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> opener,Action onOpened,Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> sharedFactory){
         this.database=database;this.keySelector=keySelector;this.ownedResources=ownedResources;this.Name=name;this.opener=opener;this.onOpened=onOpened;this.sharedFactory=sharedFactory;
     }
-    private readonly Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>>? sharedFactory;
+    private Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>>? sharedFactory;
     private readonly Func<TRecord,TKey> keySelector;
     private readonly IDisposable ownedResources;
     private bool disposed;
@@ -75,7 +75,12 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     public string Name { get; }
     internal DatabaseContainer Database=>this.database;
     internal Action<TRecord?,TRecord?>? GatewayChanged{get;set;}
+    internal Action<TRecord?,TRecord?>? GatewayValidateChange{get;set;}
+    internal Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>>? GatewayUpdateBatch{get;set;}
+    internal Action<DatabaseContainer.UnpublishedSnapshotBuilder,TRecord>? SeedEqualityIndexes{get;set;}
+    internal Action<TRecord?,TRecord?>? UpdateEqualityIndexes{get;set;}
     internal Func<TRecord,TRecord>? GatewayNormalize{get;set;}
+    internal Action<TRecord?,TRecord>? GatewayCheckWrite{get;set;}
     internal IEqualityComparer<TKey>? GatewayKeyComparer{get;set;}
     internal bool KeysEqual(TKey first,TKey second)=>(this.GatewayKeyComparer??this.database.ExecutionResources.Codecs.GetEqualityComparer<TKey>()).Equals(first,second);
     internal TKey RecordKey(TRecord record)=>this.keySelector(record);
@@ -103,24 +108,39 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     }
     public override TRecord this[TKey key] {
         get=>this.TryGetValue(key,out var record)?record:throw new KeyNotFoundException();
-        set {
-            if(this.database.TryWriteImplicitly(this,collection=>{collection[key]=value;return true;},out _)){return;}
-            if(this.database.RequiresRelationTransaction){this.database.RelationWrite(()=>{this[key]=value;return true;});return;}
-            ObjectDisposedException.ThrowIf(this.disposed,this);
-            if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
-                if(this.GatewayNormalize is{} normalizeNative){value=normalizeNative(value);}TRecord? previous=null;if(this.GatewayChanged is not null&&native.TryGetValue(key,out var old)){previous=old;}native[key]=value;this.GatewayChanged?.Invoke(previous,value);return;
-            }
-            if(this.GatewayNormalize is{} normalize){value=normalize(value);}
-            var overlay=this.database.GetTransactionOverlay(this,create:true);
-            if(overlay is not null) {
-                overlay.Set(key,value);
-                return;
-            }
-            this.database.WithWriteGate(()=> {
-                this.DirectSet(key,value);
-                return true;
-            });
+        set=>_=this.Update(key,_=>value);
+    }
+
+    internal override void SetStorageRow(TKey key,TRecord row)=>this.SetStorageRow(key,row,notifyLegacyGateway:false);
+    internal void UpdateGatewayRelationRow(TKey key,TRecord row)=>this.SetStorageRow(key,row,notifyLegacyGateway:true);
+
+    private void SetStorageRow(TKey key,TRecord row,bool notifyLegacyGateway){
+        if(this.database.TryWriteImplicitly(this,collection=>{collection.SetStorageRow(key,row);return true;},out _)){return;}
+        if(this.database.RequiresRelationTransaction){this.database.RelationWrite(()=>{this.SetStorageRow(key,row);return true;});return;}
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        var normalize=this.GatewayNormalize;
+        if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
+            if(normalize is not null){row=normalize(row);}
+            var changed=this.GatewayChanged;
+            TRecord? previous=(changed is not null||this.GatewayCheckWrite is not null)&&native.TryGetValue(key,out var old)?old:null;
+            this.GatewayCheckWrite?.Invoke(previous,row);
+            native.SetStorageRow(key,row);
+            changed?.Invoke(previous,row);
+            return;
         }
+        if(normalize is not null){row=normalize(row);}
+        this.database.CheckTableRow(this.Name,row);
+        var overlay=this.database.GetTransactionOverlay(this,create:true);
+        if(overlay is not null){
+            var changed=notifyLegacyGateway?this.GatewayChanged:null;
+            TRecord? previous=(changed is not null||this.GatewayCheckWrite is not null||this.UpdateEqualityIndexes is not null)&&overlay.TryGetValue(key,out var old)?old:null;
+            this.GatewayCheckWrite?.Invoke(previous,row);
+            overlay.Set(key,row);
+            this.UpdateEqualityIndexes?.Invoke(previous,row);
+            changed?.Invoke(previous,row);
+            return;
+        }
+        this.database.WithWriteGate(()=>{this.DirectSet(key,row);return true;});
     }
 
     public override bool ContainsKey(TKey key)=>this.TryGetValue(key,out _);
@@ -137,22 +157,73 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         return result;
     }
 
-    public override bool Add(TRecord record) {
+    internal override bool Add(TRecord record) {
         if(this.database.TryWriteImplicitly(this,collection=>collection.Add(record),out var implicitAdded)){return implicitAdded;}
         if(this.database.RequiresRelationTransaction){return this.database.RelationWrite(()=>this.Add(record));}
         ObjectDisposedException.ThrowIf(this.disposed,this);
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
-            if(this.GatewayNormalize is{} normalizeNative){record=normalizeNative(record);}var added=native.Add(record);if(added){this.GatewayChanged?.Invoke(null,record);}return added;
+            record=this.PrepareGatewayWrite(null,record);var added=native.Add(record);if(added){this.GatewayChanged?.Invoke(null,record);}return added;
         }
-        if(this.GatewayNormalize is{} normalize){record=normalize(record);}
-        var key=this.keySelector(record);
-        var overlay=this.database.GetTransactionOverlay(this,create:true);
-        return overlay is not null
-            ?overlay.Add(key,record)
-            :this.database.WithWriteGate(()=>this.DirectAdd(key,record));
+        if(this.database.TryInsertLegacy(this.Name,[record],this.InsertLegacy,false,out var inserted)){return inserted!=0;}
+        return this.InsertLegacy(record);
     }
 
-    public override bool Remove(TKey key) {
+    private bool InsertLegacy(TRecord record)=>this.InsertLegacy(record,notifyGateway:false);
+    internal bool InsertGatewayRelationRow(TRecord record)=>this.InsertLegacy(record,notifyGateway:true);
+
+    private bool InsertLegacy(TRecord record,bool notifyGateway){
+        record=this.PrepareGatewayWrite(null,record);
+        this.database.CheckTableRow(this.Name,record);
+        var key=this.keySelector(record);
+        var overlay=this.database.GetTransactionOverlay(this,create:true);
+        if(overlay is null){return this.database.WithWriteGate(()=>this.DirectAdd(key,record));}
+        var added=overlay.Add(key,record);
+        if(added){
+            this.UpdateEqualityIndexes?.Invoke(null,record);
+            if(notifyGateway){this.GatewayChanged?.Invoke(null,record);}
+        }
+        return added;
+    }
+
+    internal override int AddRange(IEnumerable<TRecord> rows){
+        ArgumentNullException.ThrowIfNull(rows);
+        if(this.database.TryWriteImplicitly(this,collection=>collection.AddRange(rows),out var added)){return added;}
+        if(this.database.TryGatewayVersionedCollection(this,true,out var collection)){
+            var changed=this.GatewayChanged;
+            var input=this.PrepareGatewayInserts(rows);
+            return collection.InsertRange(input,changed is null?null:record=>changed(null,record));
+        }
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        _=this.database.TryInsertLegacy(this.Name,rows,this.InsertLegacy,true,out var legacyAdded);
+        return legacyAdded;
+    }
+
+    public override long InsertRange(IEnumerable<TRecord> rows){
+        ArgumentNullException.ThrowIfNull(rows);
+        if(this.database.TryWriteImplicitly(this,collection=>collection.InsertRange(rows),out var inserted)){return inserted;}
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        if(this.database.TryGatewayVersionedCollection(this,true,out var collection)){
+            var changed=this.GatewayChanged;
+            var input=this.PrepareGatewayInserts(rows);
+            return collection.InsertRangeCore(input,changed is null?null:record=>changed(null,record),true,true);
+        }
+        return this.database.InsertLegacyStrict(this.Name,rows,this.InsertLegacy,row=>this.keySelector(row));
+    }
+
+    private TRecord PrepareGatewayWrite(TRecord? previous,TRecord row){
+        if(this.GatewayNormalize is{} normalize){row=normalize(row);}
+        this.GatewayCheckWrite?.Invoke(previous,row);
+        return row;
+    }
+
+    private IEnumerable<TRecord> PrepareGatewayInserts(IEnumerable<TRecord> rows)=>
+        this.GatewayNormalize is null&&this.GatewayCheckWrite is null?rows:
+            global::System.Linq.Enumerable.Select(rows,row=>this.PrepareGatewayWrite(null,row));
+
+    internal override bool Remove(TKey key)=>this.Remove(key,notifyLegacyGateway:false);
+    internal bool RemoveGatewayRelationRow(TKey key)=>this.Remove(key,notifyLegacyGateway:true);
+
+    private bool Remove(TKey key,bool notifyLegacyGateway){
         if(this.database.TryWriteImplicitly(this,collection=>collection.Remove(key),out var implicitRemoved)){return implicitRemoved;}
         if(this.database.RequiresRelationTransaction){return this.database.RelationWrite(()=>this.Remove(key));}
         ObjectDisposedException.ThrowIf(this.disposed,this);
@@ -160,48 +231,219 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             if(this.GatewayChanged is null){return native.Remove(key);}if(!native.TryGetValue(key,out var old)){return false;}var removed=native.Remove(key);if(removed){this.GatewayChanged(old,null);}return removed;
         }
         var overlay=this.database.GetTransactionOverlay(this,create:true);
-        return overlay is not null
-            ?overlay.Remove(key)
-            :this.database.WithWriteGate(()=>this.DirectRemove(key));
+        if(this.database.ApplyLegacyInsteadOfDelete<TRecord>(()=>this.ContainsKey(key))){return false;}
+        if(overlay is null){return this.database.WithWriteGate(()=>this.DirectRemove(key));}
+        var changed=notifyLegacyGateway?this.GatewayChanged:null;
+        TRecord? previous=(changed is not null||this.UpdateEqualityIndexes is not null)&&overlay.TryGetValue(key,out var legacyRow)?legacyRow:null;
+        var deleted=overlay.Remove(key);
+        if(deleted){
+            this.UpdateEqualityIndexes?.Invoke(previous,null);
+            changed?.Invoke(previous,null);
+        }
+        return deleted;
     }
 
     /// <summary>キーの変更も一つの更新として通知する。重複先または存在しない元では変更しない。</summary>
     public override bool Replace(TKey previousKey,TRecord record)=>this.database.InImplicitTransaction(()=>this.ReplaceCore(previousKey,record));
     private bool ReplaceCore(TKey previousKey,TRecord record){
+        if(this.database.TryWriteImplicitly(this,collection=>collection.Replace(previousKey,record),out var replaced)){return replaced;}
         if(this.database.RequiresRelationTransaction){return this.database.RelationWrite(()=>this.Replace(previousKey,record));}
         ObjectDisposedException.ThrowIf(this.disposed,this);
         if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
-            if(this.GatewayNormalize is{} normalizeNative){record=normalizeNative(record);}var next=this.keySelector(record);if(!native.TryGetValue(previousKey,out var old)){return false;}
-            if(this.KeysEqual(previousKey,next)){native[next]=record;}else{if(native.ContainsKey(next)){return false;}_=native.Remove(previousKey);if(!native.Add(record)){throw new InvalidOperationException("The replacement key changed during its transaction operation.");}}
+            if(!native.TryGetValue(previousKey,out var old)){return false;}
+            record=this.PrepareGatewayWrite(old,record);
+            if(!native.Replace(previousKey,record)){return false;}
             this.GatewayChanged?.Invoke(old,record);return true;
         }
-        if(this.GatewayNormalize is{} normalize){record=normalize(record);}var key=this.keySelector(record);var overlay=this.database.GetTransactionOverlay(this,create:true);if(overlay is not null){return overlay.Replace(previousKey,key,record);}return this.database.WithWriteGate(()=>{if(!this.DirectTryGetValue(previousKey,out _)){return false;}if(this.KeysEqual(previousKey,key)){this.DirectSet(key,record);return true;}if(!this.DirectAdd(key,record)){return false;}_=this.DirectRemove(previousKey);return true;});
+        var overlay=this.database.GetTransactionOverlay(this,create:true);
+        if(overlay is not null&&(this.GatewayCheckWrite is not null||this.UpdateEqualityIndexes is not null)){
+            if(!overlay.TryGetValue(previousKey,out var old)){return false;}
+            record=this.PrepareGatewayWrite(old,record);
+            this.database.CheckTableRow(this.Name,record);
+            var legacyReplaced=overlay.Replace(previousKey,this.keySelector(record),record);
+            if(legacyReplaced){this.UpdateEqualityIndexes?.Invoke(old,record);}
+            return legacyReplaced;
+        }
+        if(this.GatewayNormalize is{} normalize){record=normalize(record);}
+        this.database.CheckTableRow(this.Name,record);
+        var key=this.keySelector(record);if(overlay is not null){return overlay.Replace(previousKey,key,record);}return this.database.WithWriteGate(()=>{if(!this.DirectTryGetValue(previousKey,out _)){return false;}if(this.KeysEqual(previousKey,key)){this.DirectSet(key,record);return true;}if(!this.DirectAdd(key,record)){return false;}_=this.DirectRemove(previousKey);return true;});
     }
 
     // [暗黙の取引] 読んでから書く操作は、取引の外なら1回の呼び出し全体を1つの暗黙の取引で確定する。
-    public override void Update(TKey key,Func<TRecord,TRecord> updater)=>this.database.InImplicitTransaction(()=>{this.UpdateCore(key,updater);return true;});
-    private void UpdateCore(TKey key,Func<TRecord,TRecord> updater){
+    public override long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>this.UpdateRange(keys,updater,null);
+
+    internal long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater,Action<TRecord,TRecord>? captureLegacy){
+        ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(updater);
-        if(!this.TryGetValue(key,out var current)){throw new KeyNotFoundException($"Key '{key}' was not found in table '{this.Name}'.");}
-        var updated=updater(current);var newKey=this.keySelector(updated);
-        if(this.KeysEqual(key,newKey)){this[key]=updated;}
-        else{if(!this.Replace(key,updated)){throw new InvalidOperationException($"Cannot replace key '{key}' with '{newKey}': destination key already exists or conflict occurred.");}}
+        if(this.database.TryWriteImplicitly(this,collection=>collection.UpdateRange(keys,updater),out var updated)){return updated;}
+        if(this.GatewayNormalize is not null||this.GatewayCheckWrite is not null){
+            var update=updater;
+            updater=row=>this.PrepareGatewayWrite(row,update(row));
+        }
+        var updateIndex=this.GatewayValidateChange is null?null:this.UpdateEqualityIndexes;
+        if(this.database.TryGatewayVersionedCollection(this,true,out var native)){
+            return native.UpdateRangeCore(keys,updater,
+                updateIndex is null?null:(row,inserted)=>{if(inserted){updateIndex(null,row);}else{updateIndex(row,null);}},
+                afterBatch:this.NotifyGatewayUpdates);
+        }
+        return this.database.RunLegacyRowStatement<long>(()=>{
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            var overlay=this.database.GetTransactionOverlay(this,create:true)??throw new InvalidOperationException("The table requires a write transaction.");
+            var comparer=this.GatewayKeyComparer??this.database.ExecutionResources.Codecs.GetEqualityComparer<TKey>();
+            using var resources=this.database.ExecutionResources.CreateChild();
+            using var original=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
+            using var updated=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
+            this.PlanUpdates(resources,keys,updater,comparer,row=>this.database.CheckTableRow(this.Name,row),original,updated);
+            foreach(var key in this.ReplacedKeys(original,updated,comparer)){overlay.Remove(key,notifyGateway:false);}
+            foreach(var row in updated){overlay.Set(this.keySelector(row),row,notifyGateway:false);}
+            if(updateIndex is not null){
+                foreach(var row in original){updateIndex(row,null);}
+                foreach(var row in updated){updateIndex(null,row);}
+            }
+            this.NotifyGatewayUpdates(original,updated);
+            if(captureLegacy is not null){VisitUpdates(original,updated,captureLegacy);}
+            this.database.NotifyLegacyUpdate(this.Name,updated,original);
+            return updated.LongCount;
+        });
     }
 
-    public override MergeResult Merge(TKey key,Func<TKey,TRecord> create,Func<TRecord,TRecord> update)=>this.database.InImplicitTransaction(()=>this.MergeCore(key,create,update));
-    private MergeResult MergeCore(TKey key,Func<TKey,TRecord> create,Func<TRecord,TRecord> update){
-        ArgumentNullException.ThrowIfNull(create);ArgumentNullException.ThrowIfNull(update);
-        if(this.TryGetValue(key,out var current)){
-            var updated=update(current);var newKey=this.keySelector(updated);
-            if(this.KeysEqual(key,newKey)){this[key]=updated;}
-            else{if(!this.Replace(key,updated)){throw new InvalidOperationException($"Cannot replace key '{key}' with '{newKey}' during merge: destination key already exists.");}}
-            return MergeResult.Updated;
-        }else{
-            var created=create(key);
-            if(!this.Add(created)){throw new InvalidOperationException($"Cannot add created record with key '{key}' during merge.");}
-            return MergeResult.Added;
+    internal void ApplyGatewayMergeRange(TransactionCollection<TKey,TRecord> table,
+        ScopedBufferedSequence<(TKey OldKey,TKey NewKey,TRecord NewRecord)> updates,ScopedBufferedSequence<(TKey NewKey,TRecord NewRecord)> inserts){
+        var changed=this.GatewayValidateChange??this.GatewayChanged;
+        var updateIndex=this.GatewayValidateChange is null?null:this.UpdateEqualityIndexes;
+        var prepare=this.GatewayNormalize is not null||this.GatewayCheckWrite is not null;
+        table.ApplyMergeRange(updates,inserts,prepare?(old,row)=>this.PrepareGatewayWrite(old,row):null,
+            prepare?row=>this.PrepareGatewayWrite(null,row):null,
+            this.NotifyGatewayUpdates,changed is null?null:row=>changed(null,row),
+            updateIndex is null?null:(row,inserted)=>{if(inserted){updateIndex(null,row);}else{updateIndex(row,null);}});
+    }
+
+    // MergeRange の呼び出し側の保存点で、照合、反映、トリガーをまとめて取り消す。
+    internal void ApplyLegacyMergeRange(ScopedBufferedSequence<(TKey OldKey,TKey NewKey,TRecord NewRecord)> updates,
+        ScopedBufferedSequence<(TKey NewKey,TRecord NewRecord)> inserts){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        var overlay=this.database.GetTransactionOverlay(this,create:true)??throw new InvalidOperationException("The table requires a write transaction.");
+        var afterUpdate=updates.LongCount>0?this.database.ConnectLegacyAfter(global::System.Data.StatementType.Update,this.database.TableAfterUpdate<TRecord>(this.Name)):null;
+        var afterInsert=inserts.LongCount>0?this.database.ConnectLegacyAfter(global::System.Data.StatementType.Insert,this.database.TableAfterInsert<TRecord>(this.Name)):null;
+        var updateIndex=this.UpdateEqualityIndexes;
+        using var resources=this.database.ExecutionResources.CreateChild();
+        using var previous=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
+        using var updated=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
+        using var added=afterInsert is null?null:new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRecord>(resources);
+        foreach(var update in updates){
+            if(!overlay.TryGetValue(update.OldKey,out var old)){throw new InvalidOperationException("A merge source row no longer exists.");}
+            previous.Append(old);
+            updated.Append(Normalize(update.NewRecord,old));
+        }
+        previous.Seal();
+        updated.Seal();
+        foreach(var update in updates){overlay.Remove(update.OldKey,notifyGateway:false);}
+        foreach(var row in updated){Add(row,notifyGateway:false);}
+        if(updateIndex is not null){
+            foreach(var row in previous){updateIndex(row,null);}
+            foreach(var row in updated){updateIndex(null,row);}
+        }
+        foreach(var insert in inserts){
+            var row=Normalize(insert.NewRecord,null);
+            Add(row,notifyGateway:true);
+            updateIndex?.Invoke(null,row);
+            added?.Append(row);
+        }
+        updates.Dispose();
+        inserts.Dispose();
+        this.NotifyGatewayUpdates(previous,updated);
+        if(afterUpdate is not null){afterUpdate(new RowChanges<TRecord>(updated,previous));}
+        updated.Dispose();
+        previous.Dispose();
+        if(afterInsert is not null){
+            added!.Seal();
+            afterInsert(new RowChanges<TRecord>(added));
+        }
+
+        void Add(TRecord row,bool notifyGateway){
+            var key=this.keySelector(row);
+            if(!overlay.Add(key,row,notifyGateway)){
+                throw new PrimaryKeyViolationException(key,$"An item with key '{key}' already exists.");
+            }
+        }
+
+        TRecord Normalize(TRecord row,TRecord? previousRow){
+            row=this.PrepareGatewayWrite(previousRow,row);
+            this.database.CheckTableRow(this.Name,row);
+            return row;
         }
     }
+
+    private void NotifyGatewayUpdates(IReadOnlyList<TRecord> original,IReadOnlyList<TRecord> updated){
+        if(this.GatewayUpdateBatch is{} notify){notify(original,updated);}
+        else if((this.GatewayValidateChange??this.GatewayChanged) is{} changed){VisitUpdates(original,updated,(old,row)=>changed(old,row));}
+    }
+
+    private static void VisitUpdates(IEnumerable<TRecord> original,IEnumerable<TRecord> updated,Action<TRecord,TRecord> visit){
+        using var previous=original.GetEnumerator();
+        foreach(var row in updated){
+            if(!previous.MoveNext()){throw new InvalidOperationException("The update plan lost an original row.");}
+            visit(previous.Current,row);
+        }
+    }
+
+    public override long DeleteRange(IEnumerable<TKey> keys){
+        ArgumentNullException.ThrowIfNull(keys);
+        if(this.database.TryWriteImplicitly(this,collection=>collection.DeleteRange(keys),out var deleted)){return deleted;}
+        if(this.database.TryGatewayVersionedCollection(this,true,out var native)){return this.DeleteGatewayRows(native,keys);}
+        return this.DeleteLegacyRows(keys);
+    }
+
+    public override long DeleteAll(){
+        if(this.database.TryWriteImplicitly(this,collection=>collection.DeleteAll(),out var deleted)){return deleted;}
+        if(this.database.TryGatewayVersionedCollection(this,true,out var native)){return this.DeleteGatewayRows(native,null);}
+        return this.DeleteLegacyRows(global::System.Linq.Enumerable.Select(this,this.keySelector));
+    }
+
+    private long DeleteLegacyRows(IEnumerable<TKey> keys)=>
+        this.database.DeleteLegacyBatch(this.Name,keys,key=>(this.TryGetValue(key,out var row),row),this.Remove);
+
+    private long DeleteGatewayRows(TransactionCollection<TKey,TRecord> table,IEnumerable<TKey>? keys){
+        var changed=this.GatewayChanged;
+        return table.DeleteRows(keys,changed is null?null:row=>changed(row,null));
+    }
+
+    public override void Truncate(){
+        if(this.database.TryWriteImplicitly(this,collection=>{collection.Truncate();return true;},out _)){return;}
+        _=this.database.RunLegacyRowStatement(()=>{
+            this.database.PrepareNativeTruncate<TRecord>(this.Name);
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            var overlay=this.database.GetTransactionOverlay(this,create:true)??throw new InvalidOperationException("The table requires a write transaction.");
+            return this.TruncateLegacyRows(overlay);
+        });
+    }
+
+    private long TruncateLegacyRows(TableTransactionOverlay<TKey,TRecord> overlay){
+        var updateIndex=this.UpdateEqualityIndexes;
+        if(updateIndex is null){return this.database.RemoveLegacyRows(overlay.Keys,overlay.Remove);}
+        return this.database.RemoveLegacyRows(overlay.Keys,key=>{
+            if(!overlay.TryGetValue(key,out var row)||!overlay.Remove(key)){return false;}
+            updateIndex(row,null);
+            return true;
+        });
+    }
+
+    void IGatewayTruncatableTable.TruncateGatewayRows(Action prepare){
+        if(this.database.TryGatewayVersionedCollection(this,true,out var rows)){
+            var changed=this.GatewayChanged;
+            rows.TruncateRows(prepare,changed is null?null:row=>changed(row,null));
+            return;
+        }
+        _=this.database.RunLegacyRowStatement(()=>{
+            var overlay=this.database.GetTransactionOverlay(this,create:true)??throw new InvalidOperationException("Truncate requires a Gateway write transaction.");
+            var removed=this.TruncateLegacyRows(overlay);
+            prepare();
+            return removed;
+        });
+    }
+
+    public override MergeResult Merge(TKey key,Func<TKey,TRecord> create,Func<TRecord,TRecord> update)=>
+        this.database.InImplicitTransaction(()=>base.Merge(key,create,update));
 
     public override bool Contains(TRecord record){
         var key=this.keySelector(record);
@@ -209,30 +451,15 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         return this.database.ExecutionResources.Codecs.GetEqualityComparer<TRecord>().Equals(existing,record);
     }
 
-    public bool Remove(TRecord record){
-        var key=this.keySelector(record);
-        if(!this.TryGetValue(key,out var existing)){return false;}
-        if(!this.database.ExecutionResources.Codecs.GetEqualityComparer<TRecord>().Equals(existing,record)){return false;}
-        return this.Remove(key);
-    }
-
-    public bool RemoveKey(TKey key)=>this.Remove(key);
-
     protected internal override TKey KeyOf(TRecord row)=>this.keySelector(row);
     protected internal override bool AreSameKey(TKey first,TKey second)=>this.KeysEqual(first,second);
-    protected internal override bool RowsEqual(TRecord first,TRecord second)=>this.database.ExecutionResources.Codecs.GetEqualityComparer<TRecord>().Equals(first,second);
 
     /// <summary>関係代入。取引の外なら、この1回の代入を1つの暗黙の取引で確定する。取引が開いている流れでは例外。</summary>
-    public override void Assign(Table<TKey,TRecord> value){
+    internal override void Assign(Table<TKey,TRecord> value){
         ArgumentNullException.ThrowIfNull(value);ObjectDisposedException.ThrowIf(this.disposed,this);
         if(this.database.TryWriteImplicitly(this,collection=>{ApplyAssignment(collection,this,value);return true;},out _)){return;}
         ApplyAssignment(this,this,value);
     }
-    // [関係代入/FLinq] 取引の外なら、1回の呼び出しを1つの暗黙の取引で確定する。
-    public override void AssignUnion(params IEnumerable<TRecord>[] rows){if(this.database.TryWriteImplicitly(this,collection=>{collection.AssignUnion(rows);return true;},out _)){return;}base.AssignUnion(rows);}
-    public override void AssignExcept(params IEnumerable<TRecord>[] rows){if(this.database.TryWriteImplicitly(this,collection=>{collection.AssignExcept(rows);return true;},out _)){return;}base.AssignExcept(rows);}
-    public override void AssignWhere(Func<TRecord,bool> keep){if(this.database.TryWriteImplicitly(this,collection=>{collection.AssignWhere(keep);return true;},out _)){return;}base.AssignWhere(keep);}
-    public override void AssignRows(IEnumerable<TRecord> rows){if(this.database.TryWriteImplicitly(this,collection=>{collection.AssignRows(rows);return true;},out _)){return;}base.AssignRows(rows);}
 
     internal bool DirectAdd(TKey key,TRecord record)=>
         this.rows.TryAdd(key,record) switch {
@@ -250,12 +477,36 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     internal IEnumerable<KeyValuePair<TKey,TRecord>> DirectRows=>this.rows;
     internal TKey DirectKey(TRecord record)=>this.keySelector(record);
 
-    public override IEnumerator<TRecord> GetEnumerator() {
+    public override IEnumerator<TRecord> GetEnumerator()=>this.GetEnumerator(shortFirstBatch:false);
+
+    internal IEnumerator<TRecord> GetEnumerator(bool shortFirstBatch) {
         if(this.database.TryGetImplicitCollection(this,out var implicitRows)){return implicitRows.GetEnumerator();}
         if(this.database.TryGatewayVersionedCollection(this,false,out var native)){return native.Rows.GetEnumerator();}
         var overlay=this.database.GetTransactionOverlay(this,create:false);
         if(overlay is not null){return overlay.Rows.GetEnumerator();}
-        return this.database.Stream(()=>this.rows.Values.GetEnumerator());
+        return this.database.Stream(()=>shortFirstBatch
+            ?this.rows.EnumerateValuesWithShortFirstBatch()
+            :this.rows.Values.GetEnumerator());
+    }
+
+    internal void IterateForMigration<TStrategy>(ref TStrategy strategy)
+        where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord>{
+        if(this.database.TryGetImplicitCollection(this,out var implicitRows)){
+            implicitRows.Rows.Iterate(ref strategy);
+            return;
+        }
+        if(this.database.TryGatewayVersionedCollection(this,false,out var native)){
+            native.Rows.Iterate(ref strategy);
+            return;
+        }
+        using var iterator=this.GetEnumerator();
+        while(iterator.MoveNext()&&TStrategy.Invoke(ref strategy,iterator.Current)){}
+    }
+
+    internal IEnumerable<TRecord> BindMigrationRows(){
+        if(this.database.TryGetImplicitCollection(this,out var implicitRows)){return implicitRows.BindMigrationRows();}
+        if(this.database.TryBindGatewayMigrationRows<TKey,TRecord>(this.Name,out var native)){return native;}
+        return this;
     }
 
     private IEnumerable<TKey> EnumerateKeys() {

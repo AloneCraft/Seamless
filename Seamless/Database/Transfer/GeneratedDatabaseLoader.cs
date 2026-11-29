@@ -38,7 +38,9 @@ public static class GeneratedDatabaseLoader{
             cancellationToken.ThrowIfCancellationRequested();
             var table=TableObject(database,binding.ObjectName);
             var types=table.GetType().GetGenericArguments();
-            var method=typeof(GeneratedDatabaseLoader).GetMethod(nameof(LoadTable),BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types[0],types[1]);
+            var load=table.GetType().IsGenericType&&table.GetType().GetGenericTypeDefinition()==typeof(StoredTable<>)
+                ?nameof(LoadFullRowTable):nameof(LoadTable);
+            var method=typeof(GeneratedDatabaseLoader).GetMethod(load,BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types);
             try{
                 counts[binding.ObjectName]=(long)method.Invoke(null,[table,binding.ObjectName,source,snapshot,progress,cancellationToken])!;
             }catch(TargetInvocationException error)when(error.InnerException is OperationCanceledException canceled){
@@ -55,10 +57,21 @@ public static class GeneratedDatabaseLoader{
     }
 
     private static long LoadTable<TKey,TRow>(object table,string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,IProgress<GeneratedTableLoadProgress>? progress,CancellationToken cancellationToken) where TKey:struct where TRow:struct{
-        var typed=(Table<TKey,TRow>)table;long count=0;
+        var typed=(Table<TKey,TRow>)table;
+        return LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(typed,row));
+    }
+
+    private static long LoadFullRowTable<TRow>(object table,string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,IProgress<GeneratedTableLoadProgress>? progress,CancellationToken cancellationToken) where TRow:notnull{
+        var typed=(Table<TRow>)table;
+        return LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(typed,row));
+    }
+
+    private static long LoadRows<TRow>(string name,IDatabaseImportSource source,IProgress<GeneratedTableLoadProgress>? progress,
+        CancellationToken cancellationToken,Action<TRow> insert){
+        long count=0;
         foreach(var row in source.ReadTable<TRow>(new(name))){
             cancellationToken.ThrowIfCancellationRequested();
-            snapshot.Insert(typed,row);count=checked(count+1);
+            insert(row);count=checked(count+1);
             if(progress is not null&&count%10_000==0){progress.Report(new(name,count,false));}
         }
         progress?.Report(new(name,count,true));
@@ -72,7 +85,7 @@ public static class GeneratedDatabaseLoader{
             var property=current.GetType().GetProperty(segment,BindingFlags.Instance|BindingFlags.Public)??throw new MissingMemberException(current.GetType().FullName,segment);
             current=property.GetValue(current)??throw new InvalidDataException($"表 '{path}' をたどる途中の '{segment}' が null です。");
         }
-        return current;
+        return current is IRelationStorage relation?relation.BackingTable:current;
     }
 }
 
