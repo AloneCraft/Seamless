@@ -62,6 +62,8 @@ public sealed class PublishedViewSqlTests{
             Assert.Equal(namedRows,direct.Rows.Select(row=>string.Join(",",row)).Order(StringComparer.Ordinal));
         }
         Assert.Null(definitions["NativeOnly"]);
+        var dependencies=engine.Execute("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.VIEW_TABLE_USAGE WHERE VIEW_NAME='NativeOnly'",session);
+        Assert.Equal("Items",Assert.Single(dependencies.Rows)[0]);
         Assert.NotEmpty(engine.Execute("SELECT * FROM dbo.NativeOnly",session).Rows);
     }
 }

@@ -467,7 +467,7 @@ public sealed partial class SqlExecutionEngine{
             if(current.Adapter is not InProcessDatabaseAdapter adapter||adapter.Database is not RuntimeSqlDatabaseContainer){throw new SqlQueryException("Runtime SQL DDL is not enabled for this database.",40515);}
             var ddl=SqlDdlParser.Parse(sql);var implicitTransaction=!session.IsInTransaction;
             if(implicitTransaction){adapter.BeginTransaction(session);}
-            try{adapter.PrepareGatewayWrite(session);adapter.ExecuteDdl(ddl);if(implicitTransaction){adapter.CommitTransaction(session);}return QueryResult.NonQuery(0);}
+            try{adapter.PrepareGatewayWrite(session);if(ddl is SqlDropTableCommand drop){this.registry.ValidateStandaloneTableDrop(current,drop.Schema,drop.Name);}adapter.ExecuteDdl(ddl);if(implicitTransaction){adapter.CommitTransaction(session);}return QueryResult.NonQuery(0);}
             catch{if(implicitTransaction&&session.IsInTransaction){adapter.RollbackTransaction(session);}throw;}
         }
         if(statement is InsertStatement or UpdateStatement or DeleteStatement){

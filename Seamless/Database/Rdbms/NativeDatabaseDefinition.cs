@@ -17,7 +17,9 @@ public sealed record NativeTable(string Schema,string Name,string PropertyName,I
 }
 public sealed record NativeParameter(string Name,string ClrType,bool IsNullable);
 public sealed record NativeDatabaseDefinition(string Name,string SourceFingerprint,ImmutableArray<NativeTable>Tables,ImmutableArray<NativeQueryDefinition>Queries);
-public sealed record NativeAnalysisResult(NativeDatabaseDefinition Database,ImmutableArray<NativeDiagnostic>Diagnostics);
+public sealed record NativeAnalysisResult(NativeDatabaseDefinition Database,ImmutableArray<NativeDiagnostic>Diagnostics){
+    internal IReadOnlyList<NativeViewDependencies> ViewDependencies{get;init;}=[];
+}
 public sealed record NativeQueryDefinition(string Name,string Schema,ImmutableArray<NativeParameter>Parameters,NativeQuery Query,NativeSourceLocation Source);
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName="Kind")]

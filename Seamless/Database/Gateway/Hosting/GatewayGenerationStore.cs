@@ -34,8 +34,12 @@ public sealed partial class GatewayGenerationStore{
                     .Select(query=>DatabaseDefinitionSchema.SplitName(query.Name)).ToHashSet();
                 if(views.Count!=0){
                     var files=artifact.Generated.Files.Select(file=>new Compilation.NativeSourceFile(file.RelativePath,file.Content));
-                    owned=owned with{ViewSelects=Compilation.PublishedViewSql.Analyze(loaded.Database.GetType(),files,views,cancellationToken)
-                        .Select(view=>new GatewayViewSelect(view.Schema,view.Name,view.Sql)).ToArray()};
+                    var analysis=Compilation.PublishedViewSql.Analyze(loaded.Database.GetType(),files,cancellationToken);
+                    owned=owned with{
+                        ViewSelects=Compilation.PublishedViewSql.ReadSelects(analysis,views)
+                            .Select(view=>new GatewayViewSelect(view.Schema,view.Name,view.Sql)).ToArray(),
+                        ViewDependencies=analysis.ViewDependencies.Where(view=>views.Contains((view.Schema,view.Name))).ToArray()
+                    };
                 }
                 owned.Validate();
             }

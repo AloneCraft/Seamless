@@ -3,10 +3,10 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.Compilation;
 
 internal static class PublishedViewSql{
-    internal static IEnumerable<(string Schema,string Name,string Sql)> Analyze(Type database,IEnumerable<NativeSourceFile> files,
-        IReadOnlySet<(string Schema,string Name)> views,CancellationToken cancellationToken){
-        var snapshot=NativeCompilationSnapshot.Create(database.Assembly.ManifestModule.ModuleVersionId.ToString(),files);
-        var analysis=new NativeDatabaseCompiler().Analyze(snapshot,database.FullName!,cancellationToken);
+    internal static NativeAnalysisResult Analyze(Type database,IEnumerable<NativeSourceFile> files,CancellationToken cancellationToken)=>
+        new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create(database.Assembly.ManifestModule.ModuleVersionId.ToString(),files),database.FullName!,cancellationToken);
+
+    internal static IEnumerable<(string Schema,string Name,string Sql)> ReadSelects(NativeAnalysisResult analysis,IReadOnlySet<(string Schema,string Name)> views){
         foreach(var definition in analysis.Database.Queries){
             if(!views.Contains((definition.Schema,definition.Name))||ReadGatewayQueryColumns(definition.Query) is null){continue;}
             string sql;

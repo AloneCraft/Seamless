@@ -365,6 +365,35 @@ public sealed class RuntimeSqlCatalogTests{
         Assert.Equal(121,Assert.Single(final.Rows)[0]);
     }
 
+    [Fact]
+    public void StandaloneDropRejectsRegisteredSqlDependenciesAndIgnoresCteNames(){
+        using var database=new RuntimeSqlCatalogFixture(DatabaseContainerOptions.InMemory with{
+            IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
+        });
+        var catalog=database.RuntimeSql;
+        using(var change=catalog.BeginTransaction()){
+            catalog.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true)]);
+            catalog.CreateTable("dbo","Shadow",[new("Id","int",false,IsPrimaryKey:true)]);
+            change.Commit();
+        }
+        var adapter=new InProcessDatabaseAdapter(database);
+        var registry=new DatabaseRegistry();
+        var columns=new[]{new SqlColumn("Id",new SqlType("int",typeof(int)),false,null,0)};
+        registry.Register("fixture",adapter,views:[
+            new("dbo","Dependents","CREATE VIEW dbo.Dependents AS SELECT Id FROM Scores",columns),
+            new("dbo","CteOnly","CREATE VIEW dbo.CteOnly AS WITH Shadow AS (SELECT 7 AS Id) SELECT Id FROM Shadow",columns)
+        ],routines:[new("dbo","Reader","CREATE PROCEDURE dbo.Reader AS SELECT Id FROM fixture.dbo.Scores")]);
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(364,"fixture");
+        var denied=Assert.Throws<SqlQueryException>(()=>engine.Execute("DROP TABLE dbo.Scores",session));
+        Assert.Equal(3729,denied.Number);
+        Assert.Contains("fixture.dbo.Dependents",denied.Message);
+        Assert.Contains("fixture.dbo.Reader",denied.Message);
+        Assert.NotNull(catalog.FindTable("dbo","Scores"));
+        _=engine.Execute("DROP TABLE dbo.Shadow",session);
+        Assert.Null(catalog.FindTable("dbo","Shadow"));
+    }
+
     private static DatabaseContainerOptions Options(){var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||!(root.StartsWith("D:\\",StringComparison.OrdinalIgnoreCase)||root.StartsWith("F:\\",StringComparison.OrdinalIgnoreCase))){throw new InvalidOperationException("An absolute D: or F: test root is required.");}var path=Path.Combine(root,"runtime-sql-api-"+Guid.NewGuid().ToString("N"));return DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"scratch")};}
     private static RuntimeSqlColumn[] Columns()=>[new("id","int",false,IsPrimaryKey:true),new("title","nvarchar",true,Length:8,Collation:"Japanese_CI_AS"),new("price","decimal",false,Precision:5,Scale:2)];
     [Fact,Trait("Category","Integration")]

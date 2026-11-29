@@ -1,3 +1,5 @@
+using Microsoft.SqlServer.TransactSql.ScriptDom;
+using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 
 namespace Seamless.Database.Gateway.Hosting;
@@ -21,6 +23,49 @@ public sealed partial class DatabaseRegistry{
             var version=checked(++this.nextSchemaVersion);this.schemaVersions[registration.Name]=(stamp,version);return version;
         }
     }
+    internal void ValidateStandaloneTableDrop(DatabaseRegistration target,string schema,string table){
+        if(SystemCatalogEmulator.IsMetadataSchema(schema)
+            ||target.Adapter is not InProcessDatabaseAdapter{Database:RuntimeSqlDatabaseContainer runtime}
+            ||runtime.RuntimeSql.FindTable(schema,table) is null){return;}
+        var dependents=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownTables=target.Adapter.GetTables();
+        foreach(var owner in this.databases.Values){
+            foreach(var view in owner.Views){
+                if(view.NativeReferences?.Any(reference=>Same(owner.Name,target.Name)&&Same(reference.Schema,schema)&&Same(reference.Name,table))==true
+                    ||view.Definition is{} sql&&ReadReferences(sql,GatewayDdlCompiler.ViewRelationNames).Any(reference=>Matches(owner,reference))){
+                    dependents.Add(owner.Name+"."+Qualified(view.Schema,view.Name));
+                }
+            }
+            foreach(var routine in owner.Routines){
+                if(routine.Definition is{} sql&&ReadReferences(sql,GatewayDdlCompiler.RoutineRelationNames).Any(reference=>Matches(owner,reference))){
+                    dependents.Add(owner.Name+"."+Qualified(routine.Schema,routine.Name));
+                }
+            }
+        }
+        if(dependents.Count!=0){
+            throw new SqlQueryException("Cannot drop "+Qualified(schema,table)+". Dependent objects: "+string.Join(", ",dependents)+".",3729);
+        }
+
+        bool Matches(DatabaseRegistration owner,SchemaObjectName reference){
+            if(reference.ServerIdentifier is not null||!Same(reference.BaseIdentifier.Value,table)){return false;}
+            var database=reference.DatabaseIdentifier?.Value??owner.Name;
+            if(owner.SqlOrigin is{} origin&&Same(origin.Database,database)){database=owner.Name;}
+            if(!Same(database,target.Name)){return false;}
+            if(reference.SchemaIdentifier is{} written){return Same(written.Value,schema);}
+            var resolved=this.SchemaResolution.LookupSchemas().FirstOrDefault(candidate=>
+                knownTables.Any(item=>Same(item.SchemaName,candidate)&&Same(item.TableName,table))
+                ||target.Views.Any(view=>Same(view.Schema,candidate)&&Same(view.Name,table)));
+            return resolved is not null&&Same(resolved,schema);
+        }
+
+        static IEnumerable<SchemaObjectName> ReadReferences(string sql,Func<TSqlFragment,IEnumerable<SchemaObjectName>> read){
+            var script=new TSql170Parser(true).Parse(new StringReader(sql),out var errors);
+            return errors.Count==0?read(script):[];
+        }
+        static bool Same(string left,string right)=>left.Equals(right,StringComparison.OrdinalIgnoreCase);
+        static string Qualified(string owner,string name)=>owner.Length==0?name:owner+"."+name;
+    }
+
     private void RejectForeignDatabaseTransaction(string database){
         this.databases.TryGetValue(database,out var target);
         foreach(var registration in this.databases.Values){if(registration.Adapter is InProcessDatabaseAdapter{Database:RuntimeSqlDatabaseContainer runtime}&&runtime.Options.GatewayProfile is null&&runtime.RuntimeSql.HasActiveTransaction&&!string.Equals(registration.Name,database,StringComparison.OrdinalIgnoreCase)&&!(target?.Adapter is InProcessDatabaseAdapter destination&&ReferenceEquals(destination.Database,runtime))){throw new SqlQueryException("A SQL write transaction cannot reference another database.",40515);}}

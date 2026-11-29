@@ -56,7 +56,72 @@ public sealed class NativeDatabaseCompiler{
         // ビュー・関数は、生成される入口の共通インターフェース(IReader、スキーマは I<スキーマ>Reader)への拡張メンバーとして書く。
         var readers=new Dictionary<INamedTypeSymbol,INamedTypeSymbol>(SymbolEqualityComparer.Default);
         foreach(var type in types){if(root.GetTypeMembers(ReaderInterface(prefixes[type])).FirstOrDefault(static item=>item.TypeKind==TypeKind.Interface) is{} reader){readers[reader]=type;binding.ReaderPrefixes[reader]=prefixes[type];}}
-        foreach(var extension in ExtensionBlocks(compilation,sourcePaths,cancellationToken)){
+        var extensions=ExtensionBlocks(compilation,sourcePaths,cancellationToken).ToArray();
+        var viewSymbols=new Dictionary<ISymbol,(string Schema,string Name)>(SymbolEqualityComparer.Default);
+        foreach(var extension in extensions){
+            if(extension.ExtensionParameter?.Type is not INamedTypeSymbol receiver||!readers.TryGetValue(receiver,out var owner)){continue;}
+            foreach(var property in extension.GetMembers().OfType<IPropertySymbol>()){
+                if(property.IsStatic||property.DeclaredAccessibility!=Accessibility.Public
+                    ||property.Type is not INamedTypeSymbol{TypeArguments.Length:1} result||result.Name!="ISet"||result.ContainingNamespace.ToDisplayString()!="Seamless.Collections"){
+                    continue;
+                }
+                viewSymbols[property.OriginalDefinition]=(Schema(owner),property.Name);
+            }
+        }
+        NativeViewDependencies ReadViewDependencies(ISymbol view,(string Schema,string Name) identity){
+            var pending=new Stack<ISymbol>();
+            pending.Push(view);
+            var visited=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            var targets=new HashSet<NativeViewReference>();
+            var columns=new HashSet<NativeViewColumnReference>();
+            while(pending.TryPop(out var member)){
+                if(!visited.Add(member)){continue;}
+                foreach(var declaration in member.DeclaringSyntaxReferences.Where(reference=>sourcePaths.Contains(reference.SyntaxTree.FilePath))){
+                    var model=compilation.GetSemanticModel(declaration.SyntaxTree);
+                    foreach(var name in declaration.GetSyntax(cancellationToken).DescendantNodes().OfType<SimpleNameSyntax>()){
+                        var resolved=model.GetSymbolInfo(name,cancellationToken).Symbol;
+                        if(resolved is IPropertySymbol or IFieldSymbol){ReadColumn(name,resolved,model);}
+                        if(resolved is IPropertySymbol property){
+                            if(SourceRelation(property) is{} target){targets.Add(target);continue;}
+                            pending.Push(property.OriginalDefinition);
+                        }else if(resolved is IMethodSymbol method){
+                            pending.Push((method.ReducedFrom??method).OriginalDefinition);
+                        }
+                    }
+                }
+            }
+            return new(identity.Schema,identity.Name,targets.OrderBy(target=>target.Schema,StringComparer.Ordinal).ThenBy(target=>target.Name,StringComparer.Ordinal).ToArray()){
+                Columns=columns.Count==0?null:columns.OrderBy(target=>target.Schema,StringComparer.Ordinal)
+                    .ThenBy(target=>target.Name,StringComparer.Ordinal).ThenBy(target=>target.Column,StringComparer.Ordinal).ToArray()
+            };
+
+            void ReadColumn(SimpleNameSyntax name,ISymbol symbol,SemanticModel model){
+                if(symbol.IsStatic||symbol.DeclaredAccessibility!=Accessibility.Public
+                    ||name.Parent is not MemberAccessExpressionSyntax{Expression:IdentifierNameSyntax row}
+                    ||model.GetSymbolInfo(row,cancellationToken).Symbol is not IParameterSymbol{ContainingSymbol:IMethodSymbol{MethodKind:MethodKind.AnonymousFunction}} parameter
+                    ||!SymbolEqualityComparer.Default.Equals(parameter.Type,symbol.ContainingType)
+                    ||name.FirstAncestorOrSelf<LambdaExpressionSyntax>()?.Parent is not ArgumentSyntax{Parent.Parent:InvocationExpressionSyntax call}){
+                    return;
+                }
+                var candidates=call.DescendantNodes().OfType<SimpleNameSyntax>()
+                    .Where(candidate=>!candidate.Ancestors().TakeWhile(parent=>parent!=call).Any(parent=>parent is LambdaExpressionSyntax))
+                    .Select(candidate=>model.GetSymbolInfo(candidate,cancellationToken).Symbol as IPropertySymbol)
+                    .OfType<IPropertySymbol>()
+                    .Where(property=>property.Type is INamedTypeSymbol{TypeArguments.Length:>0} source
+                        &&SymbolEqualityComparer.Default.Equals(source.TypeArguments[^1],parameter.Type))
+                    .Select(SourceRelation).OfType<NativeViewReference>().Distinct().Take(2).ToArray();
+                if(candidates.Length!=1){return;}
+                var relation=candidates[0];
+                if(binding.TryReadColumnName(symbol,out var column)){columns.Add(new(relation.Schema,relation.Name,column));}
+            }
+
+            NativeViewReference? SourceRelation(IPropertySymbol property){
+                if(viewSymbols.TryGetValue(property.OriginalDefinition,out var viewTarget)){return new(viewTarget.Schema,viewTarget.Name);}
+                return property.ContainingType is{} reader&&binding.ReaderPrefixes.TryGetValue(reader,out var prefix)
+                    &&binding.TablePaths.TryGetValue(prefix+property.Name,out var table)?new(table.Schema,table.Name):null;
+            }
+        }
+        foreach(var extension in extensions){
             if(extension.ExtensionParameter?.Type is not INamedTypeSymbol receiver||!readers.TryGetValue(receiver,out var owner)){continue;}
             foreach(var member in extension.GetMembers().Where(m=>!m.IsStatic&&m.DeclaredAccessibility==Accessibility.Public)){
                 var syntax=member.DeclaringSyntaxReferences.Where(r=>sourcePaths.Contains(r.SyntaxTree.FilePath)).Select(r=>r.GetSyntax(cancellationToken)).FirstOrDefault();
@@ -72,7 +137,9 @@ public sealed class NativeDatabaseCompiler{
                 }catch(Unsupported error){binding.Report(member.Name,error);}
             }
         }
-        return new(new(root.Name,snapshot.Fingerprint,binding.Tables.ToImmutableArray(),queries.ToImmutable()),diagnostics.ToImmutable());
+        return new(new(root.Name,snapshot.Fingerprint,binding.Tables.ToImmutableArray(),queries.ToImmutable()),diagnostics.ToImmutable()){
+            ViewDependencies=viewSymbols.Select(view=>ReadViewDependencies(view.Key,view.Value)).ToArray()
+        };
     }
 
     /// <summary>ネイティブ実行用アセンブリを生成する。読み込み・実行・比較は呼出し側の責務。</summary>
@@ -124,6 +191,8 @@ public sealed class NativeDatabaseCompiler{
     private sealed class Binding(CSharpCompilation compilation,ImmutableArray<NativeDiagnostic>.Builder diagnostics,CancellationToken cancellationToken){
         private readonly Dictionary<IPropertySymbol,NativeTable>tables=new(SymbolEqualityComparer.Default);
         private readonly Dictionary<string,NativeTable>tablesByPath=new(StringComparer.Ordinal);
+        internal IReadOnlyDictionary<string,NativeTable> TablePaths=>this.tablesByPath;
+        internal bool TryReadColumnName(ISymbol member,out string column)=>this.columns.TryGetValue(member,out column!);
         // 生成される入口のインターフェース(IReader・I<スキーマ>Reader)と、目録での名前の前置き。ビュー・関数の本体の q.X を表へ結び付ける。
         public Dictionary<INamedTypeSymbol,string> ReaderPrefixes{get;}=new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol,string>columns=new(SymbolEqualityComparer.Default);
