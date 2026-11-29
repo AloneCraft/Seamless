@@ -5,16 +5,9 @@
       "src": [
         {
           "files": [
-            "Seamless/Seamless.csproj",
-            "Seamless.Execution/Seamless.Execution.csproj",
-            "Seamless.Collections/Seamless.Collections.csproj",
-            "Seamless.Collections.Persisted/Seamless.Collections.Persisted.csproj",
-            "Seamless.Collections.Tsavorite/Seamless.Collections.Tsavorite.csproj",
-            "Seamless.Linq/Seamless.Linq.csproj",
-            "Seamless.Database/Seamless.Database.csproj",
-            "Seamless.Database.Rdbms/Seamless.Database.Rdbms.csproj",
-            "Seamless.Database.SqlServer/Seamless.Database.SqlServer.csproj",
-            "Seamless.Database.Tool/Seamless.Database.Tool.csproj"
+            "Seamless/Runtime.csproj",
+            "Seamless/Database/Database.csproj",
+            "Seamless/Database/Client/Client.csproj"
           ],
           "src": ".."
         }
@@ -50,12 +43,18 @@
         "files": [
           "images/**"
         ]
+      },
+      {
+        "src": "node_modules/@alonecraft/page-design/tokens",
+        "files": ["tokens.css"],
+        "dest": "public/page-design"
       }
     ],
     "output": "_site",
     "template": [
       "default",
-      "modern"
+      "modern",
+      "templates/page-design"
     ],
     "globalMetadata": {
       "_appName": "Seamless",

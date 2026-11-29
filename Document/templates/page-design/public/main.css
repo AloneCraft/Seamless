@@ -1,0 +1,70 @@
+@import url("page-design/tokens.css");
+
+/* Seamless 側の仮の対応。用途と未対応の色は検証報告を参照。 */
+:root,
+[data-bs-theme="light"] {
+  --bs-body-bg: var(--ac-docs-light-black);
+  --bs-body-color: var(--ac-docs-light-gray-1);
+  --bs-emphasis-color: var(--ac-docs-light-white);
+  --bs-secondary-color: var(--ac-docs-light-gray-3);
+  --bs-border-color: var(--ac-docs-light-gray-5);
+  --bs-link-color: var(--ac-docs-light-accent);
+  --bs-link-hover-color: var(--ac-docs-light-accent-high);
+  --bs-code-color: var(--ac-docs-light-accent-high);
+  --seamless-docs-nav-bg: var(--ac-docs-light-gray-7);
+  --seamless-docs-code-bg: var(--ac-docs-light-gray-6);
+}
+
+[data-bs-theme="dark"] {
+  --bs-body-bg: var(--ac-docs-dark-black);
+  --bs-body-color: var(--ac-docs-dark-gray-1);
+  --bs-emphasis-color: var(--ac-docs-dark-white);
+  --bs-secondary-color: var(--ac-docs-dark-gray-3);
+  --bs-border-color: var(--ac-docs-dark-gray-5);
+  --bs-link-color: var(--ac-docs-dark-accent);
+  --bs-link-hover-color: var(--ac-docs-dark-accent-high);
+  --bs-code-color: var(--ac-docs-dark-accent-high);
+  --seamless-docs-nav-bg: var(--ac-docs-dark-gray-7);
+  --seamless-docs-code-bg: var(--ac-docs-dark-gray-6);
+}
+
+:root {
+  --bs-body-font-family: var(--ac-font-sans);
+  --bs-font-monospace: var(--ac-font-mono);
+}
+
+a {
+  color: var(--bs-link-color);
+}
+
+a:hover {
+  color: var(--bs-link-hover-color);
+}
+
+header.bg-body {
+  --bs-body-bg: var(--seamless-docs-nav-bg);
+  background-color: var(--bs-body-bg) !important;
+}
+
+.navbar {
+  --bs-navbar-color: var(--bs-body-color);
+  --bs-navbar-hover-color: var(--bs-link-hover-color);
+  --bs-navbar-active-color: var(--bs-emphasis-color);
+  --bs-navbar-brand-color: var(--bs-emphasis-color);
+  --bs-navbar-brand-hover-color: var(--bs-link-hover-color);
+}
+
+[data-bs-theme] .hljs {
+  background-color: var(--seamless-docs-code-bg);
+  color: var(--bs-body-color);
+}
+
+/* 長い API 名は本文幅内で折り返し、コードの宣言はコード欄で送る。 */
+article .inheritedMembers a.xref {
+  overflow-wrap: anywhere;
+}
+
+article pre > code.hljs {
+  overflow-x: auto;
+  text-wrap: nowrap;
+}

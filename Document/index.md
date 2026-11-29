@@ -4,6 +4,13 @@
 
 「**メモリに載り切らない膨大なデータであっても、.NET 標準のコレクション・LINQ・C# クラスの書き味のまま、極限の性能でストレージへ分散して扱える**」ことを目指して設計されています。
 
+## 目的から選ぶ
+
+- まず動かしたい → [5分で始める Seamless](guides/はじめに.md)
+- 型やメソッドを調べたい → [API リファレンス](api/index.md)
+- データベースの使い方を知りたい → [型付き DB アクセス入門](guides/型付きDBアクセス入門.md)
+- 内部の仕組みを知りたい → [全体アーキテクチャ](architecture/全体アーキテクチャ.md)
+
 ---
 
 <div class="my-4 d-flex justify-content-center">
@@ -232,7 +239,7 @@ var total = list.Where(x => x % 2 == 0).Select(x => x * 2).Sum();
         <ul class="list-unstyled mb-0 small">
           <li class="py-1">👉 <a href="vision/マルチプラットフォーム展開.md">マルチプラットフォーム展開</a></li>
           <li class="py-1">👉 <a href="vision/将来的な可能性と展望.md">将来的な可能性と次世代データストア像</a></li>
-          <li class="py-1">👉 <a href="api/index.md">📚 API リファレンス (全10パッケージ完全網羅)</a></li>
+          <li class="py-1">👉 <a href="api/index.md">📚 API リファレンス</a></li>
         </ul>
       </div>
     </div>
