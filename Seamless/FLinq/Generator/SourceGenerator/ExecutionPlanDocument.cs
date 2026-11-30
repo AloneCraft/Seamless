@@ -34,6 +34,8 @@ internal static class ExecutionPlanWriter{
     internal static void Append(StringBuilder builder,FLinqIncrementalGenerator.Linq傍受対象型 target,GenerationState state,string body,List<ExecutionPlanDraft> drafts,out ExecutionProfileBinding? profile){
         profile=null;
         var nodes=new List<ExecutionPlanNode>();
+        var sourceLinks=new List<(string Id,PlanSourceLocation Location)>();
+        var profileStages=new Dictionary<string,(string Id,string Label)>(StringComparer.Ordinal);
         var executionNotes=new List<string>();
         var planMethod=target.StandaloneView??target.Method;
         var source=planMethod.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
@@ -53,31 +55,70 @@ internal static class ExecutionPlanWriter{
             }
         }
         var seen=new Dictionary<Fragment,string>();
+        string VisitEnumeratedSource(EnumeratedSourcePlan source){
+            var inputs=source.Inputs.Select(input=>VisitEnumeratedSource(input.Source)).ToArray();
+            var id="enumerated"+nodes.Count;
+            var properties=new Dictionary<string,string>{{"Expression",source.Expression},{"OutputType",source.OutputType??""}};
+            for(var index=0;index<source.Inputs.Length;index++){
+                properties["InputRole."+index]=source.Inputs[index].Role;
+            }
+            foreach(var argument in source.Arguments){properties["Argument."+argument.Key]=argument.Value;}
+            if(source.Method is not null){properties["Implementation"]=source.Method;}
+            if(source.Syntax.HasAnnotations(SetCallLowering.AddedDistinctAnnotation)){properties["RewriteReason"]="PreserveSetUniqueness";}
+            var locations=PlanSourceLocation.Read(source.Syntax).ToList();
+            if(locations.Count==0&&source.Syntax.SyntaxTree==planMethod.DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree){
+                locations.Add(new(source.Syntax.SyntaxTree.FilePath,source.Syntax.SpanStart,source.Syntax.Span.Length));
+            }
+            foreach(var location in locations.Distinct()){sourceLinks.Add((id,location));}
+            var first=locations.FirstOrDefault();
+            nodes.Add(new(id,source.Method is null?"EnumeratedInput":"LibraryOperator",source.Label,inputs,null,first.Path,first.Start,first.Length,properties));
+            return id;
+        }
         string Visit(Fragment fragment,ExecutionPlanOrigin? origin){
             if(seen.TryGetValue(fragment,out var existing)){return existing;}
             var id="fragment"+seen.Count;seen.Add(fragment,id);var inputs=new List<string>();var properties=new Dictionary<string,string>();
+            if(fragment is SourceRootBase{EnumeratedPlan:{} enumerated}){
+                inputs.Add(VisitEnumeratedSource(enumerated));
+                properties["InputRole.0"]="source";
+                properties["GeneratedSourceMarker"]=EnumeratedSourcePlan.Marker(fragment.FragmentIndex);
+            }
             for(var type=fragment.GetType();type is not null&&typeof(Fragment).IsAssignableFrom(type);type=type.BaseType){
                 foreach(var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)){
                     var value=field.GetValue(fragment);var key=field.Name;if(key.StartsWith("<",StringComparison.Ordinal)&&key.IndexOf('>')>1){key=key.Substring(1,key.IndexOf('>')-1);}
                     if(value is FuncFragment {ExecutionNote:not null} function){executionNotes.Add(function.ExecutionNote);}
                     if(value is bool||value is Enum||value is string){properties["GeneratorState."+key]=value.ToString()??"";}
                     if(value is JoinConsumptionPlan||value is GroupByConsumptionPlan){properties["SelectedPlan."+key]=value.ToString()??"";}
-                    if(typeof(Fragment).IsAssignableFrom(field.FieldType)&&value is Fragment child){inputs.Add(Visit(child,origin));}
-                    else if(field.GetValue(fragment) is IEnumerable<PipelineStage> stages){
-                        foreach(var stage in stages){
-                            var stageInputs=new List<string>();
-                            if(inputs.Count>0){stageInputs.Add(inputs[inputs.Count-1]);}
-                            if(stage.SecondSource is not null){stageInputs.Add(Visit(stage.SecondSource,origin));}
-                            var stageId="stage"+nodes.Count;
-                            foreach(var callback in new[]{stage.Func,stage.SecondFunc,stage.ThirdFunc}){
-                                if(callback?.ExecutionNote is not null){executionNotes.Add(callback.ExecutionNote);}
-                            }
-                            var stageSource=stage.Func?.PlanSource;
-                            nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,stageSource?.Path??origin?.Path,stageSource?.Start??origin?.Start??0,stageSource?.Length??origin?.Length??0,new(){{"InputType",stage.InputType},{"OutputType",stage.OutputType},{"Implementation","Selected pipeline stage"},{"InnerIsArray",stage.InnerIsArray.ToString()},{"InnerIsList",stage.InnerIsList.ToString()},{"UsesIndex",stage.UsesIndex.ToString()},{"Descending",stage.Descending.ToString()},{"AggregatePlan",stage.AggregatePlan?.ToString()??"Unknown / not fused"}}));
-                            inputs.Add(stageId);
-                        }
+                    if(fragment is not PipelineEnumerable&&typeof(Fragment).IsAssignableFrom(field.FieldType)&&value is Fragment child){
+                        var input=Visit(child,origin);
+                        if(!inputs.Contains(input)){properties["InputRole."+inputs.Count]=key;inputs.Add(input);}
                     }
                 }
+            }
+            if(fragment is PipelineEnumerable pipeline){
+                var preceding=Visit(pipeline.Source,origin);
+                var ordinal=0;
+                foreach(var stage in pipeline.Stages){
+                    var stageInputs=new List<string>{preceding};
+                    if(stage.SecondSource is not null){stageInputs.Add(Visit(stage.SecondSource,origin));}
+                    var stageId="stage"+nodes.Count;
+                    foreach(var callback in new[]{stage.Func,stage.SecondFunc,stage.ThirdFunc}){
+                        if(callback?.ExecutionNote is not null){executionNotes.Add(callback.ExecutionNote);}
+                    }
+                    var stageSource=stage.Func?.PlanSource;
+                    var stageProperties=new Dictionary<string,string>{{"InputType",stage.InputType},{"OutputType",stage.OutputType},{"Implementation","Selected pipeline stage"},{"InnerIsArray",stage.InnerIsArray.ToString()},{"InnerIsList",stage.InnerIsList.ToString()},{"UsesIndex",stage.UsesIndex.ToString()},{"Descending",stage.Descending.ToString()},{"AggregatePlan",stage.AggregatePlan?.ToString()??"Unknown / not fused"},{"InputRole.0","source"}};
+                    if(stageInputs.Count>1){stageProperties["InputRole.1"]="second";}
+                    if(stage.Kind==PipelineStageKind.Where&&stageSource is {} predicate){
+                        stageProperties["GeneratedPredicateMarker"]=ConditionMarker(predicate.Path,predicate.Start,predicate.Length);
+                    }
+                    if(stage.Func?.FusedPlanSources is {Length:>1} sources){
+                        stageProperties["GeneratedFusedMarker"]=PlanSourceLocation.FusedMarker(sources);
+                        foreach(var location in sources){sourceLinks.Add((stageId,location));}
+                    }
+                    nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,stageSource?.Path??origin?.Path,stageSource?.Start??origin?.Start??0,stageSource?.Length??origin?.Length??0,stageProperties));
+                    profileStages.Add(QueryProbeMarkers.Stage(fragment.FragmentIndex,ordinal++),(stageId,stage.Kind.ToString()));
+                    preceding=stageId;
+                }
+                inputs.Add(preceding);
             }
             var label=fragment.GetType().Name;var arity=label.IndexOf('`');if(arity>=0){label=label.Substring(0,arity);}
             properties["Implementation"]=fragment.GetType().FullName??label;properties["AlgorithmDetails"]="Only explicitly recorded decisions are known";properties["SourceMapping"]=origin?.Level??"Unknown";properties["LoweredExpression"]=origin?.Expression??"";
@@ -97,7 +138,7 @@ internal static class ExecutionPlanWriter{
         foreach(var condition in bodyTree.GetRoot().DescendantNodes().OfType<IfStatementSyntax>()){
             nodes.Add(new("branch"+nodes.Count,"RuntimeCondition",condition.Condition.ToString(),[],"method",null,0,0,new(){{"Role","Generated runtime branch; selected branch is not measured"}}));
         }
-        var semantics=new SemanticCapture(nodes);
+        var semantics=new SemanticCapture(nodes,sourceLinks);
         if(source is not null){semantics.ReadExpressions(source,target.SemanticModel.Compilation.GetSemanticModel(source.SyntaxTree));}
         var caller=target.SemanticModel.GetEnclosingSymbol(target.Invocation.SpanStart);
         while(caller is IMethodSymbol{MethodKind:MethodKind.AnonymousFunction}){caller=caller.ContainingSymbol;}
@@ -108,7 +149,7 @@ internal static class ExecutionPlanWriter{
         var json=semantics.Serialize(document,out var captured);
         if(json is null){builder.AppendLine("    // Execution plan omitted: essential metadata exceeds the 2 MiB budget.");return;}
         drafts.Add(new(json,captured!));
-        if(state.GeneratedFragments.Count==1&&seen.TryGetValue(state.GeneratedFragments[0],out var rootId)&&captured!.Nodes.Any(node=>node.Id==rootId)){profile=new(captured,rootId);}
+        if(state.GeneratedFragments.Count==1&&seen.TryGetValue(state.GeneratedFragments[0],out var rootId)&&captured!.Nodes.Any(node=>node.Id==rootId)){profile=new(captured,rootId,profileStages);}
         var literal=Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true);
         builder.AppendLine("    [global::Seamless.FLinq.ExecutionPlanAttribute(2,"+literal+")]");
     }
@@ -128,24 +169,31 @@ internal static class ExecutionPlanWriter{
         private readonly Dictionary<(int Start,int Length),string> expressions=new();
         private int omitted;
 
-        internal SemanticCapture(List<ExecutionPlanNode> original){
+        internal SemanticCapture(List<ExecutionPlanNode> original,List<(string Id,PlanSourceLocation Location)> sourceLinks){
             this.omitted=Math.Max(0,original.Count-NodeLimit);
             if(this.omitted>0){this.diagnostics.Add("Metadata.NodeLimit=2048");}
             foreach(var node in original.Take(NodeLimit)){
                 var layer="Unknown";var edgeKind="Unknown";
                 switch(node.Kind){
                     case "SourceOperator":case "SourceInput":layer="Original";edgeKind="OriginalDataFlow";break;
-                    case "Fragment":case "PipelineStage":layer="Selected";edgeKind="SelectedReference";break;
+                    case "Fragment":case "PipelineStage":case "LibraryOperator":case "EnumeratedInput":layer="Selected";edgeKind="SelectedReference";break;
                     case "LoweringDecision":layer="Optimization";break;
                     case "RuntimeCondition":layer="GeneratedControl";break;
                 }
                 node.Properties.TryGetValue("OutputType",out var outputType);
                 this.nodes.Add(this.LimitNode(node with{Layer=layer,OutputType=outputType}));
-                foreach(var input in node.Inputs){this.Edge(input,node.Id,edgeKind);}
+                for(var index=0;index<node.Inputs.Length;index++){
+                    this.Edge(node.Inputs[index],node.Id,edgeKind,node.Properties.TryGetValue("InputRole."+index,out var role)?role:null);
+                }
             }
-            var sourceNodes=this.nodes.Where(node=>node.Kind=="SourceOperator").ToDictionary(node=>(node.SourcePath,node.Start,node.Length),node=>node.Id);
+            var sourceNodes=this.nodes.Where(node=>node.Kind=="SourceOperator"||node.Kind=="SourceInput").ToLookup(node=>(node.SourcePath,node.Start,node.Length));
             foreach(var node in this.nodes.Where(node=>node.Layer=="Selected")){
-                if(sourceNodes.TryGetValue((node.SourcePath,node.Start,node.Length),out var source)){this.Edge(source,node.Id,"SourceMapping","Lowered from");}
+                foreach(var source in sourceNodes[(node.SourcePath,node.Start,node.Length)]){this.Edge(source.Id,node.Id,"SourceMapping","Lowered from");}
+            }
+            foreach(var link in sourceLinks){
+                foreach(var source in sourceNodes[(link.Location.Path,link.Location.Start,link.Location.Length)]){
+                    this.Edge(source.Id,link.Id,"SourceMapping","Lowered from");
+                }
             }
         }
 
@@ -316,5 +364,5 @@ internal static class ExecutionPlanWriter{
         }
     }
 
-    private static string Hash(string value){using var hash=SHA256.Create();return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-","");}
+    internal static string Hash(string value){using var hash=SHA256.Create();return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(value))).Replace("-","");}
 }

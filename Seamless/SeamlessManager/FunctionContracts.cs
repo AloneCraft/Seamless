@@ -22,11 +22,17 @@ public sealed record FunctionExecutionRequest(FunctionTarget Target,JsonElement[
     public QueryTraceOptions? TraceOptions{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ResourceHeatOptions? ResourceHeatOptions{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryOptimizationStage[]? OptimizationStages{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CaptureStageReplay{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeOptimizationCode{get;init;}
     public FunctionExecutionRequest Freeze(){
         if(this.Target is null){throw new ManagementException("InvalidRequest","関数の対象がありません。");}this.Target.Validate();
         if(this.Arguments is null||this.Limit is <1 or >1000||!Enum.IsDefined(this.MeasurementMode)){throw new ManagementException("InvalidRequest","関数の引数または1〜1000行の表示上限を確認してください。");}
         this.TraceOptions?.Validate();
         this.ResourceHeatOptions?.Validate();
-        return this with{Arguments=this.Arguments.Select(value=>value.Clone()).ToArray()};
+        return this with{Arguments=this.Arguments.Select(value=>value.Clone()).ToArray(),OptimizationStages=this.OptimizationStages?.ToArray()};
     }
 }

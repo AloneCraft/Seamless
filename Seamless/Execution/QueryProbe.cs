@@ -23,6 +23,9 @@ public interface IQueryProbe{
 
     /// <summary>Whereの述語が一件の判定を終えた。</summary>
     void Where(int index,bool passed){}
+    void WhereInput(int index){}
+    void Flow(string nodeId,bool output,string? upstream){}
+    void TerminalInput(string upstream)=>this.Input();
 }
 
 /// <summary>計測しないときの口。何もしない。</summary>
@@ -32,6 +35,12 @@ public struct NoProbe:IQueryProbe{
     public void Input(){}
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Where(int index,bool passed){}
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WhereInput(int index){}
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Flow(string nodeId,bool output,string? upstream){}
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void TerminalInput(string upstream){}
 }
 
 /// <summary>今の区間の計測(<see cref="QueryProfileRegionScope"/>)へ記録する口。</summary>
@@ -42,4 +51,10 @@ public struct RegionProbe(QueryProfileRegionScope region):IQueryProbe{
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Where(int index,bool passed)=>region.Where(index,passed);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void WhereInput(int index)=>region.WhereInput(index);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Flow(string nodeId,bool output,string? upstream)=>region.Flow(nodeId,output,upstream);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void TerminalInput(string upstream)=>region.Input(upstream);
 }

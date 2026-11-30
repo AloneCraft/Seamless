@@ -1,0 +1,317 @@
+using System.Collections;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Text.Json;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Seamless.Database;
+using Seamless.Execution;
+
+namespace Seamless.Management.Server;
+
+internal sealed partial class NativeRuntime{
+    internal async Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,string id,Action authorize,
+        Func<(Definition Definition,CompiledSource Artifact)?> captureDraft,CancellationToken cancellation){
+        if(string.IsNullOrWhiteSpace(request.Code)||request.Code.Length>64*1024){
+            throw new ManagementException("InvalidRequest","64 Ki文字以内のC#クエリを入力してください。");
+        }
+        if(request.DraftObject is not null&&request.Draft is null){throw new ManagementException("InvalidRequest","対象の下書きを指定してください。");}
+        if(request.CaptureStageReplay&&request.OptimizationStages is null){throw new ManagementException("InvalidRequest","詳細記録には実行する段階を指定してください。");}
+        if(request.OptimizationStages is {} stages&&(request.ValidateOnly
+            ||stages.Length is <1 or >4||stages.Distinct().Count()!=stages.Length||stages.Any(stage=>!Enum.IsDefined(stage)))){
+            throw new ManagementException("InvalidRequest","実行する最適化段階を一つ以上指定してください。");
+        }
+        var gate=this.Gate("db:"+id);
+        await gate.WaitAsync(cancellation).ConfigureAwait(false);
+        try{
+            authorize();
+            if(captureDraft() is{} captured){
+                using var draft=captured.Artifact;
+                var basis=request.ExpectedVersion==0?null:this.RowEditingVersion(request.Database,request.ExpectedVersion,id);
+                return this.ExecuteDraftAdHocQuery(request,basis,captured.Definition,draft,authorize,cancellation);
+            }
+            var version=this.RowEditingVersion(request.Database,request.ExpectedVersion,id);
+            if(request.ValidateOnly){
+                using var artifact=this.ReadArtifact(version);
+                var context=new ManagedLoadContext(imported:artifact.ImportedBuild);
+                try{
+                    using var image=new MemoryStream(artifact.AssemblyBytes,false);
+                    var schema=context.LoadFromStream(image);
+                    return this.RunAdHocQuery(request,version.Version,version.Definition,schema,artifact,
+                        _=>throw new InvalidOperationException("Validation must not open a reader."),authorize,cancellation);
+                }finally{context.Unload();}
+            }
+            var database=this.Open(version);
+            return this.RunAdHocQuery(request,version.Version,version.Definition,database.Assembly,database.Compiled,OpenReader,authorize,cancellation);
+
+            (object Reader,IDisposable? Scope) OpenReader(Type _){
+                var begin=database.Database.GetType().GetMethod("BeginRead",[typeof(CancellationToken)])
+                    ??throw new ManagementException("Unsupported","型付きの読み取り口がありません。");
+                var scope=(IDisposable)InvokeAdHoc(begin,database.Database,[cancellation])!;
+                return(scope,scope);
+            }
+        }finally{gate.Release();}
+    }
+
+    private AdHocQueryResult RunAdHocQuery(AdHocQueryRequest request,long version,Definition definition,Assembly database,CompiledSource artifact,
+        Func<Type,(object Reader,IDisposable? Scope)> openReader,Action authorize,CancellationToken cancellation,string? readerAdapter=null,
+        Func<object,object?>? invokeObject=null,bool scalarObject=false,Func<object,QueryOptimizationComparison>? compareObject=null){
+        const string path="Query.cs";
+        var entry=database.GetType(definition.EntryType,true)!;
+        var reader=entry.GetNestedType("IReader",BindingFlags.Public)
+            ??throw new ManagementException("Unsupported","型付きの読み取り口がありません。");
+        var (expressionOnly,expressionStatement,syntaxDiagnostics)=ParseAdHocSyntax(request.Code);
+        if(syntaxDiagnostics.Length!=0){return new(syntaxDiagnostics,null);}
+        var prefix="using System;using System.Linq;using System.Collections.Generic;";
+        if(entry.Namespace is{} ns){prefix+="using "+EscapeQualifiedName(ns)+";";}
+        var parameters=SourceTypeName(reader)+" q,global::System.Threading.CancellationToken cancellation";
+        prefix+="namespace SeamlessAdHoc {";
+        string suffix;
+        if(request.OptimizationStages is not null){
+            prefix+=$"public sealed class Entry{{public static object? Run({parameters})=>CompareQuery(q,cancellation);\n"
+                +"[global::Seamless.FLinq.LinqIntercept(true, EmitOptimizationStages=true)]\n";
+            prefix+=$"private static object? CompareQuery({parameters})";
+            prefix+=expressionOnly||expressionStatement?"=>\n":"{\n";
+            suffix=expressionOnly?"\n;}}":expressionStatement?"\n}}":"\n}}}";
+        }else{
+            prefix+=$"public static class Entry{{public static object? Run({parameters}){{\n";
+            if(expressionOnly||expressionStatement){prefix+="return ";}
+            suffix=expressionOnly?"\n;\n}}}":"\n}}}";
+        }
+        var code=prefix+request.Code+suffix;
+        var source=new SourceSnapshot("",[new(path,code)],[]);
+        var dependencies=new List<byte[]>{artifact.AssemblyBytes};
+        if(artifact.ImportedBuild is{} imported){
+            dependencies.AddRange(imported.Build.Dependencies.Where(item=>!item.Shared).Select(item=>imported.Bytes(item.Path)));
+        }
+        if(readerAdapter is not null){source=source with{Files=[..source.Files,new("Reader.g.cs",readerAdapter)]};}
+        CSharpCompilation? planCompilation=null;
+        using var compiled=this.compiler.CompileAdHoc(source,dependencies,model=>{
+            if(request.IncludePlan){planCompilation=(CSharpCompilation)model.Compilation;}
+            return CheckAdHocSymbols(model,prefix.Length,request.Code.Length,database.GetName().Name!);
+        });
+        var result=compiled.Result.Diagnostics.Select(item=>item.Path==path?MapAdHocDiagnostic(item,path,prefix.Length,request.Code.Length):item).ToArray();
+        if(result.Any(item=>item.Severity=="Error")||compiled.AssemblyBytes.Length==0){return new(result,null);}
+        QueryPlanResult? plan=null;
+        if(request.IncludePlan){
+            var plans=compiled.Result.Plans;
+            var selection=new QueryPlanSelection("C# クエリ",[],plans);
+            if(plans.Length==0&&planCompilation is not null){
+                var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry","Run",source);
+                selection=selection with{UnexpandedSourcePlan=DatabaseDesigner.ReadUnexpandedQueryPlan(query,query.Id,planCompilation)};
+            }
+            plan=new(definition.Id,version,compiled.Result.ArtifactHash,source.Hash(),request.Draft is not null,
+                selection,request.Draft?.Revision){SnapshotSource=source};
+        }
+        if(request.ValidateOnly){return new(result,null){Plan=plan};}
+        cancellation.ThrowIfCancellationRequested();
+        authorize();
+        var context=new ManagedLoadContext(database,artifact.ImportedBuild);
+        try{
+            using var image=new MemoryStream(compiled.AssemblyBytes,false);
+            var assembly=context.LoadFromStream(image);
+            var run=assembly.GetType("SeamlessAdHoc.Entry",true)!.GetMethod("Run")!;
+            var (input,scope)=openReader(assembly.GetType("SeamlessAdHoc.Reader")??reader);
+            using(scope){
+                if(compareObject is not null){return new(result,null){Plan=plan,OptimizationComparison=compareObject(input)};}
+                if(request.OptimizationStages is {} stages){
+                    var comparison=this.CompareAdHocOptimizationStages(assembly,version,stages,input,authorize,cancellation,
+                        request.CaptureStageReplay,compiled.Result.Plans)
+                        with{ArtifactHash=compiled.Result.ArtifactHash};
+                    return new(result,null){Plan=plan,OptimizationComparison=comparison};
+                }
+                object? value;
+                if(invokeObject is null){value=InvokeAdHoc(run,null,[input,cancellation]);}
+                else{value=invokeObject(input);}
+                var response=ReadAdHocValue(version,value,cancellation,scalarObject);
+                authorize();
+                return new(result,response){Plan=plan};
+            }
+        }finally{context.Unload();}
+    }
+
+    private QueryOptimizationComparison CompareAdHocOptimizationStages(Assembly assembly,long version,
+        QueryOptimizationStage[] stages,object input,Action authorize,CancellationToken cancellation,bool captureReplay,ExecutionPlanDocument[] plans){
+        var original=assembly.GetType("SeamlessAdHoc.Entry",throwOnError:true)!
+            .GetMethod("CompareQuery",BindingFlags.NonPublic|BindingFlags.Static)!;
+        var entries=assembly.GetType("Intercept.SeamlessAdHoc.Entry")?.GetNestedTypes(BindingFlags.NonPublic)
+            .SingleOrDefault(type=>type.Name.StartsWith("OptimizedLinq_CompareQuery_",StringComparison.Ordinal)
+                &&type.Name.EndsWith("_Steps",StringComparison.Ordinal));
+        JsonElement? trace=null;
+        if(entries?.GetField("OptimizationTraceJson",BindingFlags.Public|BindingFlags.Static)?.GetRawConstantValue() is string json
+            &&Encoding.UTF8.GetByteCount(json)<=MaximumRowResponseBytes/4){
+            using var document=JsonDocument.Parse(json);
+            trace=document.RootElement.Clone();
+        }
+        return ExecuteOptimizationStages(stages,authorize,cancellation,captureReplay,Resolve,
+            (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalarObject:false,responseBytes:bytes,observed:observed),
+            ProfileForStage) with{Trace=trace};
+
+        (ResourceBudget Budget,ExecutionPlanDocument[] Plans)? ProfileForStage(QueryOptimizationStage stage){
+            if(!captureReplay){return null;}
+            if(stage==QueryOptimizationStage.Final){return this.StageProfile(true,plans);}
+            var flags=BindingFlags.NonPublic|BindingFlags.Static;
+            if(entries?.GetField("Measure"+stage+"PlanJson",flags)?.GetRawConstantValue() is not string planJson
+                ||Encoding.UTF8.GetByteCount(planJson)>StageReplayCapture.MaximumResponseBytes){return null;}
+            var plan=JsonSerializer.Deserialize<ExecutionPlanDocument>(planJson,ManagementJson.Options);
+            return plan is null?null:(this.store.ResourceBudget,[plan]);
+        }
+
+        Func<object?>? Resolve(QueryOptimizationStage stage){
+            var measured=captureReplay?entries?.GetMethod("Measure"+stage,BindingFlags.Public|BindingFlags.Static):null;
+            var method=measured??(stage==QueryOptimizationStage.Original
+                ?original
+                :entries?.GetMethod(stage.ToString(),BindingFlags.Public|BindingFlags.Static));
+            return method is null?null:()=>InvokeAdHoc(method,null,[input,cancellation]);
+        }
+    }
+
+    private (ResourceBudget Budget,ExecutionPlanDocument[] Plans)? StageProfile(bool capture,ExecutionPlanDocument[] plans){
+        if(!capture||!plans.Any(plan=>plan.ProfiledGeneratedCode is not null)){return null;}
+        return (this.store.ResourceBudget,plans);
+    }
+
+    private static QueryOptimizationComparison ExecuteOptimizationStages(QueryOptimizationStage[] stages,Action authorize,
+        CancellationToken cancellation,bool captureReplay,Func<QueryOptimizationStage,Func<object?>?> resolve,Func<object?,int,Action,ObjectExecutionResult> read,
+        Func<QueryOptimizationStage,(ResourceBudget Budget,ExecutionPlanDocument[] Plans)?>? profileForStage=null){
+        var executions=new List<QueryOptimizationExecution>(stages.Length);
+        var responseBytes=(MaximumRowResponseBytes/4*3)/stages.Length;
+        if(captureReplay){responseBytes-=StageReplayCapture.MaximumResponseBytes;}
+        foreach(var stage in stages){
+            cancellation.ThrowIfCancellationRequested();
+            authorize();
+            var execute=resolve(stage);
+            if(execute is null){
+                executions.Add(new(stage,null,null,null,"このクエリ形状では段階別の実行入口を生成できませんでした。",null));
+                continue;
+            }
+            var executionId=Guid.NewGuid();
+            using var replay=captureReplay?new StageReplayCapture():null;
+            var stageProfile=profileForStage?.Invoke(stage);
+            using var profiler=stageProfile is {} profile
+                ?QueryProfiler.Begin(profile.Budget,executionId,ObjectExecutionProfiling.MaximumRegions):null;
+            var started=System.Diagnostics.Stopwatch.GetTimestamp();
+            ObjectExecutionResult? value=null;
+            string? errorType=null;
+            var observed=0;
+            try{
+                value=read(execute(),responseBytes,()=>{
+                    observed++;
+                    replay?.Output(started);
+                });
+            }catch(Exception error) when(error is not OutOfMemoryException
+                &&(error is not OperationCanceledException||!cancellation.IsCancellationRequested)){
+                errorType=error.GetType().FullName;
+            }
+            var ended=System.Diagnostics.Stopwatch.GetTimestamp();
+            var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(started,ended);
+            cancellation.ThrowIfCancellationRequested();
+            authorize();
+            var recording=replay?.Complete(started,elapsed,observed,value is {HasMore:false}&&errorType is null);
+            if(recording is not null&&profiler is not null&&stageProfile is {} binding){
+                recording=ObjectExecutionProfiling.AddStageProfile(recording,profiler.Complete(),binding.Plans,started,ended);
+            }
+            executions.Add(new(stage,executionId,value,elapsed.TotalMilliseconds,null,errorType){
+                ObservedOutputCount=observed,Replay=recording
+            });
+        }
+        return new(Guid.NewGuid(),executions.ToArray());
+    }
+
+    internal static (bool ExpressionOnly,bool ExpressionStatement,DiagnosticInfo[] Diagnostics) ParseAdHocSyntax(string code){
+        const string path="Query.cs";
+        var options=new CSharpParseOptions(LanguageVersion.CSharp14);
+        var expression=SyntaxFactory.ParseExpression(code,options:options);
+        var body=SyntaxFactory.ParseStatement("{\n"+code+"\n}",options:options);
+        if(expression.DescendantTrivia(descendIntoTrivia:true).Any(trivia=>trivia.IsDirective)||
+            body.DescendantTrivia(descendIntoTrivia:true).Any(trivia=>trivia.IsDirective)){
+            return (false,false,[new("QuerySyntax","クエリにはプリプロセッサディレクティブを指定できません。",path)]);
+        }
+        if(!expression.ContainsDiagnostics){return (true,false,[]);}
+        if(body is BlockSyntax&&!body.ContainsDiagnostics){
+            return (false,body is BlockSyntax{Statements:[ExpressionStatementSyntax]},[]);
+        }
+        var diagnostics=body.GetDiagnostics().Where(item=>item.Severity==DiagnosticSeverity.Error)
+            .Select(SourceEditor.ToDiagnostic).Select(item=>MapAdHocDiagnostic(item,path,2,code.Length)).ToArray();
+        return (false,false,diagnostics);
+    }
+
+    private static DiagnosticInfo MapAdHocDiagnostic(DiagnosticInfo item,string path,int prefix,int length){
+        var start=Math.Clamp(item.Start-prefix,0,length);
+        return item with{Path=path,Start=start,Length=Math.Clamp(item.Length,0,length-start)};
+    }
+
+    private static DiagnosticInfo[] CheckAdHocSymbols(SemanticModel model,int start,int length,string databaseAssembly){
+        var diagnostics=new List<DiagnosticInfo>();
+        var span=new Microsoft.CodeAnalysis.Text.TextSpan(start,length);
+        foreach(var node in model.SyntaxTree.GetRoot().DescendantNodes(node=>node.FullSpan.IntersectsWith(span)).OfType<ExpressionSyntax>()){
+            if(!span.Contains(node.Span)){continue;}
+            var symbol=model.GetSymbolInfo(node).Symbol;
+            var type=symbol as INamedTypeSymbol??symbol?.ContainingType;
+            if(type is null||symbol is ILocalSymbol or IParameterSymbol or IMethodSymbol{MethodKind:MethodKind.LocalFunction or MethodKind.AnonymousFunction}){continue;}
+            var ns=type.ContainingNamespace.ToDisplayString();
+            var fromDatabase=type.ContainingAssembly.Name==databaseAssembly;
+            if(fromDatabase){
+                if(type.Name.EndsWith("Transaction",StringComparison.Ordinal)||ns.EndsWith(".Procedures",StringComparison.Ordinal)||
+                    type.BaseType?.ToDisplayString()=="Seamless.Database.DatabaseContainer"){
+                    diagnostics.Add(new("ManagementCodePolicy","一時クエリは q の読み取り口を使用してください。",model.SyntaxTree.FilePath,node.SpanStart,node.Span.Length));
+                }
+                continue;
+            }
+            if(ns=="System"||ns.StartsWith("System.",StringComparison.Ordinal)||ns=="Seamless.Linq"||
+                ns=="Seamless.Collections"&&type.Name is "ISet" or "IRecord" or "IUnorderedEnumerable"||
+                ns=="Seamless.Database.SqlServer.Types"||type.IsAnonymousType||type.IsTupleType){
+                continue;
+            }
+            diagnostics.Add(new("ManagementCodePolicy","一時クエリで使用できない型またはメンバーです: "+type.ToDisplayString(),model.SyntaxTree.FilePath,node.SpanStart,node.Span.Length));
+        }
+        return diagnostics.Distinct().ToArray();
+    }
+
+    private static object? InvokeAdHoc(MethodInfo method,object? instance,object?[] arguments){
+        try{return method.Invoke(instance,arguments);}
+        catch(TargetInvocationException error) when(error.InnerException is not null){
+            ExceptionDispatchInfo.Capture(error.InnerException).Throw();
+            throw;
+        }
+    }
+
+    private static string EscapeQualifiedName(string name)=>string.Join(".",name.Split('.').Select(part=>"@"+part));
+    private static string SourceTypeName(Type type)=>"global::"+EscapeQualifiedName(type.FullName!.Replace('+','.'));
+
+    private static ObjectExecutionResult ReadAdHocValue(long version,object? value,CancellationToken cancellation,bool scalarObject,
+        int responseBytes=MaximumRowResponseBytes,int rowLimit=100,Type? declaredRowType=null,Action? observed=null){
+        cancellation.ThrowIfCancellationRequested();
+        if(scalarObject||value is not IEnumerable sequence||value is string or byte[]){
+            observed?.Invoke();
+            var scalar=RuntimeValueJson.Serialize(value);
+            if(Encoding.UTF8.GetByteCount(scalar.GetRawText())>responseBytes){
+                throw new ManagementException("Limit","戻り値が応答上限を超えています。");
+            }
+            return new(version,false,scalar,[],[],false);
+        }
+        var type=declaredRowType??value.GetType().GetInterfaces().FirstOrDefault(item=>item.IsGenericType&&item.GetGenericTypeDefinition()==typeof(IEnumerable<>))?.GenericTypeArguments[0];
+        var columns=type is null?[]:RuntimeValueJson.Columns(type);
+        var rows=new List<JsonElement>();var bytes=0;var more=false;
+        var enumerator=sequence.GetEnumerator();
+        try{
+            while(enumerator.MoveNext()){
+                cancellation.ThrowIfCancellationRequested();
+                observed?.Invoke();
+                if(rows.Count==rowLimit){more=true;break;}
+                var row=RuntimeValueJson.Serialize(enumerator.Current);
+                var size=Encoding.UTF8.GetByteCount(row.GetRawText())+256;
+                if(size>responseBytes-bytes){
+                    if(rows.Count==0){throw new ManagementException("Limit","1行の表示データが応答上限を超えています。");}
+                    more=true;
+                    break;
+                }
+                rows.Add(row);
+                bytes+=size;
+            }
+        }finally{(enumerator as IDisposable)?.Dispose();}
+        return new(version,true,null,rows.ToArray(),columns,more);
+    }
+}

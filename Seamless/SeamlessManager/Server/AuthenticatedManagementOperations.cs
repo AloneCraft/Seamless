@@ -50,6 +50,8 @@ internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOper
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Functions(user,request),cancellationToken);
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.GetFunctionDetails(user,target),cancellationToken);
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeTaskAsync((service,user)=>service.ExecuteFunctionAsync(user,frozen,cancellationToken),cancellationToken);}
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeTaskAsync((service,user)=>service.ExecuteAdHocQueryAsync(user,request,cancellationToken),cancellationToken);
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeTaskAsync((service,user)=>service.ExecuteObjectAsync(user,request,cancellationToken),cancellationToken);
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>

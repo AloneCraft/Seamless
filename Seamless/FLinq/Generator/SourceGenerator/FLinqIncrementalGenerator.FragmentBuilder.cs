@@ -137,7 +137,13 @@ public sealed partial class FLinqIncrementalGenerator {
                 this.state.Configuration,
                 this.state.Trace,
                 this.state.Target.CounterInstrumentation),
-            unsafeAccessorCollector)) {
+            unsafeAccessorCollector,
+            ReferenceEquals(invocation,this.state.LogicalStageRoot)
+                ? expression=>this.state.PipelineStageExpression=expression
+                : null,
+            captureSequenceStage:this.state.Target.StandaloneView is not null,
+            stageParameterNames:this.state.Target.StandaloneView is not null
+                ?new HashSet<string>(this.state.Target.Method.Parameters.Select(static parameter=>parameter.Name),StringComparer.Ordinal):null)) {
             return true;
         }
 
@@ -625,6 +631,8 @@ public sealed partial class FLinqIncrementalGenerator {
         var _srcExpr = RenderExpressionForGeneratedMethod(expression,semanticModel,containingType,unsafeAccessorCollector);
         ResolveDatabaseTableSource(expression,semanticModel,ref expressionType,ref _srcExpr);
         var _num = uniqueNumber++;
+        var 列挙計画=EnumeratedSourcePlan.Capture(expression,semanticModel);
+        if(列挙計画 is not null){_srcExpr="("+EnumeratedSourcePlan.Marker(_num)+_srcExpr+")";}
         fragment=CreateSourceRoot(
             expressionType,
             _num,

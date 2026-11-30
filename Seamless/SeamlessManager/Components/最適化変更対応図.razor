@@ -1,0 +1,100 @@
+@using System.Text.Json
+
+@if(this.対応.Length>0){
+    <button type="button" class="控えめボタン" @onclick="()=>this.動かす=!this.動かす">
+        @表示文言.取得(this.動かす?"対応線の動きを止める":"対応線を動かす")
+    </button>
+    <div style="overflow:auto; max-height:20rem">
+        <svg viewBox="0 0 680 @this.高さ" width="680" height="@this.高さ" role="img" aria-label="@表示文言.取得("最適化の前後の対応")">
+            <text x="18" y="20" fill="currentColor">@表示文言.取得("最適化前")</text>
+            <text x="490" y="20" fill="currentColor">@表示文言.取得("最適化後")</text>
+            @foreach(var 枝 in this.前の接続){
+                <path d="M 155 @Y(枝.元) C 175 @Y(枝.元) 175 @Y(枝.先) 155 @Y(枝.先)"
+                    fill="none" stroke="currentColor" opacity="0.35"/>
+            }
+            @foreach(var 枝 in this.後の接続){
+                <path d="M 650 @Y(枝.元) C 670 @Y(枝.元) 670 @Y(枝.先) 650 @Y(枝.先)"
+                    fill="none" stroke="currentColor" opacity="0.55">
+                    @if(this.動かす&&this.削除あり){<animate attributeName="opacity" values="0;0;0.55;0.55" dur="1.8s" repeatCount="indefinite"/>}
+                </path>
+            }
+            @foreach(var 線 in this.対応){
+                var 始点=Y(線.前);
+                var 終点=線.後 is int 番号?Y(番号):始点;
+                var 末端=線.後 is null?322:480;
+                var 軌跡=$"M 185 {始点} C 265 {始点} 385 {終点} {末端} {終点}";
+                <path d="@軌跡" fill="none" stroke="@(色(線.種類))" stroke-width="2.5"
+                    stroke-dasharray="@(this.動かす||線.後 is null?"6 4":null)">
+                    <title>@名前(線.種類)</title>
+                    @if(this.動かす){<animate attributeName="stroke-dashoffset" from="20" to="0" dur="1s" repeatCount="indefinite"/>}
+                </path>
+                @if(線.後 is null){
+                    <g><text x="330" y="@(始点+4)" fill="currentColor">@名前(線.種類)</text></g>
+                }
+                @if(this.動かす&&線.種類=="Moved"){
+                    <g>
+                        <animateMotion path="@軌跡" dur="1.8s" repeatCount="indefinite"/>
+                        <text y="-5" fill="currentColor">@this.前[線.前].Label</text>
+                    </g>
+                }
+            }
+            @for(var 番号=0;番号<this.前.Length;番号++){
+                <g>
+                    @if(this.動かす&&this.削除対象.Contains(番号)){<animate attributeName="opacity" values="1;0.12;0.12" dur="1.8s" repeatCount="indefinite"/>}
+                    <text x="18" y="@(Y(番号)+4)" fill="currentColor">@this.前[番号].Label</text>
+                </g>
+            }
+            @for(var 番号=0;番号<this.後.Length;番号++){
+                <g><text x="490" y="@(Y(番号)+4)" fill="currentColor">@this.後[番号].Label</text></g>
+            }
+        </svg>
+    </div>
+    <ul>
+        @foreach(var 線 in this.対応){
+            <li>@this.前[線.前].Label @(線.前+1) → @名前(線.種類)
+                @if(線.後 is int 番号){<span> → @this.後[番号].Label @(番号+1)</span>}
+            </li>
+        }
+    </ul>
+}
+
+@code{
+    [Parameter,EditorRequired]public JsonElement 変更{get;set;}
+    private OptimizationStageGraphItem[] 前=[],後=[];
+    private (int 前,int? 後,string 種類)[] 対応=[];
+    private (int 元,int 先)[] 前の接続=[],後の接続=[];
+    private HashSet<int> 削除対象=[];
+    private bool 削除あり=>this.削除対象.Count>0;
+    private bool 動かす;
+    private int 高さ=>58+Math.Max(this.前.Length,this.後.Length)*28;
+    protected override void OnParametersSet(){
+        this.対応=[];
+        this.動かす=false;
+        if(this.変更.ValueKind!=JsonValueKind.Object||!this.変更.TryGetProperty("Before",out var 前の図)
+            ||!this.変更.TryGetProperty("After",out var 後の図)||!this.変更.TryGetProperty("Links",out var 一覧)
+            ||一覧.ValueKind!=JsonValueKind.Array||一覧.GetArrayLength()>192){return;}
+        this.前=OptimizationStageGraphView.ReadGraph(前の図).Nodes;
+        this.後=OptimizationStageGraphView.ReadGraph(後の図).Nodes;
+        this.前の接続=接続(this.前);
+        this.後の接続=接続(this.後);
+        var 線一覧=new List<(int 前,int? 後,string 種類)>();
+        foreach(var 項目 in 一覧.EnumerateArray()){
+            var 元=OptimizationStageGraphView.Text(項目,"From");
+            var 先=OptimizationStageGraphView.Text(項目,"To");
+            var 種類=OptimizationStageGraphView.Text(項目,"Kind");
+            var 始点=Array.FindIndex(this.前,ノード=>ノード.Id==元);
+            var 終点=Array.FindIndex(this.後,ノード=>ノード.Id==先);
+            if(始点<0||種類 is not ("Removed" or "Moved" or "Fused")||種類!="Removed"&&終点<0){continue;}
+            線一覧.Add((始点,終点<0?null:終点,種類));
+        }
+        this.対応=線一覧.ToArray();
+        this.削除対象=線一覧.Where(線=>線.種類=="Removed").Select(線=>線.前).ToHashSet();
+    }
+    private static (int 元,int 先)[] 接続(OptimizationStageGraphItem[] ノード){
+        var 位置=ノード.Select((項目,番号)=>(項目.Id,番号)).ToDictionary(項目=>項目.Id,項目=>項目.番号,StringComparer.Ordinal);
+        return ノード.SelectMany((項目,番号)=>項目.Inputs.Select(元=>(位置[元],番号))).ToArray();
+    }
+    private static int Y(int 番号)=>42+28*番号;
+    private static string 色(string 種類)=>種類 switch{"Removed"=>"#af6045","Moved"=>"#376caa",_=>"#6852a8"};
+    private static string 名前(string 種類)=>表示文言.取得(種類 switch{"Removed"=>"削除","Moved"=>"移動",_=>"融合"});
+}

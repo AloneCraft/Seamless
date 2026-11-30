@@ -1,0 +1,27 @@
+@using System.Globalization
+
+<figure>
+    <figcaption>Where <code>@this.計測.NodeId</code> · @表示文言.取得("呼出 {0}",this.呼出番号)
+        @if(!this.完全か){<span> · @表示文言.取得("部分観測")</span>}
+    </figcaption>
+    <svg viewBox="0 0 560 130" width="560" style="max-width:100%" role="img"
+        aria-label="@表示文言.取得("判定済み {0} 件、通過 {1} 件、除外 {2} 件",this.計測.InputCount,this.計測.OutputCount,this.除外件数)">
+        <text x="6" y="45" fill="currentColor">@表示文言.取得("判定済み {0} 件",this.計測.InputCount)</text>
+        <text x="427" y="27" fill="currentColor">@表示文言.取得("通過 {0} 件",this.計測.OutputCount)</text>
+        <text x="427" y="122" fill="currentColor">@表示文言.取得("除外 {0} 件",this.除外件数)</text>
+        <path d="M 110 65 H 246" fill="none" stroke="#387ca9" stroke-width="@this.幅(this.計測.InputCount)" opacity="0.75"/>
+        <rect x="246" y="28" width="62" height="74" rx="4" fill="currentColor" opacity="0.15"/>
+        <text x="277" y="70" fill="currentColor" text-anchor="middle">Where</text>
+        <path d="M 308 53 C 359 53 376 42 427 42" fill="none" stroke="#368263" stroke-width="@this.幅(this.計測.OutputCount)" opacity="0.75"/>
+        <path d="M 308 77 C 359 77 376 98 427 98" fill="none" stroke="#9265bc" stroke-width="@this.幅(this.除外件数)" opacity="0.75"/>
+    </svg>
+</figure>
+
+@code{
+    [Parameter,EditorRequired]public ObjectExecutionWhereCount 計測{get;set;}=default!;
+    [Parameter]public long 呼出番号{get;set;}
+    [Parameter]public bool 完全か{get;set;}
+    [Parameter]public long 最大件数{get;set;}
+    private long 除外件数=>this.計測.InputCount-this.計測.OutputCount;
+    private string 幅(long 件数)=>(24d*件数/Math.Max(1,this.最大件数)).ToString("0.###",CultureInfo.InvariantCulture);
+}

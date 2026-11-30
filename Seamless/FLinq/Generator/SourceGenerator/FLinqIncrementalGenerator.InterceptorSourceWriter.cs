@@ -179,7 +179,11 @@ public sealed partial class FLinqIncrementalGenerator {
                         GeneratedExecutionAnnotations.MethodPlan(builder,target,(state.Trace??new OptimizationTraceCollector(target.Method.ToDisplayString())).CreateDocument());
                         インターセプターXmlコメント追加(builder,target);
                         var planAttributes=new StringBuilder();
+                        var previousPlanCount=planDrafts.Count;
                         ExecutionPlanWriter.Append(planAttributes,target,state,ローカル本体,planDrafts,out var profileBinding);
+                        if(target.Configuration.EmitOptimizationStages){
+                            WriteOptimizationStageMethods(builder,target,state,ローカル本体,planDrafts,previousPlanCount);
+                        }
                         if(QueryProfileSource.Write(builder,target,state,ローカル本体,目印付き本体,planAttributes.ToString(),profileBinding,out var profileName)){
                             planDrafts[planDrafts.Count-1]=planDrafts[planDrafts.Count-1] with{ProfiledMethodName=profileName};
                             continue;

@@ -1,0 +1,282 @@
+@using System.Diagnostics
+@using System.Globalization
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.Forms
+@implements IAsyncDisposable
+@inject IJSRuntime スクリプト
+
+<details class="データ実行統計">
+    <summary>@表示文言.取得("段階実行の再生")</summary>
+    <label>@表示文言.取得("保存した段階実行を開く")
+        <InputFile OnChange="読込時Async" accept=".json,application/json" aria-label="@表示文言.取得("保存した段階実行を開く")"/>
+    </label>
+    @if(this.実行一覧.Length>0){
+        <label>@表示文言.取得("最適化段階")
+            <select value="@this.選択" @onchange="切替時">
+                @for(var 番号=0;番号<this.実行一覧.Length;番号++){
+                    <option value="@番号">@段階名(this.実行一覧[番号].Stage)</option>
+                }
+            </select>
+        </label>
+        var 実行=this.実行一覧[this.選択];
+        var 記録=実行.Replay;
+        <p>@表示文言.取得("表示 {0} 件・消費 {1} 件",実行.Returned,実行.Observed) · @実行.ExecutionId</p>
+        @if(実行.ArtifactHash is {} ハッシュ){
+            <p class="計画成果物ハッシュ">@表示文言.取得("実行成果物ハッシュ") <code>@ハッシュ</code></p>
+        }else{
+            <p>@表示文言.取得("実行成果物ハッシュは未記録です。")</p>
+        }
+        <button type="button" class="控えめボタン" @onclick="再生時Async">@(this.再生中 is null?表示文言.取得("再生"):表示文言.取得("停止"))</button>
+        <button type="button" class="控えめボタン" @onclick="保存時Async">@表示文言.取得("段階実行を保存")</button>
+        <label>@表示文言.取得("経過時間")
+            <input type="range" min="0" max="@Math.Max(1,記録.DurationTicks)" value="@this.位置" @oninput="位置時"/>
+            <output>@ミリ秒(this.位置) / @ミリ秒(記録.DurationTicks) ms</output>
+        </label>
+        <p>@表示文言.取得("結果の記録 {0} / {1} 件",記録.OutputTicks.Count(時刻=>時刻<=this.位置),記録.OutputTicks.Length)
+            @if(!記録.OutputComplete){<span> · @表示文言.取得("結果記録は一部のみ")</span>}
+        </p>
+        @if(記録.DroppedScanEvents>0){<p role="status">@表示文言.取得("ページ記録の欠落 {0} 件",記録.DroppedScanEvents)</p>}
+        @if(記録.Joins is {Length:>0} 結合一覧){
+            var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.Joins??[])
+                .Max(結合=>Math.Max(結合.Left,Math.Max(結合.Right,結合.Output)));
+            @for(var 番号=0;番号<結合一覧.Length;番号++){
+                <段階結合流量 番号="@(番号+1)" 計測="結合一覧[番号]" 最大件数="基準"/>
+            }
+        }
+        @if(記録.DroppedJoins>0){<p role="status">@表示文言.取得("結合記録の欠落 {0} 件",記録.DroppedJoins)</p>}
+        @if(記録.WhereRegions is {Length:>0} 絞り込み一覧){
+            var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.WhereRegions??[])
+                .SelectMany(実測=>実測.Counts).Max(実測=>実測.InputCount);
+            @foreach(var 実測 in 絞り込み一覧){
+                @foreach(var 件数 in 実測.Counts){
+                    <段階絞り込み流量 計測="件数" 呼出番号="実測.InstanceId" 完全か="実測.Complete" 最大件数="基準"/>
+                }
+            }
+        }else{
+            <p>@表示文言.取得("この段階の絞り込み流量は未収集です。")</p>
+        }
+        @if(記録.DroppedWhereProfileRegions>0){<p role="status">@表示文言.取得("ノード計測区間の欠落 {0} 件",記録.DroppedWhereProfileRegions)</p>}
+        @if(記録.OperatorRegions is {Length:>0} 演算一覧){
+            var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.OperatorRegions??[]).SelectMany(区間=>区間.Flows)
+                .SelectMany(演算=>演算.Incoming??[]).Select(辺=>辺.Ticks.Length).DefaultIfEmpty(1).Max();
+            <h4>@表示文言.取得("演算子の入出力の再生")</h4>
+            @foreach(var 区間 in 演算一覧){
+                <p>@表示文言.取得("呼出 {0}",区間.InstanceId)
+                    @if(区間.Flows.Any(演算=>!演算.Complete)){<span> · @表示文言.取得("一部の記録")</span>}
+                </p>
+                <ul>
+                    @foreach(var 演算 in 区間.Flows){
+                        <li>@区間.Labels[演算.NodeId] <code>@演算.NodeId</code> ·
+                            @表示文言.取得("入力 {0} / {1} 件、出力 {2} / {3} 件",演算.InputTicks.Count(時刻=>時刻<=this.位置),演算.InputTicks.Length,
+                                演算.OutputTicks.Count(時刻=>時刻<=this.位置),演算.OutputTicks.Length)
+                        </li>
+                    }
+                </ul>
+                @foreach(var 演算 in 区間.Flows){
+                    @foreach(var 辺 in 演算.Incoming??[]){
+                        var 通過=辺.Ticks.Count(時刻=>時刻<=this.位置);
+                        var 上流=区間.Labels[辺.SourceNodeId];
+                        var 下流=区間.Labels[演算.NodeId];
+                        var 表示=表示文言.取得("{0} → {1} · {2} / {3} 件",上流,下流,通過,辺.Ticks.Length);
+                        var 幅=(24d*辺.Ticks.Length/基準).ToString("0.###",CultureInfo.InvariantCulture);
+                        var 進捗=(100d*通過/辺.Ticks.Length).ToString("0.###",CultureInfo.InvariantCulture);
+                        <figure>
+                            <figcaption>@表示 <small><code>@辺.SourceNodeId</code> → <code>@演算.NodeId</code></small></figcaption>
+                            <svg viewBox="0 0 460 35" width="460" style="max-width:100%" role="img" aria-label="@表示">
+                                <path d="M 8 17.5 H 452" stroke-width="@幅" stroke="#387ca9" opacity="0.23"/>
+                                <path d="M 8 17.5 H 452" pathLength="100" stroke-dasharray="@($"{進捗} 100")" stroke-width="@幅" stroke="#387ca9"/>
+                            </svg>
+                        </figure>
+                    }
+                }
+            }
+        }else if(記録.OperatorRegionsOmitted){
+            <p role="status">@表示文言.取得("演算子の時刻記録は保存上限を超えています。")</p>
+        }else{
+            <p>@表示文言.取得("この段階の演算子の時刻は未収集です。")</p>
+        }
+        @if(記録.Scans.Length==0){
+            <p>@表示文言.取得("この実行のダブルバッファ走査記録はありません。")</p>
+        }else{
+            <label>@表示文言.取得("ダブルバッファ走査")
+                <select value="@this.選択走査" @onchange="走査切替時">
+                    @for(var 番号=0;番号<記録.Scans.Length;番号++){<option value="@番号">@(番号+1)</option>}
+                </select>
+            </label>
+            var 走査=記録.Scans[this.選択走査];
+            var 出来事=走査.Events;
+            var 待機=出来事.FirstOrDefault(項目=>項目.EndTicks is long 終了&&項目.Ticks<=this.位置&&this.位置<終了);
+            @if(走査 is {RecordsEmitted:long 送出,EmissionTicks:{} 送出時刻}){
+                var 表示件数=送出時刻.Count(時刻=>時刻<=this.位置);
+                var 最大件数=記録.Scans.Max(項目=>項目.RecordsEmitted??0);
+                var 幅=(24d*送出/Math.Max(1,最大件数)).ToString("0.###",CultureInfo.InvariantCulture);
+                var 進捗=(100d*表示件数/Math.Max(1,送出)).ToString("0.###",CultureInfo.InvariantCulture);
+                <figure>
+                    <figcaption>@表示文言.取得("走査の送出 {0} 件",送出)</figcaption>
+                    <svg viewBox="0 0 460 76" width="460" style="max-width:100%" role="img"
+                        aria-label="@表示文言.取得("走査からの送出 {0} / {1} 件",表示件数,送出)">
+                        <text x="8" y="21" fill="currentColor">@表示文言.取得("走査")</text>
+                        <text x="350" y="21" fill="currentColor">@表示文言.取得("送出") @表示件数</text>
+                        <rect x="8" y="36" width="55" height="32" rx="4" fill="currentColor" opacity="0.15"/>
+                        <path d="M 63 52 C 158 52 250 52 350 52" stroke-width="@幅" stroke="#387ca9" opacity="0.23" fill="none"/>
+                        <path d="M 63 52 C 158 52 250 52 350 52" pathLength="100" stroke-dasharray="@($"{進捗} 100")"
+                            stroke-width="@幅" stroke="@(待機 is null?"#387ca9":"#cb7a11")" fill="none"/>
+                        <rect x="350" y="36" width="55" height="32" rx="4" fill="currentColor" opacity="0.15"/>
+                    </svg>
+                    @if(送出>送出時刻.Length){<p>@表示文言.取得("送出時刻の記録 {0} / {1} 件",送出時刻.Length,送出)</p>}
+                </figure>
+            }
+            <svg viewBox="0 0 820 100" width="820" style="max-width:100%" role="img" aria-label="@表示文言.取得("ダブルバッファ A/B 時間軸")">
+                <text x="5" y="29" fill="currentColor">A</text>
+                <text x="5" y="69" fill="currentColor">B</text>
+                <line x1="25" x2="800" y1="24" y2="24" stroke="currentColor" opacity="0.35"/>
+                <line x1="25" x2="800" y1="64" y2="64" stroke="currentColor" opacity="0.35"/>
+                @foreach(var 項目 in 出来事){
+                    var Y=24+40*項目.Frame;
+                    if(項目.EndTicks is long 終了){
+                        <line x1="@X(項目.Ticks,記録.DurationTicks)" x2="@X(終了,記録.DurationTicks)" y1="@Y" y2="@Y" stroke="#cb7a11" stroke-width="6">
+                            <title>@($"{種別(項目.Kind)} · {ミリ秒(項目.Ticks)}–{ミリ秒(終了)} ms")</title>
+                        </line>
+                    }else{
+                        <circle cx="@X(項目.Ticks,記録.DurationTicks)" cy="@Y" r="4" fill="@色(項目.Kind)">
+                            <title>@($"{種別(項目.Kind)} · {表示文言.取得("ページ {0}",項目.Page)} · {ミリ秒(項目.Ticks)} ms")</title>
+                        </circle>
+                    }
+                }
+                <line x1="@X(this.位置,記録.DurationTicks)" x2="@X(this.位置,記録.DurationTicks)" y1="5" y2="87" stroke="currentColor" stroke-dasharray="4 3"/>
+            </svg>
+            @if(待機 is not null){<p>@表示文言.取得("ページ {0} の読込待ち",待機.Page)</p>}
+            <table>
+                <thead><tr><th>@表示文言.取得("時刻")</th><th>@表示文言.取得("バッファ")</th><th>@表示文言.取得("ページ")</th><th>@表示文言.取得("状態")</th></tr></thead>
+                <tbody>
+                    @foreach(var 項目 in 出来事){
+                        <tr>
+                            <td><button type="button" class="控えめボタン" @onclick="()=>移動時(項目.Ticks)">@ミリ秒(項目.Ticks) ms</button>
+                                @if(項目.EndTicks is long 終了){<span>– @ミリ秒(終了) ms</span>}
+                            </td>
+                            <td>@(項目.Frame==0?"A":"B")</td><td>@項目.Page</td><td>@(項目 is {Kind:"ReadRequested",ReadAhead:true}?表示文言.取得("先読み要求"):種別(項目.Kind))</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+    @if(this.案内 is not null){<p role="status">@this.案内</p>}
+</details>
+
+@code{
+    [Parameter]public QueryOptimizationComparison? 比較{get;set;}
+    private Guid? 前回比較;
+    private bool ファイル読込済みか;
+    private long 読込世代;
+    private StageReplayArchive[] 実行一覧=[];
+    private int 選択,選択走査;
+    private long 位置;
+    private string? 案内;
+    private readonly CancellationTokenSource 寿命=new();
+    private CancellationTokenSource? 再生中;
+    private IJSObjectReference? モジュール;
+
+    protected override void OnParametersSet(){
+        if(this.比較?.ComparisonId==this.前回比較){return;}
+        this.前回比較=this.比較?.ComparisonId;
+        this.読込世代++;
+        if(this.比較 is null&&this.ファイル読込済みか){return;}
+        this.ファイル読込済みか=false;
+        this.実行一覧=this.比較 is {} 比較?StageReplayArchive.FromComparison(比較):[];
+        this.選択=0;
+        this.選択走査=0;
+        this.移動時(0);
+    }
+
+    private void 切替時(ChangeEventArgs 引数){
+        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<this.実行一覧.Length){
+            this.選択=番号;
+            this.選択走査=0;
+            this.移動時(0);
+        }
+    }
+    private void 走査切替時(ChangeEventArgs 引数){
+        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<this.実行一覧[this.選択].Replay.Scans.Length){this.選択走査=番号;}
+    }
+    private void 位置時(ChangeEventArgs 引数){
+        if(long.TryParse(引数.Value?.ToString(),out var 値)){this.移動時(Math.Clamp(値,0,this.実行一覧[this.選択].Replay.DurationTicks));}
+    }
+    private void 移動時(long 値){this.再生中?.Cancel();this.位置=値;}
+
+    private async Task 再生時Async(){
+        if(this.再生中 is {} 前回){前回.Cancel();return;}
+        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        this.再生中=取消;
+        var 全体=this.実行一覧[this.選択].Replay.DurationTicks;
+        var 開始位置=this.位置>=全体?0:this.位置;
+        var 所要時間=Math.Clamp(TimeSpan.FromTicks(全体-開始位置).TotalMilliseconds,500,10000);
+        var 開始=Stopwatch.GetTimestamp();
+        try{
+            while(true){
+                取消.Token.ThrowIfCancellationRequested();
+                var 割合=Math.Min(1,Stopwatch.GetElapsedTime(開始).TotalMilliseconds/所要時間);
+                this.位置=開始位置+(long)((全体-開始位置)*割合);
+                if(割合>=1){break;}
+                this.StateHasChanged();
+                await Task.Delay(30,取消.Token);
+            }
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
+        finally{this.再生中=null;}
+    }
+
+    private async Task 保存時Async(){
+        this.案内=null;
+        try{
+            var 記録=this.実行一覧[this.選択];
+            var 内容=JsonSerializer.Serialize(記録,ManagementJson.Options);
+            this.モジュール??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import",this.寿命.Token,"./_content/Seamless.Management.Components/plan-snapshot.js");
+            await this.モジュール.InvokeVoidAsync("計画を保存",this.寿命.Token,$"seamless-stage-{記録.ExecutionId:N}.json","application/json",内容);
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(JSException 例外){this.案内=例外.Message;}
+    }
+    private async Task 読込時Async(InputFileChangeEventArgs 引数){
+        this.案内=null;
+        var 世代=++this.読込世代;
+        try{
+            await using var 入力=引数.File.OpenReadStream(StageReplayArchive.MaximumBytes,this.寿命.Token);
+            using var 内容=new MemoryStream();
+            await 入力.CopyToAsync(内容,this.寿命.Token);
+            var 記録=StageReplayArchive.Read(内容.ToArray());
+            if(世代!=this.読込世代){return;}
+            this.実行一覧=[記録];
+            this.ファイル読込済みか=true;
+            this.選択=0;
+            this.選択走査=0;
+            this.移動時(0);
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(Exception 例外)when(例外 is IOException or JsonException or InvalidDataException){
+            if(世代==this.読込世代){this.案内=例外.Message;}
+        }
+    }
+    public async ValueTask DisposeAsync(){
+        this.寿命.Cancel();
+        await スクリプト参照.解放Async(null,this.モジュール);
+        this.寿命.Dispose();
+    }
+
+    private static string ミリ秒(long 時刻)=>TimeSpan.FromTicks(時刻).TotalMilliseconds.ToString("0.###",CultureInfo.CurrentCulture);
+    private static string X(long 時刻,long 全体)=>(25+775*(時刻/(double)Math.Max(1,全体))).ToString("0.###",CultureInfo.InvariantCulture);
+    private static string 色(string 値)=>値 switch{
+        "ReadFailed" or "ReadIssueFailed" or "ReadCancelled"=>"#c43838",
+        "ReadCompleted" or "DemandReady"=>"#268453",
+        "DemandPending"=>"#cb7a11",
+        _=>"#2c7cba"
+    };
+    private static string 種別(string 値)=>表示文言.取得(値 switch{
+        "ReadRequested"=>"読込要求","ReadCompleted"=>"読込完了","ReadFailed"=>"読込エラー","ReadIssueFailed"=>"読込要求エラー",
+        "ReadCancelled"=>"読込取消","DemandReady"=>"到達時に準備済み","DemandPending"=>"到達時に読込中",
+        "WaitCompleted"=>"待機完了","WaitFailed"=>"待機エラー","WaitCancelled"=>"待機終了（取消）",_=>値
+    });
+    private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
+        QueryOptimizationStage.Original=>"元の LINQ",
+        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
+        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
+        _=>"最終コード"
+    });
+}

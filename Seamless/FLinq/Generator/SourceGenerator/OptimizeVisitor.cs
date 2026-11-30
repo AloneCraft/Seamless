@@ -355,20 +355,26 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     }
     // Query lowering and carrier optimization details.
     // Query lowering and carrier optimization details.
-    private InvocationExpressionSyntax? TryPushWhereThroughBinaryCarrier(SequenceCallInfo c,LambdaExpressionSyntax wl,int rsi) {
+    private InvocationExpressionSyntax? TryPushWhereThroughBinaryCarrier(SequenceCallInfo c,LambdaExpressionSyntax wl,int rsi,InvocationExpressionSyntax originalFilter) {
         if(c.Arguments.Count<=rsi||c.Arguments[rsi].Expression is not LambdaExpressionSyntax rs) return null;
         var rp = GetLambdaParameterNames(rs);
         if(rp.Count!=2) return null;
         var canPushInner = string.Equals(c.MethodName,"Join",StringComparison.Ordinal);
         if(!TryLiftPredicate(wl,rs,out var lb,out var refs)) return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner);
         if(refs.Count==0||refs.SetEquals(new[] { rp[0] }))
-            return RebuildCall(c,CreateSequenceCall(c.Source,"Where",RecreateLambdaWithParameter(rp[0],lb)),c.Arguments.Select(static a => a.Expression));
+            return RebuildCall(c,MarkMoved(CreateSequenceCall(c.Source,"Where",RecreateLambdaWithParameter(rp[0],lb))),c.Arguments.Select(static a => a.Expression));
         if(canPushInner&&refs.SetEquals(new[] { rp[1] })) {
             var ra = c.Arguments.Select(static a => a.Expression).ToArray();
-            ra[0]=CreateSequenceCall(ra[0],"Where",RecreateLambdaWithParameter(rp[1],lb));
+            ra[0]=MarkMoved(CreateSequenceCall(ra[0],"Where",RecreateLambdaWithParameter(rp[1],lb)));
             return RebuildCall(c,c.Source,ra);
         }
         return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner);
+
+        ExpressionSyntax MarkMoved(ExpressionSyntax replacement){
+            if(originalFilter.Expression is not MemberAccessExpressionSyntax access){return replacement;}
+            var position=access.Name.SpanStart.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+            return replacement.WithAdditionalAnnotations(new SyntaxAnnotation(OptimizationStageGraphs.MovedFilterAnnotation,position));
+        }
     }
     /// <summary>
     // Query lowering and carrier optimization details.
@@ -378,7 +384,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     private InvocationExpressionSyntax? TryPushConjunctsThroughBinaryCarrier(SequenceCallInfo c,LambdaExpressionSyntax wl,LambdaExpressionSyntax rs,bool canPushInner) {
         var rp = GetLambdaParameterNames(rs);
         if(!TryGetLambdaBody(wl,out var pb)||!TryGetLambdaBody(rs,out var rb)) return null;
-        if(AnchorAnalysis.ContainsAnchor(pb,null)||AnchorAnalysis.ContainsAnchor(rb,null)) return null;
+        if(EvaluationMarkAnalysis.ContainsNoHoist(pb,null)||EvaluationMarkAnalysis.ContainsNoHoist(rb,null)) return null;
         var parts = new List<ExpressionSyntax>();
         CollectConjuncts(pb,parts);
         if(parts.Count<2) return null;

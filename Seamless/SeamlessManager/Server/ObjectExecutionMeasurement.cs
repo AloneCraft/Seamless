@@ -8,6 +8,11 @@ internal sealed class ObjectExecutionMeasurement{
     private readonly long started=Stopwatch.GetTimestamp();
     private long gateEntered,gateWaitStarted,observed;
     private long? firstOutput;
+    private QueryExecutionTarget? target;
+    private QueryExecutionArgument[]? arguments;
+    private readonly List<long>? outputTimes=recordReplay?new(MaximumReplayOutputs):null;
+    private long? invocation;
+    internal QueryExecutionOperatorFlow[]? OperatorFlows{get;set;}
     internal Guid ExecutionId=>this.executionId;
     internal DateTimeOffset StartedAtUtc=>this.startedAt;
     internal long StartedTimestamp=>this.started;
@@ -29,6 +34,14 @@ internal sealed class ObjectExecutionMeasurement{
         if(failure is OperationCanceledException){outcome="Cancelled";error="Cancelled";}
         else if(failure is not null){outcome="Failed";error=failure is ManagementException management?management.Code:failure.GetType().Name;}
         var phase="Execution";if(this.gateEntered==0){phase="DatabaseGate";}else if(version is null){phase="VersionBinding";}
+        QueryExecutionReplay? replay=null;
+        if(this.invocation is{} invocation&&this.outputTimes is{} outputs){
+            var flows=this.OperatorFlows;
+            if(flows is not null&&(failure is not null||result?.HasMore==true)){
+                flows=flows.Select(flow=>flow with{Complete=false}).ToArray();
+            }
+            replay=new(invocation,outputs.ToArray(),outputs.Count==this.observed&&failure is null&&result?.HasMore!=true){OperatorFlows=flows};
+        }
         return new(this.executionId,definitionId,request.ObjectId,version?.Version,version?.ArtifactHash,version is not null,this.startedAt,DateTimeOffset.UtcNow,
             Stopwatch.GetElapsedTime(this.started,completed),wait,first,this.observed,returned,failure is not null||result?.HasMore==true,outcome,phase,error){GateWaitStartedOffset=waitOffset};
     }

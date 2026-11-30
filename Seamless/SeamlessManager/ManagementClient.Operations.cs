@@ -56,6 +56,8 @@ public sealed partial class ManagementClient{
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<CatalogPage<FunctionSummary>>("functions","",request,cancellationToken);
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.CallAsync<FunctionDetails>("functionDetails","",target,cancellationToken);
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<ObjectExecutionResult>("executeFunction","",request.Freeze(),cancellationToken);
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.CallAsync<AdHocQueryResult>("executeAdHocQuery",request.Database,request,cancellationToken);
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<ObjectExecutionResult>("executeObject",request.Database,request,cancellationToken);
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>

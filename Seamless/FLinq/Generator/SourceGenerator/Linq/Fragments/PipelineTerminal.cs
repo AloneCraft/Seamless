@@ -36,7 +36,9 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         return pipeline;
     }
 
-    internal bool SupportsQueryProfile=>terminalKind==PipelineTerminalKind.Sum&&func1 is null&&pipeline.Stages.All(stage=>stage.Kind is PipelineStageKind.Where or PipelineStageKind.Select);
+    internal bool IsArrayTerminal=>terminalKind==PipelineTerminalKind.ToArray;
+    internal bool SupportsQueryProfile=>func1 is null&&pipeline.Stages.All(stage=>stage.Kind is PipelineStageKind.Where or PipelineStageKind.Select)
+        &&(terminalKind==PipelineTerminalKind.Sum||this.IsArrayTerminal&&pipeline.Stages.Count(stage=>stage.Kind==PipelineStageKind.Where) is >=1 and <=4);
     private string SourceItemName()=>GeneratedNames.PreferLocal($"__pipelineItem{this.result}_0",pipeline.Stages.FirstOrDefault(static stage=>stage.Func is not null)?.Func??func1);
     // Explicit Fragment child visitor
     protected override IEnumerable<Fragment> GetChildFragments() {
@@ -2310,15 +2312,25 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 case PipelineStageKind.Select: {
                     var nextName = $"__pipelineItem{this.result}_{index+1}";
                     builder.AppendLine($"{indent}{stage.OutputType} {nextName}=default!;");
+                    var mark=QueryProbeMarkers.Stage(pipeline.FragmentIndex,index);
+                    if(this.SupportsQueryProfile){
+                        string? upstream=null;
+                        if(index>startIndex&&!sliceIndices.Contains(index-1)){
+                            upstream=QueryProbeMarkers.Stage(pipeline.FragmentIndex,index-1);
+                        }
+                        builder.AppendLine(indent+QueryProbeMarkers.Flow(mark,false,upstream));
+                    }
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Select),nextName,currentName),indent));
+                    if(this.SupportsQueryProfile){builder.AppendLine(indent+QueryProbeMarkers.Flow(mark,true));}
                     currentName=nextName;
                     break;
                 }
                 case PipelineStageKind.Where: {
                     var condName = $"__pipelineCond{this.result}_{index+1}";
                     builder.AppendLine($"{indent}bool {condName}=default!;");
+                    if(this.SupportsQueryProfile){builder.AppendLine(indent+QueryProbeMarkers.Flow(QueryProbeMarkers.Stage(pipeline.FragmentIndex,index),false));}
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentName),indent));
-                builder.AppendLine($"{indent}if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
+                    builder.AppendLine($"{indent}if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
                     break;
                 }
                 case PipelineStageKind.Take: {
@@ -3017,6 +3029,9 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine($"    for(var {indexName}=0;{indexName}<{spanName}.Length;{indexName}++) {{");
         builder.AppendLine($"        var {sourceItemName}={spanName}[{indexName}];");
         var currentName = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"        ",sliceIndices);
+        if(this.SupportsQueryProfile&&pipeline.Stages.Count>0){
+            builder.AppendLine("        "+QueryProbeMarkers.TerminalTransfer(QueryProbeMarkers.Stage(pipeline.FragmentIndex,pipeline.Stages.Count-1)));
+        }
         builder.AppendLine($"        {Sum.Accumulate(actualTypeName,actualVariableName,currentName)}");
         builder.AppendLine("    }");
         if(hasDefaultIfEmpty) {
@@ -4204,6 +4219,9 @@ if({{arrayExprFod}}.Length==0) {
         }
         builder.AppendLine($"                var {sourceItemName}={spanName}[{indexName}];");
         var currentName = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"                ",sliceIndices);
+        if(this.SupportsQueryProfile) {
+            builder.AppendLine("                "+QueryProbeMarkers.ArrayStore(QueryProbeMarkers.Stage(pipeline.FragmentIndex,pipeline.Stages.Count-1)));
+        }
         builder.AppendLine($"                {bufferName}[{countName}++]={currentName};");
         builder.AppendLine("            }");
         foreach(var app in prefixAppends) {

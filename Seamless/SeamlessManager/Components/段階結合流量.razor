@@ -1,0 +1,23 @@
+@using System.Globalization
+
+<figure>
+    <figcaption>Join @this.番号 @if(!this.計測.Complete){<span> · @表示文言.取得("部分観測")</span>}</figcaption>
+    <svg viewBox="0 0 560 130" width="560" style="max-width:100%" role="img"
+        aria-label="@表示文言.取得("左入力 {0} 件、右入力 {1} 件、出力 {2} 件",this.計測.Left,this.計測.Right,this.計測.Output)">
+        <text x="6" y="27" fill="currentColor">@表示文言.取得("左入力") @this.計測.Left</text>
+        <text x="6" y="122" fill="currentColor">@表示文言.取得("右入力") @this.計測.Right</text>
+        <text x="427" y="27" fill="currentColor">@表示文言.取得("出力") @this.計測.Output</text>
+        <path d="M 110 42 C 172 42 184 55 246 55" fill="none" stroke="#387ca9" stroke-width="@this.幅(this.計測.Left)" opacity="0.75"/>
+        <path d="M 110 95 C 172 95 184 81 246 81" fill="none" stroke="#9265bc" stroke-width="@this.幅(this.計測.Right)" opacity="0.75"/>
+        <rect x="246" y="31" width="56" height="73" rx="4" fill="currentColor" opacity="0.15"/>
+        <text x="274" y="73" fill="currentColor" text-anchor="middle">Join</text>
+        <path d="M 302 68 C 351 68 378 58 427 58" fill="none" stroke="#368263" stroke-width="@this.幅(this.計測.Output)" opacity="0.75"/>
+    </svg>
+</figure>
+
+@code{
+    [Parameter]public int 番号{get;set;}
+    [Parameter,EditorRequired]public QueryStageJoinCounts 計測{get;set;}=default!;
+    [Parameter]public long 最大件数{get;set;}
+    private string 幅(long 件数)=>(24d*件数/Math.Max(1,this.最大件数)).ToString("0.###",CultureInfo.InvariantCulture);
+}

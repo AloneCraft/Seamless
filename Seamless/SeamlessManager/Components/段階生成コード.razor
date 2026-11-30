@@ -1,0 +1,19 @@
+@using System.Text.Json
+
+@if(取得() is {} コード){
+    <details>
+        <summary>@表示文言.取得("この段階の生成コード")</summary>
+        <pre>@コード</pre>
+    </details>
+}
+
+@code{
+    [Parameter]public JsonElement? 追跡{get;set;}
+    [Parameter]public QueryOptimizationStage 段階{get;set;}
+
+    private string? 取得()=>
+        this.追跡 is {ValueKind:JsonValueKind.Object} 履歴
+        &&履歴.TryGetProperty("Stages",out var 一覧)&&一覧.ValueKind==JsonValueKind.Object
+        &&一覧.TryGetProperty(this.段階.ToString(),out var 本文)&&本文.ValueKind==JsonValueKind.String
+            ?本文.GetString():null;
+}

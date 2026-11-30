@@ -520,6 +520,12 @@ internal abstract class Fragment(
 
     // static メソッド本体内（this. が使えない文脈）での代入文生成。
     private protected string FuncAssignStatic(FuncFragment func,string methodName,string destination,params string[] arguments) {
+        var code=this.FuncAssignStaticCore(func,methodName,destination,arguments);
+        if(func.FusedPlanSources.Length<=1){return code;}
+        var marker=PlanSourceLocation.FusedMarker(func.FusedPlanSources);
+        return "/*"+marker+":begin*/\n"+code+"\n/*"+marker+":end*/";
+    }
+    private string FuncAssignStaticCore(FuncFragment func,string methodName,string destination,string[] arguments) {
         if(func.RequiresStatementInlining) {
             return $"{this.CounterCall("IncrementLogicalDelegate")}\n{func.RenderInlineAssign(destination,番号,arguments)}";
         }

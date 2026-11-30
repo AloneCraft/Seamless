@@ -7,6 +7,14 @@ internal static partial class PipelineBuilder {
     internal static List<PipelineStage> NormalizeStages(List<PipelineStage> stages,Func<string,string,string> joinStaticMethods,LinqGenerationConfiguration configuration,OptimizationTraceCollector? trace){
         if(configuration.ConvergenceMode!=LinqConvergenceMode.GlobalFixedPoint
             ||(configuration.Optimizations&LinqOptimizations.PipelineFusion)==0){
+            if(trace is not null){
+                var legacyStages=RemoveTransparentAsEnumerableStages(stages);
+                if(legacyStages.Count>1){
+                    var legacyRunId=trace.BeginRun(OptimizationLayer.Pipeline);
+                    return RunPipelineNormalizationRound(legacyStages,joinStaticMethods,1,legacyRunId,trace).State;
+                }
+                return legacyStages;
+            }
             return NormalizeStagesLegacy(stages,joinStaticMethods);
         }
         stages=RemoveTransparentAsEnumerableStages(stages);
@@ -36,16 +44,18 @@ internal static partial class PipelineBuilder {
         stages=ApplyPipelineRule(stages,MergeDistinctByStages,"Pipeline.DistinctBy",round,++pass,runId,trace,ref changed);
         stages=ApplyPipelineRule(stages,MergeTakeStages,"Pipeline.Take",round,++pass,runId,trace,ref changed);
         stages=ApplyPipelineRule(stages,MergeSkipStages,"Pipeline.Skip",round,++pass,runId,trace,ref changed);
-        stages=ApplyPipelineRule(stages,CancelReverseStages,"Pipeline.Reverse",round,++pass,runId,trace,ref changed);
+        var removed=trace is null?null:new List<PipelineStage>();
+        stages=ApplyPipelineRule(stages,source=>CancelReverseStages(source,removed),"Pipeline.Reverse",round,++pass,runId,trace,ref changed,removed:removed);
+        var fused=trace is null?null:new Dictionary<PipelineStage,List<PipelineStage>>();
         stages=ApplyPipelineRule(
             stages,
-            source=>MergeWhereStages(source,joinStaticMethods),
+            source=>MergeWhereStages(source,joinStaticMethods,fused),
             "Pipeline.Where",
             round,
             ++pass,
             runId,
             trace,
-            ref changed);
+            ref changed,fused:fused);
         if(changed){
             return FixedPointRoundResult<List<PipelineStage>>.ChangedState(stages);
         }
@@ -60,7 +70,7 @@ internal static partial class PipelineBuilder {
         int pass,
         int runId,
         OptimizationTraceCollector? trace,
-        ref bool anyChanged){
+        ref bool anyChanged,Dictionary<PipelineStage,List<PipelineStage>>? fused=null,List<PipelineStage>? removed=null){
         var beforeText=OptimizationTraceText.Pipeline(stages);
         var rewritten=rule(stages);
         var afterText=OptimizationTraceText.Pipeline(rewritten);
@@ -68,7 +78,8 @@ internal static partial class PipelineBuilder {
             return rewritten;
         }
         var stageIndex=OptimizationTraceText.FirstChangedStageIndex(stages,rewritten);
-        trace?.RecordPipeline(runId,"NormalizeStages",ruleId,round,pass,round*10+pass,stageIndex,beforeText,afterText);
+        trace?.RecordPipeline(runId,"NormalizeStages",ruleId,round,pass,round*10+pass,stageIndex,beforeText,afterText,
+            fused is null&&removed is null?null:OptimizationStageGraphs.PipelineChange(stages,rewritten,fused,removed));
         trace?.MarkPass();
         anyChanged=true;
         return rewritten;
@@ -199,12 +210,14 @@ internal static partial class PipelineBuilder {
         return normalized;
     }
 
-    private static List<PipelineStage> CancelReverseStages(List<PipelineStage> stages) {
+    private static List<PipelineStage> CancelReverseStages(List<PipelineStage> stages,List<PipelineStage>? removed=null) {
         var normalized = new List<PipelineStage>(stages.Count);
         foreach(var stage in stages) {
             if(stage.Kind==PipelineStageKind.Reverse
                 &&normalized.Count>0
                 &&normalized[normalized.Count-1].Kind==PipelineStageKind.Reverse) {
+                removed?.Add(normalized[normalized.Count-1]);
+                removed?.Add(stage);
                 normalized.RemoveAt(normalized.Count-1);
                 continue;
             }
@@ -213,7 +226,8 @@ internal static partial class PipelineBuilder {
         return normalized;
     }
 
-    private static List<PipelineStage> MergeWhereStages(List<PipelineStage> stages,Func<string,string,string> joinStaticMethods) {
+    private static List<PipelineStage> MergeWhereStages(List<PipelineStage> stages,Func<string,string,string> joinStaticMethods,
+        Dictionary<PipelineStage,List<PipelineStage>>? fused=null) {
         var normalized = new List<PipelineStage>(stages.Count);
         foreach(var stage in stages) {
             if(stage.Kind==PipelineStageKind.Where
@@ -223,12 +237,19 @@ internal static partial class PipelineBuilder {
                 &&!normalized[normalized.Count-1].UsesIndex
                 &&TryMergeWhereFunc(normalized[normalized.Count-1].Func!,stage.Func!,joinStaticMethods,out var mergedFunc)) {
                 var previous = normalized[normalized.Count-1];
-                normalized[normalized.Count-1]=new PipelineStage(
+                var replacement=new PipelineStage(
                     PipelineStageKind.Where,
                     mergedFunc,
                     null,
                     previous.InputType,
                     previous.OutputType);
+                normalized[normalized.Count-1]=replacement;
+                if(fused is not null){
+                    var sources=fused.TryGetValue(previous,out var previousSources)?previousSources:new List<PipelineStage>{previous};
+                    fused.Remove(previous);
+                    sources.Add(stage);
+                    fused.Add(replacement,sources);
+                }
                 continue;
             }
             normalized.Add(stage);
@@ -269,12 +290,18 @@ internal static partial class PipelineBuilder {
                 HoistedLocals=left.HoistedLocals.Concat(right.HoistedLocals).Distinct().ToArray(),
                 BodyUnsafeAccessorCodes=left.BodyUnsafeAccessorCodes.Concat(right.BodyUnsafeAccessorCodes).Distinct().ToArray(),
                 SupportingMemberSources=joinStaticMethods(left.SupportingMemberSources,right.SupportingMemberSources),
-                ContainsAnchor=left.ContainsAnchor||right.ContainsAnchor
+                ContainsNoHoist=left.ContainsNoHoist||right.ContainsNoHoist,
+                PlanSource=left.PlanSource??right.PlanSource,
+                FusedPlanSources=PlanSources(left).Concat(PlanSources(right)).Distinct().ToArray()
             };
             return true;
         } catch(InvalidOperationException) {
             return false;
         }
+
+        static IEnumerable<PlanSourceLocation> PlanSources(FuncFragment func)=>func.FusedPlanSources.Length>0
+            ?func.FusedPlanSources
+            :func.PlanSource is {} source?[new PlanSourceLocation(source.Path,source.Start,source.Length)]:[];
     }
 
     private static string MinCountExpression(string left,string right) =>

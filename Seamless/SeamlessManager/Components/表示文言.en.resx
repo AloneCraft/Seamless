@@ -2629,4 +2629,53 @@
   <data name="最近の変更適用時のバックアップ" xml:space="preserve"><value>Recent backups from applied changes</value></data>
   <data name="データベースの下書き" xml:space="preserve"><value>Database drafts</value></data>
   <data name="確認するデータベースの下書きがありません。" xml:space="preserve"><value>There are no database drafts to review.</value></data>
+  <data name="ソリューションを開く" xml:space="preserve"><value>Open solution</value></data>
+  <data name="詳細実測" xml:space="preserve"><value>Detailed profiling</value></data>
+  <data name="計測設定" xml:space="preserve"><value>Measurement settings</value></data>
+  <data name="計測して再読込" xml:space="preserve"><value>Reload and measure</value></data>
+  <data name="計測して実行" xml:space="preserve"><value>Run and measure</value></data>
+  <data name="ビルド作業先：MEMFS" xml:space="preserve"><value>Build workspace: MEMFS</value></data>
+  <data name="公開済みのテーブルがありません。" xml:space="preserve"><value>No published tables.</value></data>
+  <data name="表示するテーブル" xml:space="preserve"><value>Tables to display</value></data>
+  <data name="対応する生成分岐を開く" xml:space="preserve"><value>Open the generated branch</value></data>
+  <data name="下書きの計画を取得" xml:space="preserve"><value>Load draft plan</value></data>
+  <data name="公開版が使う {0} が現在のサーバーのものと異なるため、実行計画を開けません。管理者に公開版の復旧を依頼してください。" xml:space="preserve"><value>The published database uses a different {0} than the current server. Ask an administrator to recover the published version before opening its execution plan.</value></data>
+  <data name="データを削除しますか？" xml:space="preserve"><value>Delete data?</value></data>
+  <data name="バックアップを作成してから削除します。" xml:space="preserve"><value>A backup will be created before deleting the data.</value></data>
+  <data name="バックアップして適用" xml:space="preserve"><value>Back up and apply</value></data>
+  <data name="データベース「{0}」の定義と保存済みの行を削除します。" xml:space="preserve"><value>This deletes the definition and saved rows of database “{0}”.</value></data>
+  <data name="データベース「{0}」に、データの削除を含む変更を適用します。" xml:space="preserve"><value>This applies changes that delete data from database “{0}”.</value></data>
+  <data name="最新の下書きの検証が完了していません。" xml:space="preserve"><value>The latest draft has not been validated yet.</value></data>
+  <data name="専用C#プロジェクトを開く" xml:space="preserve">
+  <data name="成果物ハッシュ" xml:space="preserve"><value>Artifact hash</value></data>
+  <data name="適用結果が未確定" xml:space="preserve"><value>Apply result is pending</value></data>
+  <data name="DB画面で下書きの競合を解消してください。" xml:space="preserve"><value>Resolve the draft conflict in the database view.</value></data>
+  <data name="一部の記録" xml:space="preserve"><value>Partial recording</value></data>
+  <data name="適用する変更がありません。" xml:space="preserve"><value>There are no changes to apply.</value></data>
+  <data name="適用する権限がありません。" xml:space="preserve"><value>You do not have permission to apply changes.</value></data>
+  <data name="下書きの検証エラーをDB画面で確認してください。" xml:space="preserve"><value>See the draft validation errors in the database review.</value></data>
+  <data name="処理中…" xml:space="preserve"><value>Working…</value></data>
+  <data name="生成C#" xml:space="preserve"><value>Generated C#</value></data>
+  <data name="適用された最適化" xml:space="preserve"><value>Applied optimizations</value></data>
+  <data name="下書きを検証中…" xml:space="preserve"><value>Validating the draft…</value></data>
+  <data name="下書きの検証を待っています。" xml:space="preserve"><value>Waiting for draft validation.</value></data>
+  <data name="下書きの検証に失敗しました。" xml:space="preserve"><value>Draft validation failed.</value></data>
+  <data name="この段階の絞り込み流量は未収集です。" xml:space="preserve"><value>Filter counts were not collected for this stage.</value></data>
+  <data name="ノード計測区間の欠落 {0} 件" xml:space="preserve"><value>{0} profiling regions omitted</value></data>
+  <data name="呼出 {0}" xml:space="preserve"><value>Invocation {0}</value></data>
+  <data name="判定済み {0} 件" xml:space="preserve"><value>{0} evaluated</value></data>
+  <data name="通過 {0} 件" xml:space="preserve"><value>{0} passed</value></data>
+  <data name="除外 {0} 件" xml:space="preserve"><value>{0} filtered out</value></data>
+  <data name="実行成果物ハッシュ" xml:space="preserve"><value>Executed artifact hash</value></data>
+  <data name="実行成果物ハッシュは未記録です。" xml:space="preserve"><value>The executed artifact hash was not recorded.</value></data>
+  <data name="演算子の入出力の再生" xml:space="preserve"><value>Replay operator inputs and outputs</value></data>
+  <data name="入力 {0} / {1} 件、出力 {2} / {3} 件" xml:space="preserve"><value>Input {0} / {1}, output {2} / {3}</value></data>
+  <data name="{0} → {1} · {2} / {3} 件" xml:space="preserve"><value>{0} → {1} · {2} / {3} items</value></data>
+  <data name="演算子の時刻記録は保存上限を超えています。" xml:space="preserve"><value>Operator timing records exceed the saved recording limit.</value></data>
+  <data name="この段階の演算子の時刻は未収集です。" xml:space="preserve"><value>Operator timings were not collected for this stage.</value></data>
+  <data name="結果比較の基準" xml:space="preserve"><value>Result comparison baseline</value></data>
+  <data name="元の LINQ と結果が異なります。" xml:space="preserve"><value>The result differs from the original LINQ result.</value></data>
+  <data name="元の LINQ と結果が一致します。" xml:space="preserve"><value>The result matches the original LINQ result.</value></data>
+  <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>The rows shown by both stages match. A full result match is unverified.</value></data>
+  <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>The retrieval limit prevented the result comparison.</value></data>
 </root>

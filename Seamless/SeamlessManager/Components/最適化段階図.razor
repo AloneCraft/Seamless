@@ -1,0 +1,78 @@
+@using System.Text.Json
+
+<details>
+    <summary>@表示文言.取得("段階別のクエリ図")</summary>
+    <label>@表示文言.取得("最適化段階")
+        <select @bind="this.段階" @bind:after="this.更新">
+            @foreach(var 値 in 段階一覧){<option value="@値">@段階名(値)</option>}
+        </select>
+    </label>
+    @if(this.図.Nodes.Length>0){
+        var 横=30+this.図.Nodes.Max(ノード=>X(ノード))+144;
+        var 縦=38+this.図.Nodes.Max(ノード=>Y(ノード));
+        <div style="overflow:auto; max-height:24rem">
+            <svg width="@横" height="@縦" role="group" aria-label="@表示文言.取得("段階別のクエリ図")">
+                @foreach(var ノード in this.図.Nodes){
+                    foreach(var 入力 in ノード.Inputs){
+                        var 元=this.索引[入力];
+                        <line x1="@(X(元)+144)" y1="@(Y(元)+16)" x2="@X(ノード)" y2="@(Y(ノード)+16)" stroke="currentColor" opacity="0.55"/>
+                    }
+                }
+                @foreach(var ノード in this.図.Nodes){
+                    <foreignObject x="@X(ノード)" y="@Y(ノード)" width="144" height="32">
+                        <button type="button" xmlns="http://www.w3.org/1999/xhtml" class="控えめボタン" style="width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap"
+                            title="@ノード.Label" aria-pressed="@(this.選択==ノード)" @onclick="()=>this.選択時(ノード)">@ノード.Label</button>
+                    </foreignObject>
+                }
+            </svg>
+        </div>
+        @if(!this.図.Complete){<p role="status">@表示文言.取得("段階の図は部分記録です。")</p>}
+    }else{
+        <p role="status">@表示文言.取得("この段階の図は未収集です。")</p>
+    }
+    @if(this.図.Code is {} コード){
+        @if(this.選択 is {Start:int 開始,Length:int 長さ}){
+            <p><strong>@this.選択.Label</strong> · @表示文言.取得("対応するコード")</p>
+            <pre tabindex="-1" @ref="this.対応コード"><mark>@コード.Substring(開始,長さ)</mark></pre>
+            <details><summary>@表示文言.取得("この段階の生成コード")</summary>
+                <pre>@コード[..開始]<mark>@コード.Substring(開始,長さ)</mark>@コード[(開始+長さ)..]</pre>
+            </details>
+        }else{
+            @if(this.選択 is not null){<p role="status">@表示文言.取得("このノードのコード位置は未収集です。")</p>}
+            <details><summary>@表示文言.取得("この段階の生成コード")</summary><pre>@コード</pre></details>
+        }
+    }
+</details>
+
+@code{
+    [Parameter,EditorRequired]public JsonElement 追跡{get;set;}
+    private static readonly QueryOptimizationStage[] 段階一覧=Enum.GetValues<QueryOptimizationStage>();
+    private QueryOptimizationStage 段階;
+    private OptimizationStageGraphView 図=new(null,[],false);
+    private Dictionary<string,OptimizationStageGraphItem> 索引=new(StringComparer.Ordinal);
+    private OptimizationStageGraphItem? 選択;
+    private ElementReference 対応コード;
+    private bool 移動予約;
+
+    protected override void OnParametersSet()=>this.更新();
+    private void 更新(){
+        this.図=OptimizationStageGraphView.Read(this.追跡,this.段階);
+        this.索引=this.図.Nodes.ToDictionary(ノード=>ノード.Id,StringComparer.Ordinal);
+        this.選択=null;
+    }
+    private void 選択時(OptimizationStageGraphItem ノード){
+        this.選択=ノード;
+        this.移動予約=ノード.Start is not null;
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender){
+        if(!this.移動予約){return;}
+        this.移動予約=false;
+        await this.対応コード.FocusAsync();
+    }
+    private static int X(OptimizationStageGraphItem ノード)=>12+176*ノード.Column;
+    private static int Y(OptimizationStageGraphItem ノード)=>8+43*ノード.Lane;
+    private static string 段階名(QueryOptimizationStage 値)=>表示文言.取得(値 switch{
+        QueryOptimizationStage.Original=>"元の LINQ",QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
+        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",_=>"最終コード"
+    });
+}

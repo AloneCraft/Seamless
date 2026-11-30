@@ -10,7 +10,9 @@ internal static partial class PipelineBuilder {
         out Fragment fragment,
         out string staticMethods,
         PipelineBuildServices services,
-        List<string>? unsafeAccessorCollector = null) {
+        List<string>? unsafeAccessorCollector = null,
+        Action<string>? recordStageExpression = null,
+        bool captureSequenceStage = false,ISet<string>? stageParameterNames=null) {
         fragment=null!;
         staticMethods=string.Empty;
 
@@ -49,6 +51,7 @@ internal static partial class PipelineBuilder {
             return false;
         }
 
+        var comparisonSource=recordStageExpression is null?null:services.RenderExpression(sourceExpression);
         var stages = new List<PipelineStage>();
         var currentElementType = sourceFragment.ElementType;
         PipelineTerminalKind? terminalKind = null;
@@ -115,7 +118,7 @@ internal static partial class PipelineBuilder {
                     &&PipelineTerminal.IsTransactionalOrderSource(sourceFragment)
                     &&new PipelineTerminal(snapshot+1,new PipelineEnumerable(snapshot,sourceFragment,stages.ToArray(),currentElementType),currentTerminalKind,null,null,null,null).UsesTransactionalOrdering;
                 if(stages.Count>0&&!ValidateStageCombination(stages,currentTerminalKind,allowSingleStage:true,allowTransactionalOrderBlocks:allowTerminalOrderBlocks)){
-                    if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector)){
+                    if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector,ref comparisonSource)){
                         return false;
                     }
                 }
@@ -141,6 +144,7 @@ internal static partial class PipelineBuilder {
                 stages=StripRangeNoOpPrefix(ref sourceFragment,stages,ref snapshot);
                 if(!ValidateStageCombination(stages,null,allowSingleStage:true)){return false;}
                 var prefix=PipelineEnumerable.CreateWithOrderSourceDemand(snapshot++,sourceFragment,stages.ToArray(),currentElementType);
+                comparisonSource=null;
                 AddUnsafeAccessors(stages,unsafeAccessorCollector);
                 sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,prefix.StructMethod);
                 sourceFragment=prefix;
@@ -154,7 +158,7 @@ internal static partial class PipelineBuilder {
                     if(!ValidateStageCombination(stages,null,allowSingleStage:true,allowTransactionalOrderBlocks:PipelineTerminal.IsTransactionalOrderSource(sourceFragment))) {
                         var newStages = stages.Skip(stagesSnapshotCount).ToList();
                         stages.RemoveRange(stagesSnapshotCount,stages.Count-stagesSnapshotCount);
-                        if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,elementSnapshot,services,unsafeAccessorCollector)) {
+                        if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,elementSnapshot,services,unsafeAccessorCollector,ref comparisonSource)) {
                             return false;
                         }
                         stages.AddRange(newStages);
@@ -172,7 +176,8 @@ internal static partial class PipelineBuilder {
                 ref sourceStaticMethods,
                 stages,
                 ref currentElementType,
-                unsafeAccessorCollector)) {
+                unsafeAccessorCollector,
+                ref comparisonSource)) {
                 continue;
             }
             return false;
@@ -185,6 +190,19 @@ internal static partial class PipelineBuilder {
         }
         stages=GroupByFusionPass.Apply(stages,new TerminalDemand(terminalKind,terminalFunc1 is not null,false,terminalValue),services.Trace,allowDeferredArrayCounts:terminalKind is null&&sourceFragment is ArrayRoot&&stages.Count==2);
         stages=LinqOptimizationExecutor.NormalizePipeline(stages,services.JoinStaticMethods,services.Configuration,services.Trace);
+        string? normalizedExpression=null;
+        if(comparisonSource is not null&&parallelSlots is null&&orderHint is null){
+            var captureArrayStage=terminalKind is (PipelineTerminalKind.ToArray or PipelineTerminalKind.Sum)&&sourceFragment is ArrayRoot
+                &&(sourceExpression is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax
+                    ||sourceExpression is IdentifierNameSyntax identifier&&semanticModel.GetSymbolInfo(identifier).Symbol is IParameterSymbol)
+                &&stages.All(static stage=>stage.Kind is PipelineStageKind.Where or PipelineStageKind.Select);
+            var captureJoinArray=terminalKind==PipelineTerminalKind.ToArray&&sourceFragment is Join;
+            var captureNamedQuery=captureSequenceStage&&terminalKind is (null or PipelineTerminalKind.Sum or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount);
+            if((captureArrayStage||captureJoinArray||captureNamedQuery)
+                &&TryRenderNormalizedStageExpression(comparisonSource,stages,terminalKind,out var stageExpression,stageParameterNames,terminalFunc1)){
+                normalizedExpression=stageExpression;
+            }
+        }
         if(parallelTarget is PipelineStage){
             // 集約融合が置き換えたGroupByへ再接続し、Lookupを消すキー専用化は避ける。
             parallelTarget=stages.Find(static stage=>stage.HasParallelHint);
@@ -310,7 +328,46 @@ internal static partial class PipelineBuilder {
             ||currentElementType.IndexOf("<anonymous type",StringComparison.Ordinal)>=0) {
             return false;
         }
+        if(normalizedExpression is not null){recordStageExpression?.Invoke(normalizedExpression);}
         return true;
+    }
+
+    private static bool TryRenderNormalizedStageExpression(string source,IReadOnlyList<PipelineStage> stages,
+        PipelineTerminalKind? terminalKind,out string expression,ISet<string>? stageParameterNames=null,FuncFragment? terminalSelector=null){
+        expression=source;
+        foreach(var stage in stages){
+            if(stage.Kind==PipelineStageKind.Distinct&&stage.Value is null or "null"){
+                expression=$"global::System.Linq.Enumerable.Distinct<{stage.InputType}>({expression})";
+                continue;
+            }
+            if(stage.Kind is not (PipelineStageKind.Where or PipelineStageKind.Select)||stage.UsesIndex
+                ||!TryRenderSelector(stage.Func,out var lambda)){
+                return false;
+            }
+            expression=stage.Kind==PipelineStageKind.Where
+                ?$"global::System.Linq.Enumerable.Where<{stage.InputType}>({expression}, {lambda})"
+                :$"global::System.Linq.Enumerable.Select<{stage.InputType},{stage.OutputType}>({expression}, {lambda})";
+        }
+        if(terminalKind is not null){
+            var argument=string.Empty;
+            if(terminalSelector is not null){
+                if(!TryRenderSelector(terminalSelector,out var lambda)){return false;}
+                argument=", "+lambda;
+            }
+            expression=$"global::System.Linq.Enumerable.{terminalKind}({expression}{argument})";
+        }
+        return true;
+
+        bool TryRenderSelector(FuncFragment? candidate,out string lambda){
+            lambda=string.Empty;
+            if(candidate is not LambdaFunc selector||!selector.CanInlineAssign||selector.RequiresStatementInlining
+                ||selector.ParameterNames.Length!=1||selector.CapturedLocals.Any(local=>stageParameterNames?.Contains(local.Name)!=true)
+                ||selector.HoistedLocals.Length!=0||selector.BodyUnsafeAccessorCodes.Length!=0||selector.SupportingMemberSources.Length!=0){
+                return false;
+            }
+            lambda=$"{selector.ParameterNames[0]} => {selector.RenderInlineExpression(selector.ParameterNames)}";
+            return true;
+        }
     }
 
     private static bool IsOrderHint(IMethodSymbol method,string name)=>
@@ -373,10 +430,15 @@ internal static partial class PipelineBuilder {
         List<PipelineStage> stages,
         string currentElementType,
         PipelineBuildServices services,
-        List<string>? unsafeAccessorCollector) {
+        List<string>? unsafeAccessorCollector,
+        ref string? comparisonSource) {
         if(stages.Count==0) return true;
         var normalizedStages = GroupByFusionPass.Apply(stages,new TerminalDemand(null,false,false,null),services.Trace,allowDeferredArrayCounts:false);
         normalizedStages = LinqOptimizationExecutor.NormalizePipeline(normalizedStages,services.JoinStaticMethods,services.Configuration,services.Trace);
+        if(comparisonSource is not null){
+            comparisonSource=TryRenderNormalizedStageExpression(comparisonSource,normalizedStages,null,out var normalized)
+                ?normalized:null;
+        }
         if(normalizedStages.Count==0) {
             // Reverse().Reverse() のように正規化で段がすべて消えたら、元の並びをそのまま使う(段の無いパイプラインは作らない)。
             stages.Clear();

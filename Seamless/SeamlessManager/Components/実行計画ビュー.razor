@@ -69,6 +69,8 @@
             @if(適合観測 is{} 終端){
                 <div class="状態通知" role="status" data-エラー="@((終端.Outcome=="Failed").ToString().ToLowerInvariant())">@表示文言.取得(実績状態名(終端.Outcome)) · @表示文言.取得("実行段階") @終端.Phase · @終端.ErrorCode</div>
             }
+            <最適化記録の概要 計画="plan" 追跡="@(OptimizationTraceReader.Read(plan.Trace,this.適合するソース() is not null))"
+                実行ID="this.現在実行ID" 観測="this.適合観測" 実測="this.共通可視化" 選択ノード="this.選択ノード"/>
 
             <計画保存 対象="@表示用対象" 計画="@plan" 実測="@適合実測" 観測="@適合観測" コード出力許可か="@(表示用対象 is not null)" 表示設定="@保存表示設定" 可視化データ="@this.共通可視化" 資源記録="@this.適合資源" 表示状態取得="this.保存状態を取得"/>
             @if(this.構造段階=="Generated"){

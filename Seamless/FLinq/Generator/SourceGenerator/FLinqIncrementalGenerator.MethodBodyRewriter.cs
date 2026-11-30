@@ -1644,6 +1644,10 @@ public sealed partial class FLinqIncrementalGenerator {
         ref int linqInvocationCount,
         HashSet<string> usedNames) {
         var originalExpressionForQueryLowering = expression;
+        if(this.state.Target.StandaloneView is not null
+            &&TryRenderOptimizationStageExpression(expression,semanticModel,containingType,out var originalStage)){
+            this.state.OriginalJoinStageExpression=InstrumentStageJoin(originalStage);
+        }
         if(TryLowerQueriesToExtensionMethods(expression,semanticModel,containingType,out var loweredExpression,out var loweredSemanticModel,out var loweredContainingType)) {
             expression=loweredExpression;
             semanticModel=loweredSemanticModel;
@@ -1665,6 +1669,14 @@ public sealed partial class FLinqIncrementalGenerator {
         var unwrapped = expression;
         while(unwrapped is ParenthesizedExpressionSyntax paren) {
             unwrapped=paren.Expression;
+        }
+        if((this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)&&
+            TryRenderOptimizationStageExpression(expression,semanticModel,containingType,out var stageExpression)){
+            this.state.LogicalStageExpression=stageExpression;
+            this.state.LogicalStageRoot=unwrapped;
+            if(this.state.Target.StandaloneView is not null){
+                this.state.LogicalStageMethods=GetStandaloneStageMethodBindings(expression,semanticModel);
+            }
         }
         if(unwrapped is QueryExpressionSyntax queryExpression) {
             return クエリ式本体生成(

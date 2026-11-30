@@ -72,6 +72,8 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.FunctionsAsync(request,cancellationToken));
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetFunctionDetailsAsync(target,cancellationToken));
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeAsync(()=>this.operations.ExecuteFunctionAsync(frozen,cancellationToken));}
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.ExecuteAdHocQueryAsync(request,cancellationToken));
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ExecuteObjectAsync(request,cancellationToken));
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ReadRowsAsync(request,cancellationToken));
     public Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.CommitRowsAsync(batch,cancellationToken));

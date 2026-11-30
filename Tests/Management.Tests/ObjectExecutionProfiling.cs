@@ -7,6 +7,39 @@ namespace Management.Tests;
 
 [Collection("AuditStorage")]
 public sealed class ObjectExecutionProfiling{
+    [Fact]public async Task NamedFinalStageReusesArtifactProfileAndRequiresSourceAccess(){
+        using var fixture=new Fixture();
+        await using var server=global::Seamless.Management.Server.ManagementServer.ForLocalOwner(fixture.Service);
+        server.Start();
+        using var client=ManagementClient.ForLocalPipe(server.PipeName!);
+        var request=new FunctionExecutionRequest(new(FunctionOrigin.DatabaseMember,"db:db","db","Amount"),[]){
+            ExpectedVersion=1,OptimizationStages=[QueryOptimizationStage.Original,QueryOptimizationStage.Final],
+            CaptureStageReplay=true,IncludeOptimizationCode=true
+        };
+        var response=await client.ExecuteFunctionAsync(request);
+        var comparison=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
+        Assert.All(comparison.Executions,stage=>Assert.Equal(5,stage.Result!.Value!.Value.GetInt32()));
+        Assert.Null(comparison.Executions[0].Replay!.WhereRegions);
+        var region=Assert.Single(comparison.Executions[1].Replay!.WhereRegions!);
+        var count=Assert.Single(region.Counts);
+        Assert.True(region.Complete);
+        Assert.Equal(3,count.InputCount);
+        Assert.Equal(2,count.OutputCount);
+        var plans=await client.PlansAsync("db");
+        var plan=Assert.Single(plans,plan=>QueryVisualizationData.PlanKey(plan)==region.PlanKey);
+        Assert.Contains(plan.Nodes,node=>node.Id==count.NodeId&&node.Label=="Where");
+
+        var executor=new UserAccount("executor","",[new("Native",ManagementPermission.View|ManagementPermission.Execute|ManagementPermission.ReadRows)]);
+        var withoutSource=await fixture.Service.ExecuteObjectAsync(executor,new("Native","Amount",[]){
+            OptimizationStages=[QueryOptimizationStage.Final],CaptureStageReplay=true
+        });
+        var restricted=Assert.Single(withoutSource.OptimizationComparison!.Executions);
+        Assert.Equal(5,restricted.Result!.Value!.Value.GetInt32());
+        Assert.Null(restricted.Replay!.WhereRegions);
+        var denied=await Assert.ThrowsAsync<ManagementException>(()=>fixture.Service.ExecuteFunctionAsync(executor,request));
+        Assert.Equal("Permission",denied.Code);
+    }
+
     [Fact]public async Task DatabaseAndRegisteredFunctionsReturnBoundProfileOnlyWhenExplicitlyRequestedAndThroughThePipe(){
         using var fixture=new Fixture();
         var plain=await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","Amount",[]));

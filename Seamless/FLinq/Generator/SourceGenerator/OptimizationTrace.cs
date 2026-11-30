@@ -29,7 +29,9 @@ internal sealed record OptimizationTraceEvent(
     string Before,
     string After,
     bool Changed,
-    bool Revisited);
+    bool Revisited){
+    public OptimizationGraphChange? GraphChange{get;init;}
+}
 
 internal sealed record OptimizationLayerTermination(
     int RunId,
@@ -102,7 +104,7 @@ internal sealed class OptimizationTraceCollector{
         int visitNumber,
         SyntaxNode root,
         SyntaxNode node,
-        SyntaxNode rewritten){
+        SyntaxNode rewritten,OptimizationGraphChange? graphChange=null){
         var nodePath=GetNodePath(root,node,out var depth);
         var nodeKey=$"{runId}:{nodePath}";
         var revisited=!this.visitedNodePaths.Add(nodeKey);
@@ -127,7 +129,7 @@ internal sealed class OptimizationTraceCollector{
             OptimizationTraceText.Syntax(node),
             OptimizationTraceText.Syntax(rewritten),
             true,
-            revisited));
+            revisited){GraphChange=graphChange});
     }
 
     public void RecordSyntaxChanges(
@@ -154,6 +156,15 @@ internal sealed class OptimizationTraceCollector{
         SyntaxNode after,
         ref int visitNumber){
         if(SyntaxFactory.AreEquivalent(before,after)){
+            return;
+        }
+        var graphChange=ruleId switch{
+            "Optimize.PredicatePushdown"=>OptimizationStageGraphs.MovedFilter(before,after),
+            "Algebraic.Reverse"=>OptimizationStageGraphs.RemovedOperators(before,after),
+            _=>null
+        };
+        if(graphChange is not null){
+            this.RecordSyntax(runId,phase,ruleId,round,pass,++visitNumber,root,before,after,graphChange);
             return;
         }
 
@@ -195,7 +206,7 @@ internal sealed class OptimizationTraceCollector{
         int visitNumber,
         int stageIndex,
         string before,
-        string after){
+        string after,OptimizationGraphChange? graphChange=null){
         var nodePath=$"/stage[{stageIndex}]";
         var nodeKey=$"{runId}:{nodePath}";
         var revisited=!this.visitedNodePaths.Add(nodeKey);
@@ -219,7 +230,7 @@ internal sealed class OptimizationTraceCollector{
             before,
             after,
             true,
-            revisited));
+            revisited){GraphChange=graphChange});
     }
 
     public void EndRun(int runId,OptimizationLayer layer,int roundCount,OptimizationTermination termination){
@@ -356,7 +367,7 @@ internal static class OptimizationTraceText{
             stage.UsesIndex,
             stage.Descending,
             stage.InnerIsArray,
-            stage.ContainsAnchor);
+            stage.ContainsNoHoist);
 
     private static FuncSnapshot? CreateFuncSnapshot(FuncFragment? func){
         if(func is null){
@@ -375,7 +386,7 @@ internal static class OptimizationTraceText{
             func.BodyUnsafeAccessorCodes,
             func.SupportingMemberSources,
             func.RequiresStatementInlining,
-            func.ContainsAnchor,
+            func.ContainsNoHoist,
             func.DelegateTypeName,
             func.DelegateFieldName,
             func.DelegateInvokeExpr,
@@ -398,7 +409,7 @@ internal static class OptimizationTraceText{
         bool UsesIndex,
         bool Descending,
         bool InnerIsArray,
-        bool ContainsAnchor);
+        bool ContainsNoHoist);
 
     private sealed record FuncSnapshot(
         string Type,
@@ -413,7 +424,7 @@ internal static class OptimizationTraceText{
         string[] BodyUnsafeAccessorCodes,
         string SupportingMemberSources,
         bool RequiresStatementInlining,
-        bool ContainsAnchor,
+        bool ContainsNoHoist,
         string? DelegateTypeName,
         string? DelegateFieldName,
         string? DelegateInvokeExpr,

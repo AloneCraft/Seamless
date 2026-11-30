@@ -67,6 +67,7 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 public LinqOptimizations Optimizations { get; set; } = LinqOptimizations.All;
                 public LinqConvergenceMode ConvergenceMode { get; set; } = LinqConvergenceMode.Legacy;
                 public bool EmitOptimizationTrace { get; set; }
+                public bool EmitOptimizationStages { get; set; }
             }
         }
         """;

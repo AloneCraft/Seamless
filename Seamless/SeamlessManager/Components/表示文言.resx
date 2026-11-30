@@ -2577,4 +2577,33 @@
   <data name="最近の変更適用時のバックアップ" xml:space="preserve"><value>最近の変更適用時のバックアップ</value></data>
   <data name="データベースの下書き" xml:space="preserve"><value>データベースの下書き</value></data>
   <data name="確認するデータベースの下書きがありません。" xml:space="preserve"><value>確認するデータベースの下書きがありません。</value></data>
+  <data name="ソリューションを開く" xml:space="preserve"><value>ソリューションを開く</value></data>
+  <data name="対応する生成分岐を開く" xml:space="preserve"><value>対応する生成分岐を開く</value></data>
+  <data name="専用C#プロジェクトを開く" xml:space="preserve">
+  <data name="適用結果が未確定" xml:space="preserve"><value>適用結果が未確定</value></data>
+  <data name="DB画面で下書きの競合を解消してください。" xml:space="preserve"><value>DB画面で下書きの競合を解消してください。</value></data>
+  <data name="一部の記録" xml:space="preserve"><value>一部の記録</value></data>
+  <data name="生成C#" xml:space="preserve"><value>生成C#</value></data>
+  <data name="適用された最適化" xml:space="preserve"><value>適用された最適化</value></data>
+  <data name="下書きを検証中…" xml:space="preserve"><value>下書きを検証中…</value></data>
+  <data name="下書きの検証を待っています。" xml:space="preserve"><value>下書きの検証を待っています。</value></data>
+  <data name="下書きの検証に失敗しました。" xml:space="preserve"><value>下書きの検証に失敗しました。</value></data>
+  <data name="この段階の絞り込み流量は未収集です。" xml:space="preserve"><value>この段階の絞り込み流量は未収集です。</value></data>
+  <data name="ノード計測区間の欠落 {0} 件" xml:space="preserve"><value>ノード計測区間の欠落 {0} 件</value></data>
+  <data name="呼出 {0}" xml:space="preserve"><value>呼出 {0}</value></data>
+  <data name="判定済み {0} 件" xml:space="preserve"><value>判定済み {0} 件</value></data>
+  <data name="通過 {0} 件" xml:space="preserve"><value>通過 {0} 件</value></data>
+  <data name="除外 {0} 件" xml:space="preserve"><value>除外 {0} 件</value></data>
+  <data name="実行成果物ハッシュ" xml:space="preserve"><value>実行成果物ハッシュ</value></data>
+  <data name="実行成果物ハッシュは未記録です。" xml:space="preserve"><value>実行成果物ハッシュは未記録です。</value></data>
+  <data name="演算子の入出力の再生" xml:space="preserve"><value>演算子の入出力の再生</value></data>
+  <data name="入力 {0} / {1} 件、出力 {2} / {3} 件" xml:space="preserve"><value>入力 {0} / {1} 件、出力 {2} / {3} 件</value></data>
+  <data name="{0} → {1} · {2} / {3} 件" xml:space="preserve"><value>{0} → {1} · {2} / {3} 件</value></data>
+  <data name="演算子の時刻記録は保存上限を超えています。" xml:space="preserve"><value>演算子の時刻記録は保存上限を超えています。</value></data>
+  <data name="この段階の演算子の時刻は未収集です。" xml:space="preserve"><value>この段階の演算子の時刻は未収集です。</value></data>
+  <data name="結果比較の基準" xml:space="preserve"><value>結果比較の基準</value></data>
+  <data name="元の LINQ と結果が異なります。" xml:space="preserve"><value>元の LINQ と結果が異なります。</value></data>
+  <data name="元の LINQ と結果が一致します。" xml:space="preserve"><value>元の LINQ と結果が一致します。</value></data>
+  <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>共通の表示範囲は一致しました。全行の一致は未確認です。</value></data>
+  <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>取得上限により結果の一致を確認できません。</value></data>
 </root>

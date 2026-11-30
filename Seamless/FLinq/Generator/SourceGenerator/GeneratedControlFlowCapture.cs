@@ -19,18 +19,29 @@ internal static class GeneratedControlFlowCapture{
         var model=compilation.GetSemanticModel(tree);
         var plans=new Dictionary<string,ExecutionPlanDraft>(StringComparer.Ordinal);
         foreach(var draft in drafts){if(!plans.ContainsKey(draft.OriginalJson)){plans.Add(draft.OriginalJson,draft);}}
-        var replacements=new Dictionary<AttributeSyntax,AttributeSyntax>();
+        var replacements=new Dictionary<SyntaxNode,SyntaxNode>();
+        var stages=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>()){
             foreach(var attribute in method.AttributeLists.SelectMany(list=>list.Attributes)){
                 if(!attribute.Name.ToString().EndsWith(".ExecutionPlanAttribute",StringComparison.Ordinal)||attribute.ArgumentList?.Arguments.Count!=2||attribute.ArgumentList.Arguments[1].Expression is not LiteralExpressionSyntax literal||!plans.TryGetValue(literal.Token.ValueText,out var draft)){continue;}
                 var sourceOperators=draft.Document.Nodes.Where(node=>node.Kind=="SourceOperator"&&node.Label=="Where"&&node.SourcePath is not null)
                     .ToDictionary(node=>ExecutionPlanWriter.ConditionMarker(node.SourcePath!,node.Start,node.Length),node=>node.Id,StringComparer.Ordinal);
                 var captured=Capture(method,model,tree,sourceOperators);
+                captured=captured with{PlanRanges=PlanRanges(method,model,draft.Document,captured)};
+                if(draft.StageTrace is {} stage&&captured.BodyText is {} bodyText){
+                    var stageRanges=captured.PlanRanges.ToList();
+                    bodyText=AppendFinalPredicateCode(root,method,draft.Document,bodyText,stageRanges);
+                    stages[stage.Json]=FLinqIncrementalGenerator.SerializeStageTrace(stage.Trace,stage.Original,stage.Logical,stage.Pipeline,
+                        bodyText,stage.Plan,stageRanges.ToArray());
+                }
                 GeneratedExecutionCode? profiled=null;
                 if(draft.ProfiledMethodName is{} name){
                     var profileMethod=method.Parent?.ChildNodes().OfType<MethodDeclarationSyntax>().SingleOrDefault(candidate=>candidate.Identifier.ValueText==name);
                     profiled=Empty("Unknown",null,null,null,"GeneratedCode.ProfiledBodyUnavailable");
-                    if(profileMethod is not null){profiled=Capture(profileMethod,model,tree,sourceOperators);}
+                    if(profileMethod is not null){
+                        profiled=Capture(profileMethod,model,tree,sourceOperators);
+                        profiled=profiled with{PlanRanges=PlanRanges(profileMethod,model,draft.Document,profiled)};
+                    }
                 }
                 var json=Serialize(draft.Document,captured,profiled);
                 var expression=SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(json));
@@ -38,7 +49,109 @@ internal static class GeneratedControlFlowCapture{
                 replacements.Add(attribute,attribute.WithArgumentList(attribute.ArgumentList.WithArguments(attribute.ArgumentList.Arguments.Replace(attribute.ArgumentList.Arguments[1],argument))));
             }
         }
+        if(stages.Count>0){
+            foreach(var literal in root.DescendantNodes().OfType<LiteralExpressionSyntax>()){
+                if(stages.TryGetValue(literal.Token.ValueText,out var json)){
+                    replacements.Add(literal,SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(json)).WithTriviaFrom(literal));
+                }
+            }
+        }
         return root.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]).ToFullString();
+    }
+
+    private static string AppendFinalPredicateCode(SyntaxNode root,MethodDeclarationSyntax method,ExecutionPlanDocument plan,
+        string bodyText,List<GeneratedPlanRange> ranges){
+        var mapped=new HashSet<string>(ranges.Select(range=>range.NodeId),StringComparer.Ordinal);
+        var needed=plan.Nodes.Where(node=>!mapped.Contains(node.Id)&&node.Properties.ContainsKey("GeneratedPredicateMarker"))
+            .ToLookup(node=>node.Properties["GeneratedPredicateMarker"],StringComparer.Ordinal);
+        if(needed.Count==0||method.Body is not {} body){return bodyText;}
+
+        var usedTypes=new HashSet<string>(body.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
+            .Select(creation=>creation.Type).OfType<SimpleNameSyntax>().Select(type=>type.Identifier.ValueText),StringComparer.Ordinal);
+        var code=new StringBuilder(bodyText);
+        Add(body,0);
+        foreach(var type in root.DescendantNodes().OfType<StructDeclarationSyntax>().Where(type=>usedTypes.Contains(type.Identifier.ValueText))){
+            foreach(var helper in type.Members.OfType<MethodDeclarationSyntax>().Where(member=>member.Identifier.ValueText=="TryGetNext")){
+                var offset=code.Length+2;
+                if(offset+helper.Span.Length>BodyLimit){continue;}
+                if(Add(helper,offset)){code.Append("\n\n").Append(helper.ToString());}
+            }
+        }
+        return code.ToString();
+
+        bool Add(SyntaxNode node,int offset){
+            var added=false;
+            foreach(var branch in node.DescendantNodes().OfType<IfStatementSyntax>()){
+                foreach(var trivia in branch.Condition.DescendantTrivia().Where(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))){
+                    foreach(var match in needed[trivia.ToString()]){
+                        if(!mapped.Add(match.Id)){continue;}
+                        ranges.Add(new(match.Id,offset+branch.Condition.SpanStart-node.SpanStart,branch.Condition.Span.Length));
+                        added=true;
+                    }
+                }
+            }
+            return added;
+        }
+    }
+    private static GeneratedPlanRange[] PlanRanges(MethodDeclarationSyntax method,SemanticModel model,ExecutionPlanDocument plan,GeneratedExecutionCode code){
+        if(method.Body is not{} body||code.BodyText is null){return [];}
+        var nodes=plan.Nodes.ToDictionary(node=>node.Id,StringComparer.Ordinal);
+        var markers=plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedSourceMarker")).ToLookup(node=>node.Properties["GeneratedSourceMarker"],StringComparer.Ordinal);
+        var mappings=new HashSet<GeneratedPlanRange>();
+        void Add(string id,SyntaxNode syntax){
+            if(body.Span.Contains(syntax.Span)&&syntax.Span.Length>0){mappings.Add(new(id,syntax.SpanStart-body.SpanStart,syntax.Span.Length));}
+        }
+        bool Match(string id,EnumeratedSourcePlan emitted,List<(string Id,SyntaxNode Syntax)> pending){
+            if(!nodes.TryGetValue(id,out var node)||node.Inputs.Length!=emitted.Inputs.Length){return false;}
+            if(node.Kind=="EnumeratedInput"&&emitted.Method is null||node.Kind=="LibraryOperator"&&emitted.Method is not null&&node.Label==emitted.Label&&
+                node.Properties.TryGetValue("Implementation",out var implementation)&&implementation==emitted.Method){
+                pending.Add((id,emitted.Syntax));
+                for(var i=0;i<node.Inputs.Length;i++){
+                    if(!node.Properties.TryGetValue("InputRole."+i,out var role)||role!=emitted.Inputs[i].Role||!Match(node.Inputs[i],emitted.Inputs[i].Source,pending)){return false;}
+                }
+                return true;
+            }
+            return false;
+        }
+        foreach(var wrapped in body.DescendantNodes().OfType<ParenthesizedExpressionSyntax>()){
+            foreach(var marker in wrapped.OpenParenToken.TrailingTrivia.Concat(wrapped.Expression.GetLeadingTrivia())){
+                if(!marker.IsKind(SyntaxKind.MultiLineCommentTrivia)){continue;}
+                foreach(var root in markers[marker.ToString()]){
+                    if(root.Inputs.Length!=1||EnumeratedSourcePlan.Capture(wrapped.Expression,model) is not{} emitted){continue;}
+                    var pending=new List<(string Id,SyntaxNode Syntax)>();
+                    if(!Match(root.Inputs[0],emitted,pending)){continue;}
+                    Add(root.Id,wrapped.Expression);
+                    foreach(var item in pending){Add(item.Id,item.Syntax);}
+                }
+            }
+        }
+        var fused=plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedFusedMarker")).ToLookup(node=>node.Properties["GeneratedFusedMarker"],StringComparer.Ordinal);
+        var begins=new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach(var trivia in body.DescendantTrivia().Where(value=>value.IsKind(SyntaxKind.MultiLineCommentTrivia))){
+            var marker=trivia.ToString();
+            if(!marker.StartsWith("/*flinq-fused:",StringComparison.Ordinal)){continue;}
+            if(marker.EndsWith(":begin*/",StringComparison.Ordinal)){
+                begins[marker.Substring(2,marker.Length-10)]=trivia.Span.End-body.SpanStart;
+            }else if(marker.EndsWith(":end*/",StringComparison.Ordinal)){
+                var key=marker.Substring(2,marker.Length-8);
+                if(!begins.TryGetValue(key,out var start)){continue;}
+                begins.Remove(key);
+                var end=trivia.SpanStart-body.SpanStart;
+                if(start<0||end>code.BodyText.Length){continue;}
+                while(start<end&&char.IsWhiteSpace(code.BodyText[start])){start++;}
+                while(end>start&&char.IsWhiteSpace(code.BodyText[end-1])){end--;}
+                if(end>start){foreach(var node in fused[key]){mappings.Add(new(node.Id,start,end-start));}}
+            }
+        }
+        foreach(var block in code.Blocks){
+            if(block.BranchValue is not{Start:>=0,Length:>0} branch){continue;}
+            foreach(var id in block.SourceOperatorIds){
+                foreach(var edge in plan.Edges.Where(edge=>edge.Kind=="SourceMapping"&&edge.From==id)){
+                    if(nodes.TryGetValue(edge.To,out var node)&&node.Label=="Where"){mappings.Add(new(node.Id,branch.Start,branch.Length));}
+                }
+            }
+        }
+        return mappings.OrderBy(range=>range.Start).ThenBy(range=>range.Length).ThenBy(range=>range.NodeId,StringComparer.Ordinal).Take(OperationLimit).ToArray();
     }
     private static GeneratedExecutionCode Capture(MethodDeclarationSyntax method,SemanticModel model,SyntaxTree tree,IReadOnlyDictionary<string,string> sourceOperators){
         var symbol=model.GetDeclaredSymbol(method);

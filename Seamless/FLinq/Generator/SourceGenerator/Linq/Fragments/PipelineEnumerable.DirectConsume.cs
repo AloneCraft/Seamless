@@ -570,8 +570,12 @@ internal sealed partial class PipelineEnumerable {
         var currentName = itemName;
         for(var index = 0;index<stages.Count;index++) {
             var stage = stages[index];
+            var mark=QueryProbeMarkers.Stage(this.FragmentIndex,index);
+            string? upstream=index>0?QueryProbeMarkers.Stage(this.FragmentIndex,index-1):null;
+            body.AppendLine("    "+QueryProbeMarkers.Flow(mark,false,upstream));
             if(!stage.UsesIndex) {
                 currentName=this.AppendStage(body,stage,currentName,index);
+                if(stage.Kind==PipelineStageKind.Select){body.AppendLine("    "+QueryProbeMarkers.Flow(mark,true));}
                 continue;
             }
             // 添字はその段に届いた要素の数え(System.Linq と同じく、述語・選択子の評価の前に進める)。
@@ -588,6 +592,7 @@ internal sealed partial class PipelineEnumerable {
                 var nextName = this.ItemName(index+1);
                 body.AppendLine($"    {stage.OutputType} {nextName}=default!;");
                 body.AppendLine(IndentBlock(this.FuncAssign(stage.Func!,nameof(PipelineStageKind.Select),nextName,currentName,counter),"    "));
+                body.AppendLine("    "+QueryProbeMarkers.Flow(mark,true));
                 currentName=nextName;
             }
         }

@@ -66,6 +66,7 @@ internal abstract class FuncFragment {
     public bool ContainsAnchor;
     public string? ExecutionNote;
     internal (string Path,int Start,int Length)? PlanSource;
+    internal PlanSourceLocation[] FusedPlanSources=[];
     // 二番目の引数を同期的な標準LINQ集計の入力にしか使わない。
     public bool BorrowsGroupOnly;
     public bool ReadsGroupCountOnly;

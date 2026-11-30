@@ -14,6 +14,14 @@ internal sealed partial class NativeRuntime{
         if(request.MeasurementMode is not (ObjectExecutionMeasurementMode.None or ObjectExecutionMeasurementMode.Summary or ObjectExecutionMeasurementMode.Profiled)){
             throw new ManagementException("InvalidRequest","対応する計測モードを指定してください。");
         }
+        if((request.CaptureStageReplay||request.IncludeOptimizationCode)&&request.OptimizationStages is null){
+            throw new ManagementException("InvalidRequest","段階別の詳細記録またはコード取得には実行する段階を指定してください。");
+        }
+        if(request.OptimizationStages is {} stages&&(stages.Length is <1 or >4||stages.Distinct().Count()!=stages.Length
+            ||stages.Any(stage=>!Enum.IsDefined(stage))||request.MeasurementMode!=ObjectExecutionMeasurementMode.None
+            ||request.TraceOptions is not null||request.ResourceHeatOptions is not null)){
+            throw new ManagementException("InvalidRequest","段階別比較には重複のない実行段階と通常の実行設定を指定してください。");
+        }
         request.TraceOptions?.Validate();
         request.ResourceHeatOptions?.Validate();
         var responseBytes=MaximumRowResponseBytes;
@@ -64,6 +72,12 @@ internal sealed partial class NativeRuntime{
             // ビュー・関数は IReader への拡張メンバー。DB生成器が作る入口(Queries)を名前で選び、読み込み専用の入口を開いて呼ぶ。
             var query=database.Queries.SingleOrDefault(item=>item.Name==request.ObjectId)??throw new ManagementException("NotFound","公開された問い合わせがありません: "+request.ObjectId);
             if(query.Parameters.Count!=request.Arguments.Length){throw new ManagementException("InvalidRequest","引数の数が一致しません。");}
+            if(request.OptimizationStages is {} requested){
+                using var session=query.OpenStageSession?.Invoke(database,cancellation);
+                var comparison=this.CompareNamedOptimizationStages(query,session,request,version.Version,version.ArtifactHash,
+                    instance.Compiled.Result.Plans,requested,authorize??(()=>{}),cancellation);
+                return new(version.Version,false,null,[],[],false){OptimizationComparison=comparison};
+            }
             var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.Deserialize(request.Arguments[index],parameter.Type)).ToArray();
             cancellation.ThrowIfCancellationRequested();
             trace?.Invoking();
@@ -102,8 +116,15 @@ internal sealed partial class NativeRuntime{
         }catch(Exception exception){failure=exception;throw;}
         finally{
             try{
-                try{if(profiler is not null&&failure is null&&observedVersion is not null){profile=ObjectExecutionProfiling.Complete(profiler,measurement!,admittedId,request.ObjectId,observedVersion);}}
-                catch(Exception error){failure=error;throw;}
+                try{
+                    if(profiler is not null&&observedVersion is not null){
+                        if(failure is null){profile=ObjectExecutionProfiling.Complete(profiler,measurement!,admittedId,request.ObjectId,observedVersion);}
+                        else{ObjectExecutionProfiling.CaptureReplay(profiler,measurement!);}
+                    }
+                }catch(Exception error){
+                    if(failure is null){failure=error;throw;}
+                    Interlocked.Increment(ref this.executionObservationFailures);
+                }
                 finally{profiler?.Dispose();}
             }finally{
                 trace?.StopSampling();
@@ -123,5 +144,40 @@ internal sealed partial class NativeRuntime{
         if(resourceHeat is not null){response=response! with{ResourceHeat=resourceHeat};}
         if(profile is not null){response=response! with{Profile=profile};}
         return response!;
+    }
+
+    private QueryOptimizationComparison CompareNamedOptimizationStages(DatabaseQuery query,DatabaseQueryStageSession? session,
+        ObjectExecutionRequest request,long version,string artifactHash,ExecutionPlanDocument[] plans,
+        QueryOptimizationStage[] stages,Action authorize,CancellationToken cancellation){
+        JsonElement? trace=null;
+        if(request.IncludeOptimizationCode&&session?.OptimizationTraceJson is {} json&&Encoding.UTF8.GetByteCount(json)<=MaximumRowResponseBytes/4){
+            using var document=JsonDocument.Parse(json);
+            trace=document.RootElement.Clone();
+        }
+        var scalar=query.Kind==global::Seamless.Database.System.DatabaseObjectKind.ScalarFunction
+            ||query.Kind==global::Seamless.Database.System.DatabaseObjectKind.Property;
+        return ExecuteOptimizationStages(stages,authorize,cancellation,request.CaptureStageReplay,Resolve,
+            (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalar,bytes,request.Limit,query.ResultType,observed),
+            stage=>stage==QueryOptimizationStage.Final?this.StageProfile(request.CaptureStageReplay&&request.IncludeOptimizationCode,plans):null)
+            with{ArtifactHash=artifactHash,Trace=trace};
+
+        Func<object?>? Resolve(QueryOptimizationStage stage){
+            if(session is null){return null;}
+            var measured=request.CaptureStageReplay?stage switch{
+                QueryOptimizationStage.Original=>session.MeasureOriginal,
+                QueryOptimizationStage.AfterLogicalOptimization=>session.MeasureLogical,
+                QueryOptimizationStage.AfterPipelineOptimization=>session.MeasurePipeline,
+                _=>null
+            }:null;
+            if(measured is not null){return ()=>measured(Arguments());}
+            return stage switch{
+            QueryOptimizationStage.Original=>()=>session.ExecuteOriginal(Arguments()),
+            QueryOptimizationStage.AfterLogicalOptimization=>session.ExecuteLogicalWithArguments is {} logical?()=>logical(Arguments()):session.ExecuteLogical,
+            QueryOptimizationStage.AfterPipelineOptimization=>session.ExecutePipelineWithArguments is {} pipeline?()=>pipeline(Arguments()):session.ExecutePipeline,
+            QueryOptimizationStage.Final=>()=>session.ExecuteFinal(Arguments()),
+            _=>null
+            };
+        }
+        object?[] Arguments()=>query.Parameters.Select((parameter,index)=>RuntimeValueJson.Deserialize(request.Arguments[index],parameter.Type)).ToArray();
     }
 }

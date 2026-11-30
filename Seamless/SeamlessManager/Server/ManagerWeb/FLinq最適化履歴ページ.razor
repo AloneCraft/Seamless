@@ -1,0 +1,55 @@
+@page "/flinq-optimization"
+@rendermode InteractiveServer
+@using Microsoft.AspNetCore.Components.Forms
+@using System.Text.Json
+
+<main>
+    <a href="./">@表示文言.取得("ホームに戻る")</a>
+    <h1>@表示文言.取得("FLinq 最適化履歴")</h1>
+    <label>@表示文言.取得("最適化履歴の JSON を開く")
+        <InputFile OnChange="読込時Async" accept=".json,application/json" aria-label="@表示文言.取得("最適化履歴の JSON を開く")"/>
+    </label>
+    @if(this.案内 is not null){<p role="status">@this.案内</p>}
+    @if(this.追跡 is {Available:true} 記録){
+        <最適化記録の概要 追跡="記録" 履歴Json="this.段階記録"/>
+        @if(this.段階記録 is {} 段階){<最適化段階図 追跡="段階"/>}
+        @if(記録.Events.Any(変更=>変更.Changed==true)){
+            <最適化変更履歴 @key="記録" 追跡="記録"/>
+        }else{
+            <p>@表示文言.取得("適用された最適化の記録はありません。")</p>
+        }
+        @if(!記録.Complete){<p>@表示文言.取得("この最適化履歴は部分記録です。")</p>}
+    }
+    <段階実行再生/>
+</main>
+
+@code {
+    private PlanOptimizationTrace? 追跡;
+    private JsonElement? 段階記録;
+    private string? 案内;
+    private int 読込番号;
+
+    private async Task 読込時Async(InputFileChangeEventArgs 引数){
+        var 番号=++this.読込番号;
+        this.追跡=null;
+        this.段階記録=null;
+        this.案内=null;
+        try{
+            await using var 入力=引数.File.OpenReadStream(PlanSnapshot.MaximumBytes);
+            using var 文書=await JsonDocument.ParseAsync(入力);
+            var 記録=OptimizationTraceReader.Read(文書.RootElement,includeCode:true);
+            if(番号!=this.読込番号){return;}
+            if(記録.Available){
+                if(文書.RootElement.TryGetProperty("Stages",out _)){this.段階記録=文書.RootElement.Clone();}
+                this.追跡=記録;
+            }else{
+                this.案内=表示文言.取得("このファイルの FLinq 最適化履歴を読み込めません。");
+            }
+        }catch(Exception 例外) when(例外 is IOException or JsonException){
+            if(番号==this.読込番号){
+                this.案内=表示文言.取得("このファイルの FLinq 最適化履歴を読み込めません。");
+            }
+        }
+    }
+
+}

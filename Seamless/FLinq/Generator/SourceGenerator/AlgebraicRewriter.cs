@@ -636,6 +636,11 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }else{
         }
         result=innerSource;
+        if(node.Expression is MemberAccessExpressionSyntax outerAccess&&innerInv.Expression is MemberAccessExpressionSyntax innerAccess){
+            result=innerSource.WithAdditionalAnnotations(
+                new SyntaxAnnotation(OptimizationStageGraphs.RemovedOperatorsAnnotation,outerAccess.Name.SpanStart.ToString(global::System.Globalization.CultureInfo.InvariantCulture)),
+                new SyntaxAnnotation(OptimizationStageGraphs.RemovedOperatorsAnnotation,innerAccess.Name.SpanStart.ToString(global::System.Globalization.CultureInfo.InvariantCulture)));
+        }
         return true;
     }
     // src.Take(n1).Take(n2) -> src.Take(min(n1, n2))

@@ -60,6 +60,8 @@ public sealed partial class InProcessManagementHost{
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Functions(user,request),cancellationToken).AsTask();
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.GetFunctionDetails(user,target),cancellationToken).AsTask();
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeAsync((service,user)=>service.ExecuteFunctionAsync(user,frozen,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();}
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ExecuteAdHocQueryAsync(user,request,cancellationToken),cancellationToken).AsTask().Unwrap();
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default){
         var frozen=request.Freeze();return this.InvokeAsync((service,user)=>service.ExecuteObjectAsync(user,frozen,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();
     }

@@ -4,7 +4,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Seamless.FLinq.Generator;
 
-/// <summary>同期Sumの消費区間と、生成位置を記録したWhereの入出力件数を計測する。</summary>
+/// <summary>同期終端の消費区間と、生成位置を記録したWhereの入出力件数を計測する。</summary>
 internal static class QueryProfileSource{
     private const string Runtime="global::Seamless.Execution.QueryProfiler";
     internal static bool Available(FLinqIncrementalGenerator.Linq傍受対象型 target)=>target.SemanticModel.Compilation.GetTypeByMetadataName("Seamless.Execution.QueryProfiler") is not null;
@@ -15,6 +15,7 @@ internal static class QueryProfileSource{
         if(source.ExpressionBody is null&&(source.Body is null||source.Body.Statements.Count!=1||source.Body.Statements[0] is not ReturnStatementSyntax)){return false;}
         var root=state.GeneratedFragments[0];
         if(root is not(Sum or Sum_selector)&&root is not PipelineTerminal{SupportsQueryProfile:true}){return false;}
+        var arrayProfile=root is PipelineTerminal{IsArrayTerminal:true};
         var siteMetadata=binding.Document.CallSite;
         if(binding.Document.MethodKey.Length>4096||siteMetadata.Path.Length is 0 or >4096||siteMetadata.Caller.Length is 0 or >4096){return false;}
         // 計測版は目印付きの本体から作る。通常版(下の normal)は目印のない本体をそのまま出す。
@@ -39,7 +40,15 @@ internal static class QueryProfileSource{
         var whereNodes=doc.Nodes.Where(node=>supportsWhere&&node.Kind=="PipelineStage"&&node.Label=="Where"&&node.SourcePath is not null)
             .GroupBy(node=>ExecutionPlanWriter.ConditionMarker(node.SourcePath!,node.Start,node.Length),StringComparer.Ordinal)
             .Where(group=>group.Count()==1).ToDictionary(group=>group.Key,group=>group.Single().Id,StringComparer.Ordinal);
-        var rewriter=new Rewriter(probe,localProbe,probeType,computeName,whereNodes);var rewritten=(BlockSyntax)rewriter.Visit(block)!;
+        var probeContract=target.SemanticModel.Compilation.GetTypeByMetadataName("Seamless.Execution.IQueryProbe");
+        var flowEnabled=probeContract?.GetMembers("Flow").Length>0;
+        var terminalTransferEnabled=probeContract?.GetMembers("TerminalInput").Length>0;
+        if(arrayProfile&&(!supportsWhere||!flowEnabled)){return false;}
+        var flowNodes=binding.Stages.Where(item=>flowEnabled&&item.Value.Label is "Where" or "Select"&&doc.Nodes.Any(node=>node.Id==item.Value.Id))
+            .ToDictionary(item=>item.Key,item=>item.Value,StringComparer.Ordinal);
+        var rewriter=new Rewriter(probe,localProbe,probeType,computeName,whereNodes,flowNodes,doc,binding.NodeId,terminalTransferEnabled,arrayProfile);
+        var rewritten=(BlockSyntax)rewriter.Visit(block)!;
+        if(arrayProfile&&(rewriter.ArrayStores==0||rewriter.WhereTargets.Count==0||rewriter.WhereDecisions.Count!=rewriter.WhereTargets.Count)){return false;}
         string Literal(string value)=>Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(value,true);
         var metadata="new global::Seamless.Execution.QueryProfileTarget("+Literal(doc.MethodKey)+","+Literal(doc.SourceHash)+","+Literal(doc.GeneratedBodyHash)+",new global::Seamless.Execution.QueryProfileCallSite("+Literal(site.Path)+","+site.Start+","+site.Length+","+Literal(site.Caller)+"),"+Literal(binding.NodeId)+")";
         var countInputs="false";if(rewriter.CounterLoops>0&&!rewriter.MissingInputBoundary){countInputs="true";}
@@ -62,9 +71,13 @@ internal static class QueryProfileSource{
         var profileParameters=helperParameters.Substring(0,helperParameters.Length-1);if(parameters.Parameters.Count>0){profileParameters+=",";}profileParameters+=$"{Runtime} {profiler})";
         output.AppendLine($"    private static {target.ReturnTypeName} {profiled}{target.MethodTypeParameterList}{profileParameters}{target.TypeParameterConstraintClause}{{");
         var whereArguments="";
-        if(rewriter.WhereTargets.Count>0){whereArguments=",true,new string[]{"+string.Join(",",rewriter.WhereTargets.Select(Literal))+"}";}
+        if(rewriter.WhereTargets.Count>0){
+            var countOutputs=arrayProfile?"false":"true";
+            whereArguments=","+countOutputs+",new string[]{"+string.Join(",",rewriter.WhereTargets.Select(Literal))+"}";
+        }
         output.AppendLine($"        using var {region}={profiler}.Enter({metadata},{countInputs}{whereArguments});");
-        output.AppendLine($"        try{{var {probe}=new global::Seamless.Execution.RegionProbe({region});var {result}={normal}{TypeArguments("global::Seamless.Execution.RegionProbe")}({bodyCalls}ref {probe});{region}.Output();{region}.Succeeded();return {result};}}");
+        var reportScalar=arrayProfile?"":$"{region}.Output();";
+        output.AppendLine($"        try{{var {probe}=new global::Seamless.Execution.RegionProbe({region});var {result}={normal}{TypeArguments("global::Seamless.Execution.RegionProbe")}({bodyCalls}ref {probe});{reportScalar}{region}.Succeeded();return {result};}}");
         output.AppendLine($"        catch(global::System.Exception {error}){{{region}.Fail({error});throw;}}");output.AppendLine("    }");
         profiledName=profiled;return true;
     }
@@ -74,11 +87,34 @@ internal static class QueryProfileSource{
         private readonly string probe,localProbe,probeType;
         private readonly string? computeName;
         private readonly IReadOnlyDictionary<string,string> whereNodes;
+        private readonly IReadOnlyDictionary<string,(string Id,string Label)> flowNodes;
+        private readonly HashSet<(string From,string To)> edges;
+        private readonly HashSet<string> terminalSources;
+        private readonly string terminal;
+        private readonly bool arrayProfile;
         private string activeRegion;
         private int localDepth;
-        internal Rewriter(string probe,string localProbe,string probeType,string? computeName,IReadOnlyDictionary<string,string> whereNodes){this.probe=probe;this.localProbe=localProbe;this.probeType=probeType;this.computeName=computeName;this.activeRegion=probe;this.whereNodes=whereNodes;}
+        internal Rewriter(string probe,string localProbe,string probeType,string? computeName,IReadOnlyDictionary<string,string> whereNodes,
+            IReadOnlyDictionary<string,(string Id,string Label)> flowNodes,ExecutionPlanDocument plan,string terminal,bool terminalTransferEnabled,bool arrayProfile){
+            this.probe=probe;this.localProbe=localProbe;this.probeType=probeType;this.computeName=computeName;this.activeRegion=probe;this.whereNodes=whereNodes;
+            this.flowNodes=flowNodes;this.edges=new(plan.Edges.Where(edge=>edge.Kind=="SelectedReference").Select(edge=>(edge.From,edge.To)));
+            this.terminal=terminal;this.arrayProfile=arrayProfile;
+            this.terminalSources=new(StringComparer.Ordinal);
+            if(terminalTransferEnabled||arrayProfile){
+                foreach(var edge in this.edges.Where(edge=>edge.To==terminal)){
+                    this.terminalSources.Add(edge.From);
+                    // PipelineEnumerable はパイプラインの最後の段を終端に渡す。
+                    var wrapper=Array.Find(plan.Nodes,node=>node.Id==edge.From&&node is {Kind:"Fragment",Label:"PipelineEnumerable",Inputs.Length:1});
+                    if(wrapper is not null&&this.edges.Contains((wrapper.Inputs[0],wrapper.Id))){
+                        this.terminalSources.Add(wrapper.Inputs[0]);
+                    }
+                }
+            }
+        }
         internal List<string> WhereTargets{get;}=[];
+        internal HashSet<int> WhereDecisions{get;}=[];
         internal int CounterLoops{get;private set;}
+        internal int ArrayStores{get;private set;}
         internal bool MissingInputBoundary{get;private set;}
         public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)=>node;
         public override SyntaxNode? VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node)=>node;
@@ -108,11 +144,44 @@ internal static class QueryProfileSource{
             var next=(BlockSyntax)base.VisitBlock(node)!;
             if(this.localDepth>1){return next;}
             var statements=new List<StatementSyntax>();
+            var startedWhere=new HashSet<int>();
+            string? terminalUpstream=null;
             foreach(var statement in next.Statements){
+                var arrayStore=false;
+                foreach(var marker in statement.GetLeadingTrivia().Select(trivia=>trivia.ToString()).Where(text=>text.StartsWith(QueryProbeMarkers.FlowPrefix,StringComparison.Ordinal))){
+                    var fields=marker.Substring(QueryProbeMarkers.FlowPrefix.Length,marker.Length-QueryProbeMarkers.FlowPrefix.Length-2).Split('|');
+                    if(fields.Length==3&&(fields[0]=="sum"||this.arrayProfile&&fields[0]=="array")){
+                        arrayStore=fields[0]=="array";
+                        if(this.flowNodes.TryGetValue(fields[2],out var upstream)&&this.terminalSources.Contains(upstream.Id)){terminalUpstream=upstream.Id;}
+                    }else if(fields.Length==3&&this.flowNodes.TryGetValue(fields[1],out var stage)){
+                        if(stage.Label=="Where"){
+                            if(this.RememberWhere(stage.Id) is{} filterIndex){statements.Add(this.WhereInput(filterIndex));startedWhere.Add(filterIndex);}
+                        }else{
+                            var source="null";
+                            if(this.flowNodes.TryGetValue(fields[2],out var upstream)&&this.edges.Contains((upstream.Id,stage.Id))){source="\""+upstream.Id+"\"";}
+                            statements.Add(SyntaxFactory.ParseStatement(this.activeRegion+".Flow(\""+stage.Id+"\","+ (fields[0]=="out"?"true":"false")+","+source+");"));
+                        }
+                    }
+                }
+                if(arrayStore){
+                    this.ArrayStores++;
+                    statements.Add(this.ArrayFlowStatement(false,terminalUpstream));
+                    statements.Add(Strip(statement));
+                    statements.Add(this.ArrayFlowStatement(true,null));
+                    terminalUpstream=null;
+                    continue;
+                }
                 if(Has(statement,QueryProbeMarkers.Unknown)){this.MissingInputBoundary=true;}
-                if(Has(statement,QueryProbeMarkers.Input)){this.CounterLoops++;statements.Add(this.InputStatement());}
+                if(Has(statement,QueryProbeMarkers.Input)){
+                    this.CounterLoops++;
+                    if(terminalUpstream is null){statements.Add(this.InputStatement());}
+                    else{statements.Add(SyntaxFactory.ParseStatement(this.activeRegion+".TerminalInput(\""+terminalUpstream+"\");"));}
+                }
+                terminalUpstream=null;
                 var clean=Strip(statement);
                 if(clean is IfStatementSyntax{Else:null,Statement:ContinueStatementSyntax} filter&&this.WhereIndex(filter.Condition) is{} index){
+                    if(this.arrayProfile){this.WhereDecisions.Add(index);}
+                    if(!startedWhere.Remove(index)){statements.Add(this.WhereInput(index));}
                     statements.Add(filter.WithStatement(SyntaxFactory.Block(this.WhereStatement(index,false),filter.Statement)));
                     statements.Add(this.WhereStatement(index,true));
                     continue;
@@ -135,15 +204,22 @@ internal static class QueryProfileSource{
         private int? WhereIndex(ExpressionSyntax condition){
             foreach(var mark in condition.DescendantTrivia()){
                 if(!mark.IsKind(SyntaxKind.MultiLineCommentTrivia)||!this.whereNodes.TryGetValue(mark.ToString(),out var node)){continue;}
-                var index=this.WhereTargets.IndexOf(node);
-                if(index>=0){return index;}
-                if(this.WhereTargets.Count==4){return null;}
-                this.WhereTargets.Add(node);
-                return this.WhereTargets.Count-1;
+                return this.RememberWhere(node);
             }
             return null;
         }
+        private int? RememberWhere(string node){
+            var index=this.WhereTargets.IndexOf(node);
+            if(index>=0){return index;}
+            if(this.WhereTargets.Count==4){return null;}
+            this.WhereTargets.Add(node);return this.WhereTargets.Count-1;
+        }
+        private StatementSyntax WhereInput(int index)=>SyntaxFactory.ParseStatement(this.activeRegion+".WhereInput("+index+");");
         private StatementSyntax WhereStatement(int index,bool passed)=>SyntaxFactory.ParseStatement(this.activeRegion+".Where("+index+","+(passed?"true":"false")+");");
+        private StatementSyntax ArrayFlowStatement(bool output,string? upstream){
+            var source=upstream is null?"null":Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(upstream,true);
+            return SyntaxFactory.ParseStatement(this.activeRegion+".Flow(\""+this.terminal+"\","+(output?"true":"false")+","+source+");");
+        }
         private StatementSyntax InputStatement()=>SyntaxFactory.ParseStatement(this.activeRegion+".Input();");
         private static bool Has(StatementSyntax statement,string marker)=>statement.GetLeadingTrivia().Any(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)&&trivia.ToString()==marker);
         private static StatementSyntax Strip(StatementSyntax statement)=>statement.WithLeadingTrivia(statement.GetLeadingTrivia().Where(trivia=>!(trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)&&trivia.ToString().StartsWith(QueryProbeMarkers.Prefix,StringComparison.Ordinal))));

@@ -1,0 +1,74 @@
+@using System.Text.Json
+
+<最適化記録の概要 比較="this.比較" 追跡="@(this.比較.Trace is {} 履歴?OptimizationTraceReader.Read(履歴,includeCode:true):null)"/>
+@if(this.比較.Executions.Any(実行=>実行.ElapsedMilliseconds is not null)){
+    <p class="小案内">@表示文言.取得("計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。上限や例外で終了した場合はそこまでの時間です。")</p>
+}
+@{
+    var 基準=this.比較.Executions.Length>1
+        ?this.比較.Executions.FirstOrDefault(実行=>実行.Stage==QueryOptimizationStage.Original)?.Result
+        :null;
+}
+@foreach(var 実行 in this.比較.Executions){
+    <details open>
+        <summary>
+            @段階名(実行.Stage)
+            @if(実行.ElapsedMilliseconds is double 時間){
+                <span> · @時間.ToString("F3") ms · @表示文言.取得(実行.Replay is null?"詳細記録なし":"詳細記録込み")</span>
+            }
+        </summary>
+        @if(実行.ExecutionId is {} ID){<p>@表示文言.取得("実行 ID") <code>@ID</code></p>}
+        @if(実行.Result is {} 結果){
+            @if(基準 is not null){
+                <p class="小案内">@表示文言.取得(実行.Stage==QueryOptimizationStage.Original?"結果比較の基準":比較結果(基準,結果))</p>
+            }
+            @if(結果.IsSequence){
+                @if(実行.ObservedOutputCount is int 消費){
+                    <p>@表示文言.取得("表示 {0} 件・消費 {1} 件",結果.Rows.Length,消費)
+                        @if(結果.HasMore){<span> · @表示文言.取得("取得上限で終了")</span>}
+                    </p>
+                }
+                <問い合わせ結果表 結果="結果"/>
+            }else{
+                <output>@関数データ.単一値表示(結果.Value)</output>
+            }
+        }else{
+            <p role="status">@(実行.UnavailableReason??実行.ErrorType)</p>
+            @if(実行.ErrorType is not null&&実行.ObservedOutputCount is int 消費){
+                <p>@表示文言.取得("例外までの観測出力 {0} 件",消費)</p>
+            }
+        }
+        <段階生成コード 追跡="this.比較.Trace" 段階="実行.Stage"/>
+    </details>
+}
+
+@code{
+    [Parameter,EditorRequired]public QueryOptimizationComparison 比較{get;set;}=default!;
+
+    private static string 比較結果(ObjectExecutionResult 基準,ObjectExecutionResult 結果){
+        const string 不一致="元の LINQ と結果が異なります。";
+        const string 一致="元の LINQ と結果が一致します。";
+        if(基準.IsSequence!=結果.IsSequence){return 不一致;}
+        if(!結果.IsSequence){
+            var 同じ値=基準.Value is {} 基準値&&結果.Value is {} 値
+                ?JsonElement.DeepEquals(基準値,値)
+                :基準.Value is null&&結果.Value is null;
+            return 同じ値?一致:不一致;
+        }
+        var 件数=Math.Min(基準.Rows.Length,結果.Rows.Length);
+        for(var 位置=0;位置<件数;位置++){
+            if(!JsonElement.DeepEquals(基準.Rows[位置],結果.Rows[位置])){return 不一致;}
+        }
+        if(基準.HasMore||結果.HasMore){
+            return 件数>0?"共通の表示範囲は一致しました。全行の一致は未確認です。":"取得上限により結果の一致を確認できません。";
+        }
+        return 基準.Rows.Length==結果.Rows.Length?一致:不一致;
+    }
+
+    private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
+        QueryOptimizationStage.Original=>"元の LINQ",
+        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
+        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
+        _=>"最終コード"
+    });
+}

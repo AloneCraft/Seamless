@@ -51,7 +51,7 @@ public sealed class DatabaseQuery{
     internal string? OptimizedCSharp{get;}
     internal bool SupportsSqlRead=>this.readInSql is not null;
     internal global::System.Collections.IEnumerable ReadInSql(DatabaseContainer database,global::Seamless.Transactions.TransactionScope? scope)=>
-        this.readInSql!(database,scope);
+        global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(this.readInSql!(database,scope));
 
     /// <summary>目録(<c>DatabaseObjects</c>)と同じ名前。スキーマに属するものは「スキーマ.名前」。</summary>
     public string Name{get;}
@@ -59,6 +59,14 @@ public sealed class DatabaseQuery{
     /// <summary>ビュー・テーブル関数は行型、スカラー関数は戻り値の型。</summary>
     public Type ResultType{get;}
     public IReadOnlyList<DatabaseQueryParameter> Parameters{get;}
+
+    /// <summary>生成された段階比較用の読み取り口を一度だけ開く。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public Func<DatabaseContainer,CancellationToken,DatabaseQueryStageSession>? OpenStageSession{get;init;}
+
+    /// <summary>検証済み下書きの読み取り口を段階別実行に使用する。読み取り口の寿命はその呼び出し元が管理する。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public Func<object,DatabaseQueryStageSession>? BindProjectedStages{get;init;}
 
     /// <summary>読み込み専用の入口を開いて呼ぶ。引数は <see cref="Parameters"/> の型の値で、数と順を合わせる。</summary>
     public DatabaseQueryResult Execute(DatabaseContainer database,params object?[] arguments){
@@ -69,6 +77,35 @@ public sealed class DatabaseQuery{
 }
 
 public sealed record DatabaseQueryParameter(string Name,Type Type);
+
+/// <summary>一回の段階比較で読み取り時点を保持する。各結果の列挙は破棄前に完了する。</summary>
+[global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+public sealed class DatabaseQueryStageSession(IDisposable? reader,Func<object?[],object?> original,Func<object?[],object?> final):IDisposable{
+    private IDisposable? reader=reader;
+    private int disposed;
+    public Func<object?>? ExecuteLogical{get;init;}
+    public Func<object?>? ExecutePipeline{get;init;}
+    public Func<object?[],object?>? ExecuteLogicalWithArguments{get;init;}
+    public Func<object?[],object?>? ExecutePipelineWithArguments{get;init;}
+    public string? OptimizationTraceJson{get;init;}
+    public Func<object?[],object?>? MeasureOriginal{get;init;}
+    public Func<object?[],object?>? MeasureLogical{get;init;}
+    public Func<object?[],object?>? MeasurePipeline{get;init;}
+
+    public object? ExecuteOriginal(object?[] arguments){
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed)!=0,this);
+        return original(arguments);
+    }
+
+    public object? ExecuteFinal(object?[] arguments){
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed)!=0,this);
+        return final(arguments);
+    }
+
+    public void Dispose(){
+        if(Interlocked.Exchange(ref this.disposed,1)==0){Interlocked.Exchange(ref this.reader,null)?.Dispose();}
+    }
+}
 
 /// <summary>ビュー・関数の結果と、それを読むために開いた読み込み専用の入口。</summary>
 /// <remarks>ビュー・テーブル関数の <see cref="Value"/> は列挙できる集合で、列挙は入口を閉じる前に終える。</remarks>

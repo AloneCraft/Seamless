@@ -3,7 +3,8 @@
 @inject IManagerBrowserSessions セッション
 @inject Func<DraftSdkBuilder?> SDKビルド
 @inject ManagerSolutionStartup 起動設定
-<管理ワークスペース @rendermode="InteractiveServer" 利用者="利用者" 接続方式="@表示文言.取得("ホスト内の管理API")" ビルド作業先="@ビルド作業先" ビルド作業パス="@ビルド作業パス" ログアウト先="ログアウト先" 起動ソリューション="@起動設定.Solution" 起動プロジェクト="@起動プロジェクト"/>
+<a href="flinq-optimization">@表示文言.取得("FLinq 最適化履歴を開く")</a>
+<管理ワークスペース @rendermode="InteractiveServer" 利用者="利用者" ビルド作業先="@ビルド作業先" ビルド作業パス="@ビルド作業パス" ログアウト先="ログアウト先" 起動ソリューション="@起動設定.Solution" 起動プロジェクト="@起動プロジェクト"/>
 @code{
     private UserInfo? 利用者;
     private string? ログアウト先;

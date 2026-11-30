@@ -4,7 +4,18 @@
 <section class="問い合わせ結果" aria-label="@表示文言.取得("問い合わせの実行")">
     @foreach(var 引数 in 引数一覧){<label class="引数入力">@引数.名前 <small>@引数.型</small><input aria-label="@表示文言.取得("引数 {0}",引数.名前)" @bind="引数.値" @bind:event="oninput" disabled="@実行中か"/></label>}
     <div class="データ実行操作">
-        <button class="主要ボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false)"><操作アイコン 種類="@(ビューか?"再読込":"実行")"/>@表示文言.取得(ビューか?"再読込":"実行")</button>
+        @if(下書き is not null){<span class="小案内">@(未保管か?"下書き（未保管）":"下書き")</span>}
+        <button class="主要ボタン" data-ui-sound="pending" disabled="@実行禁止か" @onclick="()=>実行時Async(false)"><操作アイコン 種類="@(ビューか?"再読込":"実行")"/>@表示文言.取得(ビューか?"再読込":"実行")</button>
+        @if(this.段階実行可能か){
+            <label>@表示文言.取得("最適化段階")
+                <select @bind="選択段階" disabled="@実行禁止か">
+                    @foreach(var 段階 in 全段階){<option value="@段階">@段階名(段階)</option>}
+                </select>
+            </label>
+            <label class="設定チェック"><input type="checkbox" @bind="段階詳細記録か" disabled="@実行中か"/>@表示文言.取得("段階別の詳細を記録")</label>
+            <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:[選択段階])">@表示文言.取得("この段階を実行")</button>
+            <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:全段階)">@表示文言.取得("全段階を比較実行")</button>
+        }
         @if(計測設定可能か){
             <details class="データ計測設定" open="@計測設定表示か">
                 <summary class="控えめボタン" @onclick:preventDefault="true" @onclick="()=>計測設定表示か=!計測設定表示か">@表示文言.取得("計測設定")</summary>
@@ -21,29 +32,44 @@
                         <label class="設定チェック"><input type="checkbox" @bind="資源計測か" disabled="@実行中か"/>@表示文言.取得("資源使用を計測")</label>
                         @if(資源計測か){<label class="引数入力">@表示文言.取得("収集間隔")<select aria-label="@表示文言.取得("収集間隔")" @bind="資源間隔ミリ秒" disabled="@実行中か"><option value="100">100 ms</option><option value="250">250 ms</option><option value="1000">1 s</option><option value="5000">5 s</option></select></label>}
                     }
-                    <button type="button" class="主要ボタン" disabled="@実行禁止か" @onclick="計測実行時Async">@表示文言.取得(ビューか?"計測して再読込":"計測して実行")</button>
+                    <button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@実行禁止か" @onclick="計測実行時Async">@表示文言.取得(ビューか?"計測して再読込":"計測して実行")</button>
                 </div>
             </details>
         }
-        @if(実行中か){<button class="控えめボタン" @onclick="利用者取消時"><操作アイコン 種類="取消"/>@表示文言.取得("実行を取り消す")</button>}
+        @if(実行中か){<button class="控えめボタン" data-ui-sound="cancel" @onclick="利用者取消時"><操作アイコン 種類="取消"/>@表示文言.取得("実行を取り消す")</button>}
     </div>
     @if(結果 is{} 値){
         @if(!値.IsSequence){<output aria-label="@表示文言.取得("戻り値")">@単一値表示(値.Value)</output>}
         else{<問い合わせ結果表 結果="値"/>}
     }
+    @if(this.比較 is {} 比較結果){
+        <段階実行結果 比較="比較結果"/>
+    }
+    @if(this.比較 is {Trace:{} 段階記録}){<最適化段階図 追跡="段階記録"/>}
+    @if(this.比較 is {Trace:{} 追跡Json} 比較付き
+        &&OptimizationTraceReader.Read(追跡Json,includeCode:true) is {Available:true} 追跡
+        &&追跡.Events.Any(変更=>変更.Changed==true)){
+        <最適化変更履歴 @key="比較付き.ComparisonId" 追跡="追跡"/>
+    }
+    @if(this.段階実行可能か){<段階実行再生 比較="比較"/>}
     @if(読込中か||ビューか&&実行中か&&結果 is null){<p role="status">@表示文言.取得("読み込み中...")</p>}
     @if(案内 is not null){<p role="status">@案内</p>}
+    <span hidden data-ui-sound-notice="@完了音">@完了音番号</span>
     @if(結果?.Statistics is{} 実測){
         <details class="データ実行統計"><summary>@表示文言.取得("経過時間") @実測.Elapsed.TotalMilliseconds.ToString("0.###") ms</summary><実行統計表示 実測="実測"/></details>
     }
 
 </section>
 @code{
+    private string? 完了音;
+    private long 完了音番号;
     [Parameter]public string DB名{get;set;}="";
     [Parameter]public CatalogObject 対象{get;set;}=default!;
     [Parameter]public FunctionTarget? 関数{get;set;}
     [Parameter]public QueryDesign? ビュー{get;set;}
     [Parameter]public long 公開版{get;set;}
+    [Parameter]public DraftKey? 下書き{get;set;}
+    [Parameter]public bool 未保管か{get;set;}
     [Parameter]public bool 表示中か{get;set;}=true;
     [Parameter]public bool 実行可能か{get;set;}=true;
     [Parameter]public bool 資源計測可能か{get;set;}
@@ -57,12 +83,24 @@
     private string 読込キー="";
     private FunctionDetails? 詳細;
     private ObjectExecutionResult? 結果;
+    private static readonly QueryOptimizationStage[] 全段階=Enum.GetValues<QueryOptimizationStage>();
+    private QueryOptimizationStage 選択段階=QueryOptimizationStage.Final;
+    private QueryOptimizationComparison? 比較;
+    private bool 段階詳細記録か;
+    private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
+        QueryOptimizationStage.Original=>"元の LINQ",
+        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
+        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
+        _=>"最終コード"
+    });
     private bool 読込中か,実行中か,破棄済みか,表示中に自動取得したか;
     private long 世代;
     private string? 案内;
     private ObjectExecutionMeasurementMode 計測=ObjectExecutionMeasurementMode.Summary;
     private QueryTraceOptions? 記録設定;
     private bool 資源計測か,計測設定表示か;
+    private bool 段階実行可能か=>(this.下書き is not null||this.公開版>0)&&this.関数?.Origin!=FunctionOrigin.RegisteredEntry
+        &&this.対象.Kind is ("View" or "TableFunction" or "ScalarFunction");
     private bool ビューか=>this.対象.Kind=="View";
     private bool 実行禁止か=>this.読込中か||this.実行中か||!this.実行可能か;
     private Task 計測実行時Async(){this.計測設定表示か=false;return this.実行時Async(true);}
@@ -76,7 +114,7 @@
             if(this.実行中か||this.読込中か){this.取消時();}
             return;
         }
-        var キー=this.DB名+"|"+this.対象.Id+"|"+this.公開版;
+        var キー=this.DB名+"|"+this.対象.Id+"|"+this.公開版+"|"+this.下書き?.BundleHash;
         if(this.読込キー==キー){
             await this.ビューを自動取得Async();
             return;
@@ -84,6 +122,7 @@
         this.表示中に自動取得したか=false;
         this.取消時();var 世代=++this.世代;this.取消=new();var 取消=this.取消.Token;
         this.読込中か=true;this.読込キー="";this.案内=null;this.結果=null;this.詳細=null;
+        this.比較=null;
         this.引数一覧.Clear();
         try{
             CatalogField[] 引数=[];
@@ -101,38 +140,64 @@
     }
     private Task ビューを自動取得Async(){
         if(!this.ビューか||!this.表示中か||this.表示中に自動取得したか||this.実行禁止か||this.引数一覧.Count!=0){return Task.CompletedTask;}
-        return this.実行時Async(false);
+        return this.実行時Async(false,操作音か:false);
     }
-    private async Task 実行時Async(bool 計測付き){
+    private async Task 実行時Async(bool 計測付き,bool 操作音か=true,QueryOptimizationStage[]? 段階=null){
         if(this.実行中か||!this.実行可能か||this.破棄済みか){return;}
         if(this.ビューか){this.表示中に自動取得したか=true;}
         this.取消時();this.取消=new();var 取消=this.取消.Token;var 世代=++this.世代;this.実行中か=true;this.案内=null;
+        this.比較=null;
         try{
             var 引数=this.引数一覧.Select(値=>引数JSON(値.値,値.型)).ToArray();
             ObjectExecutionResult 結果;
             ResourceHeatOptions? 資源設定=null;if(計測付き&&this.資源計測か){資源設定=new(){SampleInterval=TimeSpan.FromMilliseconds(this.資源間隔ミリ秒)};}
-            if(this.関数 is{} 関数){
+            if(this.下書き is{} 下書き){
+                var 対象=new ObjectExecutionRequest(this.DB名,this.対象.Id,引数,ExpectedVersion:this.公開版){
+                    IncludeOptimizationCode=段階 is not null&&this.ノード実測可能か
+                };
+                var 応答=await this.管理.ExecuteAdHocQueryAsync(new(this.DB名,this.公開版,"0"){
+                    Draft=下書き,DraftObject=対象,OptimizationStages=段階,CaptureStageReplay=段階 is not null&&this.段階詳細記録か
+                },取消);
+                if(応答.OptimizationComparison is{} 比較結果){
+                    結果=new(this.公開版,false,null,[],[],false){OptimizationComparison=比較結果};
+                }else{
+                    結果=応答.Result??throw new ManagementException("Validation",string.Join("\n",応答.Diagnostics.Select(項目=>項目.Message)));
+                }
+            }else if(段階 is not null&&this.関数 is {} 段階関数){
+                結果=await this.管理.ExecuteFunctionAsync(new(段階関数,引数,ExpectedVersion:this.詳細?.Function.Version??this.公開版,
+                    ExpectedArtifactHash:this.詳細?.Function.ArtifactHash){OptimizationStages=段階,CaptureStageReplay=this.段階詳細記録か,
+                        IncludeOptimizationCode=this.ノード実測可能か},取消);
+            }else if(段階 is not null){
+                var 要求=new ObjectExecutionRequest(this.DB名,this.対象.Id,引数,ExpectedVersion:this.詳細?.Function.Version??this.公開版){
+                    OptimizationStages=段階,ExpectedArtifactHash=this.詳細?.Function.ArtifactHash,CaptureStageReplay=this.段階詳細記録か,
+                    IncludeOptimizationCode=this.ノード実測可能か
+                };
+                結果=await this.管理.ExecuteObjectAsync(要求,取消);
+            }else if(this.関数 is{} 関数){
                 結果=await this.管理.ExecuteFunctionAsync(new(関数,引数,ExpectedVersion:this.詳細?.Function.Version??this.公開版,ExpectedArtifactHash:this.詳細?.Function.ArtifactHash){MeasurementMode=計測付き?this.計測:ObjectExecutionMeasurementMode.None,TraceOptions=計測付き?this.記録設定:null,ResourceHeatOptions=資源設定},取消);
             }else{
                 結果=await this.管理.ExecuteObjectAsync(new(this.DB名,this.対象.Id,引数,ExpectedVersion:this.公開版){MeasurementMode=計測付き?this.計測:ObjectExecutionMeasurementMode.None,TraceOptions=計測付き?this.記録設定:null,ResourceHeatOptions=資源設定},取消);
             }
             if(this.破棄済みか||取消.IsCancellationRequested||世代!=this.世代){return;}
-            this.結果=結果;
+            this.比較=結果.OptimizationComparison;
+            this.結果=this.比較 is null?結果:null;
             await this.実測完了時.InvokeAsync(結果.Statistics);
             await this.資源記録時.InvokeAsync(結果.ResourceHeat);
             await this.ノード実測時.InvokeAsync(結果.Profile);
             await this.トレース実行時.InvokeAsync(結果.TraceExecutionId??結果.ResourceHeat?.ExecutionId);
+            if(操作音か&&世代==this.世代){this.完了音を通知("success");}
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
-        catch(Exception 例外){if(世代==this.世代){this.案内=例外.Message;}}
+        catch(Exception 例外){if(世代==this.世代){this.案内=例外.Message;if(操作音か){this.完了音を通知(例外 is OperationCanceledException?"cancel":"error");}}}
         finally{if(世代==this.世代){this.実行中か=false;}}
     }
+    private void 完了音を通知(string 結果){this.完了音=結果;this.完了音番号++;}
     private void 取消時(){this.世代++;this.取消?.Cancel();this.取消?.Dispose();this.取消=null;this.実行中か=false;this.読込中か=false;}
     private static JsonElement 引数JSON(string 値,string 型){
         if(型 is "string" or "System.String" or "global::System.String"){return JsonSerializer.SerializeToElement(値);}
         if(string.IsNullOrWhiteSpace(値)){return JsonSerializer.SerializeToElement<object?>(null);}
         try{using var JSON=JsonDocument.Parse(値);return JSON.RootElement.Clone();}catch(JsonException){return JsonSerializer.SerializeToElement(値);}
     }
-    private static string 単一値表示(JsonElement? 値){
+    internal static string 単一値表示(JsonElement? 値){
         if(値 is null||値.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined){return "NULL";}
         if(値.Value.ValueKind==JsonValueKind.String&&値.Value.GetString()==""){return "\"\"";}
         return 値.Value.ToString();

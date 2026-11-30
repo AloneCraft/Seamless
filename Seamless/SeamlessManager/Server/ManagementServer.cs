@@ -247,6 +247,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "functions"=>this.service.Functions(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
                 "functionDetails"=>this.service.GetFunctionDetails(user,ManagementJson.Read<FunctionTarget>(request.Payload)),
                 "executeFunction"=>await this.service.ExecuteFunctionAsync(user,ManagementJson.Read<FunctionExecutionRequest>(request.Payload),operationToken),
+                "executeAdHocQuery"=>await this.service.ExecuteAdHocQueryAsync(user,ManagementJson.Read<AdHocQueryRequest>(request.Payload),operationToken),
                 "executeObject"=>await this.service.ExecuteObjectAsync(user,ManagementJson.Read<ObjectExecutionRequest>(request.Payload),operationToken),
                 "commitRows"=>await this.service.CommitRowsAsync(user,ManagementJson.Read<TableRowBatch>(request.Payload),operationToken),
                 "changeUser"=>this.ChangeUser(user,request.Payload),

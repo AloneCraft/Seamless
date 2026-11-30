@@ -1,0 +1,95 @@
+@using System.Text.Json
+
+<section aria-label="@表示文言.取得("最適化の根拠")">
+    <h3>@表示文言.取得("最適化の根拠")</h3>
+    <dl>
+        <dt>@表示文言.取得("個別機能の実装状態")</dt>
+        <dd>@表示文言.取得("共有台帳は未接続")</dd>
+        <dt>@表示文言.取得("式の変更")</dt>
+        <dd>
+            @if(this.追跡 is {Available:true} 記録){
+                @表示文言.取得("変更記録 {0} 件",記録.Events.Count(変更=>変更.Phase!="SemanticPlan"&&変更.Changed==true))
+                @if(!記録.Complete){<span> · @表示文言.取得("部分記録")</span>}
+            }else{<span>@表示文言.取得("未取得")</span>}
+        </dd>
+        <dt>@表示文言.取得("方式の判断")</dt>
+        <dd>
+            @if(this.方式判断.Length>0){
+                <details>
+                    <summary>@表示文言.取得("生成時の判断記録 {0} 件",this.方式判断.Length)</summary>
+                    <ul>
+                        @foreach(var 判断 in this.方式判断){
+                            <li><code>@判断.RuleId</code>
+                                @if(!string.IsNullOrWhiteSpace(判断.Before)){<div>@表示文言.取得("判断前の記録") <code>@判断.Before</code></div>}
+                                @if(!string.IsNullOrWhiteSpace(判断.After)){<div>@表示文言.取得("記録された判断") <code>@判断.After</code></div>}
+                            </li>
+                        }
+                    </ul>
+                </details>
+            }else{<span>@表示文言.取得("判断記録は未取得")</span>}
+            @if(this.採用方式.Length>0){
+                <details>
+                    <summary>@表示文言.取得("選んだ計画ノードの採用方式")</summary>
+                    <ul>@foreach(var 方式 in this.採用方式){<li><code>@方式.Value</code></li>}</ul>
+                </details>
+            }
+        </dd>
+        <dt>@表示文言.取得("生成コード")</dt>
+        <dd>
+            @if(this.計画?.GeneratedCode?.BodyText is {Length:>0}){<span>@表示文言.取得("成果物に対応する生成 C# の記録あり")</span>}
+            else if(this.段階コードあり){<span>@表示文言.取得("段階別の生成 C# の記録あり")</span>}
+            else{<span>@表示文言.取得("未取得")</span>}
+        </dd>
+        <dt>@表示文言.取得("今回の実行")</dt>
+        <dd>
+            @if(this.比較 is {} 比較){
+                @表示文言.取得("結果 {0} 件・例外 {1} 件・未実行 {2} 件",
+                    比較.Executions.Count(段階=>段階.Result is not null),比較.Executions.Count(段階=>段階.ErrorType is not null),
+                    比較.Executions.Count(段階=>段階.ExecutionId is null))
+            }else if(this.実行ID is Guid ID){
+                <code>@ID</code>
+                @if(this.観測 is {} 観測){<span> · <code>@観測.Outcome</code></span>}
+                @if(this.ノード実測数>0){<span> · @表示文言.取得("計画ノードに対応する実測 {0} 件",this.ノード実測数)</span>}
+                else{<span> · @表示文言.取得("方式別の実行記録は未取得")</span>}
+            }else{<span>@表示文言.取得("実行記録は未取得")</span>}
+        </dd>
+        @if(this.比較?.ArtifactHash is {Length:>0} ハッシュ){
+            <dt>@表示文言.取得("実行成果物ハッシュ")</dt>
+            <dd><code>@ハッシュ</code></dd>
+        }
+        <dt>@表示文言.取得("個別最適化の効果")</dt>
+        <dd>@表示文言.取得("個別の効果を照合する対照測定は未接続")</dd>
+    </dl>
+</section>
+
+@code{
+    [Parameter]public PlanOptimizationTrace? 追跡{get;set;}
+    [Parameter]public JsonElement? 履歴Json{get;set;}
+    [Parameter]public ExecutionPlanDocument? 計画{get;set;}
+    [Parameter]public QueryOptimizationComparison? 比較{get;set;}
+    [Parameter]public Guid? 実行ID{get;set;}
+    [Parameter]public QueryExecutionObservation? 観測{get;set;}
+    [Parameter]public QueryVisualizationData? 実測{get;set;}
+    [Parameter]public ExecutionPlanNode? 選択ノード{get;set;}
+    private PlanOptimizationEvent[] 方式判断=[];
+    private KeyValuePair<string,string>[] 採用方式=[];
+    private bool 段階コードあり;
+    private int ノード実測数;
+
+    protected override void OnParametersSet(){
+        this.方式判断=this.追跡?.Events.Where(項目=>項目.Phase=="SemanticPlan").ToArray()??[];
+        this.採用方式=this.選択ノード is {Layer:"Selected"} 選択&&this.計画?.Nodes.Any(ノード=>ReferenceEquals(ノード,選択))==true
+            ?選択.Properties.Where(項目=>項目.Key.StartsWith("SelectedPlan.",StringComparison.Ordinal)).OrderBy(項目=>項目.Key,StringComparer.Ordinal).ToArray()
+            :[];
+        this.段階コードあり=(this.比較?.Trace??this.履歴Json) is {ValueKind:JsonValueKind.Object} json
+            &&Enum.GetValues<QueryOptimizationStage>().Any(段階=>OptimizationStageGraphView.Read(json,段階).Code is {Length:>0});
+        this.ノード実測数=0;
+        if(this.実行ID is {} id&&this.計画 is {} plan&&this.実測 is {} measured&&measured.Identity.ExecutionId==id
+            &&measured.Identity.PlanKey==QueryVisualizationData.PlanKey(plan)){
+            this.ノード実測数=(measured.NodeQuantities??[])
+                .Where(行=>行.Node.PlanKey==measured.Identity.PlanKey&&
+                    (行.InputRows.Evidence=="Observed"||行.OutputRows.Evidence=="Observed"))
+                .Select(行=>行.Node.NodeId).Distinct(StringComparer.Ordinal).Count();
+        }
+    }
+}

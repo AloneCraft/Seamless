@@ -302,6 +302,38 @@ public partial class 管理ワークスペース{
         +文書.定義.Hash()+文書.検証キー.BundleHash;
     private ChangePreview? 現在の検証(文書状態 文書)=>
         文書.競合した下書き is null&&this.自動検証一覧.TryGetValue(文書,out var 検証)&&検証.入力==this.検証入力(文書)?文書.プレビュー:null;
+    private bool 未保管の下書きを検証できるか(文書状態 文書)=>this.スナップショット検証対応か&&文書.定義.Kind==DefinitionKind.Database;
+    private string? 適用不可理由(文書状態 文書,ChangePreview? 確認){
+        if(文書.未確定操作 is not null){return 表示文言.取得("適用結果が未確定");}
+        if(!文書.未適用か){return 表示文言.取得("適用する変更がありません。");}
+        if(文書.競合した下書き is not null){return 表示文言.取得("DB画面で下書きの競合を解消してください。");}
+        if(!this.権限があるか(文書.DB.Name,ManagementPermission.Apply)){return 表示文言.取得("適用する権限がありません。");}
+        if(this.操作中か){return 表示文言.取得("処理中…");}
+        if(!this.未保管の下書きを検証できるか(文書)&&(文書.未保管か||文書.下書き版==0)){
+            return 表示文言.取得("この接続では保管後に自動検証できます。");
+        }
+        if(確認 is not null){return 確認.CanApply?null:表示文言.取得("下書きの検証に失敗しました。");}
+        var 実行中=this.自動検証一覧.TryGetValue(文書,out var 検証)&&検証.処理 is{IsCompleted:false}&&
+            検証.入力 is not null&&検証.入力==検証.予約入力;
+        return 表示文言.取得(実行中?"下書きを検証中…":"下書きの検証を待っています。");
+    }
+    private DraftKey? 計画の検証キー(文書状態 文書)=>
+        this.現在の検証(文書) is{CanApply:true,BundleHash:not null}&&
+        this.自動検証一覧.GetValueOrDefault(文書)?.検証キー is{Snapshot:not null,BundleHash:not null} キー?キー:null;
+    private readonly HashSet<string> CSharpクエリ表示DB=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> CSharpクエリ本文=new(StringComparer.Ordinal);
+    private bool CSharpクエリ可能か(文書状態 文書)=>文書.DB変更 is not{Delete:true}&&
+        this.権限があるか(文書.DB.Name,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute|ManagementPermission.Apply);
+    private void DB表示変更時(string ID,bool クエリか){
+        if(クエリか){this.CSharpクエリ表示DB.Add(ID);}
+        else{this.CSharpクエリ表示DB.Remove(ID);}
+    }
+    private string 下書きデータ案内(文書状態 文書){
+        if(文書.競合した下書き is not null){return "DB画面で下書きの競合を解消してください。";}
+        if(this.現在の検証(文書) is{CanApply:false}){return "下書きの検証エラーをDB画面で確認してください。";}
+        if(!this.スナップショット計画対応か){return "この接続では下書きを試行実行できません。";}
+        return "下書きを検証しています。";
+    }
     private void 表示中の下書きを検証(){
         if(this.操作中か){return;}
         foreach(var (文書,状態) in this.自動検証一覧.Where(項目=>!項目.Key.未適用か||
