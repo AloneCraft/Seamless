@@ -68,6 +68,44 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
+    public async Task StageReplayShowsOnlyOptedInReturnedValuesAtRecordedTimes(){
+        var rows=new ObjectExecutionResult(1,true,null,[ManagementJson.Element("first sample"),ManagementJson.Element("second sample"),
+            ManagementJson.Element("third sample"),ManagementJson.Element("fourth sample")],[],true);
+        var execution=new QueryOptimizationExecution(QueryOptimizationStage.Final,Guid.NewGuid(),rows,0.5,null,null){
+            ObservedOutputCount=5,Replay=new(5000,[0,0,0,0,100],false,[],0)
+        };
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var ordinary=await Render(execution,false);
+        Assert.DoesNotContain("first sample",ordinary);
+        var optedIn=await Render(execution,true);
+        Assert.Contains("first sample",optedIn);
+        Assert.Contains("second sample",optedIn);
+        Assert.Contains("third sample",optedIn);
+        Assert.DoesNotContain("fourth sample",optedIn);
+        var pending=await Render(execution with{Replay=execution.Replay with{OutputTicks=[0,100,200,300,400]}},true);
+        Assert.Contains("first sample",pending);
+        Assert.DoesNotContain("second sample",pending);
+        var unrecorded=await Render(execution with{Replay=null},true);
+        Assert.DoesNotContain("first sample",unrecorded);
+        var scalar=await Render(execution with{
+            Result=new(1,false,null,[],[],false),ObservedOutputCount=1,Replay=execution.Replay with{OutputTicks=[0],OutputComplete=true}
+        },true);
+        Assert.Contains("<li><code>null</code></li>",scalar);
+        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(new(Guid.NewGuid(),[execution])));
+        var json=System.Text.Json.JsonSerializer.Serialize(archive,ManagementJson.Options);
+        Assert.DoesNotContain("first sample",json);
+
+        Task<string> Render(QueryOptimizationExecution stage,bool samples)=>renderer.Dispatcher.InvokeAsync(async ()=>{
+            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"比較",new QueryOptimizationComparison(Guid.NewGuid(),[stage])},{"結果出力をサンプル表示か",samples}
+            });
+            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.段階実行再生>(parameters);
+            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
+        });
+    }
+
+    [Fact]
     public async Task StageResultsIdentifyMeasurementModeAndPartialConsumption(){
         var id=Guid.NewGuid();
         var rows=new ObjectExecutionResult(1,true,null,[ManagementJson.Element(new{Id=1})],[],true);

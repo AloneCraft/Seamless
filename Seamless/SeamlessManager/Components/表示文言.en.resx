@@ -2681,3 +2681,6 @@
   <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>The rows shown by both stages match. A full result match is unverified.</value></data>
   <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>The retrieval limit prevented the result comparison.</value></data>
 </root>
+  <data name="結果出力の値をサンプル表示" xml:space="preserve"><value>Show query output samples</value></data>
+  <data name="クエリの結果出力（先頭3件まで）" xml:space="preserve"><value>Query output (first 3 values)</value></data>
+  <data name="再生位置までに表示できる出力値はありません。" xml:space="preserve"><value>No output values are available at this playback position.</value></data>

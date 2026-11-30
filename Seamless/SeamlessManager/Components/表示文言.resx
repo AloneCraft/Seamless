@@ -2609,3 +2609,6 @@
   <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>共通の表示範囲は一致しました。全行の一致は未確認です。</value></data>
   <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>取得上限により結果の一致を確認できません。</value></data>
 </root>
+  <data name="結果出力の値をサンプル表示" xml:space="preserve"><value>結果出力の値をサンプル表示</value></data>
+  <data name="クエリの結果出力（先頭3件まで）" xml:space="preserve"><value>クエリの結果出力（先頭3件まで）</value></data>
+  <data name="再生位置までに表示できる出力値はありません。" xml:space="preserve"><value>再生位置までに表示できる出力値はありません。</value></data>

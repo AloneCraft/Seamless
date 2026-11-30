@@ -13,6 +13,9 @@
                 </select>
             </label>
             <label class="設定チェック"><input type="checkbox" @bind="段階詳細記録か" disabled="@実行中か"/>@表示文言.取得("段階別の詳細を記録")</label>
+            @if(this.段階詳細記録か){
+                <label class="設定チェック"><input type="checkbox" @bind="結果出力サンプルを指定か" disabled="@実行中か"/>@表示文言.取得("結果出力の値をサンプル表示")</label>
+            }
             <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:[選択段階])">@表示文言.取得("この段階を実行")</button>
             <button type="button" class="控えめボタン" disabled="@実行禁止か" @onclick="()=>実行時Async(false,段階:全段階)">@表示文言.取得("全段階を比較実行")</button>
         }
@@ -51,7 +54,7 @@
         &&追跡.Events.Any(変更=>変更.Changed==true)){
         <最適化変更履歴 @key="比較付き.ComparisonId" 追跡="追跡"/>
     }
-    @if(this.段階実行可能か){<段階実行再生 比較="比較"/>}
+    @if(this.段階実行可能か){<段階実行再生 比較="比較" 結果出力をサンプル表示か="比較の結果出力をサンプル表示か"/>}
     @if(読込中か||ビューか&&実行中か&&結果 is null){<p role="status">@表示文言.取得("読み込み中...")</p>}
     @if(案内 is not null){<p role="status">@案内</p>}
     <span hidden data-ui-sound-notice="@完了音">@完了音番号</span>
@@ -87,6 +90,7 @@
     private QueryOptimizationStage 選択段階=QueryOptimizationStage.Final;
     private QueryOptimizationComparison? 比較;
     private bool 段階詳細記録か;
+    private bool 結果出力サンプルを指定か,比較の結果出力をサンプル表示か;
     private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
         QueryOptimizationStage.Original=>"元の LINQ",
         QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
@@ -147,6 +151,9 @@
         if(this.ビューか){this.表示中に自動取得したか=true;}
         this.取消時();this.取消=new();var 取消=this.取消.Token;var 世代=++this.世代;this.実行中か=true;this.案内=null;
         this.比較=null;
+        var 詳細記録か=段階 is not null&&this.段階詳細記録か;
+        var 出力をサンプル表示か=詳細記録か&&this.結果出力サンプルを指定か;
+        if(段階 is not null){this.結果出力サンプルを指定か=false;}
         try{
             var 引数=this.引数一覧.Select(値=>引数JSON(値.値,値.型)).ToArray();
             ObjectExecutionResult 結果;
@@ -156,7 +163,7 @@
                     IncludeOptimizationCode=段階 is not null&&this.ノード実測可能か
                 };
                 var 応答=await this.管理.ExecuteAdHocQueryAsync(new(this.DB名,this.公開版,"0"){
-                    Draft=下書き,DraftObject=対象,OptimizationStages=段階,CaptureStageReplay=段階 is not null&&this.段階詳細記録か
+                    Draft=下書き,DraftObject=対象,OptimizationStages=段階,CaptureStageReplay=詳細記録か
                 },取消);
                 if(応答.OptimizationComparison is{} 比較結果){
                     結果=new(this.公開版,false,null,[],[],false){OptimizationComparison=比較結果};
@@ -165,11 +172,11 @@
                 }
             }else if(段階 is not null&&this.関数 is {} 段階関数){
                 結果=await this.管理.ExecuteFunctionAsync(new(段階関数,引数,ExpectedVersion:this.詳細?.Function.Version??this.公開版,
-                    ExpectedArtifactHash:this.詳細?.Function.ArtifactHash){OptimizationStages=段階,CaptureStageReplay=this.段階詳細記録か,
+                    ExpectedArtifactHash:this.詳細?.Function.ArtifactHash){OptimizationStages=段階,CaptureStageReplay=詳細記録か,
                         IncludeOptimizationCode=this.ノード実測可能か},取消);
             }else if(段階 is not null){
                 var 要求=new ObjectExecutionRequest(this.DB名,this.対象.Id,引数,ExpectedVersion:this.詳細?.Function.Version??this.公開版){
-                    OptimizationStages=段階,ExpectedArtifactHash=this.詳細?.Function.ArtifactHash,CaptureStageReplay=this.段階詳細記録か,
+                    OptimizationStages=段階,ExpectedArtifactHash=this.詳細?.Function.ArtifactHash,CaptureStageReplay=詳細記録か,
                     IncludeOptimizationCode=this.ノード実測可能か
                 };
                 結果=await this.管理.ExecuteObjectAsync(要求,取消);
@@ -180,6 +187,7 @@
             }
             if(this.破棄済みか||取消.IsCancellationRequested||世代!=this.世代){return;}
             this.比較=結果.OptimizationComparison;
+            this.比較の結果出力をサンプル表示か=出力をサンプル表示か;
             this.結果=this.比較 is null?結果:null;
             await this.実測完了時.InvokeAsync(結果.Statistics);
             await this.資源記録時.InvokeAsync(結果.ResourceHeat);

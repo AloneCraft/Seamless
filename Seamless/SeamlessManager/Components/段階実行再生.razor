@@ -32,9 +32,27 @@
             <input type="range" min="0" max="@Math.Max(1,記録.DurationTicks)" value="@this.位置" @oninput="位置時"/>
             <output>@ミリ秒(this.位置) / @ミリ秒(記録.DurationTicks) ms</output>
         </label>
-        <p>@表示文言.取得("結果の記録 {0} / {1} 件",記録.OutputTicks.Count(時刻=>時刻<=this.位置),記録.OutputTicks.Length)
+        var 再生済み出力=記録.OutputTicks.Count(時刻=>時刻<=this.位置);
+        <p>@表示文言.取得("結果の記録 {0} / {1} 件",再生済み出力,記録.OutputTicks.Length)
             @if(!記録.OutputComplete){<span> · @表示文言.取得("結果記録は一部のみ")</span>}
         </p>
+        @if(this.サンプル元の結果(実行) is {} 結果){
+            var サンプル数=Math.Min(3,Math.Min(再生済み出力,実行.Returned));
+            <h4>@表示文言.取得("クエリの結果出力（先頭3件まで）")</h4>
+            @if(サンプル数==0){
+                <p>@表示文言.取得("再生位置までに表示できる出力値はありません。")</p>
+            }else{
+                <ol>
+                    @if(結果.IsSequence){
+                        @for(var 番号=0;番号<サンプル数;番号++){
+                            <li><code>@結果.Rows[番号].GetRawText()</code></li>
+                        }
+                    }else{
+                        <li><code>@(結果.Value?.GetRawText()??"null")</code></li>
+                    }
+                </ol>
+            }
+        }
         @if(記録.DroppedScanEvents>0){<p role="status">@表示文言.取得("ページ記録の欠落 {0} 件",記録.DroppedScanEvents)</p>}
         @if(記録.Joins is {Length:>0} 結合一覧){
             var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.Joins??[])
@@ -166,6 +184,7 @@
 
 @code{
     [Parameter]public QueryOptimizationComparison? 比較{get;set;}
+    [Parameter]public bool 結果出力をサンプル表示か{get;set;}
     private Guid? 前回比較;
     private bool ファイル読込済みか;
     private long 読込世代;
@@ -176,6 +195,11 @@
     private readonly CancellationTokenSource 寿命=new();
     private CancellationTokenSource? 再生中;
     private IJSObjectReference? モジュール;
+
+    private ObjectExecutionResult? サンプル元の結果(StageReplayArchive 実行){
+        if(!this.結果出力をサンプル表示か||this.ファイル読込済みか||this.比較 is not {} 比較||比較.ComparisonId!=実行.ComparisonId){return null;}
+        return 比較.Executions.FirstOrDefault(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId)?.Result;
+    }
 
     protected override void OnParametersSet(){
         if(this.比較?.ComparisonId==this.前回比較){return;}

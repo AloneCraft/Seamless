@@ -17,6 +17,9 @@
             </select>
         </label>
         <label class="設定チェック"><input type="checkbox" @bind="段階詳細記録か" disabled="@実行中か"/>@表示文言.取得("段階別の詳細を記録")</label>
+        @if(this.段階詳細記録か){
+            <label class="設定チェック"><input type="checkbox" @bind="結果出力サンプルを指定か" disabled="@実行中か"/>@表示文言.取得("結果出力の値をサンプル表示")</label>
+        }
         <button type="button" class="控えめボタン" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" @onclick="段階実行時Async">@表示文言.取得("この段階を実行")</button>
         <button type="button" class="控えめボタン" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" @onclick="全段階実行時Async">@表示文言.取得("全段階を比較実行")</button>
         @if(実行中か){<button type="button" class="控えめボタン" data-ui-sound="stop" @onclick="取消時">@表示文言.取得("実行を取り消す")</button>}
@@ -49,7 +52,7 @@
     @if(this.比較 is {} 比較結果){
         <段階実行結果 比較="比較結果"/>
     }
-    <段階実行再生 比較="比較"/>
+    <段階実行再生 比較="比較" 結果出力をサンプル表示か="比較の結果出力をサンプル表示か"/>
     @if(this.比較 is {Trace:{} 段階記録}){<最適化段階図 追跡="段階記録"/>}
     @if(this.比較 is {Trace:{} 追跡Json} 比較付き
         &&OptimizationTraceReader.Read(追跡Json,includeCode:true) is {Available:true} 追跡
@@ -82,6 +85,7 @@
     private QueryOptimizationStage 選択段階=QueryOptimizationStage.Final;
     private QueryOptimizationComparison? 比較;
     private bool 段階詳細記録か;
+    private bool 結果出力サンプルを指定か,比較の結果出力をサンプル表示か;
     private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
         QueryOptimizationStage.Original=>"元の LINQ",
         QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
@@ -209,6 +213,8 @@
         var 要求=new AdHocQueryRequest(this.DB名,this.公開版,this.本文,検証のみか){
             Draft=this.下書き,IncludePlan=計画を含むか||段階 is not null,OptimizationStages=段階,CaptureStageReplay=段階 is not null&&this.段階詳細記録か
         };
+        var 出力をサンプル表示か=要求.CaptureStageReplay&&this.結果出力サンプルを指定か;
+        if(段階 is not null){this.結果出力サンプルを指定か=false;}
         this.実行中か=!検証のみか||計画を含むか;
         this.案内=null;
         if(!検証のみか){this.結果=null;this.比較=null;}
@@ -221,6 +227,7 @@
             if(!検証のみか){
                 this.結果=応答.Result;
                 this.比較=応答.OptimizationComparison;
+                this.比較の結果出力をサンプル表示か=出力をサンプル表示か;
                 this.発音通知(応答.Result is null&&応答.OptimizationComparison?.Executions.All(項目=>項目.Result is null)!=false?"error":"success");
             }
         }catch(OperationCanceledException) when(実行.IsCancellationRequested){if(!検証のみか){this.発音通知("cancel");}}
