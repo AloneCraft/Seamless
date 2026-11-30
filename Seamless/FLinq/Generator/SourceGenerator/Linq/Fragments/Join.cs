@@ -6,8 +6,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     private JoinConsumptionPlan? consumptionPlan;
     internal bool MeasureStageInputs{get;set;}
     private const string StageCounterType="global::Seamless.Linq.JoinStageMeasurement.GeneratedCounter";
-    private bool MeasureEnumerator=>this.MeasureStageInputs&&!this.ProbesInnerRange()
-        &&this.ConsumptionPlan.Lookup is not (JoinLookupKind.Empty or JoinLookupKind.Singleton);
+    private bool MeasureEnumerator=>this.MeasureStageInputs&&!this.ProbesInnerRange();
     private string StageCount(string port)=>this.MeasureEnumerator?$"__stageJoin?.{port}();":string.Empty;
     private string StageCounterParameter=>this.MeasureEnumerator?$",{StageCounterType}? __stageJoin":string.Empty;
     private string StageCounterArgument=>this.MeasureEnumerator?",this.__stageJoin":string.Empty;
@@ -17,7 +16,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         var counts=!this.UseResultTypeParam&&!range&&this.resultSelector.CanInlineAssign
             &&!this.resultSelector.CanInvokeAsDelegate&&!this.resultSelector.RequiresStatementInlining
             &&GroupBySupport.ResultIgnoresGroup(this.resultSelector);
-        return JoinConsumptionPlan.Create(demand,range,counts,this.outerKey.ContainsAnchor||this.innerKey.ContainsAnchor||this.resultSelector.ContainsAnchor);
+        return JoinConsumptionPlan.Create(demand,range,counts,this.outerKey.ContainsNoHoist||this.innerKey.ContainsNoHoist||this.resultSelector.ContainsNoHoist);
     }
     internal void PlanConsumption(Demand demand,OptimizationTraceCollector? trace){
         this.consumptionPlan=this.CreateConsumptionPlan(demand);
@@ -82,9 +81,9 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     private bool CanProbeInnerRange() =>
         this.comparerExpression=="null"
         &&this.innerSource is RangeRoot
-        &&!this.innerSource.TreeContainsAnchor()
+        &&!this.innerSource.TreeContainsNoHoist()
         &&this.innerKey.IsIdentity
-        &&!this.innerKey.ContainsAnchor
+        &&!this.innerKey.ContainsNoHoist
         &&FuncReturnTypeName(this.outerKey)=="int"
         &&FuncReturnTypeName(this.innerKey)=="int";
     // 結果選択子が内側の要素を使わない(第2引数が本体に現れない)なら、一致の件数だけが結果を決める。
@@ -126,16 +125,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         }
         """;
     public override string GetEnumeratorFields => (this.MeasureEnumerator?$"private readonly {StageCounterType}? __stageJoin=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated();\n":string.Empty)+this.EnumeratorFields;
-    private string EnumeratorFields => this.ConsumptionPlan.Lookup==JoinLookupKind.Empty
-        ? $"private bool {this.built};"
-        : this.ConsumptionPlan.Lookup==JoinLookupKind.Singleton
-        ? $$"""
-            private bool {{this.built}};
-            private bool __hasSingletonMatch;
-            private {{this.InnerKeyType}} __singletonKey;
-            private {{this.InnerElementType}} __singletonItem;
-            """
-        : this.CountsOnly()
+    private string EnumeratorFields => this.CountsOnly()
         ? $$"""
             private {{this.CountsType}} {{this.lookup}};
             private bool {{this.built}};
@@ -269,35 +259,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     private string AdvanceOuterForEmptyInner()=>this.CounterInstrumentationEnabled
         ? $"if({this.e}.TryGetNext(out _)){{{this.CounterCall("IncrementLogicalJoinOuter")}}}"
         : $"{this.e}.TryGetNext(out _);";
-    private string RenderSingletonJoin()=>$$"""
-        if(this.{{this.built}}&&!this.__hasSingletonMatch){
-            current=default!;
-            return false;
-        }
-        while({{this.e}}.TryGetNext(out var {{this.outerValue}})){
-            {{this.CounterCall("IncrementLogicalJoinOuter")}}
-            if(!this.{{this.built}}){
-                this.{{this.built}}=true;
-                if(!this.{{this.innerEnumerator}}.TryGetNext(out this.__singletonItem)){break;}
-                {{this.CounterCall("IncrementLogicalJoinInner")}}
-                {{this.FuncAssignIndented("        ",this.innerKey,nameof(this.innerKey),"this.__singletonKey","this.__singletonItem")}}
-                {{(this.InnerKeyType=="int"?string.Empty:"if(!this.__singletonKey.HasValue){break;}")}}
-                this.__hasSingletonMatch=true;
-            }
-            {{this.InnerKeyType}} {{this.key}}=default!;
-            {{this.FuncAssignIndented("    ",this.outerKey,nameof(this.outerKey),this.key,this.outerValue)}}
-            if({{this.key}}==this.__singletonKey){
-                {{this.FuncAssignCurrentIndented("        ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,"this.__singletonItem")}}
-                return true;
-            }
-        }
-        current=default!;
-        return false;
-        """;
     public override string GetConsumeExecutionStatement(string consumerName) {
-        if(this.HasFixedInner){
-            return base.GetConsumeExecutionStatement(consumerName);
-        }
         if(this.RenderRangeOverlapConsume(consumerName) is { } overlapConsume) {
             return overlapConsume;
         }
@@ -506,10 +468,10 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             ||!this.ProbesInnerRange()
             ||this.outerSource is not RangeRoot outerRange
             ||this.innerSource is not RangeRoot innerRange
-            ||this.outerSource.TreeContainsAnchor()
+            ||this.outerSource.TreeContainsNoHoist()
             ||!this.outerKey.IsIdentity
-            ||this.outerKey.ContainsAnchor
-            ||this.resultSelector.ContainsAnchor) {
+            ||this.outerKey.ContainsNoHoist
+            ||this.resultSelector.ContainsNoHoist) {
             return null;
         }
         var outerStart = $"__joinOuterStart{番号}";
@@ -552,10 +514,10 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         if(this.ProbesInnerRange()
             &&this.outerSource is RangeRoot outerRange
             &&this.innerSource is RangeRoot innerRange
-            &&!this.outerSource.TreeContainsAnchor()
+            &&!this.outerSource.TreeContainsNoHoist()
             &&this.outerKey.IsIdentity
-            &&!this.outerKey.ContainsAnchor
-            &&!this.resultSelector.ContainsAnchor){
+            &&!this.outerKey.ContainsNoHoist
+            &&!this.resultSelector.ContainsNoHoist){
             var outerStart=$"__joinOuterStart{番号}";
             var outerCount=$"__joinOuterCount{番号}";
             var innerStart=$"__joinInnerStart{番号}";

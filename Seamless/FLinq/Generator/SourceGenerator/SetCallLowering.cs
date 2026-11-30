@@ -15,6 +15,7 @@ namespace Seamless.FLinq.Generator;
 /// 下げた結果に型の誤りが出たら、何も下げない(呼び出し先の Set のまま動く)。
 /// </summary>
 internal static class SetCallLowering{
+    internal const string AddedDistinctAnnotation="SeamlessPreserveSetUniqueness";
     private const string SetTypeName="Seamless.Linq.Set";
     private const string SystemEnumerableTypeName="System.Linq.Enumerable";
     private const string SeamlessEnumerableTypeName="Seamless.Linq.Enumerable";
@@ -99,7 +100,7 @@ internal static class SetCallLowering{
                 ||method.Name=="GroupBy"&&method.Parameters.Any(static parameter=>parameter.Name=="resultSelector");
             if(projects&&!IsCollectionOfSetSelectMany(node,model)){
                 lowered=SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
-                    lowered,SyntaxFactory.IdentifierName("Distinct")));
+                    lowered,SyntaxFactory.IdentifierName("Distinct"))).WithAdditionalAnnotations(new SyntaxAnnotation(AddedDistinctAnnotation));
             }
             return lowered.WithTriviaFrom(node);
         }

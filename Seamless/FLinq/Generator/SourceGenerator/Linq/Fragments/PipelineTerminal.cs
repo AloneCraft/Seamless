@@ -2417,7 +2417,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
         // .Anchor を書いたラムダは System.Linq と同じ回数だけ評価する契約なので、件数だけ数える近道(Select を飛ばす)に使わず、段を実行する。
-        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage)||pipeline.Stages.Any(static stage => stage.Func is { ContainsAnchor: true });
+        var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage)||pipeline.Stages.Any(static stage => stage.Func is { ContainsNoHoist: true });
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
         var extraCount = prefixPrepends.Count+prefixAppends.Count;
@@ -2644,7 +2644,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         for(var i = orderStageIndex;i<runEnd;i++) {
             levels.Add(pipeline.Stages[i]);
         }
-        var eager = levels.Skip(1).Any(static level => level.Func?.ContainsAnchor==true);
+        var eager = levels.Skip(1).Any(static level => level.Func?.ContainsNoHoist==true);
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
         var isReversed = this.IsPrefixReversed();

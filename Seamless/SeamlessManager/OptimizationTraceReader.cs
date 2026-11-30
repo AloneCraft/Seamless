@@ -2,7 +2,9 @@ using System.Text.Json;
 
 namespace Seamless.Management;
 
-public sealed record PlanOptimizationEvent(int? Sequence,int? RunId,string Layer,string Phase,string RuleId,int? Round,int? Pass,bool? Changed,bool? Revisited,string? Before,string? After);
+public sealed record PlanOptimizationEvent(int? Sequence,int? RunId,string Layer,string Phase,string RuleId,int? Round,int? Pass,bool? Changed,bool? Revisited,string? Before,string? After){
+    public JsonElement? GraphChange{get;init;}
+}
 public sealed record PlanOptimizationTermination(int? RunId,string Layer,int? RoundCount,string Termination);
 public sealed record PlanOptimizationSummary(int? RewriteCount,int? MaxRewriteDepth,int? OptimizationPassCount,bool? ReachedFixedPoint,string[] AppliedRuleNames);
 public sealed record PlanOptimizationTrace(bool Available,bool Complete,PlanOptimizationEvent[] Events,PlanOptimizationTermination[] LayerTerminations,PlanOptimizationSummary? Summary,string? UnavailableReason=null);
@@ -30,7 +32,9 @@ public static class OptimizationTraceReader{
                 Object(item);
                 var rule=Text(item,"ruleId")??"Unknown";var phase=Text(item,"phase")??"Unknown";
                 if(!includeCode){rule=Known(rule,KnownRules);phase=Known(phase,KnownPhases);}
-                result.Add(new(Number(item,"sequence"),Number(item,"runId"),Layer(item),phase,rule,Number(item,"round"),Number(item,"pass"),Boolean(item,"changed"),Boolean(item,"revisited"),includeCode?Text(item,"before"):null,includeCode?Text(item,"after"):null));
+                result.Add(new(Number(item,"sequence"),Number(item,"runId"),Layer(item),phase,rule,Number(item,"round"),Number(item,"pass"),Boolean(item,"changed"),Boolean(item,"revisited"),includeCode?Text(item,"before"):null,includeCode?Text(item,"after"):null){
+                    GraphChange=includeCode&&Property(item,"graphChange") is {ValueKind:JsonValueKind.Object} graph?graph.Clone():null
+                });
             }
             var endings=new List<PlanOptimizationTermination>();
             foreach(var item in terminations.Value.EnumerateArray().Take(MaximumEvents)){

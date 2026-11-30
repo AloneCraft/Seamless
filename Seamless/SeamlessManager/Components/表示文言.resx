@@ -2580,6 +2580,8 @@
   <data name="ソリューションを開く" xml:space="preserve"><value>ソリューションを開く</value></data>
   <data name="対応する生成分岐を開く" xml:space="preserve"><value>対応する生成分岐を開く</value></data>
   <data name="専用C#プロジェクトを開く" xml:space="preserve">
+    <value>専用C#プロジェクトを開く</value>
+  </data>
   <data name="適用結果が未確定" xml:space="preserve"><value>適用結果が未確定</value></data>
   <data name="DB画面で下書きの競合を解消してください。" xml:space="preserve"><value>DB画面で下書きの競合を解消してください。</value></data>
   <data name="一部の記録" xml:space="preserve"><value>一部の記録</value></data>

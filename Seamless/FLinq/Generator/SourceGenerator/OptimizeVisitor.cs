@@ -308,7 +308,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             ||!this.TryGetLinqSequenceCall(ui,out var uc)) return null;
         if(uc.MethodName=="Select") return this.TryPushWhereThroughSelect(uc,wl);
         if(uc.MethodName=="SelectMany") return this.TryPushWhereThroughSelectMany(uc,wl);
-        if(uc.MethodName is "Join" or "LeftJoin") return this.TryPushWhereThroughBinaryCarrier(uc,wl,3);
+        if(uc.MethodName is "Join" or "LeftJoin") return this.TryPushWhereThroughBinaryCarrier(uc,wl,3,invocation);
         // 並べ替え・Reverse の後は元の順序で必要な分だけ述語を評価する。前倒しで
         // System.Linq が読まない要素へ評価を増やさないよう、下流の全件消費を要求する。
         if(uc.MethodName is "Order" or "OrderBy" or "OrderDescending" or "OrderByDescending" or "Reverse"){

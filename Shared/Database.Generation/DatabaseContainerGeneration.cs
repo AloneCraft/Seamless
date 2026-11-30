@@ -675,6 +675,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     // 受け手が入口のインターフェース(スキーマごとに1つ)なら、名前はそのスキーマに属する。
     private static ImmutableArray<ObjectDeclaration> CollectQueries(INamedTypeSymbol container,ExtensionReceiver[] receivers,ObjectDeclaration[] tables){
         var prefixes=new Dictionary<string,string>(StringComparer.Ordinal){[ReaderInterface("")]=""};
+        var annotatedType=SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
         foreach(var table in tables){
             var parts=table.Name.Split('.');
             for(var count=1;count<parts.Length;count++){var prefix=string.Join(".",parts.Take(count))+".";prefixes[ReaderInterface(prefix)]=prefix;}
@@ -698,7 +699,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 builder.Add(declaration.WithQuery(new(receiver.Namespace,member.Name,member is IPropertySymbol,
                     [..parameters.Select(static parameter=>(parameter.Name,parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier))))],
                     prefix,kind=="View"&&member.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is PropertyDeclarationSyntax view
-                        ?(view.ExpressionBody?.Expression as SyntaxNode??view.AccessorList)?.ToString():null)));
+                        ?(view.ExpressionBody?.Expression as SyntaxNode??view.AccessorList)?.ToString():null,result.ToDisplayString(annotatedType))));
             }
         }
         return builder.ToImmutable();
@@ -724,26 +725,77 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var call=receiver+"."+Identifier(info.Member);
                 if(!info.IsProperty){call+="("+string.Join(",",info.Parameters.Select(static (parameter,position)=>$"({parameter.CastType})arguments[{position.ToString(global::System.Globalization.CultureInfo.InvariantCulture)}]!"))+")";}
                 var isView=query.Kind=="View";
+                var isFunction=!info.IsProperty;
                 var readMethod="Read"+method;
                 var hookMethod="Optimize"+method;
                 var sequence=$"global::System.Collections.Generic.IEnumerable<{query.RecordTypeName}>";
+                var readerType=containerType+"."+ReaderInterface(info.SchemaPrefix);
+                var functionParameters=string.Concat(info.Parameters.Select(static (parameter,position)=>$",{parameter.CastType} arg{position}"));
+                var functionArguments=string.Concat(info.Parameters.Select(static (parameter,position)=>$",({parameter.CastType})arguments[{position}]!"));
+                var functionCall=$"{readMethod}({receiver}{functionArguments})";
                 if(isView){
-                    var readerType=containerType+"."+ReaderInterface(info.SchemaPrefix);
                     builder.AppendLine($"    private static {sequence} {readMethod}({readerType} reader)=>reader.{Identifier(info.Member)};");
                     builder.AppendLine($"    static partial void {hookMethod}({readerType} reader,ref {sequence}? rows);");
+                    builder.AppendLine($"    static partial void BindLogical{method}({readerType} reader,ref global::System.Func<object?>? execute);");
+                    builder.AppendLine($"    static partial void BindPipeline{method}({readerType} reader,ref global::System.Func<object?>? execute);");
                     builder.AppendLine($"    static partial void Capture{method}(ref string? source);");
                     builder.AppendLine($"    internal static string? Source{method}(){{string? source=null;Capture{method}(ref source);return source;}}");
                 }
+                if(isFunction){
+                    var returnType=sequence;
+                    if(query.Kind=="ScalarFunction"){returnType=info.CSharpReturnType;}
+                    var arguments=string.Join(",",info.Parameters.Select(static (_,position)=>$"arg{position}"));
+                    builder.AppendLine($"    private static {returnType} {readMethod}({readerType} reader{functionParameters})=>reader.{Identifier(info.Member)}({arguments});");
+                    builder.AppendLine($"    static partial void {hookMethod}({readerType} reader{functionParameters},ref object? result,ref bool optimized);");
+                    builder.AppendLine($"    static partial void BindLogical{method}({readerType} reader,ref global::System.Func<object?[],object?>? execute);");
+                    builder.AppendLine($"    static partial void BindPipeline{method}({readerType} reader,ref global::System.Func<object?[],object?>? execute);");
+                }
+                if(isView||isFunction){
+                    builder.AppendLine($"    static partial void CaptureStages{method}(ref string? trace);");
+                    foreach(var measured in new[]{"MeasureOriginal","MeasureLogical","MeasurePipeline"}){
+                        builder.AppendLine($"    static partial void Bind{measured}{method}({readerType} reader,ref global::System.Func<object?[],object?>? execute);");
+                    }
+                }
+                builder.AppendLine($"    private static object? Final{method}({containerType}.IReader reader,object?[] arguments){{");
+                if(isView){
+                    builder.AppendLine($"        {sequence}? rows=null;{hookMethod}({receiver},ref rows);return rows??{readMethod}({receiver});");
+                }else if(isFunction){
+                    builder.AppendLine($"        object? result=null;bool optimized=false;{hookMethod}({receiver}{functionArguments},ref result,ref optimized);return optimized?result:{functionCall};");
+                }else{builder.AppendLine($"        return {call};");}
+                builder.AppendLine("    }");
+                builder.AppendLine($"    internal static global::Seamless.Database.DatabaseQueryStageSession Stages{method}(global::Seamless.Database.DatabaseContainer database,global::System.Threading.CancellationToken cancellation){{");
+                builder.AppendLine($"        var reader=(({containerType})database).BeginRead(cancellation);");
+                builder.AppendLine($"        try{{return BindStages{method}(reader,reader);}}catch{{reader.Dispose();throw;}}");
+                builder.AppendLine("    }");
+                builder.AppendLine($"    internal static global::Seamless.Database.DatabaseQueryStageSession ProjectedStages{method}(object reader)=>BindStages{method}(({containerType}.IReader)reader,null);");
+                builder.AppendLine($"    private static global::Seamless.Database.DatabaseQueryStageSession BindStages{method}({containerType}.IReader reader,global::System.IDisposable? owner){{");
+                var originalCall=isView?$"{readMethod}({receiver})":isFunction?functionCall:call;
+                if(isView){
+                    builder.AppendLine($"        global::System.Func<object?>? logical=null;BindLogical{method}({receiver},ref logical);");
+                    builder.AppendLine($"        global::System.Func<object?>? pipeline=null;BindPipeline{method}({receiver},ref pipeline);");
+                }
+                if(isFunction){
+                    builder.AppendLine($"        global::System.Func<object?[],object?>? logical=null;BindLogical{method}({receiver},ref logical);");
+                    builder.AppendLine($"        global::System.Func<object?[],object?>? pipeline=null;BindPipeline{method}({receiver},ref pipeline);");
+                }
+                var stageInitializer="";
+                if(isView||isFunction){
+                    builder.AppendLine($"        string? trace=null;CaptureStages{method}(ref trace);");
+                    foreach(var measured in new[]{"MeasureOriginal","MeasureLogical","MeasurePipeline"}){
+                        builder.AppendLine($"        global::System.Func<object?[],object?>? {measured}=null;Bind{measured}{method}({receiver},ref {measured});");
+                    }
+                    var middle=isView?"ExecuteLogical=logical,ExecutePipeline=pipeline":"ExecuteLogicalWithArguments=logical,ExecutePipelineWithArguments=pipeline";
+                    stageInitializer="{"+middle+",OptimizationTraceJson=trace,MeasureOriginal=MeasureOriginal,MeasureLogical=MeasureLogical,MeasurePipeline=MeasurePipeline}";
+                }
+                builder.AppendLine($"        return new(owner,arguments=>{originalCall},arguments=>Final{method}(reader,arguments)){stageInitializer};");
+                builder.AppendLine("    }");
                 builder.AppendLine($"    internal static global::Seamless.Database.DatabaseQueryResult {method}(global::Seamless.Database.DatabaseContainer database,object?[] arguments){{");
                 builder.AppendLine($"        var reader=(({containerType})database).BeginRead();");
-                if(isView){
-                    builder.AppendLine($"        try{{{sequence}? rows=null;{hookMethod}({receiver},ref rows);return new global::Seamless.Database.DatabaseQueryResult(reader,rows??{readMethod}({receiver}));}}catch{{reader.Dispose();throw;}}");
-                }else{builder.AppendLine($"        try{{return new global::Seamless.Database.DatabaseQueryResult(reader,{call});}}catch{{reader.Dispose();throw;}}");}
+                builder.AppendLine($"        try{{return new global::Seamless.Database.DatabaseQueryResult(reader,Final{method}(reader,arguments));}}catch{{reader.Dispose();throw;}}");
                 builder.AppendLine("    }");
                 var ns=group.Key.Length==0?"global::":"global::"+group.Key+".";
                 var sqlReader="";
                 if(isView){
-                    var readerType=containerType+"."+ReaderInterface(info.SchemaPrefix);
                     builder.AppendLine($"    internal static global::System.Collections.IEnumerable Sql{method}(global::Seamless.Database.DatabaseContainer database,global::Seamless.Transactions.TransactionScope? scope){{");
                     builder.AppendLine($"        var reader=({readerType})(({containerType})database).__OpenViewReader(typeof({readerType}),scope);");
                     builder.AppendLine($"        {sequence}? rows=null;{hookMethod}(reader,ref rows);return rows??{readMethod}(reader);");
@@ -751,7 +803,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                     sqlReader=$",{ns}{helper}.Sql{method},{(info.OriginalCSharp is{} original?Literal(original):"null")},{ns}{helper}.Source{method}()";
                 }
                 var parameters=string.Join(",",info.Parameters.Select(static parameter=>$"new({Literal(parameter.Name)},typeof({parameter.RuntimeType}))"));
-                entries.Add($"new({Literal(query.Name)},global::Seamless.Database.System.DatabaseObjectKind.{query.Kind},typeof({query.RecordTypeName}),[{parameters}],{ns}{helper}.{method}{sqlReader})");
+                entries.Add($"new({Literal(query.Name)},global::Seamless.Database.System.DatabaseObjectKind.{query.Kind},typeof({query.RecordTypeName}),[{parameters}],{ns}{helper}.{method}{sqlReader}){{OpenStageSession={ns}{helper}.Stages{method},BindProjectedStages={ns}{helper}.ProjectedStages{method}}}");
             }
             builder.AppendLine("}");
             if(group.Key.Length>0){builder.AppendLine("}");}
@@ -763,6 +815,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         foreach(var entry in entries){builder.AppendLine("        "+entry+",");}
         builder.AppendLine("    ];");
         builder.AppendLine("    public override global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> Queries=>GeneratedQueries;");
+        builder.AppendLine("    internal static global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> __ProjectedQueryCatalog()=>GeneratedQueries;");
         builder.AppendLine("}");
         if(containerNamespace.Length>0){builder.AppendLine("}");}
         return builder.ToString();
@@ -1210,7 +1263,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private sealed record ExtensionReceiver(INamedTypeSymbol Container,string InterfaceName,INamedTypeSymbol Extension,string Namespace);
 
     /// <summary>ビュー・関数として呼ぶ拡張メンバー。</summary>
-    private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp);
+    private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp,string CSharpReturnType);
 
     private sealed class ObjectDeclaration(
         string kind,string name,string recordTypeName,string? importKind,Location location,string? keyTypeName) {

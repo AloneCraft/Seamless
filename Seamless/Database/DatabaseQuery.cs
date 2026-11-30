@@ -51,7 +51,7 @@ public sealed class DatabaseQuery{
     internal string? OptimizedCSharp{get;}
     internal bool SupportsSqlRead=>this.readInSql is not null;
     internal global::System.Collections.IEnumerable ReadInSql(DatabaseContainer database,global::Seamless.Transactions.TransactionScope? scope)=>
-        global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(this.readInSql!(database,scope));
+        this.readInSql!(database,scope);
 
     /// <summary>目録(<c>DatabaseObjects</c>)と同じ名前。スキーマに属するものは「スキーマ.名前」。</summary>
     public string Name{get;}

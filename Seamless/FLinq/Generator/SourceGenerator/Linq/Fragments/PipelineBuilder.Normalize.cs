@@ -108,10 +108,10 @@ internal static partial class PipelineBuilder {
         var normalized = new List<PipelineStage>(stages.Count);
         foreach(var stage in stages) {
             if(stage.Kind==PipelineStageKind.Distinct
-                &&!stage.ContainsAnchor
+                &&!stage.ContainsNoHoist
                 &&normalized.Count>0
                 &&normalized[normalized.Count-1].Kind==PipelineStageKind.Distinct
-                &&!normalized[normalized.Count-1].ContainsAnchor
+                &&!normalized[normalized.Count-1].ContainsNoHoist
                 &&string.Equals(normalized[normalized.Count-1].Value,stage.Value,StringComparison.Ordinal)) {
                 // 同じ Distinct の連続は結果集合が変わらないので、生成前に 1 段へ畳む。
                 // ここで runtime の分岐を増やさず、set の再構築も避ける。
@@ -126,10 +126,10 @@ internal static partial class PipelineBuilder {
         var normalized = new List<PipelineStage>(stages.Count);
         foreach(var stage in stages) {
             if(stage.Kind==PipelineStageKind.DistinctBy
-                &&!stage.ContainsAnchor
+                &&!stage.ContainsNoHoist
                 &&normalized.Count>0
                 &&normalized[normalized.Count-1].Kind==PipelineStageKind.DistinctBy
-                &&!normalized[normalized.Count-1].ContainsAnchor
+                &&!normalized[normalized.Count-1].ContainsNoHoist
                 &&string.Equals(normalized[normalized.Count-1].Value,stage.Value,StringComparison.Ordinal)
                 &&normalized[normalized.Count-1].KeyType==stage.KeyType
                 &&normalized[normalized.Count-1].Func is { } leftFunc
@@ -147,8 +147,8 @@ internal static partial class PipelineBuilder {
     private static bool DistinctByKeySelectorEquals(FuncFragment left,FuncFragment right) {
         if(left.RequiresStatementInlining
             ||right.RequiresStatementInlining
-            ||left.ContainsAnchor
-            ||right.ContainsAnchor
+            ||left.ContainsNoHoist
+            ||right.ContainsNoHoist
             ||left.ParameterNames.Length!=right.ParameterNames.Length
             ||left.ParameterTypeNames.Length!=right.ParameterTypeNames.Length
             ||left.ReturnTypeName!=right.ReturnTypeName) {
@@ -170,10 +170,10 @@ internal static partial class PipelineBuilder {
         var normalized = new List<PipelineStage>(stages.Count);
         foreach(var stage in stages) {
             if(stage.Kind==PipelineStageKind.Take
-                &&!stage.ContainsAnchor
+                &&!stage.ContainsNoHoist
                 &&normalized.Count>0
                 &&normalized[normalized.Count-1].Kind==PipelineStageKind.Take
-                &&!normalized[normalized.Count-1].ContainsAnchor) {
+                &&!normalized[normalized.Count-1].ContainsNoHoist) {
                 var previous = normalized[normalized.Count-1];
                 normalized[normalized.Count-1]=new PipelineStage(
                     PipelineStageKind.Take,
@@ -192,10 +192,10 @@ internal static partial class PipelineBuilder {
         var normalized = new List<PipelineStage>(stages.Count);
         foreach(var stage in stages) {
             if(stage.Kind==PipelineStageKind.Skip
-                &&!stage.ContainsAnchor
+                &&!stage.ContainsNoHoist
                 &&normalized.Count>0
                 &&normalized[normalized.Count-1].Kind==PipelineStageKind.Skip
-                &&!normalized[normalized.Count-1].ContainsAnchor) {
+                &&!normalized[normalized.Count-1].ContainsNoHoist) {
                 var previous = normalized[normalized.Count-1];
                 normalized[normalized.Count-1]=new PipelineStage(
                     PipelineStageKind.Skip,

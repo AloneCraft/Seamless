@@ -49,7 +49,7 @@ internal sealed partial class NativeRuntime{
                 var recorder=this.TraceRecorder??throw new ManagementException("Unsupported","トレース記録を利用できません。");
                 recording=recorder.Prepare(traceOptions,cancellation);
             }
-            if(request.MeasurementMode!=ObjectExecutionMeasurementMode.None||recording is not null||request.ResourceHeatOptions is not null){measurement=new();}
+            if(request.MeasurementMode!=ObjectExecutionMeasurementMode.None||recording is not null||request.ResourceHeatOptions is not null){measurement=new(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled);}
             if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){profiler=Seamless.Execution.QueryProfiler.Begin(this.store.ResourceBudget,measurement!.ExecutionId,ObjectExecutionProfiling.MaximumRegions);}
             if(request.ResourceHeatOptions is{} resourceOptions){resources=new(resourceOptions,this.store.ResourceBudget,cancellation);}
             if(recording is not null){
@@ -63,14 +63,20 @@ internal sealed partial class NativeRuntime{
             authorize?.Invoke();
             trace?.EnteredGate();
             var version=this.RowEditingVersion(request.Database,request.ExpectedVersion,admittedId);observedVersion=version;
+            if(request.ExpectedArtifactHash is {} expectedHash&&!string.Equals(version.ArtifactHash,expectedHash,StringComparison.Ordinal)){
+                throw new ManagementException("SchemaMismatch","問い合わせの成果物が変更されました。開き直してください。");
+            }
             trace?.Bound(version.Version,version.ArtifactHash);
-            var database=this.Open(version).Database;
-            var descriptor=NativeCatalog.Read(database.GetType(),version).SingleOrDefault(item=>item.Details.Object.Id==request.ObjectId)?.Details;
+            var instance=this.Open(version);
+            var database=instance.Database;
+            var catalogItem=NativeCatalog.Read(database.GetType(),version).SingleOrDefault(item=>item.Details.Object.Id==request.ObjectId);
+            var descriptor=catalogItem?.Details;
             if(descriptor is null||descriptor.Object.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "Property")){
                 throw new ManagementException("NotFound","公開された問い合わせがありません: "+request.ObjectId);
             }
             // ビュー・関数は IReader への拡張メンバー。DB生成器が作る入口(Queries)を名前で選び、読み込み専用の入口を開いて呼ぶ。
             var query=database.Queries.SingleOrDefault(item=>item.Name==request.ObjectId)??throw new ManagementException("NotFound","公開された問い合わせがありません: "+request.ObjectId);
+            if(catalogItem?.QueryMethod is{} queryMethod){measurement?.BindInvocation(queryMethod,request.Arguments,extensionReceiver:true);}
             if(query.Parameters.Count!=request.Arguments.Length){throw new ManagementException("InvalidRequest","引数の数が一致しません。");}
             if(request.OptimizationStages is {} requested){
                 using var session=query.OpenStageSession?.Invoke(database,cancellation);
@@ -80,6 +86,7 @@ internal sealed partial class NativeRuntime{
             }
             var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.Deserialize(request.Arguments[index],parameter.Type)).ToArray();
             cancellation.ThrowIfCancellationRequested();
+            measurement?.Invoking();
             trace?.Invoking();
             using var invocation=query.Execute(database,arguments);
             var result=invocation.Value;

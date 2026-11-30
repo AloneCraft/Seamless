@@ -2647,6 +2647,8 @@
   <data name="データベース「{0}」に、データの削除を含む変更を適用します。" xml:space="preserve"><value>This applies changes that delete data from database “{0}”.</value></data>
   <data name="最新の下書きの検証が完了していません。" xml:space="preserve"><value>The latest draft has not been validated yet.</value></data>
   <data name="専用C#プロジェクトを開く" xml:space="preserve">
+    <value>Open dedicated C# project</value>
+  </data>
   <data name="成果物ハッシュ" xml:space="preserve"><value>Artifact hash</value></data>
   <data name="適用結果が未確定" xml:space="preserve"><value>Apply result is pending</value></data>
   <data name="DB画面で下書きの競合を解消してください。" xml:space="preserve"><value>Resolve the draft conflict in the database view.</value></data>

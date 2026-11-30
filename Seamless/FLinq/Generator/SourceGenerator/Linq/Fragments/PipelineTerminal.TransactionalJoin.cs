@@ -10,7 +10,7 @@ internal sealed partial class PipelineTerminal{
     private string TransactionJoinInner=>$"__transactionJoinInner{this.result}";
     private static (int Minimum,int Maximum)? DenseGroupJoinRange(JoinBase join)=>
         join is GroupJoin&&join.TransactionComparer=="null"&&(join.TransactionResult.ReadsGroupCountOnly||join.TransactionResult.ReturnsGroupLongCount)
-        &&!join.TransactionResult.ContainsAnchor?join.TransactionInnerKey.SmallIntKeyRange:null;
+        &&!join.TransactionResult.ContainsNoHoist?join.TransactionInnerKey.SmallIntKeyRange:null;
     private string TransactionalJoinFallbackComment(Join join){
         var tail=pipeline.Stages.ToArray();var order=-1;
         var supportedTail=IsTransactionalTail(tail)||TryTransactionalOrder(tail,out order);
@@ -74,7 +74,7 @@ internal sealed partial class PipelineTerminal{
         var allowParallel=IsParallelValueType(keyType)&&join.TransactionComparer=="null";
         var builder=new StringBuilder();
         if(join is Join&&indexKey is null&&join.TransactionInnerKey.CanInvokeAsDelegate){
-            builder.AppendLine($"// [Join/主キー候補] 内側は {inner.KeyType??"不明"} 型の索引、セレクター戻り値は {keyType}、未加工行={ReferenceEquals(join.TransactionInner,inner)}、直接キー関数={join.TransactionInnerKey.IsDirectJoinKeyMethod}、内側NoHoist={inner.TreeContainsNoHoist()||join.TransactionInnerKey.ContainsNoHoist}。");
+            builder.AppendLine($"// [Join/主キー候補] 内側は {inner.KeyType??"不明"} 型の索引、セレクター戻り値は {keyType}、未加工行={ReferenceEquals(join.TransactionInner,inner)}、直接キー関数={join.TransactionInnerKey.IsDirectJoinKeyMethod}、内側アンカー={inner.TreeContainsNoHoist()||join.TransactionInnerKey.ContainsNoHoist}。");
         }
         if(join is GroupJoin){builder.AppendLine("// [GroupJoin/取引] 外側順で一致列を取得し、借用集計または所有化をproducer上で実行する。");}
         if(outer is DatabaseRowsRoot||inner is DatabaseRowsRoot){builder.AppendLine("// [Join/DB行] 版付きGatewayは所有snapshotのoperation、従来方式は既存の読取sessionを使い、producer/格納worker/照合/結果解放まで保持する。");}

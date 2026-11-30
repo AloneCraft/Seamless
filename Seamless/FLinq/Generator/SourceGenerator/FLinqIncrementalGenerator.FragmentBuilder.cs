@@ -610,7 +610,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 fragment=new NonGenericRoot(
                     uniqueNumber++,
                     RenderExpressionForGeneratedMethod(expression,semanticModel,containingType,unsafeAccessorCollector)) {
-                    SourceContainsAnchor=AnchorAnalysis.ContainsAnchor(expression,semanticModel),
+                    SourceContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(expression,semanticModel),
                 };
                 return true;
             }
@@ -642,7 +642,8 @@ public sealed partial class FLinqIncrementalGenerator {
             concreteEnumeratorTypeName,
             isDuckTyping,
             effectiveUseEnumerableInterface);
-        fragment.SourceContainsAnchor=AnchorAnalysis.ContainsAnchor(expression,semanticModel);
+        if(fragment is SourceRootBase root){root.EnumeratedPlan=列挙計画;}
+        fragment.SourceContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(expression,semanticModel);
         if(fragment is TransactionRowsRoot transactionRows){transactionRows.DeclaredJoinKey=FindDeclaredJoinKey(expression,semanticModel);}
         return true;
     }
@@ -693,7 +694,7 @@ public sealed partial class FLinqIncrementalGenerator {
             .Where(expr => !ReferenceEquals(expr,body)||LambdaExpressionReuse.IsReusableMember(semanticModel.GetOperation(expr)))
             .Where(expr => IsMeaningfulHoistCandidate(expr,semanticModel))
             .Where(expr => !ContainsDisallowedHoistNode(expr))
-            .Where(expr => !AnchorAnalysis.ContainsAnchor(expr,semanticModel))
+            .Where(expr => !EvaluationMarkAnalysis.ContainsNoHoist(expr,semanticModel))
             .Where(expr => !IsInsideAnchorAccess(expr,semanticModel))
             .Where(expr => !protectedTexts.Contains(expr.ToString()))
             .Where(expr => !ReferencesAnyLambdaParameter(expr,parameterSet,semanticModel))
@@ -1198,7 +1199,7 @@ public sealed partial class FLinqIncrementalGenerator {
             CanInlineAssign=false,
             ExecutionNote="[delegate] 呼び出し時のデリゲート値を保持し、本体をインライン展開しない。",
             BodyUnsafeAccessorCodes=delegateConstructorAccessorCodes,
-            ContainsAnchor=AnchorAnalysis.ContainsAnchor(expression,semanticModel),
+            ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(expression,semanticModel),
             IsDirectJoinKeyMethod=delegateConstructorAccessorCodes.Length==0&&IsDirectJoinKeyMethod(expression,semanticModel),
         };
         return true;
@@ -1565,7 +1566,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     .Concat(delegateConstructorCollector)
                     .Distinct(StringComparer.Ordinal)
                     .ToArray(),
-                    ContainsAnchor=AnchorAnalysis.ContainsAnchor(lambda,semanticModel),
+                    ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(lambda,semanticModel),
                 };
                 return true;
             }
@@ -1624,7 +1625,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 CanInlineAssign=false,
                 ExecutionNote="[delegate] delegate構文の本体を保持し、インライン展開しない。",
                 BodyUnsafeAccessorCodes=anonCtorCollector.Distinct(StringComparer.Ordinal).ToArray(),
-                ContainsAnchor=AnchorAnalysis.ContainsAnchor(anonymousMethod,semanticModel),
+                ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(anonymousMethod,semanticModel),
             };
             return true;
         }
@@ -1845,7 +1846,7 @@ public sealed partial class FLinqIncrementalGenerator {
                         .ToArray(),
                     ScalarStaticMethods=scalarStaticMethods,
                     OuterParameterNames=spec.ParameterNames,
-                    ContainsAnchor=AnchorAnalysis.ContainsAnchor(anchorExpression,semanticModel),
+                    ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(anchorExpression,semanticModel),
                 };
             }
 
@@ -1872,7 +1873,7 @@ public sealed partial class FLinqIncrementalGenerator {
             CapturedLocals=capturedLocals,
             HoistedLocals=hoistedLocals,
             BodyUnsafeAccessorCodes=bodyAccessorCodes,
-            ContainsAnchor=AnchorAnalysis.ContainsAnchor(anchorExpression,semanticModel),
+            ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(anchorExpression,semanticModel),
             BodyIsWrappedParameter=spec.ParameterNames.Length==1
                 &&wrappedBodyCandidate is {} wrappedBody
                 &&TransparentCalls.IsWrappedParameter(wrappedBody,spec.ParameterNames[0],semanticModel),
@@ -2100,7 +2101,7 @@ public sealed partial class FLinqIncrementalGenerator {
             InlineBody=bodyText,
             CapturedLocals=capturedLocals,
             BodyUnsafeAccessorCodes=bodyCollector.ToArray(),
-            ContainsAnchor=AnchorAnalysis.ContainsAnchor(lambda,semanticModel),
+            ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(lambda,semanticModel),
             TupleHashMembers=AnonymousTupleRegistry.HashMembers(returnTypeSym),
             ExecutionNote="[中間値] 匿名型の内部受渡しをValueTupleへ展開。外部署名は元の型を使用。",
         };
@@ -2178,7 +2179,7 @@ public sealed partial class FLinqIncrementalGenerator {
             CanGenerateMethod=false,
             CapturedLocals=capturedLocals,
             BodyUnsafeAccessorCodes=bodyCollector.ToArray(),
-            ContainsAnchor=AnchorAnalysis.ContainsAnchor(lambda,semanticModel),
+            ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(lambda,semanticModel),
         };
         return true;
     }
@@ -2307,7 +2308,7 @@ public sealed partial class FLinqIncrementalGenerator {
             fragment=new Root(uniqueNumber++,
                 RenderExpressionForGeneratedMethod(invocation,semanticModel,containingType,unsafeAccessorCollector,replacementMap),
                 "int","global::System.Collections.Generic.IEnumerator<int>",true) {
-                SourceContainsAnchor=AnchorAnalysis.ContainsAnchor(invocation,semanticModel),
+                SourceContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(invocation,semanticModel),
             };
             return true;
         }
@@ -2620,7 +2621,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 fragment=new NonGenericRoot(
                     uniqueNumber++,
                     RenderExpressionForRootInlining(expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap)) {
-                    SourceContainsAnchor=AnchorAnalysis.ContainsAnchor(expression,semanticModel),
+                    SourceContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(expression,semanticModel),
                 };
                 return true;
             }
@@ -2645,7 +2646,7 @@ public sealed partial class FLinqIncrementalGenerator {
             concreteEnumeratorTypeName,
             isDuckTyping,
             effectiveUseEnumerableInterface);
-        fragment.SourceContainsAnchor=AnchorAnalysis.ContainsAnchor(expression,semanticModel);
+        fragment.SourceContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(expression,semanticModel);
         return true;
     }
 
