@@ -11,7 +11,7 @@ public sealed class AuditStorage{
         Assert.NotNull(variant);var same=original with{StartedAt=variant!.Value};Assert.Equal(original,same);
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");var sequence=store.AppendAudit(original);
         // JITがコピー時にpaddingを正規化する場合にも、旧raw表現のハッシュとの不一致を固定して再現する。
-        var database=Assert.IsType<ManagementAuditDatabase>(typeof(ManagementStore).GetField("database",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(store));store.Write(()=>{var key=new ManagementKey(original.EventId);var index=database.AuditEventIds[key];var alternate="0";if(index.Hash[0]=='0'){alternate="1";}database.AuditEventIds[key]=index with{Hash=alternate+index.Hash[1..]};});
+        var database=Assert.IsType<ManagementAuditDatabase>(typeof(ManagementStore).GetField("database",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(store));using(var transaction=database.BeginTransaction()){var key=new ManagementKey(original.EventId);var index=database.AuditEventIds[key];var alternate="0";if(index.Hash[0]=='0'){alternate="1";}database.AuditEventIds[key]=index with{Hash=alternate+index.Hash[1..]};transaction.Commit();}
         Assert.Equal(sequence,store.AppendAudit(same));Assert.Single(store.AuditEvents(new()).Items);Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>store.AppendAudit(same with{Message="different"})).Code);Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>store.AppendAudit(same with{StartedAt=original.StartedAt.ToOffset(TimeSpan.FromHours(1))})).Code);
     }
     private static string Root(){var root=Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??throw new InvalidOperationException("A test root is required.");return Path.Combine(root,"audit-"+Guid.NewGuid().ToString("N"));}
@@ -44,10 +44,6 @@ public sealed class AuditStorage{
     }
     [Fact]public void AuditAndManagementChangesRollBackTogether(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");Assert.Throws<InvalidOperationException>(()=>store.Write(()=>{store.Put("probe","x",new{Value=1});store.AppendAuditInside(Event());throw new InvalidOperationException("rollback");}));Assert.Null(store.Read<object>("probe","x"));Assert.Empty(store.AuditEvents(new()).Items);
-    }
-    [Fact]public void LegacyStorageIsNotAutomaticallyUpgraded(){
-        var root=Root();using(var store=ManagementStore.InitializeLegacy(root,"admin","TestPassword-123")){Assert.Equal(3,store.Format);}
-        using var reopened=new ManagementStore(root);Assert.False(reopened.HasAudit);Assert.Equal("MigrationRequired",Assert.Throws<ManagementException>(()=>reopened.AppendAudit(Event())).Code);Assert.Equal("3",File.ReadAllText(Path.Combine(root,"management.format")).Trim());
     }
     [Fact]public void SourceRestrictedAuditCannotBeSearchedThroughItsHiddenTemplate(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");store.AppendAudit(Event() with{QueryTemplate="Orders.Where(x=>x.HiddenSalaryPolicy==@p0)"});using var service=new Seamless.Management.Server.ManagementService(store);

@@ -14,7 +14,7 @@ public partial class コードエディター{
     private readonly CSharpCodeCompletion 補完器=new();
     private CodeCompletionResult? 補完結果;
     private コード補完範囲? 直前補完範囲;
-    private string? 直前補完入力,補完案内;
+    private string? 補完案内;
     private CancellationTokenSource? 補完取消;
     private CancellationTokenSource? 署名取消;
     private IJSObjectReference? 補完モジュール,補完操作;
@@ -24,8 +24,9 @@ public partial class コードエディター{
 
     private void 補完の入力を照合(){
         if(this.直前補完範囲!=this.補完範囲){this.補完範囲版++;}
-        if(this.直前補完入力!=this.値||this.直前補完範囲!=this.補完範囲||this.読み取り専用か){this.補完を取消();}
-        this.直前補完入力=this.値;this.直前補完範囲=this.補完範囲;
+        // 親の本文は最新より遅れることがある。本文の違いでは取り消さず、ブラウザーが自分の入力と照合して古い結果を捨てる。
+        if(this.直前補完範囲!=this.補完範囲||this.読み取り専用か){this.補完を取消();}
+        this.直前補完範囲=this.補完範囲;
     }
     private void 補完を取消(bool 候補を保持か=false){
         this.補完世代++;this.補完取消?.Cancel();this.補完中か=false;this.補完案内=null;
@@ -38,9 +39,11 @@ public partial class コードエディター{
     [JSInvokable]public Task 補完要求Async(int 位置,string 入力値)=>this.候補要求Async(位置,入力値,false);
     [JSInvokable]public Task 補完再要求Async(int 位置,string 入力値)=>this.候補要求Async(位置,入力値,true);
     private async Task 候補要求Async(int 位置,string 入力値,bool 候補を保持か){
-        if(this.破棄済みか||this.読み取り専用か||this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return;}
+        if(this.破棄済みか||this.読み取り専用か){return;}
+        // 親が持つ補完の範囲(先頭に付ける文など)は本文から決まる。先に最新の本文へそろえてから範囲を読む。
+        this.本文を受け取る(入力値);
+        if(this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return;}
         this.補完を取消(候補を保持か);
-        this.直前補完入力=入力値;
         var 世代=this.補完世代;
         using var 取消=new CancellationTokenSource();this.補完取消=取消;
         this.補完中か=true;await this.InvokeAsync(this.StateHasChanged);
@@ -66,7 +69,9 @@ public partial class コードエディター{
         return 番号>=0?this.補完適用Async(番号,入力値):Task.FromResult<コード補完適用結果?>(null);
     }
     [JSInvokable]public async Task<コード補完適用結果?> 補完適用Async(int 番号,string 入力値){
-        if(this.破棄済みか||this.読み取り専用か||this.補完結果 is not{} 結果||this.補完範囲 is not{} 範囲){return null;}
+        if(this.破棄済みか||this.読み取り専用か){return null;}
+        this.本文を受け取る(入力値);
+        if(this.補完結果 is not{} 結果||this.補完範囲 is not{} 範囲){return null;}
         try{
             var ソース=this.補完器.Apply(this.補完入力を作る(入力値),結果,番号);
             var ファイル=ソース.Files.Single(ファイル=>ファイル.Path==範囲.パス);
@@ -81,15 +86,26 @@ public partial class コードエディター{
         }
     }
     [JSInvokable]public Task 補完取消Async(){this.補完を取消();return this.InvokeAsync(this.StateHasChanged);}
-    [JSInvokable]public async Task<object?> コンストラクター案内Async(int 位置,string 入力値){
+    [JSInvokable]public object? 文の続きを取得(int 位置,string 入力値){
+        if(this.破棄済みか||this.読み取り専用か){return null;}
+        this.本文を受け取る(入力値);
+        if(this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
+        var ソース=this.補完入力を作る(入力値);
+        var 本文=ソース.Files.Single(項目=>項目.Path==範囲.パス).Text;
+        var 続き=CSharpCodeCompletion.ClosingStatement(本文,範囲.開始+位置,ソース.Defines);
+        return 続き is{} 変更&&変更.Existing<=入力値.Length-位置?new{text=変更.Text,existing=変更.Existing}:null;
+    }
+    [JSInvokable]public async Task<object?> 引数案内Async(int 位置,string 入力値){
         this.署名取消?.Cancel();
-        if(this.破棄済みか||this.読み取り専用か||this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
+        if(this.破棄済みか||this.読み取り専用か){return null;}
+        this.本文を受け取る(入力値);
+        if(this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
         using var 取消=new CancellationTokenSource();this.署名取消=取消;
         try{
             var ソース=this.補完入力を作る(入力値);
             Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? 解析=null;
             if(範囲.DB定義 is not null){解析=new Server.RuntimeCompiler().CompileSchemaForEditing;}
-            return await Task.Run(()=>this.補完器.Constructors(ソース,範囲.パス,範囲.開始+位置,解析,取消.Token),取消.Token);
+            return await Task.Run(()=>this.補完器.Constructors(ソース,範囲.パス,範囲.開始+位置,解析,取消.Token,includeMethods:true),取消.Token);
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){return null;}
         catch(ManagementException){return null;}
         finally{if(ReferenceEquals(this.署名取消,取消)){this.署名取消=null;}}

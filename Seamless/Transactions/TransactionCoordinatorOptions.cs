@@ -15,6 +15,7 @@ public sealed record TransactionCoordinatorOptions{
     public TransactionHistoryOptions? History{get;init;}
     public ResourceBudget? ParentBudget{get;init;}
     public int MaximumPendingCommits{get;init;}=256;
+    internal Func<long>? CaptureStoreRevision{get;init;}
     internal void Validate(){
         if(!Enum.IsDefined(this.Concurrency)){throw new ArgumentOutOfRangeException(nameof(this.Concurrency));}
         if(this.MaximumPendingCommits<=0){throw new ArgumentOutOfRangeException(nameof(this.MaximumPendingCommits));}

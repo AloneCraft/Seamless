@@ -1,44 +1,99 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
+@using Microsoft.Data.SqlClient
 
 <div class="外部DB取り込み" role="dialog" aria-modal="true" aria-label="@表示文言.取得("外部DBから取り込む")" tabindex="-1" @onkeydown="キー押下時Async">
     <header class="生成コード見出し">
         <strong>@表示文言.取得("外部DBから取り込む")</strong>
-        <button type="button" class="省略ボタン" title="@表示文言.取得("閉じる")" aria-label="@表示文言.取得("閉じる")" disabled="@実行中か" @onclick="()=>閉じる時.InvokeAsync()"><操作アイコン 種類="閉じる"/></button>
+        <button type="button" class="省略ボタン" title="@表示文言.取得("閉じる")" aria-label="@表示文言.取得("閉じる")" disabled="@(処理中か||実行中か)" data-ui-sound="close" @onclick="閉じるAsync"><操作アイコン 種類="閉じる"/></button>
     </header>
-    @if(案内.Length>0){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
+    <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
+    @if(下見 is null&&処理案内 is not null||案内.Length>0){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@(処理案内??案内)</div>}
     <div class="外部DB本体">
-        <fieldset class="設定入力枠" disabled="@(処理中か||実行中か)"><legend>@表示文言.取得("1. 接続（SQL Server）")</legend>
+        <fieldset class="設定入力枠 取り込み入力枠" disabled="@(処理中か||実行中か)">
+            <legend>
+                @表示文言.取得("1. 接続（SQL Server）")
+                @if(Windows認証か){<small class="取り込み接続注記">@表示文言.取得("Manager サーバーを実行している Windows アカウントで接続します。")</small>}
+            </legend>
             <div class="設定入力一覧">
-                <label>@表示文言.取得("接続文字列（パスワードは入れない）")<input aria-label="@表示文言.取得("接続文字列")" list="外部DB接続履歴" placeholder="Server=localhost;Integrated Security=True;Encrypt=False" @bind="接続文字列" @bind:event="oninput"/></label>
-                <datalist id="外部DB接続履歴">@foreach(var 項目 in 履歴){<option value="@項目"></option>}</datalist>
-                <label>@表示文言.取得("パスワード（Windows 認証では空）")<input type="password" aria-label="@表示文言.取得("パスワード")" autocomplete="off" @bind="パスワード" @bind:event="oninput"/></label>
+                @if(履歴.Length>0){
+                    <label>@表示文言.取得("接続履歴")<select @bind="履歴選択" @bind:after="履歴を使う">
+                        <option value="">@表示文言.取得("選んでください")</option>
+                        @for(var 番号=0;番号<履歴.Length;番号++){
+                            var 項目=履歴[番号];
+                            <option value="@番号">@履歴の表示(項目)</option>
+                        }
+                    </select></label>
+                }
+                <label>@表示文言.取得("サーバー名")<input @bind="サーバー名" @bind:event="oninput" @bind:after="接続項目変更"/></label>
+                <label>@表示文言.取得("認証")<select @bind="認証方式" @bind:after="認証変更">
+                    <option value="Windows">@表示文言.取得("Windows 認証")</option>
+                    <option value="SqlServer">@表示文言.取得("SQL Server 認証")</option>
+                </select></label>
+                @if(!Windows認証か){
+                    <label>@表示文言.取得("ユーザー名")<input autocomplete="off" @bind="ユーザー名" @bind:event="oninput" @bind:after="接続項目変更"/></label>
+                    <label>@表示文言.取得("パスワード")<input type="password" autocomplete="off" @bind="パスワード" @bind:event="oninput" @bind:after="接続結果をクリア"/></label>
+                }
+                <label>@表示文言.取得("暗号化")<select @bind="暗号化" @bind:after="接続項目変更">
+                    <option value="Mandatory">@表示文言.取得("必須")</option>
+                    <option value="Optional">@表示文言.取得("オプション")</option>
+                    <option value="Strict">@表示文言.取得("厳格")</option>
+                </select></label>
+                <label>@表示文言.取得("証明書内のホスト名")<input disabled="@(!証明書名を使うか)" @bind="証明書名" @bind:event="oninput" @bind:after="接続項目変更"/></label>
             </div>
-            <label class="設定チェック"><input type="checkbox" aria-label="@表示文言.取得("パスワードを資格情報マネージャーに保存する")" @bind="パスワードを保存するか"/>@表示文言.取得("パスワードを、Manager を動かす PC の Windows 資格情報マネージャーに保存する")</label>
+            <div class="取り込み接続オプション">
+                <label class="設定チェック"><input type="checkbox" disabled="@(暗号化=="Strict")" checked="@(暗号化!="Strict"&&証明書を信頼するか)" @onchange="証明書の信頼変更"/>@表示文言.取得("サーバー証明書を信頼する")</label>
+                @if(!Windows認証か){
+                    <label class="設定チェック"><input type="checkbox" @bind="パスワードを保存するか"/>@表示文言.取得("パスワードを、Manager を動かす PC の Windows 資格情報マネージャーに保存する")</label>
+                }
+            </div>
             @if(履歴診断 is not null){<p class="小案内">@表示文言.取得(履歴診断)</p>}
-            <div class="適用操作"><button type="button" class="主要ボタン" disabled="@(string.IsNullOrWhiteSpace(接続文字列))" @onclick="接続Async"><操作アイコン 種類="DB"/>@表示文言.取得("接続して DB の一覧を取る")</button></div>
-            @if(接続 is{} 情報){<p class="小案内">@表示文言.取得("接続先 {0} · {1}",情報.Server,情報.IntegratedSecurity?表示文言.取得("Windows 認証"):情報.UserName)@if(情報.PasswordSaved){<span> · @表示文言.取得("パスワードは保存済み")</span>}</p>}
+            <div class="取り込み接続操作">
+                @if(接続文字列の表示 is{} 確認用){
+                    <div class="取り込み接続文字列">
+                        <details><summary>@表示文言.取得("接続文字列（パスワードを除く）")</summary><pre class="外部DB下書き">@確認用</pre></details>
+                        @{var コピー名=表示文言.取得("{0}をコピー",表示文言.取得("接続文字列（パスワードを除く）"));}
+                        <button type="button" class="省略ボタン" title="@コピー名" aria-label="@コピー名" @onclick="()=>接続文字列をコピーAsync(確認用)"><操作アイコン 種類="コピー"/></button>
+                        <span class="取り込みコピー案内" role="status">@コピー案内</span>
+                    </div>
+                }
+                <div class="取り込み接続結果">
+                    @if(接続 is{} 情報){<p class="小案内">@表示文言.取得("接続先 {0} · {1}",情報.Server,情報.IntegratedSecurity?表示文言.取得("Windows 認証"):情報.UserName)@if(情報.PasswordSaved){<span> · @表示文言.取得("パスワードは保存済み")</span>}</p>}
+                    <button type="button" class="主要ボタン" disabled="@(!接続できるか)" data-ui-sound="pending" @onclick="接続Async"><操作アイコン 種類="DB"/>@表示文言.取得("接続して DB の一覧を取る")</button>
+                </div>
+            </div>
         </fieldset>
         @if(接続 is{} 接続情報){
-            <fieldset class="設定入力枠" disabled="@(処理中か||実行中か)"><legend>@表示文言.取得("2. 取り込む DB と置き場所")</legend>
-                <div class="設定入力一覧">
+            <fieldset class="設定入力枠 取り込み入力枠" disabled="@(処理中か||実行中か)"><legend>@表示文言.取得("2. 取り込む DB")</legend>
+                <div class="設定入力一覧 取り込みDB指定">
                     <label>@表示文言.取得("元の DB")<select aria-label="@表示文言.取得("元の DB")" value="@元DB" @onchange="元DB変更時"><option value="">@表示文言.取得("選んでください")</option>@foreach(var 名前 in 接続情報.Databases){<option value="@名前">@名前</option>}</select></label>
-                    <label>@表示文言.取得("取り込み先の DB の名前")<input aria-label="@表示文言.取得("取り込み先の DB の名前")" @bind="取り込み先" @bind:event="oninput"/></label>
-                    <label>@表示文言.取得("生成した C# のプロジェクトの保存先（空のフォルダー）")<input aria-label="@表示文言.取得("プロジェクトの保存先")" @bind="保存先" @bind:event="oninput"/></label>
+                    <label>@表示文言.取得("取り込み先の DB の名前")<input aria-label="@表示文言.取得("取り込み先の DB の名前")" @bind="取り込み先" @bind:event="oninput" @bind:after="下見をクリア"/></label>
+                    <button type="button" class="主要ボタン" disabled="@(string.IsNullOrWhiteSpace(元DB)||string.IsNullOrWhiteSpace(取り込み先))" data-ui-sound="pending" @onclick="下見Async"><操作アイコン 種類="変更を確認"/>@表示文言.取得(下見 is null?"取り込み内容を確認":"取り込み内容を再確認")</button>
                 </div>
-                <div class="適用操作"><button type="button" class="主要ボタン" disabled="@(string.IsNullOrWhiteSpace(元DB)||string.IsNullOrWhiteSpace(取り込み先))" @onclick="下見Async"><操作アイコン 種類="変更を確認"/>@表示文言.取得(下見 is null?"下見する":"選び直して下見する")</button></div>
             </fieldset>
         }
         @if(下見 is{} 結果){
-            <section class="設定入力枠" aria-label="@表示文言.取得("3. 下見")">
-                <h2>@表示文言.取得("3. 下見")</h2>
+            <section class="設定入力枠" aria-label="@表示文言.取得("3. 取り込み内容")">
+                <h2>@表示文言.取得("3. 取り込み内容")</h2>
                 <p>@表示文言.取得("表 {0} 個・行 約 {1} 件・生成する C# {2} ファイル（{3} KB）",結果.Tables.Length,結果.Tables.Sum(項目=>項目.Rows).ToString("N0"),結果.Files,(結果.SourceBytes/1024).ToString("N0"))</p>
-                <p>@表示文言.取得("ビュー：訳した {0} 個・写し {1} 個・取り込まない {2} 個",結果.Views.Count(項目=>項目.State=="Translated"),結果.Views.Count(項目=>項目.State=="Snapshot"),結果.Views.Count(項目=>項目.State=="NotImported"))</p>
+                @if(結果.Views.Any(項目=>項目.State=="Sql")){
+                    <p>@表示文言.取得("ビュー：SQL 定義を取り込む {0} 個・取り込まない {1} 個",結果.Views.Count(項目=>項目.State=="Sql"),結果.Views.Count(項目=>項目.State=="NotImported"))</p>
+                }else{
+                    <p>@表示文言.取得("ビュー：訳した {0} 個・写し {1} 個・取り込まない {2} 個",結果.Views.Count(項目=>項目.State=="Translated"),結果.Views.Count(項目=>項目.State=="Snapshot"),結果.Views.Count(項目=>項目.State=="NotImported"))</p>
+                }
+                @if(結果.Routines.Length>0){
+                    <p>@表示文言.取得("今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件",結果.Routines.Count(項目=>項目.HasSqlDefinition),結果.Routines.Count(項目=>項目.HasExecutableCSharp))</p>
+                }
+                @ルーチン一覧(結果.Routines)
                 @if(結果.TargetExists){
                     <p class="未対応通知">@表示文言.取得("Seamless に同じ名前の DB「{0}」があります。",結果.TargetDatabase)</p>
-                    <label class="設定チェック"><input type="checkbox" aria-label="@表示文言.取得("置き換える")" disabled="@実行中か" @bind="置き換えるか"/>@表示文言.取得("丸ごと置き換える（取り込んで件数を確かめてから入れ替え、古いものはバックアップに残す）")</label>
+                    @if(Gatewayへ公開か){
+                        <p class="小案内">@表示文言.取得("新しい DB 名を入力して、取り込み内容を再確認してください。")</p>
+                    }else{
+                        <label class="設定チェック"><input type="checkbox" aria-label="@表示文言.取得("置き換える")" disabled="@実行中か" @bind="置き換えるか"/>@表示文言.取得("丸ごと置き換える（取り込んで件数を確かめてから入れ替え、古いものはバックアップに残す）")</label>
+                    }
                 }
-                <details open="@(結果.Issues.Length>0)"><summary>@表示文言.取得("SQL Server と同じ動きにならない所 {0} 件",結果.Issues.Length)</summary>
+                <details><summary>@表示文言.取得("SQL Server と同じ動きにならない所 {0} 件",結果.Issues.Length)</summary>
                     @if(結果.Issues.Length==0){<p class="小案内">@表示文言.取得("ありません。")</p>}
                     <ul class="外部DB差の一覧">
                     @foreach(var 差 in 結果.Issues){
@@ -47,6 +102,7 @@
                             <strong>@(差.Kind) @名前@(差.Column is null?"":"."+差.Column)</strong> <code>@差.Code</code>
                             <p>@差.Difference</p>
                             @foreach(var 回避 in 差.Workarounds){
+                                if(Gatewayへ公開か&&回避.Code=="Snapshot"){continue;}
                                 <div class="外部DB回避策">
                                     @if(回避.Code=="Snapshot"&&差.Kind=="View"){
                                         <label class="設定チェック"><input type="checkbox" disabled="@(処理中か||実行中か)" checked="@写し.Contains(名前)" @onchange="値=>写し切り替え(名前,値)"/>@表示文言.取得("写しにする")：@回避.Description</label>
@@ -60,49 +116,200 @@
                     }
                     </ul>
                 </details>
-                @if(写しが下見と違うか){<p class="未対応通知">@表示文言.取得("写しにするビューを変えました。取り込む前に、選び直して下見してください。")</p>}
-                <div class="適用操作"><button type="button" class="主要ボタン" disabled="@(!取り込めるか)" @onclick="取り込みAsync"><操作アイコン 種類="適用"/>@表示文言.取得("取り込む")</button></div>
+                @if(写しが下見と違うか){<p class="未対応通知">@表示文言.取得("写しにするビューを変更しました。取り込む前に、取り込み内容を再確認してください。")</p>}
             </section>
         }
         @if(状態 is{} 進み){
             <section class="設定入力枠" aria-label="@表示文言.取得("4. 取り込み")" role="status">
                 <h2>@表示文言.取得("4. 取り込み")</h2>
-                <p>@段階名(進み.Phase)@if(進み.Table is not null){<span> · @進み.Table · @進み.Rows.ToString("N0") @表示文言.取得("行")</span>}</p>
-                @if(進み.State=="Failed"||進み.State=="Cancelled"){<p class="未対応通知">@表示文言.取得("取り込めませんでした：{0}",進み.Error)</p><p class="小案内">@表示文言.取得("公開していないので、元の DB はそのままです。")</p>}
+                @if(進捗照会に失敗したか){
+                    <p>@表示文言.取得("最後に確認した工程：{0}",段階名(進み.Phase))</p>
+                }else{
+                    <p>@段階名(進み.Phase)@if(進み.Table is not null){<span> · @進み.Table · @進み.Rows.ToString("N0") @表示文言.取得("行")</span>}</p>
+                }
+                @if(進み.State=="Failed"){<p class="未対応通知">@表示文言.取得("取り込めませんでした：{0}",進み.Error)</p>}
+                @if(進み.State=="Cancelled"){<p>@表示文言.取得("取り込みを中止しました。今回の変更は公開されていません。")</p>}
                 @if(進み.Report is{} 報告){
+                    @if(報告.DisabledForeignKeys.Length>0){
+                        <p>@表示文言.取得("無効にした外部キー")</p>
+                        <ul>@foreach(var 外部キー in 報告.DisabledForeignKeys){<li>@外部キー.Schema.@外部キー.Table · @外部キー.Name · @外部キー.Rows.ToString("N0") 行</li>}</ul>
+                    }
                     <p>@表示文言.取得("DB「{0}」を版 {1} として公開しました。",報告.Database,報告.Version)</p>
                     @if(報告.Backup is not null){<p>@表示文言.取得("古い世代のバックアップ：{0}",報告.Backup)</p>}
                     @if(報告.ProjectPath is not null){<p>@表示文言.取得("DB のソースのプロジェクト：{0}",報告.ProjectPath)</p>}
+                    else if(!Gatewayへ公開か){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB の操作メニューから「専用C#プロジェクトとして保存」を選んでください。")</p>}
                     <details><summary>@表示文言.取得("表ごとの行数（{0} 個）",報告.Tables.Length)</summary><ul>@foreach(var 表 in 報告.Tables){<li>@表.Schema.@表.Name：@表.Rows.ToString("N0")</li>}</ul></details>
+                    @ルーチン一覧(報告.Routines)
+                    @if(!Gatewayへ公開か&&報告.Routines.Any(項目=>項目.HasSqlDefinition)){
+                        <p class="小案内">@表示文言.取得("取り込んだストアドプロシージャと関数の元のSQLは、DBのC#定義のファイル先頭で確認できます。")</p>
+                    }
                     <details><summary>@表示文言.取得("残った差と回避策（{0} 件）",報告.Issues.Length)</summary><ul>@foreach(var 差 in 報告.Issues){<li><code>@差.Code</code> @差.Schema.@差.Name：@差.Difference</li>}</ul></details>
-                    <div class="適用操作"><button type="button" class="主要ボタン" @onclick="()=>完了時.InvokeAsync(報告)"><操作アイコン 種類="DB"/>@表示文言.取得("取り込んだ DB を開く")</button></div>
                 }
             </section>
         }
     </div>
+    @if(下見 is not null){
+        <footer class="外部DB操作">
+            @if(状態?.Report is{} 公開報告){
+                <span role="status">@表示文言.取得("DB「{0}」を版 {1} として公開しました。",公開報告.Database,公開報告.Version)</span>
+                <button type="button" class="主要ボタン" data-ui-sound="close" @onclick="()=>完了時.InvokeAsync(公開報告)"><操作アイコン 種類="DB"/>@表示文言.取得("取り込んだ DB を開く")</button>
+            }else{
+                @if(実行中か&&状態 is{} 進捗){
+                    var 行数 = 進捗.ProcessedRows;
+                    var 分母 = (進捗.Phase is "Loading" or "LoadingInterruptible")&&進捗.TotalRows>0?進捗.TotalRows:(long?)null;
+                    <div class="外部DB進捗">
+                        <span role="status">@(破棄要求中か?表示文言.取得("取り込みをキャンセルしています…"):段階名(進捗.Phase)) @進捗.Table</span>
+                        @if(!進捗照会に失敗したか&&進捗.Phase is not ("Paused" or "ForeignKeyViolations")){
+                            <progress aria-label="@表示文言.取得("取り込みの進捗")" max="@(分母??1)" value="@(分母.HasValue?行数:null)"></progress>
+                        }
+                        @if(行数 is{} 処理行数&&進捗.Phase is ("Capturing" or "Loading" or "LoadingInterruptible")){
+                            <small>@(分母 is{} 合計?表示文言.取得("{0} / {1} 行",処理行数.ToString("N0"),合計.ToString("N0")):表示文言.取得("{0} 行を読み込み済み",処理行数.ToString("N0")))</small>
+                        }
+                    </div>
+                }
+                @if(進捗照会に失敗したか){
+                    <span role="status">@表示文言.取得("取り込み状況を確認できません")</span>
+                    <button type="button" class="主要ボタン" disabled="@処理中か" @onclick="進捗を再確認Async">@表示文言.取得("進捗を確認")</button>
+                }else if(処理案内 is not null&&!実行中か){
+                    <div class="外部DB進捗">
+                        <span role="status">@処理案内</span>
+                        <progress aria-label="@表示文言.取得("取り込みの進捗")"></progress>
+                    </div>
+                }else if(実行中か&&状態 is{} 進行状況){
+                    @if(行も取り込むか&&進行状況.Phase is ("Reading" or "Capturing" or "BuildingInterruptible" or "LoadingInterruptible")){
+                        <button type="button" disabled="@破棄要求中か" @onclick="()=>判断Async(ImportDecision.Pause)">@表示文言.取得("取り込みを中断…")</button>
+                    }
+                    @if(進行状況.Phase is "Paused" or "ForeignKeyViolations"){
+                        <div class="取り込み中断の選択" role="dialog" aria-label="@表示文言.取得("中断した取り込みの扱い")">
+                            <strong>@表示文言.取得("ここまでに取り込んだデータ：計 {0} 行",進行状況.TotalRows.ToString("N0"))</strong>
+                            <p>@表示文言.取得("この画面との通信が15分間途切れた場合は、今回の取り込みを破棄します。")</p>
+                            @if(進行状況.Phase=="Paused"){
+                                <button type="button" disabled="@破棄要求中か" @onclick="()=>判断Async(ImportDecision.KeepRows)">@表示文言.取得("ここまでのデータを取り込む")</button>
+                            }else{
+                                <ul>@foreach(var 違反 in 進行状況.Violations){<li>@違反.Schema.@違反.Table · @違反.Name · @違反.Rows.ToString("N0") 行</li>}</ul>
+                                <button type="button" disabled="@破棄要求中か" @onclick="()=>判断Async(ImportDecision.DisableViolations)">@表示文言.取得("表示された外部キーだけを無効にして取り込む")</button>
+                            }
+                            <button type="button" disabled="@破棄要求中か" @onclick="()=>判断Async(ImportDecision.SchemaOnly)">@表示文言.取得("スキーマだけ取り込む")</button>
+                        </div>
+                    }
+                }else if(状態?.State=="Cancelled"){
+                    <span>@表示文言.取得("取り込みを中止しました")</span>
+                }else if(状態 is{State:"Failed"} 失敗){
+                    <span role="status">@表示文言.取得("取り込みに失敗しました · {0}",段階名(失敗.Phase))</span>
+                }else if(エラーか){
+                    <span role="status">@表示文言.取得("取り込みを開始できませんでした")</span>
+                }else{
+                    <span>@表示文言.取得("確認済み · 未公開")</span>
+                }
+                @if(取消可能か){
+                    <button type="button" disabled="@破棄要求中か" @onclick="破棄Async">@表示文言.取得("取り込みをキャンセル")</button>
+                }
+                @if(!実行中か){
+                    <button type="button" disabled="@処理中か" @onclick="閉じるAsync">@表示文言.取得("キャンセル")</button>
+                    <button type="button" disabled="@(!取り込めるか)" @onclick="()=>取り込みAsync(true)">@表示文言.取得("スキーマだけ取り込む")</button>
+                    <button type="button" class="主要ボタン" disabled="@(!取り込めるか)" data-ui-sound="pending" @onclick="()=>取り込みAsync(false)"><操作アイコン 種類="適用"/>@表示文言.取得("データも取り込む")</button>
+                }
+            }
+        </footer>
+    }
 </div>
 
 @code{
+    private static RenderFragment ルーチン一覧(ExternalRoutineSummary[] 一覧)=>@<details>
+        <summary>@表示文言.取得("ストアドプロシージャと関数（{0} 個）",一覧.Length)</summary>
+        <ul>
+            @foreach(var 項目 in 一覧){
+                <li><strong>@(項目.Schema+"."+項目.Name)</strong> · @表示文言.取得(項目.Kind switch{
+                    "StoredProcedure"=>"ストアドプロシージャ",
+                    "TableFunction"=>"テーブル値関数",
+                    _=>"スカラー関数"
+                }) · @表示文言.取得(項目.HasExecutableCSharp?"実行可能なC#":項目.HasSqlDefinition?"元のSQLを保存・C#での実行は未対応":"呼び出し口のみ・元のSQLを取得できません")</li>
+            }
+        </ul>
+    </details>;
     [Parameter,EditorRequired]public IManagementTransferOperations 操作{get;set;}=null!;
+    [Parameter]public bool Gatewayへ公開か{get;set;}
     /// <summary>接続文字列の履歴をこのブラウザーに残す鍵(画面の利用者ごと)。無ければ履歴を使わない。</summary>
     [Parameter]public string? 履歴キー{get;set;}
-    [Parameter]public EventCallback 閉じる時{get;set;}
+    [Parameter]public EventCallback<ExternalImportReport?> 閉じる時{get;set;}
     [Parameter]public EventCallback<ExternalImportReport> 完了時{get;set;}
-    private string 接続文字列="",パスワード="",元DB="",取り込み先="",保存先="",案内="";
+    private string サーバー名="localhost",ユーザー名="",暗号化="Mandatory",証明書名="",履歴選択="",パスワード="",元DB="",取り込み先="",案内="";
+    private string 認証方式="Windows";
+    private bool Windows認証か=>this.認証方式=="Windows";
+    private bool 証明書を信頼するか;
+    private ExternalConnectionRequest? 接続済み要求;
     private bool パスワードを保存するか,処理中か,エラーか,置き換えるか;
     private ExternalConnectionInfo? 接続;
     private ExternalImportPreview? 下見;
     private ExternalImportPreviewRequest? 下見の要求;
     private ExternalTransferStatus? 状態;
+    private string? 処理案内;
+    private bool 進捗照会に失敗したか;
     private readonly SortedSet<string> 写し=new(StringComparer.OrdinalIgnoreCase);
     private string[] 履歴=[];
     private string? 履歴診断;
+    private string? コピー案内;
     private IJSObjectReference? 履歴モジュール;
     private readonly CancellationTokenSource 寿命=new();
     private bool 実行中か=>this.状態?.State=="Running";
+    private bool 取消可能か=>this.状態 is{State:"Running",Phase:not ("Publishing" or "WritingProject")};
     private bool 写しが下見と違うか=>this.下見の要求 is{} 要求&&!要求.SnapshotViews.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(this.写し);
-    private bool 取り込めるか=>this.下見 is{} 結果&&!this.処理中か&&!this.実行中か&&this.状態?.Report is null&&!this.写しが下見と違うか&&(!結果.TargetExists||this.置き換えるか)&&!string.IsNullOrWhiteSpace(this.保存先);
-    private ExternalConnectionRequest 接続要求=>new("SqlServer",this.接続文字列.Trim(),this.パスワード.Length==0?null:this.パスワード,this.パスワードを保存するか);
+    private bool 取り込めるか=>this.下見 is{} 結果&&!this.処理中か&&!this.実行中か&&this.状態?.Report is null&&!this.写しが下見と違うか&&(!結果.TargetExists||!this.Gatewayへ公開か&&this.置き換えるか);
+    private bool 接続できるか=>!string.IsNullOrWhiteSpace(this.サーバー名)&&(this.Windows認証か||!string.IsNullOrWhiteSpace(this.ユーザー名));
+    private bool 証明書名を使うか=>this.暗号化=="Strict"||this.暗号化=="Mandatory"&&!this.証明書を信頼するか;
+    private string? 接続文字列の表示{
+        get{
+            if(!this.接続できるか){return null;}
+            try{return this.接続文字列を作る();}catch(ArgumentException){return null;}
+        }
+    }
+
+    private string 接続文字列を作る(){
+        var builder=new SqlConnectionStringBuilder{
+            DataSource=this.サーバー名.Trim(),IntegratedSecurity=this.Windows認証か,
+            Encrypt=this.暗号化 switch{"Strict"=>SqlConnectionEncryptOption.Strict,"Optional"=>SqlConnectionEncryptOption.Optional,_=>SqlConnectionEncryptOption.Mandatory},
+            TrustServerCertificate=this.暗号化!="Strict"&&this.証明書を信頼するか,
+        };
+        if(!this.Windows認証か){builder.UserID=this.ユーザー名.Trim();}
+        if(this.証明書名を使うか&&!string.IsNullOrWhiteSpace(this.証明書名)){builder.HostNameInCertificate=this.証明書名.Trim();}
+        return builder.ConnectionString;
+    }
+
+    private void 接続結果をクリア(){
+        this.接続=null;this.接続済み要求=null;this.下見=null;this.下見の要求=null;this.状態=null;
+        this.元DB="";this.取り込み先="";this.写し.Clear();this.置き換えるか=false;this.案内="";this.コピー案内=null;
+    }
+    private async Task 接続文字列をコピーAsync(string 文){
+        try{
+            await this.スクリプト.InvokeVoidAsync("navigator.clipboard.writeText",this.寿命.Token,文);
+            this.コピー案内=表示文言.取得("クリップボードへ写しました。");
+        }catch(JSException){
+            this.コピー案内=表示文言.取得("クリップボードへ写せませんでした。文を選んで写してください。");
+        }
+    }
+    private void 接続項目変更(){this.履歴選択="";this.接続結果をクリア();}
+    private void 認証情報をクリア(){this.パスワード="";this.パスワードを保存するか=false;}
+    private void 認証変更(){this.認証情報をクリア();this.接続項目変更();}
+    private void 証明書の信頼変更(ChangeEventArgs 値){this.証明書を信頼するか=値.Value is true;this.接続項目変更();}
+
+    private static string 履歴の表示(string 項目){
+        try{var builder=new SqlConnectionStringBuilder(項目);return builder.DataSource+" · "+(builder.IntegratedSecurity?表示文言.取得("Windows 認証"):builder.UserID);}
+        catch(Exception エラー)when(エラー is ArgumentException or FormatException){return 表示文言.取得("接続履歴を読めません。");}
+    }
+    private void 履歴を使う(){
+        if(!int.TryParse(this.履歴選択,out var 番号)||(uint)番号>=(uint)this.履歴.Length){return;}
+        try{
+            var builder=new SqlConnectionStringBuilder(this.履歴[番号]);
+            this.サーバー名=builder.DataSource;this.認証方式=builder.IntegratedSecurity?"Windows":"SqlServer";this.ユーザー名=builder.UserID;
+            this.暗号化=builder.Encrypt switch{
+                var 設定 when 設定.Equals(SqlConnectionEncryptOption.Strict)=>"Strict",
+                var 設定 when 設定.Equals(SqlConnectionEncryptOption.Optional)=>"Optional",
+                _=>"Mandatory"
+            };
+            this.証明書を信頼するか=builder.TrustServerCertificate;this.証明書名=builder.HostNameInCertificate;
+            this.認証情報をクリア();this.接続結果をクリア();
+        }catch(Exception エラー)when(エラー is ArgumentException or FormatException){this.履歴診断="接続履歴を読めません。";}
+    }
 
     protected override async Task OnAfterRenderAsync(bool 初回){
         if(!初回){return;}
@@ -114,71 +321,118 @@
         this.StateHasChanged();
     }
 
-    private Task 接続Async()=>this.処理Async(async()=>{
-        this.接続=null;this.下見=null;this.下見の要求=null;this.状態=null;
-        this.接続=await this.操作.ConnectExternalAsync(this.接続要求,this.寿命.Token);
-        this.パスワード="";this.パスワードを保存するか=false;
-        await this.履歴に残すAsync(this.接続文字列.Trim());
+    private Task 接続Async()=>this.処理Async("SQL Server に接続しています",async()=>{
+        this.接続結果をクリア();
+        var 要求=new ExternalConnectionRequest("SqlServer",this.接続文字列を作る(),this.Windows認証か||this.パスワード.Length==0?null:this.パスワード,!this.Windows認証か&&this.パスワードを保存するか);
+        this.接続=await this.操作.ConnectExternalAsync(要求,this.寿命.Token);
+        this.接続済み要求=要求 with{SavePassword=false,Password=要求.SavePassword&&this.接続.PasswordSaved?null:要求.Password};
+        this.認証情報をクリア();
+        await this.履歴に残すAsync(要求.ConnectionString);
         this.案内=表示文言.取得("接続しました。DB {0} 個",this.接続.Databases.Length);
     });
 
     private async Task 履歴に残すAsync(string 項目){
         if(this.履歴モジュール is null||this.履歴キー is null){return;}
         var 新しい=new[]{項目}.Concat(this.履歴.Where(既存=>既存!=項目)).Take(20).ToArray();
-        try{await this.履歴モジュール.InvokeVoidAsync("write",this.履歴キー,新しい);this.履歴=新しい;}
+        try{await this.履歴モジュール.InvokeVoidAsync("write",this.履歴キー,新しい);this.履歴=新しい;this.履歴選択="0";}
         catch(JSException){this.履歴診断="このブラウザーに接続文字列の履歴を残せません。";}
     }
 
     private void 元DB変更時(ChangeEventArgs 引数){
         var 前=this.元DB;this.元DB=引数.Value?.ToString()??"";
         if(this.取り込み先.Length==0||this.取り込み先==前){this.取り込み先=this.元DB;}
-        this.下見=null;this.下見の要求=null;this.写し.Clear();this.状態=null;
+        this.下見をクリア();this.写し.Clear();
     }
+
+    private void 下見をクリア(){this.下見=null;this.下見の要求=null;this.状態=null;this.置き換えるか=false;this.案内="";}
 
     private void 写し切り替え(string 名前,ChangeEventArgs 引数){if(引数.Value is true){this.写し.Add(名前);}else{this.写し.Remove(名前);}}
 
-    private Task 下見Async()=>this.処理Async(async()=>{
-        this.状態=null;
-        var 要求=new ExternalImportPreviewRequest(this.接続要求 with{SavePassword=false},this.元DB,this.取り込み先.Trim(),this.写し.ToArray());
+    private Task 下見Async()=>this.処理Async("取り込み内容を確認しています",async()=>{
+        this.下見をクリア();
+        if(this.接続済み要求 is not{} 接続要求){return;}
+        var 要求=new ExternalImportPreviewRequest(接続要求,this.元DB,this.取り込み先.Trim(),this.写し.ToArray());
         this.下見=await this.操作.PreviewExternalImportAsync(要求,this.寿命.Token);
         this.下見の要求=要求;this.置き換えるか=false;
-        this.案内=表示文言.取得("下見しました。内容を確かめてから取り込んでください。");
+        this.案内=表示文言.取得("確認が完了しました。データも取り込むか、スキーマだけ取り込むかを選んでください。");
     });
 
-    private Task 取り込みAsync()=>this.処理Async(async()=>{
-        if(this.下見 is not{} 結果||this.下見の要求 is not{} 要求){return;}
+    private bool 破棄要求中か;
+    private bool 行も取り込むか;
+    private async Task 判断Async(ImportDecision 判断){
+        if(this.破棄要求中か||this.状態 is not{State:"Running"} 状況){return;}
+        try{await this.操作.DecideExternalImportAsync(new(状況.OperationId,判断),this.寿命.Token);}
+        catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(Exception 例外){this.案内=例外.Message;this.エラーか=true;}
+    }
+    private async Task 破棄Async(){
+        if(this.破棄要求中か||!this.取消可能か||this.状態 is not{} 状況){return;}
+        this.破棄要求中か=true;
+        try{await this.操作.CancelExternalImportAsync(状況.OperationId,this.寿命.Token);}
+        catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(Exception 例外){this.破棄要求中か=false;this.案内=例外.Message;this.エラーか=true;}
+    }
+    private Task 取り込みAsync(bool スキーマのみ)=>this.処理Async("取り込みを開始しています",async()=>{
+        if(this.実行中か||this.下見 is not{} 結果||this.下見の要求 is not{} 要求){return;}
+        this.状態=null;
+        this.破棄要求中か=false;
+        this.行も取り込むか=!スキーマのみ;
         var ID=Guid.NewGuid();
-        this.状態=await this.操作.StartExternalImportAsync(new(要求,結果.Token,this.保存先.Trim(),this.置き換えるか,ID),this.寿命.Token);
-        this.処理中か=false;this.StateHasChanged();
-        // 裏で動く取り込みの進み具合を見に行く。
-        while(this.状態.State=="Running"&&!this.寿命.IsCancellationRequested){
-            await Task.Delay(500,this.寿命.Token);
-            this.状態=await this.操作.ExternalTransferStatusAsync(ID,this.寿命.Token);
+        this.状態=await this.操作.StartExternalImportAsync(new(要求,結果.Token,null,this.置き換えるか,ID){SchemaOnly=スキーマのみ,AllowPartialImport=!スキーマのみ},this.寿命.Token);
+        await this.進捗を追うAsync(this.状態,false);
+    });
+
+    private Task 進捗を再確認Async()=>this.処理Async("進捗を確認しています",async()=>{
+        if(!this.進捗照会に失敗したか||this.状態 is not{State:"Running"} 進み){return;}
+        this.進捗照会に失敗したか=false;
+        await this.進捗を追うAsync(進み,true);
+    });
+
+    private async Task 進捗を追うAsync(ExternalTransferStatus 進み,bool 今すぐ照会するか){
+        var 取消=this.寿命.Token;
+        if(!今すぐ照会するか){this.処理案内=null;this.StateHasChanged();}
+        while(進み.State=="Running"&&!取消.IsCancellationRequested){
+            if(!今すぐ照会するか){await Task.Delay(500,取消);}
+            try{進み=await this.操作.ExternalTransferStatusAsync(進み.OperationId,取消);}
+            catch(Exception)when(!取消.IsCancellationRequested){
+                this.進捗照会に失敗したか=true;
+                throw;
+            }
+            this.状態=進み;this.処理案内=null;今すぐ照会するか=false;
+            if(進み.State!="Running"){this.破棄要求中か=false;}
             this.StateHasChanged();
         }
-        if(this.状態.State=="Succeeded"){this.案内=表示文言.取得("取り込みました。");}else{throw new ManagementException("ImportFailed",this.状態.Error??this.状態.State);}
-    });
+        取消.ThrowIfCancellationRequested();
+        if(進み.State is not ("Succeeded" or "Cancelled")){throw new ManagementException("ImportFailed",進み.Error??進み.State);}
+    }
 
     private static string 段階名(string 段階)=>段階 switch{
+        "Capturing"=>表示文言.取得("取り込む行を読み込んでいます"),
+        "Paused"=>表示文言.取得("読み込みを中断しました"),
+        "Validating"=>表示文言.取得("外部キーの整合性を確認しています"),
+        "ForeignKeyViolations"=>表示文言.取得("参照先が見つからない外部キーがあります"),
         "Reading"=>表示文言.取得("元の DB を読んでいます"),
-        "Building"=>表示文言.取得("C# をビルドしています"),
-        "Loading"=>表示文言.取得("行を入れています"),
+        "Building" or "BuildingInterruptible"=>表示文言.取得("C# をビルドしています"),
+        "Loading" or "LoadingInterruptible"=>表示文言.取得("行を入れています"),
         "Publishing"=>表示文言.取得("件数を確かめて公開しています"),
         "WritingProject"=>表示文言.取得("プロジェクトを書いています"),
         "Done"=>表示文言.取得("終わりました"),
         _=>段階,
     };
 
-    private async Task 処理Async(Func<Task> 処理){
+    private string? 完了音;
+    private long 完了番号;
+    private async Task 処理Async(string 進行案内,Func<Task> 処理){
         if(this.処理中か){return;}
-        this.処理中か=true;this.エラーか=false;this.案内="";
-        try{await 処理();}
+        this.処理中か=true;this.エラーか=false;this.案内="";this.処理案内=表示文言.取得(進行案内);
+        try{await 処理();this.完了音=this.状態?.State=="Cancelled"?"cancel":"success";this.完了番号++;}
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
-        catch(Exception 例外)when(例外 is not OperationCanceledException){this.案内=例外.Message;this.エラーか=true;}
-        finally{this.処理中か=false;}
+        catch(Exception 例外){this.案内=例外.Message;this.エラーか=true;this.完了音="error";this.完了番号++;}
+        finally{this.処理中か=false;this.処理案内=null;}
     }
 
-    private async Task キー押下時Async(KeyboardEventArgs 引数){if(引数.Key=="Escape"&&!this.実行中か){await this.閉じる時.InvokeAsync();}}
+    private Task 閉じるAsync()=>this.閉じる時.InvokeAsync(this.状態?.Report);
+    private async Task キー押下時Async(KeyboardEventArgs 引数){if(引数.Key=="Escape"&&!this.処理中か&&!this.実行中か){await this.閉じるAsync();}}
 
     public async ValueTask DisposeAsync(){
         this.寿命.Cancel();this.寿命.Dispose();

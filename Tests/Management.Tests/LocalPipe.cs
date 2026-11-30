@@ -48,4 +48,26 @@ public sealed class LocalPipe{
         }
         Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>client.LocalIdentityAsync(deadline.Token))).Code);
     }
+
+    /// <summary>管理領域を写すとインスタンスIDも同じになる。運用と写しを同じ機械で同時に動かしても、IPCは必ず自分のサーバーへ届く。</summary>
+    [Fact]public async Task CopiedStoresWithTheSameInstanceIdGetSeparatePipes(){
+        var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
+        var production=Path.Combine(directory,"production");var copy=Path.Combine(directory,"copy");
+        ManagementStore.Initialize(production,"admin","TestPassword-123").Dispose();
+        foreach(var file in Directory.EnumerateFiles(production,"*",SearchOption.AllDirectories)){
+            var target=Path.Combine(copy,Path.GetRelativePath(production,file));Directory.CreateDirectory(Path.GetDirectoryName(target)!);File.Copy(file,target);
+        }
+        using var productionStore=new ManagementStore(production);using var copyStore=new ManagementStore(copy);
+        Assert.Equal(productionStore.InstanceId,copyStore.InstanceId);
+        using var productionService=new Seamless.Management.Server.ManagementService(productionStore){EnvironmentName="運用"};
+        using var copyService=new Seamless.Management.Server.ManagementService(copyStore){EnvironmentName="開発"};
+        await using var productionServer=Seamless.Management.Server.ManagementServer.ForLocalOwner(productionService);productionServer.Start();
+        await using var copyServer=Seamless.Management.Server.ManagementServer.ForLocalOwner(copyService);copyServer.Start();
+        Assert.NotEqual(productionServer.PipeName,copyServer.PipeName);
+        Assert.DoesNotContain(productionStore.InstanceId.ToString("N"),productionServer.PipeName!,StringComparison.OrdinalIgnoreCase);
+        for(var attempt=0;attempt<4;attempt++){
+            using(var client=ManagementClient.ForLocalPipe(productionServer.PipeName!)){Assert.Equal("運用",(await client.InfoAsync()).EnvironmentName);}
+            using(var client=ManagementClient.ForLocalPipe(copyServer.PipeName!)){Assert.Equal("開発",(await client.InfoAsync()).EnvironmentName);}
+        }
+    }
 }

@@ -132,14 +132,14 @@ internal static partial class PipelineBuilder {
         out Enumerable optimizedSource) {
         optimizedSource=null!;
         if(source is not RangeRoot range
-            ||source.TreeContainsAnchor()
+            ||source.TreeContainsNoHoist()
             ||stages.Count is not (1 or 2)) {
             return false;
         }
         var primary = stages[0];
         if(primary.Kind is not (PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending)
             ||!string.Equals(primary.Value,"null",StringComparison.Ordinal)
-            ||primary.ContainsAnchor
+            ||primary.ContainsNoHoist
             ||!RangeModuloOrderRoot.TryGetModulus(primary.Func,out var modulus)) {
             return false;
         }
@@ -148,7 +148,7 @@ internal static partial class PipelineBuilder {
             var then = stages[1];
             if(then.Kind is not (PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending)
                 ||!string.Equals(then.Value,"null",StringComparison.Ordinal)
-                ||then.ContainsAnchor
+                ||then.ContainsNoHoist
                 ||then.Func is not (null or { IsIdentity: true })) {
                 return false;
             }
@@ -166,11 +166,11 @@ internal static partial class PipelineBuilder {
         out Enumerable optimizedSource) {
         optimizedSource=null!;
         if(source is not RangeRoot range
-            ||source.TreeContainsAnchor()
+            ||source.TreeContainsNoHoist()
             ||stages.Count!=1
             ||stages[0].Kind!=PipelineStageKind.DistinctBy
             ||!string.Equals(stages[0].Value,"null",StringComparison.Ordinal)
-            ||stages[0].ContainsAnchor
+            ||stages[0].ContainsNoHoist
             ||!RangeModuloOrderRoot.TryGetModulus(stages[0].Func,out var modulus)) {
             return false;
         }
@@ -182,9 +182,9 @@ internal static partial class PipelineBuilder {
     // - Distinct(既定の比較子・恒等キーの DistinctBy)は、それまでの段が一意性を保つ(絞り込み・並べ替え)なら除く。
     // - 恒等キーの並べ替えは、それまでの段で既にその順に並んでいれば除く(続く ThenBy は主キーが一意なので結果に効かず、併せて除く)。
     //   先頭(まだ段を残していない)なら、Reverse と逆順の並べ替えは降順の Range(DescendingRangeRoot)に置き換えて除く。
-    // - Skip(0) は除く。.Anchor のある段は残し、以降の順序と一意性は分からないものとして扱う。
+    // - Skip(0) は除く。.NoHoist のある段は残し、以降の順序と一意性は分からないものとして扱う。
     private static List<PipelineStage> StripRangeNoOpPrefix(ref Enumerable source,List<PipelineStage> stages,ref int uniqueNumber) {
-        if(source is not (RangeRoot or DescendingRangeRoot)||source.TreeContainsAnchor()) {
+        if(source is not (RangeRoot or DescendingRangeRoot)||source.TreeContainsNoHoist()) {
             return stages;
         }
         var (start,count,descending) = source switch {
@@ -199,7 +199,7 @@ internal static partial class PipelineBuilder {
         for(var index = 0;index<stages.Count;index++) {
             var stage = stages[index];
             var atHead = result.Count==0;
-            if(stage.ContainsAnchor||stage.InputType!="int") {
+            if(stage.ContainsNoHoist||stage.InputType!="int") {
                 result.Add(stage);
                 unique=false;
                 order=0;
@@ -229,7 +229,7 @@ internal static partial class PipelineBuilder {
                     changed=true;
                     while(index+1<stages.Count
                         &&stages[index+1].Kind is PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending
-                        &&!stages[index+1].ContainsAnchor) {
+                        &&!stages[index+1].ContainsNoHoist) {
                         index++;
                     }
                     continue;
@@ -343,7 +343,7 @@ internal static partial class PipelineBuilder {
     }
 
     private static bool IsRangeDistinctNoOp(PipelineStage stage,Enumerable current) =>
-        !stage.ContainsAnchor
+        !stage.ContainsNoHoist
         &&stage.Value=="null"
         &&current.ElementType=="int"
         &&(stage.Kind==PipelineStageKind.Distinct
@@ -432,7 +432,7 @@ internal static partial class PipelineBuilder {
 
     private static bool TryGetIdentityRangeSetStage(PipelineStage stage,string currentElementType,out RangeRoot second) {
         second=null!;
-        if(stage.ContainsAnchor
+        if(stage.ContainsNoHoist
             ||stage.Value!="null"
             ||currentElementType!="int"
             ||stage.Kind is not (PipelineStageKind.Union or PipelineStageKind.Except or PipelineStageKind.Intersect or PipelineStageKind.UnionBy or PipelineStageKind.ExceptBy or PipelineStageKind.IntersectBy)

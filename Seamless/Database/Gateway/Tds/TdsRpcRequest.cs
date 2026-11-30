@@ -74,6 +74,7 @@ internal sealed record TdsRpcRequest(string Procedure,IReadOnlyList<TdsRpcParame
                 string name=code switch{0xA7=>"varchar",0xAF=>"char",0xEF=>"nchar",0xA5=>"varbinary",0xAD=>"binary",0xF1=>"xml",_=>"nvarchar"};
                 Type clr=typeof(string);if(code is 0xA5 or 0xAD){clr=typeof(byte[]);}int? max=maximum;if(maximum==ushort.MaxValue){max=-1;}else if(code is 0xE7 or 0xEF){max=maximum/2;}
                 string? collationName=null;var codePage=0;if(code is 0xA7 or 0xAF){var incoming=TdsPacketWriter.ResolveIncomingCollation(collation);collationName=incoming.Name;codePage=incoming.CodePage;}
+                if(code is 0xE7 or 0xEF){collationName=TdsPacketWriter.IncomingCollationName(BinaryPrimitives.ReadUInt32LittleEndian(collation),collation[4]);}
                 var type=new SqlType(name,clr,max,Collation:collationName);byte[]? content;
                 if(maximum==ushort.MaxValue){
                     var total=BinaryPrimitives.ReadInt64LittleEndian(this.Read(8));if(total==-1){return(type,null);}if(total>16*1024*1024){throw new InvalidDataException("RPC PLP value exceeds the configured limit.");}

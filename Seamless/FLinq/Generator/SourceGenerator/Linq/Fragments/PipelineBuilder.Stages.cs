@@ -42,8 +42,7 @@ internal static partial class PipelineBuilder {
                 if(groupIndex>=0&&stages[groupIndex].Kind==PipelineStageKind.GroupBy&&stages[groupIndex].ThirdFunc is null&&stages[groupIndex].AggregatePlan is null) {
                     var lastGroupBy=stages[groupIndex];
                     if(invocation.ArgumentList.Arguments[0].Expression is LambdaExpressionSyntax selectLambda
-                        &&selectorType.TypeArguments.Length==2
-                        &&!services.ContainsAnonymousType(selectorType.TypeArguments[1])) {
+                        &&selectorType.TypeArguments.Length==2) {
                         if(services.BuildFunc(invocation.ArgumentList.Arguments[0].Expression,selectorType,ref uniqueNumber,out var selectFunc)
                             &&services.CanUseFunc(selectFunc)) {
                             if(GroupByAggregateFusion.TryAnalyzeSelect(selectLambda,selectFunc,semanticModel,lastGroupBy.KeyType!,lastGroupBy.InnerElementType!,services,ref uniqueNumber,out var aggPlan)) {
@@ -52,7 +51,8 @@ internal static partial class PipelineBuilder {
                                 currentElementType=selectFunc.ReturnTypeName;
                                 return true;
                             }
-                            if(groupIndex==stages.Count-1&&GroupBySupport.SelectIgnoresGroup(selectFunc)) {
+                            if(groupIndex==stages.Count-1&&!services.ContainsAnonymousType(selectorType.TypeArguments[1])
+                                &&GroupBySupport.SelectIgnoresGroup(selectFunc)) {
                                 stages[stages.Count-1]=new PipelineStage(
                                     PipelineStageKind.GroupBy,
                                     lastGroupBy.Func,
@@ -63,7 +63,7 @@ internal static partial class PipelineBuilder {
                                     thirdFunc: selectFunc,
                                     innerElementType: lastGroupBy.InnerElementType,
                                     keyType: lastGroupBy.KeyType,
-                                    containsAnchor: lastGroupBy.ContainsAnchor||selectFunc.ContainsAnchor){
+                                    containsNoHoist: lastGroupBy.ContainsNoHoist||selectFunc.ContainsNoHoist){
                                     HasParallelHint=lastGroupBy.HasParallelHint
                                 };
                                 currentElementType=selectFunc.ReturnTypeName;
@@ -78,6 +78,7 @@ internal static partial class PipelineBuilder {
                 if(!services.CanUseFunc(selector)) {
                     return false;
                 }
+                selector.FusedPlanSources=PlanSourceLocation.Read(invocation).Distinct().ToArray();
                 var selectElementType = selector.ReturnTypeName;
                 stages.Add(new PipelineStage(PipelineStageKind.Select,selector,null,currentElementType,selectElementType,usesIndex: selectorType.TypeArguments.Length==3));
                 currentElementType=selectElementType;
@@ -139,17 +140,17 @@ internal static partial class PipelineBuilder {
                 var descending = methodName=="OrderDescending";
                 var kind = descending ? PipelineStageKind.OrderByDescending : PipelineStageKind.OrderBy;
                 var comparer = "null";
-                var containsAnchor = false;
+                var containsNoHoist = false;
                 if(invocation.ArgumentList.Arguments.Count==1
                     &&method.Parameters.Length>=1) {
                     var comparerExpression = invocation.ArgumentList.Arguments[0].Expression;
                     comparer=services.RenderExpression(comparerExpression);
-                    containsAnchor=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+                    containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
                 } else if(invocation.ArgumentList.Arguments.Count>1) {
                     return false;
                 }
                 // Func=null signals identity key (element itself)
-                stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsAnchor: containsAnchor));
+                stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsNoHoist: containsNoHoist));
                 return true;
             }
             case "SkipLast":
@@ -159,7 +160,7 @@ internal static partial class PipelineBuilder {
                     return false;
                 }
                 var skipLastExpression = invocation.ArgumentList.Arguments[0].Expression;
-                stages.Add(new PipelineStage(PipelineStageKind.SkipLast,null,services.RenderExpression(skipLastExpression),currentElementType,currentElementType,containsAnchor: AnchorAnalysis.ContainsAnchor(skipLastExpression,null)));
+                stages.Add(new PipelineStage(PipelineStageKind.SkipLast,null,services.RenderExpression(skipLastExpression),currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(skipLastExpression,null)));
                 return true;
             case "TakeLast":
                 if(invocation.ArgumentList.Arguments.Count!=1
@@ -168,7 +169,7 @@ internal static partial class PipelineBuilder {
                     return false;
                 }
                 var takeLastExpression = invocation.ArgumentList.Arguments[0].Expression;
-                stages.Add(new PipelineStage(PipelineStageKind.TakeLast,null,services.RenderExpression(takeLastExpression),currentElementType,currentElementType,containsAnchor: AnchorAnalysis.ContainsAnchor(takeLastExpression,null)));
+                stages.Add(new PipelineStage(PipelineStageKind.TakeLast,null,services.RenderExpression(takeLastExpression),currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(takeLastExpression,null)));
                 return true;
             case "Take":
                 if(invocation.ArgumentList.Arguments.Count!=1||method.Parameters.Length==0) {
@@ -181,7 +182,7 @@ internal static partial class PipelineBuilder {
                 if(method.Parameters[0].Type.ToDisplayString()=="global::System.Range"
                     ||method.Parameters[0].Type.ToDisplayString()=="System.Range") {
                     var takeRangeExpression = invocation.ArgumentList.Arguments[0].Expression;
-                    stages.Add(new PipelineStage(PipelineStageKind.TakeRange,null,services.RenderExpression(takeRangeExpression),currentElementType,currentElementType,containsAnchor: AnchorAnalysis.ContainsAnchor(takeRangeExpression,null)));
+                    stages.Add(new PipelineStage(PipelineStageKind.TakeRange,null,services.RenderExpression(takeRangeExpression),currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(takeRangeExpression,null)));
                     return true;
                 }
                 return false;
@@ -204,7 +205,7 @@ internal static partial class PipelineBuilder {
         }
         var countExpression = invocation.ArgumentList.Arguments[0].Expression;
         var count = services.RenderExpression(countExpression);
-        stages.Add(new PipelineStage(kind,null,count,currentElementType,currentElementType,containsAnchor: AnchorAnalysis.ContainsAnchor(countExpression,null)));
+        stages.Add(new PipelineStage(kind,null,count,currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(countExpression,null)));
         return true;
     }
 
@@ -317,7 +318,7 @@ internal static partial class PipelineBuilder {
     }
 
     // SelectMany(x => Enumerable.Repeat(e,1)[,(x,y) => r]) は、要素ごとにちょうど1つを流すので Select(x => e) / Select(x => r(x,e)) と同じ。
-    // FLinq の契約(.Anchor の無い式は純粋)で e は1回評価すればよい。結果選択子の中で y を何度使っても e は同じ値になる。
+    // FLinq の契約(.NoHoist の無い式は純粋)で e は1回評価すればよい。結果選択子の中で y を何度使っても e は同じ値になる。
     // e は、ラムダの引数・定数・演算子・型変換だけの式に限る(そのまま生成コードに書ける形)。
     private static bool TryCreateSingleRepeatSelect(
         SemanticModel semanticModel,
@@ -336,7 +337,7 @@ internal static partial class PipelineBuilder {
             ||repeat.ContainingType?.ToDisplayString()!="System.Linq.Enumerable"
             ||repeatInvocation.ArgumentList.Arguments.Count!=2
             ||semanticModel.GetConstantValue(repeatInvocation.ArgumentList.Arguments[1].Expression) is not { HasValue: true,Value: 1 }
-            ||collectionSelector.ContainsAnchor
+            ||collectionSelector.ContainsNoHoist
             ||collectionSelector.ParameterNames.Length!=1) {
             return false;
         }
@@ -351,7 +352,7 @@ internal static partial class PipelineBuilder {
             if(method.Parameters[1].Type is not INamedTypeSymbol { TypeArguments.Length: 3 }
                 ||!services.BuildFunc(invocation.ArgumentList.Arguments[1].Expression,method.Parameters[1].Type,ref uniqueNumber,out resultSelector)
                 ||!services.CanUseFunc(resultSelector)
-                ||resultSelector.ContainsAnchor
+                ||resultSelector.ContainsNoHoist
                 ||resultSelector.CanInvokeAsDelegate
                 ||!resultSelector.CanInlineAssign
                 ||resultSelector.RequiresStatementInlining) {
@@ -413,16 +414,16 @@ internal static partial class PipelineBuilder {
             return false;
         }
         var comparer = "null";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         if(invocation.ArgumentList.Arguments.Count==1) {
             if(method.Parameters.Length<1) {
                 return false;
             }
             var comparerExpression = invocation.ArgumentList.Arguments[0].Expression;
             comparer=services.RenderExpression(comparerExpression);
-            containsAnchor=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+            containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
         }
-        stages.Add(new PipelineStage(PipelineStageKind.Distinct,null,comparer,currentElementType,currentElementType,keyType: currentElementType,containsAnchor: containsAnchor));
+        stages.Add(new PipelineStage(PipelineStageKind.Distinct,null,comparer,currentElementType,currentElementType,keyType: currentElementType,containsNoHoist: containsNoHoist));
         return true;
     }
 
@@ -443,16 +444,16 @@ internal static partial class PipelineBuilder {
             return false;
         }
         var comparer = "null";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         if(invocation.ArgumentList.Arguments.Count==2) {
             if(method.Parameters.Length<2) {
                 return false;
             }
             var comparerExpression = invocation.ArgumentList.Arguments[1].Expression;
             comparer=services.RenderExpression(comparerExpression);
-            containsAnchor=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+            containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
         }
-        stages.Add(new PipelineStage(PipelineStageKind.DistinctBy,keySelector,comparer,currentElementType,currentElementType,keyType: keySelector.ReturnTypeName,containsAnchor: containsAnchor));
+        stages.Add(new PipelineStage(PipelineStageKind.DistinctBy,keySelector,comparer,currentElementType,currentElementType,keyType: keySelector.ReturnTypeName,containsNoHoist: containsNoHoist));
         return true;
     }
 
@@ -472,16 +473,16 @@ internal static partial class PipelineBuilder {
             return false;
         }
         var comparer = "null";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         if(invocation.ArgumentList.Arguments.Count==2) {
             if(method.Parameters.Length<2) {
                 return false;
             }
             var comparerExpression = invocation.ArgumentList.Arguments[1].Expression;
             comparer=services.RenderExpression(comparerExpression);
-            containsAnchor=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+            containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
         }
-        stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,secondSource: secondSource,keyType: currentElementType,containsAnchor: containsAnchor));
+        stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,secondSource: secondSource,keyType: currentElementType,containsNoHoist: containsNoHoist));
         return true;
     }
 
@@ -506,16 +507,16 @@ internal static partial class PipelineBuilder {
             return false;
         }
         var comparer = "null";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         if(invocation.ArgumentList.Arguments.Count==3) {
             if(method.Parameters.Length<3) {
                 return false;
             }
             var comparerExpression = invocation.ArgumentList.Arguments[2].Expression;
             comparer=services.RenderExpression(comparerExpression);
-            containsAnchor=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+            containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
         }
-        stages.Add(new PipelineStage(kind,keySelector,comparer,currentElementType,currentElementType,secondSource: secondSource,keyType: keySelector.ReturnTypeName,containsAnchor: containsAnchor));
+        stages.Add(new PipelineStage(kind,keySelector,comparer,currentElementType,currentElementType,secondSource: secondSource,keyType: keySelector.ReturnTypeName,containsNoHoist: containsNoHoist));
         return true;
     }
 
@@ -546,7 +547,7 @@ internal static partial class PipelineBuilder {
         }
         var elementExpression = invocation.ArgumentList.Arguments[0].Expression;
         var element = services.RenderExpression(elementExpression);
-        stages.Add(new PipelineStage(kind,null,element,currentElementType,currentElementType,containsAnchor: AnchorAnalysis.ContainsAnchor(elementExpression,null)));
+        stages.Add(new PipelineStage(kind,null,element,currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(elementExpression,null)));
         return true;
     }
 
@@ -559,13 +560,13 @@ internal static partial class PipelineBuilder {
             return false;
         }
         var defaultValue = "default!";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         if(invocation.ArgumentList.Arguments.Count==1) {
             var defaultValueExpression = invocation.ArgumentList.Arguments[0].Expression;
             defaultValue=services.RenderExpression(defaultValueExpression);
-            containsAnchor=AnchorAnalysis.ContainsAnchor(defaultValueExpression,null);
+            containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(defaultValueExpression,null);
         }
-        stages.Add(new PipelineStage(PipelineStageKind.DefaultIfEmpty,null,defaultValue,currentElementType,currentElementType,containsAnchor: containsAnchor));
+        stages.Add(new PipelineStage(PipelineStageKind.DefaultIfEmpty,null,defaultValue,currentElementType,currentElementType,containsNoHoist: containsNoHoist));
         return true;
     }
 
@@ -591,24 +592,24 @@ internal static partial class PipelineBuilder {
             return false;
         }
         var comparer = "null";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         if(invocation.ArgumentList.Arguments.Count==2) {
             if(method.Parameters.Length<2) {
                 return false;
             }
             var comparerExpression = invocation.ArgumentList.Arguments[1].Expression;
             comparer=services.RenderExpression(comparerExpression);
-            containsAnchor=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+            containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
         }
         var descending = kind is PipelineStageKind.OrderByDescending or PipelineStageKind.ThenByDescending;
-        // 恒等のキー選択子(x => x)は Order()/OrderDescending() と同じ(キーを計算しない経路)にする。.Anchor 付きは評価を残す。
+        // 恒等のキー選択子(x => x)は Order()/OrderDescending() と同じ(キーを計算しない経路)にする。.NoHoist 付きは評価を残す。
         if(keySelector.IsIdentity
-            &&!keySelector.ContainsAnchor
+            &&!keySelector.ContainsNoHoist
             &&keySelector.ReturnTypeName==currentElementType) {
-            stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsAnchor: containsAnchor));
+            stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsNoHoist: containsNoHoist));
             return true;
         }
-        stages.Add(new PipelineStage(kind,keySelector,comparer,currentElementType,currentElementType,keyType: keySelector.ReturnTypeName,descending: descending,containsAnchor: containsAnchor));
+        stages.Add(new PipelineStage(kind,keySelector,comparer,currentElementType,currentElementType,keyType: keySelector.ReturnTypeName,descending: descending,containsNoHoist: containsNoHoist));
         return true;
     }
 
@@ -632,7 +633,7 @@ internal static partial class PipelineBuilder {
         FuncFragment? elementSelector = null;
         FuncFragment? resultSelector = null;
         var comparer = "null";
-        var containsAnchor = false;
+        var containsNoHoist = false;
         for(var index = 1;index<invocation.ArgumentList.Arguments.Count;index++) {
             if(method.Parameters.Length<=index) {
                 return false;
@@ -656,7 +657,7 @@ internal static partial class PipelineBuilder {
             } else {
                 var comparerExpression = invocation.ArgumentList.Arguments[index].Expression;
                 comparer=services.RenderExpression(comparerExpression);
-                containsAnchor|=AnchorAnalysis.ContainsAnchor(comparerExpression,null);
+                containsNoHoist|=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
             }
         }
         var groupElementType = elementSelector?.ReturnTypeName??currentElementType;
@@ -665,8 +666,7 @@ internal static partial class PipelineBuilder {
         if(resultSelector is not null) {
             for(var index = 1;index<invocation.ArgumentList.Arguments.Count;index++) {
                 if(invocation.ArgumentList.Arguments[index].Expression is LambdaExpressionSyntax resLambda
-                    &&method.Parameters[index].Type is INamedTypeSymbol { TypeArguments.Length: 3 } resultFuncType
-                    &&!services.ContainsAnonymousType(resultFuncType.TypeArguments[2])
+                    &&method.Parameters[index].Type is INamedTypeSymbol { TypeArguments.Length: 3 }
                     &&GroupByAggregateFusion.TryAnalyzeResultSelector(resLambda,resultSelector,semanticModel,keySelector.ReturnTypeName,groupElementType,services,ref uniqueNumber,out var plan)) {
                     // 融合は後で決める(GroupByFusionPass)。
                     aggregateCandidate=plan;
@@ -684,15 +684,15 @@ internal static partial class PipelineBuilder {
             thirdFunc: resultSelector,
             innerElementType: groupElementType,
             keyType: keySelector.ReturnTypeName,
-            containsAnchor: containsAnchor,
+            containsNoHoist: containsNoHoist,
             aggregateCandidate: aggregateCandidate));
         currentElementType=outputType;
         return true;
     }
 
     // 結果選択子がグループを使わない GroupBy は、キー選択子の Select・Distinct・キーから結果を作る Select の3段に置き換える。
-    // グループを作らず、要素選択子も評価しない(FLinq の契約。.Anchor の条件は GroupBySupport.CanStreamDistinctKeys と同じで、
-    // 逐次流すと後段が途中で止めたときに前段とソースの評価が減るので、前段かソースに .Anchor があれば置き換えない)。
+    // グループを作らず、要素選択子も評価しない(FLinq の契約。.NoHoist の条件は GroupBySupport.CanStreamDistinctKeys と同じで、
+    // 逐次流すと後段が途中で止めたときに前段とソースの評価が減るので、前段かソースに .NoHoist があれば置き換えない)。
     private static List<PipelineStage> StreamGroupByKeysWhenResultIgnoresGroup(Enumerable source,List<PipelineStage> stages) {
         var rewritten = new List<PipelineStage>(stages.Count+4);
         for(var index = 0;index<stages.Count;index++) {
@@ -700,9 +700,9 @@ internal static partial class PipelineBuilder {
             if(stage.Kind!=PipelineStageKind.GroupBy
                 ||stage.Func is null
                 ||stage.KeyType is not { } keyType
-                ||stage.ContainsAnchor
-                ||stages.Take(index).Any(static previous => previous.ContainsAnchor)
-                ||source.TreeContainsAnchor()) {
+                ||stage.ContainsNoHoist
+                ||stages.Take(index).Any(static previous => previous.ContainsNoHoist)
+                ||source.TreeContainsNoHoist()) {
                 rewritten.Add(stage);
                 continue;
             }

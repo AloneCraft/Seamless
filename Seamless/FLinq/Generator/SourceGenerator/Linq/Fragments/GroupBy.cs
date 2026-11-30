@@ -147,12 +147,12 @@ internal static class GroupBySupport {
         return true;
     }
 
-    // グループを作らずキーの重複だけを除いて結果を逐次流してよいか(FLinq の契約: .Anchor の無い要素選択子は評価しなくてよい)。
-    // 逐次流すと、後段が途中で止めたときにソースとキー選択子の評価が減るので、それらと結果選択子に .Anchor があれば使わない。
+    // グループを作らずキーの重複だけを除いて結果を逐次流してよいか(FLinq の契約: .NoHoist の無い要素選択子は評価しなくてよい)。
+    // 逐次流すと、後段が途中で止めたときにソースとキー選択子の評価が減るので、それらと結果選択子に .NoHoist があれば使わない。
     public static bool CanStreamDistinctKeys(Enumerable source,FuncFragment resultSelector,params FuncFragment[] otherFunctions) =>
-        !resultSelector.ContainsAnchor
-        &&!otherFunctions.Any(static function => function.ContainsAnchor)
-        &&!source.TreeContainsAnchor()
+        !resultSelector.ContainsNoHoist
+        &&!otherFunctions.Any(static function => function.ContainsNoHoist)
+        &&!source.TreeContainsNoHoist()
         &&ResultIgnoresGroup(resultSelector);
 
     // 結果がグループを使わないとき、ソースが根(span を出せる配列・List、または IEnumerable)なら、GroupBy の列挙子の構造体を
@@ -357,7 +357,7 @@ internal class GroupBy_keySelector(int 番号,Enumerable source,FuncFragment key
     // Range の x%C のキーは、剰余類からグループを直接作る(RangeModuloDistinctRoot.RenderGroupsConsume)。
     public override string GetConsumeExecutionStatement(string consumerName) =>
         source is RangeRoot range
-            &&!source.TreeContainsAnchor()
+            &&!source.TreeContainsNoHoist()
             &&RangeModuloOrderRoot.TryGetModulus(keySelector,out var modulus)
             ? RangeModuloDistinctRoot.RenderGroupsConsume(range,modulus,番号,consumerName,this.ElementType,"int",string.Empty,static (destination,value) => $"{destination}={value};")
             : this.RenderRootGroupsConsume(consumerName)??base.GetConsumeExecutionStatement(consumerName);
@@ -526,8 +526,8 @@ internal class GroupBy_keySelector_elementSelector(
     // Range の x%C のキーは、剰余類からグループを直接作る(RangeModuloDistinctRoot.RenderGroupsConsume)。要素選択子はその場に展開する。
     public override string GetConsumeExecutionStatement(string consumerName) =>
         source is RangeRoot range
-            &&!source.TreeContainsAnchor()
-            &&!elementSelector.ContainsAnchor
+            &&!source.TreeContainsNoHoist()
+            &&!elementSelector.ContainsNoHoist
             &&!elementSelector.CanInvokeAsDelegate
             &&!elementSelector.RequiresStatementInlining
             &&elementSelector.CanInlineAssign

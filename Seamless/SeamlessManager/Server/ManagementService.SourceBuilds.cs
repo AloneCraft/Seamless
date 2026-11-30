@@ -8,9 +8,12 @@ namespace Seamless.Management.Server;
 internal sealed record ConfirmedQueryBuild(string Id,long Version,SourceProjectBuild Build,QueryAuditMetadata? Audit);
 internal sealed record ConfirmedDatabaseBuild(SourceProjectBuild Build,ConfirmedQueryBuild[] Queries);
 internal sealed record SnapshotConfirmation(string InputHash,string? Token,long Revision,long BaseVersion,ConfirmedDatabaseBuild? Build,string? BundleHash);
+internal readonly record struct SnapshotConfirmationKey(string Subject,Guid? SnapshotId){
+    internal string RetentionKey=>this.SnapshotId is{} id?id.ToString("N")+":"+this.Subject:this.Subject;
+}
 
 public sealed partial class ManagementStore{
-    internal Dictionary<string,SnapshotConfirmation> SnapshotConfirmations{get;}=new(StringComparer.Ordinal);
+    internal Dictionary<SnapshotConfirmationKey,SnapshotConfirmation> SnapshotConfirmations{get;}=new();
     internal Dictionary<string,ConfirmedDatabaseBuild> ConfirmedSourceBuilds{get;}=new(StringComparer.Ordinal);
     internal Dictionary<string,ImportedSourceBuild> ImportedSourceBuilds{get;}=new(StringComparer.Ordinal);
     internal object SourceBuildFileGate{get;}=new();
@@ -52,7 +55,7 @@ public sealed partial class ManagementService{
     internal SourceBuildArtifactStore SourceBuilds=>this.store.SourceBuilds;
     private ChangePreview PreviewSnapshot(UserAccount user,DraftKey key,SaveDraftRequest request){
         using var use=this.SourceBuilds.Use();
-        var subject=DraftSubject(user.Name,key.Id);
+        var subject=new SnapshotConfirmationKey(DraftSubject(user.Name,key.Id),request.SnapshotId);
         var hash=SnapshotHash(request);
         Draft draft;
         DefinitionVersion? active;
@@ -73,7 +76,7 @@ public sealed partial class ManagementService{
             var imported=key.BundleHash is not null&&this.FindImportedSourceBuild(user,draft)?.Build.BundleHash==key.BundleHash;
             var candidate=imported?draft.Definition:this.DatabasePublicationCandidate(draft);
             ConfirmedDatabaseBuild? build=null;
-            var preview=this.PreviewPublication(user,draft,active,candidate,null,key.BundleHash,snapshot:value=>build=value);
+            var preview=this.PreviewPublication(user,draft,active,candidate,null,key.BundleHash,snapshot:value=>build=value,cancellationToken:this.PreviewStopping);
             if(preview.CanApply){
                 lock(this.store.Gate){
                     var (latest,_,_)=this.ReadDraftSnapshot(user,key.Id,key.Revision,request);
@@ -81,7 +84,7 @@ public sealed partial class ManagementService{
                         latest.Revision!=draft.Revision||latest.Definition.Hash()!=draft.Definition.Hash()){
                         throw new ManagementException("Conflict","検証中に下書きが変更されました。");
                     }
-                    if(build is not null){this.SourceBuilds.Retain("snapshot",subject);}
+                    if(build is not null){this.SourceBuilds.Retain("snapshot",subject.RetentionKey);}
                     this.store.SnapshotConfirmations[subject]=attempt with{Token=preview.Token,Build=build,BundleHash=preview.BundleHash};
                 }
             }
@@ -111,7 +114,7 @@ public sealed partial class ManagementService{
 
     private void SaveConfirmedSnapshot(UserAccount user,ApplyRequest apply,SaveDraftRequest request){
         lock(this.store.Gate){
-            var subject=DraftSubject(user.Name,apply.Id);
+            var subject=new SnapshotConfirmationKey(DraftSubject(user.Name,apply.Id),request.SnapshotId);
             if(!this.store.SnapshotConfirmations.TryGetValue(subject,out var confirmation)||confirmation.Token is null||confirmation.Token!=apply.PreviewToken||
                 confirmation.InputHash!=SnapshotHash(request)||confirmation.Revision!=apply.DraftRevision||confirmation.BundleHash!=apply.BundleHash){
                 throw new ManagementException("Conflict","最新の下書きの検証結果がありません。");
@@ -146,8 +149,13 @@ public sealed partial class ManagementService{
 
     private static string SnapshotHash(SaveDraftRequest request)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request,ManagementJson.Options)));
 
-    private void ReleaseSnapshotConfirmation(string subject){
-        if(this.store.SnapshotConfirmations.Remove(subject,out var confirmation)&&confirmation.Build is not null){this.SourceBuilds.Release("snapshot",subject);}
+    private void ReleaseSnapshotConfirmation(SnapshotConfirmationKey key){
+        if(this.store.SnapshotConfirmations.Remove(key,out var confirmation)&&confirmation.Build is not null){this.SourceBuilds.Release("snapshot",key.RetentionKey);}
+    }
+    private void ReleaseSnapshotConfirmations(string subject){
+        foreach(var key in this.store.SnapshotConfirmations.Keys.Where(key=>key.Subject==subject).ToArray()){
+            this.ReleaseSnapshotConfirmation(key);
+        }
     }
 
     private static void RequireTableSourcePreview(string? bundleHash){
@@ -197,7 +205,7 @@ public sealed partial class ManagementService{
     }
     private void ReleaseSourceBuilds(string id,long throughVersion){
         lock(this.store.Gate){
-            foreach(var subject in this.store.SnapshotConfirmations.Keys.Where(subject=>subject.EndsWith(":"+id,StringComparison.Ordinal)).ToArray()){
+            foreach(var subject in this.store.SnapshotConfirmations.Keys.Where(key=>key.Subject.EndsWith(":"+id,StringComparison.Ordinal)).ToArray()){
                 this.ReleaseSnapshotConfirmation(subject);
             }
             foreach(var subject in this.store.ConfirmedSourceBuilds.Where(item=>item.Value.Build.DefinitionId==id&&item.Value.Build.BaseVersion<=throughVersion).Select(item=>item.Key).ToArray()){
@@ -212,8 +220,9 @@ public sealed partial class ManagementService{
         lock(this.store.Gate){
             var subject=DraftSubject(user.Name,key.Id);
             if(key.Snapshot is{} snapshot){
-                if(this.store.SnapshotConfirmations.TryGetValue(subject,out var confirmation)&&confirmation.InputHash==SnapshotHash(snapshot)){
-                    this.ReleaseSnapshotConfirmation(subject);
+                var snapshotKey=new SnapshotConfirmationKey(subject,snapshot.SnapshotId);
+                if(this.store.SnapshotConfirmations.TryGetValue(snapshotKey,out var confirmation)&&confirmation.InputHash==SnapshotHash(snapshot)){
+                    this.ReleaseSnapshotConfirmation(snapshotKey);
                 }
                 return true;
             }

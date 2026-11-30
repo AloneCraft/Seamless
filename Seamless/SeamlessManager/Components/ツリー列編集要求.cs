@@ -6,4 +6,5 @@ public sealed record ツリー列編集要求(ObjectDefinitionDesign 基準,Colu
     internal (string 元,string? 次)? 名前編集{get;init;}
     internal string? 復元する表の列{get;init;}
     internal bool? 関係代入か{get;init;}
+    internal (TableTriggerDesign 基準,bool 有効か)? トリガー変更{get;init;}
 }

@@ -10,4 +10,5 @@ internal static class SqlServerVersion{
     internal const byte CompatibilityLevel=170;
     internal const string ProductVersion="17.0.1000.7";
     internal const string Banner="Microsoft SQL Server 2025 (RTM) - 17.0.1000.7 (X64) - SeamlessDB Server 1.0";
+    internal const string ServiceName="MSSQLSERVER";
 }

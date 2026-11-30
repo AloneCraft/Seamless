@@ -115,8 +115,8 @@ public sealed class HttpServerTests{
             Assert.Equal(7,Assert.Single(row.Values));
         }
         using var response=await client.PostAsync("/api/sql",new StringContent("{\"query\":\"SELECT id FROM dbo.pending_output\"}"));
-        response.EnsureSuccessStatusCode();
         var bytes=await response.Content.ReadAsByteArrayAsync();
+        Assert.True(response.IsSuccessStatusCode,$"HTTP {(int)response.StatusCode}: {(global::System.Text.Encoding.UTF8.GetString(bytes))}");
         Assert.True(bytes.Length>16);
         Assert.Equal(bytes.LongLength,response.Content.Headers.ContentLength);
         using var result=global::System.Text.Json.JsonDocument.Parse(bytes);

@@ -1,4 +1,4 @@
-﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -154,7 +154,7 @@ internal sealed partial class PipelineEnumerable {
         if(source is not ArrayRoot||stages.Count!=1||stage.Value!="null"||stage.SecondFunc is not null
             ||stage.AggregatePlan is not {GroupLimit:null} plan||plan.Items.Count!=1||plan.Items[0] is not {Kind:GroupAggregateKind.Count,InnerFunc:null}
             ||stage.Func is not {ParameterNames.Length:1,ParameterTypeNames.Length:1,ReturnTypeName:"int",
-                ContainsAnchor:false,RequiresStatementInlining:false,CanInvokeAsDelegate:false,CanInlineAssign:true} selector||selector.ParameterTypeNames[0]!="int"){
+                ContainsNoHoist:false,RequiresStatementInlining:false,CanInvokeAsDelegate:false,CanInlineAssign:true} selector||selector.ParameterTypeNames[0]!="int"){
             return false;
         }
 
@@ -545,7 +545,7 @@ internal sealed partial class PipelineEnumerable {
         builder.AppendLine("        }");
     }
 
-    // 集合演算の段より前の値が一意(.Anchor の無い Range の後に添字の無い Where だけ)なら、重複除きは要らないので第2ソースの集合を
+    // 集合演算の段より前の値が一意(.NoHoist の無い Range の後に添字の無い Where だけ)なら、重複除きは要らないので第2ソースの集合を
     // 引くだけにする。そうでなければ、Intersect は第2ソースの集合から取り除けたもの(第2ソースにあり、まだ出していない)だけを流す
     // (集合1つ。System.Linq と同じ)。Except は第2ソースの集合に無く、出したものの集合へ足せたものだけを流す
     // (第2ソースの集合へ足して重複除きを兼ねる形は、大きい集合へ足すことになり遅かった)。
@@ -563,7 +563,7 @@ internal sealed partial class PipelineEnumerable {
 
     private bool ValuesUniqueBefore(int stageIndex) =>
         source is RangeRoot or DescendingRangeRoot
-        &&!source.TreeContainsAnchor()
+        &&!source.TreeContainsNoHoist()
         &&stages.Take(stageIndex).All(static stage => stage.Kind==PipelineStageKind.Where&&!stage.UsesIndex);
 
     // 第2ソースの値を集合のキーの型として渡す。型が同じなら変換しない(参照型の共有ジェネリックコードでは object 経由の変換が型検査の呼び出しになる)。

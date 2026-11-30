@@ -1,7 +1,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
 <div class="@枠クラス">
-    <table @ref="根" class="@表クラス" role="grid" aria-label="@表示文言.取得(名前)" aria-multiselectable="@(データ入力か?"true":null)" aria-describedby="@(読み取り専用か?null:案内ID)">
+    <table @ref="根" class="@表クラス" role="grid" aria-label="@表示文言.取得(名前)" aria-multiselectable="@(データ入力か?"true":null)" aria-describedby="@(読み取り専用か?null:案内ID)" inert="@(!操作準備済みか)">
         <thead><tr>@見出し</tr></thead>
         <tbody>@行</tbody>
     </table>
@@ -25,14 +25,21 @@
     private IJSObjectReference? モジュール,操作;
     private readonly SemaphoreSlim 初期化=new(1,1);
     private bool 破棄済みか;
+    private bool 操作準備済みか;
     protected override async Task OnAfterRenderAsync(bool firstRender){
         if(!firstRender){return;}
         await this.初期化.WaitAsync();
         try{
             if(this.破棄済みか){return;}
             this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+            // 読み込みを待つ間に破棄されると、要素はもう画面にない(回線が遅いと起きる)。
+            if(this.破棄済みか){return;}
             if(this.データ入力か){this.行操作参照=DotNetObjectReference.Create(this);}
             this.操作=await this.モジュール.InvokeAsync<IJSObjectReference>("編集グリッドを初期化",this.根,this.データ入力か,this.行操作参照);
+            if(!this.破棄済みか){
+                this.操作準備済みか=true;
+                this.StateHasChanged();
+            }
         }finally{this.初期化.Release();}
     }
     public async ValueTask DisposeAsync(){

@@ -51,6 +51,16 @@ public sealed record DatabaseContainerOptions {
     public long TransactionMemoryLimit { get; init; } = 64L<<20;
     /// <summary>一つのqueryが使うworker数の上限。取引同士の並行方式とは独立し、host共通CPU枠にも従う。</summary>
     public int MaximumQueryWorkers{get;init;}=Math.Max(1,Environment.ProcessorCount);
+    private int numaCountObservationInterval=global::Seamless.Execution.NumaCountPolicy.ComparisonInterval;
+    /// <summary>空き CPU 枠のある全行件数を何回処理するごとに NUMA を観測するか。0 は自動計測と採用を無効にする。</summary>
+    public int NumaCountObservationInterval{
+        get=>this.numaCountObservationInterval;
+        init{
+            ArgumentOutOfRangeException.ThrowIfNegative(value,nameof(NumaCountObservationInterval));
+            this.numaCountObservationInterval=value;
+        }
+    }
+    internal bool CompareNumaScans{get;init;}
 
     /// <summary>メモリ範囲内運用の既定オプション。</summary>
     public static DatabaseContainerOptions InMemory { get; } = new();

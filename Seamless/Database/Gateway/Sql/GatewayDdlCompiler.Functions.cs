@@ -20,7 +20,7 @@ internal static partial class GatewayDdlCompiler{
             }
             schemas[index]=new(schema.Name,schema.Tables,schema.Views,routines.ToArray());
         }
-        var result=original with{Definition=original.Definition with{Schemas=schemas}};ValidateSchemaBinding(original,result);return new(result,new Dictionary<long,string?>());
+        var result=original with{Definition=new(original.Definition.Name,schemas,original.Definition.DefaultCollation){SqlOrigin=original.Definition.SqlOrigin}};ValidateSchemaBinding(original,result);return new(result,new Dictionary<long,string?>());
     }
     private static void EnsureNoFunctionDependencies(GatewaySchemaCatalog schema,string schemaName,SchemaObjectName name){
         foreach(var owner in schema.Definition.Schemas){foreach(var table in owner.Tables){foreach(var expression in table.Columns.SelectMany(static column=>new[]{column.DefaultDefinition,column.ComputedDefinition}).Concat(table.CheckConstraints.Select(static check=>check.Definition)).Where(static expression=>expression is not null)){var parser=new TSql160Parser(true);var fragment=parser.Parse(new StringReader("SELECT "+expression),out var errors);if(errors.Count!=0){fragment=parser.Parse(new StringReader("SELECT 1 WHERE "+expression),out errors);}if(errors.Count==0){var visitor=new FunctionReference(schemaName,name.BaseIdentifier.Value);fragment.Accept(visitor);if(visitor.Found){throw new SqlQueryException("A column default, computed column, or constraint depends on the function.",3729);}}}}}

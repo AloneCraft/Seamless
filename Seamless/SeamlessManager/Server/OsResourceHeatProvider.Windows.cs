@@ -9,9 +9,12 @@ internal sealed partial class OsResourceHeatProvider{
         private readonly List<(nint Handle,string Kind,string Metric,string Unit)> counters=[];
         private long previous;
         private readonly List<string> unavailable=[];
-        internal WindowsCounters(){
+        private readonly bool hostSummary;
+        internal WindowsCounters(bool hostSummary){
+            this.hostSummary=hostSummary;
             if(PdhOpenQueryW(null,0,out this.query)!=0){this.unavailable.Add("Windows performance counters are unavailable.");return;}
             this.Add(@"\Processor Information(*)\% Processor Time","CPU","CpuTime","Percent");
+            if(hostSummary){return;}
             this.Add(@"\PhysicalDisk(*)\Disk Read Bytes/sec","Storage","ReadBytesPerSecond","BytesPerSecond");
             this.Add(@"\PhysicalDisk(*)\Disk Write Bytes/sec","Storage","WriteBytesPerSecond","BytesPerSecond");
         }
@@ -34,8 +37,8 @@ internal sealed partial class OsResourceHeatProvider{
                     if(status!=0){diagnostics.Add(counter.Metric+" counter values unavailable.");continue;}
                     for(var index=0;index<count&&lanes.Count<MaximumLanes;index++){
                         var item=Marshal.PtrToStructure<CounterItem>(buffer+checked(index*Marshal.SizeOf<CounterItem>()));var name=Marshal.PtrToStringUni(item.Name);
-                        if(name is null||name.Contains("_Total",StringComparison.Ordinal)){continue;}
-                        var id="windows:"+counter.Kind+":"+name+":"+counter.Metric;ResourcePercentBasis? basis=null;Dictionary<string,string>? topology=null;
+                        if(name is null||(this.hostSummary?(counter.Kind!="CPU"||name!="_Total"):name.Contains("_Total",StringComparison.Ordinal))){continue;}
+                        var id=this.hostSummary?"host:cpu":"windows:"+counter.Kind+":"+name+":"+counter.Metric;ResourcePercentBasis? basis=null;Dictionary<string,string>? topology=null;
                         if(counter.Kind=="CPU"){
                             basis=new("One logical CPU = 100%",1,"LogicalCPU","PDH Processor Information/% Processor Time");
                             topology=new(){["ProcessorInstance"]=name};var parts=name.Split(',');

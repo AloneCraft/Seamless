@@ -10,7 +10,13 @@ internal sealed class GatewayExpressionCatalog(DatabaseCatalog definition,ISqlCa
     public SqlSchemaResolution SchemaResolution=>fallback?.SchemaResolution??SqlSchemaResolution.SqlServer;
     public void TrackPlan(SqlQueryPlan plan)=>fallback?.TrackPlan(plan);
     public long GetGeneration(string database)=>database.Equals(definition.Name,StringComparison.OrdinalIgnoreCase)?0:fallback?.GetGeneration(database)??0;
-    public IDisposable? AcquireRead(IReadOnlyCollection<string> databases,CancellationToken cancellationToken=default)=>fallback?.AcquireRead(databases,cancellationToken);
+    public IDisposable? AcquireRead(IReadOnlyCollection<string> databases,CancellationToken cancellationToken=default){
+        if(adapter is {GatewayTransactions:null}&&adapter.Database.Options.GatewayVersionedBinding is not null){
+            // 公開前の候補は呼び出し元がすでに取引へ接続している。公開レジストリには他DBのリースだけを求める。
+            databases=databases.Where(database=>!database.Equals(definition.Name,StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+        return fallback?.AcquireRead(databases,cancellationToken);
+    }
     public string? GetDatabaseCollation(string database)=>database.Equals(definition.Name,StringComparison.OrdinalIgnoreCase)?definition.DefaultCollation:fallback?.GetDatabaseCollation(database);
     public SqlRoutine? FindRoutine(SqlObjectName name){if(!name.Database.Equals(definition.Name,StringComparison.OrdinalIgnoreCase)){return fallback?.FindRoutine(name);}var routine=definition.Schemas.FirstOrDefault(schema=>schema.Name.Equals(name.Schema,StringComparison.OrdinalIgnoreCase))?.Routines.FirstOrDefault(routine=>routine.Name.Equals(name.Name,StringComparison.OrdinalIgnoreCase));return routine is null?fallback?.FindRoutine(name):new(name,routine.Definition);}
     public SqlTable? FindTable(SqlObjectName name){

@@ -62,6 +62,7 @@ test_output.txt
 
 # 螳溯｡梧凾縺ｫ逕滓・縺輔ｌ繧九ョ繝ｼ繧ｿ(DB繝ｻ險域ｸｬ邨先棡繝ｻ繝ｭ繧ｰ繝ｻ菴懈･ｭ繝輔か繝ｫ繝)縺ｯ git 縺ｧ邂｡逅・＠縺ｪ縺・
 /Work/
+/Seamless/Database/Server/work/
 *.db
 *.db-wal
 *.db-shm

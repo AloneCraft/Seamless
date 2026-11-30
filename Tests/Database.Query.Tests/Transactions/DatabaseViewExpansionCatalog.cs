@@ -27,7 +27,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                public Seamless.Collections.ISet<Views.Named> Named=>q.Others.Join(q.Items,static o=>o.ItemId,static i=>i.Id,static (o,i)=>new Views.Named(i.Id,o.Code));
                public Seamless.Collections.ISet<Views.Nested> Nested=>q.Doubled.Where(static v=>v.Twice>40).Select(static v=>new Views.Nested(v.Id));
                public Seamless.Collections.ISet<Views.Groups> Groups=>q.Items.Select(static i=>new Views.Groups(i.Group));
-               public Seamless.Collections.ISet<Views.Anchored> Anchored=>q.Items.Where(static i=>global::ViewCatalogCase.Probe.Observe(i.Id).Anchor).Select(static i=>new Views.Anchored(i.Id));
+               public Seamless.Collections.ISet<Views.NoHoisted> NoHoisted=>q.Items.Where(static i=>global::ViewCatalogCase.Probe.Observe(i.Id).NoHoist).Select(static i=>new Views.NoHoisted(i.Id));
               }
              }
              public static class Probe{
@@ -66,13 +66,13 @@ public sealed partial class DatabaseTransactionExpansionTests{
               // 10. 同じ定義を2回参照
               [LinqIntercept(true)]private int[] C10(Database.Reader r)=>r.Doubled.Join(r.Doubled,static a=>a.Id,static b=>b.Id,static (a,b)=>a.Twice+b.Twice).ToArray();
               [LinqIntercept(false)]private int[] R10(Database.Reader r)=>r.Doubled.Join(r.Doubled,static a=>a.Id,static b=>b.Id,static (a,b)=>a.Twice+b.Twice).ToArray();
-              // 11. Anchorで評価順を保護
-              [LinqIntercept(true)]private int[] C11(Database.Reader r)=>r.Anchored.Where(static v=>v.Id<=2).Select(static v=>v.Id).ToArray();
-              [LinqIntercept(false)]private int[] R11(Database.Reader r)=>r.Anchored.Where(static v=>v.Id<=2).Select(static v=>v.Id).ToArray();
+              // 11. NoHoistで評価順を保護
+              [LinqIntercept(true)]private int[] C11(Database.Reader r)=>r.NoHoisted.Where(static v=>v.Id<=2).Select(static v=>v.Id).ToArray();
+              [LinqIntercept(false)]private int[] R11(Database.Reader r)=>r.NoHoisted.Where(static v=>v.Id<=2).Select(static v=>v.Id).ToArray();
               public static string Run(){
                using var db=new Database(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
-               using(var tx=db.BeginTransaction()){for(var i=1;i<=6;i++){tx.Items.Add(new(i,i*10,i%2));}
-               tx.Others.Add(new(1,2,7));tx.Others.Add(new(2,4,8));tx.Others.Add(new(3,9,9));tx.Commit();}
+               using(var tx=db.BeginTransaction()){for(var i=1;i<=6;i++){tx.Items.Insert(new(i,i*10,i%2));}
+               tx.Others.Insert(new(1,2,7));tx.Others.Insert(new(2,4,8));tx.Others.Insert(new(3,9,9));tx.Commit();}
                using var r=db.BeginRead();
                var entry=new Entry();var cases=new List<object>();
                void Case(string name,Func<object> reference,Func<object> expanded){
@@ -106,7 +106,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
              public readonly record struct Named(int ItemId,int Code);
              public readonly record struct Nested(int Id);
              public readonly record struct Groups(int Group);
-             public readonly record struct Anchored(int Id);
+             public readonly record struct NoHoisted(int Id);
             }
             """;
         var(result,generated)=await RunBoundarySourceAsync(source,"ViewCatalogCase");

@@ -22,8 +22,8 @@ public sealed partial class ManagementService{
             var definition=draft?.Definition??active?.Definition??throw new ManagementException("NotFound","DBの定義がありません。");
             Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Edit);
             if(draft?.DatabaseChange is{Delete:true}){throw new ManagementException("Conflict","削除予定のDBはソースを開けません。");}
-            if(definition.Kind!=DefinitionKind.Database||definition.Source.Files.Length!=1){
-                throw new ManagementException("Unsupported","管理ソースを開くには、DBのC#定義が1ファイルである必要があります。");
+            if(definition.Kind!=DefinitionKind.Database||definition.Source.Files.Length!=1&&!ManagedDatabaseFiles.HasLayout(definition)){
+                throw new ManagementException("Unsupported","管理ソースを開くには、DBのC#定義の先頭が DB名.cs で、ほかが追加ファイルである必要があります。");
             }
             return this.store.SaveDraftFile(draft??new(definition,user.Name,active!.AppliedDraftRevision??0,active.Version,active.CreatedAt),local:true,editing:true);
         }
@@ -61,8 +61,10 @@ public sealed partial class ManagementService{
             }
         }
         var start=new ProcessStartInfo(executable){UseShellExecute=false};
+        // DBのフォルダを開き、主ファイルを表示する。追加ファイルはそのフォルダに VS Code で足す。
         start.ArgumentList.Add("--new-window");
         start.ArgumentList.Add("--");
+        start.ArgumentList.Add(Path.GetDirectoryName(path)!);
         start.ArgumentList.Add(path);
         try{using var process=Process.Start(start);}
         catch(System.ComponentModel.Win32Exception error){throw new ManagementException("SourceEditor","VS Codeで開けませんでした。"+error.Message);}

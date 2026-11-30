@@ -31,12 +31,6 @@ public sealed record RecoveryContext(string Tool,string? Root,string? Backup,str
 /// 設計：Document/refactoring-designs/20261115-Managerの設計と実装の照合.md の段階8。
 /// </summary>
 public static class RecoveryGuide{
-    /// <summary>明示の移行のうち、中断すると管理領域に印が残るもの。印の名前は ManagementStoreUpgrade と同じ。</summary>
-    public static readonly InterruptedUpgrade[] KnownUpgrades=[
-        new("management.audit-upgrade.json","監査用テーブルへの更新","rollback-audit-upgrade","upgrade-audit"),
-        new("management.prepared-wal-upgrade.json","分割WALへの更新","rollback-prepared-wal-upgrade","upgrade-prepared-wal"),
-        new("management.typed-upgrade.json","型付き管理行への更新","rollback-managed-types-upgrade","upgrade-managed-types")];
-
     public static RecoveryScenario Parse(string value)=>value.Trim().ToLowerInvariant() switch{
         "password"=>RecoveryScenario.PasswordLost,
         "startup"=>RecoveryScenario.ServerWontStart,
@@ -57,10 +51,8 @@ public static class RecoveryGuide{
                 new RecoveryStep("サーバーを起動し直し、新しいパスワードでログインします。")}),
             RecoveryScenario.ServerWontStart=>("サーバーが起動できない",new[]{
                 new RecoveryStep("エラー文を確かめます。「排他取得できません」なら、同じ管理領域を使う別のサーバーが動いています。それを止めてから起動し直します。"),
-                new RecoveryStep("「中断した…を先に明示復旧してください」なら、移行が途中で止まっています。「移行の中断」の手順へ進みます。",tool+" recovery-guide --scenario migration --root "+root),
-                new RecoveryStep("「形式を…明示的に更新してください」なら、明示の移行が要ります。コマンドの一覧で更新のコマンドを確かめ、空の新しい退避先を指定して実行します。",tool+" --help"),
                 new RecoveryStep("「管理ヘッダーがありません」「バックアップから復旧してください」など、管理領域が壊れているときは「バックアップから戻す」の手順へ進みます。",tool+" recovery-guide --scenario restore --root "+root+" --backup "+backup),
-                new RecoveryStep("管理領域のフォルダーを開いて、management.format(形式の番号)と、名前が management.*-upgrade.json のファイル(移行の中断の印)があるかを確かめます。",null,context.Root)}),
+                new RecoveryStep("管理領域のフォルダーを開いて、system フォルダーがあるか確かめます。",null,context.Root)}),
             RecoveryScenario.InterruptedMigration=>("移行が途中で止まった",Migration(context,stop,tool,root)),
             RecoveryScenario.RestoreFromBackup=>("バックアップから戻す",new[]{
                 stop,
@@ -75,7 +67,7 @@ public static class RecoveryGuide{
     private static RecoveryStep[] Migration(RecoveryContext context,RecoveryStep stop,string tool,string root){
         var steps=new List<RecoveryStep>{stop};
         if(context.Interrupted.Length==0){
-            steps.Add(new("管理領域に移行の中断の印(management.*-upgrade.json)は見つかりませんでした。DB への更新監査の導入(enable-update-audit)が止まった場合は、出力された操作IDで状態を確かめます。",
+            steps.Add(new("DBへの更新監査の導入が止まったときは、出力された操作IDで状態を確かめます。",
                 tool+" get-operation --root "+root+" --operation-id <操作ID>",context.Root));
         }
         foreach(var upgrade in context.Interrupted){

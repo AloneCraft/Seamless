@@ -4,6 +4,9 @@ using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Gateway.Hosting;
@@ -23,21 +26,44 @@ public sealed partial class GeneratedAssemblyBuilder{
         if(options.Timeout<=TimeSpan.Zero){throw new ArgumentOutOfRangeException(nameof(options));}
     }
     public Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,CancellationToken cancellationToken=default)=>this.BuildAsync(catalog,null,cancellationToken);
-    internal async Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,string? authorSource,CancellationToken cancellationToken){
+    internal async Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,string? authorSource,CancellationToken cancellationToken,
+        IReadOnlyList<RetiredAuthoredTable>? retiredTables=null){
         ArgumentNullException.ThrowIfNull(catalog);cancellationToken.ThrowIfCancellationRequested();
-        var generated=CSharpDatabaseGenerator.Generate(catalog,true,true,false,true);var id=Guid.NewGuid().ToString("N");
-        if(authorSource is not null){generated=generated with{Files=[..generated.Files,new("Manager/Definition.cs",authorSource)]};}
+        var generated=CSharpDatabaseGenerator.Generate(catalog,true,true,false,true);
+        var compiledSource=authorSource;
+        string? procedureSource=null;
+        if(authorSource is not null){
+            var (fullRowTables,relations)=this.FindAuthoredTables(catalog,generated,authorSource,retiredTables,cancellationToken,out compiledSource,out procedureSource);
+            if(fullRowTables.Count>0||relations.Count>0){generated=CSharpDatabaseGenerator.GenerateGatewayAuthorTables(catalog,fullRowTables,relations);}
+        }
+        var id=Guid.NewGuid().ToString("N");
+        if(compiledSource is not null){generated=generated with{Files=[..generated.Files,new(Compilation.PublishedSqlObjects.GatewayAuthorPath,compiledSource)]};}
         var root=Path.Combine(this.options.WorkingDirectory,id);var cache=Path.Combine(this.options.CacheDirectory,id);Directory.CreateDirectory(root);Directory.CreateDirectory(cache);
         foreach(var source in generated.Files){
             var path=Path.GetFullPath(Path.Combine(root,"Sources",source.RelativePath));var prefix=Path.GetFullPath(Path.Combine(root,"Sources"))+Path.DirectorySeparatorChar;
             if(!path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)){throw new InvalidDataException("A generated source path escapes the generation directory.");}
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);await File.WriteAllTextAsync(path,source.Content,cancellationToken).ConfigureAwait(false);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);await File.WriteAllTextAsync(path,source.RelativePath==Compilation.PublishedSqlObjects.GatewayAuthorPath?procedureSource??source.Content:source.Content,cancellationToken).ConfigureAwait(false);
         }
         var assemblyName="Seamless.Generated.Generation_"+id;
         var properties=new XElement("PropertyGroup",new XElement("TargetFramework","net10.0"),new XElement("LangVersion","14"),new XElement("Nullable","enable"),new XElement("AssemblyName",assemblyName),new XElement("BaseIntermediateOutputPath",Path.Combine(cache,"obj")+Path.DirectorySeparatorChar),new XElement("OutputPath",Path.Combine(root,"assembly")+Path.DirectorySeparatorChar),new XElement("AppendTargetFrameworkToOutputPath","false"),new XElement("UseSharedCompilation","false"),new XElement("NuGetAudit","false"));
         var references=new XElement("ItemGroup",this.options.ReferencePaths.Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>new XElement("Reference",new XAttribute("Include",Path.GetFileNameWithoutExtension(path)),new XElement("HintPath",path),new XElement("Private","false"))));
         references.Add(new XElement("Analyzer",new XAttribute("Include",this.options.GeneratorAssemblyPath)));
-        var project=Path.Combine(root,"Generation.csproj");new XDocument(new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),properties,references)).Save(project);
+        if(compiledSource is not null){
+            properties.Add(new XElement("Features","InterceptorsPreview"),new XElement("InterceptorsNamespaces","Intercept"),
+                new XElement("InterceptorsPreviewNamespaces","Intercept"));
+            var analyzer=global::Seamless.Execution.CompilationReferences.PathFor(typeof(global::Seamless.FLinq.Generator.FLinqIncrementalGenerator).Assembly);
+            references.Add(new XElement("Analyzer",new XAttribute("Include",analyzer)));
+        }
+        var exportSource=new Compilation.PublishedSqlObjects(generated.Files.Select(f=>new Compilation.NativeSourceFile(f.RelativePath,f.Content)).ToArray(),[]);
+        var resource=Compilation.PublishedSqlObjects.Resource;
+        await File.WriteAllBytesAsync(Path.Combine(root,resource),JsonSerializer.SerializeToUtf8Bytes(exportSource),cancellationToken).ConfigureAwait(false);
+        references.Add(new XElement("EmbeddedResource",new XAttribute("Include",resource),new XElement("LogicalName",resource)));
+        var definesFile=Compilation.PublishedSqlObjects.SdkDefinesResource;
+        await File.WriteAllTextAsync(Path.Combine(root,definesFile),"",cancellationToken).ConfigureAwait(false);
+        references.Add(new XElement("EmbeddedResource",new XAttribute("Include",definesFile),new XElement("LogicalName",definesFile)));
+        var captureDefines=new XElement("Target",new XAttribute("Name","CapturePublishedDefines"),new XAttribute("BeforeTargets","CoreCompile"),
+            new XElement("WriteLinesToFile",new XAttribute("File",definesFile),new XAttribute("Lines","$(DefineConstants)"),new XAttribute("Overwrite","true")));
+        var project=Path.Combine(root,"Generation.csproj");new XDocument(new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),properties,references,captureDefines)).Save(project);
         new XDocument(new XElement("configuration",new XElement("packageSources",new XElement("clear")))).Save(Path.Combine(root,"NuGet.Config"));
         await this.CompileProjectAsync(root,cache,project,cancellationToken).ConfigureAwait(false);
         var assembly=Path.Combine(root,"assembly",assemblyName+".dll");string hash;using(var input=File.OpenRead(assembly)){hash=Convert.ToHexString(SHA256.HashData(input));}
@@ -47,6 +73,158 @@ public sealed partial class GeneratedAssemblyBuilder{
             await JsonSerializer.SerializeAsync(file,new Manifest(1,id,Path.GetRelativePath(root,assembly),hash,typeName,generated.SchemaFingerprint),cancellationToken:cancellationToken).ConfigureAwait(false);file.Flush(true);
         }
         return new(id,assembly,hash,typeName,generated,cache){Catalog=catalog,AuthorSource=authorSource};
+    }
+
+    private (HashSet<(string Schema,string Table)> FullRows,HashSet<(string Schema,string Table)> Relations) FindAuthoredTables(DatabaseCatalog catalog,GeneratedDatabase generated,string source,
+        IReadOnlyList<RetiredAuthoredTable>? retiredTables,CancellationToken cancellation,out string compiledSource,out string? procedureSource){
+        compiledSource=source;
+        var (root,model)=this.ReadAuthorSource(source,cancellation);
+        var compilation=model.Compilation;
+        var fullRowType=compilation.GetTypeByMetadataName("Seamless.Database.Table`1");
+        var fullRowRelationType=compilation.GetTypeByMetadataName("Seamless.Database.Relation`1");
+        var keyedRelationType=compilation.GetTypeByMetadataName("Seamless.Database.Relation`2");
+        var fullRows=new HashSet<(string,string)>();
+        var relations=new HashSet<(string,string)>();
+        var indexes=new Dictionary<PropertyDeclarationSyntax,AttributeListSyntax>();
+        foreach(var syntax in root.DescendantNodes().OfType<PropertyDeclarationSyntax>()){
+            cancellation.ThrowIfCancellationRequested();
+            if(model.GetDeclaredSymbol(syntax,cancellation) is not IPropertySymbol{Type:INamedTypeSymbol type} property||
+                property.ContainingType.ContainingNamespace.ToDisplayString()!=generated.TypeNamespace+".Schemas"||
+                property.ContainingType.ContainingType is not null){continue;}
+            var path=property.ContainingType.Name+"."+property.Name;
+            if(retiredTables?.FirstOrDefault(previous=>previous.ClrPath==path&&
+                previous.Sha256==Compilation.PublishedSqlObjects.ViewSignature(syntax)) is{} retired){
+                throw new Query.SqlQueryException("The C# definition would restore a dropped table: "+retired.Schema+"."+retired.Name+".",2714);
+            }
+            var fullRowRelation=SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,fullRowRelationType);
+            var keyedRelation=SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,keyedRelationType);
+            var fullRow=fullRowRelation||SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,fullRowType);
+            if(!fullRow&&!keyedRelation){continue;}
+            var binding=generated.Tables.SingleOrDefault(item=>item.Kind==GeneratedRelationKind.Table&&item.ObjectName==path);
+            if(binding is null){continue;}
+            var table=catalog.Schemas.Single(item=>item.Name==binding.SourceSchema).Tables.Single(item=>item.Name==binding.SourceTable);
+            if(fullRow){
+                if(table.PrimaryKey is not null){throw new InvalidDataException($"全列キーの宣言と SQL の主キー定義が競合しています: {binding.SourceSchema}.{binding.SourceTable}");}
+                fullRows.Add((binding.SourceSchema,binding.SourceTable));
+            }
+            if(fullRowRelation||keyedRelation){relations.Add((binding.SourceSchema,binding.SourceTable));}
+            if(table.SecondaryIndexes.Count==0){continue;}
+            var declared=property.GetAttributes().Where(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.IndexAttribute")
+                .Select(static attribute=>attribute.ConstructorArguments.FirstOrDefault().Value as string).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var missing=table.SecondaryIndexes.Where(index=>!declared.Contains(index.Name)).Select(index=>{
+                var column=binding.Columns.Single(column=>column.SourceName==index.Column);
+                var arguments=new List<AttributeArgumentSyntax>{StringArgument(index.Name),StringArgument(column.PropertyName)};
+                if(column.Type.Kind==DatabaseTypeKind.String){
+                    arguments.Add(SyntaxFactory.AttributeArgument(SyntaxFactory.LiteralExpression(SyntaxKind.TrueLiteralExpression))
+                        .WithNameEquals(SyntaxFactory.NameEquals("UseColumnCollation")));
+                }
+                return SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.IndexAttribute"),
+                    SyntaxFactory.AttributeArgumentList(SyntaxFactory.SeparatedList(arguments)));
+            }).ToArray();
+            if(missing.Length!=0){indexes.Add(syntax,SyntaxFactory.AttributeList(SyntaxFactory.SeparatedList(missing)));}
+        }
+        var procedureRoot=PrepareRelationProcedureBodies(root,model,generated.TypeNamespace+".Procedures",cancellation);
+        if(indexes.Count!=0){
+            compiledSource=AddIndexes(root).ToFullString();
+        }
+        procedureSource=procedureRoot is null?null:AddIndexes(procedureRoot).ToFullString();
+        return (fullRows,relations);
+
+        SyntaxNode AddIndexes(SyntaxNode sourceRoot){
+            if(indexes.Count==0){return sourceRoot;}
+            var targets=sourceRoot.DescendantNodes().OfType<PropertyDeclarationSyntax>()
+                .Zip(root.DescendantNodes().OfType<PropertyDeclarationSyntax>())
+                .Where(pair=>indexes.ContainsKey(pair.Second)).ToDictionary(pair=>pair.First,pair=>indexes[pair.Second]);
+            return sourceRoot.ReplaceNodes(targets.Keys,(original,rewritten)=>rewritten.AddAttributeLists(targets[original]));
+        }
+        static AttributeArgumentSyntax StringArgument(string value)=>SyntaxFactory.AttributeArgument(
+            SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(value)));
+    }
+    internal GatewaySchemaCatalog RemoveAuthoredTables(GatewaySchemaCatalog previous,GatewaySchemaCatalog next,CancellationToken cancellation){
+        if(previous.AuthorSource is not{} source){return next;}
+        var remainingIds=next.Tables.Select(table=>table.Id).ToHashSet();
+        var removed=previous.Tables.Where(table=>!remainingIds.Contains(table.Id))
+            .Select(table=>(table.Schema,table.Name)).ToHashSet();
+        if(removed.Count==0){return next;}
+        var generated=CSharpDatabaseGenerator.Generate(previous.Definition,true,true,false,true);
+        var paths=generated.Tables.Where(table=>table.Kind==GeneratedRelationKind.Table&&removed.Contains((table.SourceSchema,table.SourceTable)))
+            .ToDictionary(table=>table.ObjectName,StringComparer.Ordinal);
+        var (root,model)=this.ReadAuthorSource(source,cancellation);
+        var declarations=new List<PropertyDeclarationSyntax>();
+        var retired=new List<RetiredAuthoredTable>();
+        foreach(var syntax in root.DescendantNodes().OfType<PropertyDeclarationSyntax>()){
+            if(model.GetDeclaredSymbol(syntax,cancellation) is not IPropertySymbol{Type:INamedTypeSymbol type} property
+                ||property.ContainingType.ContainingType is not null
+                ||property.ContainingType.ContainingNamespace.ToDisplayString()!=generated.TypeNamespace+".Schemas"
+                ||type.OriginalDefinition.ContainingNamespace.ToDisplayString()!="Seamless.Database"
+                ||type.OriginalDefinition.MetadataName is not ("Table`1" or "Table`2" or "Relation`1" or "Relation`2")){continue;}
+            var path=property.ContainingType.Name+"."+property.Name;
+            if(!paths.TryGetValue(path,out var table)){continue;}
+            declarations.Add(syntax);
+            retired.Add(new(table.SourceSchema,table.SourceTable,path,Compilation.PublishedSqlObjects.ViewSignature(syntax)));
+        }
+        if(declarations.Count==0){return next;}
+        return next with{
+            AuthorSource=root.RemoveNodes(declarations,SyntaxRemoveOptions.KeepExteriorTrivia|SyntaxRemoveOptions.KeepUnbalancedDirectives)!.ToFullString(),
+            RetiredAuthoredTables=[..next.RetiredAuthoredTables??[],..retired]
+        };
+    }
+    private (SyntaxNode Root,SemanticModel Model) ReadAuthorSource(string source,CancellationToken cancellation){
+        var tree=CSharpSyntaxTree.ParseText(source,new CSharpParseOptions(LanguageVersion.CSharp14),cancellationToken:cancellation);
+        var references=this.options.ReferencePaths.Distinct(StringComparer.OrdinalIgnoreCase)
+            .Concat([typeof(object).Assembly.Location,typeof(global::System.Runtime.GCSettings).Assembly.Location])
+            .Distinct(StringComparer.OrdinalIgnoreCase).Select(static path=>MetadataReference.CreateFromFile(path));
+        var compilation=CSharpCompilation.Create("GatewayAuthorDeclarations",[tree],references);
+        return (tree.GetRoot(cancellation),compilation.GetSemanticModel(tree));
+    }
+    // Gateway invokes the procedure via reflection. A concrete call site inside the original entry lets FLinq replace its body.
+    private static SyntaxNode? PrepareRelationProcedureBodies(SyntaxNode root,SemanticModel model,string procedureNamespace,CancellationToken cancellation){
+        var bodies=new Dictionary<TypeDeclarationSyntax,(string Helper,List<(MethodDeclarationSyntax Entry,MethodDeclarationSyntax Forwarder,MethodDeclarationSyntax Body)> Methods)>();
+        foreach(var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>()){
+            if(method.TypeParameterList is not null||method.AttributeLists.Count==0||
+                !method.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(static call=>call.Expression is
+                    MemberAccessExpressionSyntax{Name.Identifier.ValueText:"AssignRelations"} or SimpleNameSyntax{Identifier.ValueText:"AssignRelations"})){continue;}
+            var extension=method.Parent as ExtensionBlockDeclarationSyntax;
+            if((extension?.Parent??method.Parent) is not TypeDeclarationSyntax owner||
+                model.GetDeclaredSymbol(owner,cancellation) is not INamedTypeSymbol containingType||
+                containingType.ContainingType is not null||containingType.ContainingNamespace.ToDisplayString()!=procedureNamespace){continue;}
+            var attributes=method.AttributeLists.SelectMany(list=>list.Attributes)
+                .Where(attribute=>model.GetTypeInfo(attribute,cancellation).Type?.ToDisplayString()==typeof(ProcedureAttribute).FullName).ToHashSet();
+            if(attributes.Count==0){continue;}
+            var parameters=method.ParameterList.Parameters;
+            if(extension?.ParameterList?.Parameters is [var receiver]){
+                parameters=parameters.Insert(0,receiver);
+            }
+            var existing=parameters.Select(static parameter=>parameter.WithModifiers(
+                SyntaxFactory.TokenList(parameter.Modifiers.Where(static token=>!token.IsKind(SyntaxKind.ThisKeyword)))));
+            if(!bodies.TryGetValue(owner,out var group)){
+                var helper="__SeamlessRelationProcedures";
+                while(containingType.GetMembers(helper).Length!=0){helper+="_";}
+                bodies.Add(owner,group=(helper,[]));
+            }
+            var name=method.Identifier.Text;
+            var modifiers=SyntaxFactory.TokenList(SyntaxFactory.Token(SyntaxKind.InternalKeyword),SyntaxFactory.Token(SyntaxKind.StaticKeyword))
+                .AddRange(method.Modifiers.Where(static token=>token.IsKind(SyntaxKind.AsyncKeyword)||token.IsKind(SyntaxKind.UnsafeKeyword)));
+            var lists=method.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>!attributes.Contains(attribute)))))
+                .Where(static list=>list.Attributes.Count!=0);
+            var body=method.WithModifiers(modifiers)
+                .WithAttributeLists(SyntaxFactory.List(lists)).WithParameterList(method.ParameterList.WithParameters(SyntaxFactory.SeparatedList(existing)))
+                .NormalizeWhitespace().WithLeadingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed);
+            var arguments=string.Join(",",parameters.Select(static parameter=>string.Concat(parameter.Modifiers
+                .Where(static token=>token.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword or SyntaxKind.InKeyword).Select(static token=>token.Text+" "))+parameter.Identifier.Text));
+            var statement=(BlockSyntax)SyntaxFactory.ParseStatement("{"+(method.ReturnType is PredefinedTypeSyntax{Keyword.RawKind:(int)SyntaxKind.VoidKeyword}?"":"return ")+group.Helper+"."+name+"("+arguments+");}");
+            var forwarder=method.WithBody(statement).WithExpressionBody(null).WithSemicolonToken(default)
+                .WithModifiers(SyntaxFactory.TokenList(method.Modifiers.Where(static token=>!token.IsKind(SyntaxKind.AsyncKeyword))));
+            group.Methods.Add((method,forwarder,body));
+        }
+        return bodies.Count==0?null:root.ReplaceNodes(bodies.Keys,(original,rewritten)=>{
+            var (helperName,entries)=bodies[original];
+            var forwarders=entries.ToDictionary(static entry=>entry.Entry,static entry=>entry.Forwarder);
+            // FLinq reconstructs ordinary methods, but skips methods whose declaring type is static.
+            var helper=SyntaxFactory.ClassDeclaration(helperName).AddModifiers(SyntaxFactory.Token(SyntaxKind.InternalKeyword),SyntaxFactory.Token(SyntaxKind.SealedKeyword))
+                .AddMembers(entries.Select(static entry=>entry.Body).ToArray()).NormalizeWhitespace().WithLeadingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed);
+            return rewritten.ReplaceNodes(forwarders.Keys,(entry,_)=>forwarders[entry]).AddMembers(helper);
+        });
     }
     private async Task CompileProjectAsync(string root,string cache,string project,CancellationToken cancellationToken){
         var outputLog=Path.Combine(cache,"build.stdout.log");var errorLog=Path.Combine(cache,"build.stderr.log");

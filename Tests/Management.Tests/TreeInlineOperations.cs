@@ -64,8 +64,10 @@ public sealed class TreeInlineOperations{
             Assert.Null((await operations.作成("","View","Recent")).案内);
             var view=Designer.Objects(Draft(workspace)).Single(item=>item.Name=="Recent");
             var rename=await operations.名前変更(view,"Latest");
-            Assert.Null(rename.案内);
-            Assert.DoesNotContain(Designer.Objects(Draft(workspace)),item=>item.Name=="Recent");
+            Assert.True(rename.案内 is null,rename.案内);
+            var names=Designer.Objects(Draft(workspace));
+            Assert.Contains(names,item=>item.Name=="Latest"&&item.Kind=="View");
+            Assert.DoesNotContain(names,item=>item.Name=="Recent");
             Assert.Null((await operations.作成("","View","Recent")).案内);
         }
         {

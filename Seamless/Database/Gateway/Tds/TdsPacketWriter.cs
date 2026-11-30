@@ -101,7 +101,7 @@ public sealed partial class TdsPacketWriter{
 
     public ValueTask SendQueryResultsAsync(IReadOnlyList<QueryResult> results,CancellationToken cancellationToken=default,bool rpc=false,IReadOnlyList<TdsRpcParameter>? output=null,Func<CancellationToken,ValueTask>? observe=null,CancellationToken transportCancellation=default)
         =>this.SendQueryResultsAsync(results,cancellationToken,rpc,output,observe,transportCancellation,0);
-    internal async ValueTask SendQueryResultsAsync(IReadOnlyList<QueryResult> results,CancellationToken cancellationToken,bool rpc,IReadOnlyList<TdsRpcParameter>? output,Func<CancellationToken,ValueTask>? observe,CancellationToken transportCancellation,int returnStatus){
+    internal async ValueTask SendQueryResultsAsync(IReadOnlyList<QueryResult> results,CancellationToken cancellationToken,bool rpc,IReadOnlyList<TdsRpcParameter>? output,Func<CancellationToken,ValueTask>? observe,CancellationToken transportCancellation,int returnStatus,bool moreStatements=false){
         using var token=new MemoryStream();
         var combineDoneTokens=results.Any(static result=>result.StatementKind==SqlCommandKind.Select);
         for(var index=0;index<results.Count;index++){
@@ -127,7 +127,7 @@ public sealed partial class TdsPacketWriter{
                 }
             }else{count=result.RowsAffected;}
             ushort status=0;if(result.Information is null){status=TdsConstants.DoneCount;}if(index+1<results.Count){status|=TdsConstants.DoneMore;}
-            if(rpc){status|=TdsConstants.DoneMore;}
+            if(rpc||moreStatements){status|=TdsConstants.DoneMore;}
             ushort command=result.StatementKind switch{
                 SqlCommandKind.Select=>TdsConstants.SelectCommand,
                 SqlCommandKind.Insert=>TdsConstants.InsertCommand,
@@ -138,7 +138,7 @@ public sealed partial class TdsPacketWriter{
             var doneOffset=(int)token.Position;WriteDone(token,status,count,command);if(rpc){token.GetBuffer()[doneOffset]=TdsConstants.TokenDoneInProc;}
             // 混在プロシージャでは、中間の件数を次のメタデータまたはRPC終端と同じ断片へ送る。
             if(combineDoneTokens&&(rpc||index+1<results.Count)){continue;}
-            await this.WriteFragmentAsync(TdsConstants.PacketTypeTabularResult,token.ToArray(),!rpc&&index+1==results.Count,transportCancellation);token.SetLength(0);
+            await this.WriteFragmentAsync(TdsConstants.PacketTypeTabularResult,token.ToArray(),!rpc&&!moreStatements&&index+1==results.Count,transportCancellation);token.SetLength(0);
         }
         if(rpc){
             token.WriteByte(0x79);WriteInt32LE(token,returnStatus);
@@ -178,13 +178,27 @@ public sealed partial class TdsPacketWriter{
     public async ValueTask SendAttentionAckAsync(CancellationToken cancellationToken=default){
         using var token=new MemoryStream();WriteDone(token,0x20,0);await this.WritePacketAsync(TdsConstants.PacketTypeTabularResult,token.ToArray(),cancellationToken);
     }
-    public async ValueTask SendErrorAsync(string message,CancellationToken cancellationToken=default,int number=50000,int line=1){
-        using var stream=new MemoryStream();
+    public ValueTask SendErrorAsync(string message,CancellationToken cancellationToken=default,int number=50000,int line=1)=>
+        this.SendErrorAsync(message,cancellationToken,number,line,null);
 
+    internal async ValueTask SendErrorAsync(string message,CancellationToken cancellationToken,int number,int line,
+        (string Message,byte State)? triggerNotice,IReadOnlyList<string>? triggerInformation=null,
+        (string Message,byte State)? triggerError=null){
+        using var stream=new MemoryStream();
+        if(triggerNotice is{} notice){WriteInformation(stream,notice.Message,50000,notice.State,line);}
+        if(triggerInformation is not null){foreach(var information in triggerInformation){WriteInformation(stream,information);}}
+        if(triggerError is{} reported){WriteError(stream,reported.Message,50000,reported.State,line);}
+        WriteError(stream,message,number,1,line);
+
+        WriteDone(stream,TdsConstants.DoneFinal|TdsConstants.DoneError,0);
+        await this.WritePacketAsync(TdsConstants.PacketTypeTabularResult,stream.ToArray(),cancellationToken);
+    }
+
+    private static void WriteError(Stream stream,string message,int number,byte state,int line){
         stream.WriteByte(TdsConstants.TokenError);
-        var errPayload=new MemoryStream();
+        using var errPayload=new MemoryStream();
         WriteInt32LE(errPayload,number); // Error Number
-        errPayload.WriteByte(1);        // State
+        errPayload.WriteByte(state);    // State
         errPayload.WriteByte(16);       // Class (Severity)
         WriteStringWithLength(errPayload,message);   // US_VARCHAR: USHORT char count + UTF-16LE
         WriteStringWithLength8(errPayload,"SeamlessDB"); // B_VARCHAR: BYTE char count + UTF-16LE
@@ -195,8 +209,6 @@ public sealed partial class TdsPacketWriter{
         WriteUInt16LE(stream,(ushort)errBytes.Length);
         stream.Write(errBytes);
 
-        WriteDone(stream,TdsConstants.DoneFinal|TdsConstants.DoneError,0);
-        await this.WritePacketAsync(TdsConstants.PacketTypeTabularResult,stream.ToArray(),cancellationToken);
     }
 
     private ValueTask WritePacketAsync(byte packetType,byte[]payload,CancellationToken cancellationToken)=>this.WriteFragmentAsync(packetType,payload,true,cancellationToken);
@@ -251,9 +263,9 @@ public sealed partial class TdsPacketWriter{
         stream.Write(bytes);
     }
 
-    private static void WriteInformation(Stream stream,string message){
-        using var payload=new MemoryStream();WriteInt32LE(payload,0);payload.WriteByte(1);payload.WriteByte(0);
-        WriteStringWithLength(payload,message);WriteStringWithLength8(payload,"SeamlessDB");WriteStringWithLength8(payload,"");WriteInt32LE(payload,0);
+    private static void WriteInformation(Stream stream,string message,int number=0,byte state=1,int line=0){
+        using var payload=new MemoryStream();WriteInt32LE(payload,number);payload.WriteByte(state);payload.WriteByte(0);
+        WriteStringWithLength(payload,message);WriteStringWithLength8(payload,"SeamlessDB");WriteStringWithLength8(payload,"");WriteInt32LE(payload,line);
         stream.WriteByte(TdsConstants.TokenInfo);WriteUInt16LE(stream,checked((ushort)payload.Length));payload.Position=0;payload.CopyTo(stream);
     }
 

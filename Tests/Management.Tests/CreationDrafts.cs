@@ -11,7 +11,9 @@ namespace Management.Tests;
 public sealed class CreationDrafts{
     [Fact]public async Task ATableCreationReturnsToItsOriginalSchemaAndOnlyReflectionChangesTheDraft(){
         await using var workspace=Workspace();var first=Get<Dictionary<string,Document>>(workspace,"文書一覧")["db:first"];var second=Get<Dictionary<string,Document>>(workspace,"文書一覧")["db:second"];var original=first.定義;
-        Invoke(workspace,"表作成開始時",first,"dbo0");Set(workspace,"表名","PendingTable");var columns=Get<IList>(workspace,"入力列");columns[0]!.GetType().GetProperty("名前")!.SetValue(columns[0],"KeyId");columns[0]!.GetType().GetProperty("型")!.SetValue(columns[0],"long");
+        var operations=(ツリー対象操作)Invoke(workspace,"ツリー操作","db:first")!;
+        Assert.Null((await operations.表作成開始!("dbo0")).案内);Assert.Equal("Table",Get<string>(workspace,"表入力方式"));
+        Set(workspace,"表入力方式","Relation");Set(workspace,"表名","PendingTable");var columns=Get<IList>(workspace,"入力列");columns[0]!.GetType().GetProperty("名前")!.SetValue(columns[0],"KeyId");columns[0]!.GetType().GetProperty("型")!.SetValue(columns[0],"long");
         var location=Get<string>(workspace,"選択作業文書ID");var session=Get<object>(workspace,"新規作成入力");Assert.True(Property<bool>(workspace,"作成入力表示中か"));
         Invoke(workspace,"表データ表示時","dbo0.Items");Assert.False(Property<bool>(workspace,"作成入力表示中か"));
         Invoke(workspace,"文書を選ぶ","db:second");Assert.False(Property<bool>(workspace,"作成入力表示中か"));Assert.Same(session,Get<object>(workspace,"新規作成入力"));
@@ -19,8 +21,8 @@ public sealed class CreationDrafts{
         Assert.Same(original,first.定義);Assert.DoesNotContain(second.オブジェクト,item=>item.Name=="PendingTable");
         Invoke(workspace,"作業文書を選ぶ",location);Assert.True(Property<bool>(workspace,"作成入力表示中か"));Assert.Equal("PendingTable",Get<string>(workspace,"表名"));Assert.Equal("dbo0",Get<string>(workspace,"スキーマ名"));
         Invoke(workspace,"表作成開始時",first,"dbo0");Assert.Same(session,Get<object>(workspace,"新規作成入力"));Assert.Equal("PendingTable",Get<string>(workspace,"表名"));
-        Invoke(workspace,"表を下書きに追加時",first);Assert.Null(Get<object?>(workspace,"新規作成入力"));Assert.False(Get<bool>(workspace,"表入力中か"));
-        var table=Designer.Read(first.定義,"dbo0.PendingTable");Assert.Equal("KeyId",table.Columns[0].Name);Assert.Equal("long",table.Columns[0].Type);Assert.Contains(first.オブジェクト,item=>item.Id=="dbo0.Items");
+        await (Task)Invoke(workspace,"表を下書きに追加時Async",first)!;Assert.Null(Get<object?>(workspace,"新規作成入力"));Assert.False(Get<bool>(workspace,"表入力中か"));
+        var table=Designer.Read(first.定義,"dbo0.PendingTable");Assert.True(table.UsesRelation);Assert.Equal("KeyId",table.Columns[0].Name);Assert.Equal("long",table.Columns[0].Type);Assert.Contains(first.オブジェクト,item=>item.Id=="dbo0.Items");
         Assert.DoesNotContain(second.オブジェクト,item=>item.Name=="PendingTable");
     }
     [Theory][InlineData(DatabaseQueryKind.View)][InlineData(DatabaseQueryKind.ScalarFunction)]

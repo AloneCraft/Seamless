@@ -13,7 +13,7 @@
             <label>@表示文言.取得("数量の出所")<select aria-label="@表示文言.取得("数量の出所")" @bind="表示量" @bind:after="再配置"><option value="Observed">@表示文言.取得("実測値")</option><option value="Estimated">@表示文言.取得("推定値")</option><option value="Compare">@表示文言.取得("推定と実測を比較")</option></select></label>
             <label>@表示文言.取得("帯幅の尺度")<select aria-label="@表示文言.取得("帯幅の尺度")" @bind="尺度" @bind:after="再配置"><option value="Linear">@表示文言.取得("線形")</option><option value="Log1p">@表示文言.取得("対数 log(1+x)")</option></select></label>
             <label>@表示文言.取得("ノードを検索")<input value="@検索" @oninput="検索入力時Async" aria-label="@表示文言.取得("ノードを検索")"/></label>
-            <button type="button" class="控えめボタン" @onclick="()=>全体か=!全体か">@倍率名</button>
+            <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>全体か=!全体か">@倍率名</button>
         </div>
         @if(尺度=="Log1p"){<p role="status">@表示文言.取得("対数尺度を適用しています。数値の比と帯幅の比は一致しません。")</p>}
         @if(配置.Any(item=>item.値.幅補正か)){<p role="status">@表示文言.取得("正の小さい量には最小表示幅を適用しています。正確な値はラベルで確認できます。")</p>}
@@ -30,7 +30,7 @@
                                 <path class="サンキー帯" data-未知="@未知か.ToString().ToLowerInvariant()" data-ゼロ="@ゼロか.ToString().ToLowerInvariant()" d="@帯経路(接続,未知か,ゼロか)"><title>@接続.元.Id · @接続.元.Relation · @数量名(接続.始量) → @数量名(接続.終量)</title></path>
                             }
                             @foreach(var 項目 in 図.値.ノード){
-                                <foreignObject x="@数(項目.X)" y="@数(項目.Y)" width="@サンキー配置.ノード幅" height="@数(項目.高さ)"><button xmlns="http://www.w3.org/1999/xhtml" type="button" class="サンキーノード" data-ノード-id="@項目.元.Id" title="@入出力名(項目.元.Id,図.出所)" data-選択中="@((選択ノード?.PlanKey==データ.Identity.PlanKey&&選択ノード?.NodeId==項目.元.Id).ToString().ToLowerInvariant())" data-検索一致="@一致か(項目.元).ToString().ToLowerInvariant()" @onclick="()=>選択変更時.InvokeAsync(new PlanNodeRef(データ.Identity.PlanKey,項目.元.Id))"><strong>@項目.元.Label</strong><small>@項目.元.Id</small><span>@入出力名(項目.元.Id,図.出所)</span></button></foreignObject>
+                                <foreignObject x="@数(項目.X)" y="@数(項目.Y)" width="@サンキー配置.ノード幅" height="@数(項目.高さ)"><button xmlns="http://www.w3.org/1999/xhtml" type="button" class="サンキーノード" data-ノード-id="@項目.元.Id" title="@入出力名(項目.元.Id,図.出所)" data-選択中="@((選択ノード?.PlanKey==データ.Identity.PlanKey&&選択ノード?.NodeId==項目.元.Id).ToString().ToLowerInvariant())" data-検索一致="@一致か(項目.元).ToString().ToLowerInvariant()" data-ui-sound="select" @onclick="()=>選択変更時.InvokeAsync(new PlanNodeRef(データ.Identity.PlanKey,項目.元.Id))"><strong>@項目.元.Label</strong><small>@項目.元.Id</small><span>@入出力名(項目.元.Id,図.出所)</span></button></foreignObject>
                             }
                         </svg>
                     </figure>

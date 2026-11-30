@@ -185,7 +185,7 @@ public sealed partial class NativeTls{
         }
         await using var observer=host.Client();Assert.Equal(0,await observer.ExecuteScalarAsync<int,int>("tls","exists","fixture",Fingerprint,7,timeout.Token));
         Assert.Equal(1,await observer.ExecuteScalarAsync<int,int>("tls","insert","fixture",Fingerprint,7,timeout.Token));
-        await Assert.ThrowsAnyAsync<Exception>(()=>transaction.CommitAsync(timeout.Token));Assert.True(transaction.IsCompleted);
+        await DatabaseAssertions.ThrowsAnyAsync<Exception>(()=>transaction.CommitAsync(timeout.Token));Assert.True(transaction.IsCompleted);
     });
 
     [Fact]public Task AuthenticatedInputIsValidatedBeforeTheModuleDeserializer()=>ManagementTransport.WithServerCertificate(async certificate=>{

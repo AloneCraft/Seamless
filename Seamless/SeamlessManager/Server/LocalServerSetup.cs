@@ -31,7 +31,7 @@ public static class LocalServerSetup{
         if(localUser is not null){ManagementStore.ValidateAccountName(localUser);}
         root=Path.GetFullPath(root);certificate=Path.GetFullPath(certificate);configuration=Path.GetFullPath(configuration);
         if(File.Exists(configuration)){throw new IOException("起動設定が既にあります。上書きは行いません。");}
-        if(!File.Exists(Path.Combine(root,"management.format"))){throw new IOException("初期化済みの管理領域を指定してください。");}
+        ManagementStore.RequireStorage(root);
         if(!File.Exists(certificate)){throw new IOException("サーバー証明書がありません。");}
         Directory.CreateDirectory(Path.GetDirectoryName(configuration)!);
         using var file=new FileStream(configuration,FileMode.CreateNew,FileAccess.Write,FileShare.None);JsonSerializer.Serialize(file,new ManagementLaunchConfiguration(root,certificate,LocalUser:localUser),ManagementJson.Options);file.Flush(true);

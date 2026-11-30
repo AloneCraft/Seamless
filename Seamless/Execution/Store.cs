@@ -18,9 +18,11 @@ public sealed class Store:IDisposable{
     private static readonly ActivitySource CheckpointActivities=new("Seamless.Checkpoint.Store");
     internal const string FormatName="seamless-store-v1";
     private const string ManifestFileName="store.json";
+    internal const string PreparedPlacementFileName=ManifestFileName+".placement.tmp";
     private const string LockFileName="store.lock";
     private const string DataDirectoryName="data";
     private readonly object gate=new();
+    private readonly SemaphoreSlim placementPreparation=new(1);
     private readonly List<IStoreComponent> components=[];
     // まだ開いていない(登録していない)子資源の名前。保存のとき、前の保存の状態をそのまま引き継ぐ(使う表だけを開くため、2026-11-16)。
     private readonly HashSet<string> unopened=new(StringComparer.Ordinal);
@@ -67,6 +69,19 @@ public sealed class Store:IDisposable{
             Directory.Delete(directory,true);
             throw;
         }
+    }
+
+    /// <summary>FLinq が展開した共通 Where の作業ストアを、実行ホストの計測済み配置で開く。</summary>
+    public static Store CreateTemporaryForSharedWhere<T>(IEnumerable<T> source,string queryShape){
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(queryShape);
+        var limits=new StoreLimits();
+        var storage=source as IQueryStorageSource;
+        var directory=typeof(T)==typeof(int)
+            ?QuerySpillPlacement.SelectForOperation(storage,storage?.StorageBudget,QuerySpillPlacement.SharedWhere,queryShape,
+                Path.Combine(Path.GetTempPath(),"Seamless","Store"),limits.MemoryBytes,limits.DiskBytes)
+            :null;
+        return CreateTemporary(limits:limits,temporaryDirectory:directory,parentBudget:storage?.StorageBudget);
     }
     /// <summary>永続ストアを開く。フォルダが無ければ作る。開いている間は排他ロックを持ち、同じフォルダを二重に開くと <see cref="IOException"/>。</summary>
     public static Store Open(string directory,StoreLimits? limits=null,StoreOptions? options=null,ResourceBudget? parentBudget=null){
@@ -167,8 +182,15 @@ public sealed class Store:IDisposable{
             if(this.directoryPath is null){
                 throw new InvalidOperationException("A memory store has no directory.");
             }
-            if(this.Options.ComponentDirectories?.TryGetValue(name,out var external)==true){
-                if(!Directory.Exists(external)){throw new DirectoryNotFoundException($"The storage directory for table '{name}' is missing: {external}");}
+            string? external=null;
+            var relocated=this.current?.ComponentDirectories?.TryGetValue(name,out external)==true;
+            if(relocated){
+                if(external is null||!Path.IsPathFullyQualified(external)||this.Options.ComponentDirectories?.ContainsKey(name)!=true){
+                    throw new InvalidDataException($"The saved placement for '{name}' is invalid.");
+                }
+            }
+            if(relocated||this.Options.ComponentDirectories?.TryGetValue(name,out external)==true){
+                if(external is null||!Directory.Exists(external)){throw new DirectoryNotFoundException($"The storage directory for table '{name}' is missing: {external}");}
                 return external;
             }
             var path=Path.Combine(this.directoryPath,DataDirectoryName,name);
@@ -228,16 +250,92 @@ public sealed class Store:IDisposable{
     /// 現在の保存番号にある、その名前の子資源の状態を返す。
     /// エンジンが登録前に構成(索引の大きさなど)を決めるために使う。登録時の <see cref="IStoreComponent.Load"/> には同じ状態が渡される。
     /// </summary>
-    public bool TryGetSavedState(string name,[System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out string? state){
+    public bool TryGetSavedState(string name,[System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out string? state)=>
+        this.TryGetSavedState(name,out state,out _);
+
+    internal bool TryGetSavedState(string name,[System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out string? state,out Guid checkpoint){
         ValidateName(name);
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.current is not null&&this.current.Components.TryGetValue(name,out var saved)){
                 state=saved;
+                checkpoint=this.current.Token;
                 return true;
             }
             state=null;
+            checkpoint=default;
             return false;
+        }
+    }
+    // 配置と保存状態が別々に公開されると、再起動時に別のストアの保存番号を開いてしまう。
+    internal PreparedPlacement? PrepareComponentPlacement(Guid expectedCheckpoint,string name,string directory,string componentState,
+        string metadataName,string metadataState){
+        ValidateName(name);
+        ValidateName(metadataName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(componentState);
+        ArgumentException.ThrowIfNullOrWhiteSpace(metadataState);
+        if(name==metadataName||!Path.IsPathFullyQualified(directory)||!Directory.Exists(directory)){
+            throw new ArgumentException("A dedicated component directory must exist.",nameof(directory));
+        }
+        if(!this.placementPreparation.Wait(0)){return null;}
+        var prepared=false;
+        try{
+            Checkpoint baseline,checkpoint;
+            lock(this.gate){
+                ObjectDisposedException.ThrowIf(this.disposed,this);
+                if(this.Kind!=StoreKind.Persistent||this.current is not{} current||this.manifestReadLease is not null||
+                    this.Options.ComponentDirectories?.ContainsKey(name)!=true||!current.Components.ContainsKey(metadataName)){
+                    throw new InvalidOperationException("Publishing a placement requires an existing dedicated component and durable metadata.");
+                }
+                if(current.Token!=expectedCheckpoint){return null;}
+                baseline=current;
+                var paths=baseline.ComponentDirectories is{} saved?new Dictionary<string,string>(saved,StringComparer.Ordinal):new(StringComparer.Ordinal);
+                paths[name]=Path.GetFullPath(directory);
+                var states=new Dictionary<string,string>(baseline.Components,StringComparer.Ordinal){
+                    [name]=componentState,[metadataName]=metadataState
+                };
+                checkpoint=new(Guid.NewGuid(),DateTimeOffset.UtcNow,states){ComponentDirectories=paths};
+            }
+            // 通常の保存と別の一時名を使い、プロセス停止後も次の移動で同じ一ファイルを再利用する。
+            var temporary=Path.Combine(this.directoryPath!,PreparedPlacementFileName);
+            using(CheckpointActivities.StartActivity("Prepare placement manifest")){
+                WriteManifestContents(temporary,[checkpoint],durable:true);
+            }
+            var placement=new PreparedPlacement(this,name,baseline,checkpoint,temporary);
+            prepared=true;
+            return placement;
+        }finally{if(!prepared){this.placementPreparation.Release();}}
+    }
+
+    internal sealed class PreparedPlacement(Store owner,string name,Checkpoint baseline,Checkpoint checkpoint,string temporary):IDisposable{
+        private int disposed;
+
+        internal bool TryPublish(IStoreComponent? liveComponent,out IStoreComponent? previous,Func<bool>? canPublish=null){
+            ObjectDisposedException.ThrowIf(this.disposed!=0,this);
+            previous=null;
+            if(!Monitor.TryEnter(owner.gate)){return false;}
+            try{
+                ObjectDisposedException.ThrowIf(owner.disposed,owner);
+                if(!ReferenceEquals(owner.current,baseline)){return false;}
+                var index=liveComponent is null?-1:owner.components.FindIndex(item=>item.Name==name);
+                if(liveComponent is not null&&(liveComponent.Name!=name||index<0)){
+                    throw new InvalidOperationException("The running component must be registered before switching its placement.");
+                }
+                if(canPublish is not null&&!canPublish()){return false;}
+                ReplaceManifest(temporary,Path.Combine(owner.directoryPath!,ManifestFileName));
+                owner.checkpoints.Clear();
+                owner.checkpoints.Add(checkpoint);
+                owner.current=checkpoint;
+                if(index>=0){
+                    previous=owner.components[index];
+                    owner.components[index]=liveComponent!;
+                }
+                return true;
+            }finally{Monitor.Exit(owner.gate);}
+        }
+
+        public void Dispose(){
+            if(Interlocked.Exchange(ref this.disposed,1)==0){owner.placementPreparation.Release();}
         }
     }
     /// <summary>登録済みの全子資源の状態を保存し、保存番号を返す。メモリストアでは <see cref="NotSupportedException"/>。</summary>
@@ -276,7 +374,7 @@ public sealed class Store:IDisposable{
                     component.Flush();
                 }
             }
-            var checkpoint=new Checkpoint(Guid.NewGuid(),DateTimeOffset.UtcNow,states);
+            var checkpoint=new Checkpoint(Guid.NewGuid(),DateTimeOffset.UtcNow,states){ComponentDirectories=this.current?.ComponentDirectories};
             // 詰め直しなどで前の保存のデータが要らなくなった(消える)子資源があれば、前の保存は記録に残さない。
             // 残すと、記録は戻れるように見えるのに、実際にはデータが無い。
             var dropOlder=false;
@@ -419,18 +517,40 @@ public sealed class Store:IDisposable{
     }
     private static List<Checkpoint> ReadManifest(string directory){
         var path=Path.Combine(directory,ManifestFileName);
-        if(!File.Exists(path)){
+        try{
+            using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            using var reader=new StreamReader(stream);
+            var manifest=JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd());
+            if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){
+                throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");
+            }
+            return manifest.Checkpoints;
+        }catch(FileNotFoundException){
+            return [];
+        }catch(DirectoryNotFoundException){
             return [];
         }
-        var manifest=JsonSerializer.Deserialize<Manifest>(File.ReadAllText(path));
-        if(manifest is null||manifest.Format!=FormatName){
-            throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");
+    }
+    internal static IReadOnlyDictionary<string,string> ReadPublishedComponentDirectories(string directory)=>
+        ReadManifest(directory).LastOrDefault()?.ComponentDirectories??new Dictionary<string,string>(StringComparer.Ordinal);
+
+    internal static void UseBundledComponentDirectories(string directory,IReadOnlyDictionary<string,string> expected){
+        if(expected.Count==0){return;}
+        var checkpoints=ReadManifest(directory);
+        if(checkpoints.Count==0||checkpoints.Any(checkpoint=>checkpoint.ComponentDirectories is not{} paths||
+            paths.Count!=expected.Count||expected.Any(pair=>!paths.TryGetValue(pair.Key,out var path)||path!=pair.Value))){
+            throw new InvalidDataException("The copied store manifest does not match the bundled directories.");
         }
-        return manifest.Checkpoints;
+        WriteManifest(directory,checkpoints.Select(checkpoint=>checkpoint with{ComponentDirectories=null}).ToList(),durable:true);
     }
     private static void WriteManifest(string directory,List<Checkpoint> checkpoints,bool durable){
         var path=Path.Combine(directory,ManifestFileName);
         var temporary=path+".tmp";
+        WriteManifestContents(temporary,checkpoints,durable);
+        ReplaceManifest(temporary,path);
+    }
+
+    private static void WriteManifestContents(string temporary,List<Checkpoint> checkpoints,bool durable){
         var bytes=new UTF8Encoding(false).GetBytes(JsonSerializer.Serialize(new Manifest(FormatName,checkpoints)));
         using(var stream=new FileStream(temporary,FileMode.Create,FileAccess.Write,FileShare.None)){
             stream.Write(bytes);
@@ -440,10 +560,16 @@ public sealed class Store:IDisposable{
                 stream.Flush(true);
             }
         }
+    }
+
+    private static void ReplaceManifest(string temporary,string path){
         using(CheckpointActivities.StartActivity("Replace store manifest")){
             File.Move(temporary,path,overwrite:true);
         }
     }
-    private sealed record Checkpoint(Guid Token,DateTimeOffset CreatedAt,Dictionary<string,string> Components);
+    internal sealed record Checkpoint(Guid Token,DateTimeOffset CreatedAt,Dictionary<string,string> Components){
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string,string>? ComponentDirectories{get;init;}
+    }
     private sealed record Manifest(string Format,List<Checkpoint> Checkpoints);
 }

@@ -60,7 +60,7 @@ public sealed class GeneratedControlFlowPresentation{
     }
 
     [Theory][InlineData("Available")][InlineData("VersionMismatch")][InlineData("Permission")]
-    public async Task ThreeLevelsFetchGeneratedCodeOnlyOnExplicitSelectionAndKeepItsVersion(string response){
+    public async Task GeneratedCodeForComparisonAndStructureMustMatchThePlanVersion(string response){
         var plan=new PlanDocument(2,"Query.Run()","test",new('A',64),new('B',64),[
             new("operator","SourceOperator","Where",[],null,null,0,0,[]){Layer="Original"},new("selected","Fragment","Loop",[],null,null,0,0,[]){Layer="Selected"},
             new("expression","Expression","Multiply",[],null,null,0,0,[]){Layer="OriginalExpression"}
@@ -80,16 +80,25 @@ public sealed class GeneratedControlFlowPresentation{
         using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             TestPlan? view=null;var root=await renderer.RenderComponentAsync<TestPlan>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<TestPlan>)(value=>view=value)},{"DB名","DB"},{"定義ID","db"},{"対象",new QueryPlanRequest("db","Items",1)}}));
-            Assert.Single(requests);Assert.False(requests[0].IncludeGeneratedCode);Assert.DoesNotContain("return seed;",root.ToHtmlString());
-            await view!.Level("Logical");Assert.Single(requests);
+            Assert.Equal(2,requests.Count);
+            Assert.False(requests[0].IncludeGeneratedCode);
+            Assert.Equal(requests[0] with{IncludeGeneratedCode=true},requests[1]);
+            var initial=WebUtility.HtmlDecode(root.ToHtmlString());
+            Assert.Contains("data-plan-code-side=\"selected\"",initial);
+            if(response=="Available"){Assert.Contains("Interceptor.Run()",initial);}
+            else{Assert.DoesNotContain("Interceptor.Run()",initial);}
+            await view!.Level("Logical");Assert.Equal(2,requests.Count);
             var logical=WebUtility.HtmlDecode(root.ToHtmlString());Assert.Contains("Multiply",logical);Assert.Contains("Loop",logical);
-            await view.Level("Generated");Assert.Equal(2,requests.Count);Assert.True(requests[1].IncludeGeneratedCode);
+            await view.Level("Generated");
+            var requestCount=response=="Available"?2:3;
+            Assert.Equal(requestCount,requests.Count);
+            Assert.Equal(requests[1],requests[^1]);
             var html=WebUtility.HtmlDecode(root.ToHtmlString());
             if(response=="Available"){Assert.Contains("return seed;",html);Assert.Contains("展開コードのSVG・HTML出力は未対応",html);}
             else{Assert.DoesNotContain("return seed;",html);Assert.DoesNotContain("生成C#の制御フロー\"",html);}
             if(response=="VersionMismatch"){Assert.Contains("生成構造の版が現在の計画と異なります",html);}
             if(response=="Permission"){Assert.Contains("generated denied",html);}
-            await view.Level("Relational");Assert.Equal(2,requests.Count);
+            await view.Level("Relational");Assert.Equal(requestCount,requests.Count);
         });
     }
 

@@ -29,14 +29,13 @@ internal sealed partial class StoredAuthorization:IDisposable{
         }
     }
     internal static StoredAuthorization Initialize(ManagementStore store,AuthorizationPolicySnapshot policy,AuthenticatedIdentity identity,OidcProviderSettings? provider=null){
-        ArgumentNullException.ThrowIfNull(store);ArgumentNullException.ThrowIfNull(policy);ArgumentNullException.ThrowIfNull(identity);RequireAudit(store);
+        ArgumentNullException.ThrowIfNull(store);ArgumentNullException.ThrowIfNull(policy);ArgumentNullException.ThrowIfNull(identity);
         if(policy.ServerId!=store.InstanceId||policy.Version!=1){throw new ManagementException("Validation","初期認可ポリシーは対象インスタンスの版1で指定してください。");}
         using var manager=new AuthorizationManager(policy);using var operation=manager.CreateSession(identity).BeginOperation();operation.Demand(policy.ServerId,SecurityPermission.ManageServer);
         if(provider is not null){provider.Validate();if(provider.Id!=identity.Subject.AuthorityId){throw new ArgumentException("初期登録の認証元が管理者の認証元と一致しません。");}}
         var record=Revision(store,policy,operation.Audit,null);_=Save(store,record,null,null,operation.ThrowIfCancellationRequested,provider);return Open(store);
     }
-    internal static StoredAuthorization Open(ManagementStore store,TimeProvider? time=null,AuthorizationLimits? limits=null){ArgumentNullException.ThrowIfNull(store);RequireAudit(store);return new(store,time,limits);}
-    private static void RequireAudit(ManagementStore store){if(!store.HasAudit){throw new ManagementException("MigrationRequired","認可変更の保存には監査テーブルが必要です。CLIで明示的に更新してください。");}}
+    internal static StoredAuthorization Open(ManagementStore store,TimeProvider? time=null,AuthorizationLimits? limits=null){ArgumentNullException.ThrowIfNull(store);return new(store,time,limits);}
     private static string VersionKey(long version)=>version.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private static string Hash(AuthorizationPolicyDocument document)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(document,ManagementJson.Options)));
     private static StoredAuthorizationRevision Revision(ManagementStore store,AuthorizationPolicySnapshot policy,AuthorizationAudit audit,Guid? database){var document=AuthorizationPolicyDocument.Capture(policy);return new(store.InstanceId,document,Hash(document),audit,DateTimeOffset.UtcNow,database);}

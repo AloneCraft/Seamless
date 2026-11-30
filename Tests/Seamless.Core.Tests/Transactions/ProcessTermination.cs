@@ -3,6 +3,9 @@ using Seamless.Transactions;
 namespace Seamless.Transactions.Tests;
 internal static class ProcessEntryPoint{
     public static int Main(string[] arguments){
+        if(arguments is ["--compare-numa-scan",var pairs]&&int.TryParse(pairs,out var measurements)){
+            return VersionedTableTests.RunNumaComparisonProbeAsync(measurements).GetAwaiter().GetResult();
+        }
         if(arguments.Length==3&&arguments[0]=="metadata-ack-stop"){return MetadataRetentionTests.RunStopProbe(arguments[1],arguments[2]);}
         if(arguments.Length==3&&arguments[0] is "prepared-stop-preparation" or "prepared-stop-commit"){
             var phase=arguments[0]=="prepared-stop-preparation"?PreparedTransactionPhase.PreparationDurable:PreparedTransactionPhase.CommitDurable;

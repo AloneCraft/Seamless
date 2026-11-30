@@ -18,8 +18,7 @@ public sealed class DatabaseRenameTransport{
         var request=new RenameDatabaseRequest("db:db","Before","After",Guid.NewGuid());
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
         using(var service=new Service(store,null,startAuditWorker:false)){
-            var version=new DefinitionVersion(Designer.Empty("db","Before"),1,"admin",DateTimeOffset.UtcNow,"immutable-artifact","generations/immutable");
-            store.Write(()=>{store.Put("active","db",version);store.Put("version","db:1",version);});
+            NativeWorkflow.Publish(service,user,Designer.Empty("db","Before"));
             await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
             server.Start();
             using var entered=new ManualResetEventSlim();

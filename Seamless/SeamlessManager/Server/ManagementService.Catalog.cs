@@ -4,9 +4,15 @@ public sealed partial class ManagementService{
     public const string SystemDatabaseId="system";
     public CatalogPage<CatalogDatabase> Databases(UserAccount user,long cursor=0,string versionToken=""){
         lock(this.store.Gate){var token=this.CatalogToken(versionToken);if(cursor<0){throw new ManagementException("InvalidRequest","ページ指定が不正です。");}
+            var hostHashes=new Dictionary<string,string>(StringComparer.Ordinal);
             var page=this.store.SelectPage<DefinitionVersion,CatalogDatabase>("active",cursor,100,
                 item=>item.Definition.Kind==DefinitionKind.Database&&!this.store.IsDisplacedPlacement(item)&&Can(user,item.Database,ManagementPermission.View)&&ManagementPlacement.HasDatabaseEntry(this.store.Root,item),
-                item=>new("db:"+item.Definition.Id,item.Database,item.Definition.Id,item.Version,item.ArtifactHash,false){PlacementError=this.runtime.PlacementError(item),DeletionPending=this.store.HasDeletionMarker(item.Database)});
+                item=>{
+                    var availability=this.runtime.DescribeAvailability(item,hostHashes);
+                    return new("db:"+item.Definition.Id,item.Database,item.Definition.Id,item.Version,item.ArtifactHash,false){
+                        PlacementError=availability.Placement,HostCompatibilityError=availability.Host,DeletionPending=this.store.HasDeletionMarker(item.Database)
+                    };
+                });
             var items=page.Items;
             if(!page.HasMore&&Can(user,"*",ManagementPermission.Manage)){
                 items=[..items,..this.store.UnregisteredPlacements.Select(item=>new CatalogDatabase(

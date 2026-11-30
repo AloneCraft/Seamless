@@ -11,6 +11,15 @@ public sealed record ManagementHostOptions(string Root,ManagementExecutionMode M
     public ManagementServerSettings? Defaults{get;init;}
     public int EmbeddedQueueCapacity{get;init;}=64;
     public int ConcurrentCapacity{get;init;}=32;
+    /// <summary>運用・開発など、Manager の画面に出す環境名。管理領域には保存しない。</summary>
+    public string? EnvironmentName{get;init;}
+    /// <summary>エディターの本文の受け渡し方。省略時は旧処理。</summary>
+    /// <summary>ローカル Manager を HTTPS で配信する証明書。呼び出し元が所有し、ホストの停止後に破棄する。</summary>
+    internal X509Certificate2? ManagerCertificate{get;init;}
+    /// <summary>ローカル Manager の待受けポート。指定時は保存済みの設定より優先する。</summary>
+    internal int? ManagerPort{get;init;}
+    /// <summary>試験用の中継のポート。画面の起点をこのポートにする。</summary>
+    internal int? ManagerPublicPort{get;init;}
 }
 
 /// <summary>DBを所有するアプリに、共通Manager・設定・管理受付の寿命を組み込む。</summary>
@@ -52,8 +61,9 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
                 if(host.RunningSettings.ExternalManagerOrigin is not null){throw new ManagementException("ExecutionMode","外部Managerの受付にはサーバー型を指定してください。");}
                 // 組み込み型でも、DB の下書きと生成コードの表示は SDK のビルドを使う(11/12・11/15 の決定)。
                 DraftSdkBuilder? sourceBuilds=null;
-                await host.Embedded.InvokeAsync((service,_)=>{service.UseSdkBuilds=true;sourceBuilds=service.SdkBuilder;return true;},cancellation).ConfigureAwait(false);
-                host.Manager=await ManagerWebHost.StartAsync(host.Embedded,()=>sourceBuilds,host.RunningSettings.ManagerPort,sessionCapacity:1,cancellationToken:cancellation,solutionStartup:options.SolutionStartup).ConfigureAwait(false);
+                await host.Embedded.InvokeAsync((service,_)=>{service.UseSdkBuilds=true;service.PreviewStopping=host.stopping.Token;service.EnvironmentName=options.EnvironmentName;sourceBuilds=service.SdkBuilder;return true;},cancellation).ConfigureAwait(false);
+                host.Manager=await ManagerWebHost.StartAsync(host.Embedded,()=>sourceBuilds,options.ManagerPort??host.RunningSettings.ManagerPort,sessionCapacity:1,cancellationToken:cancellation,solutionStartup:options.SolutionStartup,
+                    certificate:options.ManagerCertificate,publicPort:options.ManagerPublicPort,storageRoot:Path.GetFullPath(options.Root)).ConfigureAwait(false);
                 await host.Embedded.InvokeAsync((service,_)=>{
                     service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0,host.Manager.Origin.AbsoluteUri){Mode=ManagementExecutionMode.Embedded});return true;
                 },cancellation).ConfigureAwait(false);
@@ -62,34 +72,36 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
                 if(create){host.store=ManagementStore.Initialize(options.Root,"local-owner",Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));}
                 else{host.store=new(options.Root);}
                 host.ownsStore=true;
-                var defaults=(options.Defaults??new(){ReadAuditEnabled=host.store.Format>=5}).Validate();
+                var defaults=(options.Defaults??new(){ReadAuditEnabled=true}).Validate();
                 var running=(ManagementService.SavedServerSettings(host.store)?.Settings??defaults).Validate();
-                await host.StartServerAsync(host.store,defaults,running,[],options.Certificate!,options.CertificatePassword,null,options.ConcurrentCapacity,cancellation).ConfigureAwait(false);
+                await host.StartServerAsync(host.store,defaults,running,[],options.Certificate!,options.CertificatePassword,null,options.ConcurrentCapacity,options.EnvironmentName,cancellation,options).ConfigureAwait(false);
             }
             return host;
         }catch(Exception startup){
             try{await host.DisposeAsync().ConfigureAwait(false);}catch(Exception cleanup){throw new AggregateException("管理ホストの起動と後処理に失敗しました。",startup,cleanup);}throw;
         }
     }
-    internal static async Task<ManagementApplicationHost> StartServerAsync(ManagementStore store,ManagementServerSettings defaults,ManagementServerSettings running,string[] overrides,string certificatePath,string? password,string? configuration,CancellationToken cancellation=default){
+    internal static async Task<ManagementApplicationHost> StartServerAsync(ManagementStore store,ManagementServerSettings defaults,ManagementServerSettings running,string[] overrides,string certificatePath,string? password,string? configuration,string? environmentName=null,CancellationToken cancellation=default){
         var host=new ManagementApplicationHost{Mode=ManagementExecutionMode.Server,store=store};
-        try{await host.StartServerAsync(store,defaults,running,overrides,certificatePath,password,configuration,32,cancellation).ConfigureAwait(false);return host;}
+        var options=new ManagementHostOptions(store.Root,ManagementExecutionMode.Server);
+        try{await host.StartServerAsync(store,defaults,running,overrides,certificatePath,password,configuration,32,environmentName,cancellation,options).ConfigureAwait(false);return host;}
         catch(Exception startup){
             try{await host.DisposeAsync().ConfigureAwait(false);}catch(Exception cleanup){throw new AggregateException("管理ホストの起動と後処理に失敗しました。",startup,cleanup);}throw;
         }
     }
-    private async Task StartServerAsync(ManagementStore store,ManagementServerSettings defaults,ManagementServerSettings running,string[] overrides,string certificatePath,string? password,string? configuration,int capacity,CancellationToken cancellation){
-        this.RunningSettings=running.Validate();this.service=new(store,ManagementService.AuditOptions(store,running)){UseSdkBuilds=true};
+    private async Task StartServerAsync(ManagementStore store,ManagementServerSettings defaults,ManagementServerSettings running,string[] overrides,string certificatePath,string? password,string? configuration,int capacity,string? environmentName,CancellationToken cancellation,ManagementHostOptions? options=null){
+        this.RunningSettings=running.Validate();this.service=new(store,ManagementService.AuditOptions(store,running)){UseSdkBuilds=true,PreviewStopping=this.stopping.Token,EnvironmentName=environmentName};
         this.certificate=X509CertificateLoader.LoadPkcs12FromFile(certificatePath,password);
         this.concurrent=new(this.service,capacity);this.Operations=this.concurrent;
-        this.Manager=await ManagerWebHost.StartAsync(this.concurrent,()=>this.service.SdkBuilder,running.ManagerPort,cancellationToken:cancellation).ConfigureAwait(false);
+        this.Manager=await ManagerWebHost.StartAsync(this.concurrent,()=>this.service.SdkBuilder,options?.ManagerPort??running.ManagerPort,cancellationToken:cancellation,
+            certificate:options?.ManagerCertificate,publicPort:options?.ManagerPublicPort,storageRoot:store.Root).ConfigureAwait(false);
         if(running.ExternalManagerOrigin is{} origin){
             var external=new Uri(origin);this.ExternalManager=await ManagerWebHost.StartExternalAsync(this.service,this.concurrent,this.certificate,IPAddress.Parse(running.ExternalManagerAddress),external.Port,external,cancellationToken:cancellation).ConfigureAwait(false);
         }
         this.server=ManagementServer.ForLocalOwner(this.service,this.certificate,new(IPAddress.Parse(running.Address),running.Port),this.Manager.Sessions,running.MaximumBufferedRequestBytes,running.MaximumPendingWriteBytes,running.ResponseWriteTimeout);
         this.server.ShareExecutionSlots(this.concurrent);
         cancellation.ThrowIfCancellationRequested();this.server.Start();
-        this.service.AttachServerSettings(new(defaults,running,overrides,Path.GetFullPath(certificatePath),configuration,this.server.Port,this.Manager.Origin.AbsoluteUri));
+        this.service.AttachServerSettings(new(defaults,running,overrides,Path.GetFullPath(certificatePath),configuration,this.server.Port,this.Manager.Origin.AbsoluteUri){PublicationCertificate=this.certificate});
         var address=IPAddress.Parse(running.Address);
         if(IPAddress.IsLoopback(address)){this.local=LocalServerConnection.Publish(store.Root,store.InstanceId,this.server.Port,this.certificate,this.server.PipeName,address,this.server.UnixPipePath);}
         this.localManager=LocalManagerConnection.Publish(store.Root,store.InstanceId,this.server.PipeName!,this.server.UnixPipePath);

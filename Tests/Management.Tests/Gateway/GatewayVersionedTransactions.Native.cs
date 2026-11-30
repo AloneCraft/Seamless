@@ -49,7 +49,8 @@ public sealed partial class GatewayVersionedTransactions{
     [Fact,Trait("Category","Integration")]
     public async Task CheckpointDrainsAnExecutingNativeOperationAndWaitsNewTransactions(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
-        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(data,"mvcc-native-drain-"+Guid.NewGuid().ToString("N")),GeneratedAssemblyBuilderTests.Compiler(data,cache),Options(),[Definition("b")]);
+        var options=Options();
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(data,"mvcc-native-drain-"+Guid.NewGuid().ToString("N")),GeneratedAssemblyBuilderTests.Compiler(data,cache),options,[Definition("b")]);
         var engine=new SqlExecutionEngine(host.Databases);using var seed=new SessionContext(44,"b");Execute(engine,seed,"INSERT dbo.Items VALUES(1,200)");var type=((InProcessDatabaseAdapter)host.Databases.Resolve("b").Adapter).Database.GetType().FullName!;
         var source=new NativeQuerySourceProject("snapshot-module","Query",[new("Query.cs","using MemoryPack;using Seamless.Database.Client;using System.Threading;public sealed class Query:INativeQueryModule{public IEnumerable<byte[]> Execute(string id,ReadOnlyMemory<byte> args,INativeQueryContext context){var db=(global::"+type+")context.Database;var sum=0;foreach(var row in global::Seamless.Database.StoredTableExtensions.GetGatewayTransactionRows(db.dbo.Items)){sum+=row.N;}((ManualResetEventSlim)context.GetDatabase(\"entered\")).Set();((ManualResetEventSlim)context.GetDatabase(\"release\")).Wait(context.CancellationToken);yield return MemoryPackSerializer.Serialize(sum);}}")],[new("n","b","","System.Int32","System.Int32")],["b"]);
         await host.Transactions.InstallNativeQueryAsync(source);using var entered=new ManualResetEventSlim();using var release=new ManualResetEventSlim();using var attempted=new ManualResetEventSlim();using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));using var reader=new SessionContext(45,"b");
@@ -64,7 +65,11 @@ public sealed partial class GatewayVersionedTransactions{
             Assert.True(SpinWait.SpinUntil(()=>host.Transactions.VersionedDiagnostics!.Value.Reclaiming,TimeSpan.FromSeconds(2)));
             admission=Task.Run(()=>{using var session=new SessionContext(46,"b");attempted.Set();Execute(engine,session,"BEGIN TRANSACTION; ROLLBACK TRANSACTION");});
             Assert.True(attempted.Wait(TimeSpan.FromSeconds(1)));Assert.False(checkpoint.IsCompleted);Assert.False(admission.IsCompleted);Assert.False(native.IsCompleted);
-        }finally{release.Set();await native.WaitAsync(TimeSpan.FromSeconds(5));if(checkpoint is not null){await checkpoint.WaitAsync(TimeSpan.FromSeconds(5));}if(admission is not null){await admission.WaitAsync(TimeSpan.FromSeconds(5));}}
+        }finally{
+            release.Set();
+            var completion=Task.WhenAll(native,checkpoint??Task.CompletedTask,admission??Task.CompletedTask);
+            await completion.WaitAsync(options.TransactionHistory!.MaintenanceWaitTimeout);
+        }
         Assert.Equal(200,await native);Assert.Equal(0,host.Transactions.VersionedDiagnostics!.Value.ActiveOperations);Assert.Equal(0,host.Transactions.VersionedDiagnostics.Value.ActiveTransactions);
     }
     private sealed class BlockingNativeContext(object database,ManualResetEventSlim entered,ManualResetEventSlim release,CancellationToken token):INativeQueryContext{

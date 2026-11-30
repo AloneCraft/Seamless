@@ -60,7 +60,25 @@ seamless database csharp export --snapshot D:/exports/shop-csharp/snapshot.json 
 ./tools/sql-migration/Invoke-RoundtripTests.ps1 -Suite Verification -Filter 'Category=LiveSqlServer'
 ```
 
-通常の実行はSQL Server実機試験を除外する。実機試験は`ConnectionStrings__Source`（未設定時はlocalhostのWindows認証）を使い、GUIDを含む専用の元DBと再構築DBを作成する。既存のD/G上のSQL Serverデータディレクトリを利用し、共有サービス設定は変更しない。検証用DBと保存領域は証拠として残す。所有情報は`D:/CodexTemp/Seamless/RoslynRoundtrip/tmp/SqlServerRoundtrip/<GUID>/owner.json`に記録する。
+通常の実行はSQL Server実機試験を除外する。実機試験は`ConnectionStrings__Source`（未設定時はlocalhostのWindows認証）を使い、GUIDを含む専用の元DBと再構築DBを作成する。SQL Server に新規作成する検証用DBのデータとログは、接続先にある AdventureWorks2025 の G ドライブ上の主データファイルと同じフォルダーに置く。そのフォルダーを確認できなければ、検証用DBを作成する前に停止する。往復試験の専用DBは終了時に削除し、照合結果と所有情報を保存する。所有情報は`D:/CodexTemp/Seamless/RoslynRoundtrip/tmp/SqlServerRoundtrip/<GUID>/owner.json`に記録する。
+
+`14700F` の配置先は `G:\Program Files\Microsoft SQL Server\MSSQL17.MSSQLSERVER2025\MSSQL\Data`。DataGrip の往復検証では、SQL Server 側の空DBを下の方法で作成し、表示されたDB名を DataGrip の接続先に指定する。冒頭に記載した復元ツールを使う場合は、`--data` と `--log` に同じGフォルダーを渡すと、復元の各ファイルに `WITH MOVE` が指定される。
+
+```powershell
+Add-Type -AssemblyName System.Data
+. ./TestSeamless/Preparation/New-TestSqlDatabase.ps1
+$database = 'Seamless_DataGrip_RoundTrip_' + [guid]::NewGuid().ToString('N')
+$master = [System.Data.SqlClient.SqlConnection]::new('Server=14700F;Initial Catalog=master;Integrated Security=True;Encrypt=True;TrustServerCertificate=True;Pooling=False')
+try {
+    $master.Open()
+    New-TestSqlDatabase $master $database
+    $database
+} finally {
+    $master.Dispose()
+}
+```
+
+検証後は接続を閉じ、表示された専用DBの名前とG上のファイルを確認してSQL Serverから削除する。
 
 実機fixtureは2表、NULL・Unicode・大文字小文字・重複行を使用する。生成C#をコンパイルして実際に取り込み、C#から生成したDDLと読み取りストアドをSQL Serverに適用し、転送後のデータを比較する。これは小さなfixtureの検証であり、AdventureWorks全体やMySQL実機の移行完了を示さない。
 

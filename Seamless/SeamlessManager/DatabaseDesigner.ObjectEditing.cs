@@ -80,7 +80,12 @@ public static partial class DatabaseDesigner{
             columns=columns.Select(column=>column with{Type=ManagedColumnType(column.Type)}).ToArray();
         }
         if(columns.Select(column=>column.Name).Distinct(StringComparer.Ordinal).Count()!=columns.Length||parameters.Select(parameter=>parameter.Name).Distinct(StringComparer.Ordinal).Count()!=parameters.Length){throw new ManagementException("Validation","列名・引数名の重複を解消してください。");}
-        foreach(var column in columns){Identifier(column.Name);ValidateObjectType(column.Type); if(baseline.Object.Kind=="Table"&&column.PrimaryKey&&ExplicitNullableType(column.Type)){                 throw new ManagementException("Validation","主キーをNULL許容にはできません: "+column.Name);             }}
+        foreach(var column in columns){
+            Identifier(column.Name);ValidateObjectType(column.Type);
+            if(baseline.Object.Kind=="Table"&&column.PrimaryKey&&ExplicitNullableType(column.Type)){
+                throw new ManagementException("Validation","主キーをNULL許容にはできません: "+column.Name);
+            }
+        }
         foreach(var parameter in parameters){Identifier(parameter.Name);ValidateObjectType(parameter.Type);}
         var compilation=Compilation(latest);var selected=ResolveEditableObject(latest,baseline.Object,compilation);
         var edits=new List<(string Path,int Start,int Length,string Text)>();
@@ -177,7 +182,7 @@ public static partial class DatabaseDesigner{
                     var old=original.Parameters.SingleOrDefault(parameter=>parameter.Identifier.ValueText==(column.OriginalName??column.Name));
                     var next=SyntaxFactory.Parameter(SyntaxFactory.Identifier(column.Name)).WithType(SyntaxFactory.ParseTypeName(column.Type+" "));
                     if(old is not null){next=old.WithType(SyntaxFactory.ParseTypeName(column.Type).WithTriviaFrom(old.Type!)).WithIdentifier(SyntaxFactory.Identifier(column.Name).WithTriviaFrom(old.Identifier));}
-                    if(keyAttributes){
+                    if(keyAttributes&&column.PrimaryKey!=next.AttributeLists.SelectMany(list=>list.Attributes).Any(ObjectKeyAttribute)){
                         var leading=next.GetLeadingTrivia();next=next.WithoutLeadingTrivia();
                         var lists=next.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>!ObjectKeyAttribute(attribute))))).Where(list=>list.Attributes.Count>0).ToList();
                         if(column.PrimaryKey){lists.Add(SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.Key")))).WithTarget(SyntaxFactory.AttributeTargetSpecifier(SyntaxFactory.Token(SyntaxKind.PropertyKeyword))));}
@@ -191,7 +196,7 @@ public static partial class DatabaseDesigner{
                 var column=desired.SingleOrDefault(column=>(column.OriginalName??column.Name)==property.Identifier.ValueText);
                 if(column is null){edits.Add((property.SyntaxTree.FilePath,property.FullSpan.Start,property.FullSpan.Length,""));continue;}
                 var next=property.WithType(SyntaxFactory.ParseTypeName(column.Type).WithTriviaFrom(property.Type)).WithIdentifier(SyntaxFactory.Identifier(column.Name).WithTriviaFrom(property.Identifier));
-                if(keyAttributes){
+                if(keyAttributes&&column.PrimaryKey!=next.AttributeLists.SelectMany(list=>list.Attributes).Any(ObjectKeyAttribute)){
                     var lists=next.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>!ObjectKeyAttribute(attribute))))).Where(list=>list.Attributes.Count>0).ToList();
                     if(column.PrimaryKey){lists.Add(SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.Key")))));}
                     next=next.WithAttributeLists(SyntaxFactory.List(lists));

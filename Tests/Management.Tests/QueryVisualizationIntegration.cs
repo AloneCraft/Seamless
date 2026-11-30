@@ -27,7 +27,7 @@ public sealed class QueryVisualizationIntegration{
                 Assert.Equal("filter",view.Selected!.Id);Assert.Equal("Where",view.Query);Assert.Equal("Relational",view.Structure);
                 if(mode=="Gantt"){Assert.DoesNotContain("この表示のSVG・HTML出力は未対応です。",html);}
             }
-            Assert.Equal(1,fixture.PlanCalls);Assert.Equal(1,fixture.TraceCalls);Assert.Equal(0,fixture.OtherCalls);
+            Assert.Equal(new[]{false,true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));Assert.Equal(1,fixture.TraceCalls);Assert.Equal(0,fixture.OtherCalls);
         });
     }
 
@@ -57,10 +57,10 @@ public sealed class QueryVisualizationIntegration{
         using var provider=Provider(fixture.Operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             TestPlan? view=null;parameters["Capture"]=(Action<TestPlan>)(value=>view=value);
-            await renderer.RenderComponentAsync<TestPlan>(ParameterView.FromDictionary(parameters));Assert.Equal(0,fixture.PlanCalls);
-            await view!.Visible(true);Assert.Equal(1,fixture.PlanCalls);view.Mode("Gantt");view.Search("retained");
+            await renderer.RenderComponentAsync<TestPlan>(ParameterView.FromDictionary(parameters));Assert.Empty(fixture.PlanRequests);
+            await view!.Visible(true);Assert.Equal(new[]{false,true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));view.Mode("Gantt");view.Search("retained");
             await view.Visible(false);Assert.Equal("Gantt",view.ModeValue);Assert.Equal("retained",view.Query);
-            await view.Visible(true);Assert.Equal(1,fixture.PlanCalls);Assert.Equal("Gantt",view.ModeValue);Assert.Equal("retained",view.Query);
+            await view.Visible(true);Assert.Equal(new[]{false,true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));Assert.Equal("Gantt",view.ModeValue);Assert.Equal("retained",view.Query);
         });
     }
 
@@ -134,12 +134,13 @@ public sealed class QueryVisualizationIntegration{
         internal readonly QueryPlanResult Target;
         internal readonly IManagementOperations Operations;
         internal readonly List<QueryTraceQuery> TraceQueries=[];
-        internal int PlanCalls,TraceCalls,OtherCalls;
+        internal readonly List<QueryPlanRequest> PlanRequests=[];
+        internal int TraceCalls,OtherCalls;
         internal Fixture(){
             this.Target=new("db",1,new('C',64),new('D',64),false,new("Query",[this.Plan.MethodKey],[this.Plan]));
             this.Operations=DispatchProxy.Create<IManagementOperations,ManagerReadState.ReadOperations>();
             ((ManagerReadState.ReadOperations)(object)this.Operations).InvokeRead=(name,args)=>{
-                if(name==nameof(IManagementOperations.QueryPlansAsync)){this.PlanCalls++;return Task.FromResult(this.Target);}
+                if(name==nameof(IManagementOperations.QueryPlansAsync)){this.PlanRequests.Add((QueryPlanRequest)args[0]!);return Task.FromResult(this.Target);}
                 if(name==nameof(IManagementOperations.QueryTraceAsync)){this.TraceCalls++;this.TraceQueries.Add((QueryTraceQuery)args[0]!);return Task.FromException<QueryTracePage>(new ManagementException("Unsupported","No trace fixture"));}
                 this.OtherCalls++;throw new InvalidOperationException("Unexpected management call "+name);
             };

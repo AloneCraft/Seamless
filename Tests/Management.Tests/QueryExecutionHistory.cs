@@ -14,7 +14,23 @@ using HistoryView=Seamless.Management.Components.実績履歴;
 namespace Management.Tests;
 
 [Collection("AuditStorage")]
-public sealed class QueryExecutionHistory{
+public sealed partial class QueryExecutionHistory{
+    [MemoryPack.MemoryPackable]
+    private sealed partial record LegacyObservation(Guid ExecutionId,string DefinitionId,string ObjectId,long? Version,string? ArtifactHash,bool IdentityResolved,
+        DateTimeOffset StartedAtUtc,DateTimeOffset CompletedAtUtc,TimeSpan Elapsed,TimeSpan DatabaseGateWait,TimeSpan? TimeToFirstOutput,
+        long ObservedOutputCount,long ReturnedOutputCount,bool IsPartial,string Outcome,string Phase,string? ErrorCode){
+        public TimeSpan? GateWaitStartedOffset{get;init;}
+    }
+
+    [Fact]public void HistoryReaderAcceptsAnObservationWrittenBeforeInvocationDetails(){
+        var key=Guid.NewGuid();
+        var legacy=new LegacyObservation(key,"definition","query",1,new('A',64),true,DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch,
+            TimeSpan.Zero,TimeSpan.Zero,null,0,0,false,"Succeeded","Execution",null){GateWaitStartedOffset=TimeSpan.Zero};
+        var restored=MemoryPack.MemoryPackSerializer.Deserialize<QueryExecutionObservation>(MemoryPack.MemoryPackSerializer.Serialize(legacy));
+        Assert.NotNull(restored);
+        Assert.Equal(key,restored.ExecutionId);Assert.Equal(legacy.GateWaitStartedOffset,restored.GateWaitStartedOffset);
+        Assert.Null(restored.Target);Assert.Null(restored.Arguments);Assert.Null(restored.Replay);
+    }
     [Fact]public async Task IdleRecorderCreatesNoFilesAndBlockedWriterDoesNotBlockDbOrExceedBudget(){
         var path=Root();var budget=new ResourceBudget(1<<20,0);
         var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -73,9 +89,11 @@ public sealed class QueryExecutionHistory{
         using var service=new Service(store,null,startAuditWorker:false);var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var definition=Designer.ApplyQuery(Designer.Empty("definition","History"),new("Value","",DatabaseQueryKind.ScalarFunction,[],[],"int","return 7;"));
         definition=Designer.ApplyQuery(definition,new("Fail","",DatabaseQueryKind.ScalarFunction,[],[],"int","throw new System.InvalidOperationException(\"do not persist this secret\");"));
+        definition=Designer.ApplyQuery(definition,new("WithArgument","",DatabaseQueryKind.ScalarFunction,[],[new("id","int?")],"int","return id ?? -1;"));
         NativeWorkflow.Publish(service,owner,definition);
         await service.ExecuteObjectAsync(owner,new("History","Value",[]));Assert.False(Directory.Exists(Path.Combine(root,"execution-history-tsavorite-v1")));
         var success=await service.ExecuteObjectAsync(owner,new("History","Value",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary});
+        var argumentRun=await service.ExecuteObjectAsync(owner,new("History","WithArgument",[System.Text.Json.JsonSerializer.SerializeToElement<int?>(null)]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled});
         Assert.Equal("do not persist this secret",(await Assert.ThrowsAsync<InvalidOperationException>(()=>service.ExecuteObjectAsync(owner,new("History","Fail",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary}))).Message);
         using var entered=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
         var runtime=typeof(Service).GetField("runtime",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(service)!;
@@ -95,6 +113,18 @@ public sealed class QueryExecutionHistory{
         Assert.DoesNotContain("do not persist this secret",string.Join("",Directory.GetFiles(Path.Combine(root,"execution-history-tsavorite-v1"),"*",SearchOption.AllDirectories).Select(File.ReadAllText)));
         Assert.Equal(7,(await service.ExecuteObjectAsync(owner,new("History","Value",[]))).Value!.Value.GetInt32());
         var viewer=new UserAccount("viewer","",[new("*",ManagementPermission.View)]);
+        var argumentQuery=new QueryExecutionHistoryQuery("definition","WithArgument"){ExecutionId=argumentRun.Statistics!.ExecutionId};
+        var summary=Assert.Single((await service.QueryExecutionHistoryAsync(owner,argumentQuery with{ExecutionId=null})).Items).Observation;
+        Assert.Null(summary.Arguments);Assert.Null(summary.Replay);
+        var detailed=Assert.Single((await service.QueryExecutionHistoryAsync(owner,argumentQuery)).Items).Observation;
+        Assert.NotEqual(Guid.Empty,Assert.IsType<QueryExecutionTarget>(detailed.Target).ModuleId);
+        Assert.Equal(0x06000000,detailed.Target!.MetadataToken&unchecked((int)0xff000000));
+        var argument=Assert.Single(Assert.IsType<QueryExecutionArgument[]>(detailed.Arguments));
+        Assert.Equal(0,argument.Position);Assert.Equal("id",argument.Name);Assert.Equal("null",argument.ValueJson);
+        var replay=Assert.IsType<QueryExecutionReplay>(detailed.Replay);
+        Assert.True(replay.Complete);Assert.InRange(Assert.Single(replay.OutputTicks),replay.InvocationTicks,detailed.Elapsed.Ticks);
+        Assert.Empty((await service.QueryExecutionHistoryAsync(owner,argumentQuery with{ObjectId="Value"})).Items);
+        Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>service.QueryExecutionHistoryAsync(viewer,argumentQuery))).Code);
         Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>service.QueryExecutionHistoryAsync(viewer,new("definition","Value")))).Code);
         await using var concurrent=new ConcurrentManagementOperations(service);
         Assert.Equal(2,(await concurrent.QueryExecutionHistoryAsync(new("definition","Value"))).Items.Length);

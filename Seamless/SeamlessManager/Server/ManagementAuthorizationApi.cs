@@ -10,11 +10,48 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     Func<GatewayPublicationListRequest,AuthorizationLease,GatewayPublicationList>? gatewayPublications,
     Func<GatewayPublicationApprovalRequest,AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval,bool gatewayApprovalRegistration){
     internal GatewayManagementCatalog? Catalog{get;init;}
+    internal ManagementStore? PhysicalStore{get;init;}
+    internal string? PhysicalStorageDirectory{get;init;}
+    private readonly ExternalTransferService gatewayTransfer=new(null,null,new WindowsCredentialStore());
+    internal bool SupportsOwnerTransfer=>this.Catalog?.Transactions.IsVersioned==true;
+    internal async Task<bool> CanUseOwnerTransferAsync(RpcRequest request,CancellationToken cancellation){
+        if(!this.SupportsOwnerTransfer||string.IsNullOrEmpty(request.Token)){return false;}
+        var identity=await (tokens??throw new InvalidOperationException("OIDCの本人確認が接続されていません。")).AuthenticateAsync(request.Token,cancellation).ConfigureAwait(false);
+        using var session=policy.CreateSession(identity);
+        using var operation=session.BeginOperation(cancellation);
+        return operation.Snapshot.Evaluate(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase).Allowed;
+    }
+    internal async Task<object> InvokeOwnerTransferAsync(RpcRequest request,CancellationToken cancellation,CancellationToken stopping){
+        if(!this.SupportsOwnerTransfer){throw new ManagementException("Unsupported","この Gateway は外部 DB を取り込めません。");}
+        var identity=await (tokens??throw new InvalidOperationException("OIDCの本人確認が接続されていません。")).AuthenticateAsync(request.Token??"",cancellation).ConfigureAwait(false);
+        using var session=policy.CreateSession(identity);
+        if(request.Operation=="externalImport"){
+            cancellation.ThrowIfCancellationRequested();
+            var transfer=session.BeginTransaction(stopping);
+            try{return this.gatewayTransfer.StartGateway(this.Catalog!.Transactions,transfer,ManagementJson.Read<ExternalImportRequest>(request.Payload));}
+            catch{transfer.Dispose();throw;}
+        }
+        using var operation=session.BeginOperation(cancellation);
+        if(request.Operation=="externalStatus"){return this.gatewayTransfer.GatewayStatus(request.Payload.GetProperty("operationId").GetGuid(),operation.Snapshot.Subject);}
+        if(request.Operation=="externalCancel"){return this.gatewayTransfer.CancelGateway(request.Payload.GetProperty("operationId").GetGuid(),operation.Snapshot.Subject);}
+        if(request.Operation=="externalDecision"){return this.gatewayTransfer.DecideGateway(operation.Snapshot.Subject,ManagementJson.Read<ExternalImportDecision>(request.Payload));}
+        operation.Demand(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase);
+        return request.Operation switch{
+            "externalConnect"=>await this.gatewayTransfer.ConnectAsync(ManagementJson.Read<ExternalConnectionRequest>(request.Payload),operation.CancellationToken),
+            "externalPreview"=>await this.gatewayTransfer.PreviewGatewayAsync(this.Catalog!.Transactions,operation,ManagementJson.Read<ExternalImportPreviewRequest>(request.Payload),operation.CancellationToken),
+            _=>throw new ManagementException("Unsupported","未対応の取り込み操作です。")
+        };
+    }
+    internal Task WaitForOwnerTransfersAsync()=>this.gatewayTransfer.WaitForGatewayImportsAsync();
     internal ServerInfo Info{
         get{
             var capabilities=new List<string>{"AuthorizationManagementV1","AuthorizationSubjectStatusV1","AuthorizationDatabaseListV1","AuthorizationScopesV1"};
             if(gatewayPublication is not null){capabilities.Add("GatewayPublicationIdentityV1");}
-            if(this.Catalog is not null){capabilities.Add("PublishedDatabaseCatalogV1");}
+            if(this.Catalog is not null){
+                capabilities.Add("PublishedDatabaseCatalogV1");
+                capabilities.Add("GatewaySqlProcedureHistoryV1");
+                capabilities.Add("ServerHealthV1");
+            }
             if(this.Catalog?.SupportsDrafts==true){capabilities.Add("GatewaySchemaDraftV1");}
             if(gatewayPublications is not null){capabilities.Add("GatewayPublicationListV1");}
             if(gatewayApproval is not null){capabilities.Add("GatewayApprovalExportV1");}
@@ -25,7 +62,10 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     internal async Task<object> InvokeAsync(RpcRequest request,CancellationToken cancellation){
         var supported=request.Operation switch{
             "gatewaySchemaDraft"=>this.Catalog?.SupportsDrafts==true,
-            "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows"=>this.Catalog is not null,
+            "gatewaySetSqlHistoryReader"=>this.Catalog is not null,
+            "serverHealth"=>this.Catalog is not null,
+            "readPhysicalHost" or "savePhysicalPlacementMeasurements"=>this.PhysicalStore is not null,
+            "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory"=>this.Catalog is not null,
             "authorizationDatabases" or "authorizationDatabase" or "authorizationChange" or "authorizationScope" or "authorizationScopeChange" or "authorizationOperation" or "authorizationSubjectChange" or "authorizationSubjectOperation"=>true,
             "gatewayPublication"=>gatewayPublication is not null,
             "gatewayPublications"=>gatewayPublications is not null,
@@ -42,10 +82,32 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         return await this.InvokeAuthorizedAsync(request,operation).ConfigureAwait(false);
     }
     internal async Task<object> InvokeAuthorizedAsync(RpcRequest request,AuthorizationLease operation){
+        if(request.Operation is "readPhysicalHost" or "savePhysicalPlacementMeasurements" && this.PhysicalStore is{} physicalStore){
+            void Authorize()=>operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
+            Authorize();
+            if(request.Operation=="readPhysicalHost"){
+                return await physicalStore.ObservePhysicalHostAsync(_=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
+            }
+            lock(physicalStore.Gate){
+                operation.CancellationToken.ThrowIfCancellationRequested();
+                Authorize();
+                physicalStore.SavePhysicalMeasurements(ManagementJson.Read<PhysicalPlacementMeasurements>(request.Payload));
+            }
+            return true;
+        }
+        if(request.Operation=="serverHealth"&&this.Catalog is{} monitored){
+            operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
+            var snapshot=monitored.ServerHealth(operation.CancellationToken);
+            operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
+            return snapshot;
+        }
+        if(request.Operation=="gatewaySetSqlHistoryReader"&&this.Catalog is{} historyCatalog){
+            return historyCatalog.SetSqlHistoryReader(ManagementJson.Read<GatewaySqlHistoryReaderChange>(request.Payload),operation);
+        }
         if(request.Operation=="gatewaySchemaDraft"&&this.Catalog is{SupportsDrafts:true} publisher){
             return publisher.SchemaDraft(ManagementJson.Read<GatewaySchemaDraftRequest>(request.Payload),operation);
         }
-        if(request.Operation is "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" && this.Catalog is{} catalog){
+        if(request.Operation is "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory" && this.Catalog is{} catalog){
             return catalog.Read(request,operation);
         }
         if(request.Operation=="authorizationSubjectChange"){

@@ -1,18 +1,24 @@
-using System.Reflection;
-using Seamless.Database.Gateway.Sql;
 using System.Security.Cryptography;
 using System.Text;
+using System.Reflection;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Rdbms;
 using Seamless.Security;
 
 namespace Seamless.Management.Server;
 
+
 /// <summary>SQL が使用中の公開世代から管理カタログを読む。DB や DLL を開き直さない。</summary>
-internal sealed class GatewayManagementCatalog(GatewayTransactionManager transactions,HttpGatewayAuthorization authorization,string? storageDirectory=null){
+internal sealed class GatewayManagementCatalog(GatewayTransactionManager transactions,HttpGatewayAuthorization authorization,string? storageDirectory=null,string? workingDirectory=null,string? cacheDirectory=null){
+    private readonly ServerHealthMonitor serverHealth=new();
+    internal ServerHealthSnapshot ServerHealth(CancellationToken cancellation)=>
+        this.serverHealth.Read(()=>new[]{storageDirectory,workingDirectory,cacheDirectory}.OfType<string>().Select(path=>(Path.GetFullPath(path),false)),cancellation);
+    internal void DisposeServerHealth()=>this.serverHealth.Dispose();
     internal bool SupportsDrafts=>storageDirectory is not null;
+    internal GatewayTransactionManager Transactions=>transactions;
     internal GatewaySchemaDraft SchemaDraft(GatewaySchemaDraftRequest request,AuthorizationLease operation){
         var db=transactions.PublishedCatalog().SingleOrDefault(db=>Id(db)==request.DatabaseId);
         if(db is null||!authorization.CanApplySource(operation,db.Name)){throw new ManagementException("Permission","DB の下書きを確認・適用する権限がありません。");}
@@ -41,9 +47,24 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         }
         return new(relative,db.Generated.TypeNamespace,hash,source==db.Schema.AuthorSource);
     }
+    internal bool SetSqlHistoryReader(GatewaySqlHistoryReaderChange request,AuthorizationLease operation){
+        var db=transactions.PublishedCatalog().SingleOrDefault(candidate=>Id(candidate)==request.DatabaseId);
+        if(db is null||!authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter)){
+            throw new ManagementException("Permission","対象 DB の SQL 履歴の閲覧権限を変更できません。");
+        }
+        try{request.Reader.Validate();}
+        catch(ArgumentException){throw new ManagementException("Validation","認証元 ID と利用者 ID を指定してください。");}
+        return transactions.SetSqlHistoryReader(db,request.Reader,request.Granted,operation.CancellationToken);
+    }
     internal object Read(RpcRequest request,AuthorizationLease operation){
         operation.ThrowIfCancellationRequested();
         var visible=transactions.PublishedCatalog().Where(db=>authorization.CanDiscover(operation,db.Name)).ToArray();
+        if(request.Operation=="gatewaySqlProcedureHistory"){
+            var history=ManagementJson.Read<GatewaySqlProcedureHistoryRequest>(request.Payload);
+            var source=visible.SingleOrDefault(db=>Id(db)==history.DatabaseId)
+                ??throw new ManagementException("NotFound","公開DBがありません。");
+            return transactions.ReadSqlProcedures(source,operation.Audit.Subject,history.ExecutionId,operation.CancellationToken);
+        }
         if(request.Operation=="readRows"){
             var rows=ManagementJson.Read<TableRowsRequest>(request.Payload);
             NativeRuntime.ValidateReadRows(rows);
@@ -66,7 +87,9 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         if(request.Operation=="catalogDatabases"){
             var page=ManagementJson.Read<DatabasePage>(request.Payload);
             Check(page.VersionToken);
-            return ManagementService.Slice(visible.Select(db=>new CatalogDatabase(Id(db),db.Name,Id(db),db.Epoch,db.Hash,false)),page.Cursor,token);
+            return ManagementService.Slice(visible.Select(db=>new CatalogDatabase(Id(db),db.Name,Id(db),db.Epoch,db.Hash,false){
+                CanManageSqlHistoryReaders=db.Schema.HasSqlHistoryReaders&&authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter)
+            }),page.Cursor,token);
         }
         var query=ManagementJson.Read<CatalogRequest>(request.Payload);
         Check(query.VersionToken);
@@ -100,7 +123,7 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
             SecurityResourceKind.View,SecurityPermission.Discover|SecurityPermission.ReadSource) is null){return details;}
         var view=db.Adapter.GetViews().Single(item=>item.Schema==descriptor.Schema&&item.Name==descriptor.Name);
         var imported=db.Schema.Definition.Schemas.SingleOrDefault(schema=>schema.Name==view.Schema)?.Views
-            .SingleOrDefault(item=>item.Name==view.Name)?.Definition;
+            .SingleOrDefault(item=>item.Name==view.Name&&!item.CreatedBySchemaPublisher)?.Definition;
         imported??=db.DatabaseType.Assembly.GetCustomAttributes<ImportedDatabaseViewAttribute>()
             .FirstOrDefault(item=>item.Schema==view.Schema&&item.Name==view.Name&&!string.IsNullOrWhiteSpace(item.Definition))?.Definition;
         if(view.NativeQuery?.OriginalCSharp is null&&view.NativeQuery?.OptimizedCSharp is null&&imported is null){return details;}
@@ -158,6 +181,6 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         static CatalogField[] Columns(IReadOnlyList<ColumnCatalog> columns)=>columns.Select(c=>new CatalogField(c.Name,TypeName(c.Type))).ToArray();
         static CatalogObject Descriptor(string kind,string schema,string name)=>new("["+schema.Replace("]","]]")+"].["+name.Replace("]","]]")+"]",name,schema,kind,"");
     }
-    private static string Id(GatewayTransactionManager.CatalogPublication db)=>"db:"+db.Id.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+    internal static string Id(GatewayTransactionManager.CatalogPublication db)=>"db:"+db.Id.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
     private sealed record DatabasePage(long Cursor=0,string VersionToken="");
 }

@@ -1,0 +1,96 @@
+@implements IAsyncDisposable
+@inject IManagementOperations 管理操作
+
+<details class="資源通知" data-ui-health-monitor="@監視ID"
+         data-ui-health-transition="@通知番号" data-ui-health-alert="@通知音" data-ui-health-active="@現在音">
+    <summary class="環境ラベル" data-resource-severity="@現在音">
+        @文言("資源監視","Resources")
+        <span role="status">@概要</span>
+    </summary>
+    <div class="資源通知詳細" role="region" aria-label="@文言("接続先の資源","Server resources")">
+        @if(状態 is not null){<p>@状態</p>}
+        else if(指標.Length==0){<p>@文言("計測を待っています。","Waiting for measurements.")</p>}
+        @foreach(var 値 in 指標){
+        <p @key="値.Id" data-resource-severity="@値.Severity">
+            <strong>@指標名(値.Kind)</strong> @値.Target · @水準(値)
+            @if(値.Percent is{} 割合){<span> · @割合.ToString("0.0")%</span>}
+            @if(値.FreeBytes is{} 空き){<span> · @((空き/(double)(1L<<30)).ToString("0.0")) GiB @文言("空き","free")</span>}
+        </p>
+        }
+    </div>
+</details>
+
+@code{
+    private readonly CancellationTokenSource 寿命=new();
+    private Task? 監視;
+    private string? 状態;
+    private Guid 監視ID;
+    private long 通知番号;
+    private string? 通知音;
+    private string? 現在音;
+    private ServerHealthMetric[] 指標=[];
+    private string 概要=>this.現在音 switch{
+        "critical"=>文言("重大","Critical"),
+        "warning"=>文言("警告","Warning"),
+        _ when this.状態 is not null||this.指標.Any(値=>値.Percent is null&&値.FreeBytes is null)=>文言("計測不可あり","Unavailable"),
+        _=>""
+    };
+    private static string 文言(string 日本語,string 英語)=>表示文言.言語.StartsWith("ja",StringComparison.Ordinal)?日本語:英語;
+    private static string 指標名(string 種類)=>種類 switch{
+        "Storage"=>文言("ストレージ","Storage"),
+        "Memory"=>文言("メモリ","Memory"),
+        "Network"=>文言("ネットワーク","Network"),
+        _=>種類
+    };
+    private static string 水準(ServerHealthMetric 値){
+        var 水準名=値.Severity switch{
+            "critical"=>文言("重大","Critical"),
+            "warning"=>文言("警告","Warning"),
+            _=>""
+        };
+        if(値.Percent is not null||値.FreeBytes is not null){return 水準名.Length==0?文言("計測中","Measured"):水準名;}
+        return 水準名.Length==0?文言("計測不可","Measurement unavailable"):
+            水準名+" · "+文言("現在値は計測不可","Current measurement unavailable");
+    }
+    protected override Task OnAfterRenderAsync(bool firstRender){
+        if(firstRender){this.監視=this.監視Async(this.寿命.Token);}
+        return Task.CompletedTask;
+    }
+    private async Task 監視Async(CancellationToken 取消){
+        do{
+            try{
+                var 結果=await this.管理操作.ServerHealthAsync(取消);
+                取消.ThrowIfCancellationRequested();
+                if(this.監視ID!=結果.MonitorId){this.監視ID=結果.MonitorId;this.通知番号=0;}
+                this.状態=null;
+                this.指標=結果.Metrics;
+                var 新規=this.指標.Where(値=>値.Severity!="normal"&&値.Transition>this.通知番号).ToArray();
+                if(新規.Length!=0){
+                    this.通知音=新規.Any(値=>値.Severity=="critical")?"critical":"warning";
+                    this.通知番号=新規.Max(値=>値.Transition);
+                }
+                this.現在音=this.指標.Any(値=>値.Severity=="critical")?"critical":
+                    this.指標.Any(値=>値.Severity=="warning")?"warning":null;
+            }catch(ManagementException 例外)when(例外.Code is "Unsupported" or "Permission" or "Authentication"){
+                this.指標=[];
+                this.現在音=null;
+                this.状態=例外.Code=="Unsupported"?文言("接続先は資源監視に未対応です。","Server resource monitoring is unsupported."):
+                    文言("資源監視にはサーバー管理権限が必要です。","Server resource monitoring requires server management permission.");
+                this.StateHasChanged();
+                return;
+            }catch(OperationCanceledException)when(取消.IsCancellationRequested){return;}
+            catch(Exception 例外)when(例外 is IOException or ManagementException or TimeoutException or System.Net.Sockets.SocketException or System.Net.Http.HttpRequestException or OperationCanceledException){
+                this.状態=文言("接続先の資源を計測できません。","Server resource measurements are unavailable.");
+                this.指標=this.指標.Select(値=>値 with{Percent=null,FreeBytes=null}).ToArray();
+            }
+            this.StateHasChanged();
+            try{await Task.Delay(TimeSpan.FromSeconds(5),取消);}
+            catch(OperationCanceledException)when(取消.IsCancellationRequested){break;}
+        }while(!取消.IsCancellationRequested);
+    }
+    public async ValueTask DisposeAsync(){
+        await this.寿命.CancelAsync();
+        if(this.監視 is{} 処理){await 処理;}
+        this.寿命.Dispose();
+    }
+}

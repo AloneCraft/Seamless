@@ -7,25 +7,31 @@ namespace Seamless.Database.SqlServer;
 
 public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImportSource,IDisposable {
     private readonly SqlConnection connection;
+    private readonly CancellationToken cancellationToken;
     private readonly IReadOnlySet<(string Schema,string Table,string Column)> encryptedColumns;
     private readonly IReadOnlySet<(string Schema,string Table)> memoryOptimizedTables;
     private readonly SqlTransaction transaction;
     private readonly IReadOnlyDictionary<string,GeneratedTableBinding> tables;
     private readonly Dictionary<string,long> rowsReadByTable=new(StringComparer.Ordinal);
+    private Dictionary<(string Schema,string Table),string>? staged;
+    private Func<bool>? interruptRead;
     private bool disposed;
     private bool completed;
 
     public long RowsRead { get; private set; }
+    internal long CapturedRows{get;private set;}
     public IReadOnlyDictionary<string,long> RowsReadByTable=>this.rowsReadByTable;
 
-    public SqlServerImportSource(string connectionString,IEnumerable<GeneratedTableBinding> tables,bool consistentRead=false) {
+    public SqlServerImportSource(string connectionString,IEnumerable<GeneratedTableBinding> tables,bool consistentRead=false):this(connectionString,tables,consistentRead,CancellationToken.None){}
+    internal SqlServerImportSource(string connectionString,IEnumerable<GeneratedTableBinding> tables,bool consistentRead,CancellationToken cancellationToken) {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(tables);
         this.tables=tables.ToDictionary(static table=>table.ObjectName,StringComparer.Ordinal);
         var settings=new SqlConnectionStringBuilder(connectionString){ColumnEncryptionSetting=SqlConnectionColumnEncryptionSetting.Disabled};
         this.connection=new(settings.ConnectionString);
-        this.connection.Open();
+        this.cancellationToken=cancellationToken;
         try {
+            this.connection.OpenAsync(cancellationToken).GetAwaiter().GetResult();
             this.encryptedColumns=ReadEncryptedColumns(this.connection);
             this.memoryOptimizedTables=ReadMemoryOptimizedTables(this.connection);
             var isolation=SelectIsolationLevel(this.memoryOptimizedTables.Count>0);
@@ -34,7 +40,7 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
             if(consistentRead&&this.memoryOptimizedTables.Count>0){
                 // Hekatonはsession SNAPSHOTを拒否する。全disk表のS lock取得後、mem表は同一txのSNAPSHOTで読む。
                 foreach(var table in this.tables.Values.Where(t=>!this.memoryOptimizedTables.Contains((t.SourceSchema,t.SourceTable))).OrderBy(t=>t.SourceSchema,StringComparer.Ordinal).ThenBy(t=>t.SourceTable,StringComparer.Ordinal)){
-                    using var hold=this.connection.CreateCommand();hold.Transaction=this.transaction;hold.CommandTimeout=0;hold.CommandText="SELECT COUNT_BIG(*) FROM "+Quote(table.SourceSchema)+"."+Quote(table.SourceTable)+" WITH (TABLOCK,HOLDLOCK);";hold.ExecuteScalar();
+                    using var hold=this.connection.CreateCommand();hold.Transaction=this.transaction;hold.CommandTimeout=0;hold.CommandText="SELECT COUNT_BIG(*) FROM "+Quote(table.SourceSchema)+"."+Quote(table.SourceTable)+" WITH (TABLOCK,HOLDLOCK);";hold.ExecuteScalarAsync(cancellationToken).GetAwaiter().GetResult();
                 }
             }
         } catch {
@@ -62,14 +68,20 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
         if(shape is null){constructor=FindConstructor<TRecord>(table.Columns.Count);targetTypes=constructor.GetParameters().Select(static parameter=>parameter.ParameterType).ToArray();}
         else{targetTypes=table.Columns.Select(column=>typeof(TRecord).GetProperty(column.PropertyName)?.PropertyType??throw new InvalidOperationException($"Record type '{typeof(TRecord)}' has no column '{column.PropertyName}'.")).ToArray();}
         using var command=this.connection.CreateCommand();
-        command.Transaction=this.transaction;
-        command.CommandText=CreateSelect(
+        command.Transaction=this.completed?null:this.transaction;
+        if(this.staged is not null&&!this.staged.ContainsKey((table.SourceSchema,table.SourceTable))){yield break;}
+        command.CommandText=this.staged is not null
+            ?"SELECT "+string.Join(",",table.Columns.Where(column=>!column.IsSynthetic).Select(column=>Quote(column.SourceName)))+" FROM "+this.staged[(table.SourceSchema,table.SourceTable)]+" ORDER BY "+CaptureOrdinal(table)
+            :CreateSelect(
             table,
             this.memoryOptimizedTables.Contains((table.SourceSchema,table.SourceTable)),
             this.encryptedColumns);
-        using var reader=command.ExecuteReader(CommandBehavior.SequentialAccess);
+        this.cancellationToken.ThrowIfCancellationRequested();
+        using var reader=command.ExecuteReaderAsync(CommandBehavior.SequentialAccess,this.cancellationToken).GetAwaiter().GetResult();
+        using var registration=this.cancellationToken.Register(command.Cancel);
         var rowId=0L;
-        while(reader.Read()) {
+        while(ReadNext()) {
+            this.cancellationToken.ThrowIfCancellationRequested();
             var values=new object?[table.Columns.Count];
             var sourceIndex=0;
             for(var index=0;index<values.Length;index++) {
@@ -96,9 +108,103 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
             this.rowsReadByTable[table.ObjectName]++;
             yield return record;
         }
+        this.cancellationToken.ThrowIfCancellationRequested();
+        bool ReadNext(){
+            if(this.interruptRead?.Invoke()==true){throw new OperationCanceledException("取り込みを中断しました。");}
+            try{return reader.Read();}
+            catch(SqlException)when(this.cancellationToken.IsCancellationRequested){throw new OperationCanceledException(this.cancellationToken);}
+        }
     }
 
     public IEnumerable<object?[]> ReadVerificationRows(GeneratedTableBinding table)=>this.ReadVerificationSql(CreateSelect(table,this.memoryOptimizedTables.Contains((table.SourceSchema,table.SourceTable)),this.encryptedColumns));
+
+    // 接続専用の一時表に確定したバッチだけを残す。利用者の判断を待つ前に元DBの読み取り取引を閉じる。
+    internal void StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token){
+        this.staged=new();
+        foreach(var binding in this.tables.Values){
+            token.ThrowIfCancellationRequested();
+            if(stop()){break;}
+            var address=(binding.SourceSchema,binding.SourceTable);
+            var columns=binding.Columns.Where(column=>!column.IsSynthetic).ToArray();
+            var names=string.Join(",",columns.Select(column=>Quote(column.SourceName)));
+            var fields=string.Join(",",columns.Select(column=>{
+                var name=Quote(column.SourceName);
+                return column.Type.Kind==DatabaseTypeKind.Binary&&!this.encryptedColumns.Contains((address.SourceSchema,address.SourceTable,column.SourceName))
+                    ?"CONVERT(varbinary(max),src."+name+") AS "+name:"src."+name;
+            }));
+            var source=Quote(address.SourceSchema)+"."+Quote(address.SourceTable)+" AS src"+(this.memoryOptimizedTables.Contains(address)?" WITH (SNAPSHOT)":"");
+            var target="#seamless_"+this.staged.Count.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+            using var command=this.connection.CreateCommand();
+            command.Transaction=this.transaction;
+            command.CommandTimeout=0;
+            // UNION ALL の結果列には IDENTITY 属性が付かず、元の採番値をそのまま挿入できる。
+            var ordinal=CaptureOrdinal(binding);
+            command.CommandText="SELECT TOP (0) "+fields+",CONVERT(bigint,0) AS "+ordinal+" INTO "+target+" FROM "+source+" UNION ALL SELECT "+fields+",CONVERT(bigint,0) FROM "+source+" WHERE 1=0";
+            command.ExecuteNonQueryAsync(token).GetAwaiter().GetResult();
+            this.staged.Add(address,target);
+            var primary=catalog.Schemas.Single(s=>s.Name==address.SourceSchema).Tables.SingleOrDefault(t=>t.Name==address.SourceTable)?.PrimaryKey;
+            var keys=primary?.Columns.Select(key=>Quote(key.Name)).ToArray()??[];
+            // キーのない表やビューは一文で写し、途中で行順が変わるページングを避ける。
+            string order=string.Join(",",keys.Select(key=>"src."+key));
+            long total=0;
+            const int batch=4096;
+            do{
+                token.ThrowIfCancellationRequested();
+                if(stop()){break;}
+                var rowOrder=keys.Length==0?"(SELECT NULL)":order;
+                var query="INSERT INTO "+target+" ("+names+","+ordinal+") SELECT "+fields+",ROW_NUMBER() OVER (ORDER BY "+rowOrder+") FROM "+source;
+                if(keys.Length!=0){
+                    query+=" ORDER BY "+order+" OFFSET "+total.ToString(global::System.Globalization.CultureInfo.InvariantCulture)+" ROWS FETCH NEXT 4096 ROWS ONLY";
+                }
+                command.CommandText=query+"; SELECT ROWCOUNT_BIG()";
+                long copied=Convert.ToInt64(command.ExecuteScalarAsync(token).GetAwaiter().GetResult());
+                total=checked(total+copied);
+                this.CapturedRows=checked(this.CapturedRows+copied);
+                progress(binding.ObjectName,total);
+                if(keys.Length==0||copied<batch){break;}
+            }while(true);
+        }
+        this.Complete();
+    }
+
+    private static string CaptureOrdinal(GeneratedTableBinding binding){
+        var name="__SeamlessImportOrdinal";
+        while(binding.Columns.Any(column=>column.SourceName.Equals(name,StringComparison.OrdinalIgnoreCase))){name+="_";}
+        return Quote(name);
+    }
+
+    internal void InterruptCapturedReadWhen(Func<bool> interrupt)=>this.interruptRead=interrupt;
+
+    internal void KeepReadPrefix(CancellationToken token){
+        if(this.staged is null||!this.completed){throw new InvalidOperationException("取り込むための行が確定していません。");}
+        this.interruptRead=null;
+        foreach(var binding in this.tables.Values){
+            if(!this.staged.TryGetValue((binding.SourceSchema,binding.SourceTable),out var table)){continue;}
+            using var command=this.connection.CreateCommand();
+            command.CommandTimeout=0;
+            command.CommandText="DELETE FROM "+table+" WHERE "+CaptureOrdinal(binding)+">@rows";
+            command.Parameters.Add("@rows",SqlDbType.BigInt).Value=this.rowsReadByTable.GetValueOrDefault(binding.ObjectName);
+            command.ExecuteNonQueryAsync(token).GetAwaiter().GetResult();
+        }
+        this.CapturedRows=this.RowsRead;
+        this.rowsReadByTable.Clear();
+        this.RowsRead=0;
+    }
+
+    internal long MissingReferences(string schema,string table,ForeignKeyCatalog key,CancellationToken token){
+        if(!this.completed||this.staged is null){throw new InvalidOperationException("取り込み範囲が確定していません。");}
+        if(!this.staged.TryGetValue((schema,table),out var child)){return 0;}
+        var required=string.Join(" AND ",key.Columns.Select(pair=>"c."+Quote(pair.Column)+" IS NOT NULL"));
+        var sql="SELECT COUNT_BIG(*) FROM "+child+" AS c WHERE "+required;
+        if(this.staged.TryGetValue((key.ReferencedSchema,key.ReferencedTable),out var parent)){
+            var match=string.Join(" AND ",key.Columns.Select(pair=>"p."+Quote(pair.ReferencedColumn)+"=c."+Quote(pair.Column)));
+            sql+=" AND NOT EXISTS(SELECT 1 FROM "+parent+" AS p WHERE "+match+")";
+        }
+        using var command=this.connection.CreateCommand();
+        command.CommandTimeout=0;
+        command.CommandText=sql;
+        return Convert.ToInt64(command.ExecuteScalarAsync(token).GetAwaiter().GetResult());
+    }
     public IEnumerable<object?[]> ReadVerificationSql(string sql){
         ObjectDisposedException.ThrowIf(this.disposed,this);using var command=this.connection.CreateCommand();command.Transaction=this.transaction;command.CommandText=sql;command.CommandTimeout=0;using var reader=command.ExecuteReader(CommandBehavior.SequentialAccess);
         while(reader.Read()){var row=new object?[reader.FieldCount];for(var i=0;i<row.Length;i++){if(!reader.IsDBNull(i)){row[i]=reader.GetValue(i);}}yield return row;}

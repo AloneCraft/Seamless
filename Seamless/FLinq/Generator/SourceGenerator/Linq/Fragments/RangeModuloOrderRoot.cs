@@ -199,7 +199,7 @@ internal sealed class RangeModuloOrderRoot(
     public static bool TryGetModulus(FuncFragment? keySelector,out int modulus) {
         modulus=0;
         if(keySelector is null
-            ||keySelector.ContainsAnchor
+            ||keySelector.ContainsNoHoist
             ||keySelector.RequiresStatementInlining
             ||keySelector.CanInvokeAsDelegate
             ||!keySelector.CanInlineAssign

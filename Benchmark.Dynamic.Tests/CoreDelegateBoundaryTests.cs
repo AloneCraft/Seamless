@@ -181,7 +181,7 @@ public sealed class CoreDelegateBoundaryTests{
     [Theory]
     [InlineData("Append","1,2,3|selector,element,count")]
     [InlineData("Prepend","3,1,2|selector,element,count")]
-    public void AnchoredArgumentsAreEvaluatedOnceInChainOrder(string operation,string expected){
+    public void NoHoistedArgumentsAreEvaluatedOnceInChainOrder(string operation,string expected){
         var source=$$"""
             using System;
             using System.Collections.Generic;
@@ -194,8 +194,8 @@ public sealed class CoreDelegateBoundaryTests{
                 private Func<int,int> Selector(){this.trace.Add("selector");return value=>value;}
                 private int Mark(int value,string name){this.trace.Add(name);return value;}
                 [LinqIntercept(true)]
-                private int[] Execute(int[] input)=>input.Select(this.Selector().Anchor)
-                    .{{operation}}(this.Mark(3,"element").Anchor).Take(this.Mark(9,"count").Anchor).ToArray();
+                private int[] Execute(int[] input)=>input.Select(this.Selector().NoHoist)
+                    .{{operation}}(this.Mark(3,"element").NoHoist).Take(this.Mark(9,"count").NoHoist).ToArray();
                 public string Run(){var values=this.Execute(new[]{1,2});return string.Join(",",values)+"|"+string.Join(",",this.trace);}
             }
             """;

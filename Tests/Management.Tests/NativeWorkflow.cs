@@ -100,7 +100,7 @@ public sealed class NativeWorkflow{
     [Fact]public void EndedExecutionContextCannotResolveTheDatabase(){
         using var database=new ExecutionContextTestDatabase();
         var context=new ManagementExecutionContext(database,CancellationToken.None);
-        Assert.Same(database,context.GetDatabase<ExecutionContextTestDatabase>());
+        DatabaseAssertions.Same(database,context.GetDatabase<ExecutionContextTestDatabase>());
         context.End();
         Assert.Throws<ObjectDisposedException>(()=>context.GetDatabase<ExecutionContextTestDatabase>());
     }

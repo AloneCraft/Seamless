@@ -1,0 +1,108 @@
+@{
+    var samples=this.試料.Where(sample=>sample.Window is not null&&sample.Bytes>0&&sample.NanosecondsPerStep is >0).ToArray();
+    var solo=samples.Where(sample=>sample.PressureProcessor is null).ToArray();
+    var peers=samples.Where(sample=>sample.PressureProcessor is not null).ToArray();
+    var ceiling=samples.Select(point=>point.NanosecondsPerStep!.Value).DefaultIfEmpty(1).Max()*1.12;
+}
+@if(samples.Length==0){
+    <p>有効な計測試料はありません。</p>
+}
+@foreach(var series in new[]{solo,peers}.Where(group=>group.Length>0)){
+    var pressure=series==peers;
+    var categories=pressure?series.Select(point=>point.PressureProcessor!).Distinct().ToArray():[];
+    var footprints=series.Select(point=>point.Bytes).Distinct().Order().ToArray();
+    var minX=Math.Log2(footprints[0]);
+    var maxX=Math.Max(minX+.25,Math.Log2(footprints[^1]));
+    var maxY=ceiling;
+    var unit=series[0].Instructions?"ns/命令バイト":"ns/ロード";
+    var bandwidth=series.Where(point=>point.EffectiveBytesPerSecond is >0).ToArray();
+    var maxBandwidth=bandwidth.Select(point=>point.EffectiveBytesPerSecond!.Value/1e9).DefaultIfEmpty(1).Max()*1.12;
+    double CapacityX(int size)=>66+(Math.Log2(size)-minX)/(maxX-minX)*499;
+    double Y(double value)=>179-value/maxY*145;
+    double BandwidthY(double value)=>179-value/maxBandwidth*145;
+    <figure style="margin:.7rem 0">
+        <figcaption>@(pressure?"相手コア別の競合計測 · 低負荷量と高負荷量":"試験容量ごとの実効帯域とレイテンシ")</figcaption>
+        <svg viewBox="0 0 645 225" width="645" style="max-width:100%" role="group" aria-label="試験容量別の実測チャート">
+            <g>
+                <text x="64" y="19">@(bandwidth.Length>0?"GB/s":unit)</text>
+                @if(bandwidth.Length>0){
+                    <g><text x="570" y="19">@unit</text></g>
+                }
+            </g>
+            @if(!pressure&&this.OS報告容量>0&&Math.Log2(this.OS報告容量)>=minX&&Math.Log2(this.OS報告容量)<=maxX){
+                var x=CapacityX(this.OS報告容量);
+                <line x1="@N(x)" x2="@N(x)" y1="34" y2="179" stroke="#805421" stroke-dasharray="5 3"><title>OS 報告容量</title></line>
+            }
+            @if(!pressure&&this.境界 is {} boundary){
+                <rect x="@N(CapacityX(boundary.下))" y="30" width="@N(CapacityX(boundary.上)-CapacityX(boundary.下))" height="149" fill="#e9ce9470">
+                    <title>有効容量の推定範囲</title>
+                </rect>
+            }
+            @for(var tick=0;tick<=4;tick++){
+                var level=maxY*tick/4;
+                var y=Y(level);
+                <path d="@($"M 66 {N(y)} H 565")" stroke="#cbd9cf"/>
+                <g>
+                    <text x="59" y="@N(y+4)" text-anchor="end" font-size="11">@(bandwidth.Length>0?(maxBandwidth*tick/4).ToString("0.##"):level.ToString("0.###"))</text>
+                    @if(bandwidth.Length>0){
+                        <g><text x="572" y="@N(y+4)" font-size="11">@level.ToString("0.###")</text></g>
+                    }
+                </g>
+            }
+            @{
+                var groupCount=pressure?categories.Length:footprints.Length;
+            }
+            @for(var i=0;i<groupCount;i++){
+                if(i%Math.Max(1,(groupCount+7)/8)!=0){continue;}
+                var x=pressure?66+(i+.5)*499/groupCount:CapacityX(footprints[i]);
+                <g><text x="@N(x)" y="198" text-anchor="middle" font-size="11">@(pressure?categories[i]:容量(footprints[i]))</text></g>
+            }
+            @foreach(var point in series){
+                var high=pressure&&point.PressureBytes>series.Where(other=>other.PressureProcessor==point.PressureProcessor).Min(other=>other.PressureBytes);
+                var x=pressure?66+(Array.IndexOf(categories,point.PressureProcessor!)+.5)*499/categories.Length+(high?5:-5):CapacityX(point.Bytes);
+                <circle cx="@N(x)" cy="@N(Y(point.NanosecondsPerStep!.Value))" r="5" fill="@(high?"#b17530":"#38765d")" stroke="white"
+                        tabindex="0" role="button" aria-label="@($"{point.NanosecondsPerStep:N3} {unit}, CPU {point.Processor} · {容量(point.Bytes)}")"
+                        aria-pressed="@(this.選択==point?"true":"false")" @onclick="()=>this.選択=point"
+                        @onkeydown="key=>this.点を選ぶ(key,point)">
+                    <title>@point.NanosecondsPerStep?.ToString("N3") @unit · @容量(point.Bytes)</title>
+                </circle>
+            }
+            @foreach(var point in bandwidth){
+                var rate=point.EffectiveBytesPerSecond!.Value/1e9;
+                var x=CapacityX(point.Bytes);
+                <rect x="@N(x-4)" y="@N(BandwidthY(rate)-4)" width="8" height="8" rx="1" fill="#275993" stroke="white"
+                      tabindex="0" role="button" aria-label="@($"{rate:N2} GB/s, CPU {point.Processor} · {容量(point.Bytes)}")"
+                      aria-pressed="@(this.選択==point?"true":"false")" @onclick="()=>this.選択=point" @onkeydown="key=>this.点を選ぶ(key,point)">
+                    <title>@rate.ToString("N2") GB/s · @容量(point.Bytes)</title>
+                </rect>
+            }
+            <g><text x="566" y="220" text-anchor="end" font-size="11">@(pressure?"相手論理 CPU":"試験容量（対数目盛）")</text></g>
+        </svg>
+        @if(pressure){
+            <p>緑は観測済みの小さい負荷量、茶は大きい負荷量です。ワーキングセット容量と相手側の負荷量は点を選ぶと確認できます。</p>
+        }else if(bandwidth.Length>0){
+            <p>青い四角は@(series[0].Instructions?"命令列実行速度":"読み取り帯域")、緑の丸はレイテンシです。</p>
+        }
+    </figure>
+}
+@if(this.選択 is {Window:{} window} selected){
+    <dl data-cache-sample>
+        <dt>対象 CPU と容量</dt><dd>@selected.Processor · @容量(selected.Bytes)</dd>
+        @if(selected.PressureProcessor is {} peer){<dt>相手 CPU と負荷量</dt><dd>@peer · @容量(selected.PressureBytes)</dd>}
+        <dt>実測</dt><dd>@selected.NanosecondsPerStep?.ToString("N3") @(selected.Instructions?"ns/命令バイト":"ns/ロード")</dd>
+        @if(selected.EffectiveBytesPerSecond is {} rate){<dt>@(selected.Instructions?"命令列実行速度":"読み取り帯域")</dt><dd>@((rate/1e9).ToString("N2")) GB/s</dd>}
+        @if(selected.TargetAccessBytes is not null){<dt>累計アクセス</dt><dd>@コア間経路図.アクセス量(selected)</dd>}
+        <dt>測定条件</dt><dd>@window.Started.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff zzz") · @window.ElapsedMilliseconds.ToString("N2") ms · @window.Iterations.ToString("N0") 回 · ばらつき @window.BatchVariationPercent.ToString("N1")% · CPU 負荷 @(window.HostCpuPercent is {} load?load.ToString("N1")+"%":"未取得")</dd>
+    </dl>
+}
+@code{
+    [Parameter,EditorRequired]public PhysicalCacheProbeReading[] 試料{get;set;}=[];
+    [Parameter]public (int 下,int 上)? 境界{get;set;}
+    [Parameter]public int OS報告容量{get;set;}
+    private PhysicalCacheProbeReading? 選択;
+    private void 点を選ぶ(KeyboardEventArgs key,PhysicalCacheProbeReading point){
+        if(key.Key is "Enter" or " "){this.選択=point;}
+    }
+    private static string N(double value)=>value.ToString("0.###",System.Globalization.CultureInfo.InvariantCulture);
+    private static string 容量(int bytes)=>bytes>=1048576?$"{bytes/1048576d:0.##} MiB":$"{bytes/1024d:0.##} KiB";
+}

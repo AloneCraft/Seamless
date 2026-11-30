@@ -6,15 +6,15 @@
     <p class="小案内">@表示文言.取得("対象を選択して、結果・実行計画・実行履歴を確認します。")</p>
     <div class="オブジェクト一覧">
         @foreach(var 項目 in オブジェクト.Where(対象か)){
-            <button @key="項目.Id" class="控えめボタン" @onclick="()=>選択時.InvokeAsync(項目)"><操作アイコン 種類="@(項目.Kind=="View"?"ビュー":"関数")"/><strong>@項目.Id</strong><small>@表示文言.取得(項目.Kind=="View"?"ビュー":"関数")</small></button>
+            <button @key="項目.Id" class="控えめボタン" data-ui-sound="select" @onclick="()=>選択時.InvokeAsync(項目)"><操作アイコン 種類="@(項目.Kind=="View"?"ビュー":"関数")"/><strong>@項目.Id</strong><small>@表示文言.取得(項目.Kind=="View"?"ビュー":"関数")</small></button>
         }
         @foreach(var 項目 in 公開クエリ.Where(項目=>一致か(項目.Definition.EntryType+"."+項目.Definition.EntryMember))){
-            <button @key="項目.Definition.Id" class="控えめボタン" @onclick="()=>公開選択時.InvokeAsync(項目)"><操作アイコン 種類="計画"/><strong>@項目.Definition.EntryType.@項目.Definition.EntryMember</strong><small>@表示文言.取得("公開クエリ") · v@(項目.Version)</small></button>
+            <button @key="項目.Definition.Id" class="控えめボタン" data-ui-sound="select" @onclick="()=>公開選択時.InvokeAsync(項目)"><操作アイコン 種類="計画"/><strong>@項目.Definition.EntryType.@項目.Definition.EntryMember</strong><small>@表示文言.取得("公開クエリ") · v@(項目.Version)</small></button>
         }
     </div>
     @if(読込中か){<p role="status">@表示文言.取得("クエリ一覧を読み込んでいます…")</p>}
     @if(案内.Length>0){<p role="status">@案内</p>}
-    @if(続きありか){<button class="控えめボタン" disabled="@読込中か" @onclick="()=>読込Async(true)">@表示文言.取得("公開クエリの続きを取得")</button>}
+    @if(続きありか){<button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="()=>読込Async(true)">@表示文言.取得("公開クエリの続きを取得")</button>}
     @if(!読込中か&&!オブジェクト.Any(対象か)&&!公開クエリ.Any(項目=>一致か(項目.Definition.EntryType+"."+項目.Definition.EntryMember))){<p class="空の構造">@表示文言.取得("該当するクエリがありません。")</p>}
 </section>
 

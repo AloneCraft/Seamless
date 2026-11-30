@@ -57,9 +57,10 @@ public sealed class NativeConnectionPool{
     }
 
     [Fact]
-    public async Task RentAsyncBoundsWaitingAndReleasesWaitersOnCancellationTimeoutAndClose(){
+    public async Task RentAsyncBoundsWaitingAndReleasesWaitersOnCancellationAndClose(){
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        using var pool=new ClientPool("127.0.0.1",14335,new(){MaximumConnections=1,MaximumWaiters=1,WaitTimeout=TimeSpan.FromMilliseconds(500)});
+        // この試験では呼び出し元の取消とプールの終了で待機を解除する。
+        using var pool=new ClientPool("127.0.0.1",14335,new(){MaximumConnections=1,MaximumWaiters=1,WaitTimeout=TimeSpan.FromMinutes(1)});
         await using var leased=await pool.RentAsync(deadline.Token);
         using(var cancel=CancellationTokenSource.CreateLinkedTokenSource(deadline.Token)){
             var pending=pool.RentAsync(cancel.Token).AsTask();
@@ -68,13 +69,21 @@ public sealed class NativeConnectionPool{
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>pending);
         }
-        await Assert.ThrowsAsync<TimeoutException>(()=>pool.RentAsync(deadline.Token).AsTask());
         var unblocked=pool.RentAsync(deadline.Token).AsTask();
         await leased.DisposeAsync();
         await using var next=await unblocked;
         var closing=pool.RentAsync(deadline.Token).AsTask();
         pool.Dispose();
         await Assert.ThrowsAsync<ObjectDisposedException>(()=>closing);
+    }
+
+    [Fact]
+    public async Task RentAsyncReleasesTheWaiterSlotAfterTimeout(){
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var pool=new ClientPool("127.0.0.1",14335,new(){MaximumConnections=1,MaximumWaiters=1,WaitTimeout=TimeSpan.FromMilliseconds(500)});
+        await using var leased=await pool.RentAsync(deadline.Token);
+        await Assert.ThrowsAsync<TimeoutException>(()=>pool.RentAsync(deadline.Token).AsTask());
+        await Assert.ThrowsAsync<TimeoutException>(()=>pool.RentAsync(deadline.Token).AsTask());
     }
 
     [Theory]

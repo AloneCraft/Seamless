@@ -46,6 +46,14 @@ public sealed partial class TransactionJournal:IAsyncDisposable{
         }catch{this.Device.Dispose();this.memory.Dispose();this.storage.Dispose();this.metadataAckStorage?.Dispose();throw;}
     }
     public IEnumerable<WalTransaction> ReadTransactions()=>this.Device.ReadTransactions();
+    // 宛先への適用前にデバイス排他を解放する。準備付き WAL の確定には専用の再生経路を使う。
+    internal (WalTransaction[] Transactions,WalFileDevice.ReplayPosition? Next) ReadCommittedBatch(
+        long after,WalFileDevice.ReplayPosition? position=null,long? through=null){
+        this.Writer.Failure.ThrowIfFailed();
+        var durable=this.Writer.DurableLsn;
+        if(through>durable){throw new ArgumentOutOfRangeException(nameof(through));}
+        return this.Device.ReadReplayBatch(after,through??durable,position);
+    }
     public async ValueTask<WalReceipt> AppendAsync(WalDraft draft,CancellationToken cancellationToken=default){
         var tracked=!draft.IsPreparation&&(draft.Entries.Count>0||draft.Metadata.Length>0);
         if(tracked){

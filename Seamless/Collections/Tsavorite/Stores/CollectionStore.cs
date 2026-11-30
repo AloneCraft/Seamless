@@ -165,6 +165,9 @@ public abstract partial class CollectionStore<
     public readonly TsavoriteKV<TStoreFunctions,TAllocator> Store;
     // 共通ストアから作ったときだけ設定される。旧 API で作ったときは null で、予算の確認はしない。
     private TsavoriteLayout? layout;
+    internal string? QueryStorageDirectory=>this.layout?.DeferredLogDevice is{} log
+        ?Path.GetDirectoryName(log.FileName)
+        :null;
     internal global::Seamless.Execution.ResourceBudget? SerializationBudget=>this.layout?.Owner.Budget;
     // 予算を予約済みのログ末尾アドレス。旧 API では long.MaxValue にして確認を 1 回の比較で済ませる。
     private long reservedTailAddress = long.MaxValue;
@@ -366,11 +369,9 @@ public abstract partial class CollectionStore<
     private long ScanLiveRecordCount() => this.ScanLiveRecords().Count;
 
     private IterateLookupCounter ScanLiveRecords() {
-        using var session = this.Store.NewSession<FixedSpanByteKey,EqualityEmpty,bool,EqualityEmpty,ContainsDelete>(new());
+        using var scan=new Scans.IndexScan<TStoreFunctions,TAllocator>(this.Store);
         var counter = new IterateLookupCounter();
-        var cursor = 0L;
-        Scans.Lookup.Next(this.Store,ref counter,ref cursor);
-        session.BasicContext.CompletePending(wait: true);
+        scan.Next(ref counter);
         return counter;
     }
 
@@ -1259,6 +1260,7 @@ public abstract partial class CollectionStore<
     public void CompactWithLookup() {
         this.storeGate.Wait();
         try {
+            this.RequireNoIndexedSnapshot();
             this.CompactWithLookupCore();
         } finally {
             this.storeGate.Release();
@@ -1275,10 +1277,23 @@ public abstract partial class CollectionStore<
         ObjectDisposedException.ThrowIf(this.Disposed,this);
         this.storeGate.Wait();
         try {
+            this.RequireNoIndexedSnapshot();
             return this.CompactCore();
         } finally {
             this.storeGate.Release();
         }
+    }
+
+    internal TsavoriteKV<TStoreFunctions,TAllocator>.IndexedSnapshotLease PinIndexedSnapshot(){
+        this.storeGate.Wait();
+        try{
+            ObjectDisposedException.ThrowIf(this.Disposed,this);
+            return this.Store.PinIndexedSnapshot();
+        }finally{this.storeGate.Release();}
+    }
+
+    private void RequireNoIndexedSnapshot(){
+        if(this.Store.IndexedSnapshotActive){throw new InvalidOperationException("Cannot compact a store being copied.");}
     }
 
     // 関所の中で呼ぶ。

@@ -2,6 +2,7 @@ namespace Seamless.Management.Components;
 
 public sealed class ツリー展開状態{
     public bool 展開中か{get;set;}
+    internal bool スキーマ初期表示済みか{get;set;}
     public オブジェクト表示順序 表示順序{get;}=new();
     private readonly HashSet<string> 開いたスキーマ=new(StringComparer.Ordinal);
     private readonly HashSet<(string 所属,string 種類)> 開いた分類=[];
@@ -12,6 +13,7 @@ public sealed class ツリー展開状態{
 
     /// <summary>DB 直下の固定の見出し「スキーマ」の分類の名前。スキーマはこの見出しの下に並ぶ。</summary>
     public const string スキーマ分類="Schema";
+    internal const string 関係分類="Relationship";
     public bool スキーマ展開中か(string 名前)=>this.開いたスキーマ.Contains(名前);
     public void スキーマを開閉(string 名前,bool 展開か){
         // スキーマを開くときは、親の見出し「スキーマ」も開いて見えるようにする。

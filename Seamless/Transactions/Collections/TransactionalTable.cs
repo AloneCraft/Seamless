@@ -19,15 +19,18 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     private readonly Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows;
     private readonly ExecutionScope resources;
     private readonly long memoryLimit;
+    private readonly bool detachedBaseRows;
+    private bool CanReturnDetachedBaseRows=>this.detachedBaseRows&&!this.resources.Codecs.HasCustomCodecs;
     public TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows):
         this(partition,tableId,codecIdentity,resources,memoryLimit,read,write,remove,keyOf,rows,null){
     }
     internal TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,
-        Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows,Action<TKey>? checkWriteKey){
+        Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows,Action<TKey>? checkWriteKey,bool detachedBaseRows=false){
         this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.resources=resources;this.memoryLimit=memoryLimit;
         this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.rows=rows;this.checkWriteKey=checkWriteKey;
+        this.detachedBaseRows=detachedBaseRows;
     }
     public int Partition{get;}
     public int TableId{get;}
@@ -75,7 +78,12 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             if(this.changes.TryGetValue(key,out var change)){
                 if(change.Deleted){return(false,default!);}return(true,this.table.Snapshot(change.Record));
             }
-            var current=this.table.read(key);if(current.Found){return(true,this.table.Snapshot(current.Row));}return current;
+            var current=this.table.read(key);
+            // Canonical 基表の読み取りは、点照合でも呼び出し元が所有する行を復号する。
+            if(!current.Found||this.context is{IsReadOnly:true,Domain:null}&&this.table.CanReturnDetachedBaseRows){
+                return current;
+            }
+            return(true,this.table.Snapshot(current.Row));
         }
         public void VisitFinalChanges(Action<TKey,(bool Found,TRecord Row),(bool Found,TRecord Row)> visit){
             foreach(var pair in this.changes.Enumerate()){
@@ -95,9 +103,11 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         public IEnumerable<TRecord> Rows(){
             this.context?.ThrowIfUnavailable();
             if(this.context is{IsReadOnly:true,Domain:null} context){
+                // Canonical基表の列挙は各行を独立した値として復号する。共有値や個別に登録したcodecには従来の複製を使う。
+                var detached=this.table.CanReturnDetachedBaseRows;
                 foreach(var pair in this.table.rows()){
                     context.ThrowIfUnavailable();
-                    yield return this.table.Snapshot(pair.Value);
+                    yield return detached?pair.Value:this.table.Snapshot(pair.Value);
                 }
                 yield break;
             }

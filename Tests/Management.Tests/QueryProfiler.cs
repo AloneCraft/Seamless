@@ -24,6 +24,13 @@ public sealed class QueryProfiler{
         Assert.True(region.InputCountKnown);Assert.Equal(2,region.InputCount);Assert.True(region.OutputCountKnown);Assert.Equal(1,region.OutputCount);Assert.True(region.Complete);
         var filter=Assert.Single(region.WhereCounts!);
         Assert.Equal(3,filter.InputCount);Assert.Equal(2,filter.OutputCount);
+        Assert.Collection(region.FlowEvents!.Where(item=>!item.Scalar),
+            item=>Assert.False(item.Output),item=>Assert.False(item.Output),item=>Assert.True(item.Output),
+            item=>Assert.False(item.Output),item=>Assert.True(item.Output));
+        Assert.All(region.FlowEvents!.Where(item=>!item.Scalar),item=>{Assert.Equal(filter.NodeId,item.NodeId);Assert.InRange(item.Timestamp,region.StartTimestamp,region.EndTimestamp);});
+        Assert.Equal(2,region.FlowEvents!.Count(item=>item.Scalar&&!item.Output));
+        Assert.Single(region.FlowEvents!,item=>item.Scalar&&item.Output);
+        Assert.False(region.FlowTruncated);
         Assert.Contains(plan.Nodes,node=>node.Id==filter.NodeId&&node.Label=="Where");
         Assert.True(region.EndTimestamp>=region.StartTimestamp);Assert.Equal(System.Diagnostics.Stopwatch.Frequency,snapshot.StopwatchFrequency);
         Assert.Contains(QueryProfileDiagnostic.WorkerNotCollected,snapshot.Diagnostics);Assert.Contains(QueryProfileDiagnostic.HelperBodiesNotExpanded,snapshot.Diagnostics);
@@ -45,6 +52,29 @@ public sealed class QueryProfiler{
         using var failed=Profiler.Begin();var actual=Assert.Throws<TargetInvocationException>(()=>throwing.InvokeEnumerable(input)).InnerException;
         Assert.Same(cause,expected);Assert.Same(cause,actual);Assert.Equal(2,input.Disposals);var observation=Assert.Single(failed.Complete().Regions);
         Assert.Equal("Failed",observation.Outcome);Assert.False(observation.Complete);Assert.Equal(0,observation.OutputCount);
+    }
+    [Fact]public void BoundedFlowRecordingKeepsCountingAfterItsBufferIsFull(){
+        using var program=Generate();
+        var input=Enumerable.Repeat(2,40).ToArray();
+        using var profiler=Profiler.Begin();
+        Assert.Equal(80,program.Invoke(input));
+        var region=Assert.Single(profiler.Complete().Regions);
+        Assert.True(region.FlowTruncated);
+        Assert.Equal(24,region.FlowEvents!.Length);
+        var count=Assert.Single(region.WhereCounts!);
+        Assert.Equal(40,count.InputCount);Assert.Equal(40,count.OutputCount);
+    }
+    [Fact]public void ProjectionRecordsTransfersAtItsGeneratedInput(){
+        const string source="using System.Linq;using Seamless.FLinq;public sealed class ProfileQuery{[LinqIntercept(true)] private static int Compute(int[] values)=>values.Where(value=>value>1).Select(value=>value*2).Sum();public static int Run(int[] values)=>Compute(values);}";
+        using var program=Generate(sourceOverride:source);using var profiler=Profiler.Begin();
+        Assert.Equal(10,program.Invoke([1,2,3]));
+        var region=Assert.Single(profiler.Complete().Regions);
+        var plan=Assert.Single(program.Plans);
+        var select=Assert.Single(plan.Nodes,node=>node.Kind=="PipelineStage"&&node.Label=="Select");
+        var where=Assert.Single(plan.Nodes,node=>node.Kind=="PipelineStage"&&node.Label=="Where");
+        var received=region.FlowEvents!.Where(item=>item.NodeId==select.Id&&!item.Output).ToArray();
+        Assert.True(received.Length==2,ProfileBodies(program));Assert.All(received,item=>Assert.Equal(where.Id,item.Upstream));
+        Assert.Equal(2,region.FlowEvents!.Count(item=>item.NodeId==select.Id&&item.Output));
     }
     [Fact]public void ActiveRegionsAtCompleteRemainPartialAndTheFrozenSnapshotCannotGainLateCounts(){
         using var profiler=Profiler.Begin();using var region=profiler.Enter(Target(),true);region.Input();

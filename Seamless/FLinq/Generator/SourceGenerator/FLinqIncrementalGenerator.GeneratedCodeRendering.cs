@@ -593,6 +593,18 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"
                 &&invocation.Expression is MemberAccessExpressionSyntax extensionMemberAccess) {
                 var extensionDefinition=method.ReducedFrom??method;
+                if(IsWindowProjection(extensionDefinition)){
+                    // 公開演算を列挙の起点として生成する。名前付き実引数は記述順に評価する。
+                    var receiver=RenderExpressionForGeneratedMethod(extensionMemberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
+                    var arguments=invocation.ArgumentList.Arguments.Select(argument=>
+                        argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
+                    var windowTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
+                    var declaringType=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式);
+                    text=ReplaceExpressionFragment(text,invocationText,
+                        $"{declaringType}.SelectWindow{windowTypeArguments}({receiver}, {string.Join(", ",arguments)})");
+                    foreach(var desc in invocation.DescendantNodes().OfType<InvocationExpressionSyntax>()) processedInvocations.Add(desc);
+                    continue;
+                }
                 var isIEnumerableRoute=extensionDefinition.Name=="AsX"
                     &&method.ReturnType is INamedTypeSymbol { OriginalDefinition: var routeReturnDefinition }
                     &&routeReturnDefinition.ToDisplayString()=="System.Collections.Generic.IEnumerable<T>";
@@ -739,7 +751,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         foreach(var memberAccess in allMemberAccesses.OrderByDescending(static memberAccess => memberAccess.ToString().Length)) {
-            if(!AnchorAnalysis.IsAnchorAccess(memberAccess,semanticModel)) {
+            if(!EvaluationMarkAnalysis.IsNoHoistAccess(memberAccess,semanticModel)) {
                 continue;
             }
 
@@ -798,6 +810,9 @@ public sealed partial class FLinqIncrementalGenerator {
         invocation.Expression is GenericNameSyntax
         ||invocation.Expression is MemberAccessExpressionSyntax { Name: GenericNameSyntax };
 
+    private static bool IsWindowProjection(IMethodSymbol method)=>
+        method.Name=="SelectWindow"&&method.ContainingType.ToDisplayString() is "Seamless.Linq.Enumerable" or "Seamless.Linq.Set";
+
     /// <summary>
     /// キーを長い順に置換する。値が他のキーの一部分（フィールドアクセサ名に元の識別子が
     /// そのまま埋め込まれる等）を含むことがあるため、語境界 (<c>\b</c>) を必須にして
@@ -810,6 +825,10 @@ public sealed partial class FLinqIncrementalGenerator {
 
         foreach(var pair in replacementMap.OrderByDescending(static pair => pair.Key.Length)) {
             var normalizedKey = NormalizeGeneratedExpressionText(pair.Key);
+            if(SyntaxFacts.IsValidIdentifier(normalizedKey)){
+                text=ReplaceIdentifierReference(text,normalizedKey,pair.Value);
+                continue;
+            }
             // \b は両端が単語文字であることを要求するため、`...Aggregate(x=>x)` のように
             // キーが括弧などの非単語文字で終わる（メソッド呼び出し式は常にこの形）場合、
             // 直後が `;`/`,`/`)`/文字列終端などの非単語文字だと \b が一致せず置換が無発火になる。
@@ -849,7 +868,7 @@ public sealed partial class FLinqIncrementalGenerator {
         var explicitTypeArgs = InvocationHasExplicitTypeArguments(invocation) ? RenderTypeArgumentList(method) : string.Empty;
         var declaringType = method.ContainingType.ToDisplayString(完全修飾形式);
         if(method.IsStatic&&invocation.ArgumentList.Arguments.Any(static argument => argument.NameColon is not null)
-            &&(PipelineBuilder.PreservesSystemUnionCall(semanticModel,invocation,method)||HasReorderedRangeArguments(invocation,method))) {
+            &&(PipelineBuilder.PreservesSystemUnionCall(semanticModel,invocation,method)||HasReorderedRangeArguments(invocation,method)||IsWindowProjection(method))) {
             // 名前付き引数の評価と検証の順序を維持する。
             var originalOrder=invocation.ArgumentList.Arguments.Select(argument =>
                 argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));

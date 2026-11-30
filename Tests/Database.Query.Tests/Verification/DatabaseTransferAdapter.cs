@@ -24,7 +24,7 @@ public sealed class DatabaseTransferAdapter{
         }
         {
             using var cancellation=new CancellationTokenSource();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async()=>{
+            await DatabaseAssertions.ThrowsAnyAsync<OperationCanceledException>(async()=>{
                 await foreach(var row in global::Seamless.Database.Transfer.DatabaseTransferAdapter.ReadRowsAsync(database,table,cancellation.Token)){cancellation.Cancel();await Task.Yield();}
             });
         }

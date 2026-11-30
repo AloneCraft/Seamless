@@ -2,6 +2,8 @@ namespace Seamless.Management.Server;
 
 /// <summary>同居サーバーの管理処理を、同じServiceへ有界に配送する。</summary>
 public sealed partial class ConcurrentManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations,IAsyncDisposable{
+    public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.ServerHealth(this.owner,cancellationToken),cancellationToken);
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
     Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.OpenManagedDatabaseSource(this.owner,id),cancellationToken);

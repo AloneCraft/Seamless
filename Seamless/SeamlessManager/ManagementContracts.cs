@@ -52,6 +52,8 @@ public sealed record DraftSummary(DefinitionHeader Definition,long Revision,long
 public sealed record SaveDraftRequest(Definition Definition,long ExpectedRevision,long BaseVersion,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]long? ExpectedPublishedVersion=null){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SnapshotId{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DatabaseDraftChange? DatabaseChange{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ClearDatabaseChange{get;init;}
@@ -109,7 +111,12 @@ public sealed record SeedBatchRequest(string ValidationDatabaseId,SeedTable[] Ta
 public sealed record ExecutionRow(JsonElement Value);
 public sealed record LoginRequest(string Name,string Password);
 public sealed record LoginResult(string Token,DateTimeOffset ExpiresAt,UserInfo User);
-public sealed record ServerInfo(Guid InstanceId,string ProductVersion,string OperatingSystem,string[] Capabilities);
+public sealed record ServerInfo(Guid InstanceId,string ProductVersion,string OperatingSystem,string[] Capabilities){
+    /// <summary>運用・開発など、このサーバーの置き場所を見分ける名前。起動設定から渡し、管理領域には保存しない。未設定なら null。</summary>
+    public string? EnvironmentName{get;init;}
+    /// <summary>OS所有者向けIPCの名前。起動ごとに変わるため、同じPCのGatewayへ所有者としてつなぐときはここから受け取る。</summary>
+    public string? OwnerPipeName{get;init;}
+}
 public sealed record RpcRequest(Guid Id,string Operation,string? Token,string Database,JsonElement Payload);
 public sealed record RpcResponse(Guid Id,string Kind,JsonElement Payload,string? ErrorCode=null,string? Error=null);
 public sealed class ManagementException(string code,string message):Exception(message){public string Code{get;}=code;}

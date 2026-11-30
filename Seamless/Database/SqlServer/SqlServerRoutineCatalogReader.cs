@@ -5,7 +5,7 @@ namespace Seamless.Database.SqlServer;
 internal static class SqlServerRoutineCatalogReader {
     private const string RoutineQuery="""
         SELECT routine_definition.object_id,schema_definition.name,routine_definition.name,
-            routine_definition.type,OBJECT_DEFINITION(routine_definition.object_id),USER_NAME(OBJECTPROPERTY(routine_definition.object_id,'OwnerId')),
+            routine_definition.type,OBJECT_DEFINITION(routine_definition.object_id),USER_NAME(COALESCE(routine_definition.principal_id,schema_definition.principal_id)),
             CAST(OBJECTPROPERTY(routine_definition.object_id,'IsSchemaBound') AS bit)
         FROM sys.objects AS routine_definition
         INNER JOIN sys.schemas AS schema_definition ON schema_definition.schema_id=routine_definition.schema_id
@@ -46,7 +46,11 @@ internal static class SqlServerRoutineCatalogReader {
 
     public static async Task<IReadOnlyList<RoutineCatalog>> ReadAsync(
         SqlConnection connection,
-        CancellationToken cancellationToken,bool analyzeRoutines=true) {
+        CancellationToken cancellationToken,bool analyzeRoutines=true,bool retainUnsupportedRoutines=false)=>
+        await ReadAsync(connection,cancellationToken,analyzeRoutines,retainUnsupportedRoutines,null).ConfigureAwait(false);
+
+    internal static async Task<IReadOnlyList<RoutineCatalog>> ReadAsync(
+        SqlConnection connection,CancellationToken cancellationToken,bool analyzeRoutines,bool retainUnsupportedRoutines,string? databaseCollation){
         var builders=new Dictionary<int,RoutineBuilder>();
         await using(var command=new SqlCommand(RoutineQuery,connection)) {
             await using var reader=await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -89,24 +93,24 @@ internal static class SqlServerRoutineCatalogReader {
                         reader.GetByte(5),reader.GetByte(6)),false));
             }
         }
-        foreach(var routine in builders.Values) {
-            if(!analyzeRoutines){routine.HasMutation=routine.Kind==RoutineKind.StoredProcedure;continue;}
-            if(routine.Definition is null) {
-                continue;
-            }
-            var analysis=SqlServerRoutineAnalyzer.Analyze(routine.Definition);
-            routine.HasMutation=analysis.HasMutation;
-            routine.ResultSetCount=analysis.ResultSetCount;
-            routine.ReturnCount=analysis.ReturnCount;
-            routine.RelationalAlgebra=analysis.RelationalAlgebra;
-        }
         return builders.Values.OrderBy(static value=>value.SchemaName,StringComparer.Ordinal)
             .ThenBy(static value=>value.Name,StringComparer.Ordinal)
-            .Select(static value=>{
-                var routine=value.Build();
-                if(SqlServerRoutineCompiler.TryCompile(routine,out var implementation,out var reason)){return routine with{Implementation=implementation};}
-                return routine with{CompilationDiagnostic=reason};
-            }).ToArray();
+            .Select(value=>PrepareRoutine(value.Build(),analyzeRoutines,retainUnsupportedRoutines,databaseCollation)).ToArray();
+    }
+
+    internal static RoutineCatalog PrepareRoutine(RoutineCatalog routine,bool analyzeRoutines,bool retainUnsupportedRoutines,string? databaseCollation=null) {
+        if(!analyzeRoutines){routine=routine with{HasMutation=routine.Kind==RoutineKind.StoredProcedure};}
+        else if(routine.Definition is{} definition){
+            try{
+                var analysis=SqlServerRoutineAnalyzer.Analyze(definition);
+                routine=routine with{HasMutation=analysis.HasMutation,ResultSetCount=analysis.ResultSetCount,ReturnCount=analysis.ReturnCount,RelationalAlgebra=analysis.RelationalAlgebra};
+            }catch(Exception error) when(retainUnsupportedRoutines&&(error is NotSupportedException or FormatException)){
+                // 元 SQL の保存・書き戻しはできるが、解析できないルーチンは実行用の C# に変換しない。
+                return routine with{HasMutation=true,CompilationDiagnostic=error.Message};
+            }
+        }
+        if(SqlServerRoutineCompiler.TryCompile(routine,databaseCollation,out var implementation,out var reason)){return routine with{Implementation=implementation};}
+        return routine with{CompilationDiagnostic=reason};
     }
 
     private static RoutineKind MapKind(string type)=>type switch {
@@ -128,14 +132,9 @@ internal static class SqlServerRoutineCatalogReader {
         public DatabaseType? ReturnType { get; set; }
         public List<ParameterCatalog> Parameters { get; }=[];
         public List<ColumnCatalog> ResultColumns { get; }=[];
-        public bool HasMutation { get; set; }
-        public int ResultSetCount { get; set; }
-        public int ReturnCount { get; set; }
-        public RelationalAlgebraPlan? RelationalAlgebra { get; set; }
-
         public RoutineCatalog Build()=>new(this.SchemaName,this.Name,this.Kind,this.ReturnType,
             this.Parameters.OrderBy(static value=>value.Ordinal).ToArray(),
             this.ResultColumns.OrderBy(static value=>value.Ordinal).ToArray(),this.Definition,
-            this.HasMutation,this.ResultSetCount,this.ReturnCount,this.RelationalAlgebra){SourceObjectType=this.SourceObjectType,OwnerName=this.OwnerName,IsSchemaBound=this.IsSchemaBound};
+            false,0,0){SourceObjectType=this.SourceObjectType,OwnerName=this.OwnerName,IsSchemaBound=this.IsSchemaBound};
     }
 }

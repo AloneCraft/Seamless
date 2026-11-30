@@ -3,7 +3,7 @@
     @foreach(var 診断 in this.診断一覧){<p class="構造診断" role="alert"><code>@診断.Code</code> @診断.Message</p>}
     @if(this.基準 is{} 設計){
         @if(this.内部表示=="Source"&&this.定義.Kind==DefinitionKind.Database&&this.対象.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"){
-            <変更ソース表示 @ref="比較欄" 定義="定義" 公開="公開定義?.Source" 公開版="公開版"
+            <変更ソース表示 @ref="比較欄" 定義="定義" 公開="公開表示定義?.Source" 公開版="公開版"
                 下書き部分一覧="設計.Parts" 公開部分一覧="公開部分を読む()" 対象一覧="new[]{対象}" 編集可能か="編集可能か"
                 診断一覧="検証診断" 診断への初回スクロールか="@(確認診断 is not null)" 変更時="比較本文変更時"/>
         }else if(this.内部表示=="Source"&&this.対象.Kind=="Table"&&this.確認診断?.部分ID!=this.選択部分ID){
@@ -31,6 +31,14 @@
             <p class="小案内">@設計.StructureUnavailableReason</p>
         }else{
             <fieldset disabled="@(!this.編集可能か||this.同期中か)" style="border:0;margin:0;padding:0;min-width:0">
+            @if(this.元の表方式 is not null){
+                <label>@表示文言.取得("C# での書き込み方式")
+                    <select value="@this.表方式" @onchange="this.表方式変更Async">
+                        <option value="Table">@表示文言.取得("行操作（Table）")</option>
+                        <option value="Relation">@表示文言.取得("関係代入（Relation）")</option>
+                    </select>
+                </label>
+            }
             @if(this.対象.Kind=="Table"||設計.Columns.Length>0){
                 <h4>@表示文言.取得("列")</h4>
                 <編集グリッド 名前="対象の列">
@@ -51,7 +59,7 @@
                         </tr>
                     }</行>
                 </編集グリッド>
-                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" @onclick="()=>this.列追加時Async(this.列一覧.Count)"><操作アイコン 種類="列を追加"/>@表示文言.取得("列を追加")</button>
+                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" data-ui-sound="edit" @onclick="()=>this.列追加時Async(this.列一覧.Count)"><操作アイコン 種類="列を追加"/>@表示文言.取得("列を追加")</button>
             }
             @if(this.対象.Kind!="Table"&&this.対象.Kind!="View"){
                 <label>@表示文言.取得("戻り型")<型入力 ラベル="戻り型" 値="@this.戻り型" 候補="this.型候補" 値変更時="this.戻り型変更時Async"/></label>
@@ -60,7 +68,7 @@
                     <見出し><th class="行操作列"></th><th>@表示文言.取得("名前")</th><th>@表示文言.取得("C#型")</th></見出し>
                     <行>@foreach(var 引数 in this.引数一覧){<tr @key="引数"><td class="行操作列"><行操作 名前="@引数.名前" 前へ追加時="()=>this.引数追加時Async(this.引数一覧.IndexOf(引数))" 後へ追加時="()=>this.引数追加時Async(this.引数一覧.IndexOf(引数)+1)" 削除時="()=>this.引数削除時Async(引数)"/></td><td><input aria-label="@表示文言.取得("引数名")" value="@引数.名前" disabled="@(!this.編集可能か||this.同期中か)" @oninput="値=>this.引数名変更時Async(引数,値)"/></td><td><型入力 ラベル="引数の型" 値="@引数.型" 候補="this.型候補" 値変更時="型=>this.引数型変更時Async(引数,型)"/></td></tr>}</行>
                 </編集グリッド>
-                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" @onclick="()=>this.引数追加時Async(this.引数一覧.Count)"><操作アイコン 種類="引数を追加"/>@表示文言.取得("引数を追加")</button>
+                <button type="button" class="テキストボタン" disabled="@(!this.編集可能か||this.同期中か)" data-ui-sound="edit" @onclick="()=>this.引数追加時Async(this.引数一覧.Count)"><操作アイコン 種類="引数を追加"/>@表示文言.取得("引数を追加")</button>
             }
             </fieldset>
         }
@@ -83,6 +91,8 @@
     [Parameter]public EventCallback<bool> 未保存変更時{get;set;}
     [Parameter]public EventCallback<string> 表示モード変更時{get;set;}
     private ObjectDefinitionDesign? 基準;
+    private string? 元の表方式;
+    private string? 表方式;
     private Dictionary<string,int> 行一覧=new(StringComparer.Ordinal);
     private Definition? 読取定義;
     private string 内部表示="Structure",選択部分ID="",入力コード="",戻り型="";
@@ -94,8 +104,10 @@
     private bool 同時表示か=>this.定義.Kind==DefinitionKind.Database&&this.対象.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property";
     private string? 案内;
     private 変更ソース表示? 比較欄;
+    private Definition? 公開表示定義;
+    private (Definition? 公開,bool 単一) 公開表示入力;
     private ObjectDefinitionPart[] 公開部分を読む(){
-        if(this.公開定義 is not{} 定義||this.公開対象 is not{} 対象){return [];}
+        if(this.公開表示定義 is not{} 定義||this.公開対象 is not{} 対象){return [];}
         try{return DatabaseDesigner.ReadObjectDefinition(定義,対象).Parts;}
         catch(ManagementException){return [];}
     }
@@ -131,6 +143,15 @@
         if(this.基準 is null||!this.変更ありか&&!ReferenceEquals(this.読取定義,this.定義)){
             try{this.読み込む(this.定義);}catch(ManagementException 例外){this.案内=例外.Message;}
         }
+        var 公開表示入力=(this.公開定義,this.定義.Source.Files.Length==1);
+        if(this.公開表示入力!=公開表示入力){
+            this.公開表示入力=公開表示入力;
+            this.公開表示定義=this.公開定義;
+            if(公開表示入力.Item2&&this.公開定義 is{} 公開){
+                try{this.公開表示定義=Server.ExternalTransferService.PrepareImportedDefinition(公開);}
+                catch(ManagementException 例外){this.案内=例外.Message;}
+            }
+        }
         if(!this.変更ありか){
             this.内部表示=this.表示モード;
             if(this.確認診断 is{} 診断&&!ReferenceEquals(this.表示した確認診断,診断.診断)&&
@@ -144,6 +165,12 @@
     }
     private void 読み込む(Definition 定義){
         var 次=DatabaseDesigner.ReadObjectDefinition(定義,this.対象);
+        this.元の表方式=null;
+        if(this.対象.Kind=="Table"&&次.StructureAvailable){
+            try{this.元の表方式=DatabaseDesigner.Read(定義,this.対象.Id).UsesRelation?"Relation":"Table";}
+            catch(ManagementException 例外)when(例外.Code=="Unsupported"){ }
+        }
+        this.表方式=this.元の表方式;
         this.行一覧=次.Parts.ToDictionary(部分=>部分.Id,部分=>DatabaseDesigner.ObjectPartFirstLine(定義.Source,部分,this.この部分は問い合わせ本体か(部分)),StringComparer.Ordinal);
         this.基準=次;this.読取定義=定義;
         if(!次.Parts.Any(部分=>部分.Id==this.選択部分ID)){
@@ -173,7 +200,14 @@
                 }
                 結果=DatabaseDesigner.ApplyObjectSource(this.定義,this.基準,this.選択部分ID,置換,new Server.RuntimeCompiler().CompileSchemaForEditing,未完成の本体を渡すか);
             }
-            else{結果=DatabaseDesigner.ApplyObjectStructure(this.定義,this.基準,this.列一覧.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元名,列.式)).ToArray(),this.引数一覧.Select(引数=>new ParameterDesign(引数.名前,引数.型)).ToArray(),this.戻り型);}
+            else{
+                結果=DatabaseDesigner.ApplyObjectStructure(this.定義,this.基準,this.列一覧.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元名,列.式)).ToArray(),this.引数一覧.Select(引数=>new ParameterDesign(引数.名前,引数.型)).ToArray(),this.戻り型);
+                if(結果.Succeeded&&this.元の表方式 is not null&&this.表方式!=this.元の表方式){
+                    var 候補=結果.Definition!;
+                    var 表=DatabaseDesigner.Read(候補,this.対象.Id) with{UsesRelation=this.表方式=="Relation"};
+                    結果=結果 with{Definition=DatabaseDesigner.Apply(候補,表)};
+                }
+            }
             this.診断一覧=結果.Diagnostics;
             if(!結果.Succeeded){return false;}
             await this.定義変更時.InvokeAsync(結果.Definition!);
@@ -218,6 +252,11 @@
         &&this.対象.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property";
     private string 表示コード(Definition 定義,ObjectDefinitionPart 部分)=>this.対象.Kind is "View" or "ScalarFunction" or "TableFunction" or "Property"
         ?DatabaseDesigner.FormatObjectPart(定義.Source,部分):部分.Text;
+    private Task 表方式変更Async(ChangeEventArgs 引数){
+        if(引数.Value is not string 方式||方式 is not ("Table" or "Relation")||方式==this.表方式){return Task.CompletedTask;}
+        this.表方式=方式;
+        return this.変更通知Async();
+    }
     private Task 変更通知Async(){if(!this.編集可能か||this.同期中か){return Task.CompletedTask;}this.変更ありか=true;this.案内=null;this.診断一覧=[];return this.未保存変更時.InvokeAsync(true);}
     private Task コード変更時Async(string 値){
         if(this.コード読み取り専用か){return Task.CompletedTask;}

@@ -44,10 +44,16 @@ public sealed partial class TdsPacketWriter{
     }
     internal static (string Name,int CodePage) ResolveIncomingCollation(ReadOnlySpan<byte> bytes){
         if(bytes.Length!=5){throw new InvalidDataException("Invalid RPC collation length.");}
-        var info=BinaryPrimitives.ReadUInt32LittleEndian(bytes);var sort=bytes[4];var codePage=IncomingCodePage(info,sort);
-        string name;if(info==0x00D00409&&sort==52){name="SQL_Latin1_General_CP1_CI_AS";}else if(info==0x00D00411&&sort==0){name="Japanese_CI_AS";}else if(info==0x20D00409&&sort==0){name="Latin1_General_100_CI_AS";}else if(info==0x02000409&&sort==0){name="Latin1_General_BIN2";}else{name=$"tds:{info:X8}:{sort:X2}";}
-        return(name,codePage);
+        var info=BinaryPrimitives.ReadUInt32LittleEndian(bytes);var sort=bytes[4];
+        return(IncomingCollationName(info,sort),IncomingCodePage(info,sort));
     }
+    internal static string IncomingCollationName(uint info,byte sort)=>(info,sort) switch{
+        (0x00D00409,52)=>"SQL_Latin1_General_CP1_CI_AS",
+        (0x00D00411,0)=>"Japanese_CI_AS",
+        (0x20D00409,0)=>"Latin1_General_100_CI_AS",
+        (0x02000409,0)=>"Latin1_General_BIN2",
+        _=>$"tds:{info:X8}:{sort:X2}"
+    };
     private static int IncomingCodePage(uint info,byte sort){
         var lcid=info&0x000FFFFF;var version=info>>28;if((info&0x08000000)!=0||version>3||(info&0x03000000)==0x03000000||sort!=0&&(info&0x04000000)!=0){throw new InvalidDataException("Invalid RPC collation flags.");}
         if(sort==52&&lcid==1033){return 1252;}if(sort!=0){throw new NotSupportedException("The RPC collation sort ID is not supported.");}

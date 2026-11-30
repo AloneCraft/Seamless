@@ -8,12 +8,65 @@ using Seamless.Execution;
 using Seamless.Transactions;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using SqlProcedureStatement=Microsoft.SqlServer.TransactSql.ScriptDom.ProcedureStatementBody;
 
 namespace Seamless.Database.Gateway.Hosting;
 
-internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyList<ParameterInfo> inputs,int outputIndex,string? source){
+internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyList<ParameterInfo> inputs,int outputIndex,string? source,
+    IReadOnlyList<SqlParameter>? importedParameters=null){
     internal Type Receiver=>receiver;
+    internal bool IsImported=>importedParameters is not null;
+    internal bool CanBeCalledWithoutResults=>importedParameters is {Count:0}&&(method.ReturnType==typeof(int)||method.ReturnType==typeof(void));
     internal string? Source=>source;
+    internal IReadOnlyList<SqlParameter> Parameters(RoutineCatalog catalog)=>importedParameters
+        ??catalog.Parameters.Select(parameter=>new SqlParameter(parameter.Name,ComparisonHost.ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
+
+    internal static AuthorProcedure BindImported(Type database,GeneratedRoutineBinding binding,RoutineCatalog catalog){
+        var declaring=database.Assembly.GetType(binding.DeclaringTypeName);
+        var method=declaring?.GetMethod(binding.MethodName,BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly);
+        if(method is null||declaring!.Namespace!=database.Namespace+".Procedures"||method.IsGenericMethod){
+            throw new InvalidDataException("The generated procedure method is missing or invalid: "+binding.MethodName);
+        }
+        var arguments=method.GetParameters();
+        var outputType=catalog.HasMutation?typeof(ISqlProcedureWriter):typeof(ISqlProcedureOutput);
+        var hasOutput=arguments.Length>=2&&(arguments[1].ParameterType==outputType
+            ||arguments[1].ParameterType==(catalog.HasMutation?typeof(ISqlProcedureWriteControl):typeof(ISqlProcedureControl)));
+        var firstInput=1;
+        if(hasOutput){firstInput=2;}
+        if(catalog.HasMutation&&!hasOutput
+            ||(hasOutput?method.ReturnType!=typeof(void)&&method.ReturnType!=typeof(int):method.ReturnType!=typeof(ResultSet))
+            ||arguments.Length!=catalog.Parameters.Count+firstInput
+            ||arguments[0].ParameterType.DeclaringType!=database
+            ||!arguments[0].ParameterType.IsInterface||!arguments[0].ParameterType.Name.EndsWith(catalog.HasMutation?"Transaction":"Reader",StringComparison.Ordinal)){
+            throw Invalid(method,"The generated reader or parameter signature is invalid.");
+        }
+        if(catalog.Definition is not{} definition||SqlExecutionEngine.ParseAuthorizedStatement(definition) is not SqlProcedureStatement statement
+            ||statement.Parameters.Count!=catalog.Parameters.Count){
+            throw Invalid(method,"The imported procedure parameter declaration is invalid.");
+        }
+        var declared=catalog.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
+        var parameters=new SqlParameter[declared.Length];
+        for(var i=0;i<declared.Length;i++){
+            var parameter=declared[i];
+            var type=ComparisonHost.ToSqlType(parameter.Type);
+            var argument=arguments[i+firstInput];
+            var actual=ElementType(argument.ParameterType);
+            var isSqlOutput=statement.Parameters[i].Modifier==Microsoft.SqlServer.TransactSql.ScriptDom.ParameterModifier.Output;
+            if(parameter.IsTableValued||argument.IsOut||argument.IsIn||parameter.IsOutput!=argument.ParameterType.IsByRef
+                ||parameter.IsOutput!=isSqlOutput||parameter.IsOutput&&!SqlExecutionEngine.SupportsOutput(type)||
+                (Nullable.GetUnderlyingType(actual)??actual)!=type.ClrType
+                ||!string.Equals(statement.Parameters[i].VariableName.Value,parameter.Name,StringComparison.OrdinalIgnoreCase)){
+                throw Invalid(method,"The generated parameter type differs from the SQL catalog.");
+            }
+            var defaultExpression=statement.Parameters[i].Value;
+            parameters[i]=new(parameter.Name,type,parameter.Type.IsNullable||parameter.IsOutput){
+                HasDefault=defaultExpression is not null,DefaultValue=SqlExecutionEngine.ProcedureDefault(defaultExpression,type)
+            };
+        }
+        var output=-1;
+        if(hasOutput){output=1;}
+        return new(method,arguments[0].ParameterType,arguments[firstInput..],output,binding.CSharpSource,parameters);
+    }
 
     internal static DatabaseRoutineDefinition[] Discover(DatabaseContainer instance,DatabaseCatalog catalog,string authorSource){
         var database=instance.GetType();
@@ -57,7 +110,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
                 }
                 var definition=new RoutineCatalog(target.Schema,method.Name,RoutineKind.StoredProcedure,null,sqlParameters,[],null,target.Writes,count,1);
                 var matches=authored[method.Name].Where(node=>node.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText==type.Name
-                    &&node.ParameterList.Parameters.Count==arguments.Length-1).Take(2).ToArray();
+                    &&node.ParameterList.Parameters.Count==arguments.Length-(node.Parent is ExtensionBlockDeclarationSyntax?1:0)).Take(2).ToArray();
                 procedures.Add(new(target.Schema,method.Name,null,definition){Author=new(method,arguments[0].ParameterType,parameters,outputIndex,
                     matches is [var declaration]?declaration.ToString():null)});
             }
@@ -146,23 +199,50 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
     }
 }
 
-internal sealed class ProcedureReceiverLease:IDisposable{
+internal sealed class RoutineReceiverLease:IDisposable{
     private Action<string,bool>? demand;
-    internal ProcedureReceiverLease(InProcessDatabaseAdapter adapter,AuthorProcedure procedure,TransactionScope? scope,Action<string,bool> demand){
+    internal RoutineReceiverLease(InProcessDatabaseAdapter adapter,Type receiver,TransactionScope? scope,Action<string,bool> demand){
         this.demand=demand;
         var factory=adapter.Database.GetType().GetMethod("__OpenProcedureReceiver",BindingFlags.Instance|BindingFlags.NonPublic)
             ??throw new InvalidDataException("The generated procedure receiver is unavailable.");
-        this.Value=factory.Invoke(adapter.Database,[procedure.Receiver,scope,(Action<string,bool>)Demand])!;
+        this.Value=factory.Invoke(adapter.Database,[receiver,scope,(Action<string,bool>)Demand])!;
     }
     internal object Value{get;}
-    private void Demand(string path,bool write)=>(this.demand??throw new ObjectDisposedException(nameof(ProcedureReceiverLease)))(path,write);
+    private void Demand(string path,bool write)=>(this.demand??throw new ObjectDisposedException(nameof(RoutineReceiverLease)))(path,write);
     public void Dispose()=>this.demand=null;
 }
 
-internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationToken cancellation):IProcedureOutput,IDisposable{
+internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationToken cancellation,SessionContext session,string procedure,bool implicitWrite,
+    Action<string,string,string[],object?[]>? insert,Func<string,string,IReadOnlyList<QueryResult>>? execute,Func<string>? currentUser):IProcedureOutput,ISqlProcedureWriteControl,IDisposable{
     private readonly List<QueryResult> results=[];
     private bool disposed;
     internal IReadOnlyList<QueryResult> Results=>this.results;
+    public SqlProcedureError? Error=>session.CaughtProcedureError;
+    public decimal? LastIdentity=>session.LastIdentity;
+    public short TransactionState=>implicitWrite?(short)0:(short)session.TransactionState;
+    public string CurrentUser=>currentUser?.Invoke()??throw new SqlQueryException("The procedure cannot read the SQL database user.",40515);
+    public IDisposable EnterTry()=>session.EnterProcedureTry();
+    public IDisposable EnterCatch(SqlQueryException error,int statementLine)=>session.EnterProcedureCatch(error,procedure,statementLine);
+    public void Execute(string schema,string name){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        cancellation.ThrowIfCancellationRequested();
+        if(execute is null){throw new SqlQueryException("The procedure cannot execute imported SQL routines.",40515);}
+        foreach(var result in execute(schema,name)){
+            if(result.Information is{} message){this.Print(message);}
+        }
+    }
+    public void Insert(string schema,string table,string[] columns,object?[] values){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        cancellation.ThrowIfCancellationRequested();
+        if(insert is null){throw new SqlQueryException("The procedure is read only.",229);}
+        insert(schema,table,columns,values);
+    }
+    public void Print(string? text){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        cancellation.ThrowIfCancellationRequested();
+        if(this.results.Count>=64){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
+        this.results.Add(QueryResult.Message(string.IsNullOrEmpty(text)?" ":text));
+    }
     public void Write<TRow>(ResultSet<TRow> result){
         ArgumentNullException.ThrowIfNull(result);
         var columns=AuthorProcedure.Shape(typeof(TRow));
@@ -173,13 +253,13 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
         ObjectDisposedException.ThrowIf(this.disposed,this);
         ArgumentNullException.ThrowIfNull(result);
         if(this.results.Count>=64||result.Columns.Count is <1 or >1024){throw new SqlQueryException("Procedure result limit exceeded.",40515);}
-        var types=result.Columns.Select(column=>AuthorProcedure.SqlTypeOf(column.Type,column.IsNullable)).Select(ComparisonHost.ToSqlType).ToArray();
+        var types=result.Columns.Select(column=>column.SqlType??ComparisonHost.ToSqlType(AuthorProcedure.SqlTypeOf(column.Type,column.IsNullable))).ToArray();
         var columns=result.Columns.Select((column,index)=>new ColumnMetadata(column.Name,types[index].ClrType,types[index].Name,
-            column.IsNullable,false,index,types[index].Length,types[index].Precision,types[index].Scale)).ToArray();
+            column.IsNullable,false,index,types[index].Length,types[index].Precision,types[index].Scale,types[index].Collation)).ToArray();
         TdsPacketWriter.ValidateMetadata(columns);
         this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,Rows()),-1){StatementKind=SqlCommandKind.Select});
         IEnumerable<object?[]> Rows(){
-            foreach(var row in result.Rows){
+            foreach(var row in result.ReadRows(storage)){
                 cancellation.ThrowIfCancellationRequested();
                 TdsPacketWriter.ValidateRow(row,columns.Length);
                 var converted=new object?[row.Length];

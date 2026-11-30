@@ -6,6 +6,97 @@ namespace Seamless.Transactions.Tests;
 public sealed partial class TsavoriteHistoryTests{
     private static readonly TsavoriteTuning Tuning=new(){IndexSize=64,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16};
     [Fact]
+    public void OverflowNumaSamplingUsesItsOwnBoundAndPreservesRows(){
+        const int rows=512;
+        using var owner=Store.CreateMemory();
+        var table=owner.CreateTsavoriteHistory("numa-overflow",Tuning with{Growth=new Seamless.Execution.Growth.Policy<Seamless.Execution.Growth.Fixed>()});
+        using var region=table.BeginParallel();
+        using var access=region.Create();
+        for(var value=1;value<=rows;value++){
+            // 連番の上位ビットを分散し、同じ主バケット内で異なる索引タグを作る。
+            var key=unchecked((ulong)value*0x9e3779b97f4a7c15UL);
+            access.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes((long)value),1,false);
+        }
+        Assert.Equal(1,table.Store.IndexSize);
+        using(var index=table.Store.OpenIndexChainCursor()){
+            var heads=0;
+            while(index.MoveNext(out _,out _,out _)){heads++;}
+            Assert.Equal(rows,heads);
+        }
+        var samples=new Seamless.Collections.Tsavorite.Scans.IndexedScanNumaSamples();
+        using(var snapshot=access.OpenSnapshot(1)){
+            var sum=new Sum();
+            Assert.True(snapshot.IterateNextRange(ref sum,samples));
+            Assert.False(snapshot.IterateNextRange(ref sum,samples));
+            Assert.Equal(rows,sum.Count);
+            Assert.Equal((long)rows*(rows+1)/2,sum.Value);
+        }
+        using var activity=new System.Diagnostics.Activity("Overflow observations");
+        samples.SetTags(activity);
+        Assert.Equal(64,activity.GetTagItem("scan.log_numa.sampled_reads"));
+        Assert.Equal(64,activity.GetTagItem("scan.overflow_numa.sampled_buckets"));
+        var unknown=Assert.IsType<int>(activity.GetTagItem("scan.overflow_numa.unknown_buckets"));
+        Assert.InRange(unknown,0,64);
+        if(NumaScanPlacement.AllowedWindowsProcessors()!=0){
+            Assert.True(unknown<64);
+            Assert.Matches(@"\d+=\d+",Assert.IsType<string>(activity.GetTagItem("scan.overflow_numa.node_samples")));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndexedRecordSourceDistinguishesResidentPagesFromDiskFrames(bool evict){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,Guid.NewGuid().ToString("N"));
+        using var owner=Store.Open(root);
+        var table=owner.CreateTsavoriteHistory("numa-log-source",Tuning);
+        using(var access=table.Create()){
+            access.AppendCommittedVersion(BitConverter.GetBytes(1),BitConverter.GetBytes(180L),1,false);
+        }
+        if(evict){table.Store.Log.FlushAndEvict(true);}
+        if(NumaScanPlacement.AllowedWindowsProcessors()!=0){
+            using var region=table.BeginParallel();
+            using var access=region.Create();
+            using var snapshot=access.OpenSnapshot(1);
+            var samples=new Seamless.Collections.Tsavorite.Scans.IndexedScanNumaSamples(trackReadSource:true);
+            var sum=new Sum();
+            Assert.True(snapshot.IterateNextRange(ref sum,samples));
+            Assert.Equal(1,sum.Count);
+            Assert.Equal(180,sum.Value);
+            Assert.Equal(!evict,samples.HasObservedMemoryOnly);
+        }
+        using var index=table.Store.OpenIndexChainCursor();
+        Assert.True(index.MoveNext(out _,out _,out var address));
+        using var log=table.Store.OpenIndexedRecordReader();
+        Assert.True(log.TryReadIndexedRecord(address,out var node));
+        if(evict){Assert.Equal(-2,node);}
+        else if(NumaScanPlacement.AllowedWindowsProcessors()!=0){Assert.InRange(node,0,63);}
+        else{Assert.InRange(node,-1,63);}
+        Assert.Equal(BitConverter.GetBytes(1),log.Key.ToArray());
+    }
+
+    [Fact]
+    public void SamplesPrimaryIndexNumaWithoutAdvancingTheSnapshot(){
+        using var owner=Store.CreateMemory();
+        var table=owner.CreateTsavoriteHistory("numa-placement",Tuning with{IndexSize=128<<10});
+        using var region=table.BeginParallel();
+        using var access=region.Create();
+        var key=BitConverter.GetBytes(9);
+        access.AppendCommittedVersion(key,BitConverter.GetBytes(180L),1,false);
+        using var snapshot=access.OpenSnapshot(1);
+        Span<int> nodes=stackalloc int[4];
+        var available=snapshot.TrySamplePrimaryNuma(nodes,out var sampled,out var total);
+        if(OperatingSystem.IsWindows()&&Environment.Is64BitProcess&&NumaScanPlacement.AllowedWindowsProcessors()!=0){
+            Assert.True(available);
+            Assert.Equal(nodes.Length,sampled);
+            Assert.True(total>sampled);
+            Assert.Contains(nodes.ToArray(),node=>node>=0);
+            Assert.All(nodes.ToArray(),node=>Assert.InRange(node,-1,63));
+        }
+        Assert.Equal(key,Assert.Single(snapshot.ReadBatch(2)).Key);
+    }
+
+    [Fact]
     public void CopiesPreserveValuesAndLogicalDeletionKeepsTheHistoryHead(){
         using var owner=Store.CreateMemory();var table=owner.CreateTsavoriteHistory("accounts",Tuning);
         using var region=table.BeginParallel();using var access=region.Create();var key=BitConverter.GetBytes(1);
@@ -19,6 +110,28 @@ public sealed partial class TsavoriteHistoryTests{
         Assert.Equal(200,BitConverter.ToInt64(access.ReadVisibleRecord(key,4)!.Value.Row));
         Assert.Equal(original.Address,access.ReadVisibleRecord(key,1)!.Value.Address);
         original.Row[0]=0;Assert.Equal(100,BitConverter.ToInt64(access.ReadRecordAtAddress(original.Address).Row));
+    }
+
+    [Fact]
+    public void IndexSnapshotAtEarlierVersionKeepsRowsUpdatedOrDeletedLater(){
+        using var owner=Store.CreateMemory();
+        var table=owner.CreateTsavoriteHistory("visible",Tuning);
+        using var region=table.BeginParallel();
+        using var access=region.Create();
+        access.AppendCommittedVersion([1],[10],1,false);
+        access.AppendCommittedVersion([2],[20],1,false);
+        const long fixedVersion=1;
+        access.AppendCommittedVersion([1],[11],2,false);
+        access.AppendCommittedVersion([2],[],2,true);
+        access.AppendCommittedVersion([3],[30],2,false);
+
+        using var snapshot=access.OpenSnapshot(fixedVersion);
+        var first=Assert.Single(snapshot.ReadBatch(1));
+        var second=Assert.Single(snapshot.ReadBatch(1));
+        Assert.Empty(snapshot.ReadBatch(1));
+        Assert.Equal(new byte[]{1,2},new[]{first.Key[0],second.Key[0]}.Order());
+        Assert.Equal(new byte[]{10,20},new[]{first.Row[0],second.Row[0]}.Order());
+        Assert.All(new[]{first,second},row=>{Assert.Equal(fixedVersion,row.CommitVersion);Assert.False(row.Deleted);});
     }
 
     [Fact]
@@ -61,6 +174,87 @@ public sealed partial class TsavoriteHistoryTests{
         Assert.Equal(128,rows.Count);Assert.Equal(128,rows.Select(static row=>BitConverter.ToInt32(row.Key)).Distinct().Count());
         Assert.All(rows,static row=>Assert.Equal(BitConverter.ToInt32(row.Key),BitConverter.ToInt64(row.Row)));
         using var after=region.Create();var sum=new Sum();after.IterateRecords(ref sum,1);Assert.Equal(128,sum.Count);Assert.Equal(8128,sum.Value);
+    }
+
+    [Fact]
+    public void DiskSnapshotBatchesReturnEachVisibleRecordOnceAcrossOldVersionsAndDeletions(){
+        const int count=517;
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,Guid.NewGuid().ToString("N"));
+        using var owner=Store.Open(root);
+        var table=owner.CreateTsavoriteHistory("disk-batches",Tuning);
+        using var region=table.BeginParallel();
+        using var access=region.Create();
+        for(var key=0;key<count;key++){
+            access.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes((long)key),1,false);
+        }
+        for(var key=0;key<count;key+=2){
+            if(key%4==0){
+                access.AppendCommittedVersion(BitConverter.GetBytes(key),[],2,true);
+            }else{
+                access.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes((long)key+count),2,false);
+            }
+        }
+        access.AppendCommittedVersion(BitConverter.GetBytes(count),BitConverter.GetBytes((long)count),2,false);
+        table.Store.Log.FlushAndEvict(true);
+
+        using var snapshot=access.OpenSnapshot(1);
+        var keys=new global::System.Collections.Generic.HashSet<int>();
+        while(true){
+            var rows=snapshot.ReadBatch(17);
+            if(rows.Count==0){break;}
+            Assert.InRange(rows.Count,1,17);
+            foreach(var row in rows){
+                var key=BitConverter.ToInt32(row.Key);
+                Assert.InRange(key,0,count-1);
+                Assert.True(keys.Add(key));
+                Assert.False(row.Deleted);
+                Assert.Equal(1,row.CommitVersion);
+                Assert.Equal(key,BitConverter.ToInt64(row.Row));
+            }
+        }
+        Assert.Equal(count,keys.Count);
+        Assert.Empty(snapshot.ReadBatch(17));
+    }
+
+    [Fact]
+    public void DiskSnapshotStreamsMoreDataThanFitsInTheStoreMemoryLimit(){
+        const int count=4096;
+        const int memoryBytes=10*1024*1024;
+        const int batchSize=7;
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,Guid.NewGuid().ToString("N"));
+        using var owner=Store.Open(root,new StoreLimits{MemoryBytes=memoryBytes});
+        var table=owner.CreateTsavoriteHistory("bounded-snapshot",Tuning with{IndexSize=256*1024,LogMemorySize=64*1024});
+        using var region=table.BeginParallel();
+        using var access=region.Create();
+        var payload=new byte[3072];
+        for(var key=0;key<count;key++){
+            BitConverter.TryWriteBytes(payload,key);
+            access.AppendCommittedVersion(BitConverter.GetBytes(key),payload,1,false);
+        }
+        var log=table.Store.Log;
+        log.FlushAndEvict(true);
+        Assert.Equal(log.TailAddress,log.HeadAddress);
+        Assert.True(log.TailAddress-log.BeginAddress>memoryBytes);
+
+        using var snapshot=access.OpenSnapshot(1);
+        var seen=new System.Collections.BitArray(count);
+        var total=0;
+        while(true){
+            var rows=snapshot.ReadBatch(batchSize);
+            if(rows.Count==0){break;}
+            Assert.InRange(rows.Count,1,batchSize);
+            foreach(var row in rows){
+                var key=BitConverter.ToInt32(row.Key);
+                Assert.InRange(key,0,count-1);
+                Assert.False(seen[key]);
+                Assert.Equal(key,BitConverter.ToInt32(row.Row));
+                Assert.Equal(payload.Length,row.Row.Length);
+                seen[key]=true;
+                total++;
+            }
+        }
+        Assert.Equal(count,total);
+        Assert.InRange(owner.Budget.PeakMemoryBytes,1,memoryBytes);
     }
 
     [Fact]

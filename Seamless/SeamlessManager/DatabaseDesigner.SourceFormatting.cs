@@ -8,17 +8,36 @@ namespace Seamless.Management;
 public static partial class DatabaseDesigner{
     internal static ObjectDefinitionPart[] ReadStructureClassParts(Definition definition,string? schema){
         if(string.IsNullOrEmpty(schema)){
-            return definition.Source.Files.Select(file=>new ObjectDefinitionPart(file.Path,"File",file.Path,0,file.Text.Length,FormatCompactSource(file.Text))).ToArray();
+            var file=ReadDatabaseSourceFile(definition);
+            if(file is null){return [];}
+            return [new(file.Path,"File",file.Path,0,file.Text.Length,FormatCompactSource(file.Text))];
         }
         var owner=Owner(Container(Compilation(definition),definition),schema);
         if(!IsSchemaType(owner)){return [];}
-        return owner.DeclaringSyntaxReferences.OrderBy(reference=>reference.SyntaxTree.FilePath,StringComparer.Ordinal)
+        return owner.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath)
+            .OrderBy(reference=>reference.SyntaxTree.FilePath,StringComparer.Ordinal)
             .ThenBy(reference=>reference.Span.Start).Select(reference=>{
                 var node=reference.GetSyntax();
                 var part=new ObjectDefinitionPart(reference.SyntaxTree.FilePath+"#"+node.FullSpan.Start,"Class",
                     reference.SyntaxTree.FilePath,node.FullSpan.Start,node.FullSpan.Length,node.ToFullString());
                 return part with{Text=FormatObjectPart(definition.Source,part)};
             }).ToArray();
+    }
+
+    internal static SourceFile? ReadDatabaseSourceFile(Definition definition){
+        var files=definition.Source.Files;
+        if(files.Length<=1){return files.FirstOrDefault();}
+        var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:definition.Source.Defines??[]);
+        var entry=definition.EntryType.Replace('+','.');
+        var typeName=entry[(entry.LastIndexOf('.')+1)..];
+        var matches=files.Where(candidate=>SyntaxFactory.ParseCompilationUnit(candidate.Text,options:options).DescendantNodes()
+            .OfType<TypeDeclarationSyntax>().Any(type=>type.Identifier.ValueText==typeName&&
+                string.Join('.',type.Ancestors().Reverse().Select(parent=>parent switch{
+                    BaseNamespaceDeclarationSyntax scope=>scope.Name.ToString(),
+                    TypeDeclarationSyntax outer=>outer.Identifier.ValueText,
+                    _=>null
+                }).OfType<string>().Append(type.Identifier.ValueText))==entry)).ToArray();
+        return matches.FirstOrDefault(candidate=>Path.GetFileNameWithoutExtension(candidate.Path)==typeName)??matches.FirstOrDefault();
     }
 
     internal static ObjectDefinitionPart[] ReadTableSourceParts(SourceSnapshot source,ObjectDefinitionDesign design){

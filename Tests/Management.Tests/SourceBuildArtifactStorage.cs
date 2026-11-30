@@ -56,12 +56,12 @@ public sealed class SourceBuildArtifactStorage{
         using var missing=SourceBuildArtifactInspector.CaptureFiles(CancellationToken.None);
         Assert.Equal("BuildMismatch",Assert.Throws<ManagementException>(()=>SourceBuildArtifactInspector.CheckDependencies(assembly,image,missing)).Code);
     }
-    [Fact]public void TypedManagementRowsKeepTheirPersistedAssemblyIdentity(){
+    [Fact]public void ManagementRowsKeepTheirPersistedAssemblyIdentity(){
         var identity=typeof(global::Seamless.Execution.Store).Assembly.GetType("Seamless.Execution.PersistedTypeIdentity",true)!;
         var flags=System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic;
         var name=identity.GetMethod("Name",flags)!;
         var resolve=identity.GetMethod("Resolve",flags)!;
-        foreach(var row in new[]{typeof(ManagementUserRow),typeof(ManagementSettingsRow),typeof(ManagementTextValue),typeof(ManagementKey)}){
+        foreach(var row in new[]{typeof(ManagementRecord),typeof(ManagementKey),typeof(AuditEventRow)}){
             var expected=row.FullName+", Seamless.Management.Server, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null";
             Assert.Equal(expected,name.Invoke(null,[row]));
             Assert.Same(row,resolve.Invoke(null,[expected]));
@@ -102,6 +102,30 @@ public sealed class SourceBuildArtifactStorage{
         var package=Path.Combine(root,"source-builds",build.BundleHash);
         Assert.Equal(legacy,File.ReadAllBytes(Path.Combine(package,"manifest.json")));
         Assert.True(File.Exists(Path.Combine(package,"dependency-000.dll")));
+    }
+
+    [Fact]public void PublishedPlanMetadataSurvivesHostDllChangesButRequiresAnIntactModule(){
+        var root=Root();var fixture=Fixture(root);
+        var module=typeof(SourceBuildArtifactStorage).Assembly;
+        var bytes=File.ReadAllBytes(module.Location);
+        var runtime=Seamless.Execution.CompilationReferences.PathFor(typeof(Seamless.Execution.Store).Assembly);
+        var runtimeRef=new SourceBuildDependency("Runtime",typeof(Seamless.Execution.Store).Assembly.GetName().Version!.ToString(),
+            runtime,new string('0',64),true);
+        var build=fixture.Build with{AssemblySha256=Hash(bytes),ModuleVersionId=module.ManifestModule.ModuleVersionId,
+            Dependencies=[..fixture.Build.Dependencies,runtimeRef],BundleHash=""};
+        build=build with{BundleHash=SourceBuildArtifactStore.BundleHash(build)};
+        fixture.Buffers[build.AssemblyPath]=bytes;
+        fixture.Buffers[runtime]=File.ReadAllBytes(runtime);
+        new SourceBuildArtifactStore(root,new object()).Store(build,fixture.Buffers,CancellationToken.None);
+        var package=Path.Combine(root,"source-builds",build.BundleHash);
+        File.Copy(Path.Combine(package,"manifest.json"),Path.Combine(package,"source-build.json"));
+        var hostHashes=new Dictionary<string,string>();
+        Assert.Contains("Runtime",SourceBuildArtifactStore.HostCompatibilityError(build,hostHashes));
+        Assert.Single(hostHashes);
+        Assert.Equal(build.BundleHash,SourceBuildArtifactStore.ReadGenerationPlans(build,package,null,null).ArtifactHash);
+        Assert.Equal("BuildMismatch",Assert.Throws<ManagementException>(()=>SourceBuildArtifactStore.ReadGeneration(build,package)).Code);
+        File.WriteAllBytes(Path.Combine(package,"module.dll"),[99]);
+        Assert.Equal("BuildMismatch",Assert.Throws<ManagementException>(()=>SourceBuildArtifactStore.ReadGenerationPlans(build,package,null,null)).Code);
     }
     [Fact]public void StoresTheCapturedBytesAndRejectsCorruptedCopies(){
         var root=Root();var fixture=Fixture(root);var store=new SourceBuildArtifactStore(root,new object());
@@ -154,13 +178,13 @@ public sealed class SourceBuildArtifactStorage{
             service.SaveDraft(other,new(definition,0,0));
             Assert.Equal("NotFound",Assert.Throws<ManagementException>(()=>service.GetImportedSourceBuild(other,new(definition.Id,draft.Revision))).Code);
         }
-        Assert.False(Directory.Exists(Path.Combine(root,"source-builds")));
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
         // 正常終了時の回収が走らなかった場合と同じ残存物を置く。
-        new SourceBuildArtifactStore(root,new object()).Store(fixture.Build,fixture.Buffers,CancellationToken.None);
+        new SourceBuildArtifactStore(Path.Combine(root,"Temp"),new object()).Store(fixture.Build,fixture.Buffers,CancellationToken.None);
         using var reopened=new ManagementStore(root);
         using var current=new Seamless.Management.Server.ManagementService(reopened,null,startAuditWorker:false);
         Assert.Equal(1,current.GetDraft(owner,definition.Id).Revision);
-        Assert.False(Directory.Exists(Path.Combine(root,"source-builds")));
+        Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
         Assert.Equal("NotFound",Assert.Throws<ManagementException>(()=>current.GetImportedSourceBuild(owner,new(definition.Id,1))).Code);
         var change=definition with{Source=definition.Source with{Files=definition.Source.Files.Select(file=>file with{Text=file.Text+"\n// changed\n"}).ToArray()}};
         var edited=current.SaveDraft(owner,new(change,1,0));

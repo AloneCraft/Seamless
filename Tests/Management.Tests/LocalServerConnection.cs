@@ -46,7 +46,7 @@ public sealed class LocalServerConnection{
 
     [Fact]
     public void PipeEndpointValidationPreservesLegacyNamesAndRejectsMismatchedPaths(){
-        var name=Connection.PipeNameFor(Guid.NewGuid());
+        var name=Connection.NewPipeName();
         Assert.Equal(name,Connection.ResolvePipeEndpoint(name,null));
         foreach(var path in new[]{"relative/CoreFxPipe_"+name,"/tmp/CoreFxPipe_other","/tmp/../CoreFxPipe_"+name,"/tmp/./CoreFxPipe_"+name,"/tmp/\0/CoreFxPipe_"+name}){
             Assert.Throws<InvalidDataException>(()=>Connection.ResolvePipeEndpoint(name,path));
@@ -60,7 +60,7 @@ public sealed class LocalServerConnection{
     [Fact]public async Task PublishedConnectionsAreVisibleToAnotherProcess(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         using var key=RSA.Create(2048);var request=new CertificateRequest("CN=localhost",key,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddHours(1));
-        var id=Guid.NewGuid();var pipe=Connection.PipeNameFor(id);var info=Connection.Publish(root,id,14336,certificate,pipe);var manager=LocalManagerConnection.Publish(root,id,pipe);
+        var id=Guid.NewGuid();var pipe=Connection.NewPipeName();var info=Connection.Publish(root,id,14336,certificate,pipe);var manager=LocalManagerConnection.Publish(root,id,pipe);
         using var process=new Process{StartInfo=new("dotnet"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
         process.StartInfo.ArgumentList.Add(typeof(CrashProbe).Assembly.Location);process.StartInfo.ArgumentList.Add("--read-local-connections");process.StartInfo.ArgumentList.Add(root);process.StartInfo.ArgumentList.Add(id.ToString());
         Assert.True(process.Start());var output=process.StandardOutput.ReadToEndAsync();var errors=process.StandardError.ReadToEndAsync();
@@ -68,6 +68,8 @@ public sealed class LocalServerConnection{
         finally{if(!process.HasExited){process.Kill(entireProcessTree:true);await process.WaitForExitAsync();}}
         var path=Path.Combine(root,LocalManagerConnection.FileName);
         File.WriteAllText(path,JsonSerializer.Serialize(manager with{CreationUtc=DateTime.UnixEpoch},ManagementJson.Options));Assert.Null(LocalManagerConnection.Read(root));
+        // 接続情報ファイルの名前は、このサーバーの作る形でなければ使わない。
+        File.WriteAllText(path,JsonSerializer.Serialize(manager with{PipeName="other-pipe"},ManagementJson.Options));Assert.Throws<InvalidDataException>(()=>LocalManagerConnection.Read(root));
         File.WriteAllText(path,JsonSerializer.Serialize(manager with{ProcessIdentity="invalid"},ManagementJson.Options));
         if(OperatingSystem.IsLinux()){Assert.Null(LocalManagerConnection.Read(root));}
         File.WriteAllText(path,JsonSerializer.Serialize(manager,ManagementJson.Options));manager.Remove(root);info.Remove(root);

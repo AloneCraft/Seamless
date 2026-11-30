@@ -59,10 +59,10 @@ internal static class CarrierAnalysis {
             ||!TryGetLambdaBody(producer,out var producerBody)) {
             return false;
         }
-        // 射影融合は評価回数・評価順を動かしうるので Anchor 契約に従って不発火にする。
-        // 述語プッシュダウン側の Anchor 判定は呼び出し元(連言分割)が持っているのでここでは掛けない。
+        // 射影融合は評価回数・評価順を動かしうるので NoHoist 契約に従って不発火にする。
+        // 述語プッシュダウン側の NoHoist 判定は呼び出し元(連言分割)が持っているのでここでは掛けない。
         if(policy==LiftPolicy.ProjectionMerge
-            &&(AnchorAnalysis.ContainsAnchor(consumerBody,model)||AnchorAnalysis.ContainsAnchor(producerBody,model))) {
+            &&(EvaluationMarkAnalysis.ContainsNoHoist(consumerBody,model)||EvaluationMarkAnalysis.ContainsNoHoist(producerBody,model))) {
             return false;
         }
         if(!TryCreateShape(producerBody,model,policy,out var shape)) {

@@ -75,8 +75,8 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     tx.Outer.Join(tx.Empty,row=>this.OuterKey(row),Database.ReadId,
                         static (outer,inner)=>(outer.Id,inner.Value)).ToArray();
                 [LinqIntercept(true)]
-                private (int,int)[] QueryAnchored(Database.TypedTransaction tx)=>
-                    tx.Outer.Join(tx.Inner.Anchor,row=>this.OuterKey(row),Database.ReadId,
+                private (int,int)[] QueryNoHoisted(Database.TypedTransaction tx)=>
+                    tx.Outer.Join(tx.Inner.NoHoist,row=>this.OuterKey(row),Database.ReadId,
                         static (outer,inner)=>(outer.Id,inner.Value)).ToArray();
                 public static async Task<bool> Run(){
                     var generatedKey=typeof(Database).Assembly.GetTypes().Single(type=>type.Name.StartsWith("DatabaseJoinKey_",StringComparison.Ordinal));
@@ -92,8 +92,8 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         });
                         _=aliasFirst?db.Alias:db.Inner;
                         await using(var seed=await db.BeginTransactionAsync()){
-                            seed.Inner.Add(new(7,31));
-                            for(var i=0;i<65;i++)seed.Outer.Add(new(i,i%3==0?-1:7));
+                            seed.Inner.Insert(new(7,31));
+                            for(var i=0;i<65;i++)seed.Outer.Insert(new(i,i%3==0?-1:7));
                             await seed.CommitAsync();
                         }
                         await using var read=await db.BeginReadOnlyTransactionAsync();
@@ -107,7 +107,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         }
                         entry.calls=0;
                         var anchored=read.Outer.Where(row=>row.Value==7).Select(row=>(row.Id,31)).ToArray();
-                        if(!entry.QueryAnchored(read).SequenceEqual(anchored)||entry.calls!=65)return false;
+                        if(!entry.QueryNoHoisted(read).SequenceEqual(anchored)||entry.calls!=65)return false;
                         await read.CommitAsync();
                     }
                     return true;
@@ -148,10 +148,10 @@ public sealed partial class DatabaseTransactionExpansionTests{
                 }
                 public static decimal Run(){
                     using var db=new BankDatabase(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536});
-                    using(var seed=db.BeginTransaction()){seed.Accounts.Add(new Account(1,100));seed.Accounts.Add(new Account(2,200));seed.Commit();}
+                    using(var seed=db.BeginTransaction()){seed.Accounts.Insert(new Account(1,100));seed.Accounts.Insert(new Account(2,200));seed.Commit();}
                     // 取引の未確定の変更は db.X(取引の外の読み取り)からは見えない。
                     using(var tx=db.BeginTransaction()){
-                        tx.Accounts[1]=new Account(1,110);tx.Accounts.Remove(2);tx.Accounts.Add(new Account(3,400));tx.Rollback();
+                        tx.Accounts[1]=new Account(1,110);tx.Accounts.Delete(2);tx.Accounts.Insert(new Account(3,400));tx.Rollback();
                     }
                     if(Count(db)!=2){throw new Exception("Rolled back rows are visible");}
                     return Query(db);
@@ -209,7 +209,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     using var db=new Database(DatabaseContainerOptions.InMemory with{
                         IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
                     });
-                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Add(new Account(1,100));await seed.CommitAsync();}
+                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Insert(new Account(1,100));await seed.CommitAsync();}
                     await using(var tx=await db.BeginTransactionAsync()){
                         PlaceOrder(tx);UsePoints(tx,false);
                         Task competing;
@@ -230,7 +230,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
                     });
                     await using(var seed=await db.BeginTransactionAsync()){
-                        seed.Accounts.Add(new Account(1,100));
+                        seed.Accounts.Insert(new Account(1,100));
                         await seed.CommitAsync();
                     }
                     try{
@@ -248,7 +248,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     return result;
                 }
                 private static void PlaceOrder(Database.TypedTransaction tx){
-                    tx.Orders.Add(new Account(1,25));
+                    tx.Orders.Insert(new Account(1,25));
                     var row=tx.Accounts[1];
                     tx.Accounts[1]=row with{Balance=row.Balance-25};
                 }
@@ -356,7 +356,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             internal static partial class DatabaseGenerator;
             public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
                 public Table<int,Account> Left=>this.Table<int,Account>(row=>row.Id);
-                public Table<int,Account> Right{get=>this.Table<int,Account>(row=>row.Id);set=>this.Right.Assign(value);}
+                public Relation<int,Account> Right{get=>this.Relation<int,Account>(row=>row.Id);set=>AssignRelation(this.Right,value);}
                 public Table<int,Account> Unused=>this.Table<int,Account>(row=>row.Id);
             }
             [LinqIntercept(true)]
@@ -379,8 +379,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             """;
         var(output,generated)=Generate(source,"PlannedScope");
         Assert.Contains(generated,text=>text.Contains("BeginTransactionAsync(new string[]{\"Left\"},new string[]{\"Right\"},cancellationToken)",StringComparison.Ordinal));
-        Assert.Contains(generated,text=>text.Contains(".AssignExcept(",StringComparison.Ordinal));
-        Assert.Contains(generated,text=>text.Contains(".AssignIntersect(",StringComparison.Ordinal));
+        Assert.DoesNotContain(generated,text=>text.Contains(".AssignExcept(",StringComparison.Ordinal)||text.Contains(".AssignIntersect(",StringComparison.Ordinal));
         using var image=new MemoryStream();
         var emitted=output.Emit(image);
         Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
@@ -439,7 +438,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,MaximumQueryWorkers=2,
                         TransactionHistory=new(){MaxRetainedMemoryBytes=65536,MaxRetainedStorageBytes=0,MaxMetadataBytes=262144,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
                     await using(var seed=await db.BeginTransactionAsync()){
-                        for(var key=0;key<128;key++){seed.Accounts.Add(new Account(key,100));}await seed.CommitAsync();
+                        for(var key=0;key<128;key++){seed.Accounts.Insert(new Account(key,100));}await seed.CommitAsync();
                     }
                     var result=await new Reader().Count(db);
                     var skipped=await new Reader().Condition(db,true);var evaluated=await new Reader().Condition(db,false);
@@ -461,7 +460,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         if(new Reader().EmptyJoin(read).Length!=0){throw new InvalidOperationException("Empty Join returned rows.");}await read.CommitAsync();
                     }
                     await using(var own=await db.BeginTransactionAsync()){
-                        own.Accounts[1]=new Account(1,123);own.Accounts.Remove(2);own.Accounts.Add(new Account(1000,7));
+                        own.Accounts[1]=new Account(1,123);own.Accounts.Delete(2);own.Accounts.Insert(new Account(1000,7));
                         var expected=own.Accounts.GroupBy(static row=>row.Id%3).Select(static group=>(group.Key,group.Count(),group.Sum(static row=>row.Balance))).ToArray();
                         if(!expected.SequenceEqual(new Reader().GroupRows(own))){throw new InvalidOperationException("Grouped own changes disagree.");}
                         var joined=own.Accounts.Where(static row=>row.Id<6).Join(own.Accounts.Where(static row=>row.Id<12),static row=>row.Id%3,static row=>row.Id%3,static(outer,inner)=>(outer.Id,inner.Id,outer.Balance+inner.Balance)).ToArray();
@@ -520,7 +519,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                 public async Task<int> Block(Database db){await using(var tx=await db.BeginTransactionAsync()){var count=CountRows(tx);await tx.CommitAsync();return count;}}
                 public async Task<int> Nested(Database db){await using var tx=await db.BeginTransactionAsync();int count;await using(var child=await tx.BeginTransactionAsync()){count=CountRows(child);await child.CommitAsync();}await tx.CommitAsync();return count;}
                 public async Task SlowRead(Database db){await using var tx=await db.BeginTransactionAsync();var count=CountRows(tx);Entry.ReadReady=1;await Task.Delay(1000);await tx.CommitAsync();}
-                public async Task ReadOneTableAndWriteAnother(Database db){await using var tx=await db.BeginTransactionAsync();var count=CountRows(tx);tx.Orders[1]=new Account(1,count);Entry.WriterReady=1;await Task.Delay(1000);if(tx.Accounts[1].Balance!=100){throw new Exception("Writer lost its original snapshot.");}await tx.CommitAsync();}
+                public async Task ReadOneTableAndWriteAnother(Database db){await using var tx=await db.BeginTransactionAsync();var count=CountRows(tx);tx.Orders.Insert(new Account(1,count));Entry.WriterReady=1;await Task.Delay(1000);if(tx.Accounts[1].Balance!=100){throw new Exception("Writer lost its original snapshot.");}await tx.CommitAsync();}
                 private static void Set(Database.TypedTransaction tx){if(tx.Accounts.Any()){var rows=tx.Accounts;rows[1]=new Account(1,90);}}
                 public async Task Write(Database db){await using var tx=await db.BeginTransactionAsync();Set(tx);await tx.CommitAsync();}
                 public async Task Unknown(Database db,Action<Database.TypedTransaction> action){await using var tx=await db.BeginTransactionAsync();action(tx);await tx.CommitAsync();}
@@ -533,7 +532,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     using var db=new Database(DatabaseContainerOptions.InMemory with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
                         IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,TransactionMemoryLimit=1024,
                         TransactionHistory=new(){MaxRetainedMemoryBytes=65536,MaxRetainedStorageBytes=0,MaxMetadataBytes=262144,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
-                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Add(new Account(1,100));await seed.CommitAsync();}
+                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Insert(new Account(1,100));await seed.CommitAsync();}
                     var reader=new Reader();var counts=new[]{await reader.ReadOnly(db),await reader.Alias(db),await reader.Block(db),await reader.Nested(db)};
                     await reader.Write(db);await reader.Unknown(db,static tx=>tx.Accounts[1]=new Account(1,80));
                     try{await reader.Unknown(db,static tx=>{tx.Accounts[1]=new Account(1,55);throw new ApplicationException("external callback failed");});throw new Exception("The callback failure was lost.");}catch(ApplicationException error)when(error.Message=="external callback failed"){}
@@ -544,7 +543,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     using var db=new Database(DatabaseContainerOptions.InMemory with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
                         IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,TransactionMemoryLimit=1024,
                         TransactionHistory=new(){MaxRetainedMemoryBytes=512,MaxRetainedStorageBytes=0,MaxMetadataBytes=262144,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
-                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Add(new Account(1,100));await seed.CommitAsync();}
+                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Insert(new Account(1,100));await seed.CommitAsync();}
                     ReadReady=0;var reader=Task.Run(()=>new Reader().SlowRead(db));var attempts=0;
                     while(ReadReady==0){if(reader.IsCompleted){await reader;throw new Exception("The reader finished before registering its snapshot.");}if(attempts++>5000){throw new TimeoutException();}await Task.Delay(1);}
                     await using(var first=await db.BeginTransactionAsync()){first.Accounts[1]=new Account(1,90);await first.CommitAsync();}
@@ -557,7 +556,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     using var db=new Database(DatabaseContainerOptions.InMemory with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
                         IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,TransactionMemoryLimit=1024,
                         TransactionHistory=new(){MaxRetainedMemoryBytes=512,MaxRetainedStorageBytes=0,MaxMetadataBytes=262144,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
-                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Add(new Account(1,100));await seed.CommitAsync();}
+                    await using(var seed=await db.BeginTransactionAsync()){seed.Accounts.Insert(new Account(1,100));await seed.CommitAsync();}
                     WriterReady=0;var writer=Task.Run(()=>new Reader().ReadOneTableAndWriteAnother(db));var attempts=0;
                     while(WriterReady==0){if(writer.IsCompleted){await writer;throw new Exception("Writer ended before staging the other table.");}if(attempts++>5000){throw new TimeoutException();}await Task.Delay(1);}
                     await using(var first=await db.BeginTransactionAsync()){first.Accounts[1]=new Account(1,90);await first.CommitAsync();}

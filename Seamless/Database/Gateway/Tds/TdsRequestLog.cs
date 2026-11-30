@@ -39,10 +39,11 @@ public sealed partial class TdsRequestLog:IDisposable{
     }
     public void Dispose(){lock(this.gate){if(this.disposed){return;}this.disposed=true;this.writer.Dispose();}}
     public static string? Mask(string? sql)=>sql is null?null:Secret().Replace(sql,"$1'***'");
-    private static string TypeText(SqlType type){
+    internal static string TypeText(SqlType type){
         var name=type.Name;
-        if(type.Precision is not null){return name+"("+type.Precision.Value.ToString(CultureInfo.InvariantCulture)+","+(type.Scale??0).ToString(CultureInfo.InvariantCulture)+")";}
-        if(type.Length is not null){return name+"("+(type.Length.Value<0?"max":type.Length.Value.ToString(CultureInfo.InvariantCulture))+")";}
+        if(name is "decimal" or "numeric"&&type.Precision is{} precision){return name+"("+precision.ToString(CultureInfo.InvariantCulture)+","+(type.Scale??0).ToString(CultureInfo.InvariantCulture)+")";}
+        if(name is not "xml"&&type.Length is{} length){return name+"("+(length<0?"max":length.ToString(CultureInfo.InvariantCulture))+")";}
+        if(name is "time" or "datetime2" or "datetimeoffset"&&type.Scale is{} scale){return name+"("+scale.ToString(CultureInfo.InvariantCulture)+")";}
         return name;
     }
     [GeneratedRegex(@"(\b(?:PASSWORD|SECRET)\s*=\s*)N?'(?:[^']|'')*'",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)]

@@ -1,0 +1,157 @@
+@using System.Diagnostics
+@using System.Globalization
+@implements IDisposable
+
+<link rel="stylesheet" href="./_content/Seamless.Management.Components/execution-plan.css"/>
+<section aria-label="@表示文言.取得("クエリ全体の記録を再生")" data-ui-sound-replay="@this.再生音状態"
+    data-replay-observed="@this.観測数" data-replay-outcome="@this.実績.Outcome">
+    <h4>@表示文言.取得("クエリ全体の記録を再生")</h4>
+    @if(this.実績.Replay is{} 記録){
+        <div class="計画グラフ操作">
+            <button type="button" class="控えめボタン" data-ui-sound="@(this.再生中か?"stop":"open")" @onclick="this.再生切替時Async" disabled="@(this.実績.Elapsed.Ticks==0)">@表示文言.取得(this.再生中か?"一時停止":"再生")</button>
+            <button type="button" class="控えめボタン" data-ui-sound="close" @onclick="this.先頭時">@表示文言.取得("先頭へ")</button>
+            <label>@表示文言.取得("再生速度") <select @bind="this.倍率">
+                <option value="0.1">0.1×</option><option value="1">1×</option>
+                <option value="10">10×</option><option value="100">100×</option>
+            </select></label>
+            <label>@表示文言.取得("再生位置") <input type="range" min="0" max="@this.実績.Elapsed.Ticks" step="1" value="@this.位置" @oninput="this.スライダー変更時Async"/></label>
+            <output>@時間(this.位置) / @時間(this.実績.Elapsed.Ticks)</output>
+        </div>
+        <div class="実行履歴再生図" aria-hidden="true">
+            <div class="実行履歴再生レーン">
+                <span>@表示文言.取得("呼び出し →")</span>
+                <div class="実行履歴再生軌道">
+                    <i class="実行履歴再生点" data-通過="@this.通過(記録.InvocationTicks)" style="@this.表示位置(記録.InvocationTicks)"></i>
+                    <i class="実行履歴再生カーソル" style="@this.表示位置(this.位置)"></i>
+                </div>
+            </div>
+            <div class="実行履歴再生レーン">
+                <span>@表示文言.取得("← 観測した出力")</span>
+                <div class="実行履歴再生軌道">
+                    @foreach(var 時刻 in 記録.OutputTicks){
+                        <i class="実行履歴再生点" data-通過="@this.通過(時刻)" style="@this.表示位置(時刻)"></i>
+                    }
+                    <i class="実行履歴再生カーソル" style="@this.表示位置(this.位置)"></i>
+                </div>
+            </div>
+            @if(this.演算記録 is{} 演算一覧){
+                @foreach(var (ノード,流れ) in 演算一覧){
+                    <div class="実行履歴再生レーン">
+                        <span>@演算名(ノード,流れ) · @表示文言.取得("入力")</span>
+                        <div class="実行履歴再生軌道">
+                            @foreach(var 時刻 in 流れ.InputTicks){<i class="実行履歴再生点" data-通過="@this.通過(時刻)" style="@this.表示位置(時刻)"></i>}
+                            <i class="実行履歴再生カーソル" style="@this.表示位置(this.位置)"></i>
+                        </div>
+                    </div>
+                    <div class="実行履歴再生レーン">
+                        <span>@演算名(ノード,流れ) · @表示文言.取得("出力")</span>
+                        <div class="実行履歴再生軌道">
+                            @foreach(var 時刻 in 流れ.OutputTicks){<i class="実行履歴再生点 計画再生出力点" data-通過="@this.通過(時刻)" style="@this.表示位置(時刻)"></i>}
+                            <i class="実行履歴再生カーソル" style="@this.表示位置(this.位置)"></i>
+                        </div>
+                    </div>
+                }
+            }
+        </div>
+        <dl>
+            <dt>@表示文言.取得("呼び出し →")</dt><dd>@(this.先頭か||this.位置<記録.InvocationTicks?0:1)</dd>
+            <dt>@表示文言.取得("← 観測した出力")</dt><dd>@(this.先頭か?0:記録.OutputTicks.Count(時刻=>時刻<=this.位置)) / @記録.OutputTicks.Length</dd>
+        </dl>
+        @if(this.演算記録 is {Count:>0} 演算結果){
+            <ul>
+                @foreach(var (ノード,流れ) in 演算結果){
+                    <li>@演算名(ノード,流れ) · @表示文言.取得("入力") @(this.先頭か?0:流れ.InputTicks.Count(時刻=>時刻<=this.位置)) / @流れ.InputTicks.Length · @表示文言.取得("出力") @(this.先頭か?0:流れ.OutputTicks.Count(時刻=>時刻<=this.位置)) / @流れ.OutputTicks.Length
+                        @if(!流れ.Complete){<strong> · @表示文言.取得("一部の記録")</strong>}
+                    </li>
+                }
+            </ul>
+        }else{<p class="小案内">@表示文言.取得("この計画に対応する演算の入出力記録がありません。")</p>}
+        @if(!記録.Complete){<p role="status">@表示文言.取得("再生できるのは記録された範囲です。全体の観測出力数は{0}件です。",this.実績.ObservedOutputCount)</p>}
+    }else{
+        <p role="status">@表示文言.取得("この実行には再生用の記録がありません。")</p>
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired]public QueryExecutionObservation 実績{get;set;}=default!;
+    [Parameter]public bool 表示中か{get;set;}=true;
+    [Parameter]public IReadOnlyDictionary<string,QueryExecutionOperatorFlow>? 演算記録{get;set;}
+    [Parameter]public ExecutionPlanDocument? 計画{get;set;}
+    [Parameter]public EventCallback<(Guid 実行ID,long? 位置)> 位置変更時{get;set;}
+    private CancellationTokenSource? 再生取消;
+    private bool 再生中か=>this.再生取消 is not null;
+    private bool 先頭か=true;
+    private bool 再生終了か;
+    private long 位置;
+    private double 倍率=1;
+    private string 再生音状態{
+        get{
+            if(this.再生終了か){return "complete";}
+            if(this.再生中か){return "running";}
+            return "idle";
+        }
+    }
+    private int 観測数{
+        get{
+            if(this.先頭か||this.実績.Replay is not{} 記録){return 0;}
+            var 件数=記録.OutputTicks.Count(時刻=>時刻<=this.位置);
+            if(this.演算記録 is{} 演算一覧){
+                foreach(var 演算 in 演算一覧.Values){件数+=演算.OutputTicks.Count(時刻=>時刻<=this.位置);}
+            }
+            return 件数;
+        }
+    }
+    private string 演算名(string ノード,QueryExecutionOperatorFlow 流れ){
+        var 名前=this.計画?.Nodes.FirstOrDefault(値=>値.Id==ノード)?.Label;
+        if(流れ.Scalar){名前="Sum";}
+        return $"{名前} #{ノード}";
+    }
+
+    protected override void OnParametersSet(){
+        if(!this.表示中か){this.停止する();}
+    }
+    private async Task 再生切替時Async(){
+        if(this.再生中か){this.停止する();return;}
+        if(this.実績.Elapsed.Ticks==this.位置){this.位置=0;}
+        this.先頭か=false;
+        this.再生終了か=false;
+        using var 取消=new CancellationTokenSource();
+        this.再生取消=取消;
+        using var タイマー=new PeriodicTimer(TimeSpan.FromMilliseconds(80));
+        var 前回=Stopwatch.GetTimestamp();
+        try{
+            await this.位置を通知Async();
+            while(await タイマー.WaitForNextTickAsync(取消.Token)){
+                if(!ReferenceEquals(this.再生取消,取消)){return;}
+                var 現在=Stopwatch.GetTimestamp();
+                var 進む時間=Stopwatch.GetElapsedTime(前回,現在).Ticks*this.倍率;
+                前回=現在;
+                this.位置=(long)Math.Min(this.実績.Elapsed.Ticks,this.位置+進む時間);
+                await this.位置を通知Async();
+                if(this.位置>=this.実績.Elapsed.Ticks){this.再生終了か=true;break;}
+                this.StateHasChanged();
+            }
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
+        finally{if(ReferenceEquals(this.再生取消,取消)){this.再生取消=null;}}
+    }
+    private async Task スライダー変更時Async(ChangeEventArgs 引数){
+        if(!long.TryParse(引数.Value?.ToString(),CultureInfo.InvariantCulture,out var 値)){return;}
+        this.停止する();
+        this.先頭か=false;
+        this.位置=Math.Clamp(値,0,this.実績.Elapsed.Ticks);
+        await this.位置を通知Async();
+    }
+    private async Task 先頭時(){
+        this.停止する();this.位置=0;this.先頭か=true;
+        await this.位置変更時.InvokeAsync((this.実績.ExecutionId,null));
+    }
+    private void 停止する(){
+        this.再生終了か=false;
+        var 取消=this.再生取消;this.再生取消=null;取消?.Cancel();
+    }
+    private string 表示位置(long ticks)=>FormattableString.Invariant($"left:{100d*ticks/Math.Max(1L,this.実績.Elapsed.Ticks):0.####}%");
+    private string 通過(long ticks)=>(!this.先頭か&&ticks<=this.位置).ToString().ToLowerInvariant();
+    private Task 位置を通知Async()=>this.位置変更時.InvokeAsync((this.実績.ExecutionId,this.位置));
+    private static string 時間(long ticks)=>TimeSpan.FromTicks(ticks).TotalMilliseconds.ToString("0.###",CultureInfo.CurrentCulture)+" ms";
+    public void Dispose()=>this.停止する();
+}

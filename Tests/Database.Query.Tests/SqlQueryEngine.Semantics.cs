@@ -1,6 +1,60 @@
 using Seamless.Database.Query;
+using Seamless.Database.SqlServer.Functions;
 namespace Database.Query.Tests;
 public sealed partial class SqlQueryEngine{
+    [Theory]
+    [InlineData("SQL_Latin1_General_CP1_CI_AS","ALFKI","alfki ",true)]
+    [InlineData("SQL_Latin1_General_CP1_CI_AS","CAFE","café",false)]
+    [InlineData("Latin1_General_CI_AI","CAFE","café ",true)]
+    [InlineData("Latin1_General_BIN2","ALFKI","alfki",false)]
+    [InlineData("Latin1_General_BIN2","ALFKI","ALFKI ",true)]
+    [InlineData("Latin1_General_BIN2",""," ",true)]
+    [InlineData("Latin1_General_BIN2","ALFKI","ALFKI\u0000",false)]
+    public void EqualitySortKeyMatchesSqlStringComparison(string name,string left,string right,bool expected){
+        var collation=SqlCollation.Get(name);
+        Assert.Equal(expected,collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '))==0);
+        Assert.Equal(expected,collation.GetEqualitySortKey(left).AsSpan().SequenceEqual(collation.GetEqualitySortKey(right)));
+    }
+    [Fact]public void SingleColumnStringEqualitySelectsTheIndexOnlyWhenCollationsMatch(){
+        var catalog=new EqualityIndexCatalog();
+        var engine=new Seamless.Database.Query.SqlQueryEngine(catalog);
+        var parameters=new[]{new SqlParameter("@id",SqlType.String)};
+        var values=new Dictionary<string,object?>{{"@id","ALFKI"}};
+        Assert.Equal("alfki",Assert.Single(engine.Prepare("SELECT CustomerID FROM dbo.Orders WHERE @id=CustomerID","a",parameters).Execute(values).Rows)[0]);
+        Assert.Equal(1,catalog.Seeks);
+        Assert.Equal(0,catalog.Scans);
+        values["@id"]=null;
+        Assert.Empty(engine.Prepare("SELECT CustomerID FROM dbo.Orders WHERE CustomerID=@id","a",parameters).Execute(values).Rows);
+        Assert.Equal(1,catalog.Seeks);
+        Assert.Equal(0,catalog.Scans);
+        Assert.Single(engine.Prepare("SELECT CustomerID FROM dbo.Orders WHERE CustomerID >= N'ALFKI'","a").Execute().Rows);
+        Assert.Equal(1,catalog.Seeks);
+        Assert.Equal(1,catalog.Scans);
+        var mismatched=new EqualityIndexCatalog("Latin1_General_BIN2");
+        Assert.Single(new Seamless.Database.Query.SqlQueryEngine(mismatched).Prepare("SELECT CustomerID FROM dbo.Orders WHERE CustomerID=N'ALFKI'","a").Execute().Rows);
+        Assert.Equal(0,mismatched.Seeks);
+        Assert.Equal(1,mismatched.Scans);
+    }
+
+    private sealed class EqualityIndexCatalog(string indexCollation="SQL_Latin1_General_CP1_CI_AS"):ISqlCatalog{
+        private const string Collation="SQL_Latin1_General_CP1_CI_AS";
+        internal int Seeks{get;private set;}
+        internal int Scans{get;private set;}
+        public long Generation=>1;
+        public string GetDatabaseCollation(string database)=>Collation;
+        public SqlTable FindTable(SqlObjectName name)=>new(name,[new("CustomerID",SqlType.String,true,name)],Scan){
+            FindEqualityIndex=ordinal=>ordinal==0?new(indexCollation,Seek):null
+        };
+        private IEnumerable<object?[]> Scan(CancellationToken token){
+            this.Scans++;
+            yield return ["alfki"];
+        }
+        private IEnumerable<object?[]> Seek(string value,CancellationToken token){
+            this.Seeks++;
+            Assert.Equal("ALFKI",value);
+            yield return ["alfki"];
+        }
+    }
     [Fact]public void BoundColumnValuesPreserveCollationPrecedenceWithoutChangingVariableParameters(){
         var engine=new Seamless.Database.Query.SqlQueryEngine(new SemanticCatalog("Japanese_CI_AS"));var type=new SqlType("varchar",typeof(string),8,Collation:"Latin1_General_100_CI_AS");var values=new Dictionary<string,object?>{{"@text","a "}};const string sql="SELECT CASE WHEN @text='A' THEN 1 ELSE 0 END";
         foreach(var basic in new[]{false,true}){
@@ -75,11 +129,50 @@ public sealed partial class SqlQueryEngine{
         Assert.Equal(new object?[]{"x","x",1,2},Assert.Single(engine.Prepare("SELECT LEFT(CAST('x' AS char(4)),1),RTRIM(CAST('x' AS char(4))),DATALENGTH(CAST('x' AS varchar(4))),DATALENGTH(CAST(N'x' AS nvarchar(4)))","Original DB").Execute().Rows));
         var xml=new Seamless.Database.Query.SqlQueryEngine(new XmlCatalog());Assert.Equal(40515,Assert.Throws<SqlQueryException>(()=>xml.Prepare("SELECT DATALENGTH(Document) FROM dbo.XmlData","Original DB").Execute().Rows.Single()).Number);
         var captured=new Seamless.Database.Query.SqlQueryEngine(new CapturedCatalog());Assert.Equal(new object?[]{"00000007"},Assert.Single(captured.Prepare("SELECT dbo.ufnLeadingZeros(7)","AdventureWorks2016").Execute().Rows));
+        Assert.Equal(new object?[]{"*","*  ","*","*","-99"},Assert.Single(engine.Prepare("""
+            SELECT CONVERT(varchar(3),1234),CAST(1234 AS char(3)),CAST(CAST(-32768 AS smallint) AS varchar(3)),
+                CAST(CAST(255 AS tinyint) AS varchar(2)),CAST(-99 AS varchar(3))
+            ""","Original DB").Execute().Rows));
+        foreach(var expression in new[]{"CAST(1234 AS nvarchar(3))","CAST(CAST(1234 AS bigint) AS varchar(3))"}){
+            Assert.Equal(8115,Assert.Throws<SqlQueryException>(()=>engine.Prepare("SELECT "+expression,"Original DB").Execute().Rows.Single()).Number);
+        }
+        Assert.Equal(new object?[]{"99999999","0000000*","0000000*",null},Assert.Single(captured.Prepare("""
+            SELECT dbo.ufnLeadingZeros(99999999),dbo.ufnLeadingZeros(100000000),dbo.ufnLeadingZeros(-2147483648),dbo.ufnLeadingZeros(NULL)
+            ""","AdventureWorks2016").Execute().Rows));
         var binary=Assert.Single(engine.Prepare("SELECT CAST(0x01 AS binary(2)),CAST(0x010203 AS varbinary(2))","Original DB").Execute().Rows);Assert.Equal(new byte[]{1,0},binary[0]);Assert.Equal(new byte[]{1,2},binary[1]);
         var japanese=new Seamless.Database.Query.SqlQueryEngine(new SemanticCatalog("Japanese_CI_AS"));
         var parameter=japanese.Prepare("SELECT @text","Original DB",[new("@text",new("varchar",typeof(string),3))]);
         Assert.Equal(8152,Assert.Throws<SqlQueryException>(()=>parameter.Execute(new Dictionary<string,object?>{{"@text","あい"}})).Number);
         Assert.Equal(new object?[]{"あ","あ ","あ"},Assert.Single(japanese.Prepare("SELECT CAST(N'あい' AS varchar(3)),CAST(N'あ' AS char(3)),CAST(N'あ' AS nvarchar(1))","Original DB").Execute().Rows));
+    }
+    [Fact]
+    public void CommaJoinUsesWhereKeysWithoutDiscardingResidualPredicates(){
+        var catalog=new JoinScanCatalog();
+        var engine=new Seamless.Database.Query.SqlQueryEngine(catalog);
+        var plan=engine.Prepare("""
+            SELECT a.Id,COUNT(*) AS Matches
+            FROM dbo.Data AS a,dbo.Data AS b,dbo.Data AS c
+            WHERE a.Id=b.Id AND b.Id=c.Id AND (a.Value=1 OR a.Value=2) AND c.Value<>0
+            GROUP BY a.Id
+            ORDER BY a.Id
+            ""","Original DB");
+        var rows=plan.Execute().Rows.ToArray();
+        Assert.Equal(new object?[]{1,12},rows[0]);
+        Assert.Equal(new object?[]{2,1},rows[1]);
+        Assert.Equal(2,rows.Length);
+        Assert.Equal(33,catalog.RowsRead);
+    }
+    private sealed class JoinScanCatalog:ISqlCatalog{
+        public long Generation=>1;
+        public int RowsRead{get;private set;}
+        public SqlTable FindTable(SqlObjectName name)=>new(name,[new("Id",SqlType.Int,true,name),new("Value",SqlType.Int,false,name)],_=>this.ReadRows());
+        private IEnumerable<object?[]>ReadRows(){
+            object?[][] rows=[[1,1],[1,2],[1,0],[2,2],[null,1],[3,0],[4,0],[5,0],[6,0],[7,0],[8,0]];
+            foreach(var row in rows){
+                Assert.True(++this.RowsRead<=33,"The join scanned a table more than once.");
+                yield return row;
+            }
+        }
     }
     private sealed class SemanticCatalog(string collation="Latin1_General_100_BIN2"):ISqlCatalog{
         public long Generation=>1;

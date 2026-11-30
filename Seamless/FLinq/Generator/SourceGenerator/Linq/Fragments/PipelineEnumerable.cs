@@ -40,7 +40,7 @@ internal sealed partial class PipelineEnumerable(int 番号,Enumerable source,IR
         }
     }
 
-    // stage内の関数も、入れ子scalarへのcontext伝播とAnchor/Accessor探索の子として公開する。
+    // stage内の関数も、入れ子scalarへのcontext伝播とNoHoist/Accessor探索の子として公開する。
     protected override IEnumerable<FuncFragment> GetChildFunctions(){
         foreach(var function in base.GetChildFunctions()){
             yield return function;

@@ -18,6 +18,7 @@ internal static class GatewayCrashEntryPoint{
             var root=Path.GetFullPath(arguments[1]);var allowed=Path.GetFullPath(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated root."))+Path.DirectorySeparatorChar;
             if(!root.StartsWith(allowed,StringComparison.OrdinalIgnoreCase)||!Guid.TryParse(arguments[3],out var transaction)){return 3;}var stamp=JsonSerializer.Deserialize<GatewayWorkerOwner>(File.ReadAllText(Path.Combine(root,"worker-owner.json")));if(stamp?.TransactionId!=transaction){return 3;}
             var phase=Enum.Parse<GatewayCommitPhase>(arguments[2]);using var host=await GatewayDatabaseHost.OpenAsync(root,GatewayProcessTermination.Compiler(),GatewayProcessTermination.Options(stamp.Versioned),failureInjection:(current,id)=>{
+                Console.Error.WriteLine($"PHASE|{current}");
                 if(current==phase){using var process=Process.GetCurrentProcess();using(var output=new FileStream(Path.Combine(root,"fault-hit.json"),FileMode.CreateNew,FileAccess.Write,FileShare.Read)){JsonSerializer.Serialize(output,new GatewayFaultHit(transaction,process.Id,process.StartTime.ToUniversalTime(),phase,stamp.Versioned));output.Flush(true);}process.Kill();}
             });
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(91,"a");session.Run(()=>{host.Transactions.Begin(session,transaction);return 0;});
@@ -30,7 +31,6 @@ internal sealed record GatewayWorkerOwner(Guid TransactionId,int ParentPid,DateT
 internal sealed record GatewayFaultHit(Guid TransactionId,int Pid,DateTime CreatedUtc,GatewayCommitPhase Phase,bool Versioned);
 
 public sealed class GatewayProcessTermination{
-    private static string ImageHash(string path)=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
     internal static bool IsCommonCheckpointBoundary(GatewayCommitPhase phase)=>phase is GatewayCommitPhase.BeforeCommonCheckpointPublication or GatewayCommitPhase.AfterCommonCheckpointPublication;
     internal static GeneratedAssemblyBuilder Compiler()=>GeneratedAssemblyBuilderTests.Compiler(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root."),Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing cache root."));
     internal static DatabaseContainerOptions Options(bool versioned=false){if(versioned){return GatewayVersionedTransactions.Options();}return new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TransactionMemoryLimit=1024};}
@@ -52,7 +52,7 @@ public sealed class GatewayProcessTermination{
     [InlineData(GatewayCommitPhase.AssemblyPlacementPending)]
     [InlineData(GatewayCommitPhase.AssemblyPlacedInDatabaseDirectory)]
     [InlineData(GatewayCommitPhase.AssemblyLocationDurable)]
-    public Task ActualProcessKillRecoversDatabaseAssembly(GatewayCommitPhase phase)=>VerifyProcessKill(phase,true,true);
+    public Task ActualProcessKillRecoversDatabaseAssemblyAndBackup(GatewayCommitPhase phase)=>VerifyProcessKill(phase,true,true);
 
     internal static async Task VerifyProcessKill(GatewayCommitPhase phase,bool committed,bool versioned){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root."),"gateway-kill-"+Guid.NewGuid().ToString("N"));
@@ -80,8 +80,19 @@ public sealed class GatewayProcessTermination{
         var logs=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing cache root."),"gateway-kill",transaction.ToString("N"));Directory.CreateDirectory(logs);
         var start=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe")){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};foreach(var argument in new[]{typeof(GatewayCrashEntryPoint).Assembly.Location,"gateway-process-kill",root,phase.ToString(),transaction.ToString("D")}){start.ArgumentList.Add(argument);}
         using var child=Process.Start(start)??throw new InvalidOperationException("The Gateway worker did not start.");var created=child.StartTime.ToUniversalTime();var stdout=child.StandardOutput.ReadToEndAsync();var stderr=child.StandardError.ReadToEndAsync();File.WriteAllText(Path.Combine(logs,"owner.json"),JsonSerializer.Serialize(new{Pid=child.Id,CreatedUtc=created,Phase=phase.ToString(),Root=root}));
-        try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));}catch{if(!child.HasExited){using var live=Process.GetProcessById(child.Id);if(live.StartTime.ToUniversalTime()==created){child.Kill(entireProcessTree:true);}}throw;}
-        var output=await stdout;var errors=await stderr;await File.WriteAllTextAsync(Path.Combine(logs,"stdout.log"),output);await File.WriteAllTextAsync(Path.Combine(logs,"stderr.log"),errors);Assert.True(child.ExitCode is not (0 or 2 or 3 or 4),output+errors);
+        TimeoutException? deadline=null;
+        try{await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));}
+        catch(TimeoutException error){
+            deadline=error;
+            if(!child.HasExited){using var live=Process.GetProcessById(child.Id);if(live.StartTime.ToUniversalTime()==created){child.Kill(entireProcessTree:true);}}
+        }
+        var streams=Task.WhenAll(stdout,stderr);
+        var captured=deadline is null?await streams:await streams.WaitAsync(TimeSpan.FromSeconds(10));
+        var output=captured[0];var errors=captured[1];
+        await File.WriteAllTextAsync(Path.Combine(logs,"stdout.log"),output);
+        await File.WriteAllTextAsync(Path.Combine(logs,"stderr.log"),errors);
+        if(deadline is not null){throw new TimeoutException($"子プロセスが取引段階 {phase} の検査中に終了しませんでした。ログ: {logs}",deadline);}
+        Assert.True(child.ExitCode is not (0 or 2 or 3 or 4),output+errors);
         var hit=JsonSerializer.Deserialize<GatewayFaultHit>(File.ReadAllText(Path.Combine(root,"fault-hit.json")));Assert.NotNull(hit);Assert.Equal(transaction,hit.TransactionId);Assert.Equal(child.Id,hit.Pid);Assert.Equal(created,hit.CreatedUtc);Assert.Equal(phase,hit.Phase);Assert.Equal(versioned,hit.Versioned);
         string? stagedImage=null;
         if(verifyAssembly){
@@ -94,7 +105,6 @@ public sealed class GatewayProcessTermination{
             Assert.Equal(phase==GatewayCommitPhase.AssemblyLocationDurable?stagedHash:oldAssemblyHash,
                 location.RootElement.GetProperty("Sha256").GetString());
         }
-
         if(previousCheckpoint is not null){
             Assert.Equal(oldStoreContents,File.ReadAllText(oldStoreManifest!));
             var currentCheckpoint=File.ReadAllText(checkpointPath);
@@ -142,8 +152,16 @@ public sealed class GatewayProcessTermination{
                 var recovered=host.Transactions.PublishedCatalog().Single(item=>item.Name=="a");
                 Assert.Equal(recovered.Hash,ImageHash(activeAssembly));
                 Assert.False(File.Exists(stagedImage));
+                var backupRoot=root+"-backup";
+                using(var backup=await host.CopyDatabaseAsync("a",backupRoot,Compiler(),Options(versioned))){
+                    Assert.Equal(recovered.Hash,Assert.Single(backup.Transactions.PublishedCatalog()).Hash);
+                }
+                using var restored=await GatewayDatabaseHost.OpenAsync(backupRoot,Compiler(),Options(versioned));
+                Assert.Equal(recovered.Hash,ImageHash(Path.Combine(backupRoot,"generate","a","Database.dll")));
+                var restoreEngine=new SqlExecutionEngine(restored.Databases);
+                using var restoreSession=new SessionContext(93,"a");
+                Assert.Equal(new long[]{7,8,9},restoreEngine.Execute(readA,restoreSession).Rows.Select(row=>Assert.IsType<long>(row[1])));
             }
-
             const string readRowVersion="SELECT Rv FROM a.dbo.Items";
             const string readWatermark="SELECT @@DBTS";
             var versions=Observe(readRowVersion,()=>engine.Execute(readRowVersion,session).Rows.Select(row=>global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(Assert.IsType<byte[]>(row[0]))).ToArray());
@@ -156,5 +174,7 @@ public sealed class GatewayProcessTermination{
         }finally{
             if(trace){await File.WriteAllTextAsync(Path.Combine(logs,"recovery-timeline.json"),JsonSerializer.Serialize(timeline.ToArray()));}
         }
+
+        static string ImageHash(string path)=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
     }
 }

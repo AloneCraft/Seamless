@@ -231,6 +231,9 @@ public sealed class SourceFixtureFactory{
         global::Seamless.Collections.Tsavorite.HashSet<int>? Primary=null;
         global::Seamless.Collections.Tsavorite.HashSet<int>? Secondary=null;
         try{
+            if(settings.EvictTsavoriteLog&&settings.Kind!="Temporary"){
+                throw new ArgumentException("Tsavorite のログを退避する比較では Temporary ストアを使用してください。",nameof(settings));
+            }
             secondaryOwner=WorkerStorage.Create(settings,settings.Workload);
             PrimaryStore=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<int>(primaryOwner,"primary",WorkerStorage.Tuning(settings),PrimaryValues.Length);
             SecondaryStore=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<int>(secondaryOwner,"secondary",WorkerStorage.Tuning(settings),SecondaryValues.Length);
@@ -241,6 +244,15 @@ public sealed class SourceFixtureFactory{
             }
             foreach(var 値 in SecondaryValues){
                 Secondary.Add(値);
+            }
+            if(settings.EvictTsavoriteLog){
+                foreach(var store in new[]{PrimaryStore,SecondaryStore}){
+                    var log=store.Store.Log;
+                    log.FlushAndEvict(true);
+                    if(log.HeadAddress!=log.TailAddress){
+                        throw new InvalidOperationException("Tsavorite の入力ログを全件退避できませんでした。");
+                    }
+                }
             }
             return 作成(
                 対象,

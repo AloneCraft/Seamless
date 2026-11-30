@@ -3,6 +3,8 @@ using System.Linq.Expressions;
 using global::System.Runtime.Loader;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using NativeBit=Seamless.Database.SqlServer.Types.Bit;
 
 namespace Seamless.Database.Gateway.Hosting;
 
@@ -28,7 +30,7 @@ public sealed class ComparisonHost:IDisposable{
                 var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;this.opened.Add(database);
                 var adapter=new InProcessDatabaseAdapter(database,item.Tables,item.Catalog);var views=item.Catalog.Schemas.SelectMany(s=>s.Views.Select(v=>new DatabaseViewDefinition(s.Name,v.Name,v.Definition??throw new InvalidDataException($"Encrypted or missing view: {item.Name}.{s.Name}.{v.Name}"),v.Columns.Select(c=>new SqlColumn(c.Name,ToSqlType(c.Type),c.Type.IsNullable,new(item.Name,s.Name,v.Name),c.Ordinal)).ToArray(),v.Columns){OwnerName=v.OwnerName})).ToArray();
                 var routines=ResolveRoutines(item,assembly,database);
-                this.Databases.Register(item.Name,adapter,item.ReadOnly,item.Fingerprint,views,routines,item.Catalog.DefaultCollation);
+                this.Databases.Register(item.Name,adapter,item.Catalog.SqlOrigin,item.ReadOnly,item.Fingerprint,views,routines,item.Catalog.DefaultCollation);
                 var engine=new SqlQueryEngine(this.Databases);type.GetProperty("SqlViewRows")?.SetValue(database,(Func<string,IEnumerable<object?[]>>)(name=>engine.Prepare("SELECT * FROM "+name,item.Name).Execute().Rows));
             }
         }catch{this.Dispose();throw;}
@@ -42,81 +44,166 @@ public sealed class ComparisonHost:IDisposable{
         if(runtime&&(item.GeneratedNamespace!="Seamless.Generated."+item.GeneratedName||!item.GeneratedName.EndsWith("_RuntimeSqlV1",StringComparison.Ordinal))){throw new InvalidDataException("Invalid runtime SQL storage profile: "+item.Name);}
     }
     /// <summary>生成時の対応表を実アセンブリの署名と照合する。古い世代は再生成を要求する。</summary>
-    public static IReadOnlyList<DatabaseRoutineDefinition>ResolveRoutines(ComparisonDatabase item,Assembly assembly,DatabaseContainer? database=null){
+    public static IReadOnlyList<DatabaseRoutineDefinition>ResolveRoutines(ComparisonDatabase item,Assembly assembly,DatabaseContainer? database=null)=>
+        ResolveRoutines(item,assembly,bindNativeScalar:database is not null);
+
+    internal static IReadOnlyList<DatabaseRoutineDefinition>ResolveRoutines(ComparisonDatabase item,Assembly assembly,bool bindNativeScalar){
         var source=item.Catalog.Schemas.SelectMany(schema=>schema.Routines).ToArray();
         if(item.Routines.Count!=source.Length){throw new InvalidDataException("Generated routine bindings are missing or stale; rebuild generation: "+item.Name);}
         var bindings=item.Routines.ToDictionary(binding=>(binding.SourceSchemaName,binding.SourceName));
         var result=new List<DatabaseRoutineDefinition>();
         foreach(var routine in source){
             if(!bindings.TryGetValue((routine.SchemaName,routine.Name),out var binding)||binding.SourceDatabaseName!=item.Name||binding.Kind!=routine.Kind){throw new InvalidDataException("Generated routine identity mismatch: "+item.Name+"."+routine.SchemaName+"."+routine.Name);}
-            var type=assembly.GetType(binding.DeclaringTypeName,true)!;
-            // 関数は <名前空間>.Functions.<スキーマ> の静的クラスにある、スキーマの入口(I<スキーマ>Reader)への拡張メンバー。
-            // 拡張メソッドは、受け手を先頭の引数にとる静的メソッドとしてコンパイルされる。ストアドプロシージャはスキーマのインスタンスメソッド。
-            var function=routine.Kind is RoutineKind.ScalarFunction or RoutineKind.TableFunction;
-            if(type.Assembly!=assembly||(function?!(type.IsAbstract&&type.IsSealed)||type.Namespace!=item.TypeNamespace+".Functions":!typeof(DatabaseSchema).IsAssignableFrom(type)||type.Namespace!=item.TypeNamespace+".Schemas")){throw new InvalidDataException("Generated routine declaring type mismatch.");}
-            var flags=BindingFlags.Public|BindingFlags.DeclaredOnly|(function?BindingFlags.Static:BindingFlags.Instance);
-            var methods=type.GetMethods(flags).Where(method=>method.Name==binding.MethodName).ToArray();
-            if(methods.Length!=1||methods[0].IsGenericMethod){throw new InvalidDataException("Generated routine method is missing or ambiguous: "+binding.MethodName);}
-            var method=methods[0];var parameters=method.GetParameters();var declared=routine.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
-            if(function){
-                if(parameters.Length==0||!parameters[0].ParameterType.IsInterface){throw new InvalidDataException("Generated routine receiver is missing: "+binding.MethodName);}
-                parameters=parameters[1..];
-            }
-            if(parameters.Length!=declared.Length){throw new InvalidDataException("Generated routine parameter count mismatch.");}
-            for(var index=0;index<parameters.Length;index++){
-                var expected=RoutineRuntimeType(declared[index].Type);var actual=parameters[index].ParameterType;
-                if(actual.IsByRef){actual=actual.GetElementType()!;}
-                if(actual!=expected||parameters[index].IsOut!=declared[index].IsOutput){throw new InvalidDataException("Generated routine parameter signature mismatch: "+binding.MethodName);}
-            }
-            var returnMatches=routine.Kind switch{
-                RoutineKind.ScalarFunction=>method.ReturnType==(routine.ReturnType is null?typeof(object):RoutineRuntimeType(routine.ReturnType)),
-                RoutineKind.TableFunction=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.ISet<>),
-                RoutineKind.StoredProcedure=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(StoredProcedure<>),
-                _=>throw new InvalidDataException("Unknown routine kind.")};
-            if(!returnMatches){throw new InvalidDataException("Generated routine return type mismatch: "+binding.MethodName);}
-            if(string.IsNullOrWhiteSpace(binding.CSharpSource)||string.IsNullOrWhiteSpace(binding.SourceFile)){throw new InvalidDataException("Generated routine source is missing.");}
+            var method=ResolveRoutineMethod(assembly,item.TypeNamespace,binding,routine);
             SqlNativeRoutine? native=null;
             if(!binding.IsStub){
-                if(routine.Kind!=RoutineKind.ScalarFunction||routine.Implementation?.CompilerProfile!="SqlServerScalarTinyintCaseNvarcharV1"||routine.Parameters.Count!=1||routine.Parameters[0].IsOutput||routine.Parameters[0].IsTableValued||routine.Parameters[0].Type.Kind!=DatabaseTypeKind.Byte||routine.ReturnType?.Kind!=DatabaseTypeKind.String){throw new InvalidDataException("Generated routine is outside the supported native scalar profile: "+binding.MethodName);}
-                if(database is not null){native=BindNativeRoutine(method,routine);}
+                if(routine.Kind==RoutineKind.TableFunction){
+                    if(!binding.RequiresReader){throw new InvalidDataException("Generated table routine must bind a read receiver: "+binding.MethodName);}
+                }else{
+                    if(!SqlServerRoutineCompiler.HasSupportedProfile(routine)){throw new InvalidDataException("Generated routine is outside the supported native scalar profile: "+binding.MethodName);}
+                    if(bindNativeScalar){native=BindNativeRoutine(method,routine);}
+                }
             }
             result.Add(new(routine.SchemaName,routine.Name,routine.Definition,routine,binding,native));
         }
         return result.AsReadOnly();
     }
+
+    internal static SqlNativeRoutine BindImportedScalar(Type database,GeneratedRoutineBinding binding,RoutineCatalog routine){
+        if(binding.RequiresReader||!SqlServerRoutineCompiler.HasSupportedProfile(routine)){
+            throw new InvalidDataException("Generated routine is outside the supported native scalar profile: "+binding.MethodName);
+        }
+        return BindNativeRoutine(ResolveImportedScalarMethod(database,binding,routine),routine);
+    }
+
+    internal static NativeScalarReader BindImportedReaderScalar(Type database,GeneratedRoutineBinding binding,RoutineCatalog routine){
+        if(!binding.RequiresReader||routine.HasMutation||routine.ReturnType is null
+            ||routine.Parameters.Any(static parameter=>parameter.IsOutput||parameter.IsTableValued)){
+            throw new InvalidDataException("The generated table-reading scalar is invalid: "+binding.MethodName);
+        }
+        return CompileScalar(ResolveImportedScalarMethod(database,binding,routine),routine);
+    }
+
+    private static MethodInfo ResolveImportedScalarMethod(Type database,GeneratedRoutineBinding binding,RoutineCatalog routine){
+        if(binding.IsStub||binding.Kind!=RoutineKind.ScalarFunction||binding.SourceSchemaName!=routine.SchemaName||binding.SourceName!=routine.Name){
+            throw new InvalidDataException("Generated scalar routine identity mismatch: "+binding.MethodName);
+        }
+        var method=ResolveRoutineMethod(database.Assembly,database.Namespace!,binding,routine);
+        var receiver=method.GetParameters()[0].ParameterType;
+        if(receiver.DeclaringType!=database||!receiver.Name.EndsWith("Reader",StringComparison.Ordinal)){
+            throw new InvalidDataException("The generated scalar reader is invalid: "+binding.MethodName);
+        }
+        return method;
+    }
+
+    private static MethodInfo ResolveRoutineMethod(Assembly assembly,string typeNamespace,GeneratedRoutineBinding binding,RoutineCatalog routine){
+        var type=assembly.GetType(binding.DeclaringTypeName,true)!;
+        // 関数は <名前空間>.Functions.<スキーマ> の静的クラスにある、スキーマの入口(I<スキーマ>Reader)への拡張メンバー。
+        // 拡張メソッドは、受け手を先頭の引数にとる静的メソッドとしてコンパイルされる。ストアドプロシージャはスキーマのインスタンスメソッド。
+        var function=routine.Kind is RoutineKind.ScalarFunction or RoutineKind.TableFunction;
+        if(type.Assembly!=assembly||(function?!(type.IsAbstract&&type.IsSealed)||type.Namespace!=typeNamespace+".Functions":!typeof(DatabaseSchema).IsAssignableFrom(type)||type.Namespace!=typeNamespace+".Schemas")){throw new InvalidDataException("Generated routine declaring type mismatch.");}
+        var flags=BindingFlags.Public|BindingFlags.DeclaredOnly|(function?BindingFlags.Static:BindingFlags.Instance);
+        var methods=type.GetMethods(flags).Where(method=>method.Name==binding.MethodName).ToArray();
+        if(methods.Length!=1||methods[0].IsGenericMethod){throw new InvalidDataException("Generated routine method is missing or ambiguous: "+binding.MethodName);}
+        var method=methods[0];var parameters=method.GetParameters();var declared=routine.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
+        if(function){
+            if(parameters.Length==0||!parameters[0].ParameterType.IsInterface){throw new InvalidDataException("Generated routine receiver is missing: "+binding.MethodName);}
+            parameters=parameters[1..];
+        }
+        if(parameters.Length!=declared.Length){throw new InvalidDataException("Generated routine parameter count mismatch.");}
+        for(var index=0;index<parameters.Length;index++){
+            var expected=RoutineRuntimeType(declared[index].Type);var actual=parameters[index].ParameterType;
+            if(actual.IsByRef){actual=actual.GetElementType()!;}
+            if(actual!=expected||parameters[index].IsOut!=declared[index].IsOutput){throw new InvalidDataException("Generated routine parameter signature mismatch: "+binding.MethodName);}
+        }
+        var returnMatches=routine.Kind switch{
+            RoutineKind.ScalarFunction=>method.ReturnType==(routine.ReturnType is null?typeof(object):RoutineRuntimeType(routine.ReturnType)),
+            RoutineKind.TableFunction=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==
+                (binding.RequiresReader?typeof(IEnumerable<>):typeof(global::Seamless.Collections.ISet<>)),
+            RoutineKind.StoredProcedure=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(StoredProcedure<>),
+            _=>throw new InvalidDataException("Unknown routine kind.")};
+        if(!returnMatches){throw new InvalidDataException("Generated routine return type mismatch: "+binding.MethodName);}
+        if(string.IsNullOrWhiteSpace(binding.CSharpSource)||string.IsNullOrWhiteSpace(binding.SourceFile)){throw new InvalidDataException("Generated routine source is missing.");}
+        return method;
+    }
     private static SqlNativeRoutine BindNativeRoutine(MethodInfo method,RoutineCatalog routine){
+        var compiled=CompileScalar(method,routine);
+        return compiled.Bind(args=>compiled.Invoke(null,args));
+    }
+    private static NativeScalarReader CompileScalar(MethodInfo method,RoutineCatalog routine){
+        var (receiverType,invoke)=CompileReaderInvocation(method);
+        var parameters=RoutineParameters(routine);
+        var returnType=routine.ReturnType??throw new InvalidDataException("Generated scalar result metadata is missing.");
+        if(returnType.RuntimeType==typeof(NativeBit)){
+            return new(receiverType,parameters,ToSqlType(returnType),returnType.IsNullable,(target,args)=>{
+                var result=invoke(target,args);
+                if(result is NativeBit bit){return (bool)bit;}
+                return result;
+            });
+        }
+        return new(receiverType,parameters,ToSqlType(returnType),returnType.IsNullable,invoke);
+    }
+    internal static NativeTableReader BindImportedTable(Type database,GeneratedRoutineBinding binding,RoutineCatalog routine){
+        if(binding.IsStub||!binding.RequiresReader||binding.Kind!=RoutineKind.TableFunction||routine.Kind!=RoutineKind.TableFunction
+            ||binding.SourceSchemaName!=routine.SchemaName||binding.SourceName!=routine.Name||routine.ResultColumns.Count==0
+            ||routine.Parameters.Any(parameter=>parameter.IsOutput||parameter.IsTableValued)){
+            throw new InvalidDataException("Generated table routine identity or signature mismatch: "+binding.MethodName);
+        }
+        var method=ResolveRoutineMethod(database.Assembly,database.Namespace!,binding,routine);
+        var (receiver,invoke)=CompileReaderInvocation(method);
+        if(receiver.DeclaringType!=database||!receiver.Name.EndsWith("Reader",StringComparison.Ordinal)){
+            throw new InvalidDataException("Generated table routine reader is invalid: "+binding.MethodName);
+        }
+        var row=method.ReturnType.GetGenericArguments()[0];
+        var members=row.GetConstructors().Single(constructor=>constructor.GetParameters().Length==routine.ResultColumns.Count).GetParameters();
+        var properties=members.Select(member=>row.GetProperty(member.Name!)??throw new InvalidDataException("Generated result column is missing.")).ToArray();
+        var columns=routine.ResultColumns.Select((column,index)=>{
+            if(properties[index].PropertyType!=RoutineRuntimeType(column.Type)){throw new InvalidDataException("Generated result column type differs from SQL metadata.");}
+            return new SqlColumn(column.Name,ToSqlType(column.Type),column.Type.IsNullable,Ordinal:index);
+        }).ToArray();
+        return new(receiver,RoutineParameters(routine),columns,(target,args)=>Rows(target,args));
+
+        IEnumerable<object?[]> Rows(object? target,IReadOnlyList<object?> args){
+            var result=(global::System.Collections.IEnumerable)invoke(target,args)!;
+            foreach(var item in result){
+                var values=new object?[properties.Length];
+                for(var index=0;index<values.Length;index++){
+                    var value=properties[index].GetValue(item);
+                    values[index]=value is NativeBit bit?(bool)bit:value;
+                }
+                yield return values;
+            }
+        }
+    }
+    private static SqlParameter[] RoutineParameters(RoutineCatalog routine)=>routine.Parameters.OrderBy(parameter=>parameter.Ordinal)
+        .Select(parameter=>new SqlParameter(parameter.Name,ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
+    private static (Type Receiver,Func<object?,IReadOnlyList<object?>,object?> Invoke) CompileReaderInvocation(MethodInfo method){
+        var receiver=Expression.Parameter(typeof(object),"receiver");
         var arguments=Expression.Parameter(typeof(IReadOnlyList<object?>),"arguments");
         var indexer=typeof(IReadOnlyList<object?>).GetProperty("Item")??throw new InvalidOperationException("Argument indexer is unavailable.");
-        // 先頭は拡張メンバーの受け手(スキーマの入口)。この形の関数(SqlServerScalarTinyintCaseNvarcharV1)の本体は引数だけから値を作り、表を読まないので受け手は渡さない。
         var methodParameters=method.GetParameters();var converted=new Expression[methodParameters.Length];
-        converted[0]=Expression.Constant(null,methodParameters[0].ParameterType);
-        for(var i=1;i<converted.Length;i++){converted[i]=Expression.Convert(Expression.Property(arguments,indexer,Expression.Constant(i-1)),methodParameters[i].ParameterType);}
+        var receiverType=methodParameters[0].ParameterType;
+        converted[0]=Expression.Convert(receiver,receiverType);
+        for(var i=1;i<converted.Length;i++){
+            var type=methodParameters[i].ParameterType;
+            Expression value=Expression.Property(arguments,indexer,Expression.Constant(i-1));
+            if((Nullable.GetUnderlyingType(type)??type)==typeof(NativeBit)){
+                value=Expression.Call(typeof(ComparisonHost),nameof(ToNativeBit),null,value);
+            }
+            converted[i]=Expression.Convert(value,type);
+        }
         var call=Expression.Call(method,converted);
         var body=Expression.Convert(call,typeof(object));
-        var invoke=Expression.Lambda<Func<IReadOnlyList<object?>,object?>>(body,arguments).Compile();
-        var parameters=routine.Parameters.OrderBy(parameter=>parameter.Ordinal).Select(parameter=>new SqlParameter(parameter.Name,ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
-        var returnType=routine.ReturnType??throw new InvalidDataException("Generated scalar result metadata is missing.");
-        return new(parameters,ToSqlType(returnType),returnType.IsNullable,invoke);
+        var invoke=Expression.Lambda<Func<object?,IReadOnlyList<object?>,object?>>(body,receiver,arguments).Compile();
+        return(receiverType,invoke);
     }
+    private static NativeBit? ToNativeBit(object? value)=>value switch{true=>NativeBit.One,false=>NativeBit.Zero,null=>null,_=>throw new InvalidCastException("Expected a SQL bit argument.")};
     private static Type RoutineRuntimeType(DatabaseType type){
         var runtime=type.RuntimeType;if(runtime is null){if(type.Kind==DatabaseTypeKind.Object){runtime=typeof(object);}else{runtime=ToSqlType(type).ClrType;}}
         if(type.IsNullable&&runtime.IsValueType&&Nullable.GetUnderlyingType(runtime)is null){runtime=typeof(Nullable<>).MakeGenericType(runtime);}
         return runtime;
     }
     private static string QuotePath(string name)=>string.Join(".",name.Split('.').Select(s=>"["+s.Replace("]","]]")+ "]"));
-    public static SqlType ToSqlType(DatabaseType type){
-        var runtime=type.RuntimeType??type.Kind switch{DatabaseTypeKind.Boolean=>typeof(bool),DatabaseTypeKind.Byte=>typeof(byte),DatabaseTypeKind.Int16=>typeof(short),DatabaseTypeKind.Int32=>typeof(int),DatabaseTypeKind.Int64=>typeof(long),DatabaseTypeKind.Decimal=>typeof(decimal),DatabaseTypeKind.Single=>typeof(float),DatabaseTypeKind.Double=>typeof(double),DatabaseTypeKind.Binary=>typeof(byte[]),DatabaseTypeKind.Guid=>typeof(Guid),DatabaseTypeKind.Date=>typeof(DateOnly),DatabaseTypeKind.Time=>typeof(TimeOnly),DatabaseTypeKind.DateTime=>typeof(DateTime),DatabaseTypeKind.DateTimeOffset=>typeof(DateTimeOffset),DatabaseTypeKind.String or DatabaseTypeKind.Xml=>typeof(string),_=>throw new NotSupportedException($"Database type '{type.Kind}' is not supported.")};
-        if(runtime.FullName=="Seamless.Database.SqlServer.Types.Bit"){runtime=typeof(bool);}
-        var name=type.ResultSqlTypeName??type.SqlTypeName??DefaultSqlTypeName(type.Kind,runtime);
-        return new(name,runtime,type.ResultMaximumLength??type.MaximumLength,type.Precision,type.Scale,type.Collation);
-    }
-    private static string DefaultSqlTypeName(DatabaseTypeKind kind,Type runtime){
-        if(kind==DatabaseTypeKind.Object||!Enum.IsDefined(kind)){throw new NotSupportedException($"Database type '{kind}'/'{runtime}' is not supported.");}
-        if(kind==DatabaseTypeKind.Xml&&runtime==typeof(string)){return "xml";}
-        if(runtime==typeof(bool)){return "bit";}if(runtime==typeof(byte)){return "tinyint";}if(runtime==typeof(short)){return "smallint";}if(runtime==typeof(int)){return "int";}if(runtime==typeof(long)){return "bigint";}
-        if(runtime==typeof(decimal)){return "decimal";}if(runtime==typeof(float)){return "real";}if(runtime==typeof(double)){return "float";}if(runtime==typeof(string)){return "nvarchar";}if(runtime==typeof(byte[])){return "varbinary";}
-        if(runtime==typeof(Guid)){return "uniqueidentifier";}if(runtime==typeof(DateOnly)){return "date";}if(runtime==typeof(TimeOnly)||runtime==typeof(TimeSpan)){return "time";}if(runtime==typeof(DateTime)){return "datetime2";}if(runtime==typeof(DateTimeOffset)){return "datetimeoffset";}
-        throw new NotSupportedException($"Database type '{kind}'/'{runtime}' is not supported.");
-    }
+    public static SqlType ToSqlType(DatabaseType type)=>DatabaseSqlType.ToSqlType(type);
     public void Dispose(){foreach(var database in this.opened.AsEnumerable().Reverse()){database.Dispose();}this.opened.Clear();this.storageLease?.Dispose();this.storageLease=null;}
 }

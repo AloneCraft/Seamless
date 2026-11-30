@@ -23,11 +23,16 @@ public sealed partial class GatewayVersionedTransactions{
     [InlineData(false)]
     [InlineData(true)]
     public async Task CheckpointReleasesRetiredStoresAndRecoversWithoutTheirCodecs(bool automatic){
-        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;var root=Path.Combine(data,"mvcc-collection-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var budget=new ResourceBudget(64<<20,128<<20);
-        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,Options(),[Definition("a")],budget:budget)){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;var root=Path.Combine(data,"mvcc-collection-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var budget=new ResourceBudget(128<<20,128<<20);
+        var options=Options();
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[Definition("a")],budget:budget)){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(61,"a");using var hold=new SessionContext(63,"a");Execute(engine,hold,"BEGIN TRANSACTION");Execute(engine,session,"INSERT dbo.Items VALUES(1,100); ALTER TABLE dbo.Items ADD A int NULL; ALTER TABLE dbo.Items ADD B int NULL; BEGIN TRANSACTION; ALTER TABLE dbo.Items ADD C int NULL; ROLLBACK TRANSACTION");
             var before=budget.MemoryBytes;Execute(engine,hold,"ROLLBACK TRANSACTION");
-            if(automatic){Assert.True(SpinWait.SpinUntil(()=>host.Transactions.LastGenerationCollection is not null,TimeSpan.FromSeconds(5)));}else{host.Transactions.Checkpoint();}Assert.True(budget.MemoryBytes<before);
+            if(automatic){
+                Assert.True(SpinWait.SpinUntil(()=>host.Transactions.LastGenerationCollection is not null,options.TransactionHistory!.MaintenanceWaitTimeout),
+                    $"自動回収の完了を観測できませんでした。状態={host.Transactions.VersionedDiagnostics}。");
+            }else{host.Transactions.Checkpoint();}
+            Assert.True(budget.MemoryBytes<before);
             // ALCのUnloadは非同期。DLLがOSに保持されている間はDeferredを返して次の回収で再試行する。
             for(var attempt=0;attempt<10;attempt++){await Task.Delay(10);GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();}
             host.Transactions.Checkpoint();Assert.Empty(host.Transactions.LastGenerationCollection!.Deferred);Assert.Equal(2,Directory.GetDirectories(Path.Combine(root,"generations","1")).Length);

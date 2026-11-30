@@ -29,7 +29,7 @@ public sealed class LoadedNativeQueryModule:IDisposable{
         var alias=name switch{"int"=>typeof(int),"long"=>typeof(long),"short"=>typeof(short),"byte"=>typeof(byte),"bool"=>typeof(bool),"string"=>typeof(string),"decimal"=>typeof(decimal),"double"=>typeof(double),"float"=>typeof(float),_=>null};if(alias is not null){return alias;}
         var moduleAssembly=this.Module.GetType().Assembly;
         var assemblies=new[]{moduleAssembly}.Concat(AssemblyLoadContext.GetLoadContext(moduleAssembly)!.Assemblies)
-            .Concat(this.context!.Databases.Values).Concat(AssemblyLoadContext.Default.Assemblies).Distinct().ToArray();
+            .Concat(this.context!.Databases.Values).Concat(HostAssemblies()).Distinct().ToArray();
         var resolved=Type.GetType(name,assembly=>assemblies.FirstOrDefault(candidate=>AssemblyName.ReferenceMatchesDefinition(candidate.GetName(),assembly)),(assembly,type,ignoreCase)=>assembly?.GetType(type,false,ignoreCase)??assemblies.Select(candidate=>candidate.GetType(type,false,ignoreCase)).FirstOrDefault(static candidate=>candidate is not null),false);
         return resolved??throw new InvalidDataException("The native wire contract type cannot be resolved: "+name);
     }
@@ -64,12 +64,16 @@ public sealed class LoadedNativeQueryModule:IDisposable{
         catch{this.Dispose();throw;}
     }
     public void Dispose(){this.module=null;var loading=this.context;this.context=null;if(loading is not null){CollectibleFormatterCache.Release(loading);loading.Unload();}}
+    private static IEnumerable<Assembly> HostAssemblies(){
+        var host=AssemblyLoadContext.GetLoadContext(typeof(LoadedNativeQueryModule).Assembly);
+        return host is null||host==AssemblyLoadContext.Default?AssemblyLoadContext.Default.Assemblies:host.Assemblies.Concat(AssemblyLoadContext.Default.Assemblies);
+    }
     private sealed class NativeLoadContext(Dictionary<string,Assembly> databases):AssemblyLoadContext(isCollectible:true){
         internal IReadOnlyDictionary<string,Assembly> Databases=>databases;
         protected override Assembly? Load(AssemblyName name){
             if(name.Name is not null&&databases.TryGetValue(name.Name,out var database)){if(!AssemblyName.ReferenceMatchesDefinition(database.GetName(),name)){throw new FileLoadException("Native database assembly identity mismatch.");}return database;}
             if(name.Name?.StartsWith("Seamless.Generated.Generation_",StringComparison.Ordinal)==true){throw new FileLoadException("The native query references an undeclared database generation.");}
-            return Default.Assemblies.FirstOrDefault(assembly=>AssemblyName.ReferenceMatchesDefinition(assembly.GetName(),name));
+            return HostAssemblies().FirstOrDefault(assembly=>AssemblyName.ReferenceMatchesDefinition(assembly.GetName(),name));
         }
     }
 }

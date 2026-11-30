@@ -36,6 +36,8 @@
 
 `Endpoints.Http.ListenAddress` はIPv4またはIPv6のアドレスを文字列で指定する。上の例は同一PCからのHTTP接続だけを受け付ける。省略した場合は[HTTPの既定公開設定](Kestrel通信基盤.md#httpの公開設定)が適用される。設定の読み取りや起動に失敗した場合は、CLIが標準エラーに理由を出し、終了コード1を返す。
 
+版付き表の FLinq 全行件数に対する NUMA 自動計測の頻度は、起動設定の `DatabaseOptions.NumaCountObservationInterval` で指定する。たとえば `"DatabaseOptions": { "NumaCountObservationInterval": 64 }` は、CPU 枠に空きがある対象読み取り64回ごとに所在を観測し、条件がそろえば次の対象読み取りで計画を比較する。省略時は32回。0で自動計測・採用を停止する。設定の変更はサーバーの再起動後に反映する。
+
 開発・比較では `TestSeamless/Invoke-LocalProcess.ps1` を通し、全子孫を共通の最大 8 論理 CPU に制限する。この比較環境では作業・実データ・キャッシュ・ログを F に置く。
 
 SQL Server から初期データを入れるプログラムでは、`GatewayDatabaseHost.OpenAsync` の `initialDataSource` に `IDatabaseImportSource` の factory を渡す。生成した行型で逐次読み込み、非公開 seed へ入れる。factory が返した `IDisposable` は取り込み後に解放する。キーなし表の重複行と、取り込み元の IDENTITY watermark を保持する。通常の SQL Server 取り込み経路も維持する。

@@ -14,8 +14,8 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
     private int active;
     private int ownerThread;
     private volatile bool disposed;
-    private string? directory;
-    private FileStream? ownerLock;
+    private readonly Dictionary<string,(string Path,FileStream Lock)> temporaryDirectories=
+        new(OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
     private ExecutionScope? parentOwner;
     private Action? validate;
     public ExecutionScope(ExecutionOptions? options=null){
@@ -31,6 +31,9 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
     public CodecRegistry Codecs{get;private set;}
     public CancellationToken CancellationToken=>this.options.CancellationToken;
     public int MaximumQueryWorkers=>this.options.MaximumQueryWorkers;
+    internal NumaScanPlacement? NumaScanPlacement=>this.options.NumaScanPlacement;
+    internal NumaScanPlacement? AdaptiveNumaCountPlacement=>this.options.NumaCountObservationInterval>0?this.options.AdaptiveNumaCountPlacement:null;
+    internal int NumaCountObservationInterval=>this.options.NumaCountObservationInterval;
     /// <summary>親予算と一時領域を共有し、親の終了時にも回収する作業ストアを作る。</summary>
     public Store CreateWorkStore(StoreLimits? limits=null,StoreOptions? options=null){
         this.ThrowIfUnavailable();
@@ -79,16 +82,27 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
         var owner=codec.DecodeOwned(source);
         try{owner.Attach(this);this.Own(owner);return owner;}catch{owner.Dispose();throw;}
     }
-    public TemporaryFile CreateTemporaryFile(){
+    public TemporaryFile CreateTemporaryFile()=>this.CreateTemporaryFile(null);
+    internal TemporaryFile CreateTemporaryFile(string? root){
         lock(this.gate){
             this.ThrowIfUnavailable();
-            if(this.directory is null){
-                this.directory=Path.Combine(Path.GetFullPath(this.options.TemporaryDirectory),"scope-"+Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(this.directory);
-                this.ownerLock=new FileStream(Path.Combine(this.directory,"owner.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Delete);
-                File.WriteAllText(Path.Combine(this.directory,"owner.json"),JsonSerializer.Serialize(new{Format="seamless-execution-v1",Id=Path.GetFileName(this.directory),ProcessId=Environment.ProcessId,CreatedAt=DateTimeOffset.UtcNow}));
+            var parent=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root??this.options.TemporaryDirectory));
+            if(!this.temporaryDirectories.TryGetValue(parent,out var directory)){
+                var path=Path.Combine(parent,"scope-"+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(path);
+                FileStream? lease=null;
+                try{
+                    lease=new FileStream(Path.Combine(path,"owner.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Delete);
+                    File.WriteAllText(Path.Combine(path,"owner.json"),JsonSerializer.Serialize(new{Format="seamless-execution-v1",Id=Path.GetFileName(path),ProcessId=Environment.ProcessId,CreatedAt=DateTimeOffset.UtcNow}));
+                    directory=(path,lease);
+                    this.temporaryDirectories.Add(parent,directory);
+                }catch{
+                    if(lease is null){OwnedDirectory.Delete(path);}
+                    else{OwnedDirectory.Delete(path,lease);}
+                    throw;
+                }
             }
-            var file=new TemporaryFile(this,Path.Combine(this.directory,Guid.NewGuid().ToString("N")+".tmp"));
+            var file=new TemporaryFile(this,Path.Combine(directory.Path,Guid.NewGuid().ToString("N")+".tmp"));
             this.resources.Add(file);
             return file;
         }
@@ -108,10 +122,11 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
                 var resource=this.resources.First();this.resources.Remove(resource);
                 try{resource.Dispose();}catch(Exception error){(errors??=[]).Add(error);}
             }
-            try{
-                if(this.directory is not null&&this.ownerLock is not null){OwnedDirectory.Delete(this.directory,this.ownerLock);}
-                else if(this.directory is not null){OwnedDirectory.Delete(this.directory);}
-            }catch(Exception error){(errors??=[]).Add(error);}
+            foreach(var directory in this.temporaryDirectories.Values){
+                try{OwnedDirectory.Delete(directory.Path,directory.Lock);}
+                catch(Exception error){(errors??=[]).Add(error);}
+            }
+            this.temporaryDirectories.Clear();
             if(errors is not null){throw new AggregateException("Execution scope cleanup failed.",errors);}
         }
         }finally{this.parentOwner?.Release(this);}

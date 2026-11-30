@@ -45,8 +45,8 @@ public sealed class RecordNode{
 }
 internal sealed class RecordQueries(RuntimeSqlGeneratedRoot database):IRecordQueries{
     public IEnumerable<RecordPayload> Echo(RecordInput input){yield return new(input.First,input.Second);}
-    public IEnumerable<RecordPayload> Write(RecordInput input){database.dbo.TypedOrders.Add(new(input.Id,"record",1));yield return new(input.First,input.Second);}
-    public IEnumerable<RecordPayload> Fail(RecordInput input){database.dbo.TypedOrders.Add(new(input.Id,"fail",1));yield return new(input.First,input.Second);throw new InvalidOperationException("injected record statement failure");}
+    public IEnumerable<RecordPayload> Write(RecordInput input){database.dbo.TypedOrders.Insert(new(input.Id,"record",1));yield return new(input.First,input.Second);}
+    public IEnumerable<RecordPayload> Fail(RecordInput input){database.dbo.TypedOrders.Insert(new(input.Id,"fail",1));yield return new(input.First,input.Second);throw new InvalidOperationException("injected record statement failure");}
     public int Count(RecordInput input)=>database.dbo.TypedOrders.Count;
 }
 
@@ -130,7 +130,7 @@ public sealed class NativeRecordTransportTests{
             await using(var connection=await Rent()){
                 Assert.Same(budget,connection.RecordBudget);Assert.Same(limits,connection.RecordLimits);var client=new RecordQueriesClient(connection,Fingerprint);
                 using(var pressure=parent.ReserveMemory(parent.MemoryLimitBytes)){
-                    await Assert.ThrowsAsync<ResourceLimitException>(()=>client.CountAsync(Input()));Assert.Equal(0,fixture.State.Factories);Assert.Equal(0,budget.MemoryBytes);Assert.Equal(pressure.Bytes,parent.MemoryBytes);
+                    await DatabaseAssertions.ThrowsAsync<ResourceLimitException>(()=>client.CountAsync(Input()));Assert.Equal(0,fixture.State.Factories);Assert.Equal(0,budget.MemoryBytes);Assert.Equal(pressure.Bytes,parent.MemoryBytes);
                 }
                 Check(Input(),await Single(client.EchoAsync(Input())));Assert.True(budget.PeakMemoryBytes>0);Assert.Equal(0,budget.MemoryBytes);Assert.Equal(0,parent.MemoryBytes);
             }
@@ -344,7 +344,7 @@ public sealed class NativeRecordTransportTests{
         await using(var transaction=await connection.BeginTransactionAsync("fixture")){
             var transactional=new RecordQueriesClient(transaction,Fingerprint);
             Check(input,await Single(transactional.WriteAsync(input with{Id=2})));
-            await Assert.ThrowsAsync<NativeQueryException>(async()=>{await foreach(var _ in transactional.FailAsync(input with{Id=3})){} });
+            await DatabaseAssertions.ThrowsAsync<NativeQueryException>(async()=>{await foreach(var _ in transactional.FailAsync(input with{Id=3})){} });
             Assert.Equal(2,await transactional.CountAsync(input));await transaction.RollbackAsync();
         }
         Assert.Equal(1,await client.CountAsync(input));
@@ -373,7 +373,7 @@ public sealed class NativeRecordTransportTests{
             var transactional=new RecordQueriesClient(transaction,Fingerprint);
             await Single(transactional.WriteAsync(input with{Id=2},timeout.Token));
             var seen=0;
-            await Assert.ThrowsAsync<NativeQueryException>(async()=>{await foreach(var row in transactional.FailAsync(input with{Id=3},timeout.Token)){seen++;}});
+            await DatabaseAssertions.ThrowsAsync<NativeQueryException>(async()=>{await foreach(var row in transactional.FailAsync(input with{Id=3},timeout.Token)){seen++;}});
             Assert.Equal(0,seen);Assert.Equal(2,await transactional.CountAsync(input,timeout.Token));
             await transaction.RollbackAsync(timeout.Token);
         }
@@ -455,7 +455,7 @@ public sealed class NativeRecordTransportTests{
         using var fixture=new Fixture(false);var budget=new ResourceBudget(1<<20,0);
         await using var connection=new NativeQueryClient("127.0.0.1",fixture.Server.Port){RecordBudget=budget};var client=new RecordQueriesClient(connection,Fingerprint);
         using(var pressure=budget.ReserveMemory(budget.MemoryLimitBytes-1024)){
-            await Assert.ThrowsAsync<ResourceLimitException>(()=>client.CountAsync(Input()));Assert.Equal(0,fixture.State.Factories);
+            await DatabaseAssertions.ThrowsAsync<ResourceLimitException>(()=>client.CountAsync(Input()));Assert.Equal(0,fixture.State.Factories);
             Assert.Equal(pressure.Bytes,budget.MemoryBytes);
         }
         Assert.Equal(0,await client.CountAsync(Input()));Assert.Equal(0,budget.MemoryBytes);
@@ -516,7 +516,7 @@ public sealed class NativeRecordTransportTests{
             if(queryId=="Empty"){yield break;}
             state.BlockBudget=context.Budget;
             using var input=NativeRecordCodec<RecordInput>.DeserializeOwned(arguments.Span,context.Budget,context.CancellationToken);
-            ((RuntimeSqlGeneratedRoot)context.Database).dbo.TypedOrders.Add(new(input.Value.Id,"cancelled",1));state.BlockEntered.TrySetResult();
+            ((RuntimeSqlGeneratedRoot)context.Database).dbo.TypedOrders.Insert(new(input.Value.Id,"cancelled",1));state.BlockEntered.TrySetResult();
             try{Task.Delay(Timeout.Infinite,context.CancellationToken).GetAwaiter().GetResult();}
             finally{state.BlockReleased.TrySetResult();}
             yield break;
@@ -525,7 +525,7 @@ public sealed class NativeRecordTransportTests{
     private sealed class InvalidResultModule:INativeRecordQueryModule{
         public NativeRecordQueryContract GetContract(string queryId)=>NativeRecordQueryContract.For<RecordInput,RecordPayload>();
         public IEnumerable<byte[]> Execute(string queryId,ReadOnlyMemory<byte> arguments,INativeQueryContext context){
-            ((RuntimeSqlGeneratedRoot)context.Database).dbo.TypedOrders.Add(new(99,"invalid-result",1));yield return [0];
+            ((RuntimeSqlGeneratedRoot)context.Database).dbo.TypedOrders.Insert(new(99,"invalid-result",1));yield return [0];
         }
     }
     private sealed class Fixture:IDisposable{

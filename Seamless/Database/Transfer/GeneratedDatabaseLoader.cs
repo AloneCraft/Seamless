@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
+using Seamless.Collections.Tsavorite;
 using Seamless.Database.Rdbms;
+using Tsavorite.core;
 
 namespace Seamless.Database.Transfer;
 
@@ -13,18 +15,27 @@ namespace Seamless.Database.Transfer;
 public static class GeneratedDatabaseLoader{
     /// <summary>
     /// 取り込み先の新しい DB の設定。表ごとの保存の大きさ(<paramref name="tableStorage"/>)と、
-    /// 表の数に見合うメモリの上限を持たせる。表1つで約15MB を先に取るので、既定の 256MB では表の多い DB が入らない。
+    /// 表を開く際に確保する索引、ログページと管理領域を含めて、DB のメモリ上限を決める。
     /// </summary>
     public static DatabaseContainerOptions Options(string directory,IReadOnlyList<GeneratedTableBinding> tables,IReadOnlyDictionary<string,DatabaseTableStorageOptions> tableStorage){
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);ArgumentNullException.ThrowIfNull(tables);ArgumentNullException.ThrowIfNull(tableStorage);
-        var measured=tableStorage.Values.Sum(static storage=>(long)storage.MemorySize);
         return DatabaseContainerOptions.OnStorage(directory) with{
             // 公開前の領域へまとめて書くには、canonical の保存形式が要る(DatabaseContainer.BeginUnpublishedSnapshot)。
             RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
-            // Manager と同じ規則(64MB+表の数×16MB)に、測った表のメモリの合計を足す(W04-MIGRATION-SPEED-TABLES)。
-            ManagedMemoryLimitBytes=Math.Max(256L<<20,(64L<<20)+tables.Count*(16L<<20)+measured),
+            // 表の既定分と取引などの作業領域には余裕を残す。測った索引の大きさは行数に応じて増える。
+            ManagedMemoryLimitBytes=MemoryLimit(tables.Count,tableStorage.Values),
             TableStorage=tableStorage,
         };
+    }
+
+    internal static long MemoryLimit(int tableCount,IEnumerable<DatabaseTableStorageOptions> tableStorage){
+        const long perTableAllowance=16L<<20;
+        const long sectorBytes=4096;
+        var measured=tableStorage.Sum(static storage=>{
+            var indexBytes=checked(storage.IndexSize*KVSettings.HashBucketSizeBytes);
+            return TsavoriteMemoryAccounting.Required(indexBytes,TsavoriteMemoryAccounting.OverflowBytes(0,indexBytes),storage.MemorySize,storage.PageSize,sectorBytes,2);
+        });
+        return Math.Max(256L<<20,checked((64L<<20)+tableCount*perTableAllowance+measured));
     }
 
     /// <summary>

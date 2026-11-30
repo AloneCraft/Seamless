@@ -35,11 +35,28 @@ public sealed partial class SqlViewTranslator{
         new("Id","int",false,SqlTypeDescriptor.Of("int")),
         new("Body","xml",true,SqlTypeDescriptor.Of("xml")),
     ],[
-        [1,"<r xmlns:n=\"urn:x\"><a>1</a><n:b>first</n:b><i>p</i><i>q</i><d>12.50</d></r>"],
+        [1,"<r xmlns:n=\"urn:x\"><a>1</a><n:b>first</n:b><i>p</i><i>q</i><d>12.50</d><t>2020-02-29Z</t></r>"],
         [2,"<r xmlns:n=\"urn:x\"><a>2</a><n:b>second</n:b></r>"],
         [3,"<r><i>z</i></r>"],
         [4,null],
     ]);
+    private static readonly TestTable hierarchy=new("Hierarchy",[
+        new("Id","int",false,SqlTypeDescriptor.Of("int")),
+        new("Node","hierarchyid",true,SqlTypeDescriptor.Of("hierarchyid")),
+    ],[
+        [1,EncodeHierarchy("/")],
+        [2,EncodeHierarchy("/1/")],
+        [3,EncodeHierarchy("/1/1/")],
+        [4,null],
+        [5,EncodeHierarchy("/1/-1/")],
+    ]);
+    private static byte[] EncodeHierarchy(string path){
+        using var stream=new MemoryStream();
+        using var writer=new BinaryWriter(stream);
+        Microsoft.SqlServer.Types.SqlHierarchyId.Parse(path).Write(writer);
+        writer.Flush();
+        return stream.ToArray();
+    }
     private static readonly TestTable orders=new("Orders",[
         new("OrderId","int",false,SqlTypeDescriptor.Of("int")),
         new("CustomerId","int",true,SqlTypeDescriptor.Of("int")),
@@ -57,6 +74,8 @@ public sealed partial class SqlViewTranslator{
     ]);
     // {表} は SQL Server では一時表(#表)、翻訳では dbo の表になる。
     private static readonly string[] queries=[
+        "SELECT CAST(7 AS int) AS Value WHERE 1=1",
+        "SELECT CAST(7 AS int) AS Value WHERE 1=0",
         "SELECT Id, Name FROM {Customer} WHERE City = 'tokyo'",
         "SELECT Id FROM {Customer} WHERE Name = 'Carol'",
         "SELECT Id FROM {Customer} WHERE NOT (Credit > 100)",
@@ -114,20 +133,27 @@ public sealed partial class SqlViewTranslator{
         "SELECT pvt.CustomerId, pvt.[1], pvt.[2], pvt.[5] FROM (SELECT CustomerId, Qty, Amount FROM {Orders}) AS src PIVOT (SUM(Amount) FOR Qty IN ([1], [2], [5])) AS pvt",
         "SELECT pvt.* FROM (SELECT Note, Qty FROM {Orders}) AS src PIVOT (COUNT(Qty) FOR Note IN ([first], [rush], [none])) AS pvt",
         // xml のメソッドと APPLY。
-        "SELECT Id, Body.value('(/r/a)[1]', 'int') AS A, Body.value('declare namespace n=\"urn:x\"; (/r/n:b)[1]', 'nvarchar(20)') AS B, Body.value('(/r/d)[1]', 'decimal(10,1)') AS D FROM {Doc}",
+        "SELECT Id, Body.value('(/r/a)[1]', 'int') AS A, Body.value('declare namespace n=\"urn:x\"; (/r/n:b)[1]', 'nvarchar(20)') AS B, Body.value('(/r/d)[1]', 'decimal(10,1)') AS D, Body.value('(/r/d)[1]', 'money') AS M FROM {Doc}",
+        "SELECT Id, Body.value('(/r/a)[1]', 'bit') AS B, CONVERT(datetime, REPLACE(Body.value('(/r/t)[1]', 'nvarchar(20)'), 'Z', ''), 101) AS T FROM {Doc}",
         "SELECT d.Id, x.ref.value('.', 'nvarchar(10)') AS V FROM {Doc} d CROSS APPLY d.Body.nodes('/r/i') AS x(ref)",
         "SELECT d.Id, x.ref.value('.', 'nvarchar(10)') AS V FROM {Doc} d OUTER APPLY d.Body.nodes('/r/i') AS x(ref)",
         "WITH XMLNAMESPACES ('urn:x' AS n) SELECT Id, Body.value('(/r/n:b)[1]', 'nvarchar(20)') AS B FROM {Doc}",
         "SELECT Id FROM {Doc} WHERE Body.exist('/r/i') = 1",
         "SELECT Id, CAST(Body.query('/r/a') AS nvarchar(100)) AS Q FROM {Doc}",
         "SELECT Id, Body.value('count(/r/i)', 'int') AS N FROM {Doc}",
+        "SELECT Id, Node.ToString() AS Path FROM {Hierarchy}",
+        "SELECT child.Id, parent.Id AS ParentId FROM {Hierarchy} child JOIN {Hierarchy} parent ON child.Node.GetAncestor(1) = parent.Node",
+        "SELECT earlier.Id, later.Id AS LaterId FROM {Hierarchy} earlier JOIN {Hierarchy} later ON earlier.Node < later.Node",
+        "SELECT Id FROM {Hierarchy} WHERE Node.GetAncestor(0) = Node",
+        "SELECT Id FROM {Hierarchy} WHERE Node.GetAncestor(NULL) IS NULL",
+        "SELECT Id FROM {Hierarchy} WHERE Node.GetAncestor(-1) IS NULL",
     ];
     /// <summary>
     /// 同じデータを本物の SQL Server(一時表)と、訳してコンパイルした C# の両方で問い合わせ、結果の行の集合とエラー番号が一致することを確かめる。
     /// ビューは ISet を返すので、本物の結果も重複を除いて比べる。
     /// </summary>
     [SqlServerFact,Trait("Category","SqlServer")]public void MatchesSqlServer(){
-        var tables=new[]{customer,orders,documents};
+        var tables=new[]{customer,orders,documents,hierarchy};
         var relations=tables.Select(table=>new CatalogRelation("dbo",table.Name,$"Database.dbo.{table.Name}",$"global::Oracle.Tables.dbo.{table.Name}",table.Columns.Select(column=>new CatalogColumn(column.Name,column.Name,column.Type,column.Nullable)).ToList())).ToList();
         var catalog=new TranslationCatalog("Oracle","global::Oracle.Container","Japanese_CI_AS",relations);
         var translator=new Seamless.Database.SqlTranslation.SqlViewTranslator(catalog);
@@ -160,6 +186,48 @@ public sealed partial class SqlViewTranslator{
         }
         Assert.True(failures.Count==0,$"{failures.Count}/{queries.Length} 件が本物と違う:\n"+string.Join("\n",failures));
     }
+    [SqlServerFact]public void GeographyMembersMatchSqlServer(){
+        using var connection=new SqlConnection(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION"));
+        connection.Open();
+        Execute(connection,"CREATE TABLE #Locations(Id int, Location geography, Destination geography);"+
+            "INSERT #Locations VALUES(1,geography::Point(35,139,4326),geography::Point(34,135,4326)),"+
+            "(2,NULL,geography::Point(34,135,4326)),(3,geography::Point(35,139,4326),NULL),"+
+            "(4,geography::Point(35,139,4326),geography::Point(34,135,4269)),"+
+            "(5,geography::STGeomFromText('LINESTRING(139 35,135 34)',4326),geography::Point(34,136,4326));");
+        var rows=new List<object?[]>();
+        using(var command=connection.CreateCommand()){
+            command.CommandText="SELECT Id,CONVERT(varbinary(max),Location),CONVERT(varbinary(max),Destination) FROM #Locations";
+            using var data=command.ExecuteReader();
+            while(data.Read()){rows.Add([data.GetInt32(0),data.IsDBNull(1)?null:data.GetValue(1),data.IsDBNull(2)?null:data.GetValue(2)]);}
+        }
+        var geo=SqlTypeDescriptor.Of("geography");
+        var table=new TestTable("Locations",[new("Id","int",false,SqlTypeDescriptor.Of("int")),new("Location","geography",true,geo),new("Destination","geography",true,geo)],rows);
+        var relation=new CatalogRelation("dbo",table.Name,"Database.dbo.Locations","global::Oracle.Tables.dbo.Locations",table.Columns.Select(c=>new CatalogColumn(c.Name,c.Name,c.Type,c.Nullable)).ToList());
+        var catalog=new TranslationCatalog("Oracle","global::Oracle.Container",Latin,[relation]);
+        var translator=new Seamless.Database.SqlTranslation.SqlViewTranslator(catalog);
+        const string query="SELECT p.Id,p.Location,p.Location.Lat AS Latitude,p.Location.Long AS Longitude,p.Location.STSrid AS Srid,p.Location.STDistance(p.Destination) AS Distance FROM Locations p";
+        var view=translator.Translate("dbo","Spatial",query);
+        Assert.True(view.Succeeded,string.Join("\n",view.Diagnostics));
+        var compiled=TranslationCompiler.Compile("Oracle",TranslationCompiler.StubSource(catalog,[relation],[view]),translator.SourceFile([view]));
+        Assert.True(compiled.Assembly is not null,string.Join("\n",compiled.Errors));
+        try{
+            var assembly=compiled.Assembly!;
+            StubData.Set(new Dictionary<string,object>{{"dbo.Locations",Rows(assembly,table)}});
+            var actual=QueryTranslation(assembly.GetType("Oracle.Queries.dboViews")!,Activator.CreateInstance(assembly.GetType("Oracle.StubReader")!)!,"Spatial");
+            var expected=QueryServer(connection,query.Replace("FROM Locations","FROM #Locations",StringComparison.Ordinal));
+            Assert.NotNull(expected.Rows);
+            Assert.Equal(5,expected.Rows.Count);
+            Assert.NotNull(actual.Rows);
+            Assert.Equal(expected.Rows.Count,actual.Rows.Count);
+            // 空間ライブラリの版で倍精度の末尾が異なる。距離だけを 1 nm の絶対誤差で比べる。
+            foreach(var (server,translated) in expected.Rows.Zip(actual.Rows)){
+                var a=server.Split(',');var b=translated.Split(',');
+                Assert.Equal(a[..^1],b[..^1]);
+                if(a[^1]=="∅"){Assert.Equal(a[^1],b[^1]);}
+                else{Assert.Equal(double.Parse(a[^1],CultureInfo.InvariantCulture),double.Parse(b[^1],CultureInfo.InvariantCulture),1e-9);}
+            }
+        }finally{StubData.Set([]);compiled.Unload();}
+    }
     private sealed record Outcome(SortedSet<string>? Rows,int? Error){
         public override string ToString(){
             if(this.Error is{} number){
@@ -179,7 +247,7 @@ public sealed partial class SqlViewTranslator{
             while(reader.Read()){
                 var values=new object?[reader.FieldCount];
                 for(var i=0;i<values.Length;i++){
-                    values[i]=reader.IsDBNull(i)?null:reader.GetValue(i);
+                    values[i]=reader.IsDBNull(i)?null:reader.GetDataTypeName(i).Split('.')[^1]=="geography"?reader.GetSqlBytes(i).Value:reader.GetValue(i);
                 }
                 rows.Add(Key(values));
             }
@@ -245,7 +313,11 @@ public sealed partial class SqlViewTranslator{
         Execute(connection,$"CREATE TABLE #{table.Name}({string.Join(",",columns)})");
         foreach(var row in table.Rows){
             using var command=connection.CreateCommand();
-            command.CommandText=$"INSERT INTO #{table.Name} VALUES({string.Join(",",row.Select(static (_,i)=>"@p"+i.ToString(CultureInfo.InvariantCulture)))})";
+            var parameters=table.Columns.Select((column,i)=>{
+                var name="@p"+i.ToString(CultureInfo.InvariantCulture);
+                return column.SqlType=="hierarchyid"?$"CONVERT(hierarchyid,CONVERT(varbinary(892),{name}))":name;
+            });
+            command.CommandText=$"INSERT INTO #{table.Name} VALUES({string.Join(",",parameters)})";
             for(var i=0;i<row.Length;i++){
                 command.Parameters.AddWithValue("@p"+i.ToString(CultureInfo.InvariantCulture),row[i]??DBNull.Value);
             }

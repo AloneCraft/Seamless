@@ -2,9 +2,18 @@ namespace Seamless.Management.Server;
 
 /// <summary>ブラウザー要求ごとに利用者を再検査し、共通サーバーの実行枠で管理処理を行う。</summary>
 internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOperations execution,UserBrowserSessions sessions,Func<Task<string?>> sessionId):IManagementOperations{
+    public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken);
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Schemas(user,request),cancellationToken);
     public Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.PublishedObjectDetails(user,request),cancellationToken);
     public Task<QueryTracePage> QueryTraceAsync(QueryTraceQuery query,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.QueryTraceAsync(user,query,cancellationToken),cancellationToken).Unwrap();
+    public Task<PhysicalCoreMeasurement> MeasurePhysicalCoresAsync(PhysicalCorePair pair,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.MeasurePhysicalCoresAsync(user,pair,cancellationToken),cancellationToken).Unwrap();
+    public Task<PhysicalPairSmokeResult> MeasurePhysicalPairSmokeAsync(PhysicalPairSmokeRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.MeasurePhysicalPairSmokeAsync(user,request,cancellationToken),cancellationToken).Unwrap();
+    public Task<PhysicalInterferenceReport> SurveyPhysicalInterferenceAsync(PhysicalInterferenceRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.SurveyPhysicalInterferenceAsync(user,request,cancellationToken),cancellationToken).Unwrap();
+    public Task<PhysicalCacheProbeReading> MeasurePhysicalCacheAsync(PhysicalCacheProbeRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.MeasurePhysicalCacheAsync(user,request,cancellationToken),cancellationToken).Unwrap();
+    public Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.ReadPhysicalHostAsync(user,cancellationToken),cancellationToken).Unwrap();
+    public Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.StartStoreMove(user,request,cancellationToken),cancellationToken);
+    public Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.ReadStoreMoves(user,cancellationToken),cancellationToken);
     public Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.QueryResourceHeatAsync(user,query,cancellationToken),cancellationToken).Unwrap();
     public async Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default){
         var id=await sessionId().ConfigureAwait(false);

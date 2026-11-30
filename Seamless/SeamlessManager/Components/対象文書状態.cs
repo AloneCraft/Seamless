@@ -24,6 +24,24 @@ public sealed class 対象文書状態{
     public bool DBか=>this.対象 is null&&this.スキーマ is null;
     public bool スキーマか=>this.対象 is null&&this.スキーマ is not null;
     public bool 登録関数か=>this.関数?.Target.Origin==FunctionOrigin.RegisteredEntry;
+    internal string[] 表示項目=>this.対象?.Kind switch{
+        "Table"=>["C#","データ","アクセス履歴"],
+        "View" or "ScalarFunction" or "TableFunction"=>["実行計画","データ","実行履歴"],
+        "RegisteredFunction"=>["実行計画","データ","実行履歴","構造"],
+        "Set" or "SystemView" or "SystemProperty"=>["データ"],
+        "Property"=>["データ","C#","実行計画","実行履歴"],
+        _=>["データ","構造","C#","実行計画","実行履歴"]
+    };
+    internal bool 計画と編集を統合か=>this.対象?.Kind is "View" or "ScalarFunction" or "TableFunction" or "RegisteredFunction";
+    internal string 表示を引き継ぐ(対象文書状態? 元){
+        if(元?.対象 is not null){
+            var 表示=元.表示;
+            if(表示=="C#"&&this.計画と編集を統合か&&!元.計画と編集を統合か){return "実行計画";}
+            if(表示=="実行計画"&&this.対象?.Kind=="Table"){return "C#";}
+            if(this.表示項目.Contains(表示)||表示=="C#"&&this.計画と編集を統合か){return 表示;}
+        }
+        return this.表示項目[0];
+    }
     public string 名前{get{if(this.登録関数か){return this.関数!.Name;}return this.対象?.Id??this.スキーマ??"";}}
     public string アイコン{get{if(this.DBか){return "DB";}if(this.スキーマか){return "スキーマ";}if(this.対象?.Kind is "Table" or "Set"){return "テーブル";}if(this.対象?.Kind is "View" or "SystemView"){return "ビュー";}if(this.対象?.Kind is "Property" or "SystemProperty"){return "プロパティ";}return "関数";}}
     public 対象文書状態(string DBID,string 定義ID,CatalogObject? 対象=null,string? スキーマ=null,string? ID=null){

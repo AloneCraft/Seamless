@@ -13,11 +13,122 @@
     ]
   },
   {
-    "Name": "SeamlessDB + Manager (Standalone)",
+    "Name": "通信を遅くして試す: 遅れ0ms・帯域制限なし",
     "Projects": [
       {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start"
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ0ms・帯域制限なし"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ0ms・1Mbps",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ0ms・1Mbps"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ50ms・帯域制限なし",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ50ms・帯域制限なし"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ50ms・1Mbps",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ50ms・1Mbps"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ150ms・帯域制限なし",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ150ms・帯域制限なし"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ150ms・1Mbps",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ150ms・1Mbps"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ300ms・帯域制限なし",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ300ms・帯域制限なし"
+      }
+    ]
+  },
+  {
+    "Name": "通信を遅くして試す: 遅れ300ms・1Mbps",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー(中継用)"
+      },
+      {
+        "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
+        "Action": "Start",
+        "DebugTarget": "中継 遅れ300ms・1Mbps"
       }
     ]
   }

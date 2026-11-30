@@ -16,7 +16,7 @@ namespace Seamless.FLinq.Generator;
 // Select は 1 行 -> 1 行なので行数も順序も変えない。LeftJoin / RightJoin / GroupJoin でも
 // 述語プッシュダウンで必要だった「inner 側へ押すと行数が変わる」種類のガードは要らない。
 // 危険なのは carrier メンバの評価回数・評価順だけで、そこは CarrierAnalysis の
-// LiftPolicy.ProjectionMerge(Tier 規則 + Anchor 契約)が受け持つ。
+// LiftPolicy.ProjectionMerge(Tier 規則 + NoHoist 契約)が受け持つ。
 //
 // OptimizeVisitor と同じく 1 パスにつき経路ごと 1 書換だけ行う。合成ノードには意味論ゲートを掛けられないため、
 // 収束は呼び出し側の再束縛ループ(FLinqIncrementalGenerator.TryMergeProjections)へ委ねる。
@@ -39,6 +39,10 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
         var merged = this.TryMergeInvocation(node);
         if(merged is not null) {
+            if(node.Expression is MemberAccessExpressionSyntax{Expression:InvocationExpressionSyntax producer}){
+                var origins=node.GetAnnotations(PlanSourceLocation.AnnotationKind).Concat(producer.GetAnnotations(PlanSourceLocation.AnnotationKind)).ToArray();
+                if(origins.Length>0){merged=merged.WithAdditionalAnnotations(origins);}
+            }
             return merged;
         }
         return base.VisitInvocationExpression(node);

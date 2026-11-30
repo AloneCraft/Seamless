@@ -57,7 +57,7 @@ public partial class 管理ワークスペース{
                 if(選択 is null){return new(){キャンセルか=true};}
                 候補=選択;
             }
-            文書.定義=候補;文書.プレビュー=null;
+            文書.下書き定義を変更(Server.ExternalTransferService.PrepareImportedDefinition(候補));
         }catch(ManagementException 例外){return new(例外.Message);}
         // 再描画は、操作したツリー部品からの未保存変更の通知で行う。
         return ツリー操作結果.成功;
@@ -123,12 +123,13 @@ public partial class 管理ワークスペース{
         await this.InvokeAsync(this.StateHasChanged);
     }
 
-    private async Task<ツリー操作結果> ツリー名前変更Async(string DBID,CatalogObject 項目,string 名前,string? 復元型=null){
+    private async Task<ツリー操作結果> ツリー名前変更Async(string DBID,CatalogObject 項目,string 名前,string? 復元型=null,bool 関係図から=false){
         if(項目.Kind=="Set"){return new(表示文言.取得("取引を通さない表の名前の変更・コピー・削除は、C#で編集してください。"),true);}
         if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return 拒否!;}
         await this.定義編集を同期Async(文書);
         var 結果=await this.下書きを更新Async(文書,定義=>{
             if(項目.Kind=="Table"){
+                if(関係図から){return DatabaseDesigner.RenameRelationshipTable(定義,項目.Id,名前);}
                 return DatabaseDesigner.Apply(定義,DatabaseDesigner.Read(定義,項目.Id) with{Name=名前,OriginalPath=項目.Id});
             }
             if(項目.Name!=名前){定義=DatabaseDesigner.RenameQuery(定義,項目.Id,名前,new Server.RuntimeCompiler().CompileSchemaForEditing(定義.Source));}

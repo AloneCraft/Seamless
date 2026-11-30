@@ -1,5 +1,6 @@
 using Seamless.Database;
 using Seamless.Linq;
+using System.Diagnostics;
 using System.IO;
 using Seamless.Execution;
 using Seamless.Transactions;
@@ -10,6 +11,56 @@ public sealed class TableOperationTests {
     private readonly record struct ItemKey(int Id);
     private readonly record struct ItemRecord(ItemKey Key, int Value, string Name);
     private readonly record struct LinkedRow(ItemKey Key, int ParentId);
+    private readonly record struct PayloadRow(int Key, byte[] Payload);
+
+    private sealed class PayloadDatabase() : DatabaseContainer(DatabaseContainerOptions.InMemory with {
+        RecordSerialization = DatabaseRecordSerialization.CanonicalV1
+    }) {
+        public Table<int, PayloadRow> Keyed => this.Table<int, PayloadRow>(static row => row.Key);
+        public Table<PayloadRow> FullRow => this.Table<PayloadRow>();
+        protected override void EnsureTransactionSchema() { _ = this.Keyed; _ = this.FullRow; }
+
+        internal async Task<(byte[] Keyed, byte[] FullRow)> ReadPayloads(bool pointRead) {
+            await using var scope = await this.BeginReadOnlyTransactionScopeAsync();
+            var keyed = this.GetTransactionCollection(scope, this.Keyed);
+            var fullRow = this.GetTransactionCollection(scope, this.FullRow);
+            if (pointRead) {
+                Assert.False(keyed.TryGetValue(-1, out _));
+                Assert.True(keyed.TryGetValue(1, out var keyedRow));
+                Assert.True(fullRow.TryGetValue(new PayloadRow(2, [21, 22]), out var fullRowValue));
+                var payload = keyedRow.Payload[0];
+                keyedRow.Payload[0] = 99;
+                Assert.True(keyed.TryGetValue(1, out var repeated));
+                Assert.Equal(payload, repeated.Payload[0]);
+                Assert.NotSame(keyedRow.Payload, repeated.Payload);
+                return (repeated.Payload, fullRowValue.Payload);
+            }
+            return (DatabaseAssertions.Single(keyed).Payload, DatabaseAssertions.Single(fullRow).Payload);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CanonicalReadOnlyReadsReturnOwnedPayloads(bool pointRead) {
+        using var db = new PayloadDatabase();
+        db.Keyed.Insert(new(1, [11, 12]));
+        db.FullRow.Insert(new(2, [21, 22]));
+        var first = await db.ReadPayloads(pointRead);
+        first.Keyed[0] = 99;
+        first.FullRow[0] = 99;
+
+        var next = await db.ReadPayloads(pointRead);
+        Assert.Equal(new byte[] { 11, 12 }, next.Keyed);
+        Assert.Equal(new byte[] { 21, 22 }, next.FullRow);
+        Assert.NotSame(first.Keyed, next.Keyed);
+        Assert.NotSame(first.FullRow, next.FullRow);
+
+        Assert.True(db.Keyed.Update(1, row => row with { Payload = [31, 32] }));
+        Assert.True(db.Keyed.Delete(1));
+        db.Keyed.Insert(new(1, [41, 42]));
+        Assert.Equal(new byte[] { 41, 42 }, (await db.ReadPayloads(pointRead)).Keyed);
+    }
 
     private sealed class ForeignKeyDatabase() : DatabaseContainer(DatabaseContainerOptions.InMemory with {
         RecordSerialization = DatabaseRecordSerialization.RecordGraphV1
@@ -29,6 +80,10 @@ public sealed class TableOperationTests {
         internal Action<RowChanges<ItemRecord>>? ObserveUpdated { get; set; }
         internal Action<RowChanges<ItemRecord>>? ObserveDeleted { get; set; }
         internal long TemporaryStorageBytes => this.ExecutionResources.Budget.TemporaryStorageBytes;
+        internal async Task<ItemRecord[]> ReadItemsInTransaction() {
+            await using var scope = await this.BeginReadOnlyTransactionScopeAsync();
+            return this.GetTransactionCollection(scope, this.Items).OrderBy(row => row.Key.Id).ToArray();
+        }
         protected override void EnsureTransactionSchema() => _ = this.Items;
         protected override Action<RowChanges<TRow>>? GetTableAfterInsert<TRow>(string tableName) =>
             captureInserts && tableName == nameof(Items) ? changes => {
@@ -61,6 +116,50 @@ public sealed class TableOperationTests {
     private sealed class MergeLookupDatabase(DatabaseContainerOptions options) : DatabaseContainer(options) {
         public Table<int, MergeLookupRow> Items => this.Table<int, MergeLookupRow>(static row => row.Key);
         protected override void EnsureTransactionSchema() => _ = this.Items;
+    }
+
+    [Fact]
+    public async Task StoredTableDiskScanReturnsEachCurrentRowOnceAfterChanges() {
+        var root = Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT") ?? Path.GetTempPath();
+        var directory = Path.Combine(root, "table-log-scan-" + Guid.NewGuid().ToString("N"));
+        var options = DatabaseContainerOptions.OnStorage(directory) with {
+            RecordSerialization = DatabaseRecordSerialization.RecordGraphV1,
+            IndexSize = 128, PageSize = 8192, MemorySize = 65536, SegmentSize = 1 << 20
+        };
+        var payload = new string('x', 1024);
+        // ディスク上の行が4096行の列挙チャンクをまたぎ、次のチャンクで同じ位置から再開されるようにする。
+        var initial = global::System.Linq.Enumerable.Range(1, 4608)
+            .Select(id => new ItemRecord(new(id), id, payload)).ToArray();
+        try {
+            using var db = new TestDatabase(options);
+            // 行数は維持し、初期投入の各取引をWALフレームの上限内に収める。
+            foreach (var batch in initial.Chunk(512)) {
+                Assert.Equal((long)batch.Length, db.Items.InsertRange(batch));
+            }
+            Assert.True(db.Items.Update(new(1), row => row with { Value = -1 }));
+            Assert.True(db.Items.Delete(new(2)));
+            Assert.True(db.Items.Delete(new(3)));
+            db.Items.Insert(new(new(2), -2, payload));
+
+            var expected = initial.Where(row => row.Key.Id != 3).ToArray();
+            expected[0] = expected[0] with { Value = -1 };
+            expected[1] = expected[1] with { Value = -2 };
+            var observe = new AsyncLocal<bool> { Value = true };
+            var logScans = 0;
+            using var listener = new ActivityListener {
+                ShouldListenTo = static source => source.Name == "Tsavorite.SequentialLogScan",
+                Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStopped = _ => { if (observe.Value) { logScans++; } }
+            };
+            ActivitySource.AddActivityListener(listener);
+            Assert.Equal(expected, db.Items.OrderBy(row => row.Key.Id).ToArray());
+            Assert.True(logScans > 0);
+            logScans = 0;
+            Assert.Equal(expected, await db.ReadItemsInTransaction());
+            Assert.True(logScans > 0);
+        } finally {
+            if (Directory.Exists(directory)) { Directory.Delete(directory, true); }
+        }
     }
 
     [Theory]

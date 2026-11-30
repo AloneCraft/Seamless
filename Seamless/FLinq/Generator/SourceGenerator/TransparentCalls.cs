@@ -7,7 +7,7 @@ namespace Seamless.FLinq.Generator;
 /// 戻り値の型が最後の引数の型と同じものは、最後の引数をそのまま返すとみなす(最後より前の引数は定数に限る)。
 /// 評価回数の検査(Benchmark.Dynamic の EvaluationProbe.Hit)のように、ラムダの本体を数えるためだけに包む呼び出しがあっても、
 /// 本体の形を見る最適化(恒等の Select を除く・SelectMany の内側の Select を除く など)が効くようにする。
-/// 包みは .Anchor の無いラムダと同じく、評価の回数を減らしてよい(呼ばれないこともある)。
+/// 包みは .NoHoist の無いラムダと同じく、評価の回数を減らしてよい(呼ばれないこともある)。
 /// </summary>
 internal static class TransparentCalls {
     private const string AttributeName = "FLinqTransparentAttribute";

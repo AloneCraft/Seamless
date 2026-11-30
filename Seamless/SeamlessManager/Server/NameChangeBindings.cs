@@ -26,6 +26,8 @@ internal static class NameChangeBindings{
         foreach(var file in original.Source.Files){
             var path=file.Path;
             if(original.Source.Files.Length==1&&candidate.Source.Files.Length==1){path=candidate.Source.Files[0].Path;}
+            // DB名を変えると主ファイルの名前だけが変わる。追加ファイルのパスは変わらない。
+            else if(ReferenceEquals(file,original.Source.Files[0])&&ManagedDatabaseFiles.HasLayout(original)&&ManagedDatabaseFiles.HasLayout(candidate)){path=candidate.Source.Files[0].Path;}
             else if(renamed is{} rename&&!candidate.Source.Files.Any(item=>item.Path==path)){
                 path=path.Replace("/"+rename.Old.Replace('.','/')+".cs","/"+rename.New.Replace('.','/')+".cs",StringComparison.Ordinal);
             }

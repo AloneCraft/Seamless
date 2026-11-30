@@ -14,16 +14,19 @@ namespace Seamless.Collections.Persisted;
 /// <summary>A scope-owned disk hash index. Keys are compared in full even when their hashes collide.</summary>
 public sealed class ScopedByteIndex:IDisposable{
     private readonly ExecutionScope scope;
+    private readonly string? root;
     private TemporaryFile slots;
     private readonly TemporaryFile entries;
     private long capacity=256;
     private bool disposed;
-    public ScopedByteIndex(ExecutionScope scope){
+    public ScopedByteIndex(ExecutionScope scope):this(scope,null){}
+    internal ScopedByteIndex(ExecutionScope scope,string? root){
         this.scope=scope;
-        this.slots=scope.CreateTemporaryFile();
+        this.root=root;
+        this.slots=scope.CreateTemporaryFile(root);
         try{
             this.slots.SetLength(this.capacity*8);
-            this.entries=scope.CreateTemporaryFile();
+            this.entries=scope.CreateTemporaryFile(root);
             scope.Own(this);
         }catch{this.slots.Dispose();throw;}
     }
@@ -50,12 +53,21 @@ public sealed class ScopedByteIndex:IDisposable{
         offset=this.entries.Length;
         var count=checked(this.LongCount+1);
         try{
-            // Reserve the complete entry before publishing its slot.
-            this.entries.SetLength(checked(offset+12+key.Length));
-            this.entries.Position=offset;
-            Span<byte> prefix=stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(prefix,key.Length);
-            this.entries.Write(prefix);this.entries.Write(key);WriteInt64(this.entries,value);
+            if(key.Length<=256){
+                Span<byte> entry=stackalloc byte[12+key.Length];
+                BinaryPrimitives.WriteInt32LittleEndian(entry,key.Length);
+                key.CopyTo(entry[4..]);
+                BinaryPrimitives.WriteInt64LittleEndian(entry[(4+key.Length)..],value);
+                this.entries.Position=offset;
+                // TemporaryFile reserves the full write before the slot publishes it.
+                this.entries.Write(entry);
+            }else{
+                this.entries.SetLength(checked(offset+12+key.Length));
+                this.entries.Position=offset;
+                Span<byte> prefix=stackalloc byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(prefix,key.Length);
+                this.entries.Write(prefix);this.entries.Write(key);WriteInt64(this.entries,value);
+            }
             this.slots.Position=slot*8;WriteInt64(this.slots,checked(offset+1));
         }catch{this.entries.SetLength(offset);throw;}
         this.LongCount=count;
@@ -84,7 +96,7 @@ public sealed class ScopedByteIndex:IDisposable{
     }
     private void Grow(){
         var capacity=checked(this.capacity*2);
-        var table=this.scope.CreateTemporaryFile();
+        var table=this.scope.CreateTemporaryFile(this.root);
         try{
             table.SetLength(checked(capacity*8));
             long offset=0;

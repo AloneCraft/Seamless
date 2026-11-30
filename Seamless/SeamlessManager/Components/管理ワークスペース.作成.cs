@@ -46,14 +46,6 @@ public partial class 管理ワークスペース{
         else if(this.現在文書 is{} 文書){this.選択表名=null;this.問い合わせ表示時(文書,項目.Id);}
     }
     private void クエリ一覧表示時(){this.選択表名=null;this.実行問い合わせ=null;this.計画対象=null;this.計画対象名=null;this.表示=表示種別.クエリ一覧;}
-    private void クエリ計画表示時(){
-        if(this.現在文書 is not{} 文書||this.実行問い合わせ is not{} 問い合わせ){return;}
-        if(文書.未保管か){this.案内=表示文言.取得("実行計画を取得する前に下書きを保存してください。");this.エラーか=true;return;}
-        long? 下書き版=null;
-        if(文書.未適用か){下書き版=文書.下書き版;}
-        this.計画対象=new(文書.定義.Id,問い合わせ.Path,文書.基準版,下書き版,文書.選択成果物?.BundleHash);
-        this.計画対象名=問い合わせ.Path;this.表示=表示種別.計画;
-    }
     private void 公開クエリ選択時(DefinitionSummary クエリ){
         this.選択トレース実行ID=null;
         this.実行問い合わせ=null;this.選択表名=null;
@@ -86,7 +78,8 @@ public partial class 管理ワークスペース{
         try{
             Func<string,string>? 雛形=null;
             if(設計.Kind==DatabaseQueryKind.View&&設計.OriginalPath is null&&設計.Body==新規ビュー本体(設計.Name)){雛形=新規ビュー本体;}
-            文書.定義=DatabaseDesigner.ApplyQuery(文書.定義,設計,formatBody:雛形 is not null,雛形);
+            var 候補=DatabaseDesigner.ApplyQuery(文書.定義,設計,formatBody:雛形 is not null,雛形);
+            文書.下書き定義を変更(Server.ExternalTransferService.PrepareImportedDefinition(候補));
             文書.プレビュー=null;this.新規作成入力=null;this.問い合わせ入力=null;this.案内=表示文言.取得("問い合わせを下書きへ反映しました。");this.エラーか=false;this.対象を文書で開く(文書.オブジェクト.Single(項目=>項目.Id==設計.Path),"構造");
         }
         catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}

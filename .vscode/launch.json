@@ -5,10 +5,32 @@
       "name": "Seamless 開発サーバー",
       "type": "coreclr",
       "request": "launch",
-      "program": "${workspaceFolder}/Seamless/Database/Server/bin/Debug/net10.0/Server.exe",
-      "cwd": "${workspaceFolder}/Seamless/Database/Server/bin/Debug/net10.0",
+      "program": "${workspaceFolder}/Seamless/Database/Server/work/Server.exe",
+      "cwd": "${workspaceFolder}/Seamless/Database/Server/work",
       "console": "internalConsole",
-      "args": ["ide-server", "--root", "Work/IdeLaunch/server"],
+      "args": ["ide-server"],
+      "preLaunchTask": "deploy-management-server-debug"
+    },
+    {
+      "name": "Seamless 開発サーバー(中継用)",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/Seamless/Database/Server/work/Server.exe",
+      "cwd": "${workspaceFolder}/Seamless/Database/Server/work",
+      "console": "internalConsole",
+      "args": ["ide-server", "--manager-https", "--manager-port", "47444", "--manager-public-port", "47443"],
+      "preLaunchTask": "deploy-management-server-debug",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "通信を遅くする中継",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "${input:中継の条件}"],
+      "console": "internalConsole",
       "presentation": {
         "hidden": true
       }
@@ -20,20 +42,10 @@
       "program": "${workspaceFolder}/Samples/Sample.Management.Client/bin/Debug/net10.0-windows/Sample.Management.Client.exe",
       "cwd": "${workspaceFolder}/Samples/Sample.Management.Client/bin/Debug/net10.0-windows",
       "console": "internalConsole",
-      "args": ["--root", "Work/IdeLaunch/server"],
+      "args": ["--root", "${workspaceFolder}/Seamless/Database/Server/work"],
       "presentation": {
         "hidden": true
       }
-    },
-    {
-      "name": "SeamlessDB + Manager (Standalone)",
-      "type": "coreclr",
-      "request": "launch",
-      "program": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0/SeamlessManager.exe",
-      "cwd": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0",
-      "console": "internalConsole",
-      "args": ["ide-standalone", "--root", "Work/IdeLaunch/standalone", "--build-work-memfs", "R:"],
-      "preLaunchTask": "build-seamless-standalone"
     },
     {
       "name": "Benchmark.Dynamic.UI (Debug)",
@@ -150,8 +162,31 @@
     {
       "name": "SeamlessDB Server + Manager + Client",
       "configurations": ["Seamless 開発サーバー", "Seamless テストクライアント"],
-      "preLaunchTask": "build-seamless-server-and-client",
+      "preLaunchTask": "build-seamless-test-client",
       "stopAll": true
+    },
+    {
+      "name": "通信を遅くして試す(開発サーバー + 中継)",
+      "configurations": ["Seamless 開発サーバー(中継用)", "通信を遅くする中継"],
+      "stopAll": true
+    }
+  ],
+  "inputs": [
+    {
+      "id": "中継の条件",
+      "type": "pickString",
+      "description": "通信を遅くする条件(往復の遅れ・帯域)",
+      "options": [
+        "遅れ0ms・帯域制限なし",
+        "遅れ0ms・1Mbps",
+        "遅れ50ms・帯域制限なし",
+        "遅れ50ms・1Mbps",
+        "遅れ150ms・帯域制限なし",
+        "遅れ150ms・1Mbps",
+        "遅れ300ms・帯域制限なし",
+        "遅れ300ms・1Mbps"
+      ],
+      "default": "遅れ150ms・帯域制限なし"
     }
   ]
 }

@@ -38,7 +38,7 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
         if(target.IsValueType&&Nullable.GetUnderlyingType(target) is null){this.defaults.TryAdd(target,RuntimeHelpers.GetUninitializedObject(target));}
     }
     internal IEnumerable<object[]> ConvertRows(IEnumerable<object[]> rows,Type[] parameters,ResourceBudget budget,CancellationToken cancellation){
-        if(parameters.All(type=>Scalar(Nullable.GetUnderlyingType(type)??type))){return rows;}
+        if(this.defaults.Count==0&&parameters.All(type=>Scalar(Nullable.GetUnderlyingType(type)??type))){return rows;}
         return this.ConvertValues(rows,parameters,budget,cancellation);
     }
     private IEnumerable<object[]> ConvertValues(IEnumerable<object[]> rows,Type[] parameters,ResourceBudget budget,CancellationToken cancellation){

@@ -2,7 +2,7 @@
 @implements IDisposable
 
 <section aria-label="@見出し">
-    <div class="構造見出し"><h2>@見出し · @対象ID</h2><button class="控えめボタン" disabled="@読込中か" @onclick="()=>読込Async(false)"><操作アイコン 種類="再読込"/>@表示文言.取得("再読込")</button></div>
+    <div class="構造見出し"><h2>@見出し · @対象ID</h2><button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="()=>読込Async(false)"><操作アイコン 種類="再読込"/>@表示文言.取得("再読込")</button></div>
     <p class="小案内">@表示文言.取得("この対象を識別した監査記録を表示します。集計だけの参照や未記録のアクセスは含みません。")</p>
     @if(案内.Length>0){<p role="status">@案内</p>}
     @if(読込中か){<p role="status">@表示文言.取得("履歴を読み込んでいます…")</p>}
@@ -10,7 +10,7 @@
         @foreach(var 項目 in 一覧){<tr @key="項目.EventId"><td>@項目.CompletedAt.ToString("O")</td><td>@項目.SubjectId</td><td>@項目.Action</td><td>@項目.Outcome</td><td>@項目.MethodName</td><td>@項目.CodeVersion</td></tr>}
     </tbody></table></div>
     @if(!読込中か&&一覧.Length==0&&案内.Length==0){<p class="空の構造">@表示文言.取得("この対象の監査記録はありません。")</p>}
-    @if(続きありか){<button class="控えめボタン" disabled="@読込中か" @onclick="()=>読込Async(true)">@表示文言.取得("続きを取得")</button>}
+    @if(続きありか){<button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="()=>読込Async(true)">@表示文言.取得("続きを取得")</button>}
 </section>
 
 @code{

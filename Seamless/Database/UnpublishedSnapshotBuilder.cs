@@ -23,11 +23,12 @@ public abstract partial class DatabaseContainer{
         private readonly DatabaseContainer owner;
         private bool completed;
         private bool disposed;
-        private bool failed;
+        private volatile bool failed;
         private long rowCount;
-        private readonly Dictionary<string,SnapshotHandle> snapshots=new(StringComparer.Ordinal);
+        private readonly global::System.Collections.Concurrent.ConcurrentDictionary<string,SnapshotHandle> snapshots=new(StringComparer.Ordinal);
+        private readonly global::System.Collections.Generic.HashSet<string> migrationWriters=new(StringComparer.Ordinal);
         internal UnpublishedSnapshotBuilder(DatabaseContainer owner){this.owner=owner;}
-        public long RowCount=>this.rowCount;
+        public long RowCount=>Interlocked.Read(ref this.rowCount);
         // [関係代入] 表のプロパティの型は基底の Table。中身はこのDBの保存された表でなければならない。
         public void Insert<TKey,TRecord>(Table<TKey,TRecord> table,TRecord record) where TKey:struct where TRecord:struct=>
             this.Insert(table as StoredTable<TKey,TRecord>??throw new InvalidOperationException("Only a stored table of this database can be built."),record);
@@ -35,17 +36,12 @@ public abstract partial class DatabaseContainer{
             lock(this.owner.gate){
                 this.Check();
                 if(!this.owner.tables.TryGetValue(table.Name,out var registered)||!ReferenceEquals(registered,table)){throw new ArgumentException("The table does not belong to this snapshot.",nameof(table));}
-                try{
-                    bool added;
-                    if(this.owner.Options.TransactionHistory is not null){
-                        if(!this.owner.sharedParticipants.TryGetValue(table.Name,out var participant)||participant is not VersionedTransactionalTable<TKey,TRecord> typed){throw new InvalidOperationException("The snapshot table is not in the versioned schema.");}
-                        added=this.Snapshot(typed,table.Name).Add(record);
-                    }else{added=table.DirectAdd(table.DirectKey(record),record);}
-                    if(!added){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
-                    this.rowCount=checked(this.rowCount+1);
-                }catch{this.failed=true;throw;}
+                if(this.migrationWriters.Count!=0){throw new InvalidOperationException("Use the assigned writers while migration copies are active.");}
+                try{this.Write(table,this.OpenTableSnapshot(table),record);}
+                catch{this.failed=true;throw;}
             }
         }
+
         /// <summary>公開前のスナップショットに、行全体をキーとする表の行を追加する。</summary>
         public void Insert<TRecord>(Table<TRecord> table,TRecord record) where TRecord:notnull{
             if(table is not StoredTable<TRecord> stored){throw new InvalidOperationException("Only a stored table of this database can be built.");}
@@ -54,26 +50,93 @@ public abstract partial class DatabaseContainer{
                 if(!this.owner.tables.TryGetValue(stored.Name,out var registered)||!ReferenceEquals(registered,stored)){
                     throw new ArgumentException("The table does not belong to this snapshot.",nameof(table));
                 }
-                try{
-                    this.owner.CheckGatewayInlineKey(stored.Name,record);
-                    bool added;
-                    if(this.owner.Options.TransactionHistory is not null){
-                        if(!this.owner.sharedParticipants.TryGetValue(stored.Name,out var participant)||participant is not VersionedTransactionalTable<TRecord,TRecord> typed){
-                            throw new InvalidOperationException("The snapshot table is not in the versioned schema.");
-                        }
-                        added=this.Snapshot(typed,stored.Name).Add(record);
-                    }else{added=stored.DirectAdd(record);}
-                    if(!added){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+stored.Name);}
-                    stored.SeedEqualityIndexes?.Invoke(this,record);
-                    this.rowCount=checked(this.rowCount+1);
-                }catch{this.failed=true;throw;}
+                if(this.migrationWriters.Count!=0){throw new InvalidOperationException("Use the assigned writers while migration copies are active.");}
+                try{this.Write(stored,this.OpenFullRowSnapshot(stored),record);}
+                catch{this.failed=true;throw;}
             }
         }
 
+        internal MigrationWriter<TRecord> OpenMigrationWriter<TRecord>(StoredTable<TRecord> table) where TRecord:notnull{
+            lock(this.owner.gate){
+                this.Check();
+                if(!this.owner.tables.TryGetValue(table.Name,out var registered)||!ReferenceEquals(registered,table)){throw new ArgumentException("The table does not belong to this snapshot.",nameof(table));}
+                if(!this.migrationWriters.Add(table.Name)){throw new InvalidOperationException("A migration writer already owns the destination table.");}
+                try{
+                    var writer=this.OpenFullRowSnapshot(table);
+                    return new(this,table.Name,row=>this.Write(table,writer,row));
+                }catch{this.migrationWriters.Remove(table.Name);this.failed=true;throw;}
+            }
+        }
 
+        private VersionedTransactionalTable<TRecord,TRecord>.UnpublishedSnapshot? OpenFullRowSnapshot<TRecord>(StoredTable<TRecord> table) where TRecord:notnull=>
+            this.owner.Options.TransactionHistory is null?null:
+            this.Snapshot((VersionedTransactionalTable<TRecord,TRecord>)this.owner.sharedParticipants[table.Name],table.Name);
+
+        private void Write<TRecord>(StoredTable<TRecord> table,VersionedTransactionalTable<TRecord,TRecord>.UnpublishedSnapshot? writer,TRecord record)
+            where TRecord:notnull{
+            this.Check();
+            try{
+                this.owner.CheckGatewayInlineKey(table.Name,record);
+                if(!(writer?.Add(record)??table.DirectAdd(record))){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
+                table.SeedEqualityIndexes?.Invoke(this,record);
+                if(Interlocked.Increment(ref this.rowCount)<=0){throw new OverflowException("The unpublished snapshot row count overflowed.");}
+            }catch{this.failed=true;throw;}
+        }
+
+        internal MigrationWriter<TRecord> OpenMigrationWriter<TKey,TRecord>(StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct{
+            lock(this.owner.gate){
+                this.Check();
+                if(!this.owner.tables.TryGetValue(table.Name,out var registered)||!ReferenceEquals(registered,table)){throw new ArgumentException("The table does not belong to this snapshot.",nameof(table));}
+                if(!this.migrationWriters.Add(table.Name)){throw new InvalidOperationException("A migration writer already owns the destination table.");}
+                try{
+                    var writer=this.OpenTableSnapshot(table);
+                    return new(this,table.Name,row=>this.Write(table,writer,row));
+                }catch{this.migrationWriters.Remove(table.Name);this.failed=true;throw;}
+            }
+        }
+
+        private VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot? OpenTableSnapshot<TKey,TRecord>(StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct{
+            if(this.owner.Options.TransactionHistory is null){return null;}
+            if(!this.owner.sharedParticipants.TryGetValue(table.Name,out var participant)||participant is not VersionedTransactionalTable<TKey,TRecord> typed){throw new InvalidOperationException("The snapshot table is not in the versioned schema.");}
+            return this.Snapshot(typed,table.Name);
+        }
+
+        private void Write<TKey,TRecord>(StoredTable<TKey,TRecord> table,VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot? writer,TRecord record) where TKey:struct where TRecord:struct{
+            this.Check();
+            try{
+                var added=writer is not null?writer.Add(record):table.DirectAdd(table.DirectKey(record),record);
+                if(!added){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
+                table.SeedEqualityIndexes?.Invoke(this,record);
+                if(Interlocked.Increment(ref this.rowCount)<=0){throw new OverflowException("The unpublished snapshot row count overflowed.");}
+            }catch{this.failed=true;throw;}
+        }
+
+        internal sealed class MigrationWriter<TRecord>(UnpublishedSnapshotBuilder snapshot,string table,Action<TRecord> write):IDisposable{
+            private bool disposed;
+            internal void Insert(TRecord record){ObjectDisposedException.ThrowIf(this.disposed,this);write(record);}
+            public void Dispose(){
+                lock(snapshot.owner.gate){
+                    if(this.disposed){return;}
+                    this.disposed=true;
+                    snapshot.migrationWriters.Remove(table);
+                }
+            }
+        }
+        internal bool TryGetIndexEntry<TKey,TRecord>(StoredTable<TKey,TRecord> table,TKey key,out TRecord record) where TKey:struct where TRecord:struct{
+            this.Check();
+            return this.owner.Options.TransactionHistory is null
+                ?table.DirectTryGetValue(key,out record)
+                :this.Snapshot((VersionedTransactionalTable<TKey,TRecord>)this.owner.sharedParticipants[table.Name],table.Name).TryGetValue(key,out record);
+        }
+        internal void SetIndexEntry<TKey,TRecord>(StoredTable<TKey,TRecord> table,TRecord record) where TKey:struct where TRecord:struct{
+            this.Check();
+            if(this.owner.Options.TransactionHistory is null){table.DirectSet(table.RecordKey(record),record);}
+            else{this.Snapshot((VersionedTransactionalTable<TKey,TRecord>)this.owner.sharedParticipants[table.Name],table.Name).Set(record);}
+        }
         public void Complete(){
             lock(this.owner.gate){
                 this.Check();
+                if(this.migrationWriters.Count!=0){throw new InvalidOperationException("Finish all migration writers before completing the snapshot.");}
                 try{
                     foreach(var handle in this.snapshots.Values){handle.Complete();}this.ReleaseSnapshots();
                     // 空の候補にも基準版を残す。初期行の構築は業務WALのcommitではない。
@@ -87,9 +150,12 @@ public abstract partial class DatabaseContainer{
         }
         private VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot Snapshot<TKey,TRecord>(VersionedTransactionalTable<TKey,TRecord> table,string name) where TKey:notnull{
             if(this.snapshots.TryGetValue(name,out var existing)){return (VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot)existing.Writer;}
-            var memory=this.owner.executionResources.Budget.ReserveMemory(512);VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot? writer=null;
-            try{writer=table.BeginUnpublishedSnapshot();this.snapshots.Add(name,new(writer,writer.Complete,writer,memory));return writer;}
-            catch{try{writer?.Dispose();}finally{memory.Dispose();}throw;}
+            lock(this.owner.gate){
+                if(this.snapshots.TryGetValue(name,out existing)){return (VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot)existing.Writer;}
+                var memory=this.owner.executionResources.Budget.ReserveMemory(512);VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot? writer=null;
+                try{writer=table.BeginUnpublishedSnapshot();this.snapshots[name]=new(writer,writer.Complete,writer,memory);return writer;}
+                catch{try{writer?.Dispose();}finally{memory.Dispose();}throw;}
+            }
         }
         private void ReleaseSnapshots(){
             List<Exception>? errors=null;
@@ -105,7 +171,9 @@ public abstract partial class DatabaseContainer{
         }
         public void Dispose(){
             lock(this.owner.gate){
-                if(this.disposed){return;}this.disposed=true;
+                if(this.disposed){return;}
+                if(this.migrationWriters.Count!=0){throw new InvalidOperationException("Finish all migration writers before discarding the snapshot.");}
+                this.disposed=true;
                 try{this.ReleaseSnapshots();}catch{this.owner.faulted=true;throw;}
                 finally{if(ReferenceEquals(this.owner.unpublishedSnapshot,this)){this.owner.unpublishedSnapshot=null;}if(!this.completed){this.owner.faulted=true;}}
             }

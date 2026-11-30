@@ -139,7 +139,7 @@ public sealed class GatewaySubjectStatus{
 
                 using var rejectedHttp=await SqlAsync(http,"sales","COMMIT TRANSACTION",token);
                 Assert.Contains(rejectedHttp.StatusCode,new[]{HttpStatusCode.Conflict,HttpStatusCode.Forbidden});
-                var rejectedNative=await Record.ExceptionAsync(()=>transaction.CommitAsync(token));
+                var rejectedNative=await DatabaseAssertions.ExceptionAsync(()=>transaction.CommitAsync(token));
                 Assert.True(rejectedNative is IOException or NativeQueryException,rejectedNative?.ToString());
                 Assert.True(transaction.IsCompleted);
                 Assert.Equal(receipt,await management.AuthorizationSubjectChangeResultAsync(adminToken,change.OperationId,token));

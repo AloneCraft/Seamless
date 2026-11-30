@@ -17,4 +17,6 @@ public sealed record RoutineCatalog(
     public GeneratedRoutineImplementation?Implementation{get;init;}
     public string?CompilationDiagnostic{get;init;}
     public bool IsSchemaBound{get;init;}
+    [global::System.Text.Json.Serialization.JsonInclude]
+    internal bool CreatedBySchemaPublisher{get;init;}
 }

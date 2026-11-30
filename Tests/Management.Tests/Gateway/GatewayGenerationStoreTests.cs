@@ -11,6 +11,7 @@ using Seamless.Database.Client;
 using Seamless.Database.Gateway.Native;
 using MemoryPack;
 using System.Reflection;
+using Seamless.Security;
 
 namespace Seamless.Database.Gateway.Tests;
 
@@ -23,14 +24,43 @@ public sealed class GatewayGenerationStoreTests{
         var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};if(optimistic){options=GatewayVersionedTransactions.Options();}using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(data,"native-context-"+Guid.NewGuid().ToString("N")),compiler,options,[new("a",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS"),new("b",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")]);
         var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(130,"a");foreach(var result in engine.ExecuteBatch("CREATE TABLE a.dbo.T(Id int PRIMARY KEY); CREATE TABLE b.dbo.T(Id int PRIMARY KEY); INSERT a.dbo.T VALUES(1); INSERT b.dbo.T VALUES(1)",session)){foreach(var row in result.Rows){}}
         var first=((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database;var second=((InProcessDatabaseAdapter)host.Databases.Resolve("b").Adapter).Database;
-        var firstKey=first.GetType().GetProperty("dbo")!.GetValue(first)!.GetType().GetProperty("T")!.PropertyType.GetGenericArguments()[0].FullName!.Replace('+','.');var secondKey=second.GetType().GetProperty("dbo")!.GetValue(second)!.GetType().GetProperty("T")!.PropertyType.GetGenericArguments()[0].FullName!.Replace('+','.');
-        var code="using MemoryPack;using Seamless.Database.Client;public sealed class Query:INativeQueryModule{public IEnumerable<byte[]> Execute(string id,ReadOnlyMemory<byte> args,INativeQueryContext context){var a=(global::"+first.GetType().FullName+")context.Database;var b=(global::"+second.GetType().FullName+")context.GetDatabase(\"b\");if(id==\"delete\"){a.dbo.T.Delete(new global::"+firstKey+"(1));b.dbo.T.Delete(new global::"+secondKey+"(1));}yield return MemoryPackSerializer.Serialize(checked((int)(a.dbo.T.LongCount+b.dbo.T.LongCount)));}}";
-        await host.Transactions.InstallNativeQueryAsync(new("cross","Query",[new("Query.cs",code)],[new("count","a","","System.Int32","System.Int32"),new("delete","a","","System.Int32","System.Int32",false)],["a","b"]));
+        var firstKey=first.GetType().GetProperty("dbo")!.PropertyType.GetProperty("T")!.PropertyType.GetGenericArguments()[0].FullName!.Replace('+','.');var secondKey=second.GetType().GetProperty("dbo")!.PropertyType.GetProperty("T")!.PropertyType.GetGenericArguments()[0].FullName!.Replace('+','.');
+        var code="using MemoryPack;using Seamless.Database.Client;public sealed class Query:INativeQueryModule{public IEnumerable<byte[]> Execute(string id,ReadOnlyMemory<byte> args,INativeQueryContext context){var a=(global::"+first.GetType().FullName+")context.GetDatabase(\"a\");var b=(global::"+second.GetType().FullName+")context.GetDatabase(\"b\");if(id!=\"count\"){a.dbo.T.Delete(new global::"+firstKey+"(1));b.dbo.T.Delete(new global::"+secondKey+"(1));}yield return MemoryPackSerializer.Serialize(checked((int)(a.dbo.T.LongCount+b.dbo.T.LongCount)));}}";
+        var project=new NativeQuerySourceProject("cross","Query",[new("Query.cs",code)],[new("count","a","","System.Int32","System.Int32"),new("delete","a","","System.Int32","System.Int32",false),new("deleteB","b","","System.Int32","System.Int32",false)],["a","b"]);
+        await host.Transactions.InstallNativeQueryAsync(project);
+        if(!optimistic){
+            var previous=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;
+            var unresolved=project with{Files=[new("Query.cs",code.Replace("context.GetDatabase(\"b\")","context.GetDatabase(id)",StringComparison.Ordinal))]};
+            var failure=await Assert.ThrowsAsync<InvalidDataException>(()=>host.Transactions.InstallNativeQueryAsync(unresolved));
+            var logs=failure.Message.Split("Logs: ",StringSplitOptions.None)[1];
+            Assert.Contains("SEAMLESSNATIVE001",File.ReadAllText(Path.Combine(logs,"build.stdout.log")));
+            Assert.Equal(previous,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);
+        }
         using var server=new NativeQueryServer(host.Databases,0);server.Start();await using var client=new NativeQueryClient("127.0.0.1",server.Port);using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));var fingerprint=host.Databases.Resolve("a").SchemaFingerprint!;
         async Task<int> Query(NativeTransaction transaction,string id){var rows=new List<int>();await foreach(var row in transaction.QueryAsync<int,int>("cross",id,fingerprint,0,timeout.Token)){rows.Add(row);}return Assert.Single(rows);}
         await using(var transaction=await client.BeginTransactionAsync("a",timeout.Token)){Assert.Equal(2,await Query(transaction,"count"));await transaction.SavepointAsync("before",timeout.Token);Assert.Equal(0,await Query(transaction,"delete"));await transaction.RollbackToSavepointAsync("before",timeout.Token);Assert.Equal(2,await Query(transaction,"count"));await transaction.RollbackAsync(timeout.Token);}
         Assert.Equal(1,Assert.Single(engine.Execute("SELECT COUNT(*) FROM a.dbo.T",session).Rows)[0]);Assert.Equal(1,Assert.Single(engine.Execute("SELECT COUNT(*) FROM b.dbo.T",session).Rows)[0]);
-        await using(var transaction=await client.BeginTransactionAsync("a",timeout.Token)){Assert.Equal(0,await Query(transaction,"delete"));await transaction.CommitAsync(timeout.Token);}
+        if(optimistic){
+            await using var transaction=await client.BeginTransactionAsync("a",timeout.Token);
+            Assert.Equal(0,await Query(transaction,"delete"));await transaction.CommitAsync(timeout.Token);
+        }else{
+            Assert.True(first.Options.GatewayProfile!.DatabaseId<second.Options.GatewayProfile!.DatabaseId);
+            engine.Execute("BEGIN TRANSACTION",session);
+            Assert.Equal(1,Assert.Single(engine.Execute("SELECT COUNT(*) FROM a.dbo.T",session).Rows)[0]);
+            async Task<int> DeleteFromB(){
+                var rows=new List<int>();var target=host.Databases.Resolve("b").SchemaFingerprint!;
+                await foreach(var row in client.QueryAsync<int,int>("cross","deleteB","b",target,0,timeout.Token)){rows.Add(row);}
+                return Assert.Single(rows);
+            }
+            var blocked=DeleteFromB();
+            try{
+                while(host.Transactions.PendingLockRequests==0){await Task.Delay(10,timeout.Token);}
+                using var observer=new SessionContext(131,"b"){CancellationToken=timeout.Token};
+                var otherRead=Task.Run(()=>Assert.Single(engine.Execute("SELECT COUNT(*) FROM b.dbo.T",observer).Rows)[0]);
+                Assert.Equal(1,await otherRead.WaitAsync(TimeSpan.FromSeconds(5)));
+            }finally{engine.Execute("ROLLBACK TRANSACTION",session);}
+            Assert.Equal(0,await blocked);
+        }
         Assert.Equal(0,Assert.Single(engine.Execute("SELECT COUNT(*) FROM a.dbo.T",session).Rows)[0]);Assert.Equal(0,Assert.Single(engine.Execute("SELECT COUNT(*) FROM b.dbo.T",session).Rows)[0]);await server.StopAsync();
     }
 
@@ -49,7 +79,7 @@ public sealed class GatewayGenerationStoreTests{
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static WeakReference ExecuteNativeDtoAndRelease(NativeQueryBuildArtifact artifact,DatabaseContainer database){
         using var loaded=new LoadedNativeQueryModule(artifact,new Dictionary<string,Assembly>{{"a",database.GetType().Assembly}});
-        var bytes=Assert.Single(loaded.Module.Execute("n",ReadOnlyMemory<byte>.Empty,new CompilerNativeContext(database)));Assert.Equal(new NativeCompilerResult(8,"value"),MemoryPackSerializer.Deserialize<NativeCompilerResult>(bytes));
+        var bytes=Assert.Single(loaded.Module.Execute("n",ReadOnlyMemory<byte>.Empty,new CompilerNativeContext()));Assert.Equal(new NativeCompilerResult(8,"value"),MemoryPackSerializer.Deserialize<NativeCompilerResult>(bytes));
         Assert.Equal(NativeWireContract.For<NativeCompilerResult>(),loaded.AddContracts(artifact.Manifest).Queries.Single().ResultContract);
         var type=loaded.Module.GetType().Assembly.GetType(typeof(NativeCompilerResult).FullName!,true)!;
         var cache=(global::System.Collections.IDictionary)typeof(MemoryPackFormatterProvider).GetField("formatters",BindingFlags.NonPublic|BindingFlags.Static)!.GetValue(null)!;
@@ -66,10 +96,14 @@ public sealed class GatewayGenerationStoreTests{
             var rootType=((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database.GetType().FullName!;
             var code="using Seamless.Database.Client;using MemoryPack;public sealed class Query:INativeQueryModule{public IEnumerable<byte[]> Execute(string id,ReadOnlyMemory<byte> args,INativeQueryContext context){var db=(global::"+rootType+")context.Database;foreach(var row in db.dbo.Items){yield return MemoryPackSerializer.Serialize(row.N);}}}";
             await host.Transactions.InstallNativeQueryAsync(new("registered","Query",[new("Query.cs",code)],[new("n","a","","System.Int32","System.Int32")],["a","b"]));
-            using var server=new NativeQueryServer(host.Databases,0);server.Start();await using var client=new NativeQueryClient("127.0.0.1",server.Port);using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
-            async Task<int> Query(){var definition=Assert.Single(host.Transactions.NativeQueries).Manifest.Queries.Single();var rows=new List<int>();await foreach(var row in client.QueryAsync<int,int>("registered","n","a",definition.SchemaFingerprint,0,timeout.Token)){rows.Add(row);}return Assert.Single(rows);}
+            using var server=new NativeQueryServer(host.Databases,0);server.Start();await using var client=new NativeQueryClient("127.0.0.1",server.Port);
+            async Task<int> Query(){using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));var definition=Assert.Single(host.Transactions.NativeQueries).Manifest.Queries.Single();var rows=new List<int>();await foreach(var row in client.QueryAsync<int,int>("registered","n","a",definition.SchemaFingerprint,0,timeout.Token)){rows.Add(row);}return Assert.Single(rows);}
             Assert.Equal(8,await Query());var registered=Assert.Single(host.Transactions.NativeQueries).Manifest.Queries.Single();Assert.Equal(NativeWireContract.For<int>(),registered.ResultContract);Assert.Equal(NativeWireContract.For<int>(),registered.ArgumentsContract);
-            var mismatch=await Assert.ThrowsAsync<NativeQueryException>(async()=>{await foreach(var row in client.QueryAsync<int,string>("registered","n","a",registered.SchemaFingerprint,0,timeout.Token)){} });Assert.Contains("result contract",mismatch.Message);Assert.True(mismatch.IsRecoverable);Assert.Equal(8,await Query());var first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;
+            using(var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120))){
+                var mismatch=await Assert.ThrowsAsync<NativeQueryException>(async()=>{await foreach(var row in client.QueryAsync<int,string>("registered","n","a",registered.SchemaFingerprint,0,timeout.Token)){} });
+                Assert.Contains("result contract",mismatch.Message);Assert.True(mismatch.IsRecoverable);
+            }
+            Assert.Equal(8,await Query());var first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;
             var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"a","b"};
             Assert.Empty(host.Transactions.ListNativePublications(new HashSet<string>{"a"},default,null,null,1).Items);
             var beforeDdl=host.Transactions.ListNativePublications(allowed,default,null,null,1);
@@ -102,33 +136,58 @@ public sealed class GatewayGenerationStoreTests{
         var code="using Seamless.Database.Client;using MemoryPack;public sealed class Query:INativeQueryModule{public IEnumerable<byte[]> Execute(string id,ReadOnlyMemory<byte> args,INativeQueryContext context){var db=(global::"+rootType+")context.Database;foreach(var row in db.dbo.Items){yield return MemoryPackSerializer.Serialize(row.N);}}}";
         var source=new NativeQuerySourceProject("source-query","Query",[new("Query.cs",code)],[new("n","a","","System.Int32","System.Int32")],["a"]);
         NativeDatabaseAssembly Input(){var registration=host.Databases.Resolve("a");return new("a",registration.SchemaFingerprint!,((InProcessDatabaseAdapter)registration.Adapter).Database.GetType().Assembly.Location);}
-        var first=await compiler.BuildNativeAsync(source,[Input()],"test");Assert.True(File.Exists(first.SourceProjectPath));var weak=ExecuteCompiledNative(first,host,8);
+        var productVersion=typeof(INativeQueryModule).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+        var first=await compiler.BuildNativeAsync(source,[Input()],productVersion);Assert.True(File.Exists(first.SourceProjectPath));var weak=await ExecuteCompiledNative(first,host,8);
         var store=new GatewayNativeQueryStore(Path.Combine(data,"native-artifacts-"+Guid.NewGuid().ToString("N")),compiler,new global::Seamless.Execution.ResourceBudget(64L<<20,256L<<20));
         GatewayNativeQueryReference reference;
-        using(var version=await store.PrepareAsync(source,[Input()],"test")){reference=version.Reference;ExecuteStoredNative(version,host,8);}
+        using(var version=await store.PrepareAsync(source,[Input()],productVersion)){reference=version.Reference;await ExecuteStoredNative(version,host,8);}
         using(var version=store.Read(reference)){
-            ExecuteStoredNative(version,host,8);var path=version.Artifact!.SourceProjectPath;var bytes=await File.ReadAllBytesAsync(path);
+            await ExecuteStoredNative(version,host,8);var path=version.Artifact!.SourceProjectPath;var bytes=await File.ReadAllBytesAsync(path);
             try{await File.WriteAllTextAsync(path,"{}");Assert.Throws<InvalidDataException>(()=>store.Read(reference));}finally{await File.WriteAllBytesAsync(path,bytes);}
         }
         for(var attempt=0;attempt<50&&weak.IsAlive;attempt++){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();await Task.Delay(10);}Assert.False(weak.IsAlive);
-        Execute("ALTER TABLE dbo.Items ADD Extra bigint NULL");var second=await compiler.BuildNativeAsync(source,[Input()],"test");Assert.NotEqual(first.Dependencies[0].AssemblyName,second.Dependencies[0].AssemblyName);Assert.NotEqual(first.Manifest.Queries[0].SchemaFingerprint,second.Manifest.Queries[0].SchemaFingerprint);ExecuteCompiledNative(second,host,8);
+        Execute("ALTER TABLE dbo.Items ADD Extra bigint NULL");var second=await compiler.BuildNativeAsync(source,[Input()],productVersion);Assert.NotEqual(first.Dependencies[0].AssemblyName,second.Dependencies[0].AssemblyName);Assert.NotEqual(first.Manifest.Queries[0].SchemaFingerprint,second.Manifest.Queries[0].SchemaFingerprint);await ExecuteCompiledNative(second,host,8);
         Assert.Throws<InvalidDataException>(()=>new LoadedNativeQueryModule(first,new Dictionary<string,Assembly>{{"a",((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database.GetType().Assembly}}));
-        Execute("ALTER TABLE dbo.Items DROP COLUMN N");var error=await Assert.ThrowsAsync<InvalidDataException>(()=>compiler.BuildNativeAsync(source,[Input()],"test"));Assert.Contains("did not compile",error.Message);
+        Execute("ALTER TABLE dbo.Items DROP COLUMN N");var error=await DatabaseAssertions.ThrowsAsync<InvalidDataException>(()=>compiler.BuildNativeAsync(source,[Input()],productVersion));Assert.Contains("did not compile",error.Message);
         var logDirectory=error.Message[(error.Message.IndexOf("Logs: ",StringComparison.Ordinal)+6)..];Assert.Contains("CS1061",await File.ReadAllTextAsync(Path.Combine(logDirectory,"build.stdout.log")));
-        using var disabled=await store.PrepareAsync(source,[Input()],"test",true);Assert.False(disabled.IsEnabled);Assert.Contains("CS1061",disabled.Diagnostic);using var restored=store.Read(disabled.Reference);Assert.False(restored.IsEnabled);Assert.Equal(disabled.Diagnostic,restored.Diagnostic);
+        using var disabled=await store.PrepareAsync(source,[Input()],productVersion,true);Assert.False(disabled.IsEnabled);Assert.Contains("CS1061",disabled.Diagnostic);using var restored=store.Read(disabled.Reference);Assert.False(restored.IsEnabled);Assert.Equal(disabled.Diagnostic,restored.Diagnostic);
     }
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static void ExecuteStoredNative(GatewayNativeQueryVersion version,GatewayDatabaseHost host,int expected){
-        var database=((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database;version.Bind(new Dictionary<string,Assembly>{{"a",database.GetType().Assembly}});
-        Assert.Equal(expected,MemoryPackSerializer.Deserialize<int>(Assert.Single(version.Module.Execute("n",ReadOnlyMemory<byte>.Empty,new CompilerNativeContext(database)))));
+    private static async Task ExecuteStoredNative(GatewayNativeQueryVersion version,GatewayDatabaseHost host,int expected){
+        var assembly=((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database.GetType().Assembly;
+        version.Bind(new Dictionary<string,Assembly>{{"a",assembly}});
+        await ExecuteNativeQuery(version.Manifest,version.Module,host,expected);
     }
+
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static WeakReference ExecuteCompiledNative(NativeQueryBuildArtifact artifact,GatewayDatabaseHost host,int expected){
-        var database=((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database;
-        using var loaded=new LoadedNativeQueryModule(artifact,new Dictionary<string,Assembly>{{"a",database.GetType().Assembly}});
-        Assert.Equal(expected,MemoryPackSerializer.Deserialize<int>(Assert.Single(loaded.Module.Execute("n",ReadOnlyMemory<byte>.Empty,new CompilerNativeContext(database)))));return loaded.UnloadReference;
+    private static async Task<WeakReference> ExecuteCompiledNative(NativeQueryBuildArtifact artifact,GatewayDatabaseHost host,int expected){
+        var assembly=((InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter).Database.GetType().Assembly;
+        using var loaded=new LoadedNativeQueryModule(artifact,new Dictionary<string,Assembly>{{"a",assembly}});
+        await ExecuteNativeQuery(loaded.AddContracts(artifact.Manifest),loaded.Module,host,expected);
+        return loaded.UnloadReference;
     }
-    private sealed class CompilerNativeContext(object database):INativeQueryContext{public object Database=>database;public string DatabaseName=>"a";public CancellationToken CancellationToken=>CancellationToken.None;}
+
+    private static async Task ExecuteNativeQuery(NativeModuleManifest manifest,INativeQueryModule module,GatewayDatabaseHost host,int expected){
+        using var server=new NativeQueryServer(host.Databases,0);
+        server.Register(manifest,module,manifest.ProductVersion);
+        server.Start();
+        await using var client=new NativeQueryClient("127.0.0.1",server.Port);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var definition=Assert.Single(manifest.Queries);
+        var values=new List<int>();
+        await foreach(var value in client.QueryAsync<int,int>(manifest.ModuleId,definition.Id,definition.Database,
+            definition.SchemaFingerprint,0,timeout.Token)){
+            values.Add(value);
+        }
+        Assert.Equal(expected,Assert.Single(values));
+        await server.StopAsync();
+    }
+
+    private sealed class CompilerNativeContext:INativeQueryContext{
+        public object Database=>throw new InvalidOperationException("This query does not use a database.");
+        public string DatabaseName=>"a";
+        public CancellationToken CancellationToken=>CancellationToken.None;
+    }
 
     [Fact,Trait("Category","Integration")]
     public async Task CheckpointCollectsUnreferencedGenerationsAndKeepsThePreviousPublication(){
@@ -231,7 +290,7 @@ public sealed class GatewayGenerationStoreTests{
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(118,"a");void Execute(string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var row in result.Rows){}}}object?[] Row()=>Assert.Single(engine.Execute("SELECT N,Doubled,Stored FROM dbo.Computed",session).Rows);
             Execute("CREATE TABLE dbo.Computed(Id int NOT NULL PRIMARY KEY,N int NOT NULL,Doubled AS N*2,Stored AS N*3 PERSISTED); INSERT dbo.Computed(Id,N)VALUES(1,4)");Assert.Equal(new object?[]{4,8,12},Row());Execute("UPDATE dbo.Computed SET N=5");Assert.Equal(new object?[]{5,10,15},Row());Assert.Equal(271,Assert.Throws<SqlQueryException>(()=>Execute("INSERT dbo.Computed(Id,N,Doubled)VALUES(2,1,2)")).Number);
             var metadata=engine.Execute("SELECT name,is_nullable,is_persisted FROM sys.computed_columns WHERE object_id=OBJECT_ID('dbo.Computed') ORDER BY column_id",session).Rows.ToArray();Assert.Equal(new object?[]{"Doubled",true,false},metadata[0]);Assert.Equal(new object?[]{"Stored",true,true},metadata[1]);
-            var adapter=(InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter;using(var read=adapter.AcquireReadSession(null)){var schema=adapter.Database.GetType().GetProperty("dbo")!.GetValue(adapter.Database)!;var table=schema.GetType().GetProperty("Computed")!.GetValue(schema)!;var stored=Assert.Single(((global::System.Collections.IEnumerable)table).Cast<object>());var row=global::System.Linq.Expressions.Expression.Parameter(typeof(object),"row");var storedValue=global::System.Linq.Expressions.Expression.Lambda<Func<object,object?>>(global::System.Linq.Expressions.Expression.Convert(GeneratedRecordShape.TryCreate(stored.GetType())!.Stored(global::System.Linq.Expressions.Expression.Convert(row,stored.GetType()),"Stored"),typeof(object)),row).Compile();Assert.Equal(15,storedValue(stored));}
+            var adapter=(InProcessDatabaseAdapter)host.Databases.Resolve("a").Adapter;using(var read=adapter.AcquireReadSession(null)){var schema=CompiledFixtureCall.GetValue(adapter.Database.GetType().GetProperty("dbo")!,adapter.Database)!;var table=schema.GetType().GetProperty("Computed")!.GetValue(schema)!;var stored=Assert.Single(((global::System.Collections.IEnumerable)table).Cast<object>());var row=global::System.Linq.Expressions.Expression.Parameter(typeof(object),"row");var storedValue=global::System.Linq.Expressions.Expression.Lambda<Func<object,object?>>(global::System.Linq.Expressions.Expression.Convert(GeneratedRecordShape.TryCreate(stored.GetType())!.Stored(global::System.Linq.Expressions.Expression.Convert(row,stored.GetType()),"Stored"),typeof(object)),row).Compile();Assert.Equal(15,storedValue(stored));}
             Execute("BEGIN TRANSACTION; SAVE TRANSACTION point; ALTER TABLE dbo.Computed ADD Extra AS N+10 PERSISTED; UPDATE dbo.Computed SET N=7");Assert.Equal(17,Assert.Single(engine.Execute("SELECT Extra FROM dbo.Computed",session).Rows)[0]);Execute("ROLLBACK TRANSACTION point; COMMIT TRANSACTION");Assert.Equal(new object?[]{5,10,15},Row());Assert.Equal(5074,Assert.Throws<SqlQueryException>(()=>Execute("ALTER TABLE dbo.Computed ALTER COLUMN N bigint NOT NULL")).Number);Assert.Equal(4936,Assert.Throws<SqlQueryException>(()=>Execute("ALTER TABLE dbo.Computed ADD Bad AS GETDATE() PERSISTED")).Number);
             Execute("CREATE TABLE dbo.ComputedKey(N int NOT NULL,K AS N+1 PRIMARY KEY); INSERT dbo.ComputedKey(N)VALUES(1),(2); ALTER TABLE dbo.ComputedKey ADD Extra int NULL");Assert.Equal(new object?[]{2,3},engine.Execute("SELECT K FROM dbo.ComputedKey ORDER BY K",session).Rows.Select(static row=>row[0]));
             Execute("ALTER TABLE dbo.Computed ADD Clock AS SYSUTCDATETIME()");var first=(DateTime)Assert.Single(engine.Execute("SELECT Clock FROM dbo.Computed",session).Rows)[0]!;await Task.Delay(20);var second=(DateTime)Assert.Single(engine.Execute("SELECT Clock FROM dbo.Computed",session).Rows)[0]!;Assert.True(second>first);
@@ -293,6 +352,11 @@ public sealed class GatewayGenerationStoreTests{
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[new("a",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")])){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(111,"a");void Execute(string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var row in result.Rows){}}}
             Execute("CREATE TABLE dbo.Defaults(Id int NOT NULL PRIMARY KEY,N int NOT NULL CONSTRAINT DF_N DEFAULT(7),G uniqueidentifier NOT NULL DEFAULT(NEWID()),D datetime2(7) NOT NULL DEFAULT(SYSUTCDATETIME())); INSERT dbo.Defaults(Id) VALUES(1),(2)");var initial=engine.Execute("SELECT N,G,D FROM dbo.Defaults ORDER BY Id",session).Rows.ToArray();Assert.All(initial,row=>Assert.Equal(7,row[0]));Assert.NotEqual(initial[0][1],initial[1][1]);Assert.Equal(initial[0][2],initial[1][2]);
+            Execute("CREATE TABLE dbo.StatementClock(Id int NOT NULL PRIMARY KEY,A datetime NOT NULL DEFAULT(GETDATE()),B datetime NOT NULL DEFAULT(CURRENT_TIMESTAMP)); INSERT dbo.StatementClock(Id) VALUES(1),(2),(3)");
+            var clocks=engine.Execute("SELECT A,B FROM dbo.StatementClock ORDER BY Id",session).Rows.ToArray();
+            Assert.Equal(3,clocks.Length);
+            var timestamp=Assert.IsType<DateTime>(clocks[0][0]);
+            Assert.All(clocks,row=>{Assert.Equal(timestamp,row[0]);Assert.Equal(timestamp,row[1]);});
             Execute("ALTER TABLE dbo.Defaults ADD Filled int NOT NULL DEFAULT(9); ALTER TABLE dbo.Defaults ADD Empty int NULL DEFAULT(10); ALTER TABLE dbo.Defaults ADD WithValues int NULL DEFAULT(11) WITH VALUES");var migrated=engine.Execute("SELECT Filled,Empty,WithValues FROM dbo.Defaults",session).Rows.ToArray();Assert.All(migrated,row=>Assert.Equal(new object?[]{9,null,11},row));
             Execute("BEGIN TRANSACTION; SAVE TRANSACTION point; ALTER TABLE dbo.Defaults DROP CONSTRAINT DF_N; ALTER TABLE dbo.Defaults ADD CONSTRAINT DF_N2 DEFAULT(21) FOR N; INSERT dbo.Defaults(Id) VALUES(3)");Assert.Equal(21,Assert.Single(engine.Execute("SELECT N FROM dbo.Defaults WHERE Id=3",session).Rows)[0]);Execute("ROLLBACK TRANSACTION point; COMMIT TRANSACTION; INSERT dbo.Defaults(Id,N) VALUES(3,DEFAULT)");Assert.Equal(7,Assert.Single(engine.Execute("SELECT N FROM dbo.Defaults WHERE Id=3",session).Rows)[0]);expected=engine.Execute("SELECT Id,N,G,D,Filled,Empty,WithValues FROM dbo.Defaults ORDER BY Id",session).Rows.ToArray();
         }
@@ -350,20 +414,55 @@ public sealed class GatewayGenerationStoreTests{
     [InlineData(GatewayCommitPhase.BeforeWal,false)]
     [InlineData(GatewayCommitPhase.WalDurable,true)]
     [InlineData(GatewayCommitPhase.DatabaseApplied,true)]
+    [InlineData(GatewayCommitPhase.AssemblyPlacementPending,true)]
+    [InlineData(GatewayCommitPhase.AssemblyPlacedInDatabaseDirectory,true)]
+    [InlineData(GatewayCommitPhase.AssemblyLocationDurable,true)]
     public async Task GenerationReferencesAndOtherDatabaseDmlRecoverAsOneCommit(GatewayCommitPhase failurePhase,bool committed){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");var root=Path.Combine(data,"atomic-generation-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TransactionMemoryLimit=1024};
         DatabaseCatalog Definition(string name)=>new(name,[new SchemaCatalog("dbo",[new TableCatalog("Items",[new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false)],new("pk",[new("Id",false)]))])],"Japanese_CI_AS");var armed=false;
+        var currentAssembly=Path.Combine(root,"generate","a","Database.dll");
+        string originalHash;
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[Definition("a"),Definition("b")],failureInjection:(phase,id)=>{if(armed&&phase==failurePhase){throw new IOException("atomic publication fault");}})){
+            originalHash=ImageHash(currentAssembly);
+            Assert.Equal(host.Transactions.PublishedCatalog().Single(item=>item.Name=="a").Hash,originalHash);
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(61,"a");void Execute(string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var row in result.Rows){}}}
             Execute("INSERT a.dbo.Items(Id) VALUES(1); INSERT b.dbo.Items(Id) VALUES(1); BEGIN TRANSACTION; INSERT a.dbo.Items(Id) VALUES(2); INSERT b.dbo.Items(Id) VALUES(2)");
-            session.Run(()=>{using var binding=DatabaseRegistry.EnterSqlSession(session);var current=host.Transactions.TransactionSchema(session,"a");var table=current.Definition.Schemas[0].Tables[0];var identity=current.Tables[0];var schema=new GatewaySchemaCatalog(new("a",[new SchemaCatalog("dbo",[new TableCatalog("Items",[table.Columns[0] with{Type=new(DatabaseTypeKind.Int64,false,SqlTypeName:"bigint")},new(1,"Extra",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false)],table.PrimaryKey)])],"Japanese_CI_AS"),[identity with{Columns=identity.Columns.Append(new(current.NextColumnId,identity.NextSqlColumnId,"Extra")).ToArray(),NextSqlColumnId=identity.NextSqlColumnId+1}],current.NextTableId,current.NextColumnId+1);host.Transactions.StageSchema(session,"a",schema,new(_=>7,session.CancellationToken));return 0;});
+            session.Run(()=>{
+                using var binding=DatabaseRegistry.EnterSqlSession(session);
+                var current=host.Transactions.TransactionSchema(session,"a");
+                var originalSchema=current.Definition.Schemas[0];
+                var table=originalSchema.Tables[0];
+                var identity=current.Tables[0];
+                var columns=new ColumnCatalog[]{
+                    table.Columns[0] with{Type=new(DatabaseTypeKind.Int64,false,SqlTypeName:"bigint")},
+                    new(1,"Extra",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false)
+                };
+                var schema=current with{
+                    Definition=current.Definition with{Schemas=[originalSchema with{Tables=[table with{Columns=columns}]}]},
+                    Tables=[identity with{
+                        Columns=identity.Columns.Append(new(current.NextColumnId,identity.NextSqlColumnId,"Extra")).ToArray(),
+                        NextSqlColumnId=identity.NextSqlColumnId+1
+                    }],
+                    NextColumnId=current.NextColumnId+1
+                };
+                host.Transactions.StageSchema(session,"a",schema,new(_=>7,session.CancellationToken));
+                return 0;
+            });
+            Assert.Equal(originalHash,ImageHash(currentAssembly));
             Execute("INSERT a.dbo.Items(Id,Extra) VALUES(3,8)");armed=true;var failure=Assert.Throws<TransactionCommitException>(()=>Execute("COMMIT TRANSACTION"));Assert.Equal(committed?TransactionOutcomeKind.Committed:TransactionOutcomeKind.Aborted,failure.Outcome);Assert.False(session.IsInTransaction);
             if(committed){Assert.ThrowsAny<Exception>(()=>engine.Execute("SELECT Id FROM a.dbo.Items",session).Rows.ToArray());Assert.Throws<DatabaseFaultedException>(()=>engine.Execute("SELECT Id FROM b.dbo.Items",session).Rows.ToArray());}
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
+            var publication=host.Transactions.PublishedCatalog().Single(item=>item.Name=="a");
+            Assert.Equal(publication.Hash,ImageHash(currentAssembly));
+            if(committed){Assert.NotEqual(originalHash,publication.Hash);}else{Assert.Equal(originalHash,publication.Hash);}
+            var archive=Path.GetDirectoryName(publication.DatabaseType.Assembly.Location)!;
+            Assert.False(Directory.Exists(Path.Combine(archive,"staging")));
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(62,"a");Assert.Equal(committed?3:1,engine.Execute("SELECT Id FROM a.dbo.Items",session).Rows.Count());Assert.Equal(committed?2:1,engine.Execute("SELECT Id FROM b.dbo.Items",session).Rows.Count());
             if(committed){Assert.All(engine.Execute("SELECT Id,Extra FROM a.dbo.Items",session).Rows,row=>{Assert.IsType<long>(row[0]);Assert.NotNull(row[1]);});}else{Assert.IsType<int>(Assert.Single(engine.Execute("SELECT Id FROM a.dbo.Items",session).Rows)[0]);Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT Extra FROM a.dbo.Items",session).Rows.ToArray());}
         }
+
+        static string ImageHash(string path)=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
     }
 
     [Fact,Trait("Category","Integration")]
@@ -375,10 +474,10 @@ public sealed class GatewayGenerationStoreTests{
             GatewaySchemaCatalog Current()=>session.Run(()=>{using var binding=DatabaseRegistry.EnterSqlSession(session);return host.Transactions.TransactionSchema(session,"a");});
             void Stage(GatewaySchemaCatalog schema)=>session.Run(()=>{using var binding=DatabaseRegistry.EnterSqlSession(session);host.Transactions.StageSchema(session,"a",schema,new(id=>9,session.CancellationToken));return 0;});
             Execute("INSERT dbo.Items(Id,Name,Removed) VALUES(1,N'one',123); BEGIN TRANSACTION; INSERT dbo.Items(Id,Name,Removed) VALUES(2,N'two',456); SAVE TRANSACTION beforeChange");var original=Current();
-            GatewaySchemaCatalog Wider(GatewaySchemaCatalog source){var table=source.Tables.Single();var old=source.Definition.Schemas.Single().Tables.Single();var columns=new ColumnCatalog[]{new(0,"Id",new(DatabaseTypeKind.Int64,false,SqlTypeName:"bigint"),false),old.Columns[1] with{Ordinal=1},new(2,"Extra",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false,"9")};var identities=table.Columns.Take(2).Append(new(source.NextColumnId,table.NextSqlColumnId,"Extra")).ToArray();return new(new("a",[new SchemaCatalog("dbo",[new TableCatalog("Items",columns,old.PrimaryKey)])],source.Definition.DefaultCollation),[table with{Columns=identities,NextSqlColumnId=table.NextSqlColumnId+1}],source.NextTableId,source.NextColumnId+1);}
+            GatewaySchemaCatalog Wider(GatewaySchemaCatalog source){var table=source.Tables.Single();var old=source.Definition.Schemas.Single().Tables.Single();var columns=new ColumnCatalog[]{new(0,"Id",new(DatabaseTypeKind.Int64,false,SqlTypeName:"bigint"),false),old.Columns[1] with{Ordinal=1},new(2,"Extra",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false,"9")};var identities=table.Columns.Take(2).Append(new(source.NextColumnId,table.NextSqlColumnId,"Extra")).ToArray();return source with{Definition=source.Definition with{Schemas=[new SchemaCatalog("dbo",[new TableCatalog("Items",columns,old.PrimaryKey)])]},Tables=[table with{Columns=identities,NextSqlColumnId=table.NextSqlColumnId+1}],NextColumnId=source.NextColumnId+1};}
             var wider=Wider(original);Stage(wider);Assert.All(engine.Execute("SELECT Id,Extra FROM dbo.Items",session).Rows,row=>{Assert.IsType<long>(row[0]);Assert.Equal(9,row[1]);});Execute("INSERT dbo.Items(Id,Name,Extra) VALUES(3,N'three',33); SAVE TRANSACTION afterChange");
-            var withoutName=new GatewaySchemaCatalog(new("a",[new SchemaCatalog("dbo",[new TableCatalog("Items",[wider.Definition.Schemas[0].Tables[0].Columns[0],wider.Definition.Schemas[0].Tables[0].Columns[2] with{Ordinal=1}],wider.Definition.Schemas[0].Tables[0].PrimaryKey)])],definition.DefaultCollation),[wider.Tables[0] with{Columns=wider.Tables[0].Columns.Where(static column=>column.Name!="Name").ToArray()}],wider.NextTableId,wider.NextColumnId);
-            Stage(withoutName);Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT Name FROM dbo.Items",session).Rows.ToArray());Execute("ROLLBACK TRANSACTION afterChange");Assert.Equal("three",Assert.Single(engine.Execute("SELECT Name FROM dbo.Items WHERE Id=3",session).Rows)[0]);Execute("ROLLBACK TRANSACTION beforeChange");Assert.Equal(456,Assert.Single(engine.Execute("SELECT Removed FROM dbo.Items WHERE Id=2",session).Rows)[0]);Assert.Equal(2,engine.Execute("SELECT Id FROM dbo.Items",session).Rows.Count());Execute("COMMIT TRANSACTION");
+            Execute("ALTER TABLE dbo.Items DROP COLUMN Name; ALTER TABLE dbo.Items ADD ScratchValue int NULL");
+            Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT Name FROM dbo.Items",session).Rows.ToArray());Execute("ROLLBACK TRANSACTION afterChange");Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT ScratchValue FROM dbo.Items",session).Rows.ToArray());Assert.Equal("three",Assert.Single(engine.Execute("SELECT Name FROM dbo.Items WHERE Id=3",session).Rows)[0]);Execute("ROLLBACK TRANSACTION beforeChange");Assert.Equal(456,Assert.Single(engine.Execute("SELECT Removed FROM dbo.Items WHERE Id=2",session).Rows)[0]);Assert.Equal(2,engine.Execute("SELECT Id FROM dbo.Items",session).Rows.Count());Execute("COMMIT TRANSACTION");
             var oldPlan=new SqlQueryEngine(host.Databases).Prepare("SELECT Removed FROM dbo.Items","a");Execute("BEGIN TRANSACTION");Stage(Wider(Current()));Execute("INSERT dbo.Items(Id,Name,Extra) VALUES(3,N'committed',33)");var transaction=session.Transaction!.Id;Execute("COMMIT TRANSACTION");Assert.Equal(TransactionOutcomeKind.Committed,host.Transactions.GetOutcome(transaction).Kind);Assert.Equal(3961,Assert.Throws<SqlQueryException>(()=>oldPlan.Execute()).Number);Assert.Equal(3,engine.Execute("SELECT Id FROM dbo.Items",session).Rows.Count());
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(52,"a");var rows=engine.Execute("SELECT Id,Extra FROM dbo.Items ORDER BY Id",session).Rows.ToArray();Assert.Equal(new long[]{1,2,3},rows.Select(row=>(long)row[0]!).ToArray());Assert.Equal(new[]{9,9,33},rows.Select(row=>(int)row[1]!).ToArray());}
@@ -403,21 +502,100 @@ public sealed class GatewayGenerationStoreTests{
     }
 
     [Fact,Trait("Category","Integration")]
+    public async Task LiveCreationPublishesOnlyAfterWalAndRestoresTheOwner(){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"live-database-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=96L<<20};
+        var server=Guid.NewGuid();
+        var subject=new SecuritySubjectId(Guid.NewGuid(),"creator");
+        var identity=new AuthenticatedIdentity(subject,"creator",[],DateTimeOffset.UtcNow.AddHours(1),DateTimeOffset.UtcNow);
+        var role=new SecurityRole(Guid.NewGuid(),"create",[new(server,SecurityPermission.CreateDatabase)]);
+        SecurityResource[] resources=[new(server,null,SecurityResourceKind.Server,"host")];
+        using var granted=new AuthorizationManager(new(1,resources,[role],[new(subject,SecurityPrincipalKind.User,role.Id)]));
+        using var denied=new AuthorizationManager(new(1,resources,[],[]));
+        using var creator=granted.CreateSession(identity).BeginOperation();
+        using var visitor=denied.CreateSession(identity).BeginOperation();
+        var fail=true;
+        long epoch;
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[new("existing",[new SchemaCatalog("dbo",[])])],
+            failureInjection:(phase,id)=>{
+                if(id>0&&phase==GatewayCommitPhase.BeforeWal&&fail){throw new IOException("Before database creation commit");}
+            })){
+            var definition=new DatabaseCatalog("added",[new SchemaCatalog("dbo",[])]);
+            await Assert.ThrowsAsync<AuthorizationException>(()=>host.Transactions.CreateDatabaseAsync(definition,visitor,server));
+            await Assert.ThrowsAsync<IOException>(()=>host.Transactions.CreateDatabaseAsync(definition,creator,server));
+            Assert.DoesNotContain(host.Databases.Databases,item=>item.Name=="added");
+            Assert.DoesNotContain(host.Transactions.PublishedCatalog(),item=>item.Name=="added");
+            fail=false;
+            var published=await host.Transactions.CreateDatabaseAsync(definition,creator,server);
+            Assert.Same(published.Adapter,host.Databases.Resolve("added").Adapter);
+            Assert.Equal(1801,(await Assert.ThrowsAsync<SqlQueryException>(()=>host.Transactions.CreateDatabaseAsync(definition with{Name="ADDED"},creator,server))).Number);
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(42,"added");
+            foreach(var result in engine.ExecuteBatch("CREATE TABLE dbo.Items(Id int PRIMARY KEY); INSERT dbo.Items VALUES(7)",session)){
+                foreach(var row in result.Rows){}
+            }
+            epoch=host.Transactions.PublishedCatalog().Single(item=>item.Name=="added").Epoch;
+        }
+        using var reopened=await GatewayDatabaseHost.OpenAsync(root,compiler,options);
+        var restored=reopened.Transactions.PublishedCatalog().Single(item=>item.Name=="added");
+        Assert.Equal(epoch,restored.Epoch);
+        using var reader=new SessionContext(43,"added");
+        using(var lease=reopened.Transactions.AcquireRead(reader,restored.Adapter)){
+            Assert.Equal(new GatewayDatabaseOwner(subject.AuthorityId,subject.Value),DatabaseAssertions.Single(restored.Adapter.Database.GatewayOwner!));
+        }
+        var reopenedEngine=new SqlExecutionEngine(reopened.Databases);
+        Assert.Equal(7,Assert.Single(reopenedEngine.Execute("SELECT Id FROM dbo.Items",reader).Rows)[0]);
+    }
+
+    [Fact,Trait("Category","Integration")]
+    public async Task InitialDatabaseOwnerSurvivesSealingReopeningAndMigration(){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"database-owner-"+Guid.NewGuid().ToString("N"));
+        var store=new GatewayGenerationStore(root,GeneratedAssemblyBuilderTests.Compiler(data,cache),new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TransactionMemoryLimit=1024});
+        var schema=GatewaySchemaCatalog.Create(new("owned",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")) with{HasDatabaseOwner=true};
+        var seedOwner=new GatewayTransactionOwner(Guid.NewGuid(),1);
+        var subject=new SecuritySubjectId(Guid.NewGuid(),"owner");
+        var profile=new GatewayDatabaseProfile(Guid.NewGuid(),1);
+        using var candidate=await store.BuildAsync(schema,profile,seedOwner);
+        Assert.Throws<InvalidOperationException>(()=>TypedGenerationMigrator.Import(candidate.Loaded,null,null,default));
+        Assert.Equal(0,TypedGenerationMigrator.Import(candidate.Loaded,null,subject,default));
+        GatewayGenerationReference reference;
+        using(var transaction=candidate.Loaded.Database.BeginGatewayTransaction(seedOwner)){
+            using var sealedGeneration=candidate.Seal(transaction);
+            reference=sealedGeneration.Reference;
+        }
+        using var reopened=store.Open(reference,profile.WalId,0);
+        reopened.Loaded.Database.CompleteGatewayRecovery(1);
+        Assert.Equal(new GatewayDatabaseOwner(subject.AuthorityId,subject.Value),DatabaseAssertions.Single(reopened.Loaded.Database.GatewayOwner!));
+        var copyOwner=new GatewayTransactionOwner(Guid.NewGuid(),2);
+        using var copied=await store.BuildAsync(reopened.Schema,new(profile.WalId,2),copyOwner);
+        TypedGenerationMigrator.Prepare(reopened.Loaded,copied.Loaded,[],new());
+        using var copyTransaction=copied.Loaded.Database.BeginGatewayTransaction(copyOwner);
+        using var preparedCopy=copied.Seal(copyTransaction);
+        preparedCopy.Loaded.Database.CompleteGatewayRecovery(1);
+        Assert.Equal(new GatewayDatabaseOwner(subject.AuthorityId,subject.Value),DatabaseAssertions.Single(preparedCopy.Loaded.Database.GatewayOwner!));
+    }
+
+    [Fact,Trait("Category","Integration")]
     public async Task SealedGenerationIsNotACommitAndLiveUpdatesDoNotChangeItsSeed(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");var root=Path.Combine(data,"generation-store-"+Guid.NewGuid().ToString("N"));
         var schema=GatewaySchemaCatalog.Create(new("typed",[new SchemaCatalog("dbo",[new TableCatalog("Items",[new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),new(1,"Name",new(DatabaseTypeKind.String,false,MaximumLength:40,SqlTypeName:"nvarchar"),false)],new("pk",[new("Id",false)]))])],"Japanese_CI_AS"));
         await using var journal=new PreparedTransactionJournal(Path.Combine(root,"wal"));journal.Replay((id,lsn,metadata,entries)=>{foreach(var entry in entries){}});
         var store=new GatewayGenerationStore(Path.Combine(root,"generations"),GeneratedAssemblyBuilderTests.Compiler(data,cache),new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TransactionMemoryLimit=1024});
         var owner=new GatewayTransactionOwner(Guid.NewGuid(),1);using var candidate=await store.BuildAsync(schema,new(journal.WalId,1),owner);
-        Assert.Throws<InvalidOperationException>(()=>candidate.Loaded.Database.BeginGatewayTransaction(new(Guid.NewGuid(),2)));
+        DatabaseAssertions.Throws<InvalidOperationException>(()=>candidate.Loaded.Database.BeginGatewayTransaction(new(Guid.NewGuid(),2)));
         using(var snapshot=candidate.Loaded.Database.BeginUnpublishedSnapshot()){snapshot.Complete();}
         using var session=new SessionContext(1,"typed");using var transaction=candidate.Loaded.Database.BeginGatewayTransaction(owner);
         candidate.Loaded.Adapter.ExecuteInsert("dbo.Items",new Dictionary<string,object?>{{"Id",1},{"Name","seed"}},session);
-        using var prepared=candidate.Seal(transaction);Assert.Equal(TransactionOutcomeKind.Unknown,journal.GetOutcome(owner.TransactionId).Kind);Assert.Throws<InvalidOperationException>(()=>prepared.Loaded.Database.BeginGatewayTransaction(owner));
+        using var prepared=candidate.Seal(transaction);Assert.Equal(TransactionOutcomeKind.Unknown,journal.GetOutcome(owner.TransactionId).Kind);DatabaseAssertions.Throws<InvalidOperationException>(()=>prepared.Loaded.Database.BeginGatewayTransaction(owner));
         var committed=await journal.CommitAsync(owner.TransactionId,[],JsonSerializer.SerializeToUtf8Bytes(prepared.Reference));prepared.Loaded.Database.CompleteGatewayRecovery(committed.Lsn);
-        Assert.Throws<InvalidOperationException>(()=>prepared.Loaded.Database.ConfigureUnpublishedGatewayGeneration(owner));
+        DatabaseAssertions.Throws<InvalidOperationException>(()=>prepared.Loaded.Database.ConfigureUnpublishedGatewayGeneration(owner));
         var updatedOwner=new GatewayTransactionOwner(Guid.NewGuid(),1);using(var update=prepared.Loaded.Database.BeginGatewayTransaction(updatedOwner)){
-            prepared.Loaded.Adapter.ExecuteInsert("dbo.Items",new Dictionary<string,object?>{{"Id",2},{"Name","live"}},session);var updated=await journal.CommitAsync(updatedOwner.TransactionId,update.PrepareGatewayCommit(updatedOwner));update.ApplyGatewayCommit(updatedOwner,updated.Lsn);update.Commit();
+            prepared.Loaded.Adapter.ExecuteInsert("dbo.Items",new Dictionary<string,object?>{{"Id",2},{"Name","live"}},session);var updated=await journal.CommitAsync(updatedOwner.TransactionId,update.PrepareGatewayCommit(updatedOwner).ToArray());update.ApplyGatewayCommit(updatedOwner,updated.Lsn);update.Commit();
         }
         var changedHash=prepared.Loaded.Database.GetGatewayDataHash();Assert.NotEqual(prepared.Snapshot.DataSha256,changedHash);var outcome=journal.GetOutcome(updatedOwner.TransactionId);prepared.Loaded.Database.CheckpointGateway(outcome.Lsn);var reference=prepared.Reference;prepared.Dispose();
         using(var reopened=store.Open(reference,journal.WalId,committed.Lsn)){

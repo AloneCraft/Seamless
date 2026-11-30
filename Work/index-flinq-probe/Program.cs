@@ -3,6 +3,27 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Benchmark.Tsavorite.Linq.Enumerable.FLinq;
 
+if(args is ["--placement-identity"]){
+    Console.WriteLine(JsonSerializer.Serialize(new{
+        Host=Environment.MachineName,
+        Environment=Seamless.Execution.ProfileEnvironment.Current,
+        F=Seamless.Execution.ProfileEnvironment.Storage("F:/"),
+        G=Seamless.Execution.ProfileEnvironment.Storage("G:/")
+    }));
+    return;
+}
+if(args is ["--group-placement",var placementRoot]){
+    GroupPlacementCase.Run(placementRoot);
+    return;
+}
+if(args is ["--group-placement",var configuredRoot,var residencyMode,var rowCount,var keyMode]){
+    GroupPlacementCase.Run(configuredRoot,residencyMode,int.Parse(rowCount),keyMode);
+    return;
+}
+if(args is ["--flinq-placement",var flinqResidency,var flinqCount]){
+    GroupPlacementCase.RunFlinq(flinqResidency,int.Parse(flinqCount));
+    return;
+}
 if(args is ["--group-storage",..var groupArguments]){
     GroupStorageCases.Run(groupArguments);
     return;

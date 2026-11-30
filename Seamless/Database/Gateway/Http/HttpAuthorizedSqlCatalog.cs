@@ -7,12 +7,17 @@ using Seamless.Security;
 namespace Seamless.Database.Gateway.Http;
 
 internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGatewayAuthorization authorization,AuthorizationLease operation,
-    Func<SqlObjectName,SqlTable?>? metadata=null):ISqlCatalog{
+    Func<SqlObjectName,SqlTable?>? metadata=null,string? definitionDatabase=null):ISqlCatalog{
     private readonly Dictionary<(SqlObjectName Name,SqlDefinitionKind Kind),IReadOnlyList<Guid>> definitions=[];
     private (string Database,IReadOnlyList<Guid> Resources)? delegatedRead;
     public long Generation=>registry.Generation;
     public bool CanCachePlans=>false;
     public SqlSchemaResolution SchemaResolution=>registry.SchemaResolution;
+    internal SecuritySubjectId Subject=>operation.Audit.Subject;
+    internal string CurrentDatabaseUser(string database,IDatabaseAdapter adapter)=>authorization.CurrentDatabaseUser(operation,database,adapter);
+    internal int? CurrentDatabaseRole(string database,IDatabaseAdapter adapter,string? role)=>authorization.CurrentDatabaseRole(operation,database,adapter,role);
+
+    internal HttpAuthorizedSqlCatalog ForDynamicSql(string database)=>new(registry,authorization,operation,definitionDatabase:database);
 
     public long GetGeneration(string database){
         this.DemandDatabase(database);
@@ -53,12 +58,73 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
                 operation.Snapshot.EnabledRoleNames)
                 ??throw new SqlQueryException("Invalid object name '"+name.Name+"'.",208);
         }
+        if(name.Name.StartsWith('#')){
+            return registry.FindAuthorizedTable(name,this.DemandTable,this.DemandView)
+                ??throw new SqlQueryException("Invalid object name '"+name.Name+"'.",208);
+        }
         return metadata?.Invoke(name)??registry.FindAuthorizedTable(name,this.DemandTable,this.DemandView)??throw Denied();
     }
 
     public SqlRoutine FindRoutine(SqlObjectName name){
         this.DemandDatabase(name.Database);
-        return registry.FindAuthorizedScalarFunction(name,this.DemandFunction)??throw Denied();
+        IDatabaseAdapter? boundAdapter=null;
+        HttpSqlObjectBinding? access=null;
+        var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.ScalarFunction,(adapter,target)=>{
+            boundAdapter=adapter;
+            access=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.ScalarFunction,SecurityPermission.Execute)??throw Denied();
+            this.definitions[(target,SqlDefinitionKind.ScalarFunction)]=access.DelegatedReadResources;
+        })??throw Denied();
+        if(entry.Definition.ScalarReader is not{} scalar){return new(entry.Name,entry.Definition.Definition,entry.Definition.Native);}
+        if(boundAdapter is not InProcessDatabaseAdapter native||access is null){throw Denied();}
+        var grants=access.DelegatedReadResources;
+        return new(entry.Name,entry.Definition.Definition,scalar.Bind(args=>this.ExecuteReaderScalar(entry.Name,native,scalar,grants,args)));
+    }
+
+    SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){
+        this.DemandDatabase(name.Database);
+        InProcessDatabaseAdapter? native=null;
+        HttpSqlObjectBinding? access=null;
+        var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,target)=>{
+            native=adapter as InProcessDatabaseAdapter;
+            access=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.TableFunction,SecurityPermission.Read)??throw Denied();
+        })??throw Denied();
+        if(native is null||access is null){throw Denied();}
+        var reader=entry.Definition.TableReader??throw new SqlQueryException("The table function does not have an executable C# body.",40515);
+        var grants=access.DelegatedReadResources;
+        (Func<string> UserName,Func<string?,int?> Role,Func<string> OriginalLogin) identity=(
+            ()=>authorization.CurrentDatabaseUser(operation,entry.Name.Database,native),
+            role=>authorization.CurrentDatabaseRole(operation,entry.Name.Database,native,role),
+            ()=>authorization.OriginalSqlLogin(operation)
+        );
+        return reader.Bind((args,scope)=>DatabaseRegistry.RunTableReader(native,reader,args,scope,DemandFor(scope),identity),
+            (args,scope)=>DatabaseRegistry.TableReaderHasRows(native,reader,args,scope,DemandFor(scope),identity));
+
+        Action<string,bool> DemandFor(global::Seamless.Execution.ExecutionScope scope){
+            operation.ThrowIfCancellationRequested();
+            return (path,write)=>{
+                scope.ThrowIfUnavailable();
+                if(write||!authorization.CanAccessTable(operation,entry.Name.Database,native,native.ProcedureTable(path),SecurityPermission.Read,grants)){
+                    throw Denied();
+                }
+            };
+        }
+    }
+
+    private object? ExecuteReaderScalar(SqlObjectName name,InProcessDatabaseAdapter adapter,NativeScalarReader scalar,IReadOnlyList<Guid> grants,
+        IReadOnlyList<object?> arguments){
+        operation.ThrowIfCancellationRequested();
+        var session=DatabaseRegistry.CurrentSqlSession??throw new SqlQueryException("The function requires an active SQL session.",40515);
+        var manager=adapter.GatewayTransactions??throw new SqlQueryException("The function database is unavailable.",208);
+        using var read=manager.AcquireRead(session,adapter);
+        return manager.ExecuteNativeOperation(session,()=>{
+            using var receiver=new RoutineReceiverLease(adapter,scalar.Receiver,session.SnapshotTransaction?.Scope,(path,write)=>{
+                session.CancellationToken.ThrowIfCancellationRequested();
+                if(write||!authorization.CanAccessTable(operation,name.Database,adapter,adapter.ProcedureTable(path),SecurityPermission.Read,grants)){
+                    throw new SqlQueryException("The identity is not permitted to use this SQL target.",229);
+                }
+            });
+            return scalar.Invoke(receiver.Value,arguments);
+        });
     }
 
     public IDisposable EnterDefinition(SqlObjectName name,SqlDefinitionKind kind){
@@ -87,6 +153,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     }
 
     private void DemandDatabase(string database){
+        if(definitionDatabase is not null&&!definitionDatabase.Equals(database,StringComparison.OrdinalIgnoreCase)){throw Denied();}
         if(!authorization.CanDiscover(operation,database)){throw Denied();}
     }
 
@@ -103,23 +170,25 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     }
 
     internal void DemandMutation(string database,IDatabaseAdapter adapter,TableMetadata table,SqlCommandKind kind){
-        this.DemandDatabase(database);
-        if(table.SchemaName.Equals("sys",StringComparison.OrdinalIgnoreCase)||table.TableName.StartsWith('#')){throw Denied();}
         var permission=kind switch{
             SqlCommandKind.Insert=>SecurityPermission.Insert,
             SqlCommandKind.Update=>SecurityPermission.Update|SecurityPermission.Read,
             SqlCommandKind.Delete=>SecurityPermission.Delete|SecurityPermission.Read,
             _=>throw Denied()
         };
-        if(!authorization.CanAccessTable(operation,database,adapter,table,permission)){throw Denied();}
+        this.DemandTableWrite(database,adapter,table,permission);
     }
 
-    internal void DemandIdentityInsert(string database,IDatabaseAdapter adapter,TableMetadata table)=>this.DemandAlterTable(database,adapter,table);
+    internal void DemandDeleteAll(string database,IDatabaseAdapter adapter,TableMetadata table)=>
+        this.DemandTableWrite(database,adapter,table,SecurityPermission.Delete);
 
-    internal void DemandAlterTable(string database,IDatabaseAdapter adapter,TableMetadata table){
+    internal void DemandAlterTable(string database,IDatabaseAdapter adapter,TableMetadata table)=>
+        this.DemandTableWrite(database,adapter,table,SecurityPermission.Edit|SecurityPermission.Apply);
+
+    private void DemandTableWrite(string database,IDatabaseAdapter adapter,TableMetadata table,SecurityPermission permission){
         this.DemandDatabase(database);
         if(table.SchemaName.Equals("sys",StringComparison.OrdinalIgnoreCase)||table.TableName.StartsWith('#')
-            ||!authorization.CanAccessTable(operation,database,adapter,table,SecurityPermission.Edit|SecurityPermission.Apply)){
+            ||!authorization.CanAccessTable(operation,database,adapter,table,permission)){
             throw Denied();
         }
     }
@@ -127,11 +196,6 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     private void DemandView(IDatabaseAdapter adapter,SqlObjectName name){
         var binding=authorization.AccessSqlObject(operation,adapter,name,SecurityResourceKind.View,SecurityPermission.Read)??throw Denied();
         this.definitions[(name,SqlDefinitionKind.View)]=binding.DelegatedReadResources;
-    }
-
-    private void DemandFunction(IDatabaseAdapter adapter,SqlObjectName name){
-        var binding=authorization.AccessSqlObject(operation,adapter,name,SecurityResourceKind.ScalarFunction,SecurityPermission.Execute)??throw Denied();
-        this.definitions[(name,SqlDefinitionKind.ScalarFunction)]=binding.DelegatedReadResources;
     }
 
     private static HttpSessionException Denied()=>new(403,"The identity is not permitted to use this SQL target.");

@@ -329,7 +329,7 @@ public static partial class DatabaseDesigner{
 
     private static Definition ConsolidateManagedQueryNamespaces(Definition definition,Func<SourceSnapshot,CSharpCompilation>? compileSchema=null){
         if(ManagedFilePath(definition) is not{} path){return definition;}
-        var file=definition.Source.Files.Single();
+        var file=definition.Source.Files.Single(item=>item.Path==path);
         var text=file.Text;
         while(true){
             var root=SyntaxFactory.ParseCompilationUnit(text);
@@ -346,7 +346,7 @@ public static partial class DatabaseDesigner{
             text=merged;
         }
         if(text==file.Text){return definition;}
-        return definition with{Source=definition.Source with{Files=[file with{Text=text}]}};
+        return ManagedDatabaseFiles.ReplaceFile(definition,file,text);
     }
 
     private static Definition? InsertManagedQueryNamespace(Definition definition,string path,string source){
@@ -357,7 +357,7 @@ public static partial class DatabaseDesigner{
             NamespaceName(block)!=NamespaceName(destination)){return null;}
         var text=MergeManagedQueryNamespace(file.Text,destination,block,existing:false);
         if(text is null){return null;}
-        return definition with{Source=definition.Source with{Files=[file with{Text=text}]}};
+        return ManagedDatabaseFiles.ReplaceFile(definition,file,text);
     }
 
     private static NamespaceDeclarationSyntax? ManagedQueryRoot(CompilationUnitSyntax root,Definition definition){

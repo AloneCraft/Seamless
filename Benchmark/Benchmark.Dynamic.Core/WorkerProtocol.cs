@@ -217,7 +217,8 @@ public sealed record WorkerStorageSettings(
     string Profile="Minimum",string Growth="profile",string Kind="Temporary",
     long? IndexBytes=null,long? PageBytes=null,long? SegmentBytes=null,long? MemoryBytes=null,
     long? InitialCapacity=null,long? InitialDataBytes=null,
-    long MemoryLimitBytes=268435456,long DiskLimitBytes=17179869184,string? ProfileCatalogJSON=null,string Workload="*",string IOMode="BackendDefault",string AccessPattern="Sequential");
+    long MemoryLimitBytes=268435456,long DiskLimitBytes=17179869184,string? ProfileCatalogJSON=null,string Workload="*",string IOMode="BackendDefault",string AccessPattern="Sequential",
+    bool EvictTsavoriteLog=false);
 
 public enum WorkerExecutionStatus{
     NotStarted,

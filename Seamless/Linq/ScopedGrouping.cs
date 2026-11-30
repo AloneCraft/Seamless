@@ -24,7 +24,7 @@ public partial class ScopedQuery<T>{
         ArgumentNullException.ThrowIfNull(keySelector);ArgumentNullException.ThrowIfNull(elementSelector);
         return new(this.Scope,Build);
         IEnumerable<IGrouping<TKey,TElement>> Build(){
-            var lookup=new ScopedLookup<TKey,TElement>(this.Scope,comparer);
+            var lookup=new ScopedLookup<TKey,TElement>(this.Scope,comparer,storageSource:this.storageSource);
             var complete=false;
             try{
                 foreach(var value in this.Items()){lookup.Add(keySelector(value),elementSelector(value));}
@@ -55,7 +55,7 @@ public partial class ScopedQuery<T>{
             using var lookup=new ScopedLookup<TKey,byte>(this.Scope,comparer);
             foreach(var value in this.Items()){
                 var key=selector(value);
-                if(!System.Linq.Enumerable.Any(lookup.Match(key))){lookup.Add(key,0);yield return value;}
+                if(!lookup.ContainsKey(key)){lookup.Add(key,0);yield return value;}
             }
         }
     }
@@ -67,14 +67,19 @@ public partial class ScopedQuery<T>{
         return new(this.Scope,Build);
         IEnumerable<T> Build(){
             using var lookup=new ScopedLookup<T,byte>(this.Scope,comparer);
-            using var emitted=new ScopedLookup<T,byte>(this.Scope,comparer);
+            using var emitted=present?new ScopedLookup<T,byte>(this.Scope,comparer):null;
             foreach(var value in this.Source(second)){
                 this.Scope.ThrowIfUnavailable();
-                if(!System.Linq.Enumerable.Any(lookup.Match(value))){lookup.Add(value,0);}
+                if(!lookup.ContainsKey(value)){lookup.Add(value,0);}
             }
             foreach(var value in this.Items()){
-                if(System.Linq.Enumerable.Any(lookup.Match(value))==present&&!System.Linq.Enumerable.Any(emitted.Match(value))){
-                    emitted.Add(value,0);yield return value;
+                if(lookup.ContainsKey(value)!=present){continue;}
+                if(emitted is null){
+                    lookup.Add(value,0);
+                    yield return value;
+                }else if(!emitted.ContainsKey(value)){
+                    emitted.Add(value,0);
+                    yield return value;
                 }
             }
         }

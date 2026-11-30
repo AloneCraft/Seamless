@@ -111,11 +111,25 @@ public abstract partial class DatabaseContainer{
     private string ComputeGatewayDataHash(){
         var profile=this.RequireGatewayProfile();
         this.gatewayParticipants??=this.sharedParticipants.Values.ToDictionary(static participant=>participant.TableId);
-        return ComputeGatewayDataHash(profile,this.gatewayParticipants.Values);
+        return ComputeGatewayDataHash(profile,this.sharedParticipants);
     }
-    private static string ComputeGatewayDataHash(GatewayDatabaseProfile profile,IEnumerable<ITransactionParticipant> participants){
+    private static string ComputeGatewayDataHash(GatewayDatabaseProfile profile,IReadOnlyDictionary<string,ITransactionParticipant> participants,
+        Func<string,Action<object>?>? inspectRows=null,Action<string,long>? recordCount=null,CancellationToken cancellationToken=default){
         using var hash=global::System.Security.Cryptography.IncrementalHash.CreateHash(global::System.Security.Cryptography.HashAlgorithmName.SHA256);hash.AppendData(profile.WalId.ToByteArray());hash.AppendData(profile.GenerationId.ToByteArray());Span<byte> id=stackalloc byte[4];global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(id,profile.DatabaseId);hash.AppendData(id);
-        foreach(var participant in participants.OrderBy(static item=>item.TableId).ThenBy(static item=>item.CodecIdentity,StringComparer.Ordinal)){var snapshot=participant.GetCommittedSnapshot();global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(id,participant.TableId);hash.AppendData(id);hash.AppendData(Convert.FromHexString(snapshot.Sha256));}
+        foreach(var (name,participant) in participants.OrderBy(static item=>item.Value.TableId).ThenBy(static item=>item.Value.CodecIdentity,StringComparer.Ordinal)){
+            cancellationToken.ThrowIfCancellationRequested();
+            var inspectRow=inspectRows?.Invoke(name);
+            TransactionParticipantSnapshot snapshot;
+            if(inspectRow is not null||cancellationToken.CanBeCanceled){
+                snapshot=((ISeedSnapshotParticipant)participant).InspectCommittedSnapshot(inspectRow,cancellationToken);
+            }else{
+                snapshot=participant.GetCommittedSnapshot();
+            }
+            recordCount?.Invoke(name,snapshot.RowCount);
+            global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(id,participant.TableId);
+            hash.AppendData(id);
+            hash.AppendData(Convert.FromHexString(snapshot.Sha256));
+        }
         return Convert.ToHexString(hash.GetHashAndReset());
     }
     public void ReplayGatewayEntry(WalEntry entry,long lsn){

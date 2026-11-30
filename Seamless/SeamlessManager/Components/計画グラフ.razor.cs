@@ -14,11 +14,14 @@ public partial class 計画グラフ{
     [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
     [Parameter]public string? 初期表示層{get;set;}
     [Parameter]public bool 表示層固定か{get;set;}
+    [Parameter]public ExecutionPlanNode? 同じ図の最適化後{get;set;}
     [Parameter]public bool 選択制御か{get;set;}
     [Parameter]public string? 共有選択ID{get;set;}
     [Parameter]public string? 共有検索語{get;set;}
     [Parameter]public EventCallback<string> 共有検索変更時{get;set;}
     [Parameter]public QueryVisualizationData? 実測データ{get;set;}
+    [Parameter]public IReadOnlyDictionary<string,QueryExecutionOperatorFlow>? 演算再生記録{get;set;}
+    [Parameter]public long? 再生位置{get;set;}
     private string? 前初期表示層;
     private ExecutionPlanDocument? 前計画;
     private string? 計画識別,選択ID;
@@ -33,7 +36,6 @@ public partial class 計画グラフ{
     private IJSObjectReference? モジュール,操作;
     private readonly SemaphoreSlim 初期化=new(1,1);
     private readonly CancellationTokenSource 寿命=new();
-    private readonly string 入力矢印ID="plan-input-"+Guid.NewGuid().ToString("N");
     private readonly string 集約記号ID="plan-summary-"+Guid.NewGuid().ToString("N");
     private const int 簡略倍率=20,初期詳細上限=64,詳細上限=256,周辺余白=200;
     private readonly Dictionary<string,計画配置ノード> 位置一覧=new(StringComparer.Ordinal);
@@ -46,7 +48,7 @@ public partial class 計画グラフ{
     private long 描画世代,通知済み世代,最終通知番号;
     private DotNetObjectReference<計画グラフ>? 参照;
     private bool 大規模か=>this.配置.ノード.Length>初期詳細上限||this.配置.接続.Length>128;
-    private sealed record 合成線(string 種類,string 経路,int 件数);
+    private sealed record 合成線(string 種類,string 経路,string 矢印,int 件数);
     private readonly record struct 描画窓(double 左,double 上,double 右,double 下){
         internal bool 交差(double 左,double 上,double 右,double 下)=>右>=this.左&&左<=this.右&&下>=this.上&&上<=this.下;
     }
@@ -55,16 +57,11 @@ public partial class 計画グラフ{
     private string 表示範囲=>$"0 0 {this.配置.幅} {this.配置.高さ}";
     private string 図寸法{
         get{
-            if(this.全体表示か){return "width:100%;height:620px";}
+            if(this.全体表示か){return "width:100%;height:100%";}
             return FormattableString.Invariant($"width:{this.配置.幅*this.倍率/100.0}px;height:{this.配置.高さ*this.倍率/100.0}px");
         }
     }
-    private string 倍率表示{
-        get{
-            if(this.全体表示か){return 表示文言.取得("全体表示");}
-            return this.倍率.ToString("0.#",CultureInfo.CurrentCulture)+"%";
-        }
-    }
+    private int 表示倍率=>Math.Clamp((int)Math.Round(this.全体表示か&&this.実表示倍率>0?this.実表示倍率:this.倍率),1,400);
     protected override Task OnParametersSetAsync(){
         if(this.計画 is null){return Task.CompletedTask;}
         if(ReferenceEquals(this.計画,this.前計画)&&this.初期表示層==this.前初期表示層){this.共有状態を適用();return Task.CompletedTask;}
@@ -92,7 +89,7 @@ public partial class 計画グラフ{
         this.配置=計画グラフ配置.作成(this.計画,this.表示層);this.位置一覧.Clear();
         foreach(var ノード in this.配置.ノード){this.位置一覧.Add(ノード.元.Id,ノード);}
         if(this.表示層固定か&&(this.選択ID is null||!this.位置一覧.ContainsKey(this.選択ID))){
-            this.選択ID=(this.配置.ノード.FirstOrDefault(値=>値.元.Kind is "SourceOperator" or "PipelineStage")
+            this.選択ID=(this.配置.ノード.FirstOrDefault(値=>値.元.Kind is "SourceOperator" or "PipelineStage" or "LibraryOperator")
                 ??this.配置.ノード.FirstOrDefault())?.元.Id;
         }
         this.描画世代++;this.最終通知番号=0;this.現在窓=null;this.実表示倍率=0;this.検索を更新();this.描画を更新();
@@ -115,7 +112,13 @@ public partial class 計画グラフ{
         this.合成接続=[];
         if(this.大規模か){
             this.合成接続=this.描画接続.GroupBy(接続=>接続.種類).Select(組=>{
-                var 線=new StringBuilder();foreach(var 接続 in 組){線.Append(入力線(接続)).Append(' ');}return new 合成線(組.Key,線.ToString(),組.Count());
+                var 線=new StringBuilder();
+                var 矢印=new StringBuilder();
+                foreach(var 接続 in 組){
+                    線.Append(入力線(接続)).Append(' ');
+                    矢印.Append(入力矢印(接続)).Append(' ');
+                }
+                return new 合成線(組.Key,線.ToString(),矢印.ToString(),組.Count());
             }).ToArray();
         }
         this.描画集約元=this.配置.集約元.Where(元=>this.簡略表示か||!this.大規模か||窓 is{} 集約範囲&&辺が交差か(元.中心X,元.下端,this.配置.幅/2,this.配置.結果Y,集約範囲)).ToArray();
@@ -159,9 +162,14 @@ public partial class 計画グラフ{
         return Task.CompletedTask;
     }
     private async Task ノード選択時Async(ExecutionPlanNode? ノード){this.選択ID=ノード?.Id;this.描画を更新();await this.ノード選択時.InvokeAsync(ノード);}
-    private async Task ノードへ移動Async(string ID){
+    internal async Task 対応ノードを表示Async(string ID){
+        if(!this.位置一覧.ContainsKey(ID)){return;}
+        this.選択ID=ID;this.描画を更新();this.StateHasChanged();
+        await this.ノードへ移動Async(ID,false);
+    }
+    private async Task ノードへ移動Async(string ID,bool フォーカス=true){
         if(this.操作 is not null&&this.位置一覧.TryGetValue(ID,out var 位置)){
-            await this.操作.InvokeVoidAsync("ノードを表示",this.寿命.Token,ID,位置.X,位置.Y,計画配置ノード.幅,計画配置ノード.高さ);
+            await this.操作.InvokeVoidAsync("ノードを表示",this.寿命.Token,ID,位置.X,位置.Y,計画配置ノード.幅,計画配置ノード.高さ,フォーカス);
         }
     }
     [JSInvokable]public Task キーボードノード移動Async(long 世代,int 方向){
@@ -173,13 +181,10 @@ public partial class 計画グラフ{
             var ID=this.配置.ノード[次].元.Id;await this.ノード選択時Async(this.配置.ノード[次].元);await this.ノードへ移動Async(ID);this.StateHasChanged();
         });
     }
-    private async Task 倍率変更時Async(double 係数){
-        var 基準=this.倍率;
-        if(this.全体表示か&&this.操作 is not null){基準=await this.操作.InvokeAsync<double>("表示倍率を取得");}
-        if(!double.IsFinite(基準)||基準<=0){基準=100;}
-        this.倍率=Math.Clamp(基準*係数,Math.Min(1,基準),Math.Max(400,基準));this.全体表示か=false;this.描画を更新();
+    private void 倍率変更時(ChangeEventArgs 引数){
+        if(!int.TryParse(引数.Value?.ToString(),NumberStyles.None,CultureInfo.InvariantCulture,out var 値)||値 is <1 or >400){return;}
+        this.倍率=値;this.全体表示か=false;this.描画を更新();
     }
-    private void 標準倍率時(){this.倍率=100;this.全体表示か=false;this.描画を更新();}
     private void 全体表示時(){this.全体表示か=true;this.現在窓=null;this.描画を更新();}
     private string 集約経路=>string.Join(' ',this.描画集約元.Select(this.集約線));
     private string ノード説明(ExecutionPlanNode ノード){
@@ -239,6 +244,12 @@ public partial class 計画グラフ{
         return 表示文言.取得("入力{0}",接続.入力番号);
     }
     private static string 入力線(計画配置接続 接続)=>曲線(接続.入力.中心X,接続.入力.下端,接続.出力.中心X,接続.出力.Y);
+    private static string 入力矢印(計画配置接続 接続){
+        var X=接続.出力.中心X;
+        var Y=接続.出力.Y;
+        // 入力線の終点へは上から垂直に入る。
+        return FormattableString.Invariant($"M {X-5} {Y-8} L {X} {Y} L {X+5} {Y-8}");
+    }
     private string 集約線(計画配置ノード 元)=>曲線(元.中心X,元.下端,this.配置.幅/2,this.配置.結果Y);
     private static string 曲線(int 元X,int 元Y,int 先X,int 先Y){
         var 差=Math.Max(30,Math.Abs(先Y-元Y)/2);

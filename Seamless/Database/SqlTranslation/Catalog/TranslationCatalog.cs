@@ -42,6 +42,7 @@ public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescript
 public sealed record CatalogRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<CatalogColumn> Columns,bool IsView=false){
     /// <summary>列の値が式の中の C# の型のままか(派生表・PIVOT の行のタプル)。false なら生成された行の型(int・DateOnly など)から変換して読む。</summary>
     public bool InternalValues{get;init;}
+    internal bool HasSystemVersioning{get;init;}
 }
 /// <summary>
 /// 翻訳に使う目録。表とビューの列と型、生成されるコンテナの名前を持つ。
@@ -69,6 +70,7 @@ public sealed class TranslationCatalog{
     public string DatabaseCollation{get;}
     /// <summary>スキーマを書かない名前を探すときのスキーマ。</summary>
     public string DefaultSchema{get;init;}="dbo";
+    internal IReadOnlyList<CatalogScalarRoutine> ScalarRoutines{get;init;}=[];
     /// <summary>表かビューを探す。大文字小文字は区別しない(SQL Server の既定と同じ)。</summary>
     public CatalogRelation? Find(string schema,string name){
         this.relations.TryGetValue((schema,name),out var relation);
@@ -98,3 +100,5 @@ public sealed class TranslationCatalog{
         public int GetHashCode((string Schema,string Name) value)=>HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(value.Schema),StringComparer.OrdinalIgnoreCase.GetHashCode(value.Name));
     }
 }
+
+internal sealed record CatalogScalarRoutine(string Schema,string Name,string Access,SqlTypeDescriptor[] Parameters,SqlTypeDescriptor ReturnType);

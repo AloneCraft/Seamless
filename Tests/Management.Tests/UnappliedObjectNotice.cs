@@ -40,8 +40,8 @@ public sealed class 対象文書ビュー{
                 .Select(match=>Regex.Replace(match.Groups[1].Value,"<[^>]+>","").Trim()).ToArray();
             string[] expected=kind switch{
                 "Table"=>["C#","データ","アクセス履歴"],
-                "RegisteredFunction"=>["C#","データ","実行計画","実行履歴","構造"],
-                _=>["C#","データ","実行計画","実行履歴"]
+                "RegisteredFunction"=>["C#・実行計画","データ","実行履歴","構造"],
+                _=>["C#・実行計画","データ","実行履歴"]
             };
             Assert.Equal(expected.Select(tab=>表示文言.取得(tab)),tabs);
             Assert.Contains(表示文言.取得("未適用"),html);

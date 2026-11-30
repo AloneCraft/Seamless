@@ -16,7 +16,64 @@ public static partial class Program{
             if(args.Length>0&&args[0] is "ide-server" or "ide-standalone"){
                 return await RunIdeAsync(args);
             }
+            if(args.Length>0&&args[0]=="close-backup-lock-window"){
+                if(!OperatingSystem.IsWindows()){throw new PlatformNotSupportedException("Windows専用です。");}
+                var path=Optional("--path")??throw new ArgumentException("--path が必要です。");
+                if(!int.TryParse(Optional("--pid"),out var pid)||!long.TryParse(Optional("--started-utc-ticks"),out var started)){
+                    throw new ArgumentException("--pid と --started-utc-ticks が必要です。");
+                }
+                if(!WindowsBackupLocks.RequestClose(path,pid,started)){
+                    throw new InvalidOperationException("閉じる操作を依頼できるメインウィンドウがありません。");
+                }
+                Console.WriteLine("閉じる操作を依頼しました。アプリ側の確認が出る場合があります。");
+                return 0;
+            }
             if(args.Length>0&&args[0]=="manager"){
+                if(Optional("--gateway") is{} address){
+                    if(!Uri.TryCreate(address,UriKind.Absolute,out var endpoint)||endpoint.Scheme!="https"||endpoint.UserInfo.Length!=0||endpoint.PathAndQuery!="/"||endpoint.Fragment.Length!=0){
+                        throw new ArgumentException("--gateway に https://ホスト:管理RPCポート を指定してください。");
+                    }
+                    if(!Console.IsInputRedirected){throw new ArgumentException("Gateway のアクセストークンを標準入力から渡してください。");}
+                    using var trust=Optional("--trusted-root") is{} path?X509CertificateLoader.LoadCertificateFromFile(path):null;
+                    using var client=ManagementClient.ForAccessToken(endpoint.Host,endpoint.Port,await Console.In.ReadLineAsync()??"",trust);
+                    using var stopGateway=new CancellationTokenSource();
+                    using var ownerClient=await OpenGatewayOwnerClientAsync();
+                    ConsoleCancelEventHandler cancelGateway=(_,e)=>{e.Cancel=true;stopGateway.Cancel();};
+                    Console.CancelKeyPress+=cancelGateway;
+                    try{
+                        await using var web=await ManagerWebHost.StartGatewayAsync(ownerClient??client,stopGateway.Token);
+                        var gatewayLaunch=web.Sessions.CreateLaunch();
+                        if(Optional("--launch-file") is{} destination){
+                            await using var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                            await output.WriteAsync(System.Text.Encoding.UTF8.GetBytes(gatewayLaunch.Url),stopGateway.Token);
+                        }else{ManagerBrowserLauncher.Open(gatewayLaunch);}
+                        while(!stopGateway.IsCancellationRequested&&(Optional("--stop-file") is not{} signal||!File.Exists(signal))){await Task.Delay(250,stopGateway.Token);}
+                    }catch(OperationCanceledException)when(stopGateway.IsCancellationRequested){}
+                    finally{Console.CancelKeyPress-=cancelGateway;}
+                    return 0;
+
+                    async Task<ManagementClient?> OpenGatewayOwnerClientAsync(){
+                        if(!args.Contains("--gateway-owner",StringComparer.Ordinal)){return null;}
+                        if(!endpoint.Host.Equals("localhost",StringComparison.OrdinalIgnoreCase)&&
+                           (!IPAddress.TryParse(endpoint.DnsSafeHost,out var localAddress)||!IPAddress.IsLoopback(localAddress))){
+                            throw new ArgumentException("--gateway-owner は同じ PC の Gateway にのみ使用できます。");
+                        }
+                        var remote=await client.InfoAsync(stopGateway.Token);
+                        if(!remote.Capabilities.Contains("OsOwnerPipeV1",StringComparer.Ordinal)){
+                            throw new ManagementException("Unsupported","この Gateway はローカル所有者の管理接続に対応していません。");
+                        }
+                        if(remote.OwnerPipeName is not{} ownerPipe){throw new ManagementException("Unsupported","この Gateway はローカル所有者の管理接続の名前を返しません。");}
+                        var local=ManagementClient.ForGatewayOwnerPipe(ownerPipe,client.Token!);
+                        try{
+                            var info=await local.InfoAsync(stopGateway.Token);
+                            if(info.InstanceId!=remote.InstanceId){throw new ManagementException("Connection","Gateway のローカル管理接続の識別子が一致しません。");}
+                            if(!info.Capabilities.Contains("OwnerExternalTransferV1",StringComparer.Ordinal)){
+                                throw new ManagementException("Permission","この Gateway で外部 DB を取り込むには、DB 作成権限が必要です。");
+                            }
+                            return local;
+                        }catch{local.Dispose();throw;}
+                    }
+                }
                 var launch=await ManagerBrowserLauncher.CreateLaunchAsync(Required("--root"));
                 if(Optional("--launch-file") is{} launchFile){
                     await using var output=new FileStream(launchFile,FileMode.CreateNew,FileAccess.Write,FileShare.None);
@@ -25,26 +82,28 @@ public static partial class Program{
                 Console.WriteLine("所有者セッションでManagerを開きました。");return 0;
             }
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("Manager: manager --root <稼働中サーバーの保存先>。serveは同じプロセスでローカルWeb画面を配信します。--manager-port <ポート>で待受けポートを指定できます。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("Gateway の公開 DB を表示: manager --gateway https://ホスト:管理RPCポート [--trusted-root <CA証明書>]。同じPCで外部DBを取り込む場合は --gateway-owner を指定します。アクセストークンは標準入力から読みます。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("初回設定: setup-local --root <新しい保存先> --admin <管理者> --config <起動設定ファイル> / 既存登録: configure-local --root <保存先> --certificate <pfx> --config <起動設定ファイル> / 起動: serve --config <起動設定ファイル> またはIDE用 serve --workspace-config。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("既存DBへ更新監査を導入: enable-update-audit --root <停止中の管理領域> --database <DB名> --backup <空の退避先> [--operation-id <GUID>] / 結果照会: get-operation --root <停止中の管理領域> --operation-id <GUID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("空DBの公開版を復旧: rebuild-empty-database --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --backup <空の退避先> --verification-copy <空の検証先> --verifier <旧依存DLLで動かす検証用実行ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("主キー付き表の行を保持してDBを現ホスト向けに復旧: rebuild-database-host。引数は rebuild-empty-database と同じです。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("DB配置の移行: migrate-database-placement --root <停止中の管理領域> --backup <空の退避先>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("削除したDBをバックアップから復元: restore-deleted-database --root <停止中の管理領域> --operation-id <削除の操作ID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("通常読み取りの集計: 形式5では既定で1分単位・5秒ごとに保存。--read-audit-window-seconds <秒数>と--read-audit-save-seconds <秒数>で変更、--no-read-auditで停止。旧形式の自動更新は行いません。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("分割WALへの明示移行は upgrade-prepared-wal --root <停止中の形式5管理領域> --backup <空の退避先>。中断時の明示取消は rollback-prepared-wal-upgrade --root <管理領域>。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("利用者・設定の型付き行への明示移行は upgrade-managed-types --root <停止中の形式6管理領域> --backup <空の退避先>。中断時の取消は rollback-managed-types-upgrade --root <管理領域>。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有受信予算: serve --maximum-buffered-request-bytes <バイト数>。TCP/TLSとローカルIPCに適用します。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("環境名: serve --environment <運用・開発など>。起動設定ファイルの EnvironmentName でも指定できます。Managerの画面とタブ名に出します。管理領域には保存しません。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有受信予算:serve --maximum-buffered-request-bytes <バイト数>。TCP/TLSとローカルIPCに適用します。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有送信予算・期限: serve --maximum-pending-write-bytes <バイト数> --response-write-timeout-ms <ミリ秒>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("共通認可の初期登録: initialize-authorization --root <停止中の管理領域> --backup <空の退避先> --policy <ポリシーJSON> --oidc <認証元JSON>。API用アクセストークンは標準入力から受け取ります。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("復元の手順とプロンプト: recovery-guide --scenario <password|startup|migration|restore> [--root <管理領域>] [--backup <バックアップ>] [--error <エラー文>] [--open-folder] [--open-console]");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("Seamless Management: init --root <directory> --admin <name> / serve --root <directory> --certificate <pfx> [--address 127.0.0.1] [--port 14336] [--ready-file <file>] [--stop-file <file>] / backup --root <stopped root> --destination <empty directory> / restore --backup <directory> --destination <empty directory> / reset-password --root <stopped root> --user <name> --backup <empty directory> / upgrade-audit --root <stopped root> --backup <empty directory> / rollback-audit-upgrade --root <interrupted root>. パスワード: SEAMLESS_MANAGEMENT_PASSWORD、証明書: SEAMLESS_MANAGEMENT_CERT_PASSWORD。");return 0;}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("Seamless Management: init --root <directory> --admin <name> / serve --root <directory> --certificate <pfx> [--address 127.0.0.1] [--port 14336] [--ready-file <file>] [--stop-file <file>] / backup --root <stopped root> --destination <empty directory> / restore --backup <directory> --destination <empty directory> / reset-password --root <stopped root> --user <name> --backup <empty directory>. パスワード: SEAMLESS_MANAGEMENT_PASSWORD、証明書: SEAMLESS_MANAGEMENT_CERT_PASSWORD。");return 0;}
             string? Optional(string name){var index=Array.IndexOf(args,name);if(index<0){return null;}if(index+1>=args.Length){throw new ArgumentException(name+"の値が必要です。");}return args[index+1];}
             string Required(string name)=>Optional(name)??throw new ArgumentException(name+"が必要です。");
             long? OptionalPositiveNumber(string name){
                 if(Optional(name) is not{} value){return null;}
                 if(!long.TryParse(value,global::System.Globalization.NumberStyles.None,global::System.Globalization.CultureInfo.InvariantCulture,out var number)||number<=0){throw new ArgumentException(name+" には正の整数を指定してください。");}
                 return number;
+            }
+            if(args[0] is "migrate-drafts" or "migrate-database-placement"){
+                throw new ManagementException("Unsupported","旧形式のDB配置と下書きの移行は終了しました。新しい管理領域を使用してください。");
             }
             if(args[0] is "rebuild-empty-database" or "verify-empty-database" or "rebuild-database-host" or "export-database-for-host-rebuild"){
                 var recoveryRoot=Required("--root");var id=Required("--database-id");var artifact=Required("--artifact");
@@ -70,10 +129,6 @@ public static partial class Program{
                 try{Console.WriteLine(JsonSerializer.Serialize(new{operationId=id,phase="Requested"},ManagementJson.Options));var result=UpdateAuditUpgrade.Enable(Required("--root"),Required("--database"),Required("--backup"),id,cancellation.Token);Console.WriteLine(JsonSerializer.Serialize(result,ManagementJson.Options));if(result.State==OperationState.Succeeded){return 0;}return 1;}finally{Console.CancelKeyPress-=commandCancel;}
             }
             if(args[0]=="get-operation"){var result=UpdateAuditUpgrade.GetOperation(Required("--root"),Guid.Parse(Required("--operation-id")));Console.WriteLine(JsonSerializer.Serialize(result,ManagementJson.Options));return 0;}
-            if(args[0]=="migrate-database-placement"){
-                var count=DatabasePlacementMigration.Run(Required("--root"),Required("--backup"),CancellationToken.None);
-                Console.WriteLine($"公開DBの配置を {count} 件移行しました。");return 0;
-            }
             if(args[0]=="restore-deleted-database"){
                 using var cancellation=new CancellationTokenSource();ConsoleCancelEventHandler commandCancel=(_,eventArgs)=>{eventArgs.Cancel=true;cancellation.Cancel();};Console.CancelKeyPress+=commandCancel;
                 try{
@@ -81,18 +136,6 @@ public static partial class Program{
                     Console.WriteLine(JsonSerializer.Serialize(new{restored.Database,restored.Version,restored.Definition.Id},ManagementJson.Options));return 0;
                 }finally{Console.CancelKeyPress-=commandCancel;}
             }
-            if(args[0]=="upgrade-audit"){ManagementStoreUpgrade.Upgrade(Required("--root"),Required("--backup"));Console.WriteLine("監査用の型付きテーブルへ更新しました。");return 0;}
-            if(args[0]=="rollback-audit-upgrade"){ManagementStoreUpgrade.Rollback(Required("--root"));Console.WriteLine("中断した監査更新を取り消しました。");return 0;}
-            if(args[0]=="upgrade-prepared-wal"){
-                using var cancellation=new CancellationTokenSource();ConsoleCancelEventHandler commandCancel=(_,eventArgs)=>{eventArgs.Cancel=true;cancellation.Cancel();};Console.CancelKeyPress+=commandCancel;
-                try{ManagementStoreUpgrade.UpgradePreparedWal(Required("--root"),Required("--backup"),cancellation.Token);Console.WriteLine("管理領域を分割WALへ更新しました。");return 0;}finally{Console.CancelKeyPress-=commandCancel;}
-            }
-            if(args[0]=="rollback-prepared-wal-upgrade"){ManagementStoreUpgrade.RollbackPreparedWal(Required("--root"));Console.WriteLine("中断した分割WAL更新を取り消しました。");return 0;}
-            if(args[0]=="upgrade-managed-types"){
-                using var cancellation=new CancellationTokenSource();ConsoleCancelEventHandler commandCancel=(_,eventArgs)=>{eventArgs.Cancel=true;cancellation.Cancel();};Console.CancelKeyPress+=commandCancel;
-                try{ManagementStoreUpgrade.UpgradeManagedTypes(Required("--root"),Required("--backup"),cancellation.Token);Console.WriteLine("利用者と設定を型付き管理行へ更新しました。");return 0;}finally{Console.CancelKeyPress-=commandCancel;}
-            }
-            if(args[0]=="rollback-managed-types-upgrade"){ManagementStoreUpgrade.RollbackManagedTypes(Required("--root"));Console.WriteLine("中断した型付き管理更新を取り消しました。");return 0;}
             if(args[0] is "setup-local" or "configure-local"){
                 if(args[0]=="setup-local"){LocalServerSetup.Initialize(Required("--root"),Required("--admin"),ReadPassword(),Required("--config"));}
                 else{LocalServerSetup.Register(Required("--root"),Required("--certificate"),Required("--config"),Optional("--local-user"));}
@@ -124,7 +167,7 @@ public static partial class Program{
             using var store=new ManagementStore(root);
             var bootstrap=new ManagementServerSettings{Address=config?.Address??"127.0.0.1",Port=config?.Port??14336,
                 MaximumBufferedRequestBytes=config?.MaximumBufferedRequestBytes,MaximumPendingWriteBytes=config?.MaximumPendingWriteBytes,
-                ResponseWriteTimeout=config?.ResponseWriteTimeout,ReadAuditEnabled=store.Format>=5};
+                ResponseWriteTimeout=config?.ResponseWriteTimeout,ReadAuditEnabled=true};
             var running=ManagementService.SavedServerSettings(store)?.Settings??bootstrap;
             var overrides=new List<string>();
             if(Optional("--address") is{} addressText){running=running with{Address=addressText};overrides.Add(nameof(ManagementServerSettings.Address));}
@@ -146,7 +189,8 @@ public static partial class Program{
             running=running.Validate();
             var ownerText=Optional("--owner-pid");var ownerStart=Optional("--owner-start");
             bool OwnerAlive(){if(ownerText is null){return true;}try{using var owner=System.Diagnostics.Process.GetProcessById(int.Parse(ownerText,System.Globalization.CultureInfo.InvariantCulture));return !owner.HasExited&&owner.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture)==ownerStart;}catch(ArgumentException){return false;}catch(InvalidOperationException){return false;}}
-            await using var application=await ManagementApplicationHost.StartServerAsync(store,bootstrap,running,overrides.ToArray(),certificatePath,Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_CERT_PASSWORD"),configPath);
+            var environmentName=ManagementLaunchConfiguration.NormalizeEnvironmentName(Optional("--environment")??config?.EnvironmentName);
+            await using var application=await ManagementApplicationHost.StartServerAsync(store,bootstrap,running,overrides.ToArray(),certificatePath,Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_CERT_PASSWORD"),configPath,environmentName);
             var manager=application.Manager;
             using var stop=new CancellationTokenSource();ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};Console.CancelKeyPress+=cancel;
             try{
@@ -179,7 +223,7 @@ public static partial class Program{
         using var owner=LockOffline(source);CopyLocked(source,destination);
     }
     internal static FileStream LockOffline(string root){
-        if(!File.Exists(Path.Combine(root,"management.format"))){throw new InvalidDataException("管理領域ではありません。");}
+        ManagementStore.RequireStorage(root);
         try{return new FileStream(Path.Combine(root,"management.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}catch(IOException error){throw new IOException("管理領域を排他取得できません。対象サーバーを停止してから実行してください。",error);}
     }
     public static void ResetPassword(string root,string user,string backup,string password){
@@ -199,7 +243,7 @@ public static partial class Program{
     internal static void CopyLocked(string source,string destination,CancellationToken cancellation=default){
         cancellation.ThrowIfCancellationRequested();
         source=Path.GetFullPath(source);destination=Path.GetFullPath(destination);
-        if(!File.Exists(Path.Combine(source,"management.format"))){throw new InvalidDataException("管理領域ではありません。");}
+        ManagementStore.RequireStorage(source);
         if(destination.StartsWith(source+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||source.StartsWith(destination+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||string.Equals(source,destination,StringComparison.OrdinalIgnoreCase)){throw new ArgumentException("コピー元と先は独立した領域にしてください。");}
         if(Directory.Exists(destination)&&Directory.EnumerateFileSystemEntries(destination).Any()){throw new IOException("コピー先は空の専用領域にしてください。");}
         SourceWorkspace.CheckLinks(source);SourceWorkspace.CheckLinks(destination);
@@ -213,6 +257,8 @@ public static partial class Program{
             if(shortcut){name=Path.GetFileNameWithoutExtension(name);}
             var relative=Path.Combine(directory.Relative,name);
             var parts=relative.Split(Path.DirectorySeparatorChar);
+            if(parts is ["generations",_,"data","store-v2",global::Seamless.Execution.Store.PreparedPlacementFileName] or
+                ["generations",_,_,"data","store-v2",global::Seamless.Execution.Store.PreparedPlacementFileName]){continue;}
             var topPlacement=directory.Relative=="generations"||relative=="backups";
             var dataPlacement=parts is ["generations",_,"data"] or ["generations",_,_,"data"] or
                 ["generations",_,"data","store-v2" or "wal-v2"] or ["generations",_,_,"data","store-v2" or "wal-v2"];

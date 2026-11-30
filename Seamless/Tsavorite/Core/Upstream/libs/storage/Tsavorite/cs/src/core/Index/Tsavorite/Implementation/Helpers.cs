@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using static Tsavorite.core.LogAddress;
 
 namespace Tsavorite.core
@@ -94,7 +95,8 @@ namespace Tsavorite.core
             where TSessionFunctionsWrapper : ISessionFunctionsWrapper<TInput, TOutput, TContext, TStoreFunctions, TAllocator>
         {
             Debug.Assert(!stackCtx.recSrc.HasReadCacheSrc, "Should not call IsFrozen() for readcache records");
-            return sessionFunctions.Ctx.IsInV1
+            return stackCtx.recSrc.LogicalAddress < Volatile.Read(ref indexedSnapshotEnd)
+                   || sessionFunctions.Ctx.IsInV1
                         && (stackCtx.recSrc.LogicalAddress <= _hybridLogCheckpoint.info.startLogicalAddress     // In checkpoint range
                             || !srcRecordInfo.IsInNewVersion);                                                  // In fuzzy region and an old version
         }

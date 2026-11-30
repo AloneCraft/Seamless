@@ -7,4 +7,6 @@ public sealed record ViewCatalog(
     string? Definition=null,
     IReadOnlyList<string>? Dependencies=null){
     public string? OwnerName{get;init;}
+    [global::System.Text.Json.Serialization.JsonInclude]
+    internal bool CreatedBySchemaPublisher{get;init;}
 }

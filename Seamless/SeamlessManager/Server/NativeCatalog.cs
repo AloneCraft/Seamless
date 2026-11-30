@@ -7,7 +7,7 @@ namespace Seamless.Management.Server;
 
 /// <summary>型の形だけを調べる。コンストラクター、getter、関数、属性のコードを呼び出さない。</summary>
 internal static class NativeCatalog{
-    internal sealed record Item(CatalogObjectDetails Details);
+    internal sealed record Item(CatalogObjectDetails Details,MethodInfo? QueryMethod=null);
     internal static IEnumerable<string> Schemas(Type type)=>SchemaPaths(type,"",new HashSet<Type>());
     private static IEnumerable<string> SchemaPaths(Type type,string prefix,HashSet<Type> ancestors){
         if(!ancestors.Add(type)){yield break;}try{
@@ -19,7 +19,11 @@ internal static class NativeCatalog{
     internal static IEnumerable<Item> Read(Type type,DefinitionVersion? version){
         CSharpCompilation? source=null;
         if(version is not null){source=CSharpCompilation.Create("CatalogSource",version.Definition.Source.Files.Select(file=>CSharpSyntaxTree.ParseText(file.Text,path:file.Path)),SourceEditor.PlatformReferences());}
-        return Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version).Concat(Queries(type,source,version));
+        var items=Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version).Concat(Queries(type,source,version));
+        if(version is null){return items;}
+        var files=version.Definition.Source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
+        return items.OrderBy(item=>item.Details.Source.Path is{} path?files.GetValueOrDefault(path,int.MaxValue):int.MaxValue)
+            .ThenBy(item=>item.Details.Source.Start);
     }
     // ビュー・関数は、生成される入口(コンテナの入れ子の IReader、スキーマは I<スキーマ>Reader)への拡張メンバー。
     // 拡張メンバーは、受け手を先頭の引数にとる静的メソッド(プロパティは get_名前)として静的クラスへコンパイルされるので、その形から読む(呼び出さない)。
@@ -56,7 +60,7 @@ internal static class NativeCatalog{
                 var location=memberSymbol?.Locations.FirstOrDefault(item=>item.IsInSource);
                 var catalogSource=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
                 var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null);
-                yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]));
+                yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method);
             }
         }
     }
@@ -85,24 +89,21 @@ internal static class NativeCatalog{
                 var actualSchema=imported?.ConstructorArguments[0].Value as string??schema;var name=imported?.ConstructorArguments[1].Value as string??member.Name;
                 var arguments=value.GetGenericArguments();var record=arguments[^1];var key=arguments.Length==2?arguments[0]:null;
                 var location=memberSymbol?.Locations.FirstOrDefault(item=>item.IsInSource);
+                if(location is null&&kind=="Table"&&record.FullName is{} recordName){
+                    location=symbol?.ContainingAssembly.GetTypeByMetadataName(recordName)?.Locations.FirstOrDefault(item=>item.IsInSource);
+                }
                 var source=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
                 var descriptor=new CatalogObject(id,name,actualSchema,kind,Display(record),key is null?null:Display(key));
                 var relations=member.GetCustomAttributesData().Where(attribute=>attribute.AttributeType.FullName==typeof(ForeignKeyAttribute).FullName).Select(attribute=>{var args=attribute.ConstructorArguments;return new ForeignKeyDesign((string)args[0].Value!,(string)args[1].Value!,((IEnumerable<CustomAttributeTypedArgument>)args[2].Value!).Select(item=>(string)item.Value!).ToArray(),((IEnumerable<CustomAttributeTypedArgument>)args[3].Value!).Select(item=>(string)item.Value!).ToArray());}).ToArray();
-                yield return new(new(descriptor,kind is "ScalarFunction" or "StoredProcedure"?[]:Fields(record),key is null?[]:Fields(key),parameters.Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind is "TableFunction" or "ScalarFunction" or "StoredProcedure"?Display(record):null,source,relations){UsesRelation=kind=="Table"?usesRelation:null});
+                yield return new(new(descriptor,kind is "ScalarFunction" or "StoredProcedure"?[]:Fields(record),key is null?[]:Fields(key),parameters.Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind is "TableFunction" or "ScalarFunction" or "StoredProcedure"?Display(record):null,source,relations){
+                    UsesRelation=kind=="Table"?usesRelation:null
+                });
             }
         }finally{ancestors.Remove(type);}
     }
     // Tables と [Key] で書いた行の生成された Key(IRecord<キーの型> の Key)は列ではない(キーの型の列は行の同じ名前の列として並ぶ)。
     // 手で書いた IRecord<TKey> の行(取引を通さない表の行など)の Key は本物の列なので残す(判定は値の JSON 化と同じ)。
     private static bool IsRecordKey(Type type,PropertyInfo property)=>property.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(type);
-    private static CatalogField[] Fields(Type type)=>DatabaseDefinitionSchema.ReadRowColumns("","",type).Select(entry=>{
-        var column=entry.Column;
-        return new CatalogField(column.ColumnName,Display(column.ClrType)){
-            ClrMemberName=column.MemberName==column.ColumnName?null:column.MemberName,
-            IsNullable=column.IsNullable,
-            IsSqlUnsupported=global::Seamless.Database.Client.NativeColumnSqlTypes.Find(
-                Nullable.GetUnderlyingType(column.ClrType)??column.ClrType) is null
-        };
-    }).ToArray();
+    private static CatalogField[] Fields(Type type)=>type.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(property=>property.GetIndexParameters().Length==0&&!IsRecordKey(type,property)).Select(property=>new CatalogField(property.Name,Display(property.PropertyType))).Concat(type.GetFields(BindingFlags.Public|BindingFlags.Instance).Select(field=>new CatalogField(field.Name,Display(field.FieldType)))).ToArray();
     private static string Display(Type type)=>type.FullName??type.ToString();
 }

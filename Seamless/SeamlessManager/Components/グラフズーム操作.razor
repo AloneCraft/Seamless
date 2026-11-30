@@ -1,0 +1,27 @@
+<div class="グラフズーム操作" data-graph-zoom>
+    <output aria-hidden="true" data-graph-zoom-value>@倍率表示</output>
+    <div class="グラフズームトラック">
+        <div class="グラフズーム目盛" aria-hidden="true">
+            @foreach(var 目盛 in new[]{最小倍率,25,50,100,200,最大倍率}.Distinct().Where(値=>値>=最小倍率&&値<=最大倍率)){
+                <i class="@(目盛==100?"標準倍率":null)" style="@FormattableString.Invariant($"--目盛位置:{(double)(目盛-最小倍率)/(最大倍率-最小倍率)*100}%")"></i>
+            }
+        </div>
+        <input type="range" data-graph-zoom-range min="@最小倍率" max="@最大倍率" value="@倍率" aria-label="@表示文言.取得("拡大・縮小")" aria-orientation="vertical" aria-valuetext="@倍率表示" @oninput="倍率変更時"/>
+    </div>
+    <div class="グラフズームボタン">
+        <button type="button" class="控えめボタン" data-graph-zoom-fit aria-label="@表示文言.取得("全体表示")" title="@表示文言.取得("全体表示")" data-ui-sound="change" @onclick="全体表示時">
+            <操作アイコン 種類="全体表示"/>
+        </button>
+        <グラフ表示操作 アイコンのみか="true" 全画面表示可能か="全画面表示可能か"/>
+    </div>
+</div>
+
+@code{
+    [Parameter]public int 最小倍率{get;set;}=10;
+    [Parameter]public int 最大倍率{get;set;}=200;
+    [Parameter]public int 倍率{get;set;}=100;
+    [Parameter]public EventCallback<ChangeEventArgs> 倍率変更時{get;set;}
+    [Parameter]public EventCallback 全体表示時{get;set;}
+    [Parameter]public bool 全画面表示可能か{get;set;}
+    private string 倍率表示=>this.倍率+"%";
+}

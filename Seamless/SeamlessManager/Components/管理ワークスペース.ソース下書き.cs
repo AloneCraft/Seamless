@@ -8,7 +8,7 @@ public partial class 管理ワークスペース{
         var 文書=this.全定義文書.Single(候補=>候補.定義.Id==成果物.Build.DefinitionId);
         if(!文書.成果物を選択(成果物)){throw new ManagementException("Conflict","取り込んだ成果物と表示中の下書きが異なります。再検査してください。");}
         this.プロジェクト表示か=false;
-        this.案内=表示文言.取得("成果物を選択しました · 「変更を確認」から検証・明示適用へ進めます。");
+        this.案内=表示文言.取得("成果物を選択しました。DB画面で検証結果を確認できます。");
     }
     private async Task ソース下書き反映前Async(string ID){
         if(this.処理中数>0||this.コマンド?.実行中か==true||this.表入力中か){

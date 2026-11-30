@@ -23,7 +23,7 @@ public sealed partial class SameNameMigration{
         using var before=Create(false);using var after=Create(true);
         before.Open(beforeOptions);after.Open(afterOptions);
         Assert.Equal(before.Assembly.FullName,after.Assembly.FullName);Assert.NotEqual(before.Assembly.ManifestModule.ModuleVersionId,after.Assembly.ManifestModule.ModuleVersionId);
-        var oldTable=before.Database.GetType().GetProperty("Rows")!.GetValue(before.Database)!;var oldRow=before.Assembly.GetType("Model.Row")!;
+        var oldTable=CompiledFixtureCall.GetValue(before.Database.GetType().GetProperty("Rows")!,before.Database)!;var oldRow=before.Assembly.GetType("Model.Row")!;
         using(var write=before.Database.BeginTransaction()){
             Assert.Null(oldTable.GetType().GetMethod("Insert",[oldRow])!.Invoke(oldTable,[Activator.CreateInstance(oldRow,[1,9])]));
             Assert.Null(oldTable.GetType().GetMethod("Insert",[oldRow])!.Invoke(oldTable,[Activator.CreateInstance(oldRow,[2,10])]));
@@ -37,16 +37,24 @@ public sealed partial class SameNameMigration{
             var failure=Record.Exception(()=>TypedMigration.Copy(before,after,cancellation.Token,migration,checkpoint:(phase,count)=>{if(cancel.Value&&count==1){cancellation.Cancel();}}));
             if(cancel.Value){Assert.IsType<OperationCanceledException>(failure);}
             else{Assert.True(failure is InvalidOperationException or InvalidDataException,failure?.ToString());}
-            using var previousRead=before.Database.BeginReadSession();
-            var previousRows=((IEnumerable)oldTable).Cast<object>().OrderBy(row=>(int)oldRow.GetProperty("Id")!.GetValue(row)!).ToArray();
-            Assert.Equal(new[]{9,10},previousRows.Select(row=>(int)oldRow.GetProperty("Value")!.GetValue(row)!));
-            if(!canonical){using var targetRead=after.Database.BeginReadSession();Assert.Empty((IEnumerable)after.Database.GetType().GetProperty("Rows")!.GetValue(after.Database)!);}
+            using(var previousRead=before.Database.BeginReadSession()){
+                var previousRows=((IEnumerable)oldTable).Cast<object>().OrderBy(row=>(int)oldRow.GetProperty("Id")!.GetValue(row)!).ToArray();
+                Assert.Equal(new[]{9,10},previousRows.Select(row=>(int)oldRow.GetProperty("Value")!.GetValue(row)!));
+            }
+            if(!canonical){using var targetRead=after.Database.BeginReadSession();DatabaseAssertions.Empty(((IEnumerable)CompiledFixtureCall.GetValue(after.Database.GetType().GetProperty("Rows")!,after.Database)!).Cast<object>());}
+            using var retry=Create(true);
+            retry.Open(canonical?afterOptions with{StorageDirectory=Path.Combine(root,"retry")}:afterOptions);
+            TypedMigration.Copy(before,retry,CancellationToken.None,null);
+            AssertCopiedRows(retry,[9,10]);
             return;
         }
         TypedMigration.Copy(before,after,CancellationToken.None,migration);
-        using var read=after.Database.BeginReadSession();
-        var rows=((IEnumerable)after.Database.GetType().GetProperty("Rows")!.GetValue(after.Database)!).Cast<object>().OrderBy(row=>(int)row.GetType().GetProperty("Id")!.GetValue(row)!).ToArray();
         var expected=new[]{9,10};if(transform){expected=[18,20];}
+        AssertCopiedRows(after,expected);
+    }
+    private static void AssertCopiedRows(DatabaseInstance instance,int[] expected){
+        using var read=instance.Database.BeginReadSession();
+        var rows=((IEnumerable)CompiledFixtureCall.GetValue(instance.Database.GetType().GetProperty("Rows")!,instance.Database)!).Cast<object>().OrderBy(row=>(int)row.GetType().GetProperty("Id")!.GetValue(row)!).ToArray();
         Assert.Equal(expected,rows.Select(row=>(int)row.GetType().GetProperty("Value")!.GetValue(row)!));
         Assert.All(rows,row=>Assert.Null(row.GetType().GetProperty("Extra")!.GetValue(row)));
     }

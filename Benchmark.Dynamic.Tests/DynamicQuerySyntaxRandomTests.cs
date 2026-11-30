@@ -20,6 +20,28 @@ public sealed class DynamicQuerySyntaxRandomTests(ITestOutputHelper output){
     [Fact,Trait("Category","ChainCorpusFull")]
     public Task 乱数で作った連鎖のクエリ式が全経路一致する_夜間の件数()=>RunAsync(ReadCount(1000));
 
+    [Theory,Trait("Category","ChainCorpus")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TsavoriteFixedSeedMethodChainsMatchAcrossLogResidency(bool evict){
+        var seed=Seed256.Parse("0x51E7");
+        const SourceTarget target=SourceTarget.SystemTsavorite;
+        var runner=new DynamicWorkerExecutionRunner();
+        var generator=new RandomQueryGenerator();
+        var settings=new WorkerStorageSettings(Kind:"Temporary",IndexBytes:4096,PageBytes:4096,SegmentBytes:65536,MemoryBytes:65536,
+            EvictTsavoriteLog:evict);
+        var failures=new List<string>();
+        for(var index=0;index<6;index++){
+            var query=generator.Generate(new RandomQueryGenerationOptions{
+                MasterSeed=seed,QueryIndex=index,SourceTarget=target,OperatorCount=3+index%3,MaximumDepth=5,
+                InputElementCount=InputElementCount,EnableBinaryOperators=false,EnableNestedOperators=true,
+            }) with{Style=QueryEmissionStyle.Method};
+            var failure=await ExecuteAsync(runner,seed,target,query,index,settings);
+            if(failure is not null){failures.Add($"index={index}: {failure}");}
+        }
+        Assert.Empty(failures);
+    }
+
     private static int ReadCount(int fallback){
         var text=Environment.GetEnvironmentVariable(CountVariable);
         return int.TryParse(text,out var count)&&count>0?count:fallback;
@@ -60,7 +82,7 @@ public sealed class DynamicQuerySyntaxRandomTests(ITestOutputHelper output){
     }
 
     // 通れば null、落ちれば理由。
-    private static async Task<string?> ExecuteAsync(DynamicWorkerExecutionRunner runner,Seed256 seed,SourceTarget target,QueryIrDocument query,int index){
+    private static async Task<string?> ExecuteAsync(DynamicWorkerExecutionRunner runner,Seed256 seed,SourceTarget target,QueryIrDocument query,int index,WorkerStorageSettings? storage=null){
         var request=new WorkerRunRequest(
             $"query-random-{index}",
             seed,
@@ -73,9 +95,15 @@ public sealed class DynamicQuerySyntaxRandomTests(ITestOutputHelper output){
             new WorkerMeasurementProfile("Corpus-v1",0,1,0,1),
             RandomQueryGenerator.GeneratorVersion,
             QueryCapabilityProfile.CurrentProfileVersion.ToString(),
-            BuiltInOperatorCatalog.OperatorSetVersion.ToString());
+            BuiltInOperatorCatalog.OperatorSetVersion.ToString(),StorageSettings:storage);
         var result=await DynamicWorkerRetry.RunAsync(()=>runner.ExecuteAsync(request,query,index,target,0,CancellationToken.None));
         Assert.False(result.Status==WorkerExecutionStatus.Canceled,$"index={index}: 取り消されて判定できなかった(物理メモリの見張りなど): {result.DiagnosticsJson}");
+        if(storage is not null&&Environment.GetEnvironmentVariable("SEAMLESS_TEST_RESULT_ROOT") is {Length:>0} root){
+            Directory.CreateDirectory(root);
+            var evidence=System.Text.Json.JsonSerializer.Serialize(new{Seed=seed.ToString(),Index=index,Target=target.ToString(),
+                Storage=storage,InputElementCount,Query=query,Expression=global::Benchmark.Dynamic.Core.QueryExpressionFormatter.Format(query),Result=result});
+            File.WriteAllText(Path.Combine(root,$"tsavorite-random-{storage.EvictTsavoriteLog}-{index}.json"),evidence);
+        }
         return result.Status==WorkerExecutionStatus.Succeeded&&result.AssemblyUnloaded
             ?null
             :$"Status={result.Status}, ALC={result.AssemblyUnloaded}{Environment.NewLine}{result.DiagnosticsJson}{Environment.NewLine}{result.ResultJson}";

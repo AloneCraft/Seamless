@@ -94,6 +94,33 @@ public sealed partial class GatewayTransactionManager{
         transaction.LegacyIdentityChanges=changes;
     }
 
+    private ValueReservation[] CopyValueReservations(SessionContext session,GatewaySchemaCatalog schema,int sourceId,int targetId){
+        if(this.versioned is null){
+            lock(this.valueGate){return this.values.Values.Where(value=>value.Key.DatabaseId==sourceId)
+                .Select(value=>value with{Key=value.Key with{DatabaseId=targetId}}).ToArray();}
+        }
+        var scope=session.SnapshotTransaction?.Scope??throw new InvalidOperationException("Copying Gateway identity values requires a source snapshot.");
+        var identities=new List<(ValueKey Key,ColumnCatalog Column,IdentityReset? Reset)>();
+        foreach(var table in schema.Tables){
+            var definition=schema.Definition.Schemas.Single(owner=>owner.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
+            foreach(var column in definition.Columns.Where(static column=>column.IsIdentity)){
+                var id=table.Columns.Single(item=>item.Name==column.Name).Id;
+                var key=new ValueKey(sourceId,"identity",table.Id,id);
+                identities.Add((key,column,this.versioned.ReadIdentityReset(scope,key)));
+            }
+        }
+        lock(this.valueGate){
+            var copied=this.values.Values.Where(value=>value.Key.DatabaseId==sourceId&&value.Key.Kind!="identity")
+                .Select(value=>value with{Key=value.Key with{DatabaseId=targetId}}).ToList();
+            foreach(var (key,column,reset) in identities){
+                var current=this.values.GetValueOrDefault(reset is null?key:key with{Epoch=reset.Epoch});
+                if(current is null&&reset is null){continue;}
+                var last=IdentityLast(current,reset,column);
+                copied.Add(new(key with{DatabaseId=targetId},last??0,column.IdentityIncrement,Reset:last is null));
+            }
+            return copied.ToArray();
+        }
+    }
     internal decimal? IdentityCurrent(SessionContext session,string database,string schemaName,string tableName,bool useSeed=true){
         var registration=this.generationRegistry!.Resolve(database);if(registration.Adapter is not InProcessDatabaseAdapter adapter){return null;}
         using var read=this.AcquireRead(session,adapter);var id=adapter.Database.Options.GatewayProfile!.DatabaseId;GatewaySchemaCatalog schema;

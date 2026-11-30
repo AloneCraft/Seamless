@@ -9,10 +9,17 @@ namespace Seamless.Database.Gateway.Tds;
 
 public sealed partial class TdsSession{
     private static readonly SqlType MetadataName=new("nvarchar",typeof(string),128);
-    private static readonly SqlParameter[] KeyArguments=[new("@table_name",MetadataName),new("@table_owner",MetadataName),new("@table_qualifier",MetadataName)];
+    private static readonly SqlParameter[] KeyArguments=[new("@table_name",MetadataName),
+        new("@table_owner",MetadataName){HasDefault=true},new("@table_qualifier",MetadataName){HasDefault=true}];
     private static readonly SqlParameter[] TableArguments=[..KeyArguments,new("@table_type",MetadataName)];
     private static readonly SqlType MetadataSmallInt=new("smallint",typeof(short));
     private static readonly SqlType MetadataVarchar=new("varchar",typeof(string),254);
+    private static readonly SqlParameter[] ForeignKeyArguments=[new("@pktable_name",MetadataName),new("@pktable_owner",MetadataName),new("@pktable_qualifier",MetadataName),
+        new("@fktable_name",MetadataName),new("@fktable_owner",MetadataName),new("@fktable_qualifier",MetadataName)];
+    private static readonly (string Name,SqlType Type)[] ForeignKeyShape=[
+        ("PKTABLE_QUALIFIER",MetadataName),("PKTABLE_OWNER",MetadataName),("PKTABLE_NAME",MetadataName),("PKCOLUMN_NAME",MetadataName),
+        ("FKTABLE_QUALIFIER",MetadataName),("FKTABLE_OWNER",MetadataName),("FKTABLE_NAME",MetadataName),("FKCOLUMN_NAME",MetadataName),
+        ("KEY_SEQ",MetadataSmallInt),("UPDATE_RULE",MetadataSmallInt),("DELETE_RULE",MetadataSmallInt),("FK_NAME",MetadataName),("PK_NAME",MetadataName),("DEFERRABILITY",MetadataSmallInt)];
     private static readonly (string Name,SqlType Type)[] ColumnProcedureShape=[
         ("TABLE_QUALIFIER",MetadataName),("TABLE_OWNER",MetadataName),("TABLE_NAME",MetadataName),("COLUMN_NAME",MetadataName),
         ("DATA_TYPE",MetadataSmallInt),("TYPE_NAME",MetadataName),("PRECISION",SqlType.Int),("LENGTH",SqlType.Int),
@@ -26,7 +33,7 @@ public sealed partial class TdsSession{
     private static readonly SqlParameter[] ColumnProcedureArguments=[..KeyArguments,new("@column_name",MetadataName),
         new("@NameScope",SqlType.Int),new("@ODBCVer",SqlType.Int)];
 
-    private IReadOnlyList<QueryResult>? ExecuteJdbcColumnMetadata(string sql,IReadOnlyList<SqlParameter> parameters,
+    private IReadOnlyList<QueryResult>? ExecuteJdbcMetadata(string sql,IReadOnlyList<SqlParameter> parameters,
         IReadOnlyDictionary<string,object?>? values,AuthorizationLease authorization,bool metadataOnly=false){
         if(sql.Length>16384||!sql.AsSpan().TrimStart().StartsWith("DECLARE",StringComparison.OrdinalIgnoreCase)){return null;}
         var parsed=new TSql170Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;
@@ -35,12 +42,22 @@ public sealed partial class TdsSession{
                 Definition:{TableConstraints.Count:0,Indexes.Count:0,SystemTimePeriod:null} definition}},
             InsertStatement{WithCtesAndXmlNamespaces:null,OptimizerHints.Count:0,InsertSpecification:{Columns.Count:0,TopRowFilter:null,
                 OutputClause:null,OutputIntoClause:null,Target:VariableTableReference{Alias:null,ForPath:false,Variable:{} destination},InsertSource:ExecuteInsertSource{Execute:{} execute}}},
-            SelectStatement{Into:null,WithCtesAndXmlNamespaces:null,ComputeClauses.Count:0,OptimizerHints.Count:0,
-                QueryExpression:QuerySpecification{FromClause.TableReferences:[VariableTableReference{Alias:null,ForPath:false} source]}} projection]}]){return null;}
-        if(!destination.Name.Equals(variable.Value,StringComparison.OrdinalIgnoreCase)||!source.Variable.Name.Equals(variable.Value,StringComparison.OrdinalIgnoreCase)
-            ||!MatchesColumnProcedureShape(sql,definition)){return null;}
+            SelectStatement{Into:null,WithCtesAndXmlNamespaces:null,ComputeClauses.Count:0,OptimizerHints.Count:0} projection]}]){return null;}
+        if(!destination.Name.Equals(variable.Value,StringComparison.OrdinalIgnoreCase)){return null;}
         var (target,arguments)=this.ReadProcedureInvocation(new ExecuteStatement{ExecuteSpecification=execute});
-        if(target.Name.ToLowerInvariant() is not("sp_columns_170" or "sp_columns_100")||target.Schema.ToLowerInvariant() is not("" or "dbo" or "sys")){return null;}
+        if(target.Schema.ToLowerInvariant() is not("" or "dbo" or "sys")){return null;}
+        if(target.Name.Equals("sp_fkeys",StringComparison.OrdinalIgnoreCase)){
+            if(!MatchesMetadataTableShape(sql,definition,ForeignKeyShape)||!MatchesJdbcForeignKeyProjection(projection,variable.Value)){return null;}
+            this.StartMetadataHistory(target.Name,authorization);
+            if(arguments.Count!=ForeignKeyArguments.Length||arguments.Any(static argument=>argument.IsOutput)){throw ArgumentsDoNotMatch();}
+            if(metadataOnly){return [ForeignKeyResult([],jdbc:true)];}
+            return [this.ReadProtectedForeignKeys(target,arguments.Select(argument=>
+                (argument.Variable?.Name??"",ReadProcedureArgument(argument.ParameterValue,parameters,values),argument.IsOutput)),authorization,jdbc:true)];
+        }
+        if(target.Name.ToLowerInvariant() is not("sp_columns_170" or "sp_columns_100")||!MatchesMetadataTableShape(sql,definition,ColumnProcedureShape)
+            ||projection.QueryExpression is not QuerySpecification{FromClause.TableReferences:[VariableTableReference{Alias:null,ForPath:false} source]}
+            ||!source.Variable.Name.Equals(variable.Value,StringComparison.OrdinalIgnoreCase)){return null;}
+        this.StartMetadataHistory(target.Name,authorization);
         if(arguments.Count!=ColumnProcedureArguments.Length||arguments.Any(static argument=>argument.IsOutput)){throw ArgumentsDoNotMatch();}
         var registry=this.sqlEngine.Databases;
         var policy=this.Protection!.Policy;
@@ -70,10 +87,28 @@ public sealed partial class TdsSession{
         }
     }
 
-    private static bool MatchesColumnProcedureShape(string sql,TableDefinition definition){
-        if(definition.ColumnDefinitions.Count!=ColumnProcedureShape.Length){return false;}
-        for(var index=0;index<ColumnProcedureShape.Length;index++){
-            var actual=definition.ColumnDefinitions[index];var expected=ColumnProcedureShape[index];
+    // Microsoft JDBC は sp_fkeys の応答をこの SELECT で JDBC の列名と参照動作コードへ変換する。
+    private static bool MatchesJdbcForeignKeyProjection(SelectStatement statement,string variable){
+        var expected=new TSql170Parser(true).GetTokenStream(new StringReader($"""
+            SELECT t.PKTABLE_QUALIFIER AS PKTABLE_CAT, t.PKTABLE_OWNER AS PKTABLE_SCHEM, t.PKTABLE_NAME, t.PKCOLUMN_NAME,
+                   t.FKTABLE_QUALIFIER AS FKTABLE_CAT, t.FKTABLE_OWNER AS FKTABLE_SCHEM, t.FKTABLE_NAME, t.FKCOLUMN_NAME, t.KEY_SEQ,
+                   CASE s.update_referential_action WHEN 1 THEN 0 WHEN 0 THEN 3 WHEN 2 THEN 2 WHEN 3 THEN 4 END AS UPDATE_RULE,
+                   CASE s.delete_referential_action WHEN 1 THEN 0 WHEN 0 THEN 3 WHEN 2 THEN 2 WHEN 3 THEN 4 END AS DELETE_RULE,
+                   t.FK_NAME, t.PK_NAME, t.DEFERRABILITY
+              FROM {variable} t LEFT JOIN sys.foreign_keys s ON t.FK_NAME = s.name COLLATE database_default AND schema_id(t.FKTABLE_OWNER) = s.schema_id
+             ORDER BY PKTABLE_CAT, PKTABLE_SCHEM, PKTABLE_NAME, KEY_SEQ
+            """),out var errors);
+        return errors.Count==0&&Significant(expected).SequenceEqual(Significant(statement.ScriptTokenStream
+            .Skip(statement.FirstTokenIndex).Take(statement.LastTokenIndex-statement.FirstTokenIndex+1)),StringComparer.OrdinalIgnoreCase);
+        static IEnumerable<string> Significant(IEnumerable<TSqlParserToken> tokens)=>tokens
+            .Where(static token=>token.TokenType is not(TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment or TSqlTokenType.EndOfFile or TSqlTokenType.Semicolon))
+            .Select(static token=>token.Text);
+    }
+
+    private static bool MatchesMetadataTableShape(string sql,TableDefinition definition,IReadOnlyList<(string Name,SqlType Type)> shape){
+        if(definition.ColumnDefinitions.Count!=shape.Count){return false;}
+        for(var index=0;index<shape.Count;index++){
+            var actual=definition.ColumnDefinitions[index];var expected=shape[index];
             if(!actual.ColumnIdentifier.Value.Equals(expected.Name,StringComparison.OrdinalIgnoreCase)||actual.DataType is not{} type
                 ||actual.ComputedColumnExpression is not null||actual.DefaultConstraint is not null||actual.IdentityOptions is not null||actual.Constraints.Count!=0){return false;}
             SqlType declared;
@@ -98,8 +133,18 @@ public sealed partial class TdsSession{
             foreach(var visible in VisibleTables(registration,authorization)){
                 this.sessionContext.CancellationToken.ThrowIfCancellationRequested();
                 if(!Matches(visible.SchemaName,schema,registration)||!Matches(visible.TableName,table,registration)){continue;}
+                var definition=(registration.Adapter as InProcessDatabaseAdapter)?.SourceCatalog?.Schemas
+                    .FirstOrDefault(candidate=>string.Equals(candidate.Name,visible.SchemaName,StringComparison.OrdinalIgnoreCase))?.Tables
+                    .FirstOrDefault(candidate=>string.Equals(candidate.Name,visible.TableName,StringComparison.OrdinalIgnoreCase));
+                var canReadDefaults=definition?.Columns.Any(static candidate=>candidate.DefaultDefinition is not null)==true
+                    &&this.Protection!.Policy.CanAccessTable(authorization,registration.Name,registration.Adapter,visible,SecurityPermission.ReadSource);
                 foreach(var field in visible.Columns){
-                    if(Matches(field.Name,column,registration)){AddRow(visible.SchemaName,visible.TableName,field);}
+                    if(!Matches(field.Name,column,registration)){continue;}
+                    string? defaultDefinition=null;
+                    if(canReadDefaults){
+                        defaultDefinition=definition!.Columns.FirstOrDefault(candidate=>string.Equals(candidate.Name,field.Name,StringComparison.OrdinalIgnoreCase))?.DefaultDefinition;
+                    }
+                    AddRow(visible.SchemaName,visible.TableName,field,defaultDefinition);
                 }
             }
             foreach(var view in VisibleViews(registration,authorization)){
@@ -112,25 +157,33 @@ public sealed partial class TdsSession{
                 }
             }
             return rows;
-            void AddRow(string schemaName,string tableName,ColumnMetadata field){
+            void AddRow(string schemaName,string tableName,ColumnMetadata field,string? defaultDefinition=null){
                 this.sessionContext.CancellationToken.ThrowIfCancellationRequested();
                 // 行配列・ボックス値とリストの拡張分を、列候補を保持する前に計上する。
-                var rowBytes=64L+ColumnProcedureShape.Length*(IntPtr.Size+32L);
+                var length=Math.Min(4000,defaultDefinition?.Length??0);
+                var rowBytes=64L+ColumnProcedureShape.Length*(IntPtr.Size+32L)+length*sizeof(char);
+                if(field.IsIdentity){rowBytes+=24L+(field.SqlTypeName.Length+" identity".Length)*sizeof(char);}
                 memory.Resize(checked(memory.Bytes+rowBytes));
-                rows.Add(ColumnProcedureRow(registration.Name,schemaName,tableName,field));
+                if(defaultDefinition is{Length:>4000}){
+                    if(char.IsHighSurrogate(defaultDefinition[length-1])){length--;}
+                    defaultDefinition=defaultDefinition[..length];
+                }
+                rows.Add(ColumnProcedureRow(registration.Name,schemaName,tableName,field,defaultDefinition));
             }
         });
         string? ReadPattern(string name)=>supplied[name] switch{null=>null,string pattern when pattern.Length<=1024=>pattern,_=>throw ArgumentsDoNotMatch()};
     }
 
-    private static object?[] ColumnProcedureRow(string database,string schema,string table,ColumnMetadata field){
+    private static object?[] ColumnProcedureRow(string database,string schema,string table,ColumnMetadata field,string? defaultDefinition){
         var name=field.SqlTypeName.ToLowerInvariant();
         var scale=field.Scale;
         if(name is "time" or "datetime2" or "datetimeoffset"){scale??=7;}
         var (type,size,radix,octets,wire)=ColumnType(field,name,scale);
         short nullable=field.IsNullable?(short)1:(short)0;
+        var typeName=field.SqlTypeName;
+        if(field.IsIdentity){typeName+=" identity";}
         // 発見権限は式や既定値のソースを取得する権限と分ける。
-        return [database,schema,table,field.Name,type,field.SqlTypeName,size,octets,(short?)scale,radix,nullable,null,null,
+        return [database,schema,table,field.Name,type,typeName,size,octets,(short?)scale,radix,nullable,null,defaultDefinition,
             type,null,octets,checked(field.Ordinal+1),field.IsNullable?"YES":"NO",(short)0,(short)0,
             field.IsComputed?(short)1:(short)0,field.IsIdentity?(short)1:(short)0,null,null,null,null,null,null,wire];
     }

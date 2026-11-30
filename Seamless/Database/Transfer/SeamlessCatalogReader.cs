@@ -13,12 +13,14 @@ public sealed record ExportTable(string ObjectName,string Schema,string Name,IRe
 /// <summary>書き出す列1つ。行の型のプロパティと、書き出し先の列名。</summary>
 public sealed record ExportColumn(string PropertyName,string Name);
 
-/// <summary>取り込んだときの元のビュー・関数・手続きの定義(同じ製品へ書き出すとき、そのまま作り直す)。</summary>
-public sealed record ExportSourceDefinition(string Schema,string Name,string Definition);
+/// <summary>スキーマ付きオブジェクト名と定義。取り込み履歴から識別子のみを読む場合は本文が空。</summary>
+public sealed record ExportSourceDefinition(string Schema,string Name,string Definition){
+    internal string? OwnershipStatement{get;init;}
+}
 
 /// <summary>Seamless の DB の定義を、製品に依存しない目録に読み直した結果。</summary>
 public sealed record SeamlessCatalog(DatabaseCatalog Catalog,IReadOnlyList<ExportTable> Tables,IReadOnlyList<ExportSourceDefinition> Views,IReadOnlyList<CompatibilityIssue> Issues){
-    /// <summary>取り込んだ関数・手続きの元の定義。</summary>
+    /// <summary>取り込んだ関数・手続きの識別子。</summary>
     public IReadOnlyList<ExportSourceDefinition> Routines{get;init;}=[];
     internal IReadOnlySet<(string Schema,string Table)> FullRowTables{get;init;}=new HashSet<(string,string)>();
 }
@@ -36,6 +38,7 @@ public static class SeamlessCatalogReader{
     private const string RoutineAttribute="Seamless.Database.ImportedDatabaseRoutineAttribute";
     private const string XmlSchemaCollectionAttribute="Seamless.Database.ImportedDatabaseXmlSchemaCollectionAttribute";
     private const string ForeignKeyAttributeName="Seamless.Database.ForeignKeyAttribute";
+    private const string IndexAttributeName="Seamless.Database.IndexAttribute";
 
     /// <summary>コンテナの型から目録を読む。</summary>
     public static SeamlessCatalog Read(Type containerType){
@@ -93,14 +96,21 @@ public static class SeamlessCatalogReader{
             var featureList=ParseFeatures(features);
             columns=ApplyColumnFeatures(columns,featureList);
             // 主キー：取り込んだ表は元の主キー(残してある制約)に従う。生成器は主キーの無い表を「全部の列がキー」にするので、
-            // それを主キーにしない。主キーを制約に残す前の生成物では、[Key] の付いた列(全部の列ではないとき)を主キーとみなす。
+            // それを主キーにしない。重複のある表の取り込み用に付けた内部行番号も主キーにしない。
+            // 主キーを制約に残す前の生成物では、[Key] の付いた列(全部の列ではないとき)を主キーとみなす。
             // C# で書いた表は [Key] の列を主キーにする。
             var keyColumns=shape is{IsKeyed:true}?shape.KeyColumns.ToArray():[];
             var declaredKey=keyColumns.Length>0&&(origin is null||keyColumns.Length<shape!.Columns.Count())
+                &&keyColumns.All(column=>exportColumns.Any(item=>item.PropertyName==column))
                 ?new PrimaryKeyCatalog("PK_"+name,keyColumns.Select(column=>new KeyColumnCatalog(exportColumns.Single(item=>item.PropertyName==column).Name,false)).ToArray())
                 :null;
             var primaryKey=PrimaryKey(featureList)??declaredKey;
-            var table=new TableCatalog(name,columns,primaryKey,UniqueKeys(featureList),ForeignKeys(featureList),Checks(featureList),Triggers(featureList));
+            var table=new TableCatalog(name,columns,primaryKey,UniqueKeys(featureList),ForeignKeys(featureList),Checks(featureList),Triggers(featureList,containerType,schema,name)){
+                SecondaryIndexes=ReadSecondaryIndexes(declaration.Property,columns,exportColumns),
+                TemporalPeriod=Kind(featureList,"TemporalPeriod").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlTemporalPeriod>()).SingleOrDefault(),
+                AdditionalIndexes=Kind(featureList,"AdditionalIndexes").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlAdditionalIndex[]>()).SingleOrDefault(),
+                MemoryOptimized=Kind(featureList,"MemoryOptimized").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlMemoryOptimizedTable>()).SingleOrDefault(),
+            };
             tables.Add((schema,table));
             exports.Add(new(declaration.Path,schema,name,exportColumns){Blocked=blocked});
             byPath[declaration.Path]=(schema,name,exportColumns);
@@ -122,16 +132,85 @@ public static class SeamlessCatalogReader{
         }
         var schemas=tables.GroupBy(static item=>item.Schema,StringComparer.Ordinal).Select(group=>new SchemaCatalog(group.Key,group.Select(item=>{
             if(!native.TryGetValue((group.Key,item.Table.Name),out var foreignKeys)){return item.Table;}
-            return new TableCatalog(item.Table.Name,item.Table.Columns,item.Table.PrimaryKey,item.Table.UniqueKeys,item.Table.ForeignKeys.Concat(foreignKeys).ToArray(),item.Table.CheckConstraints,item.Table.Triggers);
+            return new TableCatalog(item.Table.Name,item.Table.Columns,item.Table.PrimaryKey,item.Table.UniqueKeys,item.Table.ForeignKeys.Concat(foreignKeys).ToArray(),item.Table.CheckConstraints,item.Table.Triggers){
+                CreateDate=item.Table.CreateDate,SecondaryIndexes=item.Table.SecondaryIndexes,TemporalPeriod=item.Table.TemporalPeriod,
+                AdditionalIndexes=item.Table.AdditionalIndexes,MemoryOptimized=item.Table.MemoryOptimized
+            };
         }).ToArray())).ToArray();
         ExportSourceDefinition[] Definitions(string attribute)=>containerType.Assembly.GetCustomAttributesData().Where(data=>data.AttributeType.FullName==attribute)
-            .Select(static data=>new ExportSourceDefinition((string)data.ConstructorArguments[0].Value!,(string)data.ConstructorArguments[1].Value!,(string)data.ConstructorArguments[2].Value!)).ToArray();
+            .Select(data=>new ExportSourceDefinition((string)data.ConstructorArguments[0].Value!,(string)data.ConstructorArguments[1].Value!,
+                attribute==XmlSchemaCollectionAttribute?(string)data.ConstructorArguments[2].Value!:"")).ToArray();
         var views=Definitions(ViewAttribute);
-        // DB の既定の照合順序は生成物に残していない。列ごとの照合順序は元の型と一緒に戻す。
+        var routines=Definitions(RoutineAttribute);
         var collections=Definitions(XmlSchemaCollectionAttribute).Select(static item=>new XmlSchemaCollectionCatalog(item.Schema,item.Name,item.Definition)).ToArray();
+        var objectSchemas=views.Concat(routines).Select(static item=>item.Schema).Concat(collections.Select(static item=>item.Schema))
+            .Except(schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        schemas=[..schemas,..objectSchemas.Select(static name=>new SchemaCatalog(name,[]))];
+        var collation=containerType.GetField("ImportedDefaultCollation",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var defaultCollation=collation is{IsLiteral:true}?collation.GetRawConstantValue() as string:null;
+        var aliasMetadata=containerType.GetField("ImportedSqlAliasMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var aliases=aliasMetadata is{IsLiteral:true}&&aliasMetadata.GetRawConstantValue() is string aliasJson?JsonSerializer.Deserialize<SqlAliasCatalog>(aliasJson):null;
+        var sequenceMetadata=containerType.GetField("ImportedSqlSequenceMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var sequences=sequenceMetadata is{IsLiteral:true}&&sequenceMetadata.GetRawConstantValue() is string sequenceJson?JsonSerializer.Deserialize<SqlSequenceDefinition[]>(sequenceJson):null;
+        var policyMetadata=containerType.GetField("ImportedSqlSecurityPolicyMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var policies=policyMetadata is{IsLiteral:true}&&policyMetadata.GetRawConstantValue() is string policyJson?JsonSerializer.Deserialize<SqlSecurityPolicy[]>(policyJson):null;
+        var securityMetadata=containerType.GetField("ImportedSqlDatabaseSecurityMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var security=securityMetadata is{IsLiteral:true}&&securityMetadata.GetRawConstantValue() is string securityJson?JsonSerializer.Deserialize<SqlDatabaseSecurity>(securityJson):null;
+        var memoryMetadata=containerType.GetField("ImportedSqlMemoryOptions",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var memoryOptions=memoryMetadata is{IsLiteral:true}&&memoryMetadata.GetRawConstantValue() is string memoryJson?JsonSerializer.Deserialize<SqlMemoryOptimizedDatabase>(memoryJson):null;
+        var triggerMetadata=containerType.GetField("ImportedSqlDatabaseTriggerMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var databaseTriggers=triggerMetadata is{IsLiteral:true}&&triggerMetadata.GetRawConstantValue() is string triggerJson?JsonSerializer.Deserialize<SqlDatabaseTrigger[]>(triggerJson):null;
+        var encryptionMetadata=containerType.GetField("ImportedSqlColumnEncryptionMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var encryption=encryptionMetadata is{IsLiteral:true}&&encryptionMetadata.GetRawConstantValue() is string encryptionJson?JsonSerializer.Deserialize<SqlColumnEncryptionCatalog>(encryptionJson):null;
+        var fullTextMetadata=containerType.GetField("ImportedSqlFullTextMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var fullText=fullTextMetadata is{IsLiteral:true}&&fullTextMetadata.GetRawConstantValue() is string fullTextJson?JsonSerializer.Deserialize<SqlFullTextCatalog>(fullTextJson):null;
+        var catalog=new DatabaseCatalog(containerType.Name,schemas,defaultCollation){
+            XmlSchemaCollections=collections,ImportedSqlAliases=aliases,ImportedSqlSequences=sequences,
+            ImportedSqlSecurityPolicies=policies,ImportedSqlDatabaseSecurity=security,ImportedSqlMemoryOptions=memoryOptions,ImportedSqlDatabaseTriggers=databaseTriggers,
+            ImportedSqlColumnEncryption=encryption,ImportedSqlFullText=fullText
+        };
         var fullRowTables=pending.Where(static item=>item.Declaration.Property.PropertyType.GetGenericTypeDefinition()==typeof(Table<>))
             .Select(static item=>(item.Schema,item.Name)).ToHashSet();
-        return new(new DatabaseCatalog(containerType.Name,schemas){XmlSchemaCollections=collections},exports,views,issues){Routines=Definitions(RoutineAttribute),FullRowTables=fullRowTables};
+        foreach(var schema in catalog.Schemas){
+            foreach(var table in schema.Tables){
+                foreach(var trigger in table.Triggers.Where(trigger=>trigger.UsesAuthoredTriggerBody&&!trigger.IsDisabled)){
+                    if(SqlServer.SqlServerImportedDeleteTriggers.Bind(trigger) is null
+                        &&!SqlServer.SqlServerImportedAfterTriggers.CanBind(catalog,trigger,fullRowTables)){
+                        throw new InvalidDataException($"{schema.Name}.{table.Name}.{trigger.Name} — 公開 C# のトリガー本体を SeamlessDB の実行経路に接続できません。");
+                    }
+                }
+            }
+        }
+        foreach(var (schema,table) in tables){
+            foreach(var trigger in table.Triggers.Where(trigger=>trigger.UsesAuthoredTriggerBody&&!trigger.IsDisabled)){
+                var connected=trigger.IsInsteadOf
+                    ?SqlServer.SqlServerImportedDeleteTriggers.Bind(trigger) is not null
+                    :SqlServer.SqlServerImportedAfterTriggers.CanBind(catalog,trigger,fullRowTables);
+                if(!connected){
+                    throw new InvalidDataException($"{schema}.{table.Name}.{trigger.Name} — 公開 C# のトリガーを現在の書き込み操作に接続できません。");
+                }
+            }
+        }
+        return new(catalog,exports,views,issues){Routines=routines,FullRowTables=fullRowTables};
+    }
+
+    private static SecondaryIndexCatalog[] ReadSecondaryIndexes(PropertyInfo table,IReadOnlyList<ColumnCatalog> columns,IReadOnlyList<ExportColumn> mapped){
+        var result=new List<SecondaryIndexCatalog>();
+        var names=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var attribute in table.GetCustomAttributesData().Where(static data=>data.AttributeType.FullName==IndexAttributeName)){
+            var name=(string)attribute.ConstructorArguments[0].Value!;
+            var member=(string)attribute.ConstructorArguments[1].Value!;
+            var sqlName=mapped.SingleOrDefault(column=>column.PropertyName==member)?.Name;
+            var column=columns.SingleOrDefault(column=>column.Name==sqlName);
+            if(string.IsNullOrWhiteSpace(name)||!names.Add(name)||column is null){
+                throw new InvalidDataException($"表 {table.Name} の副索引 {name} の名前または列 {member} が無効です。");
+            }
+            if(Named<bool>(attribute,"UseColumnCollation")!=(column.Type.Kind==DatabaseTypeKind.String)){
+                throw new InvalidDataException($"表 {table.Name} の副索引 {name} は、文字列列の場合に UseColumnCollation = true を指定してください。");
+            }
+            result.Add(new(name,column.Name));
+        }
+        return result.ToArray();
     }
 
     // C# で書いた表は、コンテナからたどる名前の最後が表、その前がスキーマ。スキーマの無い表は dbo。
@@ -225,13 +304,28 @@ public static class SeamlessCatalogReader{
                 if(String(feature,"Name")!=column.Name){continue;}
                 switch(feature.GetProperty("Kind").GetString()){
                     case "Identity":
-                        result=result with{IsIdentity=true,IdentitySeed=feature.GetProperty("IdentitySeed").GetDecimal(),IdentityIncrement=feature.GetProperty("IdentityIncrement").GetDecimal()};
+                        result=result with{
+                            IsIdentity=true,IdentitySeed=feature.GetProperty("IdentitySeed").GetDecimal(),
+                            IdentityIncrement=feature.GetProperty("IdentityIncrement").GetDecimal(),
+                            InitialIdentityValue=feature.TryGetProperty("InitialIdentityValue",out var initial)&&initial.ValueKind!=JsonValueKind.Null?initial.GetDecimal():null,
+                            IsIdentityNotForReplication=Boolean(feature,"IsIdentityNotForReplication"),
+                        };
                         break;
                     case "Default":
                         result=result with{DefaultDefinition=String(feature,"DefaultDefinition"),DefaultConstraintName=String(feature,"DefaultConstraintName")};
                         break;
+                    case "DefaultExpression":
+                        var expression=ReadConstraintExpression(feature);
+                        result=result with{DefaultDefinition=expression.ToSql(),DefaultExpression=expression,
+                            DefaultConstraintName=String(feature,"DefaultConstraintName"),IsDefaultSystemNamed=Boolean(feature,"IsDefaultSystemNamed"),
+                            UsesPublishedDefaultRule=Boolean(feature,"UsesPublishedDefaultRule")};
+                        break;
                     case "Computed":
                         result=result with{ComputedDefinition=String(feature,"ComputedDefinition"),IsComputedPersisted=Boolean(feature,"IsComputedPersisted")};
+                        break;
+                    case "ComputedExpression":
+                        var computed=ReadConstraintExpression(feature);
+                        result=result with{ComputedDefinition=computed.ToSql(),ComputedExpression=computed,IsComputedPersisted=Boolean(feature,"IsComputedPersisted")};
                         break;
                 }
             }
@@ -243,7 +337,11 @@ public static class SeamlessCatalogReader{
         foreach(var feature in Kind(features,"PrimaryKey")){
             var definition=feature.GetProperty("Definition");
             byte? indexType=definition.TryGetProperty("IndexType",out var index)&&index.ValueKind==JsonValueKind.Number?index.GetByte():null;
-            return new(String(definition,"Name")!,KeyColumns(definition),indexType){IsSystemNamed=Boolean(definition,"IsSystemNamed")};
+            var compression=definition.TryGetProperty("Compression",out var value)&&value.ValueKind==JsonValueKind.Number
+                ?(SqlRowstoreCompression?)value.GetByte():null;
+            return new(String(definition,"Name")!,KeyColumns(definition),indexType){
+                IsSystemNamed=Boolean(definition,"IsSystemNamed"),Compression=compression
+            };
         }
         return null;
     }
@@ -258,15 +356,39 @@ public static class SeamlessCatalogReader{
         Kind(features,"ForeignKey").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>new ForeignKeyCatalog(
             String(definition,"Name")!,String(definition,"ReferencedSchema")!,String(definition,"ReferencedTable")!,
             definition.GetProperty("Columns").EnumerateArray().Select(static pair=>(String(pair,"Column")!,String(pair,"ReferencedColumn")!)).ToArray(),
-            String(definition,"DeleteAction")!,String(definition,"UpdateAction")!){IsSystemNamed=Boolean(definition,"IsSystemNamed")}).ToArray();
+            String(definition,"DeleteAction")!,String(definition,"UpdateAction")!){
+            IsSystemNamed=Boolean(definition,"IsSystemNamed"),IsDisabled=Boolean(definition,"IsDisabled"),IsNotTrusted=Boolean(definition,"IsNotTrusted")
+        }).ToArray();
 
     private static IReadOnlyList<CheckConstraintCatalog> Checks(IReadOnlyList<JsonElement> features)=>
-        Kind(features,"Check").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>new CheckConstraintCatalog(String(definition,"Name")!,String(definition,"Definition")!,Boolean(definition,"IsDisabled")){IsSystemNamed=Boolean(definition,"IsSystemNamed"),ParentColumn=String(definition,"ParentColumn")}).ToArray();
+        Kind(features,"Check").Select(static feature=>ReadCheck(feature.GetProperty("Definition"),null))
+            .Concat(Kind(features,"CheckExpression").Select(static feature=>ReadCheck(feature,ReadConstraintExpression(feature)))).ToArray();
 
-    private static IReadOnlyList<TriggerCatalog> Triggers(IReadOnlyList<JsonElement> features)=>
-        Kind(features,"Trigger").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>
-            new TriggerCatalog(String(definition,"Name")!,String(definition,"Definition")??string.Empty,Boolean(definition,"IsInsteadOf"),Boolean(definition,"IsDisabled")){
-                Program=definition.TryGetProperty("Program",out var program)?program.Deserialize<SqlServer.SqlServerTriggerProgram>():null,
-                UsesPublishedTriggerRule=Boolean(definition,"UsesPublishedTriggerRule")
-            }).ToArray();
+    private static CheckConstraintCatalog ReadCheck(JsonElement definition,SqlServer.SqlServerConstraintExpression? expression)=>
+        new(String(definition,"Name")!,expression?.ToSql()??String(definition,"Definition")!,Boolean(definition,"IsDisabled")){
+            IsSystemNamed=Boolean(definition,"IsSystemNamed"),ParentColumn=String(definition,"ParentColumn"),
+            IsNotTrusted=Boolean(definition,"IsNotTrusted"),Expression=expression,UsesPublishedCheckRule=Boolean(definition,"UsesPublishedCheckRule")
+        };
+
+    private static SqlServer.SqlServerConstraintExpression ReadConstraintExpression(JsonElement feature)=>
+        feature.GetProperty("Expression").Deserialize<SqlServer.SqlServerConstraintExpression>()??throw new InvalidDataException("制約定義の式がありません。");
+
+    private static IReadOnlyList<TriggerCatalog> Triggers(IReadOnlyList<JsonElement> features,Type database,string schema,string table)=>
+        Kind(features,"Trigger").Select(static feature=>feature.GetProperty("Definition")).Select(definition=>{
+            var name=String(definition,"Name")!;
+            var insteadOf=Boolean(definition,"IsInsteadOf");
+            SqlServer.SqlServerTriggerProgram? program=null;
+            Action<SqlServer.SqlServerTriggerContext>? compiledBody=null;
+            var authored=definition.TryGetProperty("AuthoredBody",out var body);
+            if(authored){
+                program=(body.Deserialize<SqlServer.AuthoredSqlTrigger>()??throw new InvalidDataException($"{schema}.{table}.{name} の C# 登録が空です。"))
+                    .Read(database,name,schema,table,insteadOf,out compiledBody);
+            }else if(definition.TryGetProperty("Program",out var original)){
+                program=original.Deserialize<SqlServer.SqlServerTriggerProgram>();
+            }
+            return new TriggerCatalog(name,string.Empty,insteadOf,Boolean(definition,"IsDisabled")){
+                Program=program,UsesPublishedTriggerRule=Boolean(definition,"UsesPublishedTriggerRule"),UsesAuthoredTriggerBody=authored,
+                CompiledBody=compiledBody
+            };
+        }).ToArray();
 }

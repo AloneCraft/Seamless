@@ -11,6 +11,8 @@ public sealed partial class GatewayTransactionManager{
     private readonly Dictionary<int,PublishedGeneration> published=[];
     private long nextGenerationEpoch;
     internal bool TypedDdlEnabled=>this.generationStore is not null;
+    internal GatewaySchemaCatalog RemoveAuthoredTables(GatewaySchemaCatalog previous,GatewaySchemaCatalog next,CancellationToken cancellation)=>
+        this.generationStore!.RemoveAuthoredTables(previous,next,cancellation);
     internal void ApplyAuthorSource(string database,long expectedEpoch,string source,CancellationToken cancellation){
         using var session=new SessionContext(Interlocked.Decrement(ref this.nextNativeSessionId),database){CancellationToken=cancellation};
         this.Begin(session);
@@ -40,15 +42,30 @@ public sealed partial class GatewayTransactionManager{
         }
     }
     internal IReadOnlyDictionary<string,object?> CompleteInsert(SessionContext session,InProcessDatabaseAdapter adapter,TableMetadata table,IReadOnlyDictionary<string,object?> supplied){
-        if(this.generationStore is null){return supplied;}var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var database=this.databases[id].Name;var schema=this.TransactionSchema(session,database);var definition=schema.Definition.Schemas.Single(owner=>owner.Name==table.SchemaName).Tables.Single(item=>item.Name==table.TableName);var values=new Dictionary<string,object?>(supplied,StringComparer.OrdinalIgnoreCase);
+        if(this.generationStore is null){return InProcessDatabaseAdapter.CompletePublishedInsertDefaults(table,supplied);}var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var database=this.databases[id].Name;var schema=this.TransactionSchema(session,database);var definition=schema.Definition.Schemas.Single(owner=>owner.Name==table.SchemaName).Tables.Single(item=>item.Name==table.TableName);var values=new Dictionary<string,object?>(supplied,StringComparer.OrdinalIgnoreCase);
         using var binding=DatabaseRegistry.EnterSqlSession(session);var queries=new SqlQueryEngine(this.generationRegistry!);
         if(table.Columns.Any(column=>column.IsComputed&&values.ContainsKey(column.Name))){throw new SqlQueryException("A computed column cannot be inserted explicitly.",271);}
         foreach(var column in definition.Columns.Where(static column=>column.Type.SqlTypeName is "rowversion" or "timestamp")){if(values.ContainsKey(column.Name)){throw new SqlQueryException("An explicit timestamp value cannot be inserted.",273);}values[column.Name]=new byte[8];}
         var identity=schema.Tables.Single(item=>item.Id==table.StableObjectId);foreach(var column in definition.Columns.Where(static column=>column.IsIdentity)){var enabled=session.IdentityInsertTarget==(id,identity.Id);if(values.TryGetValue(column.Name,out var suppliedIdentity)){if(!enabled){throw new SqlQueryException("An explicit identity value requires IDENTITY_INSERT ON.",544);}values[column.Name]=this.NextIdentity(session,database,identity,identity.Columns.Single(item=>item.Name==column.Name),column,suppliedIdentity,true);}else{if(enabled){throw new SqlQueryException("An explicit identity value is required while IDENTITY_INSERT is ON.",545);}values[column.Name]=this.NextIdentity(session,database,identity,identity.Columns.Single(item=>item.Name==column.Name),column);}}
+        foreach(var column in table.Columns){
+            if(!column.IsComputed&&column.PublishedDefault is{} get&&!values.ContainsKey(column.Name)){values.Add(column.Name,get());}
+        }
         foreach(var column in definition.Columns){if(!values.ContainsKey(column.Name)&&column.DefaultDefinition is{} expression){values[column.Name]=queries.Prepare("SELECT "+expression,database).Execute(options:new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp}).Rows.Single()[0];}}
         return values;
     }
-    internal void ValidateConstraints(SessionContext session,string database){if(this.generationStore is null){return;}using var binding=DatabaseRegistry.EnterSqlSession(session);var registration=this.generationRegistry!.Resolve(database);var adapter=(InProcessDatabaseAdapter)registration.Adapter;var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var participant=session.SnapshotTransaction?.Participants.GetValueOrDefault(id);if(participant?.Transaction is not null||participant?.Written==true){adapter.NormalizePersistedComputed(session);}Func<string,string,bool>? native=null;if(this.versioned is not null){native=(owner,table)=>adapter.HasNativeIntegerPrimaryKey(owner+"."+table);}Sql.GatewayConstraintValidator.Validate(this.TransactionSchema(session,database),database,this.generationRegistry!,new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken},native);}
+    internal (bool Handled,object? Value) CompleteTriggerIdentity(SessionContext session,InProcessDatabaseAdapter adapter,SqlObjectName target,string column){
+        var id=adapter.Database.Options.GatewayProfile!.DatabaseId;
+        var database=this.databases[id].Name;
+        var schema=this.TransactionSchema(session,database);
+        var definition=schema.Definition.Schemas.Single(item=>item.Name==target.Schema).Tables.Single(item=>item.Name==target.Name);
+        var field=definition.Columns.Single(item=>item.Name==column);
+        if(!field.IsIdentity){return (false,null);}
+        var table=schema.Tables.Single(item=>item.Schema==target.Schema&&item.Name==target.Name);
+        var identity=table.Columns.Single(item=>item.Name==column);
+        using var binding=DatabaseRegistry.EnterSqlSession(session);
+        return (true,this.NextIdentity(session,database,table,identity,field));
+    }
+    internal void ValidateConstraints(SessionContext session,string database){if(this.generationStore is null){return;}using var binding=DatabaseRegistry.EnterSqlSession(session);var registration=this.generationRegistry!.Resolve(database);var adapter=(InProcessDatabaseAdapter)registration.Adapter;var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var participant=session.SnapshotTransaction?.Participants.GetValueOrDefault(id);if(participant?.Transaction is not null||participant?.Written==true){adapter.NormalizePersistedComputed(session);}Func<string,string,bool>? native=null;if(this.versioned is not null){native=(owner,table)=>adapter.HasNativeIntegerPrimaryKey(owner+"."+table);}Sql.GatewayConstraintValidator.Validate(this.TransactionSchema(session,database),database,this.generationRegistry!,new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken},native,adapter.HasPublishedCheck);}
     internal IReadOnlyDictionary<string,object?> CompleteUpdate(SessionContext session,InProcessDatabaseAdapter adapter,TableMetadata table,IReadOnlyDictionary<string,object?> supplied){
         if(!supplied.Values.Any(static value=>value is Sql.SqlDefaultValue)){return supplied;}if(this.generationStore is null){throw new SqlQueryException("UPDATE DEFAULT requires a persisted default definition.",40515);}var id=adapter.Database.Options.GatewayProfile!.DatabaseId;var database=this.databases[id].Name;var definition=this.TransactionSchema(session,database).Definition.Schemas.Single(owner=>owner.Name==table.SchemaName).Tables.Single(item=>item.Name==table.TableName);var values=new Dictionary<string,object?>(supplied,StringComparer.OrdinalIgnoreCase);using var binding=DatabaseRegistry.EnterSqlSession(session);var queries=new SqlQueryEngine(this.generationRegistry!);
         foreach(var pair in supplied){if(pair.Value is not Sql.SqlDefaultValue){continue;}var column=definition.Columns.Single(column=>column.Name.Equals(pair.Key,StringComparison.OrdinalIgnoreCase));values[pair.Key]=column.DefaultDefinition is{} expression?queries.Prepare("SELECT "+expression,database).Execute(options:new(){ParentBudget=this.budget,CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp}).Rows.Single()[0]:null;}return values;
@@ -62,6 +79,16 @@ public sealed partial class GatewayTransactionManager{
         var discarded=transaction.RetiredParticipants.Where(participant=>participant.Adapter.Database.Options.GatewayProfile!.DatabaseId==databaseId&&participant.Version>after).ToList();
         if(transaction.Participants.TryGetValue(databaseId,out var current)&&current.Version>after){discarded.Add(current);}
         foreach(var participant in discarded.OrderByDescending(static item=>item.Version)){CloseParticipant(participant,false);transaction.RetiredParticipants.Remove(participant);}
+    }
+    private void PruneRetiredCandidates(LogicalTransaction transaction){
+        var retained=transaction.Savepoints.SelectMany(static point=>point.Versions.Values).ToHashSet();
+        for(var index=transaction.RetiredParticipants.Count-1;index>=0;index--){
+            var previous=transaction.RetiredParticipants[index];
+            // Keep the original participant and its database/schema locks through transaction completion.
+            if(previous.Candidate is null||retained.Contains(previous)){continue;}
+            CloseParticipant(previous,false);
+            transaction.RetiredParticipants.RemoveAt(index);
+        }
     }
     internal DatabaseRegistration ResolveGeneration(DatabaseRegistration registration){
         var transaction=DatabaseRegistry.CurrentSqlSession?.SnapshotTransaction;if(transaction?.Manager!=this||registration.Adapter is not InProcessDatabaseAdapter adapter){return registration;}
@@ -104,13 +131,40 @@ public sealed partial class GatewayTransactionManager{
         return(plans,created);
     }
     private DatabaseRegistration GenerationRegistration(string name,InProcessDatabaseAdapter adapter,GeneratedAssemblyArtifact artifact,GatewaySchemaCatalog schema){
-        var definition=schema.Definition;var views=definition.Schemas.SelectMany(item=>item.Views.Select(view=>new DatabaseViewDefinition(item.Name,view.Name,Sql.SqlExecutionEngine.ResolveImportedSqlNames(view.Definition??throw new InvalidDataException("A persisted view definition is missing."),name,definition.SqlOrigin),view.Columns.Select(column=>new SqlColumn(column.Name,ComparisonHost.ToSqlType(column.Type),column.Type.IsNullable,new(name,item.Name,view.Name),column.Ordinal)).ToArray(),view.Columns){OwnerName=view.OwnerName})).ToArray();
-        var routines=definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?artifact.Generated.Routines.SingleOrDefault(binding=>binding.SourceSchemaName==item.Name&&binding.SourceName==routine.Name):null))).Concat(adapter.AuthorProcedures).ToArray();views=adapter.IncludeNativeViews(name,views,schema.ViewSelects,schema.ViewDependencies).ToArray();
+        var definition=schema.Definition;var views=definition.Schemas.SelectMany(item=>item.Views.Select(view=>{
+            var original=view.Definition??throw new InvalidDataException("A persisted view definition is missing.");
+            var executable=Sql.SqlExecutionEngine.ResolveImportedSqlNames(original,name,definition.SqlOrigin);
+            return new DatabaseViewDefinition(item.Name,view.Name,executable,
+                view.Columns.Select(column=>new SqlColumn(column.Name,ComparisonHost.ToSqlType(column.Type),column.Type.IsNullable,new(name,item.Name,view.Name),column.Ordinal)).ToArray(),
+                view.Columns){OwnerName=view.OwnerName};
+        })).ToArray();
+        var methods=artifact.Generated.Routines.ToDictionary(static binding=>(binding.SourceSchemaName,binding.SourceName));
+        var routines=definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>{
+            var binding=methods.GetValueOrDefault((item.Name,routine.Name));
+            var entry=new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?binding:null);
+            if(SqlServer.SqlServerKeyedUpdateProcedure.ReadGateway(routine) is{} keyedUpdate){
+                entry=entry with{KeyedUpdate=keyedUpdate};
+            }else if(routine.Kind==RoutineKind.StoredProcedure&&binding is{IsStub:false}){
+                entry=entry with{Author=AuthorProcedure.BindImported(adapter.Database.GetType(),binding,routine)};
+            }
+            if(routine.Kind==RoutineKind.ScalarFunction&&binding is{IsStub:false}){
+                if(binding.RequiresReader){entry=entry with{ScalarReader=ComparisonHost.BindImportedReaderScalar(adapter.Database.GetType(),binding,routine)};}
+                else{entry=entry with{Native=ComparisonHost.BindImportedScalar(adapter.Database.GetType(),binding,routine)};}
+            }
+            if(routine.Kind==RoutineKind.TableFunction&&binding is{IsStub:false}){
+                entry=entry with{TableReader=ComparisonHost.BindImportedTable(adapter.Database.GetType(),binding,routine)};
+            }
+            return entry;
+        })).Concat(adapter.AuthorProcedures).ToArray();
+        var viewIds=(schema.ViewIdentities??[]).ToDictionary(view=>(view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()));
+        var registeredViews=adapter.IncludeNativeViews(name,views,schema.ViewSelects,schema.ViewDependencies)
+            .Select(view=>view with{StableObjectId=viewIds.GetValueOrDefault((view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()))?.Id}).ToArray();
         if(definition.SqlOrigin is not null){
-            views=Sql.SystemCatalogEmulator.ValidateImportedViewDefinitions(name,definition.DefaultCollation,
-                this.generationRegistry!.SchemaResolution,adapter.GenerationTableMetadata,views);
+            registeredViews=Sql.SystemCatalogEmulator.ValidateImportedViewDefinitions(name,definition.DefaultCollation,
+                this.generationRegistry!.SchemaResolution,adapter.GenerationTableMetadata,registeredViews);
         }
-        adapter.SetViews(views);adapter.SetRoutines(routines);adapter.ConfigureComputed(definition,this.generationRegistry!);adapter.ConfigureGatewayChanges(schema);return new(name,adapter,false,artifact.Generated.SchemaFingerprint,views,routines,definition.DefaultCollation){SqlOrigin=definition.SqlOrigin};
+        adapter.SetViews(registeredViews);adapter.SetRoutines(routines);adapter.ConfigureComputed(definition,this.generationRegistry!);adapter.ConfigureGatewayChanges(schema,this.generationRegistry!);
+        return new(name,adapter,false,artifact.Generated.SchemaFingerprint,registeredViews,routines,definition.DefaultCollation){SqlOrigin=definition.SqlOrigin};
     }
     private sealed class EmptyLease:IDisposable{internal static EmptyLease Instance{get;}=new();public void Dispose(){}}
     private byte[] SealGenerations(SessionContext session,LogicalTransaction transaction,GatewayTransactionOwner owner){
@@ -135,28 +189,54 @@ public sealed partial class GatewayTransactionManager{
         this.failureInjection?.Invoke(GatewayCommitPhase.AfterPublication,0);
         foreach(var participant in replacements){this.generationStore!.CompleteAssemblyPlacement(participant.Prepared!,this.failureInjection);}
     }
-    internal void CompleteStartupAssemblyPlacement(){
-        foreach(var generation in this.published.Values){this.generationStore!.CompleteAssemblyPlacement(generation.Prepared);}
-    }
     internal void ConfigureGenerations(GatewayGenerationStore store,DatabaseRegistry registry){
         lock(this.gate){if(this.recovered||this.databases.Count!=0||!ReferenceEquals(registry.GatewayTransactions,this)){throw new InvalidOperationException("Configure generation storage before registering or recovering databases.");}this.generationStore=store;this.generationRegistry=registry;}
     }
     internal bool NeedsBootstrap=>this.journal.DurableLsn==0&&this.checkpoint is null;
-    internal async Task BootstrapAsync(IReadOnlyList<DatabaseCatalog> definitions,CancellationToken token,Func<DatabaseCatalog,GeneratedDatabase,IDatabaseImportSource>? initialDataSource=null){
-        if(this.versioned is not null){await this.BootstrapVersioned(definitions,token,initialDataSource).ConfigureAwait(false);return;}
+    internal sealed record CopySource(GatewayTransactionManager Transactions,CatalogPublication Publication){
+        internal GeneratedAssemblyArtifact PublishedAssembly(){
+            lock(this.Transactions.gate){
+                var prepared=this.Transactions.published[this.Publication.Id].Prepared;
+                if(!ReferenceEquals(prepared.Loaded.Adapter,this.Publication.Adapter)||prepared.Artifact.Sha256!=this.Publication.Hash){
+                    throw new InvalidOperationException("The published database changed before the copy.");
+                }
+                return prepared.Artifact;
+            }
+        }
+    }
+    private ValueReservation[] CopyPublishedDatabase(CatalogPublication publication,GatewayGenerationCandidate target,CancellationToken token){
+        using var session=new SessionContext(Interlocked.Decrement(ref this.nextNativeSessionId),publication.Name){CancellationToken=token};
+        using var binding=DatabaseRegistry.EnterSqlSession(session);
+        using var read=this.AcquireRead(session,publication.Adapter);
+        LoadedDatabaseGeneration source;
+        lock(this.gate){
+            source=this.published[publication.Id].Prepared.Loaded;
+            if(!ReferenceEquals(source.Adapter,publication.Adapter)){throw new InvalidOperationException("The published database changed during the copy.");}
+        }
+        var (plans,created)=MigrationPlans(publication.Schema,source.Generated,target.Schema,target.Artifact.Generated);
+        TypedGenerationMigrator.Prepare(source,target.Loaded,plans,new(cancellationToken:token),created);
+        var targetId=target.Loaded.Database.Options.GatewayProfile!.DatabaseId;
+        return this.CopyValueReservations(session,publication.Schema,publication.Id,targetId);
+    }
+    internal async Task BootstrapAsync(IReadOnlyList<DatabaseCatalog> definitions,CancellationToken token,Func<DatabaseCatalog,GeneratedDatabase,IDatabaseImportSource>? initialDataSource=null,CopySource? copy=null){
+        if(this.versioned is not null){await this.BootstrapVersioned(definitions,token,initialDataSource,copy).ConfigureAwait(false);return;}
         if(!this.NeedsBootstrap||this.recovered||this.databases.Count!=0||this.generationStore is null){throw new InvalidOperationException("Only a new Gateway can bootstrap its initial databases.");}
         if(definitions.Count==0||definitions.Count>1024||definitions.Select(static item=>item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=definitions.Count){throw new ArgumentException("Initial database names must be unique and bounded.",nameof(definitions));}
         this.journal.Replay((id,lsn,metadata,entries)=>{foreach(var entry in entries){}});var owner=new GatewayTransactionOwner(Guid.NewGuid(),0);var changes=new List<GenerationChange>();var ready=new List<GatewayPreparedGeneration>();
+        ValueReservation[]? copiedValues=null;
         try{
             for(var index=0;index<definitions.Count;index++){
-                using var candidate=await this.generationStore.BuildAsync(GatewaySchemaCatalog.Create(definitions[index]),this.Profile(index+1),owner,token).ConfigureAwait(false);
-                var source=initialDataSource?.Invoke(definitions[index],candidate.Artifact.Generated);using var sourceLifetime=source as IDisposable;if(source is not null){TypedGenerationMigrator.Import(candidate.Loaded,source,token);}else{using var snapshot=candidate.Loaded.Database.BeginUnpublishedSnapshot();snapshot.Complete();}
+                using var candidate=await this.generationStore.BuildAsync(copy?.Publication.Schema??GatewaySchemaCatalog.Create(definitions[index]),this.Profile(index+1),owner,copy?.PublishedAssembly(),token).ConfigureAwait(false);
+                var source=initialDataSource?.Invoke(definitions[index],candidate.Artifact.Generated);using var sourceLifetime=source as IDisposable;
+                if(copy is not null){copiedValues=copy.Transactions.CopyPublishedDatabase(copy.Publication,candidate,token);}
+                else if(source is not null){TypedGenerationMigrator.Import(candidate.Loaded,source,token);}
+                else{using var snapshot=candidate.Loaded.Database.BeginUnpublishedSnapshot();snapshot.Complete();}
                 using var transaction=candidate.Loaded.Database.BeginGatewayTransaction(owner);if(source is not null){candidate.Schema=candidate.Loaded.Adapter.CaptureImportedIdentityValues(candidate.Schema);}var prepared=candidate.Seal(transaction,token);ready.Add(prepared);changes.Add(new(definitions[index].Name,1,prepared.Reference));
             }
             this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);
             // 初期世代はまだ公開されていない。全世代の参照を共通確定へ渡し、復旧後にまとめて公開する。
             using var commit=new CommonCommitChanges(static()=>[],static _=>{});
-            await this.commitCoordinator.CommitExternalAsync(owner.TransactionId,commit,JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v1",changes.ToArray())),token).ConfigureAwait(false);this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
+            await this.commitCoordinator.CommitExternalAsync(owner.TransactionId,commit,JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v1",changes.ToArray(),CopiedValues:copiedValues)),token).ConfigureAwait(false);this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
         }finally{foreach(var item in ready){item.Dispose();}}
     }
     private void RecoverGenerationRegistrations(){
@@ -169,6 +249,7 @@ public sealed partial class GatewayTransactionManager{
                 var hasIdentity=commit.IdentityChanges is{Length:>0};
                 var supportedFormat=hasIdentity?commit.Format=="seamless-gateway-generations-legacy-v2":commit.Format=="seamless-gateway-generations-v1";
                 if(!supportedFormat||commit.Changes.Length==0&&(commit.NativeChanges?.Length??0)==0&&(commit.IdentityChanges?.Length??0)==0||commit.Changes.Length>1024||commit.Changes.Select(static item=>item.Reference.DatabaseId).Distinct().Count()!=commit.Changes.Length){throw new InvalidDataException("Invalid generation commit metadata.");}
+                this.RestoreCopiedValues(commit,states.Count==0);
                 if(commit.IdentityChanges is{} identities){
                     if(identities.Any(value=>value.Key.Kind!="identity"||value.Key.Epoch!=Guid.Empty)||
                         identities.Select(static value=>value.Key).Distinct().Count()!=identities.Length){
@@ -189,15 +270,22 @@ public sealed partial class GatewayTransactionManager{
         foreach(var state in states.Values.OrderBy(static item=>item.Current.Reference.DatabaseId)){
             var descriptor=state.Current;var id=descriptor.Reference.DatabaseId;if(this.databases.ContainsKey(id)){throw new InvalidDataException("A generated database cannot replace an independently opened backing.");}
             this.nextGenerationEpoch=Math.Max(this.nextGenerationEpoch,descriptor.Epoch);
-            var prepared=this.generationStore.Open(descriptor.Reference,this.WalId,descriptor.PublicationLsn);var published=new PublishedGeneration(state,prepared);this.published.Add(id,published);
+            var prepared=this.generationStore.OpenCurrent(descriptor.Reference,this.WalId,descriptor.PublicationLsn);var published=new PublishedGeneration(state,prepared);this.published.Add(id,published);
             try{
-                var registration=GenerationRegistration(descriptor.Name,prepared.Loaded.Adapter,prepared.Artifact,prepared.Schema);this.generationRegistry.Register(registration.Name,registration.Adapter,registration.IsReadOnly,registration.SchemaFingerprint,registration.Views,registration.Routines,registration.DefaultCollation);
+                var registration=GenerationRegistration(descriptor.Name,prepared.Loaded.Adapter,prepared.Artifact,prepared.Schema);this.generationRegistry.Register(registration);
             }catch{this.published.Remove(id);prepared.Dispose();throw;}
         }
         this.RestoreNativePublications(nativeStates.Values);
     }
     private sealed record GenerationChange(string Name,long Epoch,GatewayGenerationReference Reference);
+    private void RestoreCopiedValues(GenerationCommit commit,bool empty){
+        if(commit.CopiedValues is not{} copied){return;}
+        if(!empty||commit.Changes.Length!=1||copied.Any(value=>value.Key.DatabaseId!=commit.Changes[0].Reference.DatabaseId)
+            ||copied.Select(static value=>value.Key).Distinct().Count()!=copied.Length){throw new InvalidDataException("Invalid copied database reservations.");}
+        this.ApplyValues(copied);
+    }
     private sealed record GenerationCommit(string Format,GenerationChange[] Changes,NativeChange[]? NativeChanges=null,GatewayGenerationReference[]? Retained=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ValueReservation[]? CopiedValues=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ValueReservation[]? IdentityChanges=null);
     private sealed record PublishedGenerationDescriptor(string Name,long Epoch,long PublicationLsn,GatewayGenerationReference Reference);
     private sealed record PublishedGenerationState(PublishedGenerationDescriptor Current,PublishedGenerationDescriptor? Previous);

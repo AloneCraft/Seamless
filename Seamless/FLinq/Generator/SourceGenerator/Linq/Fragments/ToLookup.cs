@@ -110,7 +110,7 @@ internal class ToLookup_keySelector(int 番号,Enumerable source,FuncFragment ke
     // それ以外も、索引を作らずにグループを作って流す。
     public string? RenderStreamingConsume(string consumerName) =>
         source is RangeRoot range
-            &&!source.TreeContainsAnchor()
+            &&!source.TreeContainsNoHoist()
             &&RangeModuloOrderRoot.TryGetModulus(keySelector,out var modulus)
             ? RangeModuloDistinctRoot.RenderGroupsConsume(range,modulus,番号,consumerName,"global::System.Linq.IGrouping<int, int>","int",string.Empty,static (destination,value) => $"{destination}={value};")
             : this.RenderGroupsStreamingConsume(consumerName,source,keySelector,null);
@@ -171,8 +171,8 @@ internal class ToLookup_keySelector_elementSelector(int 番号,Enumerable source
     // それ以外も、索引を作らずにグループを作って流す。
     public string? RenderStreamingConsume(string consumerName) {
         if(source is not RangeRoot range
-            ||source.TreeContainsAnchor()
-            ||elementSelector.ContainsAnchor
+            ||source.TreeContainsNoHoist()
+            ||elementSelector.ContainsNoHoist
             ||elementSelector.CanInvokeAsDelegate
             ||elementSelector.RequiresStatementInlining
             ||!elementSelector.CanInlineAssign

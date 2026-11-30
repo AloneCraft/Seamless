@@ -145,11 +145,7 @@ public static partial class DatabaseDesigner{
             return row;
         }
         var viewNamespace=rootNamespace+".Views"+(query.Schema.Length==0?"":"."+query.Schema);
-        // 追加ソースがあっても、Manager のビュー行型は主ファイルに残る。
-        var mainFile=ManagedFilePath(definition);
-        if(mainFile is null&&IsManagedDatabaseName(rootNamespace)&&definition.EntryType==rootNamespace+".Database"&&
-            definition.Source.Files is [var primary,..]&&primary.Path==rootNamespace+".cs"){mainFile=primary.Path;}
-        return query.Kind=="View"&&declaration.SyntaxTree.FilePath==mainFile&&
+        return query.Kind=="View"&&declaration.SyntaxTree.FilePath==ManagedFilePath(definition)&&
             row is{IsRecord:true,IsReadOnly:true,TypeKind:TypeKind.Struct,ContainingType:null}&&row.ContainingNamespace.ToDisplayString()==viewNamespace&&
             declaration.GetSyntax() is RecordDeclarationSyntax{ParameterList:not null}?row:null;
     }

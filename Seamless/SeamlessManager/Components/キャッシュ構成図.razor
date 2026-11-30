@@ -1,0 +1,382 @@
+<section class="キャッシュ比較" aria-label="@(this.推定根拠 is null?"OS のキャッシュ接続図":"推定されたキャッシュ接続図")">
+    <style>
+        .物理図枠 { position:relative; }
+        .物理図枠:fullscreen { background:#f6f9f6; }
+        .物理図枠:fullscreen .キャッシュ図スクロール { height:100dvh; }
+        .物理図枠>.グラフズーム操作 { position:absolute; left:.6rem; bottom:.6rem; z-index:1; }
+        .キャッシュ図スクロール { overflow:clip; height:clamp(320px,55vh,640px); touch-action:none; user-select:none; cursor:grab; position:relative;
+            background:#f6f9f6 radial-gradient(#abbdb0 1px,transparent 1px) 0 0 / 18px 18px; border:1px solid #cbd9cc; border-radius:8px; }
+        .キャッシュ図スクロール svg { display:block; max-width:none; position:absolute; transform-origin:0 0; }
+        .キャッシュ図スクロール [role=button] { cursor:pointer; }
+        .キャッシュ図スクロール [aria-pressed=true] rect { fill:#d9eee1; stroke:#286653; stroke-width:2; }
+        .キャッシュ図スクロール path[data-core-route] { fill:none; stroke:#3d836c; }
+        .キャッシュ図スクロール path[data-unmeasured] { stroke:#83978a; stroke-dasharray:5 5; }
+        @@media(prefers-reduced-motion:reduce) { .キャッシュ図スクロール circle[data-motion] { display:none; } }
+        .キャッシュ図スクロール g[data-measuring-node] rect:is(.コア節,.キャッシュ節) { fill:#e3edf9; stroke:#2768a5; stroke-width:2.5; animation:物理計測ノード 1.4s ease-in-out infinite; }
+        .キャッシュ図スクロール [data-measuring-path] { fill:none; stroke:#2768a5; stroke-width:3; stroke-dasharray:8 5; animation:物理計測の進行 .7s linear infinite; pointer-events:none; }
+        .キャッシュ図スクロール [data-completed-path] { fill:none; stroke:#3d836c; pointer-events:none; }
+        @@keyframes 物理計測の進行 { to { stroke-dashoffset:-26; } }
+        @@keyframes 物理計測ノード { 50% { stroke-width:4; stroke-opacity:.65; } }
+        @@media(prefers-reduced-motion:reduce) { .キャッシュ図スクロール [data-measuring-path], .キャッシュ図スクロール g[data-measuring-node] rect:is(.コア節,.キャッシュ節) { animation:none; } }
+        .キャッシュ図スクロール .層背景 { fill:#edf3ee; }
+        .キャッシュ図スクロール .接続線 { fill:none; stroke:var(--層の色); stroke-width:1.4; opacity:.84; }
+        .キャッシュ図スクロール[data-inferred=true] .接続線 { stroke-dasharray:4 3; }
+        .キャッシュ図スクロール .キャッシュ節 { fill:#f9fdf9; stroke:var(--層の色); }
+        .キャッシュ図スクロール[data-inferred=true] .キャッシュ節 { fill:#f8efde; }
+        .キャッシュ図スクロール .暫定候補 .キャッシュ節 { stroke-dasharray:3 2; }
+        .キャッシュ図スクロール .推定待ち .キャッシュ節 { fill:#f7f8f5; stroke:#a1aa9e; stroke-dasharray:4 3; }
+        .キャッシュ図スクロール .コア節 { fill:#fff; stroke:#ccdacc; }
+        .キャッシュ図スクロール text { fill:#314d40; font-size:11px; }
+        .キャッシュ図スクロール .節名 { font-size:12px; font-weight:650; }
+    </style>
+    <p>物理 CPU コア @this.コア.Length 基 · 論理 CPU @this.コア.SelectMany(構成CPU).Distinct().Count() 基 · @(this.NUMA数>0?$"NUMA {this.NUMA数} 領域":"NUMA 所属未取得")</p>
+    @{
+        const int step=112,first=132,cardWidth=86,cardHeight=42,band=78;
+        var indices=this.コア.SelectMany((core,index)=>構成CPU(core).Select(cpu=>(cpu,index)))
+            .ToLookup(item=>item.cpu,item=>item.index,StringComparer.Ordinal);
+        var tiers=this.キャッシュ.GroupBy(lane=>lane.Label).OrderByDescending(tier=>tier.Key,StringComparer.Ordinal)
+            .Select(tier=>(tier.Key,Items:tier.Select((lane,index)=>{
+                var processors=構成CPU(lane);
+                var members=processors.SelectMany(cpu=>indices[cpu]).Distinct().Order().ToArray();
+                var center=members.Length==0?first+index*step:first+(members[0]+members[^1])*step/2;
+                return (Lane:lane,Number:index+1,Processors:processors,Members:members,Center:center);
+            }).OrderBy(item=>item.Center).ToArray())).ToArray();
+        var tracks=Math.Max(1,Math.Max(this.コア.Length,tiers.Select(tier=>tier.Items.Length).DefaultIfEmpty(0).Max()));
+        var last=first+(tracks-1)*step;
+        const int resourcesPerRow=8;
+        static int 段数(int count)=>(count+resourcesPerRow-1)/resourcesPerRow;
+        var width=Math.Max(last+cardWidth/2+12,160+this.資源.Select(row=>Math.Min(resourcesPerRow,row.Length)).DefaultIfEmpty().Max()*240);
+        var height=tiers.Length*band+116+this.資源.Sum(row=>段数(row.Length))*150;
+        var coreY=tiers.Length*band+12;
+        var inferred=this.推定根拠 is not null;
+        var showMeasurements=inferred||this.OS実測 is not null;
+        var 最大帯域=Math.Max(1,this.経路.Select(item=>item.Result.TransferBytesPerSecond).DefaultIfEmpty(1).Max());
+        double 線幅(PhysicalCoreMeasurement? result)=>result is null?1.5:2+7*result.TransferBytesPerSecond/最大帯域;
+        (double Track,double Target,double Turn) キャッシュ分岐(int row,int coreX){
+            var depth=tiers.Length-1-row;
+            if(depth==0){return (coreX,coreX,coreY);}
+            var side=1;
+            if(depth%2==0){side=-1;}
+            var offset=(depth-1)/2;
+            var sideCount=(tiers.Length-1+(side+1)/2)/2;
+            var spread=offset/(double)Math.Max(1,sideCount-1);
+            var track=coreX+side*(cardWidth/2+4+6*spread);
+            var target=coreX+side*(cardWidth/2-26+18*spread);
+            var turn=coreY-24+18*spread;
+            return (track,target,turn);
+        }
+        string キャッシュ接続パス(int row,int port,int coreX,int member,int memberCount){
+            var bottom=row*band+12+cardHeight;
+            if(row==tiers.Length-1){return $"M {port} {bottom} L {coreX} {coreY}";}
+            var (track,target,turn)=キャッシュ分岐(row,coreX);
+            var exit=bottom+5+member*12d/Math.Max(1,memberCount-1);
+            return $"M {port} {bottom} V {数値(exit)} H {数値(track)} V {数値(turn)} H {数値(target)} V {coreY}";
+        }
+        string? コア間パス((string Source,string Destination) pair){
+            var source=Array.FindIndex(this.コア,core=>core.Id==pair.Source);
+            var destination=Array.FindIndex(this.コア,core=>core.Id==pair.Destination);
+            if(source<0||destination<0){return null;}
+            var x1=first+source*step;
+            var x2=first+destination*step;
+            var y=coreY+cardHeight;
+            var track=y+14+Math.Min(45,3*Math.Abs(destination-source));
+            return source==destination?$"M {x1-10} {y} V {track} H {x1+10} V {y}":$"M {x1} {y} V {track} H {x2} V {y}";
+        }
+    }
+    <div class="物理図枠">
+    <div class="キャッシュ図スクロール" data-cache-scroll data-inferred="@(inferred?"true":"false")" tabindex="0" aria-label="キャッシュ接続図のスクロール領域">
+        <svg viewBox="@($"0 0 {width} {height}")" width="@width" height="@height" role="group"
+             aria-label="@($"キャッシュ {this.キャッシュ.Length} 個、物理 CPU コア {this.コア.Length} 基の接続")">
+            @for(var row=0;row<tiers.Length;row++){
+                <rect class="層背景" x="0" y="@(row*band+5)" width="@width" height="56" rx="6"/>
+            }
+            @for(var row=0;row<tiers.Length;row++){
+                var tier=tiers[row];
+                var y=row*band+12;
+                var color=層色(tier.Key);
+                var previous=first-step;
+                var sharedTracks=new List<List<(double Left,double Right)>>();
+                @for(var i=0;i<tier.Items.Length;i++){
+                    var entry=tier.Items[i];
+                    var center=Math.Clamp(entry.Center,previous+step,last-(tier.Items.Length-i-1)*step);
+                    previous=center;
+                    @if(showMeasurements&&entry.Lane.Id==this.計測キャッシュ){
+                        @for(var coreIndex=0;coreIndex<this.コア.Length;coreIndex++){
+                            var core=this.コア[coreIndex].Id;
+                            if(!this.計測キャッシュコア.Contains(core,StringComparer.Ordinal)){continue;}
+                            var coreX=first+coreIndex*step;
+                            var member=Array.IndexOf(entry.Members,coreIndex);
+                            var port=center;
+                            if(member>=0){port=center-cardWidth/2+4+(member+1)*(cardWidth-8)/(entry.Members.Length+1);}
+                            <path data-measuring-path="cache" data-measuring-from="@entry.Lane.Id" data-measuring-to="@core"
+                                  d="@キャッシュ接続パス(row,port,coreX,Math.Max(0,member),entry.Members.Length)"/>
+                        }
+                    }
+                    @if(!inferred||this.推定根拠!.ContainsKey(entry.Lane.Id)){
+                        var cacheId=entry.Lane.Id;
+                        var members=entry.Members.Where(index=>!inferred||this.推定根拠![cacheId].接続コア.Contains(this.コア[index].Id)).ToArray();
+                        var laneY=y+cardHeight+7d;
+                        @if(members.Length>1){
+                            var left=Math.Min(center,キャッシュ分岐(row,first+members[0]*step).Track);
+                            var right=Math.Max(center,キャッシュ分岐(row,first+members[^1]*step).Track);
+                            var slot=sharedTracks.FindIndex(track=>track.All(span=>right<span.Left||left>span.Right));
+                            if(slot<0){slot=sharedTracks.Count;sharedTracks.Add([]);}
+                            sharedTracks[slot].Add((left,right));
+                            laneY+=18d*slot/(slot+6d);
+                            <path class="接続線" data-cache-trunk="@cacheId" style="@($"--層の色:{color}")"
+                                  @onclick="()=>this.選択ID=cacheId"
+                                  d="@($"M {数値(left)} {数値(laneY)} H {数値(right)} M {center} {y+cardHeight} V {数値(laneY)}")"/>
+                        }
+                        @foreach(var coreIndex in members){
+                            var coreX=first+coreIndex*step;
+                            var (track,target,turn)=キャッシュ分岐(row,coreX);
+                            var path=members.Length==1?キャッシュ接続パス(row,center,coreX,0,1):
+                                $"M {数値(track)} {数値(laneY)} V {数値(turn)} H {数値(target)} V {coreY}";
+                            <path class="接続線" style="@($"--層の色:{color};stroke-width:{数値(this.選択コア(this.コア[coreIndex].Id)?3:1.4)}")" data-cache-source="@cacheId" data-os-cache-link="@this.コア[coreIndex].Id"
+                                  @onclick="()=>this.選択ID=cacheId"
+                                  d="@path"/>
+                        }
+                    }
+                }
+            }
+            @for(var row=0;row<tiers.Length;row++){
+                var tier=tiers[row];
+                var y=row*band+12;
+                var color=層色(tier.Key);
+                var previous=first-step;
+                <g><text class="節名" x="7" y="@(y+24)">@tier.Key</text></g>
+                @for(var i=0;i<tier.Items.Length;i++){
+                    var entry=tier.Items[i];
+                    var center=Math.Clamp(entry.Center,previous+step,last-(tier.Items.Length-i-1)*step);
+                    previous=center;
+                    var x=center-cardWidth/2;
+                    var estimate=this.推定根拠?.GetValueOrDefault(entry.Lane.Id);
+                    var waiting=inferred&&estimate?.接続コア.Length is null or 0;
+                    var detail=inferred&&estimate?.境界 is null?$"OS {容量(entry.Lane)}":inferred?estimate!.表示:容量(entry.Lane);
+                    var processors=string.Join(" / ",entry.Processors);
+                    var tooltip=inferred
+                        ?(estimate?.接続コア.Length>0?estimate.根拠:detail)
+                        :$"OS 報告 · 論理 CPU {processors}";
+                    <g class="@(waiting?"推定待ち":estimate?.暫定か==true?"暫定候補":null)" data-shared-cache="@entry.Lane.Id" data-measuring-node="@(showMeasurements&&entry.Lane.Id==this.計測キャッシュ?"true":null)" style="@($"--層の色:{color}")"
+                       tabindex="@(showMeasurements?"0":null)" role="@(showMeasurements?"button":null)" @onclick="()=>this.選択ID=entry.Lane.Id"
+                       @onkeydown="キー=>this.根拠を選ぶ時(キー,entry.Lane.Id)">
+                        <title>@tier.Key @entry.Number · @tooltip</title>
+                        <rect class="キャッシュ節" x="@x" y="@y" width="@cardWidth" height="@cardHeight" rx="6"/>
+                        <text class="節名" x="@center" y="@(y+16)" text-anchor="middle">@tier.Key @entry.Number</text>
+                        <text x="@center" y="@(y+32)" text-anchor="middle">@detail</text>
+                    </g>
+                }
+            }
+            @if(this.NUMA数>0){
+                @foreach(var domain in this.資源.SelectMany(row=>row).Where(node=>node.所属コア is {Length:>0})){
+                    var members=this.コア.Select((core,index)=>(core,index)).Where(item=>domain.所属コア!.Contains(item.core.Id))
+                        .Select(item=>item.index).ToArray();
+                    @foreach(var group in members.Select((index,order)=>(index,order)).GroupBy(item=>item.index-item.order)){
+                        var start=first+group.First().index*step-cardWidth/2-6;
+                        var span=(group.Last().index-group.First().index)*step+cardWidth+12;
+                        <g data-numa-membership="@domain.ID">
+                            <rect x="@start" y="@(coreY-5)" width="@span" height="@(cardHeight+25)" rx="7" fill="#e8f1e9" stroke="#9cb4a2"/>
+                            <text x="@(start+6)" y="@(coreY+cardHeight+16)">@domain.名前.Split(" · ",StringSplitOptions.None)[0]</text>
+                        </g>
+                    }
+                }
+            }
+            <g><text class="節名" x="7" y="@(coreY+24)">物理コア</text></g>
+            @for(var index=0;index<this.コア.Length;index++){
+                var core=this.コア[index];
+                var center=first+index*step;
+                var logical=string.Join(" / ",構成CPU(core));
+                <g data-os-cache-core="@core.Id" data-os-physical-core="@(showMeasurements?null:core.Id)" data-physical-core="@(showMeasurements?core.Id:null)" data-measuring-node="@(showMeasurements&&this.計測コア(core.Id)?"true":null)" role="button" tabindex="0" aria-pressed="@(this.選択コア(core.Id)?"true":"false")"
+                   @onclick="()=>this.コア選択.InvokeAsync(core.Id)" @onkeydown="e=>キー選択(e,this.コア選択,core.Id)">
+                    <title>@core.Label · 論理 CPU @logical</title>
+                    <rect class="コア節" x="@(center-cardWidth/2)" y="@coreY" width="@cardWidth" height="@cardHeight" rx="6"/>
+                    <text class="節名" x="@center" y="@(coreY+16)" text-anchor="middle">@core.Label</text>
+                    <text x="@center" y="@(coreY+32)" text-anchor="middle">@(logical.Length<=13?logical:構成CPU(core).Length+" 論理 CPU")</text>
+                </g>
+            }
+            @if(showMeasurements&&this.起点 is {} source){
+                var sourceIndex=Array.FindIndex(this.コア,core=>core.Id==source);
+                var routes=this.経路.Where(item=>item.Source==source).ToDictionary(item=>item.Destination,StringComparer.Ordinal);
+                @for(var index=0;index<this.コア.Length&&sourceIndex>=0;index++){
+                    var destination=this.コア[index].Id;
+                    if(destination==source||!routes.ContainsKey(destination)&&destination!=this.終点){continue;}
+                    var result=routes.GetValueOrDefault(destination)?.Result;
+                    var x1=first+sourceIndex*step;
+                    var x2=first+index*step;
+                    var y=coreY+cardHeight;
+                    var track=y+14+Math.Min(45,3*Math.Abs(index-sourceIndex));
+                    var path=$"M {x1} {y} V {track} H {x2} V {y}";
+                    <path data-core-route data-measured="@(result is null?null:"true")" data-unmeasured="@(result is null?"true":null)" d="@path"
+                        stroke-width="@数値(線幅(result))"/>
+                    @if(result is not null&&destination==this.終点&&this.再生中){
+                        <circle @key="(source,destination)" data-motion r="4" fill="#286653">
+                            <animateMotion path="@path" dur="@(数値(再生秒(result.RoundTripNanoseconds))+"s")"
+                                keyPoints="0;1;0" keyTimes="0;.5;1" calcMode="linear" repeatCount="indefinite"/>
+                        </circle>
+                    }
+                }
+            }
+            @if(showMeasurements){
+                @if(this.直近の自動経路 is{} completed&&completed.Source!=this.起点&&!this.計測経路.Contains(completed)&&コア間パス(completed) is{} settled){
+                    var result=this.経路.FirstOrDefault(item=>item.Source==completed.Source&&item.Destination==completed.Destination)?.Result;
+                    <path data-completed-path="true" d="@settled" stroke-width="@数値(線幅(result))"/>
+                }
+                @foreach(var pair in this.計測経路){
+                    @if(コア間パス(pair) is{} active){
+                        <path data-measuring-path="core" data-measuring-from="@pair.Source" data-measuring-to="@pair.Destination" d="@active"/>
+                    }
+                }
+            }
+            @{
+                var positions=this.資源.SelectMany((row,rowIndex)=>row.Select((node,index)=>{
+                    var h=node.容量 is >0?Math.Sqrt((32+4*Math.Log2(1+node.容量.Value/(1L<<20)))/1.8)*14:54;
+                    var rowNumber=this.資源.Take(rowIndex).Sum(previous=>段数(previous.Length))+index/resourcesPerRow;
+                    return (Node:node,X:150+index%resourcesPerRow*240,Y:coreY+115+rowNumber*150,W:node.容量 is >0?h*1.8:166,H:h);
+                })).ToDictionary(item=>item.Node.ID,StringComparer.Ordinal);
+            }
+            @foreach(var item in positions.Values){
+                var node=item.Node;
+                if(!inferred&&node.親 is {} parent&&positions.TryGetValue(parent,out var from)){
+                    var middle=(from.Y+from.H+item.Y)/2;
+                    <path class="接続線" data-resource-from="@parent" data-resource-to="@node.ID" style="--層の色:#43806a" stroke-dasharray="@(node.推定接続?"5 4":null)"
+                        d="@FormattableString.Invariant($"M {from.X} {from.Y+from.H/2} V {middle} H {item.X} V {item.Y-item.H/2}")"/>
+                }
+            }
+            @foreach(var item in positions.Values){
+                var node=item.Node;
+                var note=node.所属コア is not null?"":inferred?"接続未計測":node.ID!="pci:cpu"&&(node.親 is null||!positions.ContainsKey(node.親))?"接続先未取得":"";
+                <g data-resource="@node.ID" role="button" tabindex="0" aria-pressed="@(node.強調?"true":"false")"
+                    @onclick="()=>this.資源を選ぶ(node.ID)" @onkeydown="e=>this.資源を選ぶ時(e,node.ID)">
+                    <title>@node.名前 · @node.注記 · @note</title>
+                    <rect class="コア節" x="@数値(item.X-item.W/2)" y="@数値(item.Y-item.H/2)" width="@数値(item.W)" height="@数値(item.H)" rx="7"/>
+                    <text class="節名" x="@item.X" y="@(item.Y-7)" text-anchor="middle">@(node.名前.Length>22?node.名前[..21]+"…":node.名前)</text>
+                    <text x="@item.X" y="@(item.Y+10)" text-anchor="middle">@node.注記</text>
+                    <text x="@item.X" y="@(item.Y+24)" text-anchor="middle">@note</text>
+                </g>
+            }
+        </svg>
+    </div>
+    <グラフズーム操作 最小倍率="1" 全画面表示可能か="true"/>
+    </div>
+    @if(this.資源ID is {} resourceId&&選択資源(resourceId) is {} resource){
+        <p>@resource.名前 · @resource.注記 @(inferred?"· 物理接続 未計測":null)</p>
+    }
+    @if(tiers.Length==0){<p>OS のキャッシュ情報は未取得</p>}
+    else if(inferred){
+        <p>候補 @this.推定根拠!.Values.Count(項目=>項目.接続コア.Length>0) / @this.キャッシュ.Length 個 · 枠が破線の候補は暫定 · ノードまたは線を選ぶと実測チャートを表示</p>
+    }else{
+        <p>OS 報告 @this.キャッシュ.Length 個 · 実線は論理 CPU の所属</p>
+    }
+    @if(this.キャッシュ.Any(cache=>構成CPU(cache).Any(cpu=>!indices.Contains(cpu)))){
+        <p>物理コアとの対応が未取得の論理 CPU は、該当するキャッシュの詳細で確認できます。</p>
+    }
+    @if(this.選択ID is {} 選択&&this.推定根拠?.GetValueOrDefault(選択) is {} 根拠){
+        <div data-cache-evidence><strong>@this.キャッシュ.FirstOrDefault(個体=>個体.Id==選択)?.Label · @根拠.表示</strong>
+            <p>@根拠.根拠</p>
+            @if(this.キャッシュ.FirstOrDefault(item=>item.Id==選択)?.Label.StartsWith("L3 ",StringComparison.Ordinal)==true){
+                <p>実測で接続を支持した物理コア @根拠.接続コア.Length / @this.コア.Length 基</p>
+            }
+            <キャッシュ実測チャート @key="選択" 試料="@(根拠.試料??[])" 境界="根拠.境界"/>
+        </div>
+    }
+    @if(this.OS実測 is not null&&this.キャッシュ.FirstOrDefault(item=>item.Id==this.選択ID) is {} selected){
+        var samples=this.OS実測.GetValueOrDefault(selected.Id)??[];
+        var capacity=int.TryParse(selected.Topology?.GetValueOrDefault("CacheSize"),out var bytes)?bytes:0;
+        var processors=構成CPU(selected);
+        var chartProcessor=processors.Contains(this.チャートCPU)?this.チャートCPU:processors.FirstOrDefault(cpu=>samples.Any(item=>item.Processor==cpu));
+        <div data-os-cache-evidence>
+            <h4>@selected.Label · OS 報告容量 @容量(selected)</h4>
+            <table>
+                <thead><tr><th>論理 CPU</th><th>試験容量</th><th>実効帯域</th><th>レイテンシ</th><th>状態</th></tr></thead>
+                <tbody>
+                @foreach(var cpu in processors){
+                    var sample=samples.Where(item=>item.Processor==cpu&&item.PressureProcessor is null)
+                        .OrderBy(item=>Math.Abs(item.Bytes-capacity/2))
+                        .ThenBy(item=>item.Window?.Provisional!=false).FirstOrDefault();
+                    <tr><td>@cpu</td><td>@(sample is null?"—":$"{sample.Bytes/1024d:N1} KiB")</td>
+                        <td>@(sample?.EffectiveBytesPerSecond is {} bandwidth?$"{bandwidth/1e9:N2} GB/s":"未計測")</td>
+                        <td>@(sample?.NanosecondsPerStep is {} latency?$"{latency:N3} {(sample.Instructions?"ns/命令バイト":"ns/ロード")}":"未計測")</td>
+                        <td>@(sample is null?"未計測":sample.Window?.Provisional==false?"実測":"暫定")</td></tr>
+                }
+                </tbody>
+            </table>
+            <h5>共有キャッシュの干渉</h5>
+            @if(!samples.Any(item=>item.PressureProcessor is not null)){
+                <p>同時試験の実測なし</p>
+            }else{
+                <table>
+                    <thead><tr><th>測定 CPU</th><th>負荷 CPU</th><th>試験容量 / 負荷容量</th><th>帯域低下率</th><th>遅延増加率</th><th>状態</th></tr></thead>
+                    <tbody>
+                    @foreach(var concurrent in samples.Where(item=>item.PressureProcessor is not null)){
+                        var baseline=samples.Where(item=>item.PressureProcessor is null&&item.Processor==concurrent.Processor&&item.Bytes==concurrent.Bytes)
+                            .OrderBy(item=>item.Window?.Provisional!=false).FirstOrDefault();
+                        <tr><td>@concurrent.Processor</td><td>@concurrent.PressureProcessor</td>
+                            <td>@(concurrent.Bytes/1024d) / @(concurrent.PressureBytes/1024d) KiB</td>
+                            <td>@変化率(concurrent.EffectiveBytesPerSecond,baseline?.EffectiveBytesPerSecond,true)</td>
+                            <td>@変化率(concurrent.NanosecondsPerStep,baseline?.NanosecondsPerStep,false)</td>
+                            <td>@(baseline is null?"単独試験待ち":baseline.Window?.Provisional==false&&concurrent.Window?.Provisional==false?"実測":"暫定")</td></tr>
+                    }
+                    </tbody>
+                </table>
+            }
+            <label>チャートの論理 CPU
+                <select value="@chartProcessor" @onchange="change=>this.チャートCPU=change.Value?.ToString()">
+                    @foreach(var cpu in processors){<option value="@cpu">@cpu</option>}
+                </select>
+            </label>
+            <キャッシュ実測チャート @key="(selected.Id,chartProcessor)" 試料="@(samples.Where(item=>item.Processor==chartProcessor).ToArray())" OS報告容量="capacity"/>
+        </div>
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired]public ResourceLane[] コア{get;set;}=[];
+    [Parameter,EditorRequired]public ResourceLane[] キャッシュ{get;set;}=[];
+    [Parameter]public IReadOnlyDictionary<string,キャッシュ推定>? 推定根拠{get;set;}
+    [Parameter]public IReadOnlyDictionary<string,PhysicalCacheProbeReading[]>? OS実測{get;set;}
+    [Parameter]public 物理構成ビュー.資源ノード[][] 資源{get;set;}=[];
+    [Parameter]public int NUMA数{get;set;}
+    [Parameter]public string? 起点{get;set;}
+    [Parameter]public string? 終点{get;set;}
+    [Parameter]public EventCallback<string> コア選択{get;set;}
+    [Parameter]public EventCallback<string> 資源選択{get;set;}
+    [Parameter]public 経路測定[] 経路{get;set;}=[];
+    [Parameter]public bool 再生中{get;set;}
+    [Parameter]public (string Source,string Destination)[] 計測経路{get;set;}=[];
+    [Parameter]public (string Source,string Destination)? 直近の自動経路{get;set;}
+    [Parameter]public string? 計測キャッシュ{get;set;}
+    [Parameter]public string[] 計測キャッシュコア{get;set;}=[];
+    public sealed record 経路測定(string Source,string Destination,PhysicalCoreMeasurement Result);
+    private string? 選択ID,資源ID,チャートCPU;
+    private static string 変化率(double? 値,double? 基準,bool 低下か)=>
+        値 is >0&&基準 is >0?((値.Value/基準.Value-1)*(低下か?-1:1)).ToString("P1"):"未計測";
+    private bool 選択コア(string id)=>id==this.起点||id==this.終点;
+    private bool 計測コア(string id)=>this.計測キャッシュコア.Contains(id,StringComparer.Ordinal)||
+        this.計測経路.Any(pair=>pair.Source==id||pair.Destination==id);
+    internal static double 再生秒(double 往復ナノ秒)=>0.45+0.5*Math.Log2(1+Math.Max(0,往復ナノ秒)/10);
+    private static string 数値(double value)=>value.ToString("0.####",System.Globalization.CultureInfo.InvariantCulture);
+    private 物理構成ビュー.資源ノード? 選択資源(string id)=>this.資源.SelectMany(row=>row).FirstOrDefault(node=>node.ID==id);
+    private Task 資源を選ぶ(string id){
+        this.資源ID=id;
+        return this.資源選択.InvokeAsync(id);
+    }
+    private Task 資源を選ぶ時(KeyboardEventArgs key,string id)=>key.Key is "Enter" or " "?this.資源を選ぶ(id):Task.CompletedTask;
+    private static Task キー選択(KeyboardEventArgs key,EventCallback<string> callback,string id)=>
+        key.Key is "Enter" or " "?callback.InvokeAsync(id):Task.CompletedTask;
+
+    private void 根拠を選ぶ時(KeyboardEventArgs キー,string 個体ID){
+        if(キー.Key is "Enter" or " "){this.選択ID=個体ID;}
+    }
+
+    private static string 層色(string label)=>label.Split(' ')[0] switch{
+        "L3"=>"#46778d","L2"=>"#387653","L1"=>"#7d638b",_=>"#52685b"
+    };
+
+    private static string[] 構成CPU(ResourceLane lane)=>
+        lane.Topology?.GetValueOrDefault("Processors")?.Split(';',StringSplitOptions.RemoveEmptyEntries)??[];
+
+    private static string 容量(ResourceLane lane){
+        var size=lane.Topology?.GetValueOrDefault("CacheSize");
+        return long.TryParse(size,out var bytes)?$"{bytes/1024d:N0} KiB":size??"容量未取得";
+    }
+}

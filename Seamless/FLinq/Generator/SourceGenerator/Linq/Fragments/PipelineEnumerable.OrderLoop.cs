@@ -40,7 +40,7 @@ internal sealed partial class PipelineEnumerable {
         var pipeline=new PipelineEnumerable(this.FragmentIndex,boundSource,stages,elementType){
             skipSingletonOrderKeyEvaluation=demand==OrderedConsumerDemand.Materialize,
             useOrderedFirst=demand==OrderedConsumerDemand.First,
-            SourceContainsAnchor=this.SourceContainsAnchor,
+            SourceContainsNoHoist=this.SourceContainsNoHoist,
             ParallelSlots=this.ParallelSlots,
             OrderHint=this.OrderHint
         };

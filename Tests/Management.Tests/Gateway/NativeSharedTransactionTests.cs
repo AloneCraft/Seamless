@@ -16,7 +16,7 @@ public sealed class NativeSharedTransactionTests{
             var key=new RuntimeTypedKey(id);
             switch(queryId){
                 case "insert":
-                    if(!database.dbo.TypedOrders.Add(new(id,"created",1))){throw new InvalidOperationException("Duplicate test row.");}
+                    database.dbo.TypedOrders.Insert(new(id,"created",1));
                     yield return MemoryPackSerializer.Serialize(1);
                     yield break;
                 case "update":
@@ -25,7 +25,7 @@ public sealed class NativeSharedTransactionTests{
                     yield return MemoryPackSerializer.Serialize(1);
                     yield break;
                 case "delete":
-                    if(!database.dbo.TypedOrders.Remove(key)){throw new InvalidOperationException("Test row is missing.");}
+                    if(!database.dbo.TypedOrders.Delete(key)){throw new InvalidOperationException("Test row is missing.");}
                     yield return MemoryPackSerializer.Serialize(1);
                     yield break;
                 case "read":

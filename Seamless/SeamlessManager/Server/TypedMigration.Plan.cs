@@ -18,11 +18,14 @@ internal static partial class TypedMigration{
         var next=DatabaseTableDeclaration.Read(after).ToDictionary(table=>table.Path,StringComparer.Ordinal);
         var mappings=migration?.Tables??[];var dropped=migration?.DroppedTables??[];
         if(mappings.Select(item=>item.Target).Distinct().Count()!=mappings.Length||mappings.Select(item=>item.Source).Distinct().Count()!=mappings.Length||dropped.Distinct().Count()!=dropped.Length){throw new ManagementException("MigrationRequired","表の移行指定が重複しています。");}
-        if(mappings.Any(item=>!next.ContainsKey(item.Target)||!previous.ContainsKey(item.Source))||dropped.Any(name=>!previous.ContainsKey(name))){throw new ManagementException("MigrationRequired","表の移行指定に存在しない表があります。");}
+        var missingSources=mappings.Select(item=>item.Source).Concat(dropped).Where(name=>!previous.ContainsKey(name)).Distinct();
+        var missingTargets=mappings.Select(item=>item.Target).Where(name=>!next.ContainsKey(name));
+        var missing=missingSources.Select(name=>"公開版: "+name).Concat(missingTargets.Select(name=>"下書き: "+name)).ToArray();
+        if(missing.Length>0){throw new ManagementException("MigrationRequired","表の移行指定に存在しない表があります。 "+string.Join(" / ",missing));}
         var consumed=new HashSet<string>(StringComparer.Ordinal);var plans=new List<TablePlan>();var changes=new List<string>();
         foreach(var table in next.Values){
             var mapping=mappings.SingleOrDefault(item=>item.Target==table.Path);var source=mapping?.Source??table.Path;
-            if(!previous.TryGetValue(source,out var old)){changes.Add("空の表を追加: "+table.Path);continue;}
+            if(!previous.TryGetValue(source,out var old)){continue;}
             if(!consumed.Add(source)||dropped.Contains(source)){throw new ManagementException("MigrationRequired","表の移行元または削除指定が競合しています: "+source);}
             if(source!=table.Path){changes.Add("表の名前を変更: "+source+" → "+table.Path);}
             var oldFields=Fields(old);var newFields=Fields(table);var columns=mapping?.Columns??[];var removed=mapping?.DroppedColumns??[];
@@ -131,8 +134,9 @@ internal static partial class TypedMigration{
         sourceGenerated?.Invoke(bytes.Source);
         try{using var pe=new MemoryStream(bytes.Assembly);using var pdb=new MemoryStream(bytes.Symbols);var assembly=context.LoadFromStream(pe,pdb);
             Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?> copy;
-            if(UseValueBridge(before.Database.GetType(),after.Database.GetType(),Plan(before.Database.GetType(),after.Database.GetType(),migration).Tables)){copy=CreateSharedCopy(assembly,before,after,migration);}
-            else{copy=CreateCompiledCopy(assembly,after,Plan(before.Database.GetType(),after.Database.GetType(),migration).Tables);}
+            var tables=Plan(before.Database.GetType(),after.Database.GetType(),migration).Tables;
+            if(UseValueBridge(before.Database.GetType(),after.Database.GetType(),tables)){copy=CreateSharedCopy(assembly,before,after,tables);}
+            else{copy=CreateCompiledCopy(assembly,before,after,tables);}
             using var read=before.Database.BeginReadSession(cancellation);
             if(after.Database.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){
                 using var snapshot=after.Database.BeginUnpublishedSnapshot();checkpoint?.Invoke("BeforeCopy",0);copy(before.Database,after.Database,cancellation,checkpoint,snapshot);checkpoint?.Invoke("BeforeConstraints",0);cancellation.ThrowIfCancellationRequested();snapshot.Complete();checkpoint?.Invoke("AfterConstraints",0);cancellation.ThrowIfCancellationRequested();

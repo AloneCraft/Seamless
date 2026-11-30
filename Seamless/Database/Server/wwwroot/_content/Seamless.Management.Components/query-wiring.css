@@ -1,0 +1,49 @@
+.query-wiring-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .3rem;
+}
+.query-wiring-scroll {
+    overflow: auto;
+    max-height: 38rem;
+    margin-block: .5rem;
+    border: 1px solid currentColor;
+}
+.query-wiring-canvas {
+    position: relative;
+    padding: .25rem;
+}
+.query-wiring-canvas svg {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.query-wiring-canvas line {
+    stroke: currentColor;
+    stroke-opacity: .6;
+    stroke-width: 1.5;
+}
+.query-wiring-canvas .selected-wire {
+    stroke-width: 3;
+    stroke-opacity: 1;
+}
+.query-wiring-node {
+    box-sizing: border-box;
+    position: absolute;
+    width: 220px;
+    min-height: 64px;
+    padding: .4rem .5rem;
+    border: 1px solid currentColor;
+    border-radius: .4rem;
+    background: Canvas;
+    color: CanvasText;
+}
+.query-wiring-node :is(code,small) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.query-wiring-node button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+}

@@ -45,7 +45,10 @@ public static partial class Program{
             return name.StartsWith("MemoryPack",StringComparison.Ordinal)||name is "Runtime.dll" or "Database.dll" or "Client.dll" or "Server.dll" or "Tsavorite.core.dll" or "Garnet.common.dll" or "Tsavorite.devices.AzureStorageDevice.dll";
         }).ToArray();
         var compiler=new GeneratedAssemblyBuilder(new(configuration.WorkingDirectory,configuration.CacheDirectory,configuration.DotNetExecutable,configuration.GeneratorAssemblyPath,references){NativeAnalyzerPaths=configuration.NativeAnalyzerPaths});
-        using var host=await GatewayDatabaseHost.OpenAsync(configuration.StorageDirectory,compiler,configuration.DatabaseOptions,protection is null?configuration.InitialCatalogs:null);
+        var initialCatalogs=protection is null?configuration.InitialCatalogs:null;
+        if(protection is not null&&authorization!.Databases.Count==0&&configuration.DatabaseOptions.TransactionHistory is not null){initialCatalogs=[];}
+        using var host=await GatewayDatabaseHost.OpenAsync(configuration.StorageDirectory,compiler,configuration.DatabaseOptions,initialCatalogs);
+        protection?.AttachQueryPlacement(host.Transactions);
         var protectHttp=authorization?.ProtectHttp==true;
         var sqlAuthorization=protectHttp||protectTds?protection!.Bind(host):null;
         var httpAuthorization=protectHttp?sqlAuthorization:null;
@@ -63,7 +66,7 @@ public static partial class Program{
         using var gateway=new GatewayServer(host.Databases,configuration.Endpoints,httpAuthorization);
         gateway.Start();
         await using var authorizationServer=protection?.CreateManagementServer(httpCertificate??nativeCertificate??tdsCertificate,
-            sqlAuthorization is null?null:new Seamless.Management.Server.GatewayManagementCatalog(host.Transactions,sqlAuthorization,configuration.StorageDirectory));authorizationServer?.Start();
+            sqlAuthorization is null?null:new Seamless.Management.Server.GatewayManagementCatalog(host.Transactions,sqlAuthorization,configuration.StorageDirectory,configuration.WorkingDirectory,configuration.CacheDirectory),configuration.StorageDirectory);authorizationServer?.Start();
         var nativeAddress=configuration.Endpoints.NativeEnabled?gateway.Native.ListenAddress:null;
         if(ready is not null){
             using var process=global::System.Diagnostics.Process.GetCurrentProcess();

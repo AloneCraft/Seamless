@@ -23,6 +23,7 @@ public sealed partial class ManagementStore:IDisposable{
     private const int ChunkCharacters=64*1024;
     private const int MaximumJsonCharacters=64*1024*1024;
     private readonly ManagementDatabase database;
+    private readonly NumaCountDecisionHistory numaCountDecisions;
     private readonly FileStream owner;
     private readonly object gate=new();
     private long authorizationEpoch;
@@ -37,24 +38,27 @@ public sealed partial class ManagementStore:IDisposable{
     internal long CatalogRevision=>this.header.CatalogRevision??this.header.Revision;
     internal long AuthorizationEpoch=>Volatile.Read(ref this.authorizationEpoch);
     internal bool WriteInProgress=>this.writeDepth>0;
-    public int Format{get;private set;}
-    public bool HasAudit=>this.Format>=4;
-    internal Type SystemCatalogType=>this.database.GetType();
+    private const int StorageFormat=6;
+    public int Format=>StorageFormat;
+    public bool HasAudit=>true;
+    internal Type SystemCatalogType=>typeof(ManagementAuditDatabase);
     private bool leaveOwnerOpen;
     internal static bool CanInitialize(string root)=>IsEmptyForInitialization(root,ownsLock:false);
     private static bool IsEmptyForInitialization(string root,bool ownsLock)=>!Directory.Exists(root)||!Directory.EnumerateFileSystemEntries(root).Any(entry=>
         !IsBuildWorkEntry(Path.GetFileName(entry))&&!(ownsLock&&Path.GetFileName(entry)=="management.lock"));
-    public static ManagementStore Initialize(string root,string admin,string password){
-        return InitializeCore(root,admin,password,6);
+    internal static void RequireStorage(string root){
+        var system=Path.Combine(root,"system");
+        var wal=Path.Combine(system,"wal-prepared-v1");
+        if(!File.Exists(Path.Combine(system,"store-v2","store.json"))||!Directory.Exists(wal)||!Directory.EnumerateFiles(wal,"segment-*.wal").Any()){
+            throw new ManagementException("RecoveryRequired","システムDBまたは取引ログがありません。空の領域を初期化するか、バックアップから復旧してください。");
+        }
     }
-    internal static ManagementStore InitializeLegacy(string root,string admin,string password)=>InitializeCore(root,admin,password,3);
-    internal static ManagementStore InitializeAuditLegacy(string root,string admin,string password)=>InitializeCore(root,admin,password,4);
-    internal static ManagementStore InitializeReadAuditLegacy(string root,string admin,string password)=>InitializeCore(root,admin,password,5);
-    private static ManagementStore InitializeCore(string root,string admin,string password,int format){
+    public static ManagementStore Initialize(string root,string admin,string password){
         ValidateAccountName(admin);if(password.Length<12){throw new ManagementException("Validation","初期パスワードは12文字以上にしてください。");}
-        root=Path.GetFullPath(root);if(!CanInitialize(root)){throw new ManagementException("Conflict","初期化先は空の専用ディレクトリにしてください。");}
-        var buildWorkRoot=ResolveBuildWorkRoot(root);
-        Directory.CreateDirectory(root);File.WriteAllText(Path.Combine(root,"management.format"),format.ToString(System.Globalization.CultureInfo.InvariantCulture),Encoding.UTF8);var store=new ManagementStore(root,true,buildWorkRoot:buildWorkRoot);
+        root=Path.GetFullPath(root);
+        if(!CanInitialize(root)){throw new ManagementException("Conflict","初期化先はビルド作業先以外が空の専用ディレクトリにしてください。");}
+        Directory.CreateDirectory(root);
+        var store=new ManagementStore(root,true);
         try{var user=new UserAccount(admin,"",[new("*",ManagementPermission.All)]);user=user with{PasswordHash=new PasswordHasher<UserAccount>().HashPassword(user,password)};store.Write(()=>store.Put("user",Normalize(admin),user));return store;}
         catch{store.Dispose();throw;}
     }
@@ -64,27 +68,28 @@ public sealed partial class ManagementStore:IDisposable{
     public ManagementStore(string root):this(root,false){}
     internal ManagementStore(string root,FileStream exclusiveOwner):this(root,false,exclusiveOwner){}
     internal ManagementStore(string root,FileStream exclusiveOwner,bool leaveOwnerOpen):this(root,false,exclusiveOwner){this.leaveOwnerOpen=leaveOwnerOpen;}
-    internal static ManagementStore OpenUpgradeRecovery(string root,FileStream owner){var store=new ManagementStore(root,false,owner,true);store.leaveOwnerOpen=true;return store;}
-    private ManagementStore(string root,bool initializing,FileStream? exclusiveOwner=null,bool skipUpgradeFence=false,string? buildWorkRoot=null){
+    private ManagementStore(string root,bool initializing,FileStream? exclusiveOwner=null){
         this.Root=Path.GetFullPath(root);
-        this.BuildWorkRoot=buildWorkRoot??ResolveBuildWorkRoot(this.Root);
-        if(!skipUpgradeFence&&File.Exists(Path.Combine(this.Root,"management.audit-upgrade.json"))){throw new ManagementException("RecoveryRequired","監査テーブルの更新が中断しています。CLIのrollback-audit-upgradeで明示復旧してください。");}
-        if(!skipUpgradeFence&&File.Exists(Path.Combine(this.Root,"management.prepared-wal-upgrade.json"))){throw new ManagementException("RecoveryRequired","分割WALへの更新が中断しています。CLIのrollback-prepared-wal-upgradeで明示復旧してください。");}
-        if(!skipUpgradeFence&&File.Exists(Path.Combine(this.Root,"management.typed-upgrade.json"))){throw new ManagementException("RecoveryRequired","型付き管理領域への更新が中断しています。CLIのrollback-managed-types-upgradeで明示復旧してください。");}
-        var marker=Path.Combine(this.Root,"management.format");var format="";if(File.Exists(marker)){format=File.ReadAllText(marker).Trim();}
-        if(format is not "3" and not "4" and not "5" and not "6" and not "7"){throw new ManagementException("InitializationRequired","対応する管理領域をCLIで明示初期化・復旧してください。自動作成・移行は行いません。");}this.Format=int.Parse(format,System.Globalization.CultureInfo.InvariantCulture);
+        this.BuildWorkRoot=ResolveBuildWorkRoot(this.Root);
+        if(!initializing&&!Directory.Exists(this.Root)){RequireStorage(this.Root);}
         this.owner=exclusiveOwner??new FileStream(Path.Combine(this.Root,"management.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
         ManagementDatabase? opened=null;
         try{
-            var storage=Path.Combine(this.Root,"system");if(!initializing&&(!Directory.Exists(storage)||!Directory.EnumerateFileSystemEntries(storage).Any())){throw new ManagementException("RecoveryRequired","システムDBがありません。明示的にバックアップから復旧してください。");}
-            var options=DatabaseContainerOptions.OnStorage(Path.Combine(this.Root,"system")) with{PreparedTransactionWal=this.Format>=6,TransactionMemoryLimit=256L<<20,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,TemporaryDirectory=Path.Combine(this.Root,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount)};
+            if(initializing){
+                if(!IsEmptyForInitialization(this.Root,ownsLock:true)){throw new ManagementException("Conflict","初期化先はビルド作業先以外が空の専用ディレクトリにしてください。");}
+            }else{RequireStorage(this.Root);}
+            var options=DatabaseContainerOptions.OnStorage(Path.Combine(this.Root,"system")) with{PreparedTransactionWal=true,TransactionMemoryLimit=256L<<20,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,TemporaryDirectory=Path.Combine(this.Root,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount)};
             var auditSizes=new DatabaseTableStorageOptions{IndexSize=1024,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};options=options with{TableStorage=ManagementAuditDatabase.TableNames.ToDictionary(static name=>name,_=>auditSizes,StringComparer.Ordinal)};
-            if(this.Format>=7){var sizes=new Dictionary<string,DatabaseTableStorageOptions>(options.TableStorage,StringComparer.Ordinal);foreach(var name in new[]{"Users","UserGrants","ManagedTextParts"}){sizes.Add(name,new(){IndexSize=1024,PageSize=1<<17,SegmentSize=1<<20,MemorySize=1<<20});}options=options with{TableStorage=sizes};}
-            if(this.Format>=7){opened=new ManagementTypedDatabase(options);}else if(this.HasAudit){opened=new ManagementAuditDatabase(options);}else{opened=new(options);}this.database=opened;_=this.database.Entries;var saved=this.Read<StoreHeader>("header","instance");
+            opened=new ManagementAuditDatabase(options);
+            this.database=opened;_=this.database.Entries;
+            var saved=this.Read<StoreHeader>("header","instance");
             if(saved is null&&!initializing){throw new ManagementException("RecoveryRequired","管理ヘッダーがありません。バックアップから復旧してください。");}
-            if(saved is not null&&saved.Format!=this.Format){throw new ManagementException("MigrationRequired","管理DBの形式をCLIで明示的に更新してください。");}
-            this.header=saved??new(this.Format,Guid.NewGuid(),0,0);if(saved is null){this.Write(()=>{});}
+            if(saved is not null&&saved.Format!=StorageFormat){throw new ManagementException("RecoveryRequired","管理DBの保存方式に対応していません。");}
+            this.header=saved??new(StorageFormat,Guid.NewGuid(),0,0);
+            this.PruneEmptyDraftDirectories();
             this.RecoverSourceBuilds();
+            this.RestoreQueryPlacement();
+            this.numaCountDecisions=new();
         }catch(Exception error){try{opened?.Dispose();}catch(Exception cleanup){throw new AggregateException("管理DBの初期化と資源解放に失敗しました。",error,cleanup);}finally{this.owner.Dispose();}throw;}
     }
     internal string CurrentDatabase(Definition definition)=>this.Read<DefinitionVersion>("active",definition.Id)?.Database??definition.Database;
@@ -112,7 +117,7 @@ public sealed partial class ManagementStore:IDisposable{
     }
 
     public T? Read<T>(string kind,string subject){
-        lock(this.gate){if(this.TypedKind(kind)){return this.ReadTyped<T>(kind,subject);}if(!this.database.Entries.TryGetValue(new(Key(kind,subject)),out var row)){return default;}if(row.Kind!=kind||row.Subject!=subject){throw new InvalidDataException("管理キーが衝突しています。");}var json=row.Json;
+        lock(this.gate){if(!this.database.Entries.TryGetValue(new(Key(kind,subject)),out var row)){return default;}if(row.Kind!=kind||row.Subject!=subject){throw new InvalidDataException("管理キーが衝突しています。");}var json=row.Json;
             if(row.ChunkCount>0){if(row.JsonLength<1||row.JsonLength>MaximumJsonCharacters||row.ChunkCount!=(row.JsonLength+ChunkCharacters-1)/ChunkCharacters){throw new InvalidDataException("管理データの長さが不正です。");}var builder=new StringBuilder(row.JsonLength);
                 for(var index=0;index<row.ChunkCount;index++){var part=ChunkSubject(kind,subject,index);if(!this.database.Entries.TryGetValue(new(Key("chunk",part)),out var chunk)||chunk.Kind!="chunk"||chunk.Subject!=part){throw new InvalidDataException("管理データのチャンクがありません。");}builder.Append(chunk.Json);}
                 json=builder.ToString();if(json.Length!=row.JsonLength||PayloadHash(json)!=row.PayloadHash){throw new InvalidDataException("管理データのチャンクが一致しません。");}
@@ -121,7 +126,6 @@ public sealed partial class ManagementStore:IDisposable{
         }
     }
     internal void Put<T>(string kind,string subject,T value){
-        if(this.TypedKind(kind)){this.PutTyped(kind,subject,value);return;}
         if(kind=="authorization"&&subject=="active"){this.header=this.header with{CatalogRevision=checked(this.CatalogRevision+1)};this.authorizationPending=true;}
         if(kind is "active" or "user"){this.header=this.header with{CatalogRevision=checked(this.CatalogRevision+1)};}
         var key=new ManagementKey(Key(kind,subject));var exists=this.database.Entries.TryGetValue(key,out var previous);if(exists&&(previous.Kind!=kind||previous.Subject!=subject)){throw new InvalidDataException("管理キーが衝突しています。");}
@@ -146,9 +150,19 @@ public sealed partial class ManagementStore:IDisposable{
             finally{this.writeDepth--;}
         }
     }
-    internal void AddHistory(string user,string db,string action,string id,long version){
+    internal void AddHistory(string user,string db,string action,string id,long version,string? databaseDefinitionId=null){
         this.header=this.header with{HistorySequence=checked(this.header.HistorySequence+1)};
-        var entry=new HistoryEntry(this.header.HistorySequence,user,db,action,id,version,DateTimeOffset.UtcNow){DatabaseDefinitionId=this.FindDatabase(db)?.Definition.Id};this.Put("history",this.header.HistorySequence.ToString(System.Globalization.CultureInfo.InvariantCulture),entry);if(this.HasAudit){this.AppendLegacyHistoryAudit(entry);}
+        var entry=new HistoryEntry(this.header.HistorySequence,user,db,action,id,version,DateTimeOffset.UtcNow){DatabaseDefinitionId=databaseDefinitionId??this.FindDatabase(db)?.Definition.Id};this.Put("history",this.header.HistorySequence.ToString(System.Globalization.CultureInfo.InvariantCulture),entry);this.AppendHistoryAudit(entry);
+    }
+    private void RegisterCatalogSubject(string kind,string subject,bool exists){
+        if(!exists&&kind is not "header" and not "history" and not "catalog" and not "catalogHeader"){
+            var counter=this.Read<CatalogCounter>("catalogHeader",kind)??new(0);counter=counter with{Sequence=checked(counter.Sequence+1)};this.Put("catalogHeader",kind,counter);this.Put("catalog",kind+":"+counter.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture),new CatalogItem(subject));
+        }
+    }
+    private IEnumerable<string> CatalogSubjects(string kind,CancellationToken cancellation=default){
+        var last=this.Read<CatalogCounter>("catalogHeader",kind)?.Sequence??0;
+        if(last<0){throw new InvalidDataException("管理カタログの件数が不正です。");}
+        for(var index=1L;index<=last;index++){cancellation.ThrowIfCancellationRequested();var entry=this.Read<CatalogItem>("catalog",kind+":"+index.ToString(System.Globalization.CultureInfo.InvariantCulture));if(entry is not null){yield return entry.Subject;}if(index==last){break;}}
     }
     public Page<T> List<T>(string kind,long cursor=0,int limit=100,Func<T,bool>? predicate=null)=>this.SelectPage(kind,cursor,limit,predicate,static item=>item);
     internal Page<TResult> SelectPage<T,TResult>(string kind,long cursor,int limit,Func<T,bool>? predicate,Func<T,TResult> projection,int maximumScanned=int.MaxValue){
@@ -168,7 +182,7 @@ public sealed partial class ManagementStore:IDisposable{
             return new(items.ToArray(),sequence,sequence<this.header.HistorySequence);
         }
     }
-    public void Dispose(){try{this.database.Dispose();}finally{try{this.SourceBuilds.Stop();}finally{if(!this.leaveOwnerOpen){this.owner.Dispose();}}}}
+    public void Dispose(){this.numaCountDecisions.Dispose();try{this.database.Dispose();}finally{try{this.SourceBuilds.Stop();}finally{if(!this.leaveOwnerOpen){this.owner.Dispose();}}}}
     internal static string Normalize(string name)=>name.Normalize(NormalizationForm.FormC).ToUpperInvariant();
     internal static void ValidateAccountName(string name){if(name.Length is <1 or >64||name.Any(character=>!char.IsLetterOrDigit(character)&&character is not '_' and not '-' and not '.')){throw new ManagementException("Validation","利用者名が不正です。");}}
     internal static Guid Key(string kind,string subject)=>new(SHA256.HashData(Encoding.UTF8.GetBytes(kind+"\0"+subject)).AsSpan(0,16));

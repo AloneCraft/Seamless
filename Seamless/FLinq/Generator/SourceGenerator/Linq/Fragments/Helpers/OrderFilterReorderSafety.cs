@@ -22,7 +22,7 @@ internal static class OrderFilterReorderSafety{
     }
 
     private static bool IsSafeLambda(LambdaExpressionSyntax lambda,SemanticModel model){
-        if(lambda.Body is not ExpressionSyntax body||AnchorAnalysis.ContainsAnchor(body,model)){return false;}
+        if(lambda.Body is not ExpressionSyntax body||EvaluationMarkAnalysis.ContainsNoHoist(body,model)){return false;}
         var parameters=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         if(lambda is SimpleLambdaExpressionSyntax simple){
             if(model.GetDeclaredSymbol(simple.Parameter) is not { } symbol){return false;}

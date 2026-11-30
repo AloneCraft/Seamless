@@ -10,7 +10,7 @@
     <div class="トレース操作">
     <label>@表示文言.取得("表示の更新方式")<select aria-label="@表示文言.取得("トレース表示の更新方式")" value="@this.イベント更新か.ToString()" @onchange="this.更新方式変更時Async"><option value="False">@表示文言.取得("時間ベース・1秒ごと")</option><option value="True">@表示文言.取得("イベントベース・記録到着時")</option></select></label>
     <label>@表示文言.取得("タイムラインの座標")<select aria-label="@表示文言.取得("トレースの座標方式")" value="@this.観測順座標か.ToString()" @onchange="this.座標変更時"><option value="False">@表示文言.取得("時刻・UTCと経過時間")</option><option value="True">@表示文言.取得("実行内の観測順")</option></select></label>
-    <button type="button" class="控えめボタン" @onclick="this.再取得Async"><操作アイコン 種類="再読込"/>@表示文言.取得("再読込")</button>
+    <button type="button" class="控えめボタン" data-ui-sound="pending" @onclick="this.再取得Async"><操作アイコン 種類="再読込"/>@表示文言.取得("再読込")</button>
     </div>
     <p class="小案内">@表示文言.取得("更新方式とタイムラインの座標投影は別の設定です。表示操作で記録やクエリを開始しません。")</p>
     <p class="小案内">@表示文言.取得("ノード別時間、CPU、I/O、詳細イベントは未収集です。")</p>
@@ -46,7 +46,7 @@
                     @foreach(var 説明 in this.配置.説明){
                         <g>
                             @foreach(var 元 in 説明.観測){<line x1="@(元.X+5)" y1="@数値(元.Y)" x2="@(説明.X-2)" y2="@数値(説明.Y)" class="トレース引出線"/>}
-                            <foreignObject x="@説明.X" y="@数値(説明.Y-10)" width="@トレース配置.説明幅" height="20"><button xmlns="http://www.w3.org/1999/xhtml" type="button" class="トレース説明" title="@説明詳細(説明)" aria-controls="@this.記録一覧ID" data-説明観測数="@説明.観測.Length" @onclick="()=>this.説明を選ぶ(説明)">@説明名(説明)</button></foreignObject>
+                            <foreignObject x="@説明.X" y="@数値(説明.Y-10)" width="@トレース配置.説明幅" height="20"><button xmlns="http://www.w3.org/1999/xhtml" type="button" class="トレース説明" title="@説明詳細(説明)" aria-controls="@this.記録一覧ID" data-説明観測数="@説明.観測.Length" data-ui-sound="select" @onclick="()=>this.説明を選ぶ(説明)">@説明名(説明)</button></foreignObject>
                         </g>
                     }
                 </svg>

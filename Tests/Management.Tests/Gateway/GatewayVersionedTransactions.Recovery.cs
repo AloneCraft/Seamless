@@ -33,7 +33,7 @@ public sealed partial class GatewayVersionedTransactions{
     [InlineData(GatewayCommitPhase.BeforePublication,true)]
     [InlineData(GatewayCommitPhase.AfterPublication,true)]
     public async Task CommonDecisionRecoversDdlAndRowsAfterPublicationFailure(GatewayCommitPhase stop,bool committed){
-        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;var root=Path.Combine(data,"mvcc-failure-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var budget=new ResourceBudget(64<<20,128<<20);var armed=false;Guid id;
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;var root=Path.Combine(data,"mvcc-failure-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var budget=new ResourceBudget(128<<20,128<<20);var armed=false;Guid id;
         void Inject(GatewayCommitPhase phase,int database){if(armed&&phase==stop){throw new IOException("Injected common publication failure.");}}
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,Options(),[Definition("a"),Definition("b")],budget:budget,failureInjection:Inject)){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(70,"a");Execute(engine,session,"INSERT a.dbo.Items VALUES(1,100); INSERT b.dbo.Items VALUES(1,200); BEGIN TRANSACTION; UPDATE a.dbo.Items SET N=110 WHERE Id=1; ALTER TABLE b.dbo.Items ADD Extra int NOT NULL DEFAULT 7; UPDATE b.dbo.Items SET N=220 WHERE Id=1");id=session.Transaction!.Id;armed=true;

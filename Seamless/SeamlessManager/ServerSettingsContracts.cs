@@ -39,5 +39,8 @@ public sealed record ServerSettingsSnapshot(long Version,ManagementServerSetting
     string[] CommandLineOverrides,string Root,string Certificate,string? ConfigurationFile,int ProcessId,int ActualTcpPort,string ManagerOrigin){
     public ManagementExecutionMode ExecutionMode{get;init;}=ManagementExecutionMode.Server;
     public string[] UnavailableProperties{get;init;}=[];
+    public string? ExternalPublicationProblem{get;init;}
 }
-public sealed record ServerSettingsEdit(long ExpectedVersion,ManagementServerSettings Settings);
+public sealed record ServerSettingsEdit(long ExpectedVersion,ManagementServerSettings Settings){
+    public bool ExternalPublicationOnly{get;init;}
+}

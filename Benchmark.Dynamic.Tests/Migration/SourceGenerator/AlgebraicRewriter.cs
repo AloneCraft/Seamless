@@ -7,7 +7,7 @@ namespace Test.SourceGenerator;
 [LinqIntercept(false)]
 public sealed class AlgebraicRewriter{
     [Fact]
-    public void CountComparisonPreservesExceptionsAndAnchor(){
+    public void CountComparisonPreservesExceptionsAndNoHoist(){
         string[] queries=[
             "this.Values().Count(p=>this.Hit(p))>0",
             "0==this.Values().Count(p=>this.Hit(p))",
@@ -16,7 +16,7 @@ public sealed class AlgebraicRewriter{
             "this.ThrowingValues().Count()>0",
             "this.Values().Count(p=>checked(p+2147483646)>0)>0",
             "this.Values().Count(p=>10/(2-p)>0)>0",
-            "this.Values().Count(p=>this.Hit(p).Anchor)>0",
+            "this.Values().Count(p=>this.Hit(p).NoHoist)>0",
             "this.Values().Count(p=>p>0)>0",
             "this.Values().Where(p=>p>0).Count()>0",
             "this.Values().Count()>0",

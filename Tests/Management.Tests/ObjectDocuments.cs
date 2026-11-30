@@ -63,7 +63,7 @@ public sealed class ObjectDocuments{
         Get<Dictionary<string,Document>>(workspace,"文書一覧").Add("db:first",new(new("db:first","First","first",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null));
         Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧").Add("db:first",[new(new(FunctionOrigin.RegisteredEntry,"db:first","query","query"),"Query","",1,new('A',64),false)]);
         Invoke(workspace,"文書を選ぶ","db:first");
-        var loading=(Task)Invoke(workspace,"登録関数を開くAsync","db:first",new CatalogObject("registered:query","Query","","RegisteredFunction",""),"C#")!;
+        var loading=(Task)Invoke(workspace,"登録関数を開くAsync","db:first",new CatalogObject("registered:query","Query","","RegisteredFunction",""),null!,null!)!;
         Invoke(workspace,"表データ表示時","Items");
         pending.SetResult(new(definition with{Id="query",Kind=DefinitionKind.Query},1,"owner",DateTimeOffset.UtcNow));
         await loading;

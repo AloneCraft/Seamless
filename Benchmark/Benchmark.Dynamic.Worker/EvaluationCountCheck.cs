@@ -54,7 +54,7 @@ public static class EvaluationProbeRewriter {
 public static class EvaluationCountComparer {
     /// <summary>
     /// 数えた回数を比べる。最適化ありの FLinq は、System.Linq より多く評価してはいけない。
-    /// 少ない分には構わない(.Anchor の無いラムダは評価の回数を変えてよい)。
+    /// 少ない分には構わない(.NoHoist の無いラムダは評価の回数を変えてよい)。
     /// 最適化なしの FLinq は代数的な書き換え(Skip を Select の前へ移す・OrderBy の後の Any の簡約など)を行わないので、System.Linq が評価を省く形で多くなる。
     /// そのため最適化なしと ZLinq は参考値で、合否には使わない。
     /// 戻り値は、問題の説明(問題なしなら null)。

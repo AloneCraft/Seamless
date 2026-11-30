@@ -44,14 +44,14 @@ public sealed class MigrationTimingProbe{
         var seed=Stopwatch.StartNew();
         using(var writer=Create(false,"Before")){
             stage="open-before";writer.Open(Manager(path));stage="seed";
-            var seedMethod=writer.Database.GetType().GetMethod("Seed")!;
+            var seedMethod=CompiledFixtureCall.Bind(writer.Database.GetType().GetMethod("Seed")!);
             for(var start=0;start<rows;start+=10_000){seedMethod.Invoke(null,[writer.Database,start,Math.Min(10_000,rows-start)]);}
         }
         seed.Stop();
         stage="reopen";var open=Stopwatch.StartNew();
         using var reader=Create(false,"Before");reader.Open(Manager(path) with{MemorySize=megabytes<<20});open.Stop();
         stage="scan";var scan=Stopwatch.StartNew();
-        var count=(long)reader.Database.GetType().GetMethod("Scan")!.Invoke(null,[reader.Database])!;scan.Stop();
+        var count=(long)CompiledFixtureCall.Invoke(reader.Database.GetType().GetMethod("Scan")!,null,[reader.Database])!;scan.Stop();
         Assert.Equal((long)rows,count);
         var line=string.Join(",",variant,rows,seed.ElapsedMilliseconds,0,0,0,scan.ElapsedMilliseconds,0,0,scan.ElapsedMilliseconds,open.ElapsedMilliseconds,0,0,"none");
         report?.AppendLine(line);
@@ -77,7 +77,7 @@ public sealed class MigrationTimingProbe{
         using var instance=new DatabaseInstance(definition,"unused",new(bytes,new(definition.Source.Hash(),Convert.ToHexString(SHA256.HashData(bytes)),[],[])));
         var path=Path.Combine(directory,"db");
         stage="open";instance.Open(DatabaseContainerOptions.OnStorage(path) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,TemporaryDirectory=Path.Combine(path,"temporary")});
-        var seed=instance.Database.GetType().GetMethod("Seed")!;var clock=Stopwatch.StartNew();
+        var seed=CompiledFixtureCall.Bind(instance.Database.GetType().GetMethod("Seed")!);var clock=Stopwatch.StartNew();
         string outcome="ok";
         for(var table=0;table<tables&&outcome=="ok";table++){
             for(var start=0;start<rows;start+=10_000){
@@ -112,7 +112,7 @@ public sealed class MigrationTimingProbe{
         using var after=Create(!unchanged,sameName?"FixedSdkName":"After");
         stage="open-before";before.Open(beforeOptions);stage="open-after";after.Open(afterOptions);stage="seed";
         var seed=Stopwatch.StartNew();
-        var seedMethod=before.Database.GetType().GetMethod("Seed")!;
+        var seedMethod=CompiledFixtureCall.Bind(before.Database.GetType().GetMethod("Seed")!);
         for(var start=0;start<rows;start+=10_000){seedMethod.Invoke(null,[before.Database,start,Math.Min(10_000,rows-start)]);}
         seed.Stop();
         var cold=Stopwatch.StartNew();_=TypedMigration.Compile(before.Database.GetType(),after.Database.GetType(),before.Compiled.AssemblyBytes,after.Compiled.AssemblyBytes,null);cold.Stop();
@@ -121,24 +121,24 @@ public sealed class MigrationTimingProbe{
         stage="copy";
         if(variant=="txwrite"){
             // 比べる相手: 移行を通さず、新しい側へ同じ件数を取引(1万件ごとに確定)で書く。
-            var afterSeed=after.Database.GetType().GetMethod("Seed")!;marks["BeforeCopy"]=clock.ElapsedTicks;
+            var afterSeed=CompiledFixtureCall.Bind(after.Database.GetType().GetMethod("Seed")!);marks["BeforeCopy"]=clock.ElapsedTicks;
             for(var start=0;start<rows;start+=10_000){afterSeed.Invoke(null,[after.Database,start,Math.Min(10_000,rows-start)]);}
             marks["BeforeConstraints"]=clock.ElapsedTicks;marks["AfterConstraints"]=clock.ElapsedTicks;
         }else if(variant is "scan" or "scanmem"){
             // 比べる相手: 旧側を読み取りセッションで全件読むだけ。
-            var scan=before.Database.GetType().GetMethod("Scan")!;marks["BeforeCopy"]=clock.ElapsedTicks;
+            var scan=CompiledFixtureCall.Bind(before.Database.GetType().GetMethod("Scan")!);marks["BeforeCopy"]=clock.ElapsedTicks;
             Assert.Equal((long)rows,(long)scan.Invoke(null,[before.Database])!);
             marks["BeforeConstraints"]=clock.ElapsedTicks;marks["AfterConstraints"]=clock.ElapsedTicks;
         }else if(variant=="bulk"){
             // 比べる相手: 旧側を読まずに、移行と同じ「未公開の版」へまとめて書くだけ。
-            var bulk=after.Database.GetType().GetMethod("Bulk")!;marks["BeforeCopy"]=clock.ElapsedTicks;
+            var bulk=CompiledFixtureCall.Bind(after.Database.GetType().GetMethod("Bulk")!);marks["BeforeCopy"]=clock.ElapsedTicks;
             bulk.Invoke(null,[after.Database,rows]);
             marks["BeforeConstraints"]=clock.ElapsedTicks;marks["AfterConstraints"]=clock.ElapsedTicks;
         }else{TypedMigration.Copy(before,after,CancellationToken.None,null,checkpoint:(phase,_)=>{if(phase is "BeforeCopy" or "BeforeConstraints" or "AfterConstraints"&&!marks.ContainsKey(phase)){marks[phase]=clock.ElapsedTicks;}});}
         clock.Stop();
         var growth=Growth(after.Database);
         stage="verify";using(var read=after.Database.BeginReadSession()){
-            var copied=((System.Collections.IEnumerable)after.Database.GetType().GetProperty("Rows")!.GetValue(after.Database)!).Cast<object>().LongCount();
+            var copied=((System.Collections.IEnumerable)CompiledFixtureCall.GetValue(after.Database.GetType().GetProperty("Rows")!,after.Database)!).Cast<object>().LongCount();
             if(variant is not ("scan" or "scanmem")){Assert.Equal(rows,copied);}
         }
         // Publish はコピーの後に新しい側を閉じて開き直す。
@@ -160,7 +160,7 @@ public sealed class MigrationTimingProbe{
     // 新しい側の共通ストアが記録した、索引などを広げる判断(部品ごとの最後の1件)。記録が無ければ「判断していない」。
     private static string Growth(DatabaseContainer database){
         var field=typeof(DatabaseContainer).GetField("sharedStore",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
-        if(field.GetValue(database) is not Seamless.Execution.Store store){return "no-store";}
+        if(CompiledFixtureCall.GetValue(field,database) is not Seamless.Execution.Store store){return "no-store";}
         var events=store.GrowthDecisions.Values.Select(item=>item.Component+":"+item.Context.Resource+":"+item.Decision.Status+":"+item.Context.CurrentBytes+"->"+item.Decision.TargetBytes+":safe="+item.Context.IsSafePoint+":"+item.Decision.Reason).ToArray();
         return events.Length==0?"none":string.Join(" | ",events).Replace(",",";");
     }
@@ -178,7 +178,7 @@ public sealed class MigrationTimingProbe{
         var record=changed?"public readonly record struct Row(int Id,int Value,int? Extra);":"public readonly record struct Row(int Id,int Value);";
         var create=changed?"new(id,id,null)":"new(id,id)";
         var source="using Seamless.Database;namespace Model{public sealed class Db(DatabaseContainerOptions options):DatabaseContainer(options){public Table<Key,Row> Rows=>this.Table<Key,Row>(row=>new(row.Id));protected override void EnsureTransactionSchema(){_=this.Rows;}"
-            +"public static void Seed(Db db,int start,int count){using var write=db.BeginTransaction();for(var id=start;id<start+count;id++){if(!db.Rows.Add("+create+")){throw new System.InvalidOperationException();}}write.Commit();}"
+            +"public static void Seed(Db db,int start,int count){using var write=db.BeginTransaction();for(var id=start;id<start+count;id++){db.Rows.Insert("+create+");}write.Commit();}"
             +"public static long Scan(Db db){using var read=db.BeginReadSession();long count=0;foreach(var row in db.Rows){count++;}return count;}"
             +"public static void Bulk(Db db,int count){using var snapshot=db.BeginUnpublishedSnapshot();for(var id=0;id<count;id++){snapshot.Insert(db.Rows,"+create+");}snapshot.Complete();}}"
             +"public readonly record struct Key(int Id);"+record+"}";

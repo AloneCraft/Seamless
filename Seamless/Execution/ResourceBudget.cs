@@ -17,6 +17,14 @@ public sealed class ResourceBudget{
     private long peakStorage;
     private long temporaryReadBytes;
     private long temporaryWrittenBytes;
+    private QueryPlacementState? queryPlacement;
+    internal QueryPlacementState? QueryPlacement=>Volatile.Read(ref this.queryPlacement)??this.Parent?.QueryPlacement;
+    internal void AttachQueryPlacement(QueryPlacementState placement){
+        var existing=Interlocked.CompareExchange(ref this.queryPlacement,placement,null);
+        if(existing is not null&&!ReferenceEquals(existing,placement)){
+            throw new InvalidOperationException("A different query placement owner is already attached.");
+        }
+    }
     public ResourceBudget(long memoryLimitBytes,long temporaryStorageLimitBytes):this(memoryLimitBytes,temporaryStorageLimitBytes,null){}
     private ResourceBudget(long memoryLimitBytes,long temporaryStorageLimitBytes,ResourceBudget? parent){
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryLimitBytes);

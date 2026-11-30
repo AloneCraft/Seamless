@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
@@ -24,6 +25,7 @@ public sealed class KestrelTcpHost:IAsyncDisposable{
     public ConnectionQuota? TlsHandshakeQuota{get;init;}
     public ConnectionQuota? SharedTlsHandshakeQuota{get;init;}
     public ConnectionQuota? SharedConnectionQuota{get;init;}
+    internal SslApplicationProtocol? TlsApplicationProtocol{get;init;}
     public KestrelTcpHost(IPEndPoint endpoint,Func<ConnectionContext,Task> connection,X509Certificate2? certificate=null,ConnectionQuota? quota=null,Action<Exception>? failed=null,int backlog=int.MaxValue,long readBufferBytes=65536,long writeBufferBytes=65536){
         ArgumentNullException.ThrowIfNull(endpoint);ArgumentNullException.ThrowIfNull(connection);ArgumentOutOfRangeException.ThrowIfNegativeOrZero(backlog);ArgumentOutOfRangeException.ThrowIfNegativeOrZero(readBufferBytes);ArgumentOutOfRangeException.ThrowIfNegativeOrZero(writeBufferBytes);
         this.Port=endpoint.Port;
@@ -36,7 +38,7 @@ public sealed class KestrelTcpHost:IAsyncDisposable{
                     listen.Use(next=>async context=>{using var closing=this.closing.Token.Register(()=>context.Abort());IDisposable? permit=null;try{if(quota is not null){permit=quota.TryEnter();if(permit is null){context.Abort();return;}}await next(context).ConfigureAwait(false);}catch(Exception error){failed?.Invoke(error);}finally{permit?.Dispose();}});
                     if(this.SharedConnectionQuota is{} shared){listen.Use(shared.Limit);}
                     if(certificate is not null){
-                        KestrelTls.Use(listen,certificate,this.TlsHandshakeQuota,this.SharedTlsHandshakeQuota);
+                        KestrelTls.Use(listen,certificate,this.TlsHandshakeQuota,this.SharedTlsHandshakeQuota,this.TlsApplicationProtocol);
                     }else if(this.TlsHandshakeQuota is not null){
                         throw new InvalidOperationException("A TLS handshake quota requires a server certificate.");
                     }

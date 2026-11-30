@@ -5,6 +5,11 @@ namespace Seamless.Database;
 
 /// <summary>データベース全体の直列化可能なトランザクションスコープ。</summary>
 public sealed class DatabaseTransaction:IGatewayDatabaseTransaction {
+    private readonly DatabaseContainer database;
+    private readonly DatabaseTransactionState state;
+    private bool commitRequested;
+    private bool disposed;
+    public bool IsRollbackOnly=>this.state.Aborted;
     internal global::Seamless.Transactions.TransactionScope SharedScope{
         get{
             ObjectDisposedException.ThrowIf(this.disposed,this);
@@ -12,11 +17,6 @@ public sealed class DatabaseTransaction:IGatewayDatabaseTransaction {
             return this.state.SharedScope??throw new InvalidOperationException("SharedV2 transaction scope is unavailable.");
         }
     }
-    private readonly DatabaseContainer database;
-    private readonly DatabaseTransactionState state;
-    private bool commitRequested;
-    private bool disposed;
-    public bool IsRollbackOnly=>this.state.Aborted;
     internal Guid MetadataTransactionId{get{this.ValidateMetadataContext();return this.state.SharedScope!.Id;}}
     private void ValidateMetadataContext(){
         ObjectDisposedException.ThrowIf(this.disposed,this);this.database.ValidateTransactionContext(this.state);

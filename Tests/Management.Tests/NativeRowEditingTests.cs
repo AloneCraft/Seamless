@@ -27,6 +27,7 @@ public sealed class NativeRowEditingTests{
             var user=Admin(service);
             NativeWorkflow.Publish(service,user,definition);
             version=service.GetDefinition(user,definition.Id);
+            Assert.Equal(version.ArtifactHash,PublishedAssemblyHash());
         }
         ChangeRuntime(catalog=>{
             catalog.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true),new("SQL Label","nvarchar",true,Length:32)]);
@@ -99,12 +100,15 @@ public sealed class NativeRowEditingTests{
             Assert.Equal(System.Text.Json.JsonValueKind.Null,saved.Values.GetProperty("SQL Label").ValueKind);
             Assert.Equal(System.Text.Json.JsonValueKind.Null,saved.Values.GetProperty("Qty").ValueKind);
             NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Revision="2"}},1,version.Version);
+            Assert.Equal(service.GetDefinition(user,definition.Id).ArtifactHash,PublishedAssemblyHash());
             var carried=await service.ReadRowsAsync(user,new("Native",earlier.Table));
             Assert.Equal(latest.RuntimeSchemaRevision,carried.RuntimeSchemaRevision);
             Assert.Equal(saved.Key.GetInt64(),Assert.Single(carried.Rows).Key.GetInt64());
             Assert.Equal(System.Text.Json.JsonValueKind.Null,carried.Rows[0].Values.GetProperty("SQL Label").ValueKind);
         }
 
+        string PublishedAssemblyHash()=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(root,"generate","Native","Database.dll"))));
 
         void ChangeRuntime(Action<Seamless.Database.Query.RuntimeSqlCatalog> change){
             using var store=new ManagementStore(root);
@@ -124,6 +128,7 @@ public sealed class NativeRowEditingTests{
             new(table,TableRowChangeKind.Replace,row.Key,row.Stamp,ManagementJson.Element(
                 new Dictionary<string,object?>{["Id"]=id,["SQL Label"]=label})){RuntimeSchemaRevision=revision};
     }
+
     [Fact]public async Task PagesCoverEveryRowOnceAndRejectChangedPrefixes(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"paging-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
@@ -218,6 +223,17 @@ public sealed class NativeRowEditingTests{
         Assert.Equal(22,(await Read(1)).Values.GetProperty("value").GetInt32());
         Assert.Equal("RowConflict",(await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,
             new("Native",1,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Delete,first.Key,first.Stamp)])))).Code);
+
+        first=await Read(1);
+        second=await Read(2);
+        var mixed=await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[
+            Insert("Rows",new{Id=2,Value=202}),
+            new("Rows",TableRowChangeKind.Replace,second.Key,second.Stamp,ManagementJson.Element(new{Id=1,Value=101})),
+            new("Rows",TableRowChangeKind.Delete,first.Key,first.Stamp)
+        ]));
+        Assert.Equal(3,mixed.ChangedRows);
+        Assert.Equal(101,(await Read(1)).Values.GetProperty("value").GetInt32());
+        Assert.Equal(202,(await Read(2)).Values.GetProperty("value").GetInt32());
 
         NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Revision="next"}},1,1);
         Assert.Equal("SchemaMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,

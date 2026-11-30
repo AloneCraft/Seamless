@@ -7,6 +7,8 @@ namespace Seamless.Transactions.Tests;
 
 public sealed partial class VersionedTableTests{
     private static Task OutsideCurrent(Func<Task> action){using(ExecutionContext.SuppressFlow()){return Task.Run(action);}}
+    private static Task StartBlockedScan(Action scan)=>
+        Task.Factory.StartNew(scan,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
     [Fact]
     public async Task RealTsavoriteTablesShareASnapshotAndMergePrivateChangesIntoBothIterationPaths(){
         await using var fixture=new Fixture();await fixture.Seed();
@@ -102,12 +104,12 @@ public sealed partial class VersionedTableTests{
     }
     [Fact]
     public async Task ParallelScanPartitionsTheSnapshotAndPrivateChangesUseTheSequentialOverlay(){
-        await using var fixture=new Fixture();await fixture.Seed(128);
+        await using var fixture=new Fixture(indexBytes:32<<10);await fixture.Seed(128);
         await using(var read=await fixture.Owner.BeginReadOnlyAsync()){
             var rows=fixture.Left.For(read);var expected=rows.Sum(static row=>row.Balance);
             using var probe=new WorkerProbe();var result=new ParallelSum(probe);
-            var query=Task.Run(()=>{rows.Rows.IterateParallel(ref result);});
-            try{Assert.True(await Task.Run(()=>probe.Started.Wait(TimeSpan.FromSeconds(10))));Assert.Equal(probe.Workers,probe.Active);}
+            var query=StartBlockedScan(()=>rows.Rows.IterateParallel(ref result));
+            try{await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));Assert.Equal(probe.Workers,probe.Active);}
             finally{probe.Release.Set();await query.WaitAsync(TimeSpan.FromSeconds(10));}
             Assert.Equal(128,result.Count);Assert.Equal(expected,result.Value);Assert.Equal(0,probe.Active);
         }
@@ -119,13 +121,51 @@ public sealed partial class VersionedTableTests{
         Assert.Equal(0,CpuScheduler.Shared.Usage.Active);Assert.Equal(0,CpuScheduler.Shared.Usage.Outstanding);
     }
     [Fact]
+    public async Task NodeAssignedWorkersMergeTheSameVersionedSnapshot(){
+        var allowed=NumaScanPlacement.AllowedWindowsProcessors();
+        if(System.Numerics.BitOperations.PopCount((ulong)allowed)<2||CpuScheduler.Shared.Usage.Capacity<2){return;}
+        var first=allowed&unchecked((nuint)0-allowed);
+        var remaining=allowed&~first;
+        var second=remaining&unchecked((nuint)0-remaining);
+        await using var fixture=new Fixture(numa:new([first,second]),indexBytes:32<<10);
+        await fixture.Seed(128);
+        await using var read=await fixture.Owner.BeginReadOnlyAsync();
+        var rows=fixture.Left.For(read);
+        using var probe=new WorkerProbe{ObserveProcessors=true};
+        using var context=new System.Diagnostics.Activity("Observe NUMA snapshot").Start();
+        System.Diagnostics.Activity? observation=null;
+        using var listener=new System.Diagnostics.ActivityListener{
+            ShouldListenTo=source=>source.Name=="Seamless.ParallelScan",
+            Sample=(ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _)=>System.Diagnostics.ActivitySamplingResult.AllData,
+            ActivityStopped=activity=>{if(activity.ParentId==context.Id){observation=activity;}}
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        var result=new ParallelSum(probe);
+        var query=StartBlockedScan(()=>rows.Rows.IterateParallel(ref result));
+        try{
+            await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(first|second,(nuint)Interlocked.Read(ref probe.Processors));
+        }finally{probe.Release.Set();await query;}
+        Assert.Equal(128,result.Count);
+        Assert.Equal(rows.Sum(static row=>row.Balance),result.Value);
+        Assert.NotNull(observation);
+        Assert.Equal(true,observation.GetTagItem("scan.numa_candidate"));
+        Assert.Equal(true,observation.GetTagItem("scan.index_numa.available"));
+        Assert.True(Assert.IsType<int>(observation.GetTagItem("scan.index_numa.observed_pages"))>0);
+        Assert.Equal(64,observation.GetTagItem("scan.log_numa.sampled_reads"));
+        Assert.Equal(0,observation.GetTagItem("scan.log_numa.disk_frame_reads"));
+        Assert.Matches(@"\d+=\d+",Assert.IsType<string>(observation.GetTagItem("scan.log_numa.node_samples")));
+        Assert.InRange(Assert.IsType<int>(observation.GetTagItem("scan.overflow_numa.sampled_buckets")),0,64);
+        Assert.Equal(0,CpuScheduler.Shared.Usage.Outstanding);
+    }
+    [Fact]
     public async Task ParallelFailureWaitsForAllWorkersAndReturnsResourcesBeforePropagatingTheOriginalError(){
-        await using var fixture=new Fixture();await fixture.Seed(128);await using var read=await fixture.Owner.BeginReadOnlyAsync();var rows=fixture.Left.For(read);
+        await using var fixture=new Fixture(indexBytes:32<<10);await fixture.Seed(128);await using var read=await fixture.Owner.BeginReadOnlyAsync();var rows=fixture.Left.For(read);
         var warmup=new ParallelSum(null);rows.Rows.IterateParallel(ref warmup);var baseline=fixture.MemoryBytes;
         using var probe=new WorkerProbe{Fail=true};var result=new ParallelSum(probe);
-        var query=Task.Run(()=>rows.Rows.IterateParallel(ref result));
+        var query=StartBlockedScan(()=>rows.Rows.IterateParallel(ref result));
         bool started;
-        try{started=await Task.Run(()=>probe.Started.Wait(TimeSpan.FromSeconds(10)));}
+        try{started=await Task.WhenAny(probe.Started.Task,Task.Delay(TimeSpan.FromSeconds(10)))==probe.Started.Task;}
         finally{probe.Release.Set();}
         var error=await Assert.ThrowsAsync<InvalidOperationException>(async()=>await query.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.True(started);
@@ -135,19 +175,23 @@ public sealed partial class VersionedTableTests{
     }
     [Fact]
     public async Task ReclamationWaitsForEveryParallelCallbackBeforeReleasingTheSnapshot(){
-        await using var fixture=new Fixture();await fixture.Seed(128);await using var read=await fixture.Owner.BeginReadOnlyAsync();var rows=fixture.Left.For(read);
+        await using var fixture=new Fixture(indexBytes:32<<10);await fixture.Seed(128);await using var read=await fixture.Owner.BeginReadOnlyAsync();var rows=fixture.Left.For(read);
         using var probe=new WorkerProbe();var result=new ParallelSum(probe);
-        var query=Task.Run(()=>rows.Rows.IterateParallel(ref result));Task? reclaim=null;var blocked=false;
+        var query=StartBlockedScan(()=>rows.Rows.IterateParallel(ref result));Task? reclaim=null;var blocked=false;
         try{
-            Assert.True(await Task.Run(()=>probe.Started.Wait(TimeSpan.FromSeconds(10))));
-            reclaim=OutsideCurrent(async()=>await fixture.Owner.ReclaimHistoryAsync());
+            await probe.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using(ExecutionContext.SuppressFlow()){
+                reclaim=Task.Factory.StartNew(()=>fixture.Owner.ReclaimHistoryAsync().AsTask(),CancellationToken.None,
+                    TaskCreationOptions.LongRunning,TaskScheduler.Default).Unwrap();
+            }
             var timer=System.Diagnostics.Stopwatch.StartNew();
             while(!fixture.Owner.GetDomainDiagnostics().Reclaiming&&timer.Elapsed<TimeSpan.FromSeconds(2)){await Task.Delay(1);}
             blocked=fixture.Owner.GetDomainDiagnostics().Reclaiming&&!reclaim.IsCompleted;
         }finally{
             probe.Release.Set();
-            try{await query.WaitAsync(TimeSpan.FromSeconds(10));}catch(TransactionAbortedException error){Assert.Equal(TransactionAbortReason.HistoryPressure,error.Reason);}
-            if(reclaim is not null){await reclaim.WaitAsync(TimeSpan.FromSeconds(10));}
+            try{
+                try{await query;}catch(TransactionAbortedException error){Assert.Equal(TransactionAbortReason.HistoryPressure,error.Reason);}
+            }finally{if(reclaim is not null){await reclaim;}}
         }
         Assert.True(blocked);Assert.Equal(0,probe.Active);Assert.Equal(0,fixture.Owner.GetDomainDiagnostics().ActiveTransactions);
         Assert.Equal(TransactionAbortReason.HistoryPressure,Assert.Throws<TransactionAbortedException>(()=>rows.ContainsKey(1)).Reason);
@@ -157,16 +201,24 @@ public sealed partial class VersionedTableTests{
     // 以下のprobeだけが同期/障害を注入する。製品のIParallelStrategyには副作用を許可しない。
     private sealed class WorkerProbe:IDisposable{
         internal readonly int Workers=Math.Min(2,Math.Max(1,Environment.ProcessorCount));
-        internal readonly CountdownEvent Started=new(Math.Min(2,Math.Max(1,Environment.ProcessorCount)));
+        internal readonly TaskCompletionSource Started=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int remaining=Math.Min(2,Math.Max(1,Environment.ProcessorCount));
         internal readonly ManualResetEventSlim Release=new();
         internal int Active;
         internal bool Fail;
+        internal bool ObserveProcessors;
+        internal long Processors;
         internal void Enter(){
             Interlocked.Increment(ref this.Active);
-            try{this.Started.Signal();if(!this.Release.Wait(TimeSpan.FromSeconds(10))){throw new TimeoutException();}if(this.Fail){throw new InvalidOperationException("worker failure");}}
+            if(this.ObserveProcessors){Interlocked.Or(ref this.Processors,1L<<Thread.GetCurrentProcessorId());}
+            try{
+                if(Interlocked.Decrement(ref this.remaining)==0){this.Started.TrySetResult();}
+                if(!this.Release.Wait(TimeSpan.FromSeconds(10))){throw new TimeoutException();}
+                if(this.Fail){throw new InvalidOperationException("worker failure");}
+            }
             finally{Interlocked.Decrement(ref this.Active);}
         }
-        public void Dispose(){this.Started.Dispose();this.Release.Dispose();}
+        public void Dispose(){this.Release.Dispose();}
     }
     private struct ParallelSum(WorkerProbe? probe):IParallelStrategy<ParallelSum,(int Id,long Balance)>{
         private readonly WorkerProbe? probe=probe;
@@ -188,13 +240,13 @@ public sealed partial class VersionedTableTests{
         internal VersionedTransactionalTable<int,(int Id,long Balance)> Right{get;}
         internal long MemoryBytes=>this.resources.Budget.MemoryBytes;
         internal long TemporaryBytes=>this.resources.Budget.TemporaryStorageBytes;
-        internal Fixture(long historyBytes=512<<10,VersionedRecordEncoding encoding=VersionedRecordEncoding.Canonical,int queryWorkers=2){
+        internal Fixture(long historyBytes=512<<10,VersionedRecordEncoding encoding=VersionedRecordEncoding.Canonical,int queryWorkers=2,NumaScanPlacement? numa=null,int indexBytes=64,NumaScanPlacement? adaptiveNuma=null,int numaObservationInterval=NumaCountPolicy.ComparisonInterval){
             // nativeの固定poolは表ごとに約8MiB。行数・履歴圧迫条件を増やさず実費を予算へ含める。
-            this.resources=new(new ExecutionOptions{MemoryLimitBytes=48<<20,TemporaryStorageLimitBytes=8<<20,MaximumQueryWorkers=queryWorkers,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
+            this.resources=new(new ExecutionOptions{MemoryLimitBytes=48<<20,TemporaryStorageLimitBytes=8<<20,MaximumQueryWorkers=queryWorkers,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,NumaScanPlacement=numa,AdaptiveNumaCountPlacement=adaptiveNuma,NumaCountObservationInterval=numaObservationInterval});
             this.store=Store.CreateMemory(new StoreLimits{MemoryBytes=32<<20,DiskBytes=0},parentBudget:this.resources.Budget);
             this.Owner=new(null,null,null,new TransactionCoordinatorOptions{Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=this.resources.Budget,
                 History=new(){MaxRetainedMemoryBytes=historyBytes,MaxRetainedStorageBytes=0,MaxMetadataBytes=256<<10,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
-            var tuning=new TsavoriteTuning{IndexSize=64,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16};
+            var tuning=new TsavoriteTuning{IndexSize=indexBytes,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16};
             this.Left=new(0,1,"left",this.store.CreateTsavoriteHistory("left",tuning,VersionedTransactionalTable<int,(int,long)>.StorageIdentity("left",encoding)),this.resources,1024,static row=>row.Id,encoding);
             this.Right=new(0,2,"right",this.store.CreateTsavoriteHistory("right",tuning,VersionedTransactionalTable<int,(int,long)>.StorageIdentity("right",encoding)),this.resources,1024,static row=>row.Id,encoding);
             this.Owner.Register(this.Left);this.Owner.Register(this.Right);

@@ -323,7 +323,7 @@ internal class SequenceEqual_comparer(int 番号,Enumerable source,Enumerable se
 }
 
 /// <summary>
-/// 同じソース式の根どうしの SequenceEqual。FLinq の契約では .Anchor の無いソースは純粋で決定的なので同じ列になり、
+/// 同じソース式の根どうしの SequenceEqual。FLinq の契約では .NoHoist の無いソースは純粋で決定的なので同じ列になり、
 /// 既定の(反射的な)比較では要素を比べずに等しい。ソース式は評価しない(副作用なしとみなす)。
 /// </summary>
 internal static class SameSourceSequenceEqual {
@@ -333,8 +333,8 @@ internal static class SameSourceSequenceEqual {
             ||left.GetType()!=right.GetType()
             ||source.ElementType!=second.ElementType
             ||left.SourceExpression!=right.SourceExpression
-            ||source.TreeContainsAnchor()
-            ||second.TreeContainsAnchor()) {
+            ||source.TreeContainsNoHoist()
+            ||second.TreeContainsNoHoist()) {
             return null;
         }
         return $"{destType} {destVar}=true;";

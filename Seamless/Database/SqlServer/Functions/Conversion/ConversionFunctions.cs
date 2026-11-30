@@ -11,6 +11,18 @@ public enum SqlTemporalType{
 /// </summary>
 public static class ConversionFunctions{
     private static readonly string[] shortMonths=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    /// <summary>SQL Server の money または smallmoney の精度と範囲へ変換する。</summary>
+    public static decimal? ToMoney(decimal? value,bool small){
+        if(value is not{} amount){return null;}
+        var rounded=decimal.Round(amount,4,MidpointRounding.AwayFromZero);
+        var minimum=small?-214748.3648m:-922337203685477.5808m;
+        var maximum=small?214748.3647m:922337203685477.5807m;
+        if(rounded<minimum||rounded>maximum){
+            var typeName=small?"smallmoney":"money";
+            throw new SqlFunctionException($"Arithmetic overflow error converting expression to data type {typeName}.",8115);
+        }
+        return rounded;
+    }
     // ---- 日付と時刻 → 文字列 ----
     /// <summary>
     /// CONVERT(文字列型, 日時, style)。style は 0〜14・20〜25・100〜114・120〜131 の SQL Server の番号。
@@ -296,6 +308,15 @@ public static class ConversionFunctions{
         }
         return text;
     }
+
+    /// <summary>整数を指定した長さの nvarchar に変換する。</summary>
+    public static string? IntegerToUnicodeString(long? value,int length){
+        var text=IntegerToString(value);
+        if(text is not null&&length>=0&&text.Length>length){
+            throw new SqlFunctionException("Arithmetic overflow error converting expression to data type nvarchar.",8115);
+        }
+        return text;
+    }
     /// <summary>char(n)・nchar(n) へ。長すぎれば切り、短ければ空白で埋める。</summary>
     public static string? Fixed(string? text,int length){
         if(text is null){
@@ -337,6 +358,11 @@ public static class ConversionFunctions{
         }
         return text[..length];
     }
+
+    /// <summary>nvarchar の長さへ切り詰め、公開 C# から SQL の型を復元できるようにする。</summary>
+    public static string? TruncateUnicode(string? text,int length)=>Truncate(text,length);
+    /// <summary>varchar の長さへ切り詰め、公開 C# から SQL の型を復元できるようにする。</summary>
+    public static string? TruncateAnsi(string? text,int length)=>Truncate(text,length);
     /// <summary>varbinary を文字列へ。nvarchar は UTF-16(リトルエンディアン。奇数の最後のバイトは捨てる)、varchar は照合順序の文字コードで読む。</summary>
     public static string? BinaryToString(byte[]? value,bool unicode,SqlCollation collation){
         if(value is null){

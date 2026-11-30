@@ -50,6 +50,8 @@ public partial class 利用者管理ビュー{
     private Task 権限変更時Async(権限行 行,ManagementPermission 許可,bool 有効か){if(有効か){行.許可|=許可;}else{行.許可&=~許可;}return this.編集変更時Async();}
     private Task 編集取消時Async(){this.入力を復元();if(this.原本 is null){this.編集中か=false;}this.案内="";this.エラーか=false;return this.編集変更時Async();}
     private DatabaseGrant[] 権限を取得()=>this.権限一覧.Select(static 行=>new DatabaseGrant(行.DB,行.許可)).ToArray();
+    private string? 保存音;
+    private long 保存音番号;
     public async Task 保存Async(){
         if(this.処理中か||!this.編集ありか){return;}
         var 世代=this.読込世代;this.保存中か=true;this.エラーか=false;this.案内="";
@@ -60,8 +62,9 @@ public partial class 利用者管理ビュー{
             var 位置=Array.FindIndex(this.一覧,項目=>string.Equals(項目.User.Name,結果.User.Name,StringComparison.OrdinalIgnoreCase));
             if(位置>=0){this.一覧[位置]=結果;}else if(this.一覧.Length<100){this.一覧=[..this.一覧,結果];}
             this.原本=結果;this.新規か=false;this.入力を復元();await this.編集変更時Async();this.案内=表示文言.取得("利用者を保存しました。");
+            this.保存音="success";this.保存音番号++;
         }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){
-        }catch(Exception 例外){if(世代==this.読込世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました。入力は保持しています。")+例外.Message;}}
+        }catch(Exception 例外){if(世代==this.読込世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました。入力は保持しています。")+例外.Message;this.保存音="error";this.保存音番号++;}}
         finally{if(世代==this.読込世代){this.保存中か=false;this.StateHasChanged();}}
     }
     private sealed class 権限行{public string DB="";public ManagementPermission 許可;}

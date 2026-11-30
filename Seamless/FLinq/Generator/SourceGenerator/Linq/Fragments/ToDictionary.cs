@@ -107,7 +107,7 @@ internal class ToDictionary_keySelector(int 番号,Enumerable source,FuncFragmen
         if(source is not RangeRoot range
             ||source.ElementType!="int"
             ||!keySelector.IsIdentity
-            ||keySelector.ContainsAnchor
+            ||keySelector.ContainsNoHoist
             ||FuncReturnTypeName(keySelector)!=source.ElementType) {
             return null;
         }
@@ -203,7 +203,7 @@ internal class ToDictionary_keySelector_elementSelector(int 番号,Enumerable so
         if(source is not RangeRoot range
             ||source.ElementType!="int"
             ||!keySelector.IsIdentity
-            ||keySelector.ContainsAnchor
+            ||keySelector.ContainsNoHoist
             ||FuncReturnTypeName(keySelector)!=source.ElementType
             ||elementSelector.CanInvokeAsDelegate
             ||!elementSelector.CanInlineAssign

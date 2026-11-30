@@ -339,34 +339,42 @@ namespace Test.Seamless.Database.TPC_H {
             orderby grouped.Select(row => row.partsupp.ps_suppkey).Distinct().Count() descending
             select Row(16,grouped.Key.p_brand,grouped.Key.p_type,grouped.Key.p_size,grouped.Select(row => row.partsupp.ps_suppkey).Distinct().Count());
 
-        public IEnumerable<string> Q17Method() =>
-            this.parts
+        public IEnumerable<string> Q17Method() {
+            var quantities=this.lineitems.ToArray();
+            return this.parts
                 .Where(part => part.p_brand=="Brand#23"&&part.p_container=="MED BOX")
                 .Join(this.lineitems,part => part.p_partkey,line => line.l_partkey,(part,line) => new { part,line })
-                .Where(row => row.line.l_quantity<this.lineitems.Where(line => line.l_partkey==row.part.p_partkey).Average(line => line.l_quantity)*0.2m)
+                .Where(row => row.line.l_quantity<quantities.Where(line => line.l_partkey==row.part.p_partkey).Average(line => line.l_quantity)*0.2m)
                 .Select(row => Row(17,row.part.p_partkey,row.line.l_extendedprice/7m));
+        }
 
-        public IEnumerable<string> Q17Query() =>
-            from part in this.parts
+        public IEnumerable<string> Q17Query() {
+            var quantities=this.lineitems.ToArray();
+            return from part in this.parts
             join line in this.lineitems on part.p_partkey equals line.l_partkey
             where part.p_brand=="Brand#23"&&part.p_container=="MED BOX"
-            where line.l_quantity<this.lineitems.Where(inner => inner.l_partkey==part.p_partkey).Average(inner => inner.l_quantity)*0.2m
+            where line.l_quantity<quantities.Where(inner => inner.l_partkey==part.p_partkey).Average(inner => inner.l_quantity)*0.2m
             select Row(17,part.p_partkey,line.l_extendedprice/7m);
+        }
 
-        public IEnumerable<string> Q18Method() =>
-            this.orders
+        public IEnumerable<string> Q18Method() {
+            var quantities=this.lineitems.ToArray();
+            return this.orders
                 .Join(this.customers,order => order.o_custkey,customer => customer.c_custkey,(order,customer) => new { order,customer })
-                .Where(row => this.lineitems.Where(line => line.l_orderkey==row.order.o_orderkey).Sum(line => line.l_quantity)>20m)
+                .Where(row => quantities.Where(line => line.l_orderkey==row.order.o_orderkey).Sum(line => line.l_quantity)>20m)
                 .OrderByDescending(row => row.order.o_totalprice)
-                .Select(row => Row(18,row.customer.c_name,row.order.o_orderkey,row.order.o_totalprice,this.lineitems.Where(line => line.l_orderkey==row.order.o_orderkey).Sum(line => line.l_quantity)));
+                .Select(row => Row(18,row.customer.c_name,row.order.o_orderkey,row.order.o_totalprice,quantities.Where(line => line.l_orderkey==row.order.o_orderkey).Sum(line => line.l_quantity)));
+        }
 
-        public IEnumerable<string> Q18Query() =>
-            from order in this.orders
+        public IEnumerable<string> Q18Query() {
+            var quantities=this.lineitems.ToArray();
+            return from order in this.orders
             join customer in this.customers on order.o_custkey equals customer.c_custkey
-            let quantity = this.lineitems.Where(line => line.l_orderkey==order.o_orderkey).Sum(line => line.l_quantity)
+            let quantity = quantities.Where(line => line.l_orderkey==order.o_orderkey).Sum(line => line.l_quantity)
             where quantity>20m
             orderby order.o_totalprice descending
             select Row(18,customer.c_name,order.o_orderkey,order.o_totalprice,quantity);
+        }
 
         public IEnumerable<string> Q19Method() =>
             this.parts
@@ -380,21 +388,27 @@ namespace Test.Seamless.Database.TPC_H {
             where part.p_brand=="Brand#12"&&part.p_container.Contains("BOX")&&line.l_quantity>=1m&&line.l_quantity<=11m&&line.l_shipmode=="AIR"
             select Row(19,part.p_brand,line.l_extendedprice*(1-line.l_discount));
 
-        public IEnumerable<string> Q20Method() =>
-            this.suppliers
+        public IEnumerable<string> Q20Method() {
+            var parts=this.parts.ToArray();
+            var supplies=this.partsupps.ToArray();
+            return this.suppliers
                 .Join(this.nations,supplier => supplier.s_nationkey,nation => nation.n_nationkey,(supplier,nation) => new { supplier,nation })
                 .Where(row => row.nation.n_name=="CANADA")
-                .Where(row => this.partsupps.Any(partsupp => partsupp.ps_suppkey==row.supplier.s_suppkey&&this.parts.Any(part => part.p_partkey==partsupp.ps_partkey&&part.p_name.StartsWith("forest"))))
+                .Where(row => supplies.Any(partsupp => partsupp.ps_suppkey==row.supplier.s_suppkey&&parts.Any(part => part.p_partkey==partsupp.ps_partkey&&part.p_name.StartsWith("forest"))))
                 .OrderBy(row => row.supplier.s_name)
                 .Select(row => Row(20,row.supplier.s_name,row.nation.n_name));
+        }
 
-        public IEnumerable<string> Q20Query() =>
-            from supplier in this.suppliers
+        public IEnumerable<string> Q20Query() {
+            var parts=this.parts.ToArray();
+            var supplies=this.partsupps.ToArray();
+            return from supplier in this.suppliers
             join nation in this.nations on supplier.s_nationkey equals nation.n_nationkey
             where nation.n_name=="CANADA"
-            where this.partsupps.Any(partsupp => partsupp.ps_suppkey==supplier.s_suppkey&&this.parts.Any(part => part.p_partkey==partsupp.ps_partkey&&part.p_name.StartsWith("forest")))
+            where supplies.Any(partsupp => partsupp.ps_suppkey==supplier.s_suppkey&&parts.Any(part => part.p_partkey==partsupp.ps_partkey&&part.p_name.StartsWith("forest")))
             orderby supplier.s_name
             select Row(20,supplier.s_name,nation.n_name);
+        }
 
         public IEnumerable<string> Q21Method() =>
             this.suppliers
@@ -453,8 +467,8 @@ namespace Test.Seamless.Database.TPC_H {
             // 初期データは取引で登録する(取引の外からは表へ書けない)。取引1つのWALには上限(既定4MB)があるため、一定件数ごとに確定する。
             var tx = container.BeginTransaction();
             var pending = 0;
-            void Add<TRow>(Func<Container.TypedTransaction,global::Seamless.Database.Table<TRow,TRow>> table,TRow row) where TRow:notnull {
-                table(tx).Add(row);
+            void Add(Action insert) {
+                insert();
                 if(++pending<2000) {
                     return;
                 }
@@ -480,12 +494,12 @@ namespace Test.Seamless.Database.TPC_H {
                 (4,"MIDDLE EAST"),
             };
             foreach(var region in regions) {
-                Add(static t=>t.regions,new Rows.region(region.Item1,region.Item2,"tpch region"));
+                Add(()=>tx.regions.Add(new Rows.region(region.Item1,region.Item2,"tpch region")));
             }
 
             var nations = Nations;
             foreach(var nation in nations) {
-                Add(static t=>t.nations,new Rows.nation(nation.Key,nation.Name,nation.RegionKey,"tpch nation"));
+                Add(()=>tx.nations.Add(new Rows.nation(nation.Key,nation.Name,nation.RegionKey,"tpch nation")));
             }
 
             for(var supplierKey = 1;supplierKey<=supplierCount;supplierKey++) {
@@ -498,12 +512,12 @@ namespace Test.Seamless.Database.TPC_H {
                     BuildPhone(random,nationKey),
                     BuildAccountBalance(random),
                     supplierKey%37==0 ? "Customer Complaints" : "tpch supplier");
-                Add(static t=>t.suppliers,item);
+                Add(()=>tx.suppliers.Add(item));
             }
 
             for(var customerKey = 1;customerKey<=customerCount;customerKey++) {
                 var nationKey = nations[random.Next(nations.Length)].Key;
-                Add(static t=>t.customers,new Rows.customer(
+                Add(()=>tx.customers.Add(new Rows.customer(
                     customerKey,
                     $"Customer#{customerKey:D9}",
                     BuildAddress(random),
@@ -511,7 +525,7 @@ namespace Test.Seamless.Database.TPC_H {
                     BuildPhone(random,nationKey),
                     BuildAccountBalance(random),
                     Segments[random.Next(Segments.Length)],
-                    customerKey%29==0 ? "special requests" : "tpch customer"));
+                    customerKey%29==0 ? "special requests" : "tpch customer")));
             }
 
             var partSuppliers = new Dictionary<int,int[]>(partCount);
@@ -520,7 +534,7 @@ namespace Test.Seamless.Database.TPC_H {
                 var brand = $"Brand#{(partKey%55)+1:D2}";
                 var containerName = Containers[random.Next(Containers.Length)];
                 var type = PartTypes[random.Next(PartTypes.Length)];
-                Add(static t=>t.parts,new Rows.part(
+                Add(()=>tx.parts.Add(new Rows.part(
                     partKey,
                     partName,
                     $"Manufacturer#{(partKey%5)+1}",
@@ -529,7 +543,7 @@ namespace Test.Seamless.Database.TPC_H {
                     (partKey%50)+1,
                     containerName,
                     RetailPrice(partKey),
-                    "tpch part"));
+                    "tpch part")));
 
                 var suppKeys = new int[4];
                 for(var slot = 0;slot<suppKeys.Length;slot++) {
@@ -538,12 +552,12 @@ namespace Test.Seamless.Database.TPC_H {
                         suppKey=suppKey==supplierCount ? 1 : suppKey+1;
                     }
                     suppKeys[slot]=suppKey;
-                    Add(static t=>t.partsupps,new Rows.partsupp(
+                    Add(()=>tx.partsupps.Add(new Rows.partsupp(
                         partKey,
                         suppKey,
                         random.Next(1,10000),
                         BuildSupplyCost(random),
-                        "tpch partsupp"));
+                        "tpch partsupp")));
                 }
                 partSuppliers[partKey]=suppKeys;
             }
@@ -569,7 +583,7 @@ namespace Test.Seamless.Database.TPC_H {
                     }
 
                     total+=extendedPrice*(1m-discount)*(1m+tax);
-                    Add(static t=>t.lineitems,new Rows.lineitem(
+                    Add(()=>tx.lineitems.Add(new Rows.lineitem(
                         orderKey,
                         partKey,
                         suppKey,
@@ -585,11 +599,11 @@ namespace Test.Seamless.Database.TPC_H {
                         receiptDate,
                         ShipInstructs[random.Next(ShipInstructs.Length)],
                         ShipModes[random.Next(ShipModes.Length)],
-                        "tpch lineitem"));
+                        "tpch lineitem")));
                 }
 
                 var orderStatus = orderKey%3==0 ? "F" : (orderKey%3==1 ? "O" : "P");
-                Add(static t=>t.orders,new Rows.orders(
+                Add(()=>tx.orders.Add(new Rows.orders(
                     orderKey,
                     customerKey,
                     orderStatus,
@@ -598,7 +612,7 @@ namespace Test.Seamless.Database.TPC_H {
                     Priorities[random.Next(Priorities.Length)],
                     $"Clerk#{(orderKey%1000):D3}",
                     0,
-                    orderKey%17==0 ? "special requests" : "tpch order"));
+                    orderKey%17==0 ? "special requests" : "tpch order")));
             }
             tx.Commit();
             tx.Dispose();
@@ -660,12 +674,7 @@ namespace Test.Seamless.Database.TPC_H {
         }
 
         private static string[] QueryRows(Container container,int query,bool querySyntax) {
-            var prefix = query<10 ? "Q0" : "Q";
-            var suffix = querySyntax ? "Query" : "Method";
-            var methodName = $"{prefix}{query}{suffix}";
-            var method = typeof(Container).GetMethod(methodName,global::System.Reflection.BindingFlags.Instance|global::System.Reflection.BindingFlags.Public)
-                ??throw new ArgumentOutOfRangeException(nameof(query));
-            var rows = (IEnumerable<string>)(method.Invoke(container,[])??Array.Empty<string>());
+            var rows = querySyntax ? DirectQuery(container,query) : DirectMethod(container,query);
             var result = rows.ToArray();
             Array.Sort(result,StringComparer.Ordinal);
             return result;

@@ -6,6 +6,8 @@ public partial class 管理ワークスペース{
     private readonly Dictionary<string,FunctionSummary[]> 登録関数一覧=new(StringComparer.Ordinal);
     private readonly Dictionary<string,対象文書ビュー> 対象画面=new(StringComparer.Ordinal);
     private string? 選択作業文書ID;
+    private string? 共有描画方式;
+    private void 計画描画方式を記憶(string 方式)=>this.共有描画方式=方式;
     private bool 資源計測対応か;
     private long 対象選択世代;
     private IEnumerable<文書状態> 全定義文書=>this.文書一覧.Values.Concat(this.関数定義文書.Values);
@@ -61,7 +63,7 @@ public partial class 管理ワークスペース{
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&表示=="構造"){this.左の構造を開く(ID,項目);}
         else if(初回){対象.表示=表示;}
     }
-    private async Task 登録関数を開くAsync(string DBID,CatalogObject 項目,string 表示){
+    private async Task 登録関数を開くAsync(string DBID,CatalogObject 項目,string? 表示=null,対象文書状態? 元=null){
         var 世代=++this.対象選択世代;
         var 関数=this.登録関数一覧.GetValueOrDefault(DBID,[]).Single(関数=>"registered:"+関数.Target.DefinitionId==項目.Id);
         if(!this.関数定義文書.ContainsKey(関数.Target.DefinitionId)){
@@ -72,7 +74,7 @@ public partial class 管理ワークスペース{
         }
         if(this.破棄済みか||世代!=this.対象選択世代){return;}
         var 文書=this.対象文書を取得(DBID,項目,関数:関数);this.作業文書を選ぶ(文書.ID);
-        await this.対象タブを開くAsync(文書,表示);
+        await this.対象タブを開くAsync(文書,表示??文書.表示を引き継ぐ(元));
     }
     private async Task 登録関数表示時Async(管理対象 対象,string 表示){
         if(this.公開情報表示か(対象.ID)){
@@ -100,7 +102,11 @@ public partial class 管理ワークスペース{
             this.権限があるか(文書.DB.Name,ManagementPermission.Manage)):[]),
         ..this.登録関数一覧.GetValueOrDefault(文書.DB.Id,[]).Select(関数=>new CatalogObject("registered:"+関数.Target.DefinitionId,関数.Name,"","RegisteredFunction",""))];
     private bool 対象公開済みか(対象文書状態 対象){if(対象.登録関数か||対象.対象?.Kind is "SystemView" or "SystemProperty"){return true;}return this.文書一覧[対象.DBID].公開済みか(対象.対象!.Kind,対象.対象.Id);}
-    private Task 対象定義変更時Async(対象文書状態 対象,Definition 定義){var 文書=this.対象の定義文書(対象);文書.定義=定義;文書.プレビュー=null;return Task.CompletedTask;}
+    private Task 対象定義変更時Async(対象文書状態 対象,Definition 定義){
+        var 文書=this.対象の定義文書(対象);
+        文書.下書き定義を変更(Server.ExternalTransferService.PrepareImportedDefinition(定義));
+        return Task.CompletedTask;
+    }
     private async Task<bool> 定義編集を同期Async(文書状態 文書,bool DBへ移動か=false){
         var 完了か=true;
         foreach(var 対象 in this.対象文書一覧.Values.Where(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){

@@ -5,6 +5,47 @@ namespace Test.Seamless.Stores;
 /// </summary>
 
 public class CollectionStore {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IndexedSnapshotPreservesRowsAcrossUpdatesDeletesAndInserts(bool evict){
+        var directory=Path.Combine(Path.GetTempPath(),"indexed-copy-"+Guid.NewGuid().ToString("N"));
+        var tuning=new TsavoriteTuning{PageSize=4096,SegmentSize=1L<<20,LogMemorySize=256L<<10,IndexSize=64};
+        try{
+            using var owner=global::Seamless.Execution.Store.Open(directory);
+            using var data=owner.CreateTsavorite<RecoveryKey,RecoveryValue>("records",tuning);
+            using var dictionary=data.Create();
+            var source=Assert.IsAssignableFrom<global::Seamless.Collections.Tsavorite.IndexedStoreSnapshotSource<RecoveryKey,RecoveryValue>>(dictionary);
+            var original=Enumerable.Range(0,40).ToDictionary(index=>new RecoveryKey(index,~(long)index),
+                index=>new RecoveryValue(index,index+1,index+2));
+            foreach(var pair in original){dictionary[pair.Key]=pair.Value;}
+            using var snapshot=source.OpenIndexedSnapshot();
+            Assert.Throws<InvalidOperationException>(()=>source.OpenIndexedSnapshot());
+            Assert.Throws<InvalidOperationException>(dictionary.Clear);
+            Assert.Throws<InvalidOperationException>(data.CompactWithLookup);
+            var updated=new RecoveryKey(0,~0L);
+            var deleted=new RecoveryKey(1,~1L);
+            var reinserted=new RecoveryKey(2,~2L);
+            dictionary[updated]=new(100,101,102);
+            Assert.True(dictionary.Remove(deleted,out _));
+            Assert.True(dictionary.Remove(reinserted,out _));
+            dictionary[reinserted]=new(200,201,202);
+            dictionary[new(1000,~1000L)]=new(1000,1001,1002);
+            if(evict){data.Store.Log.FlushAndEvict(wait:true);}
+            var actual=new Dictionary<RecoveryKey,RecoveryValue>();
+            for(var batch=snapshot.ReadNext();!batch.IsEmpty;batch=snapshot.ReadNext()){
+                foreach(var pair in batch.Span){actual.Add(pair.Key,pair.Value);}
+            }
+            Assert.Equal(original.Count,actual.Count);
+            foreach(var pair in original){Assert.Equal(pair.Value,actual[pair.Key]);}
+            Assert.Equal(new RecoveryValue(100,101,102),dictionary[updated]);
+            Assert.False(dictionary.ContainsKey(deleted));
+            Assert.Equal(new RecoveryValue(200,201,202),dictionary[reinserted]);
+            snapshot.Dispose();
+            using var next=source.OpenIndexedSnapshot();
+            Assert.NotEmpty(next.ReadNext().ToArray());
+        }finally{if(Directory.Exists(directory)){Directory.Delete(directory,true);}}
+    }
     [Fact,Trait("Category","Unit")]
     public void Save_SectorBoundaryInsideRecord_Reopens(){
         var directory=Path.Combine(Path.GetTempPath(),"sector-boundary-record-"+Guid.NewGuid().ToString("N"));

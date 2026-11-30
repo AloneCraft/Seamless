@@ -33,7 +33,7 @@ internal sealed class 計画グラフ配置{
             case "Optimization":case "GeneratedControl":return 計画表示層.判断と条件;
         }
         return ノード.Kind switch{
-        "Fragment" or "PipelineStage"=>計画表示層.処理,
+        "Fragment" or "PipelineStage" or "LibraryOperator" or "EnumeratedInput"=>計画表示層.処理,
         "SourceOperator"=>計画表示層.元のクエリ,
         "Expression"=>計画表示層.数式,
         "LoweringDecision" or "RuntimeCondition"=>計画表示層.判断と条件,

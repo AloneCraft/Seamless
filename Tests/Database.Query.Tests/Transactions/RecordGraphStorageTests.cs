@@ -92,7 +92,7 @@ public sealed class RecordGraphStorageTests{
             }
             var other=DatabaseRecordSerialization.CanonicalV1;if(originalCanonical){other=DatabaseRecordSerialization.RecordGraphV1;}
             using var incompatible=new FlatDatabase(options with{RecordSerialization=other});
-            await Assert.ThrowsAsync<InvalidDataException>(()=>incompatible.Read());
+            await DatabaseAssertions.ThrowsAsync<InvalidDataException>(()=>incompatible.Read());
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
     }
 
@@ -103,7 +103,7 @@ public sealed class RecordGraphStorageTests{
             var options=Options(versioned,root);
             using(var database=new FlatDatabase(options)){await database.Seed();await database.CheckpointTransactionsAsync();}
             using var changed=new ChangedFlatDatabase(options);
-            var error=await Assert.ThrowsAsync<InvalidDataException>(()=>changed.Read());
+            var error=await DatabaseAssertions.ThrowsAsync<InvalidDataException>(()=>changed.Read());
             Assert.Contains("contract differs",error.Message);
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
     }
@@ -138,6 +138,81 @@ public sealed class RecordGraphStorageTests{
         }
     }
 
+    [Theory,InlineData(false),InlineData(true)]
+    public async Task MergeRange_SharedReferenceKeyIsRejectedBeforeApplyingRows(bool versioned){
+        using var database=new KeyDatabase(Options(versioned));
+        await using var scope=await database.Begin();
+        var rows=database.Rows(scope);
+        var shared=new GraphKey([1.0]);
+        var error=DatabaseAssertions.Throws<InvalidOperationException>(()=>global::Seamless.Linq.SetMergeWithExtensions.MergeRange(
+            rows,new[]{1,2},static existing=>existing.Value,static value=>value,(_,value)=>new KeyRow(shared,value),static (existing,_)=>existing));
+        Assert.Contains("Destination key conflict during MergeRange",error.Message,StringComparison.Ordinal);
+        Assert.Equal(0,rows.Count);
+        await scope.CommitAsync();
+    }
+
+    [Fact]
+    public void MergeRange_LegacyFullRowKeyFindsTheStoredGraph(){
+        using var database=new FullRowGraphDatabase(Options(false));
+        object[] originalValues=[12m];
+        var original=new GraphRow(1,originalValues,originalValues);
+        using(var transaction=database.BeginTransaction()){
+            database.Items.Insert(original);
+            transaction.Commit();
+        }
+        using(var transaction=database.BeginTransaction()){
+            var counts=global::Seamless.Linq.SetMergeWithExtensions.MergeRange(
+                database.Items,new[]{21},static row=>row.Id,static _=>1,
+                static (_,_)=>throw new InvalidOperationException("The stored row must be matched."),
+                static (row,value)=>{
+                    object[] changed=[value];
+                    return row with{First=changed,Second=changed};
+                });
+            Assert.Equal((1L,1L,0L),counts);
+            transaction.Commit();
+        }
+        using(var transaction=database.BeginTransaction()){
+            var counts=global::Seamless.Linq.SetMergeWithExtensions.MergeRange(
+                database.Items,new[]{1},static row=>row.Id,static id=>id,
+                static (_,_)=>throw new InvalidOperationException("The stored row must be matched."),
+                static (row,_)=>row);
+            Assert.Equal((1L,0L,0L),counts);
+            Assert.False(database.Items.Contains(original));
+            var row=Assert.Single(database.Items.ToArray());
+            Assert.Equal(1,row.Id);
+            Assert.Equal(21,Assert.IsType<int>(Assert.Single(row.First)));
+            Assert.Same(row.First,row.Second);
+            transaction.Commit();
+        }
+    }
+
+
+    [Fact]
+    public void MergeRange_ReferenceInputAndMatchKeyUseTheFirstInstances(){
+        using var database=new FlatDatabase(Options(false));
+        var first=new MergeInput(new string('x',3),7);
+        var equivalent=new MergeInput(new string('x',3),7);
+        Assert.NotSame(first.MatchKey,equivalent.MatchKey);
+        using(var transaction=database.BeginTransaction()){
+            var calls=0;
+            var counts=global::Seamless.Linq.SetMergeWithExtensions.MergeRange(
+                database.Items,new[]{first,equivalent},static _=>throw new InvalidOperationException(),
+                static input=>input.MatchKey,(key,input)=>{
+                    Assert.Same(first.MatchKey,key);
+                    Assert.Same(first,input);
+                    calls++;
+                    return new FlatRow(input.Value,input.Value);
+                },static (_,_)=>throw new InvalidOperationException());
+            Assert.Equal(1,calls);
+            Assert.Equal((0L,0L,1L),counts);
+            transaction.Commit();
+        }
+        Assert.Equal(new FlatRow(7,7),DatabaseAssertions.Single(database.Items));
+    }
+
+    private sealed record MergeInput(string MatchKey,int Value);
+
+
     private static DatabaseContainerOptions Options(bool versioned,string? directory=null){
         var options=DatabaseContainerOptions.InMemory;if(directory is not null){options=DatabaseContainerOptions.OnStorage(directory);}
         options=options with{RecordSerialization=DatabaseRecordSerialization.RecordGraphV1,
@@ -147,6 +222,10 @@ public sealed class RecordGraphStorageTests{
     }
 
     private readonly record struct GraphRow(int Id,object[] First,object[] Second);
+    private sealed class FullRowGraphDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
+        public Table<GraphRow> Items=>this.Table<GraphRow>();
+        protected override void EnsureTransactionSchema()=>_ =this.Items;
+    }
     private readonly record struct GraphKey(double[] Values);
     private readonly record struct KeyRow(GraphKey Key,int Value);
     private sealed class KeyDatabase(DatabaseContainerOptions options):DatabaseContainer(options){

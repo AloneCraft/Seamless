@@ -231,7 +231,7 @@ public sealed partial class NativeQueryServer:IDisposable{
                             try{
                                 if(transaction is null){if(definition.IsReadOnly){read=adapter.Database.BeginReadSession();}else{atomic=adapter.Database.BeginTransaction();}}
                                 else if(resolved.Module is INativeRecordQueryModule&&!definition.IsReadOnly){point="native/"+Guid.NewGuid().ToString("N");transaction.CreateSavepoint(point);}
-                                var context=new NativeContext(adapter.Database,database.Name,requestToken,Budget:recordResources.Budget);
+                                using var context=new NativeContext(adapter.Database,database.Name,requestToken,budget:recordResources.Budget);
                                 var rows=ExecuteRows(resolved.Module,definition,request.Arguments,context);
                                 if(atomic is not null||point is not null){
                                     using var buffered=recordResources.Query(rows).ToStorage();
@@ -365,10 +365,12 @@ public sealed partial class NativeQueryServer:IDisposable{
         }
         if(request.TransactionId!=wireId){throw new InvalidOperationException("The native request transaction does not match the connection.");}
         NativeQueryExecution? execution=null;
+        GatewayNativeQueryVersion? admittedVersion=null;
         var module=session.Run(()=>{
             using var binding=DatabaseRegistry.EnterSqlSession(session);
             database=this.databases.Resolve(request.Database);adapter=(InProcessDatabaseAdapter)database.Adapter;
             var published=manager.TryResolveNativeVersion(session,request.ModuleId,out var version);
+            if(published){admittedVersion=version;}
             var registered=published?(Manifest:version.Manifest,Module:version.Module):this.modules.TryGetValue(request.ModuleId,out var legacy)?legacy:throw new NativeQueryException("The native query module is not installed.");
             var definition=registered.Manifest.Queries.SingleOrDefault(query=>query.Id==request.QueryId&&query.Database==database.Name)??throw new NativeQueryException("The native query is not registered for this database.");
             if(published&&authorization?.RequiresPublishedExecution==true){execution=manager.DescribeNativeExecution(session,version,definition);}
@@ -379,32 +381,36 @@ public sealed partial class NativeQueryServer:IDisposable{
         if(lease is not null){authorization!.DemandQuery(lease,request,module.Module,module.Definition,execution);}
         using var recordResources=new ExecutionScope(manager.QueryExecutionOptions(cancellationToken));
         var implicitTransaction=!session.IsInTransaction&&!module.Definition.IsReadOnly;string? savepoint=null;
+        using var foreignKeys=session.BeginForeignKeyChecks(module.Definition.IsReadOnly?null:manager.QueryExecutionOptions(cancellationToken).ParentBudget);
         try{
             session.Run(()=>{
                 if(implicitTransaction){manager.Begin(session);}
                 else if(!module.Definition.IsReadOnly){var point="native/"+Guid.NewGuid().ToString("N");session.CreateSavepoint(point);savepoint=point;}
-                if(!module.Definition.IsReadOnly){adapter.PrepareGatewayWrite(session);}return 0;
+                return 0;
             });
             IEnumerable<byte[]> Read(){
-                using var binding=DatabaseRegistry.EnterSqlSession(session);using var read=adapter.AcquireReadSession(session);using var dependencies=manager.AcquireNativeQueryReads(session,request.ModuleId,module.Definition.IsReadOnly);IDisposable? readOnly=null;
-                try{
-                    if(manager.TryResolveNativeVersion(session,request.ModuleId,out var currentVersion)){
-                        var definition=currentVersion.Manifest.Queries.SingleOrDefault(query=>query.Id==request.QueryId&&query.Database==database.Name)??throw new NativeQueryException("The native query is no longer registered.");
-                        if(definition.IsReadOnly!=module.Definition.IsReadOnly){throw new NativeQueryException("The native query definition changed while waiting.");}module=(currentVersion.Module,definition);
-                        if(authorization?.RequiresPublishedExecution==true){execution=manager.DescribeNativeExecution(session,currentVersion,definition);}
-                        ValidateContracts(definition,request,database.SchemaFingerprint,execution);
-                    }
-                    if(lease is not null){authorization!.DemandQuery(lease,request,module.Module,module.Definition,execution);}
-                    if(module.Definition.IsReadOnly){readOnly=adapter.Database.BeginGatewayReadOnlyExecution();}
-                    var context=new NativeContext(adapter.Database,database.Name,cancellationToken,name=>manager.NativeDatabase(session,request.ModuleId,name,module.Definition.IsReadOnly),recordResources.Budget);
-                    using var iterator=ExecuteRows(module.Module,module.Definition,request.Arguments,context).GetEnumerator();while(manager.ExecuteNativeOperation(session,iterator.MoveNext)){cancellationToken.ThrowIfCancellationRequested();yield return iterator.Current;}
-                }finally{readOnly?.Dispose();}
+                using var binding=DatabaseRegistry.EnterSqlSession(session);
+                using var dependencies=manager.AcquireNativeQueryDatabases(session,admittedVersion,module.Definition.IsReadOnly,database);
+                var isPublished=manager.TryResolveNativeVersion(session,request.ModuleId,out var currentVersion);
+                if(!ReferenceEquals(currentVersion,admittedVersion)){
+                    throw new NativeQueryException("The native query publication changed while waiting. Retry the request.",true);
+                }
+                if(isPublished){
+                    var definition=currentVersion.Manifest.Queries.SingleOrDefault(query=>query.Id==request.QueryId&&query.Database==database.Name)??throw new NativeQueryException("The native query is no longer registered.");
+                    if(definition.IsReadOnly!=module.Definition.IsReadOnly){throw new NativeQueryException("The native query definition changed while waiting.");}module=(currentVersion.Module,definition);
+                    if(authorization?.RequiresPublishedExecution==true){execution=manager.DescribeNativeExecution(session,currentVersion,definition);}
+                    ValidateContracts(definition,request,database.SchemaFingerprint,execution);
+                }
+                if(lease is not null){authorization!.DemandQuery(lease,request,module.Module,module.Definition,execution);}
+                using var context=new NativeContext(adapter.Database,database.Name,cancellationToken,name=>manager.NativeDatabase(session,request.ModuleId,name,module.Definition.IsReadOnly),recordResources.Budget);
+                using var iterator=ExecuteRows(module.Module,module.Definition,request.Arguments,context).GetEnumerator();
+                while(manager.ExecuteNativeOperation(session,iterator.MoveNext)){cancellationToken.ThrowIfCancellationRequested();yield return iterator.Current;}
             }
             var rows=session.Enumerate(Read());
             if(module.Definition.IsReadOnly){foreach(var row in rows){cancellationToken.ThrowIfCancellationRequested();await stream.WriteAsync(NativeFrame.Row,row,outputCancellationToken).ConfigureAwait(false);}}
             else{
                 using var resources=new ExecutionScope(manager.QueryExecutionOptions(cancellationToken));using var buffered=resources.Query(rows).ToStorage();
-                session.Run(()=>{manager.ValidateNativeStatement(session);if(implicitTransaction){manager.Commit(session);}else if(savepoint is not null){session.ReleaseSavepoint(savepoint);savepoint=null;}return 0;});
+                session.Run(()=>{manager.ValidateNativeStatement(session);foreignKeys?.Validate();if(implicitTransaction){manager.Commit(session);}else if(savepoint is not null){session.ReleaseSavepoint(savepoint);savepoint=null;}return 0;});
                 foreach(var row in buffered){cancellationToken.ThrowIfCancellationRequested();await stream.WriteAsync(NativeFrame.Row,row,outputCancellationToken).ConfigureAwait(false);}
             }
         }catch{
@@ -424,8 +430,19 @@ public sealed partial class NativeQueryServer:IDisposable{
         throw new NativeQueryException("The native query schema fingerprint is stale.");
         static bool Hash(string? hash)=>hash?.Length==64&&hash.All(Uri.IsHexDigit);
     }
-    private sealed record NativeContext(object Database,string DatabaseName,CancellationToken CancellationToken,Func<string,object>? Resolve=null,ResourceBudget? Budget=null):INativeQueryContext{
-        public object GetDatabase(string name)=>name.Equals(this.DatabaseName,StringComparison.OrdinalIgnoreCase)?this.Database:this.Resolve?.Invoke(name)??throw new NativeQueryException("The native query has no declared access to database '"+name+"'.");
+    private sealed class NativeContext(object database,string databaseName,CancellationToken cancellationToken,Func<string,object>? resolve=null,ResourceBudget? budget=null):INativeQueryContext,IDisposable{
+        private object? database=database;
+        private Func<string,object>? resolve=resolve;
+        public object Database=>this.database??throw new ObjectDisposedException(nameof(NativeContext));
+        public string DatabaseName=>databaseName;
+        public CancellationToken CancellationToken=>cancellationToken;
+        public ResourceBudget? Budget=>budget;
+        public object GetDatabase(string name){
+            var active=this.Database;
+            if(name.Equals(this.DatabaseName,StringComparison.OrdinalIgnoreCase)){return active;}
+            return this.resolve?.Invoke(name)??throw new NativeQueryException("The native query has no declared access to database '"+name+"'.");
+        }
+        public void Dispose(){this.database=null;this.resolve=null;}
     }
     public void Dispose()=>this.StopAsync().GetAwaiter().GetResult();
 }

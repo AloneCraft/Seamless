@@ -67,7 +67,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
               [LinqIntercept(false)]private int[] Reference(Database.Reader r)=>r.InitializedRows.Where(static result=>result.Id==1).Select(static result=>result.Value).ToArray();
               public static string Run(){
                using var db=new Database(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
-               using(var tx=db.BeginTransaction()){tx.Inputs.Add(new(1,10));tx.Inputs.Add(new(2,20));tx.Commit();}
+               using(var tx=db.BeginTransaction()){tx.Inputs.Insert(new(1,10));tx.Inputs.Insert(new(2,20));tx.Commit();}
                using var r=db.BeginRead();var entry=new Entry();return JsonSerializer.Serialize(new{expected=entry.Reference(r),actual=entry.Query(r)});
               }
              }

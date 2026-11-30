@@ -13,11 +13,11 @@ public sealed class ApplicationQueries:IApplicationQueries{
         return rows.Count()*100+rows.Sum(row=>row.Id);
     }
     public int Insert(long id){
-        this.database.Items.Add(new Tables.Item(new(id),1,2));
+        this.database.Items.Insert(new Tables.Item(new(id),1,2));
         return this.database.Items.Count();
     }
     public int Fail(long id){
-        this.database.Items.Add(new Tables.Item(new(id),1,2));
+        this.database.Items.Insert(new Tables.Item(new(id),1,2));
         throw new InvalidOperationException("rollback");
     }
 }

@@ -10,7 +10,7 @@ public sealed class RecoveryGuideTests{
 
     [Theory]
     [InlineData("password",RecoveryScenario.PasswordLost,"reset-password")]
-    [InlineData("startup",RecoveryScenario.ServerWontStart,"recovery-guide --scenario migration")]
+    [InlineData("startup",RecoveryScenario.ServerWontStart,"recovery-guide --scenario restore")]
     [InlineData("migration",RecoveryScenario.InterruptedMigration,"get-operation")]
     [InlineData("restore",RecoveryScenario.RestoreFromBackup,"restore --backup")]
     public void EveryScenarioShowsStepsAndPromptsWithLocationsVersionAndError(string name,RecoveryScenario scenario,string command){
@@ -27,25 +27,6 @@ public sealed class RecoveryGuideTests{
         Assert.Contains("CLI のコマンドだけ",guide.AgentPrompt);
         Assert.Contains("利用者に入力を頼む",guide.AgentPrompt);
         Assert.Throws<ArgumentException>(()=>RecoveryGuide.Parse("unknown"));
-    }
-
-    [Fact]
-    public void InterruptedMigrationsAreFoundFromTheirMarkersAndRolledBackByCommand(){
-        var root=Root();Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root,"management.typed-upgrade.json"),"{}");
-        var guide=RecoveryGuideCommand.Create(RecoveryScenario.InterruptedMigration,root,null,null);
-        Assert.Contains(guide.Steps,step=>step.Command==RecoveryGuideCommand.Tool+" rollback-managed-types-upgrade --root \""+Path.GetFullPath(root)+"\"");
-        Assert.Contains(guide.Steps,step=>step.Command?.Contains("upgrade-managed-types --root",StringComparison.Ordinal)==true);
-        Assert.DoesNotContain(guide.Steps,step=>step.Command?.Contains("rollback-audit-upgrade",StringComparison.Ordinal)==true);
-        Assert.Contains("型付き管理行への更新",guide.AgentPrompt);
-        Assert.Equal(Path.GetFullPath(root),RecoveryGuideCommand.Folder(guide,root));
-        var output=new StringWriter();RecoveryGuideCommand.Write(output,guide);
-        Assert.Contains("チャットAI",output.ToString());Assert.Contains("rollback-managed-types-upgrade",output.ToString());
-        // 印が無ければ、取り消しのコマンドは出さず、更新監査の導入の状態の確かめ方を示す。
-        File.Delete(Path.Combine(root,"management.typed-upgrade.json"));
-        guide=RecoveryGuideCommand.Create(RecoveryScenario.InterruptedMigration,root,null,null);
-        Assert.DoesNotContain(guide.Steps,step=>step.Command?.Contains("rollback-",StringComparison.Ordinal)==true);
-        Assert.Contains(guide.Steps,step=>step.Command?.Contains("get-operation",StringComparison.Ordinal)==true);
     }
 
     // Manager の画面からも同じ手順を取れる(対応機能 RecoveryGuideV1)。管理領域の場所はサーバーが入れる。管理の権限が要る。

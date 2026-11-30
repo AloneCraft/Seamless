@@ -95,3 +95,25 @@ jar --create --file $jar -C $classes .
 `$classes` と `$jar` には検証用の出力ディレクトリと JAR のパスを指定する。DataGrip 2026.3 と Microsoft JDBC 13.6.0.jre11 で確認した。
 
 Microsoft JDBC が返す SQL Server の番号付きルーチンを `;1` の手続きと `;0` の関数に分ける。DataGrip の JDBC イントロスペクターは `PROCEDURE_TYPE=2` を関数として描画するため、SeamlessDB の手続き一覧に限り、番号で特定した手続きを DataGrip の手続き区分へ写す。結果セット、`OUTPUT` 引数、終了コードは通常の SQL 実行から受け取れる。このドライバーは DataGrip のカタログ表示用に使用する。
+
+## SQL Server へ復元する定義を取得する
+
+SeamlessDB を選んだ自動コミットの SQL コンソールで次のコマンドを実行する。選んだ DB 全体の定義参照権限が必要。
+
+```sql
+EXEC sys.sp_seamless_script_schema;
+```
+
+結果の `ddl` は `GO` 区切りの SQL テキスト。`before_data`、DataGrip で出力した行の INSERT、`after_data` の順で SQL ファイルにまとめ、新しい SQL Server DB へ適用する。`after_data` に外部キーと CHECK の既存行検証状態が含まれる。IDENTITY 列は元の値を返すため `SET IDENTITY_INSERT` を使い、計算列と `rowversion` は INSERT の対象から外す。移行中に元 DB の定義とデータの更新を止める。
+
+SQL Server 向けの定義がない C# 計算式や手続きは、対象名付きのエラーになる。2026-11-22 の Northwind では、Microsoft JDBC から定義を取得し、DataGrip が抽出した行と組み合わせて SQL Server へ復元した。DataGrip の画面での定義の保存操作は未確認。
+
+### 改行を含む値を SQL ファイルに保存する
+
+[SQL-Server-Restore.sql.groovy](SQL-Server-Restore.sql.groovy) を DataGrip のデータ抽出スクリプトとして選べるようにする。追加先は `Files` → `Scratches and Consoles` → `Extensions` → `Database Tools and SQL` → `data` → `extractors`。 [DataGrip の抽出スクリプト追加手順](https://www.jetbrains.com/help/datagrip/data-extractors.html#add-custom-extractor)
+
+- `EXEC sys.sp_seamless_script_schema` の結果を保存すると、`before_data` と `after_data` が復元順に書かれる。途中のコメント位置に、各表から保存した INSERT を入れる。
+- 表から保存すると、INSERT を一文ずつ `GO` で区切る。CR または LF を含む文字列は UTF-16 の16進リテラルにして、SQL ファイルの改行変換から値を保護する。DataGrip の採番フラグまたは JDBC の SQL Server 組み込み型名（`int identity` など）から採番列を認識し、INSERT の前後に `SET IDENTITY_INSERT ... ON` と `OFF` を付ける。採番列を省いた出力はエラーになる。DataGrip が計算列または `rowversion`（`timestamp` を含む）と認識した列は抽出スクリプトが INSERT から除き、復元先で生成される。
+- バイナリ値はバイト列をそのまま16進リテラルにする。DataGrip から JDBC の `Blob`・`Clob` が渡った場合は、書式変換の前に値を読み切る。DataGrip がすでに途中までしか読み込んでいない場合は抽出が失敗する。失敗した出力は使わず、`Database` → `Data Editor and Viewer` の `Maximum number of bytes loaded per value` を確認し、結果を再取得してから出力する。[DataGrip の値の読み込み設定](https://www.jetbrains.com/help/datagrip/settings-tools-database-data-views.html)
+
+DataGrip 同梱の Groovy 実行環境と試験用のグリッド入力で、この抽出スクリプトを確認した。生成した3行は、SQL ファイルの行末を CRLF から LF に変換して SQL Server で復元しても、文字列とバイナリ値が一致した。実画面からの抽出は受入確認中。

@@ -45,21 +45,21 @@ public sealed class InlinedScalarFunc{
     private const string Queries="""
         [Query]
         public int Ordered(State state,int[] values)=>values.OrderBy(value=>state.Begin(value)
-            .Where(item=>state.Record("W",item).Anchor>0)
-            .Select(item=>state.Record("S",item).Anchor).Sum().Anchor).FirstOrDefault();
+            .Where(item=>state.Record("W",item).NoHoist>0)
+            .Select(item=>state.Record("S",item).NoHoist).Sum().NoHoist).FirstOrDefault();
         [Query]
         public int Depth2(State state,int[] values)=>values.OrderBy(value=>state.Begin(value)
-            .Where(item=>state.Record("W",item).Anchor>0)
-            .Select(item=>state.Begin((int)item).Where(inner=>state.Record("W",inner).Anchor>0)
-                .Select(inner=>state.Record("S",inner).Anchor).Sum().Anchor).Sum().Anchor).FirstOrDefault();
+            .Where(item=>state.Record("W",item).NoHoist>0)
+            .Select(item=>state.Begin((int)item).Where(inner=>state.Record("W",inner).NoHoist>0)
+                .Select(inner=>state.Record("S",inner).NoHoist).Sum().NoHoist).Sum().NoHoist).FirstOrDefault();
         [Query]
-        public int ShortCircuit(State state,int[] values)=>values.OrderBy(value=>state.Guard(value).Anchor&&state.Begin(value)
-            .Where(item=>state.Record("W",item).Anchor>0)
-            .Select(item=>state.Record("S",item).Anchor).Sum().Anchor>0).FirstOrDefault();
+        public int ShortCircuit(State state,int[] values)=>values.OrderBy(value=>state.Guard(value).NoHoist&&state.Begin(value)
+            .Where(item=>state.Record("W",item).NoHoist>0)
+            .Select(item=>state.Record("S",item).NoHoist).Sum().NoHoist>0).FirstOrDefault();
         [Query]
-        public int Composite(State state,int[] values)=>values.OrderBy(value=>state.Record("L",value).Anchor+state.Begin(value)
-            .Where(item=>state.Record("W",item).Anchor>0)
-            .Select(item=>state.Record("S",item).Anchor).Sum().Anchor+state.Record("R",value).Anchor).FirstOrDefault();
+        public int Composite(State state,int[] values)=>values.OrderBy(value=>state.Record("L",value).NoHoist+state.Begin(value)
+            .Where(item=>state.Record("W",item).NoHoist>0)
+            .Select(item=>state.Record("S",item).NoHoist).Sum().NoHoist+state.Record("R",value).NoHoist).FirstOrDefault();
         """;
 
     [Fact]

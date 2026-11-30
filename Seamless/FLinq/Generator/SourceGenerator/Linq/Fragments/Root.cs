@@ -35,6 +35,7 @@ Root 系 Fragment は LINQ チェーンの最初の source を struct enumerator
 // 複数ファイルから派生される ProviderNativeRootBase だけが Bases に残っている。
 internal abstract class SourceRootBase(int number,string sourceExpression):Enumerable(number) {
     public string SourceExpression { get; } = sourceExpression;
+    internal EnumeratedSourcePlan? EnumeratedPlan { get; set; }
     // Last需要向けのsource束縛口。対応する根だけがopt-inする。
     internal virtual LocalDeclarationStatementSyntax? BindLastSource(string localName)=>null;
     protected LocalDeclarationStatementSyntax? CreateLastSourceBinding(string localName){

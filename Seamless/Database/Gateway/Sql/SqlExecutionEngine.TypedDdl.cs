@@ -51,17 +51,50 @@ public sealed partial class SqlExecutionEngine{
 
     internal QueryResult ExecuteAuthorizedTableDefinition(string sql,TSqlStatement statement,SessionContext session,Action<DatabaseRegistration,GatewaySchemaCatalog> authorize){
         var definition=statement switch{CreateTableStatement create=>create.Definition,AlterTableAddTableElementStatement add=>add.Definition,_=>null};
-        // 外部オブジェクトを参照する式や制約は、参照先の認可を実装するまで実行しない。
-        if(this.registry.GatewayTransactions is not{TypedDdlEnabled:true}||definition is null
-            ||definition.TableConstraints.Any(constraint=>constraint is not UniqueConstraintDefinition)
+        // 外部キーの参照先は呼び出し側で認可する。連鎖更新を伴う外部キーは対象外。
+        if(this.registry.GatewayTransactions is not{TypedDdlEnabled:true}
+            ||definition is null&&statement is not (AlterTableConstraintModificationStatement or CreateIndexStatement)
+            ||definition is not null&&(definition.TableConstraints.Any(constraint=>!SupportsConstraint(constraint))
             ||definition.ColumnDefinitions.Any(column=>column.ComputedColumnExpression is not null||column.DataType is not SqlDataTypeReference
-                ||column.DefaultConstraint is{} value&&value.Expression is not Literal
-                ||column.Constraints.Any(constraint=>constraint is not (UniqueConstraintDefinition or NullableConstraintDefinition)))){
+                ||column.DefaultConstraint is{} value&&!IsConstant(value.Expression)
+                ||column.Constraints.Any(constraint=>constraint is not NullableConstraintDefinition&&!SupportsConstraint(constraint))))){
             throw new SqlQueryException("This table definition is unavailable through the protected SQL endpoint.",40515);
         }
         return session.Run(()=>{using var binding=DatabaseRegistry.EnterSqlSession(session);return this.ExecuteTypedDdl(statement,sql,session,authorize);});
+        static bool SupportsConstraint(ConstraintDefinition constraint)=>constraint switch{
+            UniqueConstraintDefinition=>true,
+            DefaultConstraintDefinition value=>IsConstant(value.Expression),
+            CheckConstraintDefinition check=>IsLocalPredicate(check.CheckCondition),
+            ForeignKeyConstraintDefinition{
+                DeleteAction:DeleteUpdateAction.NotSpecified or DeleteUpdateAction.NoAction,
+                UpdateAction:DeleteUpdateAction.NotSpecified or DeleteUpdateAction.NoAction}=>true,
+            _=>false
+        };
+        static bool IsConstant(ScalarExpression expression)=>expression switch{
+            Literal=>true,
+            ParenthesisExpression parenthesis=>IsConstant(parenthesis.Expression),
+            _=>false
+        };
+        // CHECK はテーブル自身の値と組込みの GETDATE だけを参照できる。
+        static bool IsLocalPredicate(BooleanExpression expression)=>expression switch{
+            BooleanParenthesisExpression parenthesis=>IsLocalPredicate(parenthesis.Expression),
+            BooleanBinaryExpression binary=>IsLocalPredicate(binary.FirstExpression)&&IsLocalPredicate(binary.SecondExpression),
+            BooleanComparisonExpression comparison=>IsLocalValue(comparison.FirstExpression)&&IsLocalValue(comparison.SecondExpression),
+            _=>false
+        };
+        static bool IsLocalValue(ScalarExpression expression)=>expression switch{
+            ColumnReferenceExpression{ColumnType:ColumnType.Regular,MultiPartIdentifier.Identifiers:[_]}=>true,
+            ParenthesisExpression parenthesis=>IsLocalValue(parenthesis.Expression),
+            FunctionCall{CallTarget:null,Parameters:[],OverClause:null,WithinGroupClause:null,JsonParameters:[],
+                JsonOrderByClause:null,ReturnType:[],FunctionName.Value:var name}=>name.Equals("GETDATE",StringComparison.OrdinalIgnoreCase),
+            _=>IsConstant(expression)
+        };
     }
-    private QueryResult ExecuteTypedDdl(TSqlStatement statement,string sql,SessionContext session,Action<DatabaseRegistration,GatewaySchemaCatalog>? authorize=null){
+    internal QueryResult ExecuteAuthorizedModuleDefinition(string sql,TSqlStatement statement,SessionContext session,ISqlCatalog catalog,Action<DatabaseRegistration,GatewaySchemaCatalog> authorize){
+        if(this.registry.GatewayTransactions is not{TypedDdlEnabled:true}){throw new SqlQueryException("This definition is unavailable through the protected SQL endpoint.",40515);}
+        return session.Run(()=>{using var binding=DatabaseRegistry.EnterSqlSession(session);return this.ExecuteTypedDdl(statement,sql,session,authorize,new(catalog,cacheCapacity:0));});
+    }
+    private QueryResult ExecuteTypedDdl(TSqlStatement statement,string sql,SessionContext session,Action<DatabaseRegistration,GatewaySchemaCatalog>? authorize=null,SqlQueryEngine? viewBinder=null){
         using var statementClock=session.BeginStatement();
         var manager=this.registry.GatewayTransactions!;var targets=GatewayDdlCompiler.Databases(statement,session.DatabaseName).Select(this.registry.Resolve).ToArray();foreach(var target in targets){EnsureWritable(target);if(target.Adapter is not InProcessDatabaseAdapter){throw new SqlQueryException("Typed DDL requires an in-process Gateway database.",40515);}}
         var implicitTransaction=!session.IsInTransaction;var executing=false;if(implicitTransaction){manager.Begin(session);}var savepoint=implicitTransaction?null:"ddl/"+Guid.NewGuid().ToString("N");if(savepoint is not null){session.CreateSavepoint(savepoint);}
@@ -69,7 +102,19 @@ public sealed partial class SqlExecutionEngine{
             if(authorize is not null){foreach(var target in targets){authorize(target,manager.TransactionSchema(session,target.Name));}}
             manager.AcquireSchema(session,targets);
             foreach(var target in targets){
-                var before=manager.DdlBaseSchema(session,target.Name);authorize?.Invoke(this.registry.Resolve(target.Name),before);var plan=GatewayDdlCompiler.Apply(before,statement,sql,target.Name,session.DatabaseName,this.registry.SchemaResolution,(source,views)=>Compilation.PublishedViewSql.RemoveGatewayViews(source,views,session.CancellationToken));manager.ReserveDdlIdentifiers(session,target.Name,before,plan.Schema);executing=true;
+                var before=manager.DdlBaseSchema(session,target.Name);
+                var selected=this.registry.Resolve(target.Name);
+                authorize?.Invoke(selected,before);
+                if(before.AuthorSource is not null&&(statement is DropViewStatement||statement is DropTableStatement&&before.ViewDependencies is null)){
+                    var adapter=(InProcessDatabaseAdapter)selected.Adapter;
+                    before=before with{ViewDependencies=GatewayGenerationStore.ReadAuthorViewDependencies(before,adapter.Database,session.CancellationToken)};
+                }
+                var plan=GatewayDdlCompiler.Apply(before,statement,sql,target.Name,session.DatabaseName,this.registry.SchemaResolution,viewBinder,
+                    (source,views)=>Compilation.PublishedSqlObjects.RemoveGatewayViews(((InProcessDatabaseAdapter)selected.Adapter).Database.GetType(),source,views,session.CancellationToken));
+                if(statement is DropTableStatement){
+                    plan=plan with{Schema=manager.RemoveAuthoredTables(before,plan.Schema,session.CancellationToken)};
+                }
+                manager.ReserveDdlIdentifiers(session,target.Name,before,plan.Schema);executing=true;
                 if(statement is AlterTableAddTableElementStatement add){var table=add.SchemaObjectName.BaseIdentifier.Value;var schema=GatewayDdlCompiler.SchemaOf(add.SchemaObjectName,this.registry.SchemaResolution,before.Definition.Schemas,owner=>owner.Tables.Any(item=>item.Name.Equals(table,StringComparison.OrdinalIgnoreCase)));var original=before.Definition.Schemas.Single(owner=>owner.Name.Equals(schema,StringComparison.OrdinalIgnoreCase)).Tables.Single(item=>item.Name.Equals(table,StringComparison.OrdinalIgnoreCase));var changed=plan.Schema.Definition.Schemas.Single(owner=>owner.Name.Equals(schema,StringComparison.OrdinalIgnoreCase)).Tables.Single(item=>item.Name.Equals(table,StringComparison.OrdinalIgnoreCase));if(changed.Columns.Any(column=>!original.Columns.Any(old=>old.Name.Equals(column.Name,StringComparison.OrdinalIgnoreCase))&&!column.Type.IsNullable&&!column.IsIdentity&&column.ComputedDefinition is null&&column.DefaultDefinition is null&&column.Type.SqlTypeName is not("timestamp" or "rowversion"))&&this.queries.Prepare("SELECT TOP(1) 1 FROM ["+schema.Replace("]","]]",StringComparison.Ordinal)+"].["+table.Replace("]","]]",StringComparison.Ordinal)+"]",target.Name).Execute(options:manager.QueryExecutionOptions(session.CancellationToken)).Rows.Any()){throw new SqlQueryException("A nonempty table requires a DEFAULT, IDENTITY, or timestamp for a new NOT NULL column.",4901);}}
                 object? Default(long columnId){var owner=plan.Schema.Tables.SingleOrDefault(table=>table.Columns.Any(column=>column.Id==columnId));if(owner is not null){var column=owner.Columns.Single(column=>column.Id==columnId);var definition=plan.Schema.Definition.Schemas.Single(schema=>schema.Name==owner.Schema).Tables.Single(table=>table.Name==owner.Name).Columns.Single(field=>field.Name==column.Name);if(definition.IsIdentity){return manager.NextIdentity(session,target.Name,owner,column,definition);}if(definition.Type.SqlTypeName is "rowversion" or "timestamp"){return manager.NextRowVersion(session,target.Name);}}if(!plan.FillDefaults.TryGetValue(columnId,out var expression)||expression is null){return null;}return this.queries.Prepare("SELECT "+expression,target.Name).Execute(options:manager.QueryExecutionOptions(session.CancellationToken,session.StatementTimestamp)).Rows.Single()[0];}
                 manager.StageSchema(session,target.Name,plan.Schema,new(Default,session.CancellationToken));

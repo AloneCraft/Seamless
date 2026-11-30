@@ -325,6 +325,7 @@ internal static class MemberBodyInlining{
             if(model.GetSymbolInfo(node).Symbol is IMethodSymbol method){
                 var id=(method.ReducedFrom??method).OriginalDefinition.GetDocumentationCommentId();
                 if(id is not null){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(BindingAnnotationKind,id));}
+                if(!visited.HasAnnotations(PlanSourceLocation.AnnotationKind)){visited=visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));}
             }
             return visited;
         }
@@ -380,6 +381,9 @@ internal static class MemberBodyInlining{
             // 名前空間で修飾した型(Views.ActiveRow など)は、型として完全な名前にする。
             if(model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);
+            }
+            if(model.GetSymbolInfo(node).Symbol is IPropertySymbol){
+                return base.VisitMemberAccessExpression(node)!.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));
             }
             return base.VisitMemberAccessExpression(node);
         }

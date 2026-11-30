@@ -8,8 +8,8 @@ using Seamless.FLinq;
 namespace Test.SourceGenerator;
 
 /// <summary>
-/// 同じソース式の根どうしの SequenceEqual は、.Anchor が無ければ(純粋・決定的の契約)比べずに true にする。
-/// 違う式、.Anchor 付き、既定でない比較子では従来どおり要素を比べる。
+/// 同じソース式の根どうしの SequenceEqual は、.NoHoist が無ければ(純粋・決定的の契約)比べずに true にする。
+/// 違う式、.NoHoist 付き、既定でない比較子では従来どおり要素を比べる。
 /// </summary>
 [LinqIntercept(false)]
 public sealed class SameSourceSequenceEqualTests {
@@ -44,7 +44,7 @@ public sealed class SameSourceSequenceEqualTests {
             }
             public static string RunSame() => Run(static (c,s) => c.Same(s));
             public static string RunDifferent() => Run(static (c,s) => c.Different(s));
-            public static string RunAnchored() => Run(static (c,s) => c.Anchored(s));
+            public static string RunNoHoisted() => Run(static (c,s) => c.NoHoisted(s));
             public static string RunDefaultComparer() => Run(static (c,s) => c.DefaultComparer(s));
             public static string RunCustomComparer() => Run(static (c,s) => c.CustomComparer(s));
             private static string Run(Action<Container,Sink> action) {
@@ -57,7 +57,7 @@ public sealed class SameSourceSequenceEqualTests {
             [LinqIntercept(true)]
             private void Different(Sink sink) => sink.Consume(this.Values().SequenceEqual(this.Others()));
             [LinqIntercept(true)]
-            private void Anchored(Sink sink) => sink.Consume(this.Values().Anchor.SequenceEqual(this.Values()));
+            private void NoHoisted(Sink sink) => sink.Consume(this.Values().NoHoist.SequenceEqual(this.Values()));
             [LinqIntercept(true)]
             private void DefaultComparer(Sink sink) => sink.Consume(this.Values().SequenceEqual(this.Values(),EqualityComparer<int>.Default));
             [LinqIntercept(true)]
@@ -71,8 +71,8 @@ public sealed class SameSourceSequenceEqualTests {
     [InlineData("DefaultComparer","True/0")]
     // 違う式は比べる。
     [InlineData("Different","False/2")]
-    // .Anchor 付きは比べる(ソース式を2回評価する)。
-    [InlineData("Anchored","True/2")]
+    // .NoHoist 付きは比べる(ソース式を2回評価する)。
+    [InlineData("NoHoisted","True/2")]
     // 既定でない比較子は反射的とは限らないので比べる。
     [InlineData("CustomComparer","False/2")]
     public void 同じソース式の根どうしだけ比べずに等しい(string method,string expected) {

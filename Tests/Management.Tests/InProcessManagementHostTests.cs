@@ -54,7 +54,11 @@ public sealed class InProcessManagementHostTests{
         server.Start();
         Assert.Equal(0,server.Port);
         using var client=ManagementClient.ForLocalPipe(server.PipeName!);
-        Assert.Contains("OsOwnerPipeV1",(await client.InfoAsync()).Capabilities);
+        var ownerInfo=await client.InfoAsync();
+        Assert.Contains("OsOwnerPipeV1",ownerInfo.Capabilities);
+        // IPCの名前は起動ごとに変わるので、所有者接続はサーバー情報が返す名前を使う。
+        Assert.Equal(server.PipeName,ownerInfo.OwnerPipeName);
+        using(var owner=ManagementClient.ForGatewayOwnerPipe(ownerInfo.OwnerPipeName!,"unused-token")){Assert.Equal(store.InstanceId,(await owner.InfoAsync()).InstanceId);}
         var identity=await client.LocalIdentityAsync();
         Assert.Equal(ManagementPermission.All,Assert.Single(identity.Grants).Permissions);
         Assert.Null(client.Token);

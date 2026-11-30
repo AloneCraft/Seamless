@@ -34,9 +34,11 @@ public sealed class DatabaseHostRebuild{
             void Publish()=>runtime.Publish(definition,CancellationToken.None,publication=>{
                 Assert.True(checkedAfterReopen);
                 var candidate=publication.Primary;
-                store.Write(()=>{
+                var version=original with{Version=2,ArtifactHash=candidate.ArtifactHash,StoragePath=candidate.StoragePath};
+                store.WritePublication(candidate,()=>{
                     if(candidate.AuditOrigin is{} origin){store.Put("auditOrigin",origin.WalId.ToString("N"),origin);}
-                    store.Put("active",definition.Id,original with{Version=2,ArtifactHash=candidate.ArtifactHash,StoragePath=candidate.StoragePath});
+                    store.Put("version",definition.Id+":2",version);
+                    store.Put("active",definition.Id,version);
                 });
             },fill:rows.Import,verifyReopened:(candidate,token)=>{
                 rows.Verify(candidate,token);

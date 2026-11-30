@@ -1,12 +1,15 @@
 using Microsoft.Data.SqlClient;
+using Seamless.Collections.Tsavorite;
 using Seamless.Database.Rdbms;
 using System.Text;
+using Tsavorite.core;
 
 namespace Seamless.Database.SqlServer;
 
 public static class SqlServerImportSizer {
     private const long MinimumPageSize = 1L<<12;
     private const long MaximumPageSize = 1L<<30;
+    private const long MinimumSegmentSize = 1L<<20;
     private const long MinimumMemorySize = MinimumPageSize*2;
     private const long RowOverheadReserve = 1L<<12;
     // 符号化の型ごとの頭(型の識別など)。
@@ -62,9 +65,12 @@ public static class SqlServerImportSizer {
                 $"A source row requires {maximumRowBytes} bytes, exceeding the 1 GiB Tsavorite page limit.");
         }
         var pageSize=RoundUpPowerOfTwo(Math.Max(MinimumPageSize,maximumRowBytes+RowOverheadReserve));
-        var indexSize=RoundUpPowerOfTwo(Math.Max(64,maximumTableRows));
+        // 取り込み前にも通常の索引と同じ密度で確保する。設定値の単位はバケット数。
+        var indexSize=Math.Max(64,TsavoriteLayout.GetIndexSize(maximumTableRows)/KVSettings.HashBucketSizeBytes);
         var memorySize=Math.Max(MinimumMemorySize,pageSize*2);
-        return new(maximumRowBytes,maximumTableRows,indexSize,pageSize,pageSize,memorySize);
+        // 小さいページごとにログファイルを作ると、大きな表の順次読み出しでもファイルの開閉が増える。
+        var segmentSize=Math.Max(MinimumSegmentSize,pageSize);
+        return new(maximumRowBytes,maximumTableRows,indexSize,pageSize,segmentSize,memorySize);
     }
 
     private static string CreateMeasureQuery(GeneratedTableBinding table) {

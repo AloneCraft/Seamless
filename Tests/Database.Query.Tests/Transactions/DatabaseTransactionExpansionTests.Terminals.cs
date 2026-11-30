@@ -32,7 +32,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             public decimal JoinNullable(Tx tx,List<int> trace,int take){var total=tx.Accounts.Join(tx.Accounts,static row=>row.Id%3,static row=>row.Id%3,(left,right)=>Note(trace,left.Id*100+right.Id,3)).Take(take).Select(static value=>value%2==0?(int?)value:null).Sum();return total.GetValueOrDefault();}
             public decimal GroupFloat(Tx tx,List<int> trace,int take){var total=tx.Accounts.GroupBy(row=>Note(trace,row.Id%3,1)).Select(group=>group.Sum(static row=>0)+(group.Key==0?100000000f:group.Key==1?1f:-100000000f)).Take(take).Sum();return (decimal)total;}
             public decimal GroupNullable(Tx tx,List<int> trace,int take){var total=tx.Accounts.GroupBy(row=>Note(trace,row.Id%3,1)).Select(group=>group.Key%2==0?(int?)group.Sum(static row=>(int)row.Balance):null).Take(take).Sum();return total.GetValueOrDefault();}
-            public decimal GroupDuplicateKey(Tx tx,List<int> trace,int take){var map=tx.Accounts.GroupBy(row=>Note(trace,row.Id%3,1)).Select(group=>group.Sum(static row=>row.Balance)).Take(take).ToDictionary(value=>Note(trace,0,4),static value=>value);return map.Values.Sum();}
+            public decimal GroupDuplicateKey(Tx tx,List<int> trace,int take){var map=tx.Accounts.GroupBy(row=>Note(trace,row.Id%3,1)).Select(group=>group.Sum(static row=>row.Balance)).Take(take).ToDictionary(value=>Note(trace,0,4).NoHoist,static value=>value);return map.Values.Sum();}
             private static IEqualityComparer<int> Comparer(List<int> trace){trace.Add(90000);return EqualityComparer<int>.Default;}
             public decimal JoinComparer(Tx tx,List<int> trace,int take)=>tx.Accounts.Join(tx.Accounts,static row=>row.Id%3,static row=>row.Id%3,(left,right)=>Note(trace,left.Id*100+right.Id,3),Comparer(trace)).Take(take).Count();
             public decimal JoinNamedTuple(Tx tx,List<int> trace,int take)=>tx.Accounts.Join(tx.Accounts,static row=>row.Id%3,static row=>row.Id%3,(left,right)=>Note(trace,left.Id*100+right.Id,3)).Take(take).Select(static value=>(value:value,next:value+1)).Sum(static pair=>pair.value+pair.next);
@@ -70,7 +70,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             """;
         // FLinqは利用者メソッドへのC#呼出しをinterceptする。reflectionで呼ぶのはRouterだけとする。
         var wrappers=string.Join("",global::System.Text.RegularExpressions.Regex.Matches(methods,@"public decimal (\w+)\(").Select(static match=>"public decimal "+match.Groups[1].Value+"(Tx tx,List<int> trace,int take)=>new Reader()."+match.Groups[1].Value+"(tx,trace,take);"));
-        var source="using System;using System.Linq;using System.Collections.Generic;using Seamless.FLinq;using Tx=Seamless.Database.Transactions.Tests.BankDatabase.TypedTransaction;namespace TerminalCase;[LinqIntercept(true)]public sealed class Reader{"+methods+"}[LinqIntercept(false)]public sealed class Reference{"+methods+"}public sealed class Router{"+wrappers+"}";
+        var source="using System;using System.Linq;using System.Collections.Generic;using Seamless.FLinq;using static Seamless.Linq.ExpressionEvaluationExtensions;using Tx=Seamless.Database.Transactions.Tests.BankDatabase.TypedTransaction;namespace TerminalCase;[LinqIntercept(true)]public sealed class Reader{"+methods+"}[LinqIntercept(false)]public sealed class Reference{"+methods+"}public sealed class Router{"+wrappers+"}";
         var debug=false;
 #if DEBUG
         debug=true;
@@ -88,14 +88,14 @@ public sealed partial class DatabaseTransactionExpansionTests{
             var assembly=load.LoadFromStream(image);var reader=assembly.GetType("TerminalCase.Router")!;var reference=assembly.GetType("TerminalCase.Reference")!;var actual=Activator.CreateInstance(reader);var expected=Activator.CreateInstance(reference);
             var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,MaximumQueryWorkers=2};
             if(versioned){options=options with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,TransactionHistory=new(){MaxRetainedMemoryBytes=65536,MaxRetainedStorageBytes=0,MaxMetadataBytes=524288,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}};}
-            using var db=new BankDatabase(options);await using(var seed=await db.BeginTransactionAsync()){for(var id=0;id<9;id++){seed.Accounts.Add(new(id,100+id));}await seed.CommitAsync();}
+            using var db=new BankDatabase(options);await using(var seed=await db.BeginTransactionAsync()){for(var id=0;id<9;id++){seed.Accounts.Insert(new(id,100+id));}await seed.CommitAsync();}
             foreach(var empty in new[]{false,true}){
-                await using var tx=await db.BeginTransactionAsync();tx.Accounts[1]=new(1,77);tx.Accounts.Remove(2);if(empty){foreach(var row in tx.Accounts.ToArray()){tx.Accounts.Remove(row.Id);}}
+                await using var tx=await db.BeginTransactionAsync();tx.Accounts[1]=new(1,77);tx.Accounts.Delete(2);if(empty){foreach(var row in tx.Accounts.ToArray()){tx.Accounts.Delete(row.Id);}}
                 foreach(var method in reader.GetMethods(BindingFlags.Public|BindingFlags.Instance|BindingFlags.DeclaredOnly)){
                     foreach(var take in new[]{-1,0,1,2,100}){
                         var a=new List<int>();var e=new List<int>();object? av=null;object? ev=null;Type? ae=null;Type? ee=null;
-                        try{ev=reference.GetMethod(method.Name)!.Invoke(expected,[tx,e,take]);}catch(TargetInvocationException error){ee=error.InnerException!.GetType();}
-                        try{av=method.Invoke(actual,[tx,a,take]);}catch(TargetInvocationException error){ae=error.InnerException!.GetType();}
+                        try{ev=CompiledFixtureCall.Invoke(reference.GetMethod(method.Name)!,expected,[tx,e,take]);}catch(TargetInvocationException error){ee=error.InnerException!.GetType();}
+                        try{av=CompiledFixtureCall.Invoke(method,actual,[tx,a,take]);}catch(TargetInvocationException error){ae=error.InnerException!.GetType();}
                         Assert.True(Equals(ev,av)&&ee==ae,$"{method.Name}, empty={empty}, take={take}: expected={ev}/{ee}, actual={av}/{ae}");Assert.True(e.SequenceEqual(a),$"{method.Name}, empty={empty}, take={take}: callback order differs. Expected [{string.Join(',',e)}], actual [{string.Join(',',a)}]");
                     }
                 }

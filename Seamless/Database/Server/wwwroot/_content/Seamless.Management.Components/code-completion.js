@@ -1,3 +1,5 @@
+import {候補の編集,名前の一致,編集差分,入力欄の対} from './editor-input.js';
+
 let nextOptionId = 0;
 function caretBounds(input) {
     const style = getComputedStyle(input);
@@ -28,6 +30,7 @@ export function 初期化(root, input, receiver, failureMessage) {
     let compositionEnded = false;
     let inFlight = false;
     let selected = 0;
+    let explicitlySelected = false;
     let generation = 0;
     let pendingRequest = null;
     let requested = null;
@@ -100,12 +103,13 @@ export function 初期化(root, input, receiver, failureMessage) {
         if (disposed || composing || input.readOnly || document.activeElement !== input) return;
         const snapshot = capture();
         const current = signatureGeneration;
-        if (!/\bnew\b[^;\r\n]*\(/u.test(snapshot.text.slice(0, snapshot.position))
+        const before = snapshot.text.slice(0, snapshot.position);
+        if (!/\bnew\b[^;\r\n]*\(|[\p{ID_Continue}>)]\s*\([^()]*$/u.test(before)
             && signature()?.childElementCount === 0) return;
         signatureTimer = setTimeout(async () => {
             if (!matches(snapshot) || current !== signatureGeneration) return;
             try {
-                const hints = await receiver.invokeMethodAsync('コンストラクター案内Async', snapshot.position, snapshot.text);
+                const hints = await receiver.invokeMethodAsync('引数案内Async', snapshot.position, snapshot.text);
                 const advice = signature();
                 if (!advice || !matches(snapshot) || current !== signatureGeneration) return;
                 const rows = [];
@@ -134,17 +138,25 @@ export function 初期化(root, input, receiver, failureMessage) {
     };
     const update = () => {
         if (disposed) return;
+        if (requested && requested.scope !== root.dataset.completionScope) {
+            const previous = requested;
+            requested = null;
+            pendingRequest = null;
+            pendingChoice = null;
+            if (matchesInput(previous)) {
+                // 入力を受けて解析用の範囲が変わった場合は、古い結果を隠して同じ位置から取得し直す。
+                const current = capture();
+                requestAnimationFrame(() => { if (!requested) void request(current); });
+            }
+        }
         const popup = list();
         if (popup) {
             const prefix = requested?.prefix;
             const entries = Array.from(popup.querySelectorAll('[data-code-completion-index]'));
-            const name = entry => entry.dataset.completionName.replace(/^@/, '');
-            const exact = prefix != null && entries.some(entry => name(entry).startsWith(prefix));
             for (const entry of entries) {
-                const candidate = name(entry);
-                entry.hidden = prefix != null && !(exact
-                    ? candidate.startsWith(prefix)
-                    : candidate.toLowerCase().startsWith(prefix.toLowerCase()));
+                const name=entry.dataset.completionName.replace(/^@/, '');
+                const sql=entry.querySelector('.コード補完詳細')?.textContent.split(' · SQL ')[1];
+                entry.hidden=prefix!=null&&名前の一致(name,prefix)===Infinity&&(!sql||名前の一致(sql,prefix)===Infinity);
                 if (entry.hidden) entry.setAttribute('aria-selected', 'false');
             }
             popup.hidden = !requested || !matches(requested) || options().length === 0;
@@ -159,10 +171,10 @@ export function 初期化(root, input, receiver, failureMessage) {
         else input.removeAttribute('aria-activedescendant');
         place();
     };
-    const matches = request => !disposed && !composing && !input.readOnly && document.activeElement === input
+    const matchesInput = request => !disposed && !composing && !input.readOnly && document.activeElement === input
         && generation === request.generation && input.value === request.text
-        && root.dataset.completionScope === request.scope
         && input.selectionStart === request.position && input.selectionEnd === request.end;
+    const matches = request => matchesInput(request) && root.dataset.completionScope === request.scope;
     const capture = () => ({
         text: input.value, position: input.selectionStart, end: input.selectionStart,
         scope: root.dataset.completionScope, generation
@@ -171,7 +183,10 @@ export function 初期化(root, input, receiver, failureMessage) {
         if (!matches(snapshot)) return;
         if (inFlight) { pendingRequest = snapshot; return; }
         inFlight = true; requested = snapshot;
-        if (snapshot.prefix == null) selected = 0;
+        if (snapshot.prefix == null) {
+            selected = 0;
+            explicitlySelected = false;
+        }
         try {
             const method = snapshot.prefix == null ? '補完要求Async' : '補完再要求Async';
             await receiver.invokeMethodAsync(method, snapshot.position, snapshot.text);
@@ -198,9 +213,13 @@ export function 初期化(root, input, receiver, failureMessage) {
             const result = await receiver.invokeMethodAsync('補完候補を選ぶAsync', name, kind, input.value);
             if (result && matches(snapshot)) {
                 // 解析側の応答中に入力やキャレットが変わっていない場合だけ、通常の入力イベントへ渡す。
-                input.value = result.text;
-                input.setSelectionRange(result.position, result.position);
-                input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
+                let 変更={...編集差分(input.value,result.text),アンカー:result.position};
+                if (kind==='Method'&&result.text[result.position]!=='(') {
+                    変更={...編集差分(input.value,result.text.slice(0,result.position)+'()'+result.text.slice(result.position)),
+                        アンカー:result.position+1,対:{開き:'(',閉じ:')',位置:result.position}};
+                }
+                if (対入力.適用(変更))
+                    input.dispatchEvent(new CustomEvent('seamless-ui-sound', { bubbles: true, detail: 'confirm' }));
             }
         } catch (error) { report(error); }
         finally {
@@ -216,6 +235,16 @@ export function 初期化(root, input, receiver, failureMessage) {
         if (disposed || event.target !== input || input.readOnly || composing || event.isComposing || event.keyCode === 229) return;
         if (compositionEnded && ['Enter', 'Escape'].includes(event.key)) { compositionEnded = false; return; }
         compositionEnded = false;
+        if (event.ctrlKey&&event.shiftKey&&!event.altKey&&event.key==='Enter') {
+            event.preventDefault();event.stopPropagation();
+            const 状態=capture();
+            try {
+                const 続き=await receiver.invokeMethodAsync('文の続きを取得',状態.position,状態.text);
+                if (続き&&matches(状態)) 対入力.適用({開始:状態.position,終了:状態.position+続き.existing,
+                    挿入:続き.text,アンカー:状態.position+続き.text.length});
+            } catch (error) {report(error);}
+            return;
+        }
         if (event.key === 'Escape' && signature() && !signature().hidden) {
             event.preventDefault(); event.stopPropagation(); hideSignature(); await cancel(); return;
         }
@@ -235,6 +264,7 @@ export function 初期化(root, input, receiver, failureMessage) {
             event.preventDefault(); event.stopPropagation();
             const delta = event.key === 'ArrowDown' ? 1 : -1;
             selected = (selected + delta + entries.length) % entries.length;
+            explicitlySelected = true;
             update(); entries[selected]?.scrollIntoView({ block: 'nearest' });
         } else if (event.key === 'Enter' || event.key === 'Tab') {
             event.preventDefault(); event.stopPropagation(); await choose(entries[selected]);
@@ -273,7 +303,7 @@ export function 初期化(root, input, receiver, failureMessage) {
             if (/^[\p{ID_Continue}@]+$/u.test(inserted)
                 && previous.text === before.slice(0, previous.position) + snapshot.text.slice(snapshot.position)) {
                 snapshot.prefix = (before.match(/[\p{ID_Continue}@]+$/u)?.[0] ?? '').replace(/^@/, '');
-                selected = 0; requested = snapshot;
+                selected = 0; explicitlySelected = false; requested = snapshot;
                 update();
                 options()[0]?.scrollIntoView({ block: 'nearest' });
                 requestAnimationFrame(() => { void request(snapshot); });
@@ -284,18 +314,20 @@ export function 初期化(root, input, receiver, failureMessage) {
     };
     const beforeinput = event => {
         const character = event.data;
-        if (event.inputType !== 'insertText' || !['+', '.'].includes(character) || event.isComposing || composing || !event.cancelable
-            || !requested || !matches(requested) || list()?.hidden !== false) return;
+        if (event.inputType !== 'insertText' || event.isComposing || composing || !event.cancelable
+            || !requested || !matches(requested) || input.selectionEnd !== input.selectionStart || list()?.hidden !== false) return;
         const entry = options()[selected];
         if (!entry) return;
+        const kind = entry.dataset.completionKind;
         const cursor = input.selectionStart;
         const prefix = input.value.slice(0, cursor).match(/@?[\p{ID_Continue}]+$/u)?.[0] ?? '';
         const name = entry.dataset.completionName;
-        if (!prefix || !name.replace(/^@/, '').toLowerCase().startsWith(prefix.replace(/^@/, '').toLowerCase())) return;
+        const sql=entry.querySelector('.コード補完詳細')?.textContent.split(' · SQL ')[1];
+        if (prefix&&名前の一致(name.replace(/^@/, ''),prefix.replace(/^@/, ''))===Infinity&&
+            (!sql||名前の一致(sql,prefix.replace(/^@/, ''))===Infinity)) return;
         const suffix = input.value.slice(cursor).match(/^[\p{ID_Continue}]+/u)?.[0] ?? '';
-        event.preventDefault();
-        input.setRangeText(name + character, cursor - prefix.length, cursor + suffix.length, 'end');
-        input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: character }));
+        const 変更=候補の編集(input.value,{開始:cursor-prefix.length,終了:cursor+suffix.length,名前:name,種類:kind,位置:cursor},character,explicitlySelected);
+        if (変更&&対入力.適用(変更,character)) event.preventDefault();
     };
     const compositionStart = () => { composing = true; compositionEnded = false; hideSignature(); void cancel(); };
     const compositionEnd = event => {
@@ -306,6 +338,7 @@ export function 初期化(root, input, receiver, failureMessage) {
     const focusout = event => { if (!root.contains(event.relatedTarget)) { hideSignature(); void cancel(); } };
     input.addEventListener('keydown', keydown);
     input.addEventListener('beforeinput', beforeinput);
+    const 対入力=入力欄の対(input);
     input.addEventListener('input', inputChanged);
     input.addEventListener('select', updateSignature);
     input.addEventListener('click', updateSignature);
@@ -324,6 +357,7 @@ export function 初期化(root, input, receiver, failureMessage) {
         dispose() {
             disposed = true; generation++; pendingRequest = null; requested = null; pendingChoice = null;
             hideSignature();
+            対入力.dispose();
             input.removeEventListener('keydown', keydown);
             input.removeEventListener('beforeinput', beforeinput);
             input.removeEventListener('input', inputChanged);

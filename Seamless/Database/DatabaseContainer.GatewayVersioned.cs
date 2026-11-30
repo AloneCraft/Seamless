@@ -115,7 +115,7 @@ public abstract partial class DatabaseContainer{
             if(!this.gatewayCheckpointVerified){
                 if(this.sharedCheckpoint.DataSha256 is not null||expectedSeedHash is not null){
                     foreach(var handle in this.sharedHandles){handle.Release();}
-                    var actual=ComputeGatewayDataHash(this.Options.GatewayProfile!,this.sharedParticipants.Values);
+                    var actual=ComputeGatewayDataHash(this.Options.GatewayProfile!,this.sharedParticipants);
                     if(this.sharedCheckpoint.DataSha256 is{} expected&&actual!=expected||this.sharedCheckpoint.Lsn==0&&expectedSeedHash is not null&&actual!=expectedSeedHash){throw new InvalidDataException("The versioned Gateway checkpoint data hash does not match its saved rows or sealed seed.");}
                     foreach(var handle in this.sharedHandles){handle.Acquire();}
                 }
@@ -125,20 +125,24 @@ public abstract partial class DatabaseContainer{
         }catch{this.faulted=true;throw;}
     }
     internal (long Lsn,long Version) GatewayVersionedCheckpoint{get{this.EnsureSharedReady();return(this.sharedCheckpoint.Lsn,this.sharedCheckpoint.CommitVersion);}}
-    internal GatewayPreparedSnapshot SealGatewayVersionedSeed(GatewayTransactionOwner owner){
+    internal GatewayPreparedSnapshot SealGatewayVersionedSeed(GatewayTransactionOwner owner,CancellationToken cancellationToken=default,
+        Func<string,Action<object>?>? inspectRows=null,Action<string,long>? recordCount=null,Action? verify=null){
         this.EnsureAvailable();var seed=this.Options.GatewayVersionedSeed??throw new InvalidOperationException("A private versioned seed capability is required.");this.EnsureSharedStorage();seed.CheckOwner(this,owner);
         if(!this.sharedReady||this.sharedCheckpoint.CommitVersion!=1||this.sharedCheckpoint.Lsn!=0||this.unpublishedSnapshot is not null||this.ambientTransaction.Value is not null||this.ambientReadSession.Value is not null||this.sharedCoordinator!.HasCurrentTransaction){throw new InvalidOperationException("Finish the initial snapshot before sealing the private seed.");}
         this.sharedCoordinator.StopAccepting();using var drained=this.sharedCoordinator.EnterReadForShutdown();
         try{
             foreach(var handle in this.sharedHandles){handle.Release();}
-            this.sharedCheckpoint.DataSha256=ComputeGatewayDataHash(this.Options.GatewayProfile!,this.sharedParticipants.Values);this.sharedStore!.Save();seed.Complete();return new(this.sharedStore.CurrentCheckpoint!.Value,this.sharedCheckpoint.DataSha256);
+            this.sharedCheckpoint.DataSha256=ComputeGatewayDataHash(this.Options.GatewayProfile!,this.sharedParticipants,inspectRows,recordCount,cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            verify?.Invoke();
+            this.sharedStore!.Save();seed.Complete();return new(this.sharedStore.CurrentCheckpoint!.Value,this.sharedCheckpoint.DataSha256);
         }catch{this.faulted=true;throw;}
     }
     internal void SaveGatewayVersionedCheckpoint(long lsn,long version){
         var binding=this.Options.GatewayVersionedBinding??throw new InvalidOperationException("A common Gateway owner is required.");this.EnsureAvailable();binding.Coordinator.Failure.ThrowIfFailed();var state=binding.Coordinator.GetDomainDiagnostics();
         if(!state.Reclaiming||state.ActiveTransactions!=0||state.ActiveOperations!=0||lsn!=binding.Coordinator.AppliedLsn||version!=state.PublishedVersion){throw new InvalidOperationException("Save every generation only from the drained common checkpoint callback.");}
         using(GatewayCheckpointActivities.StartActivity("Hash database rows")){
-            this.sharedCheckpoint.DataSha256=ComputeGatewayDataHash(this.Options.GatewayProfile!,this.sharedParticipants.Values);
+            this.sharedCheckpoint.DataSha256=ComputeGatewayDataHash(this.Options.GatewayProfile!,this.sharedParticipants);
         }
         this.sharedCheckpoint.Lsn=lsn;this.sharedCheckpoint.CommitVersion=version;this.sharedStore!.Save();
     }

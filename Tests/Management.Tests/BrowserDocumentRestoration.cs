@@ -18,6 +18,14 @@ public sealed class BrowserDocumentRestoration{
     private static CatalogDatabase DB(string id)=>new("db:"+id,id,id,1,Hash,false);
     private static ブラウザー保存文書 Reference(string id,string kind="Table",string objectId="Items",string schema="",string view="構造")=>new("db:"+id,1,Hash,id,1,Hash,Definition(id).Hash(),kind,objectId,schema,view);
     private static ブラウザー表示状態 State(ブラウザー保存文書[] documents,int? selected)=>new(4,[],false,0){SidebarWidth=254,SidebarCollapsed=false,DatabaseOrder=[],Documents=documents,SelectedDocument=selected};
+    [Fact]public Task PhysicalStoreOpensTableByDefinitionIdWhenTableNamesOverlap()=>WithWorkspace(async workspace=>{
+        Cache(workspace,"a");Cache(workspace,"b");Set(workspace,"物理構成表示",true);
+        await (Task)Invoke(workspace,"配置表を開くAsync",("b","Items"))!;
+        var documents=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧");
+        var selected=documents[Get<string>(workspace,"選択作業文書ID")];
+        Assert.False(Get<bool>(workspace,"物理構成表示"));
+        Assert.Equal("db:b",selected.DBID);Assert.Equal("Items",selected.対象?.Id);
+    });
     [Fact]public void FormatFourRequiresBoundedExactMetadataAndKeepsAllEarlierFormatsReadable(){
         var value=State([Reference("a")],0);value.検証();var restored=JsonSerializer.Deserialize<ブラウザー表示状態>(JsonSerializer.Serialize(value))!;restored.検証();Assert.Equal(value.Documents,restored.Documents);Assert.Equal(0,restored.SelectedDocument);
         foreach(var invalid in new[]{value with{Format=3},value with{Documents=null},value with{SelectedDocument=1},value with{Documents=[Reference("a"),Reference("a")]},value with{Documents=Enumerable.Repeat(Reference("a"),33).ToArray()}}){Assert.Throws<InvalidOperationException>(invalid.検証);}

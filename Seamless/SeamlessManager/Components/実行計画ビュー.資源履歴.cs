@@ -12,6 +12,7 @@ public partial class 実行計画ビュー{
     private string? 資源履歴案内;
     private async Task 可視化選択時Async(string 方式){
         this.表示選択時(方式);
+        await this.描画方式変更時.InvokeAsync(方式);
         if(this.描画方式==計画描画方式.Heat){await this.資源履歴を読むAsync();}
     }
     private void 資源読込を止める(){

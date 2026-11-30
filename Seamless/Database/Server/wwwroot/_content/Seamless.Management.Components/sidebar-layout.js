@@ -4,6 +4,33 @@ export function initialize(root) {
     const toggles = [...root.querySelectorAll('[data-sidebar-toggle]')];
     const outerToggle = toggles.find(button => !sidebar?.contains(button));
     if (!sidebar || !separator || !outerToggle) throw new Error('Sidebar layout controls are unavailable.');
+    const nameHint = document.createElement('div');
+    nameHint.className = 'ツリー全文ヒント';
+    const hideNameHint = () => { nameHint.hidden = true; };
+    hideNameHint();
+    nameHint.setAttribute('aria-hidden', 'true');
+    root.append(nameHint);
+    const updateNameHint = () => {
+        const row = document.activeElement;
+        if (!row?.matches('.対象行:focus-visible,.ツリー列行:focus-visible') || !row.closest('.DB一覧') || !sidebar.contains(row)) {
+            nameHint.hidden = true;
+            return;
+        }
+        const labels = row.querySelectorAll(':scope > .対象内容 > .対象名,:scope > .対象内容 > .下書き二段 > .対象名,:scope .ツリー列表示 > span:first-child');
+        const clipped = [...labels].filter(label => label.clientWidth > 0 && label.scrollWidth > label.clientWidth);
+        const rect = clipped[0]?.getBoundingClientRect();
+        const pane = sidebar.getBoundingClientRect();
+        if (!rect || rect.top < pane.top || rect.bottom > pane.bottom) {
+            nameHint.hidden = true;
+            return;
+        }
+        nameHint.textContent = clipped.map(label => label.textContent.trim()).join('\n');
+        nameHint.hidden = false;
+        const size = nameHint.getBoundingClientRect();
+        const top = rect.bottom + size.height + 8 > innerHeight ? rect.top - size.height - 4 : rect.bottom + 4;
+        nameHint.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - size.width - 8))}px`;
+        nameHint.style.top = `${Math.max(4, top)}px`;
+    };
     let width = 320, collapsed = false, drag = null, changed = false;
     const maximum = () => Math.max(200, Math.min(600, window.innerWidth - 160));
     const notify = () => root.dispatchEvent(new CustomEvent('seamless-sidebar-change', { detail: { width, collapsed } }));
@@ -15,6 +42,7 @@ export function initialize(root) {
         for (const button of toggles) button.setAttribute('aria-expanded', String(!collapsed));
         separator.setAttribute('aria-valuemin', '200'); separator.setAttribute('aria-valuemax', String(maximum())); separator.setAttribute('aria-valuenow', String(Math.min(width, maximum())));
         if (moveFocus) outerToggle.focus({ preventScroll: true });
+        updateNameHint();
     };
     const commit = () => { changed = true; apply(); notify(); };
     const click = event => {
@@ -58,8 +86,21 @@ export function initialize(root) {
         if (changed || !value || !Number.isFinite(value.width) || value.width < 200 || value.width > 600 || typeof value.collapsed !== 'boolean') return;
         width = value.width; collapsed = value.collapsed; apply();
     };
+    const revealSelectedRelationship = database => {
+        if (sidebar.hidden) return;
+        const row = sidebar.querySelector(`[data-db-tree="${CSS.escape(database)}"] [data-対象-id^="relationship:"][data-選択中="true"]`);
+        if (!row?.getClientRects().length) return;
+        const rect = row.getBoundingClientRect();
+        const top = sidebar.getBoundingClientRect().top + sidebar.clientTop;
+        const bottom = top + sidebar.clientHeight;
+        if (rect.top < top) sidebar.scrollTop += rect.top - top;
+        else if (rect.bottom > bottom) sidebar.scrollTop += rect.bottom - bottom;
+    };
     root.addEventListener('click', click); root.addEventListener('seamless-sidebar-restore', restore);
+    root.addEventListener('focusin', updateNameHint);
+    root.addEventListener('focusout', hideNameHint);
+    sidebar.addEventListener('scroll', updateNameHint);
     separator.addEventListener('pointerdown', down); separator.addEventListener('pointermove', move); separator.addEventListener('pointerup', up); separator.addEventListener('pointercancel', cancel); separator.addEventListener('lostpointercapture', cancel);
     document.addEventListener('keydown', key, true); window.addEventListener('resize', apply); apply();
-    return { dispose() { if (drag) finishDrag(true); root.removeEventListener('click', click); root.removeEventListener('seamless-sidebar-restore', restore); separator.removeEventListener('pointerdown', down); separator.removeEventListener('pointermove', move); separator.removeEventListener('pointerup', up); separator.removeEventListener('pointercancel', cancel); separator.removeEventListener('lostpointercapture', cancel); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', apply); } };
+    return { revealSelectedRelationship, dispose() { if (drag) finishDrag(true); root.removeEventListener('click', click); root.removeEventListener('seamless-sidebar-restore', restore); root.removeEventListener('focusin', updateNameHint); root.removeEventListener('focusout', hideNameHint); sidebar.removeEventListener('scroll', updateNameHint); nameHint.remove(); separator.removeEventListener('pointerdown', down); separator.removeEventListener('pointermove', move); separator.removeEventListener('pointerup', up); separator.removeEventListener('pointercancel', cancel); separator.removeEventListener('lostpointercapture', cancel); document.removeEventListener('keydown', key, true); window.removeEventListener('resize', apply); } };
 }

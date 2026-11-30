@@ -23,11 +23,14 @@ public sealed class DirectSetTests{
         using var database=new DirectSetDatabase(Options());
         Assert.True(database.Tags.Add("a"));
         Assert.False(database.Tags.Add("a"));
-        Assert.Same(database.Tags,database.Tags);
+        Assert.True((object)database.Tags==(object)database.Tags);
         Assert.True(database.Logs.Add(new(1,"first")));
+        Assert.False(database.Logs.Add(new(1,"first")));
+        var duplicate=DatabaseAssertions.Throws<PrimaryKeyViolationException>(()=>database.Logs.Add(new(1,"second")));
+        Assert.Equal(1,duplicate.Key);
         Assert.True(database.Logs.TryGetValue(1,out var row));
         Assert.Equal("first",row.Text);
-        Assert.Single(database.Tags);
+        DatabaseAssertions.Single(database.Tags);
     }
 
     [Fact]
@@ -47,7 +50,7 @@ public sealed class DirectSetTests{
             database.Tags.Add("kept");
             database.Logs.Add(new(7,"seven"));
             await using var update=await database.BeginTransactionAsync();
-            update.Accounts.Add(new(1,100));
+            update.Accounts.Insert(new(1,100));
             await update.CommitAsync();
         }
         Assert.True(Directory.Exists(Path.Combine(path,"direct-v2")));
@@ -65,20 +68,23 @@ public sealed class DirectSetTests{
         var path=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"direct-legacy-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(path,"direct","Tags"));
         using var database=new DirectSetDatabase(Options(path));
-        var error=Assert.Throws<InvalidOperationException>(()=>database.Tags.Add("x"));
+        var error=DatabaseAssertions.Throws<InvalidOperationException>(()=>database.Tags.Add("x"));
         Assert.Contains("自動では読み替えません",error.Message);
     }
 
     // 複数のスレッドから同時に書ける(常に開いた並列区間とスレッドごとの置き場)。ログが満杯・件数の見込み超えで止めて広げても、行は欠けない。
     [Fact]
-    public void DirectSetsAcceptConcurrentWritersAndGrowWithoutLosingRows(){
+    public async Task DirectSetsAcceptConcurrentWritersAndGrowWithoutLosingRows(){
         using var database=new DirectSetDatabase(Options());
         const int threads=4,perThread=20_000;
-        var workers=Enumerable.Range(0,threads).Select(index=>new Thread(()=>{
-            for(var i=0;i<perThread;i++){var key=index*perThread+i;Assert.True(database.Logs.Add(new(key,"v"+key)));}
-        })).ToArray();
-        foreach(var worker in workers){worker.Start();}
-        foreach(var worker in workers){worker.Join();}
+        var workers=new Task[threads];
+        for(var index=0;index<workers.Length;index++){
+            var start=index*perThread;
+            workers[index]=Task.Run(()=>{
+                for(var i=0;i<perThread;i++){var key=start+i;Assert.True(database.Logs.Add(new(key,"v"+key)));}
+            });
+        }
+        await Task.WhenAll(workers);
         Assert.Equal(threads*perThread,database.Logs.LongCount);
         Assert.Equal(threads*perThread,database.Logs.Version);
         for(var key=0;key<threads*perThread;key++){Assert.True(database.Logs.TryGetValue(key,out var row));Assert.Equal("v"+key,row.Text);}
@@ -93,7 +99,11 @@ public sealed class DirectSetTests{
         var seen=0;
         foreach(var row in database.Logs){Assert.True(database.Logs.ContainsKey(row.Key));seen++;}
         Assert.Equal(100,seen);
-        Assert.Equal(100,database.Logs.Where(row=>database.Logs.ContainsKey(row.Key)).Count());
+        var matchingRows=0;
+        foreach(var row in database.Logs){
+            if(database.Logs.ContainsKey(row.Key)){matchingRows++;}
+        }
+        Assert.Equal(100,matchingRows);
     }
 
     // 表の版は成功した書き込みだけで増える。値が同じなら、その間に書き込みが無かった。
@@ -111,20 +121,20 @@ public sealed class DirectSetTests{
     // 広げるときに、他のスレッドが走査を開いたままなら上限までしか待たず、広げるのをやめて書き込みを続ける(互いに待ち合って止まらない)。
     // 走査が終われば、次の確かめのときに実際に止めて広げる。
     [Fact]
-    public void GrowingWaitsOnlyUpToTheLimitWhileAnotherThreadKeepsAnEnumerationOpen(){
+    public async Task GrowingWaitsOnlyUpToTheLimitWhileAnotherThreadKeepsAnEnumerationOpen(){
         var previous=DirectSetCore<global::Seamless.Collections.Tsavorite.ParallelSet<int,AccessLogEntry>>.MaintenanceWaitLimit;
         DirectSetCore<global::Seamless.Collections.Tsavorite.ParallelSet<int,AccessLogEntry>>.MaintenanceWaitLimit=TimeSpan.FromMilliseconds(200);
         try{
             using var database=new DirectSetDatabase(Options());
             database.Logs.Add(new(-1,"held"));
             using var opened=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
-            var holder=new Thread(()=>{using var enumerator=database.Logs.GetEnumerator();enumerator.MoveNext();opened.Set();release.Wait();});
-            holder.Start();opened.Wait();
+            var holder=Task.Run(()=>{using var enumerator=database.Logs.GetEnumerator();enumerator.MoveNext();opened.Set();release.Wait();});
+            opened.Wait();
             try{
                 // 区間を開いたときの見込み(1024件)を超えて書く。広げようとしても走査が開いたままなので、上限で諦めて続ける。
                 for(var key=0;key<10_000;key++){Assert.True(database.Logs.Add(new(key,"while-held")));}
                 Assert.Equal(0,database.Logs.MaintenanceCount);
-            }finally{release.Set();holder.Join();}
+            }finally{release.Set();await holder;}
             for(var key=10_000;key<20_000;key++){Assert.True(database.Logs.Add(new(key,"after")));}
             Assert.True(database.Logs.MaintenanceCount>0);
             Assert.Equal(20_001,database.Logs.LongCount);

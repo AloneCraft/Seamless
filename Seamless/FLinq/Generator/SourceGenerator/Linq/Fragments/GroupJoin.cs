@@ -11,8 +11,8 @@ internal class GroupJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragme
             ||this.InnerKeyType!="int"||FuncReturnTypeName(this.outerKey)!="int"
             ||this.innerKey.SmallIntKeyRange is not{} range
             ||!(this.resultSelector.ReadsGroupCountOnly||this.resultSelector.ReturnsGroupLongCount)
-            ||this.outerSource.TreeContainsAnchor()||this.innerSource.TreeContainsAnchor()
-            ||this.outerKey.ContainsAnchor||this.innerKey.ContainsAnchor||this.resultSelector.ContainsAnchor
+            ||this.outerSource.TreeContainsNoHoist()||this.innerSource.TreeContainsNoHoist()
+            ||this.outerKey.ContainsNoHoist||this.innerKey.ContainsNoHoist||this.resultSelector.ContainsNoHoist
             ||this.outerKey.HoistedLocals.Length!=0||this.innerKey.HoistedLocals.Length!=0||this.resultSelector.HoistedLocals.Length!=0){
             return null;
         }
@@ -192,7 +192,7 @@ internal class GroupJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragme
             || this.InnerKeyType != "int" || FuncReturnTypeName(this.outerKey) != "int"
             || this.innerKey.SmallIntKeyRange is not { } range
             || !this.resultSelector.ReadsGroupCountOnly
-            || this.outerKey.ContainsAnchor || this.innerKey.ContainsAnchor || this.resultSelector.ContainsAnchor
+            || this.outerKey.ContainsNoHoist || this.innerKey.ContainsNoHoist || this.resultSelector.ContainsNoHoist
             || this.outerKey.HoistedLocals.Length != 0 || this.innerKey.HoistedLocals.Length != 0 || this.resultSelector.HoistedLocals.Length != 0) {
             return false;
         }
@@ -511,7 +511,7 @@ internal class GroupJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragme
 
     // 探索表を省く形(結果が外側そのもの)の Consume は、外側を差し替えメソッドから直接回す(span があれば span)。
     // GroupJoin の列挙子の構造体から外側の構造体を呼ぶ入れ子は、参照型の共有ジェネリックコードで内側がインライン化されない。
-    // 評価順は列挙子を作るときと同じく外側、内側の順。内側は .Anchor があるときだけ列挙する。
+    // 評価順は列挙子を作るときと同じく外側、内側の順。内側は .NoHoist があるときだけ列挙する。
     private string RenderSkipLookupConsume(string consumerName) {
         string outerExpression;
         string innerExpression;
@@ -598,9 +598,9 @@ internal class GroupJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragme
         &&this.innerKey.IsIdentity
         &&this.ResultSelectorReturnsOuter();
 
-    // FLinq の契約では .Anchor の無いソースは列挙に副作用も例外も無いとみなすので、内側の列挙そのものも省く。
-    // 内側のソース式に .Anchor があるときだけ、列挙の副作用と例外を残すために列挙する。
-    private bool InnerEnumerationIsObservable() => this.innerSource.TreeContainsAnchor();
+    // FLinq の契約では .NoHoist の無いソースは列挙に副作用も例外も無いとみなすので、内側の列挙そのものも省く。
+    // 内側のソース式に .NoHoist があるときだけ、列挙の副作用と例外を残すために列挙する。
+    private bool InnerEnumerationIsObservable() => this.innerSource.TreeContainsNoHoist();
 
     private bool CanBypassLookupForConsume() =>
         this.comparerExpression=="null"

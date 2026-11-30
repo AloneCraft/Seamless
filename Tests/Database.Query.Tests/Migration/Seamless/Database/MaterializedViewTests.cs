@@ -49,7 +49,7 @@ public sealed class MaterializedViewTests {
             Assert.True(transaction.Rows.ContainsKey(new(1)));
         }
         using(var reader=database.BeginRead()) {
-            Assert.Empty(reader.Rows);
+            DatabaseAssertions.Empty(reader.Rows);
         }
 
         await using(var transaction=await database.BeginTransactionAsync()) {

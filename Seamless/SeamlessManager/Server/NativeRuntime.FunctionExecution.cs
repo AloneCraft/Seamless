@@ -44,7 +44,7 @@ internal sealed partial class NativeRuntime{
             if(request.TraceOptions is{} options){this.recording=(owner.TraceRecorder??throw new ManagementException("Unsupported","トレース記録を利用できません。")).Prepare(options,cancellation);}
         }
         internal void Begin(){
-            if(this.request.MeasurementMode!=ObjectExecutionMeasurementMode.None||this.recording is not null||this.request.ResourceHeatOptions is not null){this.measurement=new();}
+            if(this.request.MeasurementMode!=ObjectExecutionMeasurementMode.None||this.recording is not null||this.request.ResourceHeatOptions is not null){this.measurement=new(this.request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled);}
             if(this.request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.profiler=Seamless.Execution.QueryProfiler.Begin(this.owner.store.ResourceBudget,this.measurement!.ExecutionId,ObjectExecutionProfiling.MaximumRegions);}
             if(this.request.ResourceHeatOptions is{} options){this.resources=new(options,this.owner.store.ResourceBudget,this.cancellation);}
             if(this.recording is null){return;}
@@ -57,7 +57,12 @@ internal sealed partial class NativeRuntime{
         internal void EnteredGate(){this.measurement?.EnteredGate();this.trace?.EnteredGate();this.authorize();}
         internal void WaitingForGate()=>this.measurement?.WaitingForGate();
         internal void Bound(DefinitionVersion value){this.version=value;this.trace?.Bound(value.Version,value.ArtifactHash);}
-        internal void Invoking(){if(this.request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.authorize();}this.trace?.Invoking();}
+        internal void Invoking(MethodInfo method){
+            if(this.request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.authorize();}
+            this.measurement?.BindInvocation(method,this.request.Arguments,extensionReceiver:false);
+            this.measurement?.Invoking();
+            this.trace?.Invoking();
+        }
         internal void Output(){this.measurement?.ObservedOutput();this.trace?.Output();}
         internal void BeforeCompletion(){
             // 確定前に列メタデータを含む実際のJSONサイズを検査する。実測欄とRPC envelopeの余白も確保する。
@@ -75,6 +80,10 @@ internal sealed partial class NativeRuntime{
             try{
                 this.trace?.StopSampling();
                 if(this.measurement is null){return;}
+                if(this.failure is not null&&this.profiler is not null&&this.version is not null&&this.Profile is null){
+                    try{ObjectExecutionProfiling.CaptureReplay(this.profiler,this.measurement);}
+                    catch(Exception){Interlocked.Increment(ref this.owner.executionObservationFailures);}
+                }
                 if(this.resources is not null){this.ResourceHeat=this.owner.PublishResourceHeat(this.resources.Complete(this.measurement,this.request.Target.DefinitionId,this.request.Target.ObjectId,this.version));}
                 var response=this.snapshot(this.IsSequence) with{HasMore=this.HasMore};
                 var observation=this.measurement.Complete(this.measurementRequest,this.request.Target.DefinitionId,this.version,response,this.failure);

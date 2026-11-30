@@ -47,7 +47,7 @@ namespace Seamless.Database.Gateway.Tests {
                     try {
                         var (exitCode1, output1, error1) = await RunClientAsync(dotnetHost, clientDll, repoRoot, port1);
                         Assert.Equal(0, exitCode1);
-                        Assert.Contains("CLIENT_SUCCESS", output1);
+                        Assert.True(output1.Contains("CLIENT_SUCCESS", StringComparison.Ordinal), $"CLIENT_SUCCESS not found.\nOutput:\n{output1}\nError:\n{error1}");
                         Assert.Contains("High-Performance Laptop", output1);
                     } finally {
                         await StopServerAsync(server1);
@@ -64,7 +64,7 @@ namespace Seamless.Database.Gateway.Tests {
                     try {
                         var (exitCode2, output2, error2) = await RunClientAsync(dotnetHost, clientDll, repoRoot, port2);
                         Assert.Equal(0, exitCode2);
-                        Assert.Contains("CLIENT_SUCCESS", output2);
+                        Assert.True(output2.Contains("CLIENT_SUCCESS", StringComparison.Ordinal), $"CLIENT_SUCCESS not found.\nOutput:\n{output2}\nError:\n{error2}");
                         Assert.Contains("High-Performance Laptop", output2);
                     } finally {
                         await StopServerAsync(server2);
@@ -134,32 +134,11 @@ namespace Seamless.Database.Gateway.Tests {
             };
 
             using var clientProcess = new Process { StartInfo = clientStartInfo };
-            var clientOutput = new List<string>();
-            var clientError = new List<string>();
-
-            clientProcess.OutputDataReceived += (sender, args) => {
-                if (args.Data != null) {
-                    lock (clientOutput) { clientOutput.Add(args.Data); }
-                }
-            };
-            clientProcess.ErrorDataReceived += (sender, args) => {
-                if (args.Data != null) {
-                    lock (clientError) { clientError.Add(args.Data); }
-                }
-            };
-
-            var clientStarted = clientProcess.Start();
-            Assert.True(clientStarted, "Failed to start Client process.");
-            clientProcess.BeginOutputReadLine();
-            clientProcess.BeginErrorReadLine();
-
-            var clientExited = await Task.Run(() => clientProcess.WaitForExit(30000));
-            Assert.True(clientExited, "Client process timed out.");
-
-            lock (clientOutput)
-            lock (clientError) {
-                return (clientProcess.ExitCode, string.Join("\n", clientOutput), string.Join("\n", clientError));
-            }
+            Assert.True(clientProcess.Start(), "Failed to start Client process.");
+            var output = clientProcess.StandardOutput.ReadToEndAsync();
+            var error = clientProcess.StandardError.ReadToEndAsync();
+            await Task.WhenAll(clientProcess.WaitForExitAsync(), output, error).WaitAsync(TimeSpan.FromSeconds(30));
+            return (clientProcess.ExitCode, await output, await error);
         }
 
         private static async Task StopServerAsync(Process serverProcess) {

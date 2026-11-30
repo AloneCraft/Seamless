@@ -2,7 +2,7 @@
   "profiles": {
     "Seamless テストクライアント": {
       "commandName": "Project",
-      "commandLineArgs": "--root Work/IdeLaunch/server"
+      "commandLineArgs": "--root Seamless/Database/Server/bin/Debug/net10.0"
     }
   }
 }

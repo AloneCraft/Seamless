@@ -10,7 +10,7 @@ public static class UpdateAuditUpgrade{
         ArgumentException.ThrowIfNullOrWhiteSpace(database);if(database.Length>128||database.Equals(ManagementService.SystemDatabaseId,StringComparison.OrdinalIgnoreCase)){throw new ManagementException("Validation","公開済みのユーザーDBを指定してください。");}
         var id=operationId??Guid.NewGuid();if(id==Guid.Empty){throw new ArgumentException("空でない操作IDを指定してください。",nameof(operationId));}
         root=Normalize(root);backup=Path.GetFullPath(backup);NoLinks(root);NoLinks(backup);cancellation.ThrowIfCancellationRequested();using var owner=Program.LockOffline(root);Program.CopyLocked(root,backup,cancellation);Checkpoint?.Invoke("BackupCompleted",id);cancellation.ThrowIfCancellationRequested();
-        using var store=new ManagementStore(root,owner,true);if(!store.HasAudit){throw new ManagementException("MigrationRequired","先にupgrade-auditでシステム監査表を明示導入してください。");}
+        using var store=new ManagementStore(root,owner,true);
         var intent=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("enable-update-audit-v1\n"+store.InstanceId.ToString("N")+"\n"+database)));
         var existing=store.Read<OperationInfo>("operation",id.ToString("N"));if(existing is not null){if(existing.IntentHash!=intent||existing.Database!=database){throw new ManagementException("Conflict","操作IDは別の要求に使用されています。");}return Observed(existing);}
         var original=FindDatabase(store,database);using var runtime=new NativeRuntime(store,startAuditWorker:false);using var originalBuild=runtime.ReadArtifact(original);var enabled=IsEnabled(store,original);

@@ -5,6 +5,28 @@ namespace Seamless.Transactions.Tests;
 
 public sealed class TransactionReadOnlyTests{
     [Fact]
+    public async Task ReadOnlyEnumerationUsesRowsFromTheCommittedScan(){
+        using var resources=new ExecutionScope();
+        await using var owner=new TransactionCoordinator();
+        var data=new Dictionary<int,(int Id,long Value)>{{1,(1,100)},{2,(2,200)}};
+        var pointReads=0;
+        var table=new TransactionalTable<int,(int Id,long Value)>(0,1,"read-only-scan",resources,1024,
+            key=>{pointReads++;var found=data.TryGetValue(key,out var row);return(found,row);},
+            (key,row)=>data[key]=row,key=>data.Remove(key),static row=>row.Id,()=>data);
+        owner.Register(table);
+
+        await using var tx=await owner.BeginReadOnlyAsync();
+        var rows=table.For(tx);
+        var scanned=new List<(int Id,long Value)>();
+        foreach(var row in rows){scanned.Add(row);}
+        Assert.Equal(data.Values.OrderBy(static row=>row.Id),scanned.OrderBy(static row=>row.Id));
+        Assert.Equal(0,pointReads);
+        Assert.Equal(200,rows[2].Value);
+        Assert.Equal(1,pointReads);
+        Assert.Equal(TransactionCommitKind.NoChanges,(await tx.CommitAsync()).Kind);
+    }
+
+    [Fact]
     public async Task ReadOnlyScopeRejectsEveryMutationAndSharesItsContextWithChildren(){
         using var resources=new ExecutionScope();
         await using var owner=new TransactionCoordinator();

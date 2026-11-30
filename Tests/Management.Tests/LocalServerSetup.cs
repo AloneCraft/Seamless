@@ -23,16 +23,56 @@ public sealed class LocalServerSetup{
             var client=new ManagementClient("localhost",local.Port,certificate);var info=await client.InfoAsync();Assert.Equal(local.InstanceId,info.InstanceId);Assert.Equal("admin",(await client.LoginAsync("admin","SetupPassword-123")).User.Name);
             var collection=await client.ReadAuditStatusAsync();Assert.True(collection.Enabled);Assert.Equal(60,collection.WindowSeconds);Assert.Equal(5,collection.SaveIntervalSeconds);
         }finally{
-            File.WriteAllText(stop,"stop");
-            try{Assert.Equal(0,await server.WaitAsync(TimeSpan.FromSeconds(10)));}
-            catch(TimeoutException error){
-                var connectionPublished=File.Exists(Path.Combine(root,Seamless.Management.LocalServerConnection.FileName));
-                throw new TimeoutException($"停止ファイル作成後にサーバーが終了しませんでした。接続情報ファイルの有無={connectionPublished}。",error);
-            }
+            await StopAndConfirmClosedAsync(server,stop,root);
         }
         Assert.Null(Seamless.Management.LocalServerConnection.Read(root));
-        Assert.Equal(0,await ServerProgram.Main(["serve","--config",config,"--port","0","--owner-pid",Environment.ProcessId.ToString(),"--owner-start","0"]).WaitAsync(TimeSpan.FromSeconds(10)));Assert.Null(Seamless.Management.LocalServerConnection.Read(root));
+        await ConfirmClosedAsync(ServerProgram.Main(["serve","--config",config,"--port","0","--owner-pid",Environment.ProcessId.ToString(),"--owner-start","0"]),root);
         var second=Path.Combine(directory,"second.json");File.WriteAllText(second,JsonSerializer.Serialize(new ManagementLaunchConfiguration("instance","instance/server.pfx",LocalUser:settings.LocalUser),ManagementJson.Options));Assert.Equal(settings,ManagementLaunchConfiguration.Read(second));
         Assert.Equal(1,await ServerProgram.Main(["serve","--config",Path.Combine(directory,"missing.json")]));
+    }
+
+    /// <summary>環境名は置き場所ごとの起動設定から渡し、管理領域には残さない。管理領域を開発へ写しても、運用の名前を名乗らないため。</summary>
+    [Fact]public async Task EnvironmentNameComesFromLaunchConfigurationOnly(){
+        var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));var root=Path.Combine(directory,"instance");var config=Path.Combine(directory,"launch.json");
+        Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","SetupPassword-123",config);
+        var settings=ManagementLaunchConfiguration.Read(config);Assert.Null(settings.EnvironmentName);
+        var named=Path.Combine(directory,"named.json");File.WriteAllText(named,JsonSerializer.Serialize(settings with{EnvironmentName="  開発  "},ManagementJson.Options));
+        Assert.Equal("開発",ManagementLaunchConfiguration.Read(named).EnvironmentName);
+        var invalid=Path.Combine(directory,"invalid.json");File.WriteAllText(invalid,JsonSerializer.Serialize(settings with{EnvironmentName=new string('x',ManagementLaunchConfiguration.MaximumEnvironmentNameLength+1)},ManagementJson.Options));
+        Assert.Equal("Configuration",Assert.Throws<ManagementException>(()=>ManagementLaunchConfiguration.Read(invalid)).Code);
+
+        Assert.Equal("開発",await ServeAndReadEnvironmentAsync(["serve","--config",named]));
+        Assert.Equal("運用",await ServeAndReadEnvironmentAsync(["serve","--config",named,"--environment","運用"]));
+        Assert.Null(await ServeAndReadEnvironmentAsync(["serve","--config",config]));
+
+        async Task<string?> ServeAndReadEnvironmentAsync(string[] arguments){
+            var ready=Path.Combine(directory,Guid.NewGuid().ToString("N")+".ready");var stop=Path.Combine(directory,Guid.NewGuid().ToString("N")+".stop");
+            var server=ServerProgram.Main([..arguments,"--port","0","--ready-file",ready,"--stop-file",stop]);
+            try{
+                using var startup=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while(!File.Exists(ready)&&!server.IsCompleted){await Task.Delay(10,startup.Token);}
+                Assert.True(File.Exists(ready),"サーバーが起動しませんでした。");var local=Seamless.Management.LocalServerConnection.Read(root);Assert.NotNull(local);
+                using var certificate=X509CertificateLoader.LoadCertificateFromFile(Path.Combine(root,Seamless.Management.LocalServerConnection.CertificateFileName));
+                using var client=new ManagementClient("localhost",local.Port,certificate);
+                return (await client.InfoAsync()).EnvironmentName;
+            }finally{
+                await StopAndConfirmClosedAsync(server,stop,root);
+            }
+        }
+    }
+
+    internal static Task StopAndConfirmClosedAsync(Task<int> server,string stop,string root){
+        File.WriteAllText(stop,"stop");
+        return ConfirmClosedAsync(server,root);
+    }
+
+    private static async Task ConfirmClosedAsync(Task<int> server,string root){
+        var connection=Path.Combine(root,Seamless.Management.LocalServerConnection.FileName);
+        // 停止には管理ストアのチェックポイントが含まれる。起動の期限と分けて、保存後の終了を待つ。
+        try{Assert.Equal(0,await server.WaitAsync(TimeSpan.FromMinutes(1)));}
+        catch(TimeoutException error){
+            throw new TimeoutException($"サーバーの終了を確認できませんでした。接続情報ファイルの有無={File.Exists(connection)}。",error);
+        }
+        Assert.False(File.Exists(connection));
     }
 }

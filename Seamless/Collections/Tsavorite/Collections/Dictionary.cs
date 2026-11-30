@@ -44,7 +44,7 @@ public partial class Dictionary<
         TValueSerializer,
         ExclusiveAccess
     >,
-    IDictionary<TKey,TValue> where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
+    IDictionary<TKey,TValue>,IndexedStoreSnapshotSource<TKey,TValue> where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
     where TValueSerializer : global::Seamless.Collections.Serializers.IStrategy<TValue> {
     /// <summary>件数(O(1))。データ本体が管理している件数を返す。</summary>
     public int Count => checked((int)this.GetLongCountCore());
@@ -90,10 +90,6 @@ public partial class Dictionary<
     public ICollection<TValue> Values => this.CreateCollectionView<ValueIterator,TValue>();
     IEnumerable<TKey> IReadOnlyDictionary<TKey,TValue>.Keys => this.Keys;
     IEnumerable<TValue> IReadOnlyDictionary<TKey,TValue>.Values => this.Values;
-    IEnumerator<TValue> IDictionary<TKey,TValue>.EnumerateValuesWithShortFirstBatch(){
-        this.VerifyThreadAffinity();
-        return new Enumerator<ValueIterator,TValue>(this.ReadSession,new(this.SerializationBudget),this.Store.Log.TailAddress,this,16);
-    }
     public override bool IsDisposed => this.disposed;
     private bool disposed;
     protected override void Dispose(bool disposing) {
@@ -219,6 +215,44 @@ public partial class Dictionary<TKey, TValue, TKeySerializer, TValueSerializer> 
     > GetEnumerator() {
         this.VerifyThreadAffinity();
         return new(this.ReadSession,new(this.SerializationBudget),this.Store.Log.TailAddress,this);
+    }
+    internal IndexedStoreSnapshot<TKey,TValue> OpenIndexedSnapshot(){
+        var lease=this.PinIndexedSnapshot();
+        Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator>? scan=null;
+        try{
+            scan=this.OpenScan(lease.EndAddress);
+            return new CopySnapshot(lease,scan,new KeyValueIterator(this.SerializationBudget));
+        }catch{
+            try{scan?.Dispose();}
+            finally{lease.Dispose();}
+            throw;
+        }
+    }
+    IndexedStoreSnapshot<TKey,TValue> IndexedStoreSnapshotSource<TKey,TValue>.OpenIndexedSnapshot()=>this.OpenIndexedSnapshot();
+
+    private sealed class CopySnapshot(IDisposable lease,Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator> scan,KeyValueIterator iterator)
+        :IndexedStoreSnapshot<TKey,TValue>{
+        private KeyValueIterator reader=iterator;
+        private bool complete;
+        private bool disposed;
+
+        public ReadOnlyMemory<KeyValuePair<TKey,TValue>> ReadNext(){
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            if(this.complete){return ReadOnlyMemory<KeyValuePair<TKey,TValue>>.Empty;}
+            this.reader.ResetChunk();
+            this.complete=!scan.Next(ref this.reader);
+            return this.reader.Chunk.AsMemory(0,this.reader.Count);
+        }
+
+        public void Dispose(){
+            if(this.disposed){return;}
+            this.disposed=true;
+            try{scan.Dispose();}
+            finally{
+                try{this.reader.ReturnChunk();}
+                finally{lease.Dispose();}
+            }
+        }
     }
     IEnumerator<KeyValuePair<TKey,TValue>> IMemoryCollection<KeyValuePair<TKey,TValue>>.GetEnumerator() {
         this.VerifyThreadAffinity();

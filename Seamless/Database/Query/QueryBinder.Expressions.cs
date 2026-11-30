@@ -2,15 +2,19 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using System.Globalization;
 namespace Seamless.Database.Query;
 internal sealed partial class QueryBinder{
-    private (BoundScalar[]Left,BoundScalar[]Right)JoinKeys(BooleanExpression expression,BoundSource left,BoundSource right,IReadOnlyList<BindingColumn>outer){
+    private (BoundScalar[]Left,BoundScalar[]Right)JoinKeys(BooleanExpression expression,BoundSource left,BoundSource right,IReadOnlyList<BindingColumn>outer,bool localColumnsOnly=false){
         var leftKeys=new List<BoundScalar>();var rightKeys=new List<BoundScalar>();Visit(expression);return(leftKeys.ToArray(),rightKeys.ToArray());
         void Visit(BooleanExpression condition){
             if(condition is BooleanParenthesisExpression parenthesis){Visit(parenthesis.Expression);return;}
             if(condition is BooleanBinaryExpression{BinaryExpressionType:BooleanBinaryExpressionType.And}and){Visit(and.FirstExpression);Visit(and.SecondExpression);return;}
             if(condition is not BooleanComparisonExpression{ComparisonType:BooleanComparisonType.Equals}equality){return;}
+            if(localColumnsOnly&&(equality.FirstExpression is not ColumnReferenceExpression||equality.SecondExpression is not ColumnReferenceExpression)){return;}
             var first=TryBind(equality.FirstExpression,left.Columns);var second=TryBind(equality.SecondExpression,right.Columns);
             if(first is null||second is null){first=TryBind(equality.SecondExpression,left.Columns);second=TryBind(equality.FirstExpression,right.Columns);}
-            if(first is not null&&second is not null){leftKeys.Add(first);rightKeys.Add(second);}
+            if(first is null||second is null){return;}
+            if(localColumnsOnly&&(first.Type.Name!=second.Type.Name||first.Type.ClrType!=second.Type.ClrType
+                ||!string.Equals(first.Type.Collation,second.Type.Collation,StringComparison.OrdinalIgnoreCase))){return;}
+            leftKeys.Add(first);rightKeys.Add(second);
         }
         BoundScalar?TryBind(ScalarExpression scalar,IReadOnlyList<BindingColumn>columns){try{return this.BindScalar(scalar,columns,outer,null);}catch(SqlQueryException){return null;}}
     }
@@ -37,7 +41,20 @@ internal sealed partial class QueryBinder{
             }
             case ParenthesisExpression parenthesis:return this.BindScalar(parenthesis.Expression,columns,outer,aggregates);
             case CastCall cast:{var value=this.BindScalar(cast.Parameter,columns,outer,aggregates);var type=this.DefaultStringType(BindType(cast.DataType),value.Type);return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};}
-            case ConvertCall convert:{var value=this.BindScalar(convert.Parameter,columns,outer,aggregates);var type=this.DefaultStringType(BindType(convert.DataType),value.Type);if(convert.Style is not null){if(convert.Style is not IntegerLiteral style||!int.TryParse(style.Value,out var number)||number is not(0 or 100 or 101 or 112 or 120 or 121 or 126 or 127)||type.ClrType!=typeof(DateTime)&&type.ClrType!=typeof(DateOnly)){throw Unsupported(convert);}return new(type,value.Nullable,f=>SqlValues.ConvertDate(value.Value(f),type,number));}return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};}
+            case ConvertCall convert:{
+                var value=this.BindScalar(convert.Parameter,columns,outer,aggregates);
+                var type=this.DefaultStringType(BindType(convert.DataType),value.Type);
+                if(convert.Style is not null){
+                    if(convert.Style is not IntegerLiteral style||!int.TryParse(style.Value,out var number)){throw Unsupported(convert);}
+                    if(number==111&&type.Name is "nvarchar" or "nchar" or "varchar" or "char"
+                        &&(value.Type.ClrType==typeof(DateTime)||value.Type.ClrType==typeof(DateOnly)||value.Type.ClrType==typeof(DateTimeOffset))){
+                        return new(type,value.Nullable,f=>SqlValues.ConvertTo(SqlValues.FormatDate111(value.Value(f)),type,true));
+                    }
+                    if(number is not(0 or 100 or 101 or 112 or 120 or 121 or 126 or 127)||type.ClrType!=typeof(DateTime)&&type.ClrType!=typeof(DateOnly)){throw Unsupported(convert);}
+                    return new(type,value.Nullable,f=>SqlValues.ConvertDate(value.Value(f),type,number));
+                }
+                return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};
+            }
             case UnaryExpression unary:{var value=this.BindScalar(unary.Expression,columns,outer,aggregates);var operation=BindUnaryOperator(unary);if(operation==SqlUnaryOperator.Positive){return value;}return new(value.Type,value.Nullable,f=>SqlValues.Unary(value.Value(f),operation)){IsComputedFloatingPoint=IsFloating(value.Type)};}
             case BinaryExpression binary:{
                 var operation=BindBinaryOperator(binary);
@@ -53,6 +70,8 @@ internal sealed partial class QueryBinder{
             case NullIfExpression nullIf:{var first=this.BindScalar(nullIf.FirstExpression,columns,outer,aggregates);var second=this.BindScalar(nullIf.SecondExpression,columns,outer,aggregates);var comparison=SqlValues.CommonType([first.Type,second.Type]);return new(first.Type,true,f=>{var value=first.Value(f);if(SqlValues.Compare(value,second.Value(f),SqlComparisonOperator.Equals,comparison)==true){return null;}return value;}){IsComputedFloatingPoint=first.IsComputedFloatingPoint};}
             case LeftFunctionCall function:{var call=new FunctionCall{FunctionName=new Identifier{Value="LEFT"}};foreach(var argument in function.Parameters){call.Parameters.Add(argument);}return this.BindFunction(call,columns,outer,aggregates);}
             case RightFunctionCall function:{var call=new FunctionCall{FunctionName=new Identifier{Value="RIGHT"}};foreach(var argument in function.Parameters){call.Parameters.Add(argument);}return this.BindFunction(call,columns,outer,aggregates);}
+            case ParameterlessCall{ParameterlessCallType:ParameterlessCallType.CurrentTimestamp}:
+                return new(new("datetime",typeof(DateTime)),false,f=>SqlValues.Function("GETDATE",[],this.database,f.Execution.Timestamp));
             case FunctionCall function:return this.BindFunction(function,columns,outer,aggregates);
             case ScalarSubquery subquery:{var bound=this.BindQuery(subquery.QueryExpression,columns);if(bound.Columns.Count!=1){throw new SqlQueryException("Scalar subquery must return one column.",116);}return new(bound.Columns[0].Type,true,f=>{using var enumerator=bound.Rows(f.Execution,f.Row).GetEnumerator();if(!enumerator.MoveNext()){return null;}var result=enumerator.Current[0];if(enumerator.MoveNext()){throw new SqlQueryException("Subquery returned more than one value.",512);}return result;}){IsComputedFloatingPoint=bound.Columns[0].IsComputedFloatingPoint};}
             default:throw Unsupported(expression);
@@ -77,7 +96,11 @@ internal sealed partial class QueryBinder{
                     return !result;
                 };
             }
-            case ExistsPredicate exists:{var subquery=this.BindQuery(exists.Subquery.QueryExpression,columns);return f=>{using var enumerator=subquery.Rows(f.Execution,f.Row).GetEnumerator();return enumerator.MoveNext();};}
+            case ExistsPredicate exists:{
+                var subquery=this.BindQuery(exists.Subquery.QueryExpression,columns);
+                if(subquery.HasRows is{} hasRows){return frame=>hasRows(frame.Execution,frame.Row);}
+                return frame=>{using var enumerator=subquery.Rows(frame.Execution,frame.Row).GetEnumerator();return enumerator.MoveNext();};
+            }
             default:throw Unsupported(expression);
         }
     }
@@ -86,6 +109,15 @@ internal sealed partial class QueryBinder{
     }
     private static bool?EvaluateIn(object?value,IEnumerable<object?>items,bool negate,SqlType?type=null){bool?result=false;foreach(var item in items){var equal=SqlValues.Compare(value,item,SqlComparisonOperator.Equals,type);if(equal==true){return !negate;}if(equal is null){result=null;}}if(negate){return !result;}return result;}
     private static bool IsFloating(SqlType type)=>type.ClrType==typeof(float)||type.ClrType==typeof(double);
+    private BoundScalar BindSqlBinary(BoundScalar left,BoundScalar right,SqlBinaryOperator operation,SqlType type,bool nullable){
+        if(!this.specializeProjection){
+            return new(type,nullable,frame=>SqlValues.Binary(left.Value(frame),right.Value(frame),operation,type)){IsComputedFloatingPoint=IsFloating(type)};
+        }
+        object? Evaluate(object? l,object? r)=>SqlValues.Binary(l,r,operation,type);
+        return new(type,nullable,frame=>Evaluate(left.Value(frame),right.Value(frame))){
+            IsComputedFloatingPoint=IsFloating(type),Arithmetic=new(left,right,Evaluate)
+        };
+    }
     private static bool FloatingConversion(SqlType target,BoundScalar value)=>FloatingConversion(target,value.Type,value.IsComputedFloatingPoint);
     private static bool FloatingConversion(SqlType target,SqlType source,bool computed)=>IsFloating(target)&&(computed||source.ClrType!=target.ClrType);
     private static bool AllComputedFloating(SqlType type,IEnumerable<BoundScalar>values,BoundScalar?otherwise=null){
@@ -109,15 +141,6 @@ internal sealed partial class QueryBinder{
         var type=this.DefaultStringType(parameter.Type);if(parameter.IsColumnValue&&type.ClrType==typeof(string)&&type.Name!="xml"){return type with{Coercibility=SqlCollationCoercibility.Implicit};}return type;
     }
     private SqlType GetColumnType(SqlColumn column){if(column.IsSqlUnsupported){throw SqlQueryException.UnsupportedColumnType(column.Name);}var type=column.Type with{IsUntypedNull=false};if(type.ClrType!=typeof(string)||type.Name=="xml"){return type;}return type with{Collation=type.Collation??this.catalog.GetDatabaseCollation(column.Source?.Database??this.database),Coercibility=SqlCollationCoercibility.Implicit};}
-    private BoundScalar BindSqlBinary(BoundScalar left,BoundScalar right,SqlBinaryOperator operation,SqlType type,bool nullable){
-        if(!this.specializeProjection){
-            return new(type,nullable,frame=>SqlValues.Binary(left.Value(frame),right.Value(frame),operation,type)){IsComputedFloatingPoint=IsFloating(type)};
-        }
-        object? Evaluate(object? l,object? r)=>SqlValues.Binary(l,r,operation,type);
-        return new(type,nullable,frame=>Evaluate(left.Value(frame),right.Value(frame))){
-            IsComputedFloatingPoint=IsFloating(type),Arithmetic=new(left,right,Evaluate)
-        };
-    }
     private static bool IsAggregate(string name)=>name.ToUpperInvariant() is "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX";
     private BoundScalar BindFunction(FunctionCall function,IReadOnlyList<BindingColumn>columns,IReadOnlyList<BindingColumn>outer,List<AggregateBinding>?aggregates){
         if(function.Collation is not null||function.TrimOptions is not null||function.JsonParameters.Count>0||function.JsonOrderByClause is not null||function.WithArrayWrapper||function.OverClause is not null||function.WithinGroupClause is not null||function.IgnoreRespectNulls.Count>0){throw Unsupported(function);}
@@ -153,11 +176,15 @@ internal sealed partial class QueryBinder{
         }
         if(function.UniqueRowFilter!=UniqueRowFilter.NotSpecified){throw Unsupported(function);}
         // 共通エンジンに組み込まれていない SQL Server の関数は、カタログが sys の関数として持っていればそれを呼ぶ。
-        if(name is not ("ISNULL" or "LEN" or "DATALENGTH" or "YEAR" or "MONTH" or "DAY" or "CHARINDEX" or "DATEPART" or "ABS" or "ROUND" or "LEFT" or "RIGHT" or "REPLICATE" or "SUBSTRING" or "REPLACE" or "UPPER" or "LOWER" or "LTRIM" or "RTRIM" or "REVERSE" or "CONCAT" or "DB_NAME" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SYSUTCDATETIME" or "NEWID" or "DATEDIFF" or "DATEADD" or "DECOMPRESS")&&this.catalog.FindRoutine(new(this.database,"sys",name)) is not null){
+        if(name is not ("ISNULL" or "LEN" or "DATALENGTH" or "YEAR" or "MONTH" or "DAY" or "CHARINDEX" or "DATEPART" or "DATENAME" or "ABS" or "SIGN" or "ROUND" or "LEFT" or "RIGHT" or "REPLICATE" or "SUBSTRING" or "REPLACE" or "UPPER" or "LOWER" or "LTRIM" or "RTRIM" or "REVERSE" or "CONCAT" or "DB_NAME" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SYSUTCDATETIME" or "NEWID" or "DATEDIFF" or "DATEADD" or "DECOMPRESS")&&this.catalog.FindRoutine(new(this.database,"sys",name)) is not null){
             return this.BindRoutine(new(this.database,"sys",name),function.Parameters,columns,outer,aggregates);
         }
         var args=function.Parameters.Select((x,index)=>{
-            if(index==0&&name is "DATEDIFF" or "DATEADD" or "DATEPART"){var part=Text(x).Trim().Trim('[',']');return new BoundScalar(SqlType.String,false,_=>part);}
+            if(index==0&&name is "DATEDIFF" or "DATEADD" or "DATEPART" or "DATENAME"){
+                var part=Text(x).Trim().Trim('[',']');
+                if(name=="DATENAME"&&part.ToUpperInvariant() is not("YEAR" or "YY" or "YYYY")){throw Unsupported(function);}
+                return new BoundScalar(SqlType.String,false,_=>part);
+            }
             return this.BindScalar(x,columns,outer,aggregates);
         }).ToArray();
         SqlType resultType=this.DefaultStringType(SqlType.String);
@@ -166,7 +193,19 @@ internal sealed partial class QueryBinder{
             case "LEN":case "DATALENGTH":case "YEAR":case "MONTH":case "DAY":Require(1);resultType=SqlType.Int;break;
             case "CHARINDEX":Require(2);resultType=SqlType.Int;break;
             case "DATEPART":Require(2);resultType=SqlType.Int;break;
+            case "DATENAME":Require(2);resultType=this.DefaultStringType(new("nvarchar",typeof(string),30));break;
             case "ABS":Require(1);resultType=args[0].Type;break;
+            case "SIGN":
+                Require(1);
+                resultType=args[0].Type.Name switch{
+                    "tinyint" or "smallint" or "int"=>SqlType.Int,
+                    "bigint"=>SqlType.BigInt,
+                    "decimal" or "numeric" or "money"=>args[0].Type,
+                    "smallmoney"=>new("money",typeof(decimal),Precision:19,Scale:4),
+                    "float" or "real" or "char" or "varchar" or "nchar" or "nvarchar"=>new("float",typeof(double)),
+                    _=>throw new SqlQueryException("Operand type is invalid for SIGN.",8116)
+                };
+                break;
             case "ROUND":Require(2);resultType=args[0].Type;break;
             case "LEFT":case "RIGHT":Require(2);resultType=VariableStringType(args[0].Type);break;
             case "REPLICATE":Require(2);resultType=VariableStringType(args[0].Type) with{Length=8000};if(args[0].Type.Length==-1){resultType=resultType with{Length=-1};}break;
@@ -174,7 +213,7 @@ internal sealed partial class QueryBinder{
             case "REPLACE":Require(3);resultType=VariableStringType(args[0].Type) with{Length=8000};if(args[0].Type.Length==-1){resultType=resultType with{Length=-1};}break;
             case "UPPER":case "LOWER":case "LTRIM":case "RTRIM":case "REVERSE":Require(1);resultType=VariableStringType(args[0].Type);break;
             case "CONCAT":if(args.Length<2){throw Unsupported(function);}break;
-            case "DB_NAME":Require(0);break;
+            case "DB_NAME":Require(0);resultType=this.DefaultStringType(new("nvarchar",typeof(string),128));break;
             case "GETDATE":Require(0);resultType=new("datetime",typeof(DateTime));break;
             case "GETUTCDATE":Require(0);resultType=new("datetime",typeof(DateTime));break;
             case "SYSDATETIME":case "SYSUTCDATETIME":Require(0);resultType=new("datetime2",typeof(DateTime),Scale:7);break;
@@ -195,11 +234,26 @@ internal sealed partial class QueryBinder{
         if(function.CallTarget is MultiPartIdentifierCallTarget target){
             var parts=target.MultiPartIdentifier.Identifiers;
             if(Equal(name,"value")){var column=new ColumnReferenceExpression{MultiPartIdentifier=target.MultiPartIdentifier};return this.BindXmlValue(this.BindScalar(column,columns,outer,aggregates),function);}
+            if(Equal(name,"exist")){var column=new ColumnReferenceExpression{MultiPartIdentifier=target.MultiPartIdentifier};return this.BindXmlExist(this.BindScalar(column,columns,outer,aggregates),function);}
+            if(Equal(name,"GetLevel")&&(columns.Any(column=>MatchesColumn(column,parts))||outer.Any(column=>MatchesColumn(column,parts)))){
+                var column=new ColumnReferenceExpression{MultiPartIdentifier=target.MultiPartIdentifier};
+                return BindHierarchyLevel(function,this.BindScalar(column,columns,outer,aggregates));
+            }
             var full=new SchemaObjectName();foreach(var part in parts){full.Identifiers.Add(part);}full.Identifiers.Add(function.FunctionName);
             return this.BindRoutine(this.ResolveName(full),function.Parameters,columns,outer,aggregates);
         }
-        if(function.CallTarget is ExpressionCallTarget expression&&Equal(name,"value")){return this.BindXmlValue(this.BindScalar(expression.Expression,columns,outer,aggregates),function);}
+        if(function.CallTarget is ExpressionCallTarget expression){
+            if(Equal(name,"value")){return this.BindXmlValue(this.BindScalar(expression.Expression,columns,outer,aggregates),function);}
+            if(Equal(name,"GetLevel")){return BindHierarchyLevel(function,this.BindScalar(expression.Expression,columns,outer,aggregates));}
+        }
         throw Unsupported(function);
+    }
+    private static BoundScalar BindHierarchyLevel(FunctionCall function,BoundScalar receiver){
+        if(function.Parameters.Count!=0||!Equal(receiver.Type.Name,"hierarchyid")||receiver.Type.ClrType!=typeof(byte[])){
+            throw Unsupported(function);
+        }
+        return new(new("smallint",typeof(short)),receiver.Nullable,frame=>
+            global::Seamless.Database.SqlServer.Functions.SqlHierarchyFunctions.GetLevel((byte[]?)receiver.Value(frame)));
     }
     private BoundScalar BindRoutine(SqlObjectName name,IList<ScalarExpression>arguments,IReadOnlyList<BindingColumn>columns,IReadOnlyList<BindingColumn>outer,List<AggregateBinding>?aggregates){
         var routine=this.catalog.FindRoutine(name)??throw new SqlQueryException("Unknown function: "+name,4121);

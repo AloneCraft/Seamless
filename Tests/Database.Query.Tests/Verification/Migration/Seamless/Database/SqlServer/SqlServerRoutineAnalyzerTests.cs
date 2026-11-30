@@ -70,4 +70,19 @@ public sealed class SqlServerRoutineAnalyzerTests {
             global::Seamless.Database.SqlServer.SqlServerRoutineAnalyzer.Analyze(
                 "CREATE PROCEDURE dbo.Unsupported @sql nvarchar(max) AS EXEC(@sql);"));
     }
+
+    [Fact,Trait("Category","Unit")]
+    public void TransferKeepsUnsupportedRoutineDefinitionAndReason() {
+        const string definition="CREATE PROCEDURE dbo.Unsupported @sql nvarchar(max) AS EXEC(@sql);";
+        var procedure=new global::Seamless.Database.Rdbms.RoutineCatalog("dbo","Unsupported",
+            global::Seamless.Database.Rdbms.RoutineKind.StoredProcedure,null,[],[],definition,false,0,0);
+        var preserved=global::Seamless.Database.SqlServer.SqlServerRoutineCatalogReader.PrepareRoutine(
+            procedure,analyzeRoutines:true,retainUnsupportedRoutines:true);
+
+        Assert.Equal(definition,preserved.Definition);
+        Assert.Null(preserved.Implementation);
+        Assert.Null(preserved.RelationalAlgebra);
+        Assert.True(preserved.HasMutation);
+        Assert.Contains("ExecuteStatement",preserved.CompilationDiagnostic);
+    }
 }

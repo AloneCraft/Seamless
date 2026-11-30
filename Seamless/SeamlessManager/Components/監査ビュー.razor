@@ -7,7 +7,7 @@
     <p class="文書説明">@(表示文言.取得("操作の記録、参照の集計、WALからの転記状況を確認します。"))</p>
     <div class="監査表示切替" role="group" aria-label="@表示文言.取得("監査の表示")">
         @foreach(var 種類 in Enum.GetValues<監査種別>()){
-            <button class="テキストボタン" aria-pressed="@((表示種類==種類).ToString().ToLowerInvariant())" @onclick="()=>表示変更時Async(種類)"><操作アイコン 種類="監査"/>@表示文言.取得(種類.ToString())</button>
+            <button class="テキストボタン" aria-pressed="@((表示種類==種類).ToString().ToLowerInvariant())" data-ui-sound="change" @onclick="()=>表示変更時Async(種類)"><操作アイコン 種類="監査"/>@表示文言.取得(種類.ToString())</button>
         }
     </div>
     @if(表示種類!=監査種別.転記状態){
@@ -22,7 +22,7 @@
             <button class="主要ボタン" type="submit" disabled="@読込中か"><操作アイコン 種類="検索"/>@(表示文言.取得("検索"))</button>
         </form>
     }else{
-        <button class="控えめボタン" disabled="@読込中か" @onclick="検索Async"><操作アイコン 種類="状態を更新"/>@(表示文言.取得("状態を更新"))</button>
+        <button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="検索Async"><操作アイコン 種類="状態を更新"/>@(表示文言.取得("状態を更新"))</button>
     }
     @if(案内.Length>0){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>}
     @if(読込中か){<p role="status">@(表示文言.取得("読み込み中…"))</p>}
@@ -48,5 +48,5 @@
         </tbody></table></div>
     }
     @if(!読込中か&&表示件数==0&&!エラーか){<p class="グリッド案内">@(表示文言.取得("該当する記録はありません。"))</p>}
-    <div class="監査ページ操作"><span class="小案内">@表示文言.取得("1ページ最大100件") @if(走査件数>0){<span>· @表示文言.取得("{0} 件を検索",走査件数)</span>}</span>@if(続きありか){<button class="控えめボタン" disabled="@読込中か" @onclick="続き取得Async"><操作アイコン 種類="続きを表示"/>@(表示文言.取得("続きを表示"))</button>}</div>
+    <div class="監査ページ操作"><span class="小案内">@表示文言.取得("1ページ最大100件") @if(走査件数>0){<span>· @表示文言.取得("{0} 件を検索",走査件数)</span>}</span>@if(続きありか){<button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="続き取得Async"><操作アイコン 種類="続きを表示"/>@(表示文言.取得("続きを表示"))</button>}</div>
 </section>

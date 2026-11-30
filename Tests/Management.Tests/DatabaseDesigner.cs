@@ -44,8 +44,8 @@ public sealed partial class DatabaseDesigner{
             var assembly=context.LoadFromStream(image);
             using var database=(Seamless.Database.DatabaseContainer)Activator.CreateInstance(assembly.GetType("UserCode.ManagedDb")!,[Seamless.Database.DatabaseContainerOptions.InMemory with{IndexSize=1024,PageSize=65536,SegmentSize=1048576,MemorySize=1048576}])!;
             var type=assembly.GetType("UserCode.Probe")!;
-            using(var write=database.BeginTransaction()){type.GetMethod("Seed")!.Invoke(null,[database]);write.Commit();}
-            using(var reader=(IDisposable)database.GetType().GetMethod("BeginRead")!.Invoke(database,[CancellationToken.None])!){
+            using(var write=database.BeginTransaction()){CompiledFixtureCall.Invoke(type.GetMethod("Seed")!,null,[database]);write.Commit();}
+            using(var reader=(IDisposable)CompiledFixtureCall.Invoke(database.GetType().GetMethod("BeginRead")!,database,[CancellationToken.None])!){
                 Assert.Equal(true,type.GetMethod("Run")!.Invoke(null,[reader]));
             }
             // 名前で呼ぶ入口(Manager の実行が使う)からも同じ値になる。

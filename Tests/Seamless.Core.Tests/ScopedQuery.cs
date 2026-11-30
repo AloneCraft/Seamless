@@ -1,10 +1,155 @@
 using Seamless.Execution;
+using ExecutionStore=Seamless.Execution.Store;
+using IntSet=Seamless.Collections.Tsavorite.HashSet<int>;
 using Seamless.Linq;
 using Seamless.TestKit;
 using Enumerable=System.Linq.Enumerable;
 using Scope=Seamless.Execution.ExecutionScope;
+using DiskSet=System.Collections.Generic.HashSet<string>;
 namespace Execution.Tests;
 public sealed class ScopedQuery{
+    [Fact]public void BufferedRowsSpillAndCanBeEnumeratedAgainBeforeDisposal(){
+        using var scope=new Scope(new(){MemoryLimitBytes=4096,TemporaryStorageLimitBytes=1<<20});
+        var expected=Enumerable.ToArray(Enumerable.Range(0,256));
+        using var rows=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<int>(scope);
+        foreach(var row in expected){rows.Append(row);}
+        rows.Seal();
+        Assert.True(scope.Budget.TemporaryStorageBytes>0);
+        Assert.Equal(expected.Length,rows.LongCount);
+        Assert.Equal(expected,Enumerable.ToArray(rows));
+        Assert.Equal(expected,Enumerable.ToArray(rows));
+        Assert.Equal(expected[^1],rows[expected.Length-1]);
+        using var retained=rows.GetEnumerator();
+        Assert.True(retained.MoveNext());
+        rows.Dispose();
+        Assert.Throws<ObjectDisposedException>(()=>retained.MoveNext());
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+    }
+
+    [Fact]public void BufferedRowsOwnMutableValuesDuringCaptureAndRead(){
+        using var scope=new Scope(new(){MemoryLimitBytes=32768,TemporaryStorageLimitBytes=1<<20});
+        using var rows=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<byte[]>(scope);
+        byte[] row=[1,2,3];
+        rows.Append(row);
+        row[0]=255;
+        rows.Seal();
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+        var first=Assert.Single(rows);
+        Assert.Equal(new byte[]{1,2,3},first);
+        first[1]=255;
+        Assert.Equal(new byte[]{1,2,3},Assert.Single(rows));
+    }
+
+    [Fact]public void SpillPlacementRequiresKnownDisjointDisksAndSpace(){
+        IReadOnlySet<string> input=new DiskSet{"disk-a","disk-b"};
+        var candidates=new (string Root,long Available,IReadOnlySet<string>? Disks)[]{
+            ("unknown",1000,null),
+            ("overlap",900,new DiskSet{"disk-b","disk-c"}),
+            ("too-small",49,new DiskSet{"disk-c"}),
+            ("eligible",100,new DiskSet{"disk-d"}),
+            ("larger",150,new DiskSet{"disk-e"})
+        };
+        Assert.Equal("larger",QuerySpillPlacement.Select(input,candidates,50));
+        Assert.Null(QuerySpillPlacement.Select(input,candidates,151));
+        Assert.Null(QuerySpillPlacement.Select(new DiskSet(),candidates,50));
+    }
+    [Fact]public void DiskLookupKeepsAllFilesIncludingIndexGrowthInTheSelectedRoot(){
+        var parent=Path.Combine(Path.GetTempPath(),"spill-placement-"+Guid.NewGuid().ToString("N"));
+        var normal=Path.Combine(parent,"normal");
+        var alternate=Path.Combine(parent,"alternate");
+        Directory.CreateDirectory(parent);
+        try{
+            using(var scope=new Scope(new(){TemporaryDirectory=normal})){
+                using var normalFile=scope.CreateTemporaryFile();
+                using var lookup=new DiskLookup<int,int>(scope,null,alternate);
+                for(var i=0;i<300;i++){lookup.Add(i,i);}
+                var groups=Enumerable.ToArray(lookup.Groups());
+                Assert.Equal(Enumerable.Range(0,300),groups.Select(group=>group.Key));
+                Assert.All(groups,group=>Assert.Equal(group.Key,Assert.Single(group)));
+                Assert.Single(Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories));
+                Assert.Equal(4,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
+            }
+            Assert.Empty(Directory.EnumerateFileSystemEntries(normal));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(alternate));
+        }finally{
+            if(Directory.Exists(normal)){Directory.Delete(normal);}
+            if(Directory.Exists(alternate)){Directory.Delete(alternate);}
+            Directory.Delete(parent);
+        }
+    }
+    [Fact]public async Task PlacementSnapshotControlsNewGroupBySpillsAndSharedWhereStores(){
+        const int count=2048;
+        const long memory=32768,disk=32L<<20;
+        var root=Path.Combine(Path.GetTempPath(),"query-placement-"+Guid.NewGuid().ToString("N"));
+        var normal=Path.Combine(root,"normal");
+        var alternate=Path.Combine(root,"alternate");
+        var whereDefault=Path.Combine(Path.GetTempPath(),"Seamless","Store");
+        var placement=new QueryPlacementState();
+        var host=new Seamless.Execution.ResourceBudget(512L<<20,8L<<30);
+        host.AttachQueryPlacement(placement);
+        try{
+            using var input=ExecutionStore.CreateTemporary(temporaryDirectory:Path.Combine(root,"input"),parentBudget:host);
+            using var source=input.CreateTsavoriteHashSet<int>("items",new(){IndexSize=8192,PageSize=4096,SegmentSize=1048576,LogMemorySize=1048576},count);
+            using var rows=source.Create();
+            for(var i=0;i<count;i++){rows.Add(i);}
+            source.Store.Log.FlushAndEvict(true);
+            var limits=new StoreLimits();
+            placement.Publish(new([
+                new(input.DirectoryPath!,"local",["disk-a"],null,0),
+                new(normal,"local",["disk-a"],null,0),
+                new(whereDefault,"local",["disk-a"],null,0),
+                new(alternate,"remote",["disk-b"],alternate,long.MaxValue)
+            ],[
+                new("GroupBy","distinct-prefix","local","remote",count,true,memory),
+                new("SharedWhere","probe","local","remote",count,true,limits.MemoryBytes),
+                new("SharedWhere","x > 512|checked(x + 1)|x * 2","local","remote",count,true,limits.MemoryBytes)
+            ]));
+            using(var scope=new Scope(new(){TemporaryDirectory=normal,MemoryLimitBytes=memory,TemporaryStorageLimitBytes=disk,ParentBudget=host})){
+                var selected=0;
+                var groups=Enumerable.ToArray(scope.Query(rows).GroupBy(value=>{selected++;return value;},value=>value));
+                Assert.Equal(count,selected);
+                Assert.Equal(count,groups.Length);
+                Assert.InRange(scope.Budget.PeakMemoryBytes,1,memory);
+                Assert.InRange(scope.Budget.PeakTemporaryStorageBytes,1,disk);
+                Assert.Equal(4,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
+                using(var watcher=new FileSystemWatcher(alternate,"store-*"){NotifyFilter=NotifyFilters.DirectoryName}){
+                    var created=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    watcher.Created+=(_,eventArgs)=>created.TrySetResult(eventArgs.FullPath);
+                    watcher.EnableRaisingEvents=true;
+                    var (left,right)=this.BufferedSharedWhere(rows);
+                    Assert.Equal(Enumerable.Range(514,count-513),Enumerable.Order(left));
+                    Assert.Equal(Enumerable.Select(Enumerable.Range(513,count-513),value=>value*2),Enumerable.Order(right));
+                    var generatedDirectory=await created.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.False(Directory.Exists(generatedDirectory));
+                }
+                using(var work=ExecutionStore.CreateTemporaryForSharedWhere(rows,"probe")){
+                    Assert.Same(((IQueryStorageSource)rows).StorageBudget,work.Budget.Parent);
+                    var original=work.DirectoryPath!;
+                    Assert.Equal(alternate,Path.GetDirectoryName(original));
+                    placement.Publish(new([],[]));
+                    Assert.True(Directory.Exists(original));
+                    using var next=ExecutionStore.CreateTemporaryForSharedWhere(rows,"probe");
+                    Assert.Equal(whereDefault,Path.GetDirectoryName(next.DirectoryPath));
+                }
+                Assert.Equal(4,Directory.EnumerateFileSystemEntries(alternate,"*",SearchOption.AllDirectories).Count(path=>path.EndsWith(".tmp",StringComparison.Ordinal)));
+                Assert.All(groups,group=>Assert.Equal(group.Key,Assert.Single(group)));
+                Assert.Equal(count,Enumerable.Count(Enumerable.Distinct(Enumerable.SelectMany(groups,group=>group))));
+            }
+            Assert.Empty(Directory.EnumerateFileSystemEntries(alternate));
+            using(var nextScope=new Scope(new(){TemporaryDirectory=normal,MemoryLimitBytes=memory,TemporaryStorageLimitBytes=disk,ParentBudget=host})){
+                Assert.Equal(count,Enumerable.Count(nextScope.Query(rows).GroupBy(value=>value)));
+                Assert.Equal(4,Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories).Length);
+            }
+        }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
+    }
+
+    [Seamless.FLinq.LinqIntercept(true)]
+    private (int[],int[]) BufferedSharedWhere(IntSet values){
+        var left=values.Where(x=>x>512).Select(x=>checked(x+1)).ToArray();
+        var right=values.Where(x=>x>512).Select(x=>x*2).ToArray();
+        return (left,right);
+    }
+
     [Fact]public void Query(){
         using var scope=new Scope();
         var query=from number in scope.Query(Enumerable.Range(0,20)) where number%2==0 select number*3;
@@ -45,6 +190,77 @@ public sealed class ScopedQuery{
         AssertQuery.MatchesSequenceWithZeroFallback(()=>scope.Query(outer).Join(inner,x=>x%5,x=>x%5,(x,y)=>(x,y)), expected);
         Assert.Equal(0,scope.Budget.MemoryBytes);
         Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+    }
+    [Fact]public void DiskGroupByPreservesOrderAfterGrowthAndInterleavedReads(){
+        using var scope=new Scope(new(){MemoryLimitBytes=32768});
+        var input=Enumerable.Range(0,1200).Select(i=>(
+            Key:i<300?i:(i%3==0?0:i%173),Value:i%7)).ToArray();
+        var expected=Enumerable.ToArray(Enumerable.GroupBy(input,x=>x.Key,x=>x.Value));
+        var actual=Enumerable.ToArray(scope.Query(input).GroupBy(x=>x.Key,x=>x.Value));
+        Assert.True(scope.Budget.PeakTemporaryStorageBytes>2048);
+        Assert.Equal(expected.Select(g=>g.Key),actual.Select(g=>g.Key));
+        using(var first=actual[0].GetEnumerator())
+        using(var second=actual[1].GetEnumerator()){
+            foreach(var pair in expected[0].Zip(expected[1])){
+                Assert.True(first.MoveNext());
+                Assert.True(second.MoveNext());
+                Assert.Equal(pair.First,first.Current);
+                Assert.Equal(pair.Second,second.Current);
+            }
+        }
+        for(var i=0;i<actual.Length;i++){Assert.Equal<int>(expected[i],actual[i]);}
+        scope.Dispose();
+        Assert.Equal(0,scope.Budget.MemoryBytes);
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+    }
+    [Fact]public void DiskGroupByKeepsTheFirstRepresentativeAcrossHashCollisions(){
+        using var scope=new Scope(new(){MemoryLimitBytes=8192});
+        var comparer=new GroupKeyCollisionComparer();
+        var input=Enumerable.Range(0,420).Select(i=>(
+            Key:i%13==0?null:(i%2==0?"key-":"KEY-")+(i%29),Value:i%5)).ToArray();
+        var expected=Enumerable.ToArray(Enumerable.GroupBy(input,x=>x.Key,x=>x.Value,comparer));
+        var query=scope.Query(input).GroupBy(x=>x.Key,x=>x.Value,comparer);
+        IGrouping<string?,int> first;
+        using(var cursor=query.GetEnumerator()){
+            Assert.True(cursor.MoveNext());
+            first=cursor.Current;
+        }
+        Assert.True(scope.Budget.PeakTemporaryStorageBytes>2048);
+        Assert.Equal(expected[0].Key,first.Key);
+        Assert.Equal<int>(expected[0],first);
+        var actual=Enumerable.ToArray(query);
+        Assert.Equal(expected.Select(g=>g.Key),actual.Select(g=>g.Key));
+        for(var i=0;i<actual.Length;i++){Assert.Equal<int>(expected[i],actual[i]);}
+    }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DiskGroupByReleasesReservationsWhenBuildFails(bool diskBudget){
+        using var scope=new Scope(new(){MemoryLimitBytes=8192,TemporaryStorageLimitBytes=diskBudget?2048:1048576});
+        var query=scope.Query(Enumerable.Range(0,500)).GroupBy(i=>i%4,i=>!diskBudget&&i==400?throw new FormatException():i);
+        if(diskBudget){
+            Assert.Equal(ResourceLimitKind.TemporaryStorage,Assert.Throws<ResourceLimitException>(()=>Enumerable.ToArray(query)).Kind);
+        }else{
+            Assert.Throws<FormatException>(()=>Enumerable.ToArray(query));
+        }
+        Assert.True(scope.Budget.PeakTemporaryStorageBytes>=2048);
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+        Assert.Equal(0,scope.Budget.MemoryBytes);
+    }
+    [Fact]public void DiskGroupByReleasesReservationsWhenTemporaryDirectoryCannotBeOpened(){
+        var file=Path.Combine(Path.GetTempPath(),"disklookup-test-"+Guid.NewGuid().ToString("N"));
+        File.WriteAllText(file,"");
+        try{
+            using var scope=new Scope(new(){MemoryLimitBytes=8192,TemporaryDirectory=file});
+            var query=scope.Query(Enumerable.Range(0,500)).GroupBy(i=>i%4);
+            Assert.ThrowsAny<IOException>(()=>Enumerable.ToArray(query));
+            Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+            Assert.Equal(0,scope.Budget.MemoryBytes);
+        }finally{File.Delete(file);}
+    }
+    private sealed class GroupKeyCollisionComparer:IEqualityComparer<string?>{
+        public bool Equals(string? left,string? right)=>StringComparer.OrdinalIgnoreCase.Equals(left,right);
+        public int GetHashCode(string? value)=>0;
     }
     [Fact]public void Distinct(){
         {

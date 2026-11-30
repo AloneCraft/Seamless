@@ -8,7 +8,7 @@
         <div><small>@表示文言.取得("最初の値・行まで")</small><strong>@初回出力表示(this.実測.TimeToFirstOutput)</strong></div>
         <div><small>@表示文言.取得("観測出力数")</small><strong>@this.実測.ObservedOutputCount</strong></div>
         <div><small>@表示文言.取得("返却出力数")</small><strong>@this.実測.ReturnedOutputCount</strong></div>
-        <div><small>@表示文言.取得("取得状態")</small><strong>@表示文言.取得(取得状態名(this.実測.IsPartial))</strong></div>
+        <div><small>@表示文言.取得("取得状態")</small><strong>@表示文言.取得(this.取得状態名())</strong></div>
         <div><small>@表示文言.取得("実行ID")</small><strong>@this.実測.ExecutionId</strong></div>
         <div><small>@表示文言.取得("対象の公開版")</small><strong>v@(this.実測.Version)</strong></div>
         <div><small>@表示文言.取得("開始UTC")</small><strong>@時刻表示(this.実測.StartedAtUtc)</strong></div>
@@ -19,8 +19,14 @@
 
 @code{
     [Parameter,EditorRequired]public ObjectExecutionStatistics 実測{get;set;}=default!;
+    [Parameter]public string? 実行結果{get;set;}
     private static string 時間表示(TimeSpan 値)=>値.TotalMilliseconds.ToString("0.###",CultureInfo.CurrentCulture)+" ms";
     private static string 初回出力表示(TimeSpan? 値){if(値 is{} 時間){return 時間表示(時間);}return 表示文言.取得("出力なし");}
     private static string 時刻表示(DateTimeOffset 値)=>値.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss.fff 'UTC'",CultureInfo.InvariantCulture);
-    private static string 取得状態名(bool 部分か){if(部分か){return "応答上限による部分取得";}return "取得完了";}
+    private string 取得状態名(){
+        if(this.実行結果=="Failed"){return "実行失敗による部分取得";}
+        if(this.実行結果=="Cancelled"){return "実行取消による部分取得";}
+        if(this.実測.IsPartial){return "応答上限による部分取得";}
+        return "取得完了";
+    }
 }

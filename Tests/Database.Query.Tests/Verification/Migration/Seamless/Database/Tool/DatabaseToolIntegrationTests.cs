@@ -26,10 +26,7 @@ public sealed class DatabaseToolIntegrationTests {
                 WorkingDirectory=root,
             };
             startInfo.Environment["ArtifactsPath"]=Path.Combine(work,"artifacts");
-            startInfo.ArgumentList.Add("run");
-            startInfo.ArgumentList.Add("--project");
-            startInfo.ArgumentList.Add(Path.Combine(root,"Seamless","Database","Server","Server.csproj"));
-            startInfo.ArgumentList.Add("--");
+            AddServerArguments(startInfo,root);
             startInfo.ArgumentList.Add("database");
             startInfo.ArgumentList.Add("sqlserver");
             startInfo.ArgumentList.Add("generate");
@@ -55,6 +52,20 @@ public sealed class DatabaseToolIntegrationTests {
                 Directory.Delete(work,recursive:true);
             }
         }
+    }
+
+    internal static void AddServerArguments(global::System.Diagnostics.ProcessStartInfo startInfo,string root){
+        if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_SERVER_DLL") is{} assembly){
+            if(!Path.IsPathFullyQualified(assembly)||!File.Exists(assembly)){
+                throw new FileNotFoundException("SEAMLESS_TEST_SERVER_DLL must identify a built Server.dll by absolute path.",assembly);
+            }
+            startInfo.ArgumentList.Add(assembly);
+            return;
+        }
+        startInfo.ArgumentList.Add("run");
+        startInfo.ArgumentList.Add("--project");
+        startInfo.ArgumentList.Add(Path.Combine(root,"Seamless","Database","Server","Server.csproj"));
+        startInfo.ArgumentList.Add("--");
     }
 
     private static void WriteProject(string projectFile,string root) {

@@ -34,6 +34,7 @@ public sealed partial class WalFileDevice:IWalDevice{
     private long baseLsn=1;
     private bool disposed;
     private readonly Dictionary<long,long> segmentEnds=[];
+    private readonly HashSet<ReplayRetention> replayRetentions=[];
     public long RecoveredLsn{get;}
     public long FirstAvailableLsn=>Interlocked.Read(ref this.baseLsn);
     public Guid WalId=>this.walId;
@@ -109,6 +110,49 @@ public sealed partial class WalFileDevice:IWalDevice{
                     expected=checked(record.Transaction.Lsn+1);yield return record.Transaction;
                 }
             }
+        }
+    }
+    internal readonly record struct ReplayPosition(Guid WalId,long Segment,long Offset,long ExpectedLsn,long After);
+
+    internal (WalTransaction[] Transactions,ReplayPosition? Next) ReadReplayBatch(long after,long ceiling,ReplayPosition? position){
+        using(this.EnterDevice()){
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            if(after<this.baseLsn-1||after>ceiling||ceiling>this.lastLsn){
+                throw new InvalidDataException("The replay range is outside retained WAL coverage.");
+            }
+            if(after==ceiling){return ([],null);}
+            var (segment,expected)=this.FindSegmentAfter(after);
+            var offset=(long)this.options.SectorBytes;
+            if(position is{} saved&&saved.WalId==this.walId&&saved.After==after&&
+                saved.Segment>=this.firstSegment&&saved.Segment<=this.ordinal){
+                (segment,offset,expected)=(saved.Segment,saved.Offset,saved.ExpectedLsn);
+            }
+            var records=new List<WalTransaction>();
+            var remainingRecords=16;
+            var remainingSegments=16;
+            for(;segment<=this.ordinal;segment++){
+                if(remainingSegments--==0){
+                    return (records.ToArray(),new ReplayPosition(this.walId,segment,offset,expected,Math.Max(after,expected-1)));
+                }
+                using var stream=new FileStream(this.SegmentPath(segment),FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+                var identity=this.ReadSegmentHeader(stream);
+                if(identity.Id!=this.walId||identity.Ordinal!=segment||identity.Base>expected||
+                    offset<this.options.SectorBytes||offset>stream.Length||offset==this.options.SectorBytes&&identity.Base!=expected){
+                    throw new InvalidDataException("WAL replay segment/cursor mismatch.");
+                }
+                stream.Position=offset;
+                foreach(var (record,end) in this.ReadFrames(stream,segment==this.ordinal,expected,ceiling)){
+                    if(record.Draft.IsPreparation){throw new NotSupportedException("Use prepared transaction replay for this WAL.");}
+                    expected=checked(record.Lsn+1);
+                    if(record.Lsn>after){records.Add(record);}
+                    if(record.Lsn==ceiling){return (records.ToArray(),null);}
+                    if(--remainingRecords==0){
+                        return (records.ToArray(),new ReplayPosition(this.walId,segment,end,expected,Math.Max(after,record.Lsn)));
+                    }
+                }
+                offset=this.options.SectorBytes;
+            }
+            throw new InvalidDataException("Durable WAL suffix is missing.");
         }
     }
     private string[] Files()=>Directory.GetFiles(this.directory,"segment-*.wal").Where(file=>{
@@ -215,6 +259,9 @@ public sealed partial class WalFileDevice:IWalDevice{
                 this.SyncCore();
             }
             if(this.options.MetadataConsumer is{} consumer){var acknowledged=WalMetadataAcknowledgement.Read(this.directory,this.walId,consumer,this.lastLsn,this.baseLsn-1);checkpointLsn=Math.Min(checkpointLsn,acknowledged);}
+            foreach(var retention in this.replayRetentions){
+                checkpointLsn=Math.Min(checkpointLsn,retention.AppliedThrough);
+            }
             var prior=this.ReadRetention();
             var candidate=this.firstSegment;
             foreach(var pair in this.segmentEnds.OrderBy(static p=>p.Key)){
@@ -239,6 +286,26 @@ public sealed partial class WalFileDevice:IWalDevice{
             this.firstSegment=removeBefore;this.baseLsn=nextBase;
             foreach(var number in this.segmentEnds.Keys.Where(p=>p<removeBefore).ToArray()){File.Delete(this.SegmentPath(number));this.segmentEnds.Remove(number);}
             this.RefreshStorage();
+        }
+    }
+    internal IDisposable RetainTransactionsAfter(long appliedThrough){
+        using(this.EnterDevice()){
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            if(appliedThrough<this.baseLsn-1||appliedThrough>this.lastLsn){
+                throw new ArgumentOutOfRangeException(nameof(appliedThrough));
+            }
+            var retention=new ReplayRetention(this,appliedThrough);
+            this.replayRetentions.Add(retention);
+            return retention;
+        }
+    }
+
+    private sealed class ReplayRetention(WalFileDevice owner,long appliedThrough):IDisposable{
+        internal long AppliedThrough{get;}=appliedThrough;
+        public void Dispose(){
+            using(owner.EnterDevice()){
+                owner.replayRetentions.Remove(this);
+            }
         }
     }
     private Retention ReadRetention(){

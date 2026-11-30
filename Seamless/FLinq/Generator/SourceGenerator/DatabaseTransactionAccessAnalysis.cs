@@ -109,7 +109,7 @@ internal sealed class DatabaseTransactionAccessAnalysis{
     }
     private static bool IsView(ITypeSymbol? type)=>type is INamedTypeSymbol named&&named.ContainingNamespace.ToDisplayString()=="Seamless.Transactions.Collections"
         &&named.Name is "TransactionCollection" or "ReadOnlyTransactionCollection" or "TransactionRows"
-        ||type is INamedTypeSymbol table&&table.ContainingNamespace.ToDisplayString()=="Seamless.Database"&&table.Name=="Table";
+        ||type is INamedTypeSymbol table&&table.ContainingNamespace.ToDisplayString()=="Seamless.Database"&&table.Name is "Table" or "Relation";
     private static bool IsScope(ITypeSymbol? type)=>type is INamedTypeSymbol named&&(named.Name=="TransactionScope"&&named.ContainingNamespace.ToDisplayString()=="Seamless.Transactions"
         ||named.Name=="TypedTransaction"&&IsDatabase(named.ContainingType)||named.Name.StartsWith("SchemaView",StringComparison.Ordinal)&&IsScope(named.ContainingType));
     private static bool IsScalar(ITypeSymbol? type)=>type is not null&&(type.SpecialType is not SpecialType.None and not SpecialType.System_Object
@@ -130,9 +130,10 @@ internal sealed class DatabaseTransactionAccessAnalysis{
                 else if(property.Property.GetMethod is { } getter){this.Method(getter);}break;
             case IAssignmentOperation assignment:
                 // [関係代入] 表のプロパティへの代入(tx.dbo.T = …)は、差分を書く書き込み。
-                if(assignment.Target is IPropertyReferenceOperation{Type:var assigned}&&IsView(assigned)){this.RecordWrite(assignment.Target,assignment.Syntax);}
+                var assignsView=assignment.Target is IPropertyReferenceOperation{Type:var assigned}&&IsView(assigned);
+                if(assignsView){this.RecordWrite(assignment.Target,assignment.Syntax);}
                 if(assignment.Target is IPropertyReferenceOperation target&&IsView(target.Instance?.Type)){this.RecordWrite(target.Instance,assignment.Syntax);}
-                if(assignment.Target is not ILocalReferenceOperation&&(IsView(assignment.Value.Type)||IsScope(assignment.Value.Type))){this.Unsafe(assignment.Syntax,"不明: 取引または行ビューがローカル変数の外へ渡る");}break;
+                if(!assignsView&&assignment.Target is not ILocalReferenceOperation&&(IsView(assignment.Value.Type)||IsScope(assignment.Value.Type))){this.Unsafe(assignment.Syntax,"不明: 取引または行ビューがローカル変数の外へ渡る");}break;
             case IIncrementOrDecrementOperation increment:
                 if(increment.Target is IPropertyReferenceOperation incrementTarget&&IsView(incrementTarget.Instance?.Type)){this.RecordWrite(incrementTarget.Instance,increment.Syntax);}
                 if(increment.OperatorMethod is { } incrementMethod){this.Method(incrementMethod);}break;
@@ -154,7 +155,10 @@ internal sealed class DatabaseTransactionAccessAnalysis{
                 if(method.TypeArguments.FirstOrDefault() is not INamedTypeSymbol strategy){this.unknownAccess=this.unsafeAccess=true;return;}
                 var invoke=strategy.GetMembers("Invoke").OfType<IMethodSymbol>().FirstOrDefault();if(invoke is null){this.unknownAccess=this.unsafeAccess=true;}else{this.Method(invoke);}return;
             }
-            if(method.Name is "Add" or "Remove" or "Replace" or "Assign" or "AssignUnion" or "AssignExcept" or "AssignIntersect" or "Clear"){this.RecordWrite(operation.Instance,operation.Syntax);}
+            if(method.Name is "Insert" or "InsertRange" or "Delete" or "DeleteRange" or "DeleteAll" or "Truncate" or "Update" or "UpdateRange" or "Merge"
+                or "Add" or "AddRange" or "Remove" or "Replace" or "Clear"){
+                this.RecordWrite(operation.Instance,operation.Syntax);
+            }
             else if(method.Name is not("TryGetValue" or "ContainsKey" or "Contains" or "GetEnumerator" or "Where" or "Union" or "Except" or "Intersect")){this.Unsafe(operation.Syntax,"不明: 行ビューの"+method.Name);}
             else{this.Note(operation.Syntax,"読取り: "+operation.Syntax+"。点検索はキー依存、列挙は表依存でsnapshotを選ぶ");}return;
         }

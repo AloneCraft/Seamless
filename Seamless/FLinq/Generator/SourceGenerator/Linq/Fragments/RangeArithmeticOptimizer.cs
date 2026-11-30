@@ -7,7 +7,7 @@ namespace Seamless.FLinq.Generator;
 RangeArithmeticOptimizer は Enumerable.Range(start,count) の集計(Sum/Average/Min/Max/Aggregate)を、
 要素を数え上げずに和の公式と単調性で求めるコード片を作る。
 
-前提(FLinq の契約): .Anchor の無い選択子・畳み込み関数は純粋で例外を投げないので、評価を省いてよい。
+前提(FLinq の契約): .NoHoist の無い選択子・畳み込み関数は純粋で例外を投げないので、評価を省いてよい。
 演算子が定める結果と例外(空なら InvalidOperationException、int の Sum の桁あふれなら OverflowException)は System.Linq と揃える。
 
 - 和: count*start + count*(count-1)/2。count<2^31 なので long に収まる。
@@ -23,7 +23,7 @@ internal static class RangeArithmeticOptimizer {
 
     public static bool TryParseLinear(FuncFragment selector,out LinearSelector linear) {
         linear=default;
-        if(selector.ContainsAnchor
+        if(selector.ContainsNoHoist
             ||selector.RequiresStatementInlining
             ||selector.CanInvokeAsDelegate
             ||!selector.CanInlineAssign
@@ -114,7 +114,7 @@ internal static class RangeArithmeticOptimizer {
 
     // 畳み込み関数が (a,x) => a+x(または x+a)か。
     public static bool IsAccumulatorPlusElement(FuncFragment func) {
-        if(func.ContainsAnchor
+        if(func.ContainsNoHoist
             ||func.RequiresStatementInlining
             ||func.CanInvokeAsDelegate
             ||!func.CanInlineAssign

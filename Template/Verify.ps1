@@ -44,7 +44,7 @@ function Test-Application([string]$Name,[string]$Directory,[string]$AssemblyPref
     $artifacts=Join-Path $WorkRoot "$Name-artifacts"
     foreach($configuration in $Configurations){
         Invoke-Step "$Name-build-$configuration" @('build',(Join-Path $Directory "$AssemblyPrefix.slnx"),'-c',$configuration,'--artifacts-path',$artifacts,'-m:1','-p:UseSharedCompilation=false','-p:NuGetAudit=false',"-p:SeamlessRepositoryRoot=$repository")
-        $executable=Join-Path $artifacts "bin/Server/$($configuration.ToLowerInvariant())/$AssemblyPrefix.Server.dll"
+        $executable=Join-Path $artifacts "bin/$AssemblyPrefix.Server/$($configuration.ToLowerInvariant())/$AssemblyPrefix.Server.dll"
         Invoke-Step "$Name-smoke-$configuration" @($executable,'--self-test')
     }
 }
@@ -57,7 +57,8 @@ try{
         $generated=Join-Path $WorkRoot 'RenamedApplication'
         Invoke-Step 'template-generate' @('new','seamless','--name','RenamedApplication','--output',$generated,'--debug:custom-hive',$hive)
         [xml]$solution=Get-Content -LiteralPath (Join-Path $generated 'RenamedApplication.slnx') -Raw
-        if(@($solution.Solution.Project).Count-ne 4){throw '生成したソリューションのプロジェクト数が4ではありません。'}
+        $expectedProjects=@('Server/Server.csproj','Schema/Schema.csproj','DatabaseDefinitions/DatabaseDefinitions.csproj','ServerSchema/ServerSchema.csproj','ClientSchema/ClientSchema.csproj')
+        if(Compare-Object $expectedProjects @($solution.Solution.Project.Path)){throw '生成したソリューションのプロジェクト構成が配布テンプレートと一致しません。'}
         foreach($project in $solution.Solution.Project){if(-not (Test-Path -LiteralPath (Join-Path $generated $project.Path))){throw "生成したプロジェクトがありません: $($project.Path)"}}
         Test-Application 'generated' $generated 'RenamedApplication'
     }

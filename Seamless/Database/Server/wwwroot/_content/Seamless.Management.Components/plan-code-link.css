@@ -1,0 +1,26 @@
+.計画編集操作{display:flex;justify-content:flex-end;min-height:42px;margin-bottom:8px}
+.最適化比較{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.最適化比較>section{min-width:0}
+.最適化比較>.計画共通図{grid-column:1/-1}
+.計画コード対{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.計画コード欄{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px 12px;margin-bottom:12px;min-width:0}
+.計画コード名前{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#586f5f}
+.計画コード欄 select{min-width:0;max-width:100%}
+.計画コードスクロール{grid-column:1/-1;display:flex;align-items:flex-start;min-width:0;height:152px;overflow:auto;border:1px solid #d9e5db;border-radius:6px;background:#fff}
+.計画コードスクロール p{padding:8px 12px;margin:0}
+.計画コードスクロール pre{margin:0;padding:8px 10px;font:12px/17px Consolas,monospace;white-space:pre;tab-size:4}
+.計画コード行番号{position:sticky;left:0;align-self:stretch;text-align:right;background:#f3f7f2;color:#55675e;user-select:none;cursor:pointer;touch-action:none;border-right:1px solid #d9e5db}
+.計画コード本文 code{font:inherit}
+.計画コード本文 .keyword{color:#2356a7}
+.計画コード本文 .string{color:#9b472c}
+.計画コード本文 .number{color:#784f99}
+.計画コード本文 .comment{color:#52814a}
+.計画コード本文 .directive{color:#865399}
+.計画対応操作{grid-column:1/-1;display:flex;min-height:38px;gap:6px;align-items:center;flex-wrap:wrap}
+.計画対応操作>label,.計画対応操作>select{max-width:100%;min-width:0}
+.最適化比較>.計画コード対応線{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+.計画コード対応線>g>path{fill:none;stroke:#297a66;stroke-width:1.7}
+.計画コード対応線 .計画コード矢印{fill:#297a66}
+.計画コード対応線 .計画コード強調{fill:#2d997f;fill-opacity:.18;stroke:#297a66;stroke-width:.7;rx:2}
+.実行計画領域{container-type:inline-size}
+@container(max-width:760px){.実行計画領域 .最適化比較,.実行計画領域 .計画コード対{grid-template-columns:minmax(0,1fr)}}

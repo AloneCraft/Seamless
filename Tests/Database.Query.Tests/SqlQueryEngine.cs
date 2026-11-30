@@ -59,6 +59,19 @@ public sealed partial class SqlQueryEngine{
         Assert.Equal(new object?[]{2000,1999000},Assert.Single(aggregate));Assert.Equal(0,aggregateBudget.PeakTemporaryStorageBytes);Assert.Equal(0,aggregateBudget.MemoryBytes);Assert.Equal(0,aggregateBudget.TemporaryStorageBytes);
         using var cancel=new CancellationTokenSource();cancel.Cancel();Assert.Throws<OperationCanceledException>(()=>engine.Prepare("SELECT Id FROM dbo.Data","Original DB").Execute(options:new(){CancellationToken=cancel.Token}).Rows.First());
     }
+    [Fact]public void SortSpillsWithinRemainingSharedMemory(){
+        const int memoryLimit=1<<20;
+        const int temporaryLimit=16<<20;
+        var budget=new Seamless.Execution.ResourceBudget(memoryLimit,temporaryLimit);
+        using var otherOperator=budget.ReserveMemory(896<<10);
+        var engine=new Seamless.Database.Query.SqlQueryEngine(new LargeCatalog());
+        var rows=engine.Prepare("SELECT Id FROM dbo.Data ORDER BY Id DESC","Original DB")
+            .Execute(options:new(){ParentBudget=budget,MemoryLimitBytes=memoryLimit,TemporaryStorageLimitBytes=temporaryLimit}).Rows;
+        Assert.Equal(Enumerable.Range(0,2000).Reverse(),rows.Select(row=>(int)row[0]!));
+        Assert.True(budget.PeakTemporaryStorageBytes>0);
+        Assert.Equal(otherOperator.Bytes,budget.MemoryBytes);
+        Assert.Equal(0,budget.TemporaryStorageBytes);
+    }
     [Fact]public void XmlAndRoutine(){
         var engine=new Seamless.Database.Query.SqlQueryEngine(new XmlCatalog());
         var sql="SELECT n.ref.value('declare default element namespace \"urn:test\"; (text())[1]','nvarchar(30)') AS Value FROM dbo.XmlData d CROSS APPLY d.Document.nodes('declare default element namespace \"urn:test\"; /root/item') n(ref)";

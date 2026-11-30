@@ -150,9 +150,9 @@ public sealed class InvariantHoisting:OptimizationTestBase {
     }
 
     [Fact, Trait("Category","Unit")]
-    public static void AnchorPreventsPartialExpressionHoist() {
+    public static void NoHoistPreventsPartialExpressionHoist() {
         mutatingCallCount=0;
-        Assert.Empty(AnchorMutatingPartialInvariantOptimized());
+        Assert.Empty(NoHoistMutatingPartialInvariantOptimized());
         Assert.Equal(0,mutatingCallCount);
     }
 
@@ -269,8 +269,8 @@ public sealed class InvariantHoisting:OptimizationTestBase {
         EmptyOuter().Select(p => p+MutatingValue()).ToList();
 
     [global::Seamless.FLinq.LinqIntercept(true,global::Seamless.FLinq.LinqInstrumentation.Counter)]
-    private static List<int> AnchorMutatingPartialInvariantOptimized() =>
-        EmptyOuter().Select(p => p+MutatingValue().Anchor).ToList();
+    private static List<int> NoHoistMutatingPartialInvariantOptimized() =>
+        EmptyOuter().Select(p => p+MutatingValue().NoHoist).ToList();
 
     private static int MutatingValue() {
         mutatingCallCount++;

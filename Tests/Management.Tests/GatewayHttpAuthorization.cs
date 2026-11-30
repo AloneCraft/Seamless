@@ -30,6 +30,8 @@ public sealed class GatewayHttpAuthorization{
         var databaseId=Guid.NewGuid();var schemaId=Guid.NewGuid();var ordersId=Guid.NewGuid();var payrollId=Guid.NewGuid();var roleId=Guid.NewGuid();
         var viewId=Guid.NewGuid();var restrictedViewId=Guid.NewGuid();var scoreId=Guid.NewGuid();var wrapperId=Guid.NewGuid();var restrictedScoreId=Guid.NewGuid();
         var outerViewId=Guid.NewGuid();var delegatedCountId=Guid.NewGuid();var procedureId=Guid.NewGuid();
+        var readOrdersId=Guid.NewGuid();var readPayrollId=Guid.NewGuid();
+        var originalLoginId=Guid.NewGuid();
         var actor=new SecuritySubjectId(issuer.Id,"admin");var reader=new SecuritySubjectId(issuer.Id,"reader");var discoverRole=Guid.NewGuid();var now=DateTimeOffset.UtcNow;
         var writer=new SecuritySubjectId(issuer.Id,"writer");var writerRole=Guid.NewGuid();
         Guid instance;
@@ -42,14 +44,18 @@ public sealed class GatewayHttpAuthorization{
                     new(outerViewId,schemaId,SecurityResourceKind.View,"OuterView"),new(delegatedCountId,schemaId,SecurityResourceKind.ScalarFunction,"DelegatedCount"),
                     new(scoreId,schemaId,SecurityResourceKind.ScalarFunction,"ApprovedScore"),new(wrapperId,schemaId,SecurityResourceKind.ScalarFunction,"ScoreWrapper"),
                     new(restrictedScoreId,schemaId,SecurityResourceKind.ScalarFunction,"RestrictedScore"),
-                    new(procedureId,schemaId,SecurityResourceKind.Procedure,"ReadOrder")],
+                    new(procedureId,schemaId,SecurityResourceKind.Procedure,"ReadOrder"),
+                    new(readOrdersId,schemaId,SecurityResourceKind.TableFunction,"ReadOrders"),
+                    new(readPayrollId,schemaId,SecurityResourceKind.TableFunction,"ReadPayroll"),
+                    new(originalLoginId,schemaId,SecurityResourceKind.TableFunction,"ReadOriginalLogin")],
                 [new(roleId,"operator",[new(instance,SecurityPermission.ManageServer),new(databaseId,SecurityPermission.Discover|SecurityPermission.ManagePermissions),
                     new(ordersId,SecurityPermission.Discover|SecurityPermission.Read),new(payrollId,SecurityPermission.None,SecurityPermission.Discover|SecurityPermission.Read),
-                    new(viewId,SecurityPermission.Read),new(restrictedViewId,SecurityPermission.Read),new(scoreId,SecurityPermission.Execute),new(wrapperId,SecurityPermission.Execute)]),
+                    new(viewId,SecurityPermission.Read),new(restrictedViewId,SecurityPermission.Read),new(scoreId,SecurityPermission.Execute),new(wrapperId,SecurityPermission.Execute),
+                    new(readPayrollId,SecurityPermission.Read),new(originalLoginId,SecurityPermission.Read)]),
                     new(discoverRole,"catalogue reader",[new(databaseId,SecurityPermission.Discover),new(viewId,SecurityPermission.Read),
                         new(restrictedViewId,SecurityPermission.Read),new(outerViewId,SecurityPermission.Read),new(delegatedCountId,SecurityPermission.Execute),
-                        new(procedureId,SecurityPermission.Execute)]),
-                    new(writerRole,"orders writer",[new(databaseId,SecurityPermission.Discover),new(ordersId,SecurityPermission.Read|SecurityPermission.Insert|SecurityPermission.Update|SecurityPermission.Delete)])],
+                        new(procedureId,SecurityPermission.Execute),new(readOrdersId,SecurityPermission.Read),new(readPayrollId,SecurityPermission.Read),new(originalLoginId,SecurityPermission.Read)]),
+                    new(writerRole,"orders writer",[new(databaseId,SecurityPermission.Discover),new(ordersId,SecurityPermission.Read|SecurityPermission.Insert|SecurityPermission.Update|SecurityPermission.Delete),new(originalLoginId,SecurityPermission.Read)])],
                 [new(actor,SecurityPrincipalKind.User,roleId),new(reader,SecurityPrincipalKind.User,discoverRole),new(writer,SecurityPrincipalKind.User,writerRole)]);
             using var authorization=StoredAuthorization.Initialize(store,policy,new(actor,actor.Value,[],now.AddMinutes(5),now),issuer.Settings);
         }
@@ -60,10 +66,17 @@ public sealed class GatewayHttpAuthorization{
                 new("dbo","DelegatedCount",RoutineKind.ScalarFunction,number,[new(1,"@bonus",number,false)],[],
                     "CREATE FUNCTION dbo.DelegatedCount(@bonus int) RETURNS int AS BEGIN DECLARE @n int; SELECT @n=COUNT(*) FROM dbo.Payroll; RETURN @n+@bonus; END",false,0,1),
                 new("dbo","ReadOrder",RoutineKind.StoredProcedure,null,[new(1,"@id",number,false)],[],
-                    "CREATE PROCEDURE dbo.ReadOrder @id int AS BEGIN SELECT Id FROM dbo.Orders WHERE Id=@id; END",false,1,0)])],"Japanese_CI_AS");
+                    "CREATE PROCEDURE dbo.ReadOrder @id int AS BEGIN SELECT Id FROM dbo.Orders WHERE Id=@id; END",false,1,0),
+                Readers("ReadOrders","Orders"),Readers("ReadPayroll","Payroll"),
+                new("dbo","ReadOriginalLogin",RoutineKind.TableFunction,null,[],[
+                    new(0,"LoginName",new(DatabaseTypeKind.String,true,128,SqlTypeName:"nvarchar",Collation:"Japanese_CI_AS"),false)],
+                    "CREATE FUNCTION dbo.ReadOriginalLogin() RETURNS TABLE AS RETURN SELECT ORIGINAL_LOGIN() AS LoginName;",false,0,1)
+            ])],"Japanese_CI_AS");
         TableCatalog Table(string name)=>new(name,[new(0,"Id",number,false)],new("PK_"+name,[new("Id",false)],1));
         ViewCatalog View(string name,string table)=>new(name,[new(0,"Id",number,false)],null,$"CREATE VIEW dbo.{name} AS SELECT Id FROM dbo.{table}");
         RoutineCatalog Scalar(string name,string expression)=>new("dbo",name,RoutineKind.ScalarFunction,number,[],[],$"CREATE FUNCTION dbo.{name}() RETURNS int AS BEGIN RETURN {expression}; END",false,0,1);
+        RoutineCatalog Readers(string name,string table)=>new("dbo",name,RoutineKind.TableFunction,null,[new(1,"@minimum",number,false)],
+            [new(0,"Id",number,false)],$"CREATE FUNCTION dbo.{name}(@minimum int) RETURNS @rows TABLE(Id int NOT NULL) AS BEGIN INSERT @rows SELECT Id FROM dbo.{table} WHERE Id>=@minimum; RETURN; END",false,0,1);
         var certificatePassword=Guid.NewGuid().ToString("N");
         await File.WriteAllBytesAsync(Path.Combine(directory,"gateway.pfx"),certificate.Export(X509ContentType.Pfx,certificatePassword));
         var tdsPin=Path.Combine(directory,"gateway.cer");
@@ -88,13 +101,20 @@ public sealed class GatewayHttpAuthorization{
                 new(generation,SecurityResourceKind.ScalarFunction,"dbo","DelegatedCount",delegatedCountId){DelegatedReadResources=[payrollId]},
                 new(generation,SecurityResourceKind.ScalarFunction,"dbo","ApprovedScore",scoreId),new(generation,SecurityResourceKind.ScalarFunction,"dbo","ScoreWrapper",wrapperId),
                 new(generation,SecurityResourceKind.ScalarFunction,"dbo","RestrictedScore",restrictedScoreId),
-                new(generation,SecurityResourceKind.Procedure,"dbo","ReadOrder",procedureId){DelegatedReadResources=[ordersId]}]
+                new(generation,SecurityResourceKind.Procedure,"dbo","ReadOrder",procedureId){DelegatedReadResources=[ordersId]},
+                new(generation,SecurityResourceKind.TableFunction,"dbo","ReadOrders",readOrdersId){DelegatedReadResources=[ordersId]},
+                new(generation,SecurityResourceKind.TableFunction,"dbo","ReadPayroll",readPayrollId){DelegatedReadResources=[payrollId]},
+                new(generation,SecurityResourceKind.TableFunction,"dbo","ReadOriginalLogin",originalLoginId)]
         };
-        var settings=new GatewayHttpAuthorizationConfiguration("m",instance,wal,[mapped]){ManagementEndpoint=new("127.0.0.1",0)};
+        var settings=new GatewayHttpAuthorizationConfiguration("m",instance,wal,[mapped]){
+            ManagementEndpoint=new("127.0.0.1",0),SqlLogins=[new("Website",reader),new("SalesAdmin",actor)]
+        };
         var revokedOperation=Guid.NewGuid();
         await RunAsync(settings,false,false);
         await RunAsync(settings with{ManagementInstanceId=Guid.NewGuid()},true,false);
         await RunAsync(settings with{GatewayWalId=Guid.NewGuid()},true,false);
+        await RunAsync(settings with{SqlLogins=[new("Website",reader),new("website",actor)]},true,false);
+        await RunAsync(settings with{SqlLogins=[new("Website",new(Guid.NewGuid(),reader.Value))]},true,false);
         await RunAsync(settings with{ManagementEndpoint=new("not-an-address",0)},true,false);
         var invalid=mapped with{SqlObjects=mapped.SqlObjects!.Select(item=>item.ResourceId==restrictedViewId?item with{DelegatedReadResources=[viewId]}:item).ToArray()};
         await RunAsync(settings with{Databases=[invalid]},true,false);
@@ -117,11 +137,13 @@ public sealed class GatewayHttpAuthorization{
                 var response=await scalar.Content.ReadAsStringAsync();Assert.True(scalar.IsSuccessStatusCode,response);
                 using var result=JsonDocument.Parse(response);Assert.Equal(7,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("Score").GetInt32());
             }
+            using(var sameDatabase=await SqlAsync("USE sales")){Assert.Equal(HttpStatusCode.OK,sameDatabase.StatusCode);}
             foreach(var query in new[]{"SELECT * FROM dbo.Payroll","SELECT * FROM dbo.Orders CROSS JOIN dbo.Payroll",
-                "SELECT * FROM dbo.PayrollView","SELECT dbo.RestrictedScore()","SELECT dbo.ScoreWrapper()",
+                "SELECT * FROM dbo.PayrollView","SELECT * FROM dbo.ReadPayroll(0)","SELECT dbo.RestrictedScore()","SELECT dbo.ScoreWrapper()",
                 "SELECT * FROM master.sys.databases","SELECT * FROM sales.sys.tables","SELECT dbo.UnregisteredFunction()",
-                "SELECT Id INTO dbo.Copy FROM dbo.Orders","INSERT INTO dbo.Orders VALUES (1)","USE sales"}){
-                using var deniedSql=await SqlAsync(query);Assert.Equal(HttpStatusCode.Forbidden,deniedSql.StatusCode);
+                "SELECT Id INTO dbo.Copy FROM dbo.Orders","INSERT INTO dbo.Orders VALUES (1)","USE master"}){
+                using var deniedSql=await SqlAsync(query);
+                Assert.True(deniedSql.StatusCode==HttpStatusCode.Forbidden,$"{query}: {deniedSql.StatusCode} {await deniedSql.Content.ReadAsStringAsync()}");
             }
             using(var batch=await SqlAsync("SELECT * FROM dbo.Orders; DELETE FROM dbo.Orders")){Assert.Equal(HttpStatusCode.BadRequest,batch.StatusCode);}
             using(var large=await SqlAsync("SELECT 1 --"+new string('x',2048))){
@@ -130,6 +152,12 @@ public sealed class GatewayHttpAuthorization{
             client.DefaultRequestHeaders.Authorization=new("Bearer",issuer.CreateToken(OidcDevelopmentIssuer.Audience,reader.Value,scope:"seamless.database"));
             using(var other=await SqlAsync(allowed)){Assert.Equal(HttpStatusCode.Forbidden,other.StatusCode);}
             using(var view=await SqlAsync("SELECT Id FROM dbo.PayrollView")){Assert.Equal(HttpStatusCode.OK,view.StatusCode);}
+            using(var function=await SqlAsync("SELECT COUNT(*) AS Total FROM dbo.ReadPayroll(0)")){
+                var response=await function.Content.ReadAsStringAsync();
+                Assert.True(function.IsSuccessStatusCode,response);
+                using var result=JsonDocument.Parse(response);
+                Assert.Equal(0,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("Total").GetInt32());
+            }
             using(var scalar=await SqlAsync("SELECT dbo.DelegatedCount(5) AS Total")){
                 var response=await scalar.Content.ReadAsStringAsync();Assert.True(scalar.IsSuccessStatusCode,response);
                 using var result=JsonDocument.Parse(response);Assert.Equal(5,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("Total").GetInt32());
@@ -260,8 +288,21 @@ public sealed class GatewayHttpAuthorization{
             Assert.Equal(3,await select.ExecuteScalarAsync());
             await using var caller=ConnectTds(record,Token(reader));
             await caller.OpenAsync();
+            await using var administrator=ConnectTds(record,Token(actor));
+            await administrator.OpenAsync();
+            const string originalLogin="SELECT LoginName FROM dbo.ReadOriginalLogin()";
+            using(var readerLogin=new SqlCommand(originalLogin,caller)){Assert.Equal("Website",await readerLogin.ExecuteScalarAsync());}
+            using(var adminLogin=new SqlCommand(originalLogin,administrator)){Assert.Equal("SalesAdmin",await adminLogin.ExecuteScalarAsync());}
+            using(var writerLogin=new SqlCommand(originalLogin,connection)){
+                Assert.Equal(40515,(await Assert.ThrowsAsync<SqlException>(()=>writerLogin.ExecuteScalarAsync())).Number);
+            }
             using var invoke=ReadOrder(caller);
             Assert.Equal(3,await invoke.ExecuteScalarAsync());
+            using var tableFunction=new SqlCommand("SELECT Id FROM dbo.ReadOrders(@minimum)",caller);
+            tableFunction.Parameters.AddWithValue("@minimum",3);
+            Assert.Equal(3,await tableFunction.ExecuteScalarAsync());
+            using var functionWithForbiddenArgument=new SqlCommand("SELECT Id FROM dbo.ReadOrders((SELECT MIN(Id) FROM dbo.Orders))",caller);
+            Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>functionWithForbiddenArgument.ExecuteScalarAsync())).Number);
             using var direct=new SqlCommand("SELECT Id FROM dbo.Orders",caller);
             Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>direct.ExecuteScalarAsync())).Number);
         },useTdsCertificate:true);
@@ -765,7 +806,7 @@ public sealed class GatewayHttpAuthorization{
                 Assert.Equal(42,await execute.ExecuteScalarAsync());
             }
             using(var dynamicSql=new SqlCommand("EXEC ('SELECT Id FROM dbo.ledger')",connection)){
-                Assert.Equal(40515,(await Assert.ThrowsAsync<SqlException>(()=>dynamicSql.ExecuteScalarAsync())).Number);
+                Assert.Equal(229,(await Assert.ThrowsAsync<SqlException>(()=>dynamicSql.ExecuteScalarAsync())).Number);
             }
             policy.PublishPolicy(new(2,resources,[new(role.Id,role.Name,[new(database,SecurityPermission.Discover)])],
                 [new(new(issuer.Id,"developers"),SecurityPrincipalKind.Group,role.Id)]));

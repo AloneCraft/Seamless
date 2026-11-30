@@ -44,13 +44,14 @@ public sealed class CSharpCodeCompletionTests{
     [Fact]
     public void CompletionListsDeclaredRecordPropertiesBeforeOtherMembers(){
         var (source,position)=Input("""
+            using Seamless.Linq;
             namespace D;
             public readonly record struct Row(int Zebra,int Id){
                 public int Alpha=>Id;
                 public int AMethod()=>0;
             }
             public static class Extensions{
-                extension(Row row){public int Anchor=>0;}
+                extension(Row row){public int LocalProperty=>0;}
             }
             class Test{int Read(Row row)=>row.$$;}
             """);
@@ -58,7 +59,9 @@ public sealed class CSharpCodeCompletionTests{
         Assert.Equal(new[]{"Zebra","Id","Alpha"},result.Items.Take(3).Select(item=>item.InsertText));
         Assert.All(result.Items.Take(3),item=>Assert.True(item.DeclaredProperty));
         Assert.All(result.Items.Skip(3),item=>Assert.False(item.DeclaredProperty));
-        Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="Anchor");
+        Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="LocalProperty");
+        Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="NoHoist");
+        Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="NoReuse");
         Assert.Contains(result.Items.Skip(3),item=>item.InsertText=="AMethod");
     }
 

@@ -17,43 +17,138 @@ public sealed partial class TdsSession{
                 .Where(database=>policy.CanDiscover(authorization,database.Name)).Select(database=>new object?[]{database.Name}));
         }
         if(name.Name.Equals("schemas",StringComparison.OrdinalIgnoreCase)){
-            return new(name,[new("name",MetadataName,false,name)],cancellation=>this.ReadProtectedSchemas(name.Database,authorization,cancellation));
+            return new(name,[new("name",MetadataName,false,name),new("schema_id",SqlType.Int,false,name,1)],
+                cancellation=>this.ReadProtectedSchemas(name.Database,authorization,cancellation));
         }
-        return null;
+        if(!name.Database.Equals(this.sessionContext.DatabaseName,StringComparison.OrdinalIgnoreCase)){return null;}
+        var catalog=name.Name.ToLowerInvariant();
+        IReadOnlyList<ColumnMetadata> metadata;
+        if(catalog=="tables"){metadata=SystemCatalogEmulator.TableCatalogColumns();}
+        else if(SystemCatalogEmulator.TryConstraintCatalog(catalog,null,[],SystemCatalogEmulator.CreateSchemaIds(),out var constraints)){metadata=constraints.Columns;}
+        else{return null;}
+        var columns=metadata.Select(column=>new SqlColumn(column.Name,
+            new(column.SqlTypeName,column.ClrType,column.MaximumLength,column.Precision,column.Scale,column.Collation),column.IsNullable,name,column.Ordinal)).ToArray();
+        return new(name,columns,cancellation=>this.ReadProtectedTableCatalog(name.Database,catalog,authorization,cancellation));
+    }
+
+    private IEnumerable<object?[]> ReadProtectedTableCatalog(string database,string catalog,AuthorizationLease authorization,CancellationToken cancellation){
+        using var memory=this.CreateMetadataBudget(cancellation).ReserveMemory(256);
+        var policy=this.Protection!.Policy;
+        var permissions=SecurityPermission.Discover;
+        if(catalog!="tables"){permissions|=SecurityPermission.ReadSource;}
+        var result=this.ReadMetadataDatabase(database,registration=>{
+            var ids=SystemCatalogEmulator.CreateSchemaIds();
+            var visible=new List<TableMetadata>();
+            var tables=registration.Adapter is InProcessDatabaseAdapter native?native.EnumerateTables():registration.Adapter.GetTables();
+            foreach(var table in tables){
+                Register(table.SchemaName);
+                if(policy.CanAccessTable(authorization,registration.Name,registration.Adapter,table,permissions)){
+                    Reserve(32);
+                    visible.Add(table);
+                }
+            }
+            if(catalog=="tables"){return SystemCatalogEmulator.TableCatalogRows(visible,ids,Reserve);}
+            SystemCatalogEmulator.TryConstraintCatalog(catalog,registration.Adapter,visible,ids,out var constraints,Reserve);
+            return constraints;
+            void Register(string schema){
+                cancellation.ThrowIfCancellationRequested();
+                if(!ids.ContainsKey(schema)){
+                    Reserve(64);
+                    SystemCatalogEmulator.AddSchemaId(ids,schema);
+                }
+            }
+        });
+        foreach(var row in result.Rows){
+            cancellation.ThrowIfCancellationRequested();
+            yield return row;
+        }
+        void Reserve(long bytes){
+            cancellation.ThrowIfCancellationRequested();
+            memory.Resize(checked(memory.Bytes+bytes));
+        }
     }
 
     private IEnumerable<object?[]> ReadProtectedSchemas(string database,AuthorizationLease authorization,CancellationToken cancellation){
         using var memory=this.CreateMetadataBudget(cancellation).ReserveMemory(128);
-        var names=this.ReadMetadataDatabase(database,registration=>{
+        var policy=this.Protection!.Policy;
+        var schemas=this.ReadMetadataDatabase(database,registration=>{
+            var ids=SystemCatalogEmulator.CreateSchemaIds();
             var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var ordered=new List<string>();
-            var candidates=this.VisibleTables(registration,authorization).Select(table=>table.SchemaName)
-                .Concat(this.VisibleViews(registration,authorization).Select(view=>view.Schema));
-            if(registration.Adapter is InProcessDatabaseAdapter{SourceCatalog:{} catalog}){
-                candidates=candidates.Concat(catalog.Schemas.Select(schema=>schema.Name)
-                    .Where(name=>this.Protection!.Policy.CanDiscoverSchema(authorization,database,registration.Adapter,name)));
+            var ordered=new List<(string Name,int Id)>();
+            var tables=registration.Adapter is InProcessDatabaseAdapter native?native.EnumerateTables():registration.Adapter.GetTables();
+            foreach(var table in tables){
+                var id=Register(table.SchemaName);
+                if(policy.CanAccessTable(authorization,registration.Name,registration.Adapter,table,SecurityPermission.Discover)){List(table.SchemaName,id);}
             }
-            foreach(var name in candidates){
-                cancellation.ThrowIfCancellationRequested();
-                if(name.Length==0||seen.Contains(name)){continue;}
-                // 重複除去と順序保持に使うバッファを、追加する前に計上する。
-                memory.Resize(checked(memory.Bytes+128));
-                seen.Add(name);
-                ordered.Add(name);
+            foreach(var view in registration.Views){
+                var id=Register(view.Schema);
+                if(policy.AccessSqlObject(authorization,registration.Adapter,new(registration.Name,view.Schema,view.Name),SecurityResourceKind.View,
+                    SecurityPermission.Discover) is not null){List(view.Schema,id);}
+            }
+            foreach(var routine in registration.Routines){Register(routine.Schema);}
+            if(registration.Adapter is InProcessDatabaseAdapter{SourceCatalog:{} catalog}){
+                foreach(var schema in catalog.Schemas){
+                    var id=Register(schema.Name);
+                    if(policy.CanDiscoverSchema(authorization,registration.Name,registration.Adapter,schema.Name)){List(schema.Name,id);}
+                }
             }
             return ordered;
+            int Register(string name){
+                cancellation.ThrowIfCancellationRequested();
+                if(ids.TryGetValue(name,out var id)){return id;}
+                // 権限で絞る前のカタログの順序と同じ番号を使う。
+                memory.Resize(checked(memory.Bytes+64));
+                return SystemCatalogEmulator.AddSchemaId(ids,name);
+            }
+            void List(string name,int id){
+                if(name.Length==0||seen.Contains(name)){return;}
+                memory.Resize(checked(memory.Bytes+64));
+                seen.Add(name);
+                ordered.Add((name,id));
+            }
         });
-        foreach(var name in names){
+        foreach(var (name,id) in schemas){
             cancellation.ThrowIfCancellationRequested();
-            yield return [name];
+            yield return [name,id];
         }
     }
 
+    private static bool IsSessionContextValue(string parameter,int index)=>parameter.Length==0?index==1:parameter.Equals("@value",StringComparison.OrdinalIgnoreCase);
+    private static object? SessionContextArgument(object? value,SqlType type){
+        if(value is not string text||type.Name is not("nvarchar" or "nchar" or "varchar" or "char")){return value;}
+        var length=TdsPacketWriter.VariantTextLength(text,type.Name,type.Collation);
+        return new SqlVariantText(text,type.Name,type.Collation,type.Length??Math.Max(1,length));
+    }
     private QueryResult? ExecuteProtectedMetadataProcedure(SqlObjectName name,IEnumerable<(string Name,object? Value,bool Output)> arguments,AuthorizationLease authorization){
         var procedure=name.Name.ToLowerInvariant();
         if(name.Schema.ToLowerInvariant() is not("" or "dbo" or "sys")){return null;}
-        if(procedure=="sp_helptext"){return this.ReadProtectedRoutineSource(name,arguments,authorization);}
+        if(procedure is "sp_helptext" or "sp_stored_procedures" or "sp_sproc_columns_100" or "sp_fkeys"
+            or "sp_statistics" or "sp_statistics_100" or "sp_tables" or "sp_pkeys"){
+            this.StartMetadataHistory(procedure,authorization);
+        }
+        if(procedure=="sp_seamless_script_schema"&&name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase)){
+            return this.ScriptProtectedSchema(name,arguments,authorization);
+        }
+        if(procedure=="sp_set_session_context"&&name.Schema.ToLowerInvariant() is "" or "sys"){
+            if(!name.Database.Equals(this.sessionContext.DatabaseName,StringComparison.OrdinalIgnoreCase)){
+                throw new SqlQueryException("Session context must be set on the current connection.",229);
+            }
+            authorization.ThrowIfCancellationRequested();
+            var contextArguments=BindNamedOrPositionalValues([
+                new("@key",SqlType.String),new("@value",new("sql_variant",typeof(object))){HasDefault=true},
+                new("@read_only",SqlType.Bit){HasDefault=true,DefaultValue=false}
+            ],arguments);
+            if(contextArguments["@key"] is null){throw new SqlQueryException("The session context key cannot be NULL.",225);}
+            if(contextArguments["@key"] is not string key){throw new SqlQueryException("A session context key must be a string.",15666);}
+            if(contextArguments["@read_only"] is null){throw new SqlQueryException("The read-only flag cannot be NULL.",15600);}
+            var readOnly=SqlScalarConversion.Assign(contextArguments["@read_only"],SqlType.Bit) is true;
+            this.sessionContext.SetSqlSessionValue(key,contextArguments["@value"],readOnly);
+            return QueryResult.Empty;
+        }
+        if(procedure=="sp_helptext"){return this.ReadProtectedObjectSource(name,arguments,authorization);}
         if(procedure is "sp_stored_procedures" or "sp_sproc_columns_100"){return this.ReadProtectedRoutines(name,arguments,authorization,procedure=="sp_sproc_columns_100");}
+        if(procedure=="sp_fkeys"){return this.ReadProtectedForeignKeys(name,arguments,authorization);}
+        if(procedure is "sp_statistics" or "sp_statistics_100"){return this.ReadProtectedIndexes(name,arguments,authorization,procedure=="sp_statistics_100");}
         if(procedure is not("sp_tables" or "sp_pkeys")){return null;}
         var isTables=procedure=="sp_tables";
         var values=BindNamedOrPositionalValues(isTables?TableArguments:KeyArguments,arguments);
@@ -91,12 +186,15 @@ public sealed partial class TdsSession{
                     }
                     return TableResult(rows);
                 }
-                foreach(var table in VisibleTables(registration,authorization)){
-                    if(!table.TableName.Equals(tableName,StringComparison.OrdinalIgnoreCase)
-                        ||schema is not null&&!table.SchemaName.Equals(schema,StringComparison.OrdinalIgnoreCase)||table.PrimaryKey is not{} key){continue;}
+                if(tableName is null){return KeyResult(rows);}
+                var tableWithKey=this.sqlEngine.Databases.SchemaResolution.Find(new(registration.Name,schema??"",tableName),
+                    schema is not null,candidate=>this.VisibleTables(registration,authorization).FirstOrDefault(table=>
+                        table.TableName.Equals(candidate.Name,StringComparison.OrdinalIgnoreCase)
+                        &&table.SchemaName.Equals(candidate.Schema,StringComparison.OrdinalIgnoreCase)),out _);
+                if(tableWithKey?.PrimaryKey is{} key){
                     for(var index=0;index<key.Columns.Count;index++){
                         ReserveRow(6);
-                        rows.Add([registration.Name,table.SchemaName,table.TableName,key.Columns[index].Name,checked((short)(index+1)),key.Name]);
+                        rows.Add([registration.Name,tableWithKey.SchemaName,tableWithKey.TableName,key.Columns[index].Name,checked((short)(index+1)),key.Name]);
                     }
                 }
                 return KeyResult(rows);
@@ -114,6 +212,120 @@ public sealed partial class TdsSession{
         string? Text(string key)=>values[key] switch{null=>null,string value when value.Length<=1024=>value,_=>throw ArgumentsDoNotMatch()};
     }
 
+    private static readonly SqlParameter[] IndexArguments=[..KeyArguments,new("@index_name",MetadataName),
+        new("@is_unique",MetadataName),new("@accuracy",MetadataName)];
+
+    private QueryResult ReadProtectedIndexes(SqlObjectName target,IEnumerable<(string Name,object? Value,bool Output)> arguments,
+        AuthorizationLease authorization,bool wideStatistics){
+        var values=BindNamedOrPositionalValues(IndexArguments,arguments,allowOmitted:true);
+        var tableName=Text("@table_name");var schema=Text("@table_owner");var database=Text("@table_qualifier");var indexName=Text("@index_name");
+        var unique=Text("@is_unique")?.ToUpperInvariant();var accuracy=Text("@accuracy")?.ToUpperInvariant();
+        if(unique is not(null or "Y" or "N")||accuracy is not(null or "Q" or "E")){throw ArgumentsDoNotMatch();}
+        if(!this.Protection!.Policy.CanDiscover(authorization,target.Database)){throw new SqlQueryException("The identity is not permitted to discover this database.",229);}
+        var statisticsType=wideStatistics?typeof(long):typeof(int);var statisticsSql=wideStatistics?"bigint":"int";
+        ColumnMetadata[] columns=[NameColumn("TABLE_QUALIFIER",0),NameColumn("TABLE_OWNER",1),NameColumn("TABLE_NAME",2),
+            new("NON_UNIQUE",typeof(short),"smallint",false,false,3),NameColumn("INDEX_QUALIFIER",4),NameColumn("INDEX_NAME",5),
+            new("TYPE",typeof(short),"smallint",false,false,6),new("SEQ_IN_INDEX",typeof(short),"smallint",false,false,7),NameColumn("COLUMN_NAME",8),
+            new("COLLATION",typeof(string),"varchar",false,false,9,1),new("CARDINALITY",statisticsType,statisticsSql,true,false,10),
+            new("PAGES",statisticsType,statisticsSql,true,false,11),new("FILTER_CONDITION",typeof(string),"varchar",true,false,12,128)];
+        if(tableName is not{} relation||database is not null&&!SameName(target.Database,database)){return new(columns,[],-1);}
+        var cancellation=this.sessionContext.CancellationToken;
+        var memory=this.CreateMetadataBudget(cancellation).ReserveMemory(64);
+        try{
+            var rows=this.ReadMetadataDatabase(target.Database,registration=>{
+                var result=new List<object?[]>();
+                if(registration.Adapter is not InProcessDatabaseAdapter{SourceCatalog:{} catalog}){return result;}
+                var table=this.sqlEngine.Databases.SchemaResolution.Find(new(registration.Name,schema??"",relation),schema is not null,
+                    candidate=>this.VisibleTables(registration,authorization).FirstOrDefault(item=>SameName(item.SchemaName,candidate.Schema)
+                        &&SameName(item.TableName,candidate.Name)),out _);
+                if(table is null){return result;}
+                var definition=catalog.Schemas.Single(item=>SameName(item.Name,table.SchemaName)).Tables.Single(item=>SameName(item.Name,table.TableName));
+                var indexes=definition.UniqueKeys.Select(key=>(key.Name,key.Columns,Type:(short)3,NonUnique:(short)0));
+                if(definition.PrimaryKey is{} primary){indexes=indexes.Append((primary.Name,primary.Columns,primary.IndexType==1?(short)1:(short)3,(short)0));}
+                if(unique!="Y"){
+                    indexes=indexes.Concat(definition.SecondaryIndexes.Select(index=>(index.Name,
+                        (IReadOnlyList<KeyColumnCatalog>)new KeyColumnCatalog[]{new(index.Column,false)},(short)3,(short)1)));
+                }
+                foreach(var index in indexes.OrderBy(item=>item.Type).ThenBy(item=>item.Name,StringComparer.OrdinalIgnoreCase)){
+                    if(!Matches(index.Name,indexName,registration)){continue;}
+                    for(var ordinal=0;ordinal<index.Columns.Count;ordinal++){
+                        cancellation.ThrowIfCancellationRequested();
+                        memory.Resize(checked(memory.Bytes+64L+columns.Length*(IntPtr.Size+32L)));
+                        var column=index.Columns[ordinal];
+                        result.Add([registration.Name,table.SchemaName,table.TableName,index.NonUnique,table.TableName,index.Name,index.Type,
+                            checked((short)(ordinal+1)),column.Name,column.IsDescending?"D":"A",null,null,null]);
+                    }
+                }
+                return result;
+            });
+            this.sessionContext.RetainResults(memory);
+            return new(columns,rows,-1){StatementKind=SqlCommandKind.Select};
+        }catch{memory.Dispose();throw;}
+        string? Text(string key)=>values[key] switch{null=>null,string value when value.Length<=128=>value,_=>throw ArgumentsDoNotMatch()};
+        static bool SameName(string left,string right)=>string.Equals(left,right,StringComparison.OrdinalIgnoreCase);
+    }
+
+    private QueryResult ReadProtectedForeignKeys(SqlObjectName target,IEnumerable<(string Name,object? Value,bool Output)> arguments,AuthorizationLease authorization,bool jdbc=false){
+        var filters=BindNamedOrPositionalValues(ForeignKeyArguments,arguments,allowOmitted:true);
+        var parentName=ReadName("@pktable_name");var parentSchema=ReadName("@pktable_owner");var parentDatabase=ReadName("@pktable_qualifier");
+        var childName=ReadName("@fktable_name");var childSchema=ReadName("@fktable_owner");var childDatabase=ReadName("@fktable_qualifier");
+        if(!this.Protection!.Policy.CanDiscover(authorization,target.Database)){throw new SqlQueryException("The identity is not permitted to discover this database.",229);}
+        if(!MatchesName(target.Database,parentDatabase)||!MatchesName(target.Database,childDatabase)){return ForeignKeyResult([],jdbc);}
+        var cancellation=this.sessionContext.CancellationToken;
+        var memory=this.CreateMetadataBudget(cancellation).ReserveMemory(64);
+        try{
+            var rows=this.ReadMetadataDatabase(target.Database,registration=>{
+                var result=new List<object?[]>();
+                if(registration.Adapter is not InProcessDatabaseAdapter{SourceCatalog:{} catalog} adapter){return result;}
+                bool Visible(string schema,string name)=>adapter.FindTable(Quote(schema)+"."+Quote(name)) is{} table
+                    &&this.Protection!.Policy.CanAccessTable(authorization,registration.Name,adapter,table,SecurityPermission.Discover);
+                foreach(var owner in catalog.Schemas.Where(owner=>MatchesName(owner.Name,childSchema))){
+                    foreach(var child in owner.Tables.Where(child=>MatchesName(child.Name,childName)&&child.ForeignKeys.Count>0)){
+                        cancellation.ThrowIfCancellationRequested();
+                        if(!Visible(owner.Name,child.Name)){continue;}
+                        foreach(var key in child.ForeignKeys){
+                            if(!MatchesName(key.ReferencedSchema,parentSchema)||!MatchesName(key.ReferencedTable,parentName)||!Visible(key.ReferencedSchema,key.ReferencedTable)){continue;}
+                            var parent=catalog.Schemas.Single(schema=>MatchesName(schema.Name,key.ReferencedSchema)).Tables.Single(table=>MatchesName(table.Name,key.ReferencedTable));
+                            var primary=parent.PrimaryKey;
+                            var referencedName=primary is not null&&References(primary.Columns)?primary.Name:parent.UniqueKeys.First(candidate=>References(candidate.Columns)).Name;
+                            for(var index=0;index<key.Columns.Count;index++){
+                                cancellation.ThrowIfCancellationRequested();
+                                var pair=key.Columns[index];
+                                memory.Resize(checked(memory.Bytes+64L+14*(IntPtr.Size+32L)));
+                                result.Add([registration.Name,key.ReferencedSchema,parent.Name,pair.ReferencedColumn,registration.Name,owner.Name,child.Name,pair.Column,
+                                    checked((short)(index+1)),ActionCode(key.UpdateAction),ActionCode(key.DeleteAction),key.Name,referencedName,(short)7]);
+                            }
+                            bool References(IReadOnlyList<KeyColumnCatalog> columns)=>columns.Select(static column=>column.Name)
+                                .SequenceEqual(key.Columns.Select(static pair=>pair.ReferencedColumn),StringComparer.OrdinalIgnoreCase);
+                        }
+                    }
+                }
+                return result;
+            });
+            this.sessionContext.RetainResults(memory);
+            return ForeignKeyResult(jdbc?rows.OrderBy(static row=>(string)row[1]!,StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static row=>(string)row[2]!,StringComparer.OrdinalIgnoreCase).ThenBy(static row=>(short)row[8]!):rows,jdbc);
+        }catch{
+            memory.Dispose();
+            throw;
+        }
+        string? ReadName(string key)=>filters[key] switch{null=>null,string value when value.Length<=128=>value,_=>throw ArgumentsDoNotMatch()};
+        static bool MatchesName(string value,string? filter)=>filter is null||value.Equals(filter,StringComparison.OrdinalIgnoreCase);
+        static string Quote(string name)=>"["+name.Replace("]","]]",StringComparison.Ordinal)+"]";
+        object ActionCode(string action)=>jdbc
+            ? (object)(action switch{"CASCADE"=>0,"NO_ACTION"=>3,"SET_NULL"=>2,"SET_DEFAULT"=>4,_=>throw new InvalidDataException("Unknown referential action.")})
+            : (short)(action switch{"CASCADE"=>0,"NO_ACTION"=>1,"SET_NULL"=>2,"SET_DEFAULT"=>3,_=>throw new InvalidDataException("Unknown referential action.")});
+    }
+
+    private static QueryResult ForeignKeyResult(IEnumerable<object?[]> rows,bool jdbc){
+        var columns=ForeignKeyShape.Select((column,index)=>{
+            var name=jdbc?index switch{0=>"PKTABLE_CAT",1=>"PKTABLE_SCHEM",4=>"FKTABLE_CAT",5=>"FKTABLE_SCHEM",_=>column.Name}:column.Name;
+            var type=jdbc&&index is 9 or 10?SqlType.Int:column.Type;
+            return new ColumnMetadata(name,type.ClrType,type.Name,false,false,index,type.Length);
+        }).ToArray();
+        return new(columns,rows,-1){StatementKind=SqlCommandKind.Select};
+    }
+
     private QueryResult? TryReadRoutineSourceBatch(string sql,AuthorizationLease authorization){
         if(sql.Length>4096||!sql.AsSpan().TrimStart().StartsWith("USE",StringComparison.OrdinalIgnoreCase)
             ||!sql.Contains("sp_helptext",StringComparison.OrdinalIgnoreCase)){return null;}
@@ -126,7 +338,7 @@ public sealed partial class TdsSession{
             (argument.Variable?.Name??"",ReadProcedureArgument(argument.ParameterValue,null,null),argument.IsOutput)),authorization);
     }
 
-    private QueryResult ReadProtectedRoutineSource(SqlObjectName target,IEnumerable<(string Name,object? Value,bool Output)> arguments,AuthorizationLease authorization){
+    private QueryResult ReadProtectedObjectSource(SqlObjectName target,IEnumerable<(string Name,object? Value,bool Output)> arguments,AuthorizationLease authorization){
         var filters=BindNamedOrPositionalValues([new("@objname",MetadataName),new("@columnname",MetadataName)],arguments,allowOmitted:true);
         if(filters["@columnname"] is not null||filters["@objname"] is not string{Length:>0 and <=776} objectName){throw ArgumentsDoNotMatch();}
         var name=new TSql170Parser(true).ParseSchemaObjectName(new StringReader(objectName),out var errors);
@@ -137,6 +349,14 @@ public sealed partial class TdsSession{
         var policy=this.Protection!.Policy;
         var text=this.ReadMetadataDatabase(target.Database,registration=>{
             var written=new SqlObjectName(registration.Name,name.SchemaIdentifier?.Value??"",name.BaseIdentifier.Value);
+            var view=this.sqlEngine.Databases.SchemaResolution.Find(written,name.SchemaIdentifier is not null,
+                candidate=>registration.Views.FirstOrDefault(item=>item.Schema.Equals(candidate.Schema,StringComparison.OrdinalIgnoreCase)
+                    &&item.Name.Equals(candidate.Name,StringComparison.OrdinalIgnoreCase)),out var viewName);
+            if(view is not null){
+                if(policy.AccessSqlObject(authorization,registration.Adapter,viewName,SecurityResourceKind.View,
+                    SecurityPermission.Discover|SecurityPermission.ReadSource) is null){throw new SqlQueryException("The view source is unavailable.",15197);}
+                return view.Definition??throw new SqlQueryException("The view source is unavailable.",15197);
+            }
             var resolved=this.sqlEngine.Databases.ResolveRegisteredRoutineName(written,name.SchemaIdentifier is not null);
             var routine=registration.Routines.FirstOrDefault(candidate=>candidate.Name.Equals(resolved.Name,StringComparison.OrdinalIgnoreCase)
                 &&candidate.Schema.Equals(resolved.Schema,StringComparison.OrdinalIgnoreCase));

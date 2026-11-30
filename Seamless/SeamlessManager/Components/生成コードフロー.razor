@@ -8,7 +8,7 @@
     <p class="小案内">@表示文言.取得("配置は基本ブロック番号順です。矢印は静的な制御フローです。")</p>
     @if(this.元演算ID is not null){
         <div aria-label="@表示文言.取得("対応する生成分岐")">
-            @foreach(var 分岐 in this.対応分岐){<button type="button" class="控えめボタン" @onclick="()=>this.対応分岐を選ぶ時(分岐)">Where · B@(分岐.Id)</button>}
+            @foreach(var 分岐 in this.対応分岐){<button type="button" class="控えめボタン" data-ui-sound="select" @onclick="()=>this.対応分岐を選ぶ時(分岐)">Where · B@(分岐.Id)</button>}
             @if(!this.対応分岐.Any()){<p role="status">@表示文言.取得("選択した演算に対応する生成分岐の記録がありません。")</p>}
         </div>
     }
@@ -20,8 +20,8 @@
     <div class="計画グラフ操作">
         <グラフ表示操作/>
         <label class="計画グラフ検索">@表示文言.取得("ブロックと操作を検索")<input aria-label="@表示文言.取得("ブロックと操作を検索")" @bind="this.検索" @bind:event="oninput" @onkeydown="this.検索キー時Async"/></label>
-        <button type="button" class="控えめボタン" @onclick="this.検索時Async">@表示文言.取得("次の一致")</button>
-        <div class="計画グラフ拡大"><button type="button" class="控えめボタン" aria-label="@表示文言.取得("縮小")" @onclick="()=>this.倍率変更時Async(0.8)">−</button><span>@this.倍率名</span><button type="button" class="控えめボタン" aria-label="@表示文言.取得("拡大")" @onclick="()=>this.倍率変更時Async(1.25)">＋</button><button type="button" class="控えめボタン" @onclick="this.標準倍率時">100%</button><button type="button" class="控えめボタン" @onclick="this.全体表示時">@表示文言.取得("全体表示")</button></div>
+        <button type="button" class="控えめボタン" data-ui-sound="pending" @onclick="this.検索時Async">@表示文言.取得("次の一致")</button>
+        <div class="計画グラフ拡大"><button type="button" class="控えめボタン" aria-label="@表示文言.取得("縮小")" data-ui-sound="change" @onclick="()=>this.倍率変更時Async(0.8)">−</button><span>@this.倍率名</span><button type="button" class="控えめボタン" aria-label="@表示文言.取得("拡大")" data-ui-sound="change" @onclick="()=>this.倍率変更時Async(1.25)">＋</button><button type="button" class="控えめボタン" data-ui-sound="change" @onclick="this.標準倍率時">100%</button><button type="button" class="控えめボタン" data-ui-sound="change" @onclick="this.全体表示時">@表示文言.取得("全体表示")</button></div>
     </div>
     <p class="小案内">@表示文言.取得("全{0}ブロック・{1}制御接続。詳細{2}件を表示しています。",this.配置.ブロック.Length,this.配置.接続.Length,this.詳細.Length)</p>
     <p class="小案内">@表示文言.取得("矢印は静的な制御フローです。戻り辺は破線、太さは固定です。実行アニメーションはありません。")</p>
@@ -34,7 +34,7 @@
                 }
                 @foreach(var ブロック in this.簡略){<rect @key="ブロック.元.Id" class="計画簡略ノード" x="@生成配置ブロック.X" y="@ブロック.Y" width="@生成配置ブロック.幅" height="@生成配置ブロック.高さ" role="button" tabindex="-1" data-ノード-id="@("b"+ブロック.元.Id)" data-選択中="@((this.選択ID==ブロック.元.Id).ToString().ToLowerInvariant())" aria-label="@($"B{ブロック.元.Id} {ブロック.元.Kind}")" @onclick="()=>this.ブロック選択時(ブロック.元.Id)"><title>@this.説明一覧[ブロック.元.Id]</title></rect>}
                 @foreach(var ブロック in this.詳細){
-                    <foreignObject @key="ブロック.元.Id" x="@生成配置ブロック.X" y="@ブロック.Y" width="@生成配置ブロック.幅" height="@生成配置ブロック.高さ"><button type="button" xmlns="http://www.w3.org/1999/xhtml" class="計画グラフノード" data-ノード-id="@("b"+ブロック.元.Id)" data-選択中="@((this.選択ID==ブロック.元.Id).ToString().ToLowerInvariant())" aria-label="@($"B{ブロック.元.Id} {ブロック.元.Kind}")" title="@this.説明一覧[ブロック.元.Id]" @onclick="()=>this.ブロック選択時(ブロック.元.Id)"><small>B@(ブロック.元.Id) · @ブロック.元.Kind</small><strong>@ブロック.元.ConditionKind</strong><span>@表示文言.取得("操作{0}件",ブロック.元.Operations.Length) · @表示文言.取得(到達性名(ブロック.元.IsReachable))</span></button></foreignObject>
+                    <foreignObject @key="ブロック.元.Id" x="@生成配置ブロック.X" y="@ブロック.Y" width="@生成配置ブロック.幅" height="@生成配置ブロック.高さ"><button type="button" xmlns="http://www.w3.org/1999/xhtml" class="計画グラフノード" data-ノード-id="@("b"+ブロック.元.Id)" data-選択中="@((this.選択ID==ブロック.元.Id).ToString().ToLowerInvariant())" aria-label="@($"B{ブロック.元.Id} {ブロック.元.Kind}")" title="@this.説明一覧[ブロック.元.Id]" data-ui-sound="select" @onclick="()=>this.ブロック選択時(ブロック.元.Id)"><small>B@(ブロック.元.Id) · @ブロック.元.Kind</small><strong>@ブロック.元.ConditionKind</strong><span>@表示文言.取得("操作{0}件",ブロック.元.Operations.Length) · @表示文言.取得(到達性名(ブロック.元.IsReachable))</span></button></foreignObject>
                 }
             </svg>
         </div>
@@ -42,9 +42,9 @@
             @if(this.選択 is{} 選択){
                 <h4>B@(選択.元.Id) · @選択.元.Kind</h4><p>@選択.元.ConditionKind</p>
                 <h5>@表示文言.取得("ブロック内の操作")</h5>
-                @foreach(var 項目 in 選択.元.Operations.Skip(this.操作頁*128).Take(128)){<button type="button" class="生成操作" aria-pressed="@(ReferenceEquals(this.選択操作,項目).ToString().ToLowerInvariant())" @onclick="()=>this.選択操作=項目">@項目.Id · @項目.Kind <small>@項目.OutputType</small></button>}
-                @if(選択.元.Operations.Length>128){<div class="設定操作"><button type="button" class="控えめボタン" disabled="@(this.操作頁==0)" @onclick="()=>this.操作頁--">@表示文言.取得("前のページ")</button><button type="button" class="控えめボタン" disabled="@((this.操作頁+1)*128>=選択.元.Operations.Length)" @onclick="()=>this.操作頁++">@表示文言.取得("次のページ")</button></div>}
-                @if(選択.元.BranchValue is{} 分岐){<h5>@表示文言.取得("分岐の値")</h5><button type="button" class="生成操作" @onclick="()=>this.選択操作=分岐">@分岐.Id · @分岐.Kind · @分岐.OutputType</button>}
+                @foreach(var 項目 in 選択.元.Operations.Skip(this.操作頁*128).Take(128)){<button type="button" class="生成操作" aria-pressed="@(ReferenceEquals(this.選択操作,項目).ToString().ToLowerInvariant())" data-ui-sound="select" @onclick="()=>this.選択操作=項目">@項目.Id · @項目.Kind <small>@項目.OutputType</small></button>}
+                @if(選択.元.Operations.Length>128){<div class="設定操作"><button type="button" class="控えめボタン" disabled="@(this.操作頁==0)" data-ui-sound="change" @onclick="()=>this.操作頁--">@表示文言.取得("前のページ")</button><button type="button" class="控えめボタン" disabled="@((this.操作頁+1)*128>=選択.元.Operations.Length)" data-ui-sound="change" @onclick="()=>this.操作頁++">@表示文言.取得("次のページ")</button></div>}
+                @if(選択.元.BranchValue is{} 分岐){<h5>@表示文言.取得("分岐の値")</h5><button type="button" class="生成操作" data-ui-sound="select" @onclick="()=>this.選択操作=分岐">@分岐.Id · @分岐.Kind · @分岐.OutputType</button>}
                 <h5>@表示文言.取得("制御接続")</h5>
                 @foreach(var 接続 in this.コード.Edges.Where(項目=>項目.From==選択.元.Id).Take(128)){<p>B@(接続.From) → @接続.To · @接続.Kind · @接続.Semantics</p>}
                 @foreach(var 領域 in this.コード.Regions.Where(項目=>項目.FirstBlock<=選択.元.Id&&項目.LastBlock>=選択.元.Id).Take(64)){<details><summary>@領域.Kind · #@領域.Id</summary>@foreach(var 変数 in 領域.Locals.Take(128)){<p>@変数</p>}</details>}
@@ -54,9 +54,9 @@
     @if(this.選択操作 is{} 操作){
         <section aria-label="@表示文言.取得("生成操作に対応するコード")"><h4>@操作.Kind · @操作.Id</h4>
             @if(this.ハッシュ適合か&&操作.Symbol is{} 記号){<p><code>@記号</code></p>}
-            @if(this.範囲本文(操作) is{} 断片){<p>@表示文言.取得("本文UTF16範囲 {0}・長さ {1}",操作.Start,操作.Length)</p><コードエディター 値="@断片" 読み取り専用か="true" ラベル="生成操作の対応コード"/><button type="button" class="控えめボタン" @onclick="this.本文へ移動時">@表示文言.取得("生成本文へ移動")</button>}
+            @if(this.範囲本文(操作) is{} 断片){<p>@表示文言.取得("本文UTF16範囲 {0}・長さ {1}",操作.Start,操作.Length)</p><コードエディター 値="@断片" 読み取り専用か="true" ラベル="生成操作の対応コード"/><button type="button" class="控えめボタン" data-ui-sound="open" @onclick="this.本文へ移動時">@表示文言.取得("生成本文へ移動")</button>}
             else{<p role="status">@表示文言.取得("この操作の本文範囲は記録されていません。")</p>}
         </section>
     }
-    @if(this.ハッシュ適合か){<button type="button" class="控えめボタン" @onclick="()=>this.全文表示か=!this.全文表示か">@表示文言.取得("最終生成本文の表示を切り替え")</button>@if(this.全文表示か){<p class="小案内">SHA-256 · @this.コード.BodyHash</p><コードエディター @ref="this.全文" 値="@this.コード.BodyText" 読み取り専用か="true" ラベル="最終生成C#本文" 行数="24"/>}}
+    @if(this.ハッシュ適合か){<button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.全文表示か=!this.全文表示か">@表示文言.取得("最終生成本文の表示を切り替え")</button>@if(this.全文表示か){<p class="小案内">SHA-256 · @this.コード.BodyHash</p><コードエディター @ref="this.全文" 値="@this.コード.BodyText" 読み取り専用か="true" ラベル="最終生成C#本文" 行数="24"/>}}
 </section>

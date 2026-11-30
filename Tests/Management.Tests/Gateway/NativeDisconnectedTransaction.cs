@@ -42,7 +42,7 @@ public sealed class NativeDisconnectedTransaction{
         public IEnumerable<byte[]> Execute(string queryId,ReadOnlyMemory<byte> arguments,INativeQueryContext context){
             var database=(RuntimeSqlGeneratedRoot)context.Database;var id=MemoryPackSerializer.Deserialize<int>(arguments.Span);
             if(queryId=="insert"){
-                if(!database.dbo.TypedOrders.Add(new(id,"created",1))){throw new InvalidOperationException("The disconnected transaction did not release its key.");}
+                database.dbo.TypedOrders.Insert(new(id,"created",1));
                 yield return MemoryPackSerializer.Serialize(1);yield break;
             }
             if(queryId!="exists"){throw new InvalidOperationException("Unknown test query.");}

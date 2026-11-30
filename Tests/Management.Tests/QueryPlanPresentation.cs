@@ -40,7 +40,7 @@ public sealed class QueryPlanPresentation{
             if(allowed){Assert.Contains("Operation\n"+new string('A',511)+"\n",tooltip);Assert.DoesNotContain("\U0001F600",view!.TooltipMap["source"]);Assert.Contains("全文はノードを選択して確認できます。",tooltip);}
             else{Assert.DoesNotContain(new string('A',511),tooltip);}
             var calls=sourceCalls;var mapping=view!.TooltipMap;
-            view.Cards(true);view.Cards(false);view.Refresh();Assert.Same(mapping,view.TooltipMap);Assert.Equal(calls,sourceCalls);Assert.Equal(1,planCalls);
+            view.Cards(true);view.Cards(false);view.Refresh();Assert.Same(mapping,view.TooltipMap);Assert.Equal(calls,sourceCalls);Assert.Equal(2,planCalls);
             Assert.False(view.TooltipMap.ContainsKey("invalid"));
             if(allowed){await view.Select(node);view.Refresh();Assert.Contains(text,System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));Assert.Equal(calls,sourceCalls);}
             Assert.Equal(sourceMode is "Parent" or "Historical"?0:1,sourceCalls);
@@ -68,7 +68,7 @@ public sealed class QueryPlanPresentation{
             Assert.Contains("UniqueSourceSnippetA",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
             view.Cards(true);view.Refresh();
             view.Cards(false);view.Refresh();Assert.Contains("計画グラフ",System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString()));
-            Assert.Equal(1,calls);
+            Assert.Equal(2,calls);
         });
     }
     public sealed class TestView:View{

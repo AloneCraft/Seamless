@@ -7,7 +7,48 @@ internal sealed class 文書状態{
         this.DB=情報;
     }
     public Definition 定義{get;set;}
+    private readonly List<下書き履歴> 取り消し履歴=[];
+    private readonly List<下書き履歴> やり直し履歴=[];
+    private sealed record 下書き履歴(Definition 定義,QueryDraftRename[] 問い合わせ改名);
+    public bool 取り消し可能か=>this.取り消し履歴.Count>0;
+    public bool やり直し可能か=>this.やり直し履歴.Count>0;
+    public void 下書き定義を変更(Definition 更新){
+        if(ReferenceEquals(this.定義,更新)){return;}
+        this.取り消し履歴.Add(new(this.定義,this.問い合わせ改名));
+        if(this.取り消し履歴.Count>32){this.取り消し履歴.RemoveAt(0);}
+        this.やり直し履歴.Clear();
+        this.下書き履歴を反映(new(更新,this.問い合わせ改名));
+    }
+    public bool 下書き履歴を移動(bool 取り消すか){
+        var 元=取り消すか?this.取り消し履歴:this.やり直し履歴;
+        var 先=取り消すか?this.やり直し履歴:this.取り消し履歴;
+        if(元.Count==0){return false;}
+        var 変更=元[^1];
+        元.RemoveAt(元.Count-1);
+        先.Add(new(this.定義,this.問い合わせ改名));
+        this.下書き履歴を反映(変更);
+        return true;
+    }
+    private void 下書き履歴を反映(下書き履歴 変更){
+        this.定義=変更.定義;
+        this.問い合わせ改名=変更.問い合わせ改名;
+        if(!this.定義.Source.Files.Any(ファイル=>ファイル.Path==this.選択ファイル)){this.選択ファイル=this.定義.Source.Files[0].Path;}
+        this.プレビュー=null;
+    }
     public Definition? 公開定義{get;private set;}
+    private Definition? 比較元の定義;
+    private SourceSnapshot? 比較元のソース;
+    internal SourceSnapshot? 比較元ソース(){
+        var 元=this.競合した下書き?.Definition??this.公開定義;
+        if(元 is null||this.定義.Source.Files.Length!=1&&this.DB変更 is not{Delete:true}){
+            return 元?.Source;
+        }
+        if(!ReferenceEquals(this.比較元の定義,元)){
+            this.比較元のソース=Server.ExternalTransferService.PrepareImportedDefinition(元).Source;
+            this.比較元の定義=元;
+        }
+        return this.比較元のソース;
+    }
     private CatalogObject[]? 公開オブジェクト;
     private string[]? 公開スキーマ;
     private QueryDraftRename[] 問い合わせ改名=[];
@@ -152,6 +193,9 @@ internal sealed class 文書状態{
         this.競合した下書き=null;
     }
     internal void 管理ソースの下書きを反映(Draft 下書き){
+        if(this.定義.Hash()!=下書き.Definition.Hash()||!(下書き.QueryRenames??[]).SequenceEqual(this.問い合わせ改名)){
+            this.取り消し履歴.Clear();this.やり直し履歴.Clear();
+        }
         this.保管完了(this.定義,下書き);
         this.基準版=下書き.BaseVersion;
         this.DB変更=下書き.DatabaseChange;
@@ -164,6 +208,7 @@ internal sealed class 文書状態{
         return true;
     }
     public void 公開完了(long 版,long? 適用下書き版=null){
+        this.取り消し履歴.Clear();this.やり直し履歴.Clear();
         this.下書き版=適用下書き版??this.下書き版;
         this.未確定操作=null;
         this.基準版=版;this.公開版=版;

@@ -7,12 +7,26 @@ namespace Management.Tests;
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class DatabasePlacementRecovery{
     [Fact]
-    public async Task LegacyPlacementSurvivesProcessStopAndManualRenameAcrossDrives(){
+    public void GuidNamedLegacyDatabaseIsNeitherListedNorOpened(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"legacy-db-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        var definition=NativeWorkflow.Database();
+        var path=Path.Combine("generations",Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root,path));
+        var old=new DefinitionVersion(definition,1,"admin",DateTimeOffset.UtcNow,"",path);
+        store.Write(()=>store.Put("active",definition.Id,old));
+        using var service=new Seamless.Management.Server.ManagementService(store);
+        var admin=Admin(service);
+        Assert.DoesNotContain(service.Databases(admin).Items,item=>!item.IsSystem);
+        Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>service.GetDefinition(admin,definition.Id)).Code);
+    }
+
+    [Fact]
+    public async Task CurrentPlacementSurvivesProcessStopAndManualRenameAcrossDrives(){
         var suffix="database-placement-"+Guid.NewGuid().ToString("N");
         var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,suffix);
         var external=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TABLE_STORAGE_TEST_ROOT")??work,suffix);
         var root=Path.Combine(work,"management");
-        var backup=Path.Combine(external,"before-migration");
         var original=NativeWorkflow.Database();
         DefinitionVersion initial;
         Draft saved;
@@ -35,11 +49,11 @@ public sealed class DatabasePlacementRecovery{
             saved=service.SaveDraft(editor,new(Changed("// editor"),0,1));
             _=service.SaveDraft(admin,new(Changed("// publication"),1,1));
         }
-        Assert.Equal(1,DatabasePlacementMigration.Run(root,backup,CancellationToken.None));
         var entry=Path.Combine(root,"generations","Native");
         var v1=Path.Combine(entry,"v000001");
         Assert.True(File.Exists(Path.Combine(v1,"module.dll")));
-        Assert.True(File.Exists(Path.Combine(backup,initial.StoragePath,"module.dll")));
+        Assert.Equal(initial.ArtifactHash,CurrentImageHash("Native"));
+        Assert.Equal(Path.Combine("generations","Native","v000001"),initial.StoragePath);
         var externalDatabase=Path.Combine(external,"data");
         NativeRuntime.CopyGenerationDirectory(v1,Path.Combine(externalDatabase,"v000001"),CancellationToken.None);
         Directory.Move(entry,Path.Combine(work,"before-link"));
@@ -56,10 +70,13 @@ public sealed class DatabasePlacementRecovery{
 
         var afterCommit=await StopPublication("PromotionPending",root,work);
         Assert.False(Directory.Exists(Path.Combine(externalDatabase,"v000002")));
+        Assert.Equal(initial.ArtifactHash,CurrentImageHash("Native"));
         using(var store=new ManagementStore(root))
         using(var service=new Seamless.Management.Server.ManagementService(store)){
             var admin=Admin(service);
-            Assert.Equal(2,service.GetDefinition(admin,"db").Version);
+            var recovered=service.GetDefinition(admin,"db");
+            Assert.Equal(2,recovered.Version);
+            Assert.Equal(recovered.ArtifactHash,CurrentImageHash("Native"));
             Assert.Equal(OperationState.Succeeded,service.GetOperation(admin,afterCommit).State);
             Assert.True(Directory.Exists(Path.Combine(externalDatabase,"v000002")));
             await CheckRow(service,admin,"Native");
@@ -71,6 +88,8 @@ public sealed class DatabasePlacementRecovery{
         using(var service=new Seamless.Management.Server.ManagementService(store)){
             var editor=Login(service,"editor","EditorPassword-123");
             Assert.Equal(2,store.FindDatabase("Orders")?.Version);
+            Assert.Equal(store.FindDatabase("Orders")?.ArtifactHash,CurrentImageHash("Orders"));
+            Assert.False(File.Exists(Path.Combine(root,"generate","Native","Database.dll")));
             Assert.Null(store.FindDatabase("Native"));
             Assert.Contains(service.Databases(editor).Items,item=>item.Name=="Orders"&&item.DefinitionId=="db"&&item.PlacementError is null);
             await CheckRow(service,editor,"Orders");
@@ -80,6 +99,9 @@ public sealed class DatabasePlacementRecovery{
             Assert.Equal(saved.BaseVersion,draft.BaseVersion);
             Assert.Empty(service.Databases(Login(service,"other","OtherPassword-123")).Items);
         }
+
+        string CurrentImageHash(string database)=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(root,"generate",database,"Database.dll"))));
 
         var duplicate=Path.Combine(root,"generations","OtherOrders");
         ManagementPlacement.CreateDirectoryLink(duplicate,externalDatabase);

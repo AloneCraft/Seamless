@@ -167,13 +167,13 @@ internal sealed partial class PipelineEnumerable {
     private static string StripThis(string text) => ThisMemberAccess.Replace(text,string.Empty);
 
     // Range(昇順・降順)の先頭の Where が値か添字の偶奇だけを見るとき、述語を評価せずに2刻みで回し、続く Select/Where(添字なし)はその場に展開する。
-    // FLinq の契約(.Anchor の無い述語は純粋)で、述語の評価を省いてよい。
+    // FLinq の契約(.NoHoist の無い述語は純粋)で、述語の評価を省いてよい。
     private string? RenderRangeParityConsume(string consumerName) {
         if(source is not (RangeRoot or DescendingRangeRoot)
-            ||source.TreeContainsAnchor()
+            ||source.TreeContainsNoHoist()
             ||stages.Count<1
             ||stages[0] is not { Kind: PipelineStageKind.Where,Func: { } predicate } first
-            ||predicate.ContainsAnchor
+            ||predicate.ContainsNoHoist
             ||!RangePredicateOptimizer.TryExtractParity(predicate,first.UsesIndex,out var wantEven)
             ||stages.Skip(1).Any(static stage => stage.Kind is not (PipelineStageKind.Select or PipelineStageKind.Where)
                 ||stage.UsesIndex
@@ -238,18 +238,18 @@ internal sealed partial class PipelineEnumerable {
     // 先頭が Concat で、後ろに添字の無い Where/Select だけが並ぶとき、段は要素ごとなので「第1ソースに段を適用して流し、
     // 続けて第2ソースに段を適用して流す」と同じ。それぞれの根(Range・span を出せる根・IEnumerable、第2ソースは Where を
     // 剥がした根)を差し替えメソッドの中で直接回して段をその場に展開する。Range の部分で段が偶奇の Where 1つなら2刻み。
-    // 評価の順は従来と同じ(第1ソース・第2ソースの式、第1ソースの要素、第2ソースの要素)。偶奇の2刻みは述語を評価しないので .Anchor があれば使わない。
+    // 評価の順は従来と同じ(第1ソース・第2ソースの式、第1ソースの要素、第2ソースの要素)。偶奇の2刻みは述語を評価しないので .NoHoist があれば使わない。
     private string? RenderConcatThenStatelessConsume(string consumerName) {
         if(stages.Count<2
             ||stages[0] is not { Kind: PipelineStageKind.Concat,SecondSource: { } secondSource } concat
-            ||concat.ContainsAnchor
-            ||source.TreeContainsAnchor()
-            ||secondSource.TreeContainsAnchor()
+            ||concat.ContainsNoHoist
+            ||source.TreeContainsNoHoist()
+            ||secondSource.TreeContainsNoHoist()
             ||secondSource.ElementType!=source.ElementType
             ||stages.Skip(1).Any(static stage => stage.Kind is not (PipelineStageKind.Select or PipelineStageKind.Where)
                 ||stage.UsesIndex
                 ||stage.Func is not { } function
-                ||function.ContainsAnchor
+                ||function.ContainsNoHoist
                 ||function.RequiresStatementInlining
                 ||function.CanInvokeAsDelegate
                 ||!function.CanInlineAssign)) {
@@ -343,15 +343,15 @@ internal sealed partial class PipelineEnumerable {
 
     // span を出せる根の後に添字の無い Where/Select と Reverse が1つだけ並ぶとき、Reverse は要素ごとの段と入れ替えられる
     // (Where/Select は順を保つ)ので、span を末尾から回して段をその場に展開する(要素を溜めない)。
-    // 述語・選択子を評価する順が逆になるので、.Anchor があれば使わない。
+    // 述語・選択子を評価する順が逆になるので、.NoHoist があれば使わない。
     private string? RenderSpanReverseConsume(string consumerName) {
         if(stages.Count(static stage => stage.Kind==PipelineStageKind.Reverse)!=1
-            ||source.TreeContainsAnchor()
+            ||source.TreeContainsNoHoist()
             ||stages.Any(static stage => stage.Kind!=PipelineStageKind.Reverse
                 &&(stage.Kind is not (PipelineStageKind.Select or PipelineStageKind.Where)
                     ||stage.UsesIndex
                     ||stage.Func is not { } function
-                    ||function.ContainsAnchor
+                    ||function.ContainsNoHoist
                     ||function.RequiresStatementInlining
                     ||function.CanInvokeAsDelegate
                     ||!function.CanInlineAssign))) {
@@ -438,26 +438,26 @@ internal sealed partial class PipelineEnumerable {
     }
 
     // 昇順の Range の後に添字の無い Where だけが並び、最後が Union(既定の比較子)のとき、Range の部分の値は一意で、
-    // 第2ソースの値 v が Range の部分に出たかは「v が区間に入り、同じ述語をすべて通るか」で決まる(述語は .Anchor が無く純粋)。
+    // 第2ソースの値 v が Range の部分に出たかは「v が区間に入り、同じ述語をすべて通るか」で決まる(述語は .NoHoist が無く純粋)。
     // Range の部分は集合を使わずに流し(述語が1つで偶奇なら2刻み)、第2ソースの値だけを集合で重複除きする。
     // 第2ソースの式は従来どおり Range の引数の検査の後、Range を流す前に評価する。
     private string? RenderRangeUnionConsume(string consumerName) {
         if(source is not RangeRoot range
-            ||source.TreeContainsAnchor()
+            ||source.TreeContainsNoHoist()
             ||stages.Count<1
             ||stages[stages.Count-1] is not { Kind: PipelineStageKind.Union,SecondSource: { } secondSource } union
-            ||union.ContainsAnchor
+            ||union.ContainsNoHoist
             ||union.Value!="null"
             ||source.ElementType!="int"
             ||secondSource.ElementType!="int"
-            ||secondSource.TreeContainsAnchor()) {
+            ||secondSource.TreeContainsNoHoist()) {
             return null;
         }
         var wheres = stages.Take(stages.Count-1).ToArray();
         if(wheres.Any(static stage => stage.Kind!=PipelineStageKind.Where
             ||stage.UsesIndex
             ||stage.Func is not { } predicate
-            ||predicate.ContainsAnchor
+            ||predicate.ContainsNoHoist
             ||predicate.RequiresStatementInlining
             ||predicate.CanInvokeAsDelegate
             ||!predicate.CanInlineAssign)) {

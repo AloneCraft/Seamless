@@ -44,6 +44,17 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.Equal("BuildFailed",error.Code);
             Assert.Contains("seamless-intentional-build-failure",error.Message);
         }finally{await File.WriteAllTextAsync(document.ProjectPath,project.ToString());}
+        var selected=new DraftKey(definition.Id,draft.Revision){BundleHash=imported.Build.BundleHash};
+        preview=await operations.PreviewAsync(selected);
+        Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+        var applied=await operations.ApplyAsync(new(definition.Id,draft.Revision,preview.Token,Guid.NewGuid()){
+            BundleHash=imported.Build.BundleHash
+        });
+        Assert.Equal(OperationState.Succeeded,applied.State);
+        var current=await operations.GetDefinitionAsync(definition.Id);
+        Assert.Equal(imported.Build.BundleHash,current.ArtifactHash);
+        var active=Path.Combine(root,"store","generate","SdkBuilt","Database.dll");
+        Assert.Equal(result.AssemblySha256,Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(active))));
     }
 
     private static IEnumerable<string> ReferencePaths(){

@@ -4,7 +4,10 @@ using System.Text;
 namespace Seamless.Management;
 
 /// <summary>最終生成メソッド本文と、型解決済みの制御フロー。範囲は本文先頭からのUTF16位置。</summary>
-public sealed record GeneratedExecutionCode(string Status,string? MethodKey,string? BodyHash,string? BodyText,GeneratedBasicBlock[] Blocks,GeneratedControlEdge[] Edges,GeneratedControlRegion[] Regions,string[] Diagnostics,int OmittedBlockCount=0,int OmittedOperationCount=0);
+public sealed record GeneratedExecutionCode(string Status,string? MethodKey,string? BodyHash,string? BodyText,GeneratedBasicBlock[] Blocks,GeneratedControlEdge[] Edges,GeneratedControlRegion[] Regions,string[] Diagnostics,int OmittedBlockCount=0,int OmittedOperationCount=0){
+    public GeneratedPlanRange[] PlanRanges{get;init;}=[];
+}
+public sealed record GeneratedPlanRange(string NodeId,int Start,int Length);
 public sealed record GeneratedBasicBlock(int Id,string Kind,bool IsReachable,string ConditionKind,GeneratedOperation[] Operations,GeneratedOperation? BranchValue){
     public string[] SourceOperatorIds{get;init;}=[];
 }
@@ -27,6 +30,10 @@ internal static class GeneratedExecutionCodeValidator{
             var actualHash=Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(body)));
             if(!string.Equals(actualHash,code.BodyHash,StringComparison.OrdinalIgnoreCase)){throw new InvalidDataException("最終生成本文のハッシュが一致しません。");}
         }else if(code.BodyHash is not null){throw new InvalidDataException("最終生成本文のハッシュに対応する本文がありません。");}
+        if(code.PlanRanges is null||code.PlanRanges.Length>MaximumOperations||code.PlanRanges.Any(range=>range is null||
+            string.IsNullOrEmpty(range.NodeId)||range.NodeId.Length>128||range.Start<0||range.Length<=0||code.BodyText is null||range.Start>code.BodyText.Length-range.Length)){
+            throw new InvalidDataException("生成コードの計画対応範囲が不正です。");
+        }
         var blocks=new HashSet<int>();
         var operations=new HashSet<string>(StringComparer.Ordinal);
         foreach(var block in code.Blocks){

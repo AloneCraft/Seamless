@@ -153,12 +153,25 @@ public sealed partial class GatewayTransactionManager{
     }
     private GatewayNativeQueryVersion? ResolveNativeVersion(SessionContext session,string id){var transaction=session.SnapshotTransaction;if(transaction?.NativeChanges.GetValueOrDefault(id) is{} own){return own;}if(this.versioned is not null&&transaction?.Scope is{} scope){var reference=this.versioned.ReadNative(scope,id);if(reference is null){return null;}lock(this.gate){return this.versioned.NativeVersions.GetValueOrDefault(reference.Id)??throw new InvalidDataException("The visible native query generation is not retained.");}}lock(this.gate){return this.nativePublished.GetValueOrDefault(id)?.Version;}}
     internal T ExecuteNativeOperation<T>(SessionContext session,Func<T> action){if(this.versioned is not null&&session.SnapshotTransaction?.Scope is{} scope){return scope.ExecuteOwnedOperation(action);}return action();}
-    internal IDisposable AcquireNativeQueryReads(SessionContext session,string id,bool readOnly){
-        var dependencies=this.ResolveNativeVersion(session,id)?.Source.Dependencies.ToArray()??[];
+    internal IDisposable AcquireNativeQueryReads(SessionContext session,string id,bool readOnly)=>
+        this.AcquireNativeQueryDatabases(session,this.ResolveNativeVersion(session,id),readOnly,null);
+
+    internal IDisposable AcquireNativeQueryDatabases(SessionContext session,GatewayNativeQueryVersion? version,bool readOnly,DatabaseRegistration? entry){
+        var dependencies=version?.Source.Dependencies??[];
+        var registrations=dependencies.Select(name=>this.generationRegistry!.Resolve(name));
+        if(entry is not null){registrations=registrations.Prepend(entry);}
+        var ordered=registrations.Select(registration=>(Registration:registration,Adapter:(InProcessDatabaseAdapter)registration.Adapter))
+            .DistinctBy(item=>item.Adapter.Database.Options.GatewayProfile!.DatabaseId)
+            .OrderBy(item=>item.Adapter.Database.Options.GatewayProfile!.DatabaseId).ToArray();
         var leases=new List<IDisposable>();
-        try{foreach(var registration in dependencies.Select(name=>this.generationRegistry!.Resolve(name)).OrderBy(static registration=>((InProcessDatabaseAdapter)registration.Adapter).Database.Options.GatewayProfile!.DatabaseId)){
-            var adapter=(InProcessDatabaseAdapter)registration.Adapter;if(!readOnly&&!registration.IsReadOnly){adapter.PrepareGatewayWrite(session);}leases.Add(this.AcquireRead(session,adapter));if(readOnly||registration.IsReadOnly){leases.Add(adapter.Database.BeginGatewayReadOnlyExecution());}
-        }return new NativeReadLeases(leases);}catch{for(var index=leases.Count-1;index>=0;index--){leases[index].Dispose();}throw;}
+        try{
+            foreach(var (registration,adapter) in ordered){
+                if(!readOnly&&!registration.IsReadOnly){adapter.PrepareGatewayWrite(session);}
+                leases.Add(this.AcquireRead(session,adapter));
+                if(readOnly||registration.IsReadOnly){leases.Add(adapter.Database.BeginGatewayReadOnlyExecution());}
+            }
+            return new NativeReadLeases(leases);
+        }catch{for(var index=leases.Count-1;index>=0;index--){leases[index].Dispose();}throw;}
     }
     internal object NativeDatabase(SessionContext session,string moduleId,string name,bool readOnly){
         var version=this.ResolveNativeVersion(session,moduleId);if(version is null||!version.Source.Dependencies.Contains(name,StringComparer.OrdinalIgnoreCase)){throw new NativeQueryException("The native query has no declared access to database '"+name+"'.",true);}

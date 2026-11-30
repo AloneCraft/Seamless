@@ -9,8 +9,8 @@ namespace Test.SourceGenerator;
 
 /// <summary>
 /// GroupJoin の結果選択子が内側のグループを使わず、キー選択子が恒等で比較子も既定のときに、探索表を作らない形の意味を確かめる。
-/// FLinq の契約(.Anchor の無い式は副作用・例外なしとみなす)どおり、.Anchor の無い内側は列挙もしない。
-/// 内側のソース式に .Anchor を付けたときだけ、内側を1回列挙して副作用と例外を残す。内側のグループを使う形は従来どおり探索表を作る。
+/// FLinq の契約(.NoHoist の無い式は副作用・例外なしとみなす)どおり、.NoHoist の無い内側は列挙もしない。
+/// 内側のソース式に .NoHoist を付けたときだけ、内側を1回列挙して副作用と例外を残す。内側のグループを使う形は従来どおり探索表を作る。
 /// </summary>
 [LinqIntercept(false)]
 public sealed class GroupJoinLookupSkipTests {
@@ -50,8 +50,8 @@ public sealed class GroupJoinLookupSkipTests {
             public static void RunListInner(int[] outer,int[] inner,Consumer<int> consumer) => ListInner(outer,inner,consumer);
             public static void RunEnumerableInner(int[] outer,int[] inner,Consumer<int> consumer) => EnumerableInner(outer,inner,consumer);
             public static void RunThrowingInner(int[] outer,int[] inner,Consumer<int> consumer) => ThrowingInner(outer,consumer);
-            public static void RunEnumerableAnchored(int[] outer,int[] inner,Consumer<int> consumer) => EnumerableAnchored(outer,inner,consumer);
-            public static void RunThrowingAnchored(int[] outer,int[] inner,Consumer<int> consumer) => ThrowingAnchored(outer,consumer);
+            public static void RunEnumerableNoHoisted(int[] outer,int[] inner,Consumer<int> consumer) => EnumerableNoHoisted(outer,inner,consumer);
+            public static void RunThrowingNoHoisted(int[] outer,int[] inner,Consumer<int> consumer) => ThrowingNoHoisted(outer,consumer);
             public static void RunUsesGroup(int[] outer,int[] inner,Consumer<int> consumer) => UsesGroup(outer,inner,consumer);
             public static void RunToArray(int[] outer,int[] inner,Consumer<int> consumer) {
                 foreach(var value in ToArray(outer,inner)) {
@@ -71,11 +71,11 @@ public sealed class GroupJoinLookupSkipTests {
             private static void ThrowingInner(int[] outer,Consumer<int> consumer) =>
                 outer.GroupJoin(Throwing(),x => x,x => x,(o,g) => o).Consume(consumer);
             [LinqIntercept(true)]
-            private static void EnumerableAnchored(int[] outer,int[] inner,Consumer<int> consumer) =>
-                outer.GroupJoin(Counted(inner).Anchor,x => x,x => x,(o,g) => o).Consume(consumer);
+            private static void EnumerableNoHoisted(int[] outer,int[] inner,Consumer<int> consumer) =>
+                outer.GroupJoin(Counted(inner).NoHoist,x => x,x => x,(o,g) => o).Consume(consumer);
             [LinqIntercept(true)]
-            private static void ThrowingAnchored(int[] outer,Consumer<int> consumer) =>
-                outer.GroupJoin(Throwing().Anchor,x => x,x => x,(o,g) => o).Consume(consumer);
+            private static void ThrowingNoHoisted(int[] outer,Consumer<int> consumer) =>
+                outer.GroupJoin(Throwing().NoHoist,x => x,x => x,(o,g) => o).Consume(consumer);
             [LinqIntercept(true)]
             private static void UsesGroup(int[] outer,int[] inner,Consumer<int> consumer) =>
                 outer.GroupJoin(inner,x => x,x => x,(o,g) => o*100+g.Count()).Consume(consumer);
@@ -92,7 +92,7 @@ public sealed class GroupJoinLookupSkipTests {
     [InlineData("ArrayInner","3,1,2,3")]
     [InlineData("ListInner","3,1,2,3")]
     [InlineData("EnumerableInner","3,1,2,3")]
-    [InlineData("EnumerableAnchored","3,1,2,3")]
+    [InlineData("EnumerableNoHoisted","3,1,2,3")]
     [InlineData("ThrowingInner","3,1,2,3")]
     [InlineData("ToArray","3,1,2,3")]
     [InlineData("UsesGroup","302,100,201,302")]
@@ -102,7 +102,7 @@ public sealed class GroupJoinLookupSkipTests {
     }
 
     [Fact]
-    public void Anchorの無い内側は列挙しない() {
+    public void NoHoistの無い内側は列挙しない() {
         {
             //副作用は起きない(純粋とみなして列挙を省く)
             var (_,innerMoves,_) = Run("EnumerableInner");
@@ -116,13 +116,13 @@ public sealed class GroupJoinLookupSkipTests {
     }
 
     [Fact]
-    public void Anchorを付けた内側は1回だけ列挙し例外も残る() {
+    public void NoHoistを付けた内側は1回だけ列挙し例外も残る() {
         {
-            var (_,innerMoves,_) = Run("EnumerableAnchored");
+            var (_,innerMoves,_) = Run("EnumerableNoHoisted");
             Assert.Equal(Inner.Length,innerMoves);
         }
         {
-            var (_,_,exception) = Run("ThrowingAnchored");
+            var (_,_,exception) = Run("ThrowingNoHoisted");
             Assert.Equal("inner",Assert.IsType<InvalidOperationException>(exception).Message);
         }
     }
@@ -139,7 +139,7 @@ public sealed class GroupJoinLookupSkipTests {
             Assert.Equal(1,GeneratedSourceAssert.ExecutableText(generated).Split("=BuildLookup(this.").Length-1);
         }
         {
-            //内側を列挙するのは .Anchor を付けた2つだけ
+            //内側を列挙するのは .NoHoist を付けた2つだけ
             Assert.Equal(2,global::System.Text.RegularExpressions.Regex.Matches(GeneratedSourceAssert.ExecutableText(generated),@"while\(innerEnumerator\d*\.TryGetNext\(out _\)\)").Count);
         }
     }

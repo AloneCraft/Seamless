@@ -1,0 +1,418 @@
+@inject IManagementOperations 管理
+@implements IDisposable
+
+<section class="文書領域 物理構成" aria-label="物理構成">
+    <style>
+        .物理構成 table { border-collapse: collapse; margin-block: .75rem; }
+        .物理構成 th, .物理構成 td { padding: .45rem .75rem; text-align: start; border-bottom: 1px solid #81928b55; }
+        .物理構成 thead th { background-color: #81928b18; }
+        .物理構成 h3 { margin-block: 1.2rem .55rem; }
+        .物理構成 dd { overflow-wrap: anywhere; }
+        .物理配置操作 { display:flex; flex-wrap:wrap; gap:.7rem; align-items:center; margin-block:.7rem; }
+        .物理構成補足 { margin-block-start:1rem; }
+        .物理構成比較 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; background:#fff; }
+        .物理構成比較>section { min-width:0; border:1px solid #ccdacc; border-radius:10px; padding:.75rem; }
+        .物理構成比較 h3 { margin-block:0 .5rem; }
+        .物理構成比較[data-expanded] { position:fixed; inset:0; z-index:1000; padding:1rem; overflow:auto; align-content:start; }
+        .物理構成比較[data-expanded=left],.物理構成比較[data-expanded=right] { grid-template-columns:minmax(0,1fr); }
+        .物理構成比較[data-expanded=left]>section:nth-of-type(2),
+        .物理構成比較[data-expanded=right]>section:nth-of-type(1) { display:none; }
+        .物理構成比較[data-expanded] [data-cache-scroll] { height:72dvh; }
+        .物理構成比較>header { grid-column:1/-1; }
+        .物理構成比較 .物理経路指標 { display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:.6rem; }
+        .物理構成比較 [hidden] { display:none; }
+        @@media (max-width: 760px) {
+            .物理構成比較 { grid-template-columns:minmax(0,1fr); }
+        }
+    </style>
+    <h2>物理構成</h2>
+    <label>表示するトポロジー
+        <select @bind="this.トポロジー番号" @bind:after="トポロジー変更">
+            <option value="0">現在のマシン（OS 取得）</option>
+            @for(var index=0;index<PhysicalTopologyFixture.All.Length;index++){
+                <option value="@(index+1)">テスト · @PhysicalTopologyFixture.All[index].Name</option>
+            }
+        </select>
+    </label>
+    @if(this.トポロジー番号>0){
+        var fixture=PhysicalTopologyFixture.All[this.トポロジー番号-1];
+        <p role="status">テストデータ · @fixture.Name。右ペインの数値は固定の合成試料です。</p>
+        <div @key="fixture" class="物理構成比較" data-physical-comparison data-topology-fixture>
+            <header>
+                <button type="button" class="控えめボタン" data-physical-expand="both" aria-expanded="false">左右を最大化</button>
+                <button type="button" class="控えめボタン" data-physical-restore hidden>元に戻す</button>
+            </header>
+            <section aria-label="静的構成図">
+                <h3>OS 報告構成（テスト）</h3>
+                <キャッシュ構成図 コア="fixture.Cores" キャッシュ="fixture.Caches" 資源="fixture.Resources" NUMA数="fixture.NumaCount"
+                    起点="@this.起点" 終点="@this.終点" コア選択="this.コア選択"/>
+            </section>
+            <コア間経路図 コア="fixture.Cores" キャッシュ="fixture.Caches" 資源="fixture.Resources" NUMA数="fixture.NumaCount"
+                許可CPU="fixture.Processors" テスト構成="fixture" 外部選択="@this.コア選択ID" 選択変更="this.経路選択変更"/>
+        </div>
+    }else{
+    @if(観測中&&最新 is null){<span role="status">OS の構成を取得中</span>}
+    @if(エラー is not null){<p role="alert">@エラー</p>}
+    @if(最新 is {} 観測){
+        var 現在=this.実際の移動を表示(観測);
+        var cpuGroups=現在.Lanes.Where(lane=>lane.Kind=="CPU"&&lane.Topology?.ContainsKey("NUMA")==true).GroupBy(lane=>lane.Topology!["NUMA"]).ToArray();
+        var cores=現在.Lanes.Where(lane=>lane.Kind=="PhysicalCore").ToArray();
+        var cpuNuma=cpuGroups.SelectMany(group=>group.Select(lane=>(Cpu:lane.Topology?.GetValueOrDefault("ProcessorInstance")??lane.Topology?.GetValueOrDefault("LogicalProcessor"),Numa:group.Key)))
+            .ToLookup(item=>item.Cpu,item=>item.Numa,StringComparer.Ordinal);
+        var caches=現在.Lanes.Where(lane=>lane.Kind=="SharedCache").ToArray();
+        var interfaces=現在.Lanes.Where(lane=>lane.Kind=="NIC"&&lane.Topology?.ContainsKey("OsInterfaceId")==true)
+            .GroupBy(lane=>lane.Topology!["OsInterfaceId"]).ToArray();
+        var disks=現在.Lanes.Where(lane=>lane.Kind=="Storage")
+            .GroupBy(lane=>lane.Topology?.GetValueOrDefault("OsDiskCounterInstance")??lane.Topology?.GetValueOrDefault("OsBlockDevice"))
+            .Where(group=>group.Key is not null).ToArray();
+        var store=現在.Stores.ElementAtOrDefault(ストア番号);
+        var 現在ボリューム=store?.Volume;
+        var 候補=現在.Volumes.FirstOrDefault(volume=>store is not null&&this.候補にできるか(store,volume)&&volume.Root==候補ルート);
+        var memoryLanes=現在.Lanes.Where(lane=>lane.Kind=="NUMA").ToArray();
+        var 資源=資源を配置(現在,cores,memoryLanes,disks.Select(group=>group.First()).ToArray(),interfaces.Select(group=>group.First()).ToArray(),store,候補);
+        <div class="物理配置操作">
+            <label>対象ストア <select @bind="ストア番号" @bind:after="ストア変更">
+                <option value="-1">すべてのストア</option>
+                @for(var index=0;index<現在.Stores.Length;index++){
+                    <option value="@index">@現在.Stores[index].DatabaseName / @現在.Stores[index].Role</option>
+                }
+            </select></label>
+            @if(store is not null){
+                <label>配置候補 <select @bind="候補ルート" @bind:after="候補変更">
+                    <option value="">未選択</option>
+                    @foreach(var volume in 現在.Volumes.Where(volume=>this.候補にできるか(store,volume))){
+                        <option value="@volume.Root">@volume.Root</option>
+                    }
+                </select></label>
+                <button type="button" class="控えめボタン" aria-pressed="@(!予定表示?"true":"false")" @onclick="()=>予定表示=false">現在</button>
+                <button type="button" class="控えめボタン" aria-pressed="@(予定表示?"true":"false")" disabled="@(候補 is null)" @onclick="()=>予定表示=true">予定</button>
+                @if(現在.StoreMoveSupported&&store.Dedicated){
+                    <button type="button" class="控えめボタン" disabled="@(候補 is not{StoreMoveAllowed:true}||移動受付中か||このDBは移動中か(store.DatabaseId))"
+                            @onclick="()=>移動開始Async(store,候補)">移動を開始</button>
+                }
+            }
+        </div>
+        @if(移動一覧.Length>0){
+            <ul aria-label="ストア移動" aria-live="polite">
+                @foreach(var 移動 in 移動一覧){
+                    var 移動元=現在.Stores.FirstOrDefault(場所=>場所.DatabaseId==移動.DatabaseId&&場所.Role=="Table:"+移動.Table);
+                    <li @key="移動.Id">@(移動元?.DatabaseName??移動.DatabaseId) / @移動.Table → @移動.DestinationVolume · @移動状態(移動) @移動.Error</li>
+                }
+            </ul>
+        }
+        @if(store is not null){
+            <p data-physical-placement>CPU 未取得 · NUMA メモリ 使用量未取得 · ストレージ @(予定表示&&候補 is not null?候補.Root:現在ボリューム??"未取得")</p>
+        }
+        <NumaCountDecisionTable Decisions="現在.NumaCountDecisions"/>
+        <div class="物理構成比較" data-physical-comparison>
+            <header>
+                <button type="button" class="控えめボタン" data-physical-expand="both" aria-expanded="false">左右を最大化</button>
+                <button type="button" class="控えめボタン" data-physical-restore hidden>元に戻す</button>
+            </header>
+            <section aria-label="静的構成図">
+                <h3>静的構成（OS・メーカー資料）</h3>
+                <キャッシュ構成図 コア="cores" キャッシュ="caches" 資源="資源" NUMA数="cpuGroups.Length" 起点="@this.起点" 終点="@this.終点" コア選択="this.コア選択" 資源選択="this.資源選択"/>
+                <ストア配置図 観測="現在" 表選択="表選択"/>
+                @if(現在.Lanes.FirstOrDefault(lane=>lane.Id==this.選択経路) is {} 選択資源){
+                    <h4>@選択資源.Label</h4>
+                    <ul>
+                        @foreach(var lane in 現在.Lanes.Where(lane=>lane.Id==選択資源.Id||同じ資源(lane,選択資源))){
+                            <li>@lane.Metric @値(現在,lane)</li>
+                        }
+                    </ul>
+                }
+            </section>
+            <コア間経路図 コア="cores" 許可CPU="@(現在.ProbeProcessors??[])" キャッシュ="caches" 資源="資源" NUMA数="cpuGroups.Length"
+                外部選択="@this.コア選択ID" 選択変更="this.経路選択変更"/>
+
+        </div>
+        <details class="物理構成補足">
+        <summary>運用時の観測とストア配置</summary>
+        <h3>運用中の実測</h3>
+        <button type="button" class="控えめボタン" disabled="@観測中" @onclick="観測Async">比較用の観測を追加</button>
+        <label>比較する観測時間 <select @bind="比較番号">
+            <option value="-1">未選択</option>
+            @for(var index=0;index<履歴.Count;index++){
+                <option value="@(index.ToString())">@(時刻(履歴[index]))</option>
+            }
+        </select></label>
+        <p>OS のカウンターを差分で取得した観測窓です。ディスク転送量には同じ機器を使う処理が含まれます。</p>
+        <div style="overflow:auto">
+            <table>
+                <thead><tr><th>資源・指標</th><th>自動計測</th><th>最新 @時刻(現在)</th><th>比較 @(比較 is {} 過去?時刻(過去):"未選択")</th></tr></thead>
+                <tbody>
+                    @foreach(var lane in 現在.Lanes.Concat(比較?.Lanes??[]).Where(item=>item.Kind is "Storage" or "NUMA" or "Memory").DistinctBy(item=>item.Id)){
+                        <tr @key="lane.Id"><th scope="row">@lane.Label</th><td>未計測</td><td>@値(現在,lane)</td><td>@値(比較,lane)</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <h3>ストアの現在地と配置候補</h3>
+        @if(現在.Stores.Length==0){<p>公開済みストアの保存先が見つかりません。</p>}
+        else if(store is not null){
+            <p>現在地 <code>@store.Path</code></p>
+            <table>
+                <thead><tr><th>配置先</th><th>空き容量 / 総容量</th><th>判断根拠</th><th>予想所要時間・改善</th></tr></thead>
+                <tbody>
+                    @foreach(var volume in 現在.Volumes){
+                        var 現在地=volume.Root==store.Volume;
+                        var 配置候補=this.候補にできるか(store,volume);
+                        <tr>
+                            <th scope="row">
+                                @if(配置候補){
+                                    <button type="button" class="控えめボタン" aria-pressed="@(候補ルート==volume.Root?"true":"false")" @onclick="()=>候補ルート=volume.Root">@volume.Root （候補）</button>
+                                }else{
+                                    @volume.Root @(現在地?"（現在）":"（許可対象外）")
+                                }
+                            </th>
+                            <td>@容量(volume.AvailableBytes) / @容量(volume.TotalBytes)</td>
+                            <td>@(現在地?"公開ストアの実パス":配置候補?"ホスト共通の許可対象。空き容量を観測済み":"ホスト共通の許可対象外")</td>
+                            <td>@(現在地?"—":"未評価")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            @if(候補 is not null){
+                <h4>配置候補の比較</h4>
+                <dl>
+                    <dt>現在地</dt><dd>@store.Path</dd>
+                    <dt>候補地</dt><dd>@候補.Root</dd>
+                    <dt>観測した空き容量</dt><dd>@容量(候補.AvailableBytes)</dd>
+                    <dt>現在地のディスク運用実測</dt><dd>@ディスク観測(現在,store.Volume)</dd>
+                    <dt>候補地のディスク運用実測</dt><dd>@ディスク観測(現在,候補.Root)</dd>
+                    <dt>観測条件</dt><dd>@時刻(現在) · ディスク全体の読み書き</dd>
+                    <dt>予想所要時間・見込まれる改善</dt><dd>未評価。対象ストアの転送量と候補経路の性能が必要です。</dd>
+                </dl>
+            }
+            <p>NUMA 上の索引・常駐ログ、ワーカーの実配置、Tsavorite 設定の改善見込みは未評価です。</p>
+        }
+        </details>
+    }
+    }
+</section>
+
+@code {
+    [Parameter]public EventCallback<(string DB,string 表)> 表選択{get;set;}
+    private readonly CancellationTokenSource 終了=new();
+    private readonly List<PhysicalHostReading> 履歴=[];
+    private PhysicalHostReading? 最新;
+    private int 比較番号=-1;
+    private int ストア番号=-1;
+    private int トポロジー番号;
+    private void トポロジー変更(){
+        this.起点=this.終点=this.コア選択ID=this.選択経路=null;
+    }
+    private bool 予定表示;
+    private string? 起点,終点,コア選択ID;
+    private long 選択順;
+    private void コア選択(string id){this.コア選択ID=$"{++this.選択順}:{id}";}
+    private void 経路選択変更((string? 起点,string? 終点) 選択){(this.起点,this.終点)=選択;}
+    private string? 選択経路;
+    private void 資源選択(string id)=>this.選択経路=id;
+    private string? 候補ルート;
+    private string? エラー;
+    private bool 観測中;
+    private bool 移動受付中か;
+    private PhysicalStoreMoveStatus[] 移動一覧=[];
+    private PhysicalHostReading? 比較=>比較番号>=0&&比較番号<履歴.Count?履歴[比較番号]:null;
+
+    private void ストア変更(){
+        this.候補ルート=null;
+        this.予定表示=false;
+    }
+
+    private void 候補変更(){
+        if(string.IsNullOrEmpty(this.候補ルート)){this.予定表示=false;}
+    }
+
+    private static bool 同じ資源(ResourceLane a,ResourceLane b)=>
+        new[]{"OsInterfaceId","OsDiskCounterInstance","OsBlockDevice"}.Any(key=>
+            a.Topology?.GetValueOrDefault(key) is {} id&&id==b.Topology?.GetValueOrDefault(key));
+
+    public sealed record 資源ノード(string ID,string 名前,string 注記,string? 親=null,double? 容量=null,
+        bool 強調=false,bool 推定接続=false,string[]? 所属コア=null);
+
+    private 資源ノード[][] 資源を配置(PhysicalHostReading host,ResourceLane[] cores,ResourceLane[] memory,
+        ResourceLane[] disks,ResourceLane[] interfaces,PhysicalStoreLocation? store,PhysicalVolume? candidate){
+        var (domains,memoryController,mainMemory)=メモリ資源(host.Lanes,cores,memory);
+        var controllers=host.Lanes.Where(lane=>lane.Kind is "IoController" or "IOController" or "MemoryController" or "MemoryChannel")
+            .ToDictionary(lane=>lane.Id,StringComparer.Ordinal);
+        var controllerRows=controllers.Values.GroupBy(Depth).OrderBy(group=>group.Key).Select(group=>group
+            .Select(lane=>new 資源ノード(lane.Id,lane.Label,lane.Topology?.GetValueOrDefault("Source")??"OS 報告",lane.ParentId)).ToArray()).ToList();
+        var physical=host.Lanes.Where(lane=>lane.Kind=="StorageDevice").ToArray();
+        var devices=(physical.Length==0?disks:physical).Select(lane=>new 資源ノード(lane.Id,
+                lane.Topology?.GetValueOrDefault("OsDiskCounterInstance")??lane.Topology?.GetValueOrDefault("OsBlockDevice")??lane.Label,
+                lane.Topology?.GetValueOrDefault("Source")??"ディスク",lane.ParentId))
+            .Concat(interfaces.Select(lane=>new 資源ノード(lane.Id,lane.Label,"NIC",lane.ParentId))).ToArray();
+        var volumes=host.Volumes.Select(volume=>{
+            var verified=host.Lanes.FirstOrDefault(lane=>lane.Kind=="StorageVolume"&&lane.Id=="volume:"+volume.Root);
+            var active=volume.Root==(this.予定表示?candidate?.Root:store?.Volume);
+            return new 資源ノード("volume:"+volume.Root,ストア配置図.ドライブ表示名(volume.Root)+(active?(this.予定表示?" · 予定":" · 現在地"):""),
+                容量(volume.TotalBytes),verified?.ParentId,volume.TotalBytes,active);
+        }).ToArray();
+        if(devices.Length>0&&controllers.Values.All(lane=>lane.Kind is not ("IoController" or "IOController"))){
+            controllerRows.Add([new("io:unknown","I/O コントローラー","未取得")]);
+        }
+        return [domains,..controllerRows,memoryController,mainMemory,devices,volumes];
+
+        int Depth(ResourceLane lane){
+            var depth=0;
+            while(depth<32&&lane.ParentId is{} parent&&controllers.TryGetValue(parent,out var next)){
+                depth++;
+                lane=next;
+            }
+            return depth;
+        }
+    }
+
+    internal static (資源ノード[] NUMA,資源ノード[] 概略コントローラー,資源ノード[] 主メモリ) メモリ資源(
+        ResourceLane[] lanes,ResourceLane[] cores,ResourceLane[] memory){
+        var cpuDomains=lanes.Where(lane=>lane.Kind=="CPU"&&lane.Topology?.ContainsKey("NUMA")==true)
+            .ToLookup(lane=>lane.Topology!.GetValueOrDefault("ProcessorInstance")??lane.Topology!.GetValueOrDefault("LogicalProcessor"),
+                lane=>lane.Topology!["NUMA"],StringComparer.Ordinal);
+        var hostMemory=lanes.FirstOrDefault(lane=>lane.Id=="host:memory");
+        var domains=memory.Select(lane=>{
+            var id=lane.Topology?.GetValueOrDefault("OsMemoryDomain");
+            var number=id?.StartsWith("node",StringComparison.Ordinal)==true?id[4..]:id??"不明";
+            var capacity=lane.PercentBasis?.Capacity;
+            return new 資源ノード(lane.Id,"NUMA "+number,
+                capacity is{} bytes?"OS 所属 · "+容量((long)bytes):"OS の近接領域",
+                所属コア:cores.Where(core=>構成CPU(core).Any(cpu=>cpuDomains[cpu].Contains(id))).Select(core=>core.Id).ToArray());
+        }).ToArray();
+        if(hostMemory is null&&memory.Length==0){return(domains,[],[]);}
+
+        var knownControllers=lanes.Where(lane=>lane.Kind is "MemoryController" or "MemoryChannel").ToArray();
+        var parent=knownControllers.FirstOrDefault(lane=>lane.Id==hostMemory?.ParentId)?.Id;
+        資源ノード[] outline=[];
+        if(knownControllers.Length==0){
+            parent="memory:controller-overview";
+            outline=[new(parent,"メモリコントローラー","概略 · 内訳未取得")];
+        }
+        var total=hostMemory?.PercentBasis?.Capacity;
+        return(domains,outline,[new("memory:host","ホストメモリ",total is{} totalBytes?容量((long)totalBytes):"総容量未取得",
+            parent,total,推定接続:outline.Length>0)]);
+    }
+
+    private static bool 同じドライブ名(string counter,string root){
+        if(root.Length!=3||root[1]!=':'||root[2]!='\\'){return false;}
+        return counter.Split(' ',StringSplitOptions.RemoveEmptyEntries)
+            .Contains(root[..2],StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static string ディスク観測(PhysicalHostReading reading,string? root){
+        if(root is null){return "未計測";}
+        var lanes=reading.Lanes.Where(lane=>lane.Kind=="Storage"&&
+            lane.Topology?.GetValueOrDefault("OsDiskCounterInstance") is {} disk&&同じドライブ名(disk,root)).ToArray();
+        return lanes.Length==0?"未計測":string.Join(" · ",lanes.Select(lane=>$"{lane.Metric} {値(reading,lane)}"));
+    }
+
+    private static string[] 構成CPU(ResourceLane lane)=>
+        lane.Topology?.GetValueOrDefault("Processors")?.Split(';',StringSplitOptions.RemoveEmptyEntries)??[];
+
+    private async Task 観測Async(){
+        this.観測中=true;
+        this.エラー=null;
+        try{
+            var 新規=await this.管理.ReadPhysicalHostAsync(this.終了.Token);
+            if(this.最新 is {} 前回){
+                this.履歴.Add(前回);
+                if(this.履歴.Count>30){this.履歴.RemoveAt(0);}
+                this.比較番号=this.履歴.Count-1;
+            }
+            var 選択=this.最新?.Stores.ElementAtOrDefault(this.ストア番号);
+            this.最新=新規;
+            this.ストア番号=選択 is null?-1:Array.FindIndex(新規.Stores,場所=>場所.DatabaseId==選択.DatabaseId&&場所.Role==選択.Role);
+        }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
+        catch(OperationCanceledException) when(this.終了.IsCancellationRequested){}
+        finally{this.観測中=false;}
+    }
+
+    protected override async Task OnInitializedAsync(){
+        var キャンセル=this.終了.Token;
+        await this.観測Async();
+        if(!キャンセル.IsCancellationRequested){_=this.移動を監視Async(キャンセル);}
+    }
+
+    private bool 候補にできるか(PhysicalStoreLocation 場所,PhysicalVolume ボリューム)=>
+        ボリューム.Root!=場所.Volume&&(ボリューム.PlacementAllowed||場所.Dedicated&&ボリューム.StoreMoveAllowed);
+
+    private bool このDBは移動中か(string DB)=>this.移動一覧.Any(移動=>移動.DatabaseId==DB&&移動.State is not ("Succeeded" or "Failed"));
+
+    private async Task 移動開始Async(PhysicalStoreLocation 場所,PhysicalVolume? 宛先){
+        if(this.移動受付中か||このDBは移動中か(場所.DatabaseId)||宛先 is not{StoreMoveAllowed:true,PlacementIdentity:{} 識別}||
+            !場所.Dedicated||!場所.Role.StartsWith("Table:",StringComparison.Ordinal)){return;}
+        this.移動受付中か=true;
+        this.エラー=null;
+        try{
+            var 受付=await this.管理.StartStoreMoveAsync(new(Guid.NewGuid(),場所.DatabaseId,場所.Role[6..],場所.Path,宛先.Root,識別),this.終了.Token);
+            if(!this.移動一覧.Any(移動=>移動.Id==受付.Id)){
+                this.移動一覧=[..this.移動一覧.Where(移動=>移動.DatabaseId!=受付.DatabaseId||移動.Table!=受付.Table),受付];
+            }
+        }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
+        catch(OperationCanceledException) when(this.終了.IsCancellationRequested){}
+        finally{this.移動受付中か=false;}
+    }
+
+    private async Task 移動を監視Async(CancellationToken キャンセル){
+        using var 間隔=new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try{
+            do{
+                if(this.最新?.StoreMoveSupported!=true){continue;}
+                try{
+                    var 状態=await this.管理.ReadStoreMovesAsync(キャンセル);
+                    if(キャンセル.IsCancellationRequested){return;}
+                    if(!this.移動一覧.SequenceEqual(状態)){
+                        this.移動一覧=状態;
+                        if(this.最新 is{} 観測){
+                            this.最新=観測 with{Stores=観測.Stores.Select(場所=>移動後の配置(場所,状態)).ToArray()};
+                        }
+                        await this.InvokeAsync(this.StateHasChanged);
+                    }
+                }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
+                    if(キャンセル.IsCancellationRequested){return;}
+                    this.エラー=error.Message;
+                    this.移動一覧=[];
+                    await this.InvokeAsync(this.StateHasChanged);
+                }
+            }while(await 間隔.WaitForNextTickAsync(キャンセル));
+        }catch(OperationCanceledException) when(キャンセル.IsCancellationRequested){}
+    }
+
+    private PhysicalHostReading 実際の移動を表示(PhysicalHostReading 観測)=>観測 with{Stores=観測.Stores.Select(場所=>{
+        var 移動=this.移動一覧.FirstOrDefault(状態=>移動元か(場所,状態));
+        if(移動 is{DestinationPath:not null,State:"Allocated" or "Copying" or "CatchingUp" or "ReadyForCutover" or "WaitingForCutover"}){
+            return 場所 with{ActiveCopy=new(移動.DestinationVolume,移動.State is "Copying" or "CatchingUp")};
+        }
+        return 場所;
+    }).ToArray()};
+
+    internal static PhysicalStoreLocation 移動後の配置(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus[] 状態){
+        var 移動=状態.FirstOrDefault(移動=>同じ表か(場所,移動));
+        if(移動 is{State:"Succeeded",DestinationPath:{} 宛先}){
+            return 場所 with{Path=宛先,Volume=移動.DestinationVolume,ActiveCopy=null};
+        }
+        if(移動 is{State:not ("Failed" or "Succeeded"),SourceVolume:{} 移動元ボリューム}&&場所.Path!=移動.SourcePath&&場所.Path!=移動.DestinationPath){
+            return 場所 with{Path=移動.SourcePath,Volume=移動元ボリューム,ActiveCopy=null};
+        }
+        return 場所;
+    }
+
+    private static bool 移動元か(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus 移動)=>同じ表か(場所,移動)&&場所.Path==移動.SourcePath;
+
+    private static bool 同じ表か(PhysicalStoreLocation 場所,PhysicalStoreMoveStatus 移動)=>
+        場所.DatabaseId==移動.DatabaseId&&場所.Role=="Table:"+移動.Table&&場所.PublishedVersion==移動.PublishedVersion;
+
+    private static string 移動状態(PhysicalStoreMoveStatus 移動)=>移動.State switch{
+        "Pending"=>"受付済み","Waiting"=>"再開条件待ち","Allocated"=>"宛先を確保済み","Copying"=>"コピー中","CatchingUp"=>"更新を反映中",
+        "ReadyForCutover" or "WaitingForCutover"=>"切り替え待ち","Succeeded"=>"完了","Failed"=>"失敗",_=>移動.State
+    };
+
+    private static string 時刻(PhysicalHostReading reading)=>$"{reading.Started:yyyy-MM-dd HH:mm:ss.fff zzz} ～ {reading.Finished:HH:mm:ss.fff}";
+    private static string 容量(long bytes)=>$"{bytes/1073741824d:N2} GiB";
+    private static string 値(PhysicalHostReading? reading,ResourceLane lane){
+        var sample=reading?.Samples.FirstOrDefault(item=>item.LaneId==lane.Id&&item.State=="Available");
+        if(sample?.Value is not {} value){return "未計測";}
+        return lane.Unit=="Bytes"?容量((long)value):lane.Unit=="BytesPerSecond"?$"{value/1000000:N3} MB/s":$"{value:N2} {lane.Unit}";
+    }
+    public void Dispose(){this.終了.Cancel();this.終了.Dispose();}
+}

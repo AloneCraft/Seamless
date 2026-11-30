@@ -2,6 +2,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Query;
+using Seamless.Execution;
 
 namespace Seamless.Database.Gateway.Sql;
 
@@ -14,6 +15,60 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
     private readonly Dictionary<string,Variable> variables=new(StringComparer.OrdinalIgnoreCase);
     private readonly List<QueryResult> results=[];
     private Exception? caught;
+
+    internal static bool IsLocalTemporaryStatement(TSqlStatement statement)=>statement switch{
+        CreateTableStatement create=>IsTemporary(create.SchemaObjectName),
+        InsertStatement{InsertSpecification.Target:NamedTableReference target}=>IsTemporary(target.SchemaObject),
+        DropTableStatement drop=>drop.Objects.Any(IsTemporary),
+        _=>false
+    };
+
+    internal QueryResult ExecuteProtectedTemporaryStatement(TSqlStatement statement,ResourceBudget budget,Func<string,QueryResult> runSelect){
+        if(session.IsInTransaction){
+            throw new SqlQueryException("Changing a local temporary table within a transaction is not supported.",40515);
+        }
+        switch(statement){
+            case CreateTableStatement create:{
+                CheckName(create.SchemaObjectName);
+                GatewayDdlCompiler.Guard(create,"Definition","SchemaObjectName");
+                GatewayDdlCompiler.Guard(create.Definition,"ColumnDefinitions");
+                foreach(var column in create.Definition.ColumnDefinitions){
+                    GatewayDdlCompiler.Guard(column,"ColumnIdentifier","DataType","Constraints");
+                    if(column.Constraints.Any(static constraint=>constraint is not NullableConstraintDefinition)){
+                        throw new SqlQueryException("Only column nullability is supported in this temporary table definition.",40515);
+                    }
+                }
+                this.CreateTemporary(create,budget);
+                return QueryResult.Empty;
+            }
+            case InsertStatement{InsertSpecification.Target:NamedTableReference target} insert:{
+                CheckName(target.SchemaObject);
+                GatewayDdlCompiler.Guard(insert,"InsertSpecification");
+                GatewayDdlCompiler.Guard(insert.InsertSpecification,"Target","Columns","InsertSource","InsertOption");
+                GatewayDdlCompiler.Guard(target,"SchemaObject");
+                return QueryResult.NonQuery(this.InsertTemporary(insert.InsertSpecification,target.SchemaObject.BaseIdentifier.Value,runSelect),SqlCommandKind.Insert);
+            }
+            case DropTableStatement drop:{
+                GatewayDdlCompiler.Guard(drop,"Objects","IsIfExists");
+                foreach(var name in drop.Objects){
+                    CheckName(name);
+                    if(!drop.IsIfExists&&!session.TemporaryTables.ContainsKey(name.BaseIdentifier.Value)){
+                        throw new SqlQueryException("The temporary table '"+name.BaseIdentifier.Value+"' does not exist.",3701);
+                    }
+                }
+                foreach(var name in drop.Objects){
+                    if(session.TemporaryTables.Remove(name.BaseIdentifier.Value,out var table)){table.Dispose();}
+                }
+                return QueryResult.Empty;
+            }
+            default:throw new SqlQueryException("Unsupported local temporary table statement.",40515);
+        }
+        static void CheckName(SchemaObjectName name){
+            if(name.Identifiers.Count!=1||!IsTemporary(name)||name.BaseIdentifier.Value.StartsWith("##",StringComparison.Ordinal)){
+                throw new SqlQueryException("An unqualified local temporary table name is required.",40515);
+            }
+        }
+    }
 
     // このバッチをこの実行器で扱う必要があるか。無ければ従来の1文ずつの実行に任せる。
     internal static bool Needs(TSqlScript script){
@@ -104,10 +159,10 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
                     this.results.Add(this.Execute(statement));
                     return;
                 }
-                foreach(var name in drop.Objects){session.TemporaryTables.Remove(name.BaseIdentifier.Value);}
+                foreach(var name in drop.Objects){if(session.TemporaryTables.Remove(name.BaseIdentifier.Value,out var temporary)){temporary.Dispose();}}
                 return;
             case InsertStatement insert when insert.InsertSpecification.Target is NamedTableReference target&&IsTemporary(target.SchemaObject):
-                this.InsertTemporary(insert.InsertSpecification,target.SchemaObject.BaseIdentifier.Value);
+                this.results.Add(QueryResult.NonQuery(this.InsertTemporary(insert.InsertSpecification,target.SchemaObject.BaseIdentifier.Value)));
                 return;
             case ExecuteStatement execute when this.TryExecuteProcedure(execute):
                 return;
@@ -171,7 +226,7 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
         throw new SqlQueryException(message,number);
     }
 
-    private void CreateTemporary(CreateTableStatement create){
+    private void CreateTemporary(CreateTableStatement create,ResourceBudget? budget=null){
         var name=create.SchemaObjectName.BaseIdentifier.Value;
         if(session.TemporaryTables.ContainsKey(name)){throw new SqlQueryException($"There is already an object named '{name}' in the database.",2714);}
         if(create.Definition is null){throw new SqlQueryException("CREATE TABLE requires column definitions.",40515);}
@@ -185,10 +240,13 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
             }
             columns.Add(new SqlColumn(definition.ColumnIdentifier.Value,type,nullable,new SqlObjectName("tempdb","dbo",name),columns.Count));
         }
-        session.TemporaryTables.Add(name,new TemporaryTable(columns));
+        if(budget is not null&&columns.Select(static column=>column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=columns.Count){
+            throw new SqlQueryException("Column names in a temporary table must be unique.",2705);
+        }
+        session.TemporaryTables.Add(name,new TemporaryTable(columns,budget));
     }
 
-    private void InsertTemporary(InsertSpecification insert,string name){
+    private int InsertTemporary(InsertSpecification insert,string name,Func<string,QueryResult>? select=null){
         if(!session.TemporaryTables.TryGetValue(name,out var table)){throw new SqlQueryException($"Invalid object name '{name}'.",208);}
         var targets=new List<int>();
         if(insert.Columns.Count==0){targets.AddRange(Enumerable.Range(0,table.Columns.Count));}
@@ -200,29 +258,37 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
                 targets.Add(index);
             }
         }
-        var rows=new List<object?[]>();
-        switch(insert.InsertSource){
-            case SelectInsertSource source:
-                rows.AddRange(this.Run(this.Text(source.Select)).Rows);
-                break;
-            case ValuesInsertSource source:
-                foreach(var value in source.RowValues){rows.AddRange(this.Run("SELECT "+string.Join(",",value.ColumnValues.Select(this.Text))).Rows);}
-                break;
-            default:
-                throw new SqlQueryException("Unsupported INSERT source for a temporary table.",40515);
+        if(select is not null&&targets.Distinct().Count()!=targets.Count){
+            throw new SqlQueryException("A temporary table column cannot be assigned more than once.",264);
         }
-        var count=0;
-        foreach(var row in rows){
-            if(row.Length!=targets.Count){throw new SqlQueryException("Column name or number of supplied values does not match table definition.",213);}
-            var stored=new object?[table.Columns.Count];
-            for(var i=0;i<targets.Count;i++){
-                var column=table.Columns[targets[i]];var value=ConvertValue(row[i],column.Type.ClrType);
-                if(value is null&&!column.IsNullable){throw new SqlQueryException($"Cannot insert the value NULL into column '{column.Name}', table '{name}'; column does not allow nulls. INSERT fails.",515);}
-                stored[targets[i]]=value;
+        var run=select??this.Run;
+        var rows=insert.InsertSource switch{
+            SelectInsertSource source=>run(this.Text(source.Select)).Rows,
+            ValuesInsertSource source=>source.RowValues.SelectMany(value=>run("SELECT "+string.Join(",",value.ColumnValues.Select(this.Text))).Rows),
+            _=>throw new SqlQueryException("Unsupported INSERT source for a temporary table.",40515)
+        };
+        return table.Append(ConvertRows());
+
+        IEnumerable<object?[]> ConvertRows(){
+            foreach(var row in rows){
+                session.CancellationToken.ThrowIfCancellationRequested();
+                if(row.Length!=targets.Count){throw new SqlQueryException("Column name or number of supplied values does not match table definition.",213);}
+                var stored=new object?[table.Columns.Count];
+                for(var i=0;i<targets.Count;i++){
+                    var column=table.Columns[targets[i]];
+                    var value=select is null?ConvertValue(row[i],column.Type.ClrType):SqlScalarConversion.Assign(row[i],column.Type);
+                    if(select is null&&value is null&&!column.IsNullable){throw CannotInsertNull(column);}
+                    stored[targets[i]]=value;
+                }
+                if(select is not null){
+                    for(var i=0;i<stored.Length;i++){
+                        if(stored[i] is null&&!table.Columns[i].IsNullable){throw CannotInsertNull(table.Columns[i]);}
+                    }
+                }
+                yield return stored;
             }
-            table.Rows.Add(stored);count++;
         }
-        this.results.Add(QueryResult.NonQuery(count));
+        SqlQueryException CannotInsertNull(SqlColumn column)=>new($"Cannot insert the value NULL into column '{column.Name}', table '{name}'; column does not allow nulls. INSERT fails.",515);
     }
 
     // SELECT … INTO #表 FROM … は、INTO を外して実行し、結果の列で一時表を作る。
@@ -244,25 +310,13 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
     // レジストリを読む拡張ストアドは、本物で値が無いときと同じく OUTPUT の変数を NULL にする。
     // それ以外の手続きで OUTPUT を使うものはまだ扱えない。OUTPUT が無ければ共通エンジンへ任せる。
     private bool TryExecuteProcedure(ExecuteStatement execute){
-        if(execute.ExecuteSpecification.ExecutableEntity is ExecutableStringList strings){
-            if(execute.Options.Count!=0||execute.ExecuteSpecification is not {Variable:null,LinkedServer:null,ExecuteContext:null}||strings.Parameters.Count!=0){
-                throw new SqlQueryException("Unsupported dynamic EXEC options.",40515);
-            }
-            var parts=new List<string>();
-            foreach(var expression in strings.Strings){
-                object? part=expression switch{
-                    StringLiteral literal=>literal.Value,
-                    VariableReference variable=>this.Single("SELECT "+variable.Name),
-                    _=>throw new SqlQueryException("Dynamic EXEC requires a character string.",214),
-                };
-                if(part is null or DBNull){return true;}
-                if(part is not string text){throw new SqlQueryException("Dynamic EXEC requires a character string.",214);}
-                parts.Add(text);
-            }
+        if(execute.ExecuteSpecification.ExecutableEntity is ExecutableStringList){
+            var text=SqlExecutionEngine.ReadDynamicSql(execute,variable=>this.Single("SELECT "+variable.Name));
+            if(text is null){return true;}
             if(session.DynamicSqlDepth>=32){throw new SqlQueryException("Maximum SQL nesting level exceeded.",217);}
             session.DynamicSqlDepth++;
             try{
-                foreach(var result in engine.ExecuteModuleBatch(string.Concat(parts),session)){
+                foreach(var result in engine.ExecuteModuleBatch(text,session)){
                     this.results.Add(new QueryResult(result.Columns,result.Rows.ToList(),result.RowsAffected));
                 }
             }finally{session.DynamicSqlDepth--;}

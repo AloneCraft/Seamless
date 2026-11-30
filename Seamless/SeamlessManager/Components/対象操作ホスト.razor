@@ -1,18 +1,18 @@
 <div class="対象行" data-対象-id="@ID" data-選択中="@選択中か.ToString().ToLowerInvariant()" data-メニュー中="@メニュー表示中か.ToString().ToLowerInvariant()"
-     data-db-order-row="@DB表示順ID" data-db-order-enabled="@表示順ドラッグ可能か.ToString().ToLowerInvariant()" data-object-order-group="@オブジェクト表示順グループ" data-object-order-enabled="@オブジェクト表示順可能か.ToString().ToLowerInvariant()" tabindex="0" role="group" aria-label="@名前" aria-keyshortcuts="@(名前変更時.HasDelegate?"F2":null)" @onclick="行選択時Async" @onkeydown="キー押下時Async" @oncontextmenu="右クリック時Async" @oncontextmenu:preventDefault="true">
+     data-db-order-row="@DB表示順ID" data-db-order-enabled="@表示順ドラッグ可能か.ToString().ToLowerInvariant()" data-object-order-group="@オブジェクト表示順グループ" data-object-order-enabled="@オブジェクト表示順可能か.ToString().ToLowerInvariant()" tabindex="0" role="group" aria-label="@名前" aria-keyshortcuts="@(名前変更時.HasDelegate?"F2":null)" @onclick="行選択時Async" @ondblclick="ダブルクリック時Async" @onkeydown="キー押下時Async" @oncontextmenu="右クリック時Async" @oncontextmenu:preventDefault="true">
     <span class="操作帯">
         @if(追加ボタンを表示するか&&(追加時.HasDelegate||追加メニュー要求時.HasDelegate)){
-            <button type="button" @ref="追加ハンドル" class="操作ハンドル" title="@表示文言.取得(追加の説明)" aria-label="@表示文言.取得(追加の説明)" aria-haspopup="@追加メニュー種別" disabled="@(!追加可能か)" @onclick="追加押下時Async" @onclick:stopPropagation="true"><操作アイコン 種類="追加"/></button>
+            <button type="button" @ref="追加ハンドル" class="操作ハンドル" title="@表示文言.取得(追加の説明)" aria-label="@表示文言.取得(追加の説明)" aria-haspopup="@追加メニュー種別" disabled="@(!追加可能か)" data-ui-sound="open" @onclick="追加押下時Async" @onclick:stopPropagation="true"><操作アイコン 種類="追加"/></button>
         }else if(追加ボタンを表示するか){<span class="ハンドル余白"></span>}
         @if(メニューを表示するか){
         <button type="button" @ref="ハンドル" class="操作ハンドル" data-メニュー起点="@ID" data-ドラッグ-id="@ドラッグID" data-db-order-handle="@DB表示順ID" data-object-order-handle="@オブジェクト表示順ID" draggable="@オブジェクトドラッグ属性" title="@操作の説明"
                 aria-label="@表示文言.取得("{0}の操作",名前)" aria-haspopup="menu" aria-expanded="@メニュー表示中か.ToString().ToLowerInvariant()"
-                @onclick="ハンドル押下時Async" @onclick:stopPropagation="true"><操作アイコン 種類="@メニューアイコン"/></button>
+                data-ui-sound="open" @onclick="ハンドル押下時Async" @onclick:stopPropagation="true"><操作アイコン 種類="@メニューアイコン"/></button>
         }
     </span>
     <div class="対象内容">
         @if(展開中か is{} 展開){
-            <button type="button" class="枝の開閉" aria-label="@表示文言.取得("{0}の表示を切り替え",名前)" aria-expanded="@展開.ToString().ToLowerInvariant()" title="@表示文言.取得("展開・折り畳み · 左右矢印キー")" @onclick="()=>展開変更時.InvokeAsync(!展開)" @onclick:stopPropagation="true" @onkeydown="枝キー押下時Async" @onkeydown:stopPropagation="true">@開閉記号</button>
+            <button type="button" class="枝の開閉" aria-label="@表示文言.取得("{0}の表示を切り替え",名前)" aria-expanded="@展開.ToString().ToLowerInvariant()" title="@表示文言.取得("展開・折り畳み · 左右矢印キー")" data-ui-sound="@(展開?"close":"open")" @onclick="()=>展開変更時.InvokeAsync(!展開)" @onclick:stopPropagation="true" @onkeydown="枝キー押下時Async" @onkeydown:stopPropagation="true">@開閉記号</button>
         }
         @ChildContent
     </div>
@@ -40,6 +40,7 @@
     [Parameter]public RenderFragment? 行操作{get;set;}
     [Parameter]public EventCallback 選択時{get;set;}
     [Parameter]public EventCallback 名前変更時{get;set;}
+    [Parameter]public bool ダブルクリックで改名か{get;set;}
     [Parameter]public EventCallback 追加時{get;set;}
     [Parameter]public EventCallback<対象操作要求> 追加メニュー要求時{get;set;}
     [Parameter]public EventCallback<対象操作要求> メニュー要求時{get;set;}
@@ -49,6 +50,7 @@
         if(引数.Detail>1&&this.名前変更時.HasDelegate){return Task.CompletedTask;}
         return this.選択時.InvokeAsync();
     }
+    private Task ダブルクリック時Async(MouseEventArgs 引数)=>this.ダブルクリックで改名か&&this.名前変更時.HasDelegate&&!引数.CtrlKey?this.名前変更時.InvokeAsync():Task.CompletedTask;
     private string? 追加メニュー種別{get{if(this.追加メニュー要求時.HasDelegate){return "menu";}return null;}}
     private Task 追加押下時Async(){
         if(!this.追加可能か){return Task.CompletedTask;}

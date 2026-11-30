@@ -37,7 +37,9 @@ public sealed record QueryVisualizationData(QueryVisualizationIdentity Identity,
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NodeQuantities[]? NodeQuantities{get;init;}
     public const int MaximumNodes=2048,MaximumLinks=8192,MaximumPorts=16384,MaximumIntervals=1024,MaximumEvents=1024;
-    public static string PlanKey(ExecutionPlanDocument plan)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{plan.MethodKey,plan.SourceHash,plan.GeneratedBodyHash,plan.CallSite}))));
+    public static string PlanKey(ExecutionPlanDocument plan)=>PlanKey(plan.MethodKey,plan.SourceHash,plan.GeneratedBodyHash,plan.CallSite);
+    internal static string PlanKey(string methodKey,string sourceHash,string generatedBodyHash,ExecutionPlanCallSite? callSite)=>Convert.ToHexString(
+        SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{MethodKey=methodKey,SourceHash=sourceHash,GeneratedBodyHash=generatedBodyHash,CallSite=callSite}))));
     public static QueryVisualizationData FromPlan(QueryPlanResult target,ExecutionPlanDocument plan,Guid? executionId=null){
         ArgumentNullException.ThrowIfNull(target);ArgumentNullException.ThrowIfNull(plan);
         if(plan.Nodes is null||plan.Edges is null||plan.Nodes.Length>MaximumNodes||plan.Edges.Length>MaximumLinks||plan.Nodes.Any(node=>node is null)||plan.Edges.Any(edge=>edge is null)){throw new InvalidDataException("元の計画構造が不正です。");}
@@ -45,7 +47,7 @@ public sealed record QueryVisualizationData(QueryVisualizationIdentity Identity,
             throw new InvalidDataException("表示対象と計画が一致しません。");
         }
         var key=PlanKey(plan);
-        var nodes=plan.Nodes.Where(node=>node.Kind=="SourceOperator").ToDictionary(node=>node.Id,StringComparer.Ordinal);
+        var nodes=plan.Nodes.Where(node=>node.Kind is "SourceOperator" or "SourceInput").ToDictionary(node=>node.Id,StringComparer.Ordinal);
         var ports=nodes.Values.Select(node=>new DataFlowPort("out:"+node.Id,new(key,node.Id),"Output",null,0)).ToList();
         var links=new List<DataFlowLink>();var indexes=new Dictionary<string,int>(StringComparer.Ordinal);var diagnostics=new List<string>();
         foreach(var edge in plan.Edges.Where(edge=>edge.Kind=="OriginalDataFlow")){

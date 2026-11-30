@@ -131,17 +131,10 @@
             "group": "test"
         },
         {
-            "label": "build-management-server-debug",
-            "command": "${env:ProgramFiles}\\dotnet\\dotnet.exe",
+            "label": "deploy-management-server-debug",
+            "command": "powershell.exe",
             "type": "process",
-            "args": ["build", "${workspaceFolder}/Seamless/Database/Server/Server.csproj", "-m:1", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
-            "problemMatcher": "$msCompile"
-        },
-        {
-            "label": "build-seamless-standalone",
-            "command": "${env:ProgramFiles}\\dotnet\\dotnet.exe",
-            "type": "process",
-            "args": ["build", "${workspaceFolder}/Seamless/SeamlessManager/SeamlessManager.csproj", "-m:1", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
+            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/tools/management/Deploy-DevelopmentServer.ps1"],
             "problemMatcher": "$msCompile"
         },
         {
@@ -150,11 +143,6 @@
             "type": "process",
             "args": ["build", "${workspaceFolder}/Samples/Sample.Management.Client/Sample.Management.Client.csproj", "-m:1", "/property:GenerateFullPaths=true", "/consoleloggerparameters:NoSummary"],
             "problemMatcher": "$msCompile"
-        },
-        {
-            "label": "build-seamless-server-and-client",
-            "dependsOn": ["build-management-server-debug", "build-seamless-test-client"],
-            "dependsOrder": "sequence"
         },
         {
             "label": "build-benchmark-dynamic-ui-debug",

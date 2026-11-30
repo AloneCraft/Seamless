@@ -190,7 +190,7 @@ internal static class TranslationCompiler{
                 "datetime" or "datetime2" or "smalldatetime"=>Nullable("global::System.DateTime",column),
                 "datetimeoffset"=>Nullable("global::System.DateTimeOffset",column),
                 "time"=>Nullable("global::System.TimeOnly",column),
-                "binary" or "varbinary" or "image" or "timestamp" or "rowversion"=>"byte[]?",
+                "binary" or "varbinary" or "image" or "timestamp" or "rowversion" or "geography"=>Nullable("byte[]",column),
                 "char" or "varchar" or "text" or "nchar" or "nvarchar" or "ntext" or "xml"=>"string?",
                 _=>"object?"
             };

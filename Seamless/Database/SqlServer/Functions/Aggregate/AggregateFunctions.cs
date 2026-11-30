@@ -1,4 +1,5 @@
 using System.Text;
+using Seamless.Linq;
 namespace Seamless.Database.SqlServer.Functions;
 /// <summary>
 /// 集約の関数。NULL は数えない。値が1つも無ければ NULL(COUNT は 0)。
@@ -7,7 +8,7 @@ namespace Seamless.Database.SqlServer.Functions;
 public static class AggregateFunctions{
     /// <summary>SUM の int 版。int に収まらなければ 8115。</summary>
     [SqlFunction("SUM")]
-    public static int? Sum(IEnumerable<int?> values){
+    public static int? Sum([UnorderedEnumerable]IEnumerable<int?> values){
         long total=0;
         var any=false;
         foreach(var value in values){
@@ -26,7 +27,7 @@ public static class AggregateFunctions{
     }
     /// <summary>SUM の bigint 版。</summary>
     [SqlFunction("SUM")]
-    public static long? Sum(IEnumerable<long?> values){
+    public static long? Sum([UnorderedEnumerable]IEnumerable<long?> values){
         long total=0;
         var any=false;
         foreach(var value in values){
@@ -46,7 +47,7 @@ public static class AggregateFunctions{
     }
     /// <summary>SUM の decimal 版。精度の上限は翻訳器が型で確かめる。</summary>
     [SqlFunction("SUM")]
-    public static decimal? Sum(IEnumerable<decimal?> values){
+    public static decimal? Sum([UnorderedEnumerable]IEnumerable<decimal?> values){
         decimal total=0;
         var any=false;
         foreach(var value in values){
@@ -62,7 +63,7 @@ public static class AggregateFunctions{
     }
     /// <summary>SUM の float 版。</summary>
     [SqlFunction("SUM")]
-    public static double? Sum(IEnumerable<double?> values){
+    public static double? Sum([UnorderedEnumerable]IEnumerable<double?> values){
         double total=0;
         var any=false;
         foreach(var value in values){

@@ -48,11 +48,12 @@ public sealed class CodeCompletionPresentation{
             var result=(CodeCompletionResult)typeof(コードエディター).GetField("補完結果",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(editor)!;
             var index=Array.FindIndex(result.Items,item=>item.InsertText=="Substring");Assert.True(index>=0);
             var applied=await editor.補完適用Async(index,stale?input+" ":input);
-            if(stale){Assert.Null(applied);Assert.Null(changed);Assert.Contains("入力が変わった",WebUtility.HtmlDecode(root.ToHtmlString()));}
+            // 問い合わせに添えられた最新の本文は、補完が取り消されても親へ伝わる。
+            if(stale){Assert.Null(applied);Assert.Equal(input+" ",changed);Assert.Contains("入力が変わった",WebUtility.HtmlDecode(root.ToHtmlString()));}
             else{
                 Assert.NotNull(applied);Assert.Null(changed);
                 Assert.Equal(input.Replace(".Sub;",".Substring;",StringComparison.Ordinal),applied.Text);
-                await(Task)typeof(コードエディター).GetMethod("入力時Async",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(editor,[applied.Text])!;
+                await editor.入力を同期Async(applied.Text);
                 Assert.Equal(applied.Text,changed);
             }
             Assert.Equal(before+input+" int Other=42;}",source.Files[0].Text);

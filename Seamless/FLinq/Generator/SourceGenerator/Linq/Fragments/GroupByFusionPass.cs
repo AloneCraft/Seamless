@@ -33,7 +33,7 @@ internal static class GroupByFusionPass {
                     thirdFunc: stage.ThirdFunc,
                     innerElementType: stage.InnerElementType,
                     keyType: stage.KeyType,
-                    containsAnchor: stage.ContainsAnchor,
+                    containsNoHoist: stage.ContainsNoHoist,
                     aggregatePlan: resultSelectorPlan){HasParallelHint=stage.HasParallelHint});
                 continue;
             }
@@ -55,7 +55,7 @@ internal static class GroupByFusionPass {
                     thirdFunc: selectFunc,
                     innerElementType: stage.InnerElementType,
                     keyType: stage.KeyType,
-                    containsAnchor: stage.ContainsAnchor||selectFunc.ContainsAnchor,
+                    containsNoHoist: stage.ContainsNoHoist||selectFunc.ContainsNoHoist,
                     aggregatePlan: selectPlan){HasParallelHint=stage.HasParallelHint});
                 index++;
                 continue;

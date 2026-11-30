@@ -7,6 +7,35 @@ using Seamless.Execution;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class GatewayMigrationResources{
+    [Fact,Trait("Category","Integration")]
+    public async Task ConversionErrorKeepsTheReopenedGenerationAndAllowsRetry(){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"migration-conversion-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
+        var type=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var table=new TableCatalog("Rows",[new(0,"Id",type,false),new(1,"Value",type,false)],new("PK_Rows",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("a",[new SchemaCatalog("dbo",[table])],"Japanese_CI_AS");
+        const string alter="ALTER TABLE dbo.Rows ALTER COLUMN Value tinyint NOT NULL";
+        const string select="SELECT Value FROM dbo.Rows ORDER BY Id";
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[catalog])){
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(933,"a");
+            engine.Execute("INSERT dbo.Rows VALUES (1,12),(2,300)",session);
+            Assert.Equal(220,Assert.Throws<SqlQueryException>(()=>engine.Execute(alter,session)).Number);
+            Assert.Equal(new object?[]{12,300},engine.Execute(select,session).Rows.Select(row=>row[0]).ToArray());
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(934,"a");
+            Assert.Equal(new object?[]{12,300},engine.Execute(select,session).Rows.Select(row=>row[0]).ToArray());
+            engine.Execute("UPDATE dbo.Rows SET Value=30 WHERE Id=2",session);
+            engine.Execute(alter,session);
+            Assert.Equal(new object?[]{(byte)12,(byte)30},engine.Execute(select,session).Rows.Select(row=>row[0]).ToArray());
+        }
+    }
+
     [Theory,Trait("Category","Integration")]
     [InlineData("cancel")]
     [InlineData("memory")]
@@ -42,6 +71,11 @@ public sealed class GatewayMigrationResources{
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,budget:budget)){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(932,"a");
             Assert.Equal(12,Assert.Single(engine.Execute("SELECT Value FROM a.dbo.Rows",session).Rows)[0]);
+            Assert.Equal(20,Assert.Single(engine.Execute("SELECT Value FROM b.dbo.Rows",session).Rows)[0]);
+            foreach(var result in engine.ExecuteBatch("ALTER TABLE a.dbo.Rows ALTER COLUMN Value bigint NOT NULL",session)){
+                foreach(var row in result.Rows){}
+            }
+            Assert.Equal(12L,Assert.Single(engine.Execute("SELECT Value FROM a.dbo.Rows",session).Rows)[0]);
             Assert.Equal(20,Assert.Single(engine.Execute("SELECT Value FROM b.dbo.Rows",session).Rows)[0]);
         }
         Assert.Equal(0,budget.MemoryBytes);Assert.Equal(0,budget.TemporaryStorageBytes);

@@ -21,24 +21,25 @@ namespace Seamless.Linq;
 public partial class ScopedQuery<T>{
     public ScopedOrderedQuery<T,TKey> OrderBy<TKey>(Func<T,TKey> selector,IComparer<TKey>? comparer=null){
         ArgumentNullException.ThrowIfNull(selector);
-        return new(this.Scope,this.Items,selector,comparer??Comparer<TKey>.Default);
+        return new(this.Scope,this.Items,selector,comparer??Comparer<TKey>.Default,this.storageSource);
     }
     public ScopedOrderedQuery<T,TKey> OrderByDescending<TKey>(Func<T,TKey> selector,IComparer<TKey>? comparer=null){
         ArgumentNullException.ThrowIfNull(selector);
-        return new(this.Scope,this.Items,selector,new ReverseComparer<TKey>(comparer??Comparer<TKey>.Default));
+        return new(this.Scope,this.Items,selector,new ReverseComparer<TKey>(comparer??Comparer<TKey>.Default),this.storageSource);
     }
 }
 public sealed class ScopedOrderedQuery<T,TKey>:ScopedQuery<T>,IOrderedEnumerable<T>{
     private readonly Func<IEnumerable<T>> source;
     private readonly Func<T,TKey> selector;
     private readonly IComparer<TKey> comparer;
-    internal ScopedOrderedQuery(ExecutionScope scope,Func<IEnumerable<T>> source,Func<T,TKey> selector,IComparer<TKey> comparer)
-        :base(scope,()=>ExternalSort<T,TKey>.Sort(scope,source(),selector,comparer)){
-        this.source=source;this.selector=selector;this.comparer=comparer;
+    private readonly IQueryStorageSource? inputStorage;
+    internal ScopedOrderedQuery(ExecutionScope scope,Func<IEnumerable<T>> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage)
+        :base(scope,()=>ExternalSort<T,TKey>.Sort(scope,source(),selector,comparer,inputStorage)){
+        this.source=source;this.selector=selector;this.comparer=comparer;this.inputStorage=inputStorage;
     }
     public ScopedOrderedQuery<T,(TKey,TNext)> ThenBy<TNext>(Func<T,TNext> selector,IComparer<TNext>? comparer=null){
         ArgumentNullException.ThrowIfNull(selector);
-        return new(this.Scope,this.source,x=>(this.selector(x),selector(x)),new CompositeComparer<TKey,TNext>(this.comparer,comparer??Comparer<TNext>.Default));
+        return new(this.Scope,this.source,x=>(this.selector(x),selector(x)),new CompositeComparer<TKey,TNext>(this.comparer,comparer??Comparer<TNext>.Default),this.inputStorage);
     }
     public ScopedOrderedQuery<T,(TKey,TNext)> ThenByDescending<TNext>(Func<T,TNext> selector,IComparer<TNext>? comparer=null){
         ArgumentNullException.ThrowIfNull(selector);

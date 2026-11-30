@@ -7,12 +7,14 @@ internal sealed record PathSegment(string Member,bool Nullable);
 internal sealed class BoundScope(BoundScope? outer){
     public BoundScope? Outer{get;}=outer;
     public List<RowBinding> Rows{get;}=[];
+    internal IReadOnlyList<BoundExpression>? RollupKeys{get;set;}
 }
 /// <summary>FROM の1つの表(別名つき)。Path は FROM 全体の行(結合のタプル)の根からの道のり。</summary>
-internal sealed class RowBinding(BoundScope scope,string alias,CatalogRelation relation){
+internal sealed class RowBinding(BoundScope scope,string alias,CatalogRelation relation,string? localSource=null){
     public BoundScope Scope{get;}=scope;
     public string Alias{get;}=alias;
     public CatalogRelation Relation{get;}=relation;
+    public string? LocalSource{get;}=localSource;
     public List<PathSegment> Path{get;set;}=[];
     /// <summary>外部結合の NULL になりうる側か。</summary>
     public bool Nullable{get;set;}
@@ -24,7 +26,11 @@ internal abstract record BoundFrom{
     /// <summary>この部分の行が、FROM 全体の行の根からたどる道のり。</summary>
     public List<PathSegment> Prefix{get;set;}=[];
 }
+internal sealed record BoundUnitFrom:BoundFrom{
+    public override string ElementType=>"int";
+}
 internal sealed record BoundTableFrom(RowBinding Row):BoundFrom{
+    internal BoundExpression? AsOf{get;init;}
     public override string ElementType=>this.Row.Relation.RowType;
 }
 /// <summary>派生表(FROM の中の SELECT)と PIVOT。行は値のタプルで、列は Item1・Item2…。</summary>
@@ -76,6 +82,7 @@ internal abstract record BoundExpression(SqlTypeDescriptor Type);
 internal sealed record BoundColumn(RowBinding Row,CatalogColumn Column):BoundExpression(Column.Type);
 /// <summary>C# のリテラル(型つき)をそのまま持つ。</summary>
 internal sealed record BoundLiteral(string Code,SqlTypeDescriptor LiteralType):BoundExpression(LiteralType);
+internal sealed record BoundGrouping(BoundScope Scope,int Index):BoundExpression(new SqlTypeDescriptor("tinyint"));
 internal sealed record BoundConvert(BoundExpression Operand,SqlTypeDescriptor Target,int Style):BoundExpression(Target);
 internal sealed record BoundArithmetic(char Operation,BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
 internal sealed record BoundConcat(BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
@@ -96,9 +103,10 @@ internal sealed record BoundCase(IReadOnlyList<(BoundExpression When,BoundExpres
     public bool Equals(BoundCase? other)=>other is not null&&this.Branches.SequenceEqual(other.Branches)&&this.Else==other.Else&&this.ResultType==other.ResultType;
     public override int GetHashCode()=>HashCode.Combine(this.Branches.Count,this.ResultType);
 }
-internal sealed record BoundCoalesce(IReadOnlyList<BoundExpression> Items,SqlTypeDescriptor ResultType):BoundExpression(ResultType){
-    public bool Equals(BoundCoalesce? other)=>other is not null&&this.Items.SequenceEqual(other.Items)&&this.ResultType==other.ResultType;
-    public override int GetHashCode()=>HashCode.Combine(this.Items.Count,this.ResultType);
+internal sealed record BoundCoalesce(IReadOnlyList<BoundExpression> Items,SqlTypeDescriptor ResultType,bool IsSqlServerIsNull=false):BoundExpression(ResultType){
+    public bool Equals(BoundCoalesce? other)=>other is not null&&this.Items.SequenceEqual(other.Items)&&this.ResultType==other.ResultType
+        &&this.IsSqlServerIsNull==other.IsSqlServerIsNull;
+    public override int GetHashCode()=>HashCode.Combine(this.Items.Count,this.ResultType,this.IsSqlServerIsNull);
 }
 internal sealed record BoundNullIf(BoundExpression Left,BoundExpression Right,string? Collation):BoundExpression(Left.Type);
 /// <summary>関数の部品の呼び出し。引数は式か、そのまま書く C# のコード(セッション・照合順序・日付の単位)。</summary>

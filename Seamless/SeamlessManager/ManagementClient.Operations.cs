@@ -2,12 +2,28 @@ using System.Text.Json;
 
 namespace Seamless.Management;
 
-public sealed partial class ManagementClient{
+public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperations{
+    public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        this.CallAsync<ServerHealthSnapshot>("serverHealth","*",new{},cancellationToken);
+    Task<SqlProcedureExecution[]> IGatewaySqlProcedureHistoryOperations.ReadSqlProcedureHistoryAsync(GatewaySqlProcedureHistoryRequest request,CancellationToken cancellationToken)=>
+        this.CallAsync<SqlProcedureExecution[]>("gatewaySqlProcedureHistory","system",request,cancellationToken);
+    Task<bool> IGatewaySqlProcedureHistoryOperations.SetSqlHistoryReaderAsync(GatewaySqlHistoryReaderChange request,CancellationToken cancellationToken)=>
+        this.CallAsync<bool>("gatewaySetSqlHistoryReader","system",request,cancellationToken);
     public Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<GatewaySchemaDraft>("gatewaySchemaDraft","",request,cancellationToken);
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<CatalogPage<CatalogSchema>>("catalogSchemas","",request,cancellationToken);
     public Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<CatalogObjectDetails>("catalogPublishedDetails","",request,cancellationToken);
     public Task<QueryTracePage> QueryTraceAsync(QueryTraceQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<QueryTracePage>("queryTrace","system",query,cancellationToken);
+    public Task<PhysicalCoreMeasurement> MeasurePhysicalCoresAsync(PhysicalCorePair pair,CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalCoreMeasurement>("measurePhysicalCores","system",pair,cancellationToken);
+    public Task<PhysicalPairSmokeResult> MeasurePhysicalPairSmokeAsync(PhysicalPairSmokeRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalPairSmokeResult>("measurePhysicalPairSmoke","system",request,cancellationToken);
+    public Task<PhysicalInterferenceReport> SurveyPhysicalInterferenceAsync(PhysicalInterferenceRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalInterferenceReport>("surveyPhysicalInterference","system",request,cancellationToken);
+    public Task<PhysicalCacheProbeReading> MeasurePhysicalCacheAsync(PhysicalCacheProbeRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalCacheProbeReading>("measurePhysicalCache","system",request,cancellationToken);
+    public Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalHostReading>("readPhysicalHost","system",new {},cancellationToken);
+    public Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalStoreMoveStatus>("startStoreMove","system",request,cancellationToken);
+    public Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalStoreMoveStatus[]>("readStoreMoves","system",new{},cancellationToken);
+    /// <summary>確定済みの物理構成に対応する配置の比較結果を管理DBに登録する。</summary>
+    public Task<bool> SavePhysicalPlacementMeasurementsAsync(PhysicalPlacementMeasurements measurements,CancellationToken cancellationToken=default)=>
+        this.CallAsync<bool>("savePhysicalPlacementMeasurements","system",measurements,cancellationToken);
     public Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<ResourceHeatReadResult>("queryResourceHeat","system",query,cancellationToken);
     public Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<QueryTraceWatchResult>("watchQueryTrace","system",query,cancellationToken);
     public Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<QueryExecutionHistoryPage>("queryExecutionHistory","system",query,cancellationToken);

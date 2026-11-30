@@ -5,6 +5,7 @@ using System.Text.Json;
 namespace Seamless.Management.Server;
 
 internal sealed record DeletedDatabase(DefinitionVersion Database,DefinitionVersion[] Queries,Dictionary<string,DatabaseGrant[]> Grants);
+internal sealed record DatabaseGenerationRemoval(Guid OperationId,string DatabaseId,string[] Entries);
 
 public sealed partial class ManagementService{
     // 稼働用カタログには混ぜず、作成者が保管した未公開DBだけを返す。
@@ -64,22 +65,28 @@ public sealed partial class ManagementService{
         var link=this.LinkedSolution(draft.Definition.Id);
         var intent=JsonSerializer.Serialize(new{Kind="DeleteDatabaseV1",draft.Revision,active.Version,active.Database,active.ArtifactHash,Dependencies=dependencies.Order(StringComparer.Ordinal),Solution=link is null?null:SolutionInputHash(link)},ManagementJson.Options);
         return new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(intent))),draft.Definition.Id,draft.Revision,active.Version,
-            [$"データベース「{active.Database}」とその公開済みの定義・行データをバックアップし、稼働一覧から削除します。"],
+            [$"データベース「{active.Database}」の公開済みの定義・行データをバックアップしてから、公開登録と元の世代フォルダーを削除します。"],
             dependencies,diagnostics.Length==0,diagnostics,RequiresBackup:true);
     }
 
     private OperationInfo DeleteDatabase(UserAccount user,Draft draft,DefinitionVersion baseline,ChangePreview preview,OperationInfo operation,CancellationToken cancellation)=>
         this.runtime.WithDatabaseIdentity(draft.Definition.Id,cancellation,()=>{
             DefinitionVersion[] queries;
+            string[] entries;
             lock(this.store.Gate){
                 CheckCurrent();
+                entries=this.store.CheckDatabaseDeletionPlacements(baseline);
                 queries=this.Records<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Query&&item.Database==baseline.Database).OrderBy(item=>item.Definition.Id,StringComparer.Ordinal).ToArray();
             }
             var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(this.store.Root,"backups"),allowShortcut:true),operation.Id.ToString("N"));
-            if(Directory.Exists(backup)||File.Exists(backup)){throw new IOException("バックアップ先は未使用の場所を指定してください。");}
-            SourceWorkspace.CheckLinks(backup);Directory.CreateDirectory(backup);
-            this.runtime.BackupGeneration(baseline,Path.Combine(backup,"database"),cancellation);
-            for(var index=0;index<queries.Length;index++){this.runtime.BackupGeneration(queries[index],Path.Combine(backup,"query-"+index),cancellation);}
+            NativeRuntime.WriteBackupDirectory(backup,cancellation,staging=>{
+                Directory.CreateDirectory(staging);
+                this.runtime.BackupGeneration(baseline,Path.Combine(staging,"database"),cancellation);
+                for(var index=0;index<queries.Length;index++){
+                    this.runtime.BackupGeneration(queries[index],Path.Combine(staging,"query-"+index),cancellation);
+                }
+            });
+            var auditOrigins=this.runtime.DrainDatabaseDeletionAudit(baseline.Definition.Id,entries,cancellation);
             this.PublicationCheckpoint?.Invoke("Prepared",operation.Id);
             lock(this.store.Gate){
                 CheckCurrent();
@@ -87,22 +94,33 @@ public sealed partial class ManagementService{
                     .ToDictionary(account=>ManagementStore.Normalize(account.Name),account=>account.Grants.Where(grant=>grant.Database==baseline.Database).ToArray(),StringComparer.Ordinal);
                 var deleted=new DeletedDatabase(baseline,queries,grants);
                 var finished=operation with{State=OperationState.Succeeded};
+                if(!entries.SequenceEqual(this.store.CheckDatabaseDeletionPlacements(baseline))){
+                    throw new IOException("バックアップ中にDBの世代フォルダーの配置が変わりました。");
+                }
                 var solution=this.PrepareSolutionPublication(draft,draft.Definition,operation.Id);
-                this.store.Write(()=>{
-                    this.store.AddHistory(user.Name,baseline.Database,"DatabaseDeleted",baseline.Definition.Id,baseline.Version);
-                    foreach(var accountName in grants.Keys){
-                        var account=this.store.Read<UserAccount>("user",accountName)!;
-                        this.store.Put("user",accountName,account with{Grants=account.Grants.Where(grant=>grant.Database!=baseline.Database).ToArray()});
-                    }
-                    foreach(var definition in queries.Prepend(baseline)){this.store.Put<DefinitionVersion?>("active",definition.Definition.Id,null);}
-                    this.store.Put("retiredDatabase",baseline.Definition.Id,operation.Id.ToString("N"));
-                    this.store.RetireDatabasePlacement(baseline);
-                    this.store.Put("deletedDatabase",operation.Id.ToString("N"),deleted);
-                    this.store.Put("operation",operation.Id.ToString("N"),finished);
-                    if(solution is not null){this.store.Put(SolutionPublicationKind,draft.Definition.Id,solution);}
-                });
-                this.store.SetDeletionMarker(baseline.Database,false);
-                this.store.DeleteDraftFile(draft.Owner,draft.Definition.Id);
+                var removal=new DatabaseGenerationRemoval(operation.Id,baseline.Definition.Id,entries);
+                this.store.StageDatabaseGenerationRemoval(removal);
+                try{
+                    this.PublicationCheckpoint?.Invoke("DeletionStaged",operation.Id);
+                    this.store.Write(()=>{
+                        this.store.AddHistory(user.Name,baseline.Database,"DatabaseDeleted",baseline.Definition.Id,baseline.Version,baseline.Definition.Id);
+                        foreach(var accountName in grants.Keys){
+                            var account=this.store.Read<UserAccount>("user",accountName)!;
+                            this.store.Put("user",accountName,account with{Grants=account.Grants.Where(grant=>grant.Database!=baseline.Database).ToArray()});
+                        }
+                        foreach(var definition in queries.Prepend(baseline)){this.store.Put<DefinitionVersion?>("active",definition.Definition.Id,null);}
+                        this.store.Put("retiredDatabase",baseline.Definition.Id,operation.Id.ToString("N"));
+                        this.store.RetireDatabasePlacement(baseline);
+                        this.store.Put("deletedDatabase",operation.Id.ToString("N"),deleted);
+                        foreach(var origin in auditOrigins){this.store.Put("auditOrigin",origin.WalId.ToString("N"),origin with{Drained=true});}
+                        if(solution is not null){this.store.Put(SolutionPublicationKind,draft.Definition.Id,solution);}
+                    });
+                }catch{
+                    this.store.RecoverDatabaseGenerationRemoval(removal);
+                    throw;
+                }
+                this.PublicationCheckpoint?.Invoke("DeletionCommitted",operation.Id);
+                this.store.RecoverDatabaseGenerationRemoval(removal);
                 if(solution is not null){return this.FinishSolutionPublication(solution);}
                 return finished;
             }

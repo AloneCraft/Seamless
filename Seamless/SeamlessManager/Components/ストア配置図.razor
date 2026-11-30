@@ -1,0 +1,114 @@
+@if(列.Length>0){
+    <section aria-label="ストレージ別のテーブル" class="表ストア図">
+        <h4>ストレージ別のテーブル</h4>
+        <div class="表ストア領域" tabindex="0">
+            <div class="表ストア座標" style="width:@(列.Length*列幅)px;height:@(見出し高+最大行*行高+16)px">
+                @for(var i=0;i<列.Length;i++){
+                    var root=列[i];
+                    var volume=観測.Volumes.FirstOrDefault(item=>item.Root==root);
+                    var free=volume is {TotalBytes:>0}?Math.Clamp(100d*volume.AvailableBytes/volume.TotalBytes,0,100):(double?)null;
+                    <div class="表ストア列" style="left:@(i*列幅)px;width:@(列幅-12)px;height:@(見出し高+行数[i]*行高+8)px" title="@root">
+                        <strong>@ドライブ表示名(root)</strong>
+                        @if(free is {} percent&&volume is not null){
+                            <div class="表ストア空き" role="meter" aria-label="空き容量" aria-valuemin="0" aria-valuemax="100"
+                                 aria-valuenow="@percent.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture)"
+                                 style="--空き:@(percent.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture))%">
+                                <span class="表ストア空き塗り"></span>
+                            </div>
+                            <span class="表ストア容量">空き @容量(volume.AvailableBytes) / @容量(volume.TotalBytes) (@percent.ToString("0.#")%)</span>
+                        }else{<span class="表ストア容量">空き容量 未取得</span>}
+                    </div>
+                }
+                <svg class="表ストア線" aria-hidden="true" width="100%" height="100%">
+                    @foreach(var link in 経路){
+                        <path class="@(link.Active?"転送中":"転送停止")" d="@link.Path"/>
+                    }
+                </svg>
+                @foreach(var icon in 配置){
+                    <button type="button" class="表ストア" style="left:@(icon.X)px;top:@(icon.Y)px" aria-label="@icon.Info"
+                        @onclick="()=>表選択.InvokeAsync((icon.Store.DatabaseId,icon.Table))">
+                        <操作アイコン 種類="テーブル"/><span class="表ストア名" title="@icon.FullName">@icon.FullName</span>
+                        @if(icon.State.Length>0){<small>@icon.State</small>}
+                        <span class="表ストア説明" role="tooltip">@icon.Store.DatabaseName / @icon.Table</span>
+                    </button>
+                }
+            </div>
+        </div>
+    </section>
+}
+<style>
+.表ストア領域{overflow:auto;max-height:28rem}
+.表ストア座標{position:relative;isolation:isolate}
+.表ストア列{position:absolute;top:0;border:1px solid #8896a4;border-radius:6px;padding:.35rem .55rem;box-sizing:border-box}
+.表ストア列 strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.表ストア容量{display:block;font-size:.75rem;margin-inline-end:1.4rem}
+.表ストア空き{position:absolute;inset-block-start:.35rem;inset-inline-end:.55rem;height:2.65rem;width:.85rem;border:1px solid #638478;border-radius:4px;background:#edf4f1;overflow:hidden}
+.表ストア空き塗り{position:absolute;inset:auto 0 0;height:var(--空き);background:#397960}
+.表ストア線{position:absolute;inset:0;pointer-events:none}
+.表ストア線 path{fill:none;stroke:currentColor;stroke-width:2.5;stroke-dasharray:7 4}
+.表ストア線 .転送中{animation:ストア線の流れ .75s linear infinite}
+.表ストア線 .転送停止{opacity:.55}
+@@keyframes ストア線の流れ{to{stroke-dashoffset:-22}}
+@@media(prefers-reduced-motion:reduce){.表ストア線 .転送中{animation:none}}
+.表ストア{position:absolute;display:flex;align-items:center;gap:.25rem;width:252px;height:30px}
+.表ストア名{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.表ストア small{margin-left:auto;white-space:nowrap}
+.表ストア説明{display:none;position:absolute;top:100%;left:0;padding:.25rem .5rem;background:Canvas;color:CanvasText;border:1px solid currentColor;border-radius:4px;overflow-wrap:anywhere;text-align:start}
+.表ストア:is(:hover,:focus-visible){z-index:2}
+.表ストア:is(:hover,:focus-visible) .表ストア説明{display:block}
+</style>
+@code{
+    [Parameter,EditorRequired]public PhysicalHostReading 観測{get;set;}=default!;
+    [Parameter]public EventCallback<(string DB,string 表)> 表選択{get;set;}
+    private const int 列幅=288,行高=44,見出し高=58,表幅=252;
+    private sealed record Icon(PhysicalStoreLocation Store,string Table,string State,int X,int Y){
+        internal string FullName=>Store.DatabaseName+"."+Table;
+        internal string Info=>Store.DatabaseName+" / "+Table+" "+State;
+    }
+    private readonly List<Icon> 配置=[];
+    private readonly List<(string Path,bool Active)> 経路=[];
+    private string[] 列=[];
+    private int[] 行数=[];
+    private int 最大行;
+    private PhysicalHostReading? 描画済み;
+    protected override void OnParametersSet(){
+        if(ReferenceEquals(描画済み,観測)){return;}
+        描画済み=観測;
+        配置.Clear();
+        経路.Clear();
+        var tables=観測.Stores.Where(store=>store.Role.StartsWith("Table:",StringComparison.Ordinal)&&store.Role.Length>6)
+            .OrderBy(store=>store.DatabaseName,StringComparer.Ordinal).ThenBy(store=>store.Role,StringComparer.Ordinal).ToArray();
+        列=観測.Volumes.Select(volume=>volume.Root).Concat(tables.Select(store=>store.Volume??"配置先未取得"))
+            .Concat(tables.Where(store=>store.ActiveCopy is not null).Select(store=>store.ActiveCopy!.DestinationVolume))
+            .Distinct(StringComparer.Ordinal).ToArray();
+        var rows=new int[列.Length];
+        行数=new int[列.Length];
+        foreach(var store in tables){
+            var move=store.ActiveCopy;
+            var from=Array.IndexOf(列,store.Volume??"配置先未取得");
+            if(move is null){Add(store,from,rows[from]++,"");continue;}
+            var to=Array.IndexOf(列,move.DestinationVolume);
+            var first=Math.Min(from,to);
+            var span=Math.Abs(to-from)+1;
+            // 途中のボリュームも一行空け、別の表のアイコンに転送線が隠れないようにする。
+            var row=rows.Skip(first).Take(span).Max();
+            var source=Add(store,from,row,"移動元");
+            var target=Add(store,to,from==to?row+1:row,move.Transferring?"転送中":"一時停止");
+            Array.Fill(rows,row+(from==to?2:1),first,span);
+            var start=source.X+(from<=to?表幅:0);
+            var end=target.X+(from<to?0:表幅);
+            var path=from==to?$"M {start} {source.Y+15} h 12 V {target.Y+15} H {end}":$"M {start} {source.Y+15} H {end}";
+            経路.Add((path,move.Transferring));
+        }
+        最大行=rows.DefaultIfEmpty().Max();
+        Icon Add(PhysicalStoreLocation store,int col,int row,string state){
+            行数[col]=Math.Max(行数[col],row+1);
+            var icon=new Icon(store,store.Role[6..],state,col*列幅+12,見出し高+row*行高);
+            配置.Add(icon);
+            return icon;
+        }
+    }
+    internal static string ドライブ表示名(string root)=>root.Length==3&&char.IsAsciiLetter(root[0])&&root[1]==':'&&root[2] is '\\' or '/'
+        ?root[..1].ToUpperInvariant():root;
+    private static string 容量(long bytes)=>bytes>=1L<<40?$"{bytes/(double)(1L<<40):0.#} TiB":$"{bytes/(double)(1L<<30):0.#} GiB";
+}

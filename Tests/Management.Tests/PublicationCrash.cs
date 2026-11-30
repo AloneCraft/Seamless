@@ -51,15 +51,24 @@ public static class CrashProbe{
         }
         if(args.Length==3&&args[0]=="--authorization-policy-probe"){return AuthorizationPolicyStorage.RunProbe(args[1],args[2]);}
         if(args.Length==2&&args[0]=="--external-table-storage-crash"){return ExternalTableStorage.CrashAfterCommit(args[1]).GetAwaiter().GetResult();}
+        if(args is ["--online-store-move-crash",var moveRoot,var moveId,var moveStage,var moveMarker]){
+            return ExternalTableStorage.StopDuringOnlineMoveAsync(moveRoot,Guid.Parse(moveId),moveStage,moveMarker).GetAwaiter().GetResult();
+        }
+        if(args is ["--browser-store-move",var browserWork,var browserVolume,var browserNode,var browserEdge,var browserScript,..]&&args.Length<=7){
+            return ExternalTableStorage.BrowserStoreMoveAsync(browserWork,browserVolume,browserNode,browserEdge,browserScript,args.ElementAtOrDefault(6)??"copying").GetAwaiter().GetResult();
+        }
+        if(args is ["--browser-store-move-host",var browserRoot,var browserControl,var browserStage]){
+            return ExternalTableStorage.HoldBrowserStoreMoveAsync(browserRoot,browserControl,browserStage).GetAwaiter().GetResult();
+        }
+        if(args is ["--store-move-load",var loadSource,var loadDestination,var loadTrials]){
+            return ExternalTableStorage.MeasureOnlineMoveAsync(loadSource,loadDestination,int.Parse(loadTrials,System.Globalization.CultureInfo.InvariantCulture)).GetAwaiter().GetResult();
+        }
         if(args.Length>0&&args[0]=="--management-cli"){return Seamless.Management.Server.Program.Main(args[1..]).GetAwaiter().GetResult();}
         if(args.Length>0&&args[0]=="--gateway-cli"){Seamless.Database.Server.Program.Main(args[1..]).GetAwaiter().GetResult();return Environment.ExitCode;}
-        if(args.Length==4&&args[0]=="--update-audit-upgrade-probe"){return UpdateAuditUpgrade.RunStopProbe(args[1],args[2],Guid.Parse(args[3]));}
         if(args.Length==2&&args[0]=="--native-update-audit-probe"){return NativeUpdateAudit.RunStopProbe(args[1]);}
         if(args.Length==4&&args[0]=="--audit-delivery-probe"){return AuditDeliveryTests.RunStopProbeAsync(args[1],args[2],args[3]).GetAwaiter().GetResult();}
         if(args.Length==4&&args[0]=="--oidc-session-probe"){return OidcSessionProbe.RunAsync(args[1..]).GetAwaiter().GetResult();}
-        if(args.Length==4&&args[0]=="--audit-upgrade-probe"){return AuditUpgradeProbe.Run(args[1..]);}
-        if(args.Length==4&&args[0]=="--prepared-wal-upgrade-probe"){return AuditUpgradeProbe.Run(args[1..],preparedWal:true);}
-        if(args.Length==4&&args[0]=="--managed-types-upgrade-probe"){return AuditUpgradeProbe.Run(args[1..],managedTypes:true);}
+        if(args is ["--management-wal-probe",var managementRoot,var managementPhase]){return ManagementWalRecovery.Run(managementRoot,Enum.Parse<global::Seamless.Transactions.PreparedTransactionPhase>(managementPhase));}
         if(args is ["--placement-publication-probe",var placementRoot,var placementPhase,var placementMarker]){
             using var placementStore=new ManagementStore(placementRoot);
             using var placementService=new Seamless.Management.Server.ManagementService(placementStore);

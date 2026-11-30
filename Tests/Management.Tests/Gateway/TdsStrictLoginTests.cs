@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Data.SqlClient;
@@ -10,6 +12,24 @@ using Seamless.Transport.Kestrel;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class TdsStrictLoginTests{
+    [Fact,Trait("Category","Integration")]
+    public Task StrictTlsNegotiatesTheJdbcTdsApplicationProtocol()=>global::Management.Tests.ManagementTransport.WithServerCertificate(async certificate=>{
+        var protocol=new SslApplicationProtocol("tds/8.0");
+        await using var host=new KestrelTcpHost(new(IPAddress.Loopback,0),async connection=>{
+            var read=await connection.Transport.Input.ReadAsync(connection.ConnectionClosed);
+            connection.Transport.Input.AdvanceTo(read.Buffer.End);
+        },certificate){TlsApplicationProtocol=protocol};
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await host.StartAsync(timeout.Token);
+        using var tcp=new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback,host.Port,timeout.Token);
+        await using var tls=new SslStream(tcp.GetStream(),false,(_,actual,_,_)=>actual?.GetCertHashString()==certificate.GetCertHashString());
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions{
+            TargetHost="localhost",ApplicationProtocols=[protocol]
+        },timeout.Token);
+        Assert.Equal(protocol,tls.NegotiatedApplicationProtocol);
+    });
+
     [Fact,Trait("Category","Integration")]
     public async Task SqlClientSendsFedAuthOnlyAfterStrictTlsCertificateValidation(){
         const string token="seamless-tds-wire-fixture";

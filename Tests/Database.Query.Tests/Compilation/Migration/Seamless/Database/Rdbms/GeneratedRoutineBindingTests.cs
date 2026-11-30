@@ -1,3 +1,5 @@
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using RdbmsApi=global::Seamless.Database.Rdbms;
 
 namespace Test.Seamless.Database.Rdbms;
@@ -5,7 +7,7 @@ namespace Test.Seamless.Database.Rdbms;
 public sealed class GeneratedRoutineBindingTests{
     [Fact,Trait("Category","Unit")]
     public void Generate_MapsOriginalNamesToActualGeneratedMethods(){
-        var integer=new RdbmsApi.DatabaseType(RdbmsApi.DatabaseTypeKind.Int32,false);
+        var integer=new RdbmsApi.DatabaseType(RdbmsApi.DatabaseTypeKind.Int32,false,SqlTypeName:"int");
         var column=new RdbmsApi.ColumnCatalog(0,"value",integer,false);
         var catalog=new RdbmsApi.DatabaseCatalog("db name",[
             new RdbmsApi.SchemaCatalog("class",[new RdbmsApi.TableCatalog("A_B",[column],null)],routines:[
@@ -34,7 +36,7 @@ public sealed class GeneratedRoutineBindingTests{
                 Assert.Equal(generated.DatabaseName+".cs",item.SourceFile);
                 Assert.True(item.IsStub);
                 Assert.Contains("requires relational-algebra execution",item.CSharpSource,StringComparison.Ordinal);
-                Assert.Contains(item.CSharpSource,Assert.Single(generated.Files,file=>file.RelativePath==item.SourceFile).Content,StringComparison.Ordinal);
+                AssertSourceContainsRoutine(Assert.Single(generated.Files,file=>file.RelativePath==item.SourceFile).Content,item);
             });
             Assert.Contains(" "+scalar.MethodName+"(",scalar.CSharpSource,StringComparison.Ordinal);
             Assert.Contains(" "+procedure.MethodName+"(",procedure.CSharpSource,StringComparison.Ordinal);
@@ -43,5 +45,11 @@ public sealed class GeneratedRoutineBindingTests{
         }
         var empty=RdbmsApi.CSharpDatabaseGenerator.Generate(new RdbmsApi.DatabaseCatalog("empty",[]));
         Assert.Empty(empty.Routines);
+    }
+
+    internal static void AssertSourceContainsRoutine(string source,RdbmsApi.GeneratedRoutineBinding binding){
+        var expected=Assert.IsType<MethodDeclarationSyntax>(SyntaxFactory.ParseMemberDeclaration(binding.CSharpSource));
+        var methods=SyntaxFactory.ParseCompilationUnit(source).DescendantNodes().OfType<MethodDeclarationSyntax>();
+        Assert.Contains(methods,method=>method.Identifier.ValueText==binding.MethodName&&SyntaxFactory.AreEquivalent(expected,method));
     }
 }

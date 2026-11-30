@@ -30,13 +30,21 @@ internal sealed class DiskLookup<TKey,TElement>:IDisposable{
     private readonly TemporaryFile groups;
     private readonly TemporaryFile values;
     private bool disposed;
-    internal DiskLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer){
+    internal DiskLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer,string? root=null){
         this.scope=scope;this.comparer=comparer;
         this.keys=scope.Codecs.Get<TKey>();this.elements=scope.Codecs.Get<TElement>();
-        this.index=new(scope);
-        this.groups=scope.CreateTemporaryFile();
-        this.values=scope.CreateTemporaryFile();
-        scope.Own(this);
+        this.index=new(scope,root);
+        TemporaryFile? groups=null;
+        TemporaryFile? values=null;
+        try{
+            this.groups=groups=scope.CreateTemporaryFile(root);
+            this.values=values=scope.CreateTemporaryFile(root);
+            scope.Own(this);
+        }catch{
+            try{values?.Dispose();}
+            finally{try{groups?.Dispose();}finally{this.index.Dispose();}}
+            throw;
+        }
     }
     internal void Add(TKey key,TElement value){
         this.Check();

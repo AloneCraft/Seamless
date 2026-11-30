@@ -11,6 +11,36 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class TreeExpansion{
+    [Fact]public async Task SelectingAReplacedPublishedDatabaseRefreshesTheTreeWithoutReadingTheOldDefinition(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        fake.Databases=new([new("replacement","first","replacement",1,"",false)],0,false,"new");
+        await using var workspace=Workspace(operations);
+        Set(workspace,"カタログ版","old");
+        await(Task)Invoke(workspace,"DBを開く時Async","first")!;
+        Assert.Equal(0,fake.DefinitionReads);
+        Assert.Equal("replacement",Assert.Single(Get<CatalogDatabase[]>(workspace,"DB一覧")).Id);
+        Assert.Null(Get<string?>(workspace,"選択DBID"));
+        Assert.Contains("選び直",Get<string>(workspace,"案内"));
+    }
+    [Fact]public async Task SelectingAnUnregisteredPlacementShowsThePlacementErrorWithoutReadingADefinition(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        Set(workspace,"DB一覧",new[]{new CatalogDatabase("placement:first","first","",1,"",false){PlacementError="保存先を確認してください。"}});
+        await(Task)Invoke(workspace,"DBを開く時Async","placement:first")!;
+        Assert.Equal(0,fake.DefinitionReads);
+        Assert.Equal("保存先を確認してください。",Get<string>(workspace,"案内"));
+    }
+    [Fact]public async Task AnIncompatiblePublishedDatabaseStopsAtSelectionAndExpansion(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
+        await using var workspace=Workspace(operations);
+        var db=Get<CatalogDatabase[]>(workspace,"DB一覧")[0] with{HostCompatibilityError="共有 DLL が不一致です: Database"};
+        Set(workspace,"DB一覧",new[]{db});
+        await(Task)Invoke(workspace,"DBを開く時Async",db.Id)!;
+        await(Task)Invoke(workspace,"DBツリー開閉時Async",db.Id,true)!;
+        Assert.Equal(0,fake.DefinitionReads);
+        Assert.Contains("Database",Get<string>(workspace,"案内"));
+        Assert.False(((ツリー展開状態)Invoke(workspace,"DBツリー状態",db.Id)!).展開中か);
+    }
     [Fact]public async Task SelectingADatabaseKeepsItsCurrentExpansionState(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();((TreeOperations)(object)operations).Read=id=>Task.FromResult(Version(id));await using var workspace=Workspace(operations);
         await(Task)Invoke(workspace,"DBを開くAsync","first")!;var state=(ツリー展開状態)Invoke(workspace,"DBツリー状態","first")!;Assert.False(state.展開中か);Assert.Equal("first",Get<string>(workspace,"選択DBID"));
@@ -226,14 +256,18 @@ public sealed class TreeExpansion{
     public class TreeOperations:DispatchProxy{
         public Func<string,Task<DefinitionVersion>> Read=null!;
         public bool RejectPublishedFunctions;
+        public CatalogPage<CatalogDatabase>? Databases;
+        public int DefinitionReads;
         public DefinitionSummary[] Queries=[];
         protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name switch{
-            nameof(IManagementOperations.GetDefinitionAsync)=>this.Read((string)args![0]!),
+            nameof(IManagementOperations.GetDefinitionAsync)=>this.ReadDefinition((string)args![0]!),
+            nameof(IManagementOperations.DatabasesAsync) when this.Databases is not null=>Task.FromResult(this.Databases),
             nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult<Draft?>(null),
             nameof(IManagementOperations.FunctionsAsync) when this.RejectPublishedFunctions=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("BuildMismatch","保管済み成果物が変更されています: dependency-004.dll")),
             nameof(IManagementOperations.FunctionsAsync)=>Task.FromResult(new CatalogPage<FunctionSummary>([],0,false,"")),
             nameof(IManagementOperations.QueriesAsync)=>Task.FromResult(new CatalogPage<DefinitionSummary>(this.Queries,0,false,"")),
             _=>throw new InvalidOperationException(method.Name)
         };
+        private Task<DefinitionVersion> ReadDefinition(string id){this.DefinitionReads++;return this.Read(id);}
     }
 }
