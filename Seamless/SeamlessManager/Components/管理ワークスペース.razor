@@ -8,6 +8,7 @@
             var 下書き=文書.未適用か;
             var 確認=現在の検証(文書);
             var 競合=文書.競合した下書き;
+            var 削除予定か=文書.DB変更 is{Delete:true};
         }
         @if(下書き||未確定 is not null||公開ソース表示か){
             <section class="変更比較" aria-label="@表示文言.取得("現在の公開版と下書き")">
@@ -19,7 +20,9 @@
                         </div>
                         <div class="適用操作" data-visible="@(下書き ? "true" : "false")" inert="@(!下書き)">
                             <span class="変更検証中" role="status" data-visible="@(下書き&&確認 is null&&未確定 is null&&競合 is null&&権限があるか(文書.DB.Name,ManagementPermission.Apply) ? "true" : "false")">@表示文言.取得("検証中…")</span>
-                            <button class="控えめボタン" disabled="@(!下書き||未確定 is not null||競合 is not null||操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Edit))" @onclick="()=>下書きを保管Async(文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
+                            @if(!削除予定か){
+                                <button class="控えめボタン" disabled="@(!下書き||未確定 is not null||競合 is not null||操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Edit))" @onclick="()=>下書きを保管Async(文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
+                            }
                             <button class="主要ボタン" disabled="@(!下書き||確認?.CanApply!=true||操作中か||未確定 is not null)" @onclick="()=>変更を適用Async(文書)"><操作アイコン 種類="この変更を適用"/>@表示文言.取得("この変更を適用")</button>
                         </div>
                     </div>
@@ -35,10 +38,14 @@
                             <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>下書き競合を解消Async(文書,false)">@表示文言.取得("編集中の内容を使う")</button>
                         </div>
                     }
-                    <変更ソース表示 @key="文書" 公開="@(競合?.Definition.Source??文書.公開定義?.Source)" 公開版="公開版" 左見出し="@(競合 is not null?表示文言.取得("保管済みの下書き"):null)" 定義="定義" 対象一覧="文書.オブジェクト"
-                        削除予定か="@(文書.DB変更 is{Delete:true})" 編集可能か="@(編集可能か&&!操作中か)" 診断一覧="@(確認?.Diagnostics??[])"
-                        変更時="値=>比較本文を反映(文書,値)"
-                        診断対象を開く時="値=>診断対象を開くAsync(文書,定義,値.対象,値.部分ID,値.診断)"/>
+                    @if(削除予定か){
+                        <p class="変更内容">@表示文言.取得("データベース「{0}」を削除予定です。",文書.DB.Name)</p>
+                    }else{
+                        <変更ソース表示 @key="文書" 公開="@(競合?.Definition.Source??文書.公開定義?.Source)" 公開版="公開版" 左見出し="@(競合 is not null?表示文言.取得("保管済みの下書き"):null)" 定義="定義" 対象一覧="文書.オブジェクト"
+                            編集可能か="@(編集可能か&&!操作中か)" 診断一覧="@(確認?.Diagnostics??[])"
+                            変更時="値=>比較本文を反映(文書,値)"
+                            診断対象を開く時="値=>診断対象を開くAsync(文書,定義,値.対象,値.部分ID,値.診断)"/>
+                    }
                     @if(確認 is not null){
                         @foreach(var 変更 in 確認.Changes){<p class="変更内容">@変更</p>}
                     }

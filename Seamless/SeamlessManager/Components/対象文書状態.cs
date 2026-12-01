@@ -26,13 +26,15 @@ public sealed class 対象文書状態{
     public bool 登録関数か=>this.関数?.Target.Origin==FunctionOrigin.RegisteredEntry;
     internal string[] 表示項目=>this.対象?.Kind switch{
         "Table"=>["C#","データ","アクセス履歴"],
-        "View" or "ScalarFunction" or "TableFunction"=>["実行計画","データ","実行履歴"],
+        "View"=>["実行計画","データ","実行履歴"],
+        "ScalarFunction" or "TableFunction"=>["C#","実行計画","データ","実行履歴"],
         "RegisteredFunction"=>["実行計画","データ","実行履歴","構造"],
         "Set" or "SystemView" or "SystemProperty"=>["データ"],
         "Property"=>["データ","C#","実行計画","実行履歴"],
         _=>["データ","構造","C#","実行計画","実行履歴"]
     };
-    internal bool 計画と編集を統合か=>this.対象?.Kind is "View" or "ScalarFunction" or "TableFunction" or "RegisteredFunction";
+    internal bool DB内の関数か=>this.対象?.Kind is "ScalarFunction" or "TableFunction";
+    internal bool 計画と編集を統合か=>this.対象?.Kind is "View" or "RegisteredFunction";
     internal string 表示を引き継ぐ(対象文書状態? 元){
         if(元?.対象 is not null){
             var 表示=元.表示;

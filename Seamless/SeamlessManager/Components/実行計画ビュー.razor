@@ -11,7 +11,9 @@
         <div class="計画操作">
             @if(!string.IsNullOrEmpty(定義ID)){
                 <button class="控えめボタン" disabled="@読込中か" @onclick="再取得Async"><操作アイコン 種類="公開済み計画を取得"/>@取得名</button>
-                @if(対象?.DraftRevision is not null){<button class="テキストボタン" disabled="@読込中か" @onclick="()=>読込Async(対象 with{DraftRevision=null,BundleHash=null})">@表示文言.取得("公開済み計画を取得")</button>}
+                @if(対象?.DraftRevision is not null&&公開計画要求 is{} 公開){
+                    <button class="テキストボタン" disabled="@読込中か" @onclick="()=>読込Async(公開)">@表示文言.取得("公開済み計画を取得")</button>
+                }
             }
             @if(外部計画 is not null&&公開計画か){<button class="テキストボタン" disabled="@読込中か" @onclick="下書き計画表示時"><操作アイコン 種類="下書きの計画を表示"/>@(表示文言.取得("下書きの計画を表示"))</button>}
         </div>
@@ -165,6 +167,7 @@
     [Parameter] public string? 定義ID { get; set; }
     [Parameter] public ExecutionPlanDocument[]? 外部計画 { get; set; }
     [Parameter] public QueryPlanRequest? 対象 { get; set; }
+    [Parameter] public QueryPlanRequest? 公開計画要求 { get; set; }
     [Parameter] public SourceSnapshot? ソース { get; set; }
     [Parameter] public ObjectExecutionStatistics? 実測 { get; set; }
     [Parameter] public QueryExecutionObservation? 実績記録 { get; set; }

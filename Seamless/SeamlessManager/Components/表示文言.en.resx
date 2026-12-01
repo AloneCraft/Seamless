@@ -2680,6 +2680,12 @@
   <data name="元の LINQ と結果が一致します。" xml:space="preserve"><value>The result matches the original LINQ result.</value></data>
   <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>The rows shown by both stages match. A full result match is unverified.</value></data>
   <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>The retrieval limit prevented the result comparison.</value></data>
+  <data name="この接続では、下書きを保管すると実行計画を表示できます。" xml:space="preserve"><value>On this connection, save the draft to view the execution plan.</value></data>
+  <data name="編集中のC#を検証しています。" xml:space="preserve"><value>Validating the current C#.</value></data>
+  <data name="C#・実行計画" xml:space="preserve"><value>C# and execution plan</value></data>
+  <data name="計画に戻る" xml:space="preserve"><value>Back to plan</value></data>
+  <data name="公開版 v{0} の実行計画" xml:space="preserve"><value>Published v{0} execution plan</value></data>
+  <data name="データベース「{0}」を削除予定です。" xml:space="preserve"><value>Database “{0}” is pending deletion.</value></data>
 </root>
   <data name="結果出力の値をサンプル表示" xml:space="preserve"><value>Show query output samples</value></data>
   <data name="クエリの結果出力（先頭3件まで）" xml:space="preserve"><value>Query output (first 3 values)</value></data>
