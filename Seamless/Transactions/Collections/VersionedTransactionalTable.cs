@@ -13,13 +13,14 @@ namespace Seamless.Transactions.Collections;
 public enum VersionedRecordEncoding{Canonical,Auto,RecordGraphV1}
 
 /// <summary>私有変更を確定まで隔離し、Tsavoriteのコピー更新と前リンクでsnapshotを選ぶ表。</summary>
-public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransactionalTable<TKey,TRecord>,IReclaimableTransactionParticipant,IRoutedVersionedTransactionParticipant,IDisposable where TKey:notnull{
+public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransactionalTable<TKey,TRecord>,IReclaimableTransactionParticipant,IRoutedVersionedTransactionParticipant,ISeedSnapshotParticipant,IDisposable where TKey:notnull{
     private readonly HistoryStore data;
     private readonly ExecutionScope resources;
     private readonly long memoryLimit;
     private readonly Func<TRecord,TKey> keyOf;
     private readonly VersionedRecordEncoding encoding;
     private readonly bool supportsJoinKeyEncoding;
+    internal bool UsesCanonicalKeyEncoding{get;}
     private readonly global::Seamless.Execution.Codecs.IAdapter<TKey> keyCodec;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TRecord> rowCodec;
     private ParallelRegion<HistoryAccessor>? region;
@@ -29,9 +30,11 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.data=data;this.resources=resources;this.memoryLimit=memoryLimit;this.keyOf=keyOf;
         this.keyCodec=resources.Codecs.Get<TKey>();this.rowCodec=resources.Codecs.Get<TRecord>();this.region=data.BeginParallel();
         // Canonicalの整数表現は、LINQの既定等値比較と同じ値だけを同じバイト列にする。
-        this.supportsJoinKeyEncoding=encoding==VersionedRecordEncoding.Canonical&&!resources.Codecs.HasCustomCodecs
+        this.UsesCanonicalKeyEncoding=encoding==VersionedRecordEncoding.Canonical&&!resources.Codecs.HasCustomCodecs;
+        this.supportsJoinKeyEncoding=this.UsesCanonicalKeyEncoding
             &&(typeof(TKey)==typeof(int)||typeof(TKey)==typeof(uint)||typeof(TKey)==typeof(long)||typeof(TKey)==typeof(ulong)
                 ||typeof(TKey)==typeof(short)||typeof(TKey)==typeof(ushort)||typeof(TKey)==typeof(byte)||typeof(TKey)==typeof(sbyte));
+        if(resources.AdaptiveNumaCountPlacement is not null){this.numaCountPolicy=new(resources.NumaCountObservationInterval);}
         if(data.HasRecoveredCheckpoint||data.MaximumCommittedVersion!=0){this.snapshotState=1;}
     }
     public int Partition{get;}
@@ -131,11 +134,14 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
             this.context.ThrowIfUnavailable();var copy=new Changes(this.table,this.context);
             try{var changes=this.changes.CreateSnapshot();copy.changes.Dispose();copy.changes=changes;return copy;}catch{copy.Dispose();throw;}
         }
-        public IEnumerable<TRecord> Rows(){
+        public IEnumerable<TRecord> Rows(QueryScanInput? input=null){
             this.context.ThrowIfUnavailable();this.context.ObserveTableRead(this.table);
             var memory=this.table.resources.Budget.ReserveMemory(checked(this.table.data.PageBytes*128+4096));ScanState scan;
-            try{using var access=this.table.Access();scan=new(access.OpenSnapshot(this.context.ReadVersion),memory);this.scans.Add(scan);}catch{memory.Dispose();throw;}
-            try{while(this.ReadNext(scan,out var row)){yield return row;}}
+            try{using var access=this.table.Access();scan=new(access.OpenUnorderedSnapshot(this.context.ReadVersion,input),memory);this.scans.Add(scan);}catch{memory.Dispose();throw;}
+            try{
+                HistoryStore.RecordScanDecision((this.table.Partition,this.table.TableId),this.context.ReadVersion,scan.Cursor.InitialLogReason);
+                while(this.ReadNext(scan,out var row)){yield return row;}
+            }
             finally{this.scans.Remove(scan);scan.Dispose();}
         }
         private bool ReadNext(ScanState scan,out TRecord row){
@@ -175,12 +181,13 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         private void CloseScans(){
             try{foreach(var scan in this.scans){scan.Dispose();}}finally{this.scans.Clear();}
         }
-        public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TRecord>{
+        public void Iterate<TStrategy>(ref TStrategy strategy,QueryScanInput? input=null) where TStrategy:struct,IStrategy<TStrategy,TRecord>{
             this.context.ThrowIfUnavailable();this.context.ObserveTableRead(this.table);
             using var working=this.table.resources.Budget.ReserveMemory(checked(this.table.data.PageBytes*4));using var access=this.table.Access();
             var overlay=new Overlay<TStrategy>(this,strategy);
             try{
-                access.IterateRecords(ref overlay,this.context.ReadVersion);
+                access.IterateRecords(ref overlay,this.context.ReadVersion,allowLogOrder:true,input:input,
+                    decisionTable:(this.table.Partition,this.table.TableId));
                 if(!overlay.Continue){return;}
                 foreach(var change in this.changes.Enumerate()){
                     this.context.ThrowIfUnavailable();if(change.Value.Deleted){continue;}

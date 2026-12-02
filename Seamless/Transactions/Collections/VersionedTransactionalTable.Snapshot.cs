@@ -39,6 +39,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
         private readonly ResourceReservation working;
         private HistoryAccessor? access;
         private bool completed,disposed;
+        private bool replacedRow;
         private long rowCount;
         internal UnpublishedSnapshot(VersionedTransactionalTable<TKey,TRecord> owner,long baseVersion){
             this.owner=owner;this.baseVersion=baseVersion;this.working=owner.resources.Budget.ReserveMemory(checked(owner.data.PageBytes*4+512));
@@ -62,14 +63,20 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                     var key=this.owner.keyOf(row);var exists=this.owner.ReadStored(this.access!,key).HasValue;if(exists&&!overwrite){return false;}
                     // 基準版の行はまだ他取引へ公開しない。旧版保持の予約ではなく、単行のnative容量を予約する。
                     using var capacity=this.owner.data.ReserveAppend(this.owner.EstimateAppend(key,row,false));
-                    this.owner.Append(this.access!,key,row,this.baseVersion,false);if(!exists){this.rowCount=checked(this.rowCount+1);}return true;
+                    this.owner.Append(this.access!,key,row,this.baseVersion,false);
+                    if(exists){this.replacedRow=true;}else{this.rowCount=checked(this.rowCount+1);}
+                    return true;
                 }catch{this.owner.snapshotState=3;throw;}
             }
         }
         public void Complete(){
             lock(this.owner.snapshotGate){
                 this.Check();
-                try{this.Close();this.completed=true;this.owner.snapshotState=1;}
+                try{
+                    this.Close();
+                    if(!this.replacedRow){this.owner.data.RecordUniqueInitialLog(this.baseVersion);}
+                    this.completed=true;this.owner.snapshotState=1;
+                }
                 catch{this.owner.snapshotState=3;throw;}
                 finally{this.owner.snapshot=null;}
             }

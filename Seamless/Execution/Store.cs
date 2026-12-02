@@ -77,11 +77,16 @@ public sealed class Store:IDisposable{
         ArgumentNullException.ThrowIfNull(queryShape);
         var limits=new StoreLimits();
         var storage=source as IQueryStorageSource;
-        var directory=typeof(T)==typeof(int)
-            ?QuerySpillPlacement.SelectForOperation(storage,storage?.StorageBudget,QuerySpillPlacement.SharedWhere,queryShape,
-                Path.Combine(Path.GetTempPath(),"Seamless","Store"),limits.MemoryBytes,limits.DiskBytes)
-            :null;
-        return CreateTemporary(limits:limits,temporaryDirectory:directory,parentBudget:storage?.StorageBudget);
+        QuerySpillPlacementChoice placement=new(null,"SharedWhereCalibrationIneligible");
+        if(typeof(T)==typeof(int)){
+            placement=QuerySpillPlacement.SelectPlacement(storage,storage?.StorageBudget,QuerySpillPlacement.SharedWhere,queryShape,
+                Path.Combine(Path.GetTempPath(),"Seamless","Store"),limits.MemoryBytes,limits.DiskBytes);
+        }
+        var store=CreateTemporary(limits:limits,temporaryDirectory:placement.Directory,parentBudget:storage?.StorageBudget);
+        try{
+            QuerySpillPlacement.RecordOpened("SharedWhereStorePlacement",placement);
+            return store;
+        }catch{store.Dispose();throw;}
     }
     /// <summary>永続ストアを開く。フォルダが無ければ作る。開いている間は排他ロックを持ち、同じフォルダを二重に開くと <see cref="IOException"/>。</summary>
     public static Store Open(string directory,StoreLimits? limits=null,StoreOptions? options=null,ResourceBudget? parentBudget=null){

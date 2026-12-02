@@ -35,12 +35,18 @@ public abstract partial class DatabaseContainer:IDisposable {
             }
         }
         global::Seamless.Execution.TemporaryResourceRecovery.RecoverAbandoned(temporaryDirectory);
+        var numa=this.Options.TransactionHistory is not null&&this.Options.MaximumQueryWorkers>1&&
+            (this.Options.CompareNumaScans||this.Options.NumaCountObservationInterval>0)?
+            global::Seamless.Execution.NumaScanPlacement.Discover():null;
         this.executionResources=new(new global::Seamless.Execution.ExecutionOptions {
             ParentBudget=this.Options.ParentBudget,
             MemoryLimitBytes=this.Options.ManagedMemoryLimitBytes,
             TemporaryStorageLimitBytes=this.Options.TemporaryStorageLimitBytes,
             TemporaryDirectory=temporaryDirectory,
             MaximumQueryWorkers=this.Options.MaximumQueryWorkers,
+            NumaScanPlacement=this.Options.CompareNumaScans?numa:null,
+            AdaptiveNumaCountPlacement=this.Options.CompareNumaScans?null:numa,
+            NumaCountObservationInterval=this.Options.NumaCountObservationInterval,
         });
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){
             this.executionResources.Codecs.UseRecordGraphSerialization(this.executionResources.Budget,this.executionResources.CancellationToken);
@@ -140,7 +146,8 @@ public abstract partial class DatabaseContainer:IDisposable {
                 if(this.Options.GatewayProfile is null){this.EnsureSharedReady();lease=this.sharedCoordinator!.EnterRead(cancellationToken);}
                 else{lease=this.concurrencyGate.EnterRead(cancellationToken);}
             }
-            state=new(lease);
+            var revision=this.sharedCoordinator?.CurrentStoreRevision??long.MaxValue;
+            state=new(lease,revision==long.MaxValue?global::System.Threading.Volatile.Read(ref this.storeRevision):revision);
             this.ambientReadSession.Value=state;
         }
         state.Depth++;
@@ -156,6 +163,9 @@ public abstract partial class DatabaseContainer:IDisposable {
         this.ambientReadSession.Value=null;
         state.Lease?.Dispose();
     }
+
+    internal long ReadStoreRevision=>this.ambientReadSession.Value is{Depth:>0} state?state.StoreRevision:
+        this.sharedCoordinator?.CurrentStoreRevision??long.MaxValue;
 
     internal TableTransactionOverlay<TKey,TRecord>? GetTransactionOverlay<TKey,TRecord>(
         StoredTable<TKey,TRecord> table,
@@ -234,6 +244,20 @@ public abstract partial class DatabaseContainer:IDisposable {
         var session=this.BeginReadSession();
         try{return new DatabaseSessionEnumerator<T>(getEnumerator(),session);}
         catch{session.Dispose();throw;}
+    }
+
+    // 読取セッションで基表を固定してから、ディスクに退避した行を含む集合の走査順を選ぶ。
+    internal IEnumerator<T> StreamTableRows<T>(Func<IEnumerator<T>> getEnumerator)=>this.Stream(()=>OpenTableRows(getEnumerator));
+
+    private static IEnumerator<T> OpenTableRows<T>(Func<IEnumerator<T>> getEnumerator){
+        using var scan=global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential();
+        return getEnumerator();
+    }
+
+    // 共有取引が表の読取ロックを持つ間、基表の列挙子だけをログ順で開く。
+    private static IEnumerable<T> EnumerateTableRows<T>(Func<IEnumerator<T>> getEnumerator){
+        using var rows=OpenTableRows(getEnumerator);
+        while(rows.MoveNext()){yield return rows.Current;}
     }
 
     internal void ValidateQueryAccess()=>this.EnsureAvailable();

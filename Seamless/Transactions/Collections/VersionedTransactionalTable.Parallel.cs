@@ -12,15 +12,16 @@ using Seamless.Collections.Iteration;
 using Seamless.Collections.Tsavorite;
 using Seamless.Collections.Tsavorite.Scans;
 using Seamless.Execution;
+using Tsavorite.core;
 namespace Seamless.Transactions.Collections;
 
 public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey:notnull{
     private readonly NumaCountPolicy? numaCountPolicy;
 
-    internal long GetLongCount(TransactionScope scope)=>scope.Use<long,Changes,bool>(this,scope.IsReadOnly,
-        static(changes,readOnly)=>{
+    internal long GetLongCount(TransactionScope scope,QueryScanInput? input=null)=>
+        scope.Use<long,Changes,(bool ReadOnly,QueryScanInput? Input)>(this,(scope.IsReadOnly,input),static(changes,request)=>{
             var strategy=new TableCountStrategy<TRecord>();
-            changes.RunParallel(ref strategy,compare:false,candidateFirst:false,adaptiveCount:readOnly);
+            changes.RunParallel(ref strategy,compare:false,candidateFirst:false,adaptiveCount:request.ReadOnly,input:request.Input);
             return strategy.Value;
         });
 
@@ -33,11 +34,12 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
     }
 
     private sealed partial class Changes{
-        public void IterateParallel<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
-            this.RunParallel(ref strategy,compare:false,candidateFirst:false);
+        public void IterateParallel<TStrategy>(ref TStrategy strategy,QueryScanInput? input=null) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
+            this.RunParallel(ref strategy,compare:false,candidateFirst:false,input:input);
         }
 
-        internal NumaScanComparison<TStrategy>? RunParallel<TStrategy>(ref TStrategy strategy,bool compare,bool candidateFirst,bool adaptiveCount=false,int? candidateWorkers=null)
+        internal NumaScanComparison<TStrategy>? RunParallel<TStrategy>(ref TStrategy strategy,bool compare,bool candidateFirst,bool adaptiveCount=false,
+            int? candidateWorkers=null,QueryScanInput? input=null)
             where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             this.context.ThrowIfUnavailable();
             var scheduler=CpuScheduler.Shared;
@@ -45,7 +47,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             if(compare&&numa is null){return null;}
             // 私有変更の退避索引はworker間で共有しない。通常のscope操作もworkerから呼ばない。
             if(!this.changes.IsEmpty||scheduler.IsExecuting||this.table.resources.MaximumQueryWorkers==1){
-                if(!compare){this.Iterate(ref strategy);}
+                if(!compare){this.Iterate(ref strategy,input);}
                 return null;
             }
             this.context.ObserveTableRead(this.table);
@@ -60,10 +62,11 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                 catch(ResourceLimitException error)when(error.Kind==ResourceLimitKind.Memory){count/=2;}
             }
             if(count<=1){
-                if(!compare){scan.Dispose();access.Dispose();working.Dispose();this.Iterate(ref strategy);}
+                if(!compare){scan.Dispose();access.Dispose();working.Dispose();this.Iterate(ref strategy,input);}
                 return null;
             }
             using var workerMemory=reservation!;
+            using var replay=input is {} target?new WorkerScanReplay(target):null;
             if(compare){
                 if(candidateWorkers>count){return null;}
                 return Compare(ref strategy,numa!.Assign(candidateWorkers??count),candidateFirst);
@@ -77,13 +80,14 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                 try{
                     if(choice.Plan==NumaCountPolicy.Plan.Candidate){
                         var masks=choice.Masks!;
-                        this.RunParallelWorkers(ref strategy,scan,masks.Length,masks);
+                        this.RunParallelWorkers(ref strategy,scan,masks.Length,masks,replay:replay);
+                        RecordPlacement("NumaPinned","PreviouslyAdopted",masks.Length,choice.Calibration,compared:false);
                         return null;
                     }
                     if(choice.Plan==NumaCountPolicy.Plan.ObserveSource){
                         if(HasObservedIndexLocation()){
                             var samples=new IndexedScanNumaSamples(trackReadSource:true);
-                            this.RunParallelWorkers(ref strategy,scan,count,null,sourceSamples:samples);
+                            this.RunParallelWorkers(ref strategy,scan,count,null,sourceSamples:samples,replay:replay);
                             if(scan.LogHeadAddress!=shape.LogHead){RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.LogHeadChanged));}
                             else if(samples.MayHaveReadFromDisk){RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.DiskReadPossible));}
                             else{
@@ -100,15 +104,36 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                         var decision=policy.Observe(choice,EqualityComparer<TStrategy>.Default.Equals(observation.Baseline,observation.Candidate),
                             observation.BaselineElapsed,observation.CandidateElapsed,scan.LogHeadAddress==shape.LogHead);
                         RecordDecision(decision,observation.CandidateWorkers,observation);
+                        RecordPlacement("Unpinned",decision.Outcome.ToString(),observation.CandidateWorkers,
+                            new(observation.BaselineElapsed,observation.CandidateElapsed),compared:true);
                         strategy=observation.Baseline;
                         return null;
                     }
                 }catch(NumaPlacementUnavailableException){
+                    replay?.Discard();
                     RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.PlacementUnavailable),choice.Masks?.Length);
                     scan.RewindParallelRanges();
                 }catch{
                     if(choice.Plan is NumaCountPolicy.Plan.ObserveSource or NumaCountPolicy.Plan.Compare){policy.Reject(choice);}
                     throw;
+                }
+
+                void RecordPlacement(string actual,string reason,int workers,NumaCountPolicy.Calibration? calibration,bool compared){
+                    if(QueryProfiler.Current is not{} profiler){return;}
+                    var evidence=compared?"DirectMeasurement":"PriorMeasurement";
+                    profiler.RecordDecision(new("NumaCountPlacement",null,actual,reason,[
+                        new("Unpinned",compared?"Selected":"Available",compared?"ReturnBaselineDuringComparison":"EligibleBaseline"),
+                        new("NumaPinned",compared?"Compared":"Selected",reason)
+                    ]){
+                        Partition=this.table.Partition,TableId=this.table.TableId,ReadVersion=this.context.ReadVersion,
+                        ComparedRoutes=compared?["Unpinned","NumaPinned"]:null,
+                        Calibration=calibration is{} measured?[
+                            new("BaselineElapsed",measured.Baseline.TotalMilliseconds,"ms",evidence),
+                            new("CandidateElapsed",measured.Candidate.TotalMilliseconds,"ms",evidence),
+                            new("BaselineWorkers",count,"workers","ExecutionShape"),
+                            new("CandidateWorkers",workers,"workers","ExecutionShape")
+                        ]:null
+                    });
                 }
 
                 void RecordDecision(NumaCountPolicy.Decision decision,int? candidateWorkers=null,NumaScanComparison<TStrategy>? comparison=null){
@@ -128,7 +153,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                     }
                 }
             }
-            this.RunParallelWorkers(ref strategy,scan,count,numa?.Assign(count));
+            this.RunParallelWorkers(ref strategy,scan,count,numa?.Assign(count),replay:replay);
             return null;
 
             bool HasObservedIndexLocation(){
@@ -155,14 +180,16 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
 
                 TimeSpan Measure(ref TStrategy value,nuint[]? placement){
                     var start=Stopwatch.GetTimestamp();
-                    this.RunParallelWorkers(ref value,scan,placement?.Length??count,placement,measureOnly);
+                    // 比較で比較元を返す間は、その走査の記録を結果と対応させる。
+                    this.RunParallelWorkers(ref value,scan,placement?.Length??count,placement,measureOnly,
+                        replay:placement is null?replay:null);
                     return Stopwatch.GetElapsedTime(start);
                 }
             }
         }
 
         private void RunParallelWorkers<TStrategy>(ref TStrategy strategy,HistorySnapshotCursor scan,int count,nuint[]? masks,
-            bool measureOnly=false,IndexedScanNumaSamples? sourceSamples=null)
+            bool measureOnly=false,IndexedScanNumaSamples? sourceSamples=null,WorkerScanReplay? replay=null)
             where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             var scheduler=CpuScheduler.Shared;
             using var observation=ParallelScanActivities.Source.StartActivity("Parallel snapshot scan");
@@ -176,6 +203,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                 }
             }
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(this.table.resources.CancellationToken);
+            var timelines=replay?.Open(count);
             var tasks=new Task<TStrategy>[count];var seed=strategy;
             ExceptionDispatchInfo? failure=null,placementFailure=null;
             var started=0;
@@ -187,7 +215,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                             var partial=TStrategy.CreatePartial(in seed);var overlay=new ParallelOverlay<TStrategy>(this,partial,stop.Token);
                             bool IterateRange(){
                                 this.context.ThrowIfUnavailable();stop.Token.ThrowIfCancellationRequested();
-                                return scan.IterateNextRange(ref overlay,numaSamples);
+                                return scan.IterateNextRange(ref overlay,numaSamples,workerTimeline:timelines?[worker]);
                             }
                             Func<bool> iterate=IterateRange;
                             bool RunRange(){
@@ -224,6 +252,33 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             foreach(var part in parts){TStrategy.Merge(ref strategy,in part);}
             if(observation is{IsAllDataRequested:true}&&!measureOnly){numaSamples?.SetTags(observation);}
             // usingの走査保護・native参照・予約は全workerが停止した後に返す。
+        }
+
+        private sealed class WorkerScanReplay(QueryScanInput input):IDisposable{
+            private IndexedScanPageTimeline?[]? timelines;
+
+            internal IndexedScanPageTimeline?[] Open(int count){
+                Debug.Assert(this.timelines is null);
+                using var binding=input.Open();
+                var opened=new IndexedScanPageTimeline?[count];
+                this.timelines=opened;
+                for(var worker=0;worker<count;worker++){opened[worker]=IndexedScanPageTimeline.Create(worker+1);}
+                return opened;
+            }
+
+            internal void Discard(){
+                if(this.timelines is {} opened){
+                    this.timelines=null;
+                    foreach(var timeline in opened){timeline?.Discard();}
+                }
+            }
+
+            public void Dispose(){
+                if(this.timelines is {} opened){
+                    this.timelines=null;
+                    foreach(var timeline in opened){timeline?.Dispose();}
+                }
+            }
         }
         private static void SamplePrimaryIndex(HistorySnapshotCursor scan,Activity observation){
             Span<int> nodes=stackalloc int[64];

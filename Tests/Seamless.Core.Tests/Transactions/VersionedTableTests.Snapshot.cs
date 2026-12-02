@@ -1,10 +1,79 @@
 using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Iteration;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
 using Store=Seamless.Execution.Store;
 namespace Seamless.Transactions.Tests;
 
 public sealed partial class VersionedTableTests{
+    [Fact]
+    public async Task EvictedInitialRowsStayVisibleAcrossUpdateDeleteAndReinsert(){
+        var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
+        var path=Path.Combine(root,"initial-log-"+Guid.NewGuid().ToString("N"));
+        using var resources=new ExecutionScope(new(){MemoryLimitBytes=32L<<20,TemporaryStorageLimitBytes=16L<<20,TemporaryDirectory=path});
+        using var store=Store.Open(path,new(){MemoryBytes=24L<<20,DiskBytes=16L<<20},parentBudget:resources.Budget);
+        var identity=VersionedTransactionalTable<int,(int,long)>.StorageIdentity("initial-log",VersionedRecordEncoding.Canonical);
+        var data=store.CreateTsavoriteHistory("rows",TuningForMutableRows(),identity);
+        using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,"initial-log",data,resources,1024,static row=>row.Id);
+        await using var owner=new TransactionCoordinator(null,null,null,new(){Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=resources.Budget,
+            History=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=256<<10,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=64<<10,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}});
+        owner.Register(table);
+        var initialRows=new (int Id,long Balance)[]{(1,100),(2,200),(3,300)};
+        using(var initial=table.BeginUnpublishedSnapshot()){
+            foreach(var row in initialRows){Assert.True(initial.Add(row));}
+            Assert.False(initial.Add((1,999)));
+            initial.Complete();
+        }
+        data.Store.Log.FlushAndEvict(true);
+        Assert.True(data.Store.Log.HeadAddress>data.Store.Log.BeginAddress);
+
+        await using var old=await owner.BeginReadOnlyAsync();
+        var visible=table.For(old);
+        using(var profile=QueryProfiler.Begin()){
+            Assert.Equal(initialRows,visible.OrderBy(static row=>row.Id));
+            var sum=new Sum();visible.Rows.Iterate(ref sum);Assert.Equal(3,sum.Count);Assert.Equal(600,sum.Value);
+            var record=Assert.IsType<OptimizationDecisionSnapshot>(profile.Complete().OptimizationDecisions);
+            Assert.Equal(0,record.DroppedDecisions);
+            Assert.Equal(2,record.Decisions.Length);
+            Assert.All(record.Decisions,decision=>VerifyScan(decision,"InitialLog","UniqueInitialLogOnDevice"));
+        }
+
+        using(var iterator=visible.GetEnumerator()){
+            Assert.True(iterator.MoveNext());
+            var installing=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writer=OutsideCurrent(async()=>{
+                await using var tx=await owner.BeginAsync();
+                var rows=table.For(tx);rows[1]=(1,110);Assert.True(rows.Remove(2));Assert.True(rows.Remove(3));
+                installing.SetResult();
+                await tx.CommitAsync();
+            });
+            try{await installing.Task.WaitAsync(TimeSpan.FromSeconds(5));Assert.False(writer.IsCompleted);}
+            finally{iterator.Dispose();await writer.WaitAsync(TimeSpan.FromSeconds(5));}
+        }
+        await OutsideCurrent(async()=>{
+            await using var tx=await owner.BeginAsync();Assert.True(table.For(tx).Add((2,250)));await tx.CommitAsync();
+        });
+        using(var profile=QueryProfiler.Begin()){
+            Assert.Equal(initialRows,visible.OrderBy(static row=>row.Id));
+            var record=Assert.IsType<OptimizationDecisionSnapshot>(profile.Complete().OptimizationDecisions);
+            VerifyScan(Assert.Single(record.Decisions),"HashIndex","InitialLogChanged");
+        }
+        await OutsideCurrent(async()=>{
+            await using var current=await owner.BeginReadOnlyAsync();
+            Assert.Equal(new (int,long)[]{(1,110),(2,250)},table.For(current).OrderBy(static row=>row.Id));
+        });
+
+        void VerifyScan(OptimizationDecision decision,string route,string reason){
+            Assert.Equal(("HistoryScan",route,reason),(decision.Kind,decision.ActualRoute,decision.Reason));
+            Assert.Equal(0,decision.Partition);
+            Assert.Equal(table.TableId,decision.TableId);
+            Assert.Equal(1L,decision.ReadVersion);
+            Assert.Null(decision.Calibration);
+            Assert.Equal(new[]{"InitialLog","HashIndex"},decision.Candidates.Select(candidate=>candidate.Route));
+            Assert.Equal(route,Assert.Single(decision.Candidates,candidate=>candidate.Status=="Selected").Route);
+        }
+    }
+
     [Theory]
     [InlineData(VersionedRecordEncoding.Canonical)]
     [InlineData(VersionedRecordEncoding.Auto)]

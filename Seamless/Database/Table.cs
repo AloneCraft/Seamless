@@ -351,7 +351,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
         if(this.database.TryGatewayVersionedCollection(this,false,out var native)){return native.Rows.GetEnumerator();}
         var overlay=this.database.GetTransactionOverlay(this,create:false);
         if(overlay is not null){return overlay.Rows.GetEnumerator();}
-        return this.database.Stream(()=>this.rows.Items.GetEnumerator());
+        return this.database.StreamTableRows(()=>this.rows.Items.GetEnumerator());
     }
 
     internal IEnumerable<TRecord> BindMigrationRows(){

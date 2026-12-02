@@ -13,6 +13,13 @@ using Seamless.Transactions.Collections;
 using ExecutionStore=Seamless.Execution.Store;
 namespace Seamless.Database;
 
+internal enum StoreTransferPhase{Allocated,Copying,CatchingUp,ReadyForCutover,WaitingForCutover}
+
+internal interface IOnlineStoreTable{
+    Task MoveStoreAsync(string workDirectory,string destinationDirectory,Action<StoreTransferPhase> report,CancellationToken cancellationToken);
+    Task WaitForRetiredStores();
+}
+
 internal interface IGatewayTruncatableTable{
     void TruncateGatewayRows(Action prepare);
 }
@@ -133,6 +140,7 @@ public abstract partial class DatabaseContainer{
     private readonly Dictionary<string,ITransactionParticipant> sharedParticipants=new(StringComparer.Ordinal);
     private readonly List<(Action Release,Action Acquire)> sharedHandles=[];
     private bool sharedReady;
+    private long storeRevision;
     // 試験用：閉じるときに保存しない(落ちたことにする)。WAL から当て直す経路を確かめる。
     internal bool DiscardOnDispose{get;set;}
     // 使う表だけを開く：保存の仕組みをまだ開いていないかもしれない表(名前→開いているか)。
@@ -147,7 +155,7 @@ public abstract partial class DatabaseContainer{
     private void CheckRecordGraphContract(string name,string identity){
         if(this.Options.RecordSerialization!=DatabaseRecordSerialization.RecordGraphV1){return;}
         if(this.sharedCheckpoint.Loaded){
-            if(!this.sharedCheckpoint.RecordContracts.TryGetValue(name,out var saved)&&name==ImportedIdentityResetsTable&&!this.sharedStore!.TryGetSavedState(name,out _)){
+            if(!this.sharedCheckpoint.RecordContracts.TryGetValue(name,out var saved)&&(this.fullTextStores.Contains(name)||name==ImportedIdentityResetsTable)&&!this.sharedStore!.TryGetSavedState(name,out _)){
                 this.sharedCheckpoint.RecordContracts.Add(name,identity);return;
             }
             if(saved!=identity){throw new InvalidDataException("The saved record graph contract differs. Explicit migration is required.");}
@@ -162,6 +170,14 @@ public abstract partial class DatabaseContainer{
         return identity;
     }
     protected virtual void EnsureTransactionSchema(){throw new NotSupportedException("SharedV2 requires a generated typed transaction schema.");}
+    /// <summary>生成ビューの中間結果を、呼び出し元の取引とDBの実行予算で管理する。</summary>
+    protected internal global::Seamless.Execution.ExecutionScope CreateGeneratedQueryScope(TransactionScope? transaction){
+        this.EnsureAvailable();
+        if(transaction is null){return this.executionResources.CreateChild(this.ValidateQueryAccess);}
+        var coordinator=this.sharedCoordinator??throw new InvalidOperationException("The database has no active transaction coordinator.");
+        transaction.ValidateOwner(coordinator);
+        return this.executionResources.CreateChild(transaction.ValidateQueryScope);
+    }
     protected internal ValueTask<TransactionScope> BeginTransactionScopeAsync(CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(false,cancellationToken);
     protected ValueTask<TransactionScope> BeginReadOnlyTransactionScopeAsync(CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(true,cancellationToken);
     /// <summary>生成された取引の表アクセスを受付前に確定する。</summary>
@@ -177,6 +193,11 @@ public abstract partial class DatabaseContainer{
             foreach(var path in reads!.Concat(this.RelationDependencies(writing))){access[this.ResolveParticipant(path)]=false;}
             foreach(var path in writing){access[this.ResolveParticipant(path)]=true;}
             if(writing.Count!=0&&this.importedIdentityResets is not null){access[this.ResolveParticipant(ImportedIdentityResetsTable)]=true;}
+            foreach(var index in this.fullTextIndexes.Values){
+                var store=this.ResolveParticipant(index.StoreName);
+                if(writing.Contains(index.TableName)){access[store]=true;}
+                else if(reads!.Contains(index.TableName,StringComparer.Ordinal)){access.TryAdd(store,false);}
+            }
             return this.sharedCoordinator.BeginPlannedAsync(readOnly,access,cancellationToken);
         }
         if(readOnly){return this.sharedCoordinator!.BeginReadOnlyAsync(cancellationToken);}
@@ -184,6 +205,313 @@ public abstract partial class DatabaseContainer{
     }
     private ITransactionParticipant ResolveParticipant(string path)=>this.sharedParticipants.TryGetValue(path,out var participant)
         ?participant:throw new ArgumentException("Unknown transaction table: "+path,nameof(path));
+    internal TransactionCoordinator.StoreCopySource<IndexedStoreSnapshot<TKey,TRecord>> BeginStoreCopy<TKey,TRecord>(
+        StoredTable<TKey,TRecord> table,CancellationToken cancellationToken) where TKey:struct where TRecord:struct{
+        this.EnsureAvailable();
+        if(!ReferenceEquals(table.Database,this)||this.Options.SharedStoreOptions?.ComponentDirectories?.ContainsKey(table.Name)!=true||
+            this.Options.GatewayProfile is not null||this.Options.TransactionHistory is not null||this.Options.PreparedTransactionWal){
+            throw new NotSupportedException("Online copy requires a dedicated current-value table store.");
+        }
+        if(this.ambientTransaction.Value is not null||this.ambientReadSession.Value is not null){
+            throw new InvalidOperationException("Finish the current transaction or read session before opening a store copy.");
+        }
+        this.EnsureSharedReady();
+        return this.sharedCoordinator!.BeginStoreCopy(this.ResolveParticipant(table.Name),table.OpenIndexedSnapshot,cancellationToken);
+    }
+    internal StoreTransfer<TKey,TRecord> PrepareStoreTransfer<TKey,TRecord>(
+        StoredTable<TKey,TRecord> table,ExecutionStore destination,CancellationToken cancellationToken) where TKey:struct where TRecord:struct{
+        ArgumentNullException.ThrowIfNull(destination);
+        var source=this.BeginStoreCopy(table,cancellationToken);
+        try{
+            var newPath=Path.GetFullPath(destination.GetComponentDirectory(table.Name));
+            var currentPath=Path.GetFullPath(this.sharedStore!.GetComponentDirectory(table.Name));
+            var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+            if(destination.Kind!=StoreKind.Persistent||destination.CurrentCheckpoint is not null||
+                string.Equals(Path.TrimEndingDirectorySeparator(currentPath),Path.TrimEndingDirectorySeparator(newPath),comparison)||
+                Directory.EnumerateFileSystemEntries(newPath).Any()){
+                throw new InvalidOperationException("A store copy requires an empty unpublished destination directory.");
+            }
+            var tuning=this.CurrentTableTuning(table.Name);
+            var data=destination.CreateTsavorite<TKey,TRecord>(table.Name,tuning);
+            var rows=this.CreateCurrentDictionary(data);
+            return new(this,table,currentPath,this.sharedCoordinator!,source,destination,data,rows,
+                (TransactionalTable<TKey,TRecord>)this.ResolveParticipant(table.Name));
+        }catch{source.Dispose();throw;}
+    }
+
+    private ExecutionStore ValidateStorePlacement(string tableName,StoreTransferCheckpoint checkpoint,long caughtUpThrough){
+        if(this.sharedJournal is not{} journal||this.sharedStore is not{} store||
+            !this.sharedParticipants.ContainsKey(tableName)||checkpoint.TableName!=tableName||checkpoint.WalId!=journal.Device.WalId||
+            checkpoint.AppliedThrough<journal.Device.FirstAvailableLsn-1||
+            checkpoint.AppliedThrough>caughtUpThrough||caughtUpThrough>journal.Writer.DurableLsn){
+            throw new InvalidDataException("The destination checkpoint does not match this table or retained WAL.");
+        }
+        return store;
+    }
+
+    private ExecutionStore.PreparedPlacement? PrepareStorePlacement(string tableName,StoreTransferCheckpoint checkpoint,
+        out Guid baseline,out Dictionary<string,long> tablePositions){
+        var store=this.ValidateStorePlacement(tableName,checkpoint,this.sharedJournal!.Writer.DurableLsn);
+        var metadataName=this.sharedCheckpoint.Name;
+        if(!store.TryGetSavedState(metadataName,out var state,out baseline)){
+            throw new InvalidOperationException("Publishing a placement requires a durable transaction checkpoint.");
+        }
+        var metadata=SharedCheckpoint.AddTablePosition(state,tableName,checkpoint.AppliedThrough,out tablePositions);
+        return store.PrepareComponentPlacement(baseline,tableName,checkpoint.Directory,checkpoint.ComponentState,metadataName,metadata);
+    }
+
+    internal void PublishStorePlacement(string tableName,StoreTransferCheckpoint checkpoint,long caughtUpThrough){
+        this.ValidateStorePlacement(tableName,checkpoint,caughtUpThrough);
+        using var placement=this.PrepareStorePlacement(tableName,checkpoint,out _,out var tablePositions);
+        if(placement is null||!placement.TryPublish(null,out _)){
+            throw new InvalidOperationException("The checkpoint changed while preparing the placement.");
+        }
+        this.sharedCheckpoint.TableLsn=tablePositions;
+    }
+
+    internal sealed record StoreTransferCheckpoint(string TableName,string Directory,Guid WalId,long AppliedThrough,string ComponentState);
+
+    internal async Task MoveStoreAsync<TKey,TRecord>(StoredTable<TKey,TRecord> table,string workDirectory,string destinationDirectory,
+        Action<StoreTransferPhase> report,CancellationToken cancellationToken) where TKey:struct where TRecord:struct{
+        var destination=ExecutionStore.Open(workDirectory,options:new(){ComponentDirectories=new Dictionary<string,string>{{table.Name,destinationDirectory}}});
+        var installed=false;
+        try{
+            using var transfer=this.PrepareStoreTransfer(table,destination,cancellationToken);
+            report(StoreTransferPhase.Copying);
+            transfer.CopyInitialRows(cancellationToken);
+            report(StoreTransferPhase.CatchingUp);
+            transfer.CatchUp(cancellationToken);
+            transfer.SaveDestination();
+            while(true){
+                if(installed=await transfer.TryInstallAsync(cancellationToken,()=>report(StoreTransferPhase.ReadyForCutover)).ConfigureAwait(false)){return;}
+                report(StoreTransferPhase.WaitingForCutover);
+                // 受付を再開した後に、連続して切り替え枠を取得しない。
+                await Task.Delay(100,cancellationToken).ConfigureAwait(false);
+                report(StoreTransferPhase.CatchingUp);
+            }
+        }finally{if(!installed){destination.Dispose();}}
+    }
+
+    internal sealed class StoreTransfer<TKey,TRecord>(
+        DatabaseContainer owner,StoredTable<TKey,TRecord> table,string sourcePath,TransactionCoordinator coordinator,
+        TransactionCoordinator.StoreCopySource<IndexedStoreSnapshot<TKey,TRecord>> source,ExecutionStore destination,
+        DictionaryStore<TKey,TRecord> destinationData,global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,
+        TransactionalTable<TKey,TRecord> participant):IDisposable
+        where TKey:struct where TRecord:struct{
+        private WalFileDevice.ReplayPosition? position;
+        private StoreTransferCheckpoint? saved;
+        private (ExecutionStore.PreparedPlacement File,Guid Baseline,Dictionary<string,long> TablePositions)? prepared;
+        private bool copied,failed,disposed,installed;
+        internal long AppliedThrough{get;private set;}=source.BaselineLsn;
+
+        internal void CopyInitialRows(CancellationToken cancellationToken){
+            this.RequireUsable();
+            if(this.copied){throw new InvalidOperationException("The initial snapshot has already been copied.");}
+            try{
+                cancellationToken.ThrowIfCancellationRequested();
+                for(var batch=source.Snapshot.ReadNext();!batch.IsEmpty;batch=source.Snapshot.ReadNext()){
+                    foreach(var pair in batch.Span){
+                        cancellationToken.ThrowIfCancellationRequested();
+                        rows.Add(pair.Key,pair.Value);
+                    }
+                }
+                source.ReleaseSnapshot();
+                this.copied=true;
+            }catch{this.failed=true;throw;}
+        }
+
+        internal bool ApplyNextChanges(CancellationToken cancellationToken)=>this.ApplyNextChanges(cancellationToken,null);
+
+        internal void CatchUp(CancellationToken cancellationToken){
+            cancellationToken.ThrowIfCancellationRequested();
+            var ceiling=source.DurableLsn;
+            while(this.AppliedThrough<ceiling&&this.ApplyNextChanges(cancellationToken,ceiling)){}
+        }
+
+        private bool ApplyNextChanges(CancellationToken cancellationToken,long? through){
+            this.RequireCopied();
+            cancellationToken.ThrowIfCancellationRequested();
+            try{
+                var (changes,next)=source.ReadChanges(this.AppliedThrough,this.position,through);
+                foreach(var transaction in changes){
+                    cancellationToken.ThrowIfCancellationRequested();
+                    foreach(var entry in transaction.Draft.Entries){
+                        if(entry.Partition==participant.Partition&&entry.TableId==participant.TableId){
+                            participant.ReplayTo(entry,this.Write,this.Remove);
+                        }
+                    }
+                    this.AppliedThrough=transaction.Lsn;
+                }
+                this.position=next;
+                return next is not null;
+            }catch(OperationCanceledException) when(cancellationToken.IsCancellationRequested){throw;}
+            catch{this.failed=true;throw;}
+        }
+
+        internal ValueTask<bool> TryFinishCatchUpAsync(Action<long> finalize,CancellationToken cancellationToken){
+            ArgumentNullException.ThrowIfNull(finalize);
+            this.CatchUp(cancellationToken);
+            return this.TryFinishCatchUpAsync((through,_)=>{finalize(through);return true;},cancellationToken);
+        }
+
+        private async ValueTask<bool> TryFinishCatchUpAsync(Func<long,Func<bool>,bool> finalize,CancellationToken cancellationToken){
+            this.RequireCopied();
+            using var activity=StoreMoveActivities.StartActivity("Switch store placement");
+            var timing=activity is null?null:new TransactionCoordinator.StoreWritePauseTiming();
+            var outcome="Faulted";
+            var started=Stopwatch.GetTimestamp();
+            long waitingEnded=0,followUpEnded=0,publishStarted=0,publishEnded=0;
+            var walPending=false;
+            var bufferedCommitApplied=false;
+            var budget=TimeSpan.FromMilliseconds(100);
+            using var window=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            window.CancelAfter(budget);
+            bool WithinBudget()=>!window.IsCancellationRequested&&Stopwatch.GetElapsedTime(started)<budget;
+            IDisposable? pause=null;
+            try{
+                try{
+                    try{pause=await coordinator.PauseStoreWritesAsync(participant,window.Token,timing).ConfigureAwait(false);}
+                    finally{waitingEnded=Stopwatch.GetTimestamp();}
+                }catch(OperationCanceledException) when(window.IsCancellationRequested&&!cancellationToken.IsCancellationRequested){
+                    outcome="Deferred";
+                    return false;
+                }
+                using(pause){
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // 最後の取引だけが残っていれば確定時に保持した行を使う。WAL を読む場合は受付を再開する。
+                    if(source.TargetCommit is{} latest&&this.AppliedThrough<latest.Lsn){
+                        walPending=this.AppliedThrough<latest.PreviousLsn;
+                        if(!walPending){
+                            foreach(var entry in latest.Entries){
+                                if(!WithinBudget()){
+                                    walPending=true;
+                                    break;
+                                }
+                                try{participant.ReplayTo(entry,this.Write,this.Remove);}
+                                catch{this.failed=true;throw;}
+                            }
+                            if(!walPending){
+                                this.AppliedThrough=latest.Lsn;
+                                this.position=null;
+                                bufferedCommitApplied=true;
+                            }
+                        }
+                    }
+                    followUpEnded=Stopwatch.GetTimestamp();
+                    if(walPending||!WithinBudget()){
+                        outcome="Deferred";
+                        return false;
+                    }
+                    publishStarted=Stopwatch.GetTimestamp();
+                    bool published;
+                    try{published=finalize(this.AppliedThrough,WithinBudget);}
+                    finally{publishEnded=Stopwatch.GetTimestamp();}
+                    if(published){outcome="Published";}else{outcome="Deferred";}
+                    return published;
+                }
+            }finally{
+                if(activity is not null){
+                    activity.SetTag("store.move.outcome",outcome);
+                    var writerWaitEnded=timing is{Started:>0}?timing.Started:waitingEnded;
+                    activity.SetTag("store.move.wait_for_writer.ms",Stopwatch.GetElapsedTime(started,writerWaitEnded).TotalMilliseconds);
+                    if(followUpEnded!=0){
+                        activity.SetTag("store.move.wal_followup.ms",Stopwatch.GetElapsedTime(waitingEnded,followUpEnded).TotalMilliseconds);
+                        activity.SetTag("store.move.wal_pending",walPending);
+                        activity.SetTag("store.move.buffered_commit_applied",bufferedCommitApplied);
+                    }
+                    if(publishEnded!=0){activity.SetTag("store.move.publish.ms",Stopwatch.GetElapsedTime(publishStarted,publishEnded).TotalMilliseconds);}
+                    if(timing is{Started:>0,Resumed:>0}){
+                        activity.SetTag("store.move.write_pause.ms",Stopwatch.GetElapsedTime(timing.Started,timing.Resumed).TotalMilliseconds);
+                    }else{activity.SetTag("store.move.write_pause.ms",0d);}
+                }
+            }
+        }
+
+        private void Write(TKey key,TRecord record)=>rows[key]=record;
+        private void Remove(TKey key)=>rows.Remove(key);
+
+        // 成功すると、宛先 Store と操作ハンドルの寿命を DB に移す。
+        internal async ValueTask<bool> TryInstallAsync(CancellationToken cancellationToken,Action? readyForCutover=null){
+            this.RequireCopied();
+            var checkpoint=this.saved??throw new InvalidOperationException("Save the destination before switching the live table.");
+            cancellationToken.ThrowIfCancellationRequested();
+            if(this.prepared is{} old&&old.Baseline!=owner.sharedStore!.CurrentCheckpoint){this.ReleasePreparedPlacement();}
+            if(this.prepared is null){
+                var file=owner.PrepareStorePlacement(table.Name,checkpoint,out var baseline,out var positions);
+                if(file is null){return false;}
+                this.prepared=(file,baseline,positions);
+            }
+            var placement=this.prepared.Value;
+            readyForCutover?.Invoke();
+            this.CatchUp(cancellationToken);
+            var liveComponent=new AdoptedStoreComponent(destination,destinationData);
+            global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Open()=>owner.CreateCurrentDictionary(destinationData);
+            return await this.TryFinishCatchUpAsync((through,withinBudget)=>{
+                if(!Monitor.TryEnter(owner.gate)){return false;}
+                try{
+                    var activePath=Path.GetFullPath(owner.sharedStore!.GetComponentDirectory(table.Name));
+                    if(!string.Equals(activePath,sourcePath,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal)){
+                        throw new InvalidOperationException("The source table placement changed while the copy was running.");
+                    }
+                    var revision=checked(owner.storeRevision+1);
+                    var retired=table.PrepareStoreSwitch(revision);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    owner.ValidateStorePlacement(table.Name,checkpoint,through);
+                    if(!placement.File.TryPublish(liveComponent,out var previous,withinBudget)){return false;}
+                    owner.sharedCheckpoint.TableLsn=placement.TablePositions;
+                    table.SwitchStore(retired,previous!,rows,Open);
+                    Volatile.Write(ref owner.storeRevision,revision);
+                    this.installed=true;
+                    table.RetireStoresAfter(coordinator.DrainCurrentStoreReaders(),revision);
+                    return true;
+                }finally{Monitor.Exit(owner.gate);}
+            },cancellationToken).ConfigureAwait(false);
+        }
+
+        internal StoreTransferCheckpoint SaveDestination(){
+            this.RequireCopied();
+            this.ReleasePreparedPlacement();
+            try{
+                destination.Save();
+                if(!destination.TryGetSavedState(table.Name,out var state)){
+                    throw new InvalidDataException("The copied table is missing from the destination checkpoint.");
+                }
+                return this.saved=new(table.Name,destination.GetComponentDirectory(table.Name),source.WalId,this.AppliedThrough,state);
+            }catch{this.failed=true;throw;}
+        }
+
+        private void RequireUsable(){
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            if(this.installed){throw new InvalidOperationException("The destination belongs to the running database.");}
+            if(this.failed){throw new InvalidOperationException("The incomplete store copy must be restarted.");}
+        }
+        private void RequireCopied(){
+            this.RequireUsable();
+            if(!this.copied){throw new InvalidOperationException("Copy the initial snapshot before applying or saving changes.");}
+        }
+        public void Dispose(){
+            if(this.disposed){return;}
+            this.disposed=true;
+            this.ReleasePreparedPlacement();
+            try{if(!this.installed){rows.Dispose();}}
+            finally{source.Dispose();}
+        }
+
+        private void ReleasePreparedPlacement(){
+            if(this.prepared is{} placement){placement.File.Dispose();this.prepared=null;}
+        }
+    }
+
+    private sealed class AdoptedStoreComponent(ExecutionStore staging,IStoreComponent component):IStoreComponent{
+        public string Name=>component.Name;
+        public string Save()=>component.Save();
+        public void Flush()=>component.Flush();
+        public void Load(string state)=>component.Load(state);
+        public bool InvalidatesOlderSaves=>component.InvalidatesOlderSaves;
+        public void SaveCommitted()=>component.SaveCommitted();
+        public void ValidateLoad(string state)=>component.ValidateLoad(state);
+        public void Dispose()=>staging.Dispose();
+    }
     private void EnsureSharedReady(){
         ObjectDisposedException.ThrowIf(this.disposed,this);
         lock(this.gate){
@@ -250,8 +578,9 @@ public abstract partial class DatabaseContainer{
             }else{this.sharedStore=ExecutionStore.CreateMemory(options:this.Options.SharedStoreOptions,parentBudget:this.executionResources.Budget);}
             if(this.Options.GatewayVersionedBinding is{} binding){this.sharedCoordinator=binding.Coordinator;}
             else{this.sharedCoordinator=new(this.sharedJournal,failure,this.preparedSharedJournal,new TransactionCoordinatorOptions{
-                Concurrency=this.Options.TransactionConcurrency,History=this.Options.TransactionHistory,ParentBudget=this.executionResources.Budget
-            });this.sharedCoordinator.RegisterCommitValidator(this.ValidateRelations);if(versioned){this.sharedCoordinator.ConfigureMaintenance(()=>this.SaveShared(false));}}
+                Concurrency=this.Options.TransactionConcurrency,History=this.Options.TransactionHistory,ParentBudget=this.executionResources.Budget,
+                CaptureStoreRevision=()=>Volatile.Read(ref this.storeRevision)
+            });this.sharedCoordinator.RegisterCommitValidator(this.ValidateRelations);this.sharedCoordinator.RegisterCommitValidator(this.UpdateFullTextIndexes);if(versioned){this.sharedCoordinator.ConfigureMaintenance(()=>this.SaveShared(false));}}
         }catch(Exception error){
             var errors=new List<Exception>{error};
             void Close(Action close){try{close();}catch(Exception cleanup){errors.Add(cleanup);}}
@@ -286,7 +615,10 @@ public abstract partial class DatabaseContainer{
             table=new StoredTable<TKey,TRecord>(this,Create(),keySelector,new SharedEmptyLease(),name,Create);
         }
         participant=new TransactionalTable<TKey,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
-            key=>{var found=table.DirectTryGetValue(key,out var row);return(found,row);},table.DirectSet,key=>table.DirectRemove(key),keySelector,()=>table.DirectRows);
+            key=>{var found=table.DirectTryGetValue(key,out var row);return(found,row);},table.DirectSet,key=>table.DirectRemove(key),keySelector,
+            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()),checkWriteKey:null,
+            detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,
+            knownRowPresence:table.TryGetKnownRowPresence);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);
         if(this.lazyTables.ContainsKey(name)){this.sharedCoordinator.DeferReplay(participant,this.TableCheckpointLsn(name));}
         this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
@@ -565,7 +897,9 @@ public abstract partial class DatabaseContainer{
         var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;if(id==0){id=1;}
         var participant=new TransactionalTable<TRecord,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,
-            ()=>table.DirectRows.Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)),this.Options.GatewayProfile is null?table.CheckNativeInlineKey:null);
+            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)),
+            this.Options.GatewayProfile is null?table.CheckNativeInlineKey:null,
+            detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
     }
     // [関係代入] 表のプロパティの型は基底の Table。中身がこのDBの保存された表のときだけ取引の表にできる(式は不可)。
@@ -594,7 +928,7 @@ public abstract partial class DatabaseContainer{
         if(this.Options.GatewayVersionedBinding is not null){throw new InvalidOperationException("Use the common Gateway checkpoint owner.");}
         this.EnsureSharedReady();
         if(this.Options.TransactionHistory is not null){await this.sharedCoordinator!.CheckpointVersionedAsync().ConfigureAwait(false);return;}
-        using var lease=this.sharedCoordinator!.EnterRead();
+        using var lease=this.sharedCoordinator!.EnterStoreMaintenance();
         if(this is global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime&&this.Options.StorageMode==DatabaseStorageMode.Storage){
             using var read=this.BeginRuntimeMaintenanceRead();
             runtime.RuntimeSql.OpenCatalogForCheckpoint();
@@ -664,7 +998,7 @@ public abstract partial class DatabaseContainer{
         return capture(this.sharedCoordinator.AppliedLsn,DateTimeOffset.UtcNow);
     }
     private DatabaseReadSession BeginRuntimeMaintenanceRead(){
-        var state=new DatabaseReadSessionState(null){Depth=1};
+        var state=new DatabaseReadSessionState(null,global::System.Threading.Volatile.Read(ref this.storeRevision)){Depth=1};
         this.ambientReadSession.Value=state;
         return new(this,state);
     }
@@ -712,6 +1046,9 @@ public abstract partial class DatabaseContainer{
         this.sharedCoordinator?.StopAccepting();
         if(this.sharedCoordinator is not null){
             using var lease=this.sharedCoordinator.EnterReadForShutdown();
+            foreach(var table in this.tables.Values.OfType<IOnlineStoreTable>()){
+                try{table.WaitForRetiredStores().GetAwaiter().GetResult();}catch(Exception error){errors.Add(error);}
+            }
             if(this.sharedReady&&!this.DiscardOnDispose&&this.sharedCoordinator.Failure.Error is null&&this.Options.GatewayProfile is null){try{this.SaveShared(this.Options.TransactionHistory is null).AsTask().GetAwaiter().GetResult();}catch(Exception error){errors.Add(error);}}
             this.disposed=true;
             foreach(var table in this.tables.Values){try{table.Dispose();}catch(Exception error){errors.Add(error);}}
