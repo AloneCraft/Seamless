@@ -46,11 +46,18 @@ public sealed record SqlColumn(string Name,SqlType Type,bool IsNullable,SqlObjec
 /// </summary>
 public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Columns,Func<CancellationToken,IEnumerable<object?[]>>? Rows=null,string? ViewDefinition=null){
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
+    internal Func<long?>? ReadKnownRowCount{get;init;}
+    internal Func<IntegerMembershipProfile,bool>? MatchesMembershipStore{get;init;}
+    internal Func<DatabaseCalibrationPreference?>? ReadCalibrationPreference{get;init;}
     internal Func<IReadOnlySet<int>,ExecutionScope,IEnumerable<object?[]>>? ProjectedRows{get;init;}
     internal Action<SqlColumn>? ObserveColumnBinding{get;init;}
     internal Func<ExecutionScope,IEnumerable<object?[]>>? NativeViewRows{get;init;}
 }
 internal sealed record SqlEqualityIndex(string Collation,Func<string,CancellationToken,IEnumerable<object?[]>> Read);
+internal interface IKnownSnapshotRowCount{
+    long? ReadKnownRowCount();
+    bool MatchesMembershipStore(IntegerMembershipProfile profile);
+}
 public sealed record SqlRoutine(SqlObjectName Name,string? Definition,SqlNativeRoutine? Native=null);
 public enum SqlDefinitionKind{View,ScalarFunction}
 /// <summary>生成済みスカラー関数の型契約と、世代に固定された呼出し先。</summary>

@@ -31,6 +31,10 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<RecoveryGuideDocument>("recoveryGuide","*",new RecoveryGuideRequest(scenario),cancellationToken);
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.CallAsync<ServerSettingsSnapshot>("serverSettings","*",new{},cancellationToken);
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.CallAsync<DatabaseCalibrationSettings>("readDatabaseCalibrationSettings","",databaseId,cancellationToken);
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.CallAsync<DatabaseCalibrationSettings>("saveDatabaseCalibrationSettings","",edit,cancellationToken);
     public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
         this.CallAsync<DatabaseBackupOverview>("databaseBackups","",definitionId,cancellationToken);
     public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>

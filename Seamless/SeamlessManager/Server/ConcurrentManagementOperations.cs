@@ -105,6 +105,10 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>this.service.RecoveryGuide(this.owner,scenario),cancellationToken);
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerSettings(this.owner),cancellationToken);
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.ReadCalibrationSettings(this.owner,databaseId),cancellationToken);
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.SaveCalibrationSettings(this.owner,edit),cancellationToken);
     public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.DatabaseBackups(this.owner,definitionId),cancellationToken);
     public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>

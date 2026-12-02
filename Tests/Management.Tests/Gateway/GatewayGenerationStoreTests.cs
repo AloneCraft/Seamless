@@ -19,6 +19,47 @@ public sealed class GatewayGenerationStoreTests{
     [Theory,Trait("Category","Integration")]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task CalibrationSettingsReachPublishedContainersAndSurviveDdlAndReopen(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"calibration-settings-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
+        if(versioned){options=GatewayVersionedTransactions.Options();}
+        var expected=new Seamless.Management.DatabaseCalibrationSettings(2,3.5);
+        int firstId,secondId;
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[
+            new("policyA",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS"),
+            new("policyB",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")])){
+            var first=host.Transactions.PublishedCatalog().Single(item=>item.Name=="policyA");
+            var second=host.Transactions.PublishedCatalog().Single(item=>item.Name=="policyB");
+            firstId=first.Id;secondId=second.Id;
+            Assert.Null(first.Adapter.Database.CalibrationPreference);
+            host.Transactions.SaveCalibrationSettings(first.Id,new("db:"+first.Id,0,0),CancellationToken.None);
+            Assert.Equal(0,first.Adapter.Database.CalibrationPreference!.MaximumLowMemoryDelayPercent);
+            Assert.Null(second.Adapter.Database.CalibrationPreference);
+            Assert.Equal("Conflict",Assert.Throws<Seamless.Management.ManagementException>(()=>
+                host.Transactions.SaveCalibrationSettings(first.Id,new("db:"+first.Id,0,1),CancellationToken.None)).Code);
+            Assert.Equal(expected,host.Transactions.SaveCalibrationSettings(first.Id,new("db:"+first.Id,1,3.5),CancellationToken.None));
+
+            using var session=new SessionContext(195,"policyA");
+            var engine=new SqlExecutionEngine(host.Databases);
+            _=engine.Execute("CREATE TABLE dbo.SettingsProbe(Id int PRIMARY KEY)",session);
+            var published=host.Transactions.PublishedCatalog().Single(item=>item.Id==first.Id);
+            Assert.True(published.Epoch>first.Epoch);
+            Assert.Equal(3.5,published.Adapter.Database.CalibrationPreference!.MaximumLowMemoryDelayPercent);
+            Assert.Equal(expected,host.Transactions.ReadCalibrationSettings(first.Id));
+        }
+        using var reopened=await GatewayDatabaseHost.OpenAsync(root,compiler,options);
+        var recovered=reopened.Transactions.PublishedCatalog().Single(item=>item.Id==firstId);
+        Assert.Equal(expected,reopened.Transactions.ReadCalibrationSettings(firstId));
+        Assert.Equal(3.5,recovered.Adapter.Database.CalibrationPreference!.MaximumLowMemoryDelayPercent);
+        Assert.Equal(new Seamless.Management.DatabaseCalibrationSettings(0,null),reopened.Transactions.ReadCalibrationSettings(secondId));
+    }
+
+    [Theory,Trait("Category","Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task NativeSourceContextEnlistsEveryDeclaredDatabaseInTheSameTransaction(bool optimistic){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
         var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};if(optimistic){options=GatewayVersionedTransactions.Options();}using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(data,"native-context-"+Guid.NewGuid().ToString("N")),compiler,options,[new("a",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS"),new("b",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")]);

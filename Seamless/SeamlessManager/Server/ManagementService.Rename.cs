@@ -24,7 +24,7 @@ public sealed partial class ManagementService{
                 var key=request.OperationId.ToString("N");
                 if(this.store.Read<DatabaseRenameReceipt>("databaseRename",key) is{} previous){
                     if(previous.Request!=request||previous.Owner!=ManagementStore.Normalize(user.Name)){throw new ManagementException("Conflict","操作IDは別の名前変更に使用されています。");}
-                    return previous.Result;
+                    return previous.Result with{CanManageCalibrationSettings=true};
                 }
                 if(current.Database!=request.ExpectedName){throw new ManagementException("Conflict","DB名が別の操作で変更されています。一覧を更新してください。");}
                 if(current.Database!=request.Name){
@@ -33,7 +33,7 @@ public sealed partial class ManagementService{
                         throw new ManagementException("Busy","DBの公開処理が実行中です。完了後に名前を変更してください。");
                     }
                 }
-                var result=new CatalogDatabase(request.DatabaseId,request.Name,id,current.Version,current.ArtifactHash,false);
+                var result=new CatalogDatabase(request.DatabaseId,request.Name,id,current.Version,current.ArtifactHash,false){CanManageCalibrationSettings=true};
                 this.store.Write(()=>{
                     if(current.Database!=request.Name){
                         this.WriteDatabaseName(current,request.Name,cancellation);

@@ -283,6 +283,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "users"=>this.service.Users(user,Cursor(request.Payload)),
                 "serverSettings"=>this.service.ServerSettings(user),
                 "databaseBackupRecoveryKey"=>this.service.ExportDatabaseBackupRecoveryKey(user),
+                "readDatabaseCalibrationSettings"=>this.service.ReadCalibrationSettings(user,ManagementJson.Read<string>(request.Payload)),
+                "saveDatabaseCalibrationSettings"=>this.service.SaveCalibrationSettings(user,ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload)),
                 "databaseBackups"=>this.service.DatabaseBackups(user,ManagementJson.Read<string>(request.Payload)),
                 "saveDatabaseBackupSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=false}),
                 "saveDatabaseRehearsalSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=true}),

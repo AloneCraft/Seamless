@@ -99,6 +99,10 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<CatalogPage<DefinitionSummary>> QueriesAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.QueriesAsync(request,cancellationToken));
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.RecoveryGuideAsync(scenario,cancellationToken));
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ServerSettingsAsync(cancellationToken));
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.ReadCalibrationSettingsAsync(databaseId,cancellationToken));
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.SaveCalibrationSettingsAsync(edit,cancellationToken));
     public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.operations.DatabaseBackupsAsync(definitionId,cancellationToken));
     public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>

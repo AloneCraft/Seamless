@@ -315,7 +315,9 @@ internal sealed partial class NativeRuntime:IDisposable{
             DatabaseInstance? instance=null;
             try{
                 instance=new DatabaseInstance(version.Definition,path,this.ReadArtifact(version),this.store.QueryPlacement);
-                instance.Open();this.AuditOriginOpened(version,instance);
+                instance.Open();
+                instance.Database.CalibrationPreferenceReader=()=>this.store.ReadCalibrationPreference(id);
+                this.AuditOriginOpened(version,instance);
                 this.databaseReadErrors.TryRemove(id,out _);
                 return instance;
             }catch(Exception error){

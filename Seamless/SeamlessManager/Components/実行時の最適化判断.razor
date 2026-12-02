@@ -7,9 +7,15 @@
 }else{
     @foreach(var 判断 in this.記録.Decisions){
         <details data-plan-key="@判断.PlanKey">
-            <summary>@種類名(判断.Kind) · @方式名(判断.ActualRoute)</summary>
+            <summary>@種類名(判断.Kind) · @方式名(判断.ActualRoute,判断.Kind)</summary>
             <p>@理由名(判断.Reason)</p>
             <dl>
+                @if(判断.SelectedRoute is{} 選択){
+                    <dt>@表示文言.取得("選んだ方式")</dt><dd>@方式名(選択,判断.Kind)</dd>
+                    <dt>@表示文言.取得("実際に使った方式")</dt><dd>@方式名(判断.ActualRoute,判断.Kind)</dd>
+                }
+                @if(判断.CalibrationId is{} 校正ID){<dt>@表示文言.取得("校正 ID")</dt><dd><code>@校正ID</code></dd>}
+                @if(判断.CalibrationPolicyRevision is{} 設定版){<dt>@表示文言.取得("DB 設定のリビジョン")</dt><dd>@設定版</dd>}
                 @if(判断.NodeId is {} ノード){<dt>@表示文言.取得("演算ノード")</dt><dd><code>@ノード</code></dd>}
                 else if(判断.Site is not null){<dt>@表示文言.取得("演算ノード")</dt><dd>@表示文言.取得("未取得")</dd>}
                 @if(判断.TableId is int 表ID){<dt>@表示文言.取得("表 ID")</dt><dd>@表ID</dd>}
@@ -25,18 +31,26 @@
                 <thead><tr><th scope="col">@表示文言.取得("方式")</th><th scope="col">@表示文言.取得("状態")</th><th scope="col">@表示文言.取得("理由")</th></tr></thead>
                 <tbody>
                     @foreach(var 候補 in 判断.Candidates){
-                        <tr><th scope="row">@方式名(候補.Route)</th><td>@状態名(候補.Status)</td><td>@理由名(候補.Reason)</td></tr>
+                        <tr><th scope="row">@方式名(候補.Route,判断.Kind)</th><td>@状態名(候補.Status)</td><td>@理由名(候補.Reason)</td></tr>
                     }
                 </tbody>
             </table>
             @if(判断.ComparedRoutes is {Length:>0} 比較方式){
-                <p>@表示文言.取得("比較で実行した方式 {0}",string.Join("、",比較方式.Select(方式名)))</p>
+                <p>@表示文言.取得("比較で実行した方式 {0}",string.Join("、",比較方式.Select(方式=>方式名(方式,判断.Kind))))</p>
             }
             @if(判断.Calibration is {Length:>0} 校正値){
                 <table>
                     <caption>@表示文言.取得("校正値と実行条件")</caption>
                     <thead><tr><th scope="col">@表示文言.取得("項目")</th><th scope="col">@表示文言.取得("値")</th><th scope="col">@表示文言.取得("根拠")</th></tr></thead>
                     <tbody>
+                        @if(判断.Kind=="IntegerMembership"&&判断.CalibrationId is not null){
+                            @if(判断.CalibrationPolicyRevision is null&&校正値.Any(項目=>項目.Name=="LinearElapsed")){
+                                <tr><th scope="row">@表示文言.取得("省メモリ方式の許容遅延率")</th><td>0%</td><td>@表示文言.取得("既定値")</td></tr>
+                            }
+                            @if(!校正値.Any(項目=>項目.Name=="LinearRelativeToHashPercent")){
+                                <tr><th scope="row">@表示文言.取得("比較の速度差")</th><td>@表示文言.取得("未計測")</td><td></td></tr>
+                            }
+                        }
                         @foreach(var 値 in 校正値){
                             <tr><th scope="row">@校正項目名(値.Name)</th><td>@値.Value @単位名(値.Unit)</td><td>@根拠名(値.Evidence)</td></tr>
                         }
@@ -56,6 +70,7 @@
     [Parameter]public OptimizationDecisionSnapshot? 記録{get;set;}
 
     private static string 種類名(string 種類)=>表示文言.取得(種類 switch{
+        "IntegerMembership"=>"整数リストの照合方式",
         "JoinLookup"=>"結合の照合方式",
         "HistoryScan"=>"版付き表の走査方式",
         "NumaCountPlacement"=>"NUMA 件数取得のワーカー配置",
@@ -65,7 +80,10 @@
         _=>種類
     });
 
-    private static string 方式名(string 方式)=>表示文言.取得(方式 switch{
+    private static string 方式名(string 方式,string 種類)=>表示文言.取得(方式 switch{
+        "Hash" when 種類=="IntegerMembership"=>"ハッシュ照合",
+        "Linear"=>"線形照合",
+        "SqlPredicate"=>"通常の IN 判定",
         "Hash"=>"ハッシュ結合",
         "PrimaryKey"=>"主キー探索",
         "EmptyRight"=>"右入力が空なので終了",
@@ -87,6 +105,11 @@
     });
 
     private static string 理由名(string 理由)=>表示文言.取得(理由 switch{
+        "WithinLowMemoryDelayTolerance"=>"設定された許容範囲に収まるため、省メモリ方式を選びました。",
+        "MeasuredFixedMedian"=>"条件に合う固定対照の計測結果から方式を選びました。",
+        "MissingCalibration" or "CalibrationMismatch" or "CalibrationExpired" or "StoreShapeMismatch"=>"今回の条件で利用できる校正がありません。",
+        "UnknownOuterRows"=>"今回の読み取りで照合する行数を取得できませんでした。",
+        "ReservationDenied"=>"作業メモリの予約ができなかったため、線形照合を使いました。",
         "PrimaryKey"=>"結合キーの一致を主キーで直接調べました。",
         "EmptyRight"=>"右側に行がなく、照合が不要でした。",
         "HashSwitchDisabled"=>"主キー探索の比較設定が無効です。",
@@ -123,6 +146,14 @@
         "DefaultPlacementElapsed"=>"既定の作業領域での経過時間",
         "AlternatePlacementElapsed"=>"候補の作業領域での経過時間",
         "PlacementTrials"=>"校正試行数",
+        "MaximumLowMemoryDelayPercent"=>"省メモリ方式の許容遅延率",
+        "LinearRelativeToHashPercent"=>"線形照合の速度差（対ハッシュ）",
+        "LeftInputRows"=>"照合する行数",
+        "RightInputValues"=>"リストの値の数",
+        "LinearElapsed"=>"線形照合の経過時間",
+        "HashElapsed"=>"ハッシュ照合の経過時間",
+        "RequestedMemory"=>"作業メモリの要求量",
+        "ReservedMemory"=>"作業メモリの予約量",
         "InputRows"=>"入力行数",
         "MemoryLimit"=>"作業メモリ上限",
         _=>名前
@@ -132,6 +163,9 @@
         "DirectMeasurement"=>"今回の比較実測",
         "PriorMeasurement"=>"採用時の実測",
         "ExecutionShape"=>"実行条件",
+        "DerivedFromPriorMeasurement"=>"以前の実測から算出",
+        "Configured"=>"DB 設定",
+        "Observed"=>"今回の観測",
         _=>根拠
     });
 

@@ -62,7 +62,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     internal async Task<object> InvokeAsync(RpcRequest request,CancellationToken cancellation){
         var supported=request.Operation switch{
             "gatewaySchemaDraft"=>this.Catalog?.SupportsDrafts==true,
-            "gatewaySetSqlHistoryReader"=>this.Catalog is not null,
+            "gatewaySetSqlHistoryReader" or "readDatabaseCalibrationSettings" or "saveDatabaseCalibrationSettings"=>this.Catalog is not null,
             "serverHealth"=>this.Catalog is not null,
             "readPhysicalHost" or "savePhysicalPlacementMeasurements"=>this.PhysicalStore is not null,
             "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory"=>this.Catalog is not null,
@@ -100,6 +100,14 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             var snapshot=monitored.ServerHealth(operation.CancellationToken);
             operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
             return snapshot;
+        }
+        if(this.Catalog is{} settingsCatalog){
+            if(request.Operation=="readDatabaseCalibrationSettings"){
+                return settingsCatalog.ReadCalibrationSettings(ManagementJson.Read<string>(request.Payload),operation);
+            }
+            if(request.Operation=="saveDatabaseCalibrationSettings"){
+                return settingsCatalog.SaveCalibrationSettings(ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload),operation);
+            }
         }
         if(request.Operation=="gatewaySetSqlHistoryReader"&&this.Catalog is{} historyCatalog){
             return historyCatalog.SetSqlHistoryReader(ManagementJson.Read<GatewaySqlHistoryReaderChange>(request.Payload),operation);

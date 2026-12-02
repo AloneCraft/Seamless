@@ -77,6 +77,10 @@ internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOper
         this.InvokeAsync((service,user)=>service.RecoveryGuide(user,scenario),cancellationToken);
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerSettings(user),cancellationToken);
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ReadCalibrationSettings(user,databaseId),cancellationToken);
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.SaveCalibrationSettings(user,edit),cancellationToken);
     public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.DatabaseBackups(user,definitionId),cancellationToken);
     public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>

@@ -3,6 +3,9 @@ using Seamless.Linq;
 namespace Seamless.Database.Query;
 internal sealed partial class QueryBinder{
     private readonly ISqlCatalog catalog;
+    internal IntegerMembershipStrategy? MembershipComparison{get;init;}
+    internal IntegerMembershipProfile? MembershipProfile{get;init;}
+    internal Action<IntegerMembershipStrategy.Observation>? ObserveMembershipDecision{get;init;}
     private readonly string database;
     private readonly IReadOnlyList<SqlParameter>parameters;
     private readonly HashSet<SqlObjectName>viewStack;
@@ -24,9 +27,9 @@ internal sealed partial class QueryBinder{
             if(with.XmlNamespaces is{} namespaces){foreach(var entry in namespaces.XmlNamespacesElements){string prefix="";if(entry is XmlNamespacesAliasElement alias){prefix=alias.Identifier.Value;}else if(entry is not XmlNamespacesDefaultElement){throw Unsupported(entry);}this.xmlNamespaces.Add(prefix,entry.String.Value);}}
             foreach(var cte in with.CommonTableExpressions){var query=this.BindQuery(cte.QueryExpression,[]);if(cte.Columns.Count>0){query=Rename(query,cte.Columns);}this.ctes.Add(cte.ExpressionName.Value,query);}
         }
-        return this.BindQuery(select.QueryExpression,[],compileProjection,observe);
+        return this.BindQuery(select.QueryExpression,[],compileProjection,observe,root:true);
     }
-    private BoundQuery BindQuery(QueryExpression expression,IReadOnlyList<BindingColumn>outer,bool compileProjection=false,Action<string,string?>? observe=null){
+    private BoundQuery BindQuery(QueryExpression expression,IReadOnlyList<BindingColumn>outer,bool compileProjection=false,Action<string,string?>? observe=null,bool root=false){
         if(expression is QueryParenthesisExpression parenthesis){return this.BindQuery(parenthesis.QueryExpression,outer,compileProjection,observe);}
         if(expression is BinaryQueryExpression binary){return this.BindUnion(binary,outer,compileProjection,observe);}
         if(expression is not QuerySpecification query){throw Unsupported(expression);}
@@ -54,6 +57,17 @@ internal sealed partial class QueryBinder{
         if(query.WhereClause is{} where){
             predicate=this.BindBoolean(where.SearchCondition,source.Columns,outer,null);
             source=this.BindEqualityIndex(source,where.SearchCondition,outer);
+            if(!compileProjection&&this.MembershipComparison is{} comparison&&where.SearchCondition is InPredicate membership&&membership.StartOffset==comparison.PredicateOffset){
+                source=this.BindIntegerMembershipComparison(source,membership,predicate,comparison);
+                predicate=null;
+            }else if(root&&!compileProjection&&this.MembershipProfile is{} profile&&where.SearchCondition is InPredicate literals
+                &&source.MatchesMembershipStore is not null&&query.TopRowFilter is null&&query.OffsetClause is null&&query.OrderByClause is null
+                &&query.GroupByClause is null&&query.HavingClause is null&&query.UniqueRowFilter!=UniqueRowFilter.Distinct
+                &&query.SelectElements.All(element=>element is SelectScalarExpression{Expression:ColumnReferenceExpression} or SelectStarExpression)){
+                var automatic=new IntegerMembershipStrategy(literals.StartOffset,IntegerMembershipStrategy.Route.Automatic,this.ObserveMembershipDecision){Profile=profile};
+                source=this.BindIntegerMembershipComparison(source,literals,predicate,automatic,requireMeasuredStore:true);
+                predicate=null;
+            }
         }
         var groupExpressions=new List<BoundScalar>();
         if(query.GroupByClause is{} group){
@@ -275,7 +289,10 @@ internal sealed partial class QueryBinder{
                     return new(columns,(execution,_)=>projectedRows(used,execution.Scope));
                 }
                 var read=definition.Rows??throw new SqlQueryException("No row source for "+name);
-                return new(definition.Columns.Select(x=>new BindingColumn(x with{Source=name,IsComputedFloatingPoint=false},alias)).ToArray(),(execution,_)=>Read(execution)){FindEqualityIndex=definition.FindEqualityIndex};
+                return new(definition.Columns.Select(x=>new BindingColumn(x with{Source=name,IsComputedFloatingPoint=false},alias)).ToArray(),(execution,_)=>Read(execution)){
+                    FindEqualityIndex=definition.FindEqualityIndex,ReadKnownRowCount=definition.ReadKnownRowCount,
+                    MatchesMembershipStore=definition.MatchesMembershipStore,ReadCalibrationPreference=definition.ReadCalibrationPreference
+                };
                 IEnumerable<object?[]>Read(QueryExecution execution){foreach(var row in read(execution.Scope.CancellationToken)){execution.Scope.ThrowIfUnavailable();if(row.Length!=definition.Columns.Count){throw new SqlQueryException("Row column count differs from metadata: "+name);}yield return row;}}
             }
             case SchemaObjectFunctionTableReference function when Equal(function.SchemaObject.BaseIdentifier.Value,"nodes"):return this.BindXmlNodes(function,outer);

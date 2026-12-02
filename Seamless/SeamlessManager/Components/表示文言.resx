@@ -2729,4 +2729,41 @@
   <data name="条件分岐" xml:space="preserve"><value>条件分岐</value></data>
   <data name="条件が真のとき" xml:space="preserve"><value>条件が真のとき</value></data>
   <data name="条件が偽のとき" xml:space="preserve"><value>条件が偽のとき</value></data>
+  <data name="DB 設定" xml:space="preserve"><value>DB 設定</value></data>
+  <data name="設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。" xml:space="preserve"><value>設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。</value></data>
+  <data name="省メモリ方式の許容遅延率（%）" xml:space="preserve"><value>省メモリ方式の許容遅延率（%）</value></data>
+  <data name="現在の有効値 {0}" xml:space="preserve"><value>現在の有効値 {0}</value></data>
+  <data name="DB 設定を処理中…" xml:space="preserve"><value>DB 設定を処理中…</value></data>
+  <data name="DB 設定を読み直す" xml:space="preserve"><value>DB 設定を読み直す</value></data>
+  <data name="DB 設定 {0:G}%" xml:space="preserve"><value>DB 設定 {0:G}%</value></data>
+  <data name="既定値 0%" xml:space="preserve"><value>既定値 0%</value></data>
+  <data name="許容遅延率には 0 以上の数値を指定してください。" xml:space="preserve"><value>許容遅延率には 0 以上の数値を指定してください。</value></data>
+  <data name="DB 設定を保存しました。" xml:space="preserve"><value>DB 設定を保存しました。</value></data>
+  <data name="DB 設定が更新されています。最新の設定を確認してください。" xml:space="preserve"><value>DB 設定が更新されています。最新の設定を確認してください。</value></data>
+  <data name="公開 DB がありません。" xml:space="preserve"><value>公開 DB がありません。</value></data>
+  <data name="選んだ方式" xml:space="preserve"><value>選んだ方式</value></data>
+  <data name="実際に使った方式" xml:space="preserve"><value>実際に使った方式</value></data>
+  <data name="校正 ID" xml:space="preserve"><value>校正 ID</value></data>
+  <data name="DB 設定のリビジョン" xml:space="preserve"><value>DB 設定のリビジョン</value></data>
+  <data name="省メモリ方式の許容遅延率" xml:space="preserve"><value>省メモリ方式の許容遅延率</value></data>
+  <data name="既定値" xml:space="preserve"><value>既定値</value></data>
+  <data name="比較の速度差" xml:space="preserve"><value>比較の速度差</value></data>
+  <data name="整数リストの照合方式" xml:space="preserve"><value>整数リストの照合方式</value></data>
+  <data name="ハッシュ照合" xml:space="preserve"><value>ハッシュ照合</value></data>
+  <data name="線形照合" xml:space="preserve"><value>線形照合</value></data>
+  <data name="通常の IN 判定" xml:space="preserve"><value>通常の IN 判定</value></data>
+  <data name="設定された許容範囲に収まるため、省メモリ方式を選びました。" xml:space="preserve"><value>設定された許容範囲に収まるため、省メモリ方式を選びました。</value></data>
+  <data name="条件に合う固定対照の計測結果から方式を選びました。" xml:space="preserve"><value>条件に合う固定対照の計測結果から方式を選びました。</value></data>
+  <data name="今回の条件で利用できる校正がありません。" xml:space="preserve"><value>今回の条件で利用できる校正がありません。</value></data>
+  <data name="今回の読み取りで照合する行数を取得できませんでした。" xml:space="preserve"><value>今回の読み取りで照合する行数を取得できませんでした。</value></data>
+  <data name="作業メモリの予約ができなかったため、線形照合を使いました。" xml:space="preserve"><value>作業メモリの予約ができなかったため、線形照合を使いました。</value></data>
+  <data name="線形照合の速度差（対ハッシュ）" xml:space="preserve"><value>線形照合の速度差（対ハッシュ）</value></data>
+  <data name="照合する行数" xml:space="preserve"><value>照合する行数</value></data>
+  <data name="リストの値の数" xml:space="preserve"><value>リストの値の数</value></data>
+  <data name="線形照合の経過時間" xml:space="preserve"><value>線形照合の経過時間</value></data>
+  <data name="ハッシュ照合の経過時間" xml:space="preserve"><value>ハッシュ照合の経過時間</value></data>
+  <data name="作業メモリの要求量" xml:space="preserve"><value>作業メモリの要求量</value></data>
+  <data name="作業メモリの予約量" xml:space="preserve"><value>作業メモリの予約量</value></data>
+  <data name="以前の実測から算出" xml:space="preserve"><value>以前の実測から算出</value></data>
+  <data name="今回の観測" xml:space="preserve"><value>今回の観測</value></data>
 </root>

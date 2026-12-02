@@ -3011,4 +3011,41 @@
   <data name="条件分岐" xml:space="preserve"><value>Conditional</value></data>
   <data name="条件が真のとき" xml:space="preserve"><value>When true</value></data>
   <data name="条件が偽のとき" xml:space="preserve"><value>When false</value></data>
+  <data name="DB 設定" xml:space="preserve"><value>Database settings</value></data>
+  <data name="設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。" xml:space="preserve"><value>Changes take effect on the next execution. With matching calibration, the query can use a lower-memory method within the allowed slowdown.</value></data>
+  <data name="省メモリ方式の許容遅延率（%）" xml:space="preserve"><value>Allowed slowdown for lower memory (%)</value></data>
+  <data name="現在の有効値 {0}" xml:space="preserve"><value>Effective value: {0}</value></data>
+  <data name="DB 設定を処理中…" xml:space="preserve"><value>Working on database settings…</value></data>
+  <data name="DB 設定を読み直す" xml:space="preserve"><value>Reload database settings</value></data>
+  <data name="DB 設定 {0:G}%" xml:space="preserve"><value>Database setting {0:G}%</value></data>
+  <data name="既定値 0%" xml:space="preserve"><value>Default 0%</value></data>
+  <data name="許容遅延率には 0 以上の数値を指定してください。" xml:space="preserve"><value>Enter a slowdown of 0 or greater.</value></data>
+  <data name="DB 設定を保存しました。" xml:space="preserve"><value>Database settings saved.</value></data>
+  <data name="DB 設定が更新されています。最新の設定を確認してください。" xml:space="preserve"><value>Database settings have changed. Reload to see the latest value.</value></data>
+  <data name="公開 DB がありません。" xml:space="preserve"><value>The published database was not found.</value></data>
+  <data name="選んだ方式" xml:space="preserve"><value>Selected method</value></data>
+  <data name="実際に使った方式" xml:space="preserve"><value>Actual method</value></data>
+  <data name="校正 ID" xml:space="preserve"><value>Calibration ID</value></data>
+  <data name="DB 設定のリビジョン" xml:space="preserve"><value>Database settings revision</value></data>
+  <data name="省メモリ方式の許容遅延率" xml:space="preserve"><value>Allowed slowdown for lower memory</value></data>
+  <data name="既定値" xml:space="preserve"><value>Default</value></data>
+  <data name="比較の速度差" xml:space="preserve"><value>Elapsed time difference</value></data>
+  <data name="整数リストの照合方式" xml:space="preserve"><value>Integer list lookup method</value></data>
+  <data name="ハッシュ照合" xml:space="preserve"><value>Hash lookup</value></data>
+  <data name="線形照合" xml:space="preserve"><value>Linear lookup</value></data>
+  <data name="通常の IN 判定" xml:space="preserve"><value>Standard IN evaluation</value></data>
+  <data name="設定された許容範囲に収まるため、省メモリ方式を選びました。" xml:space="preserve"><value>The lower-memory method is within the allowed slowdown.</value></data>
+  <data name="条件に合う固定対照の計測結果から方式を選びました。" xml:space="preserve"><value>A matching fixed-method comparison determined the choice.</value></data>
+  <data name="今回の条件で利用できる校正がありません。" xml:space="preserve"><value>No calibration applies to these conditions.</value></data>
+  <data name="今回の読み取りで照合する行数を取得できませんでした。" xml:space="preserve"><value>The row count for this lookup was unavailable.</value></data>
+  <data name="作業メモリの予約ができなかったため、線形照合を使いました。" xml:space="preserve"><value>The memory reservation failed, so the query used linear lookup.</value></data>
+  <data name="線形照合の速度差（対ハッシュ）" xml:space="preserve"><value>Linear elapsed time difference vs. hash</value></data>
+  <data name="照合する行数" xml:space="preserve"><value>Rows to look up</value></data>
+  <data name="リストの値の数" xml:space="preserve"><value>Values in the list</value></data>
+  <data name="線形照合の経過時間" xml:space="preserve"><value>Linear lookup elapsed time</value></data>
+  <data name="ハッシュ照合の経過時間" xml:space="preserve"><value>Hash lookup elapsed time</value></data>
+  <data name="作業メモリの要求量" xml:space="preserve"><value>Working memory requested</value></data>
+  <data name="作業メモリの予約量" xml:space="preserve"><value>Working memory reserved</value></data>
+  <data name="以前の実測から算出" xml:space="preserve"><value>Derived from prior measurements</value></data>
+  <data name="今回の観測" xml:space="preserve"><value>Observed in this run</value></data>
 </root>

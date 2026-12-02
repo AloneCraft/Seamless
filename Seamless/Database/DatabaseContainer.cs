@@ -21,6 +21,12 @@ public abstract partial class DatabaseContainer:IDisposable {
     private readonly global::System.Threading.AsyncLocal<DatabaseReadSessionState?> ambientReadSession=new();
     private readonly global::System.Threading.AsyncLocal<int> ambientWriteDepth=new();
     private readonly global::Seamless.Execution.ExecutionScope executionResources;
+    private DatabaseCalibrationPreference? calibrationPreference;
+    internal Func<DatabaseCalibrationPreference?>? CalibrationPreferenceReader{private get;set;}
+    internal DatabaseCalibrationPreference? CalibrationPreference{
+        get=>this.CalibrationPreferenceReader?.Invoke()??Volatile.Read(ref this.calibrationPreference);
+        set=>Volatile.Write(ref this.calibrationPreference,value);
+    }
     private volatile bool faulted;
     private          bool                                                      disposed;
     public           DatabaseContainerOptions                                  Options { get; }
@@ -166,6 +172,8 @@ public abstract partial class DatabaseContainer:IDisposable {
 
     internal long ReadStoreRevision=>this.ambientReadSession.Value is{Depth:>0} state?state.StoreRevision:
         this.sharedCoordinator?.CurrentStoreRevision??long.MaxValue;
+    internal bool HasPlainReadSnapshot=>this.ambientReadSession.Value is{Depth:>0}&&this.Options.GatewayProfile is null
+        &&this.ambientTransaction.Value is null&&this.ambientWriteDepth.Value==0&&this.implicitScope.Value is null&&this.gatewayVersionedExecution.Value is null;
 
     internal TableTransactionOverlay<TKey,TRecord>? GetTransactionOverlay<TKey,TRecord>(
         StoredTable<TKey,TRecord> table,

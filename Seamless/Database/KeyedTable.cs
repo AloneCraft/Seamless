@@ -5,7 +5,7 @@ using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>候補キーで探索できる物理テーブル。</summary>
-public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IOnlineStoreTable,IGatewayTruncatableTable,ILegacyRowTriggerTable
+public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IOnlineStoreTable,IGatewayTruncatableTable,ILegacyRowTriggerTable,Query.IKnownSnapshotRowCount
     where TKey:struct
     where TRecord:struct {
     private readonly DatabaseContainer database;
@@ -36,6 +36,16 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     private readonly object openGate=new();
     private volatile bool opening;
     internal bool IsStorageOpen=>this.legacyRows is not null;
+    bool Query.IKnownSnapshotRowCount.MatchesMembershipStore(Query.IntegerMembershipProfile profile){
+        var options=this.database.Options;
+        if(options.StorageMode!=DatabaseStorageMode.Memory||this.retiredStores is not null||!this.database.HasPlainReadSnapshot){return false;}
+        return options.TableStorage.TryGetValue(this.Name,out var sizing)
+            ?profile.PageBytes==sizing.PageSize&&profile.SegmentBytes==sizing.SegmentSize&&profile.StoreMemoryBytes==sizing.MemorySize
+            :profile.PageBytes==options.PageSize&&profile.SegmentBytes==options.SegmentSize&&profile.StoreMemoryBytes==options.MemorySize;
+    }
+    long? Query.IKnownSnapshotRowCount.ReadKnownRowCount()=>
+        this.database.HasPlainReadSnapshot&&this.IsStorageOpen&&this.rows is global::Seamless.Execution.IQueryStorageSource source
+        &&source.TryGetKnownRowCount(out var count)?count:null;
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> OpenRows(){
         lock(this.openGate){
             this.openFailure?.Throw();

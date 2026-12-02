@@ -10,7 +10,8 @@ public sealed partial class ManagementService{
                 item=>{
                     var availability=this.runtime.DescribeAvailability(item,hostHashes);
                     return new("db:"+item.Definition.Id,item.Database,item.Definition.Id,item.Version,item.ArtifactHash,false){
-                        PlacementError=availability.Placement,HostCompatibilityError=availability.Host,DeletionPending=this.store.HasDeletionMarker(item.Database)
+                        PlacementError=availability.Placement,HostCompatibilityError=availability.Host,DeletionPending=this.store.HasDeletionMarker(item.Database),
+                        CanManageCalibrationSettings=Can(user,item.Database,ManagementPermission.Manage)
                     };
                 });
             var items=page.Items;

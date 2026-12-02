@@ -47,6 +47,19 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         }
         return new(relative,db.Generated.TypeNamespace,hash,source==db.Schema.AuthorSource);
     }
+    internal DatabaseCalibrationSettings ReadCalibrationSettings(string id,AuthorizationLease operation)=>
+        transactions.ReadCalibrationSettings(this.CalibrationSettingsDatabase(id,operation));
+    internal DatabaseCalibrationSettings SaveCalibrationSettings(DatabaseCalibrationSettingsEdit edit,AuthorizationLease operation)=>
+        transactions.SaveCalibrationSettings(this.CalibrationSettingsDatabase(edit.DatabaseId,operation),edit,operation.CancellationToken);
+    private int CalibrationSettingsDatabase(string id,AuthorizationLease operation){
+        operation.ThrowIfCancellationRequested();
+        var database=transactions.PublishedCatalog().SingleOrDefault(candidate=>Id(candidate)==id);
+        if(database is null||!authorization.CanManageDatabasePermissions(operation,database.Name,database.Adapter)){
+            throw new ManagementException("Permission","対象 DB の省メモリ設定を管理できません。");
+        }
+        return database.Id;
+    }
+
     internal bool SetSqlHistoryReader(GatewaySqlHistoryReaderChange request,AuthorizationLease operation){
         var db=transactions.PublishedCatalog().SingleOrDefault(candidate=>Id(candidate)==request.DatabaseId);
         if(db is null||!authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter)){
@@ -88,7 +101,8 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
             var page=ManagementJson.Read<DatabasePage>(request.Payload);
             Check(page.VersionToken);
             return ManagementService.Slice(visible.Select(db=>new CatalogDatabase(Id(db),db.Name,Id(db),db.Epoch,db.Hash,false){
-                CanManageSqlHistoryReaders=db.Schema.HasSqlHistoryReaders&&authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter)
+                CanManageSqlHistoryReaders=db.Schema.HasSqlHistoryReaders&&authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter),
+                CanManageCalibrationSettings=authorization.CanManageDatabasePermissions(operation,db.Name,db.Adapter)
             }),page.Cursor,token);
         }
         var query=ManagementJson.Read<CatalogRequest>(request.Payload);

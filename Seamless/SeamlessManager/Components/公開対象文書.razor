@@ -12,6 +12,7 @@
             @if(確認下書き is not null&&確認DB==DB.Id){<dl><dt>スキーマ DLL の名前空間</dt><dd><code>@確認下書き.TypeNamespace</code></dd></dl>}
         }
     </section>
+        @if(表示中か&&DB.CanManageCalibrationSettings){<管理DB校正設定 @key="(typeof(管理DB校正設定),DB.Id)" DBID="@DB.Id"/>}
         @if(表示中か&&SQL実行履歴対応か){<SQL実行履歴 @key="DB.Id" DBID="@DB.Id" 閲覧権限を管理できるか="@DB.CanManageSqlHistoryReaders"/>}
     }
     else{

@@ -213,7 +213,13 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         if(table is null){return null;}
         demand?.Invoke(registration.Name,registration.Adapter,table);
         var columns=table.Columns.Select(c=>new SqlColumn(c.Name,new SqlType(c.SqlTypeName,c.ClrType,c.MaximumLength,c.Precision,c.Scale,c.Collation),c.IsNullable,name,c.Ordinal){IsSqlUnsupported=c.IsSqlUnsupported}).ToArray();
-        return new(new(registration.Name,table.SchemaName,table.TableName),columns,Read){FindEqualityIndex=FindEqualityIndex};
+        var inProcess=registration.Adapter as InProcessDatabaseAdapter;
+        return new(new(registration.Name,table.SchemaName,table.TableName),columns,Read){
+            FindEqualityIndex=FindEqualityIndex,
+            ReadKnownRowCount=inProcess is null?null:()=>inProcess.ReadKnownRowCount(table.IdentifierKey),
+            MatchesMembershipStore=inProcess is null?null:profile=>inProcess.MatchesMembershipStore(table.IdentifierKey,profile),
+            ReadCalibrationPreference=inProcess is null?null:()=>inProcess.Database.CalibrationPreference
+        };
         SqlEqualityIndex? FindEqualityIndex(int ordinal){
             if(columns.Any(column=>column.IsSqlUnsupported)){return null;}
             var index=(registration.Adapter as InProcessDatabaseAdapter)?.FindEqualityIndex(table.IdentifierKey,ordinal);

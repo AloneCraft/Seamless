@@ -2,6 +2,10 @@ namespace Seamless.Management;
 
 /// <summary>画面が共用する管理操作。実行先の所有権と認証は各実行形態が管理する。</summary>
 public interface IManagementOperations{
+    Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseCalibrationSettings>(new ManagementException("Unsupported","この接続は DB の省メモリ設定に対応していません。"));
+    Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseCalibrationSettings>(new ManagementException("Unsupported","この接続は DB の省メモリ設定に対応していません。"));
     Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         throw new ManagementException("Unsupported","この接続先は資源監視に対応していません。");
     Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>throw new ManagementException("Unsupported","この接続は Gateway の下書きに対応していません。");

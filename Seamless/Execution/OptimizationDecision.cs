@@ -12,6 +12,9 @@ public sealed record OptimizationDecisionValue(string Name,double Value,string U
 /// <summary>通常実行の演算箇所または表で観測した選択。Site は同じ成果物の計画内で照合する。</summary>
 public sealed record OptimizationDecision(string Kind,string? Site,string ActualRoute,string Reason,OptimizationDecisionCandidate[] Candidates){
     public OptimizationDecisionValue[]? Calibration{get;init;}
+    public string? CalibrationId{get;init;}
+    public string? SelectedRoute{get;init;}
+    public long? CalibrationPolicyRevision{get;init;}
     public string[]? ComparedRoutes{get;init;}
     public int? Partition{get;init;}
     public int? TableId{get;init;}
