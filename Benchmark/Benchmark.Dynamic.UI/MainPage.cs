@@ -109,6 +109,16 @@ public sealed class MainPage:ContentPage {
             BackgroundColor=Colors.White,
         };
         AutomationProperties.SetIsInAccessibleTree(タブ,true);
+        var DB見出し=new Button{
+            Text="DB最適化",
+            AutomationId="DB最適化.タブ",
+            BackgroundColor=Colors.Transparent,
+            TextColor=Color.FromArgb("#0F172A"),
+            Padding=new Thickness(10,0),
+            FontSize=14,
+        };
+        var DBタブ=new SfTabItem{HeaderContent=DB見出し,Content=new DB最適化画面()};
+        DB見出し.Clicked+=(_,_)=>タブ.SelectedIndex=タブ.Items.IndexOf(DBタブ);
         タブ.Items=[
             new SfTabItem {
                 Header="ライブ検証",
@@ -123,6 +133,7 @@ public sealed class MainPage:ContentPage {
                 Content=this.履歴グリッドを作成(true),
             },
             new SfTabItem{Header="理想コード",Content=this.理想比較},
+            DBタブ,
             new SfTabItem{Header="測定設定",Content=this.測定設定},
             new SfTabItem{Header="共有履歴・比較",Content=new Shared.Benchmark.History.履歴比較画面(Benchmark.Dynamic.Infrastructure.DynamicDatabasePathResolver.Resolve())},
         ];

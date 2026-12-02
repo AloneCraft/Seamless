@@ -5,6 +5,30 @@ namespace Benchmark.Dynamic.Worker;
 public static class Program{
     public static Task<int> Main(string[] args){
         Console.OutputEncoding=System.Text.Encoding.UTF8;
+        if(args is ["--db-optimization","--results",var path]){
+            return ReadDatabaseBenchmarkAsync(path);
+        }
+        if(args.Length>0&&args[0]=="--db-optimization"){
+            if(args is ["--db-optimization","--calibrations"]){
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.CalibrationStrategies));
+                return Task.FromResult(0);
+            }
+            if(args is ["--db-optimization","--calibrate-membership"]){
+                var options=new System.Text.Json.JsonSerializerOptions();
+                options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.MembershipCalibrationBenchmark.Run(),options));
+                return Task.FromResult(0);
+            }
+            if(args.Length!=2||args[1] is not ("--list" or "--terms")){
+                Console.Error.WriteLine("使い方  --db-optimization --list、--terms、--calibrations、--calibrate-membership、--results <計測結果JSON>");
+                return Task.FromResult(2);
+            }
+            var catalog=args[1]=="--list"
+                ?System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.All)
+                :System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.Terms);
+            Console.WriteLine(catalog);
+            return Task.FromResult(0);
+        }
         if(args.Length>0&&args[0]=="scalable"){
             return ScalableCommand.RunAsync(args[1..]);
         }
@@ -45,6 +69,17 @@ public static class Program{
         論理CPUへピン留め(args);
         var Host=new WorkerHost(Console.In,Console.Out,Console.Error);
         return Host.RunAsync();
+    }
+    private static async Task<int> ReadDatabaseBenchmarkAsync(string path){
+        try{
+            await using var input=File.OpenRead(path);
+            var results=await Benchmark.Dynamic.Core.DatabaseBenchmarkReport.ReadAsync(input);
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(results));
+            return 0;
+        }catch(Exception error) when(error is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException){
+            Console.Error.WriteLine("DB計測結果を読み込めませんでした。 "+error.Message);
+            return 2;
+        }
     }
     private static int Regressions(string[] args){
         RegressionRunStore? store=null;
