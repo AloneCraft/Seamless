@@ -9,11 +9,21 @@ namespace Seamless.Execution;
 internal interface IQueryStorageSource{
     string? StorageDirectory{get;}
     ResourceBudget? StorageBudget{get;}
+    // 論理件数はページの常駐状態と独立。管理値が不明なときは走査しない。
+    bool TryGetKnownRowCount(out long rows){
+        rows=0;
+        return false;
+    }
     bool TryGetStorageWorkload(out long rows,out bool evicted);
 }
 
 internal sealed record QueryPlacementPath(string Path,string Volume,string[] Disks,string? WorkRoot,long AvailableBytes,bool UseForSource=true,bool VolumeOnly=false);
-internal sealed record QueryPlacementRule(string Operation,string Shape,string SourceVolume,string TargetVolume,long Rows,bool Evicted,long MemoryBytes);
+internal sealed record QueryPlacementRule(string Operation,string Shape,string SourceVolume,string TargetVolume,long Rows,bool Evicted,long MemoryBytes){
+    internal QueryPlacementCalibration? Calibration{get;init;}
+}
+internal readonly record struct QueryPlacementCalibration(DateTimeOffset MeasuredAt,int Runs,double DefaultMilliseconds,double AlternateMilliseconds);
+internal readonly record struct QuerySpillPlacementChoice(string? Directory,string Reason,string? SourceVolume=null,
+    string? ActualVolume=null,QueryPlacementRule? Rule=null);
 
 internal sealed class QueryPlacementState{
     private QueryPlacementSnapshot? current;
@@ -35,14 +45,24 @@ internal sealed class QueryPlacementSnapshot{
 
     internal bool HasRules=>this.rules.Count!=0;
 
-    internal string? Select(string input,string currentRoot,string operation,string shape,long rows,bool evicted,long memoryBytes,long requiredBytes){
+    internal string? Select(string input,string currentRoot,string operation,string shape,long rows,bool evicted,long memoryBytes,long requiredBytes)=>
+        this.SelectPlacement(input,currentRoot,operation,shape,rows,evicted,memoryBytes,requiredBytes).Directory;
+
+    internal QuerySpillPlacementChoice SelectPlacement(string input,string currentRoot,string operation,string shape,long rows,bool evicted,long memoryBytes,long requiredBytes){
         var source=Find(input);
         var current=Find(currentRoot,requireObservedPath:true);
         if(source is not{UseForSource:true}||current is null||source.Volume!=current.Volume||
-            source.Disks.Count==0||!source.Disks.SetEquals(current.Disks)||
-            !this.rules.TryGetValue(new(operation,shape,source.Volume,rows,evicted,memoryBytes),out var rule)){return null;}
-        return QuerySpillPlacement.Select(source.Disks,this.paths.Where(path=>path.WorkRoot is not null&&path.Volume==rule.TargetVolume)
+            source.Disks.Count==0||!source.Disks.SetEquals(current.Disks)){
+            return new(null,"SourcePlacementUnverified",source?.Volume,current?.Volume);
+        }
+        if(!this.rules.TryGetValue(new(operation,shape,source.Volume,rows,evicted,memoryBytes),out var rule)){
+            return new(null,"NoMatchingPlacementCalibration",source.Volume,current.Volume);
+        }
+        var directory=QuerySpillPlacement.Select(source.Disks,this.paths.Where(path=>path.WorkRoot is not null&&path.Volume==rule.TargetVolume)
             .Select(path=>(path.WorkRoot!,path.AvailableBytes,(IReadOnlySet<string>?)path.Disks)),requiredBytes);
+        return directory is null
+            ? new(null,"CalibratedVolumeUnavailable",source.Volume,current.Volume,rule)
+            : new(directory,"MatchedPlacementCalibration",source.Volume,rule.TargetVolume,rule);
     }
 
     private PathEntry? Find(string path,bool requireObservedPath=false){
@@ -69,9 +89,10 @@ internal static class QuerySpillPlacement{
     internal const string OrderBy="OrderBy";
     internal const string MergeRuns="sequential-runs-and-merge";
 
-    internal static string? SelectForOperation(IQueryStorageSource? source,ResourceBudget? queryBudget,string operation,
+    internal static QuerySpillPlacementChoice SelectPlacement(IQueryStorageSource? source,ResourceBudget? queryBudget,string operation,
         string shape,string currentRoot,long memoryBytes,long requiredBytes)=>
-        source is null?null:SelectMeasured(Snapshot(source,queryBudget),source,operation,shape,currentRoot,memoryBytes,requiredBytes);
+        source is null?new(null,"InputStorageUnknown"):
+            SelectMeasured(Snapshot(source,queryBudget),source,operation,shape,currentRoot,memoryBytes,requiredBytes);
 
     internal static QueryPlacementSnapshot? Snapshot(IQueryStorageSource source,ResourceBudget? queryBudget=null){
         var owner=source.StorageBudget?.QueryPlacement;
@@ -79,11 +100,34 @@ internal static class QuerySpillPlacement{
         return owner is not null&&query is not null&&!ReferenceEquals(owner,query)?null:(owner??query)?.Current;
     }
 
-    internal static string? SelectMeasured(QueryPlacementSnapshot? snapshot,IQueryStorageSource source,string operation,
+    internal static QuerySpillPlacementChoice SelectMeasured(QueryPlacementSnapshot? snapshot,IQueryStorageSource source,string operation,
         string shape,string currentRoot,long memoryBytes,long requiredBytes){
-        if(snapshot is not{HasRules:true}||source.StorageDirectory is not{} input||
-            !source.TryGetStorageWorkload(out var rows,out var evicted)){return null;}
-        return snapshot.Select(input,currentRoot,operation,shape,rows,evicted,memoryBytes,requiredBytes);
+        if(snapshot is not{HasRules:true}){return new(null,"NoPlacementCalibration");}
+        if(source.StorageDirectory is not{} input||!source.TryGetStorageWorkload(out var rows,out var evicted)){
+            return new(null,"InputStorageUnknown");
+        }
+        return snapshot.SelectPlacement(input,currentRoot,operation,shape,rows,evicted,memoryBytes,requiredBytes);
+    }
+
+    internal static void RecordOpened(string kind,QuerySpillPlacementChoice choice){
+        if(QueryProfiler.Current is not{} profiler){return;}
+        var alternate=choice.Directory is not null;
+        var rule=choice.Rule;
+        var measurement=rule?.Calibration;
+        profiler.RecordDecision(new(kind,null,alternate?"SeparateVolume":"DefaultWorkDirectory",choice.Reason,[
+            new("DefaultWorkDirectory",alternate?"Available":"Selected",alternate?"EligibleDefaultWorkDirectory":choice.Reason),
+            new("SeparateVolume",alternate?"Selected":"Excluded",choice.Reason)
+        ]){
+            SourceVolume=choice.SourceVolume,ActualVolume=choice.ActualVolume,CandidateVolume=rule?.TargetVolume,
+            CalibrationMeasuredAt=measurement?.MeasuredAt,
+            Calibration=measurement is{} values&&rule is not null?[
+                new("DefaultPlacementElapsed",values.DefaultMilliseconds,"ms","PriorMeasurement"),
+                new("AlternatePlacementElapsed",values.AlternateMilliseconds,"ms","PriorMeasurement"),
+                new("PlacementTrials",values.Runs,"trials","PriorMeasurement"),
+                new("InputRows",rule.Rows,"rows","ExecutionShape"),
+                new("MemoryLimit",rule.MemoryBytes,"bytes","ExecutionShape")
+            ]:null
+        });
     }
 
     internal static string? Select(IReadOnlySet<string> input,

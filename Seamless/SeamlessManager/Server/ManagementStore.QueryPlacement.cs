@@ -195,5 +195,7 @@ public sealed partial class ManagementStore{
         new(observation.Paths,measurements?.Fingerprint==observation.Fingerprint?measurements.Evidence.Select(ToRule):[]);
 
     private static QueryPlacementRule ToRule(PhysicalPlacementMeasurement evidence)=>
-        new(evidence.Operation,evidence.Shape,evidence.SourceVolume,evidence.TargetVolume,evidence.Rows,evidence.Evicted,evidence.MemoryBytes);
+        new(evidence.Operation,evidence.Shape,evidence.SourceVolume,evidence.TargetVolume,evidence.Rows,evidence.Evicted,evidence.MemoryBytes){
+            Calibration=new(evidence.MeasuredAt,evidence.Runs,evidence.BaselineMilliseconds,evidence.TargetMilliseconds)
+        };
 }

@@ -138,22 +138,25 @@ public sealed partial class ManagementStore{
             return;
         }
         if(this.Read<string>("retiredDatabase",removal.DatabaseId)!=key||this.Read<OperationInfo>("operation",key) is not{} operation||
-            this.Read<DeletedDatabase>("deletedDatabase",key) is not{} deleted){
+            this.Read<DeletedDatabase>("deletedDatabase",key) is not{} deleted||deleted.NoBackup!=(operation.BackupPath is null)){
             throw new InvalidDataException("世代の削除記録が管理DBと一致しません。"+staged);
         }
         if(GenerationRemovalDirectoryExists(staged)){
-            var backupRoot=ManagementPlacement.DirectoryPath(Path.Combine(this.Root,"backups"),allowShortcut:true);
-            var backup=Path.Combine(backupRoot,key,"database");
-            var metadata=Path.Combine(backup,"definition-version.json");
-            SourceWorkspace.CheckLinks(metadata);
-            using(var input=File.OpenRead(metadata)){
-                var saved=JsonSerializer.Deserialize<DefinitionVersion>(input,ManagementJson.Options);
-                if(saved is null||saved.Definition?.Id!=removal.DatabaseId||saved.Version!=deleted.Database.Version||saved.ArtifactHash!=deleted.Database.ArtifactHash){
-                    throw new InvalidDataException("バックアップのDB世代が削除記録と一致しません。"+metadata);
+            if(deleted.NoBackup){
+                if(!removal.AssemblyRetired){
+                    if(!TryNamedGeneration(deleted.Database.StoragePath,out var entry,out var version)){
+                        throw new InvalidDataException("削除対象のDB世代の配置が不正です。"+staged);
+                    }
+                    var index=Array.FindIndex(removal.Entries,name=>string.Equals(name,entry,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal));
+                    if(index<0){throw new InvalidDataException("退避したDB世代が削除記録にありません。"+staged);}
+                    var generation=Path.Combine(staged,index.ToString(System.Globalization.CultureInfo.InvariantCulture),version);
+                    SourceWorkspace.CheckLinks(generation);
+                    this.RetirePublishedDatabaseAssembly(deleted.Database.StoragePath,null,generation);
+                    this.Write(()=>this.Put("databaseGenerationRemoval",key,removal with{AssemblyRetired=true}));
                 }
+            }else{
+                this.CheckDatabaseDeletionBackup(deleted,key);
             }
-            ManagementPlacement.CheckData(backup);
-            this.RetirePublishedDatabaseAssembly(deleted.Database.StoragePath,null,backup);
             Directory.Delete(staged,recursive:true);
         }
         if(this.FindDatabase(operation.Database) is null){this.SetDeletionMarker(operation.Database,false);}
@@ -162,6 +165,21 @@ public sealed partial class ManagementStore{
             this.Put<DatabaseGenerationRemoval?>("databaseGenerationRemoval",key,null);
             this.Put("operation",key,operation with{State=OperationState.Succeeded,Error=null});
         });
+    }
+
+    private void CheckDatabaseDeletionBackup(DeletedDatabase deleted,string key){
+        var backupRoot=ManagementPlacement.DirectoryPath(Path.Combine(this.Root,"backups"),allowShortcut:true);
+        var backup=Path.Combine(backupRoot,key,"database");
+        var metadata=Path.Combine(backup,"definition-version.json");
+        SourceWorkspace.CheckLinks(metadata);
+        using(var input=File.OpenRead(metadata)){
+            var saved=JsonSerializer.Deserialize<DefinitionVersion>(input,ManagementJson.Options);
+            if(saved is null||saved.Definition?.Id!=deleted.Database.Definition.Id||saved.Version!=deleted.Database.Version||saved.ArtifactHash!=deleted.Database.ArtifactHash){
+                throw new InvalidDataException("バックアップのDB世代が削除記録と一致しません。"+metadata);
+            }
+        }
+        ManagementPlacement.CheckData(backup);
+        this.RetirePublishedDatabaseAssembly(deleted.Database.StoragePath,null,backup);
     }
 
     private string DatabaseGenerationRemovalPath(DatabaseGenerationRemoval removal){

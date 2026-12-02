@@ -11,14 +11,16 @@ internal sealed class NumaCountPolicy(int observationInterval=NumaCountPolicy.Co
     private int requests,wins;
     private bool adopted,measuring,sourceConfirmed,candidateFirst,preferReduced=true;
     private nuint[]? candidateMasks;
+    private Calibration? calibration;
 
     internal readonly record struct Shape(long TableVersion,long LogHead,int Partitions,int Workers);
     internal enum Plan{Baseline,Candidate,ObserveSource,Compare}
     internal enum Outcome{Stale,CandidateReady,CandidateChanged,Learning,Adopted,Retained,InsufficientImprovement,NoImprovement,ResultMismatch,
         InvalidTiming,ShapeChanged,LogHeadChanged,SourceUnavailable,DiskReadPossible,IndexLocationUnavailable,PlacementUnavailable}
     internal readonly record struct Decision(Outcome Outcome,bool Reverted=false,int Wins=0);
+    internal readonly record struct Calibration(TimeSpan Baseline,TimeSpan Candidate);
     internal readonly record struct Choice(Plan Plan,long Generation,bool CandidateFirst=false,nuint[]? Masks=null,bool PreferReduced=false,
-        bool ShapeReverted=false);
+        bool ShapeReverted=false,Calibration? Calibration=null);
 
     internal Choice Select(Shape shape,bool idle){
         lock(this.gate){
@@ -42,7 +44,7 @@ internal sealed class NumaCountPolicy(int observationInterval=NumaCountPolicy.Co
                 this.measuring=true;
                 return new(Plan.ObserveSource,this.generation,PreferReduced:this.preferReduced,ShapeReverted:reverted);
             }
-            return this.adopted?new(Plan.Candidate,this.generation,Masks:this.candidateMasks):new(Plan.Baseline,this.generation,ShapeReverted:reverted);
+            return this.adopted?new(Plan.Candidate,this.generation,Masks:this.candidateMasks,Calibration:this.calibration):new(Plan.Baseline,this.generation,ShapeReverted:reverted);
         }
     }
 
@@ -75,6 +77,7 @@ internal sealed class NumaCountPolicy(int observationInterval=NumaCountPolicy.Co
                 this.preferReduced=trial.Masks!.Length==this.shape.Workers;
                 return this.ResetDecision(candidate>=baseline?Outcome.NoImprovement:Outcome.InsufficientImprovement);
             }
+            this.calibration=new(baseline,candidate);
             if(this.adopted){return new(Outcome.Retained,Wins:this.wins);}
             this.wins++;
             this.adopted=this.wins==RequiredWins;
@@ -102,5 +105,6 @@ internal sealed class NumaCountPolicy(int observationInterval=NumaCountPolicy.Co
         this.measuring=false;
         this.sourceConfirmed=false;
         this.candidateMasks=null;
+        this.calibration=null;
     }
 }

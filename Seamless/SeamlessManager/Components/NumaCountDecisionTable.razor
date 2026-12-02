@@ -5,10 +5,11 @@
     }else if(Decisions.Length==0){
         <p>この起動中に記録された NUMA の判定はありません。</p>
     }else{
+        <p>読み取り専用の履歴表で <code>Rows.GetLongCount()</code> を実行したときの、表ごとの走査時間です。</p>
         <div style="overflow-x:auto">
             <table>
                 <thead><tr><th scope="col">観測時刻</th><th scope="col">パーティション / 表 ID</th><th scope="col">判定</th>
-                    <th scope="col">通常計画</th><th scope="col">NUMA 候補</th><th scope="col">連続勝利</th></tr></thead>
+                    <th scope="col">通常計画</th><th scope="col">NUMA 候補</th><th scope="col">この比較での時間差</th><th scope="col">連続勝利</th></tr></thead>
                 <tbody>
                     @foreach(var decision in Decisions){
                         <tr>
@@ -17,6 +18,7 @@
                             <td>@判定(decision.Outcome)@(decision.Reverted?"（通常計画に復帰）":"")</td>
                             <td>@実測(decision.BaselineWorkers,decision.BaselineMilliseconds)</td>
                             <td>@実測(decision.CandidateWorkers,decision.CandidateMilliseconds)</td>
+                            <td>@時間差(decision)</td>
                             <td>@decision.Wins</td>
                         </tr>
                     }
@@ -28,6 +30,16 @@
 
 @code {
     [Parameter]public PhysicalNumaCountDecision[]? Decisions{get;set;}
+
+    private static string 時間差(PhysicalNumaCountDecision decision){
+        if(decision.Outcome is not ("Learning" or "Adopted" or "Retained" or "NoImprovement" or "InsufficientImprovement")||
+            decision.BaselineMilliseconds is not double baseline||decision.CandidateMilliseconds is not double candidate||
+            !double.IsFinite(baseline)||!double.IsFinite(candidate)||baseline<=0||candidate<=0){
+            return "比較対象外";
+        }
+        if(baseline==candidate){return "同じ時間";}
+        return baseline>candidate?$"{baseline-candidate:0.###} ms 短縮":$"{candidate-baseline:0.###} ms 延長";
+    }
 
     private static string 判定(string outcome)=>outcome switch{
         "CandidateReady"=>"候補を生成",

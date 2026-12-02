@@ -67,6 +67,23 @@ public sealed partial class VersionedTableTests{
     }
 
     [Fact]
+    public void NumaCountPolicyReportsTheMeasurementForTheAdoptedShapeOnly(){
+        var policy=new NumaCountPolicy();
+        var shape=new NumaCountPolicy.Shape(10,64,8,2);
+        var baseline=TimeSpan.FromMilliseconds(10);
+        var candidate=TimeSpan.FromMilliseconds(8);
+        for(var sample=0;sample<3;sample++){
+            policy.Observe(NextTrial(policy,shape,NumaCountPolicy.Plan.Baseline),true,baseline,candidate);
+        }
+        var adopted=policy.Select(shape,idle:true);
+        Assert.Equal(NumaCountPolicy.Plan.Candidate,adopted.Plan);
+        Assert.Equal(new NumaCountPolicy.Calibration(baseline,candidate),adopted.Calibration);
+        var changed=policy.Select(shape with{LogHead=128},idle:true);
+        Assert.Equal(NumaCountPolicy.Plan.Baseline,changed.Plan);
+        Assert.Null(changed.Calibration);
+    }
+
+    [Fact]
     public void NumaCountPolicyDoesNotTransferWinsToDifferentCpuMasks(){
         var policy=new NumaCountPolicy();
         var shape=new NumaCountPolicy.Shape(10,64,8,2);
