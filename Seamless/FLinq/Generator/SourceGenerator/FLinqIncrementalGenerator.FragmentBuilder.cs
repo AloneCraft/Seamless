@@ -17,6 +17,8 @@ public sealed partial class FLinqIncrementalGenerator {
         &&invocation.ArgumentList.Arguments[0].NameColon?.Name.Identifier.ValueText=="count";
 
     internal sealed partial class GenerationPipeline {
+    private bool CompareImportedPrimaryKeyJoin=>this.state.Target.ImportedStandaloneView
+        &&(this.state.Configuration.Optimizations&LinqOptimizations.Rewrite)!=0;
 
     // 呼び出し式から対応する Fragment を選び、再生成に必要な静的補助コードも回収する。
     /// <summary>
@@ -110,6 +112,13 @@ public sealed partial class FLinqIncrementalGenerator {
             }
         }
 
+        Action<string>? recordStageExpression=null;
+        HashSet<string>? stageParameterNames=null;
+        if(ReferenceEquals(invocation,this.state.LogicalStageRoot)){
+            recordStageExpression=expression=>this.state.PipelineStageExpression=expression;
+            stageParameterNames=new(semanticModel.LookupSymbols(invocation.SpanStart).OfType<IParameterSymbol>()
+                .Select(static parameter=>parameter.Name),StringComparer.Ordinal);
+        }
         if(PipelineBuilder.TryBuild(
             semanticModel,
             invocation,
@@ -136,14 +145,12 @@ public sealed partial class FLinqIncrementalGenerator {
                 this.state.ResolveOuterTypeParameters(containingType),
                 this.state.Configuration,
                 this.state.Trace,
-                this.state.Target.CounterInstrumentation),
+                this.state.Target.CounterInstrumentation,
+                this.CompareImportedPrimaryKeyJoin?call=>ProveImportedJoinPrimaryKey(call,semanticModel):null),
             unsafeAccessorCollector,
-            ReferenceEquals(invocation,this.state.LogicalStageRoot)
-                ? expression=>this.state.PipelineStageExpression=expression
-                : null,
-            captureSequenceStage:this.state.Target.StandaloneView is not null,
-            stageParameterNames:this.state.Target.StandaloneView is not null
-                ?new HashSet<string>(this.state.Target.Method.Parameters.Select(static parameter=>parameter.Name),StringComparer.Ordinal):null)) {
+            recordStageExpression,
+            captureNamedTerminal:this.state.Target.StandaloneView is not null,
+            stageParameterNames:stageParameterNames)) {
             return true;
         }
 
@@ -367,10 +374,16 @@ public sealed partial class FLinqIncrementalGenerator {
         out Fragment fragment,
         out string staticMethods,
         List<string>? unsafeAccessorCollector = null) {
+        List<string?>? stageInputs=null;
+        BuildEnumerableFragmentDelegate buildSequence=列挙式フラグメント生成;
+        if(ReferenceEquals(invocation,this.state.LogicalStageRoot)){
+            stageInputs=new(2);
+            buildSequence=BuildAndRecordSequence;
+        }
             if(!SelectManyBase.TryBuildInlined(
                 semanticModel,invocation,containingType,ref uniqueNumber,
                 out fragment,out staticMethods,unsafeAccessorCollector,
-                列挙式フラグメント生成,
+                buildSequence,
                 TryGetLambdaExpressionBody,
                 GetLambdaParameters)) {
                 return false;
@@ -382,6 +395,9 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         var resultElementType = method.TypeArguments[method.TypeArguments.Length-1];
         if(!ContainsAnonymousType(resultElementType)) {
+            if(stageInputs is {Count:2}&&stageInputs[0] is {} outer&&stageInputs[1] is {} inner){
+                this.RecordSelectManyStage(invocation,semanticModel,containingType,method,outer,inner);
+            }
             return true;
         }
         // 内側チェーンは record struct 置換で構築済みのため、要素を元の匿名型へ復元する
@@ -408,6 +424,50 @@ public sealed partial class FLinqIncrementalGenerator {
         fragment=exitSelect;
         staticMethods=静的メソッドコード連結(staticMethods,exitSelect.StructMethod);
         return true;
+
+        bool BuildAndRecordSequence(SemanticModel model,ExpressionSyntax expression,INamedTypeSymbol enclosingType,ref int number,
+            out Enumerable sequence,out string methods,List<string>? accessors){
+            if(!this.BuildStageSequence(model,expression,enclosingType,ref number,out sequence,out methods,accessors,out var stage)){
+                return false;
+            }
+            stageInputs!.Add(stage);
+            return true;
+        }
+    }
+
+    internal bool BuildStageSequence(SemanticModel model,ExpressionSyntax expression,INamedTypeSymbol enclosingType,ref int number,
+        out Enumerable sequence,out string methods,List<string>? accessors,out string? stage){
+        var previousRoot=this.state.LogicalStageRoot;
+        var previousStage=this.state.PipelineStageExpression;
+        this.state.LogicalStageRoot=括弧除去(expression);
+        this.state.PipelineStageExpression=null;
+        stage=null;
+        try{
+            if(!列挙式フラグメント生成(model,expression,enclosingType,ref number,out sequence,out methods,accessors)){return false;}
+            stage=this.state.PipelineStageExpression;
+            if(stage is null&&sequence is SourceRootBase&&TryRenderOptimizationStageExpression(expression,model,enclosingType,out var source)){
+                stage=source;
+            }
+            return true;
+        }finally{
+            this.state.LogicalStageRoot=previousRoot;
+            this.state.PipelineStageExpression=previousStage;
+        }
+    }
+
+    private void RecordSelectManyStage(InvocationExpressionSyntax invocation,SemanticModel model,INamedTypeSymbol containingType,
+        IMethodSymbol method,string source,string? normalizedInner=null){
+        if(method.TypeArguments.Length is not (2 or 3)||method.TypeArguments.Any(ContainsAnonymousType)
+            ||!TryRenderOptimizationStageExpression(invocation,model,containingType,out var rendered)
+            ||SyntaxFactory.ParseExpression(rendered) is not InvocationExpressionSyntax stageCall
+            ||stageCall.ArgumentList.Arguments.Count!=method.TypeArguments.Length-1){return;}
+        var arguments=stageCall.ArgumentList.Arguments;
+        if(normalizedInner is not null){
+            if(arguments[0].Expression is not LambdaExpressionSyntax lambda){return;}
+            arguments=arguments.Replace(arguments[0],arguments[0].WithExpression(lambda.WithBody(SyntaxFactory.ParseExpression(normalizedInner))));
+        }
+        var types=string.Join(",",method.TypeArguments.Select(type=>type.ToDisplayString(完全修飾形式)));
+        this.state.PipelineStageExpression=$"global::System.Linq.Enumerable.SelectMany<{types}>({source}, {arguments})";
     }
 
     /// <summary>
@@ -439,6 +499,8 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
 
+        var captureStageSource=ReferenceEquals(invocation,this.state.LogicalStageRoot)
+            &&method.ReducedFrom is {Name:"SelectMany"} definition&&definition.ContainingType.ToDisplayString()=="System.Linq.Enumerable";
         var context = new FragmentFactoryContext(
             semanticModel,
             invocation,
@@ -449,11 +511,20 @@ public sealed partial class FLinqIncrementalGenerator {
             uniqueNumber,
             unsafeAccessorCollector,
             null,
-            this);
+            this,captureStageSource);
         if(!candidate.TryCreate(context,out fragment)) {
             return false;
         }
 
+        if(fragment is Join join&&this.CompareImportedPrimaryKeyJoin){
+            join.UseImportedPrimaryKey(ProveImportedJoinPrimaryKey(invocation,semanticModel));
+        }
+        if(fragment is SelectManyBase selectMany){
+            selectMany.InnerWhere=context.SelectManyInnerWhere;
+            if(context.StageSource is {} stage){
+                this.RecordSelectManyStage(invocation,semanticModel,containingType,method,stage);
+            }
+        }
         context.ApplyRenderContext(fragment);
         staticMethods=静的メソッドコード連結(context.StaticMethods,fragment.StructMethod);
         uniqueNumber=context.UniqueNumber;
@@ -642,7 +713,9 @@ public sealed partial class FLinqIncrementalGenerator {
             concreteEnumeratorTypeName,
             isDuckTyping,
             effectiveUseEnumerableInterface);
-        if(fragment is SourceRootBase root){root.EnumeratedPlan=列挙計画;}
+        if(fragment is SourceRootBase root){
+            root.EnumeratedPlan=列挙計画;
+        }
         fragment.SourceContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(expression,semanticModel);
         if(fragment is TransactionRowsRoot transactionRows){transactionRows.DeclaredJoinKey=FindDeclaredJoinKey(expression,semanticModel);}
         return true;
@@ -686,7 +759,7 @@ public sealed partial class FLinqIncrementalGenerator {
         // 描画は式の文字列で置換する。同じ表記の保護対象も変えてしまう場合は置換しない。
         var protectedTexts=new HashSet<string>(StringComparer.Ordinal);
         foreach(var mark in expressions.OfType<MemberAccessExpressionSyntax>()
-            .Where(expression=>AnchorAnalysis.IsAnchorAccess(expression,semanticModel))){
+            .Where(expression=>EvaluationMarkAnalysis.IsNoHoistAccess(expression,semanticModel))){
             protectedTexts.UnionWith(mark.Expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>()
                 .Select(expression=>expression.ToString()));
         }
@@ -695,7 +768,7 @@ public sealed partial class FLinqIncrementalGenerator {
             .Where(expr => IsMeaningfulHoistCandidate(expr,semanticModel))
             .Where(expr => !ContainsDisallowedHoistNode(expr))
             .Where(expr => !EvaluationMarkAnalysis.ContainsNoHoist(expr,semanticModel))
-            .Where(expr => !IsInsideAnchorAccess(expr,semanticModel))
+            .Where(expr => !IsInsideNoHoistAccess(expr,semanticModel))
             .Where(expr => !protectedTexts.Contains(expr.ToString()))
             .Where(expr => !ReferencesAnyLambdaParameter(expr,parameterSet,semanticModel))
             .Where(expr => IsSafeInvariantOperation(semanticModel.GetOperation(expr),IsStableReference))
@@ -865,10 +938,10 @@ public sealed partial class FLinqIncrementalGenerator {
         node is AnonymousFunctionExpressionSyntax
             or LocalFunctionStatementSyntax;
 
-    private bool IsInsideAnchorAccess(ExpressionSyntax expression,SemanticModel semanticModel) =>
+    private bool IsInsideNoHoistAccess(ExpressionSyntax expression,SemanticModel semanticModel) =>
         expression.Ancestors()
             .OfType<MemberAccessExpressionSyntax>()
-            .Any(memberAccess => AnchorAnalysis.IsAnchorAccess(memberAccess,semanticModel));
+            .Any(memberAccess => EvaluationMarkAnalysis.IsNoHoistAccess(memberAccess,semanticModel));
 
     private bool IsMeaningfulHoistCandidate(ExpressionSyntax expression,SemanticModel semanticModel) {
         if(IsInitializerAssignmentTarget(expression)){
@@ -1824,6 +1897,15 @@ public sealed partial class FLinqIncrementalGenerator {
                     containingType,
                     scalarExpressionCollector,
                     hoistReplacementMap);
+                InlinedScalarFunc.ProjectedAny? projectedAny=null;
+                if((this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)
+                    &&scalarMethod.Name=="Any"&&StripParentheses(lambdaBodyExpr) is ConditionalExpressionSyntax conditional
+                    &&StripParentheses(conditional.WhenTrue) is InvocationExpressionSyntax first&&first.Span==scalarInvocation.Span
+                    &&StripParentheses(conditional.WhenFalse) is InvocationExpressionSyntax second
+                    &&semanticModel.GetSymbolInfo(second).Symbol is IMethodSymbol{Name:"Any"} other
+                    &&SystemLinqEnumerableメソッド判定(other)){
+                    projectedAny=new(Origin(conditional.Condition),Origin(first),Origin(second));
+                }
                 return new InlinedScalarFunc(scalarFragment) {
                     ReturnTypeName=spec.ReturnTypeName,
                     ParameterTypeNames=spec.ParameterTypeNames,
@@ -1833,6 +1915,9 @@ public sealed partial class FLinqIncrementalGenerator {
                     RequiresStatementInlining=true,
                     InlineBody=string.Empty,
                     BodyExpression=renderedBodyExpression,
+                    PipelineStageBody=(this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)
+                        &&TryRenderOptimizationStageExpression(lambdaBodyExpr,semanticModel,containingType,out var stageBody)?stageBody:null,
+                    AnyBranches=projectedAny,
                     ScalarExpression=renderedScalarExpression,
                     ScalarReturnTypeName=semanticModel.GetTypeInfo(scalarInvocation).Type?.ToDisplayString(完全修飾形式)??scalarFragment.GetType().Name,
                     CapturedLocals=capturedLocals,
@@ -1848,6 +1933,9 @@ public sealed partial class FLinqIncrementalGenerator {
                     OuterParameterNames=spec.ParameterNames,
                     ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(anchorExpression,semanticModel),
                 };
+
+                static PlanSourceLocation Origin(SyntaxNode syntax)=>PlanSourceLocation.Read(syntax).FirstOrDefault() is {Path:not null} origin
+                    ?origin:new(syntax.SyntaxTree.FilePath,syntax.SpanStart,syntax.Span.Length);
             }
 
             // シーケンスを返す LINQ は SelectMany などの collection selector として有効なので、
@@ -1860,6 +1948,10 @@ public sealed partial class FLinqIncrementalGenerator {
             string Render(ExpressionSyntax expression)=>this.RenderExpressionWithNestedCounters(expression,semanticModel,containingType,nestedBodyCollector,hoistReplacementMap);
             body=reuse is null?Render(lambdaBodyExpr):reuse.Render(lambdaBodyExpr,Render);
             bodyAccessorCodes=bodyAccessorCodes.Concat(nestedBodyCollector).Distinct(StringComparer.Ordinal).ToArray();
+        }
+        if(lambdaBodyExpr is ThrowExpressionSyntax){
+            // ラムダ本体では許される throw 式を、生成先の代入や引数でも有効な条件演算子の枝に置く。
+            body=$"(true?{body}:default({spec.ReturnTypeName})!)";
         }
         var canGenerateMethod = isStaticFunction
             ||(!capturesThis&&capturedLocals.Length==0);
@@ -3015,6 +3107,7 @@ public sealed partial class FLinqIncrementalGenerator {
             rewritten=SyntaxFactory.ParseExpression(rendered).WithTriviaFrom(expression);
             return true;
         }
+
         private string Render(ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol type){
             var rendered=RenderExpressionForGeneratedMethod(expression,model,type,unsafeAccessorCollector,replacementMap);
             return anonymousParameters.IsDefaultOrEmpty?rendered:

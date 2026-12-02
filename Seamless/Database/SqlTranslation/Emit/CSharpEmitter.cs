@@ -1,17 +1,18 @@
 using System.Globalization;
 using System.Text;
+using Seamless.Database.Rdbms;
 namespace Seamless.Database.SqlTranslation;
 /// <summary>
 /// 束縛済みの中間表現から C# の式を作る。集合の演算は Seamless.Linq.Set(ISet を受けて ISet を返す。GROUP BY は Set.GroupBy)を使い、
 /// 集約や副問い合わせの中の列挙は System.Linq.Enumerable を静的に呼ぶ(ISet の Select の重複除去を通さないため)。
 /// 値の演算は関数の部品(SqlCompare・SqlArithmetic など)を呼び、SQL の NULL と三値論理に合わせる。
 /// </summary>
-internal sealed class CSharpEmitter{
+internal sealed class CSharpEmitter(bool tableRoutine=false){
     private const string F="global::Seamless.Database.SqlServer.Functions";
     private const string Enumerable="global::System.Linq.Enumerable";
     private int counter;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
-    private sealed record RowContext(string Variable,List<PathSegment> Prefix);
+    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false);
     private sealed class Context{
         public Dictionary<BoundScope,RowContext> Rows{get;}=[];
         public Dictionary<BoundScope,string> Groups{get;}=[];
@@ -39,12 +40,51 @@ internal sealed class CSharpEmitter{
     private string Variable(string prefix)=>prefix+(++this.counter).ToString(CultureInfo.InvariantCulture);
     // ---- 問い合わせ ----
     /// <summary>問い合わせを、行を rowType の値にした ISet の式にする。</summary>
-    public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes){
-        return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>Output(code,columnTypes[index])))})",new Context(),0);
+    public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows=false){
+        return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>Output(code,columnTypes[index])))})",new Context(),0,preserveDuplicateRows);
+    }
+    internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
+    internal string ScalarValue(BoundExpression expression)=>this.Expression(expression,new Context());
+    internal string ProcedureRows(BoundQuery query)=>query switch{
+        BoundSelect{Distinct:false} select=>this.Select(select,new Context(),(_,inner)=>
+            $"new object?[]{{{string.Join(",",select.Items.Select(item=>Output(this.Expression(item.Expression,inner),item.Expression.Type)))}}}"),
+        BoundSetQuery{Operation:SetOperation.Union,All:true} set=>
+            $"global::System.Linq.Enumerable.Concat({this.ProcedureRows(set.Left)},{this.ProcedureRows(set.Right)})",
+        _=>throw new InvalidOperationException("手続きの結果セットに DISTINCT または未対応の集合演算があります。")
+    };
+    internal string RecursiveCteRows(BoundSelect select,IReadOnlyList<SqlTypeDescriptor> types)=>this.Select(select,new Context(),(_,inner)=>
+        TupleValue(types,true,[..select.Items.Select(item=>this.Expression(item.Expression,inner))],"new object()"));
+    internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
+        return this.Select(select,new Context(),(_,inner)=>{
+            var values=select.Items.Select((item,index)=>{
+                var value=Output(this.Expression(item.Expression,inner),item.Expression.Type);
+                var column=columns[index];
+                if(!column.IsNullable){
+                    value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
+                }
+                if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
+                const string bit="global::Seamless.Database.SqlServer.Types.Bit";
+                if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
+                return $"({value}?{bit}.One:{bit}.Zero)";
+            });
+            return $"new {rowType}({string.Join(",",values)})";
+        });
+    }
+    internal string ScalarAssignmentRows(BoundSelect select){
+        var context=new Context();
+        if(select.HasAggregates||select.GroupBy.Count!=0){return this.Select(select,context,(_,inner)=>Projection(inner));}
+        var rows=this.Filtered(select,context,out var row);
+        return $"{Enumerable}.Select({rows},{row}=>{Projection(context.With(select.Scope,new(row,[])))})";
+
+        string Projection(Context inner){
+            if(select.Items.Count==1){return this.Expression(select.Items[0].Expression,inner);}
+            var values=select.Items.Select(item=>$"({SqlTypeRules.ClrType(item.Expression.Type)})({this.Expression(item.Expression,inner)})");
+            return $"({string.Join(",",values)})";
+        }
     }
     // 問い合わせを ISet の式にする。行は、列の式の並びと、元の行を表す式(重複を残すための目印)から build で作る。
     // branch は UNION ALL の左右を区別する番号(左右に同じ行があっても別の行として残す)。
-    private string Query(BoundQuery query,Func<IReadOnlyList<string>,string,string> build,Context context,int branch){
+    private string Query(BoundQuery query,Func<IReadOnlyList<string>,string,string> build,Context context,int branch,bool preserveProjection=false){
         switch(query){
             case BoundSetQuery set:{
                 var left=this.Query(set.Left,build,context,branch*2+1);
@@ -53,10 +93,15 @@ internal sealed class CSharpEmitter{
                 return $"{left}.{set.Operation}({right})";
             }
             case BoundSelect select:
-                return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),$"(object)({branch},{row})"));
+                var projection=select.Distinct?null:UsesXmlNodes(select.From)?"XmlFunctions":
+                    preserveProjection||select.SelectItems.Any(static item=>item.Expression.Type.Name is "geography" or "xml")?"SqlProjection":null;
+                return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),$"(object)({branch},{row})"),projection);
             default:
                 throw new InvalidOperationException(query.GetType().Name);
         }
+
+        static bool UsesXmlNodes(BoundFrom from)=>from is BoundNodesFrom
+            ||from is BoundJoinFrom join&&(UsesXmlNodes(join.Left)||UsesXmlNodes(join.Right));
     }
     /// <summary>派生表の行の型。1列は ValueTuple&lt;T&gt;、2列以上はタプルの書き方(列は Item1・Item2…)。</summary>
     internal static string TupleType(IReadOnlyList<SqlTypeDescriptor> types,bool identity){
@@ -80,7 +125,7 @@ internal sealed class CSharpEmitter{
         return $"({TupleType(types,identity)})({string.Join(",",values)})";
     }
     // FROM・WHERE・GROUP BY・HAVING を ISet の演算に、行の作り方を project にする。
-    private string Select(BoundSelect select,Context context,Func<string,Context,string> project){
+    private string Select(BoundSelect select,Context context,Func<string,Context,string> project,string? sqlProjection=null){
         var source=this.Filtered(select,context,out var x);
         if(select.GroupBy.Count==0){
             if(select.HasAggregates){
@@ -91,9 +136,10 @@ internal sealed class CSharpEmitter{
                 if(select.Having is not null){
                     start=$"{start}.Where({unit}=>({this.Expression(select.Having,whole)})==true)";
                 }
-                return $"{start}.Select({unit}=>{project(unit,whole)})";
+                return $"{F}.SqlProjection.ProjectRows({start},{unit}=>{project(unit,whole)})";
             }
             var inner=context.With(select.Scope,new(x,[]));
+            if(sqlProjection is not null){return $"{F}.{sqlProjection}.ProjectRows({source},{x}=>{project(x,inner)})";}
             return $"{source}.Select({x}=>{project(x,inner)})";
         }
         // GROUP BY: Set.GroupBy で元の行を1回読んで組を作る。文字列のキーは照合順序で等しいものを同じにする(GroupKey)。
@@ -103,6 +149,16 @@ internal sealed class CSharpEmitter{
         var key=this.Key(select,context.With(scope,new(x,[])));
         var g=this.Variable("g");
         var first=this.Variable("f");
+        if(scope.RollupKeys is{} keys){
+            var contextWithRow=context.With(scope,new(x,[]));
+            var keyParts=keys.Select(item=>{
+                var value=this.Expression(item,contextWithRow);
+                return SqlTypeRules.IsString(item.Type)?$"{Collation(item.Type.Collation)}.GroupKey({value})":value;
+            });
+            var grouped=$"{F}.SqlRollup.Group({source},{keys.Count.ToString(CultureInfo.InvariantCulture)},{x}=>new object?[]{{{string.Join(",",keyParts)}}})";
+            var inner=context.WithGroup(scope,g,new(first,[],InRollup:true));
+            return $"{Enumerable}.Select({grouped},{g}=>{{var {first}={Enumerable}.FirstOrDefault({g});return {project(first,inner)};}})";
+        }
         var groupContext=context.WithGroup(scope,g,new(first,[]));
         var body=new StringBuilder();
         body.Append($"{source}.GroupBy({x}=>{key})");
@@ -136,8 +192,16 @@ internal sealed class CSharpEmitter{
     // ---- FROM ----
     private string From(BoundFrom from,Context context,BoundScope scope){
         switch(from){
-            case BoundTableFrom table:
-                return "q."+table.Row.Relation.Access;
+            case BoundUnitFrom:
+                return tableRoutine?"new int[]{0}":"global::Seamless.Linq.Set.Of(0)";
+            case BoundTableFrom table:{
+                var source=table.Row.LocalSource??"q."+table.Row.Relation.Access;
+                if(table.AsOf is{} asOf){
+                    source=$"global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTemporalAsOf({source},{this.Expression(asOf,context)})";
+                }
+                // SQL 関数では結合結果の行全体をハッシュせず、参照していない計算列も評価しない。
+                return tableRoutine?$"{Enumerable}.AsEnumerable({source})":source;
+            }
             case BoundDerivedFrom derived:
                 return this.Query(derived.Query,(codes,row)=>TupleValue(derived.Types,derived.Identity,codes,row),context,0);
             case BoundJoinFrom join:{
@@ -149,6 +213,10 @@ internal sealed class CSharpEmitter{
                     return this.Apply(join,nodes,left,context,scope,l,r);
                 }
                 var right=this.From(join.Right,context,scope);
+                string CrossJoin()=>!tableRoutine&&join.Left is BoundTableFrom{Row.LocalSource:not null}
+                    &&join.Right is BoundTableFrom{AsOf:null,Row.LocalSource:null}
+                    ?$"{F}.SqlRecursiveCte.CrossJoin({left},()=>{right})"
+                    :$"{left}.SelectMany({l}=>{right}.Select({r}=>({l},{r})))";
                 if(join.Kind==JoinKind.Left){
                     var tuple=$"({join.Left.ElementType},{join.Right.ElementType}?)";
                     if(this.HashLeftJoin(join,left,right,tuple,context,scope,l,r) is{} hashed){
@@ -162,7 +230,7 @@ internal sealed class CSharpEmitter{
                     return $"{left}.SelectMany({l}=>{Enumerable}.DefaultIfEmpty({right}.Select({r}=>({tuple})({l},{r})).Where({j}=>{condition}),({tuple})({l},null)))";
                 }
                 if(join.Condition is null){
-                    return $"{left}.SelectMany({l}=>{right}.Select({r}=>({l},{r})))";
+                    return CrossJoin();
                 }
                 // 左右の表を = で結ぶ条件は、Set.Join(右側をキーで引く)のキーにする。残りの条件は結んだあとに絞る。
                 var leftRows=SqlBinder.RowsUnder(join.Left);
@@ -180,7 +248,7 @@ internal sealed class CSharpEmitter{
                 }
                 string joined;
                 if(leftKeys.Count==0){
-                    joined=$"{left}.SelectMany({l}=>{right}.Select({r}=>({l},{r})))";
+                    joined=CrossJoin();
                 }else{
                     var leftKey=leftKeys[0];
                     var rightKey=rightKeys[0];
@@ -188,9 +256,13 @@ internal sealed class CSharpEmitter{
                         leftKey=$"{F}.SqlJoinKey.Of({string.Join(",",leftKeys)})";
                         rightKey=$"{F}.SqlJoinKey.Of({string.Join(",",rightKeys)})";
                     }
-                    var a=this.Variable("l");
-                    var b=this.Variable("r");
-                    joined=$"{left}.Join({right},{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({a},{b}))";
+                    if(!tableRoutine&&PhysicalTableSets(join)){
+                        joined=$"{left}.JoinPairs({right},{l}=>{leftKey},{r}=>{rightKey})";
+                    }else{
+                        var a=this.Variable("l");
+                        var b=this.Variable("r");
+                        joined=$"{left}.Join({right},{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({a},{b}))";
+                    }
                 }
                 if(residual.Count==0){
                     return joined;
@@ -202,6 +274,11 @@ internal sealed class CSharpEmitter{
                 throw new InvalidOperationException(from.GetType().Name);
         }
     }
+    private static bool PhysicalTableSets(BoundFrom from)=>from switch{
+        BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}}=>true,
+        BoundJoinFrom join=>PhysicalTableSets(join.Left)&&PhysicalTableSets(join.Right),
+        _=>false,
+    };
     // CROSS APPLY・OUTER APPLY の nodes()。左の行ごとに、選んだ節を右の行にした組を作る。OUTER は節が無ければ右を null にする。
     private string Apply(BoundJoinFrom join,BoundNodesFrom nodes,string left,Context context,BoundScope scope,string l,string r){
         var source=this.Expression(nodes.Source,context.With(scope,new(l,join.Left.Prefix)));
@@ -223,11 +300,14 @@ internal sealed class CSharpEmitter{
         }
         var leftRows=SqlBinder.RowsUnder(join.Left);
         var rightRows=SqlBinder.RowsUnder(join.Right);
+        var uniquePairs=!tableRoutine&&PhysicalTableSets(join);
+        var rightRow=r;
+        if(!uniquePairs){rightRow=$"{r}.Value";}
         var leftKeys=new List<string>();
         var rightKeys=new List<string>();
         var rightOnly=new List<BoundExpression>();
         foreach(var conjunct in SqlBinder.Conjuncts(join.Condition)){
-            if(conjunct is BoundComparison{Operation:"Equal"} equal&&this.EquiKeys(equal,scope,leftRows,rightRows,join,context,l,$"{r}.Value") is{} keys){
+            if(conjunct is BoundComparison{Operation:"Equal"} equal&&this.EquiKeys(equal,scope,leftRows,rightRows,join,context,l,rightRow) is{} keys){
                 leftKeys.Add(keys.Left);
                 rightKeys.Add(keys.Right);
                 continue;
@@ -254,6 +334,7 @@ internal sealed class CSharpEmitter{
             leftKey=$"{F}.SqlJoinKey.Of({string.Join(",",leftKeys)})";
             rightKey=$"{F}.SqlJoinKey.Of({string.Join(",",rightKeys)})";
         }
+        if(uniquePairs){return $"{left}.LeftJoinPairs({source},{l}=>{leftKey},{r}=>{rightKey})";}
         // 右の行は Nullable にして渡す(対応の無い左の行で、右が既定値の構造体ではなく null になるように)。
         var n=this.Variable("r");
         var a=this.Variable("l");
@@ -284,7 +365,7 @@ internal sealed class CSharpEmitter{
         }else{
             return null;
         }
-        if(SqlTypeRules.IsBinary(leftSide.Type)){
+        if(SqlTypeRules.IsBinary(leftSide.Type)||leftSide.Type.Name=="hierarchyid"){
             return null;
         }
         var leftKey=this.Expression(leftSide,context.With(scope,new(l,join.Left.Prefix)));
@@ -299,7 +380,16 @@ internal sealed class CSharpEmitter{
     private string Expression(BoundExpression expression,Context context){
         switch(expression){
             case BoundColumn column:
+                if(context.Rows.TryGetValue(column.Row.Scope,out var row)&&row.InRollup&&column.Row.Scope.RollupKeys is{} keys){
+                    for(var index=0;index<keys.Count;index++){
+                        if(keys[index]==column){
+                            return $"{F}.SqlRollup.Value({context.Groups[column.Row.Scope]},{index.ToString(CultureInfo.InvariantCulture)},()=>{this.Column(column,context)})";
+                        }
+                    }
+                }
                 return this.Column(column,context);
+            case BoundGrouping grouping:
+                return $"{F}.SqlRollup.Grouping({context.Groups[grouping.Scope]},{grouping.Index.ToString(CultureInfo.InvariantCulture)})";
             case BoundLiteral literal:
                 return literal.Code;
             case BoundConvert convert:
@@ -398,8 +488,10 @@ internal sealed class CSharpEmitter{
                 }
                 return code;
             }
-            case BoundCoalesce coalesce:
-                return "("+string.Join("??",coalesce.Items.Select(item=>this.Expression(item,context)))+")";
+            case BoundCoalesce coalesce:{
+                var value="("+string.Join("??",coalesce.Items.Select(item=>this.Expression(item,context)))+")";
+                return tableRoutine&&coalesce.IsSqlServerIsNull?$"{F}.SqlArithmetic.IsNullResult({value})":value;
+            }
             case BoundNullIf nullIf:{
                 var left=this.Expression(nullIf.Left,context);
                 var type=SqlTypeRules.ClrType(nullIf.Type);
@@ -428,6 +520,9 @@ internal sealed class CSharpEmitter{
     private string CompareCall(BoundExpression left,BoundExpression right,string? collation,Context context,Context? rightContext=null){
         var a=this.Expression(left,context);
         var b=this.Expression(right,rightContext??context);
+        if(left.Type.Name=="hierarchyid"){
+            return $"{F}.SqlHierarchyFunctions.Compare({a},{b})";
+        }
         if(SqlTypeRules.IsString(left.Type)){
             return $"{F}.SqlCompare.Compare({a},{b},{Collation(collation)})";
         }
@@ -499,8 +594,14 @@ internal sealed class CSharpEmitter{
                 }
                 return $"(int?){count}";
             }
-            case "SUM":
-                return FitDecimal($"{F}.AggregateFunctions.Sum({values})",aggregate.Type);
+            case "SUM":{
+                var sum=$"{F}.AggregateFunctions.Sum({values})";
+                return aggregate.Type.Name switch{
+                    "money"=>$"{F}.ConversionFunctions.ToMoney({sum},false)",
+                    "smallmoney"=>$"{F}.ConversionFunctions.ToMoney({sum},true)",
+                    _=>FitDecimal(sum,aggregate.Type)
+                };
+            }
             case "AVG":{
                 if(SqlTypeRules.IsDecimal(aggregate.Argument.Type)){
                     var scale=aggregate.Argument.Type.Scale??SqlTypeRules.Shape(aggregate.Argument.Type).Scale;
@@ -616,7 +717,9 @@ internal sealed class CSharpEmitter{
             if(SqlTypeRules.IsString(source)){
                 text=value;
             }else if(SqlTypeRules.IsInteger(source)){
-                return Fit($"{F}.ConversionFunctions.IntegerToString((long?)({value}),{target.Length??-1})",target,false);
+                var converter=target.Name=="nvarchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
+                // 暗黙の CLR 変換に任せ、書き戻しで元の SQL 整数型を識別できるようにする。
+                return Fit($"{F}.ConversionFunctions.{converter}(({value}),{target.Length??-1})",target,false);
             }else if(source.Name=="bit"){
                 text=$"{F}.ConversionFunctions.BitToString({value})";
             }else if(source.Name is "money" or "smallmoney"){
@@ -633,6 +736,9 @@ internal sealed class CSharpEmitter{
                 text=$"{F}.ConversionFunctions.DateTimeToString({value},{F}.SqlTemporalType.{TemporalType(source)},{style},{source.Scale??7})";
             }else{
                 throw new TranslationUnsupportedException("SQLT110",$"{source} から {target} への変換",0,0);
+            }
+            if(target.Name=="nvarchar"&&target.Length is >0 and var width&&!SqlTypeRules.IsBinary(source)&&!SqlTypeRules.IsTemporal(source)){
+                return $"{F}.ConversionFunctions.TruncateUnicode({text},{width})";
             }
             return Fit(text,target,true);
         }
@@ -678,6 +784,10 @@ internal sealed class CSharpEmitter{
                 number=$"{F}.ConversionFunctions.StringToDecimal({value},{scale})";
             }else{
                 throw new TranslationUnsupportedException("SQLT110",$"{source} から {target} への変換",0,0);
+            }
+            if(target.Name is "money" or "smallmoney"){
+                var small=target.Name=="smallmoney"?"true":"false";
+                return $"{F}.ConversionFunctions.ToMoney({number},{small})";
             }
             return $"{F}.SqlArithmetic.Fit({number},{precision},{scale})";
         }
@@ -742,6 +852,7 @@ internal sealed class CSharpEmitter{
             return $"{F}.ConversionFunctions.Fixed({text},{fixedLength})";
         }
         if(truncate&&target.Length is{} length&&length>=0){
+            if(target.Name=="varchar"&&length>0){return $"{F}.ConversionFunctions.TruncateAnsi({text},{length})";}
             return $"{F}.ConversionFunctions.Truncate({text},{length})";
         }
         return text;

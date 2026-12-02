@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Seamless.FLinq.Generator;
 
@@ -30,15 +31,20 @@ internal static class GeneratedControlFlowCapture{
                 captured=captured with{PlanRanges=PlanRanges(method,model,draft.Document,captured)};
                 if(draft.StageTrace is {} stage&&captured.BodyText is {} bodyText){
                     var stageRanges=captured.PlanRanges.ToList();
-                    bodyText=AppendFinalPredicateCode(root,method,draft.Document,bodyText,stageRanges);
+                    bodyText=AppendFinalOperatorCode(root,method,model,draft.Document,bodyText,stageRanges);
                     stages[stage.Json]=FLinqIncrementalGenerator.SerializeStageTrace(stage.Trace,stage.Original,stage.Logical,stage.Pipeline,
-                        bodyText,stage.Plan,stageRanges.ToArray());
+                        bodyText,stage.Plan,stageRanges.ToArray(),stage.StageProfiles);
                 }
                 GeneratedExecutionCode? profiled=null;
                 if(draft.ProfiledMethodName is{} name){
-                    var profileMethod=method.Parent?.ChildNodes().OfType<MethodDeclarationSyntax>().SingleOrDefault(candidate=>candidate.Identifier.ValueText==name);
+                    var candidates=draft.ProfiledContainerName is {} className
+                        ?root.DescendantNodes().OfType<ClassDeclarationSyntax>().Where(type=>type.Identifier.ValueText==className)
+                            .SelectMany(type=>type.Members.OfType<MethodDeclarationSyntax>())
+                        :method.Parent?.ChildNodes().OfType<MethodDeclarationSyntax>()??Array.Empty<MethodDeclarationSyntax>();
+                    var matches=candidates.Where(candidate=>candidate.Identifier.ValueText==name).Take(2).ToArray();
                     profiled=Empty("Unknown",null,null,null,"GeneratedCode.ProfiledBodyUnavailable");
-                    if(profileMethod is not null){
+                    if(matches.Length==1){
+                        var profileMethod=matches[0];
                         profiled=Capture(profileMethod,model,tree,sourceOperators);
                         profiled=profiled with{PlanRanges=PlanRanges(profileMethod,model,draft.Document,profiled)};
                     }
@@ -59,28 +65,84 @@ internal static class GeneratedControlFlowCapture{
         return root.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]).ToFullString();
     }
 
-    private static string AppendFinalPredicateCode(SyntaxNode root,MethodDeclarationSyntax method,ExecutionPlanDocument plan,
+    private static string AppendFinalOperatorCode(SyntaxNode root,MethodDeclarationSyntax method,SemanticModel model,ExecutionPlanDocument plan,
         string bodyText,List<GeneratedPlanRange> ranges){
         var mapped=new HashSet<string>(ranges.Select(range=>range.NodeId),StringComparer.Ordinal);
         var needed=plan.Nodes.Where(node=>!mapped.Contains(node.Id)&&node.Properties.ContainsKey("GeneratedPredicateMarker"))
             .ToLookup(node=>node.Properties["GeneratedPredicateMarker"],StringComparer.Ordinal);
-        if(needed.Count==0||method.Body is not {} body){return bodyText;}
+        var libraryFilters=InnerWhereNodes(plan);
+        var stageMarkers=plan.Nodes.Where(node=>!mapped.Contains(node.Id)&&node.Properties.ContainsKey("GeneratedPipelineStageMarker"))
+            .ToLookup(node=>node.Properties["GeneratedPipelineStageMarker"],StringComparer.Ordinal);
+        if((needed.Count==0&&libraryFilters.Count==0&&stageMarkers.Count==0)||method.Body is not {} body){return bodyText;}
+        var nodes=plan.Nodes.ToDictionary(node=>node.Id,StringComparer.Ordinal);
 
-        var usedTypes=new HashSet<string>(body.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()
-            .Select(creation=>creation.Type).OfType<SimpleNameSyntax>().Select(type=>type.Identifier.ValueText),StringComparer.Ordinal);
+        var queued=new HashSet<string>(StringComparer.Ordinal);
+        var pending=new Queue<string>();
+        var comparers=new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var comparerBodies=new List<MethodDeclarationSyntax>();
+        EnqueueCreations(body);
         var code=new StringBuilder(bodyText);
-        Add(body,0);
-        foreach(var type in root.DescendantNodes().OfType<StructDeclarationSyntax>().Where(type=>usedTypes.Contains(type.Identifier.ValueText))){
-            foreach(var helper in type.Members.OfType<MethodDeclarationSyntax>().Where(member=>member.Identifier.ValueText=="TryGetNext")){
-                var offset=code.Length+2;
-                if(offset+helper.Span.Length>BodyLimit){continue;}
-                if(Add(helper,offset)){code.Append("\n\n").Append(helper.ToString());}
+        Add(body,0,out var hasMainOrderKeys);
+        if(hasMainOrderKeys){CollectComparers(body);}
+        var scope=method.FirstAncestorOrSelf<TypeDeclarationSyntax>()??root;
+        var structs=scope.ChildNodes().OfType<StructDeclarationSyntax>().ToLookup(type=>type.Identifier.ValueText,StringComparer.Ordinal);
+        while(pending.Count>0){
+            foreach(var type in structs[pending.Dequeue()]){
+                foreach(var helper in type.Members.OfType<MethodDeclarationSyntax>().Where(member=>member.Identifier.ValueText=="TryGetNext")){
+                    EnqueueCreations(helper);
+                    var offset=code.Length+2;
+                    if(offset+helper.Span.Length>BodyLimit){continue;}
+                    if(Add(helper,offset,out var hasOrderKeys)){
+                        code.Append("\n\n").Append(helper.ToString());
+                        if(hasOrderKeys){CollectComparers(helper);}
+                    }
+                }
             }
+        }
+        foreach(var compare in comparerBodies){
+            if(code.Length+2+compare.Span.Length<=BodyLimit){code.Append("\n\n").Append(compare.ToString());}
         }
         return code.ToString();
 
-        bool Add(SyntaxNode node,int offset){
+        void EnqueueCreations(SyntaxNode node){
+            foreach(var creation in node.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()){
+                if(creation.Type is SimpleNameSyntax name&&queued.Add(name.Identifier.ValueText)){pending.Enqueue(name.Identifier.ValueText);}
+            }
+        }
+
+        void CollectComparers(SyntaxNode node){
+            foreach(var creation in node.DescendantNodes().OfType<ObjectCreationExpressionSyntax>()){
+                if(creation.Parent is not ArgumentSyntax{Parent.Parent:InvocationExpressionSyntax sort}
+                    ||model.GetSymbolInfo(sort).Symbol is not IMethodSymbol{Name:"SortIndexes" or "PartialSortIndexes",ContainingType:var helperType}
+                    ||helperType.ToDisplayString()!="Seamless.Linq.GeneratedCodeHelpers"
+                    ||model.GetSymbolInfo(creation).Symbol is not IMethodSymbol constructor){continue;}
+                foreach(var compare in constructor.ContainingType.OriginalDefinition.GetMembers("Compare").OfType<IMethodSymbol>()){
+                    if(!comparers.Add(compare)){continue;}
+                    foreach(var reference in compare.DeclaringSyntaxReferences){
+                        if(reference.SyntaxTree==root.SyntaxTree&&reference.GetSyntax() is MethodDeclarationSyntax declaration){
+                            comparerBodies.Add(declaration);
+                        }
+                    }
+                }
+            }
+        }
+
+        bool Add(SyntaxNode node,int offset,out bool hasOrderKeys){
             var added=false;
+            hasOrderKeys=false;
+            if(stageMarkers.Count>0){
+                foreach(var range in MarkedRanges(node,node.ToString(),stageMarkers,"/*"+PlanSourceLocation.PipelineStageMarkerPrefix,trimToTokens:true)){
+                    if(nodes[range.NodeId].Label is "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending"){hasOrderKeys=true;}
+                    if(!mapped.Add(range.NodeId)){continue;}
+                    ranges.Add(range with{Start=range.Start+offset});
+                    added=true;
+                }
+            }
+            foreach(var (id,syntax) in InnerWhereRanges(node,model,libraryFilters,nodes)){
+                if(!mapped.Add(id)){continue;}
+                ranges.Add(new(id,offset+syntax.SpanStart-node.SpanStart,syntax.Span.Length));
+                added=true;
+            }
             foreach(var branch in node.DescendantNodes().OfType<IfStatementSyntax>()){
                 foreach(var trivia in branch.Condition.DescendantTrivia().Where(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia))){
                     foreach(var match in needed[trivia.ToString()]){
@@ -98,20 +160,43 @@ internal static class GeneratedControlFlowCapture{
         var nodes=plan.Nodes.ToDictionary(node=>node.Id,StringComparer.Ordinal);
         var markers=plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedSourceMarker")).ToLookup(node=>node.Properties["GeneratedSourceMarker"],StringComparer.Ordinal);
         var mappings=new HashSet<GeneratedPlanRange>();
+        var receivers=plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedScanReceiverMarker"))
+            .ToLookup(node=>node.Properties["GeneratedScanReceiverMarker"],StringComparer.Ordinal);
+        if(receivers.Count>0){
+            foreach(var scans in PlanSourceLocation.ScanSites(body).GroupBy(scan=>scan.Marker,StringComparer.Ordinal)){
+                var sources=scans.Take(2).ToArray();
+                var matches=receivers[scans.Key].Take(2).ToArray();
+                if(sources.Length!=1||matches.Length!=1){continue;}
+                var source=sources[0].Source;
+                var type=source is IdentifierNameSyntax?model.GetTypeInfo(source).Type
+                    :(model.GetSymbolInfo(source).Symbol as IMethodSymbol)?.ContainingType;
+                if(type is not null&&(type.Name=="DatabaseRows"&&type.ContainingNamespace.ToDisplayString()=="Seamless.Database"
+                    ||type.Name=="TransactionRows"&&type.ContainingNamespace.ToDisplayString()=="Seamless.Transactions.Collections")){
+                    Add(matches[0].Id,source);
+                }
+            }
+        }
         void Add(string id,SyntaxNode syntax){
             if(body.Span.Contains(syntax.Span)&&syntax.Span.Length>0){mappings.Add(new(id,syntax.SpanStart-body.SpanStart,syntax.Span.Length));}
         }
-        bool Match(string id,EnumeratedSourcePlan emitted,List<(string Id,SyntaxNode Syntax)> pending){
-            if(!nodes.TryGetValue(id,out var node)||node.Inputs.Length!=emitted.Inputs.Length){return false;}
-            if(node.Kind=="EnumeratedInput"&&emitted.Method is null||node.Kind=="LibraryOperator"&&emitted.Method is not null&&node.Label==emitted.Label&&
-                node.Properties.TryGetValue("Implementation",out var implementation)&&implementation==emitted.Method){
-                pending.Add((id,emitted.Syntax));
-                for(var i=0;i<node.Inputs.Length;i++){
-                    if(!node.Properties.TryGetValue("InputRole."+i,out var role)||role!=emitted.Inputs[i].Role||!Match(node.Inputs[i],emitted.Inputs[i].Source,pending)){return false;}
+        var joins=plan.Nodes.Where(node=>node.Properties.ContainsKey("PhysicalJoin.LookupLocal"))
+            .ToLookup(node=>node.Properties["PhysicalJoin.LookupLocal"],StringComparer.Ordinal);
+        if(joins.Count>0){
+            var constructions=body.DescendantNodes().OfType<ObjectCreationExpressionSyntax>().ToLookup(creation=>creation.Parent switch{
+                EqualsValueClauseSyntax{Parent:VariableDeclaratorSyntax local}=>local.Identifier.ValueText,
+                AssignmentExpressionSyntax{Left:IdentifierNameSyntax local}=>local.Identifier.ValueText,
+                _=>string.Empty
+            },StringComparer.Ordinal);
+            foreach(var join in joins){
+                var sites=constructions[join.Key].Take(2).ToArray();
+                var matches=join.Take(2).ToArray();
+                if(sites.Length!=1||matches.Length!=1){continue;}
+                var type=model.GetTypeInfo(sites[0]).Type;
+                if(type is {Name:"ContiguousLookupBuilder" or "PartitionedLookupBuilder"}
+                    &&type.ContainingNamespace.ToDisplayString()=="Seamless.Linq"){
+                    Add(matches[0].Id,sites[0]);
                 }
-                return true;
             }
-            return false;
         }
         foreach(var wrapped in body.DescendantNodes().OfType<ParenthesizedExpressionSyntax>()){
             foreach(var marker in wrapped.OpenParenToken.TrailingTrivia.Concat(wrapped.Expression.GetLeadingTrivia())){
@@ -119,30 +204,18 @@ internal static class GeneratedControlFlowCapture{
                 foreach(var root in markers[marker.ToString()]){
                     if(root.Inputs.Length!=1||EnumeratedSourcePlan.Capture(wrapped.Expression,model) is not{} emitted){continue;}
                     var pending=new List<(string Id,SyntaxNode Syntax)>();
-                    if(!Match(root.Inputs[0],emitted,pending)){continue;}
+                    if(!MatchEnumeratedSource(nodes,root.Inputs[0],emitted,pending)){continue;}
                     Add(root.Id,wrapped.Expression);
                     foreach(var item in pending){Add(item.Id,item.Syntax);}
                 }
             }
         }
+        foreach(var (id,syntax) in InnerWhereRanges(body,model,InnerWhereNodes(plan),nodes)){Add(id,syntax);}
         var fused=plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedFusedMarker")).ToLookup(node=>node.Properties["GeneratedFusedMarker"],StringComparer.Ordinal);
-        var begins=new Dictionary<string,int>(StringComparer.Ordinal);
-        foreach(var trivia in body.DescendantTrivia().Where(value=>value.IsKind(SyntaxKind.MultiLineCommentTrivia))){
-            var marker=trivia.ToString();
-            if(!marker.StartsWith("/*flinq-fused:",StringComparison.Ordinal)){continue;}
-            if(marker.EndsWith(":begin*/",StringComparison.Ordinal)){
-                begins[marker.Substring(2,marker.Length-10)]=trivia.Span.End-body.SpanStart;
-            }else if(marker.EndsWith(":end*/",StringComparison.Ordinal)){
-                var key=marker.Substring(2,marker.Length-8);
-                if(!begins.TryGetValue(key,out var start)){continue;}
-                begins.Remove(key);
-                var end=trivia.SpanStart-body.SpanStart;
-                if(start<0||end>code.BodyText.Length){continue;}
-                while(start<end&&char.IsWhiteSpace(code.BodyText[start])){start++;}
-                while(end>start&&char.IsWhiteSpace(code.BodyText[end-1])){end--;}
-                if(end>start){foreach(var node in fused[key]){mappings.Add(new(node.Id,start,end-start));}}
-            }
-        }
+        mappings.UnionWith(MarkedRanges(body,code.BodyText,fused,"/*flinq-fused:"));
+        var counts=plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedCountInputMarker")&&node.Properties.ContainsKey("GeneratedPipelineStageMarker"))
+            .ToLookup(node=>node.Properties["GeneratedPipelineStageMarker"],StringComparer.Ordinal);
+        mappings.UnionWith(MarkedRanges(body,code.BodyText,counts,"/*"+PlanSourceLocation.PipelineStageMarkerPrefix,trimToTokens:true));
         foreach(var block in code.Blocks){
             if(block.BranchValue is not{Start:>=0,Length:>0} branch){continue;}
             foreach(var id in block.SourceOperatorIds){
@@ -153,6 +226,71 @@ internal static class GeneratedControlFlowCapture{
         }
         return mappings.OrderBy(range=>range.Start).ThenBy(range=>range.Length).ThenBy(range=>range.NodeId,StringComparer.Ordinal).Take(OperationLimit).ToArray();
     }
+
+    private static IEnumerable<GeneratedPlanRange> MarkedRanges(SyntaxNode scope,string text,ILookup<string,ExecutionPlanNode> nodes,string prefix,
+        bool trimToTokens=false){
+        if(nodes.Count==0){yield break;}
+        var begins=new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach(var trivia in scope.DescendantTrivia().Where(value=>value.IsKind(SyntaxKind.MultiLineCommentTrivia))){
+            var marker=trivia.ToString();
+            if(!marker.StartsWith(prefix,StringComparison.Ordinal)){continue;}
+            if(marker.EndsWith(":begin*/",StringComparison.Ordinal)){
+                begins[marker.Substring(2,marker.Length-10)]=trivia.Span.End-scope.SpanStart;
+            }else if(marker.EndsWith(":end*/",StringComparison.Ordinal)){
+                var key=marker.Substring(2,marker.Length-8);
+                if(!begins.TryGetValue(key,out var start)){continue;}
+                begins.Remove(key);
+                var end=trivia.SpanStart-scope.SpanStart;
+                if(start<0||end>text.Length){continue;}
+                while(start<end&&char.IsWhiteSpace(text[start])){start++;}
+                while(end>start&&char.IsWhiteSpace(text[end-1])){end--;}
+                if(trimToTokens&&end>start){
+                    // 生成コードの説明コメントが次の処理から範囲に入っても、その文を選択しない。
+                    var bounds=TextSpan.FromBounds(scope.SpanStart+start,scope.SpanStart+end);
+                    var tokens=scope.DescendantTokens(bounds).Where(token=>token.Span.Length>0&&bounds.Contains(token.Span)).ToArray();
+                    if(tokens.Length==0){continue;}
+                    start=tokens[0].SpanStart-scope.SpanStart;
+                    end=tokens[tokens.Length-1].Span.End-scope.SpanStart;
+                }
+                if(end>start){foreach(var node in nodes[key]){yield return new(node.Id,start,end-start);}}
+            }
+        }
+    }
+
+    private static ILookup<string,ExecutionPlanNode> InnerWhereNodes(ExecutionPlanDocument plan)=>
+        plan.Nodes.Where(node=>node.Properties.ContainsKey("GeneratedInnerWhereMarker"))
+            .ToLookup(node=>node.Properties["GeneratedInnerWhereMarker"],StringComparer.Ordinal);
+
+    private static IEnumerable<(string Id,SyntaxNode Syntax)> InnerWhereRanges(SyntaxNode body,SemanticModel model,
+        ILookup<string,ExecutionPlanNode> filters,IReadOnlyDictionary<string,ExecutionPlanNode> nodes){
+        if(filters.Count==0){yield break;}
+        foreach(var (marker,call,_) in EnumeratedSourcePlan.InnerWhereCalls(body)){
+            if(call.Expression is not MemberAccessExpressionSyntax access||EnumeratedSourcePlan.Capture(call,model) is not {} emitted){continue;}
+            foreach(var node in filters[marker]){
+                var pending=new List<(string Id,SyntaxNode Syntax)>();
+                if(!MatchEnumeratedSource(nodes,node.Id,emitted,pending)){continue;}
+                yield return (node.Id,access.Name);
+                for(var index=1;index<pending.Count;index++){
+                    var item=pending[index];
+                    if(!nodes[item.Id].Properties.ContainsKey("GeneratedInnerWhereMarker")){yield return item;}
+                }
+            }
+        }
+    }
+
+    private static bool MatchEnumeratedSource(IReadOnlyDictionary<string,ExecutionPlanNode> nodes,string id,
+        EnumeratedSourcePlan emitted,List<(string Id,SyntaxNode Syntax)> pending){
+        if(!nodes.TryGetValue(id,out var node)||node.Inputs.Length!=emitted.Inputs.Length){return false;}
+        if(!(node.Kind=="EnumeratedInput"&&emitted.Method is null||node.Kind=="LibraryOperator"&&emitted.Method is not null
+            &&node.Label==emitted.Label&&node.Properties.TryGetValue("Implementation",out var implementation)&&implementation==emitted.Method)){return false;}
+        pending.Add((id,emitted.Syntax));
+        for(var index=0;index<node.Inputs.Length;index++){
+            if(!node.Properties.TryGetValue("InputRole."+index,out var role)||role!=emitted.Inputs[index].Role
+                ||!MatchEnumeratedSource(nodes,node.Inputs[index],emitted.Inputs[index].Source,pending)){return false;}
+        }
+        return true;
+    }
+
     private static GeneratedExecutionCode Capture(MethodDeclarationSyntax method,SemanticModel model,SyntaxTree tree,IReadOnlyDictionary<string,string> sourceOperators){
         var symbol=model.GetDeclaredSymbol(method);
         var key=symbol?.ToDisplayString();

@@ -64,11 +64,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         var builder=ImmutableArray.CreateBuilder<ExtensionReceiver>();
         foreach(var extension in symbol.GetTypeMembers().Where(static type=>type.IsExtension&&type.Arity==0)){
             if(extension.ExtensionParameter?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not ParameterSyntax{Type:QualifiedNameSyntax receiver}
-                ||receiver.SyntaxTree!=model.SyntaxTree
-                ||model.GetSymbolInfo(receiver.Left).Symbol is not INamedTypeSymbol container){
+                ||receiver.SyntaxTree!=model.SyntaxTree){
                 continue;
             }
-            builder.Add(new(container,receiver.Right.Identifier.ValueText,extension,NamespaceName(symbol.ContainingNamespace)));
+            var owner=model.GetSymbolInfo(receiver.Left).Symbol;
+            if(owner is not (INamedTypeSymbol or INamespaceSymbol)){continue;}
+            builder.Add(new(owner,receiver.Right.Identifier.ValueText,extension,NamespaceName(symbol.ContainingNamespace)));
         }
         return builder.ToImmutable();
     }
@@ -104,8 +105,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             .Distinct(StringComparer.Ordinal);
         foreach(var root in declaredRoots){markerNamespaces.Add(root);}
         var ruleTables=new List<(INamedTypeSymbol Database,ObjectDeclaration Table)>();
-        foreach(var target in uniqueTypes
-            .Where(static target => IsContainer(target))
+        var containers=uniqueTypes.Where(IsContainer).ToArray();
+        foreach(var target in containers
             .OrderBy(static target => target.Symbol.ToDisplayString(),StringComparer.Ordinal)) {
             var namespaceName = NamespaceName(target.Symbol.ContainingNamespace);
             if(!markerNamespaces.Contains(namespaceName)) {
@@ -119,7 +120,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var declaredObjects = CollectDeclaredObjects(uniqueTypes, namespaceName).Where(item=>!handWritten.Contains(item.RecordTypeName)).ToImmutableArray();
             var tableObjects=declarations.Concat(declaredObjects).Where(static item=>item.ImportKind is "Table" or "MaterializedView").ToArray();
             var schemaMarkers=SchemaMarkers(target.Symbol);
-            var queries=CollectQueries(target.Symbol,receivers,[..tableObjects,..schemaMarkers]);
+            var namespaceReader=containers.Count(candidate=>SymbolEqualityComparer.Default.Equals(candidate.Symbol.ContainingNamespace,target.Symbol.ContainingNamespace))==1;
+            var queries=CollectQueries(target.Symbol,receivers,[..tableObjects,..schemaMarkers],namespaceReader);
             var combined = declarations.Concat(declaredObjects).Concat(queries).ToImmutableArray();
             var hasErrors = ReportDiagnostics(context,combined);
             var schemaNames=combined.Where(static item=>item.Name.Contains('.')).Select(static item=>item.Name.Substring(0,item.Name.IndexOf('.')))
@@ -156,7 +158,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
 #endif
             }
 
-            var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers);
+            var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader);
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
             if(queries.Length>0){
                 context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries),Encoding.UTF8));
@@ -673,7 +675,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
 
     // ビュー・関数を拡張メンバーから集める。ビューは ISet<行> を返すプロパティ、テーブル関数は ISet<行> を返すメソッド、スカラー関数はそれ以外の値を返すメソッド。
     // 受け手が入口のインターフェース(スキーマごとに1つ)なら、名前はそのスキーマに属する。
-    private static ImmutableArray<ObjectDeclaration> CollectQueries(INamedTypeSymbol container,ExtensionReceiver[] receivers,ObjectDeclaration[] tables){
+    private static ImmutableArray<ObjectDeclaration> CollectQueries(INamedTypeSymbol container,ExtensionReceiver[] receivers,ObjectDeclaration[] tables,bool namespaceReader){
         var prefixes=new Dictionary<string,string>(StringComparer.Ordinal){[ReaderInterface("")]=""};
         var annotatedType=SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
         foreach(var table in tables){
@@ -681,7 +683,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             for(var count=1;count<parts.Length;count++){var prefix=string.Join(".",parts.Take(count))+".";prefixes[ReaderInterface(prefix)]=prefix;}
         }
         var builder=ImmutableArray.CreateBuilder<ObjectDeclaration>();
-        foreach(var receiver in receivers.Where(receiver=>SymbolEqualityComparer.Default.Equals(receiver.Container,container))){
+        foreach(var receiver in receivers.Where(receiver=>SymbolEqualityComparer.Default.Equals(receiver.Owner,container)||
+            namespaceReader&&receiver.Owner is INamespaceSymbol ownerNamespace&&ownerNamespace.ConstituentNamespaces
+                .Any(part=>SymbolEqualityComparer.Default.Equals(part,container.ContainingNamespace)))){
             if(!prefixes.TryGetValue(receiver.InterfaceName,out var prefix)){continue;}
             foreach(var member in receiver.Extension.GetMembers().Where(static member=>!member.IsStatic&&member.DeclaredAccessibility==Accessibility.Public)){
                 string kind;ITypeSymbol result;IParameterSymbol[] parameters=[];
@@ -752,7 +756,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 }
                 if(isView||isFunction){
                     builder.AppendLine($"    static partial void CaptureStages{method}(ref string? trace);");
-                    foreach(var measured in new[]{"MeasureOriginal","MeasureLogical","MeasurePipeline"}){
+                    foreach(var measured in new[]{"MeasureOriginal","MeasureLogical","MeasurePipeline","MeasureFinal"}){
                         builder.AppendLine($"    static partial void Bind{measured}{method}({readerType} reader,ref global::System.Func<object?[],object?>? execute);");
                     }
                 }
@@ -781,11 +785,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var stageInitializer="";
                 if(isView||isFunction){
                     builder.AppendLine($"        string? trace=null;CaptureStages{method}(ref trace);");
-                    foreach(var measured in new[]{"MeasureOriginal","MeasureLogical","MeasurePipeline"}){
+                    foreach(var measured in new[]{"MeasureOriginal","MeasureLogical","MeasurePipeline","MeasureFinal"}){
                         builder.AppendLine($"        global::System.Func<object?[],object?>? {measured}=null;Bind{measured}{method}({receiver},ref {measured});");
                     }
                     var middle=isView?"ExecuteLogical=logical,ExecutePipeline=pipeline":"ExecuteLogicalWithArguments=logical,ExecutePipelineWithArguments=pipeline";
-                    stageInitializer="{"+middle+",OptimizationTraceJson=trace,MeasureOriginal=MeasureOriginal,MeasureLogical=MeasureLogical,MeasurePipeline=MeasurePipeline}";
+                    stageInitializer="{"+middle+",OptimizationTraceJson=trace,MeasureOriginal=MeasureOriginal,MeasureLogical=MeasureLogical,MeasurePipeline=MeasurePipeline,MeasureFinal=MeasureFinal}";
                 }
                 builder.AppendLine($"        return new(owner,arguments=>{originalCall},arguments=>Final{method}(reader,arguments)){stageInitializer};");
                 builder.AppendLine("    }");
@@ -1002,7 +1006,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         return hasErrors;
     }
 
-    private static string BuildSource(INamedTypeSymbol symbol,ImmutableArray<ObjectDeclaration> declarations,ImmutableArray<ObjectDeclaration> declaredObjects,ObjectDeclaration[] schemaMarkers) {
+    private static string BuildSource(INamedTypeSymbol symbol,ImmutableArray<ObjectDeclaration> declarations,ImmutableArray<ObjectDeclaration> declaredObjects,ObjectDeclaration[] schemaMarkers,bool namespaceReader) {
         var builder = new StringBuilder();
         builder.AppendLine("// <auto-generated/>");
         builder.AppendLine("#nullable enable");
@@ -1084,9 +1088,15 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             builder.AppendLine($"{indent}        foreach(var row in source.ReadTable<{table.RecordTypeName}>(new global::Seamless.Database.System.Keys.DatabaseObject({Literal(table.Name)}))){{cancellationToken.ThrowIfCancellationRequested();{insert};}}");
         }
         builder.AppendLine($"{indent}    }}");
-        AppendTransactions(builder,indent,className,declarations,schemaMarkers);
+        var readerItems=declarations.Where(static item=>item.ImportKind is "Table" or "MaterializedView").Concat(schemaMarkers).ToArray();
+        var readerNamespace=namespaceReader&&namespaceName.Length>0?"global::"+namespaceName+".":null;
+        AppendTransactions(builder,indent,className,declarations,readerItems,readerNamespace);
         builder.AppendLine($"{indent}}}");
 
+        if(readerNamespace is not null){
+            var access=symbol.DeclaredAccessibility==Accessibility.Public?"public":"internal";
+            AppendReaderInterfaces(builder,indent,readerItems,"",readerNamespace+className+".",namespaceInterface:true,access:access);
+        }
         AppendForeignKeyExtensions(builder,indent,symbol,declarations);
 
         if(namespaceName.Length>0) {
@@ -1113,7 +1123,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         var methods=new StringBuilder();
         var used=new HashSet<(string Name,string Receiver)>();
         var extensionClass="Extensions";
-        while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0){extensionClass+="_";}
+        while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0||
+            database.ContainingNamespace.GetNamespaceMembers().Any(item=>item.Name==extensionClass)){extensionClass+="_";}
         foreach(var child in tables.Values.OrderBy(table=>table.Name,StringComparer.Ordinal)){
             if(child.SourceProperty is null||child.RowSymbol is null){continue;}
             foreach(var attribute in child.SourceProperty.GetAttributes()){
@@ -1260,7 +1271,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     }
 
     /// <summary>入口のインターフェース(受け手)への拡張ブロック1つ。</summary>
-    private sealed record ExtensionReceiver(INamedTypeSymbol Container,string InterfaceName,INamedTypeSymbol Extension,string Namespace);
+    private sealed record ExtensionReceiver(ISymbol Owner,string InterfaceName,INamedTypeSymbol Extension,string Namespace);
 
     /// <summary>ビュー・関数として呼ぶ拡張メンバー。</summary>
     private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp,string CSharpReturnType);
@@ -1281,7 +1292,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         public ITypeSymbol? RowSymbol{get;init;}
         public ObjectDeclaration WithQuery(QueryMember query)=>new(this.Kind,this.Name,this.RecordTypeName,this.ImportKind,this.Location,this.KeyTypeName){Query=query,PropertyAttributes=this.PropertyAttributes,PartialProperty=this.PartialProperty};
     }
-    private static void AppendTransactions(StringBuilder builder,string indent,string className,ImmutableArray<ObjectDeclaration> declarations,ObjectDeclaration[] schemaMarkers){
+    private static void AppendTransactions(StringBuilder builder,string indent,string className,ImmutableArray<ObjectDeclaration> declarations,ObjectDeclaration[] readerItems,string? readerNamespace){
         var tables=declarations.Where(static d=>d.ImportKind is "Table" or "MaterializedView").ToArray();
         builder.AppendLine($"{indent}    protected override void EnsureTransactionSchema()=>this.EnsureTablesCreated();");
         builder.Append($"{indent}    protected override string TransactionCatalogIdentity=>{Literal(className+"|typed-v2")}");
@@ -1293,8 +1304,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         builder.AppendLine($"{indent}    // [入口] 読み書きの取引(同期)。usingで囲み、Commitを呼ばずに抜けると取り消す。基底の暗黙の取引(DatabaseTransaction)を隠す。");
         builder.AppendLine($"{indent}    public new TypedTransaction BeginTransaction(global::System.Threading.CancellationToken cancellationToken=default)=>new(this,this.BeginTransactionScopeAsync(cancellationToken).AsTask().GetAwaiter().GetResult());");
         // 入口の形(IReader・Reader・TypedTransaction)には、表の無いスキーマも入れる(ビュー・関数の受け手になるため)。
-        var readerItems=tables.Concat(schemaMarkers).ToArray();
-        AppendReaders(builder,indent,className,readerItems);
+        AppendReaders(builder,indent,className,readerItems,readerNamespace);
         var hasRelations=tables.Any(IsRootRelation);
         if(hasRelations){
             builder.AppendLine($"{indent}    public void AssignRelations<TSelection>(global::System.Func<IReader,TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
@@ -1303,15 +1313,16 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         }
         AppendRelationPlans(builder,indent,className,tables,"");
         AppendTransactionInterfaces(builder,indent,readerItems,"");
-        AppendProcedureReceiver(builder,indent,className,readerItems);
+        AppendProcedureReceiver(builder,indent,className,readerItems,readerNamespace);
         builder.AppendLine("#if DEBUG");
         builder.AppendLine($"{indent}    [global::System.Diagnostics.DebuggerDisplayAttribute(\"Id={{Id}}\")]");
         builder.AppendLine("#endif");
-        builder.AppendLine($"{indent}    public sealed class TypedTransaction:ITransaction,global::System.IAsyncDisposable,global::System.IDisposable{{");
+        builder.AppendLine($"{indent}    public sealed class TypedTransaction:ITransaction,__IQueryScopeSource,global::System.IAsyncDisposable,global::System.IDisposable{{");
         builder.AppendLine($"{indent}        // [所有権] owner/scopeを同じ取引の全表ビューで共有。表ごとに独立COMMITや別snapshotを作らない。");
         builder.AppendLine($"{indent}        private readonly {className} owner;");
         builder.AppendLine($"{indent}        private readonly global::Seamless.Transactions.TransactionScope scope;");
         builder.AppendLine($"{indent}        internal TypedTransaction({className} owner,global::Seamless.Transactions.TransactionScope scope){{this.owner=owner;this.scope=scope;}}");
+        builder.AppendLine($"{indent}        global::Seamless.Execution.ExecutionScope __IQueryScopeSource.CreateQueryScope()=>this.owner.CreateGeneratedQueryScope(this.scope);");
         if(hasRelations){
             builder.AppendLine($"{indent}        public void AssignRelations<TSelection>(global::System.Func<IReader,TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
             builder.AppendLine($"{indent}        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
@@ -1366,31 +1377,44 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         builder.AppendLine($"{indent}        async global::System.Threading.Tasks.ValueTask<TypedTransaction> Wrap(global::System.Threading.Tasks.ValueTask<global::Seamless.Transactions.TransactionScope> pending)=>new(this,await pending.ConfigureAwait(false));");
         builder.AppendLine($"{indent}    }}");
     }
-    // 読み書きの入口が共有する読み取りの形。表と実体化ビューを読取専用の集合として持つ。スキーマは入れ子のインターフェース。
+    // 名前空間とコンテナ内の読取口は同じ表を公開し、既存のコンテナ内の入口からも名前空間の入口に変換できる。
     private static string ReaderInterface(string prefix)=>prefix.Length==0?"IReader":"I"+string.Concat(prefix.TrimEnd('.').Split('.'))+"Reader";
-    private static void AppendReaderInterfaces(StringBuilder builder,string indent,ObjectDeclaration[] tables,string prefix){
-        builder.AppendLine($"{indent}    public interface {ReaderInterface(prefix)}{{");
+    private static void AppendReaderInterfaces(StringBuilder builder,string indent,ObjectDeclaration[] tables,string prefix,
+        string? readerQualifier,bool namespaceInterface=false,string access="public"){
+        var name=ReaderInterface(prefix);
+        var parent=namespaceInterface||readerQualifier is null?null:readerQualifier+name;
+        var qualifier=namespaceInterface?readerQualifier:"";
+        var interfaceIndent=namespaceInterface?indent:indent+"    ";
+        builder.AppendLine($"{interfaceIndent}{access} interface {name}{(parent is null?"":":"+parent)}{{");
         builder.AppendLine($"{indent}        // [入口/ルート] ルートの入口。スキーマの入口は自分のスキーマの表しか持たないので、他のスキーマの表はここからたどる。");
-        builder.AppendLine($"{indent}        {ReaderInterface("")} {RootAccessName}{{get;}}");
+        AppendMember(qualifier+ReaderInterface(""),RootAccessName);
         foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&!t.Name.Substring(prefix.Length).Contains('.'))){
-            builder.AppendLine($"{indent}        global::Seamless.Collections.ISet<{table.RecordTypeName}> {Identifier(table.Name.Substring(prefix.Length))}{{get;}}");
+            AppendMember($"global::Seamless.Collections.ISet<{table.RecordTypeName}>",Identifier(table.Name.Substring(prefix.Length)));
         }
         var groups=tables.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
-        foreach(var group in groups){
-            builder.AppendLine($"{indent}        {ReaderInterface(prefix+group.Key+".")} {Identifier(group.Key)}{{get;}}");
+        foreach(var group in groups){AppendMember(qualifier+ReaderInterface(prefix+group.Key+"."),Identifier(group.Key));}
+        builder.AppendLine($"{interfaceIndent}}}");
+        foreach(var group in groups){AppendReaderInterfaces(builder,indent,group.ToArray(),prefix+group.Key+".",readerQualifier,namespaceInterface,access);}
+
+        void AppendMember(string type,string member){
+            builder.AppendLine($"{interfaceIndent}    {(parent is null?"":"new ")}{type} {member}{{get;}}");
+            if(parent is not null){builder.AppendLine($"{interfaceIndent}    {type} {parent}.{member}=>this.{member};");}
         }
-        builder.AppendLine($"{indent}    }}");
-        foreach(var group in groups){AppendReaderInterfaces(builder,indent,group.ToArray(),prefix+group.Key+".");}
     }
-    private static void AppendReaders(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables){
-        AppendReaderInterfaces(builder,indent,tables,"");
+    private static void AppendReaders(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string? readerNamespace){
+        AppendReaderInterfaces(builder,indent,tables,"",readerNamespace);
+        builder.AppendLine($"{indent}    internal interface __IQueryScopeSource{{global::Seamless.Execution.ExecutionScope CreateQueryScope();}}");
+        builder.AppendLine($"{indent}    internal interface __IReadOnlyQueryReader{{bool HasReadOnlySnapshot{{get;}}}}");
+        builder.AppendLine($"{indent}    internal static global::Seamless.Execution.ExecutionScope __CreateQueryScope(IReader reader)=>((__IQueryScopeSource)reader).CreateQueryScope();");
         builder.AppendLine($"{indent}    // [入口] 読み込み専用。開始時点の確定済みの内容(スナップショット)に固定し、書き込みの入口を持たない。");
         builder.AppendLine($"{indent}    public Reader BeginRead(global::System.Threading.CancellationToken cancellationToken=default)=>new(this,this.BeginReadOnlyTransactionScopeAsync(cancellationToken).AsTask().GetAwaiter().GetResult());");
         builder.AppendLine($"{indent}    public async global::System.Threading.Tasks.ValueTask<Reader> BeginReadAsync(global::System.Threading.CancellationToken cancellationToken=default)=>new(this,await this.BeginReadOnlyTransactionScopeAsync(cancellationToken).ConfigureAwait(false));");
-        builder.AppendLine($"{indent}    public sealed class Reader:IReader,global::System.IAsyncDisposable,global::System.IDisposable{{");
+        builder.AppendLine($"{indent}    public sealed class Reader:IReader,__IQueryScopeSource,__IReadOnlyQueryReader,global::System.IAsyncDisposable,global::System.IDisposable{{");
         builder.AppendLine($"{indent}        private readonly {className} owner;");
         builder.AppendLine($"{indent}        private readonly global::Seamless.Transactions.TransactionScope scope;");
         builder.AppendLine($"{indent}        internal Reader({className} owner,global::Seamless.Transactions.TransactionScope scope){{this.owner=owner;this.scope=scope;}}");
+        builder.AppendLine($"{indent}        bool __IReadOnlyQueryReader.HasReadOnlySnapshot=>this.scope.IsReadOnly;");
+        builder.AppendLine($"{indent}        global::Seamless.Execution.ExecutionScope __IQueryScopeSource.CreateQueryScope()=>this.owner.CreateGeneratedQueryScope(this.scope);");
         builder.AppendLine($"{indent}        public global::System.Threading.Tasks.ValueTask DisposeAsync()=>this.scope.DisposeAsync();");
         builder.AppendLine($"{indent}        public void Dispose()=>this.scope.DisposeAsync().AsTask().GetAwaiter().GetResult();");
         builder.AppendLine($"{indent}        // [入口/ルート] スキーマの中からもこの入口そのものへ戻る。具体的な型で返し、FLinq が表の具体的な型を認識できるようにする。");
@@ -1415,10 +1439,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var schemaPrefix=prefix+group.Key+".";
             builder.AppendLine($"{indent}public {type} {Identifier(group.Key)}=>new(this.owner,this.scope,{root});");
             builder.AppendLine($"{indent}{ReaderInterface(schemaPrefix)} {ReaderInterface(prefix)}.{Identifier(group.Key)}=>this.{Identifier(group.Key)};");
-            builder.AppendLine($"{indent}public sealed class {type}:{ReaderInterface(schemaPrefix)}{{");
+            builder.AppendLine($"{indent}public sealed class {type}:{ReaderInterface(schemaPrefix)},__IReadOnlyQueryReader{{");
             builder.AppendLine($"{indent}    private readonly {className} owner;");builder.AppendLine($"{indent}    private readonly global::Seamless.Transactions.TransactionScope scope;");
             builder.AppendLine($"{indent}    private readonly Reader root;");
             builder.AppendLine($"{indent}    internal {type}({className} owner,global::Seamless.Transactions.TransactionScope scope,Reader root){{this.owner=owner;this.scope=scope;this.root=root;}}");
+            builder.AppendLine($"{indent}    bool __IReadOnlyQueryReader.HasReadOnlySnapshot=>this.scope.IsReadOnly;");
             builder.AppendLine($"{indent}    public Reader {RootAccessName}=>this.root;");
             builder.AppendLine($"{indent}    {ReaderInterface("")} {ReaderInterface(schemaPrefix)}.{RootAccessName}=>this.root;");
             AppendReaderProperties(builder,indent+"    ",className,group.ToArray(),schemaPrefix,ref number,"this.root");
@@ -1451,11 +1476,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         }
     }
     private static string TransactionInterface(string prefix)=>prefix.Length==0?"ITransaction":"I"+string.Concat(prefix.TrimEnd('.').Split('.'))+"Transaction";
-    private static void AppendProcedureReceiver(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables){
+    private static void AppendProcedureReceiver(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string? readerNamespace){
         const string scope="global::Seamless.Transactions.TransactionScope?";
         const string demand="global::System.Action<string,bool>";
-        builder.AppendLine($"{indent}    private object __OpenProcedureReceiver(global::System.Type receiver,{scope} scope,{demand} demand)=>new __ProcedureScope(this,scope,demand).Open(receiver);");
         builder.AppendLine($"{indent}    internal object __OpenViewReader(global::System.Type receiver,{scope} scope)=>this.__OpenProcedureReceiver(receiver,scope,static (_,write)=>{{if(write)throw new global::System.InvalidOperationException(\"A view cannot write to the database.\");}});");
+        builder.AppendLine($"{indent}    private object __OpenProcedureReceiver(global::System.Type receiver,{scope} scope,{demand} demand)=>new __ProcedureScope(this,scope,demand).Open(receiver);");
         builder.AppendLine($"{indent}    private sealed class __ProcedureRows<T>(global::System.Collections.Generic.IEnumerable<T> rows):global::Seamless.Collections.ISet<T>{{");
         builder.AppendLine($"{indent}        public int Count=>global::System.Linq.Enumerable.Count(rows);");
         builder.AppendLine($"{indent}        public bool Contains(T row)=>global::System.Linq.Enumerable.Contains(rows,row);");
@@ -1468,12 +1493,14 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var root=prefix.Length==0;
             var parameters=root?$"{className} owner,{scope} scope,{demand} demand":"__ProcedureScope root";
             if(!root){entries.Add((prefix,type));}
-            builder.AppendLine($"{level}private sealed class {type}({parameters}):{TransactionInterface(prefix)}{{");
+            var scopeSource=root?",__IQueryScopeSource":"";
+            builder.AppendLine($"{level}private sealed class {type}({parameters}):{TransactionInterface(prefix)}{scopeSource}{{");
             var parent=root?"this":"root";
             if(root){
                 builder.AppendLine($"{level}    internal readonly {className} Owner=owner;");
                 builder.AppendLine($"{level}    internal readonly {scope} Scope=scope;");
                 builder.AppendLine($"{level}    internal readonly {demand} Demand=demand;");
+                builder.AppendLine($"{level}    global::Seamless.Execution.ExecutionScope __IQueryScopeSource.CreateQueryScope()=>this.Owner.CreateGeneratedQueryScope(this.Scope);");
             }
             if(items.Any(table=>IsLocalRelation(table,prefix))){
                 var transactionType=TransactionInterface(prefix);
@@ -1514,8 +1541,10 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             if(root){
                 builder.AppendLine($"{level}    internal object Open(global::System.Type receiver){{");
                 builder.AppendLine($"{level}        if(receiver==typeof(IReader)||receiver==typeof(ITransaction))return this;");
+                if(readerNamespace is not null){builder.AppendLine($"{level}        if(receiver==typeof({readerNamespace}IReader))return this;");}
                 foreach(var entry in entries){
                     builder.AppendLine($"{level}        if(receiver==typeof({ReaderInterface(entry.Prefix)})||receiver==typeof({TransactionInterface(entry.Prefix)}))return ((ITransaction)this).{MemberAccess(entry.Prefix.TrimEnd('.'))};");
+                    if(readerNamespace is not null){builder.AppendLine($"{level}        if(receiver==typeof({readerNamespace}{ReaderInterface(entry.Prefix)}))return ((ITransaction)this).{MemberAccess(entry.Prefix.TrimEnd('.'))};");}
                 }
                 builder.AppendLine($"{level}        throw new global::System.InvalidOperationException(\"Unknown procedure receiver.\");");
                 builder.AppendLine($"{level}    }}");

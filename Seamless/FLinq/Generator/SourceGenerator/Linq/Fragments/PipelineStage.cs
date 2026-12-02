@@ -33,6 +33,7 @@ internal sealed class PipelineStage(
     // インデックスベースで直接走査する specialize パスを使う。
     public bool InnerIsArray { get; } = innerIsArray;
     public bool InnerIsList { get; } = innerIsList;
+    internal EnumeratedSourcePlan? InnerWhere { get; init; }
     public string? KeyType { get; } = keyType;
     public bool UsesIndex { get; } = usesIndex;
     public bool Descending { get; } = descending;

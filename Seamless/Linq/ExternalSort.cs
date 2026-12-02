@@ -81,13 +81,15 @@ internal static class ExternalSort<T,TKey>{
         TemporaryFile WriteRun(){
             if(codec is null){throw new CodecUnavailableException(typeof((long,TKey,T)));}
             rows.Sort(comparer);
-            if(!resolvedPlacement){
-                spillRoot=QuerySpillPlacement.SelectForOperation(inputStorage,scope.Budget,QuerySpillPlacement.OrderBy,
-                    QuerySpillPlacement.MergeRuns,scope.TemporaryDirectory,scope.Budget.MemoryLimitBytes,scope.Budget.TemporaryStorageLimitBytes);
-                resolvedPlacement=true;
-            }
+            var placement=resolvedPlacement?default:QuerySpillPlacement.SelectPlacement(inputStorage,scope.Budget,QuerySpillPlacement.OrderBy,
+                QuerySpillPlacement.MergeRuns,scope.TemporaryDirectory,scope.Budget.MemoryLimitBytes,scope.Budget.TemporaryStorageLimitBytes);
+            if(!resolvedPlacement){spillRoot=placement.Directory;}
             var file=scope.CreateTemporaryFile(spillRoot);
             try{
+                if(!resolvedPlacement){
+                    resolvedPlacement=true;
+                    QuerySpillPlacement.RecordOpened("OrderBySpillPlacement",placement);
+                }
                 foreach(var row in rows){Write(scope,file,codec,row);}
                 rows.Clear();rows.Capacity=0;values=0;memory.Resize(0);
                 file.Position=0;return file;

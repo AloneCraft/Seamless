@@ -92,8 +92,9 @@ public sealed class TranslationCatalog{
         }
         return CSharpNames.Identifier(schema);
     }
+    internal bool UseNamespaceReaders{get;init;}
     /// <summary>スキーマの読み取りの入口の型(拡張ブロックの受け手)。</summary>
-    public string ReaderType(string schema)=>$"{this.ContainerType}.I{this.SchemaIdentifier(schema)}Reader";
+    public string ReaderType(string schema)=>$"{(this.UseNamespaceReaders?"global::"+this.RootNamespace:this.ContainerType)}.I{this.SchemaIdentifier(schema).TrimStart('@')}Reader";
     private sealed class SchemaNameComparer:IEqualityComparer<(string Schema,string Name)>{
         public static SchemaNameComparer Instance{get;}=new();
         public bool Equals((string Schema,string Name) x,(string Schema,string Name) y)=>string.Equals(x.Schema,y.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(x.Name,y.Name,StringComparison.OrdinalIgnoreCase);

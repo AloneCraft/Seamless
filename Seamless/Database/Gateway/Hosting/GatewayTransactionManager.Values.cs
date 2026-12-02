@@ -12,9 +12,11 @@ public sealed partial class GatewayTransactionManager{
     private readonly List<ResourceReservation> valueMemory=[];
     private readonly object valueGate=new();
     private const string ValueFormat="seamless-gateway-values-v1";
-    internal sealed record ValueKey(int DatabaseId,string Kind,long ObjectId,long ColumnId,
+    [global::MemoryPack.MemoryPackable]
+    internal sealed partial record ValueKey(int DatabaseId,string Kind,long ObjectId,long ColumnId,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] Guid Epoch=default);
-    internal sealed record ValueReservation(ValueKey Key,decimal Last,decimal Increment,
+    [global::MemoryPack.MemoryPackable]
+    internal sealed partial record ValueReservation(ValueKey Key,decimal Last,decimal Increment,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)] bool Reset=false);
     // 初期化と同じ取引で採番した値は、行とともに確定する。それ以降の通常採番は初期化後の世代へ独立して予約する。
     private sealed record IdentityReset(Guid Epoch,decimal? Last);

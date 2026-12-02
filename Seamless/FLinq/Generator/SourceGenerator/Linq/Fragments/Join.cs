@@ -5,18 +5,39 @@ namespace Seamless.FLinq.Generator;
 internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment outerKeySelector,FuncFragment innerKeySelector,FuncFragment resultSelector,string comparer):JoinBase(番号,outer,inner,outerKeySelector,innerKeySelector,resultSelector,comparer) {
     private JoinConsumptionPlan? consumptionPlan;
     internal bool MeasureStageInputs{get;set;}
+    internal bool MeasureStageLookupRoutes{get;set;}
+    private ImportedJoinPrimaryKey? ImportedPrimaryKey{get;set;}
+    internal string? DecisionSite=>this.ConsumptionPlan.Lookup==JoinLookupKind.Elements&&this.ImportedPrimaryKey?.DecisionOrigin is{} origin
+        ?origin+":"+this.FragmentIndex.ToString(global::System.Globalization.CultureInfo.InvariantCulture):null;
+    private string RecordLookupRoute(string route)=>this.DecisionSite is{} site
+        ?$"global::Seamless.Execution.QueryProfiler.RecordImportedJoinDecision(\"{site}\",{route});":string.Empty;
+    private const string LookupRouteType="global::Seamless.Execution.ImportedJoinLookupRoute";
+    internal void UseImportedPrimaryKey(ImportedJoinPrimaryKey? proof){
+        if(proof is not null&&this.innerSource is Root{ProvidesRemainingEnumerator:true} root&&this.comparerExpression=="null"
+            &&!root.TreeContainsNoHoist()&&!this.outerKey.ContainsNoHoist&&!this.innerKey.ContainsNoHoist){
+            this.ImportedPrimaryKey=proof;
+            root.ExposeImportedJoinSource=true;
+        }
+    }
     private const string StageCounterType="global::Seamless.Linq.JoinStageMeasurement.GeneratedCounter";
-    private bool MeasureEnumerator=>this.MeasureStageInputs&&!this.ProbesInnerRange();
-    private string StageCount(string port)=>this.MeasureEnumerator?$"__stageJoin?.{port}();":string.Empty;
+    private bool MeasureEnumerator=>this.MeasureStageInputs&&!this.ProbesInnerRange()
+        &&this.ConsumptionPlan.Lookup is not (JoinLookupKind.Empty or JoinLookupKind.Singleton);
+    private string StageCount(string port,string value="")=>this.MeasureEnumerator?$"__stageJoin?.{port}({value});":string.Empty;
     private string StageCounterParameter=>this.MeasureEnumerator?$",{StageCounterType}? __stageJoin":string.Empty;
     private string StageCounterArgument=>this.MeasureEnumerator?",this.__stageJoin":string.Empty;
+    private string ConsumeStageCounter=>$"__stageJoinConsume{番号}";
+    private string ConsumeStageStart=>this.MeasureStageInputs
+        ?$"var {this.ConsumeStageCounter}=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated(\"consume:{this.Struct}\");"
+        :string.Empty;
+    private string ConsumeStageCount(string port,string value="")=>this.MeasureStageInputs
+        ?$"{this.ConsumeStageCounter}?.{port}({value});":string.Empty;
     private JoinConsumptionPlan ConsumptionPlan=>this.consumptionPlan??=this.CreateConsumptionPlan(new(DemandWindow.Unknown,true,true,0));
     private JoinConsumptionPlan CreateConsumptionPlan(Demand demand){
         var range=this.CanProbeInnerRange();
         var counts=!this.UseResultTypeParam&&!range&&this.resultSelector.CanInlineAssign
             &&!this.resultSelector.CanInvokeAsDelegate&&!this.resultSelector.RequiresStatementInlining
             &&GroupBySupport.ResultIgnoresGroup(this.resultSelector);
-        return JoinConsumptionPlan.Create(demand,range,counts,this.outerKey.ContainsNoHoist||this.innerKey.ContainsNoHoist||this.resultSelector.ContainsNoHoist);
+        return JoinConsumptionPlan.Create(demand,range,counts,this.outerKey.ContainsNoHoist||this.innerKey.ContainsNoHoist||this.resultSelector.ContainsNoHoist,this.GetFixedInnerLookup());
     }
     internal void PlanConsumption(Demand demand,OptimizationTraceCollector? trace){
         this.consumptionPlan=this.CreateConsumptionPlan(demand);
@@ -70,12 +91,61 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     // 最初の外側の要素を得た直後に、内側の探索表を作る文(2回目以降は何もしない)。
     private string LazyBuildStatement => this.CountsOnly()
         ? $"if(!this.{this.built}){{\n    this.{this.built}=true;\n    this.{this.lookup}=BuildCounts(this.{this.innerEnumerator},this.comparer{this.ClosureArgsSuffixForCtorBody(this.outerKey,this.innerKey,this.resultSelector)}{this.StageCounterArgument});\n}}"
-        : $"if(!this.{this.built}){{\n    this.{this.built}=true;\n    this.{this.lookup}=BuildLookup(this.{this.innerEnumerator},this.comparer{this.ClosureArgsSuffixForCtorBody(this.outerKey,this.innerKey,this.resultSelector)}{this.StageCounterArgument});\n    this.{this.arranged}=this.{this.lookup}.Arranged;\n}}";
+        : $$"""
+        if(!this.{{this.built}}){
+            this.{{this.built}}=true;
+            {{this.InitializeImportedProbe()}}
+            {
+                {{this.RecordLookupRoute($"__enablePointLookup?{LookupRouteType}.HashReadOnlyCanonicalUnavailable:{LookupRouteType}.HashSwitchDisabled")}}
+                this.{{this.lookup}}=BuildLookup(this.{{this.innerEnumerator}},this.comparer{{this.ClosureArgsSuffixForCtorBody(this.outerKey,this.innerKey,this.resultSelector)}}{{this.StageCounterArgument}});
+                this.{{this.arranged}}=this.{{this.lookup}}.Arranged;
+            }
+        }
+        """;
+    private string InitializeImportedProbe()=>this.ImportedPrimaryKey is not {} proof?string.Empty:$$"""
+        if(global::System.AppContext.TryGetSwitch("Seamless.FLinq.CompareImportedJoinPrimaryKey",out var __enablePointLookup)&&__enablePointLookup
+            &&this.{{this.innerEnumerator}} is {{this.innerSource.EnumeratorTypeName}} __tableRoot
+            &&__tableRoot.ImportedJoinSource is {{proof.CollectionType}} {SupportsCanonicalPrimaryKeyLookup:true} __candidatePointTable){
+            {{(proof.SupportsKnownRowPresence?string.Empty:"using var __first=__candidatePointTable.GetEnumerator();")}}
+            if(!{{(proof.SupportsKnownRowPresence?"__candidatePointTable.HasRowsForPrimaryKeyLookup()":"__first.MoveNext()")}}){
+                {{this.RecordLookupRoute(LookupRouteType+".EmptyRight")}}
+                this.__pointJoinEmpty=true;
+                {{this.StageCount("Complete")}}
+                current=default!;
+                return false;
+            }
+            this.__pointJoinTable=__candidatePointTable;
+            {{this.RecordLookupRoute(LookupRouteType+".PrimaryKey")}}
+        }else
+        """;
+    private string ReadImportedProbe()=>this.ImportedPrimaryKey is not {} proof?string.Empty:$$"""
+        if(this.__pointJoinTable is {} __activePointTable){
+            if(!__activePointTable.TryGetValue(new {{proof.KeyType}}({{this.key}}{{(proof.Lifted?".GetValueOrDefault()":string.Empty)}}),out var __pointRow)){
+                goto {{this.Start}};
+            }
+            {{this.StageCount("Right","__pointRow")}}
+            {{this.FuncAssignCurrentIndented("    ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,"__pointRow")}}
+            {{this.StageCount("Output","current")}}
+            return true;
+        }
+        """;
     private string arranged => $"__ar{番号}";
     private string groupEnd => $"__ge{番号}";
     private string innerLow => $"__innerLow{番号}";
     private string innerHigh => $"__innerHigh{番号}";
-    // 内側が .Anchor の無い Range そのもので、両キーが int(内側は恒等)・比較子が既定なら、内側の要素はキーと等しく一意。
+    private bool HasFixedInner=>this.ConsumptionPlan.Lookup is JoinLookupKind.Empty or JoinLookupKind.Singleton;
+    private JoinLookupKind? GetFixedInnerLookup(){
+        if(this.innerSource is EmptyRoot){
+            return JoinLookupKind.Empty;
+        }
+        if(this.innerSource is RepeatRoot {CountExpression:"1"}&&this.comparerExpression=="null"
+            &&this.InnerKeyType is "int" or "global::System.Nullable<int>"
+            &&!this.innerSource.TreeContainsNoHoist()){
+            return JoinLookupKind.Singleton;
+        }
+        return null;
+    }
+    // 内側が .NoHoist の無い Range そのもので、両キーが int(内側は恒等)・比較子が既定なら、内側の要素はキーと等しく一意。
     // 外側のキーが区間に入るかだけで一致が決まるので、内側を列挙せず探索表も作らない(FLinq の契約: Range の列挙は観測されない)。
     private bool ProbesInnerRange()=>this.ConsumptionPlan.Lookup==JoinLookupKind.Range;
     private bool CanProbeInnerRange() =>
@@ -110,7 +180,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             var __counts={{this.NewCounts("__hasCnt ? __cnt : 0","comparer")}};
             using var {{this.innerEnumerator}}=inner;
             while({{this.innerEnumerator}}.TryGetNext(out var __mn102)){
-                {{this.StageCount("Right")}}
+                {{this.StageCount("Right","__mn102")}}
                 {{this.CounterCall("IncrementLogicalJoinInner")}}
                 var {{this.item}}=__mn102;
                 {{this.InnerKeyType}} {{this.key}}=default!;
@@ -124,8 +194,17 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             return __counts;
         }
         """;
-    public override string GetEnumeratorFields => (this.MeasureEnumerator?$"private readonly {StageCounterType}? __stageJoin=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated();\n":string.Empty)+this.EnumeratorFields;
-    private string EnumeratorFields => this.CountsOnly()
+    public override string GetEnumeratorFields => (this.MeasureEnumerator?$"private readonly {StageCounterType}? __stageJoin=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated(\"enumerator:{this.Struct}\");\n":string.Empty)+this.EnumeratorFields;
+    private string EnumeratorFields => this.ConsumptionPlan.Lookup==JoinLookupKind.Empty
+        ? $"private bool {this.built};"
+        : this.ConsumptionPlan.Lookup==JoinLookupKind.Singleton
+        ? $$"""
+            private bool {{this.built}};
+            private bool __hasSingletonMatch;
+            private {{this.InnerKeyType}} __singletonKey;
+            private {{this.InnerElementType}} __singletonItem;
+            """
+        : this.CountsOnly()
         ? $$"""
             private {{this.CountsType}} {{this.lookup}};
             private bool {{this.built}};
@@ -144,6 +223,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             """
         : $$"""
         private global::Seamless.Linq.ContiguousLookupBuilder<{{FuncReturnTypeName(this.innerKey)}},{{this.innerSource.ElementType}}> {{this.lookup}};
+        {{(this.ImportedPrimaryKey is {} proof?$"private {proof.CollectionType}? __pointJoinTable;\nprivate bool __pointJoinEmpty;":string.Empty)}}
         private bool {{this.built}};
         private {{this.innerSource.ElementType}}[] {{this.arranged}};
         private int {{this.groupIndex}};
@@ -163,7 +243,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             var __lookupBuilder=new global::Seamless.Linq.ContiguousLookupBuilder<{{this.InnerKeyType}},{{this.InnerElementType}}>(__hasCnt ? __cnt : 0,{{this.GroupCapacity("__hasCnt ? __cnt : 0")}},comparer);
             using var {{this.innerEnumerator}}=inner;
             while({{this.innerEnumerator}}.TryGetNext(out var __mn102)){
-                {{this.StageCount("Right")}}
+                {{this.StageCount("Right","__mn102")}}
                 {{this.CounterCall("IncrementLogicalJoinInner")}}
                 var {{this.item}}=__mn102;
                 {{this.InnerKeyType}} {{this.key}}=default!;
@@ -179,13 +259,24 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             return __lookupBuilder;
         }
         """;
-    public override string GetTryGetNextBody => this.CountsOnly()
+    public override string GetTryGetNextBody => this.ConsumptionPlan.Lookup==JoinLookupKind.Empty
+        ? $$"""
+        if(!this.{{this.built}}){
+            this.{{this.built}}=true;
+            {{this.AdvanceOuterForEmptyInner()}}
+        }
+        current=default!;
+        return false;
+        """
+        : this.ConsumptionPlan.Lookup==JoinLookupKind.Singleton
+        ? this.RenderSingletonJoin()
+        : this.CountsOnly()
         ? $$"""
         {{this.Start}}:
         if({{this.groupIndex}}>0){
             {{this.groupIndex}}--;
             {{this.FuncAssignCurrentIndented("    ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,$"default({this.InnerElementType})!")}}
-            {{this.StageCount("Output")}}
+            {{this.StageCount("Output","current")}}
             return true;
         }
         if(!{{this.e}}.TryGetNext(out var __mn38)){
@@ -194,7 +285,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             return false;
         }
         {{this.CounterCall("IncrementLogicalJoinOuter")}}
-        {{this.StageCount("Left")}}
+        {{this.StageCount("Left","__mn38")}}
         {{this.outerValue}}=__mn38;
         {{this.LazyBuildStatement}}
         {{FuncReturnTypeName(this.outerKey)}} {{this.key}}=default!;
@@ -230,11 +321,12 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         return false;
         """
         : $$"""
+        {{(this.ImportedPrimaryKey is not null?"if(this.__pointJoinEmpty){current=default!;return false;}":string.Empty)}}
         {{this.Start}}:
         if({{this.groupIndex}}<{{this.groupEnd}}){
             var {{this.item}}={{this.arranged}}[{{this.groupIndex}}++];
             {{this.FuncAssignCurrentIndented("    ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,this.item)}}
-            {{this.StageCount("Output")}}
+            {{this.StageCount("Output","current")}}
             return true;
         }
         if(!{{this.e}}.TryGetNext(out var __mn38)){
@@ -243,7 +335,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             return false;
         }
         {{this.CounterCall("IncrementLogicalJoinOuter")}}
-        {{this.StageCount("Left")}}
+        {{this.StageCount("Left","__mn38")}}
         {{this.outerValue}}=__mn38;
         {{this.LazyBuildStatement}}
         {{FuncReturnTypeName(this.outerKey)}} {{this.key}}=default!;
@@ -251,6 +343,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         if(IsNullKey({{this.key}})){
             goto {{this.Start}};
         }
+        {{this.ReadImportedProbe()}}
         {{this.CounterCall("IncrementHashProbe")}}
         {{this.lookup}}.TryGetRange({{this.key}},out {{this.groupIndex}},out {{this.groupEnd}});
         goto {{this.Start}};
@@ -259,7 +352,35 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     private string AdvanceOuterForEmptyInner()=>this.CounterInstrumentationEnabled
         ? $"if({this.e}.TryGetNext(out _)){{{this.CounterCall("IncrementLogicalJoinOuter")}}}"
         : $"{this.e}.TryGetNext(out _);";
+    private string RenderSingletonJoin()=>$$"""
+        if(this.{{this.built}}&&!this.__hasSingletonMatch){
+            current=default!;
+            return false;
+        }
+        while({{this.e}}.TryGetNext(out var {{this.outerValue}})){
+            {{this.CounterCall("IncrementLogicalJoinOuter")}}
+            if(!this.{{this.built}}){
+                this.{{this.built}}=true;
+                if(!this.{{this.innerEnumerator}}.TryGetNext(out this.__singletonItem)){break;}
+                {{this.CounterCall("IncrementLogicalJoinInner")}}
+                {{this.FuncAssignIndented("        ",this.innerKey,nameof(this.innerKey),"this.__singletonKey","this.__singletonItem")}}
+                {{(this.InnerKeyType=="int"?string.Empty:"if(!this.__singletonKey.HasValue){break;}")}}
+                this.__hasSingletonMatch=true;
+            }
+            {{this.InnerKeyType}} {{this.key}}=default!;
+            {{this.FuncAssignIndented("    ",this.outerKey,nameof(this.outerKey),this.key,this.outerValue)}}
+            if({{this.key}}==this.__singletonKey){
+                {{this.FuncAssignCurrentIndented("        ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,"this.__singletonItem")}}
+                return true;
+            }
+        }
+        current=default!;
+        return false;
+        """;
     public override string GetConsumeExecutionStatement(string consumerName) {
+        if(this.HasFixedInner){
+            return base.GetConsumeExecutionStatement(consumerName);
+        }
         if(this.RenderRangeOverlapConsume(consumerName) is { } overlapConsume) {
             return overlapConsume;
         }
@@ -300,12 +421,15 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             static bool {{hasKeyName}}<TKey>(TKey key) => key is not null;
             var {{outerArrayName}}={{outerArrayExpression}};
             var {{innerArrayName}}={{innerArrayExpression}};
+            {{this.ConsumeStageStart}}
+            {{PlanSourceLocation.JoinMethodMarker(番号,JoinPlanMethod.Hash,lookupBuilderName)}}
             var {{lookupBuilderName}}=new global::Seamless.Linq.ContiguousLookupBuilder<{{this.InnerKeyType}},{{this.InnerElementType}}>({{innerArrayName}}.Length,{{this.GroupCapacity($"{innerArrayName}.Length")}},{{this.comparerExpression}});
             try {
             // 外側が空なら、内側のキー選択子を評価しない(System.Linq と同じ)。
             if({{outerArrayName}}.Length!=0){
                 for(var {{innerIndexName}}=0;{{innerIndexName}}<{{innerArrayName}}.Length;{{innerIndexName}}++){
                     var {{innerItemName}}={{innerArrayName}}[{{innerIndexName}}];
+                    {{this.ConsumeStageCount("Right",innerItemName)}}
                     {{this.InnerKeyType}} {{innerKeyName}}=default!;
                     {{this.FuncAssignStaticIndented("        ",this.innerKey,nameof(this.innerKey),innerKeyName,innerItemName)}}
                     if({{hasKeyName}}({{innerKeyName}})){
@@ -317,6 +441,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             var {{arrangedName}}={{lookupBuilderName}}.Arranged;
             for(var {{outerIndexName}}=0;{{outerIndexName}}<{{outerArrayName}}.Length;{{outerIndexName}}++){
                 var {{outerItemName}}={{outerArrayName}}[{{outerIndexName}}];
+                {{this.ConsumeStageCount("Left",outerItemName)}}
                 {{this.InnerKeyType}} {{outerKeyName}}=default!;
                 {{this.FuncAssignStaticIndented("    ",this.outerKey,nameof(this.outerKey),outerKeyName,outerItemName)}}
                 if(!{{hasKeyName}}({{outerKeyName}})) continue;
@@ -325,9 +450,11 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
                     var {{innerItemName}}={{arrangedName}}[{{groupIndexName}}];
                     {{this.ElementType}} {{resultName}}=default!;
                     {{this.FuncAssignStaticIndented("        ",this.resultSelector,nameof(this.resultSelector),resultName,outerItemName,innerItemName)}}
+                    {{this.ConsumeStageCount("Output",resultName)}}
                     {{consumerName}}.Consume({{resultName}});
                 }
             }
+            {{this.ConsumeStageCount("Complete")}}
             } finally {
                 {{lookupBuilderName}}.Dispose();
             }
@@ -374,16 +501,16 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         var innerAdd = countsOnly
             ? this.IncrementCount(builderName,innerKeyName)
             : $"{builderName}.Add({innerKeyName},{innerItemName});";
-        var innerBody = $"{this.InnerKeyType} {innerKeyName}=default!;\n{this.FuncAssignStatic(this.innerKey,nameof(this.innerKey),innerKeyName,innerItemName)}\nif({hasKeyName}({innerKeyName})){{\n    {innerAdd}\n}}";
+        var innerBody = $"{this.ConsumeStageCount("Right",innerItemName)}\n{this.InnerKeyType} {innerKeyName}=default!;\n{this.FuncAssignStatic(this.innerKey,nameof(this.innerKey),innerKeyName,innerItemName)}\nif({hasKeyName}({innerKeyName})){{\n    {innerAdd}\n}}";
         var matchedInner = countsOnly ? $"default({this.InnerElementType})!" : $"{arrangedName}[{startName}]";
-        var emit = $"{this.ElementType} {resultName}=default!;\n{this.FuncAssignStatic(this.resultSelector,nameof(this.resultSelector),resultName,outerItemName,matchedInner)}\n{consumerName}.Consume({resultName});";
+        var emit = $"{this.ElementType} {resultName}=default!;\n{this.FuncAssignStatic(this.resultSelector,nameof(this.resultSelector),resultName,outerItemName,matchedInner)}\n{this.ConsumeStageCount("Output",resultName)}\n{consumerName}.Consume({resultName});";
         var probe = countsOnly
             ? $"{this.ReadCount(builderName,outerKeyName,endName,declare:true)}\nfor(var {startName}=0;{startName}<{endName};{startName}++){{\n{IndentGeneratedStatement(emit,"    ")}\n}}"
             : $"if(!{builderName}.TryGetRange({outerKeyName},out var {startName},out var {endName})) continue;\nfor(;{startName}<{endName};{startName}++){{\n{IndentGeneratedStatement(emit,"    ")}\n}}";
-        var outerBody = $"{this.InnerKeyType} {outerKeyName}=default!;\n{this.FuncAssignStatic(this.outerKey,nameof(this.outerKey),outerKeyName,outerItemName)}\nif(!{hasKeyName}({outerKeyName})) continue;\n{probe}";
+        var outerBody = $"{this.ConsumeStageCount("Left",outerItemName)}\n{this.InnerKeyType} {outerKeyName}=default!;\n{this.FuncAssignStatic(this.outerKey,nameof(this.outerKey),outerKeyName,outerItemName)}\nif(!{hasKeyName}({outerKeyName})) continue;\n{probe}";
         var builderDeclaration = countsOnly
             ? $"var {builderName}={this.NewCounts(countName,this.comparerExpression)};"
-            : $"var {builderName}=new global::Seamless.Linq.ContiguousLookupBuilder<{this.InnerKeyType},{this.InnerElementType}>({countName},{this.GroupCapacity(countName)},{this.comparerExpression});";
+            : $"{PlanSourceLocation.JoinMethodMarker(番号,JoinPlanMethod.Hash,builderName)}\nvar {builderName}=new global::Seamless.Linq.ContiguousLookupBuilder<{this.InnerKeyType},{this.InnerElementType}>({countName},{this.GroupCapacity(countName)},{this.comparerExpression});";
         var prepare = countsOnly ? string.Empty : $"{builderName}.PrepareProbe();\n{arrangedName}={builderName}.Arranged;";
         var dispose = countsOnly ? string.Empty : $"{builderName}.Dispose();";
         // 外側の最初の要素を得てから、内側の探索表を作る(外側が空なら、内側のキー選択子を評価しない。System.Linq と同じ)。
@@ -403,8 +530,10 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             {{builderDeclaration}}
             {{builtDeclaration}}
             {{arrangedDeclaration}}
+            {{this.ConsumeStageStart}}
             try {
             {{outerLoop}}
+            {{this.ConsumeStageCount("Complete")}}
             } finally {
                 {{dispose}}
             }
@@ -434,11 +563,13 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             static bool {{hasKeyName}}<TKey>(TKey key) => key is not null;
             var {{outerArrayName}}={{outerArrayExpression}};
             var {{innerArrayName}}={{innerArrayExpression}};
+            {{this.ConsumeStageStart}}
             var {{countsName}}={{this.NewCounts($"{innerArrayName}.Length",this.comparerExpression)}};
             // 外側が空なら、内側のキー選択子を評価しない(System.Linq と同じ)。
             if({{outerArrayName}}.Length!=0){
                 for(var {{innerIndexName}}=0;{{innerIndexName}}<{{innerArrayName}}.Length;{{innerIndexName}}++){
                     var {{innerItemName}}={{innerArrayName}}[{{innerIndexName}}];
+                    {{this.ConsumeStageCount("Right",innerItemName)}}
                     {{this.InnerKeyType}} {{innerKeyName}}=default!;
                     {{this.FuncAssignStaticIndented("        ",this.innerKey,nameof(this.innerKey),innerKeyName,innerItemName)}}
                     if({{hasKeyName}}({{innerKeyName}})){
@@ -448,6 +579,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             }
             for(var {{outerIndexName}}=0;{{outerIndexName}}<{{outerArrayName}}.Length;{{outerIndexName}}++){
                 var {{outerItemName}}={{outerArrayName}}[{{outerIndexName}}];
+                {{this.ConsumeStageCount("Left",outerItemName)}}
                 {{this.InnerKeyType}} {{outerKeyName}}=default!;
                 {{this.FuncAssignStaticIndented("    ",this.outerKey,nameof(this.outerKey),outerKeyName,outerItemName)}}
                 if(!{{hasKeyName}}({{outerKeyName}})) continue;
@@ -455,13 +587,15 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
                 for(var {{matchName}}=0;{{matchName}}<{{matchCountName}};{{matchName}}++){
                     {{this.ElementType}} {{resultName}}=default!;
                     {{this.FuncAssignStaticIndented("        ",this.resultSelector,nameof(this.resultSelector),resultName,outerItemName,$"default({this.InnerElementType})!")}}
+                    {{this.ConsumeStageCount("Output",resultName)}}
                     {{consumerName}}.Consume({{resultName}});
                 }
             }
+            {{this.ConsumeStageCount("Complete")}}
             """;
     }
 
-    // 外側も .Anchor の無い Range で外側のキーが恒等なら、一致するのは2つの区間の重なりの値だけで、内側の要素も外側の要素と等しい。
+    // 外側も .NoHoist の無い Range で外側のキーが恒等なら、一致するのは2つの区間の重なりの値だけで、内側の要素も外側の要素と等しい。
     // 外側を全部回して区間の内外を調べず、重なりだけを回す(引数の検査は両方の Range について行う)。
     private string? RenderRangeOverlapConsume(string consumerName) {
         if(this.UseResultTypeParam
@@ -501,7 +635,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             """;
     }
     public string? RenderDirectFirstInline(string destVar,string destType,bool orDefault){
-        if(this.UseResultTypeParam){
+        if(this.UseResultTypeParam||this.HasFixedInner){
             return null;
         }
         string notFoundBlock;
@@ -601,7 +735,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         var outerBody=$"{this.InnerKeyType} {outerKeyName}=default!;\n{this.FuncAssignStatic(this.outerKey,nameof(this.outerKey),outerKeyName,outerItemName)}\nif(!{hasKeyName}({outerKeyName})) continue;\n{probe}";
         var builderDeclaration=countsOnly
             ? $"var {builderName}={this.NewCounts(countName,this.comparerExpression)};"
-            : $"var {builderName}=new global::Seamless.Linq.ContiguousLookupBuilder<{this.InnerKeyType},{this.InnerElementType}>({countName},{this.GroupCapacity(countName)},{this.comparerExpression});";
+            : $"{PlanSourceLocation.JoinMethodMarker(番号,JoinPlanMethod.Hash,builderName)}\nvar {builderName}=new global::Seamless.Linq.ContiguousLookupBuilder<{this.InnerKeyType},{this.InnerElementType}>({countName},{this.GroupCapacity(countName)},{this.comparerExpression});";
         var prepare=countsOnly ? string.Empty : $"{builderName}.PrepareProbe();\n{arrangedName}={builderName}.Arranged;";
         var dispose=countsOnly ? string.Empty : $"{builderName}.Dispose();";
         var builtName=$"__joinBuilt{番号}";
@@ -635,7 +769,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     // 探索表を作る前に捨てるときは、内側の列挙子を探索表の構築が閉じていないので、ここで閉じる。
     protected override string GetEnumeratorDisposeBody => this.CountsOnly()
         ? $"{this.e}.Dispose(); if(!this.{this.built}) {{ this.{this.innerEnumerator}.Dispose(); }}"
-        : this.ProbesInnerRange()
+        : this.ProbesInnerRange()||this.HasFixedInner
         ? $"{this.e}.Dispose(); {this.innerEnumerator}.Dispose();"
         : $"{this.lookup}.Dispose(); {this.e}.Dispose(); if(!this.{this.built}) {{ this.{this.innerEnumerator}.Dispose(); }}";
 }

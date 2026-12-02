@@ -227,7 +227,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
             {{AggressiveInliningAttribute}}
             private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
                 source.TryGetSpan(out var __span);
-                foreach(var {{this.item}} in __span){
+                foreach(var {{this.item}} in __span{{QueryProbeMarkers.Comment(QueryProbeMarkers.ProjectionAnyInput(番号))}}){
                     bool {{this.temp}}=default!;
                     {{this.FuncAssignStaticIndented("        ",predicate,nameof(predicate),this.temp,this.item)}}
                     if({{this.temp}}) return true;
@@ -238,7 +238,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
         : $$"""
             {{AggressiveInliningAttribute}}
             private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
-                while(source.TryGetNext(out var __mn4)){
+                while(source.TryGetNext(out var __mn4){{QueryProbeMarkers.Comment(QueryProbeMarkers.ProjectionAnyInput(番号))}}){
                     var {{this.item}}=__mn4;
                     bool {{this.temp}}=default!;
                     {{this.FuncAssignStaticIndented("        ",predicate,nameof(predicate),this.temp,this.item)}}

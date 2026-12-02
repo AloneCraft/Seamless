@@ -41,7 +41,9 @@ internal sealed partial class PipelineTerminal{
         var innerSink=order<0&&(pipeline.ParallelSlots is null or "1")&&DenseGroupJoinRange(join) is not null
             ?ProviderIterateTerminal.Consumer(join.TransactionNumber,innerPipeline,innerRoot)
             :ProviderIterateTerminal.JoinBuilder(join.TransactionNumber,innerPipeline,innerRoot,join.TransactionInnerKey);
-        innerSink.MeasureJoinBuild=order<0&&join is Join {MeasureStageInputs:true};
+        outerSink.JoinScanReceiverMarker=PlanSourceLocation.JoinScanReceiverMarker(join.TransactionNumber,outer:true);
+        innerSink.JoinScanReceiverMarker=PlanSourceLocation.JoinScanReceiverMarker(join.TransactionNumber,outer:false);
+        innerSink.MeasureJoinBuild=join is Join {MeasureStageInputs:true};
         outerSink.ApplyRenderContext(this.RenderContext);innerSink.ApplyRenderContext(this.RenderContext);
         this.transactionalJoinOrder=order;return this.transactionalJoinSinks=(outerSink,innerSink);
     }
@@ -68,19 +70,23 @@ internal sealed partial class PipelineTerminal{
         var lookupType=$"global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{innerType}>";
         var deferLookup=join is Join;
         var measure=join is Join {MeasureStageInputs:true};
+        var measureRoutes=join is Join {MeasureStageInputs:true,MeasureStageLookupRoutes:true};
         var joinCounter=measure?$"__stageJoin{this.result}":null;
+        string RecordLookupRoute(string route,string arguments="")=>measureRoutes
+            ?$"{joinCounter}?.RecordLookupRoute(global::Seamless.Linq.JoinStageMeasurement.LookupRoute.{route}{arguments});"
+            :string.Empty;
         var stopped=measure?$"__stageJoinStopped{this.result}":null;
         var lookupAccess=deferLookup?lookup+"!":lookup;
         var allowParallel=IsParallelValueType(keyType)&&join.TransactionComparer=="null";
         var builder=new StringBuilder();
         if(join is Join&&indexKey is null&&join.TransactionInnerKey.CanInvokeAsDelegate){
-            builder.AppendLine($"// [Join/主キー候補] 内側は {inner.KeyType??"不明"} 型の索引、セレクター戻り値は {keyType}、未加工行={ReferenceEquals(join.TransactionInner,inner)}、直接キー関数={join.TransactionInnerKey.IsDirectJoinKeyMethod}、内側アンカー={inner.TreeContainsNoHoist()||join.TransactionInnerKey.ContainsNoHoist}。");
+            builder.AppendLine($"// [Join/主キー候補] 内側は {inner.KeyType??"不明"} 型の索引、セレクター戻り値は {keyType}、未加工行={ReferenceEquals(join.TransactionInner,inner)}、直接キー関数={join.TransactionInnerKey.IsDirectJoinKeyMethod}、内側NoHoist={inner.TreeContainsNoHoist()||join.TransactionInnerKey.ContainsNoHoist}。");
         }
         if(join is GroupJoin){builder.AppendLine("// [GroupJoin/取引] 外側順で一致列を取得し、借用集計または所有化をproducer上で実行する。");}
         if(outer is DatabaseRowsRoot||inner is DatabaseRowsRoot){builder.AppendLine("// [Join/DB行] 版付きGatewayは所有snapshotのoperation、従来方式は既存の読取sessionを使い、producer/格納worker/照合/結果解放まで保持する。");}
         else{builder.AppendLine("// [Join/取引] 同じsnapshotをnative走査し、producer/格納worker/照合/結果解放までoperationを保持する。");}
         builder.AppendLine($"var {this.TransactionJoinOuter}={outer.SourceExpression};");builder.AppendLine($"var {this.TransactionJoinInner}={inner.SourceExpression};");
-        if(measure){builder.AppendLine($"var {joinCounter}=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated();");}
+        if(measure){builder.AppendLine($"var {joinCounter}=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated(\"transactional:{join.TransactionNumber}\");");}
         builder.AppendLine($"{actualTypeName} {actualVariableName}={this.TransactionJoinOuter}.ExecuteQuery(()=>global::Seamless.Execution.CpuScheduler.Shared.Run(()=>{{");
         if(measure){builder.AppendLine($"bool {stopped}=false;");}
         builder.AppendLine(this.HoistedLocalDeclarations(functions));builder.AppendLine(this.StaticDelegateLocalDeclarations(functions));
@@ -96,6 +102,7 @@ internal sealed partial class PipelineTerminal{
             builder.AppendLine($"using var {lookup}=new global::Seamless.Linq.DenseGroupCounts<{innerType}>({scope},{range.Minimum},{range.Maximum});");
         }else if(deferLookup){
             builder.AppendLine("// [Join/索引構築] 最初の外側行で必要になった時点で、同じ読取スコープに索引を一度だけ確保する。");
+            builder.AppendLine(PlanSourceLocation.JoinMethodMarker(join.TransactionNumber,indexKey is null?JoinPlanMethod.Hash:JoinPlanMethod.PointOrHash,lookup));
             builder.AppendLine($"{lookupType}? {lookup}=null;");
             if(indexKey is not null){
                 builder.AppendLine($"// [Join/主キー] キー関数と符号化が一致する読取り専用の表を最大{JoinPointProbeLimit}回点照合する。超過後は同じsnapshotのLookupへ移り、外側行を再評価しない。");
@@ -114,7 +121,7 @@ internal sealed partial class PipelineTerminal{
         this.AppendTransactionalOutputConsumer(builder,result,join.ElementType,pipeline.Stages);
         builder.AppendLine("// [評価順序] 最初の外側行を得てから内側を構築。外側が空なら内側のselectorは呼ばず、内側のnullキーは格納しない。");
         builder.AppendLine($"global::System.Func<{join.TransactionOuter.ElementType},bool> __joinConsume=__outer=>{{");
-        if(measure){builder.AppendLine($"{joinCounter}?.Left();");}
+        if(measure){builder.AppendLine($"{joinCounter}?.Left(__outer);");}
         if(denseRange is not null){
             builder.AppendLine($"if(!{built}){{{built}=true;");
             builder.AppendLine($"bool __countInner({innerType} __denseRow){{int __denseKey=default;");
@@ -126,7 +133,9 @@ internal sealed partial class PipelineTerminal{
             builder.AppendLine($"if(!{built}){{{built}=true;");
             builder.AppendLine($"__joinUseIndex={this.TransactionJoinInner}.TryGetJoinIndex({indexKey},out __joinIndex);");
             var observeFirst=measure?$"if(__joinIndexHasRows){{{joinCounter}?.Right();}}":string.Empty;
-            builder.AppendLine($"if(__joinUseIndex){{using var __firstInner={this.TransactionJoinInner}.GetEnumerator();__joinIndexHasRows=__firstInner.MoveNext();{observeFirst}}}else{{__joinBuildLookup();}}}}");
+            const string route="global::Seamless.Linq.JoinStageMeasurement.LookupRoute";
+            var observeIndex=measureRoutes?$"{joinCounter}?.RecordLookupRoute(__joinIndexHasRows?{route}.PrimaryKey:{route}.EmptyRight);":string.Empty;
+            builder.AppendLine($"if(__joinUseIndex){{using var __firstInner={this.TransactionJoinInner}.GetEnumerator();__joinIndexHasRows=__firstInner.MoveNext();{observeFirst}{observeIndex}}}else{{{RecordLookupRoute("Hash")}__joinBuildLookup();}}}}");
         }else if(deferLookup){
             builder.AppendLine($"if(!{built}){{{built}=true;__joinBuildLookup();}}");
         }else{
@@ -154,21 +163,21 @@ internal sealed partial class PipelineTerminal{
         }else{
             builder.AppendLine("if(!__joinHasKey(__outerKey)){return true;}");
             if(indexKey is not null){
-                builder.AppendLine($"if(__joinUseIndex&&__joinPointProbes=={JoinPointProbeLimit}){{__joinBuildLookup();__joinUseIndex=false;}}");
+                builder.AppendLine($"if(__joinUseIndex&&__joinPointProbes=={JoinPointProbeLimit}){{{RecordLookupRoute("Hash",",__joinPointProbes")}__joinBuildLookup();__joinUseIndex=false;}}");
                 // 欠損も点検索のコストを払う。上限には成功・欠損を両方含める。
                 builder.AppendLine("if(__joinUseIndex){__joinPointProbes++;if(!__joinIndex.TryGetValue(__outerKey,out var __pointInner)){return true;}");
-                if(measure){builder.AppendLine($"{joinCounter}?.Right();");}
+                if(measure){builder.AppendLine($"{joinCounter}?.Right(__pointInner);");}
                 builder.AppendLine($"{join.ElementType} __pointJoined=default!;");
                 builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__pointJoined","__outer","__pointInner"));
                 if(measure){
-                    builder.AppendLine($"{joinCounter}?.Output();");
+                    builder.AppendLine($"{joinCounter}?.Output(__pointJoined);");
                     builder.AppendLine($"var __stageContinue={result}Consume(__pointJoined);if(!__stageContinue){{{stopped}=true;}}return __stageContinue;}}");
                 }else{builder.AppendLine($"return {result}Consume(__pointJoined);}}");}
             }
             builder.AppendLine("// [照合/順序] 格納worker終了後、元の外側順と内側一致順で結果selectorを実行。未知のcallbackはworkerへ移さない。");
             builder.AppendLine($"foreach(var __inner in {lookupAccess}.Match(__outerKey)){{");
             builder.AppendLine($"{join.ElementType} __joined=default!;");builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));
-            if(measure){builder.AppendLine($"{joinCounter}?.Output();");}
+            if(measure){builder.AppendLine($"{joinCounter}?.Output(__joined);");}
             builder.AppendLine($"if(!{result}Consume(__joined)){{{(measure?$"{stopped}=true;":"")}return false;}}");builder.AppendLine("}return true;};");
         }
         builder.AppendLine(denseRange is null

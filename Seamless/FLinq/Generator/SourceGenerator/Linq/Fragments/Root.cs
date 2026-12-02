@@ -134,6 +134,7 @@ internal abstract class DirectSpanRootBase(
 // IEnumerable<T>/配列の場合は IEnumerator<T>、List<T> 等の具象型の場合は List<T>.Enumerator 等の値型エニュメレータ名になる。
 // 構造体 Struct1<TEnum> は TEnum でパラメータ化され、呼び出し側で具体型引数により単相化される。
 internal class Root(int 番号,string sourceExpression,string elementType,string enumeratorTypeName,bool useEnumerableInterface):EnumeratorRootBase(番号,sourceExpression) {
+    internal bool ExposeImportedJoinSource{get;set;}
     internal override LocalDeclarationStatementSyntax? BindLastSource(string localName)=>this.CreateLastSourceBinding(localName);
     public override SourceCapability Capabilities => SourceCapability.ChunkStreaming;
     public override bool CanProvideSpan => false;
@@ -215,6 +216,7 @@ internal class Root(int 番号,string sourceExpression,string elementType,string
             private global::System.Collections.Generic.IEnumerator<{{elementType}}>? {{this.e}};
             private int __index=-1;
             public {{this.Struct}}(global::System.Collections.Generic.IEnumerable<{{elementType}}> source) { this.source = source; }
+            {{(this.ExposeImportedJoinSource?$"internal global::System.Collections.Generic.IEnumerable<{elementType}> ImportedJoinSource=>this.source;":string.Empty)}}
             public {{elementType}} Current{get;private set;}=default!;
             {{AggressiveInliningAttribute}}
             public bool TryGetNonEnumeratedCount(out int count){

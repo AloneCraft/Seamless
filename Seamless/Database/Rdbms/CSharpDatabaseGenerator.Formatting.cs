@@ -40,8 +40,15 @@ public static partial class CSharpDatabaseGenerator{
                 namespaces.Add(block.WithUsings(unit.Usings.AddRange(block.Usings)));
             }
         }
+        var merged=SyntaxFactory.CompilationUnit()
+            .WithAttributeLists(SyntaxFactory.List(attributes))
+            .WithMembers(MergeImportedNamespaces(namespaces));
+        return FormatGeneratedSource(header+merged.ToFullString());
+    }
+
+    private static SyntaxList<MemberDeclarationSyntax> MergeImportedNamespaces(IEnumerable<NamespaceDeclarationSyntax> namespaces){
         var members=new List<MemberDeclarationSyntax>();
-        foreach(var group in namespaces.GroupBy(block=>string.Concat(block.Name.DescendantTokens().Select(token=>token.ValueText)),StringComparer.Ordinal)){
+        foreach(var group in namespaces.Select(SplitImportedNamespace).GroupBy(block=>block.Name.GetFirstToken().ValueText,StringComparer.Ordinal)){
             var first=group.First();
             foreach(var block in group.Skip(1)){
                 if(!SyntaxFactory.AreEquivalent(first.Externs,block.Externs)||
@@ -51,12 +58,43 @@ public static partial class CSharpDatabaseGenerator{
                 }
             }
             var imports=group.SelectMany(block=>block.Usings).DistinctBy(item=>item.WithoutTrivia().NormalizeWhitespace().ToFullString(),StringComparer.Ordinal);
-            members.Add(first.WithUsings(SyntaxFactory.List(imports)).WithMembers(SyntaxFactory.List(group.SelectMany(block=>block.Members))));
+            var contents=group.SelectMany(block=>block.Members).ToArray();
+            var nested=MergeImportedNamespaces(contents.OfType<NamespaceDeclarationSyntax>());
+            var types=contents.Where(member=>member is not NamespaceDeclarationSyntax);
+            if(first.Name.ToString() is "Extensions" or "Functions"){
+                types=MergeImportedClasses(types);
+            }
+            members.Add(first.WithUsings(SyntaxFactory.List(imports)).WithMembers(SyntaxFactory.List(types).AddRange(nested)));
         }
-        var merged=SyntaxFactory.CompilationUnit()
-            .WithAttributeLists(SyntaxFactory.List(attributes))
-            .WithMembers(SyntaxFactory.List(members));
-        return FormatGeneratedSource(header+merged.ToFullString());
+        return SyntaxFactory.List(members);
+    }
+
+    private static NamespaceDeclarationSyntax SplitImportedNamespace(NamespaceDeclarationSyntax block){
+        var path=block.Name.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>().ToArray();
+        if(path.Length<=1){return block;}
+        var inner=block.WithName(path[^1]);
+        for(var index=path.Length-2;index>=0;index--){
+            inner=SyntaxFactory.NamespaceDeclaration(path[index])
+                .WithNamespaceKeyword(SyntaxFactory.Token(SyntaxKind.NamespaceKeyword).WithTrailingTrivia(SyntaxFactory.Space))
+                .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(inner));
+        }
+        return inner;
+    }
+
+    private static IEnumerable<MemberDeclarationSyntax> MergeImportedClasses(IEnumerable<MemberDeclarationSyntax> types){
+        foreach(var group in types.GroupBy(type=>(type as ClassDeclarationSyntax)?.Identifier.ValueText,StringComparer.Ordinal)){
+            if(group.Key is null||group.First() is not ClassDeclarationSyntax first){foreach(var type in group){yield return type;}continue;}
+            var blockMembers=new List<MemberDeclarationSyntax>();
+            var extensions=new List<ExtensionBlockDeclarationSyntax>();
+            foreach(var member in group.Cast<ClassDeclarationSyntax>().SelectMany(type=>type.Members)){
+                if(member is ExtensionBlockDeclarationSyntax extension){extensions.Add(extension);}
+                else{blockMembers.Add(member);}
+            }
+            foreach(var matching in extensions.GroupBy(extension=>extension.ParameterList?.NormalizeWhitespace().ToString(),StringComparer.Ordinal)){
+                blockMembers.Add(matching.First().WithMembers(SyntaxFactory.List(matching.SelectMany(extension=>extension.Members))));
+            }
+            yield return first.WithMembers(SyntaxFactory.List(blockMembers));
+        }
     }
 
     private static string FormatGeneratedSource(string text){

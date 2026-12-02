@@ -4,7 +4,7 @@ using Enumerable=System.Linq.Enumerable;
 
 namespace Seamless.Core.Tests;
 
-public sealed class QueryIntermediateTests{
+public sealed class QueryIntermediateTests(Xunit.Abstractions.ITestOutputHelper output){
     [Fact]
     public void ScopedSetsPreserveFirstRepresentativesWithCollidingKeysAndSpill(){
         var first=Enumerable.Concat(Enumerable.Repeat(11,300),Enumerable.Range(0,180)).ToArray();
@@ -36,36 +36,64 @@ public sealed class QueryIntermediateTests{
             new(normal,"local",["disk-a"],null,0),
             new(alternate,"remote",["disk-b"],alternate,long.MaxValue)
         };
+        var measurement=new QueryPlacementCalibration(new(2026,12,1,0,0,0,TimeSpan.Zero),6,200,150);
+        var sortRule=new QueryPlacementRule(QuerySpillPlacement.OrderBy,QuerySpillPlacement.MergeRuns,"local","remote",count,true,memory){
+            Calibration=measurement
+        };
         try{
             placement.Publish(new(paths,[new("GroupBy","distinct-prefix","local","remote",count,true,memory)]));
-            Compare(normal);
-            placement.Publish(new(paths,[new(QuerySpillPlacement.OrderBy,QuerySpillPlacement.MergeRuns,"local","remote",count,true,memory)]));
+            Compare(normal,"DefaultWorkDirectory","NoMatchingPlacementCalibration",null);
+            placement.Publish(new(paths,[sortRule]));
+            using(var profiler=QueryProfiler.Begin())
             using(var scope=new ExecutionScope(new(){ParentBudget=budget,MemoryLimitBytes=memory,
                 TemporaryStorageLimitBytes=storage,TemporaryDirectory=normal})){
                 Assert.Equal(new[]{1,2},scope.Query(input).Where(x=>x<3).OrderBy(x=>x).ToArray());
                 Assert.Equal(0,scope.Budget.TemporaryWrittenBytes);
                 Assert.False(Directory.Exists(alternate));
+                Assert.Null(profiler.Complete().OptimizationDecisions);
             }
-            Compare(alternate);
-            Assert.Equal(3,input.Enumerations);
+            Compare(alternate,"SeparateVolume","MatchedPlacementCalibration",measurement);
+            paths[2]=paths[2] with{AvailableBytes=storage-1};
+            placement.Publish(new(paths,[sortRule]));
+            Compare(normal,"DefaultWorkDirectory","CalibratedVolumeUnavailable",measurement);
+            Assert.Equal(4,input.Enumerations);
         }finally{
             if(Directory.Exists(alternate)){Directory.Delete(alternate);}
             if(Directory.Exists(normal)){Directory.Delete(normal);}
             if(Directory.Exists(root)){Directory.Delete(root);}
         }
 
-        void Compare(string expected){
+        void Compare(string directory,string route,string reason,QueryPlacementCalibration? usedCalibration){
+            using var profiler=QueryProfiler.Begin();
             using var scope=new ExecutionScope(new(){ParentBudget=budget,MemoryLimitBytes=memory,
                 TemporaryStorageLimitBytes=storage,TemporaryDirectory=normal});
             using(var rows=scope.Query(input).OrderBy(x=>x).GetEnumerator()){
                 Assert.True(rows.MoveNext());
                 Assert.Equal(1,rows.Current);
-                Assert.Single(Directory.GetFiles(expected,"*.tmp",SearchOption.AllDirectories));
+                Assert.Single(Directory.GetFiles(directory,"*.tmp",SearchOption.AllDirectories));
                 Assert.True(scope.Budget.TemporaryReadBytes>0);
                 Assert.True(scope.Budget.TemporaryWrittenBytes>0);
+                for(var expected=2;expected<=count;expected++){Assert.True(rows.MoveNext());Assert.Equal(expected,rows.Current);}
+                Assert.False(rows.MoveNext());
             }
             Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
             Assert.Equal(0,scope.Budget.MemoryBytes);
+            var snapshot=Assert.IsType<OptimizationDecisionSnapshot>(profiler.Complete().OptimizationDecisions);
+            var decision=Assert.Single(snapshot.Decisions);
+            Assert.Equal("OrderBySpillPlacement",decision.Kind);
+            Assert.Equal(route,decision.ActualRoute);
+            Assert.Equal(reason,decision.Reason);
+            Assert.Equal(route,Assert.Single(decision.Candidates,candidate=>candidate.Status=="Selected").Route);
+            Assert.Equal("local",decision.SourceVolume);
+            Assert.Equal(directory==alternate?"remote":"local",decision.ActualVolume);
+            Assert.Equal(usedCalibration?.MeasuredAt,decision.CalibrationMeasuredAt);
+            Assert.Null(decision.ComparedRoutes);
+            if(usedCalibration is{} calibration){
+                Assert.Equal("remote",decision.CandidateVolume);
+                Assert.Contains(new OptimizationDecisionValue("DefaultPlacementElapsed",calibration.DefaultMilliseconds,"ms","PriorMeasurement"),decision.Calibration!);
+                Assert.Contains(new OptimizationDecisionValue("AlternatePlacementElapsed",calibration.AlternateMilliseconds,"ms","PriorMeasurement"),decision.Calibration!);
+            }else{Assert.Null(decision.Calibration);Assert.Null(decision.CandidateVolume);}
+            output.WriteLine(System.Text.Json.JsonSerializer.Serialize(snapshot,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
         }
     }
 

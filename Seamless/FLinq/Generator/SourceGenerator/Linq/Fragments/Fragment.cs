@@ -585,6 +585,7 @@ internal abstract class Fragment(
             if(!string.IsNullOrEmpty(preCode)) {
                 checks.AppendLine(preCode);
             }
+            checks.AppendLine(QueryProbeMarkers.ObserveWhereValue(itemName));
             checks.AppendLine($"if(!{WrapConditionExpression(condition)}) continue;");
         }
         var inner = checks.ToString()+body;
@@ -635,6 +636,7 @@ internal abstract class Fragment(
             if(!string.IsNullOrEmpty(preCode)) {
                 checks.AppendLine(preCode);
             }
+            checks.AppendLine(QueryProbeMarkers.ObserveWhereValue(itemName));
             checks.AppendLine($"if(!{WrapConditionExpression(condition)}) continue;");
         }
         var checkText = checks.ToString().Trim();

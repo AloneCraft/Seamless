@@ -207,20 +207,24 @@ internal sealed class ScopedLookup<TKey,TElement>:IDisposable{
         return new(key,ReadOnlyMemory<byte>.Empty);
     }
     private void Spill(){
-        string? root=null;
+        QuerySpillPlacementChoice placement=new(null,"GroupByCalibrationIneligible");
         if(this.storageSource is{} source&&this.comparer is null&&typeof(TKey)==typeof(int)&&
-            typeof(TElement)==typeof(int)&&this.scope.Codecs.UsesDefaultInt32Codec&&
-            QuerySpillPlacement.Snapshot(source,this.scope.Budget) is{HasRules:true} snapshot&&
-            this.groups is{Count:>=16} groups&&
-            System.Linq.Enumerable.All(groups,static group=>((IKnownGroupingCount)group).Count==1)){
-            root=QuerySpillPlacement.SelectMeasured(snapshot,source,QuerySpillPlacement.GroupBy,"distinct-prefix",this.scope.TemporaryDirectory,
-                this.scope.Budget.MemoryLimitBytes,this.scope.Budget.TemporaryStorageLimitBytes);
+            typeof(TElement)==typeof(int)&&this.scope.Codecs.UsesDefaultInt32Codec){
+            var snapshot=QuerySpillPlacement.Snapshot(source,this.scope.Budget);
+            if(snapshot is not{HasRules:true}){
+                placement=new(null,"NoPlacementCalibration");
+            }else if(this.groups is{Count:>=16} groups&&
+                System.Linq.Enumerable.All(groups,static group=>((IKnownGroupingCount)group).Count==1)){
+                placement=QuerySpillPlacement.SelectMeasured(snapshot,source,QuerySpillPlacement.GroupBy,"distinct-prefix",
+                    this.scope.TemporaryDirectory,this.scope.Budget.MemoryLimitBytes,this.scope.Budget.TemporaryStorageLimitBytes);
+            }
         }
-        var disk=new DiskLookup<TKey,TElement>(this.scope,this.comparer,root);
+        var disk=new DiskLookup<TKey,TElement>(this.scope,this.comparer,placement.Directory);
         try{
             foreach(var group in this.groups!){
                 group.WriteTo(disk);
             }
+            if(this.storageSource is not null){QuerySpillPlacement.RecordOpened("GroupBySpillPlacement",placement);}
             this.disk=disk;this.groups=null;this.index=null;this.memory.Resize(0);
         }catch{disk.Dispose();throw;}
     }

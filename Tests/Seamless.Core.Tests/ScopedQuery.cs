@@ -7,7 +7,7 @@ using Enumerable=System.Linq.Enumerable;
 using Scope=Seamless.Execution.ExecutionScope;
 using DiskSet=System.Collections.Generic.HashSet<string>;
 namespace Execution.Tests;
-public sealed class ScopedQuery{
+public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
     [Fact]public void BufferedRowsSpillAndCanBeEnumeratedAgainBeforeDisposal(){
         using var scope=new Scope(new(){MemoryLimitBytes=4096,TemporaryStorageLimitBytes=1<<20});
         var expected=Enumerable.ToArray(Enumerable.Range(0,256));
@@ -87,6 +87,8 @@ public sealed class ScopedQuery{
         var placement=new QueryPlacementState();
         var host=new Seamless.Execution.ResourceBudget(512L<<20,8L<<30);
         host.AttachQueryPlacement(placement);
+        var calibration=new QueryPlacementCalibration(new(2026,12,1,0,0,0,TimeSpan.Zero),6,200,150);
+        using var profiler=QueryProfiler.Begin();
         try{
             using var input=ExecutionStore.CreateTemporary(temporaryDirectory:Path.Combine(root,"input"),parentBudget:host);
             using var source=input.CreateTsavoriteHashSet<int>("items",new(){IndexSize=8192,PageSize=4096,SegmentSize=1048576,LogMemorySize=1048576},count);
@@ -100,9 +102,9 @@ public sealed class ScopedQuery{
                 new(whereDefault,"local",["disk-a"],null,0),
                 new(alternate,"remote",["disk-b"],alternate,long.MaxValue)
             ],[
-                new("GroupBy","distinct-prefix","local","remote",count,true,memory),
+                new("GroupBy","distinct-prefix","local","remote",count,true,memory){Calibration=calibration},
                 new("SharedWhere","probe","local","remote",count,true,limits.MemoryBytes),
-                new("SharedWhere","x > 512|checked(x + 1)|x * 2","local","remote",count,true,limits.MemoryBytes)
+                new("SharedWhere","x > 512|checked(x + 1)|x * 2","local","remote",count,true,limits.MemoryBytes){Calibration=calibration}
             ]));
             using(var scope=new Scope(new(){TemporaryDirectory=normal,MemoryLimitBytes=memory,TemporaryStorageLimitBytes=disk,ParentBudget=host})){
                 var selected=0;
@@ -140,7 +142,33 @@ public sealed class ScopedQuery{
                 Assert.Equal(count,Enumerable.Count(nextScope.Query(rows).GroupBy(value=>value)));
                 Assert.Equal(4,Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories).Length);
             }
+            var snapshot=Assert.IsType<OptimizationDecisionSnapshot>(profiler.Complete().OptimizationDecisions);
+            Assert.Equal(0,snapshot.DroppedDecisions);
+            Assert.Collection(snapshot.Decisions,
+                decision=>Check(decision,"GroupBySpillPlacement","SeparateVolume",true),
+                decision=>Check(decision,"SharedWhereStorePlacement","SeparateVolume",true),
+                decision=>Check(decision,"SharedWhereStorePlacement","SeparateVolume",false),
+                decision=>Check(decision,"SharedWhereStorePlacement","DefaultWorkDirectory",false),
+                decision=>Check(decision,"GroupBySpillPlacement","DefaultWorkDirectory",false));
+            output.WriteLine(System.Text.Json.JsonSerializer.Serialize(snapshot,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
+
+        void Check(OptimizationDecision decision,string kind,string actual,bool measured){
+            Assert.Equal(kind,decision.Kind);
+            Assert.Equal(actual,decision.ActualRoute);
+            Assert.Equal(actual,Assert.Single(decision.Candidates,candidate=>candidate.Status=="Selected").Route);
+            if(actual=="SeparateVolume"){
+                Assert.Equal("remote",decision.ActualVolume);
+                Assert.Equal("MatchedPlacementCalibration",decision.Reason);
+            }else{
+                Assert.Equal("NoPlacementCalibration",decision.Reason);
+                Assert.Equal("SeparateVolume",Assert.Single(decision.Candidates,candidate=>candidate.Status=="Excluded").Route);
+            }
+            if(measured){
+                Assert.Equal(calibration.MeasuredAt,decision.CalibrationMeasuredAt);
+                Assert.Contains(new OptimizationDecisionValue("AlternatePlacementElapsed",150,"ms","PriorMeasurement"),decision.Calibration!);
+            }else{Assert.Null(decision.Calibration);}
+        }
     }
 
     [Seamless.FLinq.LinqIntercept(true)]

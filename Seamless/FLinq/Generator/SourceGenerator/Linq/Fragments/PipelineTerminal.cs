@@ -2153,9 +2153,18 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         return directSpanExpression.Length==0 ? null : string.Empty;
     }
 
-    private string AppendDirectSpanPipelineStages(StringBuilder builder,string currentName,string indent,int startIndex=0){
+    private string AppendDirectSpanPipelineStages(StringBuilder builder,string currentName,string indent,int startIndex=0,int topKOrderIndex=-1){
+        if(topKOrderIndex>=0){
+            builder.AppendLine(indent+QueryProbeMarkers.Flow(QueryProbeMarkers.Stage(pipeline.FragmentIndex,topKOrderIndex),true));
+        }
         for(var index = startIndex;index<pipeline.Stages.Count;index++){
             var stage = pipeline.Stages[index];
+            string? marker=null;
+            if(topKOrderIndex>=0&&stage.Kind is (PipelineStageKind.Take or PipelineStageKind.Select)){
+                marker=QueryProbeMarkers.Stage(pipeline.FragmentIndex,index);
+                builder.AppendLine(indent+QueryProbeMarkers.Flow(marker,false,QueryProbeMarkers.Stage(pipeline.FragmentIndex,index-1),
+                    stage.Kind==PipelineStageKind.Select?currentName:null));
+            }
             switch(stage.Kind) {
                 case PipelineStageKind.AsEnumerable:
                 case PipelineStageKind.DefaultIfEmpty:
@@ -2170,14 +2179,21 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 }
                 case PipelineStageKind.Select: {
                     var nextName = $"__pipelineItem{this.result}_{index+1}";
+                    string? codeMarker=null;
+                    if(marker is not null){
+                        codeMarker=PlanSourceLocation.PipelineStageMarker(pipeline.FragmentIndex,index);
+                        builder.AppendLine($"{indent}/*{codeMarker}:begin*/");
+                    }
                     builder.AppendLine($"{indent}{stage.OutputType} {nextName}=default!;");
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Select),nextName,currentName),indent));
+                    if(codeMarker is not null){builder.AppendLine($"{indent}/*{codeMarker}:end*/");}
                     currentName=nextName;
                     break;
                 }
                 default:
                     throw new NotSupportedException($"{stage.Kind} is not a direct span pipeline copy stage.");
             }
+            if(marker is not null){builder.AppendLine(indent+QueryProbeMarkers.Flow(marker,true,value:stage.Kind==PipelineStageKind.Select?currentName:null));}
         }
         return currentName;
     }
@@ -2311,17 +2327,24 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                 }
                 case PipelineStageKind.Select: {
                     var nextName = $"__pipelineItem{this.result}_{index+1}";
-                    builder.AppendLine($"{indent}{stage.OutputType} {nextName}=default!;");
                     var mark=QueryProbeMarkers.Stage(pipeline.FragmentIndex,index);
+                    var codeMarker=PlanSourceLocation.PipelineStageMarker(pipeline.FragmentIndex,index);
+                    var observeValues=this.SupportsQueryProfile&&stage.InputType!="dynamic"&&stage.OutputType!="dynamic";
                     if(this.SupportsQueryProfile){
                         string? upstream=null;
                         if(index>startIndex&&!sliceIndices.Contains(index-1)){
                             upstream=QueryProbeMarkers.Stage(pipeline.FragmentIndex,index-1);
                         }
-                        builder.AppendLine(indent+QueryProbeMarkers.Flow(mark,false,upstream));
+                        builder.AppendLine(indent+QueryProbeMarkers.Flow(mark,false,upstream,value:observeValues?currentName:null));
                     }
-                    builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Select),nextName,currentName),indent));
-                    if(this.SupportsQueryProfile){builder.AppendLine(indent+QueryProbeMarkers.Flow(mark,true));}
+                    if(observeValues){builder.AppendLine($"{indent}/*{codeMarker}:begin*/");}
+                    builder.AppendLine($"{indent}{stage.OutputType} {nextName}=default!;");
+                    var transform=IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Select),nextName,currentName),indent);
+                    if(observeValues){transform=transform.TrimEnd()+$"/*{codeMarker}:end*/";}
+                    builder.AppendLine(transform);
+                    if(this.SupportsQueryProfile){
+                        builder.AppendLine(indent+QueryProbeMarkers.Flow(mark,true,value:observeValues?nextName:null));
+                    }
                     currentName=nextName;
                     break;
                 }
@@ -2330,6 +2353,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                     builder.AppendLine($"{indent}bool {condName}=default!;");
                     if(this.SupportsQueryProfile){builder.AppendLine(indent+QueryProbeMarkers.Flow(QueryProbeMarkers.Stage(pipeline.FragmentIndex,index),false));}
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentName),indent));
+                    if(this.SupportsQueryProfile){builder.AppendLine(indent+QueryProbeMarkers.ObserveWhereValue(currentName));}
                     builder.AppendLine($"{indent}if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
                     break;
                 }
@@ -2416,7 +2440,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var hasDefaultIfEmpty = this.TryGetSingleDefaultIfEmptyStage(out _);
         var spanName = $"__pipelineSpan{this.result}";
         var sliceIndices = this.GetPrefixSliceStageIndices();
-        // .Anchor を書いたラムダは System.Linq と同じ回数だけ評価する契約なので、件数だけ数える近道(Select を飛ばす)に使わず、段を実行する。
+        // .NoHoist を書いたラムダは System.Linq と同じ回数だけ評価する契約なので、件数だけ数える近道(Select を飛ばす)に使わず、段を実行する。
         var hasFilter = pipeline.Stages.Any(this.IsDirectSpanFilterStage)||pipeline.Stages.Any(static stage => stage.Func is { ContainsNoHoist: true });
         var prefixPrepends = this.GetPrefixPrependStages();
         var prefixAppends = this.GetPrefixAppendStages();
@@ -2632,7 +2656,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
     // OrderBy(a).ThenBy(b)….First / FirstOrDefault を、並べ替えずに最良の1件を探す走査にする。
     // 一次の鍵は全要素で評価し、二次以降の鍵は、上の段の鍵が同順位になったときだけ評価する(最良の要素の鍵も、必要になったときに1回だけ評価する)。
     // System.Linq(CachingComparer)は、最良の要素が変わるたびに下の段の鍵も先に評価するので、これはその回数以下になる。
-    // 鍵に .Anchor があるときは評価の回数を変えられないので、System.Linq と同じく、最良の要素が変わったら下の段の鍵をすぐに評価する。
+    // 鍵に .NoHoist があるときは評価の回数を変えられないので、System.Linq と同じく、最良の要素が変わったら下の段の鍵をすぐに評価する。
     // 全部の段で同順位なら、先に見つけた要素を残す(安定な並べ替えの先頭と同じ)。
     private string? RenderDirectSpanPipelineTop1OrderLevels(string actualVariableName,string actualTypeName,int orderStageIndex) {
         var sourceName = $"__pipelineSrc{this.result}";
@@ -3678,12 +3702,20 @@ if({{arrayExprFod}}.Length==0) {
         var rawItemVar = $"__rawItem{this.result}";
         var pkeyVar = $"__pkey{this.result}";
         var skeyVar = $"__skey{this.result}";
+        var takeMarker=PlanSourceLocation.PipelineStageMarker(pipeline.FragmentIndex,takeStageIndex);
+        var primaryMarker=PlanSourceLocation.PipelineStageMarker(pipeline.FragmentIndex,orderStageIndex);
+        // 複数のキーで整列する場合、最後のキーのノードが一つの選別処理を代表する。
+        var topKOrderIndex=orderStageIndex+orderStages.Count-1;
+        var topKOrderMarker=QueryProbeMarkers.Stage(pipeline.FragmentIndex,topKOrderIndex);
 
         var builder = new StringBuilder();
+        builder.AppendLine(QueryProbeMarkers.DirectSpanTopK);
         builder.AppendLine($"{actualTypeName} {actualVariableName};");
         builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");
         builder.AppendLine($"    var {spanName}={directSpanExpression};");
+        builder.AppendLine($"    /*{takeMarker}:begin*/");
         builder.AppendLine($"    var __takeCap{this.result}={takeCountExpr};");
+        builder.AppendLine($"    /*{takeMarker}:end*/");
         builder.AppendLine($"    if({spanName}.Length==0 || __takeCap{this.result}<=0) {{");
         if(terminalKind == PipelineTerminalKind.ToArray) {
             builder.AppendLine($"        {actualVariableName}=global::System.Array.Empty<{pipeline.ElementType}>();");
@@ -3723,8 +3755,10 @@ if({{arrayExprFod}}.Length==0) {
                 }
                 case PipelineStageKind.Where: {
                     var condName = $"__pipelineCond{this.result}_{stageIdx+1}";
+                    builder.AppendLine("            "+QueryProbeMarkers.Flow(QueryProbeMarkers.Stage(pipeline.FragmentIndex,stageIdx),false));
                     builder.AppendLine($"            bool {condName}=default!;");
                     builder.AppendLine(IndentLines(this.FuncAssignStatic(stage.Func!,nameof(PipelineStageKind.Where),condName,currentItemVar),"            "));
+                    builder.AppendLine("            "+QueryProbeMarkers.ObserveWhereValue(currentItemVar));
                     builder.AppendLine($"            if(!{PlanConditionMarker(stage.Func!)}{condName}) continue;");
                     break;
                 }
@@ -3738,19 +3772,28 @@ if({{arrayExprFod}}.Length==0) {
             }
         }
 
+        var previousFilter=topKOrderIndex==orderStageIndex&&orderStageIndex>0
+            &&pipeline.Stages[orderStageIndex-1].Kind==PipelineStageKind.Where
+            ?QueryProbeMarkers.Stage(pipeline.FragmentIndex,orderStageIndex-1):null;
+        builder.AppendLine("            "+QueryProbeMarkers.Flow(topKOrderMarker,false,previousFilter));
+        builder.AppendLine($"            /*{primaryMarker}:begin*/");
         builder.AppendLine($"            {keyType1} {pkeyVar}=default!;");
         if(primaryOrder.Func is null) {
             builder.AppendLine($"            {pkeyVar}={currentItemVar};");
         } else {
             builder.AppendLine(IndentLines(this.FuncAssignStatic(primaryOrder.Func,"OrderBy",pkeyVar,currentItemVar),"            "));
         }
+        builder.AppendLine($"            /*{primaryMarker}:end*/");
         if(hasSecondary) {
+            var secondaryMarker=PlanSourceLocation.PipelineStageMarker(pipeline.FragmentIndex,orderStageIndex+1);
+            builder.AppendLine($"            /*{secondaryMarker}:begin*/");
             builder.AppendLine($"            {keyType2} {skeyVar}=default!;");
             if(secondaryOrder!.Func is null) {
                 builder.AppendLine($"            {skeyVar}={currentItemVar};");
             } else {
                 builder.AppendLine(IndentLines(this.FuncAssignStatic(secondaryOrder.Func,"ThenBy",skeyVar,currentItemVar),"            "));
             }
+            builder.AppendLine($"            /*{secondaryMarker}:end*/");
         }
 
         string CompExpr(string curPk, string curSk, string targetPk, string targetSk, string targetIdx) {
@@ -3818,7 +3861,9 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine("            }");
         builder.AppendLine("        }");
 
-        var afterOrderIndex = orderStageIndex + orderStages.Count;
+        var afterOrderIndex=topKOrderIndex+1;
+        var storeMarker=PlanSourceLocation.PipelineTerminalMarker(this.FragmentIndex);
+        var lastStageMarker=QueryProbeMarkers.Stage(pipeline.FragmentIndex,pipeline.Stages.Count-1);
         if(terminalKind == PipelineTerminalKind.ToArray) {
             builder.AppendLine($"        if({countName}==0) {{");
             builder.AppendLine($"            {actualVariableName}=global::System.Array.Empty<{pipeline.ElementType}>();");
@@ -3827,13 +3872,13 @@ if({{arrayExprFod}}.Length==0) {
             builder.AppendLine($"            for(var {iName}=0;{iName}<{countName};{iName}++) {{");
             if(hasPrefixStages) {
                 builder.AppendLine($"                var __valItem{this.result}={valuesName}[{iName}];");
-                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__valItem{this.result}", "                ", afterOrderIndex);
-                builder.AppendLine($"                {actualVariableName}[{iName}]={afterName};");
+                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__valItem{this.result}", "                ", afterOrderIndex, topKOrderIndex);
+                AppendResultStore("                ",$"{actualVariableName}[{iName}]={afterName};");
             } else {
                 builder.AppendLine($"                var __sortedIdx{this.result}={indicesName}[{iName}];");
                 builder.AppendLine($"                var __itemOut{this.result}={spanName}[__sortedIdx{this.result}];");
-                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__itemOut{this.result}", "                ", afterOrderIndex);
-                builder.AppendLine($"                {actualVariableName}[{iName}]={afterName};");
+                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__itemOut{this.result}", "                ", afterOrderIndex, topKOrderIndex);
+                AppendResultStore("                ",$"{actualVariableName}[{iName}]={afterName};");
             }
             builder.AppendLine($"            }}");
             builder.AppendLine($"        }}");
@@ -3842,19 +3887,26 @@ if({{arrayExprFod}}.Length==0) {
             builder.AppendLine($"        for(var {iName}=0;{iName}<{countName};{iName}++) {{");
             if(hasPrefixStages) {
                 builder.AppendLine($"            var __valItem{this.result}={valuesName}[{iName}];");
-                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__valItem{this.result}", "            ", afterOrderIndex);
-                builder.AppendLine($"            {actualVariableName}.Add({afterName});");
+                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__valItem{this.result}", "            ", afterOrderIndex, topKOrderIndex);
+                AppendResultStore("            ",$"{actualVariableName}.Add({afterName});");
             } else {
                 builder.AppendLine($"            var __sortedIdx{this.result}={indicesName}[{iName}];");
                 builder.AppendLine($"            var __itemOut{this.result}={spanName}[__sortedIdx{this.result}];");
-                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__itemOut{this.result}", "            ", afterOrderIndex);
-                builder.AppendLine($"            {actualVariableName}.Add({afterName});");
+                var afterName = this.AppendDirectSpanPipelineStages(builder, $"__itemOut{this.result}", "            ", afterOrderIndex, topKOrderIndex);
+                AppendResultStore("            ",$"{actualVariableName}.Add({afterName});");
             }
             builder.AppendLine($"        }}");
         }
         builder.AppendLine("    }");
         builder.AppendLine("}");
         return builder.ToString().TrimEnd();
+
+        void AppendResultStore(string indent,string statement){
+            builder.AppendLine($"{indent}/*{storeMarker}:begin*/");
+            builder.AppendLine(indent+QueryProbeMarkers.MaterializationStore(lastStageMarker));
+            builder.AppendLine(indent+statement);
+            builder.AppendLine($"{indent}/*{storeMarker}:end*/");
+        }
     }
 
     private bool CanUseGroupByAggregateWithOrder(out int groupByIndex,out int orderStageIndex,out int takeStageIndex){
@@ -4220,7 +4272,7 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine($"                var {sourceItemName}={spanName}[{indexName}];");
         var currentName = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"                ",sliceIndices);
         if(this.SupportsQueryProfile) {
-            builder.AppendLine("                "+QueryProbeMarkers.ArrayStore(QueryProbeMarkers.Stage(pipeline.FragmentIndex,pipeline.Stages.Count-1)));
+            builder.AppendLine("                "+QueryProbeMarkers.MaterializationStore(QueryProbeMarkers.Stage(pipeline.FragmentIndex,pipeline.Stages.Count-1)));
         }
         builder.AppendLine($"                {bufferName}[{countName}++]={currentName};");
         builder.AppendLine("            }");
@@ -5525,6 +5577,7 @@ if({{arrayExprFod}}.Length==0) {
                     var condName = $"__stageCond{this.result}_{i+1}";
                     sb.AppendLine($"{indent}bool {condName}=default!;");
                     sb.AppendLine(IndentLines(this.FuncAssignStatic(st.Func!,nameof(PipelineStageKind.Where),condName,currentItem),indent));
+                    sb.AppendLine(indent+QueryProbeMarkers.ObserveWhereValue(currentItem));
                     sb.AppendLine($"{indent}if(!{PlanConditionMarker(st.Func!)}{condName}) continue;");
                 } else if(st.Kind==PipelineStageKind.Skip) {
                     var skipVar = $"__stageSkip{this.result}_{i+1}";

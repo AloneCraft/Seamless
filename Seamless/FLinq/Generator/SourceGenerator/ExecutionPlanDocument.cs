@@ -31,12 +31,18 @@ internal sealed record ExecutionPlanOrigin(string QueryId,string Path,int Start,
 internal static class ExecutionPlanWriter{
     internal static string ConditionMarker(string path,int start,int length)=>
         FormattableString.Invariant($"/*flinq-condition:{start}:{length}:{Convert.ToBase64String(Encoding.UTF8.GetBytes(path))}*/");
-    internal static void Append(StringBuilder builder,FLinqIncrementalGenerator.Linq傍受対象型 target,GenerationState state,string body,List<ExecutionPlanDraft> drafts,out ExecutionProfileBinding? profile){
+    internal static void Append(StringBuilder builder,FLinqIncrementalGenerator.Linq傍受対象型 target,GenerationState state,string body,
+        string markedBody,string helpers,List<ExecutionPlanDraft> drafts,out ExecutionProfileBinding? profile){
         profile=null;
         var nodes=new List<ExecutionPlanNode>();
         var sourceLinks=new List<(string Id,PlanSourceLocation Location)>();
         var profileStages=new Dictionary<string,(string Id,string Label)>(StringComparer.Ordinal);
         var executionNotes=new List<string>();
+        // 名前付きの問い合わせは段階メソッドの代わりに、DB の読取セッションから段階を公開する。
+        var includeStageLocations=state.Configuration.EmitOptimizationStages||target.StandaloneView is not null;
+        var supportsSelectValues=includeStageLocations&&(QueryProfileSource.SupportsInlineOperatorValues(target.SemanticModel.Compilation)
+            ||markedBody.IndexOf(QueryProbeMarkers.DirectSpanTopK,StringComparison.Ordinal)>=0
+                &&QueryProfileSource.SupportsOperatorValues(target.SemanticModel.Compilation));
         var planMethod=target.StandaloneView??target.Method;
         var source=planMethod.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
         if(source is not null){
@@ -54,7 +60,13 @@ internal static class ExecutionPlanWriter{
                 nodes.Add(new("source"+invocation.SpanStart+"_"+invocation.Span.Length,"SourceOperator",symbol.Name,inputs.Distinct().ToArray(),"method",source.SyntaxTree.FilePath,invocation.SpanStart,invocation.Span.Length,new(){{"Expression",invocation.ToString()},{"Role","Original source; not a selected physical algorithm"}}));
             }
         }
-        var seen=new Dictionary<Fragment,string>();
+        var seen=new Dictionary<(Fragment Fragment,string? ScanMarker),string>();
+        string AddJoinScan(string input,string outputType,(string Marker,string Label) scan){
+            var scanId="scan"+nodes.Count;
+            nodes.Add(new(scanId,"Fragment",scan.Label,[input],null,null,0,0,
+                new(){{"GeneratedScanReceiverMarker",scan.Marker},{"InputRole.0","source"},{"OutputType",outputType}}));
+            return scanId;
+        }
         string VisitEnumeratedSource(EnumeratedSourcePlan source){
             var inputs=source.Inputs.Select(input=>VisitEnumeratedSource(input.Source)).ToArray();
             var id="enumerated"+nodes.Count;
@@ -64,6 +76,7 @@ internal static class ExecutionPlanWriter{
             }
             foreach(var argument in source.Arguments){properties["Argument."+argument.Key]=argument.Value;}
             if(source.Method is not null){properties["Implementation"]=source.Method;}
+            if(source.MarkedInnerWhere){properties["GeneratedInnerWhereMarker"]=source.InnerWhereMarker();}
             if(source.Syntax.HasAnnotations(SetCallLowering.AddedDistinctAnnotation)){properties["RewriteReason"]="PreserveSetUniqueness";}
             var locations=PlanSourceLocation.Read(source.Syntax).ToList();
             if(locations.Count==0&&source.Syntax.SyntaxTree==planMethod.DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree){
@@ -74,9 +87,27 @@ internal static class ExecutionPlanWriter{
             nodes.Add(new(id,source.Method is null?"EnumeratedInput":"LibraryOperator",source.Label,inputs,null,first.Path,first.Start,first.Length,properties));
             return id;
         }
-        string Visit(Fragment fragment,ExecutionPlanOrigin? origin){
-            if(seen.TryGetValue(fragment,out var existing)){return existing;}
-            var id="fragment"+seen.Count;seen.Add(fragment,id);var inputs=new List<string>();var properties=new Dictionary<string,string>();
+        string Visit(Fragment fragment,ExecutionPlanOrigin? origin,(string Marker,string Label)? joinScan=null){
+            var visitKey=(fragment,joinScan?.Marker);
+            if(seen.TryGetValue(visitKey,out var existing)){return existing;}
+            var id="fragment"+seen.Count;seen.Add(visitKey,id);var inputs=new List<string>();var properties=new Dictionary<string,string>();
+            if(fragment is Join loweredJoin){
+                var hash=PlanSourceLocation.JoinLookupLocal(markedBody,loweredJoin.TransactionNumber,JoinPlanMethod.Hash);
+                var pointOrHash=PlanSourceLocation.JoinLookupLocal(markedBody,loweredJoin.TransactionNumber,JoinPlanMethod.PointOrHash);
+                if((hash is null)!=(pointOrHash is null)){
+                    var lookupLocal=(hash??pointOrHash)!;
+                    properties["PhysicalJoin.Method"]=(hash is not null?JoinPlanMethod.Hash:JoinPlanMethod.PointOrHash).ToString();
+                    properties["PhysicalJoin.LookupLocal"]=state.ProfileBodyRenames.TryGetValue(lookupLocal,out var renamed)?renamed:lookupLocal;
+                }
+                if(loweredJoin.DecisionSite is{} decisionSite){
+                    properties["OptimizationDecision.Version"]="1";
+                    properties["OptimizationDecision.Site"]=decisionSite;
+                    properties["OptimizationDecision.Kind"]="JoinLookup";
+                    properties["OptimizationDecision.Candidates"]="Hash,PrimaryKey";
+                    properties["OptimizationDecision.Proof"]="ImportedIntegralPrimaryKey";
+                    properties["OptimizationDecision.Calibration"]="NotUsed";
+                }
+            }
             if(fragment is SourceRootBase{EnumeratedPlan:{} enumerated}){
                 inputs.Add(VisitEnumeratedSource(enumerated));
                 properties["InputRole.0"]="source";
@@ -88,39 +119,142 @@ internal static class ExecutionPlanWriter{
                     if(value is FuncFragment {ExecutionNote:not null} function){executionNotes.Add(function.ExecutionNote);}
                     if(value is bool||value is Enum||value is string){properties["GeneratorState."+key]=value.ToString()??"";}
                     if(value is JoinConsumptionPlan||value is GroupByConsumptionPlan){properties["SelectedPlan."+key]=value.ToString()??"";}
+                    if(value is JoinConsumptionPlan{Lookup:JoinLookupKind.Empty or JoinLookupKind.Singleton} fixedJoin){
+                        properties["Calibration.JoinLookup.Requirement"]="None";
+                        properties["Calibration.JoinLookup.SelectionStage"]="Generation";
+                        properties["Calibration.JoinLookup.Route"]=fixedJoin.Lookup.ToString();
+                    }
                     if(fragment is not PipelineEnumerable&&typeof(Fragment).IsAssignableFrom(field.FieldType)&&value is Fragment child){
-                        var input=Visit(child,origin);
+                        string input;
+                        if(fragment is JoinBase join&&child is Enumerable joinSource&&key is ("outerSource" or "innerSource")){
+                            var outer=key=="outerSource";
+                            var marker=PlanSourceLocation.JoinScanReceiverMarker(join.TransactionNumber,outer);
+                            if(body.IndexOf(marker,StringComparison.Ordinal)>=0){
+                                key=outer?"outer":"inner";
+                                var scan=(marker,outer?"Join 左入力":"Join 右入力");
+                                // 走査は入力の Where などに生の行を渡す。同じ入力式を両側で使っても走査は別に記録する。
+                                input=joinSource is PipelineEnumerable?Visit(joinSource,origin,scan)
+                                    :AddJoinScan(Visit(joinSource,origin),joinSource.ElementType,scan);
+                            }else{input=Visit(child,origin);}
+                            if(fragment is Join&&properties.ContainsKey("PhysicalJoin.Method")){
+                                properties[outer?"PhysicalJoin.OuterInput":"PhysicalJoin.InnerInput"]=input;
+                            }
+                        }else{input=Visit(child,origin);}
                         if(!inputs.Contains(input)){properties["InputRole."+inputs.Count]=key;inputs.Add(input);}
                     }
                 }
             }
+            if(fragment is SelectManyBase{InnerWhere:{} retainedWhere}){
+                properties["InputRole."+inputs.Count]="collectionSelector";
+                inputs.Add(VisitEnumeratedSource(retainedWhere));
+            }
+            if(fragment is ProviderIterateTerminal){
+                var marker=PlanSourceLocation.ScanReceiverMarker(fragment.FragmentIndex);
+                if(body.IndexOf(marker,StringComparison.Ordinal)>=0){properties["GeneratedScanReceiverMarker"]=marker;}
+            }
+            if(includeStageLocations&&fragment is (PipelineTerminal or Count or Count_predicate)){
+                var marker=PlanSourceLocation.PipelineTerminalMarker(fragment.FragmentIndex);
+                if(body.IndexOf("/*"+marker+":begin*/",StringComparison.Ordinal)>=0){properties["GeneratedPipelineStageMarker"]=marker;}
+            }
+            if(includeStageLocations&&fragment is Count){
+                var marker=QueryProbeMarkers.DirectCountInput(fragment.FragmentIndex);
+                if(markedBody.IndexOf(QueryProbeMarkers.Comment(marker),StringComparison.Ordinal)>=0){properties["GeneratedCountInputMarker"]=marker;}
+            }
+            if(includeStageLocations&&fragment is Count_predicate&&QueryProfileSource.SupportsPredicateCount(target.SemanticModel.Compilation)){
+                var marker=QueryProbeMarkers.PredicateCountInput(fragment.FragmentIndex);
+                if(markedBody.IndexOf(QueryProbeMarkers.Comment(marker),StringComparison.Ordinal)>=0){
+                    properties["GeneratedCountInputMarker"]=marker;
+                    properties["GeneratedOperatorValueFlow"]="True";
+                }
+            }
             if(fragment is PipelineEnumerable pipeline){
+                bool HasProjectionCode(string marker){
+                    var start="/*"+marker+":begin*/";
+                    return body.IndexOf(start,StringComparison.Ordinal)>=0||helpers.IndexOf(start,StringComparison.Ordinal)>=0;
+                }
                 var preceding=Visit(pipeline.Source,origin);
+                if(joinScan is {} scan){preceding=AddJoinScan(preceding,pipeline.Source.ElementType,scan);}
                 var ordinal=0;
                 foreach(var stage in pipeline.Stages){
                     var stageInputs=new List<string>{preceding};
                     if(stage.SecondSource is not null){stageInputs.Add(Visit(stage.SecondSource,origin));}
+                    if(stage.InnerWhere is {} innerWhere){stageInputs.Add(VisitEnumeratedSource(innerWhere));}
                     var stageId="stage"+nodes.Count;
                     foreach(var callback in new[]{stage.Func,stage.SecondFunc,stage.ThirdFunc}){
                         if(callback?.ExecutionNote is not null){executionNotes.Add(callback.ExecutionNote);}
                     }
                     var stageSource=stage.Func?.PlanSource;
                     var stageProperties=new Dictionary<string,string>{{"InputType",stage.InputType},{"OutputType",stage.OutputType},{"Implementation","Selected pipeline stage"},{"InnerIsArray",stage.InnerIsArray.ToString()},{"InnerIsList",stage.InnerIsList.ToString()},{"UsesIndex",stage.UsesIndex.ToString()},{"Descending",stage.Descending.ToString()},{"AggregatePlan",stage.AggregatePlan?.ToString()??"Unknown / not fused"},{"InputRole.0","source"}};
-                    if(stageInputs.Count>1){stageProperties["InputRole.1"]="second";}
+                    if(stageInputs.Count>1){stageProperties["InputRole.1"]=stage.InnerWhere is null?"second":"collectionSelector";}
                     if(stage.Kind==PipelineStageKind.Where&&stageSource is {} predicate){
                         stageProperties["GeneratedPredicateMarker"]=ConditionMarker(predicate.Path,predicate.Start,predicate.Length);
+                    }
+                    if(includeStageLocations&&stage.Kind is (PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending
+                        or PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending or PipelineStageKind.Take or PipelineStageKind.Select)){
+                        var marker=PlanSourceLocation.PipelineStageMarker(fragment.FragmentIndex,ordinal);
+                        if(stage.Kind!=PipelineStageKind.Select||body.IndexOf("/*"+marker+":begin*/",StringComparison.Ordinal)>=0){
+                            stageProperties["GeneratedPipelineStageMarker"]=marker;
+                            if(stage.Kind==PipelineStageKind.Select&&supportsSelectValues){
+                                stageProperties["GeneratedOperatorValueFlow"]="True";
+                            }
+                        }
                     }
                     if(stage.Func?.FusedPlanSources is {Length:>1} sources){
                         stageProperties["GeneratedFusedMarker"]=PlanSourceLocation.FusedMarker(sources);
                         foreach(var location in sources){sourceLinks.Add((stageId,location));}
                     }
+                    if(includeStageLocations&&stage.Kind==PipelineStageKind.Select
+                        &&stage.Func is InlinedScalarFunc{AnyBranches:{} branches} projection
+                        &&HasProjectionCode(projection.AnyMarker("condition"))
+                        &&HasProjectionCode(projection.AnyMarker("true"))
+                        &&HasProjectionCode(projection.AnyMarker("false"))){
+                        var inputProbe=QueryProbeMarkers.ProjectionAnyInput(projection.ScalarFragment.FragmentIndex);
+                        var inputComment=QueryProbeMarkers.Comment(inputProbe);
+                        var hasInputProbe=QueryProfileSource.SupportsPredicateCount(target.SemanticModel.Compilation)
+                            &&(markedBody.IndexOf(inputComment,StringComparison.Ordinal)>=0||helpers.IndexOf(inputComment,StringComparison.Ordinal)>=0);
+                        var whenTrue=AddProjectionNode("Any","PipelineStage",branches.WhenTrue,"true",ProjectionInputs());
+                        var whenFalse=AddProjectionNode("Any","PipelineStage",branches.WhenFalse,"false",ProjectionInputs());
+                        var condition=AddProjectionNode("条件分岐","Conditional",branches.Condition,"condition",[whenTrue,whenFalse]);
+                        stageProperties["GeneratedProjectionInput"]=condition;
+                        stageProperties["InputRole."+stageInputs.Count]="projection";
+                        stageInputs.Add(condition);
+
+                        string[] ProjectionInputs(){
+                            if(!hasInputProbe){return [];}
+                            var inputId="projection"+nodes.Count;
+                            nodes.Add(new(inputId,"EnumeratedInput","投影の値",[],origin?.QueryId,null,0,0,new()));
+                            return [inputId];
+                        }
+                        string AddProjectionNode(string label,string kind,PlanSourceLocation location,string part,string[] branchInputs){
+                            var projectionId="projection"+nodes.Count;
+                            var projectionProperties=new Dictionary<string,string>{{"GeneratedPipelineStageMarker",projection.AnyMarker(part)}};
+                            if(part!="condition"){
+                                projectionProperties["GeneratedProjectionBranch"]=part=="true"?"True":"False";
+                                if(hasInputProbe){
+                                    projectionProperties["GeneratedOperatorValueFlow"]="True";
+                                    if(part=="true"){projectionProperties["GeneratedProjectionAnyInputMarker"]=inputProbe;}
+                                }
+                            }
+                            else{
+                                projectionProperties["InputRole.0"]="whenTrue";
+                                projectionProperties["InputRole.1"]="whenFalse";
+                            }
+                            sourceLinks.Add((projectionId,location));
+                            nodes.Add(new(projectionId,kind,label,branchInputs,origin?.QueryId,location.Path,location.Start,location.Length,projectionProperties));
+                            return projectionId;
+                        }
+                    }
                     nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,stageSource?.Path??origin?.Path,stageSource?.Start??origin?.Start??0,stageSource?.Length??origin?.Length??0,stageProperties));
-                    profileStages.Add(QueryProbeMarkers.Stage(fragment.FragmentIndex,ordinal++),(stageId,stage.Kind.ToString()));
+                    var probe=QueryProbeMarkers.Stage(fragment.FragmentIndex,ordinal++);
+                    if(!profileStages.ContainsKey(probe)){profileStages.Add(probe,(stageId,stage.Kind.ToString()));}
                     preceding=stageId;
                 }
                 inputs.Add(preceding);
             }
             var label=fragment.GetType().Name;var arity=label.IndexOf('`');if(arity>=0){label=label.Substring(0,arity);}
+            if(fragment is Count_predicate&&properties.ContainsKey("GeneratedCountInputMarker")){
+                label=fragment is LongCount_predicate?"LongCount":"Count";
+            }
             properties["Implementation"]=fragment.GetType().FullName??label;properties["AlgorithmDetails"]="Only explicitly recorded decisions are known";properties["SourceMapping"]=origin?.Level??"Unknown";properties["LoweredExpression"]=origin?.Expression??"";
             nodes.Add(new(id,"Fragment",label,inputs.Distinct().ToArray(),origin?.QueryId,origin?.Path,origin?.Start??0,origin?.Length??0,properties));
             return id;
@@ -144,12 +278,13 @@ internal static class ExecutionPlanWriter{
         while(caller is IMethodSymbol{MethodKind:MethodKind.AnonymousFunction}){caller=caller.ContainingSymbol;}
         var document=new ExecutionPlanDocument(2,planMethod.ToDisplayString(),GeneratedExecutionAnnotations.ToolVersion,Hash(source?.ToFullString()??""),Hash(body),Array.Empty<ExecutionPlanNode>(),semantics.LimitTrace((state.Trace??new OptimizationTraceCollector(planMethod.ToDisplayString())).CreateDocument()),GeneratedExecutionAnnotations.ToolBuild){
             StandaloneView=target.StandaloneView is not null,
-            CallSite=target.StandaloneView is null?new(target.SourcePath,target.Invocation.SpanStart,target.Invocation.Span.Length,caller?.ToDisplayString()??target.ContainingMethodName):null
+            // 名前付きクエリでは、DB 生成器が出した実行入口の呼出箇所を計測の識別子にする。
+            CallSite=new(target.SourcePath,target.Invocation.SpanStart,target.Invocation.Span.Length,caller?.ToDisplayString()??target.ContainingMethodName)
         };
         var json=semantics.Serialize(document,out var captured);
         if(json is null){builder.AppendLine("    // Execution plan omitted: essential metadata exceeds the 2 MiB budget.");return;}
         drafts.Add(new(json,captured!));
-        if(state.GeneratedFragments.Count==1&&seen.TryGetValue(state.GeneratedFragments[0],out var rootId)&&captured!.Nodes.Any(node=>node.Id==rootId)){profile=new(captured,rootId,profileStages);}
+        if(state.GeneratedFragments.Count==1&&seen.TryGetValue((state.GeneratedFragments[0],null),out var rootId)&&captured!.Nodes.Any(node=>node.Id==rootId)){profile=new(captured,rootId,profileStages);}
         var literal=Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true);
         builder.AppendLine("    [global::Seamless.FLinq.ExecutionPlanAttribute(2,"+literal+")]");
     }

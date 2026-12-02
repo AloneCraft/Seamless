@@ -104,7 +104,7 @@ internal sealed class OptimizationTraceCollector{
         int visitNumber,
         SyntaxNode root,
         SyntaxNode node,
-        SyntaxNode rewritten,OptimizationGraphChange? graphChange=null){
+        SyntaxNode rewritten,OptimizationGraphChange? graphChange=null,SyntaxNode? displayBefore=null,SyntaxNode? displayAfter=null){
         var nodePath=GetNodePath(root,node,out var depth);
         var nodeKey=$"{runId}:{nodePath}";
         var revisited=!this.visitedNodePaths.Add(nodeKey);
@@ -126,77 +126,55 @@ internal sealed class OptimizationTraceCollector{
             left,
             right,
             inner,
-            OptimizationTraceText.Syntax(node),
-            OptimizationTraceText.Syntax(rewritten),
+            OptimizationTraceText.Syntax(displayBefore??node),
+            OptimizationTraceText.Syntax(displayAfter??rewritten),
             true,
             revisited){GraphChange=graphChange});
     }
 
-    public void RecordSyntaxChanges(
-        int runId,
-        string phase,
-        string ruleId,
-        int round,
-        int pass,
-        SyntaxNode before,
-        SyntaxNode after){
-        var visitNumber=0;
-        this.RecordSyntaxChangesCore(
-            runId,phase,ruleId,round,pass,before,before,after,ref visitNumber);
-    }
-
-    private void RecordSyntaxChangesCore(
-        int runId,
-        string phase,
-        string ruleId,
-        int round,
-        int pass,
-        SyntaxNode root,
-        SyntaxNode before,
-        SyntaxNode after,
-        ref int visitNumber){
-        if(SyntaxFactory.AreEquivalent(before,after)){
-            return;
-        }
-        var graphChange=ruleId switch{
-            "Optimize.PredicatePushdown"=>OptimizationStageGraphs.MovedFilter(before,after),
-            "Algebraic.Reverse"=>OptimizationStageGraphs.RemovedOperators(before,after),
-            _=>null
-        };
-        if(graphChange is not null){
-            this.RecordSyntax(runId,phase,ruleId,round,pass,++visitNumber,root,before,after,graphChange);
-            return;
-        }
-
-        var beforeChildren=before.ChildNodes().ToArray();
-        var afterChildren=after.ChildNodes().ToArray();
-        var childChangeCount=0;
-        if(beforeChildren.Length==afterChildren.Length){
-            for(var index=0;index<beforeChildren.Length;index++){
-                if(SyntaxFactory.AreEquivalent(beforeChildren[index],afterChildren[index])){
-                    continue;
-                }
-                childChangeCount++;
-                this.RecordSyntaxChangesCore(
-                    runId,
-                    phase,
-                    ruleId,
-                    round,
-                    pass,
-                    root,
-                    beforeChildren[index],
-                    afterChildren[index],
-                    ref visitNumber);
+    public void RecordSyntaxChanges(int runId,string phase,string defaultRule,int round,int pass,SyntaxNode original,
+        IReadOnlyList<(SyntaxNode Before,SyntaxNode After)> edits){
+        if(edits.Count==0){return;}
+        var operators=original.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()
+            .Where(call=>call.Expression is MemberAccessExpressionSyntax)
+            .ToDictionary(call=>((MemberAccessExpressionSyntax)call.Expression).Name.SpanStart);
+        var root=original.TrackNodes(operators.Values.Cast<SyntaxNode>().Concat(edits.Select(edit=>edit.Before)).Distinct());
+        var visit=0;
+        foreach(var edit in edits){
+            if(SyntaxFactory.AreEquivalent(edit.Before,edit.After)){continue;}
+            var rule=phase=="AlgebraicRewriter"&&edit.Before is BinaryExpressionSyntax?"Algebraic.CountComparisonToAny":defaultRule;
+            var current=root.GetCurrentNode(edit.Before);
+            if(current is null){
+                this.RecordSyntax(runId,phase,rule,round,pass,++visit,original,edit.Before,edit.After);
+                continue;
             }
-        }
-        if(childChangeCount>0){
-            return;
+            OptimizationGraphChange? graph=null;
+            SyntaxNode? displayBefore=null,displayAfter=null;
+            if(edit.After.ContainsAnnotations){
+                // 同じクエリの外側まで含め、途中で消える枝の接続先も図に残す。
+                foreach(var scope in current.AncestorsAndSelf().TakeWhile(node=>node is ExpressionSyntax
+                            or ArgumentSyntax or ArgumentListSyntax or ReturnStatementSyntax or BlockSyntax)
+                            .OfType<ExpressionSyntax>().Where(node=>node is not LambdaExpressionSyntax).Reverse()){
+                    var changed=ReferenceEquals(scope,current)?edit.After:scope.ReplaceNode(current,edit.After);
+                    graph=OptimizationStageGraphs.FusedOperators(scope,changed,MapStart,out var appliedRule)
+                        ??OptimizationStageGraphs.RemovedOperators(scope,changed,MapStart,out appliedRule)
+                        ??OptimizationStageGraphs.MovedFilter(scope,changed,MapStart);
+                    if(graph is null){continue;}
+                    rule=appliedRule??rule;
+                    displayBefore=scope;
+                    displayAfter=changed;
+                    break;
+                }
+            }
+            this.RecordSyntax(runId,phase,rule,round,pass,++visit,root,current,edit.After,graph,displayBefore,displayAfter);
+            root=root.ReplaceNode(current,edit.After);
         }
 
-        visitNumber++;
-        this.RecordSyntax(
-            runId,phase,ruleId,round,pass,visitNumber,root,before,after);
+        // 目印はパス開始時の位置を持つ。手前を削除済みなら現在の位置へ引き直す。
+        int? MapStart(int originalStart)=>operators.TryGetValue(originalStart,out var call)
+            &&root.GetCurrentNode(call)?.Expression is MemberAccessExpressionSyntax access?access.Name.SpanStart:null;
     }
+
     public void RecordPipeline(
         int runId,
         string phase,
@@ -337,19 +315,6 @@ internal static class OptimizationTraceText{
         var snapshots=stages.Select(static stage => CreateStageSnapshot(stage)).ToArray();
         return NetStandardJson.Serialize(snapshots);
     }
-
-    public static int FirstChangedStageIndex(IReadOnlyList<PipelineStage> before,IReadOnlyList<PipelineStage> after){
-        var count=Math.Min(before.Count,after.Count);
-        for(var index=0;index<count;index++){
-            if(!string.Equals(Stage(before[index]),Stage(after[index]),StringComparison.Ordinal)){
-                return index;
-            }
-        }
-        return count;
-    }
-
-    private static string Stage(PipelineStage stage)=>
-        NetStandardJson.Serialize(CreateStageSnapshot(stage));
 
     private static PipelineStageSnapshot CreateStageSnapshot(PipelineStage stage)=>
         new(

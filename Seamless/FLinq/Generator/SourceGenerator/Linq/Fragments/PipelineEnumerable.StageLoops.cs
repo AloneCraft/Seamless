@@ -351,7 +351,7 @@ internal sealed partial class PipelineEnumerable {
 
     private string BuildTakeLastLoop(string enumeratorName,string successStatement,string endStatement,int takeLastIndex) {
         var stage = stages[takeLastIndex];
-        var countOrd = this.CountOrdinal(takeLastIndex);
+        var countName = this.CountName(this.CountOrdinal(takeLastIndex));
         var elementType = stage.OutputType;
         var fieldName = this.ReverseItemsName(takeLastIndex);
         var countField = this.BufferCountName(takeLastIndex);
@@ -360,7 +360,8 @@ internal sealed partial class PipelineEnumerable {
         var takeNLocal = $"__takeN{suffix}";
         var takeStartLocal = $"__takeStart{suffix}";
         var builder = new StringBuilder();
-        builder.AppendLine($"if(this.{fieldName} is null) {{");
+        // TakeLast の件数が 0 以下なら上流の述語を評価せず、バッファも確保しない。
+        builder.AppendLine($"if(this.{fieldName} is null&&{countName}>0) {{");
         builder.AppendLine(IndentBlock(PooledBufferSupport.BuildStart(enumeratorName,elementType,fieldName,countField,returnLocal,suffix),"    "));
         builder.AppendLine($"        while({enumeratorName}.TryGetNext(out var {this.ItemName(0)})) {{");
         this.AppendCounterCall(builder,"            ","IncrementPhysicalMoveNext");
@@ -370,7 +371,7 @@ internal sealed partial class PipelineEnumerable {
         }
         builder.AppendLine(IndentBlock(PooledBufferSupport.Add(elementType,fieldName,countField,currentName,suffix),"            "));
         builder.AppendLine("        }");
-        builder.AppendLine($"        var {takeNLocal}=global::System.Math.Max(0,global::System.Math.Min(global::System.Math.Max(0,{this.CountName(countOrd)}),{countField}));");
+        builder.AppendLine($"        var {takeNLocal}=global::System.Math.Min({countName},{countField});");
         builder.AppendLine($"        var {takeStartLocal}={countField}-{takeNLocal};");
         builder.AppendLine(IndentBlock(PooledBufferSupport.Commit(fieldName,countField),"        "));
         builder.AppendLine($"        this.{this.StateName(takeLastIndex)}={takeStartLocal};");
@@ -846,10 +847,14 @@ internal sealed partial class PipelineEnumerable {
             arguments=new[] { currentName };
         }
         this.AppendCounterCall(builder,"    ","IncrementLogicalWhere");
+        if(this.Stages.Any(stage=>stage.InnerWhere is not null)){
+            builder.AppendLine("    "+QueryProbeMarkers.Flow(QueryProbeMarkers.Stage(this.FragmentIndex,index),false));
+        }
         var (preCode,condExpr)=this.FuncInvokeCondition(stage.Func!,nameof(PipelineStageKind.Where),this.TempName(index),arguments);
         if(!string.IsNullOrEmpty(preCode)) {
             builder.AppendLine(IndentBlock(preCode,"    "));
         }
+        builder.AppendLine("    "+QueryProbeMarkers.ObserveWhereValue(currentName));
         builder.AppendLine($"    if(!{WrapConditionExpression(condExpr)}) continue;");
     }
 

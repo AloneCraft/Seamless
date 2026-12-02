@@ -44,6 +44,9 @@ public static partial class CSharpDatabaseGenerator {
         if(collectible){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|CollectibleV1")));}
         // [生成物の形] 行を Tables と [Key] で宣言する形(旧方式の Keys と Records の二重書きは廃止)。前の形の生成物を同じ指紋で使わない。
         var declarationVersion="|DeclaredTablesV1";
+        if(schemas.Any(schema=>schema.Routines.Any(routine=>routine.Source.Kind!=RoutineKind.StoredProcedure))){
+            declarationVersion+="|NamespaceExtensionsV1";
+        }
         var editableRules=viewImport is not null;
         var authoredTriggersEnabled=editableRules||collectible&&executableViews;
         if(schemas.SelectMany(static schema=>schema.Tables).Any(static table=>table.Columns.Any(column=>SqlServerImportedDefaults.CanApply(column.Source)))){
@@ -129,7 +132,7 @@ public static partial class CSharpDatabaseGenerator {
             }
             foreach(var routine in schema.Routines.Where(static routine=>routine.Source.ResultColumns.Count>0)) {
                 files.Add(new(
-                    $"{RoutineRowNamespace(routine)}/{FileName(routine.TypeName)}.cs",
+                    $"{RoutineRowQualifier(routine).Replace('.','/')}/{FileName(routine.TypeName)}.cs",
                     CreateRoutineRowSource(typeNamespace,routine)));
             }
         }
@@ -292,10 +295,10 @@ public static partial class CSharpDatabaseGenerator {
         var schemaScope = new CSharpIdentifierScope();
         schemaScope.Reserve(databaseName);
         var typeScope = new CSharpIdentifierScope();
-        // 関数は静的クラス Functions.<スキーマ> に出し、結果の行の型は Functions に出すので、行の型の名前にスキーマ名を使わない。
-        {
-            var reservedSchemas=new CSharpIdentifierScope();reservedSchemas.Reserve(databaseName);
-            foreach(var schema in catalog.Schemas.OrderBy(static value=>value.Name,StringComparer.Ordinal)){typeScope.Reserve(reservedSchemas.Get(schema.Name));}
+        var reservedSchemas=new CSharpIdentifierScope();
+        reservedSchemas.Reserve(databaseName);
+        foreach(var schema in catalog.Schemas.OrderBy(static value=>value.Name,StringComparer.Ordinal)){
+            typeScope.Reserve(reservedSchemas.Get(schema.Name));
         }
         var schemas = new List<SchemaName>(catalog.Schemas.Count);
         foreach(var schema in catalog.Schemas.OrderBy(static value=>value.Name,StringComparer.Ordinal)) {
@@ -331,14 +334,14 @@ public static partial class CSharpDatabaseGenerator {
             var routines=new List<RoutineName>(schema.Routines.Count);
             foreach(var routine in schema.Routines.OrderBy(static value=>value.Name,StringComparer.Ordinal)) {
                 var routineName=relationScope.Get(routine.Name);
-                var typeName=typeScope.Get(routine.Name,$"{schema.Name}.{routine.Name}");
+                var typeName=routine.Kind==RoutineKind.TableFunction?routineName:typeScope.Get(routine.Name,$"{schema.Name}.{routine.Name}");
                 var columnScope=new CSharpIdentifierScope();
                 columnScope.Reserve(routineName);
                 var columns=routine.ResultColumns
                     .OrderBy(static value=>value.Ordinal)
                     .Select(column=>new ColumnName(column,columnScope.Get(column.Name)))
                     .ToArray();
-                routines.Add(new(routine,routineName,typeName,columns));
+                routines.Add(new(routine,routineName,typeName,columns,schemaName));
             }
             schemas.Add(new(schema,schemaName,tables,views,routines));
         }
@@ -435,26 +438,22 @@ public static partial class CSharpDatabaseGenerator {
             builder.AppendLine("    }");
         }
         builder.AppendLine("}");
-        // [関数/形] 関数はスキーマの入口(I<スキーマ>Reader)への拡張メンバー。スキーマごとの静的クラス <名前空間>.Functions.<スキーマ> に置く。
+        // ビューと関数はスキーマの入口への拡張メンバー。Extensions にスキーマごとの部分クラスを置く。
         // 呼び出し側は r.<スキーマ>.<関数>(…)・tx.<スキーマ>.<関数>(…) と書く。
         var functionSchemas=schemas.Where(static schema=>schema.Routines.Any(static routine=>routine.Source.Kind!=RoutineKind.StoredProcedure)).ToArray();
         if(functionSchemas.Length>0){
             builder.AppendLine();
-            builder.AppendLine($"namespace {typeNamespace}.Functions {{");
-            if(functionSchemas.Any(schema=>schema.Routines.Any(routine=>routine.ReaderBody is not null))){
-                builder.AppendLine("    using global::Seamless.Linq;");
-            }
-            if(functionSchemas.Any(schema=>schema.Routines.Any(routine=>routine.Source.Kind==RoutineKind.TableFunction&&routine.ReaderBody is not null))){
-                builder.AppendLine("    using global::System.Linq;");
-            }
+            builder.AppendLine($"namespace {typeNamespace}.Extensions {{");
+            builder.AppendLine("    using global::System.Linq;");
+            builder.AppendLine("    using global::Seamless.Linq;");
             foreach(var schema in functionSchemas){
                 builder.AppendLine($"    public static partial class {schema.Name} {{");
-                builder.AppendLine($"        extension(global::{typeNamespace}.{databaseName}.I{FileName(schema.Name)}Reader q) {{");
+                builder.AppendLine($"        extension(global::{typeNamespace}.I{FileName(schema.Name)}Reader q) {{");
                 foreach(var routine in schema.Routines.Where(static routine=>routine.Source.Kind!=RoutineKind.StoredProcedure)){
                     var start=builder.Length;
                     AppendRoutineSource(builder,typeNamespace,routine);
                     routines.Add(new(sourceDatabaseName,schema.Source.Name,routine.Source.Name,routine.Source.Kind,
-                        $"{FileName(typeNamespace)}.Functions.{FileName(schema.Name)}",FileName(routine.Name),
+                        $"{FileName(typeNamespace)}.Extensions.{FileName(schema.Name)}",FileName(routine.Name),
                         $"{FileName(databaseName)}.cs",builder.ToString(start,builder.Length-start),routine.ReaderBody is null&&!HasRoutineImplementation(routine.Source)){
                         RequiresReader=routine.ReaderBody is not null,
                         OwnerRestore=routine.OwnerRestore,
@@ -475,6 +474,8 @@ public static partial class CSharpDatabaseGenerator {
     }
 
     private static string RoutineRowNamespace(RoutineName routine)=>routine.Source.Kind==RoutineKind.StoredProcedure?"Procedures":"Functions";
+    private static string RoutineRowQualifier(RoutineName routine)=>routine.Source.Kind==RoutineKind.TableFunction
+        ?"Functions."+routine.Schema:RoutineRowNamespace(routine);
 
     private static string CreateTableSource(string databaseName,SchemaName schema,TableName table,bool editableDefaults,
         IReadOnlyDictionary<string,string> checks,IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,AuthoredSqlTrigger> authoredTriggers)=>
@@ -786,9 +787,10 @@ public static partial class CSharpDatabaseGenerator {
         CreateRowSource($"{databaseName}.Views.{schema.Name}",view.Name,view.Columns);
 
     private static string CreateRoutineRowSource(string databaseName,RoutineName routine)=>
-        CreateRowSource($"{databaseName}.{RoutineRowNamespace(routine)}",routine.TypeName,routine.Columns,preserveSqlNames:true);
+        CreateRowSource($"{databaseName}.{RoutineRowNamespace(routine)}",routine.TypeName,routine.Columns,preserveSqlNames:true,
+            containingClass:routine.Source.Kind==RoutineKind.TableFunction?routine.Schema:null);
 
-    private static string CreateRowSource(string namespaceName,string name,IReadOnlyList<ColumnName> columns,bool preserveSqlNames=false){
+    private static string CreateRowSource(string namespaceName,string name,IReadOnlyList<ColumnName> columns,bool preserveSqlNames=false,string? containingClass=null){
         var builder=Header();
         builder.AppendLine($"namespace {namespaceName};");
         builder.AppendLine();
@@ -804,7 +806,9 @@ public static partial class CSharpDatabaseGenerator {
             }
             return $"{attribute}{TypeName(column.Source.Type)} {column.Name}";
         });
-        builder.AppendLine($"public readonly record struct {name}({string.Join(",",parameters)});");
+        if(containingClass is not null){builder.AppendLine($"public static partial class {containingClass}{{");}
+        builder.AppendLine($"{(containingClass is null?"":"    ")}public readonly record struct {name}({string.Join(",",parameters)});");
+        if(containingClass is not null){builder.AppendLine("}");}
         return builder.ToString();
     }
 
@@ -819,7 +823,7 @@ public static partial class CSharpDatabaseGenerator {
                 if(routine.Columns.Count==0) {
                     throw new NotSupportedException($"Table function '{routine.Source.SchemaName}.{routine.Source.Name}' has no result columns.");
                 }
-                var tableReturnType=routine.ReaderBody is null?"global::Seamless.Collections.ISet":"global::System.Collections.Generic.IEnumerable";
+                const string tableReturnType="global::Seamless.Collections.ISet";
                 if(routine.ReaderBody is not null&&routine.InlineTableFunctionSchemaBinding is{} schemaBinding){
                     var ordered=routine.Source.Parameters.OrderBy(static value=>value.Ordinal).ToArray();
                     var types=string.Join(",",ordered.Select(static parameter=>Literal(SqlServerSchemaScript.TypeText(parameter.Type))));
@@ -835,7 +839,7 @@ public static partial class CSharpDatabaseGenerator {
                     builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine({Literal(routine.Source.SchemaName)},{Literal(routine.Source.Name)},ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnTableTypes=new string[]{{{columns}}})]");
                 }
                 AppendFunctionMethod(builder,
-                    $"        public {tableReturnType}<global::{databaseName}.{RoutineRowNamespace(routine)}.{routine.TypeName}> {routine.Name}({parameters})",
+                    $"        public {tableReturnType}<global::{databaseName}.{RoutineRowQualifier(routine)}.{routine.TypeName}> {routine.Name}({parameters})",
                     routine.ReaderBody??$"throw new global::System.NotSupportedException({Literal($"Imported SQL Server table function '{routine.Source.SchemaName}.{routine.Source.Name}' requires relational-algebra execution.")});",
                     outputParameters);
                 break;
@@ -1267,7 +1271,7 @@ public static partial class CSharpDatabaseGenerator {
     private sealed record ColumnName(ColumnCatalog Source,string Name);
     private sealed record TableName(TableCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns);
     private sealed record ViewName(ViewCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns);
-    private sealed record RoutineName(RoutineCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns){
+    private sealed record RoutineName(RoutineCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns,string Schema){
         internal string? ReaderBody{get;set;}
         internal string? ReaderDiagnostic{get;set;}
         internal bool OwnerRestore{get;set;}

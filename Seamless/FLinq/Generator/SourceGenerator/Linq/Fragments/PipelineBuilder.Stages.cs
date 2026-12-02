@@ -302,6 +302,7 @@ internal static partial class PipelineBuilder {
             outputType=resultSelector.ReturnTypeName;
         }
 
+        var innerWhere=EnumeratedSourcePlan.MarkInnerWhere(invocation.ArgumentList.Arguments[0].Expression,collectionSelector,semanticModel);
         stages.Add(new PipelineStage(
             PipelineStageKind.SelectMany,
             collectionSelector,
@@ -312,7 +313,7 @@ internal static partial class PipelineBuilder {
             innerElementType: innerElementType,
             keyType: null,
             usesIndex: usesIndex,
-            innerIsArray: innerIsArray));
+            innerIsArray: innerIsArray){InnerWhere=innerWhere});
         currentElementType=outputType;
         return true;
     }

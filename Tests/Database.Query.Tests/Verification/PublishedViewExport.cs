@@ -65,10 +65,14 @@ public sealed class PublishedViewExport{
         return context.LoadFromStream(bytes).GetType("Shop.Catalog",true)!;
     }
 
-    [Fact]public void CurrentAndNewViewsComeFromCSharpAndUntranslatableViewFailsThePlan(){
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CurrentAndNewViewsComeFromCSharpAndUntranslatableViewFailsThePlan(bool namespaceReader){
         var context=new AssemblyLoadContext(nameof(PublishedViewExport),true);
         try{
-            var database=Compile(context,Source);
+            var source=namespaceReader?Source.Replace("Catalog.IReader","IReader",StringComparison.Ordinal):Source;
+            var database=Compile(context,source);
             var options=new SqlServerExportOptions("","test");
             var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(database),options,database);
             Assert.Equal(4,plan.Objects.Length);
@@ -83,13 +87,13 @@ public sealed class PublishedViewExport{
             Assert.Contains("@minimum int = 8",imported);
             Assert.Contains("SET ROWCOUNT 1",imported);
             Assert.DoesNotContain("999",imported);
-            var edited=Compile(context,Source.Replace("Enumerable.OrderByDescending(", "Enumerable.OrderBy(",StringComparison.Ordinal));
+            var edited=Compile(context,source.Replace("Enumerable.OrderByDescending(", "Enumerable.OrderBy(",StringComparison.Ordinal));
             var editedPlan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(edited),options,edited);
             Assert.Contains("ORDER BY [Id] ASC",Assert.Single(editedPlan.Objects,v=>v.Definition.Name=="ById").Definition.Definition);
-            var invalid=Compile(context,Source.Replace("row.Id>10","global::System.Math.Abs(row.Id)>10"));
+            var invalid=Compile(context,source.Replace("row.Id>10","global::System.Math.Abs(row.Id)>10"));
             var error=Assert.Throws<InvalidDataException>(()=>SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(invalid),options,invalid));
             Assert.Contains("Filtered",error.Message);
-            var invalidProcedure=Compile(context,Source.Replace("row=>row.Id));","row=>global::System.Math.Abs(row.Id)));",StringComparison.Ordinal));
+            var invalidProcedure=Compile(context,source.Replace("row=>row.Id));","row=>global::System.Math.Abs(row.Id)));",StringComparison.Ordinal));
             var procedureError=Assert.Throws<InvalidDataException>(()=>SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(invalidProcedure),options,invalidProcedure));
             Assert.Contains("dbo.ById",procedureError.Message);
             Assert.Contains("Shop.cs:",procedureError.Message);

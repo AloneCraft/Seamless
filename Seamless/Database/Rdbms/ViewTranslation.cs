@@ -27,7 +27,11 @@ public sealed record ViewTranslationRequest(
     string DatabaseCollation,
     IReadOnlyDictionary<string,string> SchemaIdentifiers,
     IReadOnlyList<ViewTranslationRelation> Relations,
-    IReadOnlyList<ViewTranslationTarget> Views);
+    IReadOnlyList<ViewTranslationTarget> Views){
+    internal IReadOnlyList<SqlTranslation.CatalogScalarRoutine> ScalarRoutines{get;init;}=[];
+    internal bool UseNamespaceReaders{get;init;}
+    internal bool PreserveDuplicateRows{get;init;}
+}
 
 /// <summary>
 /// ビューの訳の結果。<paramref name="Translated"/> に入ったビューだけが <paramref name="Source"/> に含まれる。
@@ -57,4 +61,5 @@ public interface IViewTranslator{
 public sealed record ViewImportOptions(IViewTranslator Translator){
     /// <summary>写しにするビュー(「スキーマ.名前」、SQL 上の名前。大文字小文字は区別しない)。</summary>
     public IReadOnlyCollection<string> SnapshotViews{get;init;}=[];
+    internal bool PreserveDuplicateRows{get;init;}
 }

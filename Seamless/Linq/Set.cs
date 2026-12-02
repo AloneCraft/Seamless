@@ -53,14 +53,14 @@ public static partial class Set {
     }
 
     /// <summary>各要素から得た列を平らにした集合。重複は除く。</summary>
-    public static SeamlessSet.ISet<TResult> SelectMany<TSource, TResult>(this SeamlessSet.ISet<TSource> source,Func<TSource,IEnumerable<TResult>> selector) {
+    public static SeamlessSet.ISet<TResult> SelectMany<TSource, TResult>(this SeamlessSet.ISet<TSource> source,[UnorderedEnumerable]Func<TSource,IEnumerable<TResult>> selector) {
         RequireSet(source,nameof(source));
         ArgumentNullException.ThrowIfNull(selector);
         return new DistinctSequenceSet<TResult>(() => Flatten(source,selector));
     }
 
     /// <summary>各要素と、その要素から得た列の要素との組を写した集合。重複は除く。</summary>
-    public static SeamlessSet.ISet<TResult> SelectMany<TSource, TCollection, TResult>(this SeamlessSet.ISet<TSource> source,Func<TSource,IEnumerable<TCollection>> collectionSelector,Func<TSource,TCollection,TResult> resultSelector) {
+    public static SeamlessSet.ISet<TResult> SelectMany<TSource, TCollection, TResult>(this SeamlessSet.ISet<TSource> source,[UnorderedEnumerable]Func<TSource,IEnumerable<TCollection>> collectionSelector,Func<TSource,TCollection,TResult> resultSelector) {
         RequireSet(source,nameof(source));
         ArgumentNullException.ThrowIfNull(collectionSelector);
         ArgumentNullException.ThrowIfNull(resultSelector);
@@ -77,6 +77,19 @@ public static partial class Set {
         return new DistinctSequenceSet<TResult>(() => JoinRows(outer,inner,outerKeySelector,innerKeySelector,resultSelector));
     }
 
+    /// <summary>既定の行の等価性で一意な二つの集合から、一致するキーを持つ行の組を返す。</summary>
+    /// <remarks>SQL ビューの物理表同士の結合では、組の二要素で入力行が識別できるため、組全体の重複確認を省ける。</remarks>
+    public static SeamlessSet.ISet<(TOuter,TInner)> JoinPairs<TOuter,TInner,TKey>(
+        this SeamlessSet.ISet<TOuter> outer,SeamlessSet.ISet<TInner> inner,
+        Func<TOuter,TKey> outerKeySelector,Func<TInner,TKey> innerKeySelector) {
+        RequireSet(outer,nameof(outer));
+        RequireSet(inner,nameof(inner));
+        ArgumentNullException.ThrowIfNull(outerKeySelector);
+        ArgumentNullException.ThrowIfNull(innerKeySelector);
+        return new JoinedPairsSet<(TOuter,TInner)>(
+            () => JoinRows(outer,inner,outerKeySelector,innerKeySelector,static (left,right)=>(left,right)));
+    }
+
     /// <summary>
     /// 左外部結合。外側の要素ごとに、キーが等しい内側の要素との組を写す。等しい内側の要素が無い外側の要素は、内側を既定値(参照型・Nullable なら null)にして写す。
     /// null のキーはどの要素とも結び付けない(System.Linq.Enumerable.LeftJoin と同じ)。結果の重複は除く。
@@ -90,6 +103,20 @@ public static partial class Set {
         ArgumentNullException.ThrowIfNull(innerKeySelector);
         ArgumentNullException.ThrowIfNull(resultSelector);
         return new DistinctSequenceSet<TResult>(() => LeftJoinRows(outer,inner,outerKeySelector,innerKeySelector,resultSelector));
+    }
+
+    /// <summary>行が一意な集合を左外部結合し、対応する右行がなければ null と組にして返す。</summary>
+    /// <remarks>左右の入力行を保持するため、既定の行の等価性で一意な入力同士では組の再比較を省ける。</remarks>
+    public static SeamlessSet.ISet<(TOuter,TInner?)> LeftJoinPairs<TOuter,TInner,TKey>(
+        this SeamlessSet.ISet<TOuter> outer,SeamlessSet.ISet<TInner> inner,
+        Func<TOuter,TKey> outerKeySelector,Func<TInner,TKey> innerKeySelector) where TInner:struct{
+        RequireSet(outer,nameof(outer));
+        RequireSet(inner,nameof(inner));
+        ArgumentNullException.ThrowIfNull(outerKeySelector);
+        ArgumentNullException.ThrowIfNull(innerKeySelector);
+        return new JoinedPairsSet<(TOuter,TInner?)>(() =>
+            LeftJoinRows(outer,inner,outerKeySelector,innerKeySelector,
+                static (left,right)=>(left,(TInner?)right),static left=>(left,(TInner?)null)));
     }
 
     /// <summary>
@@ -179,7 +206,9 @@ public static partial class Set {
         }
     }
 
-    private static IEnumerable<TResult> LeftJoinRows<TOuter, TInner, TKey, TResult>(SeamlessSet.ISet<TOuter> outer,IEnumerable<TInner> inner,Func<TOuter,TKey> outerKeySelector,Func<TInner,TKey> innerKeySelector,Func<TOuter,TInner?,TResult> resultSelector) {
+    private static IEnumerable<TResult> LeftJoinRows<TOuter, TInner, TKey, TResult>(
+        SeamlessSet.ISet<TOuter> outer,IEnumerable<TInner> inner,Func<TOuter,TKey> outerKeySelector,
+        Func<TInner,TKey> innerKeySelector,Func<TOuter,TInner?,TResult> resultSelector,Func<TOuter,TResult>? noMatch=null) {
         var lookup = new Dictionary<JoinKey<TKey>,List<TInner>>();
         foreach(var row in inner) {
             var key = innerKeySelector(row);
@@ -195,7 +224,8 @@ public static partial class Set {
         foreach(var item in outer) {
             var key = outerKeySelector(item);
             if(key is null||!lookup.TryGetValue(new(key),out var rows)) {
-                yield return resultSelector(item,default);
+                if(noMatch is null){yield return resultSelector(item,default);}
+                else{yield return noMatch(item);}
                 continue;
             }
             foreach(var row in rows) {
@@ -241,7 +271,20 @@ public static partial class Set {
         }
     }
 
-    private sealed class DistinctSequenceSet<T>(Func<IEnumerable<T>> sequence):ComputedSet<T> {
+    private sealed class JoinedPairsSet<T>([UnorderedEnumerable]Func<IEnumerable<T>> sequence):ComputedSet<T> {
+        public override bool Contains(T item) {
+            using var rows=this.GetEnumerator();
+            var comparer=EqualityComparer<T>.Default;
+            while(rows.MoveNext()){
+                if(comparer.Equals(rows.Current,item)){return true;}
+            }
+            return false;
+        }
+
+        public override IEnumerator<T> GetEnumerator() => sequence().GetEnumerator();
+    }
+
+    private sealed class DistinctSequenceSet<T>([UnorderedEnumerable]Func<IEnumerable<T>> sequence):ComputedSet<T> {
         public override bool Contains(T item) {
             var comparer = EqualityComparer<T>.Default;
             foreach(var candidate in sequence()) {

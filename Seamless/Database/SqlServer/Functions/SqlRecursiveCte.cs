@@ -16,6 +16,10 @@ public static class SqlRecursiveCte{
         return new ProjectedRows<T>(anchor,step,project,maxRecursion);
     }
 
+    /// <summary>再帰クエリの直積で、左の行に到達するたびに右の集合を取得して組を作る。</summary>
+    public static SeamlessSet.ISet<(TLeft,TRight)> CrossJoin<TLeft,TRight>(SeamlessSet.ISet<TLeft> left,Func<SeamlessSet.ISet<TRight>> right)=>
+        global::Seamless.Linq.Set.SelectMany(left,leftRow=>global::Seamless.Linq.Set.Select(right(),rightRow=>(leftRow,rightRow)));
+
     private sealed class ProjectedRows<T>(SeamlessSet.ISet<T> anchor,Func<SeamlessSet.ISet<T>,SeamlessSet.ISet<T>> step,
         Func<SeamlessSet.ISet<T>,IEnumerable<object?[]>> project,int maxRecursion):ISqlScopedResultRows{
         public IEnumerable<object?[]> Read(ExecutionScope scope)=>project(new RecursiveRows<T>(scope,anchor,step,maxRecursion));

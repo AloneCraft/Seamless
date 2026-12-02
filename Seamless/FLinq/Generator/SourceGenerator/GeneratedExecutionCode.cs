@@ -14,6 +14,7 @@ internal sealed record GeneratedControlEdge(int From,int? To,string Kind,string 
 internal sealed record GeneratedControlRegion(int Id,string Kind,int FirstBlock,int LastBlock,int? ParentId,string[] Locals);
 internal sealed record ExecutionPlanDraft(string OriginalJson,ExecutionPlanDocument Document){
     public string? ProfiledMethodName{get;init;}
+    public string? ProfiledContainerName{get;init;}
     public OptimizationStageTraceDraft? StageTrace{get;init;}
 }
 internal sealed record ExecutionProfileBinding(ExecutionPlanDocument Document,string NodeId,IReadOnlyDictionary<string,(string Id,string Label)> Stages);

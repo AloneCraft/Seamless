@@ -30,6 +30,7 @@ SelectManyBase は外側 source と、各外側要素から作る内側 sequence
 */
 internal abstract class SelectManyBase(int 番号,Enumerable source):Enumerable(番号) {
     protected readonly Enumerable source = source;
+    internal EnumeratedSourcePlan? InnerWhere { get; set; }
     // Explicit Fragment child visitor
     protected override IEnumerable<Fragment> GetChildFragments() {
         foreach(var child in base.GetChildFragments()) {

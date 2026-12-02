@@ -183,7 +183,8 @@ public sealed partial class GatewayTransactionManager{
     private void RestoreNativePublications(IEnumerable<NativePublishedState> states){
         foreach(var state in states){if(this.nativeStore is null){throw new InvalidDataException("The common WAL requires its native query store.");}var version=this.nativeStore.Read(state.Current);try{if(this.versioned is not null){version.Account(this.budget);}if(version.Manifest.ModuleId!=state.ModuleId){throw new InvalidDataException("Native query publication identity mismatch.");}var assemblies=version.Source.Dependencies.ToDictionary(name=>name,name=>((InProcessDatabaseAdapter)this.generationRegistry!.Resolve(name).Adapter).Database.GetType().Assembly,StringComparer.OrdinalIgnoreCase);version.Bind(assemblies);this.nativePublished.Add(state.ModuleId,new(state,version));}catch{version.Dispose();throw;}}
     }
-    private sealed record NativeChange(string ModuleId,GatewayNativeQueryReference Reference);
+    [global::MemoryPack.MemoryPackable]
+    private sealed partial record NativeChange(string ModuleId,GatewayNativeQueryReference Reference);
     private sealed record NativePublishedState(string ModuleId,GatewayNativeQueryReference Current,GatewayNativeQueryReference? Previous);
     private sealed record NativePublished(NativePublishedState State,GatewayNativeQueryVersion Version);
     private sealed class NativeReadLeases(List<IDisposable> leases):IDisposable{public void Dispose(){for(var index=leases.Count-1;index>=0;index--){leases[index].Dispose();}}}

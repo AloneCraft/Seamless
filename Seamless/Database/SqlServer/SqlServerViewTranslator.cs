@@ -11,13 +11,15 @@ namespace Seamless.Database.SqlServer;
 public sealed class SqlServerViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"SqlViewTranslator-1";
+    public string Version=>"SqlViewTranslator-10";
 
     /// <inheritdoc/>
     public ViewTranslationResult Translate(ViewTranslationRequest request){
         ArgumentNullException.ThrowIfNull(request);
         var catalog=new TranslationCatalog(request.RootNamespace,request.ContainerType,request.DatabaseCollation,request.Relations.Select(Relation)){
             SchemaIdentifiers=request.SchemaIdentifiers,
+            ScalarRoutines=request.ScalarRoutines,
+            UseNamespaceReaders=request.UseNamespaceReaders,
         };
         var translator=new SqlViewTranslator(catalog);
         var translations=new List<ViewTranslation>();
@@ -31,7 +33,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
                     [Snapshot(),new("ReadDefinition","定義を読める権限(VIEW DEFINITION)で接続し直すか、暗号化を外した定義を用意すると訳せる。")]));
                 continue;
             }
-            var translation=translator.Translate(target.Schema,target.View.Name,definition);
+            var translation=translator.Translate(target.Schema,target.View.Name,definition,request.PreserveDuplicateRows);
             if(translation.Succeeded){
                 translations.Add(translation);
                 translated.Add(target);
@@ -53,7 +55,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         return new(translated,source,issues);
     }
 
-    private static CatalogRelation Relation(ViewTranslationRelation relation)=>
+    internal static CatalogRelation Relation(ViewTranslationRelation relation)=>
         new(relation.Schema,relation.Name,relation.Access,relation.RowType,
             relation.Columns.Select(static column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable)).ToArray(),relation.IsView);
 

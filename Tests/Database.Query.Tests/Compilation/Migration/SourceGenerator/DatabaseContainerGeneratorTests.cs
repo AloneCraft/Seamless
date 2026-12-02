@@ -2,7 +2,457 @@ using Microsoft.CodeAnalysis;
 
 namespace Test.SourceGenerator;
 
+[Collection(global::Seamless.Tests.SqlServerTestStorage.CollectionName)]
 public sealed class DatabaseContainerGeneratorTests {
+
+    [Theory,Trait("Category","Unit")]
+    [InlineData(false,false)]
+    [InlineData(true,false)]
+    [InlineData(false,true)]
+    [InlineData(true,true)]
+    public void DeclaredTriggersDispatchInTheTransactionAndKeepOneGroupedRegistration(bool explicitTransaction,bool disabled){
+        const string source="""
+            using Seamless.Database;
+            namespace Sample;
+            internal static partial class DatabaseGenerator;
+            public readonly record struct Item(int Id,int Value);
+            public sealed partial class Catalog(DatabaseContainerOptions options):DatabaseContainer(options){
+                public Table<int,Item> Items=>this.Table<int,Item>(static row=>row.Id)
+                    .After(TriggerEvent.Insert|TriggerEvent.Update,OrderTriggers.Audit)
+                    .AfterUpdate(this.Updated);
+                public Table<int,Item> Other=>this.Table<int,Item>(static row=>row.Id);
+                public Table<int,int> Numbers=>this.Table<int,int>(static row=>row).AfterDelete(this.Deleted);
+                public int GroupedCalls{get;set;}
+                public int Sum{get;set;}
+                private int UpdatedCalls;
+                private int DeletedCalls;
+                private void Updated(RowChanges<Item> changes){
+                    if(changes.Deleted.Count!=2||changes.Inserted.Count!=2){throw new global::System.InvalidOperationException();}
+                    this.CheckUpdateLifetime(changes);
+                    this.UpdatedCalls++;
+                }
+                private global::System.Collections.Generic.IReadOnlyList<Item>? priorRows;
+                private global::System.Collections.Generic.IEnumerator<Item>? priorIterator;
+                internal void CheckUpdateLifetime(RowChanges<Item> changes){
+                    if(this.priorRows is not null){this.CheckExpired();}
+                    for(var pass=0;pass<2;pass++){
+                        var count=0;
+                        foreach(var row in changes.Inserted){count++;}
+                        if(count!=2){throw new global::System.InvalidOperationException("Transition rows cannot be enumerated twice.");}
+                    }
+                    this.priorRows=changes.Inserted;
+                    this.priorIterator=changes.Deleted.GetEnumerator();
+                    if(!this.priorIterator.MoveNext()){throw new global::System.InvalidOperationException("Missing old row.");}
+                }
+                private void CheckExpired(){
+                    Expired(()=>{_=this.priorRows!.Count;});
+                    Expired(()=>{_=this.priorRows![0];});
+                    Expired(()=>{_=this.priorIterator!.Current;});
+                    Expired(()=>{this.priorIterator!.MoveNext();});
+                    this.priorIterator!.Dispose();
+                    static void Expired(global::System.Action read){
+                        try{read();}
+                        catch(global::System.ObjectDisposedException){return;}
+                        throw new global::System.InvalidOperationException("An ended trigger can still read its transition rows.");
+                    }
+                }
+                private void Deleted(RowChanges<int> changes){
+                    if(changes.Inserted.Count!=0||changes.Deleted.Count!=0){throw new global::System.InvalidOperationException();}
+                    this.DeletedCalls++;
+                }
+                public static bool Run(bool explicitTransaction,bool disabled){
+                    using var db=new Catalog(DatabaseContainerOptions.InMemory with{
+                        RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
+                        IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
+                    });
+                    void Write(){
+                        _=db.Items;
+                        _=db.Items;
+                        db.Items.InsertRange([new(1,2),new(2,3)]);
+                        db.Items.UpdateRange([1,2],static row=>row with{Value=row.Value+10});
+                        db.CheckExpired();
+                        db.Other.Insert(new(1,5));
+                        db.Numbers.Delete(999);
+                        if(disabled){return;}
+                        try{
+                            db.Items.Insert(new(3,-1));
+                            throw new global::System.Exception("The trigger did not cancel the insert.");
+                        }catch(global::System.InvalidOperationException error) when(error.Message=="reject"){}
+                    }
+                    if(explicitTransaction){using var transaction=((DatabaseContainer)db).BeginTransaction();Write();transaction.Commit();}
+                    else{Write();}
+                    return db.GroupedCalls==(disabled?0:2)&&db.Sum==(disabled?0:30)&&db.UpdatedCalls==1&&db.DeletedCalls==1&&!db.Items.ContainsKey(3);
+                }
+            }
+            internal static class OrderTriggers{
+                internal static void Audit(Catalog db,RowChanges<Item> changes){
+                    foreach(var row in changes.Inserted){
+                        if(row.Value<0){throw new global::System.InvalidOperationException("reject");}
+                        if(!db.Items.Contains(row)){throw new global::System.Exception("The changed row is not visible.");}
+                        db.Sum+=row.Value;
+                    }
+                    if(changes.Deleted.Count>0){db.CheckUpdateLifetime(changes);}
+                    db.GroupedCalls++;
+                }
+            }
+            """;
+        var compilation=Compile(disabled?source.Replace("OrderTriggers.Audit)","OrderTriggers.Audit,enabled:false)",StringComparison.Ordinal):source);
+        var key="Seamless.TableRule.Sample.Catalog";
+        var descriptions=compilation.Assembly.GetAttributes()
+            .Where(attribute=>attribute.ConstructorArguments is [{Value:string name},_]&&name==key)
+            .Select(static attribute=>attribute.ConstructorArguments[1].Value as string).ToArray();
+        Assert.Equal(3,descriptions.Length);
+        Assert.Contains("Items.Audit (AFTER INSERT, UPDATE)",descriptions);
+        using var dll=new MemoryStream();
+        var emitted=compilation.Emit(dll);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        dll.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext("declared-table-triggers",isCollectible:true);
+        try{
+            var catalog=context.LoadFromStream(dll).GetType("Sample.Catalog",throwOnError:true)!;
+            Assert.True(Assert.IsType<bool>(catalog.GetMethod("Run")!.Invoke(null,[explicitTransaction,disabled])));
+        }finally{context.Unload();}
+
+        var outside=Run(source.Replace("_=db.Items;","_=db.Items.AfterUpdate(db.Updated);",StringComparison.Ordinal));
+        Assert.Contains(outside.Diagnostics,static diagnostic=>diagnostic.Id=="SDB006");
+        var invalidEvents=Run(source.Replace("TriggerEvent.Insert|TriggerEvent.Update","(TriggerEvent)8",StringComparison.Ordinal));
+        Assert.Contains(invalidEvents.Diagnostics,static diagnostic=>diagnostic.Id=="SDB006");
+        var invalidEnabled=Run(source.Replace("OrderTriggers.Audit)","OrderTriggers.Audit,enabled:this.Sum==0)",StringComparison.Ordinal));
+        Assert.Contains(invalidEnabled.Diagnostics,static diagnostic=>diagnostic.Id=="SDB006");
+    }
+
+    private const string GroupedTriggerSource="""
+            using Seamless.Database;
+            namespace Sample;
+            internal static partial class DatabaseGenerator;
+            public readonly record struct Item(int Id,int Score);
+            public readonly record struct Audit(int Id,int Score);
+            public sealed partial class Catalog(DatabaseContainerOptions options):DatabaseContainer(options){
+                public Table<int,Item> Items=>this.Table<int,Item>(static row=>row.Id)
+                    .After(TriggerEvent.Insert|TriggerEvent.Update,OrderTriggers.WriteAudit);
+                public Table<int,Audit> Audits=>this.Table<int,Audit>(static row=>row.Id);
+            }
+            internal static class OrderTriggers{
+                internal static void WriteAudit(Catalog db,RowChanges<Item> changes){
+                    foreach(var row in changes.Inserted){
+                        db.Audits.Insert(new(row.Id,row.Score));
+                    }
+                }
+            }
+            """;
+
+    private static string GroupedTriggerText(bool disabled)=>disabled
+        ?GroupedTriggerSource.Replace("OrderTriggers.WriteAudit)","OrderTriggers.WriteAudit,enabled:false)",StringComparison.Ordinal)
+        :GroupedTriggerSource;
+
+    [Theory,Trait("Category","Unit")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GroupedDeclaredTriggerProducesOneSqlServerTrigger(bool disabled){
+        var text=GroupedTriggerText(disabled);
+        var snapshot=global::Seamless.Database.Compilation.NativeCompilationSnapshot.Create("fixture-v1",[new("Database.cs",text)]);
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,"Sample.Catalog");
+        var errors=analysis.Diagnostics.Where(static issue=>issue.Severity==global::Seamless.Database.Rdbms.NativeDiagnosticSeverity.CompilationError).ToArray();
+        Assert.True(errors.Length==0,string.Join(global::System.Environment.NewLine,errors.Select(static issue=>issue.Message)));
+        var rule=Assert.Single(analysis.TableRules);
+        Assert.Equal("WriteAudit",rule.Name);
+        Assert.Equal(disabled,rule.IsDisabled);
+        Assert.NotNull(rule.Trigger);
+        var ddl=rule.Trigger.ToSql("dbo","Items","WriteAudit",false);
+        var parsed=global::Seamless.Database.SqlServer.SqlServerTriggerProgram.Parse("dbo","Items","WriteAudit",false,ddl);
+        Assert.NotNull(parsed);
+        Assert.Equal(new[]{global::Microsoft.SqlServer.TransactSql.ScriptDom.TriggerActionType.Insert,global::Microsoft.SqlServer.TransactSql.ScriptDom.TriggerActionType.Update},
+            parsed.Events.OrderBy(static action=>action.ToString(),StringComparer.Ordinal));
+        Assert.Contains("INSERT INTO [dbo].[Audits]",ddl,StringComparison.OrdinalIgnoreCase);
+
+        var published=new global::Seamless.Database.Compilation.PublishedSqlObjects([new("Database.cs",text)],[]);
+        using var dll=new MemoryStream();
+        var emitted=Compile(text).Emit(dll,manifestResources:[published.AsResource()]);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        dll.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext("declared-trigger-export",isCollectible:true);
+        try{
+            var container=context.LoadFromStream(dll).GetType("Sample.Catalog",throwOnError:true)!;
+            var catalog=global::Seamless.Database.Transfer.SeamlessCatalogReader.Read(container).Catalog;
+            var bound=global::Seamless.Database.Compilation.PublishedSqlObjects.BindAuthoredTableRules(container,catalog,default);
+            var statements=global::Seamless.Database.SqlServer.SqlServerSchemaScript.Create(bound).Triggers;
+            Assert.Single(statements,statement=>statement.StartsWith("CREATE TRIGGER",StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(disabled,statements.Contains("DISABLE TRIGGER [dbo].[WriteAudit] ON [dbo].[Items];"));
+        }finally{context.Unload();}
+    }
+
+    [global::Database.Verification.Tests.SqlServerFact,Trait("Category","Integration")]
+    public async Task GroupedDeclaredTriggerRoundTripsThroughSqlServer(){
+        var settings=new global::Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){
+            InitialCatalog="master",Pooling=false
+        };
+        await using var master=new global::Microsoft.Data.SqlClient.SqlConnection(settings.ConnectionString);
+        await master.OpenAsync();
+        var directory=await global::Seamless.Tests.SqlServerTestStorage.ResolveAsync(master);
+        foreach(var disabled in new[]{false,true}){
+            var name="Seamless_GroupedTrigger_"+Guid.NewGuid().ToString("N");
+            var context=new global::System.Runtime.Loader.AssemblyLoadContext(name,isCollectible:true);
+            try{
+                var source=GroupedTriggerText(disabled);
+                var published=new global::Seamless.Database.Compilation.PublishedSqlObjects([new("Database.cs",source)],[]);
+                using var image=new MemoryStream();
+                var emit=Compile(source).Emit(image,manifestResources:[published.AsResource()]);
+                Assert.True(emit.Success,string.Join(Environment.NewLine,emit.Diagnostics));
+                image.Position=0;
+                var type=context.LoadFromStream(image).GetType("Sample.Catalog",throwOnError:true)!;
+                using var database=(global::Seamless.Database.DatabaseContainer)Activator.CreateInstance(type,[
+                    global::Seamless.Database.DatabaseContainerOptions.InMemory with{
+                        RecordSerialization=global::Seamless.Database.DatabaseRecordSerialization.CanonicalV1,
+                        IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
+                    }])!;
+                var catalog=global::Seamless.Database.Transfer.SeamlessCatalogReader.Read(type);
+                var exported=await global::Seamless.Database.SqlServer.SqlServerDatabaseExporter.ExportAsync(database,catalog,
+                    new(master.ConnectionString,name){DataDirectory=directory});
+                Assert.Empty(exported.Issues);
+                await global::Seamless.Tests.SqlServerTestStorage.VerifyFilesAsync(master,name,directory);
+                var target=new global::Microsoft.Data.SqlClient.SqlConnectionStringBuilder(master.ConnectionString){InitialCatalog=name};
+                await using(var sql=new global::Microsoft.Data.SqlClient.SqlConnection(target.ConnectionString)){
+                    await sql.OpenAsync();
+                    Assert.Equal(disabled?0:2,await AuditCount(sql,"INSERT dbo.Items VALUES(1,10),(2,20);"));
+                    Assert.Equal(disabled?0:2,await AuditCount(sql,"DELETE dbo.Audits; UPDATE dbo.Items SET Score=Score+1;"));
+                    await using var verify=new global::Microsoft.Data.SqlClient.SqlCommand("""
+                        SELECT CONVERT(int,is_disabled) FROM sys.triggers
+                        WHERE parent_id=OBJECT_ID(N'dbo.Items') AND name=N'WriteAudit'
+                        """,sql);
+                    Assert.Equal(disabled?1:0,await verify.ExecuteScalarAsync());
+                }
+                var imported=await new global::Seamless.Database.SqlServer.SqlServerCatalogReader(target.ConnectionString).ReadForTransferAsync();
+                Verify(imported);
+                var regenerated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(imported,true,true,false,true);
+                var compilation=GeneratorTestHelpers.CreateCompilation(regenerated.Files.Select(file=>(file.RelativePath,file.Content)).ToArray())
+                    .WithAssemblyName(name+"_Import");
+                GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(compilation,out var output,out var diagnostics);
+                Assert.DoesNotContain(diagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
+                using var recompiled=new MemoryStream();
+                var importedSources=new global::Seamless.Database.Compilation.PublishedSqlObjects(
+                    regenerated.Files.Select(file=>new global::Seamless.Database.Compilation.NativeSourceFile(file.RelativePath,file.Content)).ToArray(),[]);
+                var result=output.Emit(recompiled,manifestResources:[importedSources.AsResource()]);
+                Assert.True(result.Success,string.Join(Environment.NewLine,result.Diagnostics));
+                recompiled.Position=0;
+                var importedType=context.LoadFromStream(recompiled).GetType(regenerated.TypeNamespace+"."+regenerated.DatabaseName,throwOnError:true)!;
+                Verify(global::Seamless.Database.Transfer.SeamlessCatalogReader.Read(importedType).Catalog);
+            }finally{
+                context.Unload();
+                await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,name,directory);
+            }
+
+            void Verify(global::Seamless.Database.Rdbms.DatabaseCatalog catalog){
+                var table=catalog.Schemas.Single(schema=>schema.Name=="dbo").Tables.Single(table=>table.Name=="Items");
+                var trigger=Assert.Single(table.Triggers);
+                Assert.Equal("WriteAudit",trigger.Name);
+                Assert.Equal(disabled,trigger.IsDisabled);
+                Assert.NotNull(trigger.Program);
+                var events=trigger.Program.Events.OrderBy(static item=>item.ToString(),StringComparer.Ordinal);
+                Assert.Equal(new[]{global::Microsoft.SqlServer.TransactSql.ScriptDom.TriggerActionType.Insert,
+                    global::Microsoft.SqlServer.TransactSql.ScriptDom.TriggerActionType.Update},events);
+            }
+        }
+
+        static async Task<object?> AuditCount(global::Microsoft.Data.SqlClient.SqlConnection sql,string statement){
+            await using var command=new global::Microsoft.Data.SqlClient.SqlCommand(statement+" SELECT COUNT(*) FROM dbo.Audits;",sql);
+            return await command.ExecuteScalarAsync();
+        }
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void TableRulesDistinguishOmittedValuesAndDispatchEveryBatchTriggerOnce(){
+        const string source="""
+            #nullable enable
+            namespace Sample {
+                using Sample.TableRules;
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer {
+                    private Catalog(global::Seamless.Database.DatabaseContainerOptions options):base(options){}
+                    public global::Seamless.Database.Table<int,Rows.Employee> Employees=>this.Table<int,Rows.Employee>(static row=>row.Id);
+                    public global::Seamless.Database.Table<int,Rows.Audit> Audits=>this.Table<int,Rows.Audit>(static row=>row.Id);
+                    private global::System.Collections.Generic.IReadOnlyList<Rows.Employee>? previousInsert;
+                    internal void ObserveAfterInsert(global::Seamless.Database.RowChanges<Rows.Employee> changes){
+                        if(this.previousInsert is{} previous){
+                            try{
+                                _=previous.Count;
+                                throw new global::System.InvalidOperationException("A previous table rule can still read the transition rows.");
+                            }catch(global::System.ObjectDisposedException){}
+                        }
+                        this.previousInsert=changes.Inserted;
+                    }
+                    public int FirstCount{get;set;}
+                    public int SecondCount{get;set;}
+                    public int AuditCount{get;set;}
+                    public int FirstBatchSize{get;set;}
+                    public int SecondBatchSize{get;set;}
+                    public static int ScoreDefaultCalls{get;private set;}
+                    public static int ReadScoreDefault(){
+                        ScoreDefaultCalls++;
+                        return 5;
+                    }
+                    public static bool Run(){
+                        using var db=new Catalog(global::Seamless.Database.DatabaseContainerOptions.InMemory with{
+                            RecordSerialization=global::Seamless.Database.DatabaseRecordSerialization.CanonicalV1,
+                            IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
+                        });
+                        db.Employees.Insert(Id:1);
+                        db.Employees.Insert(Id:2,Score:null,Level:0,Label:null);
+                        if(ScoreDefaultCalls!=1){return false;}
+                        foreach(var row in db.Employees){
+                            if(row.Id==1&&(row.Score!=5||row.Level!=3||row.Label!="generated")){return false;}
+                            if(row.Id==2&&(row.Score is not null||row.Level!=0||row.Label is not null)){return false;}
+                        }
+                        if(db.Employees.Count!=2||db.FirstCount!=2||db.SecondCount!=2){return false;}
+                        try{db.Employees.Insert(new Rows.Employee(0,null,0));return false;}
+                        catch(global::Seamless.Database.TableCheckException error)when(error.ConstraintName=="ValidId"){}
+                        try{db.Employees.Insert(new Rows.Employee(3,null,-1));return false;}
+                        catch(global::Seamless.Database.TableCheckException error)when(error.ConstraintName=="ValidLevel"){}
+                        try{db.Employees.Update(2,row=>row with{Id=20,Level=-1});return false;}
+                        catch(global::Seamless.Database.TableCheckException error)when(error.ConstraintName=="ValidLevel"){}
+                        if(!db.Employees.ContainsKey(2)||db.Employees.ContainsKey(20)){return false;}
+                        db.Employees.Update(2,row=>row with{Id=20});
+                        if(db.Employees.ContainsKey(2)||!db.Employees.ContainsKey(20)){return false;}
+                        db.Audits.Insert(new Rows.Audit(1));
+                        db.Audits.Update(1,row=>row with{Id=2});
+                        if(db.AuditCount!=1||db.Audits.ContainsKey(1)||!db.Audits.ContainsKey(2)){return false;}
+                        if(db.FirstCount!=2||db.SecondCount!=2){return false;}
+                        return db.Employees.InsertRange([new(3,null,0),new(4,null,5)])==2
+                            &&db.FirstCount==3&&db.SecondCount==3&&db.FirstBatchSize==2&&db.SecondBatchSize==2;
+                    }
+                }
+            }
+            namespace Sample.Rows {
+                public readonly record struct Audit(int Id);
+                public readonly record struct Employee {
+                    public Employee(int id,int? score,int level,string? label=null){
+                        this.Id=id;this.Score=score;this.Level=level;this.Label=label;
+                    }
+                    public int Id{get;init;}
+                    public int? Score{get;init;}
+                    public int Level{get;init;}
+                    public string? Label{get;init;}
+                }
+            }
+            namespace Sample.TableRules {
+                internal static partial class Audit {
+                    private static class AfterInsert {
+                        public static void Count(Catalog db,global::Seamless.Database.RowChanges<Rows.Audit> changes)=>db.AuditCount+=changes.Inserted.Count;
+                    }
+                }
+                internal static partial class Employee {
+                    private static class Default {
+                        public static int Score=>Catalog.ReadScoreDefault();
+                        public static int Level=>3;
+                        public static string Label=>"generated";
+                    }
+                    private static class Check {
+                        public static bool ValidId(Rows.Employee row)=>row.Id>0&&(row.Id!=1||row.Score==5);
+                        public static bool ValidLevel(Rows.Employee row)=>row.Level>=0;
+                    }
+                    private static class AfterInsert {
+                        public static void First(Catalog db,global::Seamless.Database.RowChanges<Rows.Employee> changes){
+                            foreach(var row in changes.Inserted){
+                                if(!db.Employees.Contains(row)){throw new global::System.InvalidOperationException("The inserted row is not visible to the trigger.");}
+                                if(row.Id==1&&row.Score!=5){throw new global::System.InvalidOperationException("The trigger must receive the defaulted row.");}
+                            }
+                            db.ObserveAfterInsert(changes);
+                            db.FirstCount++;
+                            db.FirstBatchSize=changes.Inserted.Count;
+                        }
+                        public static void Second(Catalog db,global::Seamless.Database.RowChanges<Rows.Employee> changes){
+                            db.ObserveAfterInsert(changes);
+                            db.SecondCount++;
+                            db.SecondBatchSize=changes.Inserted.Count;
+                        }
+                    }
+                }
+            }
+            """;
+        var generation=Run(source);
+        Assert.All(new[]{"Score","Level","Label","ValidId","ValidLevel","First","Second"},name=>{
+            var binding=Assert.Single(generation.Diagnostics,diagnostic=>diagnostic.Id=="SDB007"
+                &&source.Substring(diagnostic.Location.SourceSpan.Start,diagnostic.Location.SourceSpan.Length)==name);
+            Assert.Equal(DiagnosticSeverity.Hidden,binding.Severity);
+            Assert.Equal("Employees",binding.Properties["Table"]);
+            Assert.Equal("P:Sample.Catalog.Employees",binding.Properties["TableSymbolId"]);
+            Assert.Equal("T:Sample.Rows.Employee",binding.Properties["RowSymbolId"]);
+            var isDefault=binding.Properties["Group"]=="Default";
+            Assert.Equal(isDefault?"P:Sample.Rows.Employee."+name:null,binding.Properties["ColumnSymbolId"]);
+            Assert.Equal(isDefault?2:1,binding.AdditionalLocations.Count);
+            Assert.StartsWith("接続済み · Catalog.Employees",binding.GetMessage(),StringComparison.Ordinal);
+            var generated=Assert.Single(generation.GeneratedSources,document=>document.HintName==binding.Properties["GeneratedHintName"]);
+            var start=int.Parse(binding.Properties["GeneratedCallStart"]!,global::System.Globalization.CultureInfo.InvariantCulture);
+            var length=int.Parse(binding.Properties["GeneratedCallLength"]!,global::System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal(binding.Properties["Group"]+"."+name,generated.SourceText.ToString(new(start,length)));
+        });
+        var broken=Run(source.Replace("int Score=>","int Scorre=>",StringComparison.Ordinal));
+        Assert.Contains(broken.Diagnostics,static diagnostic=>diagnostic.Id=="SDB006"&&diagnostic.GetMessage().Contains("Scorre",StringComparison.Ordinal));
+        Assert.DoesNotContain(broken.Diagnostics,static diagnostic=>diagnostic.Id=="SDB007"&&diagnostic.Properties["Column"]=="Score");
+        var compilation=Compile(source);
+        using var dll=new MemoryStream();
+        var emitted=compilation.Emit(dll);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        dll.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext("table-rules-default-values",isCollectible:true);
+        try{
+            var catalog=context.LoadFromStream(dll).GetType("Sample.Catalog",throwOnError:true)!;
+            Assert.True(Assert.IsType<bool>(catalog.GetMethod("Run")!.Invoke(null,null)));
+            var error=Assert.Throws<InvalidDataException>(()=>global::Seamless.Database.Compilation.PublishedSqlObjects.BindAuthoredTableRules(
+                catalog,new("Catalog",[]),default));
+            foreach(var rule in new[]{"Score (DEFAULT)","Level (DEFAULT)","Label (DEFAULT)","ValidId (CHECK)","ValidLevel (CHECK)","First (AFTER INSERT)","Second (AFTER INSERT)"}){
+                Assert.Contains("Catalog.Employees."+rule,error.Message,StringComparison.Ordinal);
+            }
+        }finally{
+            context.Unload();
+        }
+    }
+
+    [Theory,Trait("Category","Unit")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TableRuleDiagnosticsUseDeclaredRowAndReportAtTheRule(bool sharedRow){
+        var secondTable=sharedRow?"public partial global::Seamless.Database.Table<int,Tables.Employee> Contractors{get;}":"";
+        var source="""
+            namespace Sample {
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer {
+                    public partial global::Seamless.Database.Table<int,Tables.Employee> Employees{get;}
+            """+secondTable+"""
+                }
+            }
+            namespace Sample.Tables {
+                public readonly record struct Employee(int Id,int JobLevel,string? Name);
+            }
+            namespace Sample.TableRules {
+                internal static partial class Employee {
+                    private static class Default {
+                        public static int JobLevell=>10;
+                        public static string Name=>"Default";
+                    }
+                    private static class Check {
+                        private const int Minimum=1;
+                        private static readonly int Invalid=0;
+                        public static bool Valid(Tables.Employee row)=>row.JobLevel>=Minimum;
+                    }
+                    private static class AfterInsert {
+                        public static void Audit(Catalog db,global::Seamless.Database.RowChanges<Tables.Employee> changes){}
+                    }
+                }
+            }
+            """;
+        var diagnostics=Run(source).Diagnostics.Where(static diagnostic=>diagnostic.Id=="SDB006").ToArray();
+        if(sharedRow){
+            var diagnostic=Assert.Single(diagnostics);
+            Assert.Contains("Catalog.Employees",diagnostic.GetMessage(),StringComparison.Ordinal);
+            Assert.Contains("Catalog.Contractors",diagnostic.GetMessage(),StringComparison.Ordinal);
+        }else{
+            Assert.Equal(2,diagnostics.Length);
+            Assert.Contains(diagnostics,diagnostic=>diagnostic.GetMessage().Contains("Employees に列 JobLevell がありません",StringComparison.Ordinal)
+                &&source.Substring(diagnostic.Location.SourceSpan.Start,diagnostic.Location.SourceSpan.Length)=="JobLevell");
+            Assert.Contains(diagnostics,static diagnostic=>diagnostic.GetMessage().Contains("Check.Invalid",StringComparison.Ordinal));
+        }
+    }
+
     [Fact,Trait("Category","Unit")]
     public void MarkerControlsGeneration() {
         {
@@ -52,7 +502,7 @@ public sealed class DatabaseContainerGeneratorTests {
         const string source = """
             namespace Sample{
             internal static partial class DatabaseGenerator;
-            public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer {
+            public sealed partial class Catalog(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options) {
                 public global::Seamless.Database.Table<int> Items=>this.Table<int>();
                 public global::Seamless.Database.StoredProcedure<int> Rebuild()=>this.StoredProcedure(static()=>0);
                 public int Count()=>0;
@@ -60,7 +510,7 @@ public sealed class DatabaseContainerGeneratorTests {
             public static class CatalogQueries{
                 extension(Catalog.IReader q){
                     public global::Seamless.Collections.ISet<Views.Names> Names=>throw new global::System.NotImplementedException();
-                    public global::Seamless.Collections.ISet<int> Find(int minimum)=>throw new global::System.NotImplementedException();
+                    public global::Seamless.Collections.ISet<int> Find(int minimum)=>global::Seamless.Linq.Set.Of(minimum);
                     public int Total()=>0;
                     public int Helper=>0;
                 }
@@ -70,7 +520,10 @@ public sealed class DatabaseContainerGeneratorTests {
             public readonly record struct Names(string Name);
             }
             """;
-        var result=Run(source);
+        var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",source)]);
+        var driver=GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(compilation,out var output,out var diagnostics);
+        Assert.DoesNotContain(diagnostics,static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
+        var result=driver.GetRunResult().Results[0];
         var generated=Assert.Single(result.GeneratedSources,static generated=>generated.HintName.Contains("Catalog.Container.g.cs",StringComparison.Ordinal)).SourceText.ToString();
         Assert.Contains("SystemTable",generated,StringComparison.Ordinal);
         Assert.Contains("DatabaseObjectKind.Table",generated,StringComparison.Ordinal);
@@ -79,16 +532,55 @@ public sealed class DatabaseContainerGeneratorTests {
         Assert.Contains("""new(new("Total"),global::Seamless.Database.System.DatabaseObjectKind.ScalarFunction,typeof(int))""",generated,StringComparison.Ordinal);
         Assert.Contains("DatabaseObjectKind.StoredProcedure",generated,StringComparison.Ordinal);
         Assert.Contains("DatabaseObjectKind.SystemTable",generated,StringComparison.Ordinal);
-        // ISet を返さないプロパティ(Helper)と、コンテナの普通のメソッド(Count)は目録に載らない。
+        // 読み取り入口の拡張プロパティは目録に載り、コンテナの普通のメソッドは載らない。
         Assert.DoesNotContain("""new(new("Count")""",generated,StringComparison.Ordinal);
-        Assert.DoesNotContain("""new(new("Helper")""",generated,StringComparison.Ordinal);
+        Assert.Contains("""new(new("Helper"),global::Seamless.Database.System.DatabaseObjectKind.Property,typeof(int))""",generated,StringComparison.Ordinal);
         Assert.DoesNotContain("SqlName",generated,StringComparison.Ordinal);
         // 名前で呼ぶ入口(Manager・Gateway 用)を、拡張の名前空間の補助クラスから作る。
         var queries=Assert.Single(result.GeneratedSources,static generated=>generated.HintName.Contains("Catalog.Queries.g.cs",StringComparison.Ordinal)).SourceText.ToString();
         Assert.Contains("reader.Names",queries,StringComparison.Ordinal);
-        Assert.Contains("reader.Find((int)arguments[0]!)",queries,StringComparison.Ordinal);
         Assert.Contains("public override global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> Queries",queries,StringComparison.Ordinal);
         Assert.Empty(result.Diagnostics.Where(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error));
+
+        using var dll=new MemoryStream();
+        var emitted=output.Emit(dll);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        dll.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext("generated-table-function",isCollectible:true);
+        try{
+            var type=context.LoadFromStream(dll).GetType("Sample.Catalog",throwOnError:true)!;
+            using var catalog=Assert.IsAssignableFrom<global::Seamless.Database.DatabaseContainer>(
+                Activator.CreateInstance(type,global::Seamless.Database.DatabaseContainerOptions.InMemory));
+            var find=Assert.Single(catalog.Queries,static query=>query.Name=="Find");
+            Assert.Equal(typeof(int),Assert.Single(find.Parameters).Type);
+            using var records=find.Execute(catalog,7);
+            Assert.Equal(7,Assert.Single(Assert.IsAssignableFrom<IEnumerable<int>>(records.Value)));
+        }finally{context.Unload();}
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void NullableScalarFunctionWrapperCompiles(){
+        const string source="""
+            #nullable enable
+            using Seamless.Database;
+            namespace Sample;
+            internal static partial class DatabaseGenerator;
+            public sealed partial class Catalog(DatabaseContainerOptions options):DatabaseContainer(options){
+                public Table<int,int> Items=>this.Table<int,int>(static value=>value);
+            }
+            public static class CatalogQueries{
+                extension(Catalog.IReader reader){
+                    public string? Label(int value)=>value>0?"yes":null;
+                }
+            }
+            """;
+        var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",source)]);
+        var driver=GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(compilation,out var output,out var diagnostics);
+        Assert.DoesNotContain(diagnostics,static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
+        Assert.DoesNotContain(output.GetDiagnostics(),static diagnostic=>diagnostic.Id=="CS8603"||diagnostic.Severity==DiagnosticSeverity.Error);
+        var generated=Assert.Single(driver.GetRunResult().Results.SelectMany(static result=>result.GeneratedSources),
+            static generated=>generated.HintName.EndsWith("Catalog.Queries.g.cs",StringComparison.Ordinal));
+        Assert.Contains("private static string? ReadQuery",generated.SourceText.ToString(),StringComparison.Ordinal);
     }
 
     [Fact,Trait("Category","Unit")]
@@ -234,7 +726,7 @@ public sealed class DatabaseContainerGeneratorTests {
         var generated=Assert.Single(result.GeneratedSources,static generated=>generated.HintName.Contains("Catalog.Container.g.cs",StringComparison.Ordinal)).SourceText.ToString();
         Assert.Contains("""new("sales.Product")""",generated,StringComparison.Ordinal);
         Assert.Contains("""new("inventory.Product")""",generated,StringComparison.Ordinal);
-        Assert.Contains("this.sales.Product.Add(row)",generated,StringComparison.Ordinal);
+        Assert.Contains("ImportTableRow(this.sales.Product,row)",generated,StringComparison.Ordinal);
         Assert.DoesNotContain(result.Diagnostics,static diagnostic=>diagnostic.Id=="SDB001");
     }
 
@@ -388,6 +880,91 @@ public sealed class DatabaseContainerGeneratorTests {
         Assert.NotNull(catalogType);
         var itemsProperty=catalogType.GetMembers("Items").OfType<IPropertySymbol>().FirstOrDefault();
         Assert.NotNull(itemsProperty);
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void NamespaceReaderRegistersViewWhenReferencedAssemblySharesTheNamespace(){
+        const string source="""
+            using Seamless.Linq;
+            namespace Test.SourceGenerator{
+                internal static class DatabaseGenerator;
+                public sealed partial class NamespaceCatalog(global::Seamless.Database.DatabaseContainerOptions options)
+                    :global::Seamless.Database.DatabaseContainer(options);
+                public static class NamespaceQueries{
+                    extension(global::Test.SourceGenerator.IReader q){
+                        public global::Seamless.Collections.ISet<Views.Name> InMergedNamespace=>
+                            q.Database.Item.Select(static item=>new Views.Name(item.Id));
+                    }
+                }
+            }
+            namespace Test.SourceGenerator.Tables{
+                public partial struct Item{
+                    [global::Seamless.Database.Key]public partial int Id{get;init;}
+                }
+            }
+            namespace Test.SourceGenerator.Views{public readonly record struct Name(int Id);}
+            """;
+        var snapshot=global::Seamless.Database.Compilation.NativeCompilationSnapshot.Create("merged-reader-namespace",
+            [new global::Seamless.Database.Compilation.NativeSourceFile("Database.cs",source)],
+            [typeof(DatabaseContainerGeneratorTests).Assembly.Location]);
+        var artifact=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Emit(snapshot);
+        Assert.True(!artifact.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,artifact.Diagnostics));
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(NamespaceReaderRegistersViewWhenReferencedAssemblySharesTheNamespace),isCollectible:true);
+        try{
+            using var stream=new MemoryStream(artifact.AssemblyBytes.ToArray());
+            var catalog=context.LoadFromStream(stream).GetType("Test.SourceGenerator.NamespaceCatalog",throwOnError:true)!;
+            using var database=Assert.IsAssignableFrom<global::Seamless.Database.DatabaseContainer>(
+                Activator.CreateInstance(catalog,[global::Seamless.Database.DatabaseContainerOptions.InMemory]));
+            var entry=Assert.Single(database.Queries,item=>item.Name=="InMergedNamespace");
+            using var result=entry.Execute(database);
+            Assert.Empty(Assert.IsAssignableFrom<global::System.Collections.IEnumerable>(result.Value).Cast<object>());
+        }finally{context.Unload();}
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void StandaloneViewInliningKeepsGlobalAliasQualifiedTypes(){
+        const string source="""
+            using System.Linq;using Seamless.Linq;
+            internal static class GlobalViewFilter{
+                internal static bool Keep(int value)=>value>0;
+            }
+            internal static class GlobalViewFilter<T>{
+                internal static bool Keep(T value)=>value is not null;
+            }
+            namespace Sample{
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog(global::Seamless.Database.DatabaseContainerOptions options)
+                    :global::Seamless.Database.DatabaseContainer(options);
+                public static class CatalogQueries{
+                    extension(Catalog.IReader q){
+                        public global::Seamless.Collections.ISet<Views.Name> Aliased=>
+                            q.Database.Item.Where(static item=>global::GlobalViewFilter.Keep(item.Id)&&global::GlobalViewFilter<int>.Keep(item.Id))
+                                .Select(static item=>new Views.Name(item.Id));
+                        public global::Seamless.Collections.ISet<Views.Name> Plain=>
+                            q.Database.Item.Where(static item=>item.Id>0).Select(static item=>new Views.Name(item.Id));
+                    }
+                }
+            }
+            namespace Sample.Tables{public partial struct Item{[global::Seamless.Database.Key]public partial int Id{get;init;}}}
+            namespace Sample.Views{public readonly record struct Name(int Id);}
+            """;
+        var snapshot=global::Seamless.Database.Compilation.NativeCompilationSnapshot.Create("alias-qualified-view",
+            [new global::Seamless.Database.Compilation.NativeSourceFile("Database.cs",source)]);
+        var artifact=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Emit(snapshot);
+        Assert.True(!artifact.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,artifact.Diagnostics));
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(StandaloneViewInliningKeepsGlobalAliasQualifiedTypes),isCollectible:true);
+        try{
+            using var stream=new MemoryStream(artifact.AssemblyBytes.ToArray());
+            var catalog=context.LoadFromStream(stream).GetType("Sample.Catalog",throwOnError:true)!;
+            using var database=Assert.IsAssignableFrom<global::Seamless.Database.DatabaseContainer>(
+                Activator.CreateInstance(catalog,[global::Seamless.Database.DatabaseContainerOptions.InMemory]));
+            foreach(var query in new[]{"Aliased","Plain"}){
+                var entry=Assert.Single(database.Queries,item=>item.Name==query||item.Name.EndsWith("."+query,StringComparison.Ordinal));
+                Assert.False(string.IsNullOrWhiteSpace(entry.OptimizedCSharp),query);
+                using var result=entry.Execute(database);
+                Assert.Empty(Assert.IsAssignableFrom<global::System.Collections.IEnumerable>(result.Value).Cast<object>());
+            }
+        }finally{context.Unload();}
     }
 
     private static Compilation Compile(string source){

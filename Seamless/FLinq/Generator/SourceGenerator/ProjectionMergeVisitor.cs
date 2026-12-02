@@ -28,12 +28,14 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
     };
     private readonly SemanticModel model;
     private readonly INamedTypeSymbol? enumerableType;
-    private ProjectionMergeVisitor(SemanticModel model) {
+    private readonly List<(SyntaxNode Before,SyntaxNode After)>? changes;
+    private ProjectionMergeVisitor(SemanticModel model,List<(SyntaxNode Before,SyntaxNode After)>? changes) {
         this.model=model;
         this.enumerableType=model.Compilation.GetTypeByMetadataName("System.Linq.Enumerable");
+        this.changes=changes;
     }
-    public static TSyntax Merge<TSyntax>(TSyntax node,SemanticModel model) where TSyntax : SyntaxNode {
-        return new ProjectionMergeVisitor(model).Visit(node) as TSyntax??node;
+    public static TSyntax Merge<TSyntax>(TSyntax node,SemanticModel model,List<(SyntaxNode Before,SyntaxNode After)>? changes) where TSyntax : SyntaxNode {
+        return new ProjectionMergeVisitor(model,changes).Visit(node) as TSyntax??node;
     }
     // 元ノードの上で先に書換を試し、成立しなければ子へ降りる(OptimizeVisitor と同じ形)。
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
@@ -43,6 +45,7 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
                 var origins=node.GetAnnotations(PlanSourceLocation.AnnotationKind).Concat(producer.GetAnnotations(PlanSourceLocation.AnnotationKind)).ToArray();
                 if(origins.Length>0){merged=merged.WithAdditionalAnnotations(origins);}
             }
+            this.changes?.Add((node,merged));
             return merged;
         }
         return base.VisitInvocationExpression(node);
@@ -60,15 +63,15 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
         }
         // Select(selector) の selector へ吸収。index 付き Select((x,i)=>..) はパラメータ数で弾かれる。
         if(producer.MethodName=="Select") {
-            return this.TryMergeIntoSelector(producer,consumer,0,1);
+            return this.TryMergeIntoSelector(producer,invocation,consumer,0,1);
         }
         // Join/LeftJoin/RightJoin/GroupJoin: (inner,outerKey,innerKey,resultSelector[,comparer])
         if(BinaryCarrierMethods.Contains(producer.MethodName)) {
-            return this.TryMergeIntoSelector(producer,consumer,3,2);
+            return this.TryMergeIntoSelector(producer,invocation,consumer,3,2);
         }
         // SelectMany(collectionSelector,resultSelector)。1 引数形は carrier を持たないので対象外。
         if(producer.MethodName=="SelectMany") {
-            return this.TryMergeIntoSelector(producer,consumer,1,2);
+            return this.TryMergeIntoSelector(producer,invocation,consumer,1,2);
         }
         return null;
     }
@@ -78,6 +81,7 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
     /// </summary>
     private InvocationExpressionSyntax? TryMergeIntoSelector(
         SequenceCallInfo producer,
+        InvocationExpressionSyntax consumerInvocation,
         LambdaExpressionSyntax consumer,
         int selectorIndex,
         int expectedParameterCount) {
@@ -93,7 +97,8 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
         }
         var arguments = producer.Arguments.Select(static a => a.Expression).ToArray();
         arguments[selectorIndex]=ReplaceLambdaBody(selector,mergedBody);
-        return CreateSequenceCall(producer.Source,producer.MethodName,arguments);
+        return OptimizationStageGraphs.MarkFused(CreateSequenceCall(producer.Source,producer.MethodName,arguments),
+            producer.Invocation,consumerInvocation,"Projection.Merge");
     }
     // reduced extension 形の System.Linq.Enumerable 呼び出しに限って対象にする。
     // 静的形 SystemEnumerable.X(...) は intercept されない参照なので書き換えない。

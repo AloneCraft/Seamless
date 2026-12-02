@@ -185,34 +185,36 @@ internal class Count_predicate(int 番号,Enumerable source,FuncFragment predica
             ? this.RenderDirectEnumerableCallInline(source,destVar,destType,methodName,lambda)??this.RenderComputeInline(destVar,destType)
             : this.RenderComputeInline(destVar,destType);
     }
+    private string CountInputMarker=>QueryProbeMarkers.Comment(QueryProbeMarkers.PredicateCountInput(this.FragmentIndex));
+    private string CountCodeMarker=>PlanSourceLocation.PipelineTerminalMarker(this.FragmentIndex);
     protected override string ComputeMembers => source.CanProvideSpan
         ? $$"""
             {{AggressiveInliningAttribute}}
             private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
-                source.TryGetSpan(out var __span);
+                /*{{this.CountCodeMarker}}:begin*/source.TryGetSpan(out var __span);
                 var count = 0;
                 for(var __i = 0; __i < __span.Length; __i++){
-                    var {{this.item}} = __span[__i];
+                    {{this.CountInputMarker}}var {{this.item}} = __span[__i];
                     bool {{this.temp}} = default!;
                     {{this.FuncAssignStaticIndented("        ",predicate,nameof(predicate),this.temp,this.item)}}
                     if({{this.temp}}) count++;
                 }
-                return ({{resultType}})count;
+                return ({{resultType}})count/*{{this.CountCodeMarker}}:end*/;
             }
             """
         : $$"""
             {{AggressiveInliningAttribute}}
             private static {{resultType}} Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
-                {{resultType}} count = 0;
+                /*{{this.CountCodeMarker}}:begin*/{{resultType}} count = 0;
                 checked{
                     while(source.TryGetNext(out var __mn19)){
-                        var {{this.item}} = __mn19;
+                        {{this.CountInputMarker}}var {{this.item}} = __mn19;
                         bool {{this.temp}} = default!;
                         {{this.FuncAssignStaticIndented("            ",predicate,nameof(predicate),this.temp,this.item)}}
                         if({{this.temp}}) count++;
                     }
                 }
-                return count;
+                return count/*{{this.CountCodeMarker}}:end*/;
             }
             """;
     protected override string GetEnumeratorDisposeBody => $"{this.e}.Dispose();";

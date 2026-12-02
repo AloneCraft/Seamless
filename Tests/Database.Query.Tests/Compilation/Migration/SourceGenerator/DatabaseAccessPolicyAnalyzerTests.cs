@@ -127,13 +127,26 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                 _=global::System.Linq.Enumerable.Intersect(db.Items,db.Other);
                 _=global::System.Linq.Enumerable.Except(db.Items,db.Other);
                 _=global::System.Linq.Enumerable.Where(new[]{1},value=>db.Items.Count==value);
+                _=global::Seamless.Linq.Set.Where(global::Seamless.Linq.Set.Of(1),value=>db.Items.Count==value);
+
+                var filtered=global::Seamless.Linq.Set.Where(reader.Items,item=>item.Key>
+                    global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Avg(
+                        global::System.Linq.Enumerable.Select(reader.Other,item=>(int?)item.Key)));
+                GC.KeepAlive(filtered);
+
+                var projected=global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows(reader.Items,item=>item.Key);
+                var pairs=global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.CrossJoin(reader.Items,()=>reader.Other);
+                GC.KeepAlive(projected);
+                GC.KeepAlive(pairs);
+                var result=new ResultSet([],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key})).WithSqlTop(1);
+                GC.KeepAlive(result);
             }
 
             public static void RejectExtensionCallback(Shop db){
                 _=new[]{1}.Where(value=>db.Items.Count==value);
             }
             """);
-        Assert.Equal(4,diagnostics.Length);
+        Assert.Equal(9,diagnostics.Length);
         Assert.All(diagnostics,diagnostic=>Assert.Equal("SDB010",diagnostic.Id));
     }
 

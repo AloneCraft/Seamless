@@ -139,6 +139,7 @@ internal abstract class ProviderNativeExecutionBase(
     public override string GetTryGetNextBody => string.Empty;
 
     internal bool MeasureJoinBuild{get;set;}
+    internal string? JoinScanReceiverMarker{get;set;}
 
     public string GetDirectExecutionStatement(string actualVariableName,string actualTypeName)=>
         this.GetDirectExecutionStatement(actualVariableName,actualTypeName,null);
@@ -152,7 +153,8 @@ internal abstract class ProviderNativeExecutionBase(
         builder.AppendLine($"var {sourceName}={sourceExpression};");
         if(this.UsesScanCount) {
             var countType="int";if(terminalKind==ProviderIterateTerminalKind.LongCount){countType="long";}
-            builder.AppendLine($"{actualTypeName} {actualVariableName}=({actualTypeName})checked(({countType})({sourceName}.{scanCountMethodName}()));");
+            var marker=this.UsesRowRuntime?PlanSourceLocation.ScanReceiverMarker(this.FragmentIndex):"";
+            builder.AppendLine($"{actualTypeName} {actualVariableName}=({actualTypeName})checked(({countType})({marker}{sourceName}.{scanCountMethodName}()));");
             return builder.ToString().TrimEnd();
         }
         builder.AppendLine("// [状態] この呼出し専用のstrategyを作る。別クエリ/workerと可変状態を共有しない。");
@@ -205,6 +207,9 @@ internal abstract class ProviderNativeExecutionBase(
             }else{builder.AppendLine("// [キュー] このquery用のworker queueは作らない。native pending I/Oは呼出し内で完了させ、確定/WAL queueへはここから投入しない。");}
         }
         var method=executionMethodName;if(this.UsesParallelCount){method="IterateParallel";}
+        if(this.UsesRowRuntime&&method is ("Iterate" or "IterateParallel")){
+            builder.AppendLine(this.JoinScanReceiverMarker??PlanSourceLocation.ScanReceiverMarker(this.FragmentIndex));
+        }
         builder.AppendLine($"{sourceName}.{method}(ref {stateName});");
         if(this.IsLookupBuild||terminalKind==ProviderIterateTerminalKind.Consume){return builder.ToString().TrimEnd();}
         if(this.UsesBudgetedResult){
@@ -422,7 +427,7 @@ internal abstract class ProviderNativeExecutionBase(
             }
         }
         if(this.IsLookupBuild){
-            if(this.MeasureJoinBuild){builder.AppendLine("    state.__StageJoin?.Right();");}
+            if(this.MeasureJoinBuild){builder.AppendLine($"    state.__StageJoin?.Right({currentName});");}
             builder.AppendLine($"    {terminalFunc1!.ReturnTypeName} groupKey=default!;");
             GeneratedCodeWriter.AppendIndented(builder,this.FuncAssignStatic(terminalFunc1,"GroupBy","groupKey",new[]{currentName}),"    ");
             if(terminalKind==ProviderIterateTerminalKind.JoinBuild){builder.AppendLine("    if(IsNullJoinKey(groupKey)){return true;}");}

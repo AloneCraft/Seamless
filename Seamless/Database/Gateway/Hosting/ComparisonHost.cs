@@ -90,7 +90,7 @@ public sealed class ComparisonHost:IDisposable{
         }
         var method=ResolveRoutineMethod(database.Assembly,database.Namespace!,binding,routine);
         var receiver=method.GetParameters()[0].ParameterType;
-        if(receiver.DeclaringType!=database||!receiver.Name.EndsWith("Reader",StringComparison.Ordinal)){
+        if(!IsRoutineReader(database,receiver)){
             throw new InvalidDataException("The generated scalar reader is invalid: "+binding.MethodName);
         }
         return method;
@@ -98,10 +98,11 @@ public sealed class ComparisonHost:IDisposable{
 
     private static MethodInfo ResolveRoutineMethod(Assembly assembly,string typeNamespace,GeneratedRoutineBinding binding,RoutineCatalog routine){
         var type=assembly.GetType(binding.DeclaringTypeName,true)!;
-        // 関数は <名前空間>.Functions.<スキーマ> の静的クラスにある、スキーマの入口(I<スキーマ>Reader)への拡張メンバー。
-        // 拡張メソッドは、受け手を先頭の引数にとる静的メソッドとしてコンパイルされる。ストアドプロシージャはスキーマのインスタンスメソッド。
+        // 拡張メソッドは受け手が先頭の静的メソッド。既存の公開版では Functions に置かれている。
         var function=routine.Kind is RoutineKind.ScalarFunction or RoutineKind.TableFunction;
-        if(type.Assembly!=assembly||(function?!(type.IsAbstract&&type.IsSealed)||type.Namespace!=typeNamespace+".Functions":!typeof(DatabaseSchema).IsAssignableFrom(type)||type.Namespace!=typeNamespace+".Schemas")){throw new InvalidDataException("Generated routine declaring type mismatch.");}
+        if(type.Assembly!=assembly||(function?!(type.IsAbstract&&type.IsSealed)||
+            type.Namespace!=typeNamespace+".Extensions"&&type.Namespace!=typeNamespace+".Functions":
+            !typeof(DatabaseSchema).IsAssignableFrom(type)||type.Namespace!=typeNamespace+".Schemas")){throw new InvalidDataException("Generated routine declaring type mismatch.");}
         var flags=BindingFlags.Public|BindingFlags.DeclaredOnly|(function?BindingFlags.Static:BindingFlags.Instance);
         var methods=type.GetMethods(flags).Where(method=>method.Name==binding.MethodName).ToArray();
         if(methods.Length!=1||methods[0].IsGenericMethod){throw new InvalidDataException("Generated routine method is missing or ambiguous: "+binding.MethodName);}
@@ -118,14 +119,19 @@ public sealed class ComparisonHost:IDisposable{
         }
         var returnMatches=routine.Kind switch{
             RoutineKind.ScalarFunction=>method.ReturnType==(routine.ReturnType is null?typeof(object):RoutineRuntimeType(routine.ReturnType)),
-            RoutineKind.TableFunction=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==
-                (binding.RequiresReader?typeof(IEnumerable<>):typeof(global::Seamless.Collections.ISet<>)),
+            RoutineKind.TableFunction=>method.ReturnType.IsGenericType&&
+                (method.ReturnType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.ISet<>)||
+                    binding.RequiresReader&&method.ReturnType.GetGenericTypeDefinition()==typeof(IEnumerable<>)),
             RoutineKind.StoredProcedure=>method.ReturnType.IsGenericType&&method.ReturnType.GetGenericTypeDefinition()==typeof(StoredProcedure<>),
             _=>throw new InvalidDataException("Unknown routine kind.")};
         if(!returnMatches){throw new InvalidDataException("Generated routine return type mismatch: "+binding.MethodName);}
         if(string.IsNullOrWhiteSpace(binding.CSharpSource)||string.IsNullOrWhiteSpace(binding.SourceFile)){throw new InvalidDataException("Generated routine source is missing.");}
         return method;
     }
+    private static bool IsRoutineReader(Type database,Type receiver)=>receiver.Name.EndsWith("Reader",StringComparison.Ordinal)&&
+        (receiver.DeclaringType==database||receiver.Namespace==database.Namespace&&
+            receiver.GetProperty("Database")?.PropertyType.DeclaringType==database);
+
     private static SqlNativeRoutine BindNativeRoutine(MethodInfo method,RoutineCatalog routine){
         var compiled=CompileScalar(method,routine);
         return compiled.Bind(args=>compiled.Invoke(null,args));
@@ -151,7 +157,7 @@ public sealed class ComparisonHost:IDisposable{
         }
         var method=ResolveRoutineMethod(database.Assembly,database.Namespace!,binding,routine);
         var (receiver,invoke)=CompileReaderInvocation(method);
-        if(receiver.DeclaringType!=database||!receiver.Name.EndsWith("Reader",StringComparison.Ordinal)){
+        if(!IsRoutineReader(database,receiver)){
             throw new InvalidDataException("Generated table routine reader is invalid: "+binding.MethodName);
         }
         var row=method.ReturnType.GetGenericArguments()[0];
@@ -165,7 +171,7 @@ public sealed class ComparisonHost:IDisposable{
 
         IEnumerable<object?[]> Rows(object? target,IReadOnlyList<object?> args){
             var result=(global::System.Collections.IEnumerable)invoke(target,args)!;
-            foreach(var item in result){
+            foreach(var item in SqlServer.Functions.SqlProjection.ReadSqlRows(result)){
                 var values=new object?[properties.Length];
                 for(var index=0;index<values.Length;index++){
                     var value=properties[index].GetValue(item);

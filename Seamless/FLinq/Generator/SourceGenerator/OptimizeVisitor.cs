@@ -281,22 +281,25 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     }
     private readonly SemanticModel model;
     private readonly INamedTypeSymbol? enumerableType;
-    private OptimizeVisitor(SemanticModel model) {
+    private readonly List<(SyntaxNode Before,SyntaxNode After)>? changes;
+    private OptimizeVisitor(SemanticModel model,List<(SyntaxNode Before,SyntaxNode After)>? changes) {
         this.model=model;
         this.enumerableType=model.Compilation.GetTypeByMetadataName("System.Linq.Enumerable");
+        this.changes=changes;
     }
     /// <summary>
     // Query lowering and carrier optimization details.
     // Query lowering and carrier optimization details.
     /// </summary>
-    public static TSyntax Optimize<TSyntax>(TSyntax node,SemanticModel model) where TSyntax : SyntaxNode {
-        return new OptimizeVisitor(model).Visit(node) as TSyntax??node;
+    public static TSyntax Optimize<TSyntax>(TSyntax node,SemanticModel model,List<(SyntaxNode Before,SyntaxNode After)>? changes) where TSyntax : SyntaxNode {
+        return new OptimizeVisitor(model,changes).Visit(node) as TSyntax??node;
     }
     // Query lowering and carrier optimization details.
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
         var optimized = this.TryOptimizeInvocation(node);
-        if(optimized is not null) return optimized;
-        return base.VisitInvocationExpression(node);
+        if(optimized is null){return base.VisitInvocationExpression(node);}
+        this.changes?.Add((node,optimized));
+        return optimized;
     }
     // Query lowering and carrier optimization details.
     private InvocationExpressionSyntax? TryOptimizeInvocation(InvocationExpressionSyntax invocation) {
@@ -306,8 +309,8 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             ||GetLambdaParameterNames(wl).Count!=1
             ||wc.Source is not InvocationExpressionSyntax ui
             ||!this.TryGetLinqSequenceCall(ui,out var uc)) return null;
-        if(uc.MethodName=="Select") return this.TryPushWhereThroughSelect(uc,wl);
-        if(uc.MethodName=="SelectMany") return this.TryPushWhereThroughSelectMany(uc,wl);
+        if(uc.MethodName=="Select") return this.TryPushWhereThroughSelect(uc,wl,invocation);
+        if(uc.MethodName=="SelectMany") return this.TryPushWhereThroughSelectMany(uc,wl,invocation);
         if(uc.MethodName is "Join" or "LeftJoin") return this.TryPushWhereThroughBinaryCarrier(uc,wl,3,invocation);
         // 並べ替え・Reverse の後は元の順序で必要な分だけ述語を評価する。前倒しで
         // System.Linq が読まない要素へ評価を増やさないよう、下流の全件消費を要求する。
@@ -319,9 +322,9 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         }
         // 並べ替えの前へも押し下げる(並べ替える要素が減る)。ソースが既に並んでいるときは、並べ替えの段が溜めた値を確かめて並べ替えを省く。
         if(PushWhereThroughUnaryMethods.Contains(uc.MethodName)||PushWhereThroughFirstSourceMethods.Contains(uc.MethodName)) {
-            return PushWhereBeforeSource(uc,wl);
+            return RebuildCall(uc,MoveFilter(invocation,uc.Source,wl),uc.Arguments.Select(static a => a.Expression));
         }
-        if(PushWhereThroughBothSourceMethods.Contains(uc.MethodName)) return TryPushWhereThroughBothSources(uc,wl);
+        if(PushWhereThroughBothSourceMethods.Contains(uc.MethodName)) return TryPushWhereThroughBothSources(uc,wl,invocation);
         return null;
     }
     // Query lowering and carrier optimization details.
@@ -329,16 +332,16 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     private bool TryGetLinqSequenceCall(InvocationExpressionSyntax invocation,out SequenceCallInfo call) =>
         CarrierAnalysis.TryGetLinqSequenceCall(invocation,this.model,this.enumerableType,out call);
     // Query lowering and carrier optimization details.
-    private InvocationExpressionSyntax? TryPushWhereThroughSelect(SequenceCallInfo sc,LambdaExpressionSyntax wl) {
+    private InvocationExpressionSyntax? TryPushWhereThroughSelect(SequenceCallInfo sc,LambdaExpressionSyntax wl,InvocationExpressionSyntax originalFilter) {
         if(sc.Arguments.Count<1||sc.Arguments[0].Expression is not LambdaExpressionSyntax sl) return null;
         if(!TryLiftPredicate(wl,sl,out var lb,out var refs)) return null;
         var sp = GetLambdaParameterNames(sl);
         if(sp.Count!=1||refs.Count>1) return null;
         if(refs.Count==1&&!refs.Contains(sp[0])) return null;
-        return RebuildCall(sc,CreateSequenceCall(sc.Source,"Where",RecreateLambda(sl,lb)),sc.Arguments.Select(static a => a.Expression));
+        return RebuildCall(sc,MoveFilter(originalFilter,sc.Source,RecreateLambda(sl,lb)),sc.Arguments.Select(static a => a.Expression));
     }
     // Query lowering and carrier optimization details.
-    private InvocationExpressionSyntax? TryPushWhereThroughSelectMany(SequenceCallInfo smc,LambdaExpressionSyntax wl) {
+    private InvocationExpressionSyntax? TryPushWhereThroughSelectMany(SequenceCallInfo smc,LambdaExpressionSyntax wl,InvocationExpressionSyntax originalFilter) {
         if(smc.Arguments.Count<2
             ||smc.Arguments[0].Expression is not LambdaExpressionSyntax cs
             ||smc.Arguments[1].Expression is not LambdaExpressionSyntax rs) return null;
@@ -346,11 +349,11 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         var rp = GetLambdaParameterNames(rs);
         if(rp.Count!=2) return null;
         if(refs.Count==0||refs.SetEquals(new[] { rp[0] })) {
-            return RebuildCall(smc,CreateSequenceCall(smc.Source,"Where",RecreateLambdaWithParameter(rp[0],lb)),smc.Arguments.Select(static a => a.Expression));
+            return RebuildCall(smc,MoveFilter(originalFilter,smc.Source,RecreateLambdaWithParameter(rp[0],lb)),smc.Arguments.Select(static a => a.Expression));
         }
         if(!refs.SetEquals(new[] { rp[1] })||!TryGetLambdaBody(cs,out var cb)) return null;
         var ra = smc.Arguments.Select(static a => a.Expression).ToArray();
-        ra[0]=RecreateLambda(cs,CreateSequenceCall(cb,"Where",RecreateLambdaWithParameter(rp[1],lb)));
+        ra[0]=RecreateLambda(cs,MoveFilter(originalFilter,cb,RecreateLambdaWithParameter(rp[1],lb)));
         return RebuildCall(smc,smc.Source,ra);
     }
     // Query lowering and carrier optimization details.
@@ -360,28 +363,22 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         var rp = GetLambdaParameterNames(rs);
         if(rp.Count!=2) return null;
         var canPushInner = string.Equals(c.MethodName,"Join",StringComparison.Ordinal);
-        if(!TryLiftPredicate(wl,rs,out var lb,out var refs)) return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner);
+        if(!TryLiftPredicate(wl,rs,out var lb,out var refs)) return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner,originalFilter);
         if(refs.Count==0||refs.SetEquals(new[] { rp[0] }))
-            return RebuildCall(c,MarkMoved(CreateSequenceCall(c.Source,"Where",RecreateLambdaWithParameter(rp[0],lb))),c.Arguments.Select(static a => a.Expression));
+            return RebuildCall(c,MoveFilter(originalFilter,c.Source,RecreateLambdaWithParameter(rp[0],lb)),c.Arguments.Select(static a => a.Expression));
         if(canPushInner&&refs.SetEquals(new[] { rp[1] })) {
             var ra = c.Arguments.Select(static a => a.Expression).ToArray();
-            ra[0]=MarkMoved(CreateSequenceCall(ra[0],"Where",RecreateLambdaWithParameter(rp[1],lb)));
+            ra[0]=MoveFilter(originalFilter,ra[0],RecreateLambdaWithParameter(rp[1],lb));
             return RebuildCall(c,c.Source,ra);
         }
-        return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner);
-
-        ExpressionSyntax MarkMoved(ExpressionSyntax replacement){
-            if(originalFilter.Expression is not MemberAccessExpressionSyntax access){return replacement;}
-            var position=access.Name.SpanStart.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
-            return replacement.WithAdditionalAnnotations(new SyntaxAnnotation(OptimizationStageGraphs.MovedFilterAnnotation,position));
-        }
+        return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner,originalFilter);
     }
     /// <summary>
     // Query lowering and carrier optimization details.
     // Query lowering and carrier optimization details.
     // Query lowering and carrier optimization details.
     /// </summary>
-    private InvocationExpressionSyntax? TryPushConjunctsThroughBinaryCarrier(SequenceCallInfo c,LambdaExpressionSyntax wl,LambdaExpressionSyntax rs,bool canPushInner) {
+    private InvocationExpressionSyntax? TryPushConjunctsThroughBinaryCarrier(SequenceCallInfo c,LambdaExpressionSyntax wl,LambdaExpressionSyntax rs,bool canPushInner,InvocationExpressionSyntax originalFilter) {
         var rp = GetLambdaParameterNames(rs);
         if(!TryGetLambdaBody(wl,out var pb)||!TryGetLambdaBody(rs,out var rb)) return null;
         if(EvaluationMarkAnalysis.ContainsNoHoist(pb,null)||EvaluationMarkAnalysis.ContainsNoHoist(rb,null)) return null;
@@ -406,25 +403,24 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         var ra = c.Arguments.Select(static a => a.Expression).ToArray();
         var source = c.Source;
         if(outerParts.Count>0) {
-            source=CreateSequenceCall(source,"Where",RecreateLambdaWithParameter(rp[0],CombineConjuncts(outerParts)));
+            source=MoveFilter(originalFilter,source,RecreateLambdaWithParameter(rp[0],CombineConjuncts(outerParts)));
         }
         if(innerParts.Count>0) {
-            ra[0]=CreateSequenceCall(ra[0],"Where",RecreateLambdaWithParameter(rp[1],CombineConjuncts(innerParts)));
+            ra[0]=MoveFilter(originalFilter,ra[0],RecreateLambdaWithParameter(rp[1],CombineConjuncts(innerParts)));
         }
         var joined = RebuildCall(c,source,ra);
         if(restParts.Count==0) return joined;
         return CreateSequenceCall(joined,"Where",RecreateLambda(wl,CombineConjuncts(restParts)));
     }
     // Query lowering and carrier optimization details.
-    private static InvocationExpressionSyntax PushWhereBeforeSource(SequenceCallInfo c,LambdaExpressionSyntax wl) {
-        return RebuildCall(c,CreateSequenceCall(c.Source,"Where",wl),c.Arguments.Select(static a => a.Expression));
-    }
+    private static InvocationExpressionSyntax MoveFilter(InvocationExpressionSyntax originalFilter,ExpressionSyntax source,LambdaExpressionSyntax predicate) =>
+        OptimizationStageGraphs.MarkMoved(CreateSequenceCall(source,"Where",predicate),originalFilter);
     // Query lowering and carrier optimization details.
-    private static InvocationExpressionSyntax TryPushWhereThroughBothSources(SequenceCallInfo c,LambdaExpressionSyntax wl) {
+    private static InvocationExpressionSyntax TryPushWhereThroughBothSources(SequenceCallInfo c,LambdaExpressionSyntax wl,InvocationExpressionSyntax originalFilter) {
         if(c.Arguments.Count==0) return c.Invocation;
         var ra = c.Arguments.Select(static a => a.Expression).ToArray();
-        ra[0]=CreateSequenceCall(ra[0],"Where",wl);
-        return RebuildCall(c,CreateSequenceCall(c.Source,"Where",wl),ra);
+        ra[0]=MoveFilter(originalFilter,ra[0],wl);
+        return RebuildCall(c,MoveFilter(originalFilter,c.Source,wl),ra);
     }
     // carrier から predicate を持ち上げるコア。carrier の逆解析は CarrierAnalysis と共有する。
     // 述語プッシュダウンは carrier メンバを IsLiftableLeaf に限る LeafOnly 方針で使う。

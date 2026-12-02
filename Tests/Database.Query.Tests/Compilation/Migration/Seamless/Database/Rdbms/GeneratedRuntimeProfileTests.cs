@@ -11,8 +11,10 @@ public sealed class GeneratedRuntimeProfileTests{
             new("B.cs","namespace Db.Tables{public class B{}}")]);
         var unit=Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseCompilationUnit(source);
         Assert.False(unit.ContainsDiagnostics);
-        var blocks=unit.Members.Cast<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>().ToArray();
-        Assert.Equal(new[]{"Db.Tables","Db.Views"},blocks.Select(block=>block.Name.ToString()));
+        var root=Assert.IsType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(Assert.Single(unit.Members));
+        Assert.Equal("Db",root.Name.ToString());
+        var blocks=root.Members.Cast<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>().ToArray();
+        Assert.Equal(new[]{"Tables","Views"},blocks.Select(block=>block.Name.ToString()));
         Assert.Equal("global::System",Assert.Single(blocks[0].Usings).Name!.ToString());
         Assert.Equal(new[]{"A","B"},blocks[0].Members.Cast<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>().Select(type=>type.Identifier.ValueText));
     }
@@ -29,7 +31,7 @@ public sealed class GeneratedRuntimeProfileTests{
         Assert.EndsWith("_RuntimeSqlV1",runtime.DatabaseName);Assert.Equal("Seamless.Generated."+runtime.DatabaseName,runtime.TypeNamespace);Assert.NotEqual(legacy.SchemaFingerprint,runtime.SchemaFingerprint);
         var root=Assert.Single(runtime.Files,file=>file.RelativePath==runtime.DatabaseName+".cs").Content;
         Assert.Contains("RuntimeSqlDatabaseContainer",root);Assert.Contains(runtime.SchemaFingerprint,root);Assert.Contains("this.EnsureTablesCreated()",root);Assert.Contains("this.Dispose()",root);
-        var binding=Assert.Single(runtime.Routines);Assert.Equal(runtime.TypeNamespace+".Functions.dbo",binding.DeclaringTypeName);GeneratedRoutineBindingTests.AssertSourceContainsRoutine(root,binding);
+        var binding=Assert.Single(runtime.Routines);Assert.Equal(runtime.TypeNamespace+".Extensions.dbo",binding.DeclaringTypeName);GeneratedRoutineBindingTests.AssertSourceContainsRoutine(root,binding);
         Assert.All(runtime.Files,file=>Assert.DoesNotContain("global::class.",file.Content));
         var oldManifest=new RdbmsApi.ComparisonDatabase(catalog.Name,legacy.DatabaseName,legacy.SchemaFingerprint,false,catalog,legacy.Tables);
         Assert.Equal(legacy.DatabaseName+"."+legacy.DatabaseName,oldManifest.TypeFullName);Assert.False(oldManifest.RuntimeSqlEnabled);

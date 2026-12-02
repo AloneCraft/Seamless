@@ -179,15 +179,17 @@ internal static class MemberBodyInlining{
     /// <summary>DB の生成器が作る入口(IReader など)への拡張メンバー、つまりビュー・関数か。取り込めなければコンパイルエラーにする。</summary>
     private static bool IsDatabaseQueryMember(ISymbol member)=>
         member.ContainingType is {IsExtension:true,ExtensionParameter.Type:INamedTypeSymbol{TypeKind:TypeKind.Interface} reader}
-        &&reader.Name.EndsWith("Reader",StringComparison.Ordinal)
-        &&InheritsDatabaseContainer(reader.ContainingType);
+        &&IsDatabaseReaderInterface(reader);
 
     /// <summary>DB の生成器が作る入口(IReader・I&lt;スキーマ&gt;Reader と、それを実装する Reader・TypedTransaction・スキーマの入口)か。</summary>
     private static bool IsDatabaseEntryType(ITypeSymbol? type)=>
         type is INamedTypeSymbol named&&(IsDatabaseReaderInterface(named)||named.AllInterfaces.Any(IsDatabaseReaderInterface));
 
     private static bool IsDatabaseReaderInterface(INamedTypeSymbol type)=>
-        type.TypeKind==TypeKind.Interface&&type.Name.EndsWith("Reader",StringComparison.Ordinal)&&InheritsDatabaseContainer(type.ContainingType);
+        type.TypeKind==TypeKind.Interface&&type.Name.EndsWith("Reader",StringComparison.Ordinal)&&
+        (InheritsDatabaseContainer(type.ContainingType)||type.ContainingType is null&&
+            type.GetMembers("Database").OfType<IPropertySymbol>().Any(property=>property.Type is INamedTypeSymbol{Name:"IReader",ContainingType:{} owner}&&
+                SymbolEqualityComparer.Default.Equals(owner.ContainingNamespace,type.ContainingNamespace)&&InheritsDatabaseContainer(owner)));
 
     private static bool InheritsDatabaseContainer(INamedTypeSymbol? type){
         for(var current=type;current is not null;current=current.BaseType){
@@ -343,7 +345,8 @@ internal static class MemberBodyInlining{
             var isMemberName=node.Parent is MemberAccessExpressionSyntax access&&access.Name==node
                 ||node.Parent is MemberBindingExpressionSyntax binding&&binding.Name==node
                 ||node.Parent is NameColonSyntax or NameEqualsSyntax
-                ||node.Parent is QualifiedNameSyntax qualified&&qualified.Right==node;
+                ||node.Parent is QualifiedNameSyntax qualified&&qualified.Right==node
+                ||node.Parent is AliasQualifiedNameSyntax alias&&alias.Name==node;
             if(isMemberName){return base.VisitIdentifierName(node);}
             if(symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);
@@ -363,7 +366,7 @@ internal static class MemberBodyInlining{
         }
 
         public override SyntaxNode? VisitGenericName(GenericNameSyntax node){
-            if(node.Parent is not (MemberAccessExpressionSyntax or QualifiedNameSyntax or MemberBindingExpressionSyntax)
+            if(node.Parent is not (MemberAccessExpressionSyntax or QualifiedNameSyntax or AliasQualifiedNameSyntax or MemberBindingExpressionSyntax)
                 &&model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);
             }

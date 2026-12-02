@@ -15,19 +15,24 @@ internal static partial class PipelineBuilder {
         List<PipelineStage> stages,
         ref string currentElementType,
         List<string>? unsafeAccessorCollector,
-        ref string? comparisonSource) {
+        ref string? comparisonSource,
+        ISet<string>? stageParameterNames) {
         var methodName = (method.ReducedFrom??method).Name;
         if(methodName is not ("Chunk" or "Zip" or "AggregateBy" or "CountBy" or "Join" or "GroupJoin")) {
             return false;
         }
         // 手前の段は他の切り出しと同じく正規化してから切り出す(Reverse().Reverse() の打ち消しなどを経ずに段を作ると、描けない並びが残る)。
-        if(!FlushPipelineStages(ref uniqueNumber,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector,ref comparisonSource)) {
+        if(!FlushPipelineStages(ref uniqueNumber,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector,ref comparisonSource,stageParameterNames)) {
             return false;
         }
         if(!TryBuildFragmentBackedStage(semanticModel,invocation,method,services,ref uniqueNumber,sourceFragment,out var nextSource,out var nextStaticMethods,ref currentElementType)) {
             throw Unsupported($"method '{methodName}' could not be built as a Fragment-backed Chain IR stage.");
         }
-        if(comparisonSource is not null&&nextSource is Join join){join.MeasureStageInputs=true;}
+        if(comparisonSource is not null&&nextSource is Join join){
+            join.MeasureStageInputs=true;
+            join.MeasureStageLookupRoutes=semanticModel.Compilation.GetTypeByMetadataName("Seamless.Linq.JoinStageMeasurement+GeneratedCounter")
+                ?.GetMembers("RecordLookupRoute").Length>0;
+        }
         sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,nextStaticMethods);
         sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,nextSource.StructMethod);
         sourceFragment=nextSource;
@@ -289,7 +294,9 @@ internal static partial class PipelineBuilder {
         if(groupJoin) {
             nextSource=new GroupJoin(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
         } else {
-            nextSource=new Join(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
+            var join=new Join(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
+            join.UseImportedPrimaryKey(services.ProveImportedJoinPrimaryKey(invocation));
+            nextSource=join;
         }
         currentElementType=nextSource.ElementType;
         return true;

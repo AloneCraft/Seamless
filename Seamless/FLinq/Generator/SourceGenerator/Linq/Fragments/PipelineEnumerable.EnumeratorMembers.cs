@@ -71,7 +71,7 @@ internal sealed partial class PipelineEnumerable {
                 } else if(stage.Kind is PipelineStageKind.Except or PipelineStageKind.Intersect or PipelineStageKind.ExceptBy or PipelineStageKind.IntersectBy) {
                     if(this.UsesInlineIntersectSet(stage)){
                         var setName=this.SecondSetName(index);
-                        builder.AppendLine(InlineIntersectSetDefinition(setName));
+                        builder.AppendLine(InlineIntersectSetDefinition(setName,stage.SecondSource!));
                         builder.AppendLine($"private {setName}Inline {setName};");
                     }else{
                         builder.AppendLine($"private global::Seamless.Linq.HashSetSlim<{ComparerKeyType(stage)}> {this.SecondSetName(index)};");
@@ -443,11 +443,32 @@ internal sealed partial class PipelineEnumerable {
 
     private bool UsesInlineIntersectSet(PipelineStage stage)=>
         stages.Count==1&&stage.Kind==PipelineStageKind.Intersect&&stage.Value=="null"&&ComparerKeyType(stage)=="int"
-        &&stage.SecondSource is PipelineEnumerable {ElementType:"int"} second
-        &&second.PipelineStages.Count==1&&second.UsesInlineParityCounts(second.PipelineStages[0]);
+        &&(stage.SecondSource is RepeatRoot {CountExpression:"1"}
+            ||stage.SecondSource is PipelineEnumerable {ElementType:"int"} second
+            &&second.PipelineStages.Count==1&&second.UsesInlineParityCounts(second.PipelineStages[0]));
 
-    // 偶奇集計は最大2件を返す。第2列を読み切ってから、左の初出順で一致を取り除く。
-    private static string InlineIntersectSetDefinition(string name)=>$$"""
+    // 第2列が最大2件と証明できるときに使う。第2列を読み切ってから、左の初出順で一致を取り除く。
+    private static string InlineIntersectSetDefinition(string name,Enumerable second){
+        if(second is RepeatRoot {CountExpression:"1"}){
+            return $$"""
+                private struct {{name}}Inline {
+                    private int item;
+                    private bool occupied;
+
+                    public void Add(int value){
+                        this.item=value;
+                        this.occupied=true;
+                    }
+
+                    public bool Remove(int value){
+                        if(!this.occupied||this.item!=value){return false;}
+                        this.occupied=false;
+                        return true;
+                    }
+                }
+                """;
+        }
+        return $$"""
         private struct {{name}}Inline {
             private int first,second,occupied;
 
@@ -474,6 +495,7 @@ internal sealed partial class PipelineEnumerable {
             }
         }
         """;
+    }
 
     private static bool IsBinarySetStage(PipelineStageKind kind) =>
         kind is PipelineStageKind.Union

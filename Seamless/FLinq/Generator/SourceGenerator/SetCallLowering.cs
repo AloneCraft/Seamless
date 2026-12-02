@@ -19,6 +19,7 @@ internal static class SetCallLowering{
     private const string SetTypeName="Seamless.Linq.Set";
     private const string SystemEnumerableTypeName="System.Linq.Enumerable";
     private const string SeamlessEnumerableTypeName="Seamless.Linq.Enumerable";
+    private const string SqlProjectionTypeName="Seamless.Database.SqlServer.Functions.SqlProjection";
 
     internal static bool TryLower(MethodDeclarationSyntax method,SemanticModel model,out MethodDeclarationSyntax lowered,out SemanticModel loweredModel){
         lowered=method;loweredModel=model;
@@ -54,22 +55,55 @@ internal static class SetCallLowering{
 
     private static ITypeSymbol ElementType(IMethodSymbol method)=>IsTableCall(method)?method.ContainingType.TypeArguments[method.ContainingType.TypeArguments.Length-1]:method.TypeArguments[0];
 
+    internal static bool IsSqlProjection(IMethodSymbol method)=>
+        method.Name=="ProjectRows"&&method.ContainingType.ToDisplayString()==SqlProjectionTypeName;
+
+    private static bool IsNestedSqlProjection(InvocationExpressionSyntax node,SemanticModel model){
+        if(model.GetSymbolInfo(node).Symbol is not IMethodSymbol projection||!IsSqlProjection(projection)
+            ||node.ArgumentList.Arguments.Count!=2
+            ||node.ArgumentList.Arguments.Any(static argument=>argument.NameColon is not null)){
+            return false;
+        }
+        SyntaxNode current=node;
+        while(current.Parent is ParenthesizedExpressionSyntax wrapper){current=wrapper;}
+        return current.Parent is MemberAccessExpressionSyntax consumer&&consumer.Expression==current
+            &&consumer.Parent is InvocationExpressionSyntax call&&IsLowerableSetCall(call,model);
+    }
+
     // 結果を LINQ の演算(System.Linq・Seamless.Linq.Enumerable・Set)が受け取るか。受け取らない Set の呼び出しは ISet のまま残す。
     private static bool IsLowerableSetCall(InvocationExpressionSyntax invocation,SemanticModel model){
-        if(!IsSetCall(invocation,model,out _)){return false;}
+        if(!IsSetCall(invocation,model,out var method)||method.Name=="SelectWindow"){return false;}
         SyntaxNode current=invocation;
         while(current.Parent is ParenthesizedExpressionSyntax parenthesized){current=parenthesized;}
         if(current.Parent is MemberAccessExpressionSyntax access&&access.Expression==current
             &&access.Parent is InvocationExpressionSyntax consumer
             &&model.GetSymbolInfo(consumer).Symbol is IMethodSymbol consumerMethod
             &&(consumerMethod.ReducedFrom??consumerMethod).ContainingType.ToDisplayString() is SystemEnumerableTypeName or SeamlessEnumerableTypeName or SetTypeName){
-            return true;
+            // 集合のウィンドウは一意な順位を検証し、射影の後に重複を除く。
+            return consumerMethod.Name!="SelectWindow"||consumerMethod.ContainingType.ToDisplayString()!=SetTypeName;
         }
         // 表の型の演算を重ねた連鎖は、外側が下げられるときだけ下げる(表へ代入する連鎖は表の型のまま残す)。
         if(current.Parent is MemberAccessExpressionSyntax tableAccess&&tableAccess.Expression==current
             &&tableAccess.Parent is InvocationExpressionSyntax tableConsumer
             &&model.GetSymbolInfo(tableConsumer).Symbol is IMethodSymbol tableMethod&&IsTableCall(tableMethod)){
             return IsLowerableSetCall(tableConsumer,model);
+        }
+        // 集合演算や JoinPairs の内側入力は、外側の呼び出しが IEnumerable に下がる場合に連鎖へ含める。
+        if(current.Parent is ArgumentSyntax{Parent:ArgumentListSyntax{Parent:InvocationExpressionSyntax setConsumer}} setArgument&&
+            IsSetCall(setConsumer,model,out var setMethod)&&
+            (setMethod.Name is "Union" or "Intersect" or "Except"||
+             setMethod.Name=="JoinPairs"&&(setArgument.NameColon?.Name.Identifier.ValueText=="inner"||
+                setArgument.NameColon is null&&setConsumer.ArgumentList.Arguments[0]==setArgument))&&
+            IsLowerableSetCall(setConsumer,model)){
+            return true;
+        }
+        // SQL の射影境界は IEnumerable を受け取る過負荷でも、通常読み取りの集合と SQL の多重度を維持する。
+        if(current.Parent is ArgumentSyntax projectionArgument
+            &&projectionArgument.Parent is ArgumentListSyntax{Parent:InvocationExpressionSyntax projection}
+            &&model.GetOperation(projectionArgument) is Microsoft.CodeAnalysis.Operations.IArgumentOperation{Parameter.Ordinal:0}
+            &&model.GetSymbolInfo(projection).Symbol is IMethodSymbol{Name:"ProjectRows"} projectionMethod
+            &&IsSqlProjection(projectionMethod)){
+            return true;
         }
         // IEnumerable<T> として受け取られる(SelectMany の集合を返すラムダの戻り値など)。ISet として使われないので下げてよい。
         return model.GetTypeInfo((ExpressionSyntax)current).ConvertedType is INamedTypeSymbol{TypeArguments.Length:1} converted
@@ -79,6 +113,21 @@ internal static class SetCallLowering{
     private sealed class Rewriter(SemanticModel model):CSharpSyntaxRewriter{
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node){
             var visited=(InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
+            if(!visited.HasAnnotations(PlanSourceLocation.AnnotationKind)){visited=visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));}
+            if(IsNestedSqlProjection(node,model)&&model.GetSymbolInfo(node).Symbol is IMethodSymbol projection){
+                // 他のビューが集合として読む射影は、射影後の一意性を保ったまま生成パイプラインへ渡す。
+                // SQL に行を返す最外層には元の ProjectRows を残し、多重度つきで読めるようにする。
+                var rows=visited.ArgumentList.Arguments[0].Expression;
+                var selector=visited.ArgumentList.Arguments[1];
+                var originalRows=node.ArgumentList.Arguments[0].Expression;
+                while(originalRows is ParenthesizedExpressionSyntax parenthesizedRows){originalRows=parenthesizedRows.Expression;}
+                var source=originalRows is InvocationExpressionSyntax rowsCall&&IsLowerableSetCall(rowsCall,model)
+                    ?Parenthesize(rows):AsEnumerable(rows,projection.TypeArguments[0]);
+                var select=SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                    source,SyntaxFactory.IdentifierName("Select")),SyntaxFactory.ArgumentList(SyntaxFactory.SingletonSeparatedList(selector)));
+                return SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                    select,SyntaxFactory.IdentifierName("Distinct"))).WithAdditionalAnnotations(new SyntaxAnnotation(AddedDistinctAnnotation)).WithTriviaFrom(node);
+            }
             if(!IsLowerableSetCall(node,model)||!IsSetCall(node,model,out var method)
                 ||visited.Expression is not MemberAccessExpressionSyntax access){
                 return visited;
@@ -88,12 +137,20 @@ internal static class SetCallLowering{
             ExpressionSyntax receiver=access.Expression;
             // 受け手が下げた Set の呼び出しなら既に IEnumerable。そうでなければ(表・ビューの集合など)IEnumerable<T> への変換を挟む。
             // AsEnumerable() は式の最適化(AlgebraicRewriter)が冗長として消し、Set の演算へ結び付き直すので使わない。
-            if(!(originalReceiver is InvocationExpressionSyntax receiverInvocation&&IsLowerableSetCall(receiverInvocation,model))){
-                var element=ElementType(method).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-                receiver=SyntaxFactory.ParenthesizedExpression(SyntaxFactory.CastExpression(
-                    SyntaxFactory.ParseTypeName("global::System.Collections.Generic.IEnumerable<"+element+">"),Parenthesize(receiver)));
+            if(!(originalReceiver is InvocationExpressionSyntax receiverInvocation
+                &&(IsLowerableSetCall(receiverInvocation,model)||IsNestedSqlProjection(receiverInvocation,model)))){
+                receiver=AsEnumerable(receiver,ElementType(method));
             }
             ExpressionSyntax lowered=visited.WithExpression(access.WithExpression(receiver));
+            if(method.Name=="JoinPairs"){
+                // JoinPairs は元の二行の組を返す。元の二集合の一意性により、組に対する Distinct は不要。
+                var suffix=node.SpanStart.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+                var left="__pairLeft"+suffix;
+                var right="__pairRight"+suffix;
+                var pair=SyntaxFactory.ParseExpression($"static ({left},{right})=>({left},{right})");
+                lowered=visited.WithExpression(access.WithExpression(receiver).WithName(SyntaxFactory.IdentifierName("Join")))
+                    .AddArgumentListArguments(SyntaxFactory.Argument(pair));
+            }
             // Set.SelectMany の集合を返すラムダの戻り値なら、外側が結果全体の重複を除くので、内側で除かなくても結果は同じ。
             // 結果を写す演算は重複が出うるので、下げた後に重複を除く。GroupBy は結果を作る関数を渡す形だけ(組そのものはキーで重複しない)。
             var projects=method.Name is "Select" or "SelectMany" or "Join" or "LeftJoin" or "RightJoin" or "GroupJoin"
@@ -117,5 +174,10 @@ internal static class SetCallLowering{
             expression is IdentifierNameSyntax or MemberAccessExpressionSyntax or InvocationExpressionSyntax or ParenthesizedExpressionSyntax or ThisExpressionSyntax
                 ? expression
                 : SyntaxFactory.ParenthesizedExpression(expression);
+
+        private static ExpressionSyntax AsEnumerable(ExpressionSyntax receiver,ITypeSymbol element)=>
+            SyntaxFactory.ParenthesizedExpression(SyntaxFactory.CastExpression(
+                SyntaxFactory.ParseTypeName("global::System.Collections.Generic.IEnumerable<"+element.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)+">"),
+                Parenthesize(receiver)));
     }
 }

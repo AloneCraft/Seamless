@@ -14,7 +14,7 @@ internal sealed class GenerationState(FLinqIncrementalGenerator.Linq傍受対象
     public FLinqIncrementalGenerator.Linq傍受対象型 Target { get; } = target;
     public LinqGenerationConfiguration Configuration { get; } = target.Configuration;
     public OptimizationTraceCollector? Trace { get; } = target.Configuration.EmitOptimizationTrace||target.Configuration.EmitOptimizationStages
-        ? new OptimizationTraceCollector(target.Method.ToDisplayString())
+        ? new OptimizationTraceCollector((target.StandaloneView??target.Method).ToDisplayString())
         : null;
     public FLinqIncrementalGenerator.AnonymousTupleRegistry? AnonymousRegistry { get; } = new();
     public HashSet<string> EmittedUnsafeAccessors { get; } = new(StringComparer.Ordinal);
@@ -30,7 +30,9 @@ public Dictionary<Fragment, ExecutionPlanOrigin> PlanOrigins { get; } = new();
     public List<string> UnsafeAccessorCodes { get; } = new();
     public string? FailureReason { get; set; }
     internal string? LogicalStageExpression { get; set; }
-    internal string? OriginalJoinStageExpression { get; set; }
+    internal string? OriginalStageExpression { get; set; }
+    internal Dictionary<string,string>? LogicalStageSelectTypes { get; set; }
+    internal Dictionary<string,string>? OriginalStageSelectTypes { get; set; }
     internal ExpressionSyntax? LogicalStageRoot { get; set; }
     internal string[]? LogicalStageMethods { get; set; }
     internal string? PipelineStageExpression { get; set; }

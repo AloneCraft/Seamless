@@ -12,7 +12,7 @@ internal static partial class PipelineBuilder {
         PipelineBuildServices services,
         List<string>? unsafeAccessorCollector = null,
         Action<string>? recordStageExpression = null,
-        bool captureSequenceStage = false,ISet<string>? stageParameterNames=null) {
+        bool captureNamedTerminal = false,ISet<string>? stageParameterNames=null) {
         fragment=null!;
         staticMethods=string.Empty;
 
@@ -42,6 +42,14 @@ internal static partial class PipelineBuilder {
             // SelectMany(x => Enumerable.Repeat(e,1)[,…]) は Select と同じなので単段でも受ける(射影融合で後ろの Select が結果選択子へ畳まれた形を含む)。
             if(n0 is not ("WithOrder" or "Where" or "Select" or "Append" or "Prepend" or "DefaultIfEmpty" or "Order" or "OrderDescending" or "OrderBy" or "OrderByDescending" or "Distinct" or "DistinctBy" or "Union" or "Except" or "Intersect" or "UnionBy" or "ExceptBy" or "IntersectBy")
                 &&!(n0=="SelectMany"&&IsSingleRepeatSelectMany(semanticModel,invocations[0]))) {
+                // 述語付き集計だけが残る形は正規化で変わらない。比較用の式を採取し、展開は従来の終端へ委ねる。
+                if(recordStageExpression is not null&&n0 is ("Count" or "LongCount")&&invocation.ArgumentList.Arguments.Count==1
+                    &&m0.ReducedFrom?.ContainingType.ToDisplayString()=="System.Linq.Enumerable"
+                    &&!invocation.DescendantNodes().OfType<InvocationExpressionSyntax>().Any()){
+                    ExpressionSyntax expression=invocation;
+                    while(expression.Parent is ParenthesizedExpressionSyntax wrapper){expression=wrapper;}
+                    recordStageExpression(services.RenderExpression(expression));
+                }
                 return false;
             }
         }
@@ -52,6 +60,10 @@ internal static partial class PipelineBuilder {
         }
 
         var comparisonSource=recordStageExpression is null?null:services.RenderExpression(sourceExpression);
+        // 正規化した段を切り出すと sourceFragment は内部パイプラインに置き換わる。
+        var startsFromArray=comparisonSource is not null&&sourceFragment is ArrayRoot
+            &&(sourceExpression is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax
+                ||sourceExpression is IdentifierNameSyntax identifier&&semanticModel.GetSymbolInfo(identifier).Symbol is IParameterSymbol);
         var stages = new List<PipelineStage>();
         var currentElementType = sourceFragment.ElementType;
         PipelineTerminalKind? terminalKind = null;
@@ -118,7 +130,7 @@ internal static partial class PipelineBuilder {
                     &&PipelineTerminal.IsTransactionalOrderSource(sourceFragment)
                     &&new PipelineTerminal(snapshot+1,new PipelineEnumerable(snapshot,sourceFragment,stages.ToArray(),currentElementType),currentTerminalKind,null,null,null,null).UsesTransactionalOrdering;
                 if(stages.Count>0&&!ValidateStageCombination(stages,currentTerminalKind,allowSingleStage:true,allowTransactionalOrderBlocks:allowTerminalOrderBlocks)){
-                    if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector,ref comparisonSource)){
+                    if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector,ref comparisonSource,stageParameterNames)){
                         return false;
                     }
                 }
@@ -140,11 +152,14 @@ internal static partial class PipelineBuilder {
                 // 次の一次整列は別の安定整列として残す。ThenBy と同じ sorter には畳まない。
                 stages=GroupByFusionPass.Apply(stages,new TerminalDemand(null,false,false),services.Trace);
                 stages=LinqOptimizationExecutor.NormalizePipeline(stages,services.JoinStaticMethods,services.Configuration,services.Trace);
+                if(comparisonSource is not null){
+                    comparisonSource=TryRenderNormalizedStageExpression(comparisonSource,stages,null,out var normalized,stageParameterNames)
+                        ?normalized:null;
+                }
                 stages=StreamGroupByKeysWhenResultIgnoresGroup(sourceFragment,stages);
                 stages=StripRangeNoOpPrefix(ref sourceFragment,stages,ref snapshot);
                 if(!ValidateStageCombination(stages,null,allowSingleStage:true)){return false;}
                 var prefix=PipelineEnumerable.CreateWithOrderSourceDemand(snapshot++,sourceFragment,stages.ToArray(),currentElementType);
-                comparisonSource=null;
                 AddUnsafeAccessors(stages,unsafeAccessorCollector);
                 sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,prefix.StructMethod);
                 sourceFragment=prefix;
@@ -158,7 +173,7 @@ internal static partial class PipelineBuilder {
                     if(!ValidateStageCombination(stages,null,allowSingleStage:true,allowTransactionalOrderBlocks:PipelineTerminal.IsTransactionalOrderSource(sourceFragment))) {
                         var newStages = stages.Skip(stagesSnapshotCount).ToList();
                         stages.RemoveRange(stagesSnapshotCount,stages.Count-stagesSnapshotCount);
-                        if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,elementSnapshot,services,unsafeAccessorCollector,ref comparisonSource)) {
+                        if(!FlushPipelineStages(ref snapshot,ref sourceFragment,ref sourceStaticMethods,stages,elementSnapshot,services,unsafeAccessorCollector,ref comparisonSource,stageParameterNames)) {
                             return false;
                         }
                         stages.AddRange(newStages);
@@ -177,7 +192,8 @@ internal static partial class PipelineBuilder {
                 stages,
                 ref currentElementType,
                 unsafeAccessorCollector,
-                ref comparisonSource)) {
+                ref comparisonSource,
+                stageParameterNames)) {
                 continue;
             }
             return false;
@@ -192,13 +208,11 @@ internal static partial class PipelineBuilder {
         stages=LinqOptimizationExecutor.NormalizePipeline(stages,services.JoinStaticMethods,services.Configuration,services.Trace);
         string? normalizedExpression=null;
         if(comparisonSource is not null&&parallelSlots is null&&orderHint is null){
-            var captureArrayStage=terminalKind is (PipelineTerminalKind.ToArray or PipelineTerminalKind.Sum)&&sourceFragment is ArrayRoot
-                &&(sourceExpression is ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax
-                    ||sourceExpression is IdentifierNameSyntax identifier&&semanticModel.GetSymbolInfo(identifier).Symbol is IParameterSymbol)
-                &&stages.All(static stage=>stage.Kind is PipelineStageKind.Where or PipelineStageKind.Select);
+            var captureArrayStage=startsFromArray&&terminalKind is (PipelineTerminalKind.ToArray or PipelineTerminalKind.ToList
+                or PipelineTerminalKind.Sum or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount);
             var captureJoinArray=terminalKind==PipelineTerminalKind.ToArray&&sourceFragment is Join;
-            var captureNamedQuery=captureSequenceStage&&terminalKind is (null or PipelineTerminalKind.Sum or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount);
-            if((captureArrayStage||captureJoinArray||captureNamedQuery)
+            var captureScalarStage=captureNamedTerminal&&terminalKind is (PipelineTerminalKind.Sum or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount);
+            if((terminalKind is null||captureArrayStage||captureJoinArray||captureScalarStage)
                 &&TryRenderNormalizedStageExpression(comparisonSource,stages,terminalKind,out var stageExpression,stageParameterNames,terminalFunc1)){
                 normalizedExpression=stageExpression;
             }
@@ -216,6 +230,7 @@ internal static partial class PipelineBuilder {
             uniqueNumber=snapshot;
             services.ApplyRenderContext(fragment);
             staticMethods=services.JoinStaticMethods(sourceStaticMethods,fragment.StructMethod);
+            RecordNormalizedStage();
             return true;
         }
         if(TryOptimizeRangeSetStages(sourceFragment,stages,terminalKind,ref snapshot,out var optimizedSetSource)) {
@@ -236,6 +251,7 @@ internal static partial class PipelineBuilder {
             uniqueNumber=snapshot;
             services.ApplyRenderContext(fragment);
         staticMethods=services.JoinStaticMethods(sourceStaticMethods,fragment.StructMethod);
+            RecordNormalizedStage();
             return true;
         }
         var allowSingleStage = stages.Count==1
@@ -273,6 +289,7 @@ internal static partial class PipelineBuilder {
             uniqueNumber=snapshot;
             services.ApplyRenderContext(fragment);
         staticMethods=services.JoinStaticMethods(sourceStaticMethods,fragment.StructMethod);
+            RecordNormalizedStage();
             return true;
         }
 
@@ -291,6 +308,7 @@ internal static partial class PipelineBuilder {
                 uniqueNumber=snapshot;
                 services.ApplyRenderContext(fragment);
                 staticMethods=services.JoinStaticMethods(sourceStaticMethods,fragment.StructMethod);
+                RecordNormalizedStage();
                 return true;
             }
         }
@@ -328,8 +346,12 @@ internal static partial class PipelineBuilder {
             ||currentElementType.IndexOf("<anonymous type",StringComparison.Ordinal)>=0) {
             return false;
         }
-        if(normalizedExpression is not null){recordStageExpression?.Invoke(normalizedExpression);}
+        RecordNormalizedStage();
         return true;
+
+        void RecordNormalizedStage(){
+            if(normalizedExpression is not null){recordStageExpression?.Invoke(normalizedExpression);}
+        }
     }
 
     private static bool TryRenderNormalizedStageExpression(string source,IReadOnlyList<PipelineStage> stages,
@@ -340,13 +362,46 @@ internal static partial class PipelineBuilder {
                 expression=$"global::System.Linq.Enumerable.Distinct<{stage.InputType}>({expression})";
                 continue;
             }
-            if(stage.Kind is not (PipelineStageKind.Where or PipelineStageKind.Select)||stage.UsesIndex
-                ||!TryRenderSelector(stage.Func,out var lambda)){
-                return false;
+            switch(stage.Kind){
+                case PipelineStageKind.Reverse:
+                    expression=$"global::System.Linq.Enumerable.Reverse<{stage.InputType}>({expression})";
+                    continue;
+                case PipelineStageKind.Take when stage.Value is {} count:
+                    // 元の呼び出しが束縛された int オーバーロードを保持する。
+                    expression=$"global::System.Linq.Enumerable.Take<{stage.InputType}>({expression}, count: {count})";
+                    continue;
+                case PipelineStageKind.TakeRange when stage.Value is {} range:
+                    expression=$"global::System.Linq.Enumerable.Take<{stage.InputType}>({expression}, range: {range})";
+                    continue;
+                case PipelineStageKind.Skip or PipelineStageKind.TakeLast or PipelineStageKind.SkipLast when stage.Value is {} count:
+                    expression=$"global::System.Linq.Enumerable.{stage.Kind}<{stage.InputType}>({expression}, {count})";
+                    continue;
+                case PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending or PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending
+                    when stage.KeyType is {} keyType:
+                    var keySelector="static item => item";
+                    if(stage.Func is not null&&!TryRenderSelector(stage.Func,out keySelector)){return false;}
+                    expression=$"global::System.Linq.Enumerable.{stage.Kind}<{stage.InputType},{keyType}>({expression}, {keySelector}, {stage.Value??"null"})";
+                    continue;
+                case PipelineStageKind.Where or PipelineStageKind.Select or PipelineStageKind.TakeWhile or PipelineStageKind.SkipWhile
+                    when !stage.UsesIndex&&TryRenderSelector(stage.Func,out var lambda):
+                    if(stage.Kind==PipelineStageKind.Select){
+                        expression=$"global::System.Linq.Enumerable.Select<{stage.InputType},{stage.OutputType}>({expression}, {lambda})";
+                    }else{
+                        expression=$"global::System.Linq.Enumerable.{stage.Kind}<{stage.InputType}>({expression}, {lambda})";
+                    }
+                    continue;
+                case PipelineStageKind.SelectMany when stage.InnerElementType is {} innerType
+                    &&TryRenderSelector(stage.Func,out var collection,stage.UsesIndex?2:1):
+                    if(stage.SecondFunc is null){
+                        expression=$"global::System.Linq.Enumerable.SelectMany<{stage.InputType},{innerType}>({expression}, {collection})";
+                    }else{
+                        if(!TryRenderSelector(stage.SecondFunc,out var result,2)){return false;}
+                        expression=$"global::System.Linq.Enumerable.SelectMany<{stage.InputType},{innerType},{stage.OutputType}>({expression}, {collection}, {result})";
+                    }
+                    continue;
+                default:
+                    return false;
             }
-            expression=stage.Kind==PipelineStageKind.Where
-                ?$"global::System.Linq.Enumerable.Where<{stage.InputType}>({expression}, {lambda})"
-                :$"global::System.Linq.Enumerable.Select<{stage.InputType},{stage.OutputType}>({expression}, {lambda})";
         }
         if(terminalKind is not null){
             var argument=string.Empty;
@@ -358,14 +413,22 @@ internal static partial class PipelineBuilder {
         }
         return true;
 
-        bool TryRenderSelector(FuncFragment? candidate,out string lambda){
+        bool TryRenderSelector(FuncFragment? candidate,out string lambda,int parameterCount=1){
             lambda=string.Empty;
-            if(candidate is not LambdaFunc selector||!selector.CanInlineAssign||selector.RequiresStatementInlining
-                ||selector.ParameterNames.Length!=1||selector.CapturedLocals.Any(local=>stageParameterNames?.Contains(local.Name)!=true)
-                ||selector.HoistedLocals.Length!=0||selector.BodyUnsafeAccessorCodes.Length!=0||selector.SupportingMemberSources.Length!=0){
+            if(candidate is not LambdaFunc selector||!selector.CanInlineAssign
+                ||selector.ParameterNames.Length!=parameterCount||selector.CapturedLocals.Any(local=>stageParameterNames?.Contains(local.Name)!=true)
+                ||selector.HoistedLocals.Length!=0||selector.BodyUnsafeAccessorCodes.Length!=0){
                 return false;
             }
-            lambda=$"{selector.ParameterNames[0]} => {selector.RenderInlineExpression(selector.ParameterNames)}";
+            // 内側のスカラー演算を展開する前の式を、外側の正規化済みの段へ戻す。
+            var body=selector switch{
+                InlinedScalarFunc {PipelineStageBody:{} stageBody}=>stageBody,
+                {RequiresStatementInlining:false,SupportingMemberSources.Length:0}=>selector.RenderInlineExpression(selector.ParameterNames),
+                _=>null
+            };
+            if(body is null){return false;}
+            var parameters=parameterCount==1?selector.ParameterNames[0]:$"({string.Join(", ",selector.ParameterNames)})";
+            lambda=$"{parameters} => {body}";
             return true;
         }
     }
@@ -431,12 +494,13 @@ internal static partial class PipelineBuilder {
         string currentElementType,
         PipelineBuildServices services,
         List<string>? unsafeAccessorCollector,
-        ref string? comparisonSource) {
+        ref string? comparisonSource,
+        ISet<string>? stageParameterNames) {
         if(stages.Count==0) return true;
         var normalizedStages = GroupByFusionPass.Apply(stages,new TerminalDemand(null,false,false,null),services.Trace,allowDeferredArrayCounts:false);
         normalizedStages = LinqOptimizationExecutor.NormalizePipeline(normalizedStages,services.JoinStaticMethods,services.Configuration,services.Trace);
         if(comparisonSource is not null){
-            comparisonSource=TryRenderNormalizedStageExpression(comparisonSource,normalizedStages,null,out var normalized)
+            comparisonSource=TryRenderNormalizedStageExpression(comparisonSource,normalizedStages,null,out var normalized,stageParameterNames)
                 ?normalized:null;
         }
         if(normalizedStages.Count==0) {
