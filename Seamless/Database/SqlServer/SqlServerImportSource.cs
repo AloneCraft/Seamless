@@ -129,6 +129,8 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
             var names=string.Join(",",columns.Select(column=>Quote(column.SourceName)));
             var fields=string.Join(",",columns.Select(column=>{
                 var name=Quote(column.SourceName);
+                // 元 DB の XML スキーマを tempdb から参照できないため、一時表ではスキーマ指定を外す。
+                if(column.Type.XmlSchemaCollectionName is not null){return "CONVERT(xml,src."+name+") AS "+name;}
                 return column.Type.Kind==DatabaseTypeKind.Binary&&!this.encryptedColumns.Contains((address.SourceSchema,address.SourceTable,column.SourceName))
                     ?"CONVERT(varbinary(max),src."+name+") AS "+name:"src."+name;
             }));

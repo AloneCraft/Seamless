@@ -25,10 +25,17 @@ public static class SqlServerImportSizer {
         return Calculate(maximumRowBytes,maximumTableRows);
     }
 
-    public static async Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(
+    public static Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(
         string connectionString,
         IEnumerable<GeneratedTableBinding> tables,
-        CancellationToken cancellationToken=default) {
+        CancellationToken cancellationToken=default)=>
+        MeasureTablesAsync(connectionString,tables,null,cancellationToken);
+
+    internal static async Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(
+        string connectionString,
+        IEnumerable<GeneratedTableBinding> tables,
+        Action<string>? tableMeasured,
+        CancellationToken cancellationToken) {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(tables);
         await using var connection=new SqlConnection(connectionString);
@@ -43,12 +50,14 @@ public static class SqlServerImportSizer {
             var maximumRowBytes=0L;
             if(!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
                 measured.Add(table.ObjectName,Calculate(0,0));
+                tableMeasured?.Invoke(table.ObjectName);
                 continue;
             }
             maximumTableRows=reader.GetInt64(0);
             // 保存の1件はキーと行の両方を符号化して持つ。キーの無い表は行の全部がキーなので、行の上限の2倍を1件の上限にする。
             maximumRowBytes=checked(reader.GetInt64(1)*2+EntryHeaderReserve);
             measured.Add(table.ObjectName,Calculate(maximumRowBytes,maximumTableRows));
+            tableMeasured?.Invoke(table.ObjectName);
         }
         return measured;
     }

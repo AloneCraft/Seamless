@@ -21,6 +21,55 @@ namespace Management.Tests;
 /// </summary>
 public sealed class ExternalImport{
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task AdventureWorksManagerImportBuildsUnderSdkPolicies()=>ManagerImportBuildsUnderSdkPolicies("AdventureWorks2016");
+
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public Task NorthwindManagerImportBuildsUnderSdkPolicies()=>ManagerImportBuildsUnderSdkPolicies("Northwind");
+
+    private static async Task ManagerImportBuildsUnderSdkPolicies(string database){
+        var connection=new SqlConnectionStringBuilder(Connection){InitialCatalog=database}.ConnectionString;
+        var catalog=await new Seamless.Database.SqlServer.SqlServerCatalogReader(connection).ReadForTransferAsync();
+        var output=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,
+            new ViewImportOptions(new Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true}));
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"import-policy-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        var source=new SourceSnapshot("import-policy",output.Files.Select(file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]);
+        var definition=new Definition("import-policy",database,DefinitionKind.Database,$"{output.TypeNamespace}.{output.DatabaseName}","",source);
+        using var build=new DraftSdkBuilder(store.SdkBuildWorkRoot,store.SourceBuilds,store.UsesDefaultBuildWorkRoot).Build(definition);
+        var errors=build.Result.Diagnostics.Where(item=>item.Severity=="Error").Select(item=>{
+            var text=source.Files.FirstOrDefault(file=>file.Path==item.Path)?.Text;
+            if(text is null||item.Start<0||item.Start>=text.Length){return $"{item.Code} {item.Path}: {item.Message}";}
+            var first=Math.Max(text.LastIndexOf('\n',item.Start)+1,item.Start-90);
+            var end=Math.Min(text.Length,item.Start+140);
+            var excerpt=text[first..item.Start]+"⟦"+text[item.Start..end].Split('\n',2)[0];
+            return $"{item.Code} {item.Path} ({item.Start}): {item.Message}\n{excerpt}";
+        }).ToArray();
+        Assert.True(build.AssemblyBytes.Length>0&&errors.Length==0,string.Join("\n",errors));
+    }
+
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task AdventureWorksCapturePreservesTypedXml(){
+        var connection=new SqlConnectionStringBuilder(Connection){InitialCatalog="AdventureWorks2016",Pooling=false}.ConnectionString;
+        var catalog=await new Seamless.Database.SqlServer.SqlServerCatalogReader(connection,analyzeRoutines:false).ReadAsync();
+        var table=CSharpDatabaseGenerator.Generate(catalog).Tables.Single(item=>item.SourceSchema=="HumanResources"&&item.SourceTable=="JobCandidate");
+        var id=table.Columns.Single(column=>column.SourceName=="JobCandidateID");
+        var resume=table.Columns.Single(column=>column.SourceName=="Resume");
+        Assert.Equal("HRResumeSchemaCollection",resume.Type.XmlSchemaCollectionName);
+        table=table with{Columns=[id,resume]};
+        using var source=new Seamless.Database.SqlServer.SqlServerImportSource(connection,[table],consistentRead:true);
+        var expected=source.ReadVerificationRows(table).Select(row=>new StagedResume((int)row[0]!,(string?)row[1])).OrderBy(row=>row.Id).ToArray();
+        Assert.Contains(expected,row=>!string.IsNullOrEmpty(row.Resume));
+        source.StageForImport(catalog,()=>false,(_,_)=>{},CancellationToken.None);
+        var actual=source.ReadTable<StagedResume>(new(table.ObjectName)).OrderBy(row=>row.Id).ToArray();
+        Assert.Equal(expected.Select(row=>row.Id),actual.Select(row=>row.Id));
+        for(var index=0;index<expected.Length;index++){
+            Assert.True(string.Equals(expected[index].Resume,actual[index].Resume,StringComparison.Ordinal),$"XML differs for JobCandidateID {expected[index].Id}.");
+        }
+    }
+
+    private sealed record StagedResume(int Id,string? Resume);
+
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
     public Task ImportedSecurityPredicatesMatchSqlServerResults()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"security-predicates-"+Guid.NewGuid().ToString("N"));
         var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));
@@ -415,6 +464,79 @@ public sealed class ExternalImport{
     private static string? Connection=>Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION");
 
     [Fact]
+    public void ImportedProcedureCanReadATranslatedViewInAnotherSchema(){
+        const string database="ProcedureViews";
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var columns=new ColumnCatalog[]{new(0,"Value",integer,false)};
+        var table=new TableCatalog("Input",columns,new("PK_Input",[new("Value",false)]));
+        var view=new ViewCatalog("Listed",columns,null,"CREATE VIEW dbo.Listed AS SELECT Value FROM dbo.Input;");
+        var procedure=new RoutineCatalog("reporting","ReadListed",RoutineKind.StoredProcedure,null,[],columns,
+            "CREATE PROCEDURE reporting.ReadListed AS SELECT Value FROM dbo.Listed;",false,1,0);
+        var catalog=new DatabaseCatalog(database,[new("dbo",[table],[view]),new("reporting",[],routines:[procedure])],"Japanese_CI_AS");
+        var translated=new ViewImportOptions(new Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true};
+        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,translated));
+        var binding=Assert.Single(generated.Routines);
+        Assert.False(binding.IsStub);
+        Assert.Contains("q.Database.dbo.Listed",binding.CSharpSource);
+        Assert.Equal(database+".Extensions.dbo",Assert.Single(generated.Views).DeclaringTypeName);
+        var source=Assert.Single(generated.Files);
+        using var compiled=new RuntimeCompiler().Compile(new SourceSnapshot("procedure-views",[new(source.RelativePath,source.Content)],[]));
+        Assert.DoesNotContain(compiled.Result.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
+    }
+
+    [Fact]
+    public async Task ImportedViewsAndTableFunctionsShareExtensionsWithoutLosingSqlDuplicates(){
+        const string database="SharedExtensions";
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var input=new TableCatalog("Input",[new(0,"Id",integer,false),new(1,"Value",integer,false)],new("PK_Input",[new("Id",false)]));
+        var view=new ViewCatalog("Listed",[new(0,"Value",integer,false)],null,"CREATE VIEW dbo.Listed AS SELECT Value FROM dbo.Input;");
+        var inline=new RoutineCatalog("dbo","InlineRows",RoutineKind.TableFunction,null,[],[new(0,"Value",integer,false)],
+            "CREATE FUNCTION dbo.InlineRows() RETURNS TABLE AS RETURN SELECT Value FROM dbo.Input;",false,0,1){SourceObjectType="IF"};
+        var multi=new RoutineCatalog("dbo","MultiRows",RoutineKind.TableFunction,null,[],[new(0,"Value",integer,false)],
+            "CREATE FUNCTION dbo.MultiRows() RETURNS @Result TABLE(Value int NOT NULL) AS BEGIN INSERT INTO @Result SELECT Value FROM dbo.Input; RETURN; END;",false,0,1){SourceObjectType="TF"};
+        var catalog=new DatabaseCatalog(database,[new("dbo",[input],[view],[inline,multi])],"Japanese_CI_AS");
+        var definition=ExternalTransferService.GatewayCatalog(catalog,database);
+        var translated=new ViewImportOptions(new Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true};
+        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(definition,translated));
+        var source=Assert.Single(generated.Files).Content;
+        var parsed=Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseCompilationUnit(source);
+        var outer=Assert.IsType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(Assert.Single(parsed.Members));
+        Assert.Equal(generated.TypeNamespace,outer.Name.ToString());
+        var extensions=Assert.Single(outer.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(),block=>block.Name.ToString()=="Extensions");
+        Assert.Single(extensions.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>());
+        Assert.Contains("global::"+generated.TypeNamespace+".IdboReader",extensions.ToString());
+        Assert.All(generated.Routines,binding=>Assert.Equal(generated.TypeNamespace+".Extensions.dbo",binding.DeclaringTypeName));
+        Assert.Equal(generated.TypeNamespace+".Extensions.dbo",Assert.Single(generated.Views).DeclaringTypeName);
+        using var compiled=new RuntimeCompiler().Compile(new SourceSnapshot("extensions",generated.Files
+            .Select(file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));
+        Assert.DoesNotContain(compiled.Result.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"extensions-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=128L<<20};
+        using var gateway=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),compiler,options,[definition]);
+        var adapter=Assert.IsType<InProcessDatabaseAdapter>(gateway.Databases.Resolve(database).Adapter);
+        var loadedType=adapter.Database.GetType();
+        var declaringType=loadedType.Assembly.GetType(loadedType.Namespace+".Extensions.dbo",throwOnError:true)!;
+        var engine=new SqlExecutionEngine(gateway.Databases);
+        using var session=new SessionContext(1,database);
+        engine.Execute("INSERT INTO dbo.Input (Id,Value) VALUES (1,7),(2,7)",session);
+        foreach(var name in new[]{"InlineRows","MultiRows"}){
+            var method=declaringType.GetMethod(name)!;
+            Assert.Equal(typeof(global::Seamless.Collections.ISet<>),method.ReturnType.GetGenericTypeDefinition());
+            Assert.Equal(loadedType.Namespace+".Functions.dbo+"+name,method.ReturnType.GenericTypeArguments.Single().FullName);
+            using(var read=gateway.Transactions.AcquireRead(session,adapter)){
+                var count=gateway.Transactions.ExecuteNativeOperation(session,()=>{
+                    using var receiver=new RoutineReceiverLease(adapter,method.GetParameters()[0].ParameterType,session.SnapshotTransaction?.Scope,(_,write)=>Assert.False(write));
+                    var result=Assert.IsAssignableFrom<global::System.Collections.IEnumerable>(method.Invoke(null,[receiver.Value]));
+                    return result.Cast<object>().Count();
+                });
+                Assert.Equal(1,count);
+            }
+            Assert.Equal(2,engine.Execute($"SELECT Value FROM dbo.{name}()",session).Rows.Count());
+        }
+    }
+
+    [Fact]
     public void ImportedPolicyBindsOnlyDirectColumnsOfItsTargetTable(){
         var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
         var text=new DatabaseType(DatabaseTypeKind.String,false,32,SqlTypeName:"nvarchar");
@@ -733,10 +855,10 @@ public sealed class ExternalImport{
         await using(var language=new SqlCommand("SET LANGUAGE us_english",originalSql)){await language.ExecuteNonQueryAsync();}
         var contactAdapter=Assert.IsType<InProcessDatabaseAdapter>(gateway.Databases.Resolve(functionDatabase).Adapter);
         var databaseType=contactAdapter.Database.GetType();
-        var contactMethod=databaseType.Assembly.GetType($"{databaseType.Namespace}.Functions.dbo",throwOnError:true)!
+        var contactMethod=databaseType.Assembly.GetType($"{databaseType.Namespace}.Extensions.dbo",throwOnError:true)!
             .GetMethod("ufnGetContactInformation",global::System.Reflection.BindingFlags.Public|global::System.Reflection.BindingFlags.Static|global::System.Reflection.BindingFlags.DeclaredOnly);
         Assert.NotNull(contactMethod);
-        Assert.Equal(typeof(IEnumerable<>),contactMethod.ReturnType.GetGenericTypeDefinition());
+        Assert.Equal(typeof(global::Seamless.Collections.ISet<>),contactMethod.ReturnType.GetGenericTypeDefinition());
         await using var contactIds=new SqlCommand("""
             SELECT MIN(PersonID) FROM Person.BusinessEntityContact WHERE BusinessEntityID IN (SELECT BusinessEntityID FROM Purchasing.Vendor)
             UNION ALL SELECT MIN(PersonID) FROM Person.BusinessEntityContact WHERE BusinessEntityID IN (SELECT BusinessEntityID FROM Sales.Store)
@@ -765,7 +887,7 @@ public sealed class ExternalImport{
                     return global::System.Text.Json.JsonSerializer.Serialize(values);
                 }).Order(StringComparer.Ordinal).ToArray();
             });
-            Assert.Equal(expected.Rows.Order(StringComparer.Ordinal),actual);
+            Assert.Equal(expected.Rows.Distinct().Order(StringComparer.Ordinal),actual);
         }
         Assert.Equal(new[]{"Consumer","Employee","Store Contact","Vendor Contact"},seenRoles.Order(StringComparer.Ordinal));
         foreach(var apply in new[]{"CROSS APPLY dbo.ufnGetContactInformation(e.BusinessEntityID)","OUTER APPLY dbo.ufnGetContactInformation(-e.BusinessEntityID)"}){
@@ -1407,7 +1529,8 @@ public sealed class ExternalImport{
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
         using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
-        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials());
+        var progress=new System.Collections.Concurrent.ConcurrentQueue<ExternalTransferStatus>();
+        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials(),progress.Enqueue);
         // 接続文字列にパスワードを入れると断る(履歴に残さないため)。
         await Assert.ThrowsAsync<ManagementException>(()=>transfer.ConnectAsync(new("SqlServer","Server=localhost;User ID=sa;Password=x"),CancellationToken.None));
         var connection=new ExternalConnectionRequest("SqlServer",Connection);
@@ -1419,14 +1542,21 @@ public sealed class ExternalImport{
         var first=await RunAsync(transfer,new(new(connection,source,"Imported",[]),preview.Token,null,false,Guid.NewGuid()));
         Assert.True(first.State=="Succeeded",first.Error);
         var report=first.Report!;
+        var updates=progress.Where(status=>status.OperationId==first.OperationId).ToArray();
+        Assert.Equal(report.Tables.Length,updates.Count(status=>status.Phase=="Sizing"&&status.Table is not null));
+        Assert.Contains(updates,status=>status.Phase=="Building"&&status.WorkCompleted==1+report.Tables.Length);
+        Assert.Contains(updates,status=>status.Phase=="Publishing"&&status.WorkCompleted==2+2*report.Tables.Length);
+        Assert.All(updates.Where(status=>status.State=="Running"),status=>Assert.True(status.WorkCompleted<status.WorkTotal));
         Assert.Null(report.ProjectPath);
         Assert.Null(report.Backup);
+        Assert.Equal(3+2*report.Tables.Length,first.WorkTotal);
+        Assert.Equal(first.WorkTotal,first.WorkCompleted);
         Assert.Equal(preview.Routines,report.Routines);
         var published=service.GetDefinition(user,report.DefinitionId);
         Assert.NotEmpty(published.Definition.Source.Files);
         if(string.Equals(source,"Northwind",StringComparison.OrdinalIgnoreCase)){
             Assert.Contains(report.Routines,item=>item is{Schema:"dbo",Name:"SalesByCategory",Kind:"StoredProcedure",HasSqlDefinition:true});
-            Assert.Contains(published.Definition.Source.Files,file=>file.Path=="Queries/SourceDefinitions.cs"&&file.Text.Contains("SalesByCategory",StringComparison.Ordinal));
+            Assert.Contains(published.Definition.Source.Files,file=>file.Text.Contains("SalesByCategory",StringComparison.Ordinal));
         }
         if(string.Equals(source,"AdventureWorks2016",StringComparison.OrdinalIgnoreCase)){
             await CompareAdventureWorksPrices(service,user,report);
@@ -1457,6 +1587,8 @@ public sealed class ExternalImport{
         Assert.Equal("Failed",refused.State);
         var replaced=await RunAsync(transfer,new(new(connection,source,"Imported",[]),again.Token,Path.Combine(root,"project3"),true,Guid.NewGuid()));
         Assert.True(replaced.State=="Succeeded",replaced.Error);
+        Assert.Equal(4+2*report.Tables.Length,replaced.WorkTotal);
+        Assert.Equal(replaced.WorkTotal,replaced.WorkCompleted);
         Assert.Equal(report.DefinitionId,replaced.Report!.DefinitionId);
         Assert.Equal(report.Version+1,replaced.Report.Version);
         Assert.True(Directory.Exists(replaced.Report.Backup),replaced.Report.Backup);

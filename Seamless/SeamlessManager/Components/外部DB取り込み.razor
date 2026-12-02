@@ -8,7 +8,7 @@
         <button type="button" class="省略ボタン" title="@表示文言.取得("閉じる")" aria-label="@表示文言.取得("閉じる")" disabled="@(処理中か||実行中か)" data-ui-sound="close" @onclick="閉じるAsync"><操作アイコン 種類="閉じる"/></button>
     </header>
     <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
-    @if(下見 is null&&処理案内 is not null||案内.Length>0){<div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@(処理案内??案内)</div>}
+    @if(下見 is null&&処理案内 is not null||案内.Length>0){<div class="状態通知 取り込み診断 @(処理案内 is null?null:"処理表示")" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@(処理案内??案内)</div>}
     <div class="外部DB本体">
         <fieldset class="設定入力枠 取り込み入力枠" disabled="@(処理中か||実行中か)">
             <legend>
@@ -125,7 +125,7 @@
                 @if(進捗照会に失敗したか){
                     <p>@表示文言.取得("最後に確認した工程：{0}",段階名(進み.Phase))</p>
                 }else{
-                    <p>@段階名(進み.Phase)@if(進み.Table is not null){<span> · @進み.Table · @進み.Rows.ToString("N0") @表示文言.取得("行")</span>}</p>
+                    <p>@段階名(進み.Phase)@if(進み.Table is not null){<span> · @進み.Table@if(進み.Phase is "Capturing" or "Loading" or "LoadingInterruptible"){<text> · @進み.Rows.ToString("N0") @表示文言.取得("行")</text>}</span>}</p>
                 }
                 @if(進み.State=="Failed"){<p class="未対応通知">@表示文言.取得("取り込めませんでした：{0}",進み.Error)</p>}
                 @if(進み.State=="Cancelled"){<p>@表示文言.取得("取り込みを中止しました。今回の変更は公開されていません。")</p>}
@@ -151,7 +151,10 @@
     @if(下見 is not null){
         <footer class="外部DB操作">
             @if(状態?.Report is{} 公開報告){
-                <span role="status">@表示文言.取得("DB「{0}」を版 {1} として公開しました。",公開報告.Database,公開報告.Version)</span>
+                <div class="外部DB進捗">
+                    <span role="status">@表示文言.取得("DB「{0}」を版 {1} として公開しました。",公開報告.Database,公開報告.Version)</span>
+                    @進捗棒(状態?.WorkCompleted,状態?.WorkTotal,false)
+                </div>
                 <button type="button" class="主要ボタン" data-ui-sound="close" @onclick="()=>完了時.InvokeAsync(公開報告)"><操作アイコン 種類="DB"/>@表示文言.取得("取り込んだ DB を開く")</button>
             }else{
                 @if(実行中か&&状態 is{} 進捗){
@@ -159,9 +162,7 @@
                     var 分母 = (進捗.Phase is "Loading" or "LoadingInterruptible")&&進捗.TotalRows>0?進捗.TotalRows:(long?)null;
                     <div class="外部DB進捗">
                         <span role="status">@(破棄要求中か?表示文言.取得("取り込みをキャンセルしています…"):段階名(進捗.Phase)) @進捗.Table</span>
-                        @if(!進捗照会に失敗したか&&進捗.Phase is not ("Paused" or "ForeignKeyViolations")){
-                            <progress aria-label="@表示文言.取得("取り込みの進捗")" max="@(分母??1)" value="@(分母.HasValue?行数:null)"></progress>
-                        }
+                        @進捗棒(進捗.WorkCompleted,進捗.WorkTotal,!進捗照会に失敗したか&&進捗.Phase is not ("Paused" or "ForeignKeyViolations"))
                         @if(行数 is{} 処理行数&&進捗.Phase is ("Capturing" or "Loading" or "LoadingInterruptible")){
                             <small>@(分母 is{} 合計?表示文言.取得("{0} / {1} 行",処理行数.ToString("N0"),合計.ToString("N0")):表示文言.取得("{0} 行を読み込み済み",処理行数.ToString("N0")))</small>
                         }
@@ -173,11 +174,11 @@
                 }else if(処理案内 is not null&&!実行中か){
                     <div class="外部DB進捗">
                         <span role="status">@処理案内</span>
-                        <progress aria-label="@表示文言.取得("取り込みの進捗")"></progress>
+                        @進捗棒(null,null,true)
                     </div>
                 }else if(実行中か&&状態 is{} 進行状況){
-                    @if(行も取り込むか&&進行状況.Phase is ("Reading" or "Capturing" or "BuildingInterruptible" or "LoadingInterruptible")){
-                        <button type="button" disabled="@破棄要求中か" @onclick="()=>判断Async(ImportDecision.Pause)">@表示文言.取得("取り込みを中断…")</button>
+                    @if(行も取り込むか&&進行状況.Phase is ("Reading" or "Capturing" or "SizingInterruptible" or "BuildingInterruptible" or "LoadingInterruptible")){
+                        <button type="button" class="控えめボタン" disabled="@破棄要求中か" data-ui-sound="pending" @onclick="()=>判断Async(ImportDecision.Pause)">@表示文言.取得("取り込みを中断…")</button>
                     }
                     @if(進行状況.Phase is "Paused" or "ForeignKeyViolations"){
                         <div class="取り込み中断の選択" role="dialog" aria-label="@表示文言.取得("中断した取り込みの扱い")">
@@ -202,11 +203,15 @@
                     <span>@表示文言.取得("確認済み · 未公開")</span>
                 }
                 @if(取消可能か){
-                    <button type="button" disabled="@破棄要求中か" @onclick="破棄Async">@表示文言.取得("取り込みをキャンセル")</button>
+                    <button type="button" class="控えめボタン 取り込み取消ボタン" disabled="@破棄要求中か" data-ui-sound="pending" @onclick="破棄Async">
+                        <操作アイコン 種類="取消"/>@表示文言.取得("取り込みをキャンセル")
+                    </button>
                 }
                 @if(!実行中か){
-                    <button type="button" disabled="@処理中か" @onclick="閉じるAsync">@表示文言.取得("キャンセル")</button>
-                    <button type="button" disabled="@(!取り込めるか)" @onclick="()=>取り込みAsync(true)">@表示文言.取得("スキーマだけ取り込む")</button>
+                    <button type="button" class="控えめボタン 取り込み取消ボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="閉じるAsync">
+                        <操作アイコン 種類="取消"/>@表示文言.取得("キャンセル")
+                    </button>
+                    <button type="button" class="控えめボタン" disabled="@(!取り込めるか)" data-ui-sound="pending" @onclick="()=>取り込みAsync(true)">@表示文言.取得("スキーマだけ取り込む")</button>
                     <button type="button" class="主要ボタン" disabled="@(!取り込めるか)" data-ui-sound="pending" @onclick="()=>取り込みAsync(false)"><操作アイコン 種類="適用"/>@表示文言.取得("データも取り込む")</button>
                 }
             }
@@ -215,6 +220,21 @@
 </div>
 
 @code{
+    private static RenderFragment 進捗棒(int? 完了数,int? 総数,bool 未確定時も表示){
+        var 割合=完了数.HasValue&&総数 is >0?Math.Clamp(完了数.Value/(double)総数.Value,0d,1d):(double?)null;
+        var パーセント=割合.HasValue?(int)Math.Clamp(100L*完了数!.Value/総数!.Value,0,100):(int?)null;
+        var ゲージ幅=割合?.ToString("0.######",global::System.Globalization.CultureInfo.InvariantCulture);
+        var 作業数=パーセント.HasValue?表示文言.取得("{0} / {1} 件 · {2}%",完了数!.Value.ToString("N0"),総数!.Value.ToString("N0"),パーセント.Value):null;
+        return @<text>
+            @if(割合.HasValue||未確定時も表示){
+                <div class="取り込み進捗棒" role="progressbar" aria-label="@表示文言.取得("取り込み全体の進捗")"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="@パーセント" aria-valuetext="@作業数"
+                     data-indeterminate="@(!割合.HasValue?"true":null)" style="@(ゲージ幅 is null?null:$"--取り込み割合:{ゲージ幅}")"><span></span></div>
+                @if(作業数 is not null){<small>@作業数</small>}
+            }
+        </text>;
+    }
+
     private static RenderFragment ルーチン一覧(ExternalRoutineSummary[] 一覧)=>@<details>
         <summary>@表示文言.取得("ストアドプロシージャと関数（{0} 個）",一覧.Length)</summary>
         <ul>
@@ -412,6 +432,7 @@
         "Validating"=>表示文言.取得("外部キーの整合性を確認しています"),
         "ForeignKeyViolations"=>表示文言.取得("参照先が見つからない外部キーがあります"),
         "Reading"=>表示文言.取得("元の DB を読んでいます"),
+        "Sizing" or "SizingInterruptible"=>表示文言.取得("表の保存領域を計測しています"),
         "Building" or "BuildingInterruptible"=>表示文言.取得("C# をビルドしています"),
         "Loading" or "LoadingInterruptible"=>表示文言.取得("行を入れています"),
         "Publishing"=>表示文言.取得("件数を確かめて公開しています"),

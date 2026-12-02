@@ -49,6 +49,10 @@ public sealed record ExternalTransferStatus(Guid OperationId,string State,string
     public ImportForeignKeyViolation[] Violations{get;init;}=[];
     /// <summary>現在の段階で全表を通じて処理した行数。計数できない段階では null。</summary>
     public long? ProcessedRows{get;init;}
+    /// <summary>全体の完了作業数。作業数を通知しないホストでは null。</summary>
+    public int? WorkCompleted{get;init;}
+    /// <summary>判明している全体の作業数。追加作業が分かった時点で更新する。</summary>
+    public int? WorkTotal{get;init;}
 }
 public sealed record ImportForeignKeyViolation(string Schema,string Table,string Name,long Rows);
 public enum ImportDecision{Pause,KeepRows,SchemaOnly,DisableViolations}
