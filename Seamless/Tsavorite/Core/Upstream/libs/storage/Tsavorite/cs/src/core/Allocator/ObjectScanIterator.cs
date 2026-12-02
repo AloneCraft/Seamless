@@ -298,6 +298,7 @@ namespace Tsavorite.core
                     epoch?.Suspend();
                 }
 
+                RecordEmission();
                 return true;
             }
         }

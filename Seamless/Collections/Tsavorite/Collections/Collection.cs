@@ -188,6 +188,8 @@ public abstract class Collection<
     internal global::Seamless.Execution.ResourceBudget? SerializationBudget=>this.CollectionStore.SerializationBudget;
     string? global::Seamless.Execution.IQueryStorageSource.StorageDirectory=>this.CollectionStore.QueryStorageDirectory;
     global::Seamless.Execution.ResourceBudget? global::Seamless.Execution.IQueryStorageSource.StorageBudget=>this.SerializationBudget;
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetKnownRowCount(out long rows)=>
+        this.CollectionStore.TryGetManagedCount(out rows);
     bool global::Seamless.Execution.IQueryStorageSource.TryGetStorageWorkload(out long rows,out bool evicted){
         var log=this.Store.Log;
         evicted=log.HeadAddress==log.TailAddress;

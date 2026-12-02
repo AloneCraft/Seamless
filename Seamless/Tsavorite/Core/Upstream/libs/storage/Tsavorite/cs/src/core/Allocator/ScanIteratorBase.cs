@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using Microsoft.Extensions.Logging;
@@ -10,6 +11,153 @@ namespace Tsavorite.core
 {
 #pragma warning disable IDE0065 // Misplaced using directive
     using static LogAddress;
+
+    internal static class ScanPageIoDiagnostics
+    {
+        internal static readonly ActivitySource Source = new("Tsavorite.ScanPageIo");
+    }
+
+    internal sealed class ScanPageTimeline
+    {
+        internal static readonly ActivitySource Source = new("Tsavorite.ScanPageTimeline");
+        private const int EventLimit = 512;
+        private const int EmissionLimit = 256;
+        private readonly List<ActivityEvent> events = new();
+        private readonly List<long> emissionTicks = new();
+        private readonly object gate = new();
+        private readonly Activity activity;
+        private readonly long[] lastDemandPage;
+        private long dropped;
+        private long emitted;
+
+        private ScanPageTimeline(Activity activity, long[] lastDemandPage)
+        {
+            this.activity = activity;
+            this.lastDemandPage = lastDemandPage;
+        }
+
+        internal static ScanPageTimeline Create(bool indexed = false, int? worker = null)
+        {
+            var activity = Source.CreateActivity(indexed ? "IndexedScan" : "DoubleBufferedScan", ActivityKind.Internal, Activity.Current?.Context ?? default);
+            if (activity is not null && activity.IsAllDataRequested)
+            {
+                if (worker is { } number)
+                    activity.SetTag("scan.worker", number);
+                return new ScanPageTimeline(activity, indexed ? [-1, -1, -1] : [-1, -1]);
+            }
+            activity?.Dispose();
+            return null;
+        }
+
+        internal void Record(string kind, long page, long frame, long timestamp, long? end = null, uint? errorCode = null, bool? readAhead = null)
+        {
+            lock (gate)
+                Add(kind, page, frame, timestamp, end, errorCode, readAhead);
+        }
+
+        internal void Demand(long page, long frame, bool ready)
+        {
+            if (Volatile.Read(ref lastDemandPage[frame]) == page)
+                return;
+
+            lock (gate)
+            {
+                if (lastDemandPage[frame] == page)
+                    return;
+                Volatile.Write(ref lastDemandPage[frame], page);
+                Add(ready ? "DemandReady" : "DemandPending", page, frame, Stopwatch.GetTimestamp());
+            }
+        }
+
+        internal void ResetDemand(int frame) => Volatile.Write(ref lastDemandPage[frame], -1);
+
+        internal void Emit()
+        {
+            ++emitted;
+            if (emissionTicks.Count < EmissionLimit)
+                emissionTicks.Add(Stopwatch.GetTimestamp());
+        }
+
+        private void Add(string kind, long page, long frame, long timestamp, long? end = null, uint? errorCode = null, bool? readAhead = null)
+        {
+            if (events.Count == EventLimit)
+            {
+                ++dropped;
+                return;
+            }
+
+            var tags = new ActivityTagsCollection
+            {
+                { "page", page },
+                { "frame", frame },
+                { "timestamp", timestamp }
+            };
+            if (end.HasValue)
+                tags.Add("end.timestamp", end.Value);
+            if (errorCode.HasValue)
+                tags.Add("error.code", errorCode.Value);
+            if (readAhead.HasValue)
+                tags.Add("read.ahead", readAhead.Value);
+            events.Add(new ActivityEvent(kind, tags: tags));
+        }
+
+        internal void Discard() => activity.Dispose();
+
+        internal void Publish(bool requirePageActivity = false, bool allowEmissionOnly = false)
+        {
+            if (requirePageActivity && events.Count == 0 && (!allowEmissionOnly || emitted == 0))
+            {
+                activity.Dispose();
+                return;
+            }
+            using var recording = activity.Start();
+            recording.SetTag("timestamp.frequency", Stopwatch.Frequency);
+            recording.SetTag("events.dropped", dropped);
+            recording.SetTag("records.emitted", emitted);
+            recording.SetTag("records.emission.timestamps", emissionTicks.ToArray());
+            foreach (var entry in events)
+                recording.AddEvent(entry);
+        }
+    }
+
+    /// <summary>One indexed scan's page readers and the records it delivers.</summary>
+    [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
+    public sealed class IndexedScanPageTimeline : IDisposable
+    {
+        private ScanPageTimeline recording;
+        private readonly bool allowEmissionOnly;
+
+        private IndexedScanPageTimeline(ScanPageTimeline recording, bool allowEmissionOnly)
+        {
+            this.recording = recording;
+            this.allowEmissionOnly = allowEmissionOnly;
+        }
+
+        /// <summary>Capture a scan in the current diagnostic context if a listener requested it.</summary>
+        public static IndexedScanPageTimeline Create() => CreateCore(null);
+
+        /// <summary>Capture a worker's reads and emissions across its assigned index ranges.</summary>
+        public static IndexedScanPageTimeline Create(int worker)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(worker);
+            return CreateCore(worker);
+        }
+
+        private static IndexedScanPageTimeline CreateCore(int? worker) =>
+            ScanPageTimeline.Create(indexed: true, worker) is { } recording
+                ? new IndexedScanPageTimeline(recording, allowEmissionOnly: worker.HasValue) : null;
+
+        internal ScanPageTimeline Recording => recording ?? throw new ObjectDisposedException(nameof(IndexedScanPageTimeline));
+
+        /// <summary>Record one row delivered from the index scan to its consumer.</summary>
+        public void RecordEmission() => Recording.Emit();
+
+        /// <summary>Publish after all attached readers have been disposed.</summary>
+        public void Dispose() => Interlocked.Exchange(ref recording, null)?.Publish(requirePageActivity: true, allowEmissionOnly);
+
+        /// <summary>Release observations from an abandoned attempt after the readers have stopped.</summary>
+        public void Discard() => Interlocked.Exchange(ref recording, null)?.Discard();
+    }
 
     /// <summary>
     /// Scan iterator for hybrid log
@@ -31,6 +179,24 @@ namespace Tsavorite.core
 
         /// <summary>Number of deferred DoReadPage drain callbacks that have been registered but not yet executed.</summary>
         protected int pendingDrainCallbacks;
+
+        private readonly bool collectPageIo = ScanPageIoDiagnostics.Source.HasListeners();
+        private ScanPageTimeline pageTimeline;
+        private bool externalPageTimeline;
+        private int pageTimelineLane;
+        private long completedPageReads;
+        private long completedPageReadBytes;
+        private long frameWaitTicks;
+
+        protected void RecordEmission() => pageTimeline?.Emit();
+
+        internal void AttachIndexedTimeline(IndexedScanPageTimeline timeline, int lane)
+        {
+            pageTimeline = timeline.Recording;
+            pageTimeline.ResetDemand(lane);
+            externalPageTimeline = true;
+            pageTimelineLane = lane;
+        }
 
         /// <summary>Current address for iteration</summary>
         protected long currentAddress;
@@ -124,7 +290,10 @@ namespace Tsavorite.core
             if (diskScanBufferingMode == DiskScanBufferingMode.SinglePageBuffering)
                 frameSize = 1;
             else if (diskScanBufferingMode == DiskScanBufferingMode.DoublePageBuffering)
+            {
                 frameSize = 2;
+                pageTimeline = ScanPageTimeline.Create();
+            }
             else if (diskScanBufferingMode == DiskScanBufferingMode.NoBuffering)
             {
                 frameSize = 0;
@@ -159,6 +328,13 @@ namespace Tsavorite.core
                 objectReadBuffers[i] = allocatorBase?.CreateCircularReadBuffers();
         }
 
+        private protected bool SingleFrameReadIdle => frameSize == 1 &&
+            Volatile.Read(ref pendingDrainCallbacks) == 0 &&
+            Volatile.Read(ref loadedPages[0]) == Volatile.Read(ref nextLoadedPages[0]);
+
+        private protected bool HasSingleFrameRead(long pageEndAddress) => frameSize == 1 &&
+            Volatile.Read(ref nextLoadedPages[0]) == pageEndAddress;
+
         /// <summary>
         /// Buffer and load
         /// </summary>
@@ -169,7 +345,10 @@ namespace Tsavorite.core
         /// <param name="endIterationAddress">Address to stop the scan at</param>
         /// <returns>True we had to await the event here; </returns>
         /// <returns></returns>
-        protected bool BufferAndLoad(long currentIterationAddress, long currentPage, long currentFrame, long headAddress, long endIterationAddress)
+        protected bool BufferAndLoad(long currentIterationAddress, long currentPage, long currentFrame, long headAddress, long endIterationAddress, bool randomAccess = false)
+            => BufferAndLoadFrames(currentIterationAddress, currentPage, currentFrame, headAddress, endIterationAddress, randomAccess, deferCurrentWait: false);
+
+        private protected bool BufferAndLoadFrames(long currentIterationAddress, long currentPage, long currentFrame, long headAddress, long endIterationAddress, bool randomAccess, bool deferCurrentWait)
         {
             for (var i = 0; i < frameSize; i++)
             {
@@ -200,12 +379,14 @@ namespace Tsavorite.core
                 {
                     // Get the endAddress of the next page being loaded for this frame. If it is already loaded, as indicated by being >= the required endAddress, we're done.
                     var val = nextLoadedPages[nextFrame];
-                    if (val >= pageEndAddress && loadedPages[nextFrame] >= pageEndAddress)
+                    if (randomAccess ? val == pageEndAddress && loadedPages[nextFrame] == pageEndAddress
+                        : val >= pageEndAddress && loadedPages[nextFrame] >= pageEndAddress)
                         break;
 
                     // If the endAddress of the next page being loaded is less than the endAddress we need for the next page for this frame,
                     // try to atomically exchange it with the endAddress we need. If successful, issue the load.
-                    if (val < pageEndAddress && Interlocked.CompareExchange(ref nextLoadedPages[nextFrame], pageEndAddress, val) == val)
+                    if ((randomAccess ? val != pageEndAddress : val < pageEndAddress)
+                        && Interlocked.CompareExchange(ref nextLoadedPages[nextFrame], pageEndAddress, val) == val)
                     {
                         // Only currentFrame is awaited before this method returns, so a read-ahead issued into nextFrame
                         // by an earlier call may still be in flight when the scan reaches a page that maps back to it
@@ -235,6 +416,7 @@ namespace Tsavorite.core
                                 // the frame, and the other is a no-op.
                                 if (Interlocked.Exchange(ref frameRepairLatch, 1) == 0)
                                 {
+                                    pageTimeline?.Record("ReadIssueFailed", nextPage, nextFrame + pageTimelineLane, Stopwatch.GetTimestamp());
                                     FailFrameLoad(nextFrame, pageEndAddress, ex);
                                     _ = Interlocked.Decrement(ref pendingDrainCallbacks);
                                 }
@@ -252,11 +434,14 @@ namespace Tsavorite.core
 
                             try
                             {
+                                pageTimeline?.Record("ReadRequested", nextPage, nextFrame + pageTimelineLane, Stopwatch.GetTimestamp(), readAhead: deferCurrentWait || frameIndex != 0);
                                 AsyncReadPageFromDeviceToFrame(readBuffer, readPage: frameIndex + allocator.GetPageOfAddress(currentIterationAddress, logPageSizeBits), untilAddress: endIterationAddress,
                                     context: Empty.Default, ref loadCompletionEvents[nextFrame], devicePageOffset: 0, device: null, objectLogDevice: null, loadCTSs[nextFrame]);
                             }
                             catch (Exception ex)
                             {
+                                pageTimeline?.Record(ex is OperationCanceledException ? "ReadCancelled" : "ReadIssueFailed",
+                                    nextPage, nextFrame + pageTimelineLane, Stopwatch.GetTimestamp());
                                 // Publish the terminal state before releasing pendingDrainCallbacks: Dispose treats a
                                 // zero count as license to dispose the completion event and token source.
                                 FailFrameLoad(nextFrame, pageEndAddress, ex);
@@ -277,7 +462,7 @@ namespace Tsavorite.core
             // Wait only for currentFrame; nextFrame(s, if we ever have frameSize > 2) will process in the background until we actually need its data,
             // in which case it will come in here as currentFrame, see that nextLoadedPage is already set, and then this line will wait for it.
             // WaitForFrameLoad returns immediately if the wait has already been satisfied.
-            return WaitForFrameLoad(currentIterationAddress, currentFrame);
+            return !deferCurrentWait && WaitForFrameLoad(currentIterationAddress, currentFrame);
         }
 
         /// <summary>
@@ -335,13 +520,12 @@ namespace Tsavorite.core
             {
                 // Leave the frame as an asynchronously failed load does: an unset completion event and a cancelled
                 // token, so WaitForFrameLoad's wait throws immediately and its catch makes the frame reusable.
-                // Resetting rather than replacing the event keeps the frame on a single event for its lifetime; no
-                // completion callback can still reference it, because either the read was never issued or the failing
-                // callback has already run.
-                if (loadCompletionEvents[frame] is null)
+                // Use the same lock as the device callback when resetting a reusable event.
+                if (loadCompletionEvents[frame] is not { } completion)
                     loadCompletionEvents[frame] = new CountdownEvent(1);
                 else
-                    loadCompletionEvents[frame].Reset();
+                    lock (completion)
+                        completion.Reset();
             }
             catch { }
 
@@ -366,8 +550,25 @@ namespace Tsavorite.core
         private void SignalFrameLoadCompletion(long frame)
         {
             var completionEvent = loadCompletionEvents[frame];
-            if (completionEvent is not null && !completionEvent.IsSet)
-                _ = completionEvent.Signal();
+            if (completionEvent is not null)
+            {
+                lock (completionEvent)
+                {
+                    if (!completionEvent.IsSet)
+                        _ = completionEvent.Signal();
+                }
+            }
+        }
+
+        private protected static void SignalCompletedFrame(CountdownEvent completion)
+        {
+            if (completion is not null)
+            {
+                // A waiter can observe the zero count during Signal. Keep Reset out until
+                // Signal has also finished setting the underlying event.
+                lock (completion)
+                    _ = completion.Signal();
+            }
         }
 
         protected void AsyncReadPageFromDeviceToFrameCallback(uint errorCode, uint numBytes, object context, Exception ioException)
@@ -375,9 +576,18 @@ namespace Tsavorite.core
             try
             {
                 var result = (PageAsyncReadResult<Empty>)context;
+                pageTimeline?.Record(errorCode == 0 ? "ReadCompleted" : ioException is OperationCanceledException ? "ReadCancelled" : "ReadFailed",
+                    result.page, result.page % frameSize + pageTimelineLane, Stopwatch.GetTimestamp(), errorCode: errorCode == 0 ? null : errorCode);
 
                 if (errorCode == 0)
-                    _ = result.handle?.Signal();
+                {
+                    if (collectPageIo)
+                    {
+                        _ = Interlocked.Increment(ref completedPageReads);
+                        _ = Interlocked.Add(ref completedPageReadBytes, numBytes);
+                    }
+                    SignalCompletedFrame(result.handle);
+                }
                 else
                 {
                     if (ioException is null)
@@ -453,9 +663,15 @@ namespace Tsavorite.core
         /// <exception cref="TsavoriteException"></exception>
         private bool WaitForFrameLoad(long currentAddress, long currentFrame)
         {
-            if (loadCompletionEvents[currentFrame].IsSet)
+            var ready = loadCompletionEvents[currentFrame].IsSet;
+            var page = pageTimeline is null ? -1 : allocator.GetPageOfAddress(currentAddress, logPageSizeBits);
+            pageTimeline?.Demand(page, currentFrame + pageTimelineLane, ready);
+            if (ready)
                 return false;
 
+            var waitStarted = 0L;
+            if (collectPageIo)
+                waitStarted = Stopwatch.GetTimestamp();
             try
             {
                 epoch?.Suspend();
@@ -487,6 +703,8 @@ namespace Tsavorite.core
             }
             finally
             {
+                if (collectPageIo)
+                    _ = Interlocked.Add(ref frameWaitTicks, Stopwatch.GetTimestamp() - waitStarted);
                 epoch?.Resume();
             }
             return true;
@@ -510,10 +728,27 @@ namespace Tsavorite.core
         {
             var completionEvent = loadCompletionEvents[currentFrame];
             var token = loadCTSs[currentFrame].Token;
-            for (var elapsedMs = 0L; !completionEvent.Wait(FrameLoadWaitReportIntervalMs, token); elapsedMs += FrameLoadWaitReportIntervalMs)
+            var timestamp = pageTimeline is not null && !completionEvent.IsSet && !token.IsCancellationRequested
+                ? Stopwatch.GetTimestamp()
+                : (long?)null;
+            var outcome = "WaitCompleted";
+            try
             {
-                logger?.LogWarning("Still waiting for page read from storage to complete after {elapsedSeconds} seconds. CurrentAddress: {currentAddress}, currentFrame: {currentFrame}",
-                    (elapsedMs + FrameLoadWaitReportIntervalMs) / 1000, AddressString(currentAddress), currentFrame);
+                for (var elapsedMs = 0L; !completionEvent.Wait(FrameLoadWaitReportIntervalMs, token); elapsedMs += FrameLoadWaitReportIntervalMs)
+                {
+                    logger?.LogWarning("Still waiting for page read from storage to complete after {elapsedSeconds} seconds. CurrentAddress: {currentAddress}, currentFrame: {currentFrame}",
+                        (elapsedMs + FrameLoadWaitReportIntervalMs) / 1000, AddressString(currentAddress), currentFrame);
+                }
+            }
+            catch (Exception error)
+            {
+                outcome = error is OperationCanceledException ? "WaitCancelled" : "WaitFailed";
+                throw;
+            }
+            finally
+            {
+                if (timestamp.HasValue)
+                    pageTimeline.Record(outcome, allocator.GetPageOfAddress(currentAddress, logPageSizeBits), currentFrame + pageTimelineLane, timestamp.Value, Stopwatch.GetTimestamp());
             }
         }
 
@@ -563,7 +798,21 @@ namespace Tsavorite.core
                 // things and leaves it in an "initialized" state.
                 objectReadBuffers?[i]?.Dispose();
             }
+            if (collectPageIo && loadCompletionEvents is not null)
+            {
+                var reads = Interlocked.Exchange(ref completedPageReads, 0);
+                var bytes = Interlocked.Exchange(ref completedPageReadBytes, 0);
+                var waitTicks = Interlocked.Exchange(ref frameWaitTicks, 0);
+                using var activity = ScanPageIoDiagnostics.Source.StartActivity("ScanPageIo");
+                activity?.SetTag("page.reads", reads);
+                activity?.SetTag("page.read.bytes", bytes);
+                activity?.SetTag("frame.wait.ticks", waitTicks);
+            }
+            var recording = pageTimeline;
+            pageTimeline = null;
             loadCompletionEvents = default;
+            if (!externalPageTimeline)
+                recording?.Publish();
         }
 
         /// <summary>
@@ -572,6 +821,8 @@ namespace Tsavorite.core
         public void Reset()
         {
             Dispose();
+            if (frameSize == 2)
+                pageTimeline = ScanPageTimeline.Create();
             loadCompletionEvents = new CountdownEvent[frameSize];
             loadCTSs = new CancellationTokenSource[frameSize];
             loadedPages = new long[frameSize];

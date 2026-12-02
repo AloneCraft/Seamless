@@ -29,13 +29,26 @@ namespace Seamless.Collections.Tsavorite.Scans;
 
 /// <summary>最新レコードのアドレスを照合し、古い版と削除済みのキーを除いて逐次走査する。</summary>
 internal static class Lookup{
+    private static readonly AsyncLocal<bool> PreferSequential=new();
+    internal static bool SequentialRequested=>PreferSequential.Value;
+
+    internal static IDisposable RequestSequential(){
+        var scope=new SequentialRequest(PreferSequential.Value);
+        PreferSequential.Value=true;
+        return scope;
+    }
+
+    private sealed class SequentialRequest(bool previousValue):IDisposable{
+        public void Dispose()=>PreferSequential.Value=previousValue;
+    }
+
     // ディスク上の行の確認読みを、この行数までまとめて出してから完了をまとめて待つ。
     private const int LivenessBatch=1024;
     // 確認読みのキーを写す固定領域の1かたまりの大きさ。足りなければ足す。
     private const int KeyArenaBytes=64*1024;
 
     internal static bool Next<TStoreFunctions,TAllocator,TScanFunctions>(
-        TsavoriteKV<TStoreFunctions,TAllocator> store,ref TScanFunctions functions,ref long cursor,long untilAddress=-1)
+        TsavoriteKV<TStoreFunctions,TAllocator> store,ref TScanFunctions functions,ref long cursor,long untilAddress=-1,int? batchRowLimit=null)
         where TStoreFunctions:IStoreFunctions
         where TAllocator:IAllocator<TStoreFunctions>
         where TScanFunctions:IScanIteratorFunctions{
@@ -45,6 +58,7 @@ internal static class Lookup{
         if(!functions.OnStart(cursor,untilAddress)){return false;}
         long accepted=0;
         using var session=store.NewSession<FixedSpanByteKey,EqualityEmpty,bool,EqualityEmpty,ContainsDelete>(new());
+        using var index=store.OpenIndexChainCursor();
         // ネイティブの条件付き走査ではディスク上の衝突連鎖で生存キーが欠ける。
         // 通常のキー検索の完了アドレスで版を判定する(行のアドレスと一致すれば、その行が最新の版)。
         Dictionary<long,RecordMetadata>? live=null;List<byte[]>? arenas=null;
@@ -55,7 +69,46 @@ internal static class Lookup{
                 // ディスク上の範囲。確認読みは保留(ディスク読み)になるので、1件ずつ待たずに区切りの分を出し切り、まとめて完了を待つ。
                 var limit=Math.Min(untilAddress,head);
                 live??=new();arenas??=[];
-                var batchEnd=Probe(session,log,cursor,limit,live,arenas);
+                // 分割読み取りは範囲の確認結果を次の呼び出しに持ち越さない。返却枠を越えて先読みすると、次の範囲で確認読みをやり直す。
+                var probeRows=LivenessBatch;
+                if(batchRowLimit is{} rowLimit){probeRows=(int)Math.Clamp(rowLimit-accepted,1,LivenessBatch);}
+                {
+                    // 同じデバイス位置が索引先頭なら、Probeの判定と同じ結果をこの走査で使える。
+                    // 未確定の行の位置までだけ進み、その行から従来のバッチ照合を行う。
+                    using var scan=log.Scan(cursor,limit);
+                    var needsProbe=false;
+                    var examined=0;
+                    while(examined<probeRows&&scan.GetNext()){
+                        examined++;
+                        if(scan.Info.Tombstone){
+                            cursor=scan.NextAddress;
+                            continue;
+                        }
+                        if(!index.TryGetHeadRecord(scan,out var metadata)){
+                            cursor=scan.CurrentAddress;
+                            needsProbe=true;
+                            break;
+                        }
+                        cursor=scan.NextAddress;
+                        if(!functions.Reader(in scan,metadata,accepted,out var result)){
+                            functions.OnStop(false,accepted);
+                            return false;
+                        }
+                        if((result&CursorRecordResult.Accept)!=0){accepted++;}
+                        if((result&CursorRecordResult.RetryLastRecord)!=0){cursor=scan.CurrentAddress;}
+                        if((result&CursorRecordResult.EndBatch)!=0){
+                            functions.OnStop(true,accepted);
+                            return true;
+                        }
+                    }
+                    if(!needsProbe){
+                        if(examined<probeRows){cursor=Math.Max(cursor,limit);}
+                        if(cursor>=untilAddress){functions.OnStop(false,accepted);return false;}
+                        continue;
+                    }
+                    if(batchRowLimit is{} capped){probeRows=(int)Math.Clamp(capped-accepted,1,LivenessBatch);}
+                }
+                var batchEnd=Probe(session,index,log,cursor,limit,live,arenas,probeRows);
                 // 同じ範囲を読み直し、最新の版の行だけを渡す。
                 using(var scan=log.Scan(cursor,batchEnd)){
                     while(scan.GetNext()){
@@ -85,18 +138,22 @@ internal static class Lookup{
         }
     }
 
-    // [start,limit) の先頭から最大 LivenessBatch 行について確認読みを出し、最新の版と分かったアドレスを live に入れる。
+    // [start,limit) の先頭から最大 maximumRows 行について確認読みを出し、最新の版と分かったアドレスを live に入れる。
     // 確認した範囲の終わりのアドレスを返す。
     private static long Probe<TStoreFunctions,TAllocator>(
         ClientSession<FixedSpanByteKey,EqualityEmpty,bool,EqualityEmpty,ContainsDelete,TStoreFunctions,TAllocator> session,
-        LogAccessor<TStoreFunctions,TAllocator> log,long start,long limit,Dictionary<long,RecordMetadata> live,List<byte[]> arenas)
+        TsavoriteKV<TStoreFunctions,TAllocator>.IndexChainCursor index,
+        LogAccessor<TStoreFunctions,TAllocator> log,long start,long limit,Dictionary<long,RecordMetadata> live,List<byte[]> arenas,int maximumRows)
         where TStoreFunctions:IStoreFunctions
         where TAllocator:IAllocator<TStoreFunctions>{
         live.Clear();
         var end=limit;var rows=0;var pending=false;var arena=0;var used=0;
         using(var probe=log.Scan(start,limit)){
             while(probe.GetNext()){
-                if(!probe.Info.Tombstone){
+                if(index.TryGetHeadRecord(probe,out var head)){
+                    // 索引の先頭アドレスと一致した行へ、同じ位置のディスク読み込みを重ねない。
+                    live.TryAdd(head.Address,head);
+                }else if(!probe.Info.Tombstone){
                     // FixedSpanByteKey は「固定済み」と名乗るので、Tsavorite は保留の読みでキーを複製せず指し先だけを持つ
                     // (ConditionallyHoistedKey の Pinned)。走査の読み込み領域は次の行で上書きされるので、
                     // 完了を待つまで動かない固定領域へキーを写してから読みを出す。完了を待った後は同じ領域を使い回す。
@@ -117,7 +174,7 @@ internal static class Lookup{
                         if(status.Found){live.TryAdd(metadata.Address,metadata);}
                     }
                 }
-                if(++rows>=LivenessBatch){end=probe.NextAddress;break;}
+                if(++rows>=maximumRows){end=probe.NextAddress;break;}
             }
         }
         if(pending){

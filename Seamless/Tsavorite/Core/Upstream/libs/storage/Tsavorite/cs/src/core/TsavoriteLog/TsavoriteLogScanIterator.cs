@@ -661,7 +661,7 @@ namespace Tsavorite.core
 
                 // The frame is cleared before every read, so a read past the end of the file leaves the page reading as unwritten
                 if (errorCode == 0 || (stopAtEndOfLog && IsEndOfFile(errorCode)))
-                    _ = result.handle?.Signal();
+                    SignalCompletedFrame(result.handle);
                 else
                 {
                     if (ioException is null)

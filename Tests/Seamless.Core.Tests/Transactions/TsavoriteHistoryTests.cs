@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
 using Store=Seamless.Execution.Store;
@@ -73,6 +74,62 @@ public sealed partial class TsavoriteHistoryTests{
         else if(NumaScanPlacement.AllowedWindowsProcessors()!=0){Assert.InRange(node,0,63);}
         else{Assert.InRange(node,-1,63);}
         Assert.Equal(BitConverter.GetBytes(1),log.Key.ToArray());
+    }
+
+    [Fact]
+    public void IndexedPageTimelineDistinguishesPrefetchAndAuxiliaryReaders(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,Guid.NewGuid().ToString("N"));
+        using var owner=Store.Open(root);
+        var table=owner.CreateTsavoriteHistory("indexed-timeline",Tuning);
+        using(var access=table.Create()){
+            var payload=new byte[1024];
+            for(var key=0;key<16;key++){access.AppendCommittedVersion(BitConverter.GetBytes(key),payload,1,false);}
+        }
+        var log=table.Store.Log;
+        log.FlushAndEvict(wait:true);
+        var pages=new Dictionary<long,long>();
+        using(var index=table.Store.OpenIndexChainCursor()){
+            while(index.MoveNext(out _,out _,out var address)){
+                if(address<log.HeadAddress){pages.TryAdd(address/log.PageSizeBytes,address);}
+            }
+        }
+        Assert.True(pages.Count>=2);
+        var addresses=pages.Values.Take(2).ToArray();
+
+        using var parent=new Activity(nameof(IndexedPageTimelineDistinguishesPrefetchAndAuxiliaryReaders)).SetIdFormat(ActivityIdFormat.W3C).Start();
+        var scans=new List<Activity>();
+        using var listener=new ActivityListener{
+            ShouldListenTo=static source=>source.Name=="Tsavorite.ScanPageTimeline",
+            Sample=(ref ActivityCreationOptions<ActivityContext> options)=>options.Parent==parent.Context
+                ?ActivitySamplingResult.AllData:ActivitySamplingResult.None,
+            ActivityStopped=scans.Add
+        };
+        ActivitySource.AddActivityListener(listener);
+        using(var timeline=Assert.IsType<global::Tsavorite.core.IndexedScanPageTimeline>(global::Tsavorite.core.IndexedScanPageTimeline.Create())){
+            using var primary=table.Store.OpenIndexedRecordReader(timeline,0);
+            using var spare=table.Store.OpenIndexedRecordReader(timeline,1);
+            using var auxiliary=table.Store.OpenIndexedRecordReader(timeline,2);
+            Assert.True(spare.TryPrefetchPageContaining(addresses[1]));
+            Assert.True(primary.TryReadIndexedRecord(addresses[0]));
+            timeline.RecordEmission();
+            Assert.True(auxiliary.TryReadIndexedRecord(addresses[0]));
+            Assert.True(spare.TryReadIndexedRecord(addresses[1]));
+            timeline.RecordEmission();
+        }
+        var scan=Assert.Single(scans);
+        Assert.Equal("IndexedScan",scan.OperationName);
+        Assert.Equal(2L,scan.GetTagItem("records.emitted"));
+        Assert.Equal(2,Assert.IsType<long[]>(scan.GetTagItem("records.emission.timestamps")).Length);
+        var requests=scan.Events.Where(entry=>entry.Name=="ReadRequested").OrderBy(entry=>Tag(entry,"frame")).ToArray();
+        Assert.Equal(new long[]{0,1,2},requests.Select(entry=>(long)Tag(entry,"frame")!));
+        Assert.Equal(new[]{false,true,false},requests.Select(entry=>(bool)Tag(entry,"read.ahead")!));
+        foreach(var request in requests){
+            var completion=Assert.Single(scan.Events,entry=>entry.Name=="ReadCompleted"
+                &&Equals(Tag(entry,"frame"),Tag(request,"frame"))&&Equals(Tag(entry,"page"),Tag(request,"page")));
+            Assert.True((long)Tag(request,"timestamp")!<=(long)Tag(completion,"timestamp")!);
+        }
+
+        static object? Tag(ActivityEvent entry,string name)=>entry.Tags.Single(tag=>tag.Key==name).Value;
     }
 
     [Fact]

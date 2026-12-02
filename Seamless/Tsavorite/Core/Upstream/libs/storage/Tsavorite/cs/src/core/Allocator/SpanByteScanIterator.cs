@@ -22,8 +22,16 @@ namespace Tsavorite.core
 
         private SectorAlignedMemory recordBuffer;
         private readonly bool assumeInMemory;
+        private static readonly ActivitySource scanActivities = new("Tsavorite.SequentialLogScan");
+        private bool reportedSequentialScan;
 
         private DiskLogRecord diskLogRecord;
+
+        // LogAccessor.Scan opens a physical iterator without a store reference.
+        internal bool IsFrom(TsavoriteKV<TStoreFunctions, TAllocator> owner)
+            => this.store is not null
+                ? ReferenceEquals(this.store, owner)
+                : ReferenceEquals(this.hlogBase, owner.Log.allocatorBase);
 
         /// <summary>
         /// Constructor
@@ -91,12 +99,7 @@ namespace Tsavorite.core
 
         private bool InitializeGetNextAndAcquireEpoch(out long stopAddress)
         {
-            if (diskLogRecord.IsSet)
-            {
-                hlogBase._wrapper.OnDisposeDiskRecord(ref diskLogRecord, DisposeReason.DeserializedFromDisk);
-                diskLogRecord.Dispose();
-            }
-            diskLogRecord = default;
+            ReleaseIndexedRecord();
             currentAddress = nextAddress;
 
             // Acquire the epoch BEFORE sampling Initializing / TailAddress / HeadAddress /
@@ -128,7 +131,7 @@ namespace Tsavorite.core
             return true;
         }
 
-        private bool LoadPageIfNeeded(out long headAddress, out long currentPage, long stopAddress)
+        private bool LoadPageIfNeeded(out long headAddress, out long currentPage, long stopAddress, bool randomAccess = false)
         {
             headAddress = hlogBase.HeadAddress;
 
@@ -144,7 +147,7 @@ namespace Tsavorite.core
 
             currentPage = hlogBase.GetPage(currentAddress);
             if (currentAddress < headAddress && !assumeInMemory)
-                _ = BufferAndLoad(currentAddress, currentPage, currentPage % frameSize, headAddress, stopAddress);
+                _ = BufferAndLoad(currentAddress, currentPage, currentPage % frameSize, headAddress, stopAddress, randomAccess);
 
             // Success; keep the epoch held for GetNext (SnapCursorToLogicalAddress will Suspend()).
             return true;
@@ -201,6 +204,88 @@ namespace Tsavorite.core
         /// <returns>True if record found, false if end of scan</returns>
         public bool GetNext()
         {
+            if (!reportedSequentialScan)
+            {
+                using var activity = scanActivities.StartActivity("ScanLog");
+                reportedSequentialScan = true;
+            }
+            if (!GetNext(exactAddress: null, sampleNuma: false, out _))
+                return false;
+            RecordEmission();
+            return true;
+        }
+
+        /// <summary>Memory to reserve before opening one additional indexed reader.</summary>
+        public long IndexedReadFrameBytes => 2L * hlogBase.PageSize + 4L * hlogBase.GetDeviceSectorSize() + 512;
+
+        /// <summary>Whether the indexed reader's single frame can be reused without waiting for I/O.</summary>
+        public bool IsIndexedFrameIdle => SingleFrameReadIdle;
+
+        /// <summary>Whether the indexed reader already requested the page containing the address.</summary>
+        public bool HasIndexedPage(long address) =>
+            HasSingleFrameRead(Math.Min(hlogBase.GetLogicalAddressOfStartOfPage(hlogBase.GetPage(address) + 1),
+                Math.Min(endAddress, hlogBase.GetTailAddress())));
+
+        /// <summary>Release the current record before reusing this indexed reader as a prefetch destination.</summary>
+        public void ReleaseIndexedRecord()
+        {
+            if (diskLogRecord.IsSet)
+            {
+                hlogBase._wrapper.OnDisposeDiskRecord(ref diskLogRecord, DisposeReason.DeserializedFromDisk);
+                diskLogRecord.Dispose();
+            }
+            diskLogRecord = default;
+        }
+
+        /// <summary>Start an indexed page read without moving the record cursor or waiting for completion.</summary>
+        public bool TryPrefetchPageContaining(long address)
+        {
+            if (diskLogRecord.IsSet || !SingleFrameReadIdle || LogAddress.IsReadCache(address))
+                return false;
+            var protect = epoch?.ResumeIfNotProtected() == true;
+            try
+            {
+                var head = hlogBase.HeadAddress;
+                var stop = Math.Min(endAddress, hlogBase.GetTailAddress());
+                if (hlogBase.Initializing || address < hlogBase.BeginAddress || address >= head ||
+                    address >= stop || HasIndexedPage(address))
+                    return false;
+                _ = BufferAndLoadFrames(address, hlogBase.GetPage(address), 0, head, stop,
+                    randomAccess: true, deferCurrentWait: true);
+                return true;
+            }
+            finally
+            {
+                if (protect)
+                    epoch.Suspend();
+            }
+        }
+
+        /// <summary>Read exactly one record at a logical address supplied by the index.</summary>
+        public bool TryReadIndexedRecord(long address)
+            => TryReadIndexedRecord(address, sampleNuma: false, out _);
+
+        /// <summary>Read an indexed record and observe the page containing its start.
+        /// The source is a NUMA node number, -1 for unavailable, or -2 for a disk read frame.</summary>
+        public bool TryReadIndexedRecord(long address, out int sourceNumaNode)
+            => TryReadIndexedRecord(address, sampleNuma: true, out sourceNumaNode);
+
+        private bool TryReadIndexedRecord(long address, bool sampleNuma, out int sourceNumaNode)
+        {
+            sourceNumaNode = -1;
+            if (address < hlogBase.BeginAddress || LogAddress.IsReadCache(address))
+                return false;
+
+            nextAddress = address;
+            return GetNext(address, sampleNuma, out sourceNumaNode);
+        }
+
+        /// <summary>Metadata for the current record.</summary>
+        public RecordMetadata CurrentMetadata => new(currentAddress);
+
+        private bool GetNext(long? exactAddress, bool sampleNuma, out int sourceNumaNode)
+        {
+            sourceNumaNode = -1;
             while (true)
             {
                 if (!InitializeGetNextAndAcquireEpoch(out var stopAddress))
@@ -208,7 +293,10 @@ namespace Tsavorite.core
 
                 try
                 {
-                    if (!LoadPageIfNeeded(out var headAddress, out var currentPage, stopAddress))
+                    if (!LoadPageIfNeeded(out var headAddress, out var currentPage, stopAddress, randomAccess: exactAddress.HasValue))
+                        return false;
+
+                    if (exactAddress.HasValue && currentAddress != exactAddress.GetValueOrDefault())
                         return false;
 
                     var offset = hlogBase.GetOffsetOnPage(currentAddress);
@@ -219,6 +307,8 @@ namespace Tsavorite.core
                     // our record size aligned perfectly with end of page, so we must move to the next page (skipping its PageHeader).
                     if (offset == 0 || offset + allocatedSize > hlogBase.PageSize)
                     {
+                        if (exactAddress.HasValue)
+                            return false;
                         var nextPage = hlogBase.GetPage(currentAddress);
                         nextAddress = hlogBase.GetFirstValidLogicalAddressOnPage(offset == 0 ? nextPage : nextPage + 1);
                         continue;
@@ -228,7 +318,11 @@ namespace Tsavorite.core
 
                     var skipOnScan = !includeClosedRecords && recordInfo.SkipOnScan;
                     if (skipOnScan || recordInfo.IsNull)
+                    {
+                        if (exactAddress.HasValue)
+                            return false;
                         continue;
+                    }
 
                     if (currentAddress >= headAddress || assumeInMemory)
                     {
@@ -265,6 +359,8 @@ namespace Tsavorite.core
                             // Don't pass the recordBuffer to diskLogRecord; we reuse that here.
                             var remapPtr = recordBuffer.GetValidPointer();
                             Buffer.MemoryCopy((byte*)physicalAddress, remapPtr, allocatedSize, allocatedSize);
+                            if (sampleNuma)
+                                sourceNumaNode = IndexNumaProbe.Sample((nuint)physicalAddress);
                             var memoryLogRecord = hlogBase._wrapper.CreateRemappedLogRecordOverPinnedTransientMemory(currentAddress, (long)remapPtr);
                             diskLogRecord = new DiskLogRecord(in memoryLogRecord);
                         }
@@ -284,6 +380,8 @@ namespace Tsavorite.core
                         // We advance a record at a time in the IO frame so set the diskLogRecord to the current frame offset and advance nextAddress.
                         // SpanByteAllocator has no objects, so no value-object disposal is required.
                         diskLogRecord = new(new LogRecord(physicalAddress, hlogBase._wrapper.TransientObjectIdMap));
+                        if (sampleNuma)
+                            sourceNumaNode = -2;
                         // Fire OnDiskRead so app can invalidate stale TreeHandles, etc., on records loaded from disk.
                         if (hlogBase.storeFunctions.CallOnDiskRead)
                             hlogBase.storeFunctions.OnDiskRead(ref diskLogRecord.logRecord);

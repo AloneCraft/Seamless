@@ -2587,18 +2587,17 @@ namespace Tsavorite.core
         /// allocating one per page.
         /// </summary>
         /// <remarks>
-        /// Reuse is safe because a frame is only re-read once its previous load has completed: the scanning thread
-        /// awaits the current frame in <c>WaitForFrameLoad</c> and any read-ahead frame in <c>WaitForPriorFrameLoad</c>
-        /// before re-claiming it, so no completion callback still references the event when it is reset. This keeps one
-        /// event, and so at most one lazily-created kernel wait handle, per frame for the iterator's lifetime; the scan
-        /// iterator's Dispose releases them.
+        /// The wait can observe a zero count before Signal has set its internal wait handle. Reset must hold
+        /// the same lock as Signal so the old signal cannot release the next page's wait. This keeps one event
+        /// per frame for the iterator's lifetime.
         /// </remarks>
         private protected static void PrepareFrameLoadCompletionEvent(ref CountdownEvent completed)
         {
             if (completed is null)
                 completed = new CountdownEvent(1);
             else
-                completed.Reset();
+                lock (completed)
+                    completed.Reset();
         }
 
         /// <summary>
