@@ -11,4 +11,6 @@ public sealed record ObjectExecutionProfileRegion(long InstanceId,ObjectExecutio
 public sealed record ObjectExecutionProfile(Guid ExecutionId,string DefinitionId,string ObjectId,long Version,string ArtifactHash,long StopwatchFrequency,
     DateTimeOffset StartedAtUtc,long StartedTimestamp,ObjectExecutionProfileRegion[] Regions,long DroppedRegions,bool Complete,string[] Diagnostics){
     public long QueryStartedTimestamp{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public global::Seamless.Execution.OptimizationDecisionSnapshot? OptimizationDecisions{get;init;}
 }

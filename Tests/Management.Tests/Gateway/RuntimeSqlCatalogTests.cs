@@ -35,6 +35,35 @@ public sealed class NativeExecLiveFactAttribute:FactAttribute{
 }
 
 public sealed class RuntimeSqlCatalogTests{
+    [Fact]
+    public async Task PinnedBackupRestoresTheStateBeforeLaterWritesAndSchemaChanges(){
+        var options=Options() with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
+        var source=options.StorageDirectory!;
+        var destination=source+"-backup";
+        using var database=new RuntimeSqlCatalogFixture(options);
+        var catalog=database.RuntimeSql;
+        using(var transaction=catalog.BeginTransaction()){
+            catalog.CreateTable("dbo","Orders",[new("Id","int",false,IsPrimaryKey:true)]);
+            catalog.InsertRow("dbo","Orders",[1]);
+            transaction.Commit();
+        }
+        using var snapshot=catalog.PinStorageBackup(CancellationToken.None);
+        await Task.Run(async()=>{
+            using(var transaction=catalog.BeginTransaction()){
+                catalog.AddNullableColumn("dbo","Orders",new("Note","nvarchar",true,Length:20));
+                catalog.InsertRow("dbo","Orders",[2,"later"]);
+                transaction.Commit();
+            }
+            await database.CheckpointTransactionsAsync();
+        }).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(2,catalog.ReadRows("dbo","Orders",catalog.SchemaRevision).Count());
+        snapshot.CopyTo(destination,CancellationToken.None);
+        using var restored=new RuntimeSqlCatalogFixture(options with{StorageDirectory=destination,TemporaryDirectory=Path.Combine(destination,"scratch")});
+        var restoredCatalog=restored.RuntimeSql;
+        Assert.Equal(1,Assert.Single(restoredCatalog.ReadRows("dbo","Orders",restoredCatalog.SchemaRevision)).Values.Single());
+        Assert.Equal(snapshot.Position,restored.RuntimeBackupPosition);
+    }
+
     [NativeExecLiveFact("SEAMLESS_MYSQL_TEST_CONNECTION"),Trait("Category","Integration")]
     public async Task NativeExecMatchesLiveMySql(){
         using var connection=new MySqlConnection(NativeExecLiveFactAttribute.ConnectionString("SEAMLESS_MYSQL_TEST_CONNECTION"));

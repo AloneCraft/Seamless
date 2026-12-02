@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Seamless.Execution;
 
 namespace Seamless.Management;
 
@@ -40,6 +41,31 @@ public sealed record QueryVisualizationData(QueryVisualizationIdentity Identity,
     public static string PlanKey(ExecutionPlanDocument plan)=>PlanKey(plan.MethodKey,plan.SourceHash,plan.GeneratedBodyHash,plan.CallSite);
     internal static string PlanKey(string methodKey,string sourceHash,string generatedBodyHash,ExecutionPlanCallSite? callSite)=>Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new{MethodKey=methodKey,SourceHash=sourceHash,GeneratedBodyHash=generatedBodyHash,CallSite=callSite}))));
+
+    internal static OptimizationDecisionSnapshot BindOptimizationDecisions(OptimizationDecisionSnapshot snapshot,ExecutionPlanDocument[] plans){
+        var sites=plans.SelectMany(plan=>plan.Nodes.Where(node=>node.Properties.ContainsKey("OptimizationDecision.Site"))
+            .Select(node=>(Site:node.Properties["OptimizationDecision.Site"],Plan:plan,Node:node)))
+            .ToLookup(node=>node.Site,StringComparer.Ordinal);
+        return snapshot with{Decisions=snapshot.Decisions.Select(decision=>{
+            if(decision.Site is not{} site){return decision;}
+            var matching=sites[site].Take(2).ToArray();
+            if(matching.Length!=1){return decision with{PlanKey=null,NodeId=null};}
+            var match=matching[0];
+            return decision with{PlanKey=PlanKey(match.Plan),NodeId=match.Node.Id};
+        }).ToArray()};
+    }
+
+    internal static OptimizationDecisionSnapshot? OptimizationDecisionsForNode(OptimizationDecisionSnapshot? snapshot,Guid executionId,
+        ExecutionPlanDocument[] plans,ExecutionPlanDocument selectedPlan,ExecutionPlanNode selectedNode){
+        if(snapshot is null||snapshot.ExecutionId!=executionId||
+            !selectedNode.Properties.TryGetValue("OptimizationDecision.Site",out var site)){return null;}
+        if(snapshot.SchemaVersion!=1){return snapshot;}
+        var planKey=PlanKey(selectedPlan);
+        var matching=BindOptimizationDecisions(snapshot,plans).Decisions.Where(decision=>decision.Site==site&&
+            decision.PlanKey==planKey&&decision.NodeId==selectedNode.Id).ToArray();
+        if(matching.Length==0){return null;}
+        return snapshot with{Decisions=matching};
+    }
     public static QueryVisualizationData FromPlan(QueryPlanResult target,ExecutionPlanDocument plan,Guid? executionId=null){
         ArgumentNullException.ThrowIfNull(target);ArgumentNullException.ThrowIfNull(plan);
         if(plan.Nodes is null||plan.Edges is null||plan.Nodes.Length>MaximumNodes||plan.Edges.Length>MaximumLinks||plan.Nodes.Any(node=>node is null)||plan.Edges.Any(edge=>edge is null)){throw new InvalidDataException("元の計画構造が不正です。");}

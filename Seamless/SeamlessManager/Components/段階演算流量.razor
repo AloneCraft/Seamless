@@ -1,0 +1,134 @@
+@using System.Globalization
+
+<p>@表示文言.取得("呼出 {0}",this.区間.InstanceId)
+    @if(this.区間.Flows.Any(演算=>!演算.Complete)){<span> · @表示文言.取得("一部の記録")</span>}
+</p>
+@if(this.引き渡し.Length>0){
+    <div class="段階サンキー画面" tabindex="0" aria-label="@表示文言.取得("演算子の入出力の再生")">
+        <svg width="@数(this.配置.幅)" height="@数(this.配置.高さ)" role="img" aria-label="@表示文言.取得("演算子の入出力の再生")">
+            @for(var 番号=0;番号<this.引き渡し.Length;番号++){
+                var (演算,辺)=this.引き渡し[番号];
+                var 接続=this.配置.接続[番号];
+                var 観測=this.区間.TransferTotal(演算.NodeId,辺);
+                var 進捗=100d*this.再生済み件数(辺.Ticks)/Math.Max(1,観測);
+                <g aria-label="@this.入力辺の表示(演算,辺)" data-選択中="@押下(this.選択==(演算,false,辺))">
+                    <title>@this.入力辺の表示(演算,辺)</title>
+                    <path class="段階サンキー帯" d="@接続.中心線" stroke-width="@数(接続.始幅)"/>
+                    @if(進捗>0){
+                        <path class="段階サンキー進捗" d="@接続.中心線" pathLength="100" stroke-dasharray="@($"{数(進捗)} 100")" stroke-width="@数(接続.始幅)"/>
+                    }
+                </g>
+            }
+            @foreach(var ノード in this.配置.ノード){
+                <foreignObject x="@数(ノード.X)" y="@数(ノード.Y)" width="@サンキー配置.ノード幅" height="@数(ノード.高さ)">
+                    <div xmlns="http://www.w3.org/1999/xhtml" class="段階サンキーノード" title="@ノード.元.Label">
+                        <strong>@ノード.元.Label</strong>
+                        <code>@ノード.元.Id</code>
+                    </div>
+                </foreignObject>
+            }
+        </svg>
+    </div>
+}
+<ul>
+    @foreach(var 演算 in this.区間.Flows){
+        var 入力選択か=this.選択==(演算,false,null);
+        var 出力選択か=this.選択==(演算,true,null);
+        var 観測=this.区間.Totals?.GetValueOrDefault(演算.NodeId);
+        <li>
+            @this.区間.Labels[演算.NodeId] <code>@演算.NodeId</code>
+            <button type="button" class="@(入力選択か?"主要ボタン":"控えめボタン")" aria-label="@this.ポート名(演算,"入力")"
+                aria-pressed="@押下(入力選択か)" @onclick="()=>this.選択=(演算,false,null)">@this.ポート件数("入力",演算.InputTicks,観測?.Input)</button>
+            <button type="button" class="@(出力選択か?"主要ボタン":"控えめボタン")" aria-label="@this.ポート名(演算,"出力")"
+                aria-pressed="@押下(出力選択か)" @onclick="()=>this.選択=(演算,true,null)">@this.ポート件数("出力",演算.OutputTicks,観測?.Output)</button>
+        </li>
+    }
+</ul>
+@foreach(var (演算,辺) in this.引き渡し){
+        var 辺選択か=this.選択==(演算,false,辺);
+        var 上流=this.区間.Labels[辺.SourceNodeId];
+        var 下流=this.入力先名(演算,辺);
+        <figure>
+            <figcaption>
+                <button type="button" class="@(辺選択か?"主要ボタン":"控えめボタン")" aria-label="@($"{上流} {辺.SourceNodeId} → {下流} {演算.NodeId}")"
+                    aria-pressed="@押下(辺選択か)" @onclick="()=>this.選択=(演算,false,辺)">@this.入力辺の表示(演算,辺)</button>
+                <small><code>@辺.SourceNodeId</code> → <code>@演算.NodeId</code></small>
+            </figcaption>
+        </figure>
+}
+@if(this.選択 is {} 選択済み){
+    var 演算=選択済み.演算;
+    var ポート=選択済み.出力か?"出力":"入力";
+    var 対象=this.ポート名(演算,ポート);
+    var 記録=選択済み.出力か?演算.OutputTicks:演算.InputTicks;
+    var 件数=this.区間.Totals?.GetValueOrDefault(演算.NodeId);
+    var 観測=選択済み.出力か?件数?.Output:件数?.Input;
+    if(選択済み.入力辺 is {} 辺){
+        対象=$"{this.区間.Labels[辺.SourceNodeId]} {辺.SourceNodeId} → {this.ポート名(演算,this.結合ポート名(演算,辺)??"入力")}";
+        記録=辺.Ticks;
+        観測=this.区間.TransferTotal(演算.NodeId,辺);
+    }
+    <p role="status">
+        @観測を併記(表示文言.取得("選択ポート {0} · 記録 {1} 件",対象,記録.Length),記録.Length,観測)
+        @if(!演算.Complete){<span> · @表示文言.取得("一部の記録")</span>}
+        <br/>@表示文言.取得("計画キー") <code style="overflow-wrap:anywhere">@演算.PlanKey</code>
+    </p>
+    @if(選択済み.入力辺 is null&&this.サンプル is{} サンプル&&サンプル.NodeId==演算.NodeId&&サンプル.PlanKey==演算.PlanKey
+        &&サンプル.InstanceId==this.区間.InstanceId&&サンプル.Output==選択済み.出力か){
+        var 値一覧=サンプル.Values.Where(値=>値.Ticks<=this.位置).ToArray();
+        @if(値一覧.Length==0){<p>@表示文言.取得("再生位置までの値サンプルはありません。")</p>}
+        else{
+            <ol aria-label="@表示文言.取得("選択ポートの値サンプル")">
+                @foreach(var 値 in 値一覧){<li><code>@(値.Json??表示文言.取得("この値は採取できません。"))</code></li>}
+            </ol>
+        }
+    }else{<p>@表示文言.取得("このポートの値サンプルは未記録です。")</p>}
+    @if(this.採取可能か&&選択済み.入力辺 is null&&記録.Length>0&&this.区間.SampleableNodes?.Contains(演算.NodeId)==true){
+        <button type="button" class="控えめボタン" @onclick="()=>this.採取指定時.InvokeAsync((演算.PlanKey,演算.NodeId,選択済み.出力か))">@表示文言.取得("次の詳細実行でこのポートの値を採取")</button>
+    }
+    @if(this.コード対応か?.Invoke(演算.PlanKey,演算.NodeId)==true){
+        <button type="button" class="控えめボタン" @onclick="()=>this.ノード図を開く時.InvokeAsync(演算.NodeId)">@表示文言.取得("このノードと生成コードを開く")</button>
+    }
+}
+
+@code{
+    [Parameter,EditorRequired]public QueryStageOperatorRegion 区間{get;set;}=default!;
+    [Parameter]public long 位置{get;set;}
+    [Parameter]public long 最大件数{get;set;}
+    [Parameter]public Func<string,string,bool>? コード対応か{get;set;}
+    [Parameter]public EventCallback<string> ノード図を開く時{get;set;}
+    [Parameter]public QueryStageOperatorSamples? サンプル{get;set;}
+    [Parameter]public bool 採取可能か{get;set;}
+    [Parameter]public EventCallback<(string PlanKey,string NodeId,bool Output)> 採取指定時{get;set;}
+    private (QueryExecutionOperatorFlow 演算,bool 出力か,QueryExecutionEdgeFlow? 入力辺)? 選択;
+    private (QueryExecutionOperatorFlow 演算,QueryExecutionEdgeFlow 辺)[] 引き渡し=[];
+    private サンキー配置 配置=new();
+    private QueryStageOperatorRegion? 配置元;
+    private long 配置尺度;
+    protected override void OnParametersSet(){
+        if(ReferenceEquals(this.配置元,this.区間)&&this.配置尺度==this.最大件数){return;}
+        this.引き渡し=this.区間.Flows.SelectMany(演算=>(演算.Incoming??[]).Select(辺=>(演算,辺))).ToArray();
+        this.配置=サンキー配置.作成(this.区間,this.引き渡し,this.最大件数);
+        this.配置元=this.区間;
+        this.配置尺度=this.最大件数;
+    }
+    private int 再生済み件数(long[] 時刻)=>時刻.Count(記録=>記録<=this.位置);
+    private string 入力辺の表示(QueryExecutionOperatorFlow 演算,QueryExecutionEdgeFlow 辺)=>
+        観測を併記(表示文言.取得("{0} → {1} · {2} / {3} 件",this.区間.Labels[辺.SourceNodeId],this.入力先名(演算,辺),
+            this.再生済み件数(辺.Ticks),辺.Ticks.Length),辺.Ticks.Length,this.区間.TransferTotal(演算.NodeId,辺));
+    private string 入力先名(QueryExecutionOperatorFlow 演算,QueryExecutionEdgeFlow 辺){
+        var 名前=this.区間.Labels[演算.NodeId];
+        return this.結合ポート名(演算,辺) is{} ポート?名前+" "+表示文言.取得(ポート):名前;
+    }
+    private string? 結合ポート名(QueryExecutionOperatorFlow 演算,QueryExecutionEdgeFlow 辺){
+        var 役割=this.区間.JoinInputRoles?.GetValueOrDefault(演算.NodeId)?.GetValueOrDefault(辺.SourceNodeId);
+        return 役割 switch{"outer"=>"左入力","inner"=>"右入力",_=>null};
+    }
+    private string ポート件数(string ポート,long[] 時刻,long? 観測)=>
+        観測を併記(表示文言.取得("{0} {1} / {2} 件",表示文言.取得(ポート),this.再生済み件数(時刻),時刻.Length),時刻.Length,観測);
+    private static string 観測を併記(string 表示,int 記録数,long? 観測)=>
+        観測>記録数?表示文言.取得("{0} · 観測 {1} 件",表示,観測):表示;
+    private string ポート名(QueryExecutionOperatorFlow 演算,string ポート)=>$"{this.区間.Labels[演算.NodeId]} {演算.NodeId} {表示文言.取得(ポート)}";
+    private static string 数(double 値)=>値.ToString("0.###",CultureInfo.InvariantCulture);
+    private static string 押下(bool 値)=>値.ToString().ToLowerInvariant();
+}

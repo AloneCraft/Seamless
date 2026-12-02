@@ -1,10 +1,10 @@
 <details class="計画採用理由">
-    <summary>@表示文言.取得("適用された最適化")</summary>
-    <label>@表示文言.取得("最適化段階")
+    <summary>@表示文言.取得("変更を順に見る")</summary>
+    <label>@表示文言.取得("表示する段階")
         <select @bind="this.絞り込み" @bind:after="this.一覧更新">
             <option value="">@表示文言.取得("すべて")</option>
-            <option value="Syntax">@表示文言.取得("論理最適化")</option>
-            <option value="Pipeline">@表示文言.取得("パイプライン最適化")</option>
+            <option value="Syntax">@表示文言.取得("処理の組み替え")</option>
+            <option value="Pipeline">@表示文言.取得("処理の流れを整理")</option>
         </select>
     </label>
     @if(this.変更一覧.Length>0){
@@ -13,15 +13,18 @@
             <button type="button" disabled="@(this.選択位置==0)" @onclick="前へ">@表示文言.取得("前の変更")</button>
             <select aria-label="@表示文言.取得("適用された最適化")" @bind="this.選択位置">
                 @for(var 位置=0;位置<this.変更一覧.Length;位置++){
-                    var 候補=this.変更一覧[位置];
-                    <option value="@位置">@(位置+1) / @this.変更一覧.Length · @候補.Layer · @候補.RuleId</option>
+                    <option value="@位置">@(位置+1) / @this.変更一覧.Length</option>
                 }
             </select>
             <button type="button" disabled="@(this.選択位置+1>=this.変更一覧.Length)" @onclick="次へ">@表示文言.取得("次の変更")</button>
         </div>
-        @if(変更.GraphChange is {} 対応){<最適化変更対応図 @key="変更" 変更="対応"/>}
-        @if(変更.Before is not null){<strong>@表示文言.取得("最適化前")</strong><pre>@変更.Before</pre>}
-        @if(変更.After is not null){<strong>@表示文言.取得("最適化後")</strong><pre>@変更.After</pre>}
+        <最適化変更対応図 @key="変更" 変更="変更"/>
+        <details>
+            <summary>@表示文言.取得("変更の前後の C#")</summary>
+            <p><code>@変更.RuleId</code></p>
+            @if(変更.Before is not null){<strong>@表示文言.取得("最適化前")</strong><pre style="overflow-x:auto">@変更.Before</pre>}
+            @if(変更.After is not null){<strong>@表示文言.取得("最適化後")</strong><pre style="overflow-x:auto">@変更.After</pre>}
+        </details>
     }
 </details>
 
@@ -34,7 +37,8 @@
 
     protected override void OnParametersSet()=>this.一覧更新();
     private void 一覧更新(){
-        this.変更一覧=this.追跡.Events.Where(変更=>変更.Changed==true&&(this.絞り込み.Length==0||this.絞り込み==変更.Layer)).ToArray();
+        this.変更一覧=this.追跡.Events.Where(OptimizationTraceReader.IsExpressionChange)
+            .Where(変更=>this.絞り込み.Length==0||this.絞り込み==変更.Layer).ToArray();
         this.選択位置=Math.Min(this.選択位置,Math.Max(0,this.変更一覧.Length-1));
     }
 

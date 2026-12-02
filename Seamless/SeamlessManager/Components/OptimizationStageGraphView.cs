@@ -3,6 +3,14 @@ using System.Text.Json;
 namespace Seamless.Management.Components;
 
 internal sealed record OptimizationStageGraphView(string? Code,OptimizationStageGraphItem[] Nodes,bool Complete){
+    internal static string? FinalPlanKey(QueryOptimizationComparison? comparison,QueryPlanResult? queryPlan){
+        if(queryPlan is null||comparison is not {ArtifactHash:{} hash,Trace:{} trace}||
+            !string.Equals(hash,queryPlan.ArtifactHash,StringComparison.OrdinalIgnoreCase)){
+            return null;
+        }
+        return OptimizationTraceReader.FinalPlanKey(trace,queryPlan.Selection.Plans);
+    }
+
     internal static OptimizationStageGraphView Read(JsonElement trace,QueryOptimizationStage stage){
         var key=stage.ToString();
         var code=trace.ValueKind==JsonValueKind.Object&&trace.TryGetProperty("Stages",out var bodies)
@@ -35,7 +43,17 @@ internal sealed record OptimizationStageGraphView(string? Code,OptimizationStage
                 start=null;
                 length=null;
             }
-            nodes.Add(new(id,label,sources.ToArray(),start,length));
+            nodes.Add(new(id,label,sources.ToArray(),start,length){
+                Kind=Text(value,"Kind")??"Operator",
+                ProjectionInput=GraphInput("ProjectionInput"),
+                JoinMethod=Text(value,"JoinMethod"),
+                JoinOuterInput=GraphInput("JoinOuterInput"),
+                JoinInnerInput=GraphInput("JoinInnerInput")
+            });
+            string? GraphInput(string field){
+                var input=Text(value,field);
+                return input is not null&&sources.Contains(input,StringComparer.Ordinal)?input:null;
+            }
         }
         if(nodes.Any(node=>node.Inputs.Any(input=>!ids.Contains(input)))){return new(code,[],false);}
         var sorted=new List<OptimizationStageGraphItem>();
@@ -63,6 +81,18 @@ internal sealed record OptimizationStageGraphView(string? Code,OptimizationStage
 }
 
 internal sealed record OptimizationStageGraphItem(string Id,string Label,string[] Inputs,int? Start,int? Length){
+    internal string Kind{get;init;}="Operator";
+    internal string? ProjectionInput{get;init;}
+    internal string? JoinMethod{get;init;}
+    internal string? JoinOuterInput{get;init;}
+    internal string? JoinInnerInput{get;init;}
     internal int Column{get;init;}
     internal int Lane{get;init;}
+    internal string? InputRole(string input){
+        if(this.ProjectionInput==input){return "投影の値";}
+        if(this.Kind=="Conditional"&&this.Inputs.Length==2){
+            return this.Inputs[0]==input?"条件が真のとき":"条件が偽のとき";
+        }
+        return null;
+    }
 }

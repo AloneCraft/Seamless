@@ -1,23 +1,83 @@
 @using System.Globalization
+@using Seamless.Linq
 
 <figure>
     <figcaption>Join @this.番号 @if(!this.計測.Complete){<span> · @表示文言.取得("部分観測")</span>}</figcaption>
-    <svg viewBox="0 0 560 130" width="560" style="max-width:100%" role="img"
+    @if(this.方式履歴 is {Length:>0} 履歴){
+        var 現在=履歴.LastOrDefault(変更=>変更.Ticks<=this.位置);
+        var 現在方式=現在 is null?表示文言.取得("照合方式の決定前"):方式名(現在.Route);
+        <section class="結合方式再生" aria-label="@表示文言.取得("結合方式の再生")">
+            <p role="status" data-join-route="@現在?.Route">@表示文言.取得("再生位置の照合方式 {0}",現在方式)</p>
+            <ol>
+                @foreach(var 変更 in 履歴){
+                    <li>
+                        <button type="button" class="控えめボタン" data-join-route-ticks="@変更.Ticks" @onclick="()=>this.時刻へ移動時.InvokeAsync(変更.Ticks)">
+                            @TimeSpan.FromTicks(変更.Ticks).TotalMilliseconds.ToString("0.###",CultureInfo.CurrentCulture) ms
+                        </button>
+                        @方式名(変更.Route)
+                        @if(変更.PointProbes>0){<span> · @表示文言.取得("点検索 {0} 回で切り替え",変更.PointProbes)</span>}
+                        else if(変更.Route==JoinStageMeasurement.LookupRoute.Hash){<span> · @表示文言.取得("主キー点検索を利用できないため")</span>}
+                    </li>
+                }
+            </ol>
+        </section>
+    }
+    @{
+        (JoinStageMeasurement.PortKind ポート,long 件数,int X,int Y)[] ポート=[
+            (JoinStageMeasurement.PortKind.Left,this.計測.Left,6,4),(JoinStageMeasurement.PortKind.Right,this.計測.Right,6,98),
+            (JoinStageMeasurement.PortKind.Output,this.計測.Output,420,4)];
+    }
+    <svg viewBox="0 0 560 130" width="560" style="max-width:100%" role="group"
         aria-label="@表示文言.取得("左入力 {0} 件、右入力 {1} 件、出力 {2} 件",this.計測.Left,this.計測.Right,this.計測.Output)">
-        <text x="6" y="27" fill="currentColor">@表示文言.取得("左入力") @this.計測.Left</text>
-        <text x="6" y="122" fill="currentColor">@表示文言.取得("右入力") @this.計測.Right</text>
-        <text x="427" y="27" fill="currentColor">@表示文言.取得("出力") @this.計測.Output</text>
         <path d="M 110 42 C 172 42 184 55 246 55" fill="none" stroke="#387ca9" stroke-width="@this.幅(this.計測.Left)" opacity="0.75"/>
         <path d="M 110 95 C 172 95 184 81 246 81" fill="none" stroke="#9265bc" stroke-width="@this.幅(this.計測.Right)" opacity="0.75"/>
         <rect x="246" y="31" width="56" height="73" rx="4" fill="currentColor" opacity="0.15"/>
         <text x="274" y="73" fill="currentColor" text-anchor="middle">Join</text>
         <path d="M 302 68 C 351 68 378 58 427 58" fill="none" stroke="#368263" stroke-width="@this.幅(this.計測.Output)" opacity="0.75"/>
+        @foreach(var 項目 in ポート){
+            <foreignObject x="@項目.X" y="@項目.Y" width="134" height="32">
+                <button type="button" xmlns="http://www.w3.org/1999/xhtml" class="@(this.選択==項目.ポート?"主要ボタン":"控えめボタン")"
+                    aria-pressed="@((this.選択==項目.ポート).ToString().ToLowerInvariant())" @onclick="()=>this.選択=項目.ポート">@表示文言.取得("{0} {1} 件",ポート名(項目.ポート),項目.件数)</button>
+            </foreignObject>
+        }
     </svg>
+    @if(this.選択 is {} 選択ポート){
+        var 詳細=ポート.First(項目=>項目.ポート==選択ポート);
+        <p role="status">@表示文言.取得("選択ポート {0} · 観測 {1} 件",ポート名(選択ポート),詳細.件数)
+            @if(!this.計測.Complete){<span> · @表示文言.取得("部分観測")</span>}
+        </p>
+        @if(this.サンプル is {} 記録&&記録.Port==選択ポート){
+            var 値一覧=記録.Values.Where(値=>値.Ticks<=this.位置).ToArray();
+            @if(値一覧.Length==0){<p>@表示文言.取得("再生位置までの値サンプルはありません。")</p>}
+            else{
+                <ol aria-label="@表示文言.取得("選択ポートの値サンプル")">
+                    @foreach(var 値 in 値一覧){<li><code>@(値.Json??表示文言.取得("この値は採取できません。"))</code></li>}
+                </ol>
+            }
+        }else{<p>@表示文言.取得("このポートの値サンプルは未記録です。")</p>}
+        @if(this.採取指定時.HasDelegate){
+            <button type="button" class="控えめボタン" @onclick="()=>this.採取指定時.InvokeAsync(選択ポート)">@表示文言.取得("次の詳細実行でこのポートの値を採取")</button>
+        }
+    }
 </figure>
 
 @code{
     [Parameter]public int 番号{get;set;}
     [Parameter,EditorRequired]public QueryStageJoinCounts 計測{get;set;}=default!;
     [Parameter]public long 最大件数{get;set;}
+    [Parameter]public QueryStageJoinSamples? サンプル{get;set;}
+    [Parameter]public long 位置{get;set;}
+    [Parameter]public EventCallback<JoinStageMeasurement.PortKind> 採取指定時{get;set;}
+    [Parameter]public QueryStageJoinRouteChange[]? 方式履歴{get;set;}
+    [Parameter]public EventCallback<long> 時刻へ移動時{get;set;}
+    private JoinStageMeasurement.PortKind? 選択;
+    internal static string ポート名(JoinStageMeasurement.PortKind ポート)=>表示文言.取得(ポート switch{
+        JoinStageMeasurement.PortKind.Left=>"左入力",JoinStageMeasurement.PortKind.Right=>"右入力",_=>"出力"
+    });
+    private static string 方式名(JoinStageMeasurement.LookupRoute 方式)=>表示文言.取得(方式 switch{
+        JoinStageMeasurement.LookupRoute.PrimaryKey=>"主キー点検索",
+        JoinStageMeasurement.LookupRoute.Hash=>"ハッシュ結合",
+        _=>"右入力が空"
+    });
     private string 幅(long 件数)=>(24d*件数/Math.Max(1,this.最大件数)).ToString("0.###",CultureInfo.InvariantCulture);
 }

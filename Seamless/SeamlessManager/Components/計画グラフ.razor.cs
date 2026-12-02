@@ -10,6 +10,7 @@ namespace Seamless.Management.Components;
 public partial class 計画グラフ{
     [Parameter,EditorRequired]public ExecutionPlanDocument 計画{get;set;}=default!;
     [Parameter]public EventCallback<ExecutionPlanNode?> ノード選択時{get;set;}
+    [Parameter]public Func<ExecutionPlanNode,EventCallback>? 構築コードへの移動{get;set;}
     [Parameter]public EventCallback<PlanSnapshotDisplaySettings> 表示設定変更時{get;set;}
     [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
     [Parameter]public string? 初期表示層{get;set;}

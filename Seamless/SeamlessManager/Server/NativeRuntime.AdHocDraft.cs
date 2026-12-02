@@ -36,7 +36,7 @@ internal sealed partial class NativeRuntime{
                     if(target.ExpectedArtifactHash is {} expected&&expected!=artifact.Result.ArtifactHash){
                         throw new ManagementException("SchemaMismatch","下書きの成果物が変更されました。開き直してください。");
                     }
-                    var detail=target with{CaptureStageReplay=request.CaptureStageReplay};
+                    var detail=target with{CaptureStageReplay=request.CaptureStageReplay,WhereSample=request.WhereSample,JoinSample=request.JoinSample,OperatorSample=request.OperatorSample};
                     return this.RunAdHocQuery(request with{Code="0",OptimizationStages=null,IncludePlan=false},request.ExpectedVersion,
                         definition,assembly,artifact,OpenReader,authorize,cancellation,adapter,compareObject:CompareObject);
 

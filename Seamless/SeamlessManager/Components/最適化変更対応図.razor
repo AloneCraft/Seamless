@@ -9,13 +9,28 @@
             <text x="18" y="20" fill="currentColor">@表示文言.取得("最適化前")</text>
             <text x="490" y="20" fill="currentColor">@表示文言.取得("最適化後")</text>
             @foreach(var 枝 in this.前の接続){
+                var 元=this.前[枝.元];
+                var 先=this.前[枝.先];
                 <path d="M 155 @Y(枝.元) C 175 @Y(枝.元) 175 @Y(枝.先) 155 @Y(枝.先)"
-                    fill="none" stroke="currentColor" opacity="0.35"/>
+                    fill="none" stroke="currentColor" opacity="0.35" stroke-dasharray="@(先.ProjectionInput==元.Id?"4 3":null)">
+                    @if(先.InputRole(元.Id) is {} 役割){<title>@表示文言.取得(役割)</title>}
+                    @if(this.動かす&&(this.削除対象.Contains(枝.元)||this.削除対象.Contains(枝.先))){
+                        <animate attributeName="opacity" values="0.35;0;0" dur="1.8s" repeatCount="indefinite"/>
+                    }
+                </path>
             }
             @foreach(var 枝 in this.後の接続){
+                var つなぎ替え=this.つなぎ替え?.Contains(枝)==true;
+                var 元=this.後[枝.元];
+                var 先=this.後[枝.先];
                 <path d="M 650 @Y(枝.元) C 670 @Y(枝.元) 670 @Y(枝.先) 650 @Y(枝.先)"
-                    fill="none" stroke="currentColor" opacity="0.55">
-                    @if(this.動かす&&this.削除あり){<animate attributeName="opacity" values="0;0;0.55;0.55" dur="1.8s" repeatCount="indefinite"/>}
+                    fill="none" stroke="currentColor" opacity="@(つなぎ替え?"1":"0.55")" stroke-width="@(つなぎ替え?2.5:1)"
+                    stroke-dasharray="@(先.ProjectionInput==元.Id?"4 3":null)">
+                    @if(つなぎ替え){
+                        <title>@this.接続名(枝)</title>
+                        @if(this.動かす){<animate attributeName="opacity" values="0;0;1" keyTimes="0;0.5;1" dur="1.8s" repeatCount="indefinite"/>}
+                    }
+                    else if(先.InputRole(元.Id) is {} 役割){<title>@表示文言.取得(役割)</title>}
                 </path>
             }
             @foreach(var 線 in this.対応){
@@ -40,44 +55,57 @@
             }
             @for(var 番号=0;番号<this.前.Length;番号++){
                 <g>
-                    @if(this.動かす&&this.削除対象.Contains(番号)){<animate attributeName="opacity" values="1;0.12;0.12" dur="1.8s" repeatCount="indefinite"/>}
-                    <text x="18" y="@(Y(番号)+4)" fill="currentColor">@this.前[番号].Label</text>
+                    @if(this.動かす&&this.削除対象.Contains(番号)){<animate attributeName="opacity" values="1;0;0" dur="1.8s" repeatCount="indefinite"/>}
+                    <text x="18" y="@(Y(番号)+4)" fill="currentColor">@表示文言.取得(this.前[番号].Label)</text>
                 </g>
             }
             @for(var 番号=0;番号<this.後.Length;番号++){
-                <g><text x="490" y="@(Y(番号)+4)" fill="currentColor">@this.後[番号].Label</text></g>
+                <g><text x="490" y="@(Y(番号)+4)" fill="currentColor">@表示文言.取得(this.後[番号].Label)</text></g>
             }
         </svg>
     </div>
     <ul>
         @foreach(var 線 in this.対応){
             <li>@this.前[線.前].Label @(線.前+1) → @名前(線.種類)
+                @if(線.規則 is {} 規則&&規則!=this.変更.RuleId){<span> · <code>@規則</code></span>}
                 @if(線.後 is int 番号){<span> → @this.後[番号].Label @(番号+1)</span>}
             </li>
         }
     </ul>
+    @if(this.削除対象.Count>0&&this.つなぎ替え is null){<p>@表示文言.取得("つなぎ替えた接続の対応は未記録です。")</p>}
+    @if(this.削除対象.Count>0&&this.つなぎ替え is {Count:0}){<p>@表示文言.取得("削除後の接続のつなぎ替えはありません。")</p>}
+    @if(this.つなぎ替え is {Count:>0} 接続一覧){
+        <ul>
+            @foreach(var 枝 in 接続一覧){<li>@this.接続名(枝)</li>}
+        </ul>
+    }
+}else{
+    <p role="status">@表示文言.取得("この変更のノード対応は未記録です。")</p>
 }
 
 @code{
-    [Parameter,EditorRequired]public JsonElement 変更{get;set;}
+    [Parameter,EditorRequired]public PlanOptimizationEvent 変更{get;set;}=default!;
     private OptimizationStageGraphItem[] 前=[],後=[];
-    private (int 前,int? 後,string 種類)[] 対応=[];
+    private (int 前,int? 後,string 種類,string? 規則)[] 対応=[];
     private (int 元,int 先)[] 前の接続=[],後の接続=[];
     private HashSet<int> 削除対象=[];
-    private bool 削除あり=>this.削除対象.Count>0;
+    private HashSet<(int 元,int 先)>? つなぎ替え;
     private bool 動かす;
     private int 高さ=>58+Math.Max(this.前.Length,this.後.Length)*28;
     protected override void OnParametersSet(){
         this.対応=[];
         this.動かす=false;
-        if(this.変更.ValueKind!=JsonValueKind.Object||!this.変更.TryGetProperty("Before",out var 前の図)
-            ||!this.変更.TryGetProperty("After",out var 後の図)||!this.変更.TryGetProperty("Links",out var 一覧)
+        this.つなぎ替え=null;
+        if(this.変更.GraphChange is not {ValueKind:JsonValueKind.Object} 図||!図.TryGetProperty("Before",out var 前の図)
+            ||!図.TryGetProperty("After",out var 後の図)||!図.TryGetProperty("Links",out var 一覧)
             ||一覧.ValueKind!=JsonValueKind.Array||一覧.GetArrayLength()>192){return;}
-        this.前=OptimizationStageGraphView.ReadGraph(前の図).Nodes;
-        this.後=OptimizationStageGraphView.ReadGraph(後の図).Nodes;
+        var 変更前=OptimizationStageGraphView.ReadGraph(前の図);
+        var 変更後=OptimizationStageGraphView.ReadGraph(後の図);
+        this.前=変更前.Nodes;
+        this.後=変更後.Nodes;
         this.前の接続=接続(this.前);
         this.後の接続=接続(this.後);
-        var 線一覧=new List<(int 前,int? 後,string 種類)>();
+        var 線一覧=new List<(int 前,int? 後,string 種類,string? 規則)>();
         foreach(var 項目 in 一覧.EnumerateArray()){
             var 元=OptimizationStageGraphView.Text(項目,"From");
             var 先=OptimizationStageGraphView.Text(項目,"To");
@@ -85,10 +113,61 @@
             var 始点=Array.FindIndex(this.前,ノード=>ノード.Id==元);
             var 終点=Array.FindIndex(this.後,ノード=>ノード.Id==先);
             if(始点<0||種類 is not ("Removed" or "Moved" or "Fused")||種類!="Removed"&&終点<0){continue;}
-            線一覧.Add((始点,終点<0?null:終点,種類));
+            var 規則=OptimizationStageGraphView.Text(項目,"RuleId");
+            線一覧.Add((始点,終点<0?null:終点,種類,規則 is {Length:>0 and <=120}?規則:null));
         }
         this.対応=線一覧.ToArray();
         this.削除対象=線一覧.Where(線=>線.種類=="Removed").Select(線=>線.前).ToHashSet();
+        if(this.削除対象.Count==0||!変更前.Complete||!変更後.Complete){return;}
+        if(図.TryGetProperty("Reconnections",out var 記録)){
+            this.つなぎ替え=this.記録された接続(記録);
+        }else if(this.変更.RuleId is "Algebraic.Reverse" or "Pipeline.Reverse"
+            &&this.削除対象.Count==一覧.GetArrayLength()
+            && this.対応.All(線=>線.後 is null&&this.前[線.前].Label=="Reverse")){
+            this.つなぎ替え=this.Reverseのつなぎ替え();
+        }
+    }
+    private HashSet<(int 元,int 先)>? 記録された接続(JsonElement 記録){
+        if(記録.ValueKind!=JsonValueKind.Array||記録.GetArrayLength()>this.後の接続.Length){return null;}
+        var 結果=new HashSet<(int 元,int 先)>();
+        foreach(var 項目 in 記録.EnumerateArray()){
+            var 元ID=OptimizationStageGraphView.Text(項目,"From");
+            var 先ID=OptimizationStageGraphView.Text(項目,"To");
+            var 元=Array.FindIndex(this.後,ノード=>ノード.Id==元ID);
+            var 先=Array.FindIndex(this.後,ノード=>ノード.Id==先ID);
+            if(!this.後の接続.Contains((元,先))||!結果.Add((元,先))){return null;}
+        }
+        return 結果;
+    }
+    private string 接続名((int 元,int 先) 枝){
+        var 元=this.後[枝.元];
+        var 先=this.後[枝.先];
+        var 名前=表示文言.取得("つなぎ替え {0} → {1}",元.Label,先.Label);
+        if(先.InputRole(元.Id) is {} 役割){
+            名前+=" · "+表示文言.取得(役割);
+        }else if(先.Inputs.Length==2){
+            名前+=" · "+表示文言.取得(先.Inputs[0]==元.Id?"左入力":"右入力");
+        }
+        return 名前;
+    }
+    private HashSet<(int 元,int 先)>? Reverseのつなぎ替え(){
+        // 二重 Reverse の打ち消しは記録された段だけを落とし、残る段の順序を保つ。
+        if(!直列か(this.前)||!直列か(this.後)){return null;}
+        var 残り=Enumerable.Range(0,this.前.Length).Where(番号=>!this.削除対象.Contains(番号)).ToArray();
+        if(残り.Length!=this.後.Length||!残り.Select(番号=>this.前[番号].Label).SequenceEqual(this.後.Select(ノード=>ノード.Label))){return null;}
+        var 結果=new HashSet<(int 元,int 先)>();
+        for(var 番号=1;番号<残り.Length;番号++){
+            if(残り[番号]>残り[番号-1]+1){結果.Add((番号-1,番号));}
+        }
+        return 結果;
+    }
+    private static bool 直列か(OptimizationStageGraphItem[] ノード){
+        if(ノード.Length==0){return true;}
+        if(ノード[0].Inputs.Length!=0){return false;}
+        for(var 番号=1;番号<ノード.Length;番号++){
+            if(ノード[番号].Inputs is not [var 元]||元!=ノード[番号-1].Id){return false;}
+        }
+        return true;
     }
     private static (int 元,int 先)[] 接続(OptimizationStageGraphItem[] ノード){
         var 位置=ノード.Select((項目,番号)=>(項目.Id,番号)).ToDictionary(項目=>項目.Id,項目=>項目.番号,StringComparer.Ordinal);

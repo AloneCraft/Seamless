@@ -1,11 +1,35 @@
 @using System.Text.Json
 
 <最適化記録の概要 比較="this.比較" 追跡="@(this.比較.Trace is {} 履歴?OptimizationTraceReader.Read(履歴,includeCode:true):null)"/>
+@{var 複数段階=this.比較.Executions.Length>1;}
 @if(this.比較.Executions.Any(実行=>実行.ElapsedMilliseconds is not null)){
     <p class="小案内">@表示文言.取得("計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。上限や例外で終了した場合はそこまでの時間です。")</p>
 }
+@if(複数段階){
+    <table>
+        <caption>@表示文言.取得("段階別の所要時間")</caption>
+        <thead><tr>
+            <th scope="col">@表示文言.取得("段階")</th>
+            <th scope="col">@表示文言.取得("所要時間")</th>
+            <th scope="col">@表示文言.取得("計測条件")</th>
+            <th scope="col">@表示文言.取得("観測出力数")</th>
+            <th scope="col">@表示文言.取得("終了条件")</th>
+        </tr></thead>
+        <tbody>
+            @foreach(var 実行 in this.比較.Executions){
+                <tr>
+                    <th scope="row">@段階名(実行.Stage)</th>
+                    <td>@(実行.ElapsedMilliseconds is double 時間?$"{時間:F3} ms":表示文言.取得("未計測"))</td>
+                    <td>@(実行.ElapsedMilliseconds is null?"—":計測条件(実行))</td>
+                    <td>@(実行.ObservedOutputCount?.ToString()??"—")</td>
+                    <td>@終了条件(実行)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
 @{
-    var 基準=this.比較.Executions.Length>1
+    var 基準=複数段階
         ?this.比較.Executions.FirstOrDefault(実行=>実行.Stage==QueryOptimizationStage.Original)?.Result
         :null;
 }
@@ -13,11 +37,14 @@
     <details open>
         <summary>
             @段階名(実行.Stage)
-            @if(実行.ElapsedMilliseconds is double 時間){
-                <span> · @時間.ToString("F3") ms · @表示文言.取得(実行.Replay is null?"詳細記録なし":"詳細記録込み")</span>
+            @if(!複数段階&&実行.ElapsedMilliseconds is double 時間){
+                <span> · @時間.ToString("F3") ms · @計測条件(実行)</span>
             }
         </summary>
         @if(実行.ExecutionId is {} ID){<p>@表示文言.取得("実行 ID") <code>@ID</code></p>}
+        @if(実行.Replay is {} 再生){
+            <実行時の最適化判断 記録="再生.OptimizationDecisions"/>
+        }
         @if(実行.Result is {} 結果){
             @if(基準 is not null){
                 <p class="小案内">@表示文言.取得(実行.Stage==QueryOptimizationStage.Original?"結果比較の基準":比較結果(基準,結果))</p>
@@ -39,11 +66,15 @@
             }
         }
         <段階生成コード 追跡="this.比較.Trace" 段階="実行.Stage"/>
+        @if(this.段階図を開く時.HasDelegate&&this.比較.Trace is {} 記録&&OptimizationStageGraphView.Read(記録,実行.Stage).Nodes.Length>0){
+            <button type="button" class="控えめボタン" @onclick="()=>this.段階図を開く時.InvokeAsync(実行.Stage)">@表示文言.取得("この段階のクエリ図を開く")</button>
+        }
     </details>
 }
 
 @code{
     [Parameter,EditorRequired]public QueryOptimizationComparison 比較{get;set;}=default!;
+    [Parameter]public EventCallback<QueryOptimizationStage> 段階図を開く時{get;set;}
 
     private static string 比較結果(ObjectExecutionResult 基準,ObjectExecutionResult 結果){
         const string 不一致="元の LINQ と結果が異なります。";
@@ -60,10 +91,21 @@
             if(!JsonElement.DeepEquals(基準.Rows[位置],結果.Rows[位置])){return 不一致;}
         }
         if(基準.HasMore||結果.HasMore){
+            if((!基準.HasMore&&基準.Rows.Length<=結果.Rows.Length)||
+                (!結果.HasMore&&結果.Rows.Length<=基準.Rows.Length)){return 不一致;}
             return 件数>0?"共通の表示範囲は一致しました。全行の一致は未確認です。":"取得上限により結果の一致を確認できません。";
         }
         return 基準.Rows.Length==結果.Rows.Length?一致:不一致;
     }
+
+    private static string 計測条件(QueryOptimizationExecution 実行)=>表示文言.取得(実行.Replay is null?"詳細記録なし":"詳細記録込み");
+
+    private static string 終了条件(QueryOptimizationExecution 実行)=>表示文言.取得(実行 switch{
+        {ErrorType:not null}=>"例外で終了",
+        {Result:{HasMore:true}}=>"取得上限で終了",
+        {Result:not null}=>"正常終了",
+        _=>"未実行"
+    });
 
     private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
         QueryOptimizationStage.Original=>"元の LINQ",

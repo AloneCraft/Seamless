@@ -1,20 +1,33 @@
-<svg class="計画演算アイコン" data-operator="@種類" x="@X" y="@Y" width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+<svg class="計画演算アイコン" data-operator="@種類" width="@大きさ" height="@大きさ" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
     <path class="計画演算背景" d="M8 1h16a7 7 0 0 1 7 7v16a7 7 0 0 1-7 7H8a7 7 0 0 1-7-7V8a7 7 0 0 1 7-7Z"/>
     <path class="計画演算形状" d="@形状"/>
     <path class="計画演算動作" d="@動作"/>
+    @if(this.速い経路 is {} 経路){
+        <path class="計画演算動作 計画演算動作下" d="@経路"/>
+    }
 </svg>
 @code{
-    [Parameter,EditorRequired]public ExecutionPlanNode ノード{get;set;}=default!;
-    [Parameter]public int? X{get;set;}
-    [Parameter]public int? Y{get;set;}
-    private string 種類=>this.ノード.Kind switch{
-        "SourceInput" or "EnumeratedInput"=>"source",
+    [Parameter,EditorRequired]public string 演算名{get;set;}="";
+    [Parameter]public string 演算種別{get;set;}="Operator";
+    [Parameter]public string? 結合方式{get;set;}
+    [Parameter]public int 大きさ{get;set;}=64;
+    private string 種類=>this.演算種別 switch{
+        "SourceInput" or "EnumeratedInput" or "Input"=>"source",
         "Constant"=>"constant",
-        "SourceOperator" or "Fragment" or "PipelineStage" or "LibraryOperator"=>this.ノード.Label switch{
+        "SourceOperator" or "Fragment" or "PipelineStage" or "LibraryOperator" or "Operator"=>this.演算名 switch{
             "Root" or "Result"=>"root",
+            "ArrayRoot"=>"array-input",
+            "PipelineEnumerable" or "PipelineEnumerator"=>"pipeline-enumerable",
+            "PipelineTerminal"=>"pipeline-terminal",
             "Where" or "OfType" or "TakeWhile" or "SkipWhile"=>"filter",
             "Select" or "SelectMany" or "Cast" or "Zip"=>"project",
-            "Join" or "GroupJoin" or "LeftJoin" or "RightJoin" or "HashJoin" or "MergeJoin"=>"join",
+            "Join" when this.結合方式=="Hash"=>"hash-join",
+            "Join" when this.結合方式=="PointOrHash"=>"point-or-hash-join",
+            "Join" when this.結合方式=="NestedLoop"=>"nested-loop-join",
+            "HashJoin" or "HashMatch"=>"hash-join",
+            "NestedJoin" or "NestedLoopJoin" or "NestedLoops"=>"nested-loop-join",
+            "Join" or "GroupJoin" or "LeftJoin" or "RightJoin" or "MergeJoin"=>"join",
+            "ToDictionary" or "ToLookup" or "LookupBuild"=>"lookup",
             "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending" or "Sort" or "Reverse"=>"sort",
             "GroupBy" or "Aggregate" or "Count" or "LongCount" or "Sum" or "Average" or "Min" or "Max"=>"aggregate",
             "Distinct" or "DistinctBy" or "Union" or "UnionBy" or "Concat" or "Intersect" or "Except"=>"combine",
@@ -27,11 +40,18 @@
     };
     private (string 形状,string 動作) 図=>this.種類 switch{
         "source"=>("M7 8h18v16H7z M7 13h18 M13 13v11 M19 13v11","M8 18h16"),
+        "array-input"=>("M7 8H4v16h3 M25 8h3v16h-3 M9 13h4v6H9z M14 13h4v6h-4z M19 13h4v6h-4z","M8 16h16"),
+        "pipeline-enumerable"=>("M5 8h8 M5 16h8 M5 24h8 M16 10l6 6-6 6z M22 16h5","M5 16h22"),
+        "pipeline-terminal"=>("M5 12h9l4 4 M15 13l3 3-3 3 M20 9h7v14h-7z M22.5 13h2 M22.5 19h2","M5 12h9l4 4"),
         "constant"=>("M10 10h12v12H10z M16 13v6 M13 16h6","M10 10h12v12H10z"),
         "root"=>("M19 8h6v16h-6 M7 16h13 M16 12l4 4-4 4","M7 16h12"),
         "filter"=>("M7 8h18l-7 8v6l-4 2v-8z","M16 10v10"),
         "project"=>("M7 9h7v14H7z M18 9h7v14h-7z M7 14h7 M18 18h7","M11 17h10"),
         "join"=>("M7 9h3l8 7h7 M7 23h3l8-7 M22 13l3 3-3 3","M7 9h3l8 7h7"),
+        "hash-join"=>("M4 8h6l5 4h2 M4 24h6l5-4h2 M14 9l3 3-3 3 M14 17l3 3-3 3 M19 5h8v22h-8z M19 12h8 M19 20h8 M23 5v22","M4 8h6l5 4h2"),
+        "point-or-hash-join"=>("M4 8h6l5 4h2 M4 24h6l5-4h2 M14 9l3 3-3 3 M14 17l3 3-3 3 M19 5h8v22h-8z M19 14h8 M19 20h8 M23 14v13 M23 7.5v4 M21 9.5h4","M4 8h6l5 4h2"),
+        "nested-loop-join"=>("M5 25V13a4 4 0 0 1 8 0v6 M10 16l3 3 3-3 M27 7v12a4 4 0 0 1-8 0v-6 M16 16l3-3 3 3","M27 7v12a4 4 0 0 1-8 0v-6"),
+        "lookup"=>("M7 8h18v16H7z M7 13h18 M7 18.5h18 M14 8v16","M8 10.5h4 M8 16h4 M8 21.5h4"),
         "sort"=>("M7 10h8 M7 16h6 M7 22h4 M22 8v16 M19 21l3 3 3-3","M22 8v15"),
         "aggregate"=>("M23 9H10l7 7-7 7h13","M10 9l7 7-7 7"),
         "combine"=>("M7 9h4v4 M7 23h4v-4 M11 13l5 3-5 3 M16 16h9","M11 13l5 3h9"),
@@ -40,4 +60,10 @@
     };
     private string 形状=>this.図.形状;
     private string 動作=>this.図.動作;
+    private string? 速い経路=>this.種類 switch{
+        "join"=>"M7 23h3l8-7h7",
+        "hash-join" or "point-or-hash-join"=>"M4 24h6l5-4h2",
+        "nested-loop-join"=>"M5 25V13a4 4 0 0 1 8 0v6",
+        _=>null
+    };
 }

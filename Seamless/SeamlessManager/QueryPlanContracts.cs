@@ -6,12 +6,16 @@ public sealed record QueryPlanRequest(string DefinitionId,string ObjectId,long? 
     public DraftKey? ValidatedSnapshot{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool IncludeGeneratedCode{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeOptimizationTrace{get;init;}
 }
 public sealed record QueryPlanSelection(string ObjectId,string[] Methods,ExecutionPlanDocument[] Plans,string? UnavailableReason=null){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ExecutionPlanDocument? UnexpandedSourcePlan{get;init;}
 }
 public sealed record QueryPlanResult(string DefinitionId,long Version,string ArtifactHash,string SourceHash,bool FromDraft,QueryPlanSelection Selection,long? DraftRevision=null){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public System.Text.Json.JsonElement? OptimizationTrace{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SourceSnapshot? HistoricalSource{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

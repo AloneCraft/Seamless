@@ -19,6 +19,10 @@ internal sealed partial class NativeRuntime{
         }
         if(request.DraftObject is not null&&request.Draft is null){throw new ManagementException("InvalidRequest","対象の下書きを指定してください。");}
         if(request.CaptureStageReplay&&request.OptimizationStages is null){throw new ManagementException("InvalidRequest","詳細記録には実行する段階を指定してください。");}
+        var detailed=request.CaptureStageReplay&&(request.DraftObject?.IncludeOptimizationCode??true);
+        ValidateWhereSample(request.WhereSample,request.OptimizationStages,detailed);
+        ValidateJoinSample(request.JoinSample,request.WhereSample,request.OptimizationStages,detailed);
+        ValidateOperatorSample(request.OperatorSample,request.WhereSample is not null||request.JoinSample is not null,request.OptimizationStages,detailed);
         if(request.OptimizationStages is {} stages&&(request.ValidateOnly
             ||stages.Length is <1 or >4||stages.Distinct().Count()!=stages.Length||stages.Any(stage=>!Enum.IsDefined(stage)))){
             throw new ManagementException("InvalidRequest","実行する最適化段階を一つ以上指定してください。");
@@ -88,7 +92,7 @@ internal sealed partial class NativeRuntime{
         }
         if(readerAdapter is not null){source=source with{Files=[..source.Files,new("Reader.g.cs",readerAdapter)]};}
         CSharpCompilation? planCompilation=null;
-        using var compiled=this.compiler.CompileAdHoc(source,dependencies,model=>{
+        using var compiled=this.compiler.CompileAdHoc(source,dependencies,this.store.InstanceId,model=>{
             if(request.IncludePlan){planCompilation=(CSharpCompilation)model.Compilation;}
             return CheckAdHocSymbols(model,prefix.Length,request.Code.Length,database.GetName().Name!);
         });
@@ -118,7 +122,8 @@ internal sealed partial class NativeRuntime{
                 if(compareObject is not null){return new(result,null){Plan=plan,OptimizationComparison=compareObject(input)};}
                 if(request.OptimizationStages is {} stages){
                     var comparison=this.CompareAdHocOptimizationStages(assembly,version,stages,input,authorize,cancellation,
-                        request.CaptureStageReplay,compiled.Result.Plans)
+                        request.CaptureStageReplay,compiled.Result.Plans,request.WhereSample,request.JoinSample,
+                        request.CaptureStageReplay?StageReplayCapture.JoinSourceKey(artifact.Result.ArtifactHash,source.Hash()):null,request.OperatorSample)
                         with{ArtifactHash=compiled.Result.ArtifactHash};
                     return new(result,null){Plan=plan,OptimizationComparison=comparison};
                 }
@@ -133,7 +138,8 @@ internal sealed partial class NativeRuntime{
     }
 
     private QueryOptimizationComparison CompareAdHocOptimizationStages(Assembly assembly,long version,
-        QueryOptimizationStage[] stages,object input,Action authorize,CancellationToken cancellation,bool captureReplay,ExecutionPlanDocument[] plans){
+        QueryOptimizationStage[] stages,object input,Action authorize,CancellationToken cancellation,bool captureReplay,ExecutionPlanDocument[] plans,
+        QueryStageWhereSampleRequest? whereSample,QueryStageJoinSampleRequest? joinSample,string? joinSourceKey,QueryStageOperatorSampleRequest? operatorSample){
         var original=assembly.GetType("SeamlessAdHoc.Entry",throwOnError:true)!
             .GetMethod("CompareQuery",BindingFlags.NonPublic|BindingFlags.Static)!;
         var entries=assembly.GetType("Intercept.SeamlessAdHoc.Entry")?.GetNestedTypes(BindingFlags.NonPublic)
@@ -147,7 +153,8 @@ internal sealed partial class NativeRuntime{
         }
         return ExecuteOptimizationStages(stages,authorize,cancellation,captureReplay,Resolve,
             (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalarObject:false,responseBytes:bytes,observed:observed),
-            ProfileForStage) with{Trace=trace};
+            ProfileForStage,whereSample,joinSourceKey is not null&&trace is {} history
+                ?StageReplayCapture.JoinSourceKey(joinSourceKey,history.GetRawText()):joinSourceKey,joinSample,plans,operatorSample) with{Trace=trace};
 
         (ResourceBudget Budget,ExecutionPlanDocument[] Plans)? ProfileForStage(QueryOptimizationStage stage){
             if(!captureReplay){return null;}
@@ -175,7 +182,8 @@ internal sealed partial class NativeRuntime{
 
     private static QueryOptimizationComparison ExecuteOptimizationStages(QueryOptimizationStage[] stages,Action authorize,
         CancellationToken cancellation,bool captureReplay,Func<QueryOptimizationStage,Func<object?>?> resolve,Func<object?,int,Action,ObjectExecutionResult> read,
-        Func<QueryOptimizationStage,(ResourceBudget Budget,ExecutionPlanDocument[] Plans)?>? profileForStage=null){
+        Func<QueryOptimizationStage,(ResourceBudget Budget,ExecutionPlanDocument[] Plans)?>? profileForStage=null,QueryStageWhereSampleRequest? whereSample=null,
+        string? joinSourceKey=null,QueryStageJoinSampleRequest? joinSample=null,ExecutionPlanDocument[]? scanPlans=null,QueryStageOperatorSampleRequest? operatorSample=null){
         var executions=new List<QueryOptimizationExecution>(stages.Length);
         var responseBytes=(MaximumRowResponseBytes/4*3)/stages.Length;
         if(captureReplay){responseBytes-=StageReplayCapture.MaximumResponseBytes;}
@@ -188,10 +196,15 @@ internal sealed partial class NativeRuntime{
                 continue;
             }
             var executionId=Guid.NewGuid();
-            using var replay=captureReplay?new StageReplayCapture():null;
+            var joinTarget=joinSample?.Stage==stage&&joinSample.SourceKey==joinSourceKey?joinSample:null;
+            using var replay=captureReplay?new StageReplayCapture(joinSourceKey,joinTarget,stage==QueryOptimizationStage.Final?scanPlans:null):null;
             var stageProfile=profileForStage?.Invoke(stage);
+            var sample=stageProfile is {} sampleProfile&&whereSample?.Stage==stage
+                ?StageWhereSampling.Bind(sampleProfile.Plans,whereSample):null;
+            var operatorCapture=stageProfile is{} operatorProfile&&operatorSample?.Stage==stage
+                ?StageOperatorSampling.Bind(operatorProfile.Plans,operatorSample):null;
             using var profiler=stageProfile is {} profile
-                ?QueryProfiler.Begin(profile.Budget,executionId,ObjectExecutionProfiling.MaximumRegions):null;
+                ?QueryProfiler.Begin(profile.Budget,executionId,ObjectExecutionProfiling.MaximumRegions,sample?.Options,operatorCapture?.Options,stageFlowRecords:true):null;
             var started=System.Diagnostics.Stopwatch.GetTimestamp();
             ObjectExecutionResult? value=null;
             string? errorType=null;
@@ -209,15 +222,46 @@ internal sealed partial class NativeRuntime{
             var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(started,ended);
             cancellation.ThrowIfCancellationRequested();
             authorize();
-            var recording=replay?.Complete(started,elapsed,observed,value is {HasMore:false}&&errorType is null);
+            var consumed=value is {HasMore:false}&&errorType is null;
+            var recording=replay?.Complete(started,elapsed,observed,consumed);
             if(recording is not null&&profiler is not null&&stageProfile is {} binding){
-                recording=ObjectExecutionProfiling.AddStageProfile(recording,profiler.Complete(),binding.Plans,started,ended);
+                recording=ObjectExecutionProfiling.AddStageProfile(recording,profiler.Complete(consumed),binding.Plans,started,ended);
+                if(sample is not null){recording=sample.Append(recording,started,ended);}
+                if(operatorCapture is not null){recording=operatorCapture.Append(recording,started,ended);}
             }
             executions.Add(new(stage,executionId,value,elapsed.TotalMilliseconds,null,errorType){
                 ObservedOutputCount=observed,Replay=recording
             });
         }
         return new(Guid.NewGuid(),executions.ToArray());
+    }
+
+    private static void ValidateOperatorSample(QueryStageOperatorSampleRequest? sample,bool other,QueryOptimizationStage[]? stages,bool detailed){
+        if(sample is null){return;}
+        if(other||!detailed||!Enum.IsDefined(sample.Stage)||stages?.Contains(sample.Stage)!=true
+            ||sample.InstanceId is <1 or >ObjectExecutionProfiling.MaximumRegions||string.IsNullOrWhiteSpace(sample.NodeId)||sample.NodeId.Length>32
+            ||sample.PlanKey is not {Length:64}||!sample.PlanKey.All(Uri.IsHexDigit)){
+            throw new ManagementException("InvalidRequest","値サンプルの採取には詳細実行と、実行する段階の計測済みポートを一つ指定してください。");
+        }
+    }
+
+    private static void ValidateWhereSample(QueryStageWhereSampleRequest? sample,QueryOptimizationStage[]? stages,bool detailed){
+        if(sample is null){return;}
+        if(!detailed||stages?.Contains(sample.Stage)!=true||!Enum.IsDefined(sample.Port)
+            ||sample.InstanceId is <1 or >ObjectExecutionProfiling.MaximumRegions||string.IsNullOrWhiteSpace(sample.NodeId)||sample.NodeId.Length>32
+            ||sample.PlanKey is not {Length:64}||!sample.PlanKey.All(Uri.IsHexDigit)){
+            throw new ManagementException("InvalidRequest","値サンプルの採取には詳細実行と、実行する段階の計測済みポートを指定してください。");
+        }
+    }
+
+    private static void ValidateJoinSample(QueryStageJoinSampleRequest? sample,QueryStageWhereSampleRequest? where,
+        QueryOptimizationStage[]? stages,bool detailed){
+        if(sample is null){return;}
+        if(where is not null||!detailed||stages?.Contains(sample.Stage)!=true||!Enum.IsDefined(sample.Port)
+            ||sample.JoinNumber is <1 or >global::Seamless.Linq.JoinStageMeasurement.MaximumJoins
+            ||sample.SourceKey is not {Length:64}||!sample.SourceKey.All(Uri.IsHexDigit)||sample.Site is not {Length:>0 and <=128}){
+            throw new ManagementException("InvalidRequest","値サンプルの採取には詳細実行と、実行する段階の計測済みポートを一つ指定してください。");
+        }
     }
 
     internal static (bool ExpressionOnly,bool ExpressionStatement,DiagnosticInfo[] Diagnostics) ParseAdHocSyntax(string code){

@@ -72,7 +72,7 @@
                 @foreach(var ノード in this.詳細ノード){
                     <foreignObject @key="ノード.元.Id" x="@ノード.X" y="@ノード.Y" width="@計画配置ノード.幅" height="@計画配置ノード.高さ">
                         <button xmlns="http://www.w3.org/1999/xhtml" type="button" class="計画グラフノード 計画演算ノード" data-ノード-id="@ノード.元.Id" data-選択中="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" data-検索一致="@this.検索状態(ノード.元.Id)" aria-pressed="@((this.選択ID==ノード.元.Id).ToString().ToLowerInvariant())" aria-label="@表示文言.取得("{0}、ノード{1}",ノード.元.Label,ノード.元.Id)" title="@this.ノード説明(ノード.元)" data-ui-sound="select" @onclick="()=>this.ノード選択時Async(ノード.元)">
-                            <計画演算アイコン ノード="ノード.元"/>
+                            <計画演算アイコン 演算名="@ノード.元.Label" 演算種別="@ノード.元.Kind" 結合方式="@(ノード.元.Properties.GetValueOrDefault("PhysicalJoin.Method"))"/>
                             <small>@ノード.元.Kind <code>#@ノード.元.Id</code></small>
                             <strong>@ノード.元.Label</strong>
                             <span>@this.型表示(ノード.元)</span>
@@ -138,6 +138,15 @@
             var 図にない入力=選択.Inputs.Where(ID=>!接続済み.Contains(ID)).ToArray();
         }
         <header><small>@選択.Kind · #@選択.Id</small><h4>@選択.Label</h4></header>
+        @if(選択.Label=="Join"&&選択.Properties.TryGetValue("PhysicalJoin.Method",out var 方式)
+            &&選択.Properties.TryGetValue("PhysicalJoin.OuterInput",out var 外側)
+            &&選択.Properties.TryGetValue("PhysicalJoin.InnerInput",out var 内側)
+            &&選択.Inputs.Contains(外側,StringComparer.Ordinal)&&選択.Inputs.Contains(内側,StringComparer.Ordinal)
+            &&this.計画.Nodes.FirstOrDefault(ノード=>ノード.Id==外側) is {} 左
+            &&this.計画.Nodes.FirstOrDefault(ノード=>ノード.Id==内側) is {} 右){
+            <結合ポート図 方式="@方式" 左入力="@左.Label" 右入力="@右.Label"
+                構築コードを開く時="@(this.構築コードへの移動?.Invoke(選択)??default)"/>
+        }
         <計画要素説明 ノード="選択"/>
         @if(選択.SourcePath is{} パス){<p class="計画グラフソース"><code>@パス</code><span>@表示文言.取得("開始 {0} · 長さ {1}",選択.Start,選択.Length)</span></p>}
         <dl><dt>@表示文言.取得("出力型")</dt><dd>@this.型表示(選択)</dd><dt>@表示文言.取得("NULL許容性")</dt><dd>@表示文言.取得(NULL許容名(選択))</dd><dt>@表示文言.取得("推定コスト")</dt><dd>@表示文言.取得("計画に記録なし")</dd><dt>@表示文言.取得("ノード別実績")</dt><dd>@if(実測データ?.NodeQuantities?.Any(値=>値.Node.NodeId==選択.Id)==true){@表示文言.取得("物理消費区間の実測")}else{@表示文言.取得(計測状態名(選択))}</dd></dl>

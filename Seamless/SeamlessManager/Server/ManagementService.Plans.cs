@@ -15,18 +15,25 @@ public sealed partial class ManagementService{
         }else{version=this.GetDefinition(user,request.DefinitionId);}
         if(request.ExpectedVersion is{} expected&&version.Version!=expected){throw new ManagementException("SchemaMismatch","公開版が変わりました。対象を開き直してください。");}
         var definition=version.Definition;
-        BuildResult build;
         if(request.DraftRevision is{} revision){
             var draft=this.GetDraft(user,request.DefinitionId);
             if(draft.Revision!=revision){throw new ManagementException("Conflict","下書きが変わりました。保存状態を確認してください。");}
             definition=draft.Definition;
-            build=this.Build(user,new(request.DefinitionId,revision){BundleHash=request.BundleHash});
-        }else{
-            build=this.runtime.PublishedPlans(version);
+            var key=new DraftKey(request.DefinitionId,revision){BundleHash=request.BundleHash};
+            if(!request.IncludeOptimizationTrace){return Result(this.Build(user,key));}
+            using var use=this.SourceBuilds.Use();
+            Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Validate);
+            using var artifact=this.ReadDraftBuild(user,draft,key);
+            return Result(artifact.Result,artifact);
         }
-        var selection=SelectQueryPlan(definition,request,build);
-        return new(definition.Id,version.Version,build.ArtifactHash,build.SourceHash,request.DraftRevision is not null,selection,request.DraftRevision){
-            HistoricalSource=request.HistoricalVersion is not null?definition.Source:null
+        if(!request.IncludeOptimizationTrace){return Result(this.runtime.PublishedPlans(version));}
+        using var published=this.runtime.ReadArtifact(version);
+        return Result(published.Result,published);
+
+        QueryPlanResult Result(BuildResult build,CompiledSource? artifact=null)=>new(definition.Id,version.Version,build.ArtifactHash,
+            build.SourceHash,request.DraftRevision is not null,SelectQueryPlan(definition,request,build),request.DraftRevision){
+            HistoricalSource=request.HistoricalVersion is not null?definition.Source:null,
+            OptimizationTrace=artifact is null?null:NativeRuntime.ReadNamedOptimizationTrace(definition,request.ObjectId,artifact)
         };
     }
 
@@ -39,7 +46,8 @@ public sealed partial class ManagementService{
         using var owned=validated;
         var selection=SelectQueryPlan(definition,request,validated.Result);
         return new(definition.Id,request.ExpectedVersion.Value,validated.Result.ArtifactHash,validated.Result.SourceHash,true,selection,request.DraftRevision.Value){
-            SnapshotSource=definition.Source
+            SnapshotSource=definition.Source,
+            OptimizationTrace=request.IncludeOptimizationTrace?NativeRuntime.ReadNamedOptimizationTrace(definition,request.ObjectId,validated):null
         };
     }
 

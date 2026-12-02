@@ -73,6 +73,14 @@ public partial class 最適化比較{
         var 図=元か?this.元の図:this.採用図;
         if(図 is not null&&this.対応ID(元か) is{} ID){await 図.対応ノードを表示Async(ID);}
     }
+    private EventCallback 構築コードへの移動(ExecutionPlanNode ノード){
+        if(!ノード.Properties.ContainsKey("PhysicalJoin.LookupLocal")){return default;}
+        var 番号=適合文書(this.採用コード,[ノード.Id],this.採用文書);
+        if(this.採用コード.ElementAtOrDefault(番号)?.範囲.FirstOrDefault(範囲=>範囲.ID==ノード.Id) is {} 対応){
+            return EventCallback.Factory.Create(this,()=>this.範囲を選ぶAsync(false,対応));
+        }
+        return default;
+    }
     private Task 範囲選択時Async(bool 元か,ChangeEventArgs 引数){
         var 候補=this.文書一覧(元か).ElementAtOrDefault(this.文書番号(元か))?.範囲;
         if(候補 is not null&&int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<候補.Length){return this.範囲を選ぶAsync(元か,候補[番号]);}

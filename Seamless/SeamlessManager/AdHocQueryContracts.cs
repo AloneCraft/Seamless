@@ -9,6 +9,12 @@ public sealed record AdHocQueryRequest(string Database,long ExpectedVersion,stri
     public QueryOptimizationStage[]? OptimizationStages{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool CaptureStageReplay{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageWhereSampleRequest? WhereSample{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageJoinSampleRequest? JoinSample{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageOperatorSampleRequest? OperatorSample{get;init;}
 }
 
 public sealed record AdHocQueryResult(DiagnosticInfo[] Diagnostics,ObjectExecutionResult? Result){
@@ -19,12 +25,25 @@ public sealed record AdHocQueryResult(DiagnosticInfo[] Diagnostics,ObjectExecuti
 }
 
 public enum QueryOptimizationStage{Original,AfterLogicalOptimization,AfterPipelineOptimization,Final}
+public sealed record QueryStageWhereSampleRequest(QueryOptimizationStage Stage,string PlanKey,long InstanceId,string NodeId,
+    global::Seamless.Execution.QueryProfileWherePort Port);
+public sealed record QueryStageWhereSamples(string PlanKey,long InstanceId,string NodeId,global::Seamless.Execution.QueryProfileWherePort Port,
+    QueryStageWhereSampleValue[] Values);
+public sealed record QueryStageWhereSampleValue(long Ticks,string? Json);
+public sealed record QueryStageOperatorSampleRequest(QueryOptimizationStage Stage,string PlanKey,long InstanceId,string NodeId,bool Output);
+public sealed record QueryStageOperatorSamples(string PlanKey,long InstanceId,string NodeId,bool Output,QueryStageWhereSampleValue[] Values);
+public sealed record QueryStageJoinSampleRequest(QueryOptimizationStage Stage,string SourceKey,int JoinNumber,string Site,
+    global::Seamless.Linq.JoinStageMeasurement.PortKind Port);
+public sealed record QueryStageJoinSamples(int JoinNumber,global::Seamless.Linq.JoinStageMeasurement.PortKind Port,QueryStageJoinSampleValue[] Values);
+public sealed record QueryStageJoinSampleValue(long Ticks,string? Json);
 
 public sealed record QueryOptimizationComparison(Guid ComparisonId,QueryOptimizationExecution[] Executions){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ArtifactHash{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public System.Text.Json.JsonElement? Trace{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? FinalPlanKey{get;init;}
 }
 public sealed record QueryOptimizationExecution(QueryOptimizationStage Stage,Guid? ExecutionId,ObjectExecutionResult? Result,
     double? ElapsedMilliseconds,string? UnavailableReason,string? ErrorType){
@@ -36,7 +55,11 @@ public sealed record QueryOptimizationExecution(QueryOptimizationStage Stage,Gui
 
 public sealed record QueryOptimizationReplay(long DurationTicks,long[] OutputTicks,bool OutputComplete,QueryScanTimeline[] Scans,long DroppedScanEvents){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public global::Seamless.Execution.OptimizationDecisionSnapshot? OptimizationDecisions{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryStageJoinCounts[]? Joins{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageJoinRouteChange[]? JoinRouteChanges{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public long DroppedJoins{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -47,14 +70,46 @@ public sealed record QueryOptimizationReplay(long DurationTicks,long[] OutputTic
     public QueryStageOperatorRegion[]? OperatorRegions{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool OperatorRegionsOmitted{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageWhereSamples? WhereSamples{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? JoinSampleSourceKey{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string?[]? JoinSampleSites{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageJoinSamples? JoinSamples{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryStageOperatorSamples? OperatorSamples{get;init;}
 }
 public sealed record QueryStageJoinCounts(long Left,long Right,long Output,bool Complete);
+public sealed record QueryStageJoinRouteChange(int JoinNumber,long Ticks,global::Seamless.Linq.JoinStageMeasurement.LookupRoute Route,int PointProbes);
 public sealed record QueryStageWhereRegion(string PlanKey,long InstanceId,bool Complete,ObjectExecutionWhereCount[] Counts);
-public sealed record QueryStageOperatorRegion(long InstanceId,QueryExecutionOperatorFlow[] Flows,Dictionary<string,string> Labels);
+public sealed record QueryStageOperatorRegion(long InstanceId,QueryExecutionOperatorFlow[] Flows,Dictionary<string,string> Labels){
+    internal const string AnyWhenTrue="Any · 条件が真のとき";
+    internal const string AnyWhenFalse="Any · 条件が偽のとき";
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? SampleableNodes{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string,QueryStageOperatorTotals>? Totals{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string,Dictionary<string,string>>? JoinInputRoles{get;init;}
+    internal long TransferTotal(string nodeId,QueryExecutionEdgeFlow edge)=>
+        this.Totals?.GetValueOrDefault(nodeId)?.Incoming?.TryGetValue(edge.SourceNodeId,out var count)==true?count:edge.Ticks.Length;
+}
+public sealed record QueryStageOperatorTotals(long Input,long Output,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Dictionary<string,long>? Incoming=null);
 public sealed record QueryScanTimeline(QueryScanEvent[] Events){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Kind{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? Worker{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long? RecordsEmitted{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public long[]? EmissionTicks{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public QueryScanReceiver? Receiver{get;init;}
 }
+public sealed record QueryScanReceiver(string PlanKey,string NodeId,string Label);
 public sealed record QueryScanEvent(string Kind,long Page,long Frame,long Ticks,long? EndTicks,bool? ReadAhead,uint? ErrorCode);

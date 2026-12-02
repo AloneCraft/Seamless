@@ -10,6 +10,20 @@
     @if(ノード.Properties.TryGetValue("RewriteReason",out var 理由)&&理由=="PreserveSetUniqueness"){
         <p>@表示文言.取得("元の集合演算が保証する結果の一意性を保つため、射影の後で重複を除きます。")</p>
     }
+    @if(this.ノード is {Kind:"Fragment",Label:"Join"}){
+        var 方式=this.生成時の照合方式;
+        <section aria-label="@表示文言.取得("キャリブレーションの判断")">
+            <h5>@表示文言.取得("キャリブレーションの判断")</h5>
+            <dl>
+                <dt>@表示文言.取得("計画の選択方式")</dt>
+                <dd>@表示文言.取得(方式 switch{"Empty"=>"空入力の照合","Singleton"=>"単一要素照合",_=>"未取得"})</dd>
+                <dt>@表示文言.取得("候補方式")</dt><dd>@表示文言.取得("未取得")</dd>
+                <dt>@表示文言.取得("選択理由")</dt>
+                <dd>@(方式 is null?表示文言.取得("未取得"):表示文言.取得("右入力が {0} 件と生成時に確定したため、校正不要です。",方式=="Empty"?0:1))</dd>
+                <dt>@表示文言.取得("実測効果")</dt><dd>@表示文言.取得("同条件の対照測定は未取得です。")</dd>
+            </dl>
+        </section>
+    }
     <details><summary>@表示文言.取得("識別子・型・未収集の読み方")</summary>
         <p>@表示文言.取得("sourceで始まるIDは元ソース位置に基づく識別子です。数値はUTF16の開始位置と長さで、実行順や所要時間ではありません。")</p>
         <p>@表示文言.取得("出力型は型解析の結果です。NULL許容性の不明は未記録を示します。未収集の時間・CPU・I/Oをゼロとは扱いません。")</p>
@@ -17,6 +31,11 @@
 </section>
 @code{
     [Parameter,EditorRequired]public ExecutionPlanNode ノード{get;set;}=null!;
+    private string? 生成時の照合方式=>
+        this.ノード.Properties.GetValueOrDefault("Calibration.JoinLookup.Requirement")=="None"
+        &&this.ノード.Properties.GetValueOrDefault("Calibration.JoinLookup.SelectionStage")=="Generation"
+        &&this.ノード.Properties.GetValueOrDefault("Calibration.JoinLookup.Route") is ("Empty" or "Singleton") and var 方式
+            ?方式:null;
     private string 説明=>this.ノード.Kind switch{
         "SourceOperator"=>this.演算説明,
         "Fragment"=>"FLinqが採用した処理の構成要素です。具体的な実装情報は記録されたプロパティで確認できます。",

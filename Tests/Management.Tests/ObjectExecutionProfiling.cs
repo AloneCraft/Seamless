@@ -47,10 +47,32 @@ public sealed class ObjectExecutionProfiling{
         Assert.Null(plain.Profile);Assert.Null(summary.Profile);Assert.Equal(5,plain.Value!.Value.GetInt32());
         var profiled=await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","Amount",[]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled});
         Check(profiled,"db","Amount");Assert.Equal(5,profiled.Value!.Value.GetInt32());
+        var projected=await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","ProjectedAmount",[]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled});
+        Assert.Equal(10,projected.Value!.Value.GetInt32());
         await using var server=global::Seamless.Management.Server.ManagementServer.ForLocalOwner(fixture.Service);server.Start();using var client=ManagementClient.ForLocalPipe(server.PipeName!);
         var target=new FunctionTarget(FunctionOrigin.RegisteredEntry,"db:db","profile-entry","profile-entry");
         var result=await client.ExecuteFunctionAsync(new(target,[]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled});
         Check(result,"profile-entry","profile-entry");Assert.Equal(5,result.Value!.Value.GetInt32());
+        await fixture.Service.DisposeExecutionHistoryAsync();
+        var history=await client.QueryExecutionHistoryAsync(new("profile-entry","profile-entry",Limit:1){ExecutionId=result.Statistics!.ExecutionId});
+        var observation=Assert.Single(history.Items).Observation;
+        var flow=Assert.Single(Assert.IsType<QueryExecutionReplay>(observation.Replay).OperatorFlows!,item=>!item.Scalar);
+        var profile=Assert.Single(result.Profile!.Regions);
+        Assert.Equal(Assert.Single(profile.WhereCounts!).NodeId,flow.NodeId);
+        var site=profile.Target.CallSite;
+        Assert.Equal(QueryVisualizationData.PlanKey(profile.Target.MethodKey,profile.Target.SourceHash,profile.Target.GeneratedBodyHash,new(site.Path,site.Start,site.Length,site.Caller)),flow.PlanKey);
+        var plan=await client.QueryPlansAsync(new("profile-entry","profile-entry"){HistoricalVersion=observation.Version});
+        Assert.Equal(observation.ArtifactHash,plan.ArtifactHash);
+        var recordedPlan=Assert.Single(plan.Selection.Plans,candidate=>QueryVisualizationData.PlanKey(candidate)==flow.PlanKey);
+        Assert.Contains(recordedPlan.Nodes,node=>node.Id==flow.NodeId&&node.Layer=="Selected"&&node.Label=="Where");
+        Assert.Equal(3,flow.InputTicks.Length);Assert.Equal(2,flow.OutputTicks.Length);
+        Assert.True(flow.Complete);Assert.All(flow.InputTicks.Concat(flow.OutputTicks),tick=>Assert.InRange(tick,observation.Replay!.InvocationTicks,observation.Elapsed.Ticks));
+        var projectedHistory=await client.QueryExecutionHistoryAsync(new("db","ProjectedAmount",Limit:1){ExecutionId=projected.Statistics!.ExecutionId});
+        var projection=Assert.Single(Assert.Single(projectedHistory.Items).Observation.Replay!.OperatorFlows!,item=>!item.Scalar&&item.Incoming is{Length:>0});
+        Assert.Equal(projection.InputTicks,Assert.Single(projection.Incoming!).Ticks);
+        if(Environment.GetEnvironmentVariable("SEAMLESS_REPLAY_BROWSER_ROOT_FILE") is{} seed){
+            await File.WriteAllTextAsync(seed,fixture.Root);
+        }
         var json=JsonSerializer.Serialize(new ObjectExecutionResult(1,false,null,[],[],false),ManagementJson.Options);Assert.DoesNotContain("profile",json,StringComparison.OrdinalIgnoreCase);
         var request=new FunctionExecutionRequest(target,[]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled};Assert.Equal(ObjectExecutionMeasurementMode.Profiled,JsonSerializer.Deserialize<FunctionExecutionRequest>(JsonSerializer.Serialize(request,ManagementJson.Options),ManagementJson.Options)!.MeasurementMode);
     }
@@ -70,6 +92,21 @@ public sealed class ObjectExecutionProfiling{
         finally{fixture.Service.AfterQueryRow=null;}
         Assert.Equal(5,(await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","Amount",[]))).Value!.Value.GetInt32());Assert.Null(Seamless.Execution.QueryProfiler.Current);
     }
+    [Fact]public async Task FailedExecutionKeepsItsObservedOperatorPrefixInHistory(){
+        using var fixture=new Fixture();
+        await Assert.ThrowsAsync<OverflowException>(()=>fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","FailedAmount",[]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled}));
+        await fixture.Service.DisposeExecutionHistoryAsync();
+        var list=await fixture.Service.QueryExecutionHistoryAsync(fixture.Owner,new("db","FailedAmount"));
+        var id=Assert.Single(list.Items).Observation.ExecutionId;
+        var page=await fixture.Service.QueryExecutionHistoryAsync(fixture.Owner,new("db","FailedAmount",Limit:1){ExecutionId=id});
+        var observation=Assert.Single(page.Items).Observation;
+        Assert.Equal("Failed",observation.Outcome);Assert.Equal("OverflowException",observation.ErrorCode);
+        var replay=Assert.IsType<QueryExecutionReplay>(observation.Replay);
+        Assert.False(replay.Complete);
+        var filter=Assert.Single(replay.OperatorFlows!,flow=>!flow.Scalar);
+        Assert.Equal(3,filter.InputTicks.Length);Assert.Equal(2,filter.OutputTicks.Length);Assert.False(filter.Complete);
+        Assert.Empty(Assert.Single(replay.OperatorFlows!,flow=>flow.Scalar).OutputTicks);
+    }
     private static void Check(ObjectExecutionResult result,string definitionId,string objectId){
         var profile=Assert.IsType<ObjectExecutionProfile>(result.Profile);var stats=Assert.IsType<ObjectExecutionStatistics>(result.Statistics);
         Assert.Equal(stats.ExecutionId,profile.ExecutionId);Assert.Equal(definitionId,profile.DefinitionId);Assert.Equal(objectId,profile.ObjectId);Assert.Equal(stats.Version,profile.Version);Assert.Equal(stats.ArtifactHash,profile.ArtifactHash);
@@ -78,13 +115,14 @@ public sealed class ObjectExecutionProfiling{
     }
     private sealed class Fixture:IDisposable{
         private readonly ManagementStore store;
+        internal string Root=>this.store.Root;
         internal Service Service{get;}
         internal UserAccount Owner{get;}=new("admin","",[new("*",ManagementPermission.All)]);
         internal Fixture(bool sequence=false){
             var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"profile-api-"+Guid.NewGuid().ToString("N"));
             this.store=ManagementStore.Initialize(root,"admin","TestPassword-123");this.Service=new(this.store,null,startAuditWorker:false);
             try{
-                var database=NativeWorkflow.Database();database=database with{Source=database.Source with{Files=database.Source.Files.Select(file=>file with{Text="using System.Linq;using Seamless.FLinq;"+file.Text+"\nnamespace Model{public sealed class ProfileHelpers{[LinqIntercept(true)] internal static int ProfileSum(int[] values)=>values.Where(value=>value>1).Sum();}public static class DbQueries{extension(Db.IReader q){public int Amount()=>ProfileHelpers.ProfileSum(new[]{1,2,3});}}}"}).ToArray()}};
+                var database=NativeWorkflow.Database();database=database with{Source=database.Source with{Files=database.Source.Files.Select(file=>file with{Text="using System.Linq;using Seamless.FLinq;"+file.Text+"\nnamespace Model{public sealed class ProfileHelpers{[LinqIntercept(true)] internal static int ProfileSum(int[] values)=>values.Where(value=>value>1).Sum();[LinqIntercept(true)] internal static int ProjectSum(int[] values)=>values.Where(value=>value>1).Select(value=>value*2).Sum();}public static class DbQueries{extension(Db.IReader q){public int Amount()=>ProfileHelpers.ProfileSum(new[]{1,2,3});public int ProjectedAmount()=>ProfileHelpers.ProjectSum(new[]{1,2,3});public int FailedAmount()=>ProfileHelpers.ProfileSum(new[]{1,int.MaxValue,int.MaxValue});}}}"}).ToArray()}};
                 NativeWorkflow.Publish(this.Service,this.Owner,database);
                 var entry="public static int Run(ManagementExecutionContext context)=>Compute(new[]{1,2,3});";
                 if(sequence){entry="public static System.Collections.Generic.IEnumerable<int> Run(ManagementExecutionContext context){yield return Compute(new[]{1,2,3});}";}
