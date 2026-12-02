@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Security;
@@ -87,7 +86,7 @@ public sealed partial class GatewayTransactionManager{
                 this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,id);
                 transaction.Completing=true;
                 await transaction.Scope!.CommitOwnedAsync(
-                    JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v2",[change],Retained:[prepared.Reference])),
+                    EncodeGenerationCommit(new GenerationCommit("seamless-gateway-generations-v2",[change],Retained:[prepared.Reference])),
                     installation=>{
                         this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,id);
                         this.failureInjection?.Invoke(GatewayCommitPhase.BeforePublication,id);
@@ -135,7 +134,7 @@ public sealed partial class GatewayTransactionManager{
             var prepared=this.versioned!.Track(candidate.SealVersioned(token));changes.Add(new(definitions[index].Name,1,prepared.Reference));
         }
         this.versioned!.Start(0,1);await using var scope=await this.commitCoordinator.BeginOwnedAsync(owner.TransactionId,false,token).ConfigureAwait(false);foreach(var change in changes){this.versioned.WriteDatabase(scope,change);}this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);
-        await scope.CommitOwnedAsync(JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v2",changes.ToArray(),Retained:changes.Select(static change=>change.Reference).ToArray(),CopiedValues:copiedValues)),_=>this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0),token).ConfigureAwait(false);
+        await scope.CommitOwnedAsync(EncodeGenerationCommit(new GenerationCommit("seamless-gateway-generations-v2",changes.ToArray(),Retained:changes.Select(static change=>change.Reference).ToArray(),CopiedValues:copiedValues)),_=>this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0),token).ConfigureAwait(false);
     }
     private void RecoverVersionedGateway(){
         lock(this.gate){
@@ -145,8 +144,8 @@ public sealed partial class GatewayTransactionManager{
             // 後続WALで追加された世代は、封印済みseedと後続の共通WALから復旧する。
             var checkpointGenerations=references.Keys.ToHashSet(StringComparer.Ordinal);
             this.journal.Replay((id,lsn,metadata,entries)=>{
-                if(!metadata.IsEmpty&&!this.RestoreValueCommit(metadata)){
-                    var commit=JsonSerializer.Deserialize<GenerationCommit>(metadata.Span)??throw new InvalidDataException("Missing versioned generation metadata.");if(commit.Format!="seamless-gateway-generations-v2"||commit.Changes.Length>1024||(commit.NativeChanges?.Length??0)>1024||(commit.Retained?.Length??0)>4096){throw new InvalidDataException("Invalid versioned generation metadata.");}
+                if(!metadata.IsEmpty&&!(IsLegacyJsonCommit(metadata.Span)&&this.RestoreValueCommit(metadata))){
+                    var commit=ReadGenerationCommit(metadata.Span);if(commit.Format!="seamless-gateway-generations-v2"||commit.Changes.Length>1024||(commit.NativeChanges?.Length??0)>1024||(commit.Retained?.Length??0)>4096){throw new InvalidDataException("Invalid versioned generation metadata.");}
                     this.RestoreCopiedValues(commit,published.Count==0);
                     foreach(var reference in commit.Retained??[]){if(references.TryGetValue(reference.GenerationId,out var previous)&&previous!=reference){throw new InvalidDataException("A generation descriptor changed in the common WAL.");}references[reference.GenerationId]=reference;}
                     foreach(var change in commit.Changes){published.TryGetValue(change.Reference.DatabaseId,out var previous);if(change.Epoch<=0||previous is not null&&(previous.Current.Name!=change.Name||previous.Current.Epoch>=change.Epoch)){throw new InvalidDataException("The generation epoch regressed.");}references[change.Reference.GenerationId]=change.Reference;published[change.Reference.DatabaseId]=new(new(change.Name,change.Epoch,lsn,change.Reference),previous?.Current);}

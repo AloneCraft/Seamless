@@ -551,6 +551,73 @@ public sealed class GatewayGenerationStoreTests{
     }
 
     [Fact,Trait("Category","Integration")]
+    public async Task LegacyJsonGenerationAndNewBinaryGenerationRecoverInTheSameWal(){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var root=Path.Combine(data,"mixed-generation-wal-"+Guid.NewGuid().ToString("N"));
+        var walDirectory=Path.Combine(root,"transactions","common-wal");
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TransactionMemoryLimit=1024};
+        var definition=new DatabaseCatalog("old",[new SchemaCatalog("dbo",[new TableCatalog("Items",
+            [new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false)],new("pk",[new("Id",false)]))])],"Japanese_CI_AS");
+        var owner=new GatewayTransactionOwner(Guid.NewGuid(),0);
+        byte[] oldMetadata;
+        long oldLsn;
+        Directory.CreateDirectory(walDirectory);
+        await using(var journal=new PreparedTransactionJournal(walDirectory)){
+            var store=new GatewayGenerationStore(Path.Combine(root,"generations"),compiler,options);
+            using var candidate=await store.BuildAsync(GatewaySchemaCatalog.Create(definition),new(journal.WalId,1),owner);
+            using(var snapshot=candidate.Loaded.Database.BeginUnpublishedSnapshot()){snapshot.Complete();}
+            using var transaction=candidate.Loaded.Database.BeginGatewayTransaction(owner);
+            using var generation=candidate.Seal(transaction);
+            oldMetadata=JsonSerializer.SerializeToUtf8Bytes(new{
+                Format="seamless-gateway-generations-v1",
+                Changes=new[]{new{Name=definition.Name,Epoch=1L,Reference=generation.Reference}},
+                NativeChanges=(object?)null,
+                Retained=(object?)null
+            });
+            oldLsn=(await journal.CommitAsync(owner.TransactionId,[],oldMetadata)).Lsn;
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
+            var original=Assert.Single(host.Transactions.PublishedCatalog());
+            Assert.Equal("old",original.Name);
+            Assert.Equal(1,original.Epoch);
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(1,"old");
+            foreach(var result in engine.ExecuteBatch("ALTER TABLE dbo.Items ADD Extra int NULL; INSERT dbo.Items(Id,Extra) VALUES(7,9)",session)){
+                foreach(var row in result.Rows){}
+            }
+        }
+        await using(var journal=new PreparedTransactionJournal(walDirectory)){
+            var oldSeen=false;
+            var binarySeen=false;
+            journal.Replay((id,lsn,metadata,entries)=>{
+                foreach(var entry in entries){}
+                if(id==owner.TransactionId){
+                    Assert.Equal(oldLsn,lsn);
+                    Assert.Equal(oldMetadata,metadata.ToArray());
+                    oldSeen=true;
+                }
+                if(metadata.Span.StartsWith("SGWM\u0001"u8)){
+                    Assert.True(oldSeen);
+                    Assert.True(lsn>oldLsn);
+                    binarySeen=true;
+                }
+            });
+            Assert.True(oldSeen);
+            Assert.True(binarySeen);
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
+            var current=Assert.Single(host.Transactions.PublishedCatalog());
+            Assert.Equal("old",current.Name);
+            Assert.True(current.Epoch>1);
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(2,"old");
+            Assert.Equal(new object?[]{7,9},Assert.Single(engine.Execute("SELECT Id,Extra FROM dbo.Items",session).Rows));
+        }
+    }
+
+    [Fact,Trait("Category","Integration")]
     public async Task InitialDatabaseOwnerSurvivesSealingReopeningAndMigration(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
         var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");

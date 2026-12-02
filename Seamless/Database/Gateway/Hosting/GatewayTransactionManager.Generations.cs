@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Serialization;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Query;
@@ -176,7 +175,7 @@ public sealed partial class GatewayTransactionManager{
         this.RebindNativeVersions(session);var native=transaction.NativeChanges.Select(static pair=>new NativeChange(pair.Key,pair.Value.Reference)).ToArray();
         var identityChanges=transaction.LegacyIdentityChanges.Values.ToArray();
         return changes.Count==0&&native.Length==0&&identityChanges.Length==0?[]:
-            JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit(identityChanges.Length==0?"seamless-gateway-generations-v1":"seamless-gateway-generations-legacy-v2",changes.ToArray(),native,IdentityChanges:identityChanges.Length==0?null:identityChanges));
+            EncodeGenerationCommit(new GenerationCommit(identityChanges.Length==0?"seamless-gateway-generations-v1":"seamless-gateway-generations-legacy-v2",changes.ToArray(),native,IdentityChanges:identityChanges.Length==0?null:identityChanges));
     }
     private void PublishGenerations(LogicalTransaction transaction,long lsn,List<GatewayPreparedGeneration> retired){
         var replacements=transaction.Participants.Values.Where(static item=>item.Prepared is not null).ToArray();if(replacements.Length==0){return;}
@@ -236,7 +235,7 @@ public sealed partial class GatewayTransactionManager{
             this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);
             // 初期世代はまだ公開されていない。全世代の参照を共通確定へ渡し、復旧後にまとめて公開する。
             using var commit=new CommonCommitChanges(static()=>[],static _=>{});
-            await this.commitCoordinator.CommitExternalAsync(owner.TransactionId,commit,JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v1",changes.ToArray(),CopiedValues:copiedValues)),token).ConfigureAwait(false);this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
+            await this.commitCoordinator.CommitExternalAsync(owner.TransactionId,commit,EncodeGenerationCommit(new GenerationCommit("seamless-gateway-generations-v1",changes.ToArray(),CopiedValues:copiedValues)),token).ConfigureAwait(false);this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);
         }finally{foreach(var item in ready){item.Dispose();}}
     }
     private void RecoverGenerationRegistrations(){
@@ -244,8 +243,8 @@ public sealed partial class GatewayTransactionManager{
         this.ApplyValues(this.checkpoint?.Values??[]);
         this.journal.Replay((id,lsn,metadata,entries)=>{
             if(!metadata.IsEmpty){
-                if(this.RestoreValueCommit(metadata)){foreach(var entry in entries){throw new InvalidDataException("A value reservation cannot contain data changes.");}return;}
-                var commit=JsonSerializer.Deserialize<GenerationCommit>(metadata.Span)??throw new InvalidDataException("Missing generation commit metadata.");
+                if(IsLegacyJsonCommit(metadata.Span)&&this.RestoreValueCommit(metadata)){foreach(var entry in entries){throw new InvalidDataException("A value reservation cannot contain data changes.");}return;}
+                var commit=ReadGenerationCommit(metadata.Span);
                 var hasIdentity=commit.IdentityChanges is{Length:>0};
                 var supportedFormat=hasIdentity?commit.Format=="seamless-gateway-generations-legacy-v2":commit.Format=="seamless-gateway-generations-v1";
                 if(!supportedFormat||commit.Changes.Length==0&&(commit.NativeChanges?.Length??0)==0&&(commit.IdentityChanges?.Length??0)==0||commit.Changes.Length>1024||commit.Changes.Select(static item=>item.Reference.DatabaseId).Distinct().Count()!=commit.Changes.Length){throw new InvalidDataException("Invalid generation commit metadata.");}
@@ -277,14 +276,16 @@ public sealed partial class GatewayTransactionManager{
         }
         this.RestoreNativePublications(nativeStates.Values);
     }
-    private sealed record GenerationChange(string Name,long Epoch,GatewayGenerationReference Reference);
+    [global::MemoryPack.MemoryPackable]
+    private sealed partial record GenerationChange(string Name,long Epoch,GatewayGenerationReference Reference);
     private void RestoreCopiedValues(GenerationCommit commit,bool empty){
         if(commit.CopiedValues is not{} copied){return;}
         if(!empty||commit.Changes.Length!=1||copied.Any(value=>value.Key.DatabaseId!=commit.Changes[0].Reference.DatabaseId)
             ||copied.Select(static value=>value.Key).Distinct().Count()!=copied.Length){throw new InvalidDataException("Invalid copied database reservations.");}
         this.ApplyValues(copied);
     }
-    private sealed record GenerationCommit(string Format,GenerationChange[] Changes,NativeChange[]? NativeChanges=null,GatewayGenerationReference[]? Retained=null,
+    [global::MemoryPack.MemoryPackable]
+    private sealed partial record GenerationCommit(string Format,GenerationChange[] Changes,NativeChange[]? NativeChanges=null,GatewayGenerationReference[]? Retained=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ValueReservation[]? CopiedValues=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ValueReservation[]? IdentityChanges=null);
     private sealed record PublishedGenerationDescriptor(string Name,long Epoch,long PublicationLsn,GatewayGenerationReference Reference);

@@ -5,7 +5,8 @@ using Seamless.Execution;
 
 namespace Seamless.Database.Gateway.Hosting;
 
-public sealed record GatewayGenerationReference(int DatabaseId,string GenerationId,string Manifest,string ManifestSha256);
+[global::MemoryPack.MemoryPackable]
+public sealed partial record GatewayGenerationReference(int DatabaseId,string GenerationId,string Manifest,string ManifestSha256);
 
 /// <summary>確定時の seed と更新用 live を分離し、commit が参照するデータ・型・カタログを検証する。</summary>
 public sealed partial class GatewayGenerationStore{
