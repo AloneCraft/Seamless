@@ -8,7 +8,9 @@ internal static class RestoreDeletedDatabase{
         using var owner=Program.LockOffline(root);
         using var store=new ManagementStore(root,owner,leaveOwnerOpen:true);
         if(store.Read<DatabaseGenerationRemoval>("databaseGenerationRemoval",key) is{} removal){store.RecoverDatabaseGenerationRemoval(removal);}
-        var archive=store.Read<DeletedDatabase>("deletedDatabase",key)??throw new ManagementException("NotFound","削除済みDBのバックアップ情報がありません。");
+        if(store.Read<DeletedDatabase>("deletedDatabase",key) is not{NoBackup:false} archive){
+            throw new ManagementException("NotFound","削除済みDBのバックアップ情報がありません。");
+        }
         var previous=archive.Database;
         store.RequirePlacement(previous);
         var id=previous.Definition.Id;

@@ -105,6 +105,8 @@ public sealed record ApplyRequest(string Id,long DraftRevision,string PreviewTok
     public string? BundleHash{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SaveDraftRequest? Snapshot{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SkipDatabaseBackup{get;init;}
 }
 public sealed record TableChangePreview(ChangePreview Preview,TableSelection[] Tables);
 public sealed record ApplyTableRequest(ApplyRequest Apply,string Table);

@@ -101,12 +101,15 @@ DBの閲覧権限で、テーブルの列・型・キーや、関数の引数・
 
 ## 起動とデバッグ
 
-Visual Studioでは `Seamless.slnx` または `Seamless.Management.slnx` を開き、ツールバーの起動プロファイルを選んでF5を押す。VS Codeではリポジトリを開き、「実行とデバッグ」の一覧から同じ名前の構成を選ぶ。
+Visual Studioでは `Seamless.slnx` を開き、ツールバーから起動プロファイルを選んでF5を押す。VS Codeではリポジトリを開き、「実行とデバッグ」の一覧から同じ名前の構成を選ぶ。共有メニューの表示名、順序、起動対象、通信制限は `tools/dev-env/Sync-DevEnvironment.ps1` でそろえる。`-Check` でファイルを書き換えずにずれを検査できる。
 
 | 起動メニュー | 起動するもの | 開発用の保存先 |
 | --- | --- | --- |
 | Seamless 開発サーバー | ServerがDBを開き、既定のブラウザーにManagerを表示する | `Server.exe` が置かれているフォルダー |
 | SeamlessDB Server + Manager + Client | 同じServerとManagerに加え、所有者IPCに接続するWindowsテストGUIを起動する | 同じ `Server.exe` のフォルダー |
+| 通信を遅くして試す | 開発サーバーを起動し、ローカルのHTTPS中継を通してブラウザーでManagerを開く | 同じ `Server.exe` のフォルダー |
+
+通信制限付きの構成は両IDEで、往復の遅れ0・50・150・300 msと、帯域制限なし・1 Mbpsを組み合わせた8通りから選べる。起動にはPATH上のNode.jsと、信頼済みの .NET 開発用 HTTPS 証明書が必要。条件と中継ポートは [presets.json](../dev-env/net-throttle/presets.json) に定義する。
 
 VS CodeのF5は、Serverを発行して変更のある発行ファイルを `Seamless/Database/Server/work` に配置し、そこで `Server.exe` を起動する。`work` は `bin` と `obj` と同じ階層にあり、DB・下書き・設定を保持する。上書きには稼働中のServerの停止が必要。初回起動で管理領域を初期化し、以後は同じ領域を開く。開発用の待受けはループバックで空きポートを選ぶ。
 
