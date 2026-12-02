@@ -31,6 +31,14 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<RecoveryGuideDocument>("recoveryGuide","*",new RecoveryGuideRequest(scenario),cancellationToken);
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.CallAsync<ServerSettingsSnapshot>("serverSettings","*",new{},cancellationToken);
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.CallAsync<DatabaseBackupOverview>("databaseBackups","",definitionId,cancellationToken);
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.CallAsync<DatabaseBackupScheduling>(edit.Rehearsal?"saveDatabaseRehearsalSchedule":"saveDatabaseBackupSchedule","",edit,cancellationToken);
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.CallAsync<DatabaseBackupStatus>("createDatabaseBackup","",request,cancellationToken);
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.CallAsync<byte[]>("databaseBackupRecoveryKey","*",new{},cancellationToken);
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         this.CallAsync<ServerSettingsSnapshot>("saveServerSettings","*",request,cancellationToken);
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>

@@ -1,0 +1,40 @@
+<details>
+    <summary>復元試験の履歴</summary>
+    @if(this.履歴.Count==0){<p>復元試験の記録はまだありません。</p>}
+    @if(this.履歴.FirstOrDefault(記録=>記録.State==OperationState.Succeeded) is{} 最終){<p>最後に復元を確認した日時 @時刻(最終.CompletedAt)</p>}
+    @foreach(var 記録 in this.履歴){
+        <details @key="記録.Id">
+            <summary>@復元試験状態(記録) · @時刻(記録.ScheduledAt)</summary>
+            <dl class="対象情報">
+                <dt>開始</dt><dd>@時刻(記録.StartedAt)</dd>
+                <dt>終了</dt><dd>@時刻(記録.CompletedAt)</dd>
+                <dt>試験 VM</dt><dd>@(記録.Machine??"記録なし")</dd>
+                <dt>バックアップ ID</dt><dd>@(記録.BackupId?.ToString()??"対象なし")</dd>
+                <dt>保存時点</dt><dd>@時刻(記録.SavedAt)</dd>
+                <dt>署名とファイル</dt><dd>@(記録.FilesVerified?"確認済み":"未確認")</dd>
+                <dt>DB を開く</dt><dd>@(記録.Opened?"確認済み":"未確認")</dd>
+                @if(記録.Reason is{} 理由){<dt>理由</dt><dd>@理由</dd>}
+                @if(記録.CleanupError is{} 片付けエラー){<dt>片付け</dt><dd>@片付けエラー</dd>}
+            </dl>
+            @if(記録.Tables.Length!=0){
+                <ul aria-label="テーブルごとの読み取り結果">
+                    @foreach(var 表 in 記録.Tables){<li>@表.Table · @表.SampledRows 行を確認</li>}
+                </ul>
+            }
+            @if(記録.State==OperationState.Succeeded){<p>DB の起動と全表の読み取りを確認しました。外部サービスとの接続は試験範囲外です。</p>}
+        </details>
+    }
+</details>
+
+@code{
+    [Parameter,EditorRequired] public IReadOnlyList<DatabaseBackupRehearsalStatus> 履歴{get;set;}=[];
+
+    private static string 時刻(DateTimeOffset? 日時)=>日時?.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss zzz")??"記録なし";
+
+    private static string 復元試験状態(DatabaseBackupRehearsalStatus 記録)=>記録.Skipped?"未実行":記録.State switch{
+        OperationState.Succeeded=>"合格",
+        OperationState.Running=>"実行中",
+        OperationState.Cancelled=>"中断",
+        _=>"失敗"
+    };
+}

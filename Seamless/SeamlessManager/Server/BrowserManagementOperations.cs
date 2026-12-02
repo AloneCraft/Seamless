@@ -99,6 +99,14 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<CatalogPage<DefinitionSummary>> QueriesAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.QueriesAsync(request,cancellationToken));
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.RecoveryGuideAsync(scenario,cancellationToken));
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ServerSettingsAsync(cancellationToken));
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.DatabaseBackupsAsync(definitionId,cancellationToken));
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.SaveDatabaseBackupScheduleAsync(edit,cancellationToken));
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.CreateDatabaseBackupAsync(request,cancellationToken));
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.ExportDatabaseBackupRecoveryKeyAsync(cancellationToken));
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.SaveServerSettingsAsync(request,cancellationToken));
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.UserProfilesAsync(cursor,cancellationToken));
     public Task<UserProfile> EditUserProfileAsync(UserProfileEdit request,CancellationToken cancellationToken=default){

@@ -605,6 +605,47 @@ public abstract partial class DatabaseContainer{
         }
     }
     internal long CaptureRuntimeBackup(Action capture,CancellationToken cancellationToken){
+        return this.WithStorageBackupCheckpoint((position,_)=>{
+            capture();
+            ((global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)this).RuntimeSql.CollectRetiredRowAssemblies();
+            return position;
+        },cancellationToken);
+    }
+
+    internal DatabaseBackupSnapshot PinStorageBackup(CancellationToken cancellationToken,
+        Action<DatabaseBackupSnapshot>? pinPublishedFiles=null){
+        if(this.Options.PreparedTransactionWal||this.Options.RecordSerialization!=DatabaseRecordSerialization.CanonicalV1
+            ||DatabaseTableDeclaration.ReadDirectSets(this.GetType()).Length!=0){
+            throw new NotSupportedException("このDBのストレージ構成ではオンラインバックアップを利用できません。");
+        }
+        return this.WithStorageBackupCheckpoint((position,savedAt)=>{
+            var snapshot=new DatabaseBackupSnapshot(position,savedAt);
+            try{
+                cancellationToken.ThrowIfCancellationRequested();
+                var root=this.ResolveStorageRoot();
+                var runtime=(this as global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)?.RuntimeSql;
+                var temporaryPath=Path.GetFullPath(this.executionResources.TemporaryDirectory);
+                bool Exclude(string path){
+                    var name=Path.GetFileName(path);
+                    return name is "store.lock" or "wal.lock" or "owner.lock"||path==temporaryPath
+                        ||name.EndsWith(".pending",StringComparison.Ordinal)
+                        ||name==ExecutionStore.PreparedPlacementFileName;
+                }
+                if(runtime is null){
+                    snapshot.PinDirectory(root,"",Exclude,cancellationToken);
+                }else{
+                    runtime.PinStorageFiles(snapshot,root,Exclude,cancellationToken);
+                }
+                pinPublishedFiles?.Invoke(snapshot);
+                return snapshot;
+            }catch{
+                snapshot.Dispose();
+                throw;
+            }
+        },cancellationToken);
+    }
+
+    private T WithStorageBackupCheckpoint<T>(Func<long,DateTimeOffset,T> capture,CancellationToken cancellationToken){
         this.EnsureAvailable();
         if(this.Options.StorageMode!=DatabaseStorageMode.Storage||this.Options.GatewayProfile is not null
             ||this.Options.TransactionHistory is not null||this.Options.SharedStoreOptions?.ComponentDirectories?.Count>0){
@@ -615,14 +656,12 @@ public abstract partial class DatabaseContainer{
         }
         cancellationToken.ThrowIfCancellationRequested();
         this.EnsureSharedReady();
-        using var maintenance=this.sharedCoordinator!.EnterRead();
+        using var maintenance=this.sharedCoordinator!.EnterStoreMaintenance();
         using var read=this.BeginRuntimeMaintenanceRead();
-        var catalog=((global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)this).RuntimeSql;
-        catalog.OpenCatalogForCheckpoint();
+        var catalog=(this as global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)?.RuntimeSql;
+        catalog?.OpenCatalogForCheckpoint();
         this.SaveShared().AsTask().GetAwaiter().GetResult();
-        capture();
-        catalog.CollectRetiredRowAssemblies();
-        return this.sharedCoordinator.AppliedLsn;
+        return capture(this.sharedCoordinator.AppliedLsn,DateTimeOffset.UtcNow);
     }
     private DatabaseReadSession BeginRuntimeMaintenanceRead(){
         var state=new DatabaseReadSessionState(null){Depth=1};

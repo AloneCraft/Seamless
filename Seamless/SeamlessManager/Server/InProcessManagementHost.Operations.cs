@@ -83,6 +83,14 @@ public sealed partial class InProcessManagementHost{
         this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken).AsTask();
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerSettings(user),cancellationToken).AsTask();
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.DatabaseBackups(user,definitionId),cancellationToken).AsTask();
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.SaveDatabaseBackupSchedule(user,edit),cancellationToken).AsTask();
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>Task.Run(()=>service.CreateDatabaseBackup(user,request,cancellationToken).Status(),cancellationToken),cancellationToken).AsTask().Unwrap();
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ExportDatabaseBackupRecoveryKey(user),cancellationToken).AsTask();
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.SaveServerSettings(user,request),cancellationToken).AsTask();
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>

@@ -218,9 +218,9 @@ internal sealed partial class NativeRuntime:IDisposable{
         this.store.Write(()=>{this.store.Put("build",compiled.Result.ArtifactHash,compiled.Result);if(compiled.AuditMetadata is{} audit){QueryAuditMetadataBuilder.Validate(audit,definition.Source.Hash(),compiled.Result.ArtifactHash);this.store.Put("queryAudit",compiled.Result.ArtifactHash,audit);}});
         return new(definition,expectedVersion,compiled.Result.ArtifactHash,relative){PendingPath=pending,Database=this.store.CurrentDatabase(definition)};
     }
-    internal CompiledSource ReadArtifact(DefinitionVersion version){
-        this.store.RequirePlacement(version);
-        var path=this.Full(version.StoragePath);SourceWorkspace.CheckLinks(path);
+    internal CompiledSource ReadArtifact(DefinitionVersion version,string? pendingPath=null){
+        if(pendingPath is null){this.store.RequirePlacement(version);}
+        var path=this.Full(pendingPath??version.StoragePath);SourceWorkspace.CheckLinks(path);
         var manifestPath=System.IO.Path.Combine(path,"manifest.json");SourceWorkspace.CheckLinks(manifestPath);
         using var manifest=File.OpenRead(manifestPath);if(manifest.Length>64L<<20){throw new ManagementException("Limit","ビルドのmanifestは64MiB以下にしてください。");}
         var identity=JsonSerializer.Deserialize<ArtifactManifest>(manifest,ManagementJson.Options)??throw new InvalidDataException("ビルド情報がありません。");

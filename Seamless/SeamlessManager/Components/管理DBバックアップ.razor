@@ -1,0 +1,189 @@
+@inject IManagementOperations 管理操作
+@implements IDisposable
+
+<section aria-label="DB バックアップ" class="DB情報">
+    <button type="button" class="控えめボタン" aria-expanded="@表示中か.ToString().ToLowerInvariant()" @onclick="表示切替時Async">
+        <操作アイコン 種類="保存"/>バックアップ
+    </button>
+    @if(this.表示中か){
+        <div class="文書操作">
+            <button type="button" class="主要ボタン" disabled="@(this.作成取消 is not null)" @onclick="作成時Async">今すぐバックアップ</button>
+            @if(this.作成取消 is not null){
+                <button type="button" class="控えめボタン" data-ui-sound="cancel" @onclick="取消時">バックアップをキャンセル</button>
+            }
+            <button type="button" class="控えめボタン" disabled="@this.読込中か" @onclick="読込Async">更新</button>
+        </div>
+        @if(this.案内 is{} 案内文){<p role="status">@案内文</p>}
+        @if(this.失敗 is{} 失敗理由){<p role="alert">@失敗理由</p>}
+        @if(this.履歴 is{} 履歴情報){
+            <dl class="対象情報">
+                <dt>最後に保存できた時点</dt>
+                <dd>@時刻(履歴情報.LastCompleted?.SavedAt)</dd>
+                @if(履歴情報.LastCompleted is{} 確定){
+                    <dt>保存先</dt><dd><バックアップ保存先 パス="@確定.Destination"/></dd>
+                }
+                @if(履歴情報.Latest is{} 最新){
+                    <dt>直近の実行</dt>
+                    <dd>@(最新.Skipped?"未実行":状態(最新.State)) · @時刻(最新.ScheduledAt??最新.StartedAt)
+                        @if(最新.Error is{} 理由){<p role="status">@理由</p>}
+                    </dd>
+                }
+            </dl>
+            @foreach(var 項目 in new[]{(入力:this.バックアップ予定,予定:履歴情報.Scheduling),(入力:this.復元試験予定,予定:履歴情報.RehearsalScheduling)}){
+                @if(項目.予定 is{} 予定){
+                    var 入力=項目.入力;
+                    var 保存可能=!入力.復元試験||履歴情報.RehearsalAvailable;
+                    <details>
+                        <summary>@(入力.復元試験?"定期復元試験":"定期バックアップ")</summary>
+                        <p>次回予定 @時刻(予定.Next)</p>
+                        @if(!保存可能){<p role="status">サーバーに専用の復元試験 VM が設定されていません。</p>}
+                        <div class="名前入力列">
+                            <label>タイムゾーン <input @bind="入力.タイムゾーン" placeholder="Asia/Tokyo"/></label>
+                            <label>時刻 <input type="time" value="@入力.時刻" @onchange="引数=>入力.時刻=引数.Value?.ToString()??string.Empty"/></label>
+                        </div>
+                        <fieldset>
+                            <legend>実行する曜日</legend>
+                            @foreach(var 曜日 in Enum.GetValues<DayOfWeek>()){
+                                <label><input type="checkbox" checked="@入力.曜日.Contains(曜日)" @onchange="引数=>曜日変更時(入力,曜日,引数)"/> @曜日表示(曜日)</label>
+                            }
+                        </fieldset>
+                        <div class="文書操作">
+                            <button type="button" class="控えめボタン" disabled="@(入力.保存中||予定.Schedule is null)" @onclick="()=>予定更新時Async(入力,null)">定期実行を停止</button>
+                            <button type="button" class="主要ボタン" disabled="@(入力.保存中||!保存可能)" @onclick="()=>予定保存時Async(入力)">予定を保存</button>
+                        </div>
+                    </details>
+                }
+            }
+            @if(履歴情報.RehearsalScheduling is not null){
+                <管理復元試験履歴 履歴="履歴情報.Rehearsals"/>
+            }
+        }
+        @if(this.確認ファイルを取得できるか){
+            @if(this.確認ファイルURL is{} URL){
+                <a class="控えめボタン" href="@URL" download="seamless-backup-recovery.der">復旧用の確認ファイルを保存</a>
+            }else{
+                <button type="button" class="控えめボタン" @onclick="確認ファイル準備時Async">復旧用の確認ファイルを取得</button>
+            }
+        }
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired] public string 定義ID{get;set;}="";
+    [Parameter] public bool 確認ファイルを取得できるか{get;set;}
+    private readonly CancellationTokenSource 寿命=new();
+    private CancellationTokenSource? 作成取消;
+    private DatabaseBackupOverview? 履歴;
+    private bool 表示中か,読込中か,破棄済みか;
+    private readonly 予定入力 バックアップ予定=new(false);
+    private readonly 予定入力 復元試験予定=new(true);
+
+    private sealed class 予定入力(bool 復元試験){
+        public bool 復元試験{get;}=復元試験;
+        public long リビジョン=-1;
+        public bool 保存中;
+        public string タイムゾーン="",時刻="";
+        public readonly HashSet<DayOfWeek> 曜日=[];
+        public void 読み込む(DatabaseBackupScheduling? 予定){
+            if(予定 is null||予定.Revision==this.リビジョン){return;}
+            this.リビジョン=予定.Revision;
+            this.タイムゾーン=予定.Schedule?.TimeZoneId??"";
+            this.時刻=予定.Schedule?.LocalTime.ToString("HH:mm")??"";
+            this.曜日.Clear();
+            if(予定.Schedule is{} 設定){this.曜日.UnionWith(設定.Weekdays);}
+        }
+    }
+    private string? 案内,失敗,確認ファイルURL;
+
+    private async Task 表示切替時Async(){
+        this.表示中か=!this.表示中か;
+        if(this.表示中か){await this.読込Async();}
+    }
+
+    private async Task 読込Async(){
+        if(this.読込中か||this.破棄済みか){return;}
+        this.読込中か=true;
+        try{
+            this.履歴=await this.管理操作.DatabaseBackupsAsync(this.定義ID,this.寿命.Token);
+            this.バックアップ予定.読み込む(this.履歴.Scheduling);
+            this.復元試験予定.読み込む(this.履歴.RehearsalScheduling);
+        }
+        catch(OperationCanceledException) when(this.破棄済みか){}
+        catch(Exception エラー){this.失敗=エラー.Message;}
+        finally{this.読込中か=false;}
+    }
+
+    private async Task 作成時Async(){
+        if(this.作成取消 is not null){return;}
+        this.失敗=null;
+        this.案内="バックアップしています。";
+        using var 取消=new CancellationTokenSource();
+        this.作成取消=取消;
+        try{
+            var 結果=await this.管理操作.CreateDatabaseBackupAsync(new(this.定義ID,Guid.NewGuid()),取消.Token);
+            this.案内=状態(結果.State);
+        }catch(OperationCanceledException) when(取消.IsCancellationRequested){
+            this.案内="バックアップの取消を要求しました。";
+        }catch(Exception エラー){
+            this.案内=null;
+            this.失敗=エラー.Message;
+        }finally{
+            this.作成取消=null;
+        }
+        await this.読込Async();
+    }
+
+    private void 取消時()=>this.作成取消?.Cancel();
+    private static void 曜日変更時(予定入力 入力,DayOfWeek 曜日,ChangeEventArgs 引数){
+        if(引数.Value is true){入力.曜日.Add(曜日);}
+        else{入力.曜日.Remove(曜日);}
+    }
+
+    private Task 予定保存時Async(予定入力 入力){
+        if(!TimeOnly.TryParse(入力.時刻,global::System.Globalization.CultureInfo.InvariantCulture,out var 予定時刻)
+            ||string.IsNullOrWhiteSpace(入力.タイムゾーン)||入力.曜日.Count==0){
+            this.失敗="定期実行のタイムゾーン、時刻、曜日を指定してください。";
+            return Task.CompletedTask;
+        }
+        return this.予定更新時Async(入力,new(入力.タイムゾーン.Trim(),予定時刻,[..入力.曜日]));
+    }
+
+    private async Task 予定更新時Async(予定入力 入力,DatabaseBackupSchedule? 予定){
+        if(入力.保存中){return;}
+        入力.保存中=true;
+        this.失敗=null;
+        try{
+            var 設定=await this.管理操作.SaveDatabaseBackupScheduleAsync(new(this.定義ID,入力.リビジョン,予定){Rehearsal=入力.復元試験},this.寿命.Token);
+            入力.読み込む(設定);
+            this.案内=入力.復元試験?"定期復元試験の設定を保存しました。":"定期バックアップの設定を保存しました。";
+            await this.読込Async();
+        }catch(OperationCanceledException) when(this.破棄済みか){}
+        catch(Exception エラー){this.失敗=エラー.Message;}
+        finally{入力.保存中=false;}
+    }
+
+    private static string 曜日表示(DayOfWeek 曜日)=>"日月火水木金土"[(int)曜日].ToString();
+
+    private async Task 確認ファイル準備時Async(){
+        try{
+            var 公開鍵=await this.管理操作.ExportDatabaseBackupRecoveryKeyAsync(this.寿命.Token);
+            this.確認ファイルURL="data:application/octet-stream;base64,"+Convert.ToBase64String(公開鍵);
+        }catch(OperationCanceledException) when(this.破棄済みか){}
+        catch(Exception エラー){this.失敗=エラー.Message;}
+    }
+
+    private static string 時刻(DateTimeOffset? 日時)=>日時?.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss zzz")??"記録なし";
+    private static string 状態(OperationState 値)=>値 switch{
+        OperationState.Running=>"実行中",
+        OperationState.Succeeded=>"バックアップ完了",
+        OperationState.Cancelled=>"中断",
+        OperationState.OutcomeUnknown=>"確認待ち",
+        _=>"バックアップに失敗"
+    };
+
+    public void Dispose(){
+        this.破棄済みか=true;
+        this.寿命.Cancel();
+        this.寿命.Dispose();
+    }
+}

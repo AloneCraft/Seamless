@@ -64,6 +64,14 @@ public interface IManagementOperations{
         Task.FromException<RecoveryGuideDocument>(new ManagementException("Unsupported","この接続は復元の手順の表示に対応していません。"));
     Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         Task.FromException<ServerSettingsSnapshot>(new ManagementException("Unsupported","このホストは管理サーバー設定に対応していません。"));
+    Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseBackupOverview>(new ManagementException("Unsupported","この接続ではバックアップを表示できません。"));
+    Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseBackupScheduling>(new ManagementException("Unsupported","この接続では定期バックアップを設定できません。"));
+    Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseBackupStatus>(new ManagementException("Unsupported","この接続ではバックアップを開始できません。"));
+    Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        Task.FromException<byte[]>(new ManagementException("Unsupported","この接続では復旧用の確認ファイルを取得できません。"));
     Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         Task.FromException<ServerSettingsSnapshot>(new ManagementException("Unsupported","このホストは管理サーバー設定の保存に対応していません。"));
     Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>

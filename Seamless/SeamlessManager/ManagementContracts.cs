@@ -33,6 +33,27 @@ public sealed record DefinitionVersion(Definition Definition,long Version,string
 }
 public sealed record DefinitionHeader(string Id,string Database,DefinitionKind Kind,string EntryType,string EntryMember,bool WritesData);
 public sealed record DefinitionSummary(DefinitionHeader Definition,long Version,string Owner,DateTimeOffset CreatedAt,string ArtifactHash);
+public sealed record CreateDatabaseBackupRequest(string DefinitionId,Guid OperationId);
+public sealed record DatabaseBackupStatus(Guid Id,string Database,OperationState State,DateTimeOffset StartedAt,
+    DateTimeOffset? SavedAt,DateTimeOffset? CompletedAt,long? PublishedVersion,string Destination,string? Error){
+    public DateTimeOffset? ScheduledAt{get;init;}
+    public bool Skipped{get;init;}
+}
+public sealed record DatabaseBackupSchedule(string TimeZoneId,TimeOnly LocalTime,DayOfWeek[] Weekdays);
+public sealed record DatabaseBackupSchedulingEdit(string DefinitionId,long ExpectedRevision,DatabaseBackupSchedule? Schedule){
+    public bool Rehearsal{get;init;}
+}
+public sealed record DatabaseBackupRehearsalTable(string Table,int SampledRows);
+public sealed record DatabaseBackupRehearsalStatus(Guid Id,OperationState State,bool Skipped,DateTimeOffset ScheduledAt,
+    DateTimeOffset? StartedAt,DateTimeOffset? CompletedAt,Guid? BackupId,DateTimeOffset? SavedAt,string? Machine,
+    bool FilesVerified,bool Opened,DatabaseBackupRehearsalTable[] Tables,string? Reason,string? CleanupError);
+public sealed record DatabaseBackupScheduling(long Revision,DatabaseBackupSchedule? Schedule,DateTimeOffset? Next);
+public sealed record DatabaseBackupOverview(DatabaseBackupStatus? Latest,DatabaseBackupStatus? LastCompleted){
+    public DatabaseBackupScheduling? Scheduling{get;init;}
+    public DatabaseBackupScheduling? RehearsalScheduling{get;init;}
+    public bool RehearsalAvailable{get;init;}
+    public DatabaseBackupRehearsalStatus[] Rehearsals{get;init;}=[];
+}
 public sealed record PublishedDefinitionInfo(DefinitionHeader Definition,long Version,string ArtifactHash,AuditQueryInfo? Method=null);
 public sealed record DatabaseDraftChange(string? ExpectedName,string? NewName=null,bool Delete=false){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

@@ -222,6 +222,13 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 operationToken.ThrowIfCancellationRequested();this.service.AuthorizeQueryTrace(Authenticate());
                 await this.Send(stream,request.Id,"result",traceResult,operationToken);return;
             }
+            if(request.Operation=="createDatabaseBackup"){
+                var backup=ManagementJson.Read<CreateDatabaseBackupRequest>(request.Payload);
+                user=Authenticate();
+                var backupResult=await Task.Run(()=>this.service.CreateDatabaseBackup(user,backup,operationToken),operationToken).ConfigureAwait(false);
+                await this.Send(stream,request.Id,"result",backupResult.Status(),operationToken);
+                return;
+            }
             if(this.execution is{} executionSlots){executionLease=await executionSlots.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
             operationToken.ThrowIfCancellationRequested();user=Authenticate();
             if(request.Operation=="execute"){
@@ -275,6 +282,11 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "auditReadBuffer"=>this.service.ReadAuditStatus(user),
                 "users"=>this.service.Users(user,Cursor(request.Payload)),
                 "serverSettings"=>this.service.ServerSettings(user),
+                "databaseBackupRecoveryKey"=>this.service.ExportDatabaseBackupRecoveryKey(user),
+                "databaseBackups"=>this.service.DatabaseBackups(user,ManagementJson.Read<string>(request.Payload)),
+                "saveDatabaseBackupSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=false}),
+                "saveDatabaseRehearsalSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=true}),
+                "databaseBackupOperation"=>this.service.ReadDatabaseBackup(user,ManagementJson.Read<Guid>(request.Payload)).Status(),
                 "serverHealth"=>this.service.ServerHealth(user,operationToken),
                 "recoveryGuide"=>this.service.RecoveryGuide(user,ManagementJson.Read<RecoveryGuideRequest>(request.Payload).Scenario),
                 "authorizationDatabases"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationList>(user,request.Operation,ManagementJson.Read<DatabaseAuthorizationListQuery>(request.Payload),operationToken),

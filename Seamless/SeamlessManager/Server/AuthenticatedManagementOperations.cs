@@ -77,6 +77,14 @@ internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOper
         this.InvokeAsync((service,user)=>service.RecoveryGuide(user,scenario),cancellationToken);
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerSettings(user),cancellationToken);
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.DatabaseBackups(user,definitionId),cancellationToken);
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.SaveDatabaseBackupSchedule(user,edit),cancellationToken);
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>Task.Run(()=>service.CreateDatabaseBackup(user,request,cancellationToken).Status(),cancellationToken),cancellationToken).Unwrap();
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ExportDatabaseBackupRecoveryKey(user),cancellationToken);
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.SaveServerSettings(user,request),cancellationToken);
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>

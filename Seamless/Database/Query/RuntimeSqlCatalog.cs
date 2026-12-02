@@ -227,6 +227,25 @@ public sealed class RuntimeSqlCatalog{
         },cancellation);
     }
 
+    internal DatabaseBackupSnapshot PinStorageBackup(CancellationToken cancellation)=>this.owner.PinStorageBackup(cancellation);
+
+    internal void PinStorageFiles(DatabaseBackupSnapshot snapshot,string root,Predicate<string> exclude,CancellationToken cancellation){
+        var persistent=this.ReadDefinitions().Where(definition=>!definition.Dropped&&definition.Assembly is not null).ToArray();
+        var runtimeNames=this.BackupRowAssemblyNames(persistent);
+        var directory=snapshot.PinDirectory(root,"",path=>exclude(path)||Path.GetDirectoryName(path)==root&&ExcludeRuntimeBackupEntry(path,runtimeNames),cancellation);
+        foreach(var definition in persistent){
+            cancellation.ThrowIfCancellationRequested();
+            var assembly=definition.Assembly!;
+            var published=this.PublishedRowAssemblyPath(definition.ObjectId,assembly);
+            var staged=this.RowAssemblyPath(definition.ObjectId,assembly.Generation);
+            var archived=this.ArchivedRowAssemblyPath(assembly.Generation,Path.GetFileName(published));
+            var source=MatchesAssembly(published,assembly)?published:File.Exists(staged)?staged:archived;
+            CheckBackupPath(source);
+            using var validated=OpenValidatedAssembly(source,assembly);
+            snapshot.PinFile(source,Path.GetFileName(published),directory);
+        }
+    }
+
     private HashSet<string> BackupRowAssemblyNames(IEnumerable<Definition> definitions)=>
         definitions.Select(definition=>Path.GetFileName(this.PublishedRowAssemblyPath(definition.ObjectId,definition.Assembly!)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);

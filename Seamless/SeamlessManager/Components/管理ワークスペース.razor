@@ -287,6 +287,9 @@
                     @if(文書.DB.PlacementError is{} 保存先の問題){<p role="status">@保存先の問題</p>}
                 </div>
                     <div class="文書操作">
+                        @if(オンラインバックアップ対応か&&文書.基準版>0&&!文書.DB.IsSystem&&現在対象文書 is not{スキーマか:true}&&権限があるか(文書.DB.Name,ManagementPermission.Manage)){
+                            <管理DBバックアップ @key="文書.DB.Id" 定義ID="@文書.定義.Id" 確認ファイルを取得できるか="@(権限があるか("*",ManagementPermission.Manage))"/>
+                        }
                         <button @ref="文書操作起点" class="省略ボタン" aria-label="@表示文言.取得("文書の操作")" @onclick="文書のメニュー時Async"><操作アイコン 種類="その他"/></button>
                     </div>
                 </div>

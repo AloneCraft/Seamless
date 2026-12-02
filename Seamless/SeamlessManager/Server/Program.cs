@@ -88,6 +88,8 @@ public static partial class Program{
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("空DBの公開版を復旧: rebuild-empty-database --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --backup <空の退避先> --verification-copy <空の検証先> --verifier <旧依存DLLで動かす検証用実行ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("主キー付き表の行を保持してDBを現ホスト向けに復旧: rebuild-database-host。引数は rebuild-empty-database と同じです。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("削除したDBをバックアップから復元: restore-deleted-database --root <停止中の管理領域> --operation-id <削除の操作ID>。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("署名付きバックアップから同名 DB を復元: restore-database-backup --root <停止中の復元先の管理領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("隔離 Windows VM で復元試験: rehearse-database-backup --machine <VM名> --scratch-root <VM内の作業領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("通常読み取りの集計: 形式5では既定で1分単位・5秒ごとに保存。--read-audit-window-seconds <秒数>と--read-audit-save-seconds <秒数>で変更、--no-read-auditで停止。旧形式の自動更新は行いません。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("環境名: serve --environment <運用・開発など>。起動設定ファイルの EnvironmentName でも指定できます。Managerの画面とタブ名に出します。管理領域には保存しません。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有受信予算:serve --maximum-buffered-request-bytes <バイト数>。TCP/TLSとローカルIPCに適用します。");}
@@ -134,6 +136,34 @@ public static partial class Program{
                 try{
                     var restored=RestoreDeletedDatabase.Run(Required("--root"),Guid.Parse(Required("--operation-id")),cancellation.Token);
                     Console.WriteLine(JsonSerializer.Serialize(new{restored.Database,restored.Version,restored.Definition.Id},ManagementJson.Options));return 0;
+                }finally{Console.CancelKeyPress-=commandCancel;}
+            }
+            if(args[0]=="restore-database-backup"){
+                using var cancellation=new CancellationTokenSource();
+                ConsoleCancelEventHandler commandCancel=(_,eventArgs)=>{eventArgs.Cancel=true;cancellation.Cancel();};
+                Console.CancelKeyPress+=commandCancel;
+                try{
+                    var restoreRoot=Required("--root");
+                    using var key=DatabaseBackupArchive.ReadRecoveryKey(Required("--trusted-key"));
+                    using var owner=LockOffline(restoreRoot);
+                    using var restoreStore=new ManagementStore(restoreRoot,owner,leaveOwnerOpen:true);
+                    using var runtime=new NativeRuntime(restoreStore,startAuditWorker:false);
+                    var restored=runtime.RestoreOnlineBackup(Required("--backup"),key,"offline-recovery",cancellation.Token);
+                    Console.WriteLine(JsonSerializer.Serialize(new{restored.Database,restored.Version,restored.Definition.Id},ManagementJson.Options));
+                    return 0;
+                }finally{Console.CancelKeyPress-=commandCancel;}
+            }
+            if(args[0]=="rehearse-database-backup"){
+                using var cancellation=new CancellationTokenSource();
+                ConsoleCancelEventHandler commandCancel=(_,eventArgs)=>{eventArgs.Cancel=true;cancellation.Cancel();};
+                Console.CancelKeyPress+=commandCancel;
+                try{
+                    var report=DatabaseBackupRehearsal.Run(Required("--backup"),Required("--trusted-key"),Required("--scratch-root"),
+                        Required("--machine"),cancellation.Token);
+                    Console.WriteLine(JsonSerializer.Serialize(report,ManagementJson.Options));
+                    if(report.State=="Passed"&&report.CleanupError is null){return 0;}
+                    if(report.State=="Skipped"){return 2;}
+                    return 1;
                 }finally{Console.CancelKeyPress-=commandCancel;}
             }
             if(args[0] is "setup-local" or "configure-local"){
