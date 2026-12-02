@@ -2,12 +2,12 @@
 // TLS は解かず、届いたバイト列を順番どおりに遅らせて流すだけにする。
 // 使い方: node relay.mjs --listen 5443 --target 127.0.0.1:5444 --rtt 150 --bandwidth 1mbps
 import net from 'node:net';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const 条件一覧 = [0, 50, 150, 300].flatMap(rtt => [
-    { 名前: `遅れ${rtt}ms・帯域制限なし`, rtt, bps: 0 },
-    { 名前: `遅れ${rtt}ms・1Mbps`, rtt, bps: 1_000_000 },
-]);
+const presets = JSON.parse(readFileSync(new URL('./presets.json', import.meta.url), 'utf8'));
+export const 条件一覧 = presets.roundTripMs.flatMap(rtt => presets.bandwidths.map(
+    bandwidth => ({ 名前: `遅れ${rtt}ms・${bandwidth.name}`, rtt, bps: bandwidth.bitsPerSecond })));
 
 export function 帯域を読む(値) {
     if (値 == null || 値 === '' || 値 === 'unlimited' || 値 === '0') return 0;

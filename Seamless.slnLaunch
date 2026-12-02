@@ -1,14 +1,182 @@
 [
   {
+    "Name": "Seamless 開発サーバー",
+    "Projects": [
+      {
+        "Path": "Seamless\\Database\\Server\\Server.csproj",
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー"
+      }
+    ]
+  },
+  {
+    "Name": "Benchmark.Dynamic.UI (Debug)",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Dynamic.UI\\Benchmark.Dynamic.UI.csproj",
+        "Action": "Start",
+        "DebugTarget": "Benchmark.Dynamic.UI (Debug)"
+      }
+    ]
+  },
+  {
+    "Name": "Benchmark.Dynamic.UI (Release)",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Dynamic.UI\\Benchmark.Dynamic.UI.csproj",
+        "Action": "Start",
+        "DebugTarget": "Benchmark.Dynamic.UI (Release)"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.Audit",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Audit\\Benchmark.Audit.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.Dynamic.UI",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Dynamic.UI\\Benchmark.Dynamic.UI.csproj",
+        "Action": "Start",
+        "DebugTarget": "Benchmark.Dynamic.UI"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.Dynamic.Worker",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Dynamic.Worker\\Benchmark.Dynamic.Worker.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.Headless",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Headless\\Benchmark.Headless.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.Scalable.UI",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.Scalable.UI\\Benchmark.Scalable.UI.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.TpcC",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.TpcC\\Benchmark.TpcC.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.TpcC.Spike",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.TpcC.Spike\\Benchmark.TpcC.Spike.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.TpcE",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.TpcE\\Benchmark.TpcE.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Benchmark.TpcE.Compliance",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Benchmark.TpcE.Compliance\\Benchmark.TpcE.Compliance.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ DataGrip.Stage1.Server",
+    "Projects": [
+      {
+        "Path": "tools\\Seamless.DataGrip\\Server\\DataGrip.Stage1.Server.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Experiments",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Experiments\\Experiments.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Sample.NetShop",
+    "Projects": [
+      {
+        "Path": "Samples\\Sample.NetShop\\Sample.NetShop.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Sample.VirtualDb",
+    "Projects": [
+      {
+        "Path": "Samples\\Sample.VirtualDb\\Sample.VirtualDb.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ TestSeamless",
+    "Projects": [
+      {
+        "Path": "TestSeamless\\TestSeamless.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ Worker",
+    "Projects": [
+      {
+        "Path": "Benchmark\\Worker\\Worker.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
     "Name": "SeamlessDB Server + Manager + Client",
     "Projects": [
       {
         "Path": "Seamless\\Database\\Server\\Server.csproj",
-        "Action": "Start"
+        "Action": "Start",
+        "DebugTarget": "Seamless 開発サーバー"
       },
       {
         "Path": "Samples\\Sample.Management.Client\\Sample.Management.Client.csproj",
-        "Action": "Start"
+        "Action": "Start",
+        "DebugTarget": "Seamless テストクライアント"
       }
     ]
   },
@@ -22,7 +190,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ0ms・帯域制限なし"
       }
     ]
@@ -37,7 +205,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ0ms・1Mbps"
       }
     ]
@@ -52,7 +220,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ50ms・帯域制限なし"
       }
     ]
@@ -67,7 +235,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ50ms・1Mbps"
       }
     ]
@@ -82,7 +250,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ150ms・帯域制限なし"
       }
     ]
@@ -97,7 +265,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ150ms・1Mbps"
       }
     ]
@@ -112,7 +280,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ300ms・帯域制限なし"
       }
     ]
@@ -127,7 +295,7 @@
       },
       {
         "Path": "Seamless\\SeamlessManager\\SeamlessManager.csproj",
-        "Action": "Start",
+        "Action": "StartWithoutDebugging",
         "DebugTarget": "中継 遅れ300ms・1Mbps"
       }
     ]

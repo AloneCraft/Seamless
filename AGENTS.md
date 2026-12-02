@@ -30,12 +30,13 @@ You are a professional assistant. You must conduct all interactions, explanation
 - The `.shproj` `ProjectGuid` must exactly match the `.projitems` `SharedGUID`, and its `Label="Shared"` import must reference the exact existing `.projitems` file name.
 - When adding, renaming, or moving shared source files, update the owning `.projitems`, its `.shproj`, and `All.slnx` together. Do not expose shared source files only as loose solution files when they belong to a shared project.
 ## VS / VS Code の設定を構成に合わせる
+- リポジトリが共有する Visual Studio の `Seamless.slnLaunch` と VS Code の起動メニューは、表示名・順序・起動対象・通信制限の条件をそろえる。両方に `Seamless 開発サーバー` と全通信制限プリセットを置く。VS Code の表示順も共通メニューの順序から生成する。共通の生成と `-Check` を `tools/dev-env/Sync-DevEnvironment.ps1` で行い、通信制限は `tools/dev-env/net-throttle/presets.json` に定義する。
 - プロジェクト (`.csproj` / `.shproj` / `.projitems`) を追加・移動・改名・削除したら、`tools/dev-env/Sync-DevEnvironment.ps1` で `All.slnx`・絞り込み `*.slnx`・`.vscode/launch.json`・`.vscode/tasks.json`・`Seamless.slnLaunch`・プロジェクト間の参照を直す。git の pre-commit フック (`.githooks/pre-commit`) が自動で実行し、直した設定をそのコミットに含める。
 - フックはクローンごとに `tools/dev-env/Install-GitHooks.ps1` で 1 回有効にする。フックを飛ばしたときの漏れは CI の `-Check` が見つける。
-- 全プロジェクトの台帳は `All.slnx`。普段開く `Seamless.slnx` は、台帳の `/Main/` (製品と管理画面)・`/Tests/` (製品の試験)・`/Template/` (正式なテンプレート) と、それらが参照するものだけを見せる絞り込み版である。ベンチマーク・サンプル・ツール・実験は `All.slnx` か専用の `*.slnx` で開く。
+- 全プロジェクトの台帳は `All.slnx`。`Seamless.slnx` は、台帳の製品・製品試験・正式テンプレートと、共有起動メニューに載る実行可能プロジェクトを起点に、必要な参照を含める。個別のベンチマークやサンプルは専用の `*.slnx` でも開ける。
 - 新しいプロジェクトは、台帳でディレクトリが近い項目の隣に自動で置かれる。近いものが無いとき、一番上の階層の製品プロジェクトは `/Main/`、試験は `/Tests/` に入る。ベンチマークやサンプルの試験は、それぞれの試験の隣に入り、`Seamless.slnx` には出ない。
-- 絞り込みソリューションの起点は `tools/dev-env/focused-solutions.json` に書く。`@folder:/名前/` は台帳のフォルダの中身すべてを起点にする。`Tests.slnx` は `IsTestProject=true` の全プロジェクトを自動で含めるので、テストプロジェクトを足すときに一覧を直す必要はない。
-- 起動構成のうち `▶ ` で始まるものは自動生成なので手で直さない。引数付きなどの手書きの構成は残り、`program` と `cwd` は前処理タスクがビルドするプロジェクトの出力先に合わせて自動で直る。
+- 絞り込みソリューションの起点は `tools/dev-env/focused-solutions.json` に書く。`@folder:/名前/` は台帳のフォルダの中身すべて、`@launch` は共有メニューに載る実行可能プロジェクトを起点にする。`Tests.slnx` は `IsTestProject=true` の全プロジェクトを自動で含める。
+- `Seamless 開発サーバー` と中継用のサーバー構成、通信制限プリセット、`▶ ` で始まる構成は自動生成する。手書きの構成は保持し、`program` と `cwd` は前処理タスクがビルドするプロジェクトの出力先に合わせる。
 ## コミットメッセージ
 - 件名と本文は平易な日本語で書く。件名は「何をしたか」が分かる一文にし、英語の型名・略語・専門用語はできるだけ言い換える。
 - 件名に日本語が 1 文字も無いコミットは `.githooks/commit-msg` が止める (Merge / Revert など git が自動で作る件名は除く)。

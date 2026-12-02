@@ -6,6 +6,7 @@
       "@folder:/Tests/",
       "@folder:/Template/",
       "@folder:/solution/",
+      "@launch",
       "Samples/Sample.Management.Client/Sample.Management.Client.csproj"
     ],
     "Seamless.Management.slnx": [
