@@ -11,6 +11,34 @@ public sealed class CodecRegistry{
         Assert.Equal(123,codec.Decode(bytes));
     }
 
+    [Fact]
+    public void DefaultByteArrayKeepsCanonicalMarkersAndOwnership(){
+        var codec=new Registry().Get<byte[]?>();
+        var header=Convert.FromHexString(codec.FormatId.Split(':')[1]);
+        byte[] payload=[0,1,128,255];
+        byte[] legacyBody=[1,4,0,0,0,1,0,1,1,1,128,1,255];
+        byte[] legacyBytes=[..header,..legacyBody];
+        Assert.Equal(legacyBytes,Bytes(codec,payload));
+        Assert.Equal([..header,1,0,0,0,0],Bytes(codec,[]));
+        Assert.Equal([..header,0],Bytes(codec,null));
+        var decoded=codec.Decode(legacyBytes)!;
+        Assert.Equal(payload,decoded);
+        decoded[0]=42;
+        Assert.Equal(payload,codec.Decode(legacyBytes));
+    }
+
+    [Fact]
+    public void ByteArrayUsesRegisteredElementCodec(){
+        var registry=new Registry();
+        registry.Register<byte,Seamless.Execution.Codecs.Serializer<byte,Seamless.Collections.Serializers.Blittable<byte>>>(new("byte-static-v1"));
+        var codec=registry.Get<byte[]>();
+        var header=Convert.FromHexString(codec.FormatId.Split(':')[1]);
+        byte[] payload=[0,128,255];
+        byte[] customBytes=[..header,1,3,0,0,0,1,0,0,0,0,1,0,0,0,128,1,0,0,0,255];
+        Assert.Equal(customBytes,Bytes(codec,payload));
+        Assert.Equal(payload,codec.Decode(customBytes));
+    }
+
     [Fact]public void Get(){
         {
             var registry=new Registry();
