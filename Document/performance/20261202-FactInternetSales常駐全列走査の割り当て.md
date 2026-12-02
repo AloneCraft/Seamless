@@ -52,3 +52,21 @@ C:/Python314/python.exe -B bin/fact-boxing-rescan-v2/SummarizeSqlBoundary.py
 C:/Python314/python.exe -B bin/fact-boxing-rescan-v2/phases/Summarize.py
 C:/Python314/python.exe -B bin/fact-boxing-rescan-v2/key/Summarize.py
 ```
+
+## 列挙時の生成を一つずつ省く対照
+
+同じ1論理CPU、エンジン各1 GiB、外部各2 GiB、スワップなし、8 KiBページで、SQL ServerとSeamlessDBを専用環境で比較した。60,398行・26列を全列消費した。SQL Serverは対象クラスタ化索引の1,246ページが常駐し、全定常試行で物理・先読み0。SeamlessDBは対象ログバッファ32 MiB、索引順走査で読み込み要求・待ち0。SQL ServerはTDS受信と全列取得、SeamlessDBは通常の生成DB入口の列挙と型付き全列消費までを計時した。初回と結果照合は別計時とした。
+
+| SeamlessDBの方式 | SQL Server経過中央値 ms | SeamlessDB経過中央値 ms | SeamlessDB CPU中央値 ms | SeamlessDB割り当て中央値 B |
+| --- | ---: | ---: | ---: | ---: |
+| 基準 | 221.845 | 115.685 | 115.020 | 10,639,628 |
+| 状態渡しでデリゲートだけ省略 | 206.469 | 123.485 | 122.219 | 6,773,976 |
+| 具体型でアクセスガードだけ構造体化 | 196.018 | 121.462 | 120.747 | 8,706,760 |
+
+2コピーで実行順を反転し各方式定常12試行。SQL Serverと全6ブロックの値・件数・出現回数が一致し、SeamlessDB内の主キー列順のハッシュも同じだった。基準との差を同じコピー・反復の組で見ると、デリゲートの経過中央値+3.894 ms（−11.049～+29.290）、ガード+6.415 ms（−17.818～+12.335）。割り当てはそれぞれ3,865,728 Bと1,932,832 B削減した。終了時の解放、WALの再生・取消などの近接9件と、並行確定時のスナップショット・例外順・主キー読み取りの追加3件が各方式で合格した。両候補の製品反映は保留とする。[全試行・比較条件と割り当て元の棚卸し](../../bin/fact-enumeration-alloc-r2/report.md)・[全試行の数値](../../bin/fact-enumeration-alloc-r2/summary.json)・[近接試験](../../bin/fact-enumeration-alloc-r2/VerifyNearby.ps1)
+
+
+基準とデリゲート試作の `Enumerate.MoveNext` のILを比較すると、毎行の捕捉用デリゲート生成と捕捉オブジェクトがなくなり、静的デリゲートはキャッシュが空のときに作られる。アクセスガード試作の `Enter` の `newobj` は値型の初期化で、`Use` と独立メタデータの保持経路にガードの `box` はない。固定Runtime3方式、DB、生成DB、計測用のテストDLLの計6ファイルから生成・配列・ボックス化・アンボックス化の計41,402命令を列挙した。命令の出現は実行回数やヒープ割り当ての証拠と区別する。[ハッシュとILの一覧](../../bin/fact-enumeration-alloc-r2/il-inventory/index.json)・[並行確定等の追試](../../bin/fact-enumeration-alloc-r2/VerifySnapshots.ps1)
+
+
+既存のEventPipeファイル16本を再解析した。12本に割り当てイベントはなく、FactとWideWorldImportersの回復済みトレースから全区間で各1,659・461,177サンプルと各280・116種類の型とスタックの組を抽出した。残り2本は終端不足。WideWorldImportersの回復版は元の全バイトと一致し、終端1バイトだけが追加されている。停止試験もコピーに終端を1バイト補うと読めたが、割り当てイベントはなかった。設定・コンパイル・開封も含む全区間のサンプルを定常の生成件数へ換算しない。Factの区間外にはページを所有する固定配列、カタログの反射情報、C#生成時のトークン配列がある。WideWorldImportersの保存トレースには行型・キー型・値型・デリゲート・アクセスガードが観測されたが、個々の呼び出し元のシンボルは未解決。今回実表で照合した2候補のほかは、通常入口、頻度、所有権、採否の確認が残る。[既存トレース別の取得状況と型・スタック](../../bin/fact-enumeration-alloc-r2/trace-inventory-r2/index.json)・[停止試験の終端補正結果](../../bin/fact-enumeration-alloc-r2/trace-inventory-r2/stop-footer-only.jsonl)
