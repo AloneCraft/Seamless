@@ -29,6 +29,7 @@
         </div>
     </div>
 
+    @if(保存中か){<p class="処理表示" role="status">@表示文言.取得("行の変更を保存しています…")</p>}
     <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
     @if(!string.IsNullOrEmpty(案内)){
         <div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>

@@ -4,8 +4,12 @@ using System.Text.Json;
 
 namespace Seamless.Management.Server;
 
-internal sealed record DeletedDatabase(DefinitionVersion Database,DefinitionVersion[] Queries,Dictionary<string,DatabaseGrant[]> Grants);
-internal sealed record DatabaseGenerationRemoval(Guid OperationId,string DatabaseId,string[] Entries);
+internal sealed record DeletedDatabase(DefinitionVersion Database,DefinitionVersion[] Queries,Dictionary<string,DatabaseGrant[]> Grants){
+    public bool NoBackup{get;init;}
+}
+internal sealed record DatabaseGenerationRemoval(Guid OperationId,string DatabaseId,string[] Entries){
+    public bool AssemblyRetired{get;init;}
+}
 
 public sealed partial class ManagementService{
     // 稼働用カタログには混ぜず、作成者が保管した未公開DBだけを返す。
@@ -65,7 +69,7 @@ public sealed partial class ManagementService{
         var link=this.LinkedSolution(draft.Definition.Id);
         var intent=JsonSerializer.Serialize(new{Kind="DeleteDatabaseV1",draft.Revision,active.Version,active.Database,active.ArtifactHash,Dependencies=dependencies.Order(StringComparer.Ordinal),Solution=link is null?null:SolutionInputHash(link)},ManagementJson.Options);
         return new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(intent))),draft.Definition.Id,draft.Revision,active.Version,
-            [$"データベース「{active.Database}」の公開済みの定義・行データをバックアップしてから、公開登録と元の世代フォルダーを削除します。"],
+            [$"データベース「{active.Database}」の公開済みの定義・行データを削除します。適用時にバックアップするかを選べます。"],
             dependencies,diagnostics.Length==0,diagnostics,RequiresBackup:true);
     }
 
@@ -78,24 +82,31 @@ public sealed partial class ManagementService{
                 entries=this.store.CheckDatabaseDeletionPlacements(baseline);
                 queries=this.Records<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Query&&item.Database==baseline.Database).OrderBy(item=>item.Definition.Id,StringComparer.Ordinal).ToArray();
             }
-            var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(this.store.Root,"backups"),allowShortcut:true),operation.Id.ToString("N"));
-            NativeRuntime.WriteBackupDirectory(backup,cancellation,staging=>{
-                Directory.CreateDirectory(staging);
-                this.runtime.BackupGeneration(baseline,Path.Combine(staging,"database"),cancellation);
-                for(var index=0;index<queries.Length;index++){
-                    this.runtime.BackupGeneration(queries[index],Path.Combine(staging,"query-"+index),cancellation);
-                }
-            });
+            var noBackup=operation.BackupPath is null;
+            if(!noBackup){
+                var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(this.store.Root,"backups"),allowShortcut:true),operation.Id.ToString("N"));
+                NativeRuntime.WriteBackupDirectory(backup,cancellation,staging=>{
+                    Directory.CreateDirectory(staging);
+                    this.runtime.BackupGeneration(baseline,Path.Combine(staging,"database"),cancellation);
+                    for(var index=0;index<queries.Length;index++){
+                        this.runtime.BackupGeneration(queries[index],Path.Combine(staging,"query-"+index),cancellation);
+                    }
+                });
+            }
             var auditOrigins=this.runtime.DrainDatabaseDeletionAudit(baseline.Definition.Id,entries,cancellation);
+            if(noBackup){
+                this.runtime.CloseForDatabaseDeletion(baseline.Definition.Id);
+                foreach(var query in queries){this.runtime.CloseForDatabaseDeletion(query.Definition.Id);}
+            }
             this.PublicationCheckpoint?.Invoke("Prepared",operation.Id);
             lock(this.store.Gate){
                 CheckCurrent();
                 var grants=this.Records<UserAccount>("user").Where(account=>account.Grants.Any(grant=>grant.Database==baseline.Database))
                     .ToDictionary(account=>ManagementStore.Normalize(account.Name),account=>account.Grants.Where(grant=>grant.Database==baseline.Database).ToArray(),StringComparer.Ordinal);
-                var deleted=new DeletedDatabase(baseline,queries,grants);
+                var deleted=new DeletedDatabase(baseline,queries,grants){NoBackup=noBackup};
                 var finished=operation with{State=OperationState.Succeeded};
                 if(!entries.SequenceEqual(this.store.CheckDatabaseDeletionPlacements(baseline))){
-                    throw new IOException("バックアップ中にDBの世代フォルダーの配置が変わりました。");
+                    throw new IOException("削除の準備中にDBの世代フォルダーの配置が変わりました。");
                 }
                 var solution=this.PrepareSolutionPublication(draft,draft.Definition,operation.Id);
                 var removal=new DatabaseGenerationRemoval(operation.Id,baseline.Definition.Id,entries);

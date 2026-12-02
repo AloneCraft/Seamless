@@ -16,6 +16,7 @@ public sealed class NativeCatalog{
         text+="\nnamespace Model.Views{public readonly record struct All(int Id,int Value);}namespace Model{public static class DbQueries{extension(Db.IReader q){public global::Seamless.Collections.ISet<Views.All> All=>throw new System.InvalidOperationException();public int Total(int minimum)=>throw new System.InvalidOperationException();public global::Seamless.Collections.ISet<Tables.Row> Find(int minimum)=>throw new System.InvalidOperationException();}}}";
         text=text.Replace("public SalesSchema Sales=>","public EmptySchema Empty=>throw new System.InvalidOperationException();public SalesSchema Sales=>").Replace("public Table<Keys.Row,Tables.Row> Rows=>","[ImportedDatabaseObject(\"Imported.Schema\",\"OriginalRows\")]public Table<Keys.Row,Tables.Row> Rows=>");
         text+="\nnamespace Model{public sealed class EmptySchema(DatabaseContainer db):DatabaseSchema(db,\"Empty\");public sealed class SalesSchema(DatabaseContainer db):DatabaseSchema(db,\"Sales\"){public Table<Keys.Row,Tables.Row> Orders=>throw new System.InvalidOperationException();}}";
+        text+="\nnamespace Model{public static class NamespaceQueries{extension(IReader q){public int NamespaceTotal(int minimum)=>throw new System.InvalidOperationException();}extension(ISalesReader q){public global::Seamless.Collections.ISet<Tables.Row> NamespaceRows=>throw new System.InvalidOperationException();}}}";
         NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Files=[new("schema.cs",text)]}});
         var databases=service.Databases(user);Assert.Equal(2,databases.Items.Length);var db=databases.Items.Single(item=>!item.IsSystem);var request=new CatalogRequest(db.Id,databases.VersionToken);
         Assert.Equal(new[]{"","Empty","Imported.Schema","Sales","System"},service.Schemas(user,request).Items.Select(item=>item.Name));
@@ -24,6 +25,11 @@ public sealed class NativeCatalog{
         var details=service.ObjectDetails(user,request with{ObjectId="Sales.Orders"});Assert.Contains(details.Columns,item=>item.Name=="Value"&&item.Type=="System.Int32");Assert.Equal("Id",Assert.Single(details.KeyMembers).Name);
         var source=service.ObjectSource(user,request with{ObjectId="Sales.Orders"});Assert.True(source.Location.Available);Assert.Equal(db.ArtifactHash,source.Location.ArtifactHash);Assert.Equal("Orders",source.Definition!.Definition.Source.Files[0].Text.Substring(source.Location.Start,source.Location.Length));
         Assert.Equal("minimum",Assert.Single(service.ObjectDetails(user,request with{ObjectId="Total"}).Parameters).Name);
+        Assert.Equal("minimum",Assert.Single(service.ObjectDetails(user,request with{ObjectId="NamespaceTotal"}).Parameters).Name);
+        var namespaceView=service.ObjectDetails(user,request with{ObjectId="Sales.NamespaceRows"});
+        Assert.Equal("View",namespaceView.Object.Kind);
+        Assert.Equal("Sales",namespaceView.Object.Schema);
+        Assert.Equal("NamespaceRows",text.Substring(namespaceView.Source.Start,namespaceView.Source.Length));
         var system=service.Objects(user,new("system",databases.VersionToken));Assert.Contains(system.Items,item=>item.Name=="Entries"&&item.Kind=="SystemTable");Assert.False(service.ObjectSource(user,new("system",databases.VersionToken,ObjectId:"Entries")).Location.Available);
         service.ChangeUser(user,new("viewer","ViewerPassword-123",[new("Native",ManagementPermission.View)]));var viewer=service.Authenticate(service.Login(new("viewer","ViewerPassword-123")).Token);
         Assert.Single(service.Databases(viewer).Items);Assert.Throws<ManagementException>(()=>service.Objects(viewer,new("system")));Assert.Throws<ManagementException>(()=>service.Objects(viewer,new("db:unknown")));

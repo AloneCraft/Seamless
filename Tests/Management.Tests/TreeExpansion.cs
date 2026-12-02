@@ -11,6 +11,67 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class TreeExpansion{
+    [Fact]public async Task DraftFunctionMarksOnlyItsBranchAndClearsWhenTheChangeIsUndone(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
+        var fake=(TreeOperations)(object)operations;
+        var database=new CatalogDatabase("first","first","first",1,"",false);
+        var published=Designer.AddSchema(Designer.Empty(database.DefinitionId,database.Name),"Sales");
+        published=Designer.ApplyQuery(published,new("PublishedView","Sales",DatabaseQueryKind.View,[new("Id","int",false)],[],"int","return [];"));
+        var draft=Designer.ApplyQuery(published,new("f","Sales",DatabaseQueryKind.ScalarFunction,[],[],"int","return default;"));
+        fake.Databases=new([],0,false,"catalog");
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? rendered=null;
+            var output=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>rendered=value)},
+                {"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}
+            }));
+            var workspace=Assert.IsType<WorkspaceStartup.TestWorkspace>(rendered);
+            var workspaceType=typeof(管理ワークスペース);
+            const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            workspaceType.GetField("操作受付中か",flags)!.SetValue(workspace,true);
+            workspaceType.GetField("DB一覧",flags)!.SetValue(workspace,new[]{database});
+            var document=new Document(database,Version(database.Id) with{Definition=published},null);
+            document.下書き定義を変更(draft);
+            var documents=(Dictionary<string,Document>)workspaceType.GetField("文書一覧",flags)!.GetValue(workspace)!;
+            documents.Add(database.Id,document);
+            var state=(ツリー展開状態)workspaceType.GetMethod("DBツリー状態",flags)!.Invoke(workspace,[database.Id])!;
+            state.展開中か=true;
+            state.分類を開閉("",ツリー展開状態.スキーマ分類,true);
+            state.スキーマを開閉("Sales",true);
+            state.分類を開閉("Sales","Function",true);
+            workspace.Refresh();
+
+            var html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            var function=Assert.Single(Designer.Objects(draft),item=>item.Name=="f");
+            string[] branch=["databases",database.Id,"group:"+ツリー展開状態.スキーマ分類+":","schema:Sales","group:Function:Sales","query:"+function.Id];
+            static string Row(string html,string id){
+                var start=html.IndexOf("data-対象-id=\""+id+"\"",StringComparison.Ordinal);
+                Assert.True(start>=0,id);
+                return html[start..html.IndexOf("</div>",start,StringComparison.Ordinal)];
+            }
+            foreach(var id in branch){
+                var row=Row(html,id);
+                Assert.Contains("data-操作アイコン=\"未適用\"",row);
+                Assert.Contains("title=\""+表示文言.取得("下書きの定義 · 稼働DBへ未適用")+"\"",row);
+            }
+            Assert.DoesNotContain("ツリー未適用",Row(html,"group:View:Sales"));
+            state.スキーマを開閉("Sales",false);
+            workspace.Refresh();
+            html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            Assert.Contains("ツリー未適用",Row(html,"schema:Sales"));
+
+            Assert.True(document.下書き履歴を移動(true));
+            workspace.Refresh();
+            html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            foreach(var id in branch[..^1]){
+                Assert.DoesNotContain("ツリー未適用",Row(html,id));
+            }
+            Assert.DoesNotContain("data-対象-id=\"query:"+function.Id+"\"",html);
+        });
+    }
     [Fact]public async Task SelectingAReplacedPublishedDatabaseRefreshesTheTreeWithoutReadingTheOldDefinition(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         fake.Databases=new([new("replacement","first","replacement",1,"",false)],0,false,"new");
@@ -45,6 +106,49 @@ public sealed class TreeExpansion{
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();((TreeOperations)(object)operations).Read=id=>Task.FromResult(Version(id));await using var workspace=Workspace(operations);
         await(Task)Invoke(workspace,"DBを開くAsync","first")!;var state=(ツリー展開状態)Invoke(workspace,"DBツリー状態","first")!;Assert.False(state.展開中か);Assert.Equal("first",Get<string>(workspace,"選択DBID"));
         await(Task)Invoke(workspace,"DBツリーを開閉Async","first",true)!;await(Task)Invoke(workspace,"DBを開くAsync","first")!;Assert.True(state.展開中か);
+    }
+
+    [Fact]public async Task SelectingAnIncompatibleDatabaseWithAPersistedDeletionOpensItsDraft(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
+        var fake=(TreeOperations)(object)operations;
+        var published=Version("first");
+        fake.Read=_=>Task.FromResult(published);
+        fake.Draft=new(published.Definition,"owner",published.Version,1,DateTimeOffset.UtcNow){
+            DatabaseChange=new("first",Delete:true)
+        };
+        var database=new CatalogDatabase("first","first","first",1,"",false){
+            HostCompatibilityError="共有 DLL が不一致です: Database",DeletionPending=true
+        };
+        fake.Databases=new([],0,false,"catalog");
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? rendered=null;
+            var output=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>rendered=value)},
+                {"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}
+            }));
+            var workspace=Assert.IsType<WorkspaceStartup.TestWorkspace>(rendered);
+            fake.Databases=new([database],0,false,"catalog");
+            typeof(管理ワークスペース).GetField("DB一覧",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(workspace,new[]{database});
+            typeof(管理ワークスペース).GetField("操作受付中か",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(workspace,true);
+            typeof(管理ワークスペース).GetField("選択DBID",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(workspace,"system");
+            typeof(管理ワークスペース).GetField("システムビュー表示",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(workspace,"StorageStatus");
+            workspace.Refresh();
+            Assert.DoesNotContain("この変更を適用</button>",System.Net.WebUtility.HtmlDecode(output.ToHtmlString()));
+            await(Task)typeof(管理ワークスペース).GetMethod("DBを開く時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,[database.Id])!;
+            workspace.Refresh();
+
+            var html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            Assert.Contains("現在の公開版と下書き",html);
+            Assert.Contains("データベース「first」を削除予定です。",html);
+            Assert.DoesNotContain("下書きを保管</button>",html);
+            Assert.DoesNotContain("比較エディター",html);
+            Assert.Matches("(?s)<button[^>]*class=\"主要ボタン\"[^>]*>.*?この変更を適用</button>",html);
+            Assert.Equal(1,fake.DefinitionReads);
+            Assert.Equal(0,fake.QueryReads);
+        });
     }
     [Fact]public async Task OpeningADatabaseTreeUsesRegisteredQueryMetadataWhenThePublishedDllCannotBeLoaded(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
@@ -132,6 +236,18 @@ public sealed class TreeExpansion{
         var document=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[selectedId];
         Assert.Equal("second",document.DBID);
         Assert.Equal(selection,document.対象);
+        if(kind=="ScalarFunction"){
+            Assert.Equal("C#",document.表示);
+            var definition=documents["second"].定義;
+            var html=System.Net.WebUtility.HtmlDecode(await Render<対象文書ビュー>(new(){
+                {"状態",document},{"定義",definition},{"下書きありか",true},{"編集可能か",true},
+                {"編集中の計画に対応するか",true},{"表示中か",true}
+            }));
+            Assert.Contains("比較エディター",html);
+            Assert.DoesNotContain("定義を編集",html);
+            Assert.DoesNotContain("編集中のC#を検証しています。",html);
+            Assert.False(document.計画を開いたか);
+        }
 
         Assert.NotNull((await first.作成("dbo0",group,"invalid-name")).案内);
         Assert.Equal(selectedId,Get<string>(workspace,"選択作業文書ID"));
@@ -148,6 +264,22 @@ public sealed class TreeExpansion{
         var document=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[selectedId];
         Assert.Equal("dbo0",document.スキーマ);
         Assert.Equal("first",document.DBID);
+    }
+
+    [Fact]public async Task DeletingFromTheMenuIsAllowedDuringItsOwnPendingOperation(){
+        await using var workspace=Workspace(DispatchProxy.Create<IManagementOperations,TreeOperations>());
+        var definition=Designer.ApplyQuery(Designer.AddSchema(Designer.Empty("first","first"),"dbo0"),
+            new("Find","dbo0",DatabaseQueryKind.ScalarFunction,[],[],"int","return 1;"));
+        var document=new Document(new("first","first","first",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null);
+        Get<Dictionary<string,Document>>(workspace,"文書一覧").Add("first",document);
+        var function=Assert.Single(document.オブジェクト,item=>item.Id=="dbo0.Find");
+        var pending=Get<List<(long,string)>>(workspace,"実行中の操作");
+        pending.Add((1,"削除しています…"));
+        var occupied=await (Task<ツリー操作結果>)Invoke(workspace,"ツリー削除Async","first",function,false)!;
+        Assert.NotNull(occupied.案内);
+        var removed=await (Task<ツリー操作結果>)Invoke(workspace,"ツリー削除Async","first",function,true)!;
+        Assert.Null(removed.案内);
+        Assert.DoesNotContain(document.オブジェクト,item=>item.Id==function.Id);
     }
 
     [Fact]public async Task SchemaAndKindCollapseKeepTheirOwnStateWhenTheirParentIsReopened(){
@@ -170,6 +302,54 @@ public sealed class TreeExpansion{
         Assert.Contains("class=\"オブジェクト子一覧\" hidden",reopened);Assert.False(state.分類展開中か("dbo0","Table"));Assert.Contains("data-対象-id=\"query:dbo0.List\"",reopened);
         state.分類を開閉("dbo0","Table",true);
         Assert.Contains("data-対象-id=\"table:dbo0.Items\"",await Render<DBオブジェクトツリー>(parameters));
+    }
+
+    [Theory]
+    [InlineData("Sales",false)]
+    [InlineData("dbo",false)]
+    [InlineData("dbo",true)]
+    public async Task ExpandedDraftTableFunctionShowsItsParameterAndResultColumn(string schema,bool addColumnsFirst){
+        var definition=Designer.AddSchema(Designer.Empty("first","first"),schema);
+        if(schema=="dbo"){
+            // SQL Server の既存インポートで使われる拡張クラスの配置。
+            definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("ImportedFunctions.cs","""
+                namespace first.Functions{
+                    public static partial class dbo{
+                        extension(global::first.Database.IdboReader q){
+                            public string? ufnLeadingZeros(int? value)=>null;
+                        }
+                    }
+                }
+                """)]}};
+        }
+        if(addColumnsFirst){
+            definition=Designer.ApplyQuery(definition,new("func",schema,DatabaseQueryKind.ScalarFunction,[],[],"int","return default;"));
+            var scalar=Designer.Objects(definition).Single(item=>item.Id==schema+".func");
+            var baseline=Designer.ReadObjectDefinition(definition,scalar);
+            var result=Designer.ChangeFunctionResultShape(definition,baseline,[new("Column","int",false)]);
+            Assert.True(result.Succeeded);
+            definition=result.Definition!;
+            var table=Designer.Objects(definition).Single(item=>item.Id==scalar.Id);
+            baseline=Designer.ReadObjectDefinition(definition,table);
+            result=Designer.ApplyObjectStructure(definition,baseline,baseline.Columns,[new("parameter","int")],baseline.ReturnType);
+            Assert.True(result.Succeeded);
+            definition=result.Definition!;
+        }else{
+            definition=Designer.ApplyQuery(definition,new("func",schema,DatabaseQueryKind.TableFunction,
+                [new("Column","int",false)],[new("parameter","int")],"global::Seamless.Collections.ISet<funcResult>","return global::Seamless.Linq.Set.Empty<funcResult>();"));
+        }
+        var function=Assert.Single(Designer.Objects(definition),item=>item.Id==schema+".func"&&item.Kind=="TableFunction");
+        var state=new ツリー展開状態();
+        state.展開中か=true;
+        state.スキーマを開閉(schema,true);
+        state.分類を開閉(schema,"Function",true);
+        state.テーブルを開閉(function.Id,true);
+        var html=System.Net.WebUtility.HtmlDecode(await Render<DBオブジェクトツリー>(new(){
+            {"定義",definition},{"オブジェクト",new[]{function}},{"スキーマ",new[]{schema}},{"展開状態",state},
+            {"公開済みか",(Func<CatalogObject,bool>)(_=>false)},{"編集可能か",true}
+        }));
+        Assert.Contains("data-列名=\"parameter\"",html);
+        Assert.Contains("data-列名=\"Column\"",html);
     }
 
     [Fact]public async Task SharedCaretUsesAbsoluteArrowKeyStateWithoutSelectingTheRow(){
@@ -229,7 +409,7 @@ public sealed class TreeExpansion{
         ((TreeOperations)(object)operations).Read=id=>{reads++;if(reads==1){return pending.Task;}return Task.FromResult(Version(id));};
         await using var workspace=Workspace(operations);
         var selecting=(Task)Invoke(workspace,"DBを開く時Async","second")!;
-        Assert.False(selecting.IsCompleted);Assert.True(Get<int>(workspace,"処理中数")>0);
+        Assert.False(selecting.IsCompleted);Assert.NotEmpty(Get<List<(long,string)>>(workspace,"実行中の操作"));
         await(Task)Invoke(workspace,"DBツリー開閉時Async","second",true)!;
         var state=(ツリー展開状態)Invoke(workspace,"DBツリー状態","second")!;Assert.True(state.展開中か);
         await(Task)Invoke(workspace,"DBツリー開閉時Async","second",false)!;Assert.False(state.展開中か);
@@ -243,7 +423,7 @@ public sealed class TreeExpansion{
     }
     private static DefinitionVersion Version(string id)=>new(Designer.Empty(id,id),1,"owner",DateTimeOffset.UtcNow);
     private static async Task<string> Render<T>(Dictionary<string,object?> parameters)where T:IComponent{
-        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async()=>{
             var output=await renderer.RenderComponentAsync<T>(ParameterView.FromDictionary(parameters));return output.ToHtmlString();
@@ -258,16 +438,24 @@ public sealed class TreeExpansion{
         public bool RejectPublishedFunctions;
         public CatalogPage<CatalogDatabase>? Databases;
         public int DefinitionReads;
+        public int QueryReads;
+        public Draft? Draft;
         public DefinitionSummary[] Queries=[];
         protected override object? Invoke(MethodInfo? method,object?[]? args)=>method!.Name switch{
+            nameof(IManagementOperations.InfoAsync)=>Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",[])),
+            nameof(IManagementOperations.ReadRowsAsync) when args![0] is TableRowsRequest{Database:"system",Table:"StorageStatus"}=>Task.FromResult(new TableRows(0,[],false)),
             nameof(IManagementOperations.GetDefinitionAsync)=>this.ReadDefinition((string)args![0]!),
             nameof(IManagementOperations.DatabasesAsync) when this.Databases is not null=>Task.FromResult(this.Databases),
-            nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult<Draft?>(null),
+            nameof(IManagementOperations.FindDraftAsync)=>Task.FromResult(this.Draft),
             nameof(IManagementOperations.FunctionsAsync) when this.RejectPublishedFunctions=>Task.FromException<CatalogPage<FunctionSummary>>(new ManagementException("BuildMismatch","保管済み成果物が変更されています: dependency-004.dll")),
             nameof(IManagementOperations.FunctionsAsync)=>Task.FromResult(new CatalogPage<FunctionSummary>([],0,false,"")),
-            nameof(IManagementOperations.QueriesAsync)=>Task.FromResult(new CatalogPage<DefinitionSummary>(this.Queries,0,false,"")),
+            nameof(IManagementOperations.QueriesAsync)=>this.ReadQueries(),
             _=>throw new InvalidOperationException(method.Name)
         };
         private Task<DefinitionVersion> ReadDefinition(string id){this.DefinitionReads++;return this.Read(id);}
+        private Task<CatalogPage<DefinitionSummary>> ReadQueries(){
+            this.QueryReads++;
+            return Task.FromResult(new CatalogPage<DefinitionSummary>(this.Queries,0,false,""));
+        }
     }
 }

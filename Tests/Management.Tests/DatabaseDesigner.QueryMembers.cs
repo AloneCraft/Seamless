@@ -100,9 +100,10 @@ public sealed class DatabaseDesignerQueryMembers{
         definition=Designer.ApplyQuery(definition,new("Amount",schema,DatabaseQueryKind.ScalarFunction,[],[new("id","int")],"decimal","return q.Items.Where(row=>row.Id==id).Sum(row=>row.Value);"));
         var reader=schema.Length==0?"IReader":"I"+schema+"Reader";
         var view=definition.Source.Files.Single(file=>file.Path==(schema.Length==0?"Queries/Active.cs":"Queries/"+schema+"/Active.cs")).Text;
-        Assert.Contains("extension(global::UserCode.ManagedDb."+reader+" q)",view);
+        Assert.Contains("extension(global::UserCode."+reader+" q)",view);
         Assert.Contains("ISet<global::UserCode.Views"+(schema.Length==0?"":"."+schema)+".@Active> @Active{\n",view);
-        Assert.Contains("\n                get{\n                    return ",view);
+        Assert.Contains("get{",view);
+        Assert.Contains("return q.Items",view);
         Assert.DoesNotContain("\n\n",view);
         // 結果の行型は Views・Functions に、キーを持たない行として置く。
         Assert.Contains(definition.Source.Files,file=>file.Path==(schema.Length==0?"Views/Active.cs":"Views/"+schema+"/Active.cs")&&file.Text.Contains("record struct @Active(int @Id)"));
@@ -111,7 +112,7 @@ public sealed class DatabaseDesignerQueryMembers{
         Assert.DoesNotContain("\n\n",row.Text);
         var function=definition.Source.Files.Single(file=>file.Path==(schema.Length==0?"Queries/Find.cs":"Queries/"+schema+"/Find.cs"));
         Assert.Contains(" @Find(decimal @minimum){\n",function.Text);
-        Assert.Contains("\n                return q.Items",function.Text);
+        Assert.Contains("\n                    return q.Items",function.Text);
         var prefix=schema.Length==0?"":schema+".";
         var objects=Designer.Objects(definition);
         Assert.Equal("View",Assert.Single(objects,item=>item.Id==prefix+"Active").Kind);
@@ -140,9 +141,9 @@ public sealed class DatabaseDesignerQueryMembers{
         var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体("Example");
         definition=Designer.ApplyQuery(definition,new("Example","",DatabaseQueryKind.View,[new("Id","int",false)],[],"",starter),formatBody:true);
         var generated=definition.Source.Files.Single(file=>file.Path=="Queries/Example.cs").Text;
-        Assert.Contains("\n                    // return q.スキーマ名.テーブル名.Select",generated);
-        Assert.Contains("\n                    // return from a in q.スキーマ名.テーブル名",generated);
-        Assert.Contains("\n                    return global::Seamless.Linq.Set.Empty",generated);
+        Assert.Contains("\n                        // return q.スキーマ名.テーブル名.Select",generated);
+        Assert.Contains("\n                        // return from a in q.スキーマ名.テーブル名",generated);
+        Assert.Contains("\n                        return global::Seamless.Linq.Set.Empty",generated);
         definition=Designer.ApplyQuery(definition,new("MethodExample","",DatabaseQueryKind.View,[new("Id","int",false)],[],"","return q.dbo0.Items.Select(row => new MethodExample(row.Id));"));
         definition=Designer.ApplyQuery(definition,new("QueryExample","",DatabaseQueryKind.View,[new("Id","int",false)],[],"","return from a in q.dbo0.Items select new QueryExample(a.Id);"));
         using var compiled=new RuntimeCompiler().Compile(definition.Source);
@@ -162,6 +163,32 @@ public sealed class DatabaseDesignerQueryMembers{
         Assert.Contains("q.dbo0.@Quantity(1)",Designer.ReadQuery(definition,"Following").Body);
         Assert.Contains("new @Latest(",Designer.ReadQuery(definition,"dbo0.Latest").Body);
         Assert.Contains(definition.Source.Files,file=>file.Path=="Views/dbo0/Latest.cs");
+        using var compiled=compiler.Compile(definition.Source);
+        Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
+    }
+
+    [Fact]
+    public void RenamingManagedTableFunctionUpdatesItsResultTypeInTheSharedExtensionsNamespace(){
+        var definition=Designer.AddSchema(Designer.EmptyManagedDatabase("sample","sample"),"dbo");
+        definition=Designer.CreateStarterView(definition,"Listed","dbo",row=>"return global::Seamless.Linq.Set.Empty<"+row+">();");
+        definition=Designer.ApplyQuery(definition,new("ll","dbo",DatabaseQueryKind.ScalarFunction,[],[new("parameter","int")],"int","return default;"));
+        var baseline=Designer.ReadObjectDefinition(definition,Assert.Single(Designer.Objects(definition),item=>item.Id=="dbo.ll"));
+        var result=Designer.ChangeFunctionResultShape(definition,baseline,[new("Column","int",false)]);
+        Assert.True(result.Succeeded);
+        definition=result.Definition!;
+        var compiler=new RuntimeCompiler();
+        definition=Designer.RenameQuery(definition,"dbo.ll","func",compiler.CompileSchemaForEditing(definition.Source));
+        var source=Assert.Single(definition.Source.Files).Text;
+        Assert.Contains("record struct @func(int @Column)",source);
+        Assert.Contains("global::sample.Functions.@dbo.@func",source);
+        Assert.Contains("extension(global::sample.IdboReader q)",source);
+        var syntax=Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseCompilationUnit(source);
+        var outer=Assert.IsType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(Assert.Single(syntax.Members));
+        var extensions=Assert.Single(outer.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(),node=>node.Name.ToString()=="@Extensions");
+        Assert.Single(extensions.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>());
+        var query=Designer.ReadQuery(definition,"dbo.func");
+        Assert.Equal("Column",Assert.Single(query.Columns).Name);
+        Assert.Equal("parameter",Assert.Single(query.Parameters).Name);
         using var compiled=compiler.Compile(definition.Source);
         Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
     }

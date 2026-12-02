@@ -25,6 +25,58 @@ internal static class RuntimeValueJson{
         return new(key,type.ToString()){DisplayName=key==member.Name?null:member.Name,IsNullable=allowsNull};
     }
     internal static JsonElement Serialize(object? value)=>JsonSerializer.SerializeToElement(Project(value,new HashSet<object>(ReferenceEqualityComparer.Instance),0),ManagementJson.Options);
+    internal static string? StageSample(object? value){
+        try{
+            var remaining=24;
+            if(!TryReadSample(value,0,ref remaining,out var projected)){return null;}
+            var json=JsonSerializer.Serialize(projected,ManagementJson.Options);
+            return global::System.Text.Encoding.UTF8.GetByteCount(json)<=1024?json:null;
+        }catch(Exception error)when(error is ArgumentException or InvalidOperationException or NotSupportedException or FieldAccessException or InvalidDataException){return null;}
+    }
+    private static bool TryReadSample(object? value,int depth,ref int remaining,out object? projected){
+        projected=null;
+        if(depth>3||remaining--==0){return false;}
+        if(value is null or string{Length:<=256} or byte[]{Length:<=256} or bool or char or byte or sbyte or short or ushort or int or uint or long or ulong
+            or float or double or decimal or DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan or Guid){projected=value;return true;}
+        var type=value.GetType();
+        if(type.IsEnum){projected=Convert.ChangeType(value,Enum.GetUnderlyingType(type),CultureInfo.InvariantCulture);return true;}
+        if(type.Assembly==typeof(ValueTuple).Assembly&&type.IsValueType&&type.Namespace=="System"
+            &&type.Name.StartsWith("ValueTuple\x60",StringComparison.Ordinal)){
+            var tuple=new Dictionary<string,object?>();
+            foreach(var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public)){
+                if(!TryReadSample(field.GetValue(value),depth+1,ref remaining,out var item)){return false;}
+                tuple.Add(field.Name,item);
+            }
+            projected=tuple;
+            return true;
+        }
+        var shape=GeneratedRecordShape.TryCreate(type);
+        if(shape is null&&!type.GetInterfaces().Any(contract=>contract.IsGenericType
+                &&contract.GetGenericTypeDefinition().FullName=="Seamless.Collections.IRecord`1")){return false;}
+        var storedColumns=shape?.Columns.ToHashSet(StringComparer.Ordinal);
+        var fields=new Dictionary<string,object?>();
+        foreach(var member in Members(type)){
+            var name=Name(member);
+            if(name.Length>128){return false;}
+            if(storedColumns?.Contains(member.Name)==true){
+                if(member is PropertyInfo{GetMethod.IsPublic:false}){continue;}
+                if(!TryReadSample(shape!.ReadStoredColumn(value,member.Name),depth+1,ref remaining,out var stored)){return false;}
+                fields.Add(name,stored);
+                continue;
+            }
+            var field=member as FieldInfo;
+            if(member is PropertyInfo property){
+                if(property.GetMethod?.IsPublic!=true){continue;}
+                field=property.DeclaringType?.GetField("<"+property.Name+">k__BackingField",BindingFlags.Instance|BindingFlags.NonPublic);
+                if(field?.IsDefined(typeof(global::System.Runtime.CompilerServices.CompilerGeneratedAttribute),false)!=true){continue;}
+            }
+            if(field is null||!TryReadSample(field.GetValue(value),depth+1,ref remaining,out var item)){return false;}
+            fields.Add(name,item);
+        }
+        if(fields.Count==0){return false;}
+        projected=fields;
+        return true;
+    }
     internal static object? Deserialize(JsonElement value,Type type,int depth=0){
         if(depth>64){throw new ManagementException("Validation","引数の入れ子が深すぎます。");}
         if(!type.IsCollectible){return value.Deserialize(type,ManagementJson.Options);}

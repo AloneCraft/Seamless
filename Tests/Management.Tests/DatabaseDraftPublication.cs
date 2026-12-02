@@ -404,6 +404,52 @@ public sealed class DatabaseDraftPublication{
         Assert.Empty((await service.ReadRowsAsync(reader,new("Renamed","Other"))).Rows);
     }
 
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task DeletingWithoutBackupRequiresConfirmationAndRemovesTheDatabase(bool interrupted){
+        var root=Root();
+        var definition=NativeWorkflow.Database();
+        ApplyRequest request;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new HostService(store)){
+            var admin=Admin(service);
+            NativeWorkflow.Publish(service,admin,definition);
+            await service.CommitRowsAsync(admin,new("Native",1,Guid.NewGuid(),[
+                new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Value=81}))
+            ]));
+            var ordinaryDraft=service.SaveDraft(admin,new(definition,0,1));
+            var ordinaryPreview=service.Preview(admin,new(definition.Id,ordinaryDraft.Revision));
+            Assert.Equal("InvalidRequest",Assert.Throws<ManagementException>(()=>service.Apply(admin,
+                Request(ordinaryPreview,true) with{SkipDatabaseBackup=true})).Code);
+
+            var draft=service.SaveDraft(admin,new(definition,ordinaryDraft.Revision,1){DatabaseChange=new("Native",Delete:true)});
+            var preview=service.Preview(admin,new(definition.Id,draft.Revision));
+            var unconfirmed=Request(preview) with{SkipDatabaseBackup=true};
+            Assert.Equal("BackupRequired",Assert.Throws<ManagementException>(()=>service.Apply(admin,unconfirmed)).Code);
+            Assert.NotNull(store.FindDatabase("Native"));
+            request=Request(preview,true) with{SkipDatabaseBackup=true};
+            if(interrupted){
+                service.PublicationCheckpoint=(stage,id)=>{
+                    if(stage=="DeletionCommitted"&&id==request.OperationId){throw new IOException("interrupted after commit");}
+                };
+            }
+            var deletion=service.Apply(admin,request);
+            Assert.Equal(interrupted?OperationState.Failed:OperationState.Succeeded,deletion.State);
+            Assert.Null(deletion.BackupPath);
+            Assert.False(Directory.Exists(Path.Combine(root,"backups",request.OperationId.ToString("N"))));
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store)){
+            var admin=Admin(service);
+            Assert.Null(store.FindDatabase("Native"));
+            Assert.False(Directory.Exists(Path.Combine(root,"removed-generations",request.OperationId.ToString("N"))));
+            var result=service.GetOperation(admin,request.OperationId);
+            Assert.Equal(OperationState.Succeeded,result.State);
+            Assert.Equal(result,service.Apply(admin,request));
+            Assert.Empty(service.RecoveryGuide(admin,RecoveryScenario.RestoreFromBackup).Backups);
+        }
+        Assert.Equal("NotFound",Assert.Throws<ManagementException>(()=>RestoreDeletedDatabase.Run(root,request.OperationId,CancellationToken.None)).Code);
+    }
+
     [Fact]public async Task DeletionRequiresConfirmationAndACompleteBackupAndCanBeRestored(){
         var root=Root();var definition=NativeWorkflow.Database();Guid deletion;
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))

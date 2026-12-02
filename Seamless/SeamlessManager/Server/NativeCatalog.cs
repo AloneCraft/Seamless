@@ -25,7 +25,7 @@ internal static class NativeCatalog{
         return items.OrderBy(item=>item.Details.Source.Path is{} path?files.GetValueOrDefault(path,int.MaxValue):int.MaxValue)
             .ThenBy(item=>item.Details.Source.Start);
     }
-    // ビュー・関数は、生成される入口(コンテナの入れ子の IReader、スキーマは I<スキーマ>Reader)への拡張メンバー。
+    // ビュー・関数は、生成された IReader や I<スキーマ>Reader への拡張メンバー。
     // 拡張メンバーは、受け手を先頭の引数にとる静的メソッド(プロパティは get_名前)として静的クラスへコンパイルされるので、その形から読む(呼び出さない)。
     // 種類の決め方は DB生成器(Shared/Database.Generation の CollectQueries)と同じ。
     private static IEnumerable<Item> Queries(Type container,CSharpCompilation? source,DefinitionVersion? version){
@@ -33,7 +33,12 @@ internal static class NativeCatalog{
         var interfaces=new Dictionary<Type,string>();
         foreach(var prefix in prefixes){
             var name=prefix.Length==0?"IReader":"I"+string.Concat(prefix.Split('.'))+"Reader";
-            if(container.GetNestedType(name,BindingFlags.Public) is{IsInterface:true} reader){interfaces[reader]=prefix.Length==0?"":prefix+".";}
+            if(container.GetNestedType(name,BindingFlags.Public) is not {IsInterface:true} reader){continue;}
+            var path=prefix.Length==0?"":prefix+".";
+            interfaces[reader]=path;
+            // コンテナ内の入口が継承している名前空間の入口を、同じスキーマに登録する。
+            var sharedReader=container.Assembly.GetType(string.IsNullOrEmpty(container.Namespace)?name:container.Namespace+"."+name);
+            if(sharedReader is {IsInterface:true}&&sharedReader.IsAssignableFrom(reader)){interfaces[sharedReader]=path;}
         }
         if(interfaces.Count==0){yield break;}
         var extensions=source?.SyntaxTrees.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>().Select(declaration=>source.GetSemanticModel(tree).GetDeclaredSymbol(declaration)))

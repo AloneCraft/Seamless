@@ -155,7 +155,8 @@ internal static class SourceBuildArtifactInspector{
                     throw Mismatch("保管済み成果物に依存DLLがありません: "+name.Name);
                 }
                 if(storedPaths is null&&resolver is not null){
-                    dependencyPath=resolver.ResolveAssemblyToPath(name)??throw Mismatch("実行時の依存DLLがありません: "+name.Name);
+                    dependencyPath=resolver.ResolveAssemblyToPath(name)??throw Mismatch("実行時の依存DLLがありません: "+name.Name+
+                        " ("+reader.GetString(reader.GetAssemblyDefinition().Name)+" が参照)");
                     dependencyPath=Path.GetFullPath(dependencyPath);
                     if(!dependencyPath.StartsWith(directory,PathComparison)){
                         throw Mismatch("依存DLLが成果物の出力先にありません: "+name.Name);

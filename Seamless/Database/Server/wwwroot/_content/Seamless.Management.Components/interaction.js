@@ -3,6 +3,25 @@ import {色付け} from './csharp-highlight.js';
 
 const 操作メニュー所有者 = new WeakMap();
 
+export function 段階図をスクロール(図, 方向) {
+    const 動きを減らす = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    図.scrollBy({ left: 方向 * Math.max(128, 図.clientWidth - 64), behavior: 動きを減らす ? "instant" : "smooth" });
+}
+
+export function 段階図の対応コードを表示(強調, フォーカス) {
+    const 欄 = 強調?.closest("pre");
+    const 範囲 = 強調?.getClientRects()[0];
+    if (!欄 || !範囲) return;
+    const 枠 = 欄.getBoundingClientRect();
+    if (範囲.left < 枠.left || 範囲.right > 枠.right) {
+        欄.scrollLeft += 範囲.left - 枠.left - 16;
+    }
+    if (フォーカス) {
+        欄.scrollIntoView({ block: "nearest", inline: "nearest" });
+        強調.focus({ preventScroll: true });
+    }
+}
+
 export function 作業スクロールを確保(根) {
     const 作業 = 根.querySelector('.作業領域');
     if (!作業) return;
@@ -664,6 +683,11 @@ export function ツリーを初期化(根, IME) {
         if (行.matches(追加行選択子)) {
             if (引数.key !== 'ArrowDown' && 引数.key !== 'ArrowUp') return;
         } else if (引数.target.closest('input,textarea,select,[contenteditable="true"],.型入力,.ツリー列入力')) return;
+        if (引数.key === 'Enter' && 引数.target === 行 && !引数.shiftKey) {
+            const 編集 = 行.querySelector('[data-tree-start-edit]');
+            if (編集) { 引数.preventDefault(); 引数.stopPropagation(); 編集.click(); return; }
+            if (行.matches('.ツリー列行[aria-keyshortcuts]')) return;
+        }
         const メニューか = 引数.key === 'ContextMenu' || 引数.key === 'F10' && 引数.shiftKey;
         const 矢印か = ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(引数.key) && !引数.shiftKey;
         const 選択か = (引数.key === 'Enter' || 引数.key === ' ') && 引数.target === 行 && !引数.shiftKey;
@@ -693,7 +717,7 @@ export function ツリーを初期化(根, IME) {
     } };
 }
 
-export function 列編集フォーカスを初期化(根) {
+export function 列編集フォーカスを初期化(根, IME) {
     const 木 = 根.querySelector('.DB一覧');
     if (!木) return { dispose() {} };
     const 編集一覧 = new Map();
@@ -736,7 +760,7 @@ export function 列編集フォーカスを初期化(根) {
             let 起点 = 行;
             if (列一覧.contains(元の要素) && 元の要素.matches('.ツリー列行')) 起点 = 元の要素;
             編集一覧.set(フォーム, { 起点, 行 });
-            const 入力 = フォーム.querySelector('[data-column-name-input]');
+            const 入力 = フォーム.querySelector(フォーム.dataset.editorInitialFocus === 'type' ? '[role=combobox]' : '[data-column-name-input]');
             // 追加ボタンが入力行に置き換わると、DOMから外れたボタンからは所属を取得できない。
             const 追加から開始か = document.activeElement === document.body && 最後の追加先 === 列一覧;
             if (入力 && document.activeElement !== 入力 && !入力.matches(':disabled') && !フォーム.closest('[hidden],[inert]') &&
@@ -745,89 +769,91 @@ export function 列編集フォーカスを初期化(根) {
             }
         }
     };
-    let 離脱中か = false;
-    let 再実行か = false;
-    let 確認待ちの監視 = null;
-    const 関係列の変更あり = フォーム =>
-        フォーム.querySelector('[data-column-name-input]').value !== フォーム.dataset.originalName ||
-        フォーム.querySelector('[role="combobox"]').value !== フォーム.dataset.originalType ||
-        [...フォーム.querySelectorAll('[data-original-key]')].some(入力 => String(入力.checked) !== 入力.dataset.originalKey);
-    const 離脱元 = 引数 => {
-        if (再実行か || 引数.button !== 0 || !根.contains(引数.target) || 引数.target.closest('dialog')) return null;
-        const 入力 = document.activeElement;
-        const フォーム = 入力?.closest('[data-tree-inline-editor],[data-column-editor]');
-        if (フォーム && 木.contains(フォーム)) return !フォーム.contains(引数.target) ? { 入力, フォーム } : null;
-        const 関係列 = 根.querySelector('[data-relation-column-editor]:not(:disabled)');
-        if (!関係列 || 関係列.contains(引数.target)) return null;
-        return { 入力: 関係列.contains(入力) ? 入力 : 関係列.querySelector('[data-column-name-input]'), フォーム: 関係列, 図の列か: true };
+    const フォーム選択子 = '[data-tree-inline-editor],[data-column-editor],[data-relation-column-editor],[data-edit-focus-lock]';
+    const 有効なフォームか = フォーム => フォーム?.isConnected && !フォーム.closest('[hidden],[inert]');
+    const 入力要素 = 'input:not([type="hidden"]),textarea,select,[contenteditable="true"],button';
+    let 保持フォーム = null, 保持要素 = null;
+    const フォーム内か = 要素 => 保持フォーム?.contains(要素) ||
+        (要素?.closest?.('dialog[open]') && 根.contains(要素.closest('dialog[open]')));
+    const 保持を確認 = () => {
+        if (有効なフォームか(保持フォーム)) return true;
+        保持フォーム = 保持要素 = null;
+        return false;
     };
-    const 編集外の押下 = 引数 => {
-        if (!離脱元(引数)) return;
+    const 戻す = () => {
+        if (!保持を確認() || フォーム内か(document.activeElement)) return;
+        const 戻り先 = 保持要素?.isConnected && !保持要素.matches(':disabled') ? 保持要素 :
+            [...保持フォーム.querySelectorAll(入力要素)].find(要素 => !要素.matches(':disabled') && !要素.closest('[hidden],[inert]'));
+        戻り先?.focus({ preventScroll: true });
+    };
+    const 保持先を更新 = 引数 => {
+        const 要素 = 引数.target;
+        if (保持を確認() && !フォーム内か(要素)) {
+            引数.stopImmediatePropagation();
+            戻す();
+            return;
+        }
+        const フォーム = 要素.closest?.(フォーム選択子);
+        if (根.contains(フォーム) && 有効なフォームか(フォーム)) {
+            保持フォーム = フォーム;
+            保持要素 = 要素;
+        }
+    };
+    const フォーカス離脱 = () => queueMicrotask(戻す);
+    const 編集外の操作 = 引数 => {
+        if (!保持を確認() || フォーム内か(引数.target)) return;
         引数.preventDefault();
         引数.stopImmediatePropagation();
+        戻す();
     };
-    const 編集外のクリック = async 引数 => {
-        const 元 = 離脱元(引数);
-        if (!元) return;
+    const 編集中のキー = 引数 => {
+        if (!['Enter', 'Escape', 'Tab'].includes(引数.key) || 引数.isComposing || 引数.keyCode === 229 || IME?.変換中か(引数) ||
+            !保持を確認() || !保持フォーム.contains(引数.target)) return;
+        if (引数.key === 'Tab') {
+            if (引数.target.matches('[role=combobox][aria-expanded=true]')) return;
+            const 移動先 = [...保持フォーム.querySelectorAll(入力要素)].filter(要素 =>
+                要素.tabIndex >= 0 && !要素.matches(':disabled') && !要素.closest('[hidden],[inert]') && 要素.getClientRects().length > 0);
+            if (!移動先.length) return;
+            const 現在位置 = 移動先.indexOf(引数.target);
+            const 次の位置 = 現在位置 < 0 ? (引数.shiftKey ? 移動先.length - 1 : 0) :
+                (現在位置 + (引数.shiftKey ? -1 : 1) + 移動先.length) % 移動先.length;
+            引数.preventDefault();
+            移動先[次の位置].focus({ preventScroll: true });
+            return;
+        }
+        const 取消か = 引数.key === 'Escape';
+        if (!取消か && (!保持フォーム.matches('[data-edit-focus-lock]') ||
+            !引数.target.matches('input:not([type=checkbox]):not([aria-expanded=true]),select'))) return;
+        const 操作 = 保持フォーム.querySelector(取消か ? '[data-tree-edit-discard], [data-edit-cancel]' : '[data-edit-apply]');
+        if (!操作 || 操作.disabled) return;
         引数.preventDefault();
         引数.stopImmediatePropagation();
-        if (離脱中か || 根.querySelector('dialog.ツリー列確認[open]')) return;
-        const { 入力, フォーム, 図の列か } = 元;
-        const 移動先 = 引数.target instanceof HTMLElement ? 引数.target : 引数.target.closest('button,a,[tabindex]');
-        const 選択 = [入力.selectionStart, 入力.selectionEnd, 入力.selectionDirection];
-        const 変更あり = 図の列か ? 関係列の変更あり(フォーム)
-            : 入力.matches('[data-tree-name-editor]') ? 入力.value.trim() !== 入力.dataset.treeOriginalName : フォーム.dataset.treeEditDirty === 'true';
-        let 反映待ちか = false;
-        try {
-            const 操作 = 変更あり ? await ツリー確認を開く(根, 'tree-leave-dialog') : 'discard';
-            if (操作 === 'commit' || 操作 === 'discard') {
-                離脱中か = 反映待ちか = true;
-                const ボタン = フォーム.querySelector(`[data-tree-edit-${操作}]`);
-                const 版 = フォーム.dataset.treeEditRevision;
-                if (ボタン && await new Promise(resolve => {
-                    確認待ちの監視 = new MutationObserver(() => {
-                        const 終了 = !フォーム.isConnected;
-                        if (!終了 && フォーム.dataset.treeEditRevision === 版) return;
-                        確認待ちの監視.disconnect();
-                        確認待ちの監視 = null;
-                        resolve(終了);
-                    });
-                    確認待ちの監視.observe(根, { childList: true, attributes: true, attributeFilter: ['data-tree-edit-revision'], subtree: true });
-                    ボタン.click();
-                })) {
-                    if (移動先?.isConnected && !移動先.closest('[disabled],[hidden],[inert]')) {
-                        再実行か = true;
-                        try {
-                            移動先.focus({ preventScroll: true });
-                            if (図の列か) 移動先.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true,
-                                clientX: 引数.clientX, clientY: 引数.clientY, ctrlKey: 引数.ctrlKey, shiftKey: 引数.shiftKey,
-                                altKey: 引数.altKey, metaKey: 引数.metaKey }));
-                            else 移動先.click();
-                        }
-                        finally { 再実行か = false; }
-                    }
-                    return;
-                }
-            }
-            if (入力.isConnected && !入力.disabled && !根.querySelector('dialog.ツリー列確認[open]')) {
-                入力.focus({ preventScroll: true });
-                if (選択[0] != null) 入力.setSelectionRange(...選択);
-            }
-        } finally { if (反映待ちか) 離脱中か = false; }
+        操作.click();
     };
+    document.addEventListener('focusin', 保持先を更新, true);
+    document.addEventListener('focusout', フォーカス離脱, true);
     document.addEventListener('focusin', フォーカス変更, true);
-    document.addEventListener('pointerdown', 編集外の押下, true);
-    document.addEventListener('click', 編集外のクリック, true);
+    document.addEventListener('pointerdown', 編集外の操作, true);
+    document.addEventListener('click', 編集外の操作, true);
+    document.addEventListener('contextmenu', 編集外の操作, true);
+    document.addEventListener('keydown', 編集中のキー, true);
     const 監視 = new MutationObserver(更新); 監視.observe(木, { childList: true, subtree: true });
     更新();
     return { dispose() {
         監視.disconnect();
+        document.removeEventListener('focusin', 保持先を更新, true);
+        document.removeEventListener('focusout', フォーカス離脱, true);
         document.removeEventListener('focusin', フォーカス変更, true);
-        document.removeEventListener('pointerdown', 編集外の押下, true);
-        document.removeEventListener('click', 編集外のクリック, true);
-        確認待ちの監視?.disconnect();
+        document.removeEventListener('pointerdown', 編集外の操作, true);
+        document.removeEventListener('click', 編集外の操作, true);
+        document.removeEventListener('contextmenu', 編集外の操作, true);
+        document.removeEventListener('keydown', 編集中のキー, true);
         編集一覧.clear();
     } };
+}
+
+export function ダイアログを開く(要素) {
+    if (要素?.isConnected && !要素.open) 要素.showModal();
 }
 
 function ツリー確認を開く(根, テンプレート, 準備) {
@@ -842,9 +868,16 @@ function ツリー確認を開く(根, テンプレート, 準備) {
     });
 }
 
-export function バックアップ適用確認(根, 対象) {
+export function バックアップ適用確認(根, 対象, DB削除か = false) {
     return ツリー確認を開く(根, 'apply-backup-dialog', 確認 => {
         確認.querySelector('[data-backup-target]').textContent = 対象;
+        if (!DB削除か) return;
+        確認.querySelector('[data-backup-required]').hidden = true;
+        確認.querySelector('[data-backup-optional]').hidden = false;
+        const バックアップなし = 確認.querySelector('[data-skip-database-backup]');
+        バックアップなし.hidden = バックアップなし.disabled = false;
+        const 適用 = 確認.querySelector('[data-backup-delete-label]');
+        適用.textContent = 適用.dataset.backupDeleteLabel;
     });
 }
 
@@ -991,14 +1024,32 @@ function 移動先を案内(根) {
     return {dispose() { 終了.abort(); 幅監視.disconnect(); 選択監視.disconnect(); cancelAnimationFrame(描画); 消す(); 矢印.remove(); }};
 }
 
+export function 操作待機表示を初期化(根) {
+    const 表示 = 根.querySelector('[data-manager-wait-client]');
+    const 文言 = 表示?.querySelector('[data-manager-wait-text]');
+    if (!文言) return { dispose() {} };
+    const 消す = () => { 表示.hidden = true; 文言.textContent = ''; };
+    const 押下 = 引数 => {
+        const ボタン = 引数.target.closest('button[data-manager-wait]:enabled');
+        if (引数.defaultPrevented || !ボタン || !根.contains(ボタン)) return;
+        文言.textContent = ボタン.dataset.managerWait;
+        表示.hidden = false;
+    };
+    const 応答監視 = new MutationObserver(消す);
+    応答監視.observe(根,{ attributes:true, attributeFilter:['data-manager-operation-revision'] });
+    根.addEventListener('click',押下);
+    return { dispose() { 応答監視.disconnect(); 根.removeEventListener('click',押下); 消す(); } };
+}
+
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
     const ツリー = ツリーを初期化(根, IME);
-    const 列フォーカス = 列編集フォーカスを初期化(根);
+    const 列フォーカス = 列編集フォーカスを初期化(根, IME);
     const DBドラッグ = DB表示順ドラッグを初期化(根, 参照, IME);
     const 移動案内 = 移動先を案内(根);
+    const 操作待機 = 操作待機表示を初期化(根);
     const キー = (引数) => {
-        if (IME.変換中か(引数)) return;
+        if (IME.変換中か(引数) || 引数.target.closest('dialog.FLinq履歴ダイアログ[open]')) return;
         if ((引数.ctrlKey || 引数.metaKey) && 引数.key.toLowerCase() === 'k') { 引数.preventDefault(); 参照.invokeMethodAsync('パレットを開くAsync'); }
         else if (引数.key === 'F10' && 引数.shiftKey && !引数.target.closest('input,textarea,select,[contenteditable="true"]')) { const 行 = 引数.target.closest('[data-対象-id]'); if (行) { 引数.preventDefault(); 引数.stopPropagation(); 行.querySelector('[data-メニュー起点]')?.click(); } }
         else if ((引数.key === 'Enter' || 引数.key === ' ') && 引数.target.hasAttribute('data-対象-id')) { 引数.preventDefault(); 引数.target.click(); }
@@ -1006,7 +1057,7 @@ export function 初期化(根, 参照) {
     const 離脱 = (引数) => { if (根.dataset.未保管 === 'true') { 引数.preventDefault(); 引数.returnValue = ''; } };
     window.addEventListener('beforeunload', 離脱);
     根.addEventListener('keydown', キー);
-    return { dispose() { 移動案内.dispose(); DBドラッグ.dispose(); 列フォーカス.dispose(); ツリー.dispose(); IME.dispose(); window.removeEventListener('beforeunload', 離脱); 根.removeEventListener('keydown', キー); } };
+    return { dispose() { 操作待機.dispose(); 移動案内.dispose(); DBドラッグ.dispose(); 列フォーカス.dispose(); ツリー.dispose(); IME.dispose(); window.removeEventListener('beforeunload', 離脱); 根.removeEventListener('keydown', キー); } };
 }
 // 運用と開発のサーバーを並べて開いたとき、ブラウザーのタブだけでも見分けられるようにする。
 export function 題名に環境名を出す(名前) {

@@ -32,6 +32,7 @@
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IEnumerable<string>,CSharpTypeCompletion> 共有候補=new();
     private readonly string 一覧ID="type-"+Guid.NewGuid().ToString("N");
     private ElementReference 根,入力,一覧;
+    internal ValueTask フォーカスAsync()=>this.入力.FocusAsync(preventScroll:true);
     private IJSObjectReference? モジュール,操作,ポップ;
     private DotNetObjectReference<型入力>? 参照;
     private readonly SemaphoreSlim 表示更新=new(1,1);

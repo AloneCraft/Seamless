@@ -56,7 +56,7 @@ public sealed class ManagerWebHost:IAsyncDisposable{
         }
         if((await execution.InfoAsync(cancellationToken).ConfigureAwait(false)).InstanceId!=service.Info.InstanceId){throw new ArgumentException("同じ管理領域の実行ホストが必要です。",nameof(execution));}
         var sessions=new UserBrowserSessions(service,sessionCapacity);
-        return await StartCoreAsync(sessions,address,port,certificate,publicOrigin,provider=>new AuthenticatedManagementOperations(execution,sessions,SessionId(provider)),()=>service.SdkBuilder,cancellationToken).ConfigureAwait(false);
+        return await StartCoreAsync(sessions,address,port,certificate,publicOrigin,provider=>new AuthenticatedManagementOperations(execution,sessions,SessionId(provider)),()=>service.SdkBuilder,cancellationToken,storageRoot:service.ManagementRoot).ConfigureAwait(false);
     }
     private static Func<Task<string?>> SessionId(IServiceProvider provider)=>async()=>{
         var state=await provider.GetRequiredService<AuthenticationStateProvider>().GetAuthenticationStateAsync();
@@ -84,6 +84,8 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             builder.Services.AddSingleton<Func<DraftSdkBuilder?>>(sourceBuilds??(()=>null));
             builder.Services.AddCascadingAuthenticationState();
             builder.Services.AddScoped<IManagementOperations>(resolveOperations);
+            builder.Services.AddSingleton(new ManagerStageReplayStore(storageRoot is null?null:Path.Combine(storageRoot,"stage-replay-v1")));
+            builder.Services.AddScoped(provider=>new ManagerStageReplaySession(provider.GetRequiredService<ManagerStageReplayStore>(),sessions,SessionId(provider)));
             builder.Services.AddSingleton<global::Seamless.Management.Components.I生成ソース取得>(new 生成ソース取得サービス(sourceBuilds));
             builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
             builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options=>{

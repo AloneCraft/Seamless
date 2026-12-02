@@ -71,6 +71,9 @@ public partial class 管理ワークスペース{
     private bool DB削除予定か(CatalogDatabase DB)=>this.文書一覧.TryGetValue(DB.Id,out var 文書)
         ?文書.DB変更 is{Delete:true}:DB.DeletionPending;
 
+    private bool DLL不一致のDB削除を開けるか(CatalogDatabase DB)=>DB.HostCompatibilityError is not null&&
+        !DB.IsSystem&&DB.DefinitionId.Length>0&&this.権限があるか(DB.Name,ManagementPermission.Edit)&&this.DB削除予定か(DB);
+
     private bool DB削除を下書きにできるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&DB.DefinitionId.Length>0
         &&this.権限があるか(DB.Name,DB.Version==0?ManagementPermission.Edit:ManagementPermission.Manage|ManagementPermission.Edit)
         &&this.文書一覧.GetValueOrDefault(DB.Id)?.未確定操作 is null;
@@ -104,7 +107,7 @@ public partial class 管理ワークスペース{
         文書.プレビュー=null;
         this.文書を選ぶ(DB.Id);
         this.案内=表示文言.取得(文書.DB変更 is{Delete:true}?"DBの削除を下書きに追加しました。":"DBの削除予定を取り消しました。");
-    });
+    },DB.Version==0?"DB の下書きを破棄しています…":"DB の削除予定を更新しています…");
 
     private async Task DB適用完了時Async(文書状態 文書,OperationInfo 結果){
         this.適用バックアップ先=結果.BackupPath;

@@ -26,8 +26,8 @@ public sealed class 対象文書状態{
     public bool 登録関数か=>this.関数?.Target.Origin==FunctionOrigin.RegisteredEntry;
     internal string[] 表示項目=>this.対象?.Kind switch{
         "Table"=>["C#","データ","アクセス履歴"],
-        "View"=>["実行計画","データ","実行履歴"],
-        "ScalarFunction" or "TableFunction"=>["C#","実行計画","データ","実行履歴"],
+        "View"=>["実行計画","最適化","データ","実行履歴"],
+        "ScalarFunction" or "TableFunction"=>["C#","実行計画","最適化","データ","実行履歴"],
         "RegisteredFunction"=>["実行計画","データ","実行履歴","構造"],
         "Set" or "SystemView" or "SystemProperty"=>["データ"],
         "Property"=>["データ","C#","実行計画","実行履歴"],

@@ -40,12 +40,17 @@ public sealed class 対象文書ビュー{
                 .Select(match=>Regex.Replace(match.Groups[1].Value,"<[^>]+>","").Trim()).ToArray();
             string[] expected=kind switch{
                 "Table"=>["C#","データ","アクセス履歴"],
+                "ScalarFunction" or "TableFunction"=>["C#","実行計画","データ","実行履歴"],
                 "RegisteredFunction"=>["C#・実行計画","データ","実行履歴","構造"],
                 _=>["C#・実行計画","データ","実行履歴"]
             };
             Assert.Equal(expected.Select(tab=>表示文言.取得(tab)),tabs);
             Assert.Contains(表示文言.取得("未適用"),html);
-            Assert.Contains(表示文言.取得("定義を編集"),html);
+            if(kind is "ScalarFunction" or "TableFunction"){
+                Assert.DoesNotContain(表示文言.取得("定義を編集"),html);
+            }else{
+                Assert.Contains(表示文言.取得("定義を編集"),html);
+            }
             Assert.Contains(表示文言.取得("DBを開く"),html);
             Assert.Contains("data-navigation-source=\"database\"",html);
             if(language=="en-US"){

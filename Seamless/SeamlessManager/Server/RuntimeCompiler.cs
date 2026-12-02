@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
@@ -28,9 +29,16 @@ public sealed record CompiledSource(byte[] AssemblyBytes,BuildResult Result):IDi
 }
 
 public sealed class RuntimeCompiler{
+    private static readonly ActivitySource Activity=new("Seamless.Management.RuntimeCompiler");
+
     public CompiledSource Compile(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies=null,string? entryType=null,string? entryMember=null)=>this.CompileCore(source,dependencies,entryType,entryMember,null);
-    internal CompiledSource CompileAdHoc(SourceSnapshot source,IReadOnlyList<byte[]> dependencies,Func<SemanticModel,DiagnosticInfo[]> check)=>
-        this.CompileCore(source,dependencies,null,null,null,check);
+    internal CompiledSource CompileAdHoc(SourceSnapshot source,IReadOnlyList<byte[]> dependencies,Guid instanceId,Func<SemanticModel,DiagnosticInfo[]> check){
+        using var activity=Activity.StartActivity(nameof(CompileAdHoc));
+        activity?.SetTag("seamless.store_instance_id",instanceId.ToString("N"));
+        var compiled=this.CompileCore(source,dependencies,null,null,null,check);
+        activity?.SetTag("seamless.source_hash",compiled.Result.SourceHash);
+        return compiled;
+    }
     internal CompiledSource CompileForGeneration(SourceSnapshot source,Guid generation){if(generation==Guid.Empty){throw new ArgumentException("A generation identity is required.",nameof(generation));}return this.CompileCore(source,null,null,null,generation.ToString("N"));}
     /// <summary>コンパイルと同じ準備でDB生成器とFLinq生成器を走らせ、利用者ファイルと生成ファイルを返す。ユーザーコードの実行とEmitは行わない。</summary>
     /// <remarks>方針違反や生成器の診断があっても、得られた生成ファイルはそのまま返す。区分は利用者・DB生成器・FLinq生成器。</remarks>

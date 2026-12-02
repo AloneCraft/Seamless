@@ -6,7 +6,7 @@ import {HighlightStyle, StreamLanguage, syntaxHighlighting} from "@codemirror/la
 import {tags} from "@lezer/highlight";
 import {csharp} from "@codemirror/legacy-modes/mode/clike";
 import {MergeView} from "@codemirror/merge";
-import {データフロー表示} from "./data-flow.js";
+import {データフロー表示, 接続行余白} from "./data-flow.js";
 import {候補の編集,対の入力,削除の入力,改行の入力,編集キー,行全体の選択} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 
 const editable = new Compartment();
@@ -90,7 +90,7 @@ const editorTheme = EditorView.theme({
     ".cm-scroller": { overflowX: "auto", fontFamily: "var(--mono, Consolas, monospace)" },
     ".cm-content, .cm-gutter": { minHeight: "4rem", lineHeight: "22px", fontSize: "12px" },
     ".cm-content": { paddingBlock: "8px", color: "#334039", caretColor: "#263e32", fontVariantLigatures: "none" },
-    ".cm-line": { paddingInline: "12px", paddingBlock: "var(--データフロー行余白, 0px)" },
+    ".cm-line": { paddingInline: "12px" },
     ".cm-gutters": { background: "#fafbf7", color: "#78856e" },
     ".cm-lineNumbers .cm-gutterElement": { paddingInline: "10px", minWidth: "28px" },
     ".比較固定行": { background: "#fff0d2" },
@@ -108,7 +108,7 @@ const colors = HighlightStyle.define([
     {tag: tags.number, color: "#784f99"},
     {tag: tags.meta, color: "#865399"}
 ]);
-const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme];
+const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, 接続行余白];
 const iconTypes = {NamedType: "type", TypeParameter: "type", Field: "property", Local: "variable", Parameter: "variable"};
 const blocked = EditorView.decorations.compute(["doc"], state => {
     const decorations = new RangeSetBuilder();
@@ -116,10 +116,98 @@ const blocked = EditorView.decorations.compute(["doc"], state => {
     return decorations.finish();
 });
 
+function 比較スクロールを設定(比較,ホスト){
+    const 縦=比較.dom;
+    const 下段=document.createElement("div");
+    下段.className="比較横スクロール";
+    ホスト.append(下段);
+    const 操作=new AbortController();
+    const 設定={signal:操作.signal};
+    const ペイン=[比較.a,比較.b].map((ビュー,位置)=>{
+        const バー=document.createElement("div");
+        バー.setAttribute("role","region");
+        バー.setAttribute("aria-label",位置===0?"現在のC#の横スクロール":"下書きのC#の横スクロール");
+        const 幅=document.createElement("span");
+        バー.append(幅);
+        下段.append(バー);
+        バー.addEventListener("scroll",()=>{ビュー.scrollDOM.scrollLeft=バー.scrollLeft;},設定);
+        ビュー.scrollDOM.addEventListener("scroll",()=>{バー.scrollLeft=ビュー.scrollDOM.scrollLeft;},設定);
+        return {ビュー,バー,幅};
+    });
+    let 測定=0;
+    const 更新する=()=>{
+        if(測定)return;
+        測定=requestAnimationFrame(()=>{
+            測定=0;
+            for(const {ビュー,バー,幅} of ペイン){
+                const 横=ビュー.scrollDOM;
+                const 超過=横.scrollWidth-横.clientWidth;
+                バー.dataset.超過=String(超過>0);
+                バー.tabIndex=超過>0?0:-1;
+                幅.style.width=(バー.clientWidth+超過)+"px";
+                バー.scrollLeft=横.scrollLeft;
+            }
+        });
+    };
+    const 寸法=new ResizeObserver(更新する);
+    const 内容=new MutationObserver(更新する);
+    for(const {ビュー} of ペイン){
+        寸法.observe(ビュー.scrollDOM);
+        寸法.observe(ビュー.contentDOM);
+        内容.observe(ビュー.contentDOM,{childList:true,subtree:true});
+    }
+    縦.addEventListener("scroll",更新する,設定);
+    更新する();
+
+    let ドラッグ;
+    const 終了する=()=>{
+        if(!ドラッグ)return;
+        const ID=ドラッグ.ID;
+        ドラッグ=undefined;
+        delete 縦.dataset.比較ドラッグ;
+        if(縦.hasPointerCapture(ID))縦.releasePointerCapture(ID);
+    };
+    const 制御キー=イベント=>{
+        縦.dataset.比較つかむ=String(イベント.ctrlKey);
+        if(!イベント.ctrlKey)終了する();
+    };
+    document.addEventListener("keydown",制御キー,設定);
+    document.addEventListener("keyup",制御キー,設定);
+    window.addEventListener("blur",()=>{終了する();delete 縦.dataset.比較つかむ;},設定);
+    縦.addEventListener("pointerdown",イベント=>{
+        if(!イベント.ctrlKey||イベント.button!==0||イベント.target.closest("button,a,.cm-tooltip"))return;
+        const ビュー=ペイン.find(({ビュー})=>ビュー.contentDOM.contains(イベント.target))?.ビュー;
+        if(!ビュー)return;
+        const 横=ビュー.scrollDOM;
+        ドラッグ={ID:イベント.pointerId,横,X:イベント.clientX,Y:イベント.clientY,左:横.scrollLeft,上:縦.scrollTop};
+        縦.dataset.比較ドラッグ="true";
+        縦.setPointerCapture(イベント.pointerId);
+        イベント.preventDefault();
+        イベント.stopImmediatePropagation();
+    },{...設定,capture:true});
+    縦.addEventListener("pointermove",イベント=>{
+        制御キー(イベント);
+        if(ドラッグ?.ID!==イベント.pointerId)return;
+        ドラッグ.横.scrollLeft=ドラッグ.左+ドラッグ.X-イベント.clientX;
+        縦.scrollTop=ドラッグ.上+ドラッグ.Y-イベント.clientY;
+    },設定);
+    for(const 種類 of ["pointerup","pointercancel","lostpointercapture"]){
+        縦.addEventListener(種類,イベント=>{if(ドラッグ?.ID===イベント.pointerId)終了する();},設定);
+    }
+    return ()=>{
+        終了する();
+        操作.abort();
+        寸法.disconnect();
+        内容.disconnect();
+        cancelAnimationFrame(測定);
+        下段.remove();
+    };
+}
+
 export function mount(root, host, dotnet) {
-    const データフロー=データフロー表示(root,host,dotnet,EditorView,()=>版を得る());
+    const データフロー=データフロー表示(root,host,dotnet,()=>版を得る());
     let merge, path, signatureTimer, closingTimer, destroyed = false, active;
-    let leftLine, rightLine;
+    let leftLine, rightLine, 比較スクロールを解除;
     let editQueue = Promise.resolve();
     // 編集は全文ではなく変更だけを、入力が止まったとき(続けて打つときも1秒以内)・入力欄を離れたとき・問い合わせの直前にまとめて送る。
     // 補完などの問い合わせは、本文の代わりに、サーバーが update で渡した版番号と位置だけを送る。サーバーの版と合わないときは答えない。
@@ -660,6 +748,7 @@ export function mount(root, host, dotnet) {
                 signatures.hidden = true;
                 clearTimeout(closingTimer);
                 データフロー.切断();
+                比較スクロールを解除?.();
                 merge?.destroy();
                 leftLine = leftNumbers;
                 rightLine = rightNumbers;
@@ -717,6 +806,7 @@ export function mount(root, host, dotnet) {
                                 }}]}), commit,
                         EditorView.updateListener.of(changed), EditorView.contentAttributes.of({"aria-label": "下書きのC#"})]},
                     highlightChanges: true, gutter: true});
+                比較スクロールを解除=比較スクロールを設定(merge,host);
             } else {
                 replace(merge.a, before);
                 if (active.pending || bundle) {
@@ -755,6 +845,7 @@ export function mount(root, host, dotnet) {
         dispose() {
             destroyed = true;
             データフロー.破棄();
+            比較スクロールを解除?.();
             closeFixes();
             fixes.remove();
             document.removeEventListener("pointerdown", closeOutside, true);

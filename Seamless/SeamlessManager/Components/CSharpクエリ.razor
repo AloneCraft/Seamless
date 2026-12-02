@@ -19,13 +19,24 @@
         <label class="設定チェック"><input type="checkbox" @bind="段階詳細記録か" disabled="@実行中か"/>@表示文言.取得("段階別の詳細を記録")</label>
         @if(this.段階詳細記録か){
             <label class="設定チェック"><input type="checkbox" @bind="結果出力サンプルを指定か" disabled="@実行中か"/>@表示文言.取得("結果出力の値をサンプル表示")</label>
+            @if(this.採取指定 is {} 採取){
+                <span role="status">@表示文言.取得("次の詳細実行で {0} の {1} を採取",採取.NodeId,段階絞り込み流量.ポート名(採取.Port))</span>
+                <button type="button" class="控えめボタン" @onclick="()=>this.採取指定=null">@表示文言.取得("採取指定を解除")</button>
+            }else if(this.結合採取指定 is {} 結合採取){
+                <span role="status">@表示文言.取得("次の詳細実行で {0} の {1} を採取",$"Join {結合採取.JoinNumber}",段階結合流量.ポート名(結合採取.Port))</span>
+                <button type="button" class="控えめボタン" @onclick="()=>this.結合採取指定=null">@表示文言.取得("採取指定を解除")</button>
+            }else if(this.演算採取指定 is{} 演算採取){
+                <span role="status">@表示文言.取得("次の詳細実行で {0} の {1} を採取",演算採取.NodeId,表示文言.取得(演算採取.Output?"出力":"入力"))</span>
+                <button type="button" class="控えめボタン" @onclick="()=>this.演算採取指定=null">@表示文言.取得("採取指定を解除")</button>
+            }
         }
         <button type="button" class="控えめボタン" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" @onclick="段階実行時Async">@表示文言.取得("この段階を実行")</button>
         <button type="button" class="控えめボタン" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" @onclick="全段階実行時Async">@表示文言.取得("全段階を比較実行")</button>
-        @if(実行中か){<button type="button" class="控えめボタン" data-ui-sound="stop" @onclick="取消時">@表示文言.取得("実行を取り消す")</button>}
+        @if(実行中か){<button type="button" class="控えめボタン" data-ui-sound="stop" @onclick="利用者取消時">@表示文言.取得("実行を取り消す")</button>}
         <検証診断ポップアップ 診断="診断" 行番号="this.診断行"/>
         <span class="小案内">@版表示</span>
     </div>
+    @if(実行中か){<p class="処理表示" role="status">@表示文言.取得("実行しています…")</p>}
     <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
     @if(案内 is not null){<p role="status">@案内</p>}
     @if(診断.Length>0){
@@ -50,13 +61,14 @@
         else{<output aria-label="@表示文言.取得("戻り値")">@関数データ.単一値表示(値.Value)</output>}
     }
     @if(this.比較 is {} 比較結果){
-        <段階実行結果 比較="比較結果"/>
+        <段階実行結果 比較="比較結果" 段階図を開く時="段階図へ移動"/>
     }
-    <段階実行再生 比較="比較" 結果出力をサンプル表示か="比較の結果出力をサンプル表示か"/>
-    @if(this.比較 is {Trace:{} 段階記録}){<最適化段階図 追跡="段階記録"/>}
+    <段階実行再生 比較="比較" 保存対象="this.再生の保存対象" 対応最終計画キー="@比較の最終計画キー" 結果出力をサンプル表示か="比較の結果出力をサンプル表示か"
+        段階図を開く時="段階図へ移動" 実測ノード図を開く時="実測ノード図へ移動" 採取指定時="ポート採取時" 結合採取指定時="結合ポート採取時" 演算採取指定時="演算ポート採取時"/>
+    @if(this.比較 is {Trace:{} 段階記録} 図付き){<最適化段階図 @key="(nameof(最適化段階図),図付き.ComparisonId)" @ref="this.段階図" 追跡="段階記録"/>}
     @if(this.比較 is {Trace:{} 追跡Json} 比較付き
         &&OptimizationTraceReader.Read(追跡Json,includeCode:true) is {Available:true} 追跡
-        &&追跡.Events.Any(変更=>変更.Changed==true)){
+        &&追跡.Events.Any(OptimizationTraceReader.IsExpressionChange)){
         <最適化変更履歴 @key="比較付き.ComparisonId" 追跡="追跡"/>
     }
     @if(this.計画 is{} 検証済み計画){
@@ -84,8 +96,24 @@
     private static readonly QueryOptimizationStage[] 全段階=Enum.GetValues<QueryOptimizationStage>();
     private QueryOptimizationStage 選択段階=QueryOptimizationStage.Final;
     private QueryOptimizationComparison? 比較;
+    private string? 比較の最終計画キー;
+    private 最適化段階図? 段階図;
+    private void 段階図へ移動(QueryOptimizationStage 段階)=>this.段階図?.段階へ移動(段階);
+    private void 実測ノード図へ移動((QueryOptimizationStage 段階,string ノードID) 対応)=>this.段階図?.段階へ移動(対応.段階,対応.ノードID);
     private bool 段階詳細記録か;
     private bool 結果出力サンプルを指定か,比較の結果出力をサンプル表示か;
+    private QueryStageWhereSampleRequest? 採取指定;
+    private QueryStageJoinSampleRequest? 結合採取指定;
+    private QueryStageOperatorSampleRequest? 演算採取指定;
+    private void 結合ポート採取時(QueryStageJoinSampleRequest 指定){
+        this.結合採取指定=指定;this.採取指定=null;this.演算採取指定=null;this.段階詳細記録か=true;this.選択段階=指定.Stage;
+    }
+    private void ポート採取時(QueryStageWhereSampleRequest 指定){
+        this.採取指定=指定;this.結合採取指定=null;this.演算採取指定=null;this.段階詳細記録か=true;this.選択段階=指定.Stage;
+    }
+    private void 演算ポート採取時(QueryStageOperatorSampleRequest 指定){
+        this.演算採取指定=指定;this.採取指定=null;this.結合採取指定=null;this.段階詳細記録か=true;this.選択段階=指定.Stage;
+    }
     private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
         QueryOptimizationStage.Original=>"元の LINQ",
         QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
@@ -105,6 +133,12 @@
     private コードエディター? 本文編集;
     private (long 版,string? ハッシュ,bool 下書き,bool 表示) 前回;
     private bool 実行可能か=>this.表示中か&&(this.下書き is not null||!this.下書きありか&&this.公開版>0);
+    private StageReplayTarget? 再生の保存対象{
+        get{
+            if(!this.実行可能か||this.定義 is null||string.IsNullOrWhiteSpace(this.本文)){return null;}
+            return new(this.DB名,this.定義.Id,this.公開版,SourceHash:StageReplayTarget.HashSource(this.本文),DraftBundleHash:this.下書き?.BundleHash);
+        }
+    }
     private string 版表示=>this.下書きありか
         ?this.下書き案内??(this.未保管か?"下書き（未保管）":"下書き")
         :表示文言.取得("公開版 v{0}",this.公開版);
@@ -118,6 +152,7 @@
         this.結果=null;
         this.計画=null;
         this.比較=null;
+        this.採取指定=null;this.結合採取指定=null;this.演算採取指定=null;
         this.診断=[];
         this.案内=null;
         return this.処理Async(検証のみか:true);
@@ -129,6 +164,7 @@
         this.結果=null;
         this.計画=null;
         this.比較=null;
+        this.採取指定=null;this.結合採取指定=null;this.演算採取指定=null;
         this.診断=[];
         this.案内=null;
         await this.本文変更時.InvokeAsync(値);
@@ -211,10 +247,13 @@
         var 実行=new CancellationTokenSource();
         this.取消=実行;
         var 要求=new AdHocQueryRequest(this.DB名,this.公開版,this.本文,検証のみか){
-            Draft=this.下書き,IncludePlan=計画を含むか||段階 is not null,OptimizationStages=段階,CaptureStageReplay=段階 is not null&&this.段階詳細記録か
+            Draft=this.下書き,IncludePlan=計画を含むか||段階 is not null,OptimizationStages=段階,CaptureStageReplay=段階 is not null&&this.段階詳細記録か,
+            WhereSample=this.段階詳細記録か&&this.採取指定 is {} 採取&&段階?.Contains(採取.Stage)==true?採取:null,
+            JoinSample=this.段階詳細記録か&&this.結合採取指定 is {} 結合&&段階?.Contains(結合.Stage)==true?結合:null,
+            OperatorSample=this.段階詳細記録か&&this.演算採取指定 is{} 演算&&段階?.Contains(演算.Stage)==true?演算:null
         };
         var 出力をサンプル表示か=要求.CaptureStageReplay&&this.結果出力サンプルを指定か;
-        if(段階 is not null){this.結果出力サンプルを指定か=false;}
+        if(段階 is not null){this.結果出力サンプルを指定か=false;this.採取指定=null;this.結合採取指定=null;this.演算採取指定=null;}
         this.実行中か=!検証のみか||計画を含むか;
         this.案内=null;
         if(!検証のみか){this.結果=null;this.比較=null;}
@@ -227,15 +266,26 @@
             if(!検証のみか){
                 this.結果=応答.Result;
                 this.比較=応答.OptimizationComparison;
+                this.比較の最終計画キー=OptimizationStageGraphView.FinalPlanKey(this.比較,応答.Plan);
                 this.比較の結果出力をサンプル表示か=出力をサンプル表示か;
+                if(要求.WhereSample is not null&&this.比較?.Executions.Any(項目=>項目.Replay?.WhereSamples is not null)!=true
+                    ||要求.JoinSample is not null&&this.比較?.Executions.Any(項目=>項目.Replay?.JoinSamples is not null)!=true
+                    ||要求.OperatorSample is not null&&this.比較?.Executions.Any(項目=>項目.Replay?.OperatorSamples is not null)!=true){
+                    this.案内=表示文言.取得("選択したポートから値を採取できませんでした。");
+                }
                 this.発音通知(応答.Result is null&&応答.OptimizationComparison?.Executions.All(項目=>項目.Result is null)!=false?"error":"success");
             }
-        }catch(OperationCanceledException) when(実行.IsCancellationRequested){if(!検証のみか){this.発音通知("cancel");}}
+        }catch(OperationCanceledException) when(実行.IsCancellationRequested){}
         catch(Exception 例外){if(ReferenceEquals(this.取消,実行)){this.案内=例外.Message;if(!検証のみか){this.発音通知("error");}}}
         finally{
             if(ReferenceEquals(this.取消,実行)){this.取消=null;this.実行中か=false;}
             実行.Dispose();
         }
+    }
+    private void 利用者取消時(){
+        this.取消時();
+        this.案内=表示文言.取得("実行を取り消しました。");
+        this.発音通知("cancel");
     }
     private void 取消時(){
         var 前の実行=this.取消;

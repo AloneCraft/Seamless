@@ -15,11 +15,17 @@ public sealed partial class ManagementService{
     public Task<ObjectExecutionResult> ExecuteObjectAsync(UserAccount user,ObjectExecutionRequest request,CancellationToken cancellation=default){
         var id=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false);
         if(request.ResourceHeatOptions is not null){this.AuthorizeResourceHeat(user);}
-        if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.AuthorizeProfile(user,id);}
-        Action authorize=()=>{if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){throw new ManagementException("CatalogChanged","問い合わせのDB識別が変わりました。");}if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.AuthorizeProfile(user,id);}};
+        var requiresSource=request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode;
+        if(requiresSource){this.AuthorizeProfile(user,id);}
+        Action authorize=()=>{
+            if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){
+                throw new ManagementException("CatalogChanged","問い合わせのDB識別が変わりました。");
+            }
+            if(requiresSource){this.AuthorizeProfile(user,id);}
+        };
         this.AfterRowAuthorization?.Invoke();var result=this.runtime.ExecuteObjectAsync(request,id,cancellation,authorize);
         if(request.ResourceHeatOptions is not null){result=this.ResourceHeatResultAsync(user,result);}
-        if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){result=this.ProfileResultAsync(user,id,result);}return result;
+        if(requiresSource){result=this.ProfileResultAsync(user,id,result);}return result;
     }
     private void AuthorizeResourceHeat(UserAccount user){lock(this.store.Gate){Require(this.CurrentActor(user),"*",ManagementPermission.Manage);}}
     private async Task<ObjectExecutionResult> ResourceHeatResultAsync(UserAccount user,Task<ObjectExecutionResult> pending){var result=await pending.ConfigureAwait(false);this.AuthorizeResourceHeat(user);return result;}

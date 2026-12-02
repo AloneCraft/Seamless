@@ -15,6 +15,9 @@
             <button type="button" class="枝の開閉" aria-label="@表示文言.取得("{0}の表示を切り替え",名前)" aria-expanded="@展開.ToString().ToLowerInvariant()" title="@表示文言.取得("展開・折り畳み · 左右矢印キー")" data-ui-sound="@(展開?"close":"open")" @onclick="()=>展開変更時.InvokeAsync(!展開)" @onclick:stopPropagation="true" @onkeydown="枝キー押下時Async" @onkeydown:stopPropagation="true">@開閉記号</button>
         }
         @ChildContent
+        @if(未適用か){
+            <span class="ツリー未適用" role="img" aria-label="@表示文言.取得("未適用の変更")" title="@表示文言.取得("下書きの定義 · 稼働DBへ未適用")"><操作アイコン 種類="未適用"/></span>
+        }
     </div>
     @if(行操作 is not null){<span class="行右操作" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">@行操作</span>}
 </div>
@@ -22,6 +25,7 @@
     [Parameter,EditorRequired]public string ID{get;set;}="";
     [Parameter,EditorRequired]public string 名前{get;set;}="";
     [Parameter]public bool 選択中か{get;set;}
+    [Parameter]public bool 未適用か{get;set;}
     [Parameter]public bool メニュー表示中か{get;set;}
     [Parameter]public bool ドラッグ可能か{get;set;}
     [Parameter]public bool 表示順ドラッグ可能か{get;set;}

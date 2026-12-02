@@ -86,10 +86,6 @@
                 </select></label>
                 <button type="button" class="控えめボタン" aria-pressed="@(!予定表示?"true":"false")" @onclick="()=>予定表示=false">現在</button>
                 <button type="button" class="控えめボタン" aria-pressed="@(予定表示?"true":"false")" disabled="@(候補 is null)" @onclick="()=>予定表示=true">予定</button>
-                @if(現在.StoreMoveSupported&&store.Dedicated){
-                    <button type="button" class="控えめボタン" disabled="@(候補 is not{StoreMoveAllowed:true}||移動受付中か||このDBは移動中か(store.DatabaseId))"
-                            @onclick="()=>移動開始Async(store,候補)">移動を開始</button>
-                }
             }
         </div>
         @if(移動一覧.Length>0){
@@ -183,6 +179,19 @@
                     <dt>観測条件</dt><dd>@時刻(現在) · ディスク全体の読み書き</dd>
                     <dt>予想所要時間・見込まれる改善</dt><dd>未評価。対象ストアの転送量と候補経路の性能が必要です。</dd>
                 </dl>
+                @if(現在.StoreMoveSupported&&store.Dedicated&&store.Role.StartsWith("Table:",StringComparison.Ordinal)){
+                    <details @key="(store.DatabaseId,store.Role,store.Path,store.PublishedVersion,候補.Root,候補.PlacementIdentity)">
+                        <summary>実データの移動</summary>
+                        <dl>
+                            <dt>対象</dt><dd>@store.DatabaseName / @store.Role[6..] @if(store.PublishedVersion is{} 版){<span>· 公開版 @版</span>}</dd>
+                            <dt>移動元</dt><dd><code>@store.Path</code></dd>
+                            <dt>移動先</dt><dd><code>@候補.Root</code></dd>
+                            <dt>実行条件</dt><dd>移動を許可されたボリュームの専用ストアが対象です。同じ DB の移動状況と現在の配置を受付時に確認します。</dd>
+                        </dl>
+                        <button type="button" class="控えめボタン" disabled="@(!候補.StoreMoveAllowed||候補.PlacementIdentity is null||移動受付中か||このDBは移動中か(store.DatabaseId))"
+                                @onclick="()=>移動開始Async(store,候補)">実データの移動を開始</button>
+                    </details>
+                }
             }
             <p>NUMA 上の索引・常駐ログ、ワーカーの実配置、Tsavorite 設定の改善見込みは未評価です。</p>
         }

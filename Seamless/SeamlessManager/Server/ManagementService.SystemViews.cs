@@ -162,6 +162,7 @@ public sealed partial class ManagementService{
                 var history=this.DeletionHistory(archive.Database,cancellation);
                 found.Add("削除確定 v"+archive.Database.Version+" / DB ID "+archive.Database.Definition.Id+
                     (history is null?" / 日時の記録を確認できません":" / "+history.At.ToString("O")));
+                if(archive.NoBackup){found.Add("バックアップなしで削除しています。");continue;}
                 try{
                     var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(this.store.Root,"backups"),allowShortcut:true),key,"database");
                     var metadata=Path.Combine(backup,"definition-version.json");

@@ -65,7 +65,7 @@ public partial class 管理ワークスペース{
         var 本体="throw new global::System.NotImplementedException();";
         if(種類==DatabaseQueryKind.View){本体=新規ビュー本体(名前);}
         else if(種類==DatabaseQueryKind.ScalarFunction){本体="return default;";}
-        var 戻り型="int";if(種類==DatabaseQueryKind.TableFunction){戻り型="global::Seamless.Collections.ISet<"+名前+"Row>";}
+        var 戻り型="int";if(種類==DatabaseQueryKind.TableFunction){戻り型="global::Seamless.Collections.ISet<@"+名前+">";}
         this.問い合わせ入力=new(名前,対象.スキーマ,種類,[new("Id","int",false)],[],戻り型,本体);
     }
     private void 問い合わせ編集開始時(文書状態 文書,string 名前){
@@ -73,16 +73,18 @@ public partial class 管理ワークスペース{
         try{this.作成入力を閉じる();this.問い合わせ入力=DatabaseDesigner.ReadQuery(文書.定義,名前);this.選択スキーマ名=this.問い合わせ入力.Schema;this.表示=表示種別.構造;}
         catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
     }
-    private Task 問い合わせを下書きに追加時Async(QueryDesign 設計){
-        if(this.現在文書 is not{} 文書||!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){return Task.CompletedTask;}
+    private Task 問い合わせを下書きに追加時Async(QueryDesign 設計)=>this.処理Async(async()=>{
+        if(this.現在文書 is not{} 文書||!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){return;}
         try{
             Func<string,string>? 雛形=null;
             if(設計.Kind==DatabaseQueryKind.View&&設計.OriginalPath is null&&設計.Body==新規ビュー本体(設計.Name)){雛形=新規ビュー本体;}
             var 候補=DatabaseDesigner.ApplyQuery(文書.定義,設計,formatBody:雛形 is not null,雛形);
             文書.下書き定義を変更(Server.ExternalTransferService.PrepareImportedDefinition(候補));
             文書.プレビュー=null;this.新規作成入力=null;this.問い合わせ入力=null;this.案内=表示文言.取得("問い合わせを下書きへ反映しました。");this.エラーか=false;this.対象を文書で開く(文書.オブジェクト.Single(項目=>項目.Id==設計.Path),"構造");
+            if(設計.OriginalPath is null&&this.現在対象文書 is{DB内の関数か:true} 対象){
+                await this.対象タブを開くAsync(対象,"C#");
+            }
         }
         catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
-        return Task.CompletedTask;
-    }
+    },"問い合わせの定義を下書きに反映しています…");
 }

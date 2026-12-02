@@ -1,4 +1,4 @@
-<section class="表入力カード" aria-label="@表示文言.取得("問い合わせの下書き")">
+<section class="表入力カード" data-edit-focus-lock aria-label="@表示文言.取得("問い合わせの下書き")">
     <h3>@表示文言.取得("{0}の下書き",表示文言.取得(種類名))</h3>
     <div class="名前入力列">
         <label>@(表示文言.取得("名前"))<input aria-label="@表示文言.取得("問い合わせ名")" @bind:get="名前" @bind:set="名前変更時Async" @bind:event="oninput" readonly="@(定義.OriginalPath is not null)"/></label>
@@ -25,7 +25,7 @@
     @if(定義.Kind==DatabaseQueryKind.View){<p class="小案内">@表示文言.取得("処理本体は、結果列の行の型の集合を返してください。")</p>}
     else{<p class="小案内">@表示文言.取得("戻り型を ISet<行の型> にするとテーブル関数になり、結果列を編集できます。")</p>}
     <p class="小案内">@(表示文言.取得("container からDB直下と各スキーマを参照できます。"))</p>
-    <div class="表入力操作"><span></span><button class="控えめボタン" data-ui-sound="cancel" @onclick="取消時"><操作アイコン 種類="取消"/>@(表示文言.取得("取消"))</button><button class="主要ボタン" data-ui-sound="edit" @onclick="反映時Async"><操作アイコン 種類="下書きに反映"/>@(表示文言.取得("下書きに反映"))</button></div>
+    <div class="表入力操作"><span></span><button class="控えめボタン" data-edit-cancel data-ui-sound="cancel" @onclick="取消時"><操作アイコン 種類="取消"/>@(表示文言.取得("取消"))</button><button class="主要ボタン" data-edit-apply data-manager-wait="@表示文言.取得("問い合わせの定義を下書きに反映しています…")" data-ui-sound="edit" @onclick="反映時Async"><操作アイコン 種類="下書きに反映"/>@(表示文言.取得("下書きに反映"))</button></div>
 </section>
 @code{
     [Parameter,EditorRequired]public QueryDesign 定義{get;set;}=default!;

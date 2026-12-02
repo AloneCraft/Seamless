@@ -10,7 +10,7 @@
         }
     </div>
     @if(名前.Length>0){
-        <fieldset class="関係ツリー入力" aria-label="@表示文言.取得("リレーションシップを追加")" disabled="@(操作停止中か||反映中か)">
+        <fieldset class="関係ツリー入力" data-edit-focus-lock aria-label="@表示文言.取得("リレーションシップを追加")" disabled="@(操作停止中か||反映中か)">
             <div class="関係ツリー表" role="group" aria-label="@表示文言.取得("親テーブル")">
                 <span>@表示文言.取得("親テーブル")</span>
                 <型入力 ラベル="親テーブル" 値="@親入力" 候補="表候補" 指定候補のみか="true" 値変更時="値=>表入力(値,true)"/>
@@ -39,8 +39,8 @@
                 }
             </div>
             <div class="関係図入力操作">
-                <button type="button" class="主要ボタン" disabled="@(!反映可能か)" data-ui-sound="confirm" @onclick="反映Async">@表示文言.取得("下書きに反映")</button>
-                <button type="button" class="控えめボタン" data-ui-sound="cancel" @onclick="閉じるAsync">@表示文言.取得("取消")</button>
+                <button type="button" class="主要ボタン" data-edit-apply disabled="@(!反映可能か)" data-ui-sound="confirm" @onclick="反映Async">@表示文言.取得("下書きに反映")</button>
+                <button type="button" class="控えめボタン" data-edit-cancel data-ui-sound="cancel" @onclick="閉じるAsync">@表示文言.取得("取消")</button>
             </div>
         </fieldset>
     }

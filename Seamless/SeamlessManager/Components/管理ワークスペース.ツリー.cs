@@ -52,7 +52,7 @@ public partial class 管理ワークスペース{
         this.タブ順序.追加(ID);
     }
     private void ツリースキーマ選択時(string ID,string 名前){this.ツリー文書を選ぶ(ID);this.スキーマを選ぶ(名前);}
-    private async Task ツリー項目選択時(string ID,CatalogObject 項目){
+    private async Task ツリー項目選択時(string ID,CatalogObject 項目,bool 新規か=false){
         var 世代=++this.対象選択世代;
         var 元=this.現在対象文書;
         if(this.モジュール is not null){await this.モジュール.InvokeVoidAsync("作業スクロールを確保",this.根);}
@@ -66,7 +66,7 @@ public partial class 管理ワークスペース{
         this.オブジェクトを選ぶ時(項目);
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&
             this.現在対象文書 is{} 文書&&文書.DBID==ID&&文書.対象?.Id==項目.Id){
-            await this.対象タブを開くAsync(文書,文書.表示を引き継ぐ(元));
+            await this.対象タブを開くAsync(文書,新規か&&文書.DB内の関数か?"C#":文書.表示を引き継ぐ(元));
         }
     }
     private async Task 診断対象を開くAsync(文書状態 文書,Definition 確認定義,CatalogObject 対象,string 部分ID,DiagnosticInfo[] 診断){

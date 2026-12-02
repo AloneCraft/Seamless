@@ -137,6 +137,8 @@ public sealed class PhysicalStoreDiagramTests{
         });
         Assert.Contains("通常計画に復帰",html);
         Assert.Contains("1 ワーカー · 12 ms",html);
+        Assert.Contains("2 ms 延長",html);
+        Assert.Contains("比較対象外",html);
         Assert.Contains("未計測",html);
     }
 

@@ -22,6 +22,7 @@ public sealed partial class DatabaseDesigner{
         Assert.Equal(12,Seamless.Management.DatabaseDesigner.Objects(definition).Length);
         const string probe="""
             using System.Linq;
+            using UserCode.Extensions;
             namespace UserCode;
             public static class Probe{
                 // 行の投入は試験側の取引で行う(管理サーバーの中の利用者コードは取引を開けない)。

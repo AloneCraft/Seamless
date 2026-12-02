@@ -6,12 +6,13 @@
   <resheader name="version">
     <value>2.0</value>
   </resheader>
-  <data name=".slnx / .csproj は選択すると開きます。" xml:space="preserve">
-    <value>Select an .slnx or .csproj file to open it.</value>
+  <data name=".slnx / .sln / .csproj は選択すると開きます。" xml:space="preserve">
+    <value>Select an .slnx, .sln, or .csproj file to open it.</value>
   </data>
-  <data name=".slnx / フォルダー / .csproj" xml:space="preserve">
-    <value>.slnx / folder / .csproj</value>
+  <data name=".slnx / .sln / フォルダー / .csproj" xml:space="preserve">
+    <value>.slnx / .sln / folder / .csproj</value>
   </data>
+  <data name="ソリューションを開く" xml:space="preserve"><value>Open solution</value></data>
   <data name="· 表示上限に達しました" xml:space="preserve">
     <value>· Display limit reached</value>
   </data>
@@ -323,8 +324,8 @@
   <data name="ホバー・右クリックで対象の操作" xml:space="preserve">
     <value>Hover or right-click for actions</value>
   </data>
-  <data name="ホスト内の管理API" xml:space="preserve">
-    <value>In-process management API</value>
+  <data name="このManagerがつながっているサーバーの環境" xml:space="preserve">
+    <value>Environment of the server this Manager is connected to</value>
   </data>
   <data name="メソッド・対象・結果コード" xml:space="preserve">
     <value>Method, target, or result code</value>
@@ -1181,11 +1182,11 @@
   <data name="作成中の操作結果を照会してください。" xml:space="preserve">
     <value>Check the result of the creation in progress.</value>
   </data>
-  <data name="成果物を取り込みました。DB画面の「変更を確認」から検証・明示適用へ進めます。" xml:space="preserve">
-    <value>Build imported. Use Review changes on the database page to validate and apply it.</value>
+  <data name="成果物を取り込みました。DB画面で検証結果を確認し、「この変更を適用」を選べます。" xml:space="preserve">
+    <value>Build output imported. Review the validation result in the database view, then select Apply these changes.</value>
   </data>
-  <data name="成果物を選択しました · 「変更を確認」から検証・明示適用へ進めます。" xml:space="preserve">
-    <value>Build selected · Use Review changes to validate and apply it.</value>
+  <data name="成果物を選択しました。DB画面で検証結果を確認できます。" xml:space="preserve">
+    <value>Build output selected. The validation result is available in the database view.</value>
   </data>
   <data name="接続しています…" xml:space="preserve">
     <value>Connecting…</value>
@@ -1304,8 +1305,8 @@
   <data name="{0}件のプロジェクト · {1}" xml:space="preserve">
     <value>{0} projects · {1}</value>
   </data>
-  <data name="{0} · DB下書き r{1}へ反映しました。DB画面から変更を確認できます。" xml:space="preserve">
-    <value>{0} · Updated database draft r{1}. Review the changes on the database page.</value>
+  <data name="{0} · DB下書き r{1}へ反映しました。DB画面に差分と検証結果を表示します。" xml:space="preserve">
+    <value>{0} · Applied to database draft r{1}. The database view shows the diff and validation result.</value>
   </data>
   <data name="DB下書き r{0}は保管済みです。画面または追加入力を確認してください。 {1}" xml:space="preserve">
     <value>Database draft r{0} has been saved. Check the page or your additional edits. {1}</value>
@@ -1337,8 +1338,8 @@
   <data name="次回起動時に反映されます。" xml:space="preserve">
     <value>Changes take effect at the next startup.</value>
   </data>
-  <data name="取り込んだ後、DB画面で変更を確認して適用できます。" xml:space="preserve">
-    <value>After importing, review and apply the changes on the database page.</value>
+  <data name="取り込んだ後、DB画面の「この変更を適用」で公開できます。" xml:space="preserve">
+    <value>After importing, select Apply these changes in the database view to publish.</value>
   </data>
   <data name=" 追加の入力の退避先 · " xml:space="preserve">
     <value> Additional edits backed up to · </value>
@@ -1441,6 +1442,9 @@
   </data>
   <data name="権限.サーバー管理" xml:space="preserve">
     <value>Manage server</value>
+  </data>
+  <data name="権限.データベースの作成" xml:space="preserve">
+    <value>Create database</value>
   </data>
   <data name="C#ソース" xml:space="preserve">
     <value>C# source</value>
@@ -1877,6 +1881,9 @@
   <data name="接続種別は未記録" xml:space="preserve">
     <value>Connection type not recorded</value>
   </data>
+  <data name="拡大・縮小" xml:space="preserve">
+    <value>Zoom</value>
+  </data>
   <data name="全体表示" xml:space="preserve">
     <value>Fit to view</value>
   </data>
@@ -1928,6 +1935,7 @@
   <data name="型の記録なし" xml:space="preserve">
     <value>Type not recorded</value>
   </data>
+  <data name="SQL型への対応なし" xml:space="preserve"><value>No matching SQL type</value></data>
   <data name="NULL許容性" xml:space="preserve">
     <value>Nullability</value>
   </data>
@@ -1982,6 +1990,10 @@
   <data name="実行時の計測" xml:space="preserve"><value>Execution measurement</value></data>
   <data name="計測なし" xml:space="preserve"><value>No measurement</value></data>
   <data name="軽量実測" xml:space="preserve"><value>Lightweight statistics</value></data>
+  <data name="詳細実測" xml:space="preserve"><value>Detailed profiling</value></data>
+  <data name="計測設定" xml:space="preserve"><value>Measurement settings</value></data>
+  <data name="計測して再読込" xml:space="preserve"><value>Reload and measure</value></data>
+  <data name="計測して実行" xml:space="preserve"><value>Run and measure</value></data>
   <data name="計測設定は次回の実行に適用します。" xml:space="preserve"><value>Measurement settings apply to the next execution.</value></data>
   <data name="実行を取り消す" xml:space="preserve"><value>Cancel execution</value></data>
   <data name="実行を取り消しました。" xml:space="preserve"><value>Execution canceled.</value></data>
@@ -2000,6 +2012,8 @@
   <data name="計測範囲と未収集項目" xml:space="preserve"><value>Measurement scope and uncollected metrics</value></data>
   <data name="出力なし" xml:space="preserve"><value>No output</value></data>
   <data name="応答上限による部分取得" xml:space="preserve"><value>Partial result due to response limit</value></data>
+  <data name="実行失敗による部分取得" xml:space="preserve"><value>Partial result due to execution failure</value></data>
+  <data name="実行取消による部分取得" xml:space="preserve"><value>Partial result due to cancellation</value></data>
   <data name="取得完了" xml:space="preserve"><value>Retrieval complete</value></data>
   <data name="経過時間はDBゲートの待機開始から結果構築・読取セッション解放までです。通信と上位受付枠の待機は範囲外です。" xml:space="preserve"><value>Elapsed time spans DB gate waiting through result construction and read session release. Communication and upstream admission waiting are outside this scope.</value></data>
   <data name="初回出力までの時間はDBゲート待機を含みます。観測出力数には上限判定の先読みを含みます。" xml:space="preserve"><value>Time to first output includes DB gate waiting. Observed output count includes the lookahead used to detect the result limit.</value></data>
@@ -2201,7 +2215,8 @@
   <data name="最大化" xml:space="preserve"><value>Maximize</value></data>
   <data name="元の表示に戻す · Esc" xml:space="preserve"><value>Restore the previous view · Esc</value></data>
   <data name="元に戻す" xml:space="preserve"><value>Restore</value></data>
-  <data name="矢印は静的な依存関係です。線の色・破線は接続種別、太さは固定です。実行アニメーションはありません。" xml:space="preserve"><value>Arrows show static dependencies. Colors and dash patterns identify connection types. Line width is fixed. Execution is not animated.</value></data>
+  <data name="通常の矢印は依存関係を表し、色と破線で接続種別を示します。" xml:space="preserve"><value>Standard arrows show dependencies. Color and dash patterns identify the connection types.</value></data>
+  <data name="再生中の青い線は、現在位置までに記録された受け取りを示します。" xml:space="preserve"><value>During replay, blue lines mark transfers recorded by the current playback position.</value></data>
   <data name="矢印は静的な制御フローです。戻り辺は破線、太さは固定です。実行アニメーションはありません。" xml:space="preserve"><value>Arrows show static control flow. Back edges are dashed. Line width is fixed. Execution is not animated.</value></data>
   <data name="全文選択中は矢印キーでセル移動 · F2で文字編集 · Tabで次のセル · Escで取消" xml:space="preserve"><value>When all text is selected, arrow keys move between cells · F2 edits text · Tab moves to the next cell · Esc cancels</value></data>
   <data name="この要素の意味" xml:space="preserve"><value>What this element means</value></data>
@@ -2564,7 +2579,7 @@
   <data name="ビルドして検査" xml:space="preserve"><value>Build and inspect</value></data>
   <data name="SDKでビルドし、DLL・PDB・元ソース・依存DLLの検査に成功しました。" xml:space="preserve"><value>Built with the SDK and inspected the DLL, PDB, source, and dependencies.</value></data>
   <data name="反映・ビルド・取り込み" xml:space="preserve"><value>Apply, build, and import</value></data>
-  <data name="DB下書きへ反映し、SDKでビルド・検査して取り込みます。適用はDB画面で変更を確認してから行います。" xml:space="preserve"><value>Applies to the DB draft, then builds with the SDK, inspects, and imports. Apply the changes after reviewing them in the DB view.</value></data>
+  <data name="DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。" xml:space="preserve"><value>Updates the database draft, then builds, inspects, and imports it with the SDK. Publish using Apply these changes in the database view.</value></data>
   <data name="復元の手順" xml:space="preserve"><value>Recovery guide</value></data>
   <data name="困ったときの場面を選ぶと、手順と、チャットAIに貼る問い合わせ文・エージェントに渡す指示文を表示します。Managerに入れないときは、CLIの recovery-guide で同じものを表示できます。" xml:space="preserve"><value>Choose a situation to see the steps, a question to paste into a chat AI, and instructions for an agent. If you cannot sign in to Manager, the CLI command recovery-guide shows the same.</value></data>
   <data name="復元の場面" xml:space="preserve"><value>Recovery situation</value></data>
@@ -2616,55 +2631,181 @@
   <data name="戻り型 {0}" xml:space="preserve"><value>Return type {0}</value></data>
   <data name="レコードの集合を返すには、関数に結果列を追加してください。" xml:space="preserve"><value>Add a result column to return a set of records.</value></data>
   <data name="保存済み {0} 行" xml:space="preserve"><value>{0} saved rows</value></data>
-  <data name="テーブルのC#は読み取り専用です。構造は左のツリーで編集できます。" xml:space="preserve"><value>Table C# is read-only. Edit the structure in the left tree.</value></data>
+  <data name="読み取り専用。構造は左のツリーで編集できます。" xml:space="preserve"><value>Read-only. Edit the structure in the left tree.</value></data>
   <data name="外側の宣言（読み取り専用）" xml:space="preserve"><value>Enclosing declaration (read-only)</value></data>
   <data name="処理本体のC#を確認してください。宣言は左のツリーで変更できます。" xml:space="preserve"><value>Check the C# in the body. Change the declaration in the left tree.</value></data>
-  <data name="ここでは処理本体を編集します。宣言は左のツリーで変更できます。" xml:space="preserve"><value>Edit the body here. Change the declaration in the left tree.</value></data>
+  <data name="薄黄色の宣言は読み取り専用です。構造は左のツリーで編集できます。" xml:space="preserve"><value>Yellow declarations are read-only. Edit the structure in the left tree.</value></data>
   <data name="この表示を閉じる" xml:space="preserve"><value>Close this view</value></data>
-  <data name="データベースのクラス定義（読み取り専用）" xml:space="preserve"><value>Database class definition (read-only)</value></data>
+  <data name="データベースのC#ソース（読み取り専用）" xml:space="preserve"><value>Database C# source (read-only)</value></data>
   <data name="スキーマのクラス定義（読み取り専用）" xml:space="preserve"><value>Schema class definition (read-only)</value></data>
-  <data name="表示できるクラス宣言がありません。" xml:space="preserve"><value>No class declaration is available.</value></data>
+  <data name="表示できるC#ソースがありません。" xml:space="preserve"><value>No C# source is available.</value></data>
   <data name="バックアップの保存先" xml:space="preserve"><value>Backup location on the server</value></data>
   <data name="保存先をコピー" xml:space="preserve"><value>Copy location</value></data>
   <data name="最近の変更適用時のバックアップ" xml:space="preserve"><value>Recent backups from applied changes</value></data>
   <data name="データベースの下書き" xml:space="preserve"><value>Database drafts</value></data>
   <data name="確認するデータベースの下書きがありません。" xml:space="preserve"><value>There are no database drafts to review.</value></data>
-  <data name="ソリューションを開く" xml:space="preserve"><value>Open solution</value></data>
-  <data name="詳細実測" xml:space="preserve"><value>Detailed profiling</value></data>
-  <data name="計測設定" xml:space="preserve"><value>Measurement settings</value></data>
-  <data name="計測して再読込" xml:space="preserve"><value>Reload and measure</value></data>
-  <data name="計測して実行" xml:space="preserve"><value>Run and measure</value></data>
   <data name="ビルド作業先：MEMFS" xml:space="preserve"><value>Build workspace: MEMFS</value></data>
+  <data name="ビルド作業先：通常ディスク" xml:space="preserve"><value>Build workspace: local disk</value></data>
+  <data name="ビルド作業先：指定フォルダー" xml:space="preserve"><value>Build workspace: configured folder</value></data>
+  <data name="外部公開はサーバー型のManagerで設定できます。" xml:space="preserve"><value>External access is available when Manager runs in server mode.</value></data>
+  <data name="公開HTTPSアドレス" xml:space="preserve"><value>Public HTTPS address</value></data>
+  <data name="外部公開は起動引数で指定されています。" xml:space="preserve"><value>External access is configured by a startup argument.</value></data>
+  <data name="外部公開の変更を反映するにはサーバーを再起動してください。" xml:space="preserve"><value>Restart the server to apply the external access change.</value></data>
+  <data name="外部公開には秘密鍵付きのHTTPS証明書が必要です。" xml:space="preserve"><value>External access requires an HTTPS certificate with a private key.</value></data>
+  <data name="HTTPS証明書が有効期間外です。" xml:space="preserve"><value>The HTTPS certificate is outside its validity period.</value></data>
+  <data name="HTTPS証明書の名前が公開アドレスと一致しません。" xml:space="preserve"><value>The HTTPS certificate does not match the public address.</value></data>
+  <data name="行の操作" xml:space="preserve"><value>Row actions</value></data>
+  <data name="行を選択" xml:space="preserve"><value>Select row</value></data>
+  <data name="貼り付ける行は {0} 列にそろえてください。" xml:space="preserve"><value>Each pasted row must contain {0} columns.</value></data>
+  <data name="行をクリックして選択 · ドラッグやShiftで範囲選択 · Ctrlで追加 · 選択した行のセルをクリックして編集 · Ctrl+C／Ctrl+V · 末尾の＊に入力して行追加 · 矢印・Enter・Tabで移動 · F2で文字編集 · Escでセル取消 · Ctrl+Sで保存" xml:space="preserve"><value>Click a row to select it · Drag or Shift-click for a range; Ctrl to add; click a selected cell to edit; Ctrl+C/Ctrl+V; type in the last row to add a row · Arrows to move · Enter down · Tab next · F2 to edit · Esc to cancel cell edit · Ctrl+S to save</value></data>
+  <data name="テーブルの一覧でまとめて保存できます。" xml:space="preserve"><value>Save all row changes from Tables.</value></data>
+  <data name="各テーブルの競合や公開版を確認してください。" xml:space="preserve"><value>Check each table for conflicts and confirm its published version.</value></data>
+  <data name="取引を通さない表は、複数テーブルと一緒に保存できません。" xml:space="preserve"><value>A table that bypasses transactions cannot be saved with other tables.</value></data>
+  <data name="未保存の行データ" xml:space="preserve"><value>Unsaved row changes</value></data>
+  <data name="テーブルのデータ" xml:space="preserve"><value>Table data</value></data>
   <data name="公開済みのテーブルがありません。" xml:space="preserve"><value>No published tables.</value></data>
   <data name="表示するテーブル" xml:space="preserve"><value>Tables to display</value></data>
+  <data name="リレーションシップ" xml:space="preserve"><value>Relationships</value></data>
+  <data name="リレーションシップを追加" xml:space="preserve"><value>Add relationship</value></data>
+  <data name="参照元テーブル" xml:space="preserve"><value>Referencing table</value></data>
+  <data name="参照先テーブル" xml:space="preserve"><value>Referenced table</value></data>
+  <data name="{0}に対応する参照元の列" xml:space="preserve"><value>Referencing column for {0}</value></data>
+  <data name="同名のリレーションシップがあります。" xml:space="preserve"><value>A relationship with this name already exists.</value></data>
+  <data name="同じ参照元の列は一度だけ指定してください。" xml:space="preserve"><value>Select each referencing column only once.</value></data>
+  <data name="参照元の列から参照先の鍵へつなぎます。" xml:space="preserve"><value>Connect a referencing column to a primary key.</value></data>
+  <data name="参照先の鍵を選んでください。" xml:space="preserve"><value>Select the referenced key.</value></data>
+  <data name="参照先の主キー列を選んでください。" xml:space="preserve"><value>Select a primary key column in the referenced table.</value></data>
+  <data name="リレーションシップ図" xml:space="preserve"><value>Relationship diagram</value></data>
+  <data name="左のツリーからテーブルをここにドラッグしてください。" xml:space="preserve"><value>Drag a table here from the tree on the left.</value></data>
+  <data name="列の編集を終了" xml:space="preserve"><value>Finish editing the column</value></data>
+  <data name="編集を確定しますか？" xml:space="preserve"><value>Apply your edits?</value></data>
   <data name="対応する生成分岐を開く" xml:space="preserve"><value>Open the generated branch</value></data>
+  <data name="対応する生成分岐" xml:space="preserve"><value>Corresponding generated branches</value></data>
+  <data name="選択した演算に対応する生成分岐の記録がありません。" xml:space="preserve"><value>No generated branch was recorded for the selected operation.</value></data>
   <data name="下書きの計画を取得" xml:space="preserve"><value>Load draft plan</value></data>
   <data name="公開版が使う {0} が現在のサーバーのものと異なるため、実行計画を開けません。管理者に公開版の復旧を依頼してください。" xml:space="preserve"><value>The published database uses a different {0} than the current server. Ask an administrator to recover the published version before opening its execution plan.</value></data>
+  <data name="下書きのビルドに使った {0} が現在のサーバーのものと異なります。DB画面を開き、下書きの自動検証結果を確認してください。" xml:space="preserve"><value>The draft was built with a different {0}. Open the database view and check the automatic validation result.</value></data>
+  <data name="{1} の参照元は {0} 型と解釈されています。この型の値から {1} を参照できません。" xml:space="preserve"><value>The compiler treats the value before {1} as {0}. Member {1} is unavailable on that type.</value></data>
+  <data name="メソッドとコンストラクターの引数" xml:space="preserve"><value>Method and constructor parameters</value></data>
+  <data name="ビューの戻り型からの候補です。型を明示して呼び出せます。" xml:space="preserve"><value>Suggested from the view's return type. Specify the type explicitly to call this constructor.</value></data>
   <data name="データを削除しますか？" xml:space="preserve"><value>Delete data?</value></data>
   <data name="バックアップを作成してから削除します。" xml:space="preserve"><value>A backup will be created before deleting the data.</value></data>
   <data name="バックアップして適用" xml:space="preserve"><value>Back up and apply</value></data>
   <data name="データベース「{0}」の定義と保存済みの行を削除します。" xml:space="preserve"><value>This deletes the definition and saved rows of database “{0}”.</value></data>
   <data name="データベース「{0}」に、データの削除を含む変更を適用します。" xml:space="preserve"><value>This applies changes that delete data from database “{0}”.</value></data>
   <data name="最新の下書きの検証が完了していません。" xml:space="preserve"><value>The latest draft has not been validated yet.</value></data>
+  <data name="クエリの in には、行の集合を指定してください。" xml:space="preserve"><value>Specify a collection of rows after in.</value></data>
+  <data name="クエリの in には、行の集合を指定してください。DB直下のテーブルは q.テーブル名（例：q.t1）で参照できます。" xml:space="preserve"><value>Specify a collection of rows after in. Refer to a database table as q.TableName, for example q.t1.</value></data>
   <data name="専用C#プロジェクトを開く" xml:space="preserve">
     <value>Open dedicated C# project</value>
+  </data>
+  <data name="DBやサーバーでできる操作をロールにまとめ、利用者やグループに割り当てます。" xml:space="preserve">
+    <value>Group database and server permissions into roles and assign them to users or groups.</value>
+  </data>
+  <data name="共通の権限ポリシーは未設定です。" xml:space="preserve">
+    <value>The shared permissions policy is not configured.</value>
+  </data>
+  <data name="このデータベースの専用C#プロジェクトを選択してください。" xml:space="preserve">
+    <value>Select a dedicated C# project for this database.</value>
   </data>
   <data name="成果物ハッシュ" xml:space="preserve"><value>Artifact hash</value></data>
   <data name="適用結果が未確定" xml:space="preserve"><value>Apply result is pending</value></data>
   <data name="DB画面で下書きの競合を解消してください。" xml:space="preserve"><value>Resolve the draft conflict in the database view.</value></data>
+  <data name="このDBは削除予定です。" xml:space="preserve"><value>This database is marked for deletion.</value></data>
+  <data name="この接続では、下書きを保管すると実行計画を表示できます。" xml:space="preserve"><value>On this connection, save the draft to view the execution plan.</value></data>
+  <data name="下書きにエラーがあります。DB画面で検証結果を確認してください。" xml:space="preserve"><value>The draft has errors. Review the validation result in the database view.</value></data>
+  <data name="編集中のC#を検証しています。" xml:space="preserve"><value>Validating the current C#.</value></data>
+  <data name="最適化前後" xml:space="preserve"><value>Before and after optimization</value></data>
+  <data name="実行の詳細を取得できません" xml:space="preserve"><value>Execution details are unavailable</value></data>
+  <data name="メタデータトークン" xml:space="preserve"><value>Metadata token</value></data>
+  <data name="実行時の引数" xml:space="preserve"><value>Execution arguments</value></data>
+  <data name="引数なし" xml:space="preserve"><value>No arguments</value></data>
+  <data name="実行時の引数は未記録です" xml:space="preserve"><value>Execution arguments were not recorded</value></data>
+  <data name="クエリ全体の記録を再生" xml:space="preserve"><value>Replay the recorded query execution</value></data>
+  <data name="一時停止" xml:space="preserve"><value>Pause</value></data>
+  <data name="先頭へ" xml:space="preserve"><value>Back to start</value></data>
+  <data name="再生位置" xml:space="preserve"><value>Playback position</value></data>
+  <data name="呼び出し →" xml:space="preserve"><value>Invocation →</value></data>
+  <data name="← 観測した出力" xml:space="preserve"><value>← Observed output</value></data>
+  <data name="再生できるのは記録された範囲です。全体の観測出力数は{0}件です。" xml:space="preserve"><value>Playback covers the recorded portion. Total observed output: {0}.</value></data>
+  <data name="この実行には再生用の記録がありません。" xml:space="preserve"><value>No playback data was recorded for this execution.</value></data>
+  <data name="この計画に対応する演算の入出力記録がありません。" xml:space="preserve"><value>No operator input or output records match this plan.</value></data>
   <data name="一部の記録" xml:space="preserve"><value>Partial recording</value></data>
+  <data name="生成した処理が列挙時に呼び出すライブラリ演算です。呼び出し先と引数を記録しています。" xml:space="preserve"><value>A library operator called by the generated code during enumeration. The bound method and arguments are recorded.</value></data>
+  <data name="ライブラリ演算へ渡される入力です。" xml:space="preserve"><value>An input passed to a library operator.</value></data>
+  <data name="いずれかの入力に含まれる要素を、重複を除いて返します。" xml:space="preserve"><value>Returns distinct elements found in either input.</value></data>
+  <data name="両方の入力に含まれる要素を、重複を除いて返します。" xml:space="preserve"><value>Returns distinct elements found in both inputs.</value></data>
+  <data name="左の入力に含まれ、右の入力には含まれない要素を、重複を除いて返します。" xml:space="preserve"><value>Returns distinct elements present in the left input and absent from the right input.</value></data>
+  <data name="具体的な処理は、記録された呼び出し先とプロパティで確認できます。" xml:space="preserve"><value>Inspect the recorded method and properties for details.</value></data>
+  <data name="効果音" xml:space="preserve"><value>Sound effects</value></data>
+  <data name="効果音プリセット" xml:space="preserve"><value>Sound preset</value></data>
+  <data name="プリセット {0}" xml:space="preserve"><value>Preset {0}</value></data>
+  <data name="正常音を試聴" xml:space="preserve"><value>Preview success</value></data>
+  <data name="試聴" xml:space="preserve"><value>Preview sounds</value></data>
   <data name="適用する変更がありません。" xml:space="preserve"><value>There are no changes to apply.</value></data>
   <data name="適用する権限がありません。" xml:space="preserve"><value>You do not have permission to apply changes.</value></data>
   <data name="下書きの検証エラーをDB画面で確認してください。" xml:space="preserve"><value>See the draft validation errors in the database review.</value></data>
   <data name="処理中…" xml:space="preserve"><value>Working…</value></data>
+  <data name="異常音を試聴" xml:space="preserve"><value>Preview error</value></data>
+  <data name="C#・実行計画" xml:space="preserve"><value>C# and execution plan</value></data>
+  <data name="計画に戻る" xml:space="preserve"><value>Back to plan</value></data>
+  <data name="元のC#" xml:space="preserve"><value>Original C#</value></data>
   <data name="生成C#" xml:space="preserve"><value>Generated C#</value></data>
+  <data name="表示するコード" xml:space="preserve"><value>Code to display</value></data>
+  <data name="対応範囲 {0}件" xml:space="preserve"><value>{0} matching ranges</value></data>
+  <data name="対応箇所へ移動" xml:space="preserve"><value>Go to the match</value></data>
+  <data name="対応範囲の記録なし" xml:space="preserve"><value>No recorded matching range</value></data>
+  <data name="コードからノードを選択" xml:space="preserve"><value>Select a node from code</value></data>
   <data name="適用された最適化" xml:space="preserve"><value>Applied optimizations</value></data>
+  <data name="元の集合演算が保証する結果の一意性を保つため、射影の後で重複を除きます。" xml:space="preserve"><value>Duplicates are removed after projection to preserve the original set operation’s uniqueness guarantee.</value></data>
+  <data name="接続履歴" xml:space="preserve"><value>Connection history</value></data>
+  <data name="サーバー名" xml:space="preserve"><value>Server name</value></data>
+  <data name="認証" xml:space="preserve"><value>Authentication</value></data>
+  <data name="SQL Server 認証" xml:space="preserve"><value>SQL Server Authentication</value></data>
+  <data name="ユーザー名" xml:space="preserve"><value>User name</value></data>
+  <data name="暗号化" xml:space="preserve"><value>Encryption</value></data>
+  <data name="必須" xml:space="preserve"><value>Mandatory</value></data>
+  <data name="オプション" xml:space="preserve"><value>Optional</value></data>
+  <data name="厳格" xml:space="preserve"><value>Strict</value></data>
+  <data name="証明書内のホスト名" xml:space="preserve"><value>Host name in certificate</value></data>
+  <data name="サーバー証明書を信頼する" xml:space="preserve"><value>Trust server certificate</value></data>
+  <data name="Manager サーバーを実行している Windows アカウントで接続します。" xml:space="preserve"><value>Connects using the Windows account running the Manager server.</value></data>
+  <data name="接続文字列（パスワードを除く）" xml:space="preserve"><value>Connection string (without password)</value></data>
+  <data name="接続履歴を読めません。" xml:space="preserve"><value>The connection history could not be read.</value></data>
+  <data name="下見済み · 未公開" xml:space="preserve"><value>Previewed · unpublished</value></data>
+  <data name="下見が完了しました。DB はまだ公開されていません。画面下の「取り込む」で開始します。" xml:space="preserve"><value>Preview complete. The database is still unpublished. Select Import at the bottom to begin.</value></data>
+  <data name="取り込みに失敗しました · 未公開" xml:space="preserve"><value>Import failed · unpublished</value></data>
+  <data name="今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件" xml:space="preserve"><value>Routine SQL definitions to save: {0} · Executable C# bodies: {1}</value></data>
+  <data name="フルスクリーン" xml:space="preserve"><value>Fullscreen</value></data>
+  <data name="フルスクリーンを開始できませんでした。" xml:space="preserve"><value>Could not enter fullscreen.</value></data>
+  <data name="参照先の鍵／必須の参照元" xml:space="preserve"><value>Referenced key / required foreign key</value></data>
+  <data name="NULL を許す参照元" xml:space="preserve"><value>Nullable foreign key</value></data>
+  <data name="{0} · NULL を許す参照元" xml:space="preserve"><value>{0} · Nullable foreign key</value></data>
+  <data name="{0} · 必須の参照元" xml:space="preserve"><value>{0} · Required foreign key</value></data>
+  <data name="文書の復元" xml:space="preserve"><value>Document restoration</value></data>
   <data name="下書きを検証中…" xml:space="preserve"><value>Validating the draft…</value></data>
   <data name="下書きの検証を待っています。" xml:space="preserve"><value>Waiting for draft validation.</value></data>
   <data name="下書きの検証に失敗しました。" xml:space="preserve"><value>Draft validation failed.</value></data>
+  <data name="検証エラー" xml:space="preserve"><value>Validation errors</value></data>
+  <data name="検証エラー {0} 件" xml:space="preserve"><value>Validation errors ({0})</value></data>
+  <data name="公開版 v{0} の実行計画" xml:space="preserve"><value>Published v{0} execution plan</value></data>
+  <data name="取り込みの進捗" xml:space="preserve"><value>Import progress</value></data>
+  <data name="取り込みをキャンセル" xml:space="preserve"><value>Cancel import</value></data>
+  <data name="取り込みをキャンセルしています…" xml:space="preserve"><value>Cancelling import…</value></data>
+  <data name="{0} / {1} 行" xml:space="preserve"><value>{0} / {1} rows</value></data>
+  <data name="{0} 行を読み込み済み" xml:space="preserve"><value>{0} rows read</value></data>
+  <data name="取り込み内容を確認" xml:space="preserve"><value>Review import details</value></data>
+  <data name="取り込み内容を再確認" xml:space="preserve"><value>Review import details again</value></data>
+  <data name="3. 取り込み内容" xml:space="preserve"><value>3. Import details</value></data>
+  <data name="取り込み内容を確認しています" xml:space="preserve"><value>Reviewing import details</value></data>
+  <data name="確認が完了しました。データも取り込むか、スキーマだけ取り込むかを選んでください。" xml:space="preserve"><value>Review complete. Choose whether to import the data as well or import the schema only.</value></data>
+  <data name="確認済み · 未公開" xml:space="preserve"><value>Reviewed · unpublished</value></data>
+  <data name="新しい DB 名を入力して、取り込み内容を再確認してください。" xml:space="preserve"><value>Enter a new database name and review the import details again.</value></data>
+  <data name="写しにするビューを変更しました。取り込む前に、取り込み内容を再確認してください。" xml:space="preserve"><value>The views to copy have changed. Review the import details again before importing.</value></data>
   <data name="この段階の絞り込み流量は未収集です。" xml:space="preserve"><value>Filter counts were not collected for this stage.</value></data>
   <data name="ノード計測区間の欠落 {0} 件" xml:space="preserve"><value>{0} profiling regions omitted</value></data>
   <data name="呼出 {0}" xml:space="preserve"><value>Invocation {0}</value></data>
+  <data name="判定済み {0} 件、通過 {1} 件、除外 {2} 件" xml:space="preserve"><value>{0} evaluated, {1} passed, {2} filtered out</value></data>
   <data name="判定済み {0} 件" xml:space="preserve"><value>{0} evaluated</value></data>
   <data name="通過 {0} 件" xml:space="preserve"><value>{0} passed</value></data>
   <data name="除外 {0} 件" xml:space="preserve"><value>{0} filtered out</value></data>
@@ -2680,13 +2821,194 @@
   <data name="元の LINQ と結果が一致します。" xml:space="preserve"><value>The result matches the original LINQ result.</value></data>
   <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>The rows shown by both stages match. A full result match is unverified.</value></data>
   <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>The retrieval limit prevented the result comparison.</value></data>
-  <data name="この接続では、下書きを保管すると実行計画を表示できます。" xml:space="preserve"><value>On this connection, save the draft to view the execution plan.</value></data>
-  <data name="編集中のC#を検証しています。" xml:space="preserve"><value>Validating the current C#.</value></data>
-  <data name="C#・実行計画" xml:space="preserve"><value>C# and execution plan</value></data>
-  <data name="計画に戻る" xml:space="preserve"><value>Back to plan</value></data>
-  <data name="公開版 v{0} の実行計画" xml:space="preserve"><value>Published v{0} execution plan</value></data>
-  <data name="データベース「{0}」を削除予定です。" xml:space="preserve"><value>Database “{0}” is pending deletion.</value></data>
-</root>
   <data name="結果出力の値をサンプル表示" xml:space="preserve"><value>Show query output samples</value></data>
   <data name="クエリの結果出力（先頭3件まで）" xml:space="preserve"><value>Query output (first 3 values)</value></data>
   <data name="再生位置までに表示できる出力値はありません。" xml:space="preserve"><value>No output values are available at this playback position.</value></data>
+  <data name="クエリの結果出力 {0} / {1} 件" xml:space="preserve"><value>Query output {0} / {1} rows</value></data>
+  <data name="つなぎ替えた接続の対応は未記録です。" xml:space="preserve"><value>The reconnected edges were not identified in this record.</value></data>
+  <data name="削除後の接続のつなぎ替えはありません。" xml:space="preserve"><value>The removal did not reconnect any edges.</value></data>
+  <data name="左入力" xml:space="preserve"><value>Left input</value></data>
+  <data name="右入力" xml:space="preserve"><value>Right input</value></data>
+  <data name="つなぎ替え {0} → {1}" xml:space="preserve"><value>Reconnected {0} → {1}</value></data>
+  <data name="{0} {1} 件" xml:space="preserve"><value>{0}: {1} rows</value></data>
+  <data name="選択ポート {0} · 観測 {1} 件" xml:space="preserve"><value>Selected port {0} · {1} rows observed</value></data>
+  <data name="判定済み件数から通過件数を引いた値" xml:space="preserve"><value>Evaluated rows minus passed rows</value></data>
+  <data name="このポートの値サンプルは未記録です。" xml:space="preserve"><value>Value samples for this port were not recorded.</value></data>
+  <data name="この段階のクエリ図を開く" xml:space="preserve"><value>Open the query diagram for this stage</value></data>
+  <data name="走査の接続先ノードは未記録です。" xml:space="preserve"><value>The scan's downstream node was not recorded.</value></data>
+  <data name="段階別の所要時間" xml:space="preserve"><value>Elapsed time by stage</value></data>
+  <data name="所要時間" xml:space="preserve"><value>Elapsed time</value></data>
+  <data name="計測条件" xml:space="preserve"><value>Recording mode</value></data>
+  <data name="終了条件" xml:space="preserve"><value>End condition</value></data>
+  <data name="詳細記録なし" xml:space="preserve"><value>Without detailed recording</value></data>
+  <data name="詳細記録込み" xml:space="preserve"><value>With detailed recording</value></data>
+  <data name="取得上限で終了" xml:space="preserve"><value>Stopped at retrieval limit</value></data>
+  <data name="例外で終了" xml:space="preserve"><value>Stopped on exception</value></data>
+  <data name="正常終了" xml:space="preserve"><value>Completed</value></data>
+  <data name="未実行" xml:space="preserve"><value>Not run</value></data>
+  <data name="計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。上限や例外で終了した場合はそこまでの時間です。" xml:space="preserve"><value>Timing covers the stage call, enumeration, and conversion to response values. When a limit or exception stops execution, only the elapsed time up to that point is measured.</value></data>
+  <data name="この変更のノード対応は未記録です。" xml:space="preserve"><value>Node correspondence was not recorded for this change.</value></data>
+  <data name="エラーコード {0}" xml:space="preserve"><value>Error code {0}</value></data>
+  <data name="待機開始 {0} ms へ移動" xml:space="preserve"><value>Go to the start of the wait at {0} ms</value></data>
+  <data name="待機終了 {0} ms へ移動" xml:space="preserve"><value>Go to the end of the wait at {0} ms</value></data>
+  <data name="{0} {1} / {2} 件" xml:space="preserve"><value>{0} {1} / {2} rows</value></data>
+  <data name="選択ポート {0} · 記録 {1} 件" xml:space="preserve"><value>Selected port {0} · {1} rows recorded</value></data>
+  <data name="{0} · 観測 {1} 件" xml:space="preserve"><value>{0} · {1} rows observed</value></data>
+  <data name="計画キー" xml:space="preserve"><value>Plan key</value></data>
+  <data name="このノードと生成コードを開く" xml:space="preserve"><value>Open this node and its generated code</value></data>
+  <data name="次の詳細実行でこのポートの値を採取" xml:space="preserve"><value>Sample this port on the next detailed run</value></data>
+  <data name="次の詳細実行で {0} の {1} を採取" xml:space="preserve"><value>Next detailed run will sample {1} on node {0}</value></data>
+  <data name="採取指定を解除" xml:space="preserve"><value>Clear sample selection</value></data>
+  <data name="再生位置までの値サンプルはありません。" xml:space="preserve"><value>No sample values at this playback position.</value></data>
+  <data name="選択ポートの値サンプル" xml:space="preserve"><value>Sample values for the selected port</value></data>
+  <data name="この値は採取できません。" xml:space="preserve"><value>This value could not be sampled.</value></data>
+  <data name="選択したポートから値を採取できませんでした。" xml:space="preserve"><value>No values were captured for the selected port.</value></data>
+  <data name="走査から {0} へ · 送出 {1} 件" xml:space="preserve"><value>Scan to {0} · {1} records emitted</value></data>
+  <data name="走査から {0} への送出 {1} / {2} 件" xml:space="preserve"><value>Scan to {0} · {1} / {2} records emitted</value></data>
+  <data name="走査の接続先と生成コードを開く" xml:space="preserve"><value>Open scan receiver and generated code</value></data>
+  <data name="外部DBの取り込み画面を開いています…" xml:space="preserve"><value>Opening external database import…</value></data>
+  <data name="問い合わせの定義を下書きに反映しています…" xml:space="preserve"><value>Updating the draft query definition…</value></data>
+  <data name="バックアップして削除" xml:space="preserve"><value>Back up and delete</value></data>
+  <data name="バックアップせずに削除" xml:space="preserve"><value>Delete without backup</value></data>
+  <data name="バックアップせずに削除すると、この操作からは復元できません。" xml:space="preserve"><value>Deleting without a backup means you cannot restore the database from this operation.</value></data>
+  <data name="データベースを削除しています…" xml:space="preserve"><value>Deleting the database…</value></data>
+  <data name="変更を適用しています…" xml:space="preserve"><value>Applying changes…</value></data>
+  <data name="DB の下書きを破棄しています…" xml:space="preserve"><value>Discarding the database draft…</value></data>
+  <data name="DB の削除予定を更新しています…" xml:space="preserve"><value>Updating the pending database deletion…</value></data>
+  <data name="オブジェクトを下書きから削除しています…" xml:space="preserve"><value>Removing the object from the draft…</value></data>
+  <data name="定義を下書きに追加しています…" xml:space="preserve"><value>Adding the definition to the draft…</value></data>
+  <data name="下書きに反映しています…" xml:space="preserve"><value>Updating the draft…</value></data>
+  <data name="実行しています…" xml:space="preserve"><value>Running…</value></data>
+  <data name="表の保存領域を計測しています" xml:space="preserve"><value>Measuring table storage</value></data>
+  <data name="取り込み全体の進捗" xml:space="preserve"><value>Overall import progress</value></data>
+  <data name="{0} / {1} 件 · {2}%" xml:space="preserve"><value>{0} / {1} tasks · {2}%</value></data>
+  <data name="行の変更を保存しています…" xml:space="preserve"><value>Saving row changes…</value></data>
+  <data name="データベース「{0}」を削除予定です。" xml:space="preserve"><value>Database “{0}” is pending deletion.</value></data>
+  <data name="キャリブレーションの判断" xml:space="preserve"><value>Calibration decision</value></data>
+  <data name="計画の選択方式" xml:space="preserve"><value>Selected plan strategy</value></data>
+  <data name="空入力の照合" xml:space="preserve"><value>Empty-input lookup</value></data>
+  <data name="単一要素照合" xml:space="preserve"><value>Single-element lookup</value></data>
+  <data name="候補方式" xml:space="preserve"><value>Candidate strategies</value></data>
+  <data name="選択理由" xml:space="preserve"><value>Selection reason</value></data>
+  <data name="実測効果" xml:space="preserve"><value>Measured effect</value></data>
+  <data name="右入力が {0} 件と生成時に確定したため、校正不要です。" xml:space="preserve"><value>Generation proved that the right input contains {0} rows. Calibration is unnecessary.</value></data>
+  <data name="同条件の対照測定は未取得です。" xml:space="preserve"><value>No controlled measurement under matching conditions is available.</value></data>
+  <data name="結合の接続" xml:space="preserve"><value>Join connections</value></data>
+  <data name="主キー点検索も候補です。図はハッシュ結合を使う場合の接続です。" xml:space="preserve"><value>Primary key lookups are also a candidate. The diagram shows the hash join connections.</value></data>
+  <data name="左入力の行" xml:space="preserve"><value>Left input rows</value></data>
+  <data name="右入力の行" xml:space="preserve"><value>Right input rows</value></data>
+  <data name="プローブ入力" xml:space="preserve"><value>Probe input</value></data>
+  <data name="外側入力" xml:space="preserve"><value>Outer input</value></data>
+  <data name="内側入力" xml:space="preserve"><value>Inner input</value></data>
+  <data name="Lookup 構築" xml:space="preserve"><value>Build lookup</value></data>
+  <data name="Lookup 構築の生成 C# を開く" xml:space="preserve"><value>Open generated C# for the lookup construction</value></data>
+  <data name="探索表参照" xml:space="preserve"><value>Lookup reference</value></data>
+  <data name="結合結果の行" xml:space="preserve"><value>Joined rows</value></data>
+  <data name="結合方式の再生" xml:space="preserve"><value>Join strategy replay</value></data>
+  <data name="照合方式の決定前" xml:space="preserve"><value>Before selecting a strategy</value></data>
+  <data name="再生位置の照合方式 {0}" xml:space="preserve"><value>Join strategy at this time: {0}</value></data>
+  <data name="点検索 {0} 回で切り替え" xml:space="preserve"><value>Switched after {0} point lookups</value></data>
+  <data name="主キー点検索を利用できないため" xml:space="preserve"><value>Primary key lookup unavailable</value></data>
+  <data name="主キー点検索" xml:space="preserve"><value>Primary key lookup</value></data>
+  <data name="ハッシュ結合" xml:space="preserve"><value>Hash join</value></data>
+  <data name="右入力が空" xml:space="preserve"><value>Right input is empty</value></data>
+  <data name="最適化" xml:space="preserve"><value>Optimization</value></data>
+  <data name="最適化を見る" xml:space="preserve"><value>View optimization</value></data>
+  <data name="クエリ図を読み込んでいます…" xml:space="preserve"><value>Loading query diagram…</value></data>
+  <data name="この版には段階別のクエリ図がありません。" xml:space="preserve"><value>This version has no query diagram by stage.</value></data>
+  <data name="クエリ図を見るには下書きを検証するか、公開版を選んでください。" xml:space="preserve"><value>Validate the draft or select a published version to see its query diagram.</value></data>
+  <data name="表示する段階" xml:space="preserve"><value>Stage to show</value></data>
+  <data name="図を左へ" xml:space="preserve"><value>Scroll diagram left</value></data>
+  <data name="図を右へ" xml:space="preserve"><value>Scroll diagram right</value></data>
+  <data name="記録のある処理を表示しています。" xml:space="preserve"><value>Showing recorded operations.</value></data>
+  <data name="この段階の図はありません。" xml:space="preserve"><value>No diagram for this stage.</value></data>
+  <data name="この処理に対応するコードはありません。" xml:space="preserve"><value>No code location is recorded for this operation.</value></data>
+  <data name="C# を見る" xml:space="preserve"><value>View C#</value></data>
+  <data name="配列入力" xml:space="preserve"><value>Array input</value></data>
+  <data name="行を順に取り出す" xml:space="preserve"><value>Read rows in order</value></data>
+  <data name="結果をまとめる" xml:space="preserve"><value>Collect results</value></data>
+  <data name="絞り込み" xml:space="preserve"><value>Filter</value></data>
+  <data name="値を変換" xml:space="preserve"><value>Transform values</value></data>
+  <data name="結合" xml:space="preserve"><value>Join</value></data>
+  <data name="配列にまとめる" xml:space="preserve"><value>Collect into an array</value></data>
+  <data name="リストにまとめる" xml:space="preserve"><value>Collect into a list</value></data>
+  <data name="並べ替え" xml:space="preserve"><value>Sort</value></data>
+  <data name="先頭から取得" xml:space="preserve"><value>Take from the start</value></data>
+  <data name="先頭を飛ばす" xml:space="preserve"><value>Skip from the start</value></data>
+  <data name="処理を組み替えた後" xml:space="preserve"><value>After rearranging operations</value></data>
+  <data name="処理の流れをまとめた後" xml:space="preserve"><value>After combining operations</value></data>
+  <data name="行の流れを記録" xml:space="preserve"><value>Record row flow</value></data>
+  <data name="行の流れを再生" xml:space="preserve"><value>Replay row flow</value></data>
+  <data name="再生する実行" xml:space="preserve"><value>Run to replay</value></data>
+  <data name="この実行を保存" xml:space="preserve"><value>Save this run</value></data>
+  <data name="実行を選ぶ" xml:space="preserve"><value>Choose a run</value></data>
+  <data name="実行を保存しました。" xml:space="preserve"><value>The run was saved.</value></data>
+  <data name="実行記録を保存または読込できません。" xml:space="preserve"><value>The run could not be saved or loaded.</value></data>
+  <data name="この問い合わせの保存件数が上限に達しました。" xml:space="preserve"><value>This query has reached its saved run limit.</value></data>
+  <data name="この問い合わせの実行記録を扱う権限がありません。" xml:space="preserve"><value>You do not have permission to access runs for this query.</value></data>
+  <data name="保存した実行が見つかりません。" xml:space="preserve"><value>The saved run could not be found.</value></data>
+  <data name="詳しい記録" xml:space="preserve"><value>Detailed records</value></data>
+  <data name="処理の変更" xml:space="preserve"><value>Changes to operations</value></data>
+  <data name="選ばれた処理方法" xml:space="preserve"><value>Selected strategy</value></data>
+  <data name="変更を順に見る" xml:space="preserve"><value>Step through changes</value></data>
+  <data name="処理の組み替え" xml:space="preserve"><value>Rearrange operations</value></data>
+  <data name="処理の流れを整理" xml:space="preserve"><value>Combine operations</value></data>
+  <data name="変更の前後の C#" xml:space="preserve"><value>C# before and after the change</value></data>
+  <data name="実行時の最適化判断は未取得です。" xml:space="preserve"><value>Runtime optimization decisions were not collected.</value></data>
+  <data name="最適化判断の記録形式 {0} は未対応です。" xml:space="preserve"><value>Optimization decision format {0} is unsupported.</value></data>
+  <data name="演算ノード" xml:space="preserve"><value>Operator node</value></data>
+  <data name="表 ID" xml:space="preserve"><value>Table ID</value></data>
+  <data name="パーティション" xml:space="preserve"><value>Partition</value></data>
+  <data name="読取版" xml:space="preserve"><value>Read version</value></data>
+  <data name="方式" xml:space="preserve"><value>Strategy</value></data>
+  <data name="理由" xml:space="preserve"><value>Reason</value></data>
+  <data name="項目" xml:space="preserve"><value>Metric</value></data>
+  <data name="根拠" xml:space="preserve"><value>Evidence</value></data>
+  <data name="未取得" xml:space="preserve"><value>Not collected</value></data>
+  <data name="校正値と実行条件" xml:space="preserve"><value>Calibration and execution conditions</value></data>
+  <data name="校正値の記録なし" xml:space="preserve"><value>No calibration values recorded</value></data>
+  <data name="採取上限などで記録できなかった判断 {0} 件" xml:space="preserve"><value>Decisions omitted by collection limits or other constraints: {0}</value></data>
+  <data name="比較で実行した方式 {0}" xml:space="preserve"><value>Strategies executed for comparison: {0}</value></data>
+  <data name="結合の照合方式" xml:space="preserve"><value>Join lookup strategy</value></data>
+  <data name="版付き表の走査方式" xml:space="preserve"><value>Versioned table scan strategy</value></data>
+  <data name="NUMA 件数取得のワーカー配置" xml:space="preserve"><value>NUMA worker placement for counting</value></data>
+  <data name="主キー探索" xml:space="preserve"><value>Primary-key lookup</value></data>
+  <data name="右入力が空なので終了" xml:space="preserve"><value>Stopped on empty right input</value></data>
+  <data name="初期ログ順" xml:space="preserve"><value>Initial log order</value></data>
+  <data name="ハッシュ索引順" xml:space="preserve"><value>Hash index order</value></data>
+  <data name="ワーカーの配置固定なし" xml:space="preserve"><value>Unpinned workers</value></data>
+  <data name="NUMA ノードにワーカーを固定" xml:space="preserve"><value>Workers pinned to NUMA nodes</value></data>
+  <data name="選択" xml:space="preserve"><value>Selected</value></data>
+  <data name="適格・未選択" xml:space="preserve"><value>Eligible, not selected</value></data>
+  <data name="除外" xml:space="preserve"><value>Excluded</value></data>
+  <data name="比較で実行" xml:space="preserve"><value>Executed for comparison</value></data>
+  <data name="結合キーの一致を主キーで直接調べました。" xml:space="preserve"><value>Matched join keys by direct primary-key lookup.</value></data>
+  <data name="右側に行がなく、照合が不要でした。" xml:space="preserve"><value>The right input had no rows to match.</value></data>
+  <data name="主キー探索の比較設定が無効です。" xml:space="preserve"><value>The primary-key lookup comparison setting is disabled.</value></data>
+  <data name="この読み取り取引では主キー探索の適用条件を満たしません。" xml:space="preserve"><value>This read transaction does not meet the primary-key lookup requirements.</value></data>
+  <data name="ハッシュ結合も可能で、今回は主キー探索を選びました。" xml:space="preserve"><value>Hash join was eligible. Primary-key lookup was selected.</value></data>
+  <data name="対象の初期ログから、読み取り版の行を直接取得できます。" xml:space="preserve"><value>The initial log can supply the rows for this read version directly.</value></data>
+  <data name="初期ログの範囲が記録されていません。" xml:space="preserve"><value>The initial log range was not recorded.</value></data>
+  <data name="読み取り版が初期ロードの版より古い状態です。" xml:space="preserve"><value>The read version predates the initial load.</value></data>
+  <data name="ログの世代または範囲が初期ロード時から変わっています。" xml:space="preserve"><value>The log generation or range changed after the initial load.</value></data>
+  <data name="対象の初期ログはメモリに常駐しています。" xml:space="preserve"><value>The initial log is resident in memory.</value></data>
+  <data name="ハッシュ索引順も可能で、今回は初期ログ順を選びました。" xml:space="preserve"><value>Hash index order was eligible. Initial log order was selected.</value></data>
+  <data name="今回の比較では配置固定による短縮がありませんでした。" xml:space="preserve"><value>Pinning did not reduce elapsed time in this comparison.</value></data>
+  <data name="採用の判定に必要な比較結果を集めています。" xml:space="preserve"><value>Gathering comparisons for the placement decision.</value></data>
+  <data name="比較中は配置固定なしの結果を返します。" xml:space="preserve"><value>The comparison returns the result from unpinned workers.</value></data>
+  <data name="同じ実行条件で以前採用した配置です。" xml:space="preserve"><value>This placement was previously adopted under the same execution conditions.</value></data>
+  <data name="配置固定なしでも実行できます。" xml:space="preserve"><value>Execution with unpinned workers is eligible.</value></data>
+  <data name="固定なしの経過時間" xml:space="preserve"><value>Elapsed time without pinning</value></data>
+  <data name="固定ありの経過時間" xml:space="preserve"><value>Elapsed time with pinning</value></data>
+  <data name="固定なしのワーカー数" xml:space="preserve"><value>Unpinned worker count</value></data>
+  <data name="固定ありのワーカー数" xml:space="preserve"><value>Pinned worker count</value></data>
+  <data name="今回の比較実測" xml:space="preserve"><value>Measured in this comparison</value></data>
+  <data name="採用時の実測" xml:space="preserve"><value>Measured when adopted</value></data>
+  <data name="実行条件" xml:space="preserve"><value>Execution conditions</value></data>
+  <data name="ワーカー" xml:space="preserve"><value>workers</value></data>
+  <data name="行" xml:space="preserve"><value>rows</value></data>
+  <data name="投影の値" xml:space="preserve"><value>Projection value</value></data>
+  <data name="条件分岐" xml:space="preserve"><value>Conditional</value></data>
+  <data name="条件が真のとき" xml:space="preserve"><value>When true</value></data>
+  <data name="条件が偽のとき" xml:space="preserve"><value>When false</value></data>
+</root>

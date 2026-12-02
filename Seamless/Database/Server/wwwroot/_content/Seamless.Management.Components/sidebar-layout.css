@@ -20,7 +20,6 @@
     --ツリーアイコン幅:20px;
     --ツリーアイコン位置:calc(var(--ツリー三角幅) + var(--行間隔));
     --ツリー字下げ:calc(var(--ツリーアイコン位置) + (var(--ツリーアイコン幅) - var(--ツリー三角幅)) / 2);
-    --ツリー列字下げ:calc(var(--ツリーアイコン位置) + var(--ツリーアイコン幅) + var(--ツリー間隔));
     --ツリー線位置:calc((var(--ツリー三角幅) - 1px) / 2);
     --ツリー線色:#d6d5ce;
     --ツリー行高:14px;
@@ -145,15 +144,15 @@
     pointer-events:none;
 }
 .DB一覧 .ツリー列一覧{
-    padding-inline-start:var(--ツリー列字下げ);
+    padding-inline-start:var(--ツリーアイコン位置);
     padding-block:0;
 }
+.DB一覧 .ツリー列外枠{column-gap:var(--ツリー間隔)}
+.DB一覧 .ツリー列外枠>.ツリー列行{padding-inline-start:0}
 .DB一覧 .ツリー列ドラッグ{
-    justify-content:flex-start;
-}
-.DB一覧 .ツリー列ドラッグ>.操作アイコン{
-    /* 16pxのSVG内で点の描画は左端から6pxの位置で始まる。 */
-    transform:translateX(-6px);
+    inline-size:var(--ツリーアイコン幅);
+    flex-basis:var(--ツリーアイコン幅);
+    justify-content:center;
 }
 .DB一覧 .新規入力印{
     display:inline-flex;

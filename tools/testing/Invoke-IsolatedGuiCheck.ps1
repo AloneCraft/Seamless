@@ -5,11 +5,16 @@ param(
     [switch]$Worker,
     [string]$DesktopName,
     [switch]$ProbeOnly,
-    [switch]$LiveOnly
+    [switch]$LiveOnly,
+    [switch]$DatabaseOptimizationOnly,
+    [string]$DatabaseReportPath
 )
 $ErrorActionPreference='Stop'
 if(-not [IO.Path]::IsPathRooted($Application) -or -not [IO.Path]::IsPathRooted($OutputDirectory)){throw 'Absolute paths are required'}
 if([IO.Path]::GetPathRoot($OutputDirectory) -ne 'F:\'){throw 'GUI artifacts must be on F'}
+if($DatabaseReportPath -and (!$DatabaseOptimizationOnly -or ![IO.Path]::IsPathRooted($DatabaseReportPath) -or !(Test-Path -LiteralPath $DatabaseReportPath -PathType Leaf))){
+    throw 'The DB report test requires an absolute existing JSON path and DatabaseOptimizationOnly'
+}
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 $env:TEMP=$OutputDirectory;$env:TMP=$OutputDirectory
 $env:SEAMLESS_BENCHMARK_DATA_ROOT=Join-Path $OutputDirectory 'profile'
@@ -81,6 +86,8 @@ if(-not $Worker){
         $command='"'+$hostPath+'" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "'+$PSCommandPath+'" -Worker -Application "'+$Application+'" -OutputDirectory "'+$OutputDirectory+'" -DesktopName '+$DesktopName
         if($ProbeOnly){$command+=' -ProbeOnly'}
         if($LiveOnly){$command+=' -LiveOnly'}
+        if($DatabaseOptimizationOnly){$command+=' -DatabaseOptimizationOnly'}
+        if($DatabaseReportPath){$command+=' -DatabaseReportPath "'+$DatabaseReportPath+'"'}
         $startup=[IsolatedGuiNative+StartupInfo]::new();$startup.cb=[Runtime.InteropServices.Marshal]::SizeOf($startup);$startup.desktop='winsta0\'+$DesktopName
         if(-not [IsolatedGuiNative]::CreateProcess($hostPath,[Text.StringBuilder]::new($command),[IntPtr]::Zero,[IntPtr]::Zero,$false,0x08000004,[IntPtr]::Zero,$OutputDirectory,[ref]$startup,[ref]$process)){throw [ComponentModel.Win32Exception]::new()}
         if(-not [IsolatedGuiNative]::AssignProcessToJobObject($job,$process.process)){throw [ComponentModel.Win32Exception]::new()}
@@ -205,7 +212,42 @@ try{
         if((Require-UI '動的ライブ.停止').Current.IsEnabled -or (Read-UI '動的ライブ.状態') -ne '停止しました'){throw 'The live run did not stop'}
     }
     Capture-UI 'startup'
-    if(-not $ProbeOnly){
+    if($DatabaseOptimizationOnly){
+        Invoke-UI 'DB最適化.タブ'
+        Show-UI 'DB最適化.検索'
+        $search=Require-UI 'DB最適化.検索'
+        $editCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+        $editor=$search.FindFirst([Windows.Automation.TreeScope]::Descendants,$editCondition)
+        if(!$editor){throw 'The DB optimization search editor is missing'}
+        $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('27')
+        $until=[DateTime]::UtcNow.AddSeconds(8)
+        while((Read-UI 'DB最適化.説明') -notmatch '外側の行' -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 100}
+        if((Read-UI 'DB最適化.説明') -notmatch '外側の行'){throw 'The selected strategy description was not visible'}
+        if((Read-UI 'DB最適化.用語説明') -notmatch '全商品の平均価格'){throw 'The glossary description was not visible'}
+        [void](Require-UI 'DB最適化.結果を開く')
+        Record-Step 'DatabaseOptimizationCatalogAndGlossaryVisible'
+        Capture-UI 'database-optimization'
+        if($DatabaseReportPath){
+            Show-UI 'DB最適化.計測ファイルパス'
+            $field=Require-UI 'DB最適化.計測ファイルパス'
+            $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($DatabaseReportPath)
+            Invoke-UI 'DB最適化.結果を開く'
+            $until=[DateTime]::UtcNow.AddSeconds(12)
+            do{
+                $status=Read-UI 'DB最適化.読込状態'
+                if($status -match '160件'){break}
+                Start-Sleep -Milliseconds 100
+            }while([DateTime]::UtcNow -lt $until)
+            if($status -notmatch '160件'){throw 'The verified DB report was not loaded'}
+            Show-UI 'DB最適化.計測結果'
+            $details=Read-UI 'DB最適化.計測詳細'
+            if($details -notmatch '初回全行取得' -or $details -notmatch '全行一致' -or $details -notmatch 'SQL Server実行計画'){
+                throw 'The selected result lacks its execution timings or evidence'
+            }
+            Record-Step 'DatabaseReportLoadedThroughPathField'
+            Capture-UI 'database-results'
+        }
+    }elseif(-not $ProbeOnly){
         foreach($id in @('動的ライブ.開始','動的ライブ.停止','動的ライブ.一時停止','動的ライブ.Source','動的ライブ.要素型','動的ライブ.Seed','動的ライブ.試行番号','動的ライブ.シード再現','動的ライブ.テストコピー','動的詳細.Query再実行','動的詳細.Query縮小')){[void](Require-UI $id)}
         foreach($id in @('動的設定.実行','動的結果.タブ.System','動的結果.タブ.Seamless')){
             if(Find-UI $id){throw "Obsolete UI control $id"}

@@ -110,6 +110,12 @@ public static partial class DatabaseDesigner{
         return null;
     }
     private static Definition AppendManagedDeclarations(Definition definition,string path,string ns,string[] usings,string declaration){
+        var source=definition.Source.Files.Single(file=>file.Path==path);
+        var root=ManagedQueryRoot(SyntaxFactory.ParseCompilationUnit(source.Text),definition);
+        if(root is not null&&NamespaceName(root)==ns&&usings.Length==0){
+            var edit=AppendMember(root,FormatCompactSource(declaration));
+            return ManagedDatabaseFiles.ReplaceFile(definition,source,source.Text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Text));
+        }
         var block=FormatCompactSource("namespace "+ns+"{\n"+string.Concat(usings.Select(value=>"using "+value+";\n"))+declaration+"\n}");
         return AppendManagedSource(definition,path,block);
     }
@@ -470,14 +476,18 @@ public static partial class DatabaseDesigner{
         var line=source.Lines.GetLineFromPosition(owner.SpanStart);
         var indent=source.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(line.Start,owner.SpanStart));
         if(!indent.AsSpan().Trim().IsEmpty){
-            indent=new string(' ',4*owner.Ancestors().Count(node=>node is NamespaceDeclarationSyntax or TypeDeclarationSyntax));
+            indent=new string(' ',4*owner.Ancestors().Count(node=>node is NamespaceDeclarationSyntax or TypeDeclarationSyntax or ExtensionBlockDeclarationSyntax));
         }
         var indented=string.Join(newLine,member.Trim().ReplaceLineEndings("\n").Split('\n')
             .Select(text=>indent+"    "+text));
         if(owner is TypeDeclarationSyntax type&&type.OpenBraceToken.RawKind==0&&type.SemicolonToken is{RawKind:>0,IsMissing:false} semicolon){
             return(semicolon.SpanStart,semicolon.Span.Length,"{"+newLine+indented+newLine+indent+"}");
         }
-        var close=owner is NamespaceDeclarationSyntax ns?ns.CloseBraceToken:((TypeDeclarationSyntax)owner).CloseBraceToken;
+        var close=owner switch{
+            NamespaceDeclarationSyntax ns=>ns.CloseBraceToken,
+            ExtensionBlockDeclarationSyntax extension=>extension.CloseBraceToken,
+            _=>((TypeDeclarationSyntax)owner).CloseBraceToken
+        };
         if(close.RawKind==0||close.IsMissing){throw new ManagementException("Validation","宣言を追加する前に、クラスの閉じ括弧を確認してください。");}
         var previous=close.GetPreviousToken();
         var start=previous.Span.End;

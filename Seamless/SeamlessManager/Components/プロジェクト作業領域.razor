@@ -8,6 +8,7 @@
         @if(参照可能か){<button @ref="参照ボタン" class="控えめボタン" disabled="@処理中か" type="button" aria-expanded="@参照中か.ToString().ToLowerInvariant()" data-ui-sound="open" @onclick="参照を開く時Async"><操作アイコン 種類="参照"/>@(表示文言.取得("参照"))</button>}
         <button class="主要ボタン" disabled="@処理中か" type="submit"><操作アイコン 種類="開く"/>@(表示文言.取得("開く"))</button>
     </form>
+    @if(処理中か){<p class="処理表示" role="status">@表示文言.取得("処理中…")</p>}
     @if(参照中か){
         <section class="サーバー参照" aria-label="@表示文言.取得("サーバー側のファイルを選択")" @onkeydown="参照キー時Async">
             <header><div><strong>@(表示文言.取得("サーバー上のソースを選択"))</strong><small>@(表示文言.取得("Seamlessサーバーが動作しているPCのファイルです。"))</small></div><button class="控えめボタン" type="button" data-ui-sound="close" @onclick="参照を閉じる時"><操作アイコン 種類="閉じる &#183; Esc"/>@(表示文言.取得("閉じる · Esc"))</button></header>

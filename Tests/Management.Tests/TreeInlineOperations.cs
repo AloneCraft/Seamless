@@ -98,6 +98,24 @@ public sealed class TreeInlineOperations{
         var result=await Operations(workspace).作成("","Table","Orders");
         Assert.NotNull(result.案内);Assert.Same(before,Draft(workspace));
     }
+    [Fact]public async Task FunctionRowAppliesNameAndTypeTogether(){
+        await using var workspace=await Workspace(ManagementPermission.All);
+        var operations=Operations(workspace);
+        Assert.Null((await operations.作成("dbo0","Function","Total")).案内);
+        var before=Draft(workspace);
+        var target=Designer.Objects(before).Single(item=>item.Id=="dbo0.Total");
+        var baseline=Designer.ReadObjectDefinition(before,target);
+        var edit=operations.名前と型を変更!;
+
+        var invalid=await edit(baseline,"Quantity","invalid type");
+        Assert.NotNull(invalid.案内);
+        Assert.Same(before,Draft(workspace));
+
+        Assert.Null((await edit(baseline,"Quantity","long")).案内);
+        Assert.Equal("long",Designer.ReadQuery(Draft(workspace),"dbo0.Quantity").ReturnType);
+        Assert.DoesNotContain(Designer.Objects(Draft(workspace)),item=>item.Id=="dbo0.Total");
+    }
+
     [Fact]public async Task TreeChangesViewColumnsAndFunctionParametersInTheDatabaseDraft(){
         await using var workspace=await Workspace(ManagementPermission.All);
         var operations=Operations(workspace);

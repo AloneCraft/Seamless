@@ -68,10 +68,10 @@ public sealed partial class ManagementService{
             return this.ExecuteObjectAsync(user,new(name,request.Target.ObjectId,request.Arguments,request.Limit,details.Function.Version){
                 MeasurementMode=request.MeasurementMode,TraceOptions=request.TraceOptions,ResourceHeatOptions=request.ResourceHeatOptions,
                 ExpectedArtifactHash=details.Function.ArtifactHash,OptimizationStages=request.OptimizationStages,CaptureStageReplay=request.CaptureStageReplay,
-                IncludeOptimizationCode=request.IncludeOptimizationCode
+                IncludeOptimizationCode=request.IncludeOptimizationCode,WhereSample=request.WhereSample,JoinSample=request.JoinSample,OperatorSample=request.OperatorSample
             },cancellation);
         }
-        if(request.OptimizationStages is not null||request.CaptureStageReplay||request.IncludeOptimizationCode){throw new ManagementException("Unsupported","登録関数の段階別実行入口はありません。");}
+        if(request.OptimizationStages is not null||request.CaptureStageReplay||request.IncludeOptimizationCode||request.WhereSample is not null||request.JoinSample is not null||request.OperatorSample is not null){throw new ManagementException("Unsupported","登録関数の段階別実行入口はありません。");}
         return Task.FromResult(this.ExecuteRegisteredFunction(user,request,details,cancellation));
     }
     private ObjectExecutionResult ExecuteRegisteredFunction(UserAccount user,FunctionExecutionRequest request,FunctionDetails details,CancellationToken cancellation){

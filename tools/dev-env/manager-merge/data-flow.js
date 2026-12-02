@@ -1,7 +1,81 @@
+import {StateEffect, StateField} from "@codemirror/state";
+import {Decoration, EditorView} from "@codemirror/view";
+
 const SVG="http://www.w3.org/2000/svg";
 const 設定キー="seamless.editor.data-flow";
 const 点番号=点=>点.パス+":"+(点.元位置??点.開始)+":"+点.長さ;
 const 有効な点=(点,文書)=>点.開始>=0&&点.開始+点.長さ<=文書.length;
+const 接続行=Decoration.line({attributes:{style:"padding-block:6px"}});
+const 接続行を設定=StateEffect.define();
+export const 接続行余白=StateField.define({
+    create:()=>Decoration.none,
+    update(余白,変更){
+        if(変更.docChanged)余白=Decoration.none;
+        for(const 効果 of 変更.effects){
+            if(効果.is(接続行を設定))余白=効果.value;
+        }
+        return 余白;
+    },
+    provide:項目=>EditorView.decorations.from(項目)
+});
+
+function 接続行を更新(側,行一覧){
+    const 文書=側.ビュー.state.doc;
+    const 前回=側.余白行;
+    if(側.余白文書===文書&&前回.size===行一覧.size&&[...行一覧].every(行=>前回.has(行)))return false;
+    側.余白文書=文書;
+    側.余白行=行一覧;
+    側.ビュー.dispatch({effects:接続行を設定.of(Decoration.set(
+        [...行一覧].map(行=>接続行.range(文書.line(行).from)),true))});
+    return true;
+}
+
+function 同じ行の余白を加える(元,先,接続行一覧,余白行一覧,差分){
+    const 元文書=元.ビュー.state.doc;
+    const 先文書=先.ビュー.state.doc;
+    let 差分位置=0,ずれ=0;
+    for(const 行 of [...接続行一覧].sort((左,右)=>左-右)){
+        const 位置=元文書.line(行).from;
+        let 変更行か=false;
+        while(差分位置<差分.length){
+            const 変更=差分[差分位置];
+            const 開始=元.下書き?変更.fromB:変更.fromA;
+            const 終了=元.下書き?変更.toB:変更.toA;
+            if(位置<開始)break;
+            if(位置<終了){
+                変更行か=true;
+                break;
+            }
+            ずれ=(元.下書き?変更.toA:変更.toB)-終了;
+            差分位置++;
+        }
+        const 先の位置=位置+ずれ;
+        if(変更行か||先の位置<0||先の位置>先文書.length)continue;
+        const 先の行=先文書.lineAt(先の位置);
+        if(先の行.from===先の位置)余白行一覧.add(先の行.number);
+    }
+}
+
+function 枠の接続(点,相手){
+    const x=相手.x-点.x,y=相手.y-点.y;
+    let dx=0,dy=0,番号;
+    if(Math.abs(y)*点.幅>=Math.abs(x)*点.高さ){
+        dy=y<0?-1:1;番号=dy<0?0:1;
+    }else{
+        dx=x<0?-1:1;番号=dx<0?2:3;
+    }
+    const 接続={点,相手,dx,dy};
+    点.辺[番号].push(接続);
+    点.本数++;
+    return 接続;
+}
+
+function 枠との交点(点,相手){
+    const dx=相手.x-点.x,dy=相手.y-点.y;
+    const 倍率=Math.min(点.幅/(2*Math.abs(dx)),点.高さ/(2*Math.abs(dy)));
+    if(!Number.isFinite(倍率))return {x:点.x,y:点.y};
+    return {x:点.x+dx*倍率,y:点.y+dy*倍率};
+}
 
 function 図形(親,名前,属性){
     const 要素=document.createElementNS(SVG,名前);
@@ -62,7 +136,7 @@ function 接続点を探す(線一覧,位置,文書){
 }
 
 // 版を得る: ブラウザーの未送信の編集を送ったうえで、サーバーと合わせた版番号を返す。
-export function データフロー表示(根,ホスト,参照,EditorView,版を得る){
+export function データフロー表示(根,ホスト,参照,版を得る){
     const 操作=document.createElement("div");
     操作.className="コード見出し";
     操作.innerHTML='<label>データフロー <select><option value="all">すべて表示</option><option value="focus">注目した経路だけ表示</option><option value="off">非表示</option></select></label> <label><input type="checkbox" checked> 破線の理由を表示</label>';
@@ -74,7 +148,7 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
         if(["all","focus","off"].includes(保存?.mode))モード.value=保存.mode;
         if(typeof 保存?.reason==="boolean")理由表示.checked=保存.reason;
     }catch{/* 設定を保存できないブラウザーではこの画面中の設定を使う。 */}
-    let 側一覧=[],現在ファイル,ホバー,フレーム=0;
+    let 側一覧=[],比較ビュー,現在ファイル,ホバー,フレーム=0;
     const 縮小動画=matchMedia("(prefers-reduced-motion: reduce)");
     const サイズ=new ResizeObserver(予約);
     サイズ.observe(ホスト);
@@ -98,7 +172,7 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
         const 行先=document.createElement("div");
         行先.className="コード見出し";
         ビュー.dom.append(行先);
-        const 側={ビュー,下書き,画像,詳細,行先,線一覧:[],空応答:0,世代:0,幅:0,拡張:false,イベント:new AbortController()};
+        const 側={ビュー,下書き,画像,詳細,行先,線一覧:[],空応答:0,世代:0,イベント:new AbortController()};
         const イベント={signal:側.イベント.signal};
         ビュー.contentDOM.addEventListener("pointermove",イベント値=>{
             const 位置=ビュー.posAtCoords({x:イベント値.clientX,y:イベント値.clientY},false);
@@ -162,6 +236,7 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
         }
         ホバー=undefined;
         側一覧=[];
+        比較ビュー=undefined;
     }
     function 対応点(対象,側){
         const 元文書=対象.側.ビュー.state.doc;
@@ -186,13 +261,25 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
     }
     function 描画(){
         フレーム=0;
+        if(!比較ビュー)return;
         const 編集側=側一覧.find(側=>側.ビュー.hasFocus);
         const 編集点=編集側&&接続点を探す(編集側.線一覧,編集側.ビュー.state.selection.main.head,編集側.ビュー.state.doc);
         const 対象=ホバー??(編集点?{側:編集側,点:編集点}:undefined);
-        for(const 側 of 側一覧){
+        const [左接続,右接続]=側一覧.map(側=>{
             解析を予約(側);
             const 点=対象&&(対象.側===側?対象.点:対応点(対象,側));
-            側を描く(側,経路(側.線一覧,点));
+            return 側を描く(側,経路(側.線一覧,点));
+        });
+        const [左,右]=側一覧;
+        const 左余白=new Set(左接続),右余白=new Set(右接続);
+        同じ行の余白を加える(左,右,左接続,右余白,比較ビュー.chunks);
+        同じ行の余白を加える(右,左,右接続,左余白,比較ビュー.chunks);
+        const 左余白変更か=接続行を更新(左,左余白);
+        const 右余白変更か=接続行を更新(右,右余白);
+        if(左余白変更か||右余白変更か){
+            左.画像.replaceChildren();
+            右.画像.replaceChildren();
+            予約();
         }
     }
     function 移動(側,点){
@@ -207,59 +294,11 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
         画像.replaceChildren();
         行先.replaceChildren();
         if(モード.value==="off"||線一覧.length===0){
-            if(側.幅){側.幅=0;ビュー.contentDOM.style.paddingLeft="";}
-            if(側.行余白){側.行余白=0;ビュー.contentDOM.style.removeProperty("--データフロー行余白");ビュー.requestMeasure();}
-            return;
+            return new Set();
         }
         const 画面=ビュー.dom.getBoundingClientRect();
         const 余白端=ビュー.scrollDOM.querySelector(".cm-gutters")?.getBoundingClientRect().right??画面.left;
-        const 収まる数=Math.max(1,Math.floor((画面.width-148)/8));
-        const 最大列数=側.拡張?Math.max(収まる数,Math.floor((画面.width-24)/8)):Math.min(5,収まる数);
-        const 表示線=線一覧.filter(線=>有効な点(線.元,文書)&&有効な点(線.先,文書));
-        const 列終端=[];
-        const 配置=new Map();
-        const 近い線=[],離れた線=[];
-        for(const 線 of 表示線){
-            const 元行=文書.lineAt(線.元.開始+線.元.長さ-1).number;
-            const 先行=文書.lineAt(線.先.開始).number;
-            const 項目={線,元行,先行,上:Math.min(元行,先行),下:Math.max(元行,先行)};
-            (先行===元行&&線.代入か||先行===元行+1&&!線.代入か?近い線:離れた線).push(項目);
-        }
-        離れた線.sort((a,b)=>a.上-b.上||a.下-b.下);
-        for(const 項目 of 離れた線){
-            let 列=列終端.findIndex(下=>下<項目.上);
-            if(列<0)列=列終端.length;
-            列終端[列]=項目.下;
-            配置.set(項目,列);
-        }
-        const 注目列=new Set(離れた線.filter(項目=>注目.has(項目.線)).map(項目=>配置.get(項目)));
-        const 列順=[...注目列,...列終端.keys()].filter((列,位置,一覧)=>一覧.indexOf(列)===位置);
-        const 列位置=new Map(列順.map((列,位置)=>[列,位置]));
-        const 出発数=new Map(),到着数=new Map();
-        for(const 項目 of [...近い線,...離れた線]){
-            const 列=列位置.get(配置.get(項目));
-            if(列>=最大列数)continue;
-            項目.出発段=出発数.get(項目.元行)??0;
-            出発数.set(項目.元行,項目.出発段+1);
-            if(列!==undefined){
-                項目.到着段=到着数.get(項目.先行)??0;
-                到着数.set(項目.先行,項目.到着段+1);
-            }
-        }
-        let 行余白=0;
-        for(const 行 of new Set([...出発数.keys(),...到着数.keys()])){
-            行余白=Math.max(行余白,((出発数.get(行)??0)+(到着数.get(行)??0)-1)*5);
-        }
-        const 幅=Math.min(最大列数,列終端.length)*8;
-        if(幅!==側.幅||行余白!==(側.行余白??0)){
-            側.幅=幅;
-            側.行余白=行余白;
-            ビュー.contentDOM.style.paddingLeft=幅?幅+"px":"";
-            ビュー.contentDOM.style.setProperty("--データフロー行余白",行余白+"px");
-            ビュー.requestMeasure();
-            予約();
-            return;
-        }
+        画像.style.clipPath="inset(0 0 0 "+Math.max(0,余白端-画面.left)+"px)";
         const ボタン=(文言,処理)=>{
             const 要素=document.createElement("button");
             要素.type="button";
@@ -279,10 +318,14 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
                 void 参照.invokeMethodAsync("FlowNavigate",点.パス,点.元位置,側.下書き).catch(console.error);
             });
         }
-        let 超過=0;
-        const 接続数=new Map();
-        const 点座標=(点,元,段)=>{
-            const 行=文書.lineAt(点.開始+(元?点.長さ-1:0));
+        const 余白行=new Set();
+        const 枠一覧=new Map();
+        const 図形用の線=[];
+        const 枠=(点,始点か)=>{
+            const 行=文書.lineAt(点.開始+(始点か?点.長さ-1:0));
+            余白行.add(行.number);
+            const キー=点番号(点)+":"+行.number;
+            if(枠一覧.has(キー))return 枠一覧.get(キー);
             let 開始=Math.max(行.from,点.開始);
             let 末尾=Math.min(行.to,点.開始+点.長さ);
             if(点.配列要素か){
@@ -290,54 +333,82 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
                 if(括弧>=0){開始+=括弧;末尾=開始+1;}
             }
             const 左=ビュー.coordsAtPos(開始,1),右=ビュー.coordsAtPos(末尾,-1);
-            if(!左||!右)return null;
-            const キー=点番号(点)+":"+段;
-            const 番号=接続数.get(キー)??0;
-            接続数.set(キー,番号+1);
-            const ずれ=番号===0?0:(番号%2===1?1:-1)*Math.ceil(番号/2)*5;
-            return {x:(左.left+右.right)/2-画面.left+ずれ,y:(段==="下"?左.bottom+1:左.top-1)-画面.top};
-        };
-        for(const 項目 of [...近い線,...離れた線]){
-            const {線,元行,先行}=項目;
-            const 強調=注目.has(線);
-            const 列=列位置.get(配置.get(項目));
-            if(列>=最大列数){超過++;continue;}
-            const 下から受ける=線.代入か===true;
-            const 元=点座標(線.元,true,"下"),先=点座標(線.先,false,下から受ける?"下":"上");
-            if(!元||!先){
-                const 外=元?線.先:線.元;
-                if(強調&&(元||先))ボタン(外.元行+"行目へ",()=>移動(側,外));
-                continue;
+            let 結果=null;
+            if(左&&右){
+                const X=左.left-画面.left-2,Y=左.top-画面.top-1;
+                const 幅=Math.max(4,右.right-左.left+4),高さ=左.bottom-左.top+2;
+                結果={X,Y,幅,高さ,x:X+幅/2,y:Y+高さ/2,辺:[[],[],[],[]],本数:0};
             }
-            if((元.y<0||元.y>画面.height||先.y<0||先.y>画面.height)&&強調){
+            枠一覧.set(キー,結果);
+            return 結果;
+        };
+        for(const 線 of 線一覧){
+            if(!有効な点(線.元,文書)||!有効な点(線.先,文書))continue;
+            const 元=枠(線.元,true),先=枠(線.先,false),強調=注目.has(線);
+            if(強調&&Boolean(元)!==Boolean(先)){
+                const 外=元?線.先:線.元;
+                ボタン(外.元行+"行目へ",()=>移動(側,外));
+            }
+            if(!元||!先||元===先)continue;
+            if(強調&&(元.y<0||元.y>画面.height||先.y<0||先.y>画面.height)){
                 const 外=元.y<0||元.y>画面.height?線.元:線.先;
                 ボタン(外.元行+"行目へ",()=>移動(側,外));
             }
-            const 元の折れ=元.y+3+項目.出発段*5;
-            const 到着段=(項目.到着段??0)+(下から受ける?(出発数.get(先行)??0):0);
-            const 先の折れ=先.y+(下から受ける?1:-1)*(3+到着段*5);
-            const 色=線.参照か?"#70509a":"#247c70";
-            const 道=ずれ=>{
-                const x=元.x+ずれ,先x=先.x+ずれ;
-                const 元折=元の折れ+ずれ,先折=先の折れ+ずれ;
-                if(列===undefined)return "M"+x+" "+元.y+" V"+元折+" H"+先x+" V"+先.y;
-                const 通路=余白端-画面.left+4+列*8+ずれ;
-                return "M"+x+" "+元.y+" V"+元折+" H"+通路+" V"+先折+" H"+先x+" V"+先.y;
-            };
-            const 属性={fill:"none",stroke:色,"stroke-width":強調?1.9:1.2,opacity:強調?1:.8};
-            if(線.候補か)属性["stroke-dasharray"]="4 3";
-            for(const ずれ of 線.参照か?[-1.8,1.8]:[0]){
-                図形(画像,"path",{d:道(ずれ),...属性});
+            const 出発=枠の接続(元,先),到着=枠の接続(先,元);
+            図形用の線.push({線,出発,到着,強調});
+        }
+        for(const 点 of 枠一覧.values()){
+            if(!点?.本数)continue;
+            for(const [番号,辺] of 点.辺.entries()){
+                const 横辺=番号<2;
+                辺.sort((左,右)=>横辺?左.相手.x-右.相手.x:左.相手.y-右.相手.y);
+                const 長さ=横辺?点.幅:点.高さ;
+                for(const [位置,接続] of 辺.entries()){
+                    接続.間隔=長さ/(辺.length+1);
+                    const ずれ=接続.間隔*(位置+1)-長さ/2;
+                    接続.x=点.x+接続.dx*点.幅/2+(横辺?ずれ:0);
+                    接続.y=点.y+接続.dy*点.高さ/2+(横辺?0:ずれ);
+                }
             }
-            const 根元=先.y+(下から受ける?5:-5);
-            図形(画像,"path",{d:"M"+(先.x-3.4)+" "+根元+" H"+(先.x+3.4)+" L"+先.x+" "+先.y+" Z",fill:色});
+        }
+        for(const {線,出発,到着,強調} of 図形用の線){
+            const 曲線か=出発.点.本数>1||到着.点.本数>1;
+            const 元=曲線か?出発:枠との交点(出発.点,到着.点);
+            const 先=曲線か?到着:枠との交点(到着.点,出発.点);
+            const 距離=Math.hypot(先.x-元.x,先.y-元.y);
+            if(距離<3)continue;
+            let 道="M"+元.x+" "+元.y+" L"+先.x+" "+先.y;
+            let 接線={x:先.x-元.x,y:先.y-元.y};
+            if(曲線か){
+                const 曲げ=Math.min(28,距離*.4);
+                const A={x:元.x+出発.dx*曲げ,y:元.y+出発.dy*曲げ};
+                const B={x:先.x+到着.dx*曲げ,y:先.y+到着.dy*曲げ};
+                道="M"+元.x+" "+元.y+" C"+A.x+" "+A.y+" "+B.x+" "+B.y+" "+先.x+" "+先.y;
+                接線={x:先.x-B.x,y:先.y-B.y};
+            }
+            const 色=線.参照か?"#70509a":"#247c70";
+            const 属性={fill:"none",stroke:色,"stroke-width":強調?1.9:1.2,opacity:強調?1:.8,"data-flow-link":曲線か?"curved":"straight"};
+            if(線.候補か)属性["stroke-dasharray"]="4 3";
+            if(線.参照か){
+                const 横=(先.y-元.y)/距離,縦=(元.x-先.x)/距離;
+                図形(画像,"path",{d:道,...属性,transform:"translate("+横+" "+縦+")"});
+                const {"data-flow-link":経路種別,...二重線}=属性;
+                図形(画像,"path",{d:道,...二重線,transform:"translate("+(-横)+" "+(-縦)+")"});
+            }else{
+                図形(画像,"path",{d:道,...属性});
+            }
+            const 接線長=Math.hypot(接線.x,接線.y);
+            const dx=接線.x/接線長,dy=接線.y/接線長;
+            const 長さ=Math.min(5,距離/2),幅=Math.min(3,到着.間隔*.38);
+            const X=先.x-dx*長さ,Y=先.y-dy*長さ;
+            図形(画像,"path",{d:"M"+(X-dy*幅)+" "+(Y+dx*幅)+" L"+先.x+" "+先.y+" L"+(X+dy*幅)+" "+(Y-dx*幅)+" Z",fill:色});
             if(強調&&!縮小動画.matches){
                 const 光=図形(画像,"circle",{r:2.8,fill:色});
-                図形(光,"animateMotion",{path:道(0),dur:"2.6s",repeatCount:"indefinite",keyTimes:"0;0.72;1",keyPoints:"0;1;1",calcMode:"linear"});
+                図形(光,"animateMotion",{path:道,dur:"2.6s",repeatCount:"indefinite",keyTimes:"0;0.72;1",keyPoints:"0;1;1",calcMode:"linear"});
                 図形(光,"animate",{attributeName:"opacity",values:"1;1;0;0",keyTimes:"0;0.71;0.72;1",dur:"2.6s",repeatCount:"indefinite"});
             }
             if(線.候補か&&理由表示.checked){
-                const 当たり=図形(画像,"path",{d:道(0),fill:"none",stroke:"transparent","stroke-width":5});
+                const 当たり=図形(画像,"path",{d:道,fill:"none",stroke:"transparent","stroke-width":5});
                 当たり.style.pointerEvents="stroke";
                 当たり.addEventListener("pointerenter",()=>{
                     詳細.textContent=線.理由??"条件や実行経路により、この値が届く場合があります。";
@@ -346,12 +417,17 @@ export function データフロー表示(根,ホスト,参照,EditorView,版を�
                 当たり.addEventListener("pointerleave",()=>{詳細.hidden=true;});
             }
         }
-        if(超過||側.拡張)ボタン(側.拡張?"余白を戻す":"ほか"+超過+"本",()=>{側.拡張=!側.拡張;予約();});
+        for(const 点 of 枠一覧.values()){
+            if(!点?.本数)continue;
+            図形(画像,"rect",{x:点.X,y:点.Y,width:点.幅,height:点.高さ,rx:2,fill:"none",stroke:"#597B72","stroke-width":.85,"data-flow-node":""});
+        }
+        return 余白行;
     }
     return {
         更新(比較,ファイル){
             if(側一覧[0]?.ビュー!==比較.a){
                 切断();
+                比較ビュー=比較;
                 現在ファイル=ファイル;
                 側一覧=[側を準備(比較.a,false),側を準備(比較.b,true)];
             }
