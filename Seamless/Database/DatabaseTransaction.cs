@@ -159,40 +159,44 @@ internal sealed class DatabaseTransactionState(long transactionMemoryLimit,IDisp
 
 internal interface ITransactionOverlay:IDisposable {
     ITransactionOverlay CreateSnapshot();
-    IEnumerable<DatabaseWalOperation> CreateWalOperations();
+    IEnumerable<DatabaseWalOperation> CreateWalOperations(global::Seamless.Execution.ResourceReservation walMemory);
     void Apply();
 }
 
 internal static class DatabaseWalOperationFactory {
     public static DatabaseWalOperation Create<TKey,TRecord>(
         global::Seamless.Execution.ExecutionScope resources,
+        global::Seamless.Execution.ResourceReservation walMemory,
         string tableName,
         bool deleted,
         TKey key,
         TRecord record) {
-        var keyLength=resources.Codecs.Get<TKey>().GetEncodedLength(key);
+        var keyCodec=resources.Codecs.Get<TKey>();
+        var keyLength=keyCodec.GetEncodedLength(key);
+        global::Seamless.Execution.Codecs.IAdapter<TRecord>? rowCodec=null;
         var recordLength=0;
-        if(!deleted){recordLength=resources.Codecs.Get<TRecord>().GetEncodedLength(record);}
-        var keyCharacters=Base64Length(keyLength);
-        var recordCharacters=deleted?0:Base64Length(recordLength);
-        var reservation=resources.Budget.ReserveMemory(checked(256L+2L*keyCharacters+2L*recordCharacters));
+        if(!deleted){
+            rowCodec=resources.Codecs.Get<TRecord>();
+            recordLength=rowCodec.GetEncodedLength(record);
+        }
+        var previousBytes=walMemory.Bytes;
+        walMemory.Resize(checked(previousBytes+DatabaseWalOperation.MemoryBytes(keyLength,recordLength)));
         try {
-            using var encodedKey=resources.Rent(keyLength);
-            resources.Codecs.Get<TKey>().Encode(key,encodedKey.Memory.Span);
-            string? recordData=null;
-            if(!deleted) {
-                using var encodedRecord=resources.Rent(recordLength);
-                resources.Codecs.Get<TRecord>().Encode(record,encodedRecord.Memory.Span);
-                recordData=Convert.ToBase64String(encodedRecord.Memory.Span);
+            resources.ThrowIfUnavailable();
+            var encodedKey=new byte[keyLength];
+            keyCodec.Encode(key,encodedKey);
+            byte[]? encodedRow=null;
+            if(rowCodec is not null){
+                resources.ThrowIfUnavailable();
+                encodedRow=new byte[recordLength];
+                rowCodec.Encode(record,encodedRow);
             }
-            return new(2,tableName,deleted,Convert.ToBase64String(encodedKey.Memory.Span),recordData,reservation);
+            return new(tableName,deleted,encodedKey,encodedRow);
         } catch {
-            reservation.Dispose();
+            walMemory.Resize(previousBytes);
             throw;
         }
     }
-
-    private static long Base64Length(int byteLength)=>checked(4L*((byteLength+2L)/3L));
 }
 
 internal sealed class UnkeyedTableTransactionOverlay<TRecord>(
@@ -255,15 +259,15 @@ internal sealed class UnkeyedTableTransactionOverlay<TRecord>(
         }
     }
 
-    public IEnumerable<DatabaseWalOperation> CreateWalOperations() {
+    public IEnumerable<DatabaseWalOperation> CreateWalOperations(global::Seamless.Execution.ResourceReservation walMemory) {
         if(this.cleared) {
             foreach(var item in table.DirectRows) {
-                yield return DatabaseWalOperationFactory.Create(resources,table.Name,true,item,default(TRecord)!);
+                yield return DatabaseWalOperationFactory.Create(resources,walMemory,table.Name,true,item,default(TRecord)!);
             }
         }
         foreach(var pair in this.changes.Enumerate()) {
             yield return DatabaseWalOperationFactory.Create(
-                resources,
+                resources,walMemory,
                 table.Name,
                 pair.Value.Deleted,
                 pair.Key,
@@ -298,7 +302,7 @@ internal sealed class TableTransactionOverlay<TKey,TRecord>(
         private bool disposed;
         public ITransactionOverlay CreateSnapshot(){ObjectDisposedException.ThrowIf(this.disposed,this);owner.changes.RollbackToHistoryPoint(point);owner.references++;return owner;}
         public void Apply()=>throw new InvalidOperationException("A savepoint cannot be committed directly.");
-        public IEnumerable<DatabaseWalOperation> CreateWalOperations()=>throw new InvalidOperationException("A savepoint cannot be prepared directly.");
+        public IEnumerable<DatabaseWalOperation> CreateWalOperations(global::Seamless.Execution.ResourceReservation walMemory)=>throw new InvalidOperationException("A savepoint cannot be prepared directly.");
         public void Dispose(){if(this.disposed){return;}this.disposed=true;try{point.Dispose();}finally{owner.Dispose();}}
     }
     private TRecord OwnRecord(TRecord record){
@@ -393,10 +397,10 @@ internal sealed class TableTransactionOverlay<TKey,TRecord>(
         }
     }
 
-    public IEnumerable<DatabaseWalOperation> CreateWalOperations() {
+    public IEnumerable<DatabaseWalOperation> CreateWalOperations(global::Seamless.Execution.ResourceReservation walMemory) {
         foreach(var pair in this.changes.Enumerate()) {
             yield return DatabaseWalOperationFactory.Create(
-                resources,
+                resources,walMemory,
                 table.Name,
                 pair.Value.Deleted,
                 pair.Key,
@@ -484,10 +488,10 @@ internal sealed class MaterializedViewTransactionOverlay<TKey,TRecord>(
         }
     }
 
-    public IEnumerable<DatabaseWalOperation> CreateWalOperations() {
+    public IEnumerable<DatabaseWalOperation> CreateWalOperations(global::Seamless.Execution.ResourceReservation walMemory) {
         foreach(var pair in this.additions.Enumerate()) {
             yield return DatabaseWalOperationFactory.Create(
-                resources,
+                resources,walMemory,
                 view.Name,
                 pair.Value.Deleted,
                 pair.Key,

@@ -732,37 +732,45 @@ public abstract partial class DatabaseContainer{
         public IReadOnlyList<WalEntry> Encode()=>this.EncodeBounded(int.MaxValue);
         public IEnumerable<WalEntry> EnumerateEncoded(bool checkGatewayPageSize=false){
             try{
-                foreach(var overlay in overlays){foreach(var operation in overlay.CreateWalOperations()){using(operation){
-                    var participant=owner.sharedParticipants[operation.TableName];var key=Convert.FromBase64String(operation.KeyData);byte[]? row=null;var kind=WalMutation.Upsert;
-                    if(operation.Deleted){kind=WalMutation.Delete;}else{
-                        row=Convert.FromBase64String(operation.RecordData!);
-                        if(checkGatewayPageSize){
+                foreach(var overlay in overlays){
+                    foreach(var operation in overlay.CreateWalOperations(this.walMemory)){
+                        var entry=this.CreateEntry(operation);
+                        if(checkGatewayPageSize&&entry.Row is{} row){
                             // Gateway の Canonical レコードは SpanByte ログの1ページ内に格納される。
                             // ページの有効サイズはレコードのアラインメントの倍数なので、丸める前に比較できる。
                             var available=owner.ResolveTableStorage(operation.TableName).PageSize-PageHeader.Size;
-                            var required=(long)key.Length+row.Length+RecordInfo.Size+RecordDataHeader.Size;
+                            var required=(long)entry.Key.Length+row.Length+RecordInfo.Size+RecordDataHeader.Size;
                             if(required>available){throw new GatewayRecordPageSizeException(operation.TableName,required,available);}
                         }
+                        // 次の項目を作る間は内側の列挙子が前の Current を保持し得る。
+                        this.walMemory.Resize(DatabaseWalOperation.MemoryBytes(entry.Key.Length,entry.Row?.Length??0));
+                        yield return entry;
                     }
-                    this.walMemory.Resize(checked(key.Length+(row?.Length??0)+128L));yield return new(participant.Partition,participant.TableId,kind,participant.CodecIdentity,key,row);
-                }}}
+                }
             }finally{this.walMemory.Resize(0);}
         }
         public IReadOnlyList<WalEntry> EncodeBounded(int maximumBytes){
             var entries=new List<WalEntry>();long bytes=0;this.walMemory.Resize(0);
-            foreach(var overlay in overlays){
-                foreach(var operation in overlay.CreateWalOperations()){
-                    using(operation){
-                        var participant=owner.sharedParticipants[operation.TableName];byte[]? row=null;var kind=WalMutation.Upsert;
-                        if(operation.Deleted){kind=WalMutation.Delete;}else{row=Convert.FromBase64String(operation.RecordData!);}
-                        var key=Convert.FromBase64String(operation.KeyData);bytes=checked(bytes+WalFormat.EntryPayloadBytes(participant.CodecIdentity,key.Length,row?.Length??0));
+            try{
+                foreach(var overlay in overlays){
+                    foreach(var operation in overlay.CreateWalOperations(this.walMemory)){
+                        var entry=this.CreateEntry(operation);
+                        bytes=checked(bytes+WalFormat.EntryPayloadBytes(entry.Codec,entry.Key.Length,entry.Row?.Length??0));
                         if(bytes>maximumBytes){throw new InvalidDataException("Transaction exceeds the WAL frame bound.");}
-                        this.walMemory.Resize(checked(this.walMemory.Bytes+key.Length+(row?.Length??0)+128L));
-                        entries.Add(new(participant.Partition,participant.TableId,kind,participant.CodecIdentity,key,row));
+                        entries.Add(entry);
                     }
                 }
+                return entries;
+            }catch{
+                this.walMemory.Resize(0);
+                throw;
             }
-            return entries;
+        }
+        private WalEntry CreateEntry(DatabaseWalOperation operation){
+            var participant=owner.sharedParticipants[operation.TableName];
+            var kind=WalMutation.Upsert;
+            if(operation.Deleted){kind=WalMutation.Delete;}
+            return new(participant.Partition,participant.TableId,kind,participant.CodecIdentity,operation.Key,operation.Row);
         }
         public void Apply(){foreach(var overlay in overlays){overlay.Apply();}}
         public void Dispose()=>this.walMemory.Dispose();
