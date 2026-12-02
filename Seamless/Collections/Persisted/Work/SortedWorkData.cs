@@ -23,6 +23,9 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
     private readonly Func<T,TKey> key;
     private readonly IComparer<TKey> comparer;
     private readonly bool distinct;
+    private readonly bool ordinalStringList;
+    private readonly SerializedWorkKeyKind keyKind;
+    private readonly bool keyPrefix;
     private readonly long sortMemoryBytes;
     private readonly StorageTuning tuning;
     private readonly WorkSnapshotFiles snapshots;
@@ -48,6 +51,27 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
             if(string.IsNullOrWhiteSpace(comparisonId)&&owner.Kind==StoreKind.Persistent){throw new ArgumentException("A persistent custom comparer requires a stable comparisonId.",nameof(comparisonId));}
             this.comparer=comparer;
             this.comparisonId=global::Seamless.Execution.PersistedTypeIdentity.Name(comparer.GetType())+"|"+comparisonId;
+        }
+        this.ordinalStringList=kind=="list"&&typeof(T)==typeof(string)&&typeof(TKey)==typeof(string)&&ReferenceEquals(this.comparer,StringComparer.Ordinal);
+        var ordinal=typeof(TKey)==typeof(string)&&ReferenceEquals(this.comparer,StringComparer.Ordinal);
+        var int32=typeof(TKey)==typeof(int)&&ReferenceEquals(this.comparer,Comparer<TKey>.Default);
+        this.keyPrefix=kind=="dictionary";
+        if(!WorkKeyComparison.UseLegacy&&(ordinal||int32)&&BitConverter.IsLittleEndian){
+            var reader=default(global::MemoryPack.MemoryPackReader);
+            var standardString=!ordinal||reader.GetFormatter<string>() is global::MemoryPack.Formatters.StringFormatter;
+            var standardPair=true;
+            if(this.keyPrefix){
+                var pairFormatter=reader.GetFormatter<T>().GetType();
+                standardPair=RuntimeHelpers.IsReferenceOrContainsReferences<T>()&&pairFormatter.IsGenericType
+                    &&pairFormatter.GetGenericTypeDefinition()==typeof(global::MemoryPack.Formatters.KeyValuePairFormatter<,>);
+                if(standardPair&&int32){
+                    standardPair=reader.GetFormatter<int>() is global::MemoryPack.Formatters.UnmanagedFormatter<int>
+                        or global::MemoryPack.Formatters.DangerousUnmanagedFormatter<int>;
+                }
+            }
+            if(standardString&&standardPair){
+                this.keyKind=ordinal?SerializedWorkKeyKind.OrdinalString:SerializedWorkKeyKind.Int32;
+            }
         }
         this.sortMemoryBytes=sortMemoryBytes??Math.Min(65536,Math.Max(64,owner.Limits.MemoryBytes/4));
         if(this.sortMemoryBytes<64){throw new ArgumentOutOfRangeException(nameof(sortMemoryBytes));}
@@ -85,8 +109,9 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
     }
     internal long Find(TKey key){
         this.RequireReady();
-        var lower=this.LowerBound(key);
-        if(lower<this.count&&this.CompareKey(this.index.Read(lower),key)==0){return lower;}
+        var compareSerialized=this.CanCompareSerializedString();
+        var lower=this.LowerBound(key,compareSerialized);
+        if(lower<this.count&&this.CompareKey(this.index.Read(lower),key,compareSerialized)==0){return lower;}
         return -1;
     }
     internal IEnumerable<T> Enumerate(){
@@ -96,7 +121,8 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
     internal IEnumerable<T> Range(TKey lower,TKey upper){
         this.RequireReady();
         if(this.comparer.Compare(lower,upper)>0){throw new ArgumentException("The lower bound exceeds the upper bound.");}
-        return this.EnumerateCore(this.LowerBound(lower),this.LowerBound(upper),this.version);
+        var compareSerialized=this.CanCompareSerializedString();
+        return this.EnumerateCore(this.LowerBound(lower,compareSerialized),this.LowerBound(upper,compareSerialized),this.version);
     }
     private IEnumerable<T> EnumerateCore(long start,long end,long expectedVersion){
         for(var position=start;position<end;position++){
@@ -107,11 +133,16 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
         this.Check();
         if(this.version!=expectedVersion){throw new InvalidOperationException("The work collection changed during enumeration.");}
     }
-    private long LowerBound(TKey key){
+    private bool CanCompareSerializedString(){
+        if(!this.ordinalStringList||!BitConverter.IsLittleEndian||this.tuning.BufferingMode==StorageBufferingMode.Unbuffered){return false;}
+        var reader=default(global::MemoryPack.MemoryPackReader);
+        return reader.GetFormatter<string>() is global::MemoryPack.Formatters.StringFormatter;
+    }
+    private long LowerBound(TKey key,bool compareSerialized){
         long low=0,high=this.count;
         while(low<high){
             var middle=low+(high-low)/2;
-            if(this.CompareKey(this.index.Read(middle),key)<0){low=middle+1;}else{high=middle;}
+            if(this.CompareKey(this.index.Read(middle),key,compareSerialized)<0){low=middle+1;}else{high=middle;}
         }
         return low;
     }
@@ -120,12 +151,29 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
         if(second>=0){bytes=checked(bytes+this.records.GetSerializedByteLength(second));}
         return this.owner.Budget.ReserveMemory(checked(256+4*bytes));
     }
-    private int CompareKey(long position,TKey key){
+    private int CompareKey(long position,TKey key,bool compareSerialized){
         using var memory=this.ReadMemory(position);
+        if(this.keyKind!=SerializedWorkKeyKind.None){
+            var encoded=this.keyKind==SerializedWorkKeyKind.Int32
+                ?SerializedWorkKey.FromInt32(Unsafe.As<TKey,int>(ref key))
+                :SerializedWorkKey.FromString(Unsafe.As<TKey,string?>(ref key));
+            if(this.records.TryCompareWorkKey(position,encoded,this.keyKind,this.keyPrefix,out var direct)){
+                return direct;
+            }
+        }
+        if(compareSerialized&&this.records.TryCompareMappedOrdinalString(position,(string?)(object?)key,out var comparison)){
+            WorkKeyComparison.Record(true,0,0,0);
+            return comparison;
+        }
+        WorkKeyComparison.Record(false,1,this.keyPrefix?1:0,0);
         return this.comparer.Compare(this.key(this.records[position]),key);
     }
     private int CompareKeys(long first,long second){
         using var memory=this.ReadMemory(first,second);
+        if(this.keyKind!=SerializedWorkKeyKind.None&&this.records.TryCompareWorkKeys(first,second,this.keyKind,this.keyPrefix,out var comparison)){
+            return comparison;
+        }
+        WorkKeyComparison.Record(false,2,this.keyPrefix?2:0,0);
         return this.comparer.Compare(this.key(this.records[first]),this.key(this.records[second]));
     }
     private int ComparePositions(long first,long second){

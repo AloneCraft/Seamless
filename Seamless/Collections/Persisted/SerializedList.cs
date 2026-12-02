@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
@@ -113,8 +114,23 @@ public class SerializedList<T, TSerializer>:PersistedList<T>, IPersistedKeyMatch
     private bool keyIndexStale;
 
     // データオフセットのレコードキーと probe のキーバイト列を deserialize なしで透過比較する(技法 d)。
-    bool IPersistedKeyMatcher.KeyEqualsAt(long dataOffset,ReadOnlySpan<byte> probeKeyBytes) {
+    unsafe bool IPersistedKeyMatcher.KeyEqualsAt(long dataOffset,ReadOnlySpan<byte> probeKeyBytes) {
         using var memory=this.keyPolicy?.ReserveRead(checked(128+2L*this.ReadRecordLength(dataOffset)));
+        if(this.keyPolicy is {CanBorrowPayload:true} policy&&this.dataAccessor.MappedAccessor is{} mapped){
+            var length=this.ReadRecordLength(dataOffset);
+            var position=this.GetRecordPosition(dataOffset)+sizeof(int);
+            if(position<=mapped.Capacity-length){
+                byte* pointer=null;
+                var handle=mapped.SafeMemoryMappedViewHandle;
+                handle.AcquirePointer(ref pointer);
+                try{
+                    var borrowed=new ReadOnlySpan<byte>(pointer+mapped.PointerOffset+position,length);
+                    return policy.Equals(this.ExtractKeyBytes(borrowed),probeKeyBytes);
+                }finally{
+                    handle.ReleasePointer();
+                }
+            }
+        }
         var payload = this.ReadRecord(dataOffset);
         if(this.keyPolicy is not null){
             return this.keyPolicy.Equals(this.ExtractKeyBytes(payload),probeKeyBytes);
@@ -481,8 +497,151 @@ public class SerializedList<T, TSerializer>:PersistedList<T>, IPersistedKeyMatch
         return this.ReadRecordLength(this.GetRecordOffset(index));
     }
 
+    // The caller proves the identity string key, Ordinal comparer and standard MemoryPack formatter.
+    internal unsafe bool TryCompareMappedOrdinalString(long index,string? key,out int comparison) {
+        comparison=0;
+        if(this.dataAccessor.MappedAccessor is not{} mapped)
+            return false;
+
+        var offset=this.GetRecordOffset(index);
+        var length=this.ReadRecordLength(offset);
+        var position=this.GetRecordPosition(offset)+sizeof(int);
+        if(position>mapped.Capacity-length)
+            return false;
+
+        byte* pointer=null;
+        var handle=mapped.SafeMemoryMappedViewHandle;
+        handle.AcquirePointer(ref pointer);
+        try {
+            var payload=new ReadOnlySpan<byte>(pointer+mapped.PointerOffset+position,length);
+            return TryCompareMemoryPackString(payload,key,out comparison);
+        } finally {
+            handle.ReleasePointer();
+        }
+    }
+
+    internal static bool TryCompareMemoryPackString(ReadOnlySpan<byte> payload,string? key,out int comparison) {
+        comparison=0;
+        if(payload.Length<sizeof(int))
+            return false;
+
+        // MemoryPack stores a positive UTF-16 length, or a complemented UTF-8 byte length
+        // followed by the UTF-16 length. Defer to its decoder for other accepted forms and errors.
+        var length=BinaryPrimitives.ReadInt32LittleEndian(payload);
+        payload=payload[sizeof(int)..];
+        if(length is -1 or 0) {
+            if(!payload.IsEmpty)
+                return false;
+            comparison=length==-1 ? (key is null ? 0 : -1) : (key is null ? 1 : -key.Length);
+            return true;
+        }
+
+        if(length>0) {
+            if((long)length*sizeof(char)!=payload.Length)
+                return false;
+            comparison=key is null ? 1 : MemoryMarshal.Cast<byte,char>(payload).SequenceCompareTo(key.AsSpan());
+            return true;
+        }
+
+        if(payload.Length<sizeof(int)||~length!=payload.Length-sizeof(int))
+            return false;
+        var characters=BinaryPrimitives.ReadInt32LittleEndian(payload);
+        payload=payload[sizeof(int)..];
+        if(characters<=0||characters>payload.Length||payload.Length>int.MaxValue/3-sizeof(int)-1)
+            return false;
+
+        var needle=key.AsSpan();
+        comparison=key is null ? 1 : 0;
+        if(characters==payload.Length&&System.Text.Ascii.IsValid(payload)) {
+            var count=Math.Min(payload.Length,needle.Length);
+            for(var i=0;comparison==0&&i<count;i++)
+                comparison=payload[i]-needle[i];
+
+            if(comparison==0)
+                comparison=payload.Length-needle.Length;
+            return true;
+        }
+
+        // UTF-8 lexical order differs from Ordinal for supplementary characters.
+        // Validate the whole record even after finding the first difference.
+        var position=0;
+        while(!payload.IsEmpty) {
+            if(System.Text.Rune.DecodeFromUtf8(payload,out var rune,out var consumed)!=OperationStatus.Done)
+                return false;
+
+            payload=payload[consumed..];
+            var scalar=rune.Value;
+            if(rune.IsBmp) {
+                CompareUnit((char)scalar,needle,ref position,ref comparison);
+            } else {
+                scalar-=0x10000;
+                CompareUnit((char)((scalar >> 10)+0xd800),needle,ref position,ref comparison);
+                CompareUnit((char)((scalar & 0x3ff)+0xdc00),needle,ref position,ref comparison);
+            }
+        }
+
+        if(position!=characters)
+            return false;
+        if(comparison==0)
+            comparison=position-needle.Length;
+        return true;
+
+        static void CompareUnit(char value,ReadOnlySpan<char> needle,ref int position,ref int result) {
+            if(result==0)
+                result=position<needle.Length ? value-needle[position] : 1;
+            position++;
+        }
+    }
+
+    internal unsafe bool TryCompareWorkKey(long index,SerializedWorkKey probe,SerializedWorkKeyKind kind,bool prefix,out int comparison){
+        comparison=0;
+        var mapping=this.dataAccessor.MappedAccessor;
+        byte* pointer=null;
+        if(mapping is not null){mapping.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);}
+        try{
+            var payload=this.ComparisonPayload(index,pointer,mapping);
+            if(!SerializedWorkKey.TryReadMemoryPack(payload,kind,prefix,out var key)||!key.TryCompare(probe,out comparison)){
+                return false;
+            }
+            WorkKeyComparison.Record(true,0,0,payload.Length);
+            return true;
+        }finally{
+            if(mapping is not null){mapping.SafeMemoryMappedViewHandle.ReleasePointer();}
+        }
+    }
+
+    internal unsafe bool TryCompareWorkKeys(long first,long second,SerializedWorkKeyKind kind,bool prefix,out int comparison){
+        comparison=0;
+        var mapping=this.dataAccessor.MappedAccessor;
+        byte* pointer=null;
+        if(mapping is not null){mapping.SafeMemoryMappedViewHandle.AcquirePointer(ref pointer);}
+        try{
+            var left=this.ComparisonPayload(first,pointer,mapping);
+            var right=this.ComparisonPayload(second,pointer,mapping);
+            if(!SerializedWorkKey.TryReadMemoryPack(left,kind,prefix,out var leftKey)
+                ||!SerializedWorkKey.TryReadMemoryPack(right,kind,prefix,out var rightKey)
+                ||!leftKey.TryCompare(rightKey,out comparison)){
+                return false;
+            }
+            WorkKeyComparison.Record(true,0,0,(long)left.Length+right.Length);
+            return true;
+        }finally{
+            if(mapping is not null){mapping.SafeMemoryMappedViewHandle.ReleasePointer();}
+        }
+    }
+
+    private unsafe ReadOnlySpan<byte> ComparisonPayload(long index,byte* pointer,System.IO.MemoryMappedFiles.MemoryMappedViewAccessor? mapping){
+        var offset=this.GetRecordOffset(index);
+        if(mapping is null){return this.ReadRecord(offset);}
+        var length=this.ReadRecordLength(offset);
+        var position=this.GetRecordPosition(offset)+sizeof(int);
+        if(position>mapping.Capacity-length){return this.ReadRecord(offset);}
+        return new ReadOnlySpan<byte>(pointer+mapping.PointerOffset+position,length);
+    }
+
     private byte[] ReadRecord(long recordOffset) {
         var length = this.ReadRecordLength(recordOffset);
+        if(WorkKeyComparison.Counters is{} counters){counters.PayloadBytes+=length;}
         var bytes = new byte[length];
         if(length==0)
             return bytes;

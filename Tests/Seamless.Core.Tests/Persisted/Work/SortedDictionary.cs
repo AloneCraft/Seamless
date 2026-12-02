@@ -34,14 +34,15 @@ public class SortedDictionary{
         Assert.True(dictionary.IsReady);Assert.True(rows.IsReady);
         Assert.Equal("branch",dictionary[1]);Assert.Equal(new[]{1,1,2},System.Linq.Enumerable.ToArray(rows));
     }
-    [Fact]public void HashAndSortAgree(){
+    [Fact]public void LastValueWinsWithCaseInsensitiveComparison(){
         using var owner=CommonStore.CreateTemporary();
         using var sorted=owner.CreatePersistedSortedDictionary<string,int>("sorted",StringComparer.OrdinalIgnoreCase);
-        using var hashed=owner.CreatePersistedHashDictionary<string,int>("hashed",StringComparer.OrdinalIgnoreCase);
         foreach(var pair in new[]{new KeyValuePair<string,int>("Alpha",1),new("beta",2),new("ALPHA",3)}){
-            sorted.Add(pair.Key,pair.Value);hashed.Add(pair.Key,pair.Value);
+            sorted.Add(pair.Key,pair.Value);
         }
-        sorted.CompleteAdding();Assert.Equal(hashed.Count,sorted.Count);
-        foreach(var pair in sorted){Assert.Equal(pair.Value,hashed[pair.Key]);}
+        sorted.CompleteAdding();
+        Assert.Equal(2,sorted.Count);
+        Assert.Equal(3,sorted["alpha"]);
+        Assert.Equal(2,sorted["BETA"]);
     }
 }

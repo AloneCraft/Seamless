@@ -35,7 +35,7 @@ public sealed class HashSet<T>:IReadOnlyCollection<T>,IDisposable{
         using var memory=this.store.Budget.ReserveMemory(checked(128+2L*key.Length));
         return records.Lookup(key,out _);
     }
-    public IEnumerator<T> GetEnumerator()=>this.store.Enumerate(latestOnly:false).GetEnumerator();
+    public IEnumerator<T> GetEnumerator()=>this.store.Enumerate().GetEnumerator();
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     public void Dispose()=>this.store.Dispose();
 

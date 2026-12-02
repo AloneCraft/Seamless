@@ -166,7 +166,14 @@ internal sealed unsafe class NativeUnbufferedStream:Stream{
             var count=Math.Min(remaining,this.bufferLength-displacement);
             var ioLength=this.AlignLength(displacement+count);
             var alignedBuffer=new Span<byte>(this.buffer,ioLength);
+            var counters=WorkKeyComparison.Counters;
+            long started=counters is null?0:System.Diagnostics.Stopwatch.GetTimestamp();
             var read=this.operations.Read(this.handle,alignedBuffer,alignedOffset);
+            if(counters is not null){
+                counters.DirectReadRequests++;
+                counters.DirectReadBytes+=ioLength;
+                counters.DirectReadTicks+=System.Diagnostics.Stopwatch.GetTimestamp()-started;
+            }
             var available=Math.Max(0,Math.Min(count,read-displacement));
             if(available==0){
                 break;

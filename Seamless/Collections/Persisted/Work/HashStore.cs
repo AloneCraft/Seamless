@@ -20,24 +20,42 @@ internal abstract class HashRecords<T,TSerializer>:SerializedList<T,TSerializer>
     protected override bool UsesKeyIndex=>true;
     internal long DistinctCount=>this.KeyIndexEntryCount;
     internal bool Lookup(ReadOnlySpan<byte> key,out long offset)=>this.TryLookupKey(key,out offset);
-    internal int ByteLengthAt(long offset)=>this.GetRecordByteLength(offset);
-    internal T ReadAt(long offset)=>TSerializer.Deserialize(this.ReadRecordPayload(offset));
-    internal bool IsLatest(long index){
-        var offset=this.GetRecordOffset(index);
-        var payload=this.ReadRecordPayload(offset);
-        return this.TryLookupKey(this.ExtractKeyBytes(payload),out var latest)&&latest==offset;
-    }
 }
 
 internal sealed class HashKeyPolicy<TKey,TSerializer>(IEqualityComparer<TKey> comparer,ResourceBudget budget):IPersistedKeyPolicy where TSerializer:global::Seamless.Collections.Serializers.IStrategy<TKey>{
+    private readonly SerializedWorkKeyKind kind=GetKind(comparer);
+    public bool CanBorrowPayload=>this.kind!=SerializedWorkKeyKind.None;
+    private static SerializedWorkKeyKind GetKind(IEqualityComparer<TKey> comparer){
+        if(WorkKeyComparison.UseLegacy||!BitConverter.IsLittleEndian){return SerializedWorkKeyKind.None;}
+        if(typeof(TKey)==typeof(int)&&ReferenceEquals(comparer,EqualityComparer<TKey>.Default)){return SerializedWorkKeyKind.Int32;}
+        if(typeof(TKey)!=typeof(string)||!ReferenceEquals(comparer,EqualityComparer<TKey>.Default)
+            &&!ReferenceEquals(comparer,StringComparer.Ordinal)){return SerializedWorkKeyKind.None;}
+        var reader=default(global::MemoryPack.MemoryPackReader);
+        return reader.GetFormatter<string>() is global::MemoryPack.Formatters.StringFormatter
+            ?SerializedWorkKeyKind.OrdinalString:SerializedWorkKeyKind.None;
+    }
     public ulong Hash(ReadOnlySpan<byte> key){
+        if(WorkKeyComparison.Counters is{} counters){counters.Hashes++;}
+        if(this.kind!=SerializedWorkKeyKind.None&&SerializedWorkKey.TryReadMemoryPack(key,this.kind,false,out var stored)
+            &&stored.TryHash(out var hash)){
+            return hash;
+        }
+        if(WorkKeyComparison.Counters is{} typed){typed.DecodedHashes++;}
         var value=TSerializer.Deserialize(key);
         if(value is null){
             return 0;
         }
         return unchecked((uint)comparer.GetHashCode(value));
     }
-    public bool Equals(ReadOnlySpan<byte> left,ReadOnlySpan<byte> right)=>comparer.Equals(TSerializer.Deserialize(left),TSerializer.Deserialize(right));
+    public bool Equals(ReadOnlySpan<byte> left,ReadOnlySpan<byte> right){
+        if(this.kind!=SerializedWorkKeyKind.None&&SerializedWorkKey.TryReadMemoryPack(left,this.kind,false,out var leftKey)
+            &&SerializedWorkKey.TryReadMemoryPack(right,this.kind,false,out var rightKey)&&leftKey.TryCompare(rightKey,out var comparison)){
+            WorkKeyComparison.Record(true,0,0,(long)left.Length+right.Length);
+            return comparison==0;
+        }
+        WorkKeyComparison.Record(false,2,0,0);
+        return comparer.Equals(TSerializer.Deserialize(left),TSerializer.Deserialize(right));
+    }
     public IDisposable ReserveRead(long bytes)=>budget.ReserveMemory(bytes);
 }
 
@@ -135,15 +153,13 @@ internal sealed class HashStore<T,TSerializer>:IStoreComponent where TSerializer
             throw;
         }
     }
-    internal IEnumerable<T> Enumerate(bool latestOnly){
+    internal IEnumerable<T> Enumerate(){
         var records=this.Records;
         var count=records.Count;
         for(long index=0;index<count;index++){
             this.CheckEnumeration(records,count);
             using var memory=this.Budget.ReserveMemory(checked(128+3L*records.GetSerializedByteLength(index)));
-            if(!latestOnly||records.IsLatest(index)){
-                yield return records[index];
-            }
+            yield return records[index];
         }
         this.CheckEnumeration(records,count);
     }

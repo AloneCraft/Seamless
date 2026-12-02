@@ -309,6 +309,7 @@ internal interface IPersistedKeyMatcher {
 
 /// <summary>新しい作業用 hash API の比較規則。旧 API はこの口を使わずバイト等価を保つ。</summary>
 internal interface IPersistedKeyPolicy{
+    bool CanBorrowPayload=>false;
     ulong Hash(ReadOnlySpan<byte> key);
     bool Equals(ReadOnlySpan<byte> left,ReadOnlySpan<byte> right);
     IDisposable ReserveRead(long bytes);
