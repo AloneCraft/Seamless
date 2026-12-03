@@ -1,0 +1,166 @@
+#nullable enable
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Seamless.Transactions.Collections;
+using Set=Seamless.Collections;
+
+namespace ViewPointExperiment;
+
+public static class PhysicalJoin {
+    public sealed record Sample(int Rows,int Keys,double[] HashMs,double[] PointMs);
+    public sealed record Decision(string Site,string Mode,string Route,int? EstimatedProbes,double? HashMs,double? PointMs);
+    static readonly Dictionary<string,Sample> profiles=new();
+    static readonly Dictionary<string,Decision> decisions=new();
+    static readonly Dictionary<string,ProbeSample> observed=new();
+    static Func<long>? memoryBytes;
+    public static void ObserveBudget(Func<long> read)=>memoryBytes=read;
+    static IReadOnlyDictionary<string,long>? counts;
+    static string mode="unconfigured";
+    public static void Configure(string value,IReadOnlyDictionary<string,long> rows){
+        if(mode is "observe" or "observePoint")foreach(var sample in observed.Values)sample.Finish();
+        if(value is "observe" or "observePoint")observed.Clear();
+        mode=value;counts=rows;decisions.Clear();
+    }
+    public static string Evidence()=>JsonSerializer.Serialize(new{mode,decisions,profiles,observed});
+    public sealed class ProbeSample {
+        Dictionary<int,int>? frequencies=new();
+        public int Rows{get;private set;}
+        public int NullKeys{get;private set;}
+        public int DistinctKeys{get;private set;}
+        public int HighestFrequency{get;private set;}
+        public int BuildRows{get;private set;}
+        public int MatchedRows{get;private set;}
+        public int OutputRows{get;private set;}
+        public int PointRequests{get;private set;}
+        public int PointHits{get;private set;}
+        public long? BudgetAtEntry{get;}=memoryBytes?.Invoke();
+        public long? SampledBudgetGrowth{get;private set;}
+        void SampleBudget(){
+            if(BudgetAtEntry is long baseline && memoryBytes!=null)
+                SampledBudgetGrowth=Math.Max(SampledBudgetGrowth??0,memoryBytes()-baseline);
+        }
+        public void Build(){BuildRows++;SampleBudget();}
+        public void Emit(bool matched){OutputRows++;if(matched)MatchedRows++;SampleBudget();}
+        public void Probe(bool hit){PointRequests++;if(hit)PointHits++;SampleBudget();}
+        public void Visit(int? key){
+            Rows++;
+            SampleBudget();
+            if(key is null){NullKeys++;return;}
+            frequencies!.TryGetValue(key.Value,out var frequency);
+            frequencies[key.Value]=++frequency;
+            DistinctKeys=frequencies.Count;
+            HighestFrequency=Math.Max(HighestFrequency,frequency);
+        }
+        public void Finish()=>frequencies=null;
+    }
+    static Set.ISet<T> Observe<T>(Set.ISet<T> input,string site,Func<T,int?> key){
+        if(!observed.TryGetValue(site,out var sample))observed.Add(site,sample=new ProbeSample());
+        return new CountedInput<T>(input,item=>sample.Visit(key(item)));
+    }
+    sealed class CountedInput<T>(Set.ISet<T> input,Action<T> visit):Set.ISet<T>{
+        public int Count=>input.Count;
+        public bool Contains(T item)=>input.Contains(item);
+        public IEnumerator<T> GetEnumerator(){
+            foreach(var item in input){visit(item);yield return item;}
+        }
+        IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+    sealed class Rows<T>(IEnumerable<T> values):Set.ISet<T>{
+        public int Count=>values.Count();
+        public bool Contains(T row)=>values.Contains(row);
+        public IEnumerator<T> GetEnumerator()=>values.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+    static double Median(double[] samples){
+        var sorted=samples.Order().ToArray();
+        return (sorted[(sorted.Length-1)/2]+sorted[sorted.Length/2])/2;
+    }
+    static Sample Train<K,R>(ReadOnlyTransactionCollection<K,R> table,Func<R,int?> key,Func<int,K> make) where K:notnull{
+        var ids=new Rows<int>(table.Select(key).OfType<int>().Take(64).ToArray());
+        int n=ids.Count;
+        if(n==0)return new(0,0,Array.Empty<double>(),Array.Empty<double>());
+        var hash=new double[6];var points=new double[6];
+        double Hash(){
+            var t=Stopwatch.GetTimestamp();int found=0;
+            foreach(var pair in global::Seamless.Linq.Set.JoinPairs(ids,table,i=>(int?)i,key))found++;
+            var time=Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+            if(found!=n)throw new InvalidDataException("Hash calibration lost key");
+            return time;
+        }
+        double Probe(){
+            var t=Stopwatch.GetTimestamp();int found=0;
+            foreach(var id in ids)if(table.TryGetValue(make(id),out var value))found++;
+            var time=Stopwatch.GetElapsedTime(t).TotalMilliseconds;
+            if(found!=n)throw new InvalidDataException("Point calibration lost key");
+            return time;
+        }
+        Hash();Probe();
+        for(int i=0;i<6;i++){if(i%2==0){hash[i]=Hash();points[i]=Probe();}else{points[i]=Probe();hash[i]=Hash();}}
+        return new(table.Count,n,hash,points);
+    }
+    static bool Select<K,R>(Set.ISet<R> right,Func<R,int?> key,Func<int,K> make,string site,string inner,string leading,
+            bool direct,double manualHash,double manualPoint,out ReadOnlyTransactionCollection<K,R> table) where K:notnull{
+        table=right as ReadOnlyTransactionCollection<K,R>??throw new InvalidDataException("Read-only table required");
+        if(!table.SupportsCanonicalPrimaryKeyLookup)throw new InvalidDataException("Canonical point read unavailable");
+        bool point=false;double? hashMs=null,pointMs=null;
+        int? probes=counts!=null&&counts.TryGetValue(leading,out var bound)&&bound<=int.MaxValue?(int)bound:null;
+        if(mode=="train" && !profiles.ContainsKey(inner))profiles.Add(inner,Train(table,key,make));
+        switch(mode){
+            case "train":case "hash":case "observe":break;
+            case "direct":point=direct;break;
+            case "observePoint":point=true;break;
+            case "manual":hashMs=manualHash;pointMs=manualPoint;point=manualPoint<manualHash;break;
+            case "observed":case "measured":
+                if(mode=="observed" && observed.TryGetValue(site,out var sample))probes=sample.Rows;
+                if(profiles.TryGetValue(inner,out var profile)&&profile.Keys>0&&probes is {} estimate){
+                    hashMs=Median(profile.HashMs);pointMs=Median(profile.PointMs)*estimate/profile.Keys;
+                    point=pointMs<hashMs;
+                }
+                break;
+            default:throw new InvalidOperationException("No comparison mode");
+        }
+        decisions.TryAdd(site,new(site,mode,point?"point":"hash",probes,hashMs,pointMs));
+        return point;
+    }
+    public static Set.ISet<(L,R)> PointOrHash<L,R,K>(this Set.ISet<L> left,Set.ISet<R> right,Func<L,int?> probe,Func<R,int?> key,
+        Func<int,K> make,string site,string inner,string leading,bool direct,double manualHash,double manualPoint) where K:notnull{
+        if(mode is "observe" or "observePoint")left=Observe(left,site,probe);
+        if(!Select(right,key,make,site,inner,leading,direct,manualHash,manualPoint,out var table)){
+            if(mode!="observe")return global::Seamless.Linq.Set.JoinPairs(left,right,probe,key);
+            var sample=observed[site];
+            var result=global::Seamless.Linq.Set.JoinPairs(left,new CountedInput<R>(right,r=>sample.Build()),probe,key);
+            return new CountedInput<(L,R)>(result,pair=>sample.Emit(true));
+        }
+        if(mode=="observePoint"){
+            var sample=observed[site];
+            IEnumerable<(L,R)> DiagnosticRead(){
+                foreach(var l in left){
+                    if(probe(l) is not int id)continue;
+                    bool hit=table.TryGetValue(make(id),out var r);
+                    sample.Probe(hit);
+                    if(hit){sample.Emit(true);yield return(l,r!);}
+                }
+            }
+            return new Rows<(L,R)>(DiagnosticRead());
+        }
+        IEnumerable<(L,R)> Read(){foreach(var l in left)if(probe(l) is int id&&table.TryGetValue(make(id),out var r))yield return(l,r);}
+        return new Rows<(L,R)>(Read());
+    }
+    public static Set.ISet<(L,R?)> LeftPointOrHash<L,R,K>(this Set.ISet<L> left,Set.ISet<R> right,Func<L,int?> probe,Func<R,int?> key,
+        Func<int,K> make,string site,string inner,string leading,bool direct,double manualHash,double manualPoint) where K:notnull where R:struct{
+        if(mode=="observe")left=Observe(left,site,probe);
+        if(!Select(right,key,make,site,inner,leading,direct,manualHash,manualPoint,out var table)){
+            if(mode!="observe")return global::Seamless.Linq.Set.LeftJoinPairs(left,right,probe,key);
+            var sample=observed[site];
+            var result=global::Seamless.Linq.Set.LeftJoinPairs(left,new CountedInput<R>(right,r=>sample.Build()),probe,key);
+            return new CountedInput<(L,R?)>(result,pair=>sample.Emit(pair.Item2.HasValue));
+        }
+        IEnumerable<(L,R?)> Read(){foreach(var l in left)yield return(l,probe(l) is int id&&table.TryGetValue(make(id),out var r)?r:(R?)null);}
+        return new Rows<(L,R?)>(Read());
+    }
+}

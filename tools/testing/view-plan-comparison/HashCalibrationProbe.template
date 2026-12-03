@@ -1,0 +1,43 @@
+                // Isolated driver only. Switch the frozen profile snapshot before opening each read.
+                var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+                var execution=typeof(DatabaseContainer).GetProperty("ExecutionResources",flags)!.GetValue(database)!;
+                var budget=execution.GetType().GetProperty("Budget")!.GetValue(execution)!;
+                var calibrationField=budget.GetType().GetField("joinCalibrations",flags)!;
+                var installed=calibrationField.GetValue(budget)??throw new InvalidOperationException("Training did not publish a calibration snapshot.");
+                var originalWorkload=workload;
+                try{
+                    for(var block=0;block<2;block++){
+                        for(var iteration=0;iteration<=8;iteration++){
+                            var calibratedFirst=(block+iteration)%2==0;
+                            Record($"{originalWorkload} hash-calibration-order block={block} iteration={iteration} first={(calibratedFirst?"with-profile":"without-profile")}");
+                            await MeasureHashCalibration(calibratedFirst,block,iteration);
+                            await MeasureHashCalibration(!calibratedFirst,block,iteration);
+                        }
+                    }
+                    foreach(var calibrated in new[]{false,true}){
+                        calibrationField.SetValue(budget,calibrated?installed:null);
+                        workload=originalWorkload+(calibrated?".with-profile":".without-profile");
+                        var equality=await new global::Database.Verification.RowBagVerifier().CompareAsync(
+                            SqlValues().ToAsyncEnumerable(),NativeValues().ToAsyncEnumerable(),directory,
+                            cancellationToken:comparisonToken);
+                        Assert.True(equality.Equal,equality.Reason);
+                        using(var queryProfile=global::Seamless.Execution.QueryProfiler.Begin()){
+                            Assert.Equal(lastSqlRows,await MeasureNative(9,null));
+                            var decisions=queryProfile.Complete().OptimizationDecisions!;
+                            Assert.Equal(0L,decisions.DroppedDecisions);
+                            var join=Assert.Single(decisions.Decisions.Where(d=>d.Kind=="JoinLookup"));
+                            Assert.Equal("Hash",join.ActualRoute);
+                            Assert.Equal(calibrated?"HashCalibrated":"HashSwitchDisabled",join.Reason);
+                            Record($"{workload} hash-calibration-check equal={equality.Equal} rows={equality.ActualRows} route={join.ActualRoute} reason={join.Reason}");
+                        }
+                        await ProfileNative(lastSqlRows);
+                    }
+                }finally{
+                    calibrationField.SetValue(budget,installed);
+                    workload=originalWorkload;
+                }
+                async Task MeasureHashCalibration(bool calibrated,int block,int iteration){
+                    calibrationField.SetValue(budget,calibrated?installed:null);
+                    workload=originalWorkload+$".block{block}"+(calibrated?".with-profile":".without-profile");
+                    Assert.Equal(lastSqlRows,await MeasureNative(iteration,null));
+                }
