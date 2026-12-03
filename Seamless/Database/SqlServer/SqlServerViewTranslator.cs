@@ -11,7 +11,14 @@ namespace Seamless.Database.SqlServer;
 public sealed class SqlServerViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"SqlViewTranslator-10";
+    public string Version{
+        get{
+            var version="SqlViewTranslator-13";
+            if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
+            return version;
+        }
+    }
+    private static bool Enabled(string name)=>AppContext.TryGetSwitch(name,out var value)&&value;
 
     /// <inheritdoc/>
     public ViewTranslationResult Translate(ViewTranslationRequest request){
@@ -21,7 +28,11 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
             ScalarRoutines=request.ScalarRoutines,
             UseNamespaceReaders=request.UseNamespaceReaders,
         };
-        var translator=new SqlViewTranslator(catalog);
+        var translator=new SqlViewTranslator(catalog){
+            ViewDefinition=(schema,name)=>request.Views.FirstOrDefault(target=>
+                string.Equals(target.Schema,schema,StringComparison.OrdinalIgnoreCase)
+                &&string.Equals(target.View.Name,name,StringComparison.OrdinalIgnoreCase))?.View.Definition
+        };
         var translations=new List<ViewTranslation>();
         var translated=new List<ViewTranslationTarget>();
         var issues=new List<CompatibilityIssue>();

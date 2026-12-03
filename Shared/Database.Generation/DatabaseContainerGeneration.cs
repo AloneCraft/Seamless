@@ -1404,17 +1404,20 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private static void AppendReaders(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string? readerNamespace){
         AppendReaderInterfaces(builder,indent,tables,"",readerNamespace);
         builder.AppendLine($"{indent}    internal interface __IQueryScopeSource{{global::Seamless.Execution.ExecutionScope CreateQueryScope();}}");
+        builder.AppendLine($"{indent}    internal interface __IExpandedPredicateReader{{bool ChooseExpandedPredicate(string site);}}");
+        builder.AppendLine($"{indent}    internal static bool __ChooseExpandedPredicate(object reader,string site)=>reader is __IExpandedPredicateReader source&&source.ChooseExpandedPredicate(site);");
         builder.AppendLine($"{indent}    internal interface __IReadOnlyQueryReader{{bool HasReadOnlySnapshot{{get;}}}}");
         builder.AppendLine($"{indent}    internal static global::Seamless.Execution.ExecutionScope __CreateQueryScope(IReader reader)=>((__IQueryScopeSource)reader).CreateQueryScope();");
         builder.AppendLine($"{indent}    // [入口] 読み込み専用。開始時点の確定済みの内容(スナップショット)に固定し、書き込みの入口を持たない。");
         builder.AppendLine($"{indent}    public Reader BeginRead(global::System.Threading.CancellationToken cancellationToken=default)=>new(this,this.BeginReadOnlyTransactionScopeAsync(cancellationToken).AsTask().GetAwaiter().GetResult());");
         builder.AppendLine($"{indent}    public async global::System.Threading.Tasks.ValueTask<Reader> BeginReadAsync(global::System.Threading.CancellationToken cancellationToken=default)=>new(this,await this.BeginReadOnlyTransactionScopeAsync(cancellationToken).ConfigureAwait(false));");
-        builder.AppendLine($"{indent}    public sealed class Reader:IReader,__IQueryScopeSource,__IReadOnlyQueryReader,global::System.IAsyncDisposable,global::System.IDisposable{{");
+        builder.AppendLine($"{indent}    public sealed class Reader:IReader,__IQueryScopeSource,__IReadOnlyQueryReader,__IExpandedPredicateReader,global::System.IAsyncDisposable,global::System.IDisposable{{");
         builder.AppendLine($"{indent}        private readonly {className} owner;");
         builder.AppendLine($"{indent}        private readonly global::Seamless.Transactions.TransactionScope scope;");
         builder.AppendLine($"{indent}        internal Reader({className} owner,global::Seamless.Transactions.TransactionScope scope){{this.owner=owner;this.scope=scope;}}");
         builder.AppendLine($"{indent}        bool __IReadOnlyQueryReader.HasReadOnlySnapshot=>this.scope.IsReadOnly;");
         builder.AppendLine($"{indent}        global::Seamless.Execution.ExecutionScope __IQueryScopeSource.CreateQueryScope()=>this.owner.CreateGeneratedQueryScope(this.scope);");
+        builder.AppendLine($"{indent}        bool __IExpandedPredicateReader.ChooseExpandedPredicate(string site)=>global::Seamless.Database.ExpandedViewPredicateCalibration.Choose(this.owner,this.scope,site);");
         builder.AppendLine($"{indent}        public global::System.Threading.Tasks.ValueTask DisposeAsync()=>this.scope.DisposeAsync();");
         builder.AppendLine($"{indent}        public void Dispose()=>this.scope.DisposeAsync().AsTask().GetAwaiter().GetResult();");
         builder.AppendLine($"{indent}        // [入口/ルート] スキーマの中からもこの入口そのものへ戻る。具体的な型で返し、FLinq が表の具体的な型を認識できるようにする。");
@@ -1493,7 +1496,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var root=prefix.Length==0;
             var parameters=root?$"{className} owner,{scope} scope,{demand} demand":"__ProcedureScope root";
             if(!root){entries.Add((prefix,type));}
-            var scopeSource=root?",__IQueryScopeSource":"";
+            var scopeSource=root?",__IQueryScopeSource,__IExpandedPredicateReader":"";
             builder.AppendLine($"{level}private sealed class {type}({parameters}):{TransactionInterface(prefix)}{scopeSource}{{");
             var parent=root?"this":"root";
             if(root){
@@ -1501,6 +1504,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 builder.AppendLine($"{level}    internal readonly {scope} Scope=scope;");
                 builder.AppendLine($"{level}    internal readonly {demand} Demand=demand;");
                 builder.AppendLine($"{level}    global::Seamless.Execution.ExecutionScope __IQueryScopeSource.CreateQueryScope()=>this.Owner.CreateGeneratedQueryScope(this.Scope);");
+                builder.AppendLine($"{level}    bool __IExpandedPredicateReader.ChooseExpandedPredicate(string site)=>this.Scope is{{}} active&&global::Seamless.Database.ExpandedViewPredicateCalibration.Choose(this.Owner,active,site);");
             }
             if(items.Any(table=>IsLocalRelation(table,prefix))){
                 var transactionType=TransactionInterface(prefix);

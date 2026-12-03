@@ -54,6 +54,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     private Guid lastAborted;
     private readonly OptimisticDomain? versioned;
     private readonly Func<long>? captureStoreRevision;
+    internal global::Seamless.Execution.ResourceBudget? DatabaseBudget{get;}
     public TransactionCoordinator(TransactionJournal? journal=null,TransactionFailure? failure=null,PreparedTransactionJournal? preparedJournal=null):this(journal,failure,preparedJournal,new()){}
     public TransactionCoordinator(TransactionJournal? journal,TransactionFailure? failure,PreparedTransactionJournal? preparedJournal,TransactionCoordinatorOptions options){
         ArgumentNullException.ThrowIfNull(options);options.Validate();
@@ -61,6 +62,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
         this.journal=journal;this.preparedJournal=preparedJournal;this.failure=failure??journal?.Writer.Failure??preparedJournal?.Failure??new();
         this.Concurrency=options.Concurrency;
         this.captureStoreRevision=options.CaptureStoreRevision;
+        this.DatabaseBudget=options.ParentBudget;
         if(options.History is not null){this.versioned=new(this,options);}
     }
     public TransactionConcurrencyMode Concurrency{get;}
@@ -632,6 +634,10 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     }
 }
 public sealed partial class TransactionScope:IAsyncDisposable{
+    internal long ImportedJoinStoreRevision=>this.state.Marker.StoreRevision;
+    internal global::Seamless.Execution.ResourceBudget? QueryMemoryBudget=>this.state.Owner.DatabaseBudget;
+    internal long ImportedJoinMemoryLimit=>this.QueryMemoryBudget?.MemoryLimitBytes??0;
+
     private readonly State state;
     private readonly TransactionScope? parent;
     private readonly global::Seamless.Execution.ResourceReservation? metadata;

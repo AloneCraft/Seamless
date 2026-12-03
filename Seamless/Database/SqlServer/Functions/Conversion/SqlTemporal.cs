@@ -7,6 +7,28 @@ public static class SqlTemporal{
     private static readonly DateTime smallDateTimeMinimum=new(1900,1,1);
     private static readonly DateTime smallDateTimeMaximum=new(2079,6,6,23,59,0);
     private static readonly DateTime dateTimeMinimum=new(1753,1,1);
+    private static readonly DateTime dateTimeMaximum=new(9999,12,31,23,59,59,997);
+    private static int validDefaultDateTime;
+    internal static bool DefaultDateTimeValid=>Volatile.Read(ref validDefaultDateTime)!=0;
+
+    internal static void PublishDefaultDateTime(DateTime time){
+        if(time>=dateTimeMinimum&&time<=dateTimeMaximum){Volatile.Write(ref validDefaultDateTime,1);}
+    }
+
+    /// <summary>既定の文時刻が既に確定し、datetime の範囲内にある場合に限り真。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public static bool CanUseDefaultDateTimeForPredicatePushdown(string site){
+        var useExpanded=DefaultDateTimeValid;
+        if(global::Seamless.Execution.QueryProfiler.Current is {} profiler){
+            var reason=useExpanded?"ValidatedDefaultDateTime":"DefaultDateTimeNotValidated";
+            var actual=useExpanded?"BeforeJoin":"AfterView";
+            profiler.RecordDecision(new("ExpandedViewPredicate",site,actual,reason,[
+                new("BeforeJoin",useExpanded?"Selected":"Excluded",reason),
+                new("AfterView",useExpanded?"Available":"Selected",reason)
+            ]){SelectedRoute=actual});
+        }
+        return useExpanded;
+    }
     /// <summary>datetime の精度(1/300秒)へ丸める。範囲外は 242。</summary>
     public static DateTime? ToDateTime(DateTime? value){
         if(value is not{} date){

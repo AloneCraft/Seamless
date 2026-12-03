@@ -33,6 +33,12 @@ internal sealed record BoundTableFrom(RowBinding Row):BoundFrom{
     internal BoundExpression? AsOf{get;init;}
     public override string ElementType=>this.Row.Relation.RowType;
 }
+internal sealed record BoundFilteredTableFrom(BoundTableFrom Table,BoundExpression Predicate):BoundFrom{
+    public override string ElementType=>this.Table.ElementType;
+}
+internal sealed record BoundExpandedViewFrom(RowBinding Row,BoundSelect Query):BoundFrom{
+    public override string ElementType=>this.Row.Relation.RowType;
+}
 /// <summary>派生表(FROM の中の SELECT)と PIVOT。行は値のタプルで、列は Item1・Item2…。</summary>
 /// <remarks>
 /// 重複を除かない派生表(GROUP BY・集約・DISTINCT・UNION の無い SELECT と UNION ALL)は、最後の要素に元の行(<see cref="Identity"/>)を持つ。

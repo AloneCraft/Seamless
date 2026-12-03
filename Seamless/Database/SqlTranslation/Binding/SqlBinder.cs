@@ -355,6 +355,12 @@ internal sealed partial class SqlBinder(TranslationCatalog catalog,string xmlNam
                 case BoundTableFrom table:
                     rows.Add(table.Row);
                     break;
+                case BoundFilteredTableFrom filtered:
+                    rows.Add(filtered.Table.Row);
+                    break;
+                case BoundExpandedViewFrom expanded:
+                    rows.Add(expanded.Row);
+                    break;
                 case BoundDerivedFrom derived:
                     rows.Add(derived.Row);
                     break;

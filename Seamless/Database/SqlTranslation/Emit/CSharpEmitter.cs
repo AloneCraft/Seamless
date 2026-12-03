@@ -202,6 +202,13 @@ internal sealed class CSharpEmitter(bool tableRoutine=false){
                 // SQL 関数では結合結果の行全体をハッシュせず、参照していない計算列も評価しない。
                 return tableRoutine?$"{Enumerable}.AsEnumerable({source})":source;
             }
+            case BoundFilteredTableFrom filtered:{
+                var table=this.From(filtered.Table,context,scope);
+                var variable=this.Variable("f");
+                return $"{table}.Where({variable}=>({this.Expression(filtered.Predicate,context.With(scope,new(variable,filtered.Prefix)))})==true)";
+            }
+            case BoundExpandedViewFrom view:
+                return this.Query(view.Query,view.Row.Relation.RowType,[..view.Row.Relation.Columns.Select(static column=>column.Type)],preserveDuplicateRows:true);
             case BoundDerivedFrom derived:
                 return this.Query(derived.Query,(codes,row)=>TupleValue(derived.Types,derived.Identity,codes,row),context,0);
             case BoundJoinFrom join:{
@@ -275,6 +282,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false){
         }
     }
     private static bool PhysicalTableSets(BoundFrom from)=>from switch{
+        BoundFilteredTableFrom filtered=>PhysicalTableSets(filtered.Table),
         BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}}=>true,
         BoundJoinFrom join=>PhysicalTableSets(join.Left)&&PhysicalTableSets(join.Right),
         _=>false,
