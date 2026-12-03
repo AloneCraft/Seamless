@@ -506,8 +506,10 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     internal bool DirectTryGetValue(TKey key,out TRecord record)=>this.rows.TryGetValue(key,out record);
     internal long DirectLongCount=>this.rows.GetLongCount();
     // rows は、この読取に固定されたストア世代を参照する。件数不明時に再集計はしない。
-    internal bool? TryGetKnownRowPresence()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
-        &&source.TryGetKnownRowCount(out var count)?count!=0:null;
+    internal long? TryGetKnownRowCount()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
+        &&source.TryGetKnownRowCount(out var count)?count:null;
+    internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
+        &&source.TryGetJoinStorageWorkload(out var count,out var residency)?(count,(ulong)residency):null;
     internal IEnumerable<KeyValuePair<TKey,TRecord>> DirectRows=>this.rows;
     internal TKey DirectKey(TRecord record)=>this.keySelector(record);
 

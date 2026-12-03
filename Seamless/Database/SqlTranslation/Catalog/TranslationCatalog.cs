@@ -43,6 +43,7 @@ public sealed record CatalogRelation(string Schema,string Name,string Access,str
     /// <summary>列の値が式の中の C# の型のままか(派生表・PIVOT の行のタプル)。false なら生成された行の型(int・DateOnly など)から変換して読む。</summary>
     public bool InternalValues{get;init;}
     internal bool HasSystemVersioning{get;init;}
+    internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
 }
 /// <summary>
 /// 翻訳に使う目録。表とビューの列と型、生成されるコンテナの名前を持つ。

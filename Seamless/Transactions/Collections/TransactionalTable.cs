@@ -21,7 +21,8 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     private readonly ExecutionScope resources;
     private readonly long memoryLimit;
     private readonly bool detachedBaseRows;
-    private readonly Func<bool?>? knownRowPresence;
+    private readonly Func<long?>? knownRowCount;
+    private readonly Func<(long Rows,ulong Residency)?>? joinWorkload;
     internal bool CanReturnDetachedBaseRows=>this.detachedBaseRows&&!this.resources.Codecs.HasCustomCodecs;
     public TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows):
@@ -30,11 +31,11 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     internal TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,
         Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows,Action<TKey>? checkWriteKey,bool detachedBaseRows=false,
-        Func<bool?>? knownRowPresence=null){
+        Func<long?>? knownRowCount=null,Func<(long Rows,ulong Residency)?>? joinWorkload=null){
         this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.resources=resources;this.memoryLimit=memoryLimit;
         this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.rows=rows;this.checkWriteKey=checkWriteKey;
         this.detachedBaseRows=detachedBaseRows;
-        this.knownRowPresence=knownRowPresence;
+        this.knownRowCount=knownRowCount;this.joinWorkload=joinWorkload;
     }
     public int Partition{get;}
     public int TableId{get;}
@@ -77,8 +78,10 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             var snapshot=new Changes(this.table,this.context);
             try{var changes=this.changes.CreateSnapshot();snapshot.changes.Dispose();snapshot.changes=changes;return snapshot;}catch{snapshot.Dispose();throw;}
         }
-        internal bool? TryGetKnownRowPresence()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
-            ?this.table.knownRowPresence?.Invoke():null;
+        internal long? TryGetKnownRowCount()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
+            ?this.table.knownRowCount?.Invoke():null;
+        internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
+            ?this.table.joinWorkload?.Invoke():null;
         public (bool Found,TRecord Row) Read(TKey key){
             this.context?.ThrowIfUnavailable();
             if(this.changes.TryGetValue(key,out var change)){
@@ -196,8 +199,11 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
     internal IEnumerable<TRecord> BindMigrationRows()=>this.Use(static changes=>changes.Rows());
     internal bool MatchesReadOnlyJoinIndex(Func<TRecord,TKey> expectedKey)=>
         this.scope.IsReadOnly&&this.table is VersionedTransactionalTable<TKey,TRecord> versioned&&versioned.MatchesJoinKey(expectedKey);
-    internal bool? TryGetKnownRowPresence()=>this.scope.Use<bool?,ITableChanges<TKey,TRecord>>(this.table,
-        static changes=>changes is TransactionalTable<TKey,TRecord>.Changes shared?shared.TryGetKnownRowPresence():null);
+    internal long? TryGetKnownRowCount()=>this.scope.Use<long?,ITableChanges<TKey,TRecord>>(this.table,
+        static changes=>changes is TransactionalTable<TKey,TRecord>.Changes shared?shared.TryGetKnownRowCount():null);
+    internal bool? TryGetKnownRowPresence()=>this.TryGetKnownRowCount() is{} count?count!=0:null;
+    internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.scope.Use<(long Rows,ulong Residency)?,ITableChanges<TKey,TRecord>>(this.table,
+        static changes=>changes is TransactionalTable<TKey,TRecord>.Changes shared?shared.TryGetJoinWorkload():null);
     internal bool SupportsCanonicalPrimaryKeyLookup=>this.scope.IsReadOnly&&
         this.table is TransactionalTable<TKey,TRecord>{CanReturnDetachedBaseRows:true}
             or VersionedTransactionalTable<TKey,TRecord>{UsesCanonicalKeyEncoding:true};

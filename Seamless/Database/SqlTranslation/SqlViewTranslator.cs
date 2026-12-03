@@ -17,6 +17,7 @@ public sealed record ViewTranslation(string Schema,string Name,string? RowType,s
 /// </summary>
 public sealed class SqlViewTranslator(TranslationCatalog catalog){
     internal const string ExpandViewPredicateSwitch="Seamless.SqlTranslation.CompareExpandedViewPredicate";
+    internal const string ImportedLeftPrimaryKeySwitch="Seamless.SqlTranslation.CompareImportedLeftPrimaryKey";
     private readonly TranslationCatalog catalog=catalog;
     internal Func<string,string,string?>? ViewDefinition{get;init;}
     /// <summary>ビューを1つ訳す。</summary>
@@ -68,10 +69,10 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 if(fixedComparison||requiresDefaultDateTime){bound=candidate;}
             }
             var types=columns.Select(static column=>column.Type).ToList();
-            var expression=new CSharpEmitter()
+            var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders)
                 .Query(bound,rowType,types,preserveDuplicateRows);
             if(requiresDefaultDateTime){
-                var unchanged=new CSharpEmitter()
+                var unchanged=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders)
                     .Query(original,rowType,types,preserveDuplicateRows);
                 var site=CSharpNames.String(schema+"."+name);
                 var choice=fixedComparison

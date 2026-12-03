@@ -196,6 +196,16 @@ public abstract class Collection<
         if(!evicted&&log.HeadAddress>log.BeginAddress){rows=0;return false;}
         return this.CollectionStore.TryGetManagedCount(out rows);
     }
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetJoinStorageWorkload(out long rows,out global::Seamless.Execution.QueryStorageResidency residency){
+        residency=default;
+        if(!this.CollectionStore.TryGetManagedCount(out rows)){return false;}
+        var log=this.Store.Log;
+        var head=log.HeadAddress;
+        if(rows==0||head<=log.BeginAddress){residency=global::Seamless.Execution.QueryStorageResidency.Resident;}
+        else if(head>=log.TailAddress){residency=global::Seamless.Execution.QueryStorageResidency.Evicted;}
+        else{residency=global::Seamless.Execution.QueryStorageResidency.PartiallyResident;}
+        return true;
+    }
     private protected TsavoriteKV<TStoreFunctions,TAllocator> Store => this.CollectionStore.Store;
     public TryAddResult TryAdd(TKey Key,TValue Value) {
         this.VerifyThreadAffinity();

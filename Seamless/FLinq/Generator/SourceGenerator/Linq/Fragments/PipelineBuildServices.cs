@@ -5,7 +5,8 @@ namespace Seamless.FLinq.Generator;
 internal delegate bool PipelineEnumerableBuilder(ExpressionSyntax expression,ref int uniqueNumber,out Enumerable fragment,out string staticMethods);
 internal delegate bool PipelineFuncBuilder(ExpressionSyntax expression,ITypeSymbol delegateType,ref int uniqueNumber,out FuncFragment func);
 internal delegate bool PipelineElementTypeGetter(ITypeSymbol type,out ITypeSymbol elementType);
-internal sealed record ImportedJoinPrimaryKey(string CollectionType,string KeyType,bool Lifted,bool SupportsKnownRowPresence,string? DecisionOrigin);
+internal sealed record ImportedJoinPrimaryKey(string CollectionType,string KeyType,bool Lifted,bool SupportsKnownRowPresence,string? DecisionOrigin,bool SupportsComparison,bool SupportsPinning,bool SupportsCalibration,bool SupportsOperatorIdentity,bool SupportsReservedHash=false,bool SupportsResidentModel=false,bool SupportsLookupBuildObservation=false,string? Int32KeyColumn=null,bool SupportsResidentInt32HashChoice=false,bool SupportsLookupWorkspaceObservation=false,ImportedJoinKeyPart[]? KeyParts=null,bool SupportsTypedCompositeProbe=false,bool SupportsCalibratedTypedComposite=false);
+internal readonly record struct ImportedJoinKeyPart(int Ordinal,string Type,string? ProbeColumn,bool ProbeNullable);
 
 internal sealed class PipelineBuildServices(
     SymbolDisplayFormat fullyQualifiedFormat,

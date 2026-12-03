@@ -618,7 +618,7 @@ public abstract partial class DatabaseContainer{
             key=>{var found=table.DirectTryGetValue(key,out var row);return(found,row);},table.DirectSet,key=>table.DirectRemove(key),keySelector,
             ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()),checkWriteKey:null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,
-            knownRowPresence:table.TryGetKnownRowPresence);
+            knownRowCount:table.TryGetKnownRowCount,joinWorkload:table.TryGetJoinWorkload);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);
         if(this.lazyTables.ContainsKey(name)){this.sharedCoordinator.DeferReplay(participant,this.TableCheckpointLsn(name));}
         this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
@@ -1003,6 +1003,18 @@ public abstract partial class DatabaseContainer{
         return new(this,state);
     }
     internal long RuntimeBackupPosition=>this.sharedCoordinator!.AppliedLsn;
+
+    internal DatabaseCalibrationPosition? ReadCalibrationPosition(){
+        if(this.sharedJournal is not{} journal||this.sharedCoordinator is not{SupportsTableAdmission:true} coordinator||
+            (!coordinator.HasCurrentTransaction&&!this.HasPlainReadSnapshot)){return null;}
+        var applied=coordinator.AppliedLsn;
+        if(applied!=journal.Writer.DurableLsn){return null;}
+        // LSN は行の版を示す。行の変更を伴わないストア移動は配置で区別する。
+        var directories=this.sharedParticipants.Keys.Order(StringComparer.Ordinal)
+            .Select(name=>this.sharedStore!.GetComponentDirectory(name));
+        var placement=Convert.ToHexString(SHA256.HashData(global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(directories)));
+        return new(journal.Device.WalId,applied,placement);
+    }
 
     public ValueTask ReclaimTransactionHistoryAsync(CancellationToken cancellationToken=default){if(this.Options.GatewayVersionedBinding is not null){throw new InvalidOperationException("Use the common Gateway history owner.");}this.EnsureSharedReady();return this.sharedCoordinator!.ReclaimHistoryAsync(cancellationToken);}
     /// <summary>Gateway接続時は共通owner、それ以外はこのDBの版付きdomainの診断を返す。障害停止中も既存ownerの状態を取得できる。</summary>

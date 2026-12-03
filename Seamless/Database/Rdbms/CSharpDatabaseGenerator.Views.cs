@@ -33,7 +33,13 @@ public static partial class CSharpDatabaseGenerator{
         var relations=new List<ViewTranslationRelation>();
         foreach(var schema in schemas){
             foreach(var table in schema.Tables){
-                relations.Add(Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false));
+                var relation=Relation(schema,table.Source.Name,table.Name,$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}",table.Columns,false);
+                if(table.Source.PrimaryKey?.Columns is [var primary]
+                    &&table.Columns.FirstOrDefault(column=>column.Source.Name==primary.Name) is
+                        {Source:{ComputedDefinition:null,IsSynthetic:false,Type:{IsNullable:false,SqlTypeName:"tinyint" or "smallint" or "int" or "bigint"}}}){
+                    relation=relation with{IntegralPrimaryKey=(primary.Name,$"global::{typeNamespace}.Keys.{schema.Name}.{table.Name}")};
+                }
+                relations.Add(relation);
             }
             foreach(var view in schema.Views){
                 var snapshot=snapshots.Contains(Key(schema.Source.Name,view.Source.Name));

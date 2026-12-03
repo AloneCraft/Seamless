@@ -7,10 +7,11 @@ namespace Seamless.Database.SqlTranslation;
 /// 集約や副問い合わせの中の列挙は System.Linq.Enumerable を静的に呼ぶ(ISet の Select の重複除去を通さないため)。
 /// 値の演算は関数の部品(SqlCompare・SqlArithmetic など)を呼び、SQL の NULL と三値論理に合わせる。
 /// </summary>
-internal sealed class CSharpEmitter(bool tableRoutine=false){
+internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLeftPrimaryKey=false){
     private const string F="global::Seamless.Database.SqlServer.Functions";
     private const string Enumerable="global::System.Linq.Enumerable";
     private int counter;
+    private string? generatedViewType;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
     private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false);
     private sealed class Context{
@@ -41,7 +42,11 @@ internal sealed class CSharpEmitter(bool tableRoutine=false){
     // ---- 問い合わせ ----
     /// <summary>問い合わせを、行を rowType の値にした ISet の式にする。</summary>
     public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows=false){
-        return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>Output(code,columnTypes[index])))})",new Context(),0,preserveDuplicateRows);
+        var previous=this.generatedViewType;
+        this.generatedViewType??=rowType;
+        try{
+            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>Output(code,columnTypes[index])))})",new Context(),0,preserveDuplicateRows);
+        }finally{this.generatedViewType=previous;}
     }
     internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
     internal string ScalarValue(BoundExpression expression)=>this.Expression(expression,new Context());
@@ -342,13 +347,46 @@ internal sealed class CSharpEmitter(bool tableRoutine=false){
             leftKey=$"{F}.SqlJoinKey.Of({string.Join(",",leftKeys)})";
             rightKey=$"{F}.SqlJoinKey.Of({string.Join(",",rightKeys)})";
         }
-        if(uniquePairs){return $"{left}.LeftJoinPairs({source},{l}=>{leftKey},{r}=>{rightKey})";}
+        if(uniquePairs){
+            if(this.generatedViewType is{} view
+                &&(offerImportedLeftPrimaryKey
+                   ||AppContext.TryGetSwitch(SqlViewTranslator.ImportedLeftPrimaryKeySwitch,out var compare)&&compare)
+                &&join.Condition is BoundComparison{Operation:"Equal"} equal
+                &&join.Right is BoundTableFrom{Row.Relation.IntegralPrimaryKey:{} primary} table
+                &&leftKeys.Count==1&&rightOnly.Count==0
+                &&IsExactIntegralPrimaryKey(equal,table.Row,primary.Column)){
+                var id=global::System.Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(
+                    Encoding.UTF8.GetBytes(view+"|"+r)));
+                return $"global::Seamless.Linq.Set.LeftJoinPairsWithPrimaryKey({left},{source},{l}=>{leftKey},{r}=>{rightKey},static k=>new {primary.KeyType}(k),{CSharpNames.String("LeftJoin:"+id)})";
+            }
+            return $"{left}.LeftJoinPairs({source},{l}=>{leftKey},{r}=>{rightKey})";
+        }
         // 右の行は Nullable にして渡す(対応の無い左の行で、右が既定値の構造体ではなく null になるように)。
         var n=this.Variable("r");
         var a=this.Variable("l");
         var b=this.Variable("r");
         return $"{left}.LeftJoin({source}.Select({n}=>({join.Right.ElementType}?){n}),{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({tuple})({a},{b}))";
     }
+    private static BoundExpression? IntegerInput(BoundExpression expression){
+        static int Width(SqlTypeDescriptor type)=>type.Name switch{
+            "tinyint"=>1,"smallint"=>2,"int"=>4,"bigint"=>8,_=>0,
+        };
+        while(expression is BoundConvert conversion){
+            var sourceWidth=Width(conversion.Operand.Type);
+            if(sourceWidth==0||sourceWidth>Width(conversion.Type)){return null;}
+            expression=conversion.Operand;
+        }
+        return Width(expression.Type)>0?expression:null;
+    }
+    private static bool IsExactIntegralPrimaryKey(BoundComparison equal,RowBinding row,string keyName)=>
+        IsExactIntegralPrimaryKey(equal.Left,equal.Right,row,keyName)
+        ||IsExactIntegralPrimaryKey(equal.Right,equal.Left,row,keyName);
+
+    private static bool IsExactIntegralPrimaryKey(BoundExpression stored,BoundExpression probe,RowBinding row,string keyName)=>
+        IntegerInput(stored) is BoundColumn column&&ReferenceEquals(column.Row,row)&&column.Column.Name==keyName
+        &&stored.Type.Name==column.Type.Name&&probe.Type.Name==column.Type.Name
+        &&IntegerInput(probe) is BoundColumn;
+
     private static bool ContainsSubquery(BoundExpression expression){
         var found=false;
         SqlBinder.Visit(expression,node=>{

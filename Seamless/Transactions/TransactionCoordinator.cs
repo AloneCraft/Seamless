@@ -405,6 +405,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
             }
             installationStarted=true;
             foreach(var change in changes){ApplyCommitted(change,lsn);}
+            if(entries.Count!=0){this.DatabaseBudget?.InvalidateJoinCalibrations();}
             // 対象表の書き込み枠を返す前に、移動に必要な最後の更新を公開する。
             foreach(var copy in this.storeCopies){copy.Record(lsn,entries);}
             this.AppliedLsn=Math.Max(this.AppliedLsn,lsn);this.failure.ThrowIfFailed();
@@ -634,9 +635,15 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     }
 }
 public sealed partial class TransactionScope:IAsyncDisposable{
+    internal global::Seamless.Execution.ImportedJoinComparisonMode? ImportedJoinPin(string site,global::System.Reflection.Assembly queryAssembly)=>
+        this.state.JoinPins is {} pins&&ReferenceEquals(pins.PublishedAssembly,queryAssembly)&&pins.Modes.TryGetValue(site,out var mode)?mode:null;
+    internal global::Seamless.Execution.ImportedJoinCostCalibration? ImportedJoinCalibration(string site,global::System.Reflection.Assembly assembly)=>
+        this.state.JoinCalibrations is{} calibrations&&ReferenceEquals(calibrations.Assembly,assembly)&&calibrations.Profiles.TryGetValue(site,out var value)?value:null;
     internal long ImportedJoinStoreRevision=>this.state.Marker.StoreRevision;
     internal global::Seamless.Execution.ResourceBudget? QueryMemoryBudget=>this.state.Owner.DatabaseBudget;
     internal long ImportedJoinMemoryLimit=>this.QueryMemoryBudget?.MemoryLimitBytes??0;
+    internal (long? Revision,double DelayPercent) ImportedJoinCalibrationPolicy=>
+        this.state.JoinCalibrationPolicy??=(this.QueryMemoryBudget?.ReadJoinCalibrationPolicy?.Invoke()??(null,0d));
 
     private readonly State state;
     private readonly TransactionScope? parent;
@@ -819,11 +826,16 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         }
     }
     private sealed class State{
-        internal State(TransactionCoordinator owner,TransactionCoordinator.Marker marker,TransactionContext context){this.Owner=owner;this.Marker=marker;this.Context=context;}
+        internal State(TransactionCoordinator owner,TransactionCoordinator.Marker marker,TransactionContext context){
+            this.Owner=owner;this.Marker=marker;this.Context=context;this.JoinPins=owner.DatabaseBudget?.JoinPins;this.JoinCalibrations=owner.DatabaseBudget?.JoinCalibrations;
+        }
         public TransactionCoordinator Owner{get;}
         public TransactionCoordinator.Marker Marker{get;}
         public Guid Id=>this.Context.Id;
         public TransactionContext Context{get;}
+        internal global::Seamless.Execution.ResourceBudget.JoinPinSnapshot? JoinPins{get;}
+        internal global::Seamless.Execution.ResourceBudget.JoinCalibrationSnapshot? JoinCalibrations{get;}
+        internal (long? Revision,double DelayPercent)? JoinCalibrationPolicy;
         public Dictionary<ITransactionParticipant,ITransactionChanges> Changes{get;}=[];
         public List<ITransactionChanges> Extra{get;}=[];
         public List<Savepoint> Savepoints{get;}=[];

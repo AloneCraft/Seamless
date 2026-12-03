@@ -105,7 +105,17 @@ internal static class ExecutionPlanWriter{
                     properties["OptimizationDecision.Kind"]="JoinLookup";
                     properties["OptimizationDecision.Candidates"]="Hash,PrimaryKey";
                     properties["OptimizationDecision.Proof"]="ImportedIntegralPrimaryKey";
-                    properties["OptimizationDecision.Calibration"]="NotUsed";
+                    if(loweredJoin.DecisionOperatorId is{} operatorId){
+                        properties["OptimizationDecision.OperatorId"]=operatorId.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                    properties["OptimizationDecision.Calibration"]=loweredJoin.SupportsCostCalibration?"ReadSnapshot":"NotUsed";
+                    if(loweredJoin.SupportsDecisionComparison){properties["OptimizationDecision.Comparison"]="ScopedImportedJoin";}
+                    if(loweredJoin.SupportsDecisionPinning){properties["OptimizationDecision.Pinning"]="ReadSnapshot";}
+                    if(loweredJoin.SupportsReservedHash){properties["OptimizationDecision.ReservedHash"]="ReadSnapshot";}
+                    if(loweredJoin.SupportsCalibratedTypedComposite){properties["OptimizationDecision.TypedCompositeCalibration"]="ReadSnapshot";}
+                    if(loweredJoin.SupportsReservedInt32Hash){properties["OptimizationDecision.ReservedHashInt32"]="ReadSnapshot";}
+                    if(loweredJoin.SupportsResidentModel){properties["OptimizationDecision.ResidentModel"]="ResidentInt32";}
+                    if(loweredJoin.SupportsResidentInt32HashChoice){properties["OptimizationDecision.ResidentReservedHashInt32"]="ReadSnapshot";}
                 }
             }
             if(fragment is SourceRootBase{EnumeratedPlan:{} enumerated}){

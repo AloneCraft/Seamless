@@ -15,6 +15,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         get{
             var version="SqlViewTranslator-13";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
+            if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
             return version;
         }
     }
@@ -68,7 +69,9 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
 
     internal static CatalogRelation Relation(ViewTranslationRelation relation)=>
         new(relation.Schema,relation.Name,relation.Access,relation.RowType,
-            relation.Columns.Select(static column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable)).ToArray(),relation.IsView);
+            relation.Columns.Select(static column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable)).ToArray(),relation.IsView){
+                IntegralPrimaryKey=relation.IntegralPrimaryKey
+            };
 
     // 取込の目録の型(SQL Server の型名は SqlTypeName、文字列の長さは文字数、max は長さ無し)を翻訳器の型にする。
     private static SqlTypeDescriptor Type(DatabaseType type){

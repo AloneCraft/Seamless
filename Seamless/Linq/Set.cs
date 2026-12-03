@@ -16,6 +16,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Seamless.Linq;
+using Seamless.Execution;
+using Seamless.Transactions;
+using Seamless.Transactions.Collections;
 using SeamlessSet = Seamless.Collections;
 
 namespace Seamless.Linq;
@@ -267,6 +270,72 @@ public static partial class Set {
                 if(predicate(item)) {
                     yield return item;
                 }
+            }
+        }
+    }
+
+    /// <summary>生成SQLが等値と格納キーの対応を証明した左外部結合を、固定方式または校正費用で実行する。</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static SeamlessSet.ISet<(TOuter,TInner?)> LeftJoinPairsWithPrimaryKey<TOuter,TInner,TKey,TValue>(
+        [UnorderedEnumerable]SeamlessSet.ISet<TOuter> outer,SeamlessSet.ISet<TInner> inner,Func<TOuter,TValue?> outerKey,
+        Func<TInner,TValue?> innerKey,Func<TValue,TKey> makeKey,string site)
+        where TInner:struct where TKey:notnull where TValue:struct{
+        RequireSet(outer,nameof(outer));
+        RequireSet(inner,nameof(inner));
+        ArgumentNullException.ThrowIfNull(outerKey);
+        ArgumentNullException.ThrowIfNull(innerKey);
+        ArgumentNullException.ThrowIfNull(makeKey);
+        ArgumentException.ThrowIfNullOrWhiteSpace(site);
+        return new ImportedLeftJoinSet<TOuter,TInner,TKey,TValue>(outer,inner,outerKey,innerKey,makeKey,site);
+    }
+
+    private sealed class ImportedLeftJoinSet<TOuter,TInner,TKey,TValue>(
+        [UnorderedEnumerable]SeamlessSet.ISet<TOuter> outer,SeamlessSet.ISet<TInner> inner,Func<TOuter,TValue?> outerKey,
+        Func<TInner,TValue?> innerKey,Func<TValue,TKey> makeKey,string site)
+        :ComputedSet<(TOuter,TInner?)>,IImportedJoinWorkload
+        where TInner:struct where TKey:notnull where TValue:struct{
+        private readonly ReadOnlyTransactionCollection<TKey,TInner>? table=inner as ReadOnlyTransactionCollection<TKey,TInner>;
+        private static readonly System.Reflection.Assembly queryAssembly=typeof(TInner).Assembly;
+
+        TransactionScope? IImportedJoinWorkload.Scope=>(this.table as IImportedJoinWorkload)?.Scope;
+
+        (long Rows,ulong Residency)? IImportedJoinWorkload.TryGetJoinWorkload(){
+            if(this.table is not{SupportsCanonicalPrimaryKeyLookup:true} eligible
+                ||outer is not IImportedJoinWorkload left||!ReferenceEquals(left.Scope,((IImportedJoinWorkload)eligible).Scope)
+                ||left.TryGetJoinWorkload() is not{} workload
+                ||((IImportedJoinWorkload)eligible).TryGetJoinWorkload() is not{} right
+                ||workload.Residency>(ulong.MaxValue>>2)){return null;}
+            // 右キーが一意なら左の件数を維持する。メモリ条件は各入力の順序を含めて照合する。
+            return (workload.Rows,(workload.Residency<<2)|right.Residency);
+        }
+
+        public override bool Contains((TOuter,TInner?) item){
+            var comparer=EqualityComparer<(TOuter,TInner?)>.Default;
+            foreach(var current in this.Read()){
+                if(comparer.Equals(current,item)){return true;}
+            }
+            return false;
+        }
+
+        public override IEnumerator<(TOuter,TInner?)> GetEnumerator()=>this.Read().GetEnumerator();
+
+        private IEnumerable<(TOuter,TInner?)> Read(){
+            var route=this.table?.SelectImportedJoinRoute(site,queryAssembly,outer)
+                ??ImportedJoinComparison.SelectRoute(site,null,false);
+            if(this.table is not{} selected){QueryProfiler.RecordImportedJoinDecision(site,route);}
+            else{selected.RecordImportedJoinRoute(site,queryAssembly,route);}
+            if(route is ImportedJoinLookupRoute.PrimaryKey or ImportedJoinLookupRoute.PrimaryKeyPinned
+                or ImportedJoinLookupRoute.PrimaryKeyCalibrated){
+                foreach(var left in outer){
+                    TInner? right=null;
+                    if(outerKey(left) is{} key&&this.table!.TryGetValue(makeKey(key),out var row)){right=row;}
+                    yield return (left,right);
+                }
+                yield break;
+            }
+            foreach(var row in LeftJoinRows(outer,inner,outerKey,innerKey,
+                static (left,right)=>(left,(TInner?)right),static left=>(left,(TInner?)null))){
+                yield return row;
             }
         }
     }

@@ -82,6 +82,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.Transfer.GeneratedDatabaseLoader","Load","database") or
                 ("Seamless.Database.Transfer.DatabaseTransferAdapter","ReadRowsAsync","database") or
                 ("Seamless.Database.DatabaseQuery","Execute","database") or
+                ("Seamless.Database.DatabaseJoinBenchmark","Run" or "Calibrate","database") or
                 ("Seamless.Database.ExpandedViewPredicateCalibration","Calibrate","database") or
                 ("Seamless.Management.Server.ManagementExecutionContext",".ctor","database") or
                 ("Seamless.Database.FullTextSearch","SearchFullText","table") or

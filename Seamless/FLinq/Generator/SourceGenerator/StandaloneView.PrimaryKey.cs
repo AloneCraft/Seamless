@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Threading;
 using Microsoft.CodeAnalysis;
@@ -10,6 +11,7 @@ namespace Seamless.FLinq.Generator;
 public sealed partial class FLinqIncrementalGenerator{
     private const string SqlComparisonType="Seamless.Database.SqlServer.Functions.SqlCompare";
     private const string SqlProjectionType="Seamless.Database.SqlServer.Functions.SqlProjection";
+    private const string SqlJoinKeyType="Seamless.Database.SqlServer.Functions.SqlJoinKey";
 
     private static ImportedJoinPrimaryKey? ProveImportedJoinPrimaryKey(InvocationExpressionSyntax join,SemanticModel model){
         if(join.ArgumentList.Arguments is not {Count:4} arguments||
@@ -22,30 +24,134 @@ public sealed partial class FLinqIncrementalGenerator{
             set.TypeArguments[0] is not INamedTypeSymbol row||
             WithoutParentheses(arguments[2].Expression) is not SimpleLambdaExpressionSyntax{Body:ExpressionSyntax body} selector||
             model.GetDeclaredSymbol(selector.Parameter) is not IParameterSymbol parameter||
-            StripWidening(model.GetOperation(body)) is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access||
-            !SymbolEqualityComparer.Default.Equals(instance.Parameter,parameter)){
+            model.Compilation.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2") is not {} collection||
+            collection.GetMembers("SupportsCanonicalPrimaryKeyLookup").Length==0){
             return null;
         }
         var joinType=method.TypeArguments[2];
         var lifted=joinType is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T};
         var valueType=lifted?((INamedTypeSymbol)joinType).TypeArguments[0]:joinType;
-        var column=access.Property;
-        // Nullable への持ち上げは等値性を保つ。幅の異なる整数から格納キーへ戻す場合は範囲検査も必要になる。
-        if(IntegralWidth(valueType)==0||!SymbolEqualityComparer.Default.Equals(valueType,column.Type)||
-            !TryProveImportedKey(row,new(StringComparer.Ordinal){{column.Name,(column,0)}},model.Compilation,default,out var key,out _)||
-            model.Compilation.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2") is not {} collection||
-            collection.GetMembers("SupportsCanonicalPrimaryKeyLookup").Length==0){
+        var inner=model.GetOperation(body);
+        INamedTypeSymbol key;
+        IPropertySymbol? singleColumn=null;
+        ImportedJoinKeyPart[]? keyParts=null;
+        if(StripWidening(inner) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access&&
+            SymbolEqualityComparer.Default.Equals(instance.Parameter,parameter)){
+            // Nullable への持ち上げは等値性を保つ。整数幅が違う場合は復元に範囲検査が必要になる。
+            singleColumn=access.Property;
+            if(IntegralWidth(valueType)==0||!SymbolEqualityComparer.Default.Equals(valueType,singleColumn.Type)||
+                !TryProveImportedKey(row,new(StringComparer.Ordinal){{singleColumn.Name,(singleColumn,0)}},model.Compilation,default,out key,out _)){
+                return null;
+            }
+        }else if(joinType.SpecialType!=SpecialType.System_Object||
+            !TryProveCompositeJoinKey(row,parameter,inner,model,arguments[1].Expression,out key,out keyParts)){
             return null;
         }
         string? decisionOrigin=null;
-        if(model.Compilation.GetTypeByMetadataName("Seamless.Execution.QueryProfiler")?.GetMembers("RecordImportedJoinDecision").Length is >0){
+        var recorder=model.Compilation.GetTypeByMetadataName("Seamless.Execution.QueryProfiler");
+        if(recorder?.GetMembers("RecordImportedJoinDecision").Length is >0){
             using var sha=global::System.Security.Cryptography.SHA256.Create();
             var origin=FormattableString.Invariant($"{model.SyntaxTree.FilePath}\n{join.SpanStart}\n{join.Span.Length}");
             decisionOrigin=Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(origin)));
         }
+        var comparison=model.Compilation.GetTypeByMetadataName("Seamless.Execution.ImportedJoinComparison");
+        var operatorIdentity=recorder?.GetMembers("RecordImportedJoinDecision").OfType<IMethodSymbol>()
+            .Any(method=>method.Parameters.Length==3&&method.Parameters[2].Type.SpecialType==SpecialType.System_Int32)==true
+            &&collection.GetMembers("RecordImportedJoinRoute").OfType<IMethodSymbol>()
+                .Any(method=>method.Parameters.Length==4&&method.Parameters[3].Type.SpecialType==SpecialType.System_Int32);
+        var storedColumns=row.GetMembers().OfType<IPropertySymbol>().Where(member=>member.GetAttributes().Any(static attribute=>
+            attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")).ToArray();
+        var residentModel=valueType.SpecialType==SpecialType.System_Int32&&storedColumns.Length==2
+            &&storedColumns.All(member=>member.Type.SpecialType==SpecialType.System_Int32&&member.GetAttributes().All(static attribute=>
+                attribute.AttributeClass?.ToDisplayString()!="Seamless.Database.ComputedColumnAttribute"))
+            &&comparison?.GetMembers("IsResidentModelRequested").Length is >0
+            &&collection.GetMembers("SelectResidentModelHash").OfType<IMethodSymbol>()
+                .Any(method=>method.Parameters.Length==4&&method.Parameters[2].Type.SpecialType==SpecialType.System_Boolean);
+        string? int32KeyColumn=null;
+        if(singleColumn is not null&&valueType.SpecialType==SpecialType.System_Int32&&row.IsValueType
+            &&comparison?.GetMembers("IsReservedInt32HashRequested").Length is >0&&collection.GetMembers("TryReserveImportedInt32Hash").Length!=0){
+            int32KeyColumn=singleColumn.Name;
+        }
         return new(collection.Construct(key,row).ToDisplayString(完全修飾形式),key.ToDisplayString(完全修飾形式),lifted,
-            collection.GetMembers("HasRowsForPrimaryKeyLookup").Length!=0,decisionOrigin);
+            collection.GetMembers("HasRowsForPrimaryKeyLookup").Length!=0,decisionOrigin,
+            comparison?.GetMembers("IsPrimaryKeyEnabled").Length is >0,
+            comparison?.GetMembers("SelectRoute").Length is >0&&collection.GetMembers("ImportedJoinPin")
+                .OfType<IMethodSymbol>().Any(method=>method.Parameters.Length==2),
+            collection.GetMembers("SelectImportedJoinRoute").Length!=0,operatorIdentity,
+            comparison?.GetMembers("IsReservedHashRequested").Length is >0&&collection.GetMembers("TryReserveImportedHash").Length!=0,
+            residentModel,comparison?.GetMembers("RecordLookupBuildComplete").Length is >0,int32KeyColumn,
+            collection.GetMembers("SelectResidentModelHash").OfType<IMethodSymbol>().Any(method=>method.Parameters.Length==6),
+            comparison?.GetMembers("RecordLookupBuildComplete").OfType<IMethodSymbol>()
+                .Any(method=>method.Parameters.Length==2&&method.Parameters[1].RefKind==RefKind.In)==true,
+            keyParts,comparison?.GetMembers("TrySelectTypedCompositeProbe").Length is >0,
+            collection.GetMembers("TryReserveCalibratedTypedHash").Length!=0&&collection.GetMembers("SelectImportedJoinRoute").OfType<IMethodSymbol>()
+                .Any(method=>method.Parameters.Length==4&&method.Parameters[3].Type.SpecialType==SpecialType.System_Boolean));
     }
+
+    private static bool TryProveCompositeJoinKey(INamedTypeSymbol row,IParameterSymbol parameter,IOperation? inner,SemanticModel model,
+        ExpressionSyntax outerSelector,out INamedTypeSymbol key,out ImportedJoinKeyPart[]? keyParts){
+        key=null!;
+        keyParts=null;
+        if(!row.IsUnmanagedType||
+            WithoutParentheses(outerSelector) is not SimpleLambdaExpressionSyntax{Body:ExpressionSyntax outerBody} outerLambda||
+            model.GetDeclaredSymbol(outerLambda.Parameter) is not IParameterSymbol outerParameter||
+            !TryReadSqlJoinKeyParts(inner,out var buildParts)||
+            !TryReadSqlJoinKeyParts(model.GetOperation(outerBody),out var probeParts)||
+            buildParts.Length!=probeParts.Length){
+            return false;
+        }
+        var bindings=new Dictionary<string,(IPropertySymbol Column,long Value)>(StringComparer.Ordinal);
+        var probeColumns=new IPropertySymbol?[probeParts.Length];
+        for(var index=0;index<buildParts.Length;index++){
+            var build=WithoutSqlJoinKeyBoxing(buildParts[index]);
+            var probe=WithoutSqlJoinKeyBoxing(probeParts[index]);
+            if(StripWidening(build) is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access||
+                !SymbolEqualityComparer.Default.Equals(instance.Parameter,parameter)||
+                IntegralWidth(access.Property.Type)==0||
+                !SymbolEqualityComparer.Default.Equals(NonNullableIntegral(build.Type),access.Property.Type)||
+                !SymbolEqualityComparer.Default.Equals(NonNullableIntegral(probe.Type),access.Property.Type)||
+                bindings.ContainsKey(access.Property.Name)){
+                return false;
+            }
+            bindings.Add(access.Property.Name,(access.Property,index));
+            if(StripWidening(probe) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation probeInstance} probeAccess&&
+                SymbolEqualityComparer.Default.Equals(probeInstance.Parameter,outerParameter)&&
+                SymbolEqualityComparer.Default.Equals(NonNullableIntegral(probeAccess.Property.Type),access.Property.Type)&&
+                IsStoredImportedColumn(probeAccess.Property,model.Compilation,default)){
+                probeColumns[index]=probeAccess.Property;
+            }
+        }
+        if(!TryProveImportedKey(row,bindings,model.Compilation,default,out key,out var members)||!key.IsUnmanagedType){
+            return false;
+        }
+        // 条件式の列順から、生成された主キーコンストラクターの宣言順に戻す。
+        keyParts=new ImportedJoinKeyPart[members.Length];
+        for(var index=0;index<members.Length;index++){
+            var (column,partIndex)=bindings[members[index]];
+            var probeColumn=probeColumns[(int)partIndex];
+            keyParts[index]=new((int)partIndex,column.Type.ToDisplayString(完全修飾形式),probeColumn?.Name,
+                probeColumn?.Type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T});
+        }
+        return true;
+    }
+
+    private static bool TryReadSqlJoinKeyParts(IOperation? expression,out ImmutableArray<IOperation> parts){
+        if(StripWidening(expression) is IInvocationOperation call&&call.TargetMethod.Name=="Of"&&
+            call.TargetMethod.ContainingType.ToDisplayString()==SqlJoinKeyType&&
+            call.TargetMethod.ContainingType.GetMembers("ReadPart").Length!=0&&
+            call.Arguments.Length==1&&call.Arguments[0].Value is IArrayCreationOperation{Initializer:{ElementValues:var values}}&&values.Length>1){
+            parts=values;
+            return true;
+        }
+        parts=[];
+        return false;
+    }
+
+    private static IOperation WithoutSqlJoinKeyBoxing(IOperation value)=>
+        value is IConversionOperation{IsImplicit:true,OperatorMethod:null,Type.SpecialType:SpecialType.System_Object} boxing?boxing.Operand:value;
+
+    private static ITypeSymbol? NonNullableIntegral(ITypeSymbol? type)=>
+        type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable?nullable.TypeArguments[0]:type;
 
     private static bool TryUseStandalonePrimaryKey(IMethodSymbol query,IParameterSymbol reader,Compilation compilation,
         string body,CancellationToken cancellation,out string rewritten){

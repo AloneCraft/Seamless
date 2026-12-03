@@ -72,6 +72,89 @@ public sealed class EarlyIntegerJoinPredicate{
 
     [Fact]
     [global::Seamless.FLinq.LinqIntercept(false)]
+    public void ImportedLeftPrimaryKeyKeepsUnmatchedNullAndRepeatedOuterKeys(){
+        const string compare="Seamless.SqlTranslation.CompareImportedLeftPrimaryKey";
+        var id=new ColumnCatalog(1,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
+        var match=new ColumnCatalog(2,"MatchId",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false);
+        var payload=id with{Ordinal=2,Name="Payload"};
+        var catalog=new DatabaseCatalog("LeftJoinCalibrationFixture",[new SchemaCatalog("dbo",[
+            new TableCatalog("OuterRows",[id,match],new("PK_OuterRows",[new("Id",false)])),
+            new TableCatalog("RightRows",[id,payload with{Type=match.Type}],new("PK_RightRows",[new("Id",false)]))
+        ],[new ViewCatalog("Matches",[id,payload with{Type=match.Type}],null,"""
+            CREATE VIEW dbo.Matches AS SELECT l.Id,r.Payload FROM dbo.OuterRows l
+            LEFT JOIN dbo.RightRows r ON l.MatchId=r.Id
+            """),
+            new ViewCatalog("RightMatches",[id,payload with{Type=match.Type}],null,"""
+                CREATE VIEW dbo.RightMatches AS SELECT l.Id,r.Payload FROM dbo.RightRows r
+                RIGHT JOIN dbo.OuterRows l ON r.Id=l.MatchId
+                """),
+            new ViewCatalog("DuplicatePayloads",[payload with{Ordinal=1,Type=match.Type}],null,"""
+                CREATE VIEW dbo.DuplicatePayloads AS SELECT r.Payload FROM dbo.OuterRows l
+                LEFT JOIN dbo.RightRows r ON l.MatchId=r.Id
+                """)])],DefaultCollation:"Latin1_General_100_BIN2");
+        AppContext.TryGetSwitch(compare,out var original);
+        var context=new AssemblyLoadContext(nameof(ImportedLeftPrimaryKeyKeepsUnmatchedNullAndRepeatedOuterKeys),true);
+        try{
+            var options=new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true};
+            AppContext.SetSwitch(compare,false);
+            var generated=CSharpDatabaseGenerator.Generate(catalog,options);
+            Assert.Contains(generated.Files,file=>file.Content.Contains(".LeftJoinPairsWithPrimaryKey(",StringComparison.Ordinal));
+            var source=generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content));
+            var artifact=new NativeDatabaseCompiler().Emit(NativeCompilationSnapshot.Create("left-join-calibration",source));
+            Assert.True(!artifact.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,artifact.Diagnostics));
+            using var image=new MemoryStream(artifact.AssemblyBytes.ToArray());
+            var assembly=context.LoadFromStream(image);
+            var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{
+                RecordSerialization=DatabaseRecordSerialization.CanonicalV1
+            }])!;
+            GeneratedDatabaseLoader.Load(database,generated.Tables,new LeftJoinSeed());
+            (int Id,int? Payload)[] expected=[(1,0),(2,0),(3,null),(4,null)];
+            foreach(var name in new[]{"dbo.Matches","dbo.RightMatches"}){
+                var query=Assert.Single(database.Queries,item=>item.Name==name);
+                string site;
+                using(var profile=QueryProfiler.Begin()){
+                    Assert.Equal(expected,Read(query));
+                    var decision=Assert.Single(profile.Complete().OptimizationDecisions!.Decisions);
+                    Assert.Equal("Hash",decision.ActualRoute);
+                    site=decision.Site!;
+                }
+                using(var hash=ImportedJoinComparison.Begin(site,ImportedJoinComparisonMode.Hash)){
+                    Assert.Equal(expected,Read(query));
+                    Assert.Equal(ImportedJoinLookupRoute.HashComparison,hash.ActualRoute);
+                }
+                using(var point=ImportedJoinComparison.Begin(site,ImportedJoinComparisonMode.PrimaryKey)){
+                    Assert.Equal(expected,Read(query));
+                    Assert.Equal(ImportedJoinLookupRoute.PrimaryKey,point.ActualRoute);
+                }
+            }
+
+            var duplicates=Assert.Single(database.Queries,item=>item.Name=="dbo.DuplicatePayloads");
+            string duplicateSite;
+            using(var profile=QueryProfiler.Begin()){
+                using var result=duplicates.Execute(database);
+                var rows=SqlProjection.ReadSqlRows(Assert.IsAssignableFrom<IEnumerable>(result.Value)).Cast<object>();
+                Assert.Equal(new int?[]{null,null,0,0},
+                    rows.Select(row=>(int?)row.GetType().GetProperty("Payload")!.GetValue(row)).Order().ToArray());
+                duplicateSite=Assert.Single(profile.Complete().OptimizationDecisions!.Decisions).Site!;
+            }
+            var benchmark=DatabaseJoinBenchmark.Run(duplicates,database,duplicateSite,row=>
+                global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(row,row!.GetType()));
+            Assert.Equal(4,benchmark.Rows);
+            (int Id,int? Payload)[] Read(DatabaseQuery query){
+                using var result=query.Execute(database);
+                return SqlProjection.ReadSqlRows(Assert.IsAssignableFrom<IEnumerable>(result.Value)).Cast<object>()
+                    .Select(row=>((int)row.GetType().GetProperty("Id")!.GetValue(row)!,
+                        (int?)row.GetType().GetProperty("Payload")!.GetValue(row))).OrderBy(row=>row.Item1).ToArray();
+            }
+        }finally{
+            AppContext.SetSwitch(compare,original);
+            context.Unload();
+        }
+    }
+
+    [Fact]
+    [global::Seamless.FLinq.LinqIntercept(false)]
     public void ExpandedPredicateCalibrationUsesTheNormalImportedQuery(){
         var id=new ColumnCatalog(1,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
         var value=new ColumnCatalog(2,"Value",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false);

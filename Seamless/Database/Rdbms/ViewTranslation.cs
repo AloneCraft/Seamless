@@ -7,7 +7,9 @@ public sealed record ViewTranslationColumn(string Name,string CSharpName,Databas
 /// 訳の中で FROM に書ける表やビュー。<paramref name="Access"/> は読み取りの入口 q からたどる式(q を除く)、
 /// <paramref name="RowType"/> は行の型の完全な名前(global:: から)。どちらも生成器が出すコードの名前に合わせる。
 /// </summary>
-public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView);
+public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView){
+    internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
+}
 
 /// <summary>訳すビュー1つ。</summary>
 public sealed record ViewTranslationTarget(string Schema,ViewCatalog View);

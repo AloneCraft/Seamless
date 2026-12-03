@@ -102,16 +102,157 @@ public sealed class QueryProfiler:IDisposable{
     public void Report(QueryProfileDiagnostic diagnostic){lock(this.gate){if(this.closed==0){this.diagnostics.Add(diagnostic);}}}
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route){
+    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route)=>RecordImportedJoinDecision(site,route,null);
+
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route,int operatorId)=>RecordImportedJoinDecision(site,route,null,operatorId);
+
+    internal static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route,ImportedJoinCostCalibration? calibration,int? operatorId=null,
+        (long? Revision,double DelayPercent)? policy=null){
+        route=ImportedJoinComparison.Observe(site,route,operatorId);
         if(Current is not{} profiler||string.IsNullOrEmpty(site)||site.Length>128){return;}
-        var primary=route is ImportedJoinLookupRoute.PrimaryKey or ImportedJoinLookupRoute.EmptyRight;
+        var actual=route switch{
+            ImportedJoinLookupRoute.PrimaryKey or ImportedJoinLookupRoute.PrimaryKeyPinned or ImportedJoinLookupRoute.PrimaryKeyCalibrated
+                or ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
+                or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable
+                or ImportedJoinLookupRoute.PrimaryKeyResidentModel=>"PrimaryKey",
+            ImportedJoinLookupRoute.EmptyRight or ImportedJoinLookupRoute.EmptyRightPinned=>"EmptyRight",
+            ImportedJoinLookupRoute.HashReserved=>"ReservedHash",
+            ImportedJoinLookupRoute.HashReservedInt32=>"ReservedHashInt32",
+            ImportedJoinLookupRoute.HashReservedTypedCalibrated=>"ReservedHashTyped",
+            ImportedJoinLookupRoute.PrimaryKeyTypedCalibrated or ImportedJoinLookupRoute.PrimaryKeyTypedHashReservationDenied
+                or ImportedJoinLookupRoute.PrimaryKeyTypedHashWorkspaceUnavailable=>"PrimaryKeyTyped",
+            _=>"Hash"
+        };
+        if(ImportedJoinComparison.ReadResidentDecision(site) is{} resident){
+            profiler.RecordDecision(DescribeResidentJoin(site,operatorId,route,actual,resident));
+            return;
+        }
+        var primary=actual is "PrimaryKey" or "EmptyRight";
+        var rejectedReservation=route is ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
+            or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable;
+        var reservedChoice=route switch{
+            ImportedJoinLookupRoute.HashReserved or ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable=>"ReservedHash",
+            ImportedJoinLookupRoute.HashReservedInt32 or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable=>"ReservedHashInt32",
+            _=>null
+        };
         var reason=route.ToString();
-        profiler.RecordDecision(new("JoinLookup",site,primary?reason:"Hash",reason,[
-            new("Hash",primary?"Available":"Selected",primary?"EligibleButPointLookupSelected":reason),
+        var decision=new OptimizationDecision("JoinLookup",site,actual,reason,[
+            new(reservedChoice??"Hash",rejectedReservation?"Excluded":primary?"Available":"Selected",
+                primary&&!rejectedReservation?"EligibleButPointLookupSelected":reason),
             new("PrimaryKey",primary?"Selected":"Excluded",reason)
-        ]));
+        ]){
+            OperatorId=operatorId,
+            CalibrationId=calibration?.ComparisonId,
+            CalibrationMeasuredAt=calibration?.MeasuredAt,
+            Calibration=calibration is null?null:[
+                new("OuterRows",calibration.Input.OuterRows,"rows","SameReadSnapshot"),
+                new("InnerRows",calibration.Input.InnerRows,"rows","SameReadSnapshot"),
+                new("OuterPartiallyResidentInputs",ResidencyCount(calibration.Input.OuterResidency,QueryStorageResidency.PartiallyResident),"tables","SameReadSnapshot"),
+                new("InnerPartiallyResidentInputs",ResidencyCount(calibration.Input.InnerResidency,QueryStorageResidency.PartiallyResident),"tables","SameReadSnapshot"),
+                new("OuterResidentInputs",ResidencyCount(calibration.Input.OuterResidency,QueryStorageResidency.Resident),"tables","SameReadSnapshot"),
+                new("InnerResidentInputs",ResidencyCount(calibration.Input.InnerResidency,QueryStorageResidency.Resident),"tables","SameReadSnapshot"),
+                new("OuterEvictedInputs",ResidencyCount(calibration.Input.OuterResidency,QueryStorageResidency.Evicted),"tables","SameReadSnapshot"),
+                new("InnerEvictedInputs",ResidencyCount(calibration.Input.InnerResidency,QueryStorageResidency.Evicted),"tables","SameReadSnapshot"),
+                new("LogicalProcessors",calibration.Input.LogicalProcessors,"workers","ExecutionEnvironment"),
+                new("MemoryLimit",calibration.Input.MemoryLimitBytes,"bytes","ExecutionBudget"),
+                new("Hash",calibration.HashMilliseconds,"ms","FixedMeasuredMedian"),
+                new(calibration.TypedComposite is null?"PrimaryKey":"PrimaryKeyTyped",calibration.PrimaryKeyMilliseconds,"ms","FixedMeasuredMedian")
+            ],
+            SelectedRoute=reservedChoice??actual,
+            ComparedRoutes=calibration is null?null:["Hash","PrimaryKey"]
+        };
+        if(calibration?.TypedComposite is{} typed){
+            var denied=route is ImportedJoinLookupRoute.PrimaryKeyTypedHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyTypedHashWorkspaceUnavailable;
+            var selected=denied?"ReservedHashTyped":actual;
+            var candidates=new[]{"Hash","ReservedHashTyped","PrimaryKeyTyped"};
+            var fastest=Math.Min(calibration.HashMilliseconds,Math.Min(calibration.PrimaryKeyMilliseconds,typed.ReservedMilliseconds));
+            decision=decision with{
+                Candidates=candidates.Select(DescribeCandidate).ToArray(),
+                SelectedRoute=selected,
+                ComparedRoutes=candidates,
+                CalibrationPolicyRevision=policy?.Revision,
+                Calibration=[
+                    ..decision.Calibration!,
+                    new("StoreRevision",calibration.Input.StoreRevision,"revision","SameReadSnapshot"),
+                    new("ReservedHashTyped",typed.ReservedMilliseconds,"ms","FixedMeasuredMedian"),
+                    new("ReservedHashBytes",typed.ReservedBytes,"bytes","ExecutionBudget"),
+                    new("HashLookupPayloadBytes",typed.HashLookupPayloadBytes,"bytes","LookupArrayPayloadAtBuildCompletion"),
+                    ..(policy is{} value?new OptimizationDecisionValue[]{new("MaximumLowMemoryDelayPercent",value.DelayPercent,"%","DatabaseSetting")}:[])
+                ]
+            };
+
+            OptimizationDecisionCandidate DescribeCandidate(string candidate){
+                if(candidate==actual){return new(candidate,"Selected",reason);}
+                if(candidate==selected||route==ImportedJoinLookupRoute.HashCalibrationMismatch){return new(candidate,"Excluded",reason);}
+                var measured=candidate switch{
+                    "ReservedHashTyped"=>typed.ReservedMilliseconds,
+                    "PrimaryKeyTyped"=>calibration.PrimaryKeyMilliseconds,
+                    _=>calibration.HashMilliseconds
+                };
+                if(policy is{} applied&&ImportedJoinComparison.DelayPercent(measured,fastest)>applied.DelayPercent){
+                    return new(candidate,"Excluded","ExceedsDelayTolerance");
+                }
+                if(candidate=="ReservedHashTyped"&&typed.ReservedMilliseconds>=calibration.HashMilliseconds&&typed.ReservedBytes>=typed.HashLookupPayloadBytes){
+                    return new(candidate,"Excluded","WorkspaceSavingNotProven");
+                }
+                return new(candidate,"Available","MeasuredAlternative");
+            }
+        }
+        profiler.RecordDecision(decision);
     }
 
+    private static OptimizationDecision DescribeResidentJoin(string site,int? operatorId,ImportedJoinLookupRoute route,
+        string actual,ResidentJoinDecision resident){
+        var values=new List<OptimizationDecisionValue>(10);
+        Add("OuterRows",resident.OuterRows,"rows","SameReadSnapshot");
+        Add("InnerRows",resident.InnerRows,"rows","SameReadSnapshot");
+        Add("OrdinaryHashAllHit",resident.OrdinaryHashHitMilliseconds,"ms","Estimated");
+        Add("OrdinaryHashAllMiss",resident.OrdinaryHashMissMilliseconds,"ms","Estimated");
+        Add("ReservedHashAllHit",resident.HashHitMilliseconds,"ms","Estimated");
+        Add("ReservedHashAllMiss",resident.HashMissMilliseconds,"ms","Estimated");
+        Add("ReservedInt32HashAllHit",resident.ReservedInt32HashHitMilliseconds,"ms","Estimated");
+        Add("ReservedInt32HashAllMiss",resident.ReservedInt32HashMissMilliseconds,"ms","Estimated");
+        Add("PrimaryKeyAllHit",resident.PrimaryKeyHitMilliseconds,"ms","Estimated");
+        Add("PrimaryKeyAllMiss",resident.PrimaryKeyMissMilliseconds,"ms","Estimated");
+        var reason=route.ToString();
+        if(route==ImportedJoinLookupRoute.HashResidentModelUnavailable){reason=resident.Status;}
+        OptimizationDecisionCandidate[] candidates=[
+            Candidate("Hash",resident.OrdinaryHashHitMilliseconds),
+            Candidate("ReservedHash",resident.HashHitMilliseconds),
+            Candidate("PrimaryKey",resident.PrimaryKeyHitMilliseconds)
+        ];
+        if(resident.SupportsInt32Hash==true){candidates=[..candidates,Candidate("ReservedHashInt32",resident.ReservedInt32HashHitMilliseconds)];}
+        return new("JoinLookup",site,actual,reason,candidates){
+            OperatorId=operatorId,
+            CalibrationId=resident.ComparisonId.ToString("D"),
+            SelectedRoute=resident.SelectedRoute,
+            Calibration=values.ToArray()
+        };
+
+        void Add(string name,double? value,string unit,string evidence){
+            if(value is{} available){values.Add(new(name,available,unit,evidence));}
+        }
+        OptimizationDecisionCandidate Candidate(string candidate,double? estimated){
+            if(estimated is null){return new(candidate,"Excluded",resident.Status);}
+            if(candidate==resident.SelectedRoute){
+                if(route is ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
+                    or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable){
+                    return new(candidate,"Excluded",reason);
+                }
+                return new(candidate,"Selected",resident.Status);
+            }
+            return new(candidate,"Available",resident.Status);
+        }
+    }
+
+    private static int ResidencyCount(ulong conditions,QueryStorageResidency residency){
+        var count=0;
+        for(;conditions!=0;conditions>>=2){
+            if((conditions&3)==(ulong)residency){count++;}
+        }
+        return count;
+    }
     internal void RecordDecision(OptimizationDecision decision){
         lock(this.gate){
             if(this.closed!=0){return;}

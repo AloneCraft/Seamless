@@ -6,6 +6,8 @@ using System.Threading;
 
 namespace Seamless.Execution;
 
+internal enum QueryStorageResidency:byte{Resident=1,PartiallyResident,Evicted}
+
 internal interface IQueryStorageSource{
     string? StorageDirectory{get;}
     ResourceBudget? StorageBudget{get;}
@@ -15,6 +17,14 @@ internal interface IQueryStorageSource{
         return false;
     }
     bool TryGetStorageWorkload(out long rows,out bool evicted);
+    bool TryGetJoinStorageWorkload(out long rows,out QueryStorageResidency residency){
+        if(this.TryGetStorageWorkload(out rows,out var evicted)){
+            residency=evicted?QueryStorageResidency.Evicted:QueryStorageResidency.Resident;
+            return true;
+        }
+        residency=default;
+        return false;
+    }
 }
 
 internal sealed record QueryPlacementPath(string Path,string Volume,string[] Disks,string? WorkRoot,long AvailableBytes,bool UseForSource=true,bool VolumeOnly=false);

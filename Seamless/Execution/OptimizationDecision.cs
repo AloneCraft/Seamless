@@ -21,6 +21,8 @@ public sealed record OptimizationDecision(string Kind,string? Site,string Actual
     public long? ReadVersion{get;init;}
     public string? PlanKey{get;init;}
     public string? NodeId{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? OperatorId{get;init;}
     public string? SourceVolume{get;init;}
     public string? ActualVolume{get;init;}
     public string? CandidateVolume{get;init;}
@@ -32,4 +34,5 @@ public sealed record OptimizationDecisionSnapshot(int SchemaVersion,Guid Executi
 
 /// <summary>FLinqの主キー結合が実際に選んだ経路。</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
-public enum ImportedJoinLookupRoute{HashSwitchDisabled,HashReadOnlyCanonicalUnavailable,PrimaryKey,EmptyRight}
+public enum ImportedJoinLookupRoute{HashSwitchDisabled,HashReadOnlyCanonicalUnavailable,PrimaryKey,EmptyRight,HashComparison,HashPinned,PrimaryKeyPinned,EmptyRightPinned,HashPinIneligible,HashCalibrationMismatch,HashCalibrated,PrimaryKeyCalibrated,HashReserved,PrimaryKeyHashReservationDenied,PrimaryKeyHashWorkspaceUnavailable,PrimaryKeyResidentModel,HashResidentModelUnavailable,HashResidentModel,HashReservedInt32,PrimaryKeyInt32HashReservationDenied,PrimaryKeyInt32HashWorkspaceUnavailable,
+    HashReservedTypedCalibrated,PrimaryKeyTypedCalibrated,PrimaryKeyTypedHashReservationDenied,PrimaryKeyTypedHashWorkspaceUnavailable}

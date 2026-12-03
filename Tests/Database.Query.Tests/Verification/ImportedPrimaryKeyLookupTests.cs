@@ -109,9 +109,22 @@ public sealed class ImportedPrimaryKeyLookupTests{
                     object?[] outputs=[0L,false];
                     Assert.False(Assert.IsType<bool>(workload.Invoke(storageRows,outputs)));
                     Assert.False(Assert.IsType<bool>(outputs[1]));
+                    var joinWorkload=collection.GetType().GetMethod("TryGetJoinWorkload",BindingFlags.Instance|BindingFlags.NonPublic)!;
+                    var actual=Assert.IsType<(long Rows,ulong Residency)>(joinWorkload.Invoke(collection,null));
+                    Assert.Equal(4096,actual.Rows);
+                    Assert.Equal((ulong)global::Seamless.Execution.QueryStorageResidency.PartiallyResident,actual.Residency);
                 }
-                if(known){Assert.Equal(expected,Assert.IsType<bool>(presence));}
-                else{Assert.Null(presence);}
+                var count=collection.GetType().GetMethod("TryGetKnownRowCount",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(collection,null);
+                if(known){
+                    Assert.Equal(expected,Assert.IsType<bool>(presence));
+                    long expectedCount=0;
+                    if(checkPartialResidency){expectedCount=4096;}
+                    else if(expected){expectedCount=3;}
+                    Assert.Equal(expectedCount,Assert.IsType<long>(count));
+                }else{
+                    Assert.Null(presence);
+                    Assert.Null(count);
+                }
                 Assert.Equal(expected,Assert.IsType<bool>(table.GetType().GetMethod("HasRowsForPrimaryKeyLookup")!.Invoke(table,null)));
             }
             static void Verify(DatabaseContainer database,string name,bool containsPointLookup,int?[] expected,int? pointCalls=null){

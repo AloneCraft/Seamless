@@ -63,7 +63,7 @@ public sealed class ImportedJoinDecisionTests(ITestOutputHelper output){
             var metadata=planned.GetProperty("Properties");
             Assert.Equal("ImportedIntegralPrimaryKey",metadata.GetProperty("OptimizationDecision.Proof").GetString());
             Assert.Equal("Hash,PrimaryKey",metadata.GetProperty("OptimizationDecision.Candidates").GetString());
-            Assert.Equal("NotUsed",metadata.GetProperty("OptimizationDecision.Calibration").GetString());
+            Assert.Equal("ReadSnapshot",metadata.GetProperty("OptimizationDecision.Calibration").GetString());
             output.WriteLine(planned.GetRawText());
             using var legacy=QueryProfiler.Begin();
             Assert.Null(legacy.Complete().OptimizationDecisions);

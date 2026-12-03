@@ -9,14 +9,37 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
     private ImportedJoinPrimaryKey? ImportedPrimaryKey{get;set;}
     internal string? DecisionSite=>this.ConsumptionPlan.Lookup==JoinLookupKind.Elements&&this.ImportedPrimaryKey?.DecisionOrigin is{} origin
         ?origin+":"+this.FragmentIndex.ToString(global::System.Globalization.CultureInfo.InvariantCulture):null;
-    private string RecordLookupRoute(string route)=>this.DecisionSite is{} site
-        ?$"global::Seamless.Execution.QueryProfiler.RecordImportedJoinDecision(\"{site}\",{route});":string.Empty;
+    internal bool SupportsDecisionComparison=>this.ImportedPrimaryKey?.SupportsComparison==true;
+    internal bool SupportsDecisionPinning=>this.ImportedPrimaryKey?.SupportsPinning==true&&this.DecisionSite is not null;
+    internal bool SupportsCostCalibration=>this.SupportsDecisionPinning&&this.ImportedPrimaryKey?.SupportsCalibration==true
+        &&this.outerSource is Root{ProvidesRemainingEnumerator:true};
+    internal bool SupportsReservedHash=>this.SupportsCostCalibration&&this.ImportedPrimaryKey?.SupportsReservedHash==true;
+    internal bool SupportsReservedInt32Hash=>this.SupportsReservedHash&&this.ImportedPrimaryKey?.Int32KeyColumn is not null;
+    internal bool SupportsResidentModel=>this.SupportsReservedHash&&this.ImportedPrimaryKey?.SupportsResidentModel==true;
+    internal bool SupportsResidentInt32HashChoice=>this.SupportsResidentModel&&this.SupportsReservedInt32Hash&&this.ImportedPrimaryKey?.SupportsResidentInt32HashChoice==true;
+    private ImportedJoinKeyPart[]? TypedCompositeParts=>this.SupportsReservedHash&&
+        this.ImportedPrimaryKey is {SupportsTypedCompositeProbe:true,KeyParts:{} parts}&&parts.All(part=>part.ProbeColumn is not null)?parts:null;
+    internal bool SupportsCalibratedTypedComposite=>this.TypedCompositeParts is not null&&this.ImportedPrimaryKey?.SupportsCalibratedTypedComposite==true;
+    internal int? DecisionOperatorId=>this.ImportedPrimaryKey?.SupportsOperatorIdentity==true&&this.DecisionSite is not null
+        ?this.FragmentIndex:null;
+    private string RecordLookupRoute(string route){
+        if(this.DecisionSite is not{} site){return string.Empty;}
+        var operatorArgument=this.DecisionOperatorId is{} operatorId?FormattableString.Invariant($",{operatorId}"):string.Empty;
+        var record=$"global::Seamless.Execution.QueryProfiler.RecordImportedJoinDecision(\"{site}\",{route}{operatorArgument});";
+        if(this.SupportsCostCalibration){
+            record=$"if(__joinTable is null){{{record}}}else{{__joinTable.RecordImportedJoinRoute(\"{site}\",typeof({this.Struct}{this.StructTypeParameters}).Assembly,{route}{operatorArgument});}}";
+        }
+        return record;
+    }
     private const string LookupRouteType="global::Seamless.Execution.ImportedJoinLookupRoute";
     internal void UseImportedPrimaryKey(ImportedJoinPrimaryKey? proof){
         if(proof is not null&&this.innerSource is Root{ProvidesRemainingEnumerator:true} root&&this.comparerExpression=="null"
             &&!root.TreeContainsNoHoist()&&!this.outerKey.ContainsNoHoist&&!this.innerKey.ContainsNoHoist){
             this.ImportedPrimaryKey=proof;
             root.ExposeImportedJoinSource=true;
+            if(proof.SupportsCalibration&&this.outerSource is Root{ProvidesRemainingEnumerator:true} outerRoot){
+                outerRoot.ExposeImportedJoinSource=true;
+            }
         }
     }
     private const string StageCounterType="global::Seamless.Linq.JoinStageMeasurement.GeneratedCounter";
@@ -96,35 +119,214 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
             this.{{this.built}}=true;
             {{this.InitializeImportedProbe()}}
             {
-                {{this.RecordLookupRoute($"__enablePointLookup?{LookupRouteType}.HashReadOnlyCanonicalUnavailable:{LookupRouteType}.HashSwitchDisabled")}}
-                this.{{this.lookup}}=BuildLookup(this.{{this.innerEnumerator}},this.comparer{{this.ClosureArgsSuffixForCtorBody(this.outerKey,this.innerKey,this.resultSelector)}}{{this.StageCounterArgument}});
-                this.{{this.arranged}}=this.{{this.lookup}}.Arranged;
+                {{this.FillJoinLookup()}}
             }
+            {{this.SelectTypedCompositeProbe()}}
         }
         """;
-    private string InitializeImportedProbe()=>this.ImportedPrimaryKey is not {} proof?string.Empty:$$"""
-        if(global::System.AppContext.TryGetSwitch("Seamless.FLinq.CompareImportedJoinPrimaryKey",out var __enablePointLookup)&&__enablePointLookup
-            &&this.{{this.innerEnumerator}} is {{this.innerSource.EnumeratorTypeName}} __tableRoot
-            &&__tableRoot.ImportedJoinSource is {{proof.CollectionType}} {SupportsCanonicalPrimaryKeyLookup:true} __candidatePointTable){
+    private string FillJoinLookup(){
+        var record=this.RecordLookupRoute(this.SupportsDecisionPinning?"__joinRoute":$"__enablePointLookup?{LookupRouteType}.HashReadOnlyCanonicalUnavailable:{LookupRouteType}.HashSwitchDisabled");
+        var standard=$$"""
+            {{record}}
+            this.{{this.lookup}}=BuildLookup(this.{{this.innerEnumerator}},this.comparer{{this.ClosureArgsSuffixForCtorBody(this.outerKey,this.innerKey,this.resultSelector)}}{{this.StageCounterArgument}});
+            this.{{this.arranged}}=this.{{this.lookup}}.Arranged;
+            {{this.RecordLookupBuildComplete($"in this.{this.lookup}")}}
+            """;
+        if(!this.SupportsReservedHash){return standard;}
+        var reserved=this.FillReservedHash("__reservedHash",record);
+        if(this.SupportsReservedInt32Hash){reserved+="\n"+this.FillReservedHash("__reservedInt32Hash",record);}
+        return $$"""
+            {{reserved}}
+            {
+                {{standard}}
+            }
+            """;
+    }
+
+    private string RecordLookupBuildComplete(string lookup){
+        if(this.SupportsReservedHash&&this.ImportedPrimaryKey is {SupportsLookupBuildObservation:true} proof&&this.DecisionSite is{} site){
+            var argument=proof.SupportsLookupWorkspaceObservation?","+lookup:string.Empty;
+            return $"global::Seamless.Execution.ImportedJoinComparison.RecordLookupBuildComplete(\"{site}\"{argument});";
+        }
+        return string.Empty;
+    }
+
+    private string FillReservedHash(string field,string record)=>
+        $$"""
+            if(this.{{field}} is {} {{field}}ForBuild){
+                try{
+                    {{record}}
+                    using var __reservedInner=this.{{this.innerEnumerator}};
+                    while(__reservedInner.TryGetNext(out var __reservedRow)){
+                        {{this.StageCount("Right","__reservedRow")}}
+                        {{this.CounterCall("IncrementLogicalJoinInner")}}
+                        {{this.CounterCall("IncrementHashBuild")}}
+                        {{this.CounterCall("IncrementBufferAdd")}}
+                        {{field}}ForBuild.Add(__reservedRow);
+                    }
+                    {{this.RecordLookupBuildComplete(field+"ForBuild")}}
+                }catch{
+                    this.{{field}}=null;
+                    {{field}}ForBuild.Dispose();
+                    throw;
+                }
+            }else
+            """;
+    private string InitializeImportedProbe(){
+        if(this.ImportedPrimaryKey is not {} proof){return string.Empty;}
+        string setup,condition,emptyRoute,pointRoute;
+        if(this.SupportsDecisionPinning){
+            var assembly=$"typeof({this.Struct}{this.StructTypeParameters}).Assembly";
+            var select=$"global::Seamless.Execution.ImportedJoinComparison.SelectRoute(\"{this.DecisionSite}\",__joinTable?.ImportedJoinPin(\"{this.DecisionSite}\",{assembly}),__joinTable?.SupportsCanonicalPrimaryKeyLookup==true)";
+            string outerSource=string.Empty;
+            if(this.SupportsCostCalibration){
+                var outer=$"this.{this.e} is {this.outerSource.EnumeratorTypeName} __outerRoot?__outerRoot.ImportedJoinSource:null";
+                outerSource=$"var __joinOuterSource={outer};";
+                var typedArgument=this.SupportsCalibratedTypedComposite?",true":string.Empty;
+                select=$"__joinTable?.SelectImportedJoinRoute(\"{this.DecisionSite}\",{assembly},__joinOuterSource{typedArgument})??global::Seamless.Execution.ImportedJoinComparison.SelectRoute(\"{this.DecisionSite}\",null,false)";
+            }
+            setup=$$"""
+                var __joinTable=this.{{this.innerEnumerator}} is {{this.innerSource.EnumeratorTypeName}} __tableRoot
+                    ?__tableRoot.ImportedJoinSource as {{proof.CollectionType}}:null;
+                {{outerSource}}
+                var __joinRoute={{select}};
+                """;
+            var additional=this.SupportsReservedHash
+                ?$" or {LookupRouteType}.PrimaryKeyHashReservationDenied or {LookupRouteType}.PrimaryKeyHashWorkspaceUnavailable":string.Empty;
+            if(this.SupportsCalibratedTypedComposite){
+                var typedPoint=$"{LookupRouteType}.PrimaryKeyTypedCalibrated or {LookupRouteType}.PrimaryKeyTypedHashReservationDenied or {LookupRouteType}.PrimaryKeyTypedHashWorkspaceUnavailable";
+                additional+=" or "+typedPoint;
+                setup+="\n"+$$"""
+                    if(__joinRoute=={{LookupRouteType}}.HashReservedTypedCalibrated){
+                        this.__reservedHash=__joinTable!.TryReserveCalibratedTypedHash("{{this.DecisionSite}}",out __joinRoute);
+                    }
+                    this.__typedCompositeProbe=__joinRoute is {{LookupRouteType}}.HashReservedTypedCalibrated or {{typedPoint}};
+                    """;
+            }
+            if(this.SupportsResidentModel){additional+=$" or {LookupRouteType}.PrimaryKeyResidentModel";}
+            if(this.SupportsReservedInt32Hash){additional+=$" or {LookupRouteType}.PrimaryKeyInt32HashReservationDenied or {LookupRouteType}.PrimaryKeyInt32HashWorkspaceUnavailable";}
+            condition=$"__joinRoute is ({LookupRouteType}.PrimaryKey or {LookupRouteType}.PrimaryKeyPinned or {LookupRouteType}.PrimaryKeyCalibrated{additional})&&__joinTable is {{}} __candidatePointTable";
+            if(this.SupportsResidentModel){
+                var int32Choice=string.Empty;
+                if(this.SupportsResidentInt32HashChoice){int32Choice=$"static __row=>__row.@{proof.Int32KeyColumn},out this.__reservedInt32Hash,";}
+                setup+="\n"+$$"""
+                    if(global::Seamless.Execution.ImportedJoinComparison.IsResidentModelRequested("{{this.DecisionSite}}")){
+                        if(__joinTable is null){throw new global::System.NotSupportedException("The resident join input is unavailable.");}
+                        this.__reservedHash=__joinTable.SelectResidentModelHash("{{this.DecisionSite}}",__joinOuterSource,{{(proof.Lifted?"true":"false")}},{{int32Choice}}out __joinRoute);
+                    }
+                    """;
+            }
+            if(this.SupportsReservedHash){
+                setup+="\n"+$$"""
+                    if(global::Seamless.Execution.ImportedJoinComparison.IsReservedHashRequested("{{this.DecisionSite}}")){
+                        if(__joinTable is null){throw new global::System.NotSupportedException("The reserved hash input is unavailable.");}
+                        this.__reservedHash=__joinTable.TryReserveImportedHash("{{this.DecisionSite}}",out __joinRoute);
+                    }
+                    """;
+            }
+            if(this.SupportsReservedInt32Hash){
+                setup+="\n"+$$"""
+                    if(global::Seamless.Execution.ImportedJoinComparison.IsReservedInt32HashRequested("{{this.DecisionSite}}")){
+                        if(__joinTable is null){throw new global::System.NotSupportedException("The reserved Int32 hash input is unavailable.");}
+                        this.__reservedInt32Hash=__joinTable.TryReserveImportedInt32Hash("{{this.DecisionSite}}",static __row=>__row.@{{proof.Int32KeyColumn}},out __joinRoute);
+                    }
+                    """;
+            }
+            emptyRoute=$"__joinRoute=={LookupRouteType}.PrimaryKeyPinned?{LookupRouteType}.EmptyRightPinned:{LookupRouteType}.EmptyRight";
+            pointRoute="__joinRoute";
+        }else{
+            setup=$"var __enablePointLookup={this.ImportedPointLookupCondition(proof)};";
+            condition=$$"""
+                __enablePointLookup&&this.{{this.innerEnumerator}} is {{this.innerSource.EnumeratorTypeName}} __tableRoot
+                    &&__tableRoot.ImportedJoinSource is {{proof.CollectionType}} {SupportsCanonicalPrimaryKeyLookup:true} __candidatePointTable
+                """;
+            emptyRoute=LookupRouteType+".EmptyRight";
+            pointRoute=LookupRouteType+".PrimaryKey";
+        }
+        return $$"""
+        {{setup}}
+        if({{condition}}){
             {{(proof.SupportsKnownRowPresence?string.Empty:"using var __first=__candidatePointTable.GetEnumerator();")}}
             if(!{{(proof.SupportsKnownRowPresence?"__candidatePointTable.HasRowsForPrimaryKeyLookup()":"__first.MoveNext()")}}){
-                {{this.RecordLookupRoute(LookupRouteType+".EmptyRight")}}
+                {{this.RecordLookupRoute(emptyRoute)}}
                 this.__pointJoinEmpty=true;
                 {{this.StageCount("Complete")}}
                 current=default!;
                 return false;
             }
             this.__pointJoinTable=__candidatePointTable;
-            {{this.RecordLookupRoute(LookupRouteType+".PrimaryKey")}}
+            {{this.RecordLookupRoute(pointRoute)}}
         }else
         """;
-    private string ReadImportedProbe()=>this.ImportedPrimaryKey is not {} proof?string.Empty:$$"""
+    }
+    private string ImportedPointLookupCondition(ImportedJoinPrimaryKey proof){
+        if(proof.SupportsComparison&&this.DecisionSite is {} site){return $"global::Seamless.Execution.ImportedJoinComparison.IsPrimaryKeyEnabled(\"{site}\")";}
+        return "global::System.AppContext.TryGetSwitch(\"Seamless.FLinq.CompareImportedJoinPrimaryKey\",out var __pointSwitch)&&__pointSwitch";
+    }
+    private string SelectTypedCompositeProbe(){
+        if(this.TypedCompositeParts is null||this.DecisionSite is not{} site){return string.Empty;}
+        return $$"""
+            this.__typedCompositeProbe=(this.__pointJoinTable is not null||this.__reservedHash is not null)
+                &&(this.__typedCompositeProbe||global::Seamless.Execution.ImportedJoinComparison.TrySelectTypedCompositeProbe("{{site}}"));
+            """;
+    }
+
+    private string ReadTypedCompositeProbe(){
+        if(this.TypedCompositeParts is not{} parts){return string.Empty;}
+        string Local(ImportedJoinKeyPart part)=>"__joinPart"+part.Ordinal.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+        var reads=string.Join("\n",parts.OrderBy(part=>part.Ordinal).Select(part=>$"var {Local(part)}={this.outerValue}.@{part.ProbeColumn};"));
+        var nulls=string.Join("||",parts.Where(part=>part.ProbeNullable).Select(part=>$"!{Local(part)}.HasValue"));
+        var guard=nulls.Length==0?string.Empty:$"if({nulls}){{goto {this.Start};}}";
+        var args=string.Join(",",parts.Select(part=>Local(part)+(part.ProbeNullable?".GetValueOrDefault()":string.Empty)));
+        return $$"""
+            if(this.__typedCompositeProbe){
+                {{reads}}
+                {{guard}}
+                var __typedKey=new {{this.ImportedPrimaryKey!.KeyType}}({{args}});
+                {{this.ReadImportedProbe("__typedKey")}}
+                goto {{this.Start}};
+            }
+            """;
+    }
+
+    private string ReadImportedProbe(string? typedKey=null){
+        if(this.ImportedPrimaryKey is not{} proof){return string.Empty;}
+        var arguments=this.ImportedKeyArguments(proof);
+        var key=typedKey??$"new {proof.KeyType}({arguments})";
+        return $$"""
+        {{this.ReadReservedHash(key,arguments)}}
         if(this.__pointJoinTable is {} __activePointTable){
-            if(!__activePointTable.TryGetValue(new {{proof.KeyType}}({{this.key}}{{(proof.Lifted?".GetValueOrDefault()":string.Empty)}}),out var __pointRow)){
+            if(!__activePointTable.TryGetValue({{key}},out var __pointRow)){
                 goto {{this.Start}};
             }
             {{this.StageCount("Right","__pointRow")}}
             {{this.FuncAssignCurrentIndented("    ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,"__pointRow")}}
+            {{this.StageCount("Output","current")}}
+            return true;
+        }
+        """;
+    }
+    private string ReadReservedHash(string key,string scalar){
+        if(!this.SupportsReservedHash){return string.Empty;}
+        var read=this.ProbeReservedHash("__reservedHash",key);
+        if(this.SupportsReservedInt32Hash){read+="\n"+this.ProbeReservedHash("__reservedInt32Hash",scalar);}
+        return read;
+    }
+
+    private string ImportedKeyArguments(ImportedJoinPrimaryKey proof){
+        if(proof.KeyParts is not{} parts){
+            return this.key+(proof.Lifted?".GetValueOrDefault()":string.Empty);
+        }
+        return string.Join(",",parts.Select(part=>FormattableString.Invariant(
+            $"global::Seamless.Database.SqlServer.Functions.SqlJoinKey.ReadPart<{part.Type}>({this.key}!,{part.Ordinal})")));
+    }
+    private string ProbeReservedHash(string field,string key)=>$$"""
+        if(this.{{field}} is {} {{field}}ForProbe){
+            {{this.CounterCall("IncrementHashProbe")}}
+            if(!{{field}}ForProbe.TryGetValue({{key}},out var __reservedMatch)){
+                goto {{this.Start}};
+            }
+            {{this.FuncAssignCurrentIndented("    ",this.resultSelector,nameof(this.resultSelector),$"this.{this.currentValue}",this.outerValue,"__reservedMatch")}}
             {{this.StageCount("Output","current")}}
             return true;
         }
@@ -224,6 +426,9 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         : $$"""
         private global::Seamless.Linq.ContiguousLookupBuilder<{{FuncReturnTypeName(this.innerKey)}},{{this.innerSource.ElementType}}> {{this.lookup}};
         {{(this.ImportedPrimaryKey is {} proof?$"private {proof.CollectionType}? __pointJoinTable;\nprivate bool __pointJoinEmpty;":string.Empty)}}
+        {{(this.SupportsReservedHash?$"private global::Seamless.Linq.ReservedPrimaryKeyLookup<{this.ImportedPrimaryKey!.KeyType},{this.InnerElementType}>? __reservedHash;":string.Empty)}}
+        {{(this.SupportsReservedInt32Hash?$"private global::Seamless.Linq.ReservedPrimaryKeyLookup<int,{this.InnerElementType}>? __reservedInt32Hash;":string.Empty)}}
+        {{(this.TypedCompositeParts is not null?"private bool __typedCompositeProbe;":string.Empty)}}
         private bool {{this.built}};
         private {{this.innerSource.ElementType}}[] {{this.arranged}};
         private int {{this.groupIndex}};
@@ -338,6 +543,8 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         {{this.StageCount("Left","__mn38")}}
         {{this.outerValue}}=__mn38;
         {{this.LazyBuildStatement}}
+        {{this.ReadTypedCompositeProbe()}}
+        {{(this.TypedCompositeParts is null?string.Empty:"{")}}
         {{FuncReturnTypeName(this.outerKey)}} {{this.key}}=default!;
         {{this.FuncAssignIndented("",this.outerKey,nameof(this.outerKey),this.key,this.outerValue)}}
         if(IsNullKey({{this.key}})){
@@ -347,6 +554,7 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         {{this.CounterCall("IncrementHashProbe")}}
         {{this.lookup}}.TryGetRange({{this.key}},out {{this.groupIndex}},out {{this.groupEnd}});
         goto {{this.Start}};
+        {{(this.TypedCompositeParts is null?string.Empty:"}")}}
         """;
     // LINQ は内側を調べる前に外側の最初の行を取得する。
     private string AdvanceOuterForEmptyInner()=>this.CounterInstrumentationEnabled
@@ -771,5 +979,5 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment ou
         ? $"{this.e}.Dispose(); if(!this.{this.built}) {{ this.{this.innerEnumerator}.Dispose(); }}"
         : this.ProbesInnerRange()||this.HasFixedInner
         ? $"{this.e}.Dispose(); {this.innerEnumerator}.Dispose();"
-        : $"{this.lookup}.Dispose(); {this.e}.Dispose(); if(!this.{this.built}) {{ this.{this.innerEnumerator}.Dispose(); }}";
+        : $"{(this.SupportsReservedHash?"this.__reservedHash?.Dispose(); ":string.Empty)}{(this.SupportsReservedInt32Hash?"this.__reservedInt32Hash?.Dispose(); ":string.Empty)}{this.lookup}.Dispose(); {this.e}.Dispose(); if(!this.{this.built}) {{ this.{this.innerEnumerator}.Dispose(); }}";
 }

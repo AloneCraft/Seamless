@@ -54,6 +54,10 @@ public abstract partial class DatabaseContainer:IDisposable {
             AdaptiveNumaCountPlacement=this.Options.CompareNumaScans?null:numa,
             NumaCountObservationInterval=this.Options.NumaCountObservationInterval,
         });
+        this.executionResources.Budget.ReadJoinCalibrationPolicy=()=>{
+            var preference=this.CalibrationPreference;
+            return (preference?.Revision,preference?.MaximumLowMemoryDelayPercent??0);
+        };
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){
             this.executionResources.Codecs.UseRecordGraphSerialization(this.executionResources.Budget,this.executionResources.CancellationToken);
         }
@@ -242,6 +246,7 @@ public abstract partial class DatabaseContainer:IDisposable {
     internal TResult WithWriteGate<TResult>(Func<TResult> action) {
         this.ValidateOverlayWrite(true);
         if(this.ambientTransaction.Value is not null||this.ambientWriteDepth.Value>0) {
+            this.executionResources.Budget.InvalidateJoinCalibrations();
             return action();
         }
         this.EnsureAvailable();
