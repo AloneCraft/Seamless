@@ -11,7 +11,7 @@
         @if(this.コード含むか){<p role="status">@表示文言.取得("このファイルにはコードやリテラルが含まれます。共有先を確認してください。")</p>}
         else{<p class="小案内">@表示文言.取得("コード・リテラル・ソースパスは出力していません。")</p>}
         <div class="設定操作">
-            @foreach(var 形式 in new[]{"JSON","SVG","HTML"}){<button type="button" class="控えめボタン" disabled="@(this.現在保存 is null||this.保存中か||!this.図出力可能か&&形式!="JSON"||this.表示設定?.StructureLevel=="Generated"&&形式!="JSON")" @onclick="()=>this.保存時Async(形式)"><操作アイコン 種類="保存"/>@表示文言.取得("{0}を保存",形式)</button>}
+            @foreach(var 形式 in new[]{"JSON","SVG","HTML"}){<button type="button" class="控えめボタン" disabled="@(this.現在保存 is null||this.保存中か||!this.図出力可能か&&形式!="JSON"||this.表示設定?.StructureLevel=="Generated"&&形式!="JSON")" data-ui-sound="pending" @onclick="()=>this.保存時Async(形式)"><操作アイコン 種類="保存"/>@表示文言.取得("{0}を保存",形式)</button>}
         </div>
         @if(!this.図出力可能か){<p role="status">@表示文言.取得("この表示のSVG・HTML出力は未対応です。別の図へ置き換えて保存しません。")</p><p class="小案内">@表示文言.取得("JSON形式1には静的計画と適合する全体実測を保存します。サンキーの数量やGanttの表示設定・任意区間は含みません。")</p>}
         @if(this.表示設定?.StructureLevel=="Generated"){<p role="status">@表示文言.取得("展開コードのSVG・HTML出力は未対応です。JSONで構造を保存できます。")</p>}
@@ -37,9 +37,9 @@
                     else if(this.読込表示方式=="Tree"){@foreach(var ノード in this.読込表示.Data.Plan.Nodes){<details><summary>@ノード.Kind · @ノード.Label</summary><計画要素説明 ノード="@ノード"/></details>}}
                     else{<計画グラフ @key="保存.ContentHash" 計画="@this.読込表示.Data.Plan" 初期表示層="@this.読込初期層" 選択制御か="true" 共有選択ID="@this.読込選択?.NodeId" 共有検索語="@this.読込検索" ノード選択時="this.読込グラフ選択時" 共有検索変更時="this.読込検索時" 実測データ="this.読込可視化"/>}
                 }else{<計画グラフ 計画="@this.読込表示!.Data.Plan" 初期表示層="@this.読込初期層"/>}
-                @if(保存.Data.Statistics is{} 実測){<実行統計表示 実測="@実測"/>}
+                @if(保存.Data.Statistics is{} 実測){<実行統計表示 実測="@実測" 実行結果="@保存.Data.Observation?.Outcome"/>}
                 @if(保存.Data.Observation is{} 終端){<p role="status">@表示文言.取得("実行結果") · @終端.Outcome · @終端.Phase</p>}
-                <button type="button" class="控えめボタン" @onclick="this.読込を閉じる時">@表示文言.取得("保存済み資料を閉じる")</button>
+                <button type="button" class="控えめボタン" data-ui-sound="close" @onclick="this.読込を閉じる時">@表示文言.取得("保存済み資料を閉じる")</button>
                 @if(this.比較 is{} 比較){
                     <h4>@表示文言.取得("現在の計画との比較")</h4>
                     <p>@表示文言.取得(比較.SameTarget?"対象が一致しています。":"異なる対象の資料です。")</p>

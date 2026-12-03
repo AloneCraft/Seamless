@@ -13,6 +13,7 @@ public sealed class MainPage:ContentPage {
     private readonly 動的ベンチマーク画面モデル 画面モデル;
     private readonly 動的ライブ検証画面 ライブ検証;
     private readonly 固定理想比較画面 理想比較;
+    private readonly DB最適化画面 DB最適化;
     private readonly Grid ルート;
     private readonly Grid 詳細領域;
     private readonly List<VisualElement> 設定入力一覧=[];
@@ -26,6 +27,7 @@ public sealed class MainPage:ContentPage {
         this.画面モデル=画面モデル;
         this.ライブ検証=new 動的ライブ検証画面(ライブ検証サービス){実行排他=画面モデル.実行排他};
         this.理想比較=new(()=>this.測定設定.最適化フラグ){実行排他=画面モデル.実行排他};
+        this.DB最適化=new(画面モデル.実行排他);
         this.BindingContext=画面モデル;
         this.Title="Dynamic LINQ Benchmark";
         this.BackgroundColor=Color.FromArgb("#F4F7FB");
@@ -74,12 +76,13 @@ public sealed class MainPage:ContentPage {
         this.内部制御終了.Cancel();
         this.ライブ検証.終了する();
         this.理想比較.終了する();
+        this.DB最適化.終了する();
     }
 
     public async Task 終了Async(){
         this.画面モデル.実行排他.終了を受け付ける();
         this.内部制御終了.Cancel();
-        await Task.WhenAll(this.画面モデル.終了Async(),this.ライブ検証.終了Async(),this.理想比較.終了Async(),this.内部制御タスク??Task.CompletedTask);
+        await Task.WhenAll(this.画面モデル.終了Async(),this.ライブ検証.終了Async(),this.理想比較.終了Async(),this.DB最適化.終了Async(),this.内部制御タスク??Task.CompletedTask);
         if(this.内部制御 is{} 制御&&!制御.終了可能か){throw new InvalidOperationException("外部操作の停止・保存・receiptを確認できないため終了を保留しています。",制御.最終障害);}
     }
 
@@ -109,6 +112,16 @@ public sealed class MainPage:ContentPage {
             BackgroundColor=Colors.White,
         };
         AutomationProperties.SetIsInAccessibleTree(タブ,true);
+        var DB見出し=new Button{
+            Text="DB最適化",
+            AutomationId="DB最適化.タブ",
+            BackgroundColor=Colors.Transparent,
+            TextColor=Color.FromArgb("#0F172A"),
+            Padding=new Thickness(10,0),
+            FontSize=14,
+        };
+        var DBタブ=new SfTabItem{HeaderContent=DB見出し,Content=this.DB最適化};
+        DB見出し.Clicked+=(_,_)=>タブ.SelectedIndex=タブ.Items.IndexOf(DBタブ);
         タブ.Items=[
             new SfTabItem {
                 Header="ライブ検証",
@@ -123,6 +136,7 @@ public sealed class MainPage:ContentPage {
                 Content=this.履歴グリッドを作成(true),
             },
             new SfTabItem{Header="理想コード",Content=this.理想比較},
+            DBタブ,
             new SfTabItem{Header="測定設定",Content=this.測定設定},
             new SfTabItem{Header="共有履歴・比較",Content=new Shared.Benchmark.History.履歴比較画面(Benchmark.Dynamic.Infrastructure.DynamicDatabasePathResolver.Resolve())},
         ];

@@ -16,24 +16,26 @@
         <div class="グリッド操作">
             @if(!string.IsNullOrEmpty(テーブル名)){
                 @if(変更件数>0&&単独保存可能か()){
-                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="変更取消"><操作アイコン 種類="戻す"/>@表示文言.取得("元に戻す ({0})",変更件数)</button>
-                    <button class="主要ボタン" data-grid-save disabled="@(読込中か||保存中か||!編集可能か||版更新待ちか||競合ありか)" @onclick="保存実行Async"><操作アイコン 種類="保存"/>@表示文言.取得("変更を保存 ({0})",変更件数)</button>
+                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="cancel" @onclick="変更取消"><操作アイコン 種類="戻す"/>@表示文言.取得("元に戻す ({0})",変更件数)</button>
+                    <button class="主要ボタン" data-grid-save disabled="@(読込中か||保存中か||!編集可能か||版更新待ちか||競合ありか)" data-ui-sound="pending" @onclick="保存実行Async"><操作アイコン 種類="保存"/>@表示文言.取得("変更を保存 ({0})",変更件数)</button>
                 }
-                <button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="再読込Async"><操作アイコン 種類="再読込"/>@(表示文言.取得("再読込"))</button>
+                <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="pending" @onclick="利用者再読込Async"><操作アイコン 種類="再読込"/>@(表示文言.取得("再読込"))</button>
                 @if(変更件数>0&&!単独保存可能か()&&!一括画面か){<span class="小案内">@表示文言.取得("テーブルの一覧でまとめて保存できます。")</span>}
                 @if(版更新待ちか&&変更件数>0){
-                    <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="新しい定義を読込Async">@表示文言.取得("入力を保持して新しい定義を読み込む")</button>
-                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="破棄再読込Async">@表示文言.取得("未保存の変更を破棄して再読込")</button>
+                    <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="pending" @onclick="新しい定義を読込Async">@表示文言.取得("入力を保持して新しい定義を読み込む")</button>
+                    <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="pending" @onclick="破棄再読込Async">@表示文言.取得("未保存の変更を破棄して再読込")</button>
                 }
             }
         </div>
     </div>
 
+    @if(保存中か){<p class="処理表示" role="status">@表示文言.取得("行の変更を保存しています…")</p>}
+    <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
     @if(!string.IsNullOrEmpty(案内)){
         <div class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</div>
     }
     @if(競合ありか){
-        <p class="小案内" role="status">@表示文言.取得("DBと競合する変更があります。表示された競合を解決してから保存してください。")</p>
+        <p class="小案内" role="status" data-ui-sound-warning>@表示文言.取得("DBと競合する変更があります。表示された競合を解決してから保存してください。")</p>
     }
     @if(値比較だけか){
         <p class="小案内" role="note">@表示文言.取得("取引を通さない表です。保存時の衝突は行の値の比較だけで見つけます。照合から書き込みまでの間の他者の書き込みや、いったん変えて同じ値へ戻した変更は見つけられません。保存が途中で失敗しても、それまでの書き込みは取り消せません。")</p>
@@ -68,13 +70,13 @@
                                 @if(編集可能か&&行.行競合!=行競合なし){
                                     <div class="セル競合">
                                         <small>@表示文言.取得(行.行競合==DBで削除 ? "DBで行が削除されました" : "削除予定の行がDBで変更されました")</small>
-                                        <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>行競合を解決(行,false)">@表示文言.取得("DBの状態を採用")</button>
-                                        <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>行競合を解決(行,true)">@表示文言.取得(行.行競合==DBで削除 ? "新規行として残す" : "この行を削除する")</button>
+                                        <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="edit" @onclick="()=>行競合を解決(行,false)">@表示文言.取得("DBの状態を採用")</button>
+                                        <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="edit" @onclick="()=>行競合を解決(行,true)">@表示文言.取得(行.行競合==DBで削除 ? "新規行として残す" : "この行を削除する")</button>
                                     </div>
                                 }else if(行.削除予定か){
-                                    <button class="テキストボタン" title="@表示文言.取得("削除を取り消す")" aria-label="@表示文言.取得("削除を取り消す")" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>行.削除予定か=false"><操作アイコン 種類="戻す"/>@表示文言.取得("削除予定")</button>
+                                    <button class="テキストボタン" title="@表示文言.取得("削除を取り消す")" aria-label="@表示文言.取得("削除を取り消す")" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="cancel" @onclick="()=>行.削除予定か=false"><操作アイコン 種類="戻す"/>@表示文言.取得("削除予定")</button>
                                 }else if(編集可能か){
-                                    <button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か||!編集可能か||行.競合セル.Count>0)" @onclick="()=>行.削除予定か=true"><操作アイコン 種類="削除"/></button>
+                                    <button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か||!編集可能か||行.競合セル.Count>0)" data-ui-sound="caution" @onclick="()=>行.削除予定か=true"><操作アイコン 種類="削除"/></button>
                                 }
                             </td>
                             @foreach(var 列 in 列一覧){
@@ -95,8 +97,8 @@
                                         @if(競合か){
                                             <div class="セル競合">
                                                 <small>@表示文言.取得("DBの値: {0}",行.GetOriginalDisplayValue(列.名前))</small>
-                                                <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>セル競合を解決(行,列.名前,true)">@表示文言.取得("自分の値")</button>
-                                                <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" @onclick="()=>セル競合を解決(行,列.名前,false)">@表示文言.取得("DBの値")</button>
+                                                <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="edit" @onclick="()=>セル競合を解決(行,列.名前,true)">@表示文言.取得("自分の値")</button>
+                                                <button class="控えめボタン" disabled="@(読込中か||保存中か||!編集可能か)" data-ui-sound="edit" @onclick="()=>セル競合を解決(行,列.名前,false)">@表示文言.取得("DBの値")</button>
                                             </div>
                                         }
                                     }
@@ -112,7 +114,7 @@
                                 @if(空行か){<span class="新規入力印" title="@表示文言.取得("新規行")" aria-label="@表示文言.取得("新規行")">＊</span>}
                                 else{
                                     @行選択ボタン(++行番号)
-                                    @if(編集可能か){<button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か)" @onclick="()=>新規行.Remove(新規)"><操作アイコン 種類="削除"/></button>}
+                                    @if(編集可能か){<button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か)" data-ui-sound="cancel" @onclick="()=>新規行.Remove(新規)"><操作アイコン 種類="削除"/></button>}
                                 }
                             </td>
                             @foreach(var 列 in 列一覧){
@@ -133,7 +135,7 @@
         </編集グリッド>
         @if(さらにあるか){
             <div class="次ページ枠">
-                <button class="控えめボタン" disabled="@(読込中か||保存中か)" @onclick="次ページ読込Async">@(読込中か ? "読み込み中..." : "さらに読み込む")</button>
+                <button class="控えめボタン" disabled="@(読込中か||保存中か)" data-ui-sound="change" @onclick="次ページ読込Async">@(読込中か ? "読み込み中..." : "さらに読み込む")</button>
             </div>
         }
     }
@@ -455,6 +457,13 @@
         return changes.Select(change=>change with{RuntimeSchemaRevision=this.動的定義版}).ToArray();
     }
 
+    private string? 完了音;
+    private long 完了番号;
+    private void 音を通知(string 音){this.完了音=音;this.完了番号++;}
+    private async Task 利用者再読込Async(){
+        await this.再読込Async();
+        this.音を通知(this.エラーか?"error":this.版更新待ちか?"warning":"success");
+    }
 
     internal void 保存開始(){
         this.保存中か=true;
@@ -493,11 +502,11 @@
         try{
             var 変更=this.保存する変更();
             var 確定=await this.管理操作.CommitRowsAsync(new(this.DB名,this.版,Guid.NewGuid(),変更));
-            if(世代==this.読込世代){await this.保存反映Async(確定,変更.Length);}
+            if(世代==this.読込世代){await this.保存反映Async(確定,変更.Length);this.音を通知(this.エラーか?"error":"success");}
         }catch(ManagementException error)when(error.Code=="SchemaMismatch"){
-            if(世代==this.読込世代){this.定義更新を通知();}
+            if(世代==this.読込世代){this.定義更新を通知();this.音を通知("warning");}
         }catch(Exception 例外){
-            if(世代==this.読込世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました: ")+例外.Message;}
+            if(世代==this.読込世代){this.エラーか=true;this.案内=表示文言.取得("保存に失敗しました: ")+例外.Message;this.音を通知("error");}
         }finally{this.保存終了();}
     }
 

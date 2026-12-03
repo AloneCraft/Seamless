@@ -50,7 +50,7 @@ public sealed class RuntimeSqlCatalog{
     private static readonly Dictionary<Guid,List<WeakReference>> LoadedRowAssemblies=[];
     private readonly AsyncLocal<RuntimeSqlTransaction?> current=new();
     private readonly RuntimeSqlDatabaseContainer owner;
-    private readonly StoredTable<RuntimeCatalogKey,RuntimeCatalogRecord> catalog;
+    private readonly Table<RuntimeCatalogKey,RuntimeCatalogRecord> catalog;
     private readonly Table<RuntimeRowKey,RuntimeRowRecord> rows;
     private readonly Dictionary<long,RuntimeSqlRowShape> shapes=[];
     internal Action<RuntimeRowPublicationPhase,Guid>? RowPublicationProbe{get;set;}
@@ -61,24 +61,13 @@ public sealed class RuntimeSqlCatalog{
         internal bool RequiresMigration=>!this.Dropped&&(this.WasJson||this.Assembly is null);
     }
     private sealed record RowAssembly(Guid Generation,string Sha256,string? FileName=null);
-    internal RuntimeSqlCatalog(RuntimeSqlDatabaseContainer owner,StoredTable<RuntimeCatalogKey,RuntimeCatalogRecord> catalog,Table<RuntimeRowKey,RuntimeRowRecord> rows){this.owner=owner;this.catalog=catalog;this.rows=rows;}
+    internal RuntimeSqlCatalog(RuntimeSqlDatabaseContainer owner,Table<RuntimeCatalogKey,RuntimeCatalogRecord> catalog,Table<RuntimeRowKey,RuntimeRowRecord> rows){this.owner=owner;this.catalog=catalog;this.rows=rows;}
     public bool HasActiveTransaction=>this.current.Value is {IsDisposed:false};
     public bool IsRollbackOnly=>this.current.Value is {Finished:false,RollbackOnly:true};
     public void MarkRollbackOnly(){var scope=this.current.Value;if(scope is null||scope.Finished){throw new InvalidOperationException("An active RuntimeSql transaction is required.");}scope.MarkRollbackOnly();}
     public long SchemaRevision{get{using var scope=this.owner.BeginReadSession();return this.ReadState().Revision;}}
     public IEnumerable<RuntimeSqlTable> Tables=>this.EnumerateTables();
-    private IEnumerable<RuntimeSqlTable> EnumerateTables(){
-        using var scope=this.owner.BeginReadSession();
-        _=this.ReadState();
-        // 先頭の表で打ち切る呼び出しでも、一度に多数の定義を復号しない。
-        using var records=this.catalog.GetEnumerator(shortFirstBatch:true);
-        while(records.MoveNext()){
-            var record=records.Current;
-            if(record.Key.Id==0){continue;}
-            var definition=DecodeDefinition(record);
-            if(!definition.Dropped){yield return Public(definition);}
-        }
-    }
+    private IEnumerable<RuntimeSqlTable> EnumerateTables(){using var scope=this.owner.BeginReadSession();_=this.ReadState();foreach(var record in this.catalog){if(record.Key.Id==0){continue;}var definition=DecodeDefinition(record);if(!definition.Dropped){yield return Public(definition);}}}
     public RuntimeSqlTable? FindTable(string schema,string name){ValidateSchema(schema);ValidateName(name);using var scope=this.owner.BeginReadSession();_=this.ReadState();var found=this.Lookup(schema,name);return found is null?null:Public(found);}
     public RuntimeSqlTable CreateTable(string schema,string name,IReadOnlyList<RuntimeSqlColumn> columns){
         this.RequireTransaction();ValidateSchema(schema);ValidateName(name);var validated=ValidateColumns(columns);if(this.Lookup(schema,name) is not null){throw new InvalidOperationException("Table already exists.");}
@@ -236,6 +225,25 @@ public sealed class RuntimeSqlCatalog{
             copyGeneration(path=>ExcludeRuntimeBackupEntry(path,runtimeNames));
             this.CopyBackupRowAssemblies(persistent,dataDestination,cancellation);
         },cancellation);
+    }
+
+    internal DatabaseBackupSnapshot PinStorageBackup(CancellationToken cancellation)=>this.owner.PinStorageBackup(cancellation);
+
+    internal void PinStorageFiles(DatabaseBackupSnapshot snapshot,string root,Predicate<string> exclude,CancellationToken cancellation){
+        var persistent=this.ReadDefinitions().Where(definition=>!definition.Dropped&&definition.Assembly is not null).ToArray();
+        var runtimeNames=this.BackupRowAssemblyNames(persistent);
+        var directory=snapshot.PinDirectory(root,"",path=>exclude(path)||Path.GetDirectoryName(path)==root&&ExcludeRuntimeBackupEntry(path,runtimeNames),cancellation);
+        foreach(var definition in persistent){
+            cancellation.ThrowIfCancellationRequested();
+            var assembly=definition.Assembly!;
+            var published=this.PublishedRowAssemblyPath(definition.ObjectId,assembly);
+            var staged=this.RowAssemblyPath(definition.ObjectId,assembly.Generation);
+            var archived=this.ArchivedRowAssemblyPath(assembly.Generation,Path.GetFileName(published));
+            var source=MatchesAssembly(published,assembly)?published:File.Exists(staged)?staged:archived;
+            CheckBackupPath(source);
+            using var validated=OpenValidatedAssembly(source,assembly);
+            snapshot.PinFile(source,Path.GetFileName(published),directory);
+        }
     }
 
     private HashSet<string> BackupRowAssemblyNames(IEnumerable<Definition> definitions)=>

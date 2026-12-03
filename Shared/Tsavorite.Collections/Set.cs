@@ -62,7 +62,10 @@ public class Set {
         var record = new ManagedSetRecord(1,"alpha");
 
         Assert.True(set.Add(record));
-        Assert.False(set.Add(new ManagedSetRecord(1,"beta")));
+        Assert.False(set.Add(record));
+        var duplicate=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(
+            ()=>set.Add(new ManagedSetRecord(1,"beta")));
+        Assert.Equal(1,duplicate.Key);
         Assert.True(set.ContainsKey(1));
         Assert.True(set.Contains(record));
         Assert.False(set.Contains(new ManagedSetRecord(1,"ignored")));
@@ -107,7 +110,10 @@ public class Set {
         var record = new UnmanagedSetRecord(7,99);
 
         Assert.True(set.Add(record));
-        Assert.False(set.Add(new UnmanagedSetRecord(7,100)));
+        Assert.False(set.Add(record));
+        var duplicate=Assert.Throws<global::Seamless.Database.PrimaryKeyViolationException>(
+            ()=>set.Add(new UnmanagedSetRecord(7,100)));
+        Assert.Equal(7,duplicate.Key);
         Assert.True(set.ContainsKey(7));
         Assert.True(set.Contains(record));
         Assert.False(set.Contains(new UnmanagedSetRecord(7,100)));

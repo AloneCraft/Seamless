@@ -21,7 +21,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
               [LinqIntercept(false)]private int[] Reference(Database.Reader r)=>r.PrivateRows.Select(static row=>row.Value).ToArray();
               public static string Run(){
                using var db=new Database(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
-               using(var tx=db.BeginTransaction()){for(var i=1;i<=3;i++)tx.Inputs.Add(new(i,i*10));tx.Commit();}
+               using(var tx=db.BeginTransaction()){for(var i=1;i<=3;i++)tx.Inputs.Insert(new(i,i*10));tx.Commit();}
                using var r=db.BeginRead();var entry=new Entry();var observations=new List<object>();
                foreach(var fail in new[]{false,true}){
                 Probe.Fail=fail;

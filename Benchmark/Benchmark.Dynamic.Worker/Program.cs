@@ -5,6 +5,42 @@ namespace Benchmark.Dynamic.Worker;
 public static class Program{
     public static Task<int> Main(string[] args){
         Console.OutputEncoding=System.Text.Encoding.UTF8;
+        if(args is ["--db-optimization","--results",var path]){
+            return ReadDatabaseBenchmarkAsync(path);
+        }
+        if(args.Length>0&&args[0]=="--db-optimization"){
+            if(args is ["--db-optimization","--measure-storage",var directory]){
+                return Task.FromResult(MeasureStorage(directory,tsavorite:false));
+            }
+            if(args is ["--db-optimization","--measure-storage",var tsavoriteDirectory,"--tsavorite"]){
+                return Task.FromResult(MeasureStorage(tsavoriteDirectory,tsavorite:true));
+            }
+            if(args is ["--db-optimization","--estimate-storage",var profile,var observation]){
+                return Task.FromResult(EstimateStorage(profile,observation));
+            }
+            if(args is ["--db-optimization","--calibrations"]){
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.CalibrationStrategies));
+                return Task.FromResult(0);
+            }
+            if(args is ["--db-optimization","--calibrate-membership"]){
+                var options=new System.Text.Json.JsonSerializerOptions();
+                options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.MembershipCalibrationBenchmark.Run(),options));
+                return Task.FromResult(0);
+            }
+            if(args.Length!=2||args[1] is not ("--list" or "--terms")){
+                Console.Error.WriteLine("使い方  --db-optimization --list、--terms、--calibrations、--calibrate-membership、--measure-storage <作業用ディレクトリ> [--tsavorite]、--estimate-storage <基礎計測JSON> <読取診断JSON>、--results <計測結果JSON>");
+                return Task.FromResult(2);
+            }
+            if(args[1]=="--list"){
+                _=Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.CalibrationStrategies;
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.All));
+                return Task.FromResult(0);
+            }
+            var catalog=System.Text.Json.JsonSerializer.Serialize(Benchmark.Dynamic.Core.DatabaseOptimizationCatalog.Terms);
+            Console.WriteLine(catalog);
+            return Task.FromResult(0);
+        }
         if(args.Length>0&&args[0]=="scalable"){
             return ScalableCommand.RunAsync(args[1..]);
         }
@@ -46,6 +82,66 @@ public static class Program{
         var Host=new WorkerHost(Console.In,Console.Out,Console.Error);
         return Host.RunAsync();
     }
+    private static int MeasureStorage(string directory,bool tsavorite){
+        using var stop=new CancellationTokenSource();
+        Console.CancelKeyPress+=Cancel;
+        try{
+            var options=new System.Text.Json.JsonSerializerOptions();
+            options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+            var result=tsavorite?Seamless.Database.StorageReadCalibrationBenchmark.MeasureTsavorite(directory,stop.Token)
+                :Seamless.Database.StorageReadCalibrationBenchmark.Measure(directory,stop.Token);
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result,options));
+            return 0;
+        }catch(OperationCanceledException)when(stop.IsCancellationRequested){
+            Console.Error.WriteLine("ストレージ基礎計測を中断しました。");
+            return 130;
+        }catch(Exception error)when(error is IOException or InvalidDataException or NotSupportedException or UnauthorizedAccessException){
+            Console.Error.WriteLine("ストレージ基礎計測は未取得です。 "+error.Message);
+            return 1;
+        }finally{
+            Console.CancelKeyPress-=Cancel;
+        }
+
+        void Cancel(object? _,ConsoleCancelEventArgs args){
+            args.Cancel=true;
+            stop.Cancel();
+        }
+    }
+
+    private static int EstimateStorage(string profilePath,string observationPath){
+        try{
+            var options=new System.Text.Json.JsonSerializerOptions{PropertyNameCaseInsensitive=true};
+            options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+            using var profile=File.OpenRead(profilePath);
+            using var observation=File.OpenRead(observationPath);
+            var basis=System.Text.Json.JsonSerializer.Deserialize<Seamless.Database.StorageReadCalibrationBenchmark.Result>(profile,options);
+            var observed=System.Text.Json.JsonSerializer.Deserialize<StorageObservation>(observation,options);
+            if(basis is null||basis.SteadyCosts is null||basis.SteadyCosts.Any(cost=>cost is null)
+                ||observed is not{Reads.Groups:not null}||observed.Reads.Groups.Any(group=>group is null)||observed.ExecutionId==Guid.Empty){
+                throw new InvalidDataException("基礎計測または読取診断の記録が不足しています。");
+            }
+            var result=Seamless.Database.StorageReadCostModel.Evaluate(basis,observed.ExecutionId,observed.Reads);
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result,options));
+            return 0;
+        }catch(Exception error)when(error is IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException){
+            Console.Error.WriteLine("読取費用は未取得です。 "+error.Message);
+            return 1;
+        }
+    }
+
+    private sealed record StorageObservation(Guid ExecutionId,Seamless.Execution.QueryStorageReadSummary Reads);
+
+    private static async Task<int> ReadDatabaseBenchmarkAsync(string path){
+        try{
+            await using var input=File.OpenRead(path);
+            var (queries,calibrations)=await Benchmark.Dynamic.Core.DatabaseBenchmarkReport.ReadComparisonsAsync(input);
+            Console.WriteLine(calibrations.Count>0?System.Text.Json.JsonSerializer.Serialize(calibrations):System.Text.Json.JsonSerializer.Serialize(queries));
+            return 0;
+        }catch(Exception error) when(error is IOException or InvalidDataException or System.Text.Json.JsonException or InvalidOperationException or FormatException or UnauthorizedAccessException){
+            Console.Error.WriteLine("DB計測結果を読み込めませんでした。 "+error.Message);
+            return 2;
+        }
+    }
     private static int Regressions(string[] args){
         RegressionRunStore? store=null;
         try{
@@ -63,7 +159,12 @@ public static class Program{
             if(selected.Length==0){throw new ArgumentException("Unknown regression case: "+id);}
             var failed=false;
             foreach(var item in selected){
-                var result=suite.Run(item.ID);store?.Record(result);Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));failed|=result.Status!="Passed";
+                var result=suite.Run(item.ID);
+                if(store is not null){
+                    result=result with{RunId=store.RunID};
+                    store.Record(result);
+                }
+                Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result));failed|=result.Status!="Passed";
             }
             if(failed){return 1;}
             }

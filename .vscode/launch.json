@@ -5,12 +5,82 @@
       "name": "Seamless 開発サーバー",
       "type": "coreclr",
       "request": "launch",
-      "program": "${workspaceFolder}/Seamless/Database/Server/bin/Debug/net10.0/Server.exe",
-      "cwd": "${workspaceFolder}/Seamless/Database/Server/bin/Debug/net10.0",
+      "program": "${workspaceFolder}/Seamless/Database/Server/work/Server.exe",
+      "cwd": "${workspaceFolder}/Seamless/Database/Server/work",
       "console": "internalConsole",
-      "args": ["ide-server", "--root", "Work/IdeLaunch/server"],
+      "args": ["ide-server"],
+      "preLaunchTask": "deploy-management-server-debug",
+      "presentation": {
+        "order": 1
+      }
+    },
+    {
+      "name": "Seamless 開発サーバー(中継用)",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/Seamless/Database/Server/work/Server.exe",
+      "cwd": "${workspaceFolder}/Seamless/Database/Server/work",
+      "console": "internalConsole",
+      "args": ["ide-server", "--manager-https", "--manager-port", "47444", "--manager-public-port", "47443"],
+      "preLaunchTask": "deploy-management-server-debug",
       "presentation": {
         "hidden": true
+      }
+    },
+    {
+      "name": "FLinq 段階別デバッグ · 元の LINQ",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0/Sample.FLinq.Stages.dll",
+      "cwd": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0",
+      "console": "internalConsole",
+      "args": ["original"],
+      "preLaunchTask": "build-flinq-stages-debug",
+      "justMyCode": false,
+      "presentation": {
+        "order": 2
+      }
+    },
+    {
+      "name": "FLinq 段階別デバッグ · 論理最適化後",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0/Sample.FLinq.Stages.dll",
+      "cwd": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0",
+      "console": "internalConsole",
+      "args": ["logical"],
+      "preLaunchTask": "build-flinq-stages-debug",
+      "justMyCode": false,
+      "presentation": {
+        "order": 3
+      }
+    },
+    {
+      "name": "FLinq 段階別デバッグ · パイプライン最適化後",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0/Sample.FLinq.Stages.dll",
+      "cwd": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0",
+      "console": "internalConsole",
+      "args": ["pipeline"],
+      "preLaunchTask": "build-flinq-stages-debug",
+      "justMyCode": false,
+      "presentation": {
+        "order": 4
+      }
+    },
+    {
+      "name": "FLinq 段階別デバッグ · 最終コード",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0/Sample.FLinq.Stages.dll",
+      "cwd": "${workspaceFolder}/Samples/Sample.FLinq.Stages/bin/Debug/net10.0",
+      "console": "internalConsole",
+      "args": ["final"],
+      "preLaunchTask": "build-flinq-stages-debug",
+      "justMyCode": false,
+      "presentation": {
+        "order": 5
       }
     },
     {
@@ -20,20 +90,10 @@
       "program": "${workspaceFolder}/Samples/Sample.Management.Client/bin/Debug/net10.0-windows/Sample.Management.Client.exe",
       "cwd": "${workspaceFolder}/Samples/Sample.Management.Client/bin/Debug/net10.0-windows",
       "console": "internalConsole",
-      "args": ["--root", "Work/IdeLaunch/server"],
+      "args": ["--root", "${workspaceFolder}/Seamless/Database/Server/work"],
       "presentation": {
         "hidden": true
       }
-    },
-    {
-      "name": "SeamlessDB + Manager (Standalone)",
-      "type": "coreclr",
-      "request": "launch",
-      "program": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0/SeamlessManager.exe",
-      "cwd": "${workspaceFolder}/Seamless/SeamlessManager/bin/Debug/net10.0",
-      "console": "internalConsole",
-      "args": ["ide-standalone", "--root", "Work/IdeLaunch/standalone", "--build-work-memfs", "R:"],
-      "preLaunchTask": "build-seamless-standalone"
     },
     {
       "name": "Benchmark.Dynamic.UI (Debug)",
@@ -43,7 +103,10 @@
       "cwd": "${workspaceFolder}/Benchmark/Benchmark.Dynamic.UI/bin/Debug/net10.0-windows/win-x64",
       "console": "internalConsole",
       "stopAtEntry": false,
-      "preLaunchTask": "build-benchmark-dynamic-ui-debug"
+      "preLaunchTask": "build-benchmark-dynamic-ui-debug",
+      "presentation": {
+        "order": 6
+      }
     },
     {
       "name": "Benchmark.Dynamic.UI (Release)",
@@ -53,105 +116,308 @@
       "cwd": "${workspaceFolder}/Benchmark/Benchmark.Dynamic.UI/bin/Release/net10.0-windows/win-x64",
       "console": "internalConsole",
       "stopAtEntry": false,
-      "preLaunchTask": "build-benchmark-dynamic-ui-release"
+      "preLaunchTask": "build-benchmark-dynamic-ui-release",
+      "presentation": {
+        "order": 7
+      }
     },
     {
       "name": "▶ Benchmark.Audit",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Audit/Benchmark.Audit.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Audit/Benchmark.Audit.csproj",
+      "presentation": {
+        "order": 8
+      }
     },
     {
       "name": "▶ Benchmark.Dynamic.UI",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj",
+      "presentation": {
+        "order": 9
+      }
     },
     {
       "name": "▶ Benchmark.Dynamic.Worker",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Dynamic.Worker/Benchmark.Dynamic.Worker.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Dynamic.Worker/Benchmark.Dynamic.Worker.csproj",
+      "presentation": {
+        "order": 10
+      }
     },
     {
       "name": "▶ Benchmark.Headless",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Headless/Benchmark.Headless.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Headless/Benchmark.Headless.csproj",
+      "presentation": {
+        "order": 11
+      }
     },
     {
       "name": "▶ Benchmark.Scalable.UI",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Scalable.UI/Benchmark.Scalable.UI.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.Scalable.UI/Benchmark.Scalable.UI.csproj",
+      "presentation": {
+        "order": 12
+      }
     },
     {
       "name": "▶ Benchmark.TpcC",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcC/Benchmark.TpcC.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcC/Benchmark.TpcC.csproj",
+      "presentation": {
+        "order": 13
+      }
     },
     {
       "name": "▶ Benchmark.TpcC.Spike",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcC.Spike/Benchmark.TpcC.Spike.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcC.Spike/Benchmark.TpcC.Spike.csproj",
+      "presentation": {
+        "order": 14
+      }
     },
     {
       "name": "▶ Benchmark.TpcE",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcE/Benchmark.TpcE.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcE/Benchmark.TpcE.csproj",
+      "presentation": {
+        "order": 15
+      }
     },
     {
       "name": "▶ Benchmark.TpcE.Compliance",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcE.Compliance/Benchmark.TpcE.Compliance.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcE.Compliance/Benchmark.TpcE.Compliance.csproj",
+      "presentation": {
+        "order": 16
+      }
     },
     {
       "name": "▶ DataGrip.Stage1.Server",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/tools/Seamless.DataGrip/Server/DataGrip.Stage1.Server.csproj"
+      "projectPath": "${workspaceFolder}/tools/Seamless.DataGrip/Server/DataGrip.Stage1.Server.csproj",
+      "presentation": {
+        "order": 17
+      }
     },
     {
       "name": "▶ Experiments",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Experiments/Experiments.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Experiments/Experiments.csproj",
+      "presentation": {
+        "order": 18
+      }
     },
     {
       "name": "▶ Sample.NetShop",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Samples/Sample.NetShop/Sample.NetShop.csproj"
+      "projectPath": "${workspaceFolder}/Samples/Sample.NetShop/Sample.NetShop.csproj",
+      "presentation": {
+        "order": 19
+      }
     },
     {
       "name": "▶ Sample.VirtualDb",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Samples/Sample.VirtualDb/Sample.VirtualDb.csproj"
+      "projectPath": "${workspaceFolder}/Samples/Sample.VirtualDb/Sample.VirtualDb.csproj",
+      "presentation": {
+        "order": 20
+      }
     },
     {
       "name": "▶ TestSeamless",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/TestSeamless/TestSeamless.csproj"
+      "projectPath": "${workspaceFolder}/TestSeamless/TestSeamless.csproj",
+      "presentation": {
+        "order": 21
+      }
     },
     {
       "name": "▶ Worker",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Worker/Worker.csproj"
+      "projectPath": "${workspaceFolder}/Benchmark/Worker/Worker.csproj",
+      "presentation": {
+        "order": 22
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ0ms・帯域制限なし",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ0ms・帯域制限なし"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ0ms・1Mbps",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ0ms・1Mbps"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ50ms・帯域制限なし",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ50ms・帯域制限なし"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ50ms・1Mbps",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ50ms・1Mbps"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ150ms・帯域制限なし",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ150ms・帯域制限なし"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ150ms・1Mbps",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ150ms・1Mbps"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ300ms・帯域制限なし",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ300ms・帯域制限なし"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "▶ 中継 遅れ300ms・1Mbps",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs",
+      "args": ["--listen", "47443", "--target", "127.0.0.1:47444", "--condition", "遅れ300ms・1Mbps"],
+      "console": "internalConsole",
+      "presentation": {
+        "hidden": true
+      }
     }
   ],
   "compounds": [
     {
       "name": "SeamlessDB Server + Manager + Client",
       "configurations": ["Seamless 開発サーバー", "Seamless テストクライアント"],
-      "preLaunchTask": "build-seamless-server-and-client",
-      "stopAll": true
+      "preLaunchTask": "build-seamless-test-client",
+      "stopAll": true,
+      "presentation": {
+        "order": 23
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ0ms・帯域制限なし",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ0ms・帯域制限なし"],
+      "stopAll": true,
+      "presentation": {
+        "order": 24
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ0ms・1Mbps",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ0ms・1Mbps"],
+      "stopAll": true,
+      "presentation": {
+        "order": 25
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ50ms・帯域制限なし",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ50ms・帯域制限なし"],
+      "stopAll": true,
+      "presentation": {
+        "order": 26
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ50ms・1Mbps",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ50ms・1Mbps"],
+      "stopAll": true,
+      "presentation": {
+        "order": 27
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ150ms・帯域制限なし",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ150ms・帯域制限なし"],
+      "stopAll": true,
+      "presentation": {
+        "order": 28
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ150ms・1Mbps",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ150ms・1Mbps"],
+      "stopAll": true,
+      "presentation": {
+        "order": 29
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ300ms・帯域制限なし",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ300ms・帯域制限なし"],
+      "stopAll": true,
+      "presentation": {
+        "order": 30
+      }
+    },
+    {
+      "name": "通信を遅くして試す: 遅れ300ms・1Mbps",
+      "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ300ms・1Mbps"],
+      "stopAll": true,
+      "presentation": {
+        "order": 31
+      }
     }
   ]
 }

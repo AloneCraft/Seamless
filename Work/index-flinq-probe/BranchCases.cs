@@ -46,6 +46,8 @@ internal sealed class BranchCases{
         return (left,right);
     }
 
+    internal (int[],int[]) RunBuffered(IntSet values)=>this.Buffered(values);
+
     [LinqIntercept(true)]
     private (int[],int[]) Direct(IntSet values){
         var left=values.Where(x=>x>512).Select(x=>x+1).ToArray();

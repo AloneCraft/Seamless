@@ -16,15 +16,15 @@ public sealed class PreparedWalTests{
                 id=transaction.Id;transaction.Accounts.Add(new(1,123));lsn=(await transaction.CommitAsync()).Lsn;
             }
             using(var uncommitted=database.BeginTransaction()){uncommitted.Accounts.Add(new(2,456));}
-            Assert.Equal(123,Assert.Single(database.Accounts).Balance);
+            Assert.Equal(123,DatabaseAssertions.Single(database.Accounts).Balance);
             await database.CheckpointTransactionsAsync();
         }
         Assert.True(Directory.Exists(Path.Combine(root,"wal-prepared-v1")));
         using(var wrong=new BankDatabase(Options(root) with{PreparedTransactionWal=false})){
-            Assert.Throws<InvalidOperationException>(()=>wrong.Accounts);
+            DatabaseAssertions.Throws<InvalidOperationException>(()=>wrong.Accounts);
         }
         using(var reopened=new BankDatabase(Options(root))){
-            Assert.Equal(123,Assert.Single(reopened.Accounts).Balance);
+            Assert.Equal(123,DatabaseAssertions.Single(reopened.Accounts).Balance);
             Assert.Equal(TransactionOutcomeKind.Committed,(await reopened.GetTransactionOutcomeAsync(id)).Kind);
             await reopened.ForgetTransactionOutcomesThroughAsync(lsn);
             Assert.Equal(TransactionOutcomeKind.Unknown,(await reopened.GetTransactionOutcomeAsync(id)).Kind);
@@ -37,7 +37,7 @@ public sealed class PreparedWalTests{
         using(var database=new BankDatabase(Options(root) with{PreparedTransactionWal=false})){
             using var transaction=database.BeginTransaction();transaction.Accounts.Add(new(1,9));transaction.Commit();
         }
-        using(var wrong=new BankDatabase(Options(root))){Assert.Throws<InvalidOperationException>(()=>wrong.Accounts);}
+        using(var wrong=new BankDatabase(Options(root))){DatabaseAssertions.Throws<InvalidOperationException>(()=>wrong.Accounts);}
         using var restored=new BankDatabase(Options(root) with{PreparedTransactionWal=false});
         Assert.Equal(9,restored.Accounts[1].Balance);
     }

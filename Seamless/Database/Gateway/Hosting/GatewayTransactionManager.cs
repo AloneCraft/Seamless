@@ -16,6 +16,8 @@ public sealed partial class GatewayTransactionManager:IDisposable{
     private readonly PreparedTransactionJournal journal;
     private readonly TransactionCoordinator commitCoordinator;
     private readonly ResourceBudget budget;
+    internal ForegroundQueryActivity QueryActivity{get;}=new();
+    internal void AttachQueryPlacement(QueryPlacementState placement)=>this.budget.AttachQueryPlacement(placement);
     private readonly string directory;
     private readonly Action<GatewayCommitPhase,int>? failureInjection;
     private readonly object gate=new();
@@ -117,6 +119,45 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         session??=new SessionContext(0,adapter.DatabaseName);var lease=this.Acquire(session,session.ReadLockOwner,id,DatabaseLockMode.Read);
         try{this.ValidatePublishedAdapter(adapter);return new ReadLease(adapter.Database.BeginReadSession(session.CancellationToken),lease);}catch{lease.Dispose();throw;}
     }
+    internal void ExecuteRelationAssignments(SessionContext session,InProcessDatabaseAdapter adapter,string database,Action apply){
+        var transaction=this.Own(session);
+        var id=adapter.Database.Options.GatewayProfile!.DatabaseId;
+        if(!ReferenceEquals(DatabaseRegistry.CurrentSqlSession,session)||
+            !transaction.Participants.TryGetValue(id,out var participant)||!ReferenceEquals(participant.Adapter,adapter)||
+            (this.versioned is null?participant.Transaction is null:!participant.Written)){
+            throw new InvalidOperationException("The relation assignment requires the owning Gateway write participant.");
+        }
+
+        var savepoint="relation/"+Guid.NewGuid().ToString("N");
+        using var clock=session.BeginStatement();
+        using var foreignKeys=session.BeginForeignKeyChecks(this.budget,nested:true);
+        session.RelationAssignmentDepth++;
+        session.ConstraintStatementDepth++;
+        try{
+            session.CreateSavepoint(savepoint);
+            try{
+                apply();
+                this.ValidateConstraints(session,database);
+                foreignKeys?.Validate();
+                adapter.Database.ValidateGatewayDatabaseConstraintChanges();
+                session.CancellationToken.ThrowIfCancellationRequested();
+            }catch(Exception failure){
+                if(transaction.Scope?.CanRestoreSavepoint==false){session.MarkRollbackOnly();}
+                else if(session.TransactionState>0){
+                    try{session.RollbackToSavepoint(savepoint);session.ReleaseSavepoint(savepoint);}
+                    catch(Exception recovery){session.MarkRollbackOnly();throw new AggregateException(failure,recovery);}
+                }
+                if(failure is TableCheckException check){throw new SqlQueryException(check.Message,547);}
+                if(failure is DatabaseConstraintViolationException constraint){throw new SqlQueryException(constraint.Message,547);}
+                throw;
+            }
+            try{session.ReleaseSavepoint(savepoint);}
+            catch{session.MarkRollbackOnly();throw;}
+        }finally{
+            session.ConstraintStatementDepth--;
+            session.RelationAssignmentDepth--;
+        }
+    }
     internal void CreateSavepoint(SessionContext session,string name){
         if(this.versioned is not null){this.CreateVersionedSavepoint(session,name);return;}
         var transaction=this.Own(session);if(transaction.IsRollbackOnly){throw new SqlQueryException("The transaction is rollback-only.",3930);}
@@ -148,7 +189,14 @@ public sealed partial class GatewayTransactionManager:IDisposable{
     internal void ReleaseSavepoint(SessionContext session,string name){
         if(this.versioned is not null){this.ReleaseVersionedSavepoint(session,name);return;}
         var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}
-        var point=transaction.Savepoints[index];try{foreach(var id in point.Writers){point.Versions[id].Transaction!.ReleaseSavepoint(point.PhysicalName);}transaction.Savepoints.RemoveAt(index);this.PruneNativeVersions(transaction);this.Resize(transaction);}catch{transaction.Doomed=true;throw;}
+        var point=transaction.Savepoints[index];
+        try{
+            foreach(var id in point.Writers){point.Versions[id].Transaction!.ReleaseSavepoint(point.PhysicalName);}
+            transaction.Savepoints.RemoveAt(index);
+            this.PruneNativeVersions(transaction);
+            this.PruneRetiredCandidates(transaction);
+            this.Resize(transaction);
+        }catch{transaction.Doomed=true;throw;}
     }
     private void Resize(LogicalTransaction transaction,int? identityCount=null)=>transaction.Memory!.Resize(checked(256+(transaction.Participants.Count+transaction.RetiredParticipants.Count)*512L+transaction.NativeVersions.Count*512L+(identityCount??transaction.LegacyIdentityChanges.Count)*256L+transaction.Savepoints.Sum(static point=>128+(point.Participants.Length+point.Writers.Length)*12L+point.NativeVersions.Count*64L+(point.IdentityChanges?.Count??0)*256L)));
     internal void Commit(SessionContext session){
@@ -218,7 +266,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
         if(nativeCollection is not null){var native=nativeCollection.Collect();var database=this.LastGenerationCollection;this.LastGenerationCollection=new((database?.Removed??[]).Concat(native.Removed).ToArray(),(database?.Deferred??[]).Concat(native.Deferred).ToArray());}
     }
     public GatewayGenerationCollectionResult? LastGenerationCollection{get;private set;}
-    public void Dispose(){lock(this.gate){if(this.disposed){return;}if(this.active.Count!=0){throw new InvalidOperationException("Finish active Gateway transactions before disposing storage.");}this.disposed=true;}try{if(this.versioned is not null){this.WaitForVersionedCollection();this.versioned.Dispose();}else{foreach(var item in this.nativePublished.Values){item.Version.Dispose();}foreach(var item in this.published.Values){item.Prepared.Dispose();}}this.nativePublished.Clear();this.published.Clear();this.databases.Clear();}finally{foreach(var reservation in this.valueMemory){reservation.Dispose();}this.valueMemory.Clear();this.values.Clear();try{this.commitCoordinator.DisposeAsync().AsTask().GetAwaiter().GetResult();}finally{this.journal.DisposeAsync().AsTask().GetAwaiter().GetResult();this.locks.Dispose();}}}
+    public void Dispose(){lock(this.gate){if(this.disposed){return;}if(this.active.Count!=0){throw new InvalidOperationException("Finish active Gateway transactions before disposing storage.");}this.disposed=true;}try{if(this.versioned is not null){this.WaitForVersionedCollection();this.versioned.Dispose();}else{foreach(var item in this.nativePublished.Values){item.Version.Dispose();}foreach(var item in this.published.Values){item.Prepared.Dispose();}}this.nativePublished.Clear();this.published.Clear();this.databases.Clear();}finally{this.procedureHistory.Dispose();foreach(var reservation in this.valueMemory){reservation.Dispose();}this.valueMemory.Clear();this.values.Clear();try{this.commitCoordinator.DisposeAsync().AsTask().GetAwaiter().GetResult();}finally{this.journal.DisposeAsync().AsTask().GetAwaiter().GetResult();this.locks.Dispose();}}}
     private sealed record Registration(int Id,string Name,InProcessDatabaseAdapter Adapter);
     private sealed record DatabaseIdentity(int Id,string Name);
     private sealed record CheckpointData(int Version,Guid WalId,long Lsn,DatabaseIdentity[] Databases,PublishedGenerationState[]? Generations=null,ValueReservation[]? Values=null,NativePublishedState[]? NativeQueries=null,long CommitVersion=0,GatewayGenerationReference[]? RetainedGenerations=null);

@@ -24,7 +24,7 @@ internal static partial class PipelineBuilder {
             ||element.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_Int64)
             ||!SymbolEqualityComparer.Default.Equals(element,method.TypeArguments[1])
             ||!SymbolEqualityComparer.Default.Equals(element,method.TypeArguments[2])
-            ||AnchorAnalysis.ContainsAnchor(calls[0],model)
+            ||EvaluationMarkAnalysis.ContainsNoHoist(calls[0],model)
             ||!IsDirectJoinInput(source)||!IsDirectJoinInput(args[0].Expression)
             ||!IsIdentityJoinKey(args[1].Expression)||!IsIdentityJoinKey(args[2].Expression)
             ||args[3].Expression is not LambdaExpressionSyntax {Body:ExpressionSyntax resultBody}
@@ -123,7 +123,7 @@ internal static partial class PipelineBuilder {
         var right=calls[0].ArgumentList.Arguments[0].Expression;
         var canReorder=order==2&&calls[0].ArgumentList.Arguments.Count==1
             &&element.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64
-            &&!AnchorAnalysis.ContainsAnchor(source,model)&&!AnchorAnalysis.ContainsAnchor(right,model);
+            &&!EvaluationMarkAnalysis.ContainsNoHoist(source,model)&&!EvaluationMarkAnalysis.ContainsNoHoist(right,model);
         var type=element.ToDisplayString(services.FullyQualifiedFormat);
         var input=canReorder
             ?$"global::System.Linq.Enumerable.Concat<{type}>({services.RenderExpression(source)},{services.RenderExpression(right)})"

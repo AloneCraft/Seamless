@@ -1011,7 +1011,7 @@ public static partial class SystemCatalogEmulator{
                     break;
                 case "CONSTRAINT_TABLE_USAGE":
                     foreach(var (table,constraint,_,_,_,foreign,check) in ReadConstraints()){
-                        if(check is not null&&!CheckColumns(check.Definition).Any()){continue;}
+                        if(check is not null&&!CheckColumns(check.Expression??SqlServer.SqlServerConstraintExpression.Parse(check.Definition,check:true)).Any()){continue;}
                         var target=table;
                         if(foreign is not null){
                             if(ReferencedTable(foreign) is not{} referenced){continue;}
@@ -1029,7 +1029,7 @@ public static partial class SystemCatalogEmulator{
                             target=referenced;
                             used=foreign.Columns.Select(column=>column.ReferencedColumn);
                         }else if(check is not null){
-                            var expression=check.Definition;
+                            var expression=check.Expression??SqlServer.SqlServerConstraintExpression.Parse(check.Definition,check:true);
                             used=CheckColumns(expression).Distinct(StringComparer.OrdinalIgnoreCase);
                         }
                         foreach(var column in used){
@@ -1057,7 +1057,7 @@ public static partial class SystemCatalogEmulator{
                             ("SCHEMA_LEVEL_ROUTINE","YES"),("IS_USER_DEFINED_CAST","NO"),("AS_LOCATOR","NO"));
                         if(routine.Definition is not null||routine.Catalog?.Definition is not null){
                             row[ordinals!["ROUTINE_BODY"]]="SQL";
-                        }else if(routine.Native is not null||routine.Author is not null){
+                        }else if(routine.Native is not null||routine.ScalarReader is not null||routine.TableReader is not null||routine.Author is not null){
                             row[ordinals!["ROUTINE_BODY"]]="EXTERNAL";
                             row[ordinals["EXTERNAL_LANGUAGE"]]="C#";
                         }
@@ -1179,20 +1179,14 @@ public static partial class SystemCatalogEmulator{
         }
     }
 
-    private static IEnumerable<string> CheckColumns(string expression){
-        var statement=new TSql170Parser(true).Parse(new StringReader("SELECT 1 WHERE "+expression),out var errors);
-        if(errors.Count!=0){return [];}
-        var references=new CheckColumnReferences();
-        statement.Accept(references);
-        return references.Names;
-    }
-
-    private sealed class CheckColumnReferences:TSqlFragmentVisitor{
-        internal HashSet<string> Names{get;}=new(StringComparer.OrdinalIgnoreCase);
-
-        public override void ExplicitVisit(ColumnReferenceExpression reference){
-            if(reference.MultiPartIdentifier?.Identifiers.LastOrDefault() is{} name){this.Names.Add(name.Value);}
-            base.ExplicitVisit(reference);
+    private static IEnumerable<string> CheckColumns(SqlServer.SqlServerConstraintExpression? expression){
+        if(expression is null){yield break;}
+        if(expression.Column is{} column){yield return column;}
+        foreach(var name in CheckColumns(expression.Left)){yield return name;}
+        foreach(var name in CheckColumns(expression.Right)){yield return name;}
+        foreach(var name in CheckColumns(expression.Alternative)){yield return name;}
+        foreach(var argument in expression.Arguments??[]){
+            foreach(var name in CheckColumns(argument)){yield return name;}
         }
     }
 

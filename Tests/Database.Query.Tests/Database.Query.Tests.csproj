@@ -46,4 +46,8 @@
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../SqlServerTestStorage.cs" Link="SqlServerTestStorage.cs" />
+    <EmbeddedResource Include="../../TestSeamless/Preparation/Resolve-TestSqlDirectory.sql" LogicalName="Seamless.Tests.Resolve-TestSqlDirectory.sql" />
+  </ItemGroup>
 </Project>

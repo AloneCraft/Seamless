@@ -1,4 +1,5 @@
 using Garnet.common;
+using System.Diagnostics;
 
 using MemoryPack;
 
@@ -29,6 +30,87 @@ public sealed class Upsert:AddTests<int,string> {
     }
     protected override void FlushAndEvict(IDisposable store) =>
         ((CollectionStore<int,string>)store).Store.Log.FlushAndEvict(true);
+
+    [Fact, Trait("Category","Unit")]
+    public async Task IndexChainCursorKeepsItsGenerationUntilDisposed() {
+        using var store = Store.Create().Create<int,string>();
+        using var rows = store.Create();
+        rows[200]="value";
+        var native=store.Store;
+        var keyBytes=SerInt(200);
+        using(var cursor=native.OpenIndexChainCursor()) {
+            Assert.True(cursor.MoveNext(out var bucket,out var tag,out var address));
+            Assert.True(cursor.Owns(bucket,tag,MakeKey(keyBytes)));
+            Assert.InRange(address,native.Log.BeginAddress,native.Log.TailAddress-1);
+            Assert.False(await native.GrowIndexAsync());
+            Assert.False(cursor.MoveNext(out _,out _,out _));
+        }
+
+        var oldSize=native.IndexSize;
+        Assert.True(await native.GrowIndexAsync());
+        Assert.Equal(oldSize*2,native.IndexSize);
+        using var grown=native.OpenIndexChainCursor();
+        Assert.True(grown.MoveNext(out var grownBucket,out var grownTag,out _));
+        Assert.True(grown.Owns(grownBucket,grownTag,MakeKey(keyBytes)));
+        Assert.False(grown.MoveNext(out _,out _,out _));
+    }
+
+    [Fact, Trait("Category","Unit")]
+    public void IndexChainCursorRecognizesPhysicalScanFromItsOwnLog() {
+        using var store=Store.Create().Create<int,string>();
+        using var other=Store.Create().Create<int,string>();
+        using var rows=store.Create();
+        using var otherRows=other.Create();
+        rows[200]="value";
+        otherRows[200]="value";
+
+        var native=store.Store;
+        var log=native.Log;
+        var otherLog=other.Store.Log;
+        using var cursor=native.OpenIndexChainCursor();
+        using var ownScan=log.Scan(log.BeginAddress,log.TailAddress);
+        using var otherScan=otherLog.Scan(otherLog.BeginAddress,otherLog.TailAddress);
+        Assert.True(ownScan.GetNext());
+        Assert.True(otherScan.GetNext());
+        Assert.Equal(ownScan.CurrentAddress,otherScan.CurrentAddress);
+        Assert.True(cursor.TryGetHeadRecord(ownScan,out var metadata));
+        Assert.Equal(ownScan.CurrentAddress,metadata.Address);
+        Assert.False(cursor.TryGetHeadRecord(otherScan,out _));
+    }
+
+    [Fact, Trait("Category","Unit")]
+    public void CollidingKeysAndDeletedVersionsUseOnlyTheIndex() {
+        using var store=Store.Create(IndexSize:64,PageSize:4096,SegmentSize:1<<20,MemorySize:1<<20).Create<int,string>();
+        using var rows=store.Create();
+        const int first=200;
+        rows[first]="old";
+        int second;
+        using(var index=store.Store.OpenIndexChainCursor()){
+            Assert.True(index.MoveNext(out var bucket,out var tag,out _));
+            second=Enumerable.Range(first+1,1<<21).First(value=>index.Owns(bucket,tag,MakeKey(SerInt(value))));
+        }
+        rows[second]="collision";
+        Assert.True(rows.Remove(first));
+
+        var testThread=Environment.CurrentManagedThreadId;
+        using var listener=new ActivityListener{
+            ShouldListenTo=source=>source.Name=="Tsavorite.SequentialLogScan",
+            Sample=(ref ActivityCreationOptions<ActivityContext> _) => Environment.CurrentManagedThreadId==testThread?ActivitySamplingResult.AllData:ActivitySamplingResult.None,
+            ActivityStarted=static _=>throw new InvalidOperationException("Sequential scan used during index enumeration."),
+        };
+        ActivitySource.AddActivityListener(listener);
+        using(var physical=store.Store.Log.Scan(store.Store.Log.BeginAddress,store.Store.Log.TailAddress)){
+            Assert.Throws<InvalidOperationException>(()=>physical.GetNext());
+        }
+        var survivor=Assert.Single(rows);
+        Assert.Equal(second,survivor.Key);
+        Assert.Equal("collision",survivor.Value);
+
+        rows[first]="reinserted";
+        var actual=rows.ToArray().OrderBy(row=>row.Key).ToArray();
+        Assert.Equal(new[]{new KeyValuePair<int,string>(first,"reinserted"),new KeyValuePair<int,string>(second,"collision")},actual);
+    }
+
     protected override TryAddResult TryAdd(global::System.Collections.Generic.IDictionary<int,string> dict,int key,string value) =>
         ((global::Seamless.Collections.Tsavorite.IDictionary<int,string>)dict).TryAdd(key,value);
     protected override void DoUpsert() {

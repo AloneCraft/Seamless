@@ -116,14 +116,14 @@ internal abstract class Fragment(
 
     protected virtual IEnumerable<Fragment> GetChildFragments() => Array.Empty<Fragment>();
 
-    // ソース式に .Anchor を書いた root か。.Anchor は生成コードでは消える(恒等)ので、root を作るときに構文から記録する。
-    internal bool SourceContainsAnchor { get; set; }
+    // ソース式に .NoHoist を書いた root か。.NoHoist は生成コードでは消える(恒等)ので、root を作るときに構文から記録する。
+    internal bool SourceContainsNoHoist { get; set; }
 
-    // この断片の木(子の断片とラムダ)のどこかに .Anchor があるか。評価の回数を変える変換をしてよいかの判定に使う。
-    internal bool TreeContainsAnchor() =>
-        this.SourceContainsAnchor
-        ||this.GetChildFunctions().Any(static function => function.ContainsAnchor)
-        ||this.GetChildFragments().Any(static child => child.TreeContainsAnchor());
+    // この断片の木(子の断片とラムダ)のどこかに .NoHoist があるか。評価の回数を変える変換をしてよいかの判定に使う。
+    internal bool TreeContainsNoHoist() =>
+        this.SourceContainsNoHoist
+        ||this.GetChildFunctions().Any(static function => function.ContainsNoHoist)
+        ||this.GetChildFragments().Any(static child => child.TreeContainsNoHoist());
     protected virtual IEnumerable<FuncFragment> GetChildFunctions() => Array.Empty<FuncFragment>();
     protected static IEnumerable<Fragment> EnumerateChildFragments<T>(IEnumerable<T> children) where T:Fragment {
         foreach(var child in children) {
@@ -520,6 +520,12 @@ internal abstract class Fragment(
 
     // static メソッド本体内（this. が使えない文脈）での代入文生成。
     private protected string FuncAssignStatic(FuncFragment func,string methodName,string destination,params string[] arguments) {
+        var code=this.FuncAssignStaticCore(func,methodName,destination,arguments);
+        if(func.FusedPlanSources.Length<=1){return code;}
+        var marker=PlanSourceLocation.FusedMarker(func.FusedPlanSources);
+        return "/*"+marker+":begin*/\n"+code+"\n/*"+marker+":end*/";
+    }
+    private string FuncAssignStaticCore(FuncFragment func,string methodName,string destination,string[] arguments) {
         if(func.RequiresStatementInlining) {
             return $"{this.CounterCall("IncrementLogicalDelegate")}\n{func.RenderInlineAssign(destination,番号,arguments)}";
         }
@@ -579,6 +585,7 @@ internal abstract class Fragment(
             if(!string.IsNullOrEmpty(preCode)) {
                 checks.AppendLine(preCode);
             }
+            checks.AppendLine(QueryProbeMarkers.ObserveWhereValue(itemName));
             checks.AppendLine($"if(!{WrapConditionExpression(condition)}) continue;");
         }
         var inner = checks.ToString()+body;
@@ -629,6 +636,7 @@ internal abstract class Fragment(
             if(!string.IsNullOrEmpty(preCode)) {
                 checks.AppendLine(preCode);
             }
+            checks.AppendLine(QueryProbeMarkers.ObserveWhereValue(itemName));
             checks.AppendLine($"if(!{WrapConditionExpression(condition)}) continue;");
         }
         var checkText = checks.ToString().Trim();

@@ -67,23 +67,23 @@ public sealed partial class DatabaseTransactionExpansionTests{
                 var available=768<<10;if(shape==4){available=1536<<10;}
                 using(var pressure=resources.Budget.ReserveMemory(resources.Budget.AvailableMemoryBytes-available)){
                     Assert.Equal(count,global::System.Linq.Enumerable.Count(rows));
-                    if(shape==4){Assert.Equal(count,(int)type.GetMethod("JoinedCount")!.Invoke(instance,[rows])!);}
-                    var error=Assert.Throws<TargetInvocationException>(()=>arrays.Invoke(instance,[rows]));Assert.IsType<ResourceLimitException>(error.InnerException);
+                    if(shape==4){Assert.Equal(count,(int)CompiledFixtureCall.Invoke(type.GetMethod("JoinedCount")!,instance,[rows])!);}
+                    var error=DatabaseAssertions.Throws<TargetInvocationException>(()=>CompiledFixtureCall.Invoke(arrays,instance,[rows]));Assert.IsType<ResourceLimitException>(error.InnerException);
                 }
                 Assert.Equal(baseline,resources.Budget.MemoryBytes);Assert.Null(owner.Failure.Error);
                 if(shape==4){
-                    var projected=(Array)arrays.Invoke(instance,[rows])!;Assert.Equal(count,projected.Length);
+                    var projected=(Array)CompiledFixtureCall.Invoke(arrays,instance,[rows])!;Assert.Equal(count,projected.Length);
                     var id=projected.GetType().GetElementType()!.GetField("Item1")!;
                     Assert.Equal(Enumerable.Range(0,count),projected.Cast<object>().Select(value=>(int)id.GetValue(value)!));
                 }else{
                     WideRow[][] projected;
-                    if(shape>=2){projected=((IGrouping<int,WideRow>[])arrays.Invoke(instance,[rows])!).Select(static group=>group.ToArray()).ToArray();}
-                    else{projected=(WideRow[][])arrays.Invoke(instance,[rows])!;}
+                    if(shape>=2){projected=((IGrouping<int,WideRow>[])CompiledFixtureCall.Invoke(arrays,instance,[rows])!).Select(static group=>group.ToArray()).ToArray();}
+                    else{projected=(WideRow[][])CompiledFixtureCall.Invoke(arrays,instance,[rows])!;}
                     Assert.Equal(count,Assert.Single(projected).Length);Assert.Equal(Enumerable.Range(0,count),projected[0].Select(static row=>row.Id).Order());
                     Assert.All(projected[0],static row=>Assert.Equal((long)100+row.Id,row.Balance));
                 }
                 Assert.Equal(baseline,resources.Budget.MemoryBytes);
-                var groups=(IGrouping<int,(int Id,long Balance)>[])method.Invoke(instance,[rows])!;
+                var groups=(IGrouping<int,(int Id,long Balance)>[])CompiledFixtureCall.Invoke(method,instance,[rows])!;
                 Assert.Equal(baseline,resources.Budget.MemoryBytes);
                 await read.DisposeAsync();Assert.Equal(0,owner.GetDomainDiagnostics().ActiveTransactions);
                 var group=Assert.Single(groups);Assert.Equal(0,group.Key);Assert.Equal(count,group.Count());Assert.Equal((long)count*100+(long)count*(count-1)/2,group.Sum(static row=>row.Balance));

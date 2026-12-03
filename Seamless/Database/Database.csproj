@@ -23,18 +23,27 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Runtime.csproj" />
+    <ProjectReference Include="../FLinq/Generator/Compiler.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />
+    <PackageReference Include="Microsoft.SqlServer.Types" Version="160.1000.6" />
     <PackageReference Include="MemoryPack" Version="1.*" />
+    <PackageReference Include="Lucene.Net.Analysis.Kuromoji" Version="4.8.0-beta00018" GeneratePathProperty="true" />
     <PackageReference Include="SqlParserCS" Version="0.6.5" />
   </ItemGroup>
   <ItemGroup>
+    <None Update="ThirdPartyNotices.Kuromoji.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(PkgLucene_Net_Analysis_Kuromoji)/LICENSE.txt" Link="Lucene.Net.Analysis.Kuromoji.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(PkgLucene_Net_Analysis_Kuromoji)' != ''" />
+    <None Include="$(PkgLucene_Net_Analysis_Kuromoji)/NOTICE.txt" Link="Lucene.Net.Analysis.Kuromoji.NOTICE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="'$(PkgLucene_Net_Analysis_Kuromoji)' != ''" />
     <None Update="Query/ThirdPartyNotices.txt" Pack="true" PackagePath="contentFiles/any/any/Seamless.SqlParserCS.Notices.txt" PackageCopyToOutput="true" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+    <!-- FLinq 生成器に含まれる IDE リファクタリング機能まで、下書きの SDK 成果物検査で依存関係を解決する。 -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.6.0" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
   </ItemGroup>
   <Import Project="../../Shared/Database.Generation/Database.Generation.projitems" Label="Shared" />
   <ItemGroup>

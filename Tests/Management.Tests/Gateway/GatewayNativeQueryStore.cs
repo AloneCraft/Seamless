@@ -1,7 +1,9 @@
 using System.Reflection;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.SqlClient;
 using Seamless.Database.Client;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Native;
@@ -29,21 +31,74 @@ internal sealed class Queries(INativeQueryContext context):IPrebuiltQueries{
 }
 
 public sealed class GatewayNativeQueryStore{
+    [Fact]
+    public async Task GatewayQueryRequestsInterruptCalibrationWithoutWaitingForItsCleanup(){
+        var root=Root();
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"store"),compiler,
+            new(){IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536},[new("fixture",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")]);
+        await host.Transactions.InstallPrebuiltNativeQueryAsync(Artifact(root,host));
+        using var gateway=new GatewayServer(host.Databases,new(){TdsPort=0,HttpPort=0,NativePort=0});
+        gateway.Start();
+        var queryActivity=host.Transactions.QueryActivity;
+
+        await CheckInterruption(async()=>{
+            using var sql=new SqlConnection($"Data Source=127.0.0.1,{gateway.TdsPort};Initial Catalog=fixture;User Id=sa;Password=dummy;Encrypt=False;TrustServerCertificate=True;Connect Timeout=5;");
+            await sql.OpenAsync();
+            using var command=sql.CreateCommand();
+            command.CommandText="SELECT 37 AS n";
+            Assert.Equal(37,await command.ExecuteScalarAsync());
+        });
+        await CheckInterruption(async()=>{
+            using var client=new HttpClient();
+            using var response=await client.PostAsJsonAsync($"http://127.0.0.1:{gateway.HttpPort}/api/sql?database=fixture",new{query="SELECT 41 AS n"});
+            response.EnsureSuccessStatusCode();
+            using var result=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(41,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("n").GetInt32());
+        });
+        await CheckInterruption(()=>Check(gateway.NativePort,host));
+        await gateway.StopAsync();
+        await using var next=Assert.IsType<ForegroundQueryActivity.CalibrationLease>(queryActivity.TryStartCalibration());
+        Assert.False(next.Token.IsCancellationRequested);
+
+        async Task CheckInterruption(Func<Task> execute){
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var candidate=queryActivity.TryStartCalibration();
+            while(candidate is null){
+                await Task.Delay(1,deadline.Token);
+                candidate=queryActivity.TryStartCalibration();
+            }
+            await using var trial=candidate;
+            using var releaseCleanup=new ManualResetEventSlim();
+            var enteredCleanup=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var callback=trial.Token.Register(()=>{
+                enteredCleanup.TrySetResult();
+                releaseCleanup.Wait();
+            });
+            try{
+                await execute().WaitAsync(deadline.Token);
+                Assert.True(trial.Token.IsCancellationRequested);
+                await enteredCleanup.Task.WaitAsync(deadline.Token);
+                Assert.Null(queryActivity.TryStartCalibration());
+            }finally{releaseCleanup.Set();}
+        }
+    }
+
     [Theory,InlineData(false),InlineData(true)]
     public async Task PreparePrebuilt_PublishesInvalidatesAndRecoversWithoutNativeCompilation(bool versioned){
         var root=Root();var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));var storage=Path.Combine(root,"store");
         var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536};
-        if(versioned){options=GatewayVersionedTransactions.Options();}
+        if(versioned){options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=128<<20};}
         using(var host=await GatewayDatabaseHost.OpenAsync(storage,compiler,options,[new("fixture",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")])){
             var artifact=Artifact(root,host);await host.Transactions.InstallPrebuiltNativeQueryAsync(artifact);
             File.Delete(artifact.AssemblyPath);File.Delete(artifact.SourceProjectPath);
             Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);
             using var server=new NativeQueryServer(host.Databases,0);server.Start();await Check(server.Port,host);
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(882,"fixture");
-            Execute(engine,session,"BEGIN TRANSACTION; CREATE TABLE dbo.Cancelled(Id int PRIMARY KEY); ROLLBACK TRANSACTION");
+            ExecuteObserved(host,engine,session,"BEGIN TRANSACTION; CREATE TABLE dbo.Cancelled(Id int PRIMARY KEY); ROLLBACK TRANSACTION");
             host.Transactions.WaitForVersionedCollection();
             Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);await Check(server.Port,host);
-            Execute(engine,session,"CREATE TABLE dbo.Committed(Id int PRIMARY KEY)");
+            ExecuteObserved(host,engine,session,"CREATE TABLE dbo.Committed(Id int PRIMARY KEY)");
             host.Transactions.WaitForVersionedCollection();
             Assert.Contains("prebuilt",Assert.Single(host.Transactions.NativeQueries).Diagnostic!,StringComparison.OrdinalIgnoreCase);
             await using(var client=new NativeQueryClient("127.0.0.1",server.Port)){
@@ -55,7 +110,7 @@ public sealed class GatewayNativeQueryStore{
         using(var disabled=await GatewayDatabaseHost.OpenAsync(storage,compiler,options)){
             Assert.Contains("prebuilt",Assert.Single(disabled.Transactions.NativeQueries).Diagnostic!,StringComparison.OrdinalIgnoreCase);
             var engine=new SqlExecutionEngine(disabled.Databases);using var session=new SessionContext(883,"fixture");
-            Execute(engine,session,"CREATE TABLE dbo.AfterRestart(Id int PRIMARY KEY)");
+            ExecuteObserved(disabled,engine,session,"CREATE TABLE dbo.AfterRestart(Id int PRIMARY KEY)");
             disabled.Transactions.WaitForVersionedCollection();
             Assert.Contains("prebuilt",Assert.Single(disabled.Transactions.NativeQueries).Diagnostic!,StringComparison.OrdinalIgnoreCase);
             var artifact=Artifact(Path.Combine(root,"replacement"),disabled);await disabled.Transactions.InstallPrebuiltNativeQueryAsync(artifact);
@@ -116,10 +171,18 @@ public sealed class GatewayNativeQueryStore{
     private static RecordInput Input(){var node=new RecordNode{Number=-0.0};node.Next=node;return new(1,node,node);}
     private static async Task Check(int port,GatewayDatabaseHost host){
         await using var connection=new NativeQueryClient("127.0.0.1",port);
-        var client=new PrebuiltQueriesClient(connection,host.Databases.Resolve("fixture").SchemaFingerprint!);var input=Input();var result=await client.EchoAsync(input);
+        var client=new PrebuiltQueriesClient(connection,host.Databases.Resolve("fixture").SchemaFingerprint!);var input=Input();
+        var before=host.Transactions.VersionedDiagnostics;
+        RecordPayload result;
+        try{result=await client.EchoAsync(input);}
+        catch(NativeQueryException error){throw new InvalidOperationException($"Native echo failed; versioned domain before: {before}; after: {host.Transactions.VersionedDiagnostics}",error);}
         Assert.Same(result.First,result.Second);Assert.Same(result.First,result.First.Next);Assert.NotSame(input.First,result.First);Assert.Equal(0,BitConverter.DoubleToInt64Bits(result.First.Number));
     }
-    private static void Execute(SqlExecutionEngine engine,SessionContext session,string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var _ in result.Rows){}}}
+    private static void ExecuteObserved(GatewayDatabaseHost host,SqlExecutionEngine engine,SessionContext session,string sql){
+        var before=host.Transactions.VersionedDiagnostics;
+        try{foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var _ in result.Rows){}}}
+        catch(TimeoutException error){throw new InvalidOperationException($"SQL failed: {sql}; versioned domain before: {before}; after: {host.Transactions.VersionedDiagnostics}",error);}
+    }
     private sealed class Oversized<T>:IReadOnlyList<T>{
         public int Count=>1025;
         public T this[int index]=>throw new InvalidOperationException("The count must be checked before reading values.");

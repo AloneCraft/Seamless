@@ -1,0 +1,9 @@
+{
+  "listenPort": 47443,
+  "targetPort": 47444,
+  "roundTripMs": [0, 50, 150, 300],
+  "bandwidths": [
+    { "name": "帯域制限なし", "bitsPerSecond": 0 },
+    { "name": "1Mbps", "bitsPerSecond": 1000000 }
+  ]
+}

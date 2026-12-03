@@ -1,4 +1,4 @@
-﻿using CommonStore=global::Seamless.Execution.Store;
+using CommonStore=global::Seamless.Execution.Store;
 using ResourceLimitException=global::Seamless.Execution.ResourceLimitException;
 using PersistedExtensions=global::Seamless.Collections.Persisted.StoreExtensions;
 namespace Test.Seamless.Persisted;

@@ -53,7 +53,14 @@ public sealed class JoinInnerRangeProbeTests {
                 Collect(sink => L.ArrayOuter(s2,c2,sink)),
                 Describe(() => L.RangeRangeList(s,c,s2,c2)),
                 Describe(() => L.InnerNotIdentity(s,c,s2,c2)));
+            public static int[] RunEmptyInner(Action onRead) => F.EmptyInner(Read(onRead),0);
+            private static IEnumerable<int> Read(Action onRead) {
+                onRead();
+                yield return 1;
+                throw new InvalidOperationException("The empty join read another outer row.");
+            }
             public sealed class F {
+                [LinqIntercept(true)] public static int[] EmptyInner(IEnumerable<int> outer,int count) => outer.Join(Enumerable.Range(1,count),x => x,x => x,(a,b) => a+b).ToArray();
                 [LinqIntercept(true)] public static void RangeRange(int s,int c,int s2,int c2,Sink sink) => sink.Consume(Enumerable.Range(s,c).Join(Enumerable.Range(s2,c2),x => x,x => x,(a,b) => a+b));
                 [LinqIntercept(true)] public static void Doubled(int s,int c,int s2,int c2,Sink sink) => sink.Consume(Enumerable.Range(s,c).Join(Enumerable.Range(s2,c2),x => x*2,x => x,(a,b) => a*1000+b));
                 [LinqIntercept(true)] public static void ArrayOuter(int s2,int c2,Sink sink) => sink.Consume(Outer.Join(Enumerable.Range(s2,c2),x => x,x => x,(a,b) => a*10+b));
@@ -93,10 +100,21 @@ public sealed class JoinInnerRangeProbeTests {
     }
 
     [Fact]
+    public void 空のRangeでは件数不明の外側を一度だけ進める() {
+        var (compilation,generated) = ExecutableGeneration.Generate(Source,"JoinEmptyInnerRange",5);
+        var reads=0;
+        var rows = ExecutableGeneration.Run(compilation,"Sample.Probe",probe =>
+            (int[])probe.GetMethod("RunEmptyInner")!.Invoke(null,[(Action)(() => reads++)])!);
+        Assert.Contains("private bool emptyRangeProbed;",generated);
+        Assert.Empty(rows);
+        Assert.Equal(1,reads);
+    }
+
+    [Fact]
     public void 内側が恒等キーのRangeのときだけ探索表を作らない() {
         var (_,generated) = ExecutableGeneration.Generate(Source,"JoinInnerRangeProbeShape",5);
-        // 区間判定は4つ(x%3 のキーは従来の探索表)。
-        Assert.Equal(4,global::System.Text.RegularExpressions.Regex.Matches(generated,@"private long innerLow\d*;").Count);
+        // 区間判定は5つ(x%3 のキーは従来の探索表)。
+        Assert.Equal(5,global::System.Text.RegularExpressions.Regex.Matches(generated,@"private long innerLow\d*;").Count);
         Assert.Contains("BuildLookup(",generated);
         // 外側も恒等キーの Range なら、Consume は2つの区間の重なりだけを回す。
         Assert.Contains("joinOverlapLow",generated);

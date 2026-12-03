@@ -9,6 +9,14 @@ using Seamless.Database;
 
 namespace Seamless.Database.Gateway.Tests;
 
+internal enum NativeColumnStatus{Ready}
+[MemoryPackable]internal readonly partial record struct MixedMetadataRow(int ObjectId,NativeColumnStatus Status,
+    [property:ImportedDatabaseColumn("note text")]string? Message,int Score);
+internal sealed class MixedMetadataDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
+    public Table<RuntimeTypedKey,MixedMetadataRow> Mixed=>this.Table<RuntimeTypedKey,MixedMetadataRow>(static row=>new(row.ObjectId));
+    protected override void EnsureTransactionSchema(){_=this.Mixed;}
+}
+
 public sealed class SystemCatalogTests{
     [Fact,Trait("Category","Integration")]
     public void NativeViewUsesItsCSharpBodyAndPublishesItsResultColumns(){
@@ -59,6 +67,39 @@ public sealed class SystemCatalogTests{
             Assert.Equal(91,Assert.Single(postgres.Rows)[0]);
         }finally{context.Unload();}
     }
+
+    [Fact,Trait("Category","Integration")]
+    public void StandardMetadataAndSqlProjectionAgreeOnUnsupportedColumns(){
+        using var database=new MixedMetadataDatabase(new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20});
+        using(var write=database.BeginTransaction()){
+            database.Mixed.Insert(new(7,NativeColumnStatus.Ready,null,91));
+            write.Commit();
+        }
+        var native=database.DefinitionSchema.Columns;
+        Assert.Equal(typeof(NativeColumnStatus),Assert.Single(native,column=>column.ColumnName=="Status").ClrType);
+        var message=Assert.Single(native,column=>column.ColumnName=="note text");
+        Assert.Equal("Message",message.MemberName);
+        Assert.True(message.IsNullable);
+        var registry=new DatabaseRegistry();
+        registry.Register("fixture",new InProcessDatabaseAdapter(database));
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"fixture");
+        foreach(var schema in new[]{"INFORMATION_SCHEMA","DEFINITION_SCHEMA"}){
+            var catalog=engine.Execute($"SELECT COLUMN_NAME, CHARACTER_MAXIMUM_LENGTH, IS_NULLABLE FROM {schema}.COLUMNS WHERE TABLE_NAME='Mixed' ORDER BY ORDINAL_POSITION",session);
+            Assert.Collection(catalog.Rows,row=>Assert.Equal(new object?[]{"ObjectId",null,"NO"},row),
+                row=>Assert.Equal(new object?[]{"note text",null,"YES"},row),row=>Assert.Equal(new object?[]{"Score",null,"NO"},row));
+        }
+        var selected=engine.Execute("SELECT m.* FROM Mixed AS m",session);
+        Assert.Equal(new[]{"ObjectId","note text","Score"},selected.Columns.Select(column=>column.Name));
+        Assert.Equal(new object?[]{7,null,91},Assert.Single(selected.Rows));
+        var sql=Assert.Throws<SqlQueryException>(()=>engine.Execute("SELECT m.Status FROM Mixed AS m",session).Rows.ToArray());
+        Assert.Contains("has no SQL type mapping",sql.Message);
+        var update=Assert.Throws<SqlQueryException>(()=>engine.Execute("UPDATE Mixed SET Score=1 WHERE Status=0",session).Rows.ToArray());
+        Assert.Contains("has no SQL type mapping",update.Message);
+        var otherDialect=Assert.Throws<SqlQueryException>(()=>engine.Exec("SELECT Status FROM Mixed",session,dialect:SqlDialect.PostgreSql).ToArray());
+        Assert.Contains("has no SQL type mapping",otherDialect.Message);
+    }
+
     [Fact,Trait("Category","Unit")]
     public void StandardMetadataReportsConstraintTargetsAndRoutineParameters(){
         var path=Path.Combine(Path.GetTempPath(),"SeamlessCatalog_"+Guid.NewGuid().ToString("N"));

@@ -1,0 +1,123 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace Seamless.Management.Server;
+
+internal static class PhysicalProcessorInventory{
+    private const int ProcessorCore=0;
+    private const int Cache=2;
+    private static int AffinitySize=>IntPtr.Size+8;
+
+    internal static ResourceLane[] Read(List<string> diagnostics,CancellationToken cancellation){
+        try{
+            if(OperatingSystem.IsWindows()&&Environment.Is64BitProcess){
+                return [..ReadWindows(ProcessorCore,cancellation),..ReadWindows(Cache,cancellation)];
+            }
+            if(OperatingSystem.IsLinux()){return ReadLinux(cancellation);}
+        }catch(Exception error)when(error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception){
+            diagnostics.Add("CPU コア・キャッシュの構成: "+error.Message);
+        }
+        return [];
+    }
+
+    private static List<ResourceLane> ReadWindows(int relation,CancellationToken cancellation){
+        var bytes=0;
+        GetLogicalProcessorInformationEx(relation,IntPtr.Zero,ref bytes);
+        if(bytes<=0){throw new System.ComponentModel.Win32Exception();}
+        var buffer=Marshal.AllocHGlobal(bytes);
+        try{
+            var received=bytes;
+            if(!GetLogicalProcessorInformationEx(relation,buffer,ref received)||received>bytes){
+                throw new System.ComponentModel.Win32Exception();
+            }
+            var result=new List<ResourceLane>();
+            var affinityOffset=relation==Cache?40:32;
+            for(var offset=0;offset<received;){
+                cancellation.ThrowIfCancellationRequested();
+                if(received-offset<8){throw new IOException("CPU 構成のヘッダーが不正です。");}
+                var entry=buffer+offset;
+                var size=Marshal.ReadInt32(entry,4);
+                if(size<affinityOffset+AffinitySize||size>received-offset){throw new IOException("CPU 構成のレコード長が不正です。");}
+                var affinityCount=(ushort)Marshal.ReadInt16(entry,affinityOffset-2);
+                // 古い Windows のキャッシュレコードは GroupCount が予約領域で、マスクは一つ。
+                if(relation==Cache&&affinityCount==0){affinityCount=1;}
+                if(affinityCount==0||affinityCount>(size-affinityOffset)/AffinitySize){
+                    throw new IOException("CPU 構成のマスク数が不正です。");
+                }
+                var processors=new List<string>();
+                for(var i=0;i<affinityCount;i++){
+                    var affinity=entry+affinityOffset+i*AffinitySize;
+                    var mask=unchecked((ulong)Marshal.ReadInt64(affinity));
+                    var group=(ushort)Marshal.ReadInt16(affinity,IntPtr.Size);
+                    while(mask!=0){
+                        processors.Add($"{group},{BitOperations.TrailingZeroCount(mask)}");
+                        mask&=mask-1;
+                    }
+                }
+                if(relation==ProcessorCore&&processors.Count>0){
+                    result.Add(Core(result.Count,processors,"GetLogicalProcessorInformationEx"));
+                }else if(relation==Cache&&processors.Count>0){
+                    var level=Marshal.ReadByte(entry,8);
+                    var kind=Marshal.ReadInt32(entry,16) switch{0=>"統合",1=>"命令",2=>"データ",_=>"種別不明"};
+                    result.Add(SharedCache(result.Count,level,kind,unchecked((uint)Marshal.ReadInt32(entry,12)).ToString(),processors,"GetLogicalProcessorInformationEx"));
+                }
+                offset+=size;
+            }
+            return result;
+        }finally{Marshal.FreeHGlobal(buffer);}
+    }
+
+    private static ResourceLane[] ReadLinux(CancellationToken cancellation){
+        const string root="/sys/devices/system/cpu";
+        var cores=new Dictionary<string,string[]>(StringComparer.Ordinal);
+        var caches=new Dictionary<string,(int Level,string Kind,string Size,string[] Processors)>(StringComparer.Ordinal);
+        foreach(var cpu in Directory.EnumerateDirectories(root,"cpu*")){
+            cancellation.ThrowIfCancellationRequested();
+            if(!int.TryParse(Path.GetFileName(cpu).AsSpan(3),out _)){continue;}
+            var siblings=Path.Combine(cpu,"topology","thread_siblings_list");
+            if(File.Exists(siblings)){
+                var list=File.ReadAllText(siblings).Trim();
+                cores.TryAdd(list,LinuxProcessors(list));
+            }
+            var cache=Path.Combine(cpu,"cache");
+            if(!Directory.Exists(cache)){continue;}
+            foreach(var entry in Directory.EnumerateDirectories(cache,"index*")){
+                var level=File.ReadAllText(Path.Combine(entry,"level")).Trim();
+                var kind=File.ReadAllText(Path.Combine(entry,"type")).Trim();
+                var size=File.ReadAllText(Path.Combine(entry,"size")).Trim();
+                var list=File.ReadAllText(Path.Combine(entry,"shared_cpu_list")).Trim();
+                var processors=LinuxProcessors(list);
+                if(processors.Length>0&&int.TryParse(level,out var number)){
+                    caches.TryAdd($"{level}:{kind}:{list}",(number,kind,size,processors));
+                }
+            }
+        }
+        return [..cores.Values.Where(processors=>processors.Length>0).Select((processors,index)=>Core(index,processors,"Linux sysfs")),
+            ..caches.Values.Select((cache,index)=>SharedCache(index,cache.Level,cache.Kind,cache.Size,cache.Processors,"Linux sysfs"))];
+    }
+
+    private static string[] LinuxProcessors(string ranges){
+        var processors=new List<string>();
+        foreach(var range in ranges.Split(',')){
+            var ends=range.Split('-');
+            if(!int.TryParse(ends[0],out var start)||start<0||ends.Length>2){continue;}
+            var end=start;
+            if(ends.Length==2&&!int.TryParse(ends[1],out end)){continue;}
+            if(end<start||end-start>65535||end==int.MaxValue){continue;}
+            for(var cpu=start;cpu<=end;cpu++){processors.Add($"cpu{cpu}");}
+        }
+        return processors.ToArray();
+    }
+
+    private static ResourceLane Core(int index,IEnumerable<string> members,string source)=>new(
+        $"physical-core:{index}",$"コア {index}","PhysicalCore","Host","Topology","None",
+        Topology:new(){["Processors"]=string.Join(';',members),["Source"]=source});
+
+    private static ResourceLane SharedCache(int index,int level,string kind,string size,IEnumerable<string> members,string source)=>new(
+        $"shared-cache:{index}",$"L{level} {kind}","SharedCache","Host","Topology","None",
+        Topology:new(){["Processors"]=string.Join(';',members),["Source"]=source,["CacheSize"]=size});
+
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetLogicalProcessorInformationEx(int relationship,IntPtr buffer,ref int length);
+}

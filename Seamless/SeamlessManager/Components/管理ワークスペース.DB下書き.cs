@@ -4,13 +4,27 @@ namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     private bool DB一括適用対応か;
-    private string? 適用バックアップ先;
+    private string? 適用バックアップ先,未公開DB読込エラー;
+    private Task? 初回未公開DB読込;
+    private bool 未公開DB読込済みか;
+    private bool 未公開DB一覧使用可能か=>!this.DB一括適用対応か||this.未公開DB読込済みか;
+
+    private async Task 初回未公開DBを読むAsync(){
+        if(!this.DB一括適用対応か){return;}
+        var 終了=this.寿命.Token;
+        try{await this.未公開DBを読むAsync();}
+        catch(OperationCanceledException) when(終了.IsCancellationRequested){}
+        catch(Exception 例外) when(例外 is ManagementException or IOException or System.Net.Sockets.SocketException){
+            this.未公開DB読込エラー=例外.Message;
+        }
+    }
 
     private async Task 未公開DBを読むAsync(){
+        var 終了=this.寿命.Token;
         var 未公開=new Dictionary<string,CatalogDatabase>(StringComparer.Ordinal);
         long カーソル=0;
         while(true){
-            var ページ=await this.管理操作.UnpublishedDatabasesAsync(カーソル,this.寿命.Token);
+            var ページ=await this.管理操作.UnpublishedDatabasesAsync(カーソル,終了);
             foreach(var 下書き in ページ.Items){
                 var 定義=下書き.Definition;
                 未公開["db:"+定義.Id]=new("db:"+定義.Id,定義.Database,定義.Id,0,"",false);
@@ -18,16 +32,19 @@ public partial class 管理ワークスペース{
             if(!ページ.HasMore){break;}
             カーソル=ページ.NextCursor;
         }
+        if(終了.IsCancellationRequested){return;}
         foreach(var 文書 in this.文書一覧.Values.Where(文書=>文書.DB.Version==0&&文書.未保管か)){
             未公開[文書.DB.Id]=文書.DB;
         }
         var 稼働=this.DB一覧.Select(DB=>DB.Id).ToHashSet(StringComparer.Ordinal);
         this.DB一覧=[..this.DB一覧,..未公開.Values.Where(DB=>!稼働.Contains(DB.Id))];
+        this.未公開DB読込済みか=true;
+        this.未公開DB読込エラー=null;
     }
 
     private string DB表示名(CatalogDatabase DB)=>this.文書一覧.GetValueOrDefault(DB.Id)?.DB変更?.NewName??DB.Name;
     private bool DB名が使えるか(CatalogDatabase? 対象,string 名前)=>
-        DatabaseDesigner.IsManagedDatabaseName(名前)&&
+        this.未公開DB一覧使用可能か&&DatabaseDesigner.IsManagedDatabaseName(名前)&&
         !this.DB一覧.Any(DB=>DB.Id!=対象?.Id&&(DB.Name.Equals(名前,StringComparison.OrdinalIgnoreCase)||this.DB表示名(DB).Equals(名前,StringComparison.OrdinalIgnoreCase)));
 
     private async Task 新規DBを下書きに追加Async(string 名前){
@@ -37,7 +54,7 @@ public partial class 管理ワークスペース{
         }
         var 定義=DatabaseDesigner.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),名前);
         var DB=new CatalogDatabase("db:"+定義.Id,名前,定義.Id,0,"",false);
-        this.文書一覧.Add(DB.Id,new(DB,null,new(定義,this.利用者!.Name,0,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)}));
+        this.文書一覧.Add(DB.Id,new(DB,null,new(定義,this.利用者!.Name,0,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)},this.寿命.Token));
         this.DB一覧=[..this.DB一覧,DB];this.DB名編集中か=false;
         this.DBツリー状態(DB.Id).展開中か=true;
         await this.DBを開くAsync(DB.Id);
@@ -71,16 +88,23 @@ public partial class 管理ワークスペース{
     private bool DB削除予定か(CatalogDatabase DB)=>this.文書一覧.TryGetValue(DB.Id,out var 文書)
         ?文書.DB変更 is{Delete:true}:DB.DeletionPending;
 
+    private bool DLL不一致のDB削除を開けるか(CatalogDatabase DB)=>DB.HostCompatibilityError is not null&&
+        !DB.IsSystem&&DB.DefinitionId.Length>0&&this.権限があるか(DB.Name,ManagementPermission.Edit)&&this.DB削除予定か(DB);
+
     private bool DB削除を下書きにできるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&DB.DefinitionId.Length>0
         &&this.権限があるか(DB.Name,DB.Version==0?ManagementPermission.Edit:ManagementPermission.Manage|ManagementPermission.Edit)
         &&this.文書一覧.GetValueOrDefault(DB.Id)?.未確定操作 is null;
 
     private Task DB削除を切り替えるAsync(CatalogDatabase DB)=>this.処理Async(async()=>{
         if(!this.DB削除を下書きにできるか(DB)){return;}
+        var 選択世代=this.対象選択世代;
+        var 場所=this.作業場所;
         await this.DB文書を読み込むAsync(DB);
         var 文書=this.文書一覧[DB.Id];
         if(DB.Version==0){
+            this.作業時計.段階を変更("paused",表示文言.取得("確認待ち"));
             if(!await this.スクリプト.InvokeAsync<bool>("confirm",this.寿命.Token,[表示文言.取得("「{0}」の下書きを破棄しますか？",DB.Name)])){return;}
+            this.作業時計.段階を変更("running",表示文言.取得("DB の下書きを破棄中"));
             if(文書.下書き版>0){await this.管理操作.DiscardUnpublishedDatabaseAsync(new(DB.DefinitionId,文書.下書き版),this.寿命.Token);}
             this.DB文書を外す(DB);
             this.DB一覧=this.DB一覧.Where(項目=>項目.Id!=DB.Id).ToArray();
@@ -102,9 +126,9 @@ public partial class 管理ワークスペース{
             文書.管理ソースの下書きを反映(保存);
         }catch{文書.DB変更=変更前;throw;}
         文書.プレビュー=null;
-        this.文書を選ぶ(DB.Id);
+        if(選択世代==this.対象選択世代&&場所==this.作業場所){this.文書を選ぶ(DB.Id);}
         this.案内=表示文言.取得(文書.DB変更 is{Delete:true}?"DBの削除を下書きに追加しました。":"DBの削除予定を取り消しました。");
-    });
+    },DB.Version==0?"DB の下書きを破棄中":"削除予定を保存中","delete-draft:"+DB.Id,DB.Name);
 
     private async Task DB適用完了時Async(文書状態 文書,OperationInfo 結果){
         this.適用バックアップ先=結果.BackupPath;

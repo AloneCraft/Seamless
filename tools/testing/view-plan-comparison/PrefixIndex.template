@@ -1,0 +1,102 @@
+#nullable enable
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using Seamless.Execution;
+using Set = Seamless.Collections;
+
+namespace SalesPrefixExperiment;
+
+public static class Indexes {
+    // The harness owns a single immutable post-import database per generated assembly.
+    // A read transaction is alive while either query is executing; retained rows own their decoded values.
+    static readonly Dictionary<Type,IDisposable> reused=new();
+    static readonly Dictionary<Type,IDisposable> fresh=new();
+    static Dictionary<Type,IDisposable>? active;
+    static ResourceBudget? budget;
+    static long ticks,bytes;
+    static int built;
+    public static void Begin(ResourceBudget parent,bool reuse){
+        if(active!=null)throw new InvalidOperationException("Overlapping comparison");
+        active=reuse?reused:fresh;budget=parent;ticks=bytes=built=0;
+    }
+    public static long[] End(){
+        if(active==fresh)Clear(fresh);
+        active=null;budget=null;
+        return new[]{(long)built,ticks,bytes};
+    }
+    public static void Close(){Clear(reused);Clear(fresh);active=null;budget=null;}
+    static void Clear(Dictionary<Type,IDisposable> map){foreach(var value in map.Values)value.Dispose();map.Clear();}
+    public static Index<T> Open<T>(Set.ISet<T> rows,Func<T,int> key) where T:struct{
+        if(active==null||budget==null)throw new InvalidOperationException("No read scope for the comparison");
+        if(active.TryGetValue(typeof(T),out var existing))return (Index<T>)existing;
+        var start=Stopwatch.GetTimestamp();
+        var index=new Index<T>(rows,key,budget);
+        active.Add(typeof(T),index);
+        ticks+=Stopwatch.GetTimestamp()-start;bytes+=index.Reserved;built++;
+        return index;
+    }
+    public sealed class Index<T>:IDisposable where T:struct{
+        readonly record struct Entry(int Key,int Ordinal,T Row);
+        readonly Entry[] values;
+        readonly ResourceReservation reservation;
+        public long Reserved=>reservation.Bytes;
+        internal Index(Set.ISet<T> rows,Func<T,int> key,ResourceBudget owner){
+            int count=rows.Count;
+            // Three verified fixture types have at most two bounded text references (<=50 UTF-16 units).
+            reservation=owner.ReserveMemory(checked(1024L+count*(Unsafe.SizeOf<Entry>()+512L)));
+            try{
+                values=new Entry[count];
+                int i=0;
+                foreach(var row in rows){values[i]=new(key(row),i,row);i++;}
+                if(i!=count)throw new InvalidOperationException("Row count changed in read snapshot");
+                Array.Sort(values,static (a,b)=>a.Key!=b.Key?a.Key.CompareTo(b.Key):a.Ordinal.CompareTo(b.Ordinal));
+            }catch{reservation.Dispose();throw;}
+        }
+        internal IEnumerable<T> Find(int? key){
+            if(key is null)yield break;
+            int target=key.Value;
+            int lo=0,hi=values.Length;
+            while(lo<hi){int mid=lo+((hi-lo)>>1);if(values[mid].Key<target)lo=mid+1;else hi=mid;}
+            for(int i=lo;i<values.Length&&values[i].Key==target;i++)yield return values[i].Row;
+        }
+        public void Dispose()=>reservation.Dispose();
+    }
+    sealed class PairSet<T>(IEnumerable<T> stream):Set.ISet<T>{
+        public int Count=>stream.Count();
+        public bool Contains(T item)=>stream.Contains(item);
+        public IEnumerator<T> GetEnumerator()=>stream.GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+    public static Set.ISet<(L,R)> PrimaryPairs<L,R,K>(this Set.ISet<L> left,Set.ISet<R> right,Func<L,int?> probe,Func<int,K> key) where K:notnull{
+        if(right is not Seamless.Transactions.Collections.ReadOnlyTransactionCollection<K,R> table || !table.SupportsCanonicalPrimaryKeyLookup)
+            throw new NotSupportedException("The fixture does not expose the proved canonical read-only primary key");
+        IEnumerable<(L,R)> Read(){foreach(var l in left)if(probe(l) is int id && table.TryGetValue(key(id),out var r))yield return(l,r);}
+        return new PairSet<(L,R)>(Read());
+    }
+    public static Set.ISet<(L,R?)> ScanLeftPairs<L,R>(this Set.ISet<L> left,Set.ISet<R> right,Func<L,int?> probe,Func<R,int> key) where R:struct{
+        IEnumerable<(L,R?)> Read(){foreach(var l in left){
+            bool found=false;
+            if(probe(l) is int id)foreach(var r in right)if(key(r)==id){found=true;yield return(l,r);}
+            if(!found)yield return(l,null);
+        }}
+        return new PairSet<(L,R?)>(Read());
+    }
+    public static Set.ISet<(L,R)> PrefixPairs<L,R>(this Set.ISet<L> left,Index<R> index,Func<L,int?> key) where R:struct{
+        IEnumerable<(L,R)> Read(){foreach(var l in left)foreach(var r in index.Find(key(l)))yield return(l,r);}
+        return new PairSet<(L,R)>(Read());
+    }
+    public static Set.ISet<(L,R?)> PrefixLeftPairs<L,R>(this Set.ISet<L> left,Index<R> index,Func<L,int?> key) where R:struct{
+        IEnumerable<(L,R?)> Read(){
+            foreach(var l in left){
+                bool found=false;
+                foreach(var r in index.Find(key(l))){found=true;yield return(l,r);}
+                if(!found)yield return(l,null);
+            }
+        }
+        return new PairSet<(L,R?)>(Read());
+    }
+}

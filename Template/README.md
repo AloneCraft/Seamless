@@ -1,5 +1,7 @@
 # Seamlessアプリケーションのテンプレート
 
+3プロジェクトの新規作成・導入手順は [SeamlessDB](SeamlessDB.md) を参照してください。Visual Studio 2026 向けには、導入スクリプトが Visual Studio SDK で `Work/SeamlessDB/feed/SeamlessDB.vsix` を作成し、現在のユーザーのテンプレート一覧に登録します。作成済みの VSIX は単独でインストールできます。生成したアプリの復元には、同じフィードの Seamless SDK パッケージを使用します。
+
 `Seamless.Application/Seamless.Application.slnx`は、編集・ビルドできるテンプレートの正本です。リポジトリの`Seamless.slnx`の`Template`フォルダーからも、同じ5プロジェクトを開けます。
 
 | プロジェクト | 役割 |
@@ -25,6 +27,17 @@ dotnet build ./MyApplication/MyApplication.slnx -c Debug -p:SeamlessRepositoryRo
 ```
 
 インストールされる表示名は「Seamlessプロジェクト」です。VS CodeではCLIで生成したslnxを開けます。Visual Studioの新規プロジェクト画面での表示・生成は、対応するテンプレートエンジン・登録環境で別に検証します。
+
+`DatabaseDefinitions/ItemRules.cs` では、`Items.State` の既定値、CHECK、`Registrations` に記録する挿入後トリガーを定義します。ルールは DB 定義を所有する `DatabaseDefinitions` に書きます。
+
+```csharp
+using Seamless.Application.ServerSchema.TableRules;
+
+database.Items.Insert(new(10),2);
+database.Items.Insert(new Tables.Item(new(11),2,4));
+```
+
+最初の呼び出しは `State` を省略するので、ルールの `Default.State` が評価されます。完成済みの行を渡す場合はその値を使います。CHECK 違反では `TableCheckException` からテーブル名と制約名を取得できます。`InsertRange` で複数行を追加すると、各挿入後トリガーに実際に追加した行がまとめて渡ります。
 
 ### Managerで開く
 
@@ -78,7 +91,7 @@ namespace Seamless.Application.Schema.Tables{
 
 作業領域とログには未使用のFドライブ配下を指定し、共通最大8CPUで実行します。元テンプレートと、独立したテンプレートhiveへ登録して別名で生成したソリューションのDebug/Releaseをビルドし、各Serverを`--self-test`で実行します。
 
-- 4プロジェクトの生成、名前・名前空間とProjectReferenceの対応。
+- 5プロジェクトの生成、名前・名前空間とProjectReferenceの対応。
 - partialプロパティ・コンストラクター、生成した入れ物`S`・`C`のフィールド順とサイズ（64bit環境でbyte/long/byteが16バイト）。
 - 値・参照・参照を含む値型・Nullable・nullの往復と、通信用の配置の事前検査。
 - メモリDB、FLinqを適用する処理、生成クライアントからLoopback上のNative v1サーバーへの実接続。

@@ -37,6 +37,9 @@ try {
     }
   }
   await table.click();
+  const details = page.locator('.公開対象文書:visible .対象情報');
+  await details.getByText('C# での書き込み方式', {exact:true}).waitFor({state:'visible'});
+  await details.getByText('行操作（Table）', {exact:true}).waitFor({state:'visible'});
   const grid = page.locator('main table.データ表:visible');
   const heading = grid.getByText('Total', {exact:true}).locator('xpath=ancestor::th');
   await heading.waitFor({state:'visible'});

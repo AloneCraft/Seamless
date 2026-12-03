@@ -35,6 +35,7 @@ Root 系 Fragment は LINQ チェーンの最初の source を struct enumerator
 // 複数ファイルから派生される ProviderNativeRootBase だけが Bases に残っている。
 internal abstract class SourceRootBase(int number,string sourceExpression):Enumerable(number) {
     public string SourceExpression { get; } = sourceExpression;
+    internal EnumeratedSourcePlan? EnumeratedPlan { get; set; }
     // Last需要向けのsource束縛口。対応する根だけがopt-inする。
     internal virtual LocalDeclarationStatementSyntax? BindLastSource(string localName)=>null;
     protected LocalDeclarationStatementSyntax? CreateLastSourceBinding(string localName){
@@ -76,6 +77,7 @@ internal abstract class DirectSpanRootBase(
     public override bool CountPreserving => true;
     public override string StructMethod => string.Empty;
     public override string GetEnumeratorExpression => RenderEnumeratorExpression(this.EnumeratorTypeName,this.SourceExpression);
+    internal string RenderSourceBinding(string localName)=>$"{this.SourceTypeName} {localName}={this.SourceExpression};";
     public override string GetEnumeratorPrimaryConstructorParameters => $"{this.SourceTypeName} source";
     public override string GetEnumeratorFields => $"private {this.IndexTypeName} {this.e}=-1;";
     public override string GetTryGetNextBody => $$"""
@@ -133,6 +135,7 @@ internal abstract class DirectSpanRootBase(
 // IEnumerable<T>/配列の場合は IEnumerator<T>、List<T> 等の具象型の場合は List<T>.Enumerator 等の値型エニュメレータ名になる。
 // 構造体 Struct1<TEnum> は TEnum でパラメータ化され、呼び出し側で具体型引数により単相化される。
 internal class Root(int 番号,string sourceExpression,string elementType,string enumeratorTypeName,bool useEnumerableInterface):EnumeratorRootBase(番号,sourceExpression) {
+    internal bool ExposeImportedJoinSource{get;set;}
     internal override LocalDeclarationStatementSyntax? BindLastSource(string localName)=>this.CreateLastSourceBinding(localName);
     public override SourceCapability Capabilities => SourceCapability.ChunkStreaming;
     public override bool CanProvideSpan => false;
@@ -214,6 +217,7 @@ internal class Root(int 番号,string sourceExpression,string elementType,string
             private global::System.Collections.Generic.IEnumerator<{{elementType}}>? {{this.e}};
             private int __index=-1;
             public {{this.Struct}}(global::System.Collections.Generic.IEnumerable<{{elementType}}> source) { this.source = source; }
+            {{(this.ExposeImportedJoinSource?$"internal global::System.Collections.Generic.IEnumerable<{elementType}> ImportedJoinSource=>this.source;":string.Empty)}}
             public {{elementType}} Current{get;private set;}=default!;
             {{AggressiveInliningAttribute}}
             public bool TryGetNonEnumeratedCount(out int count){

@@ -4,6 +4,134 @@ namespace Management.Tests;
 
 public sealed class ManagementPlacementTests{
     [Fact]
+    public void WindowsBackupRenameReportsTheExternalReaderOfAPublishedDatabase(){
+        if(!OperatingSystem.IsWindows()){return;}
+        var work=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"backup-reader-"+Guid.NewGuid().ToString("N")));
+        var root=Path.Combine(work,"management");
+        var destination=Path.Combine(work,"published");
+        string generation;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var user=LocalOwnerIdentity.Capture().Account();
+            var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("lock-probe","LockProbe");
+            definition=Seamless.Management.DatabaseDesigner.AddSchema(definition,"Sales");
+            definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Parent","",[new("Id","int",true)],[]));
+            definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Child","Sales",[new("Id","int",true),new("ParentId","int",false)],[new("FK_Child_Parent","Parent",["ParentId"],["Id"])]));
+            var draft=service.SaveDraft(user,new(definition,0,0){DatabaseChange=new(null)});
+            var preview=service.Preview(user,new(definition.Id,draft.Revision));
+            Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+            var operation=service.Apply(user,new(definition.Id,draft.Revision,preview.Token,Guid.NewGuid()));
+            Assert.Equal(Seamless.Management.OperationState.Succeeded,operation.State);
+            generation=Path.Combine(root,service.GetDefinition(user,definition.Id).StoragePath);
+        }
+        const string script="""
+            $ErrorActionPreference = 'Stop'
+            $stream = [IO.File]::Open($env:SEAMLESS_PROBE_FILE, 'Open', 'Read', 'ReadWrite')
+            try {
+                [IO.File]::WriteAllText($env:SEAMLESS_PROBE_READY, '')
+                $timeout = [DateTime]::UtcNow.AddSeconds(15)
+                while (![IO.File]::Exists($env:SEAMLESS_PROBE_RELEASE) -and [DateTime]::UtcNow -lt $timeout) { Start-Sleep -Milliseconds 20 }
+            } finally {
+                $stream.Dispose()
+            }
+            """;
+        var ready=Path.Combine(work,"ready");
+        var release=Path.Combine(work,"release");
+        NativeRuntime.WriteBackupDirectory(destination,CancellationToken.None,staging=>{
+            NativeRuntime.CopyGenerationDirectory(generation,staging,CancellationToken.None);
+            var file=Path.Combine(staging,"manifest.json");
+            var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"WindowsPowerShell","v1.0","powershell.exe")){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true
+            };
+            start.Environment["SEAMLESS_PROBE_FILE"]=file;
+            start.Environment["SEAMLESS_PROBE_READY"]=ready;
+            start.Environment["SEAMLESS_PROBE_RELEASE"]=release;
+            foreach(var argument in new[]{"-NoProfile","-NonInteractive","-EncodedCommand",Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script))}){start.ArgumentList.Add(argument);}
+            using var reader=System.Diagnostics.Process.Start(start)!;
+            try{
+                Assert.True(SpinWait.SpinUntil(()=>File.Exists(ready)||reader.HasExited,TimeSpan.FromSeconds(8)));
+                Assert.False(reader.HasExited,reader.HasExited?reader.StandardError.ReadToEnd():"");
+                var error=Assert.ThrowsAny<IOException>(()=>Directory.Move(staging,destination));
+                var evidence=WindowsBackupLocks.Capture(DateTimeOffset.UtcNow,staging,destination,error.HResult&0xffff);
+                var blocked=evidence.Paths.SingleOrDefault(path=>path.Path==file);
+                if(blocked is null){throw new global::Xunit.Sdk.XunitException($"Capture incomplete: {evidence.Incomplete}, rename error: {evidence.RenameError}, reader exited: {reader.HasExited}, paths: {System.Text.Json.JsonSerializer.Serialize(evidence.Paths)}, direct probe: {System.Text.Json.JsonSerializer.Serialize(WindowsBackupLocks.ReadPath(file))}");}
+                Assert.Equal(32,blocked.DeleteError);
+                var owner=Assert.Single(blocked.Owners,item=>item.Pid==reader.Id);
+                Assert.Equal(reader.StartTime.ToUniversalTime().Ticks,owner.StartedUtcTicks);
+                Assert.Equal("powershell",owner.Name,StringComparer.OrdinalIgnoreCase);
+                Assert.Throws<InvalidOperationException>(()=>WindowsBackupLocks.RequestClose(file,reader.Id,owner.StartedUtcTicks!.Value+1));
+                Assert.False(WindowsBackupLocks.RequestClose(file,reader.Id,owner.StartedUtcTicks!.Value));
+                if(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_LOG") is{} log){
+                    Directory.CreateDirectory(log);
+                    File.WriteAllText(Path.Combine(log,"backup-reader.json"),System.Text.Json.JsonSerializer.Serialize(evidence,Seamless.Management.ManagementJson.Options));
+                    File.WriteAllText(Path.Combine(log,"backup-reader-root.txt"),root);
+                }
+            }finally{
+                File.WriteAllText(release,"");
+                Assert.True(reader.WaitForExit(10000));
+            }
+        });
+        Assert.Equal(File.ReadAllText(Path.Combine(generation,"manifest.json")),File.ReadAllText(Path.Combine(destination,"manifest.json")));
+    }
+
+    [Fact]
+    public async Task WindowsBackupPublicationWaitsForAReaderWithoutRecopying(){
+        if(!OperatingSystem.IsWindows()){return;}
+        var work=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"backup-lock-"+Guid.NewGuid().ToString("N")));
+        var destination=Path.Combine(work,"published");
+        Directory.CreateDirectory(work);
+        Task? release=null;
+        var writes=0;
+        try{
+            NativeRuntime.WriteBackupDirectory(destination,CancellationToken.None,staging=>{
+                writes++;
+                var payload=Path.Combine(staging,"database","checkpoint");
+                Directory.CreateDirectory(Path.GetDirectoryName(payload)!);
+                File.WriteAllText(payload,"complete");
+                var reader=File.Open(payload,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+                try{
+                    Assert.ThrowsAny<IOException>(()=>Directory.Move(staging,Path.Combine(work,"lock-check")));
+                }catch{
+                    reader.Dispose();
+                    throw;
+                }
+                release=Task.Run(async()=>{
+                    await Task.Delay(350);
+                    reader.Dispose();
+                });
+            });
+        }finally{
+            if(release is not null){await release;}
+        }
+        Assert.Equal(1,writes);
+        Assert.Equal("complete",File.ReadAllText(Path.Combine(destination,"database","checkpoint")));
+        Assert.Equal([destination],Directory.GetDirectories(work));
+    }
+
+    [Fact]
+    public void InterruptedBackupCanBeRetriedAtTheSameDestination(){
+        var work=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"backup-"+Guid.NewGuid().ToString("N")));
+        var destination=Path.Combine(work,"published");
+        Directory.CreateDirectory(work);
+        using var cancellation=new CancellationTokenSource();
+        Assert.Throws<OperationCanceledException>(()=>NativeRuntime.WriteBackupDirectory(destination,cancellation.Token,staging=>{
+            Directory.CreateDirectory(staging);
+            File.WriteAllText(Path.Combine(staging,"database"),"partial");
+            cancellation.Cancel();
+        }));
+        Assert.False(Directory.Exists(destination));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(work));
+
+        NativeRuntime.WriteBackupDirectory(destination,CancellationToken.None,staging=>{
+            Directory.CreateDirectory(staging);
+            File.WriteAllText(Path.Combine(staging,"database"),"complete");
+            Assert.False(Directory.Exists(destination));
+        });
+        Assert.Equal("complete",File.ReadAllText(Path.Combine(destination,"database")));
+        Assert.Throws<IOException>(()=>NativeRuntime.WriteBackupDirectory(destination,CancellationToken.None,_=>throw new InvalidOperationException()));
+    }
+
+    [Fact]
     public void WindowsFolderShortcutIsLimitedToThePlacementEntrances(){
         if(!OperatingSystem.IsWindows()){return;}
         var work=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"shortcut-"+Guid.NewGuid().ToString("N")));
@@ -36,11 +164,11 @@ public sealed class ManagementPlacementTests{
         var data=Path.Combine(external,"data");
         var wal=Path.Combine(external,"wal");
         var backup=Path.Combine(work,"backup");
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){}
         Directory.CreateDirectory(Path.Combine(root,"generations"));
         Directory.CreateDirectory(generation);
         Directory.CreateDirectory(data);
         Directory.CreateDirectory(wal);
-        File.WriteAllText(Path.Combine(root,"management.format"),"7");
         File.WriteAllText(Path.Combine(wal,"segment-0.wal"),"example");
         ManagementPlacement.CreateDirectoryLink(Path.Combine(root,"generations","db1"),Path.GetDirectoryName(generation)!);
         ManagementPlacement.CreateDirectoryLink(Path.Combine(generation,"data"),data);

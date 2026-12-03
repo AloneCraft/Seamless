@@ -39,6 +39,8 @@ public partial class 管理ワークスペース{
         if(種類=="Table"&&要求.関係代入か is{} 関係代入){
             var 表=DatabaseDesigner.Read(文書.定義,基準.Object.Id);
             結果=new(DatabaseDesigner.Apply(文書.定義,表 with{UsesRelation=関係代入}),[]);
+        }else if(種類=="Table"&&要求.トリガー変更 is{} トリガー){
+            結果=new(DatabaseDesigner.SetTableTriggerEnabled(文書.定義,基準.Object.Id,トリガー.基準,トリガー.有効か),[]);
         }else{
             結果=形を変更するか?DatabaseDesigner.ChangeFunctionResultShape(文書.定義,基準,列一覧):
                 DatabaseDesigner.ApplyObjectStructure(文書.定義,基準,列一覧,要求.引数一覧??基準.Parameters,要求.戻り型??基準.ReturnType);
@@ -51,7 +53,9 @@ public partial class 管理ワークスペース{
                 }).ToArray();
                 結果=結果 with{Definition=定義 with{Migration=移行 with{Tables=表一覧}}};
             }
-            文書.定義=結果.Definition!;文書.プレビュー=null;
+            var 集約した定義=Server.ExternalTransferService.PrepareImportedDefinition(結果.Definition!);
+            結果=結果 with{Definition=集約した定義};
+            文書.下書き定義を変更(集約した定義);
             if(種類!="Table"&&要求.名前編集 is{} 名前){文書.問い合わせ列の改名を記録(基準.Object,要求.引数一覧 is not null,名前.元,名前.次);}
             if(形を変更するか){
                 var 次=文書.オブジェクト.Single(項目=>項目.Id==要求.基準.Object.Id);

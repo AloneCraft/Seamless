@@ -26,7 +26,8 @@ public sealed partial class GatewayTransactionManager{
         internal readonly CatalogueCheckpoint Saved;
         internal bool Started;
         internal VersionedState(GatewayTransactionManager owner,DatabaseContainerOptions databaseOptions){
-            this.owner=owner;this.resources=new(new(){ParentBudget=owner.budget,MemoryLimitBytes=databaseOptions.ManagedMemoryLimitBytes,TemporaryStorageLimitBytes=databaseOptions.TemporaryStorageLimitBytes,TemporaryDirectory=Path.Combine(owner.directory,"catalogue-work"),MaximumQueryWorkers=databaseOptions.MaximumQueryWorkers});
+            this.owner=owner;this.resources=new(new(){ParentBudget=owner.budget,MemoryLimitBytes=databaseOptions.ManagedMemoryLimitBytes,TemporaryStorageLimitBytes=databaseOptions.TemporaryStorageLimitBytes,TemporaryDirectory=Path.Combine(owner.directory,"catalogue-work"),MaximumQueryWorkers=databaseOptions.MaximumQueryWorkers,
+                NumaScanPlacement=databaseOptions.CompareNumaScans?NumaScanPlacement.Discover():null});
             try{
                 this.options=new(){Concurrency=databaseOptions.TransactionConcurrency,History=databaseOptions.TransactionHistory!,ParentBudget=owner.budget};this.Coordinator=new(null,null,owner.journal,this.options);
                 this.store=ExecutionStore.Open(Path.Combine(owner.directory,"catalogue-mvcc-v1"),parentBudget:this.resources.Budget);this.Saved=new(owner.WalId);this.store.Register(this.Saved);
@@ -39,22 +40,51 @@ public sealed partial class GatewayTransactionManager{
         internal GatewayVersionedBinding CreateBinding(GatewayDatabaseProfile profile){
             lock(this.owner.gate){
                 ObjectDisposedException.ThrowIf(this.owner.disposed,this.owner);
-                if(this.owner.recovered){var scope=DatabaseRegistry.CurrentSqlSession?.SnapshotTransaction?.Scope??throw new InvalidOperationException("A live generation must be opened by its owning Gateway schema transaction.");scope.ValidateOwner(this.Coordinator);if(scope.IsReadOnly){throw new InvalidOperationException("A read-only snapshot cannot attach a new generation.");}}
+                TransactionScope? scope=null;
+                if(this.owner.recovered){scope=DatabaseRegistry.CurrentSqlSession?.SnapshotTransaction?.Scope??throw new InvalidOperationException("A live generation must be opened by its owning Gateway schema transaction.");scope.ValidateOwner(this.Coordinator);if(scope.IsReadOnly){throw new InvalidOperationException("A read-only snapshot cannot attach a new generation.");}}
                 if(profile.WalId!=this.owner.WalId){throw new InvalidDataException("The generation belongs to another common WAL.");}
                 if(this.Generations.ContainsKey(profile.GenerationId.ToString("N"))){throw new InvalidOperationException("The physical generation is already open.");}
-                if(!this.groups.TryGetValue(profile.DatabaseId,out var group)){if(this.Started){throw new InvalidOperationException("Register every logical database before starting its common domain.");}group=new(profile.DatabaseId,0,"gateway-database-"+profile.DatabaseId,this.resources.Budget);this.Coordinator.Register(group);this.groups.Add(profile.DatabaseId,group);}
+                if(!this.groups.TryGetValue(profile.DatabaseId,out var group)){
+                    this.groups.EnsureCapacity(checked(this.groups.Count+1));
+                    group=new(profile.DatabaseId,0,"gateway-database-"+profile.DatabaseId,this.resources.Budget);
+                    try{
+                        if(this.Started){
+                            if(scope is null){throw new InvalidOperationException("The Gateway has not finished recovery.");}
+                            scope.RegisterLiveGroup(group);
+                        }else{
+                            this.Coordinator.Register(group);
+                        }
+                    }catch{group.Dispose();throw;}
+                    this.groups.Add(profile.DatabaseId,group);
+                }
                 var memory=this.resources.Budget.ReserveMemory(512);GatewayVersionedBinding? binding=null;
                 try{binding=new(this.Coordinator,group,profile.WalId,profile.GenerationId,this.options,this.resources.Budget,()=>this.owner.recovered&&!this.owner.disposed);this.Generations.Add(profile.GenerationId.ToString("N"),new(binding,memory));return binding;}catch{binding?.Dispose();memory.Dispose();throw;}
             }
         }
         internal GatewayPreparedGeneration Track(GatewayPreparedGeneration prepared){lock(this.owner.gate){var entry=this.Generations[prepared.Reference.GenerationId];if(entry.Prepared is not null&&!ReferenceEquals(entry.Prepared,prepared)){throw new InvalidOperationException("A generation has two physical owners.");}entry.Prepared=prepared;return prepared;}}
-        internal GatewayPreparedGeneration Open(GatewayGenerationReference reference,long publicationLsn=0){lock(this.owner.gate){if(this.Generations.TryGetValue(reference.GenerationId,out var existing)&&existing.Prepared is{} prepared){if(prepared.Reference!=reference){throw new InvalidDataException("The generation descriptor changed.");}return prepared;}}return this.Track(this.owner.generationStore!.Open(reference,this.owner.WalId,publicationLsn));}
+        internal GatewayPreparedGeneration Open(GatewayGenerationReference reference,long publicationLsn=0,bool current=false){
+            var store=this.owner.generationStore!;
+            lock(this.owner.gate){
+                if(this.Generations.TryGetValue(reference.GenerationId,out var existing)&&existing.Prepared is{} prepared){
+                    if(prepared.Reference!=reference){throw new InvalidDataException("The generation descriptor changed.");}
+                    if(current){store.CompleteAssemblyPlacement(prepared);}
+                    return prepared;
+                }
+            }
+            var opened=current?store.OpenCurrent(reference,this.owner.WalId,publicationLsn):store.Open(reference,this.owner.WalId,publicationLsn);
+            return this.Track(opened);
+        }
         internal static string DatabaseKey(int id)=>"D/"+id.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
         internal static string NativeKey(string id)=>"N/"+id;
         internal static string NativeDependenciesKey(int id)=>"ND/"+id.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
         internal void ObserveNativeDependencies(TransactionScope scope,int id)=>this.Catalogue.For(scope).TryGetValue(NativeDependenciesKey(id),out _);
         internal void TouchNativeDependencies(TransactionScope scope,int id)=>this.Catalogue.For(scope).SetStorageRow(NativeDependenciesKey(id),new(NativeDependenciesKey(id),scope.Id.ToString("N")));
-        internal GenerationChange ReadDatabase(TransactionScope scope,int id){var rows=this.Catalogue.For(scope);if(!rows.TryGetValue(DatabaseKey(id),out var row)){throw new InvalidDataException("The logical database has no visible generation.");}return JsonSerializer.Deserialize<GenerationChange>(row.Value)??throw new InvalidDataException("The catalogue generation is missing.");}
+        internal GenerationChange ReadDatabase(TransactionScope scope,int id){
+            if(!this.Catalogue.For(scope).TryGetValue(DatabaseKey(id),out var row)){
+                throw new global::Seamless.Database.Query.SqlQueryException("The database is not visible in the current transaction.",4060);
+            }
+            return JsonSerializer.Deserialize<GenerationChange>(row.Value)??throw new InvalidDataException("The catalogue generation is missing.");
+        }
         internal GatewayNativeQueryReference? ReadNative(TransactionScope scope,string id){if(!this.Catalogue.For(scope).TryGetValue(NativeKey(id),out var row)){return null;}return JsonSerializer.Deserialize<GatewayNativeQueryReference>(row.Value)??throw new InvalidDataException("The catalogue native reference is missing.");}
         internal void WriteDatabase(TransactionScope scope,GenerationChange change)=>this.Catalogue.For(scope).SetStorageRow(DatabaseKey(change.Reference.DatabaseId),new(DatabaseKey(change.Reference.DatabaseId),JsonSerializer.Serialize(change)));
         internal void WriteNative(TransactionScope scope,string id,GatewayNativeQueryReference reference)=>this.Catalogue.For(scope).SetStorageRow(NativeKey(id),new(NativeKey(id),JsonSerializer.Serialize(reference)));

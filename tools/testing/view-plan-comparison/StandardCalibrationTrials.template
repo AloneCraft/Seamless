@@ -1,0 +1,45 @@
+                if(arm=="selected"&&manifest.TryGetValue(name,out var adoptedViews)
+                    &&adoptedViews.TryGetValue(workload,out var adoptedSites)){
+                    var published=query??throw new InvalidOperationException("An adopted view has no public query.");
+                    var results=new Dictionary<string,object?>(StringComparer.Ordinal);
+                    var publications=new List<object>();
+                    Func<object?,ReadOnlyMemory<byte>> encodeRow=row=>
+                        global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(row,row!.GetType());
+                    foreach(var adoptedSite in adoptedSites){
+                        var predicate=adoptedSite=="ExpandedViewPredicate";
+                        var typeName=predicate?"ExpandedViewPredicateCalibration":"DatabaseJoinBenchmark";
+                        var method=typeof(DatabaseQuery).Assembly.GetType("Seamless.Database."+typeName,true)!.GetMethod("Calibrate")!;
+                        var invoke=CompiledFixtureCall.Bind(method,wrapTargetExceptions:false);
+                        object?[] arguments=predicate
+                            ?[published,database,encodeRow,CancellationToken.None]
+                            :[published,database,adoptedSite["JoinLookup:".Length..],encodeRow,CancellationToken.None];
+                        var preparationStart=Stopwatch.GetTimestamp();
+                        var measurement=invoke.Invoke(null,arguments)
+                            ??throw new InvalidOperationException("The calibration returned no measurements.");
+                        var elapsedPreparation=Stopwatch.GetElapsedTime(preparationStart).TotalMilliseconds;
+                        results.Add(adoptedSite,measurement);
+                        var trials=(Array)measurement.GetType().GetProperty("Trials")!.GetValue(measurement)!;
+                        var first=trials.GetValue(0)??throw new InvalidOperationException("The calibration has no first trial.");
+                        var attemptId=((Guid)first.GetType().GetProperty("ExecutionId")!.GetValue(first)!).ToString("D");
+                        var site=predicate?workload:adoptedSite["JoinLookup:".Length..];
+                        var registered=predicate
+                            ?((bool)measurement.GetType().GetProperty("Published")!.GetValue(measurement)!?attemptId:null)
+                            :RegisteredJoinCalibrationId(site);
+                        publications.Add(new{Candidate=predicate?"26":"16",Site=site,AttemptId=attemptId,
+                            PublishedId=registered==attemptId?registered:null,
+                            ElapsedPreparationMs=elapsedPreparation,TrialCount=trials.Length});
+                    }
+                    File.WriteAllText(Path.Combine(directory,workload+".calibration-trials.json"),
+                        global::System.Text.Json.JsonSerializer.Serialize(results));
+                    File.WriteAllText(Path.Combine(directory,workload+".calibration-publications.json"),
+                        global::System.Text.Json.JsonSerializer.Serialize(publications));
+                }
+                string? RegisteredJoinCalibrationId(string site){
+                    var resources=typeof(DatabaseContainer).GetProperty("ExecutionResources",InstanceHidden)!.GetValue(database)!;
+                    var budget=resources.GetType().GetProperty("Budget")!.GetValue(resources)!;
+                    var snapshot=budget.GetType().GetProperty("JoinCalibrations",InstanceHidden)!.GetValue(budget);
+                    if(snapshot is null){return null;}
+                    var profiles=(IDictionary)snapshot.GetType().GetProperty("Profiles")!.GetValue(snapshot)!;
+                    var profile=profiles[site];
+                    return (string?)profile?.GetType().GetProperty("ComparisonId")!.GetValue(profile);
+                }

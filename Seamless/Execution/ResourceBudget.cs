@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 namespace Seamless.Execution;
@@ -17,6 +19,41 @@ public sealed class ResourceBudget{
     private long peakStorage;
     private long temporaryReadBytes;
     private long temporaryWrittenBytes;
+    private QueryPlacementState? queryPlacement;
+    internal sealed record JoinPinSnapshot(Assembly PublishedAssembly,ImmutableDictionary<string,ImportedJoinComparisonMode> Modes);
+    private JoinPinSnapshot? joinPins;
+    internal JoinPinSnapshot? JoinPins=>Volatile.Read(ref this.joinPins);
+    internal void PublishJoinPins(Assembly publishedAssembly,ImmutableDictionary<string,ImportedJoinComparisonMode> pins)=>
+        Volatile.Write(ref this.joinPins,pins.Count==0?null:new JoinPinSnapshot(publishedAssembly,pins));
+    internal sealed record JoinCalibrationSnapshot(Assembly Assembly,ImmutableDictionary<string,ImportedJoinCostCalibration> Profiles);
+    private JoinCalibrationSnapshot? joinCalibrations;
+    internal JoinCalibrationSnapshot? JoinCalibrations=>Volatile.Read(ref this.joinCalibrations);
+    internal Func<(long? Revision,double DelayPercent)>? ReadJoinCalibrationPolicy{get;set;}
+    internal void PublishJoinCalibration(Assembly assembly,string site,ImportedJoinCostCalibration calibration){
+        lock(this.Gate){
+            var current=this.JoinCalibrations;
+            var profiles=ReferenceEquals(current?.Assembly,assembly)?current!.Profiles:ImmutableDictionary<string,ImportedJoinCostCalibration>.Empty;
+            Volatile.Write(ref this.joinCalibrations,new(assembly,profiles.SetItem(site,calibration)));
+        }
+    }
+    internal void InvalidateJoinCalibrations(){
+        if(this.JoinCalibrations is null){return;}
+        lock(this.Gate){Volatile.Write(ref this.joinCalibrations,null);}
+    }
+    internal void InvalidateJoinCalibration(string site){
+        lock(this.Gate){
+            if(this.JoinCalibrations is not{} current){return;}
+            var remaining=current.Profiles.Remove(site);
+            Volatile.Write(ref this.joinCalibrations,remaining.Count==0?null:current with{Profiles=remaining});
+        }
+    }
+    internal QueryPlacementState? QueryPlacement=>Volatile.Read(ref this.queryPlacement)??this.Parent?.QueryPlacement;
+    internal void AttachQueryPlacement(QueryPlacementState placement){
+        var existing=Interlocked.CompareExchange(ref this.queryPlacement,placement,null);
+        if(existing is not null&&!ReferenceEquals(existing,placement)){
+            throw new InvalidOperationException("A different query placement owner is already attached.");
+        }
+    }
     public ResourceBudget(long memoryLimitBytes,long temporaryStorageLimitBytes):this(memoryLimitBytes,temporaryStorageLimitBytes,null){}
     private ResourceBudget(long memoryLimitBytes,long temporaryStorageLimitBytes,ResourceBudget? parent){
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memoryLimitBytes);

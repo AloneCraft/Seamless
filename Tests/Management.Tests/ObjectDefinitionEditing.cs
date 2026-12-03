@@ -34,8 +34,9 @@ public sealed class ObjectDefinitionEditing{
     }
     [Fact]public void DatabaseAndNestedSchemaUseTheClassOfTheSelectedOwner(){
         var definition=Designer.Apply(Designer.Empty("db","DB"),new("Items","Sales.Archive",[new("Id","int",true)],[]));
-        var database=Designer.ReadStructureClassParts(definition,null);
-        Assert.Contains(database,part=>part.Path=="Database.cs"&&part.Text.Contains("class ManagedDb",StringComparison.Ordinal));
+        var database=Assert.Single(Designer.ReadStructureClassParts(definition,null));
+        Assert.Equal("Database.cs",database.Path);
+        Assert.Contains("class ManagedDb",database.Text);
         var schema=Assert.Single(Designer.ReadStructureClassParts(definition,"Sales.Archive"));
         Assert.Contains("class Schema_Sales_Archive",schema.Text);
         Assert.Contains("Items",schema.Text);
@@ -55,7 +56,7 @@ public sealed class ObjectDefinitionEditing{
 
     [Fact]public void PartialDeclarationsAreSelectableAndStructureChangesStayInTheirOriginalFiles(){
         var definition=Declared() with{Source=new("1",[
-            new("Root.cs","namespace Sample{internal static partial class DatabaseGenerator;} namespace Sample.Tables{public partial struct Item{[global::Seamless.Database.Key]public int Id{get;init;} public string Describe()=>Id.ToString();}}"),
+            new("Root.cs","namespace Sample{internal static partial class DatabaseGenerator;} namespace Sample.Tables{public partial struct Item{[Seamless.Database.Key] public int Id{get;init;} public string Describe()=>Id.ToString();}}"),
             new("More.cs","// file comment\nnamespace Sample.Tables{public partial struct Item{public string Title{get;init;}}}")
         ],[])};
         var design=Designer.ReadObjectDefinition(definition,Target());Assert.Equal(2,design.Parts.Length);

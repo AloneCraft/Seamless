@@ -43,7 +43,8 @@ internal static class EmptyDatabaseRebuild{
         RequireVerified(verifier,verificationCopy,receipt,id,version,artifact,cancellation,transfer);
         using var rows=transfer is null?null:new HostRebuildRows(transfer,receipt);
         var nextVersion=checked(version+1);
-        var drafts=Records<Draft>(store,"draft").Where(draft=>draft.Definition.Id==id&&draft.BaseVersion==version)
+        var drafts=store.DraftHeaders().Where(draft=>draft.Definition.Id==id&&draft.BaseVersion==version)
+            .Select(draft=>store.ReadDraft(draft.Owner,id)!)
             .Select(draft=>draft with{BaseVersion=nextVersion,Revision=checked(draft.Revision+1)}).ToArray();
         var operation=new OperationInfo(Guid.NewGuid(),"offline-maintenance",active.Database,id,OperationState.Running,null,null,DateTimeOffset.UtcNow,BackupPath:backup);
         var builder=new DraftSdkBuilder(store.SdkBuildWorkRoot,store.SourceBuilds,store.UsesDefaultBuildWorkRoot);
@@ -59,10 +60,10 @@ internal static class EmptyDatabaseRebuild{
             store.WritePublication(candidate,()=>{
                 if(candidate.AuditOrigin is{} origin){store.Put("auditOrigin",origin.WalId.ToString("N"),origin);}
                 store.Put("version",id+":"+nextVersion,next);store.Put("active",id,next);
-                foreach(var draft in drafts){store.Put("draft",ManagementStore.Normalize(draft.Owner)+":"+id,draft);}
                 store.Put("operation",operation.Id.ToString("N"),complete);
                 store.AddHistory(operation.Owner,active.Database,preserveRows?"DatabaseHostRebuilt":"EmptyDatabaseRebuilt",id,nextVersion);
             });
+            foreach(var draft in drafts){store.SaveDraftFile(draft);}
             operation=complete;
         },selected:compiled,fill:(instance,token)=>{
             if(rows is null){RequireEmpty(instance);}

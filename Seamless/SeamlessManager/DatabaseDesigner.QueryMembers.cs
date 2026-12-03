@@ -26,7 +26,7 @@ public static partial class DatabaseDesigner{
                 foreach(var extension in type.GetTypeMembers().Where(static item=>item.IsExtension&&item.Arity==0)){
                     if(extension.ExtensionParameter?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not ParameterSyntax{Type:QualifiedNameSyntax receiver} parameter
                         ||receiver.SyntaxTree!=tree||!declaration.Span.Contains(parameter.Span)
-                        ||!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(receiver.Left).Symbol,container)
+                        ||!IsQueryReceiverOwner(model.GetSymbolInfo(receiver.Left).Symbol,container)
                         ||!interfaces.TryGetValue(receiver.Right.Identifier.ValueText,out var schema)){continue;}
                     foreach(var member in extension.GetMembers().Where(static member=>!member.IsStatic&&member.DeclaredAccessibility==Accessibility.Public)){
                         if(member.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree==tree).Select(reference=>reference.GetSyntax()).FirstOrDefault() is not MemberDeclarationSyntax syntax){continue;}
@@ -44,6 +44,8 @@ public static partial class DatabaseDesigner{
         }
         return members.ToArray();
     }
+    private static bool IsQueryReceiverOwner(ISymbol? owner,INamedTypeSymbol container)=>
+        SymbolEqualityComparer.Default.Equals(owner,container)||SymbolEqualityComparer.Default.Equals(owner,container.ContainingNamespace);
     private static ITypeSymbol? SetElement(ITypeSymbol type)=>type is INamedTypeSymbol{Name:"ISet",TypeArguments.Length:1} set&&set.ContainingNamespace.ToDisplayString()=="Seamless.Collections"?set.TypeArguments[0]:null;
 
     private static QueryMember? FindQueryMember(CSharpCompilation compilation,Definition definition,string path)=>

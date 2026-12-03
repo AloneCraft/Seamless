@@ -4,6 +4,7 @@ using System.Collections.Immutable;
 using System.Linq;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -77,7 +78,23 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         if(operation.ReturnedValue is null||IsExplicitOptIn(operation.ReturnedValue)||!IsUnordered(operation.ReturnedValue,new HashSet<ISymbol>(SymbolEqualityComparer.Default))){
             return;
         }
-        if(context.ContainingSymbol is IMethodSymbol method&&!HasReturnAttribute(method)&&!IsKnownUnorderedType(method.ReturnType)){
+        var method=context.ContainingSymbol as IMethodSymbol;
+        // Operation callbacks may be reported for the method containing an inline lambda.
+        // Use the innermost return contract, including the receiving parameter for a direct callback.
+        for(var scope=operation.Parent;scope is not null;scope=scope.Parent){
+            if(scope is IAnonymousFunctionOperation lambda){
+                if(lambda.Parent is IDelegateCreationOperation{Parent:IArgumentOperation{Parameter:{} parameter}}&&HasAttribute(parameter)){
+                    return;
+                }
+                method=lambda.Symbol;
+                break;
+            }
+            if(scope is ILocalFunctionOperation local){
+                method=local.Symbol;
+                break;
+            }
+        }
+        if(method is not null&&!HasReturnAttribute(method)&&!IsKnownUnorderedType(method.ReturnType)){
             context.ReportDiagnostic(Diagnostic.Create(LostOriginRule,operation.Syntax.GetLocation(),method.Name));
         }
     }
@@ -85,6 +102,8 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
     private static void AnalyzeAssignment(OperationAnalysisContext context){
         if(!ShouldAnalyze(context)){return;}
         var assignment=(ISimpleAssignmentOperation)context.Operation;
+        if(assignment.Syntax.FirstAncestorOrSelf<AnonymousObjectMemberDeclaratorSyntax>() is {Parent:AnonymousObjectCreationExpressionSyntax{Parent:LambdaExpressionSyntax{Parent:ArgumentSyntax{Parent:ArgumentListSyntax{Parent:InvocationExpressionSyntax call}}}}}&&
+            assignment.SemanticModel is{} model&&global::Seamless.FLinq.Generator.RelationalAssignmentLowering.IsAssignRelations(call,model)){return;}
         if(IsExplicitOptIn(assignment.Value)||!IsUnordered(assignment.Value,new HashSet<ISymbol>(SymbolEqualityComparer.Default))){
             return;
         }
@@ -105,7 +124,7 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         }
         switch(operation){
             case IParameterReferenceOperation parameter:
-                return HasAttribute(parameter.Parameter);
+                return parameter.Parameter.Type.TypeKind!=TypeKind.Delegate&&HasAttribute(parameter.Parameter);
             case IFieldReferenceOperation field:
                 return HasAttribute(field.Field);
             case IPropertyReferenceOperation property:

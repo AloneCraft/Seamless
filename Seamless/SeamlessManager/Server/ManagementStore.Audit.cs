@@ -15,7 +15,7 @@ public sealed partial class ManagementStore{
     private static void Validate(AuditReadKey key){if(key.AuthorityId==Guid.Empty||key.WindowEnd<=key.WindowStart||key.PolicyVersion<0){throw new ManagementException("Validation","集計キーが不正です。");}TextBound(key.SubjectId,1024,true);TextBound(key.Database,128,true);TextBound(key.QueryId,1024,true);TextBound(key.CodeVersion,256);}
     private static string Hash<T>(T value)=>Convert.ToHexString(SHA256.HashData(MemoryPackSerializer.Serialize(value)));
     private static bool SameAuditValues(AuditEvent left,AuditEvent right)=>left==right&&left.StartedAt.EqualsExact(right.StartedAt)&&left.CompletedAt.EqualsExact(right.CompletedAt);
-    private Guid SummaryId(AuditReadKey key){if(this.Format>=5){return AuditReadIdentity.Id(key);}return new(SHA256.HashData(MemoryPackSerializer.Serialize(key)).AsSpan(0,16));}
+    private Guid SummaryId(AuditReadKey key)=>AuditReadIdentity.Id(key);
     private static string SearchText(AuditEvent value)=>string.Join('\n',value.SubjectId,value.Database,value.ObjectId,value.ResultCode,value.Message,value.Namespace,value.TypeName,value.MethodName,value.MethodSignature,string.Join('.',new[]{value.Namespace,value.TypeName,value.MethodName}.Where(static item=>!string.IsNullOrEmpty(item)))).ToUpperInvariant();
     public long AppendAudit(AuditEvent value){_=this.AuditDatabase;Validate(value);long result=0;this.Write(()=>result=this.AppendAuditInside(value));return result;}
     internal long AppendAuditInside(AuditEvent value){
@@ -24,7 +24,7 @@ public sealed partial class ManagementStore{
             // unmanaged値の未使用バイトは値の同一性ではない。既存の保存形式・ハッシュも維持する。
             if(existing.Hash!=hash&&(!data.AuditEvents.TryGetValue(new(existing.Sequence),out var saved)||!SameAuditValues(saved.Value,value))){throw new ManagementException("Conflict","監査イベントIDが異なる内容で再利用されました。");}return existing.Sequence;
         }
-        data.AuditState.TryGetValue(new(0),out var state);var sequence=checked(state.EventSequence+1);data.AuditEvents.SetStorageRow(new(sequence),new(sequence,value,SearchText(value)));data.AuditEventIds.SetStorageRow(new(value.EventId),new(value.EventId,sequence,hash));
+        data.AuditState.TryGetValue(new(0),out var state);var sequence=checked(state.EventSequence+1);data.AuditEvents.Insert(new(sequence,value,SearchText(value)));data.AuditEventIds.Insert(new(value.EventId,sequence,hash));
         var day=DateOnly.FromDateTime(value.CompletedAt.UtcDateTime).DayNumber;if(data.AuditDays.TryGetValue(new(day),out var range)){range=range with{FirstSequence=Math.Min(range.FirstSequence,sequence),LastSequence=Math.Max(range.LastSequence,sequence)};}else{range=new(day,sequence,sequence);}data.AuditDays.SetStorageRow(new(day),range);data.AuditState.SetStorageRow(new(0),state with{Id=0,EventSequence=sequence});return sequence;
     }
     private static string[] Validate(AuditQuery query){
@@ -54,15 +54,15 @@ public sealed partial class ManagementStore{
         }
     }
     public bool ApplyReadSummaryBatch(Guid batchId,AuditReadDelta[] deltas){
-        _=this.AuditDatabase;if(batchId==Guid.Empty||deltas is null||deltas.Length is 0 or >1024){throw new ManagementException("Validation","集計バッチは1〜1024件です。");}var frozen=deltas.ToArray();foreach(var item in frozen){Validate(item.Key);if(item.Count<=0){throw new ManagementException("Validation","集計件数は正数です。");}}string hash;if(this.Format>=5){hash=AuditReadIdentity.BatchHash(frozen);}else{hash=Hash(frozen);}var applied=false;
+        _=this.AuditDatabase;if(batchId==Guid.Empty||deltas is null||deltas.Length is 0 or >1024){throw new ManagementException("Validation","集計バッチは1〜1024件です。");}var frozen=deltas.ToArray();foreach(var item in frozen){Validate(item.Key);if(item.Count<=0){throw new ManagementException("Validation","集計件数は正数です。");}}var hash=AuditReadIdentity.BatchHash(frozen);var applied=false;
         this.Write(()=>{
-            var data=this.AuditDatabase;if(data.AuditBatches.TryGetValue(new(batchId),out var prior)){if(prior.Hash!=hash){if(this.Format>=5&&!prior.Hash.StartsWith("v2:",StringComparison.Ordinal)){if(prior.Hash==Hash(frozen)){return;}throw new ManagementException("LegacyReplayUnverifiable","旧形式の集計バッチは再送内容を照合できません。別IDで再送せず、保存済みの集計を確認してください。");}throw new ManagementException("Conflict","集計バッチIDが異なる内容で再利用されました。");}return;}
+            var data=this.AuditDatabase;if(data.AuditBatches.TryGetValue(new(batchId),out var prior)){if(prior.Hash!=hash){if(!prior.Hash.StartsWith("v2:",StringComparison.Ordinal)){if(prior.Hash==Hash(frozen)){return;}throw new ManagementException("LegacyReplayUnverifiable","旧形式の集計バッチは再送内容を照合できません。別IDで再送せず、保存済みの集計を確認してください。");}throw new ManagementException("Conflict","集計バッチIDが異なる内容で再利用されました。");}return;}
             data.AuditState.TryGetValue(new(0),out var state);
             foreach(var delta in frozen){var id=this.SummaryId(delta.Key);AuditSummaryRow row;
                 if(data.ReadSummaryIds.TryGetValue(new(id),out var location)){if(!data.ReadSummaries.TryGetValue(new(location.Sequence),out row)||row.Key!=delta.Key){throw new InvalidDataException("集計キーが衝突しています。");}row=row with{Count=checked(row.Count+delta.Count),SavedAt=DateTimeOffset.UtcNow};}
-                else{state=state with{SummarySequence=checked(state.SummarySequence+1)};row=new(state.SummarySequence,delta.Key,delta.Count,DateTimeOffset.UtcNow);data.ReadSummaryIds.SetStorageRow(new(id),new(id,row.Sequence));}data.ReadSummaries.SetStorageRow(new(row.Sequence),row);
+                else{state=state with{SummarySequence=checked(state.SummarySequence+1)};row=new(state.SummarySequence,delta.Key,delta.Count,DateTimeOffset.UtcNow);data.ReadSummaryIds.Insert(new(id,row.Sequence));}data.ReadSummaries.SetStorageRow(new(row.Sequence),row);
             }
-            data.AuditState.SetStorageRow(new(0),state);data.AuditBatches.SetStorageRow(new(batchId),new(batchId,hash));applied=true;
+            data.AuditState.SetStorageRow(new(0),state);data.AuditBatches.Insert(new(batchId,hash));applied=true;
         });return applied;
     }
     public AuditReadEntry? ReadSummary(AuditReadKey key){Validate(key);lock(this.gate){var data=this.AuditDatabase;using var read=this.database.BeginReadSession();if(!data.ReadSummaryIds.TryGetValue(new(this.SummaryId(key)),out var location)){return null;}if(!data.ReadSummaries.TryGetValue(new(location.Sequence),out var row)||row.Key!=key){throw new InvalidDataException("集計キーが一致しません。");}return ReadAuditEntry(row,this.ReadAuditMethod(key.CodeVersion),true);}}

@@ -3,12 +3,15 @@ using Seamless.Collections;
 using Seamless.Collections.Tsavorite;
 using FactAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using TheoryAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
 
 using Seamless.FLinq;
 using Seamless.FLinq.Generator;
@@ -182,9 +185,16 @@ public sealed partial class OptimizationFixedPointTests{
             pipelineTerminations.Any(static termination=>termination.GetProperty("RoundCount").GetInt32()>=2
                 &&termination.GetProperty("Termination").GetString()=="FixedPoint"),
             result.Traces[0]);
-        Assert.Contains(
-            document.RootElement.GetProperty("Events").EnumerateArray(),
-            static traceEvent=>traceEvent.GetProperty("RuleId").GetString() is "Pipeline.Reverse" or "Algebraic.Reverse"); // Reverse の打ち消しは、構文の層(Algebraic)が先に行うことがある。
+        var reverse=Assert.Single(document.RootElement.GetProperty("Events").EnumerateArray(),
+            static traceEvent=>traceEvent.GetProperty("RuleId").GetString()=="Pipeline.Reverse");
+        var change=reverse.GetProperty("GraphChange");
+        var edge=Assert.Single(change.GetProperty("Reconnections").EnumerateArray());
+        var nodes=change.GetProperty("After").GetProperty("Nodes").EnumerateArray().ToArray();
+        var from=Assert.Single(nodes,node=>node.GetProperty("Id").GetString()==edge.GetProperty("From").GetString());
+        var to=Assert.Single(nodes,node=>node.GetProperty("Id").GetString()==edge.GetProperty("To").GetString());
+        Assert.Equal("Distinct",from.GetProperty("Label").GetString());
+        Assert.Equal("Distinct",to.GetProperty("Label").GetString());
+        Assert.Equal(from.GetProperty("Id").GetString(),Assert.Single(to.GetProperty("Inputs").EnumerateArray()).GetString());
     }
 
     [Fact]
@@ -210,6 +220,103 @@ public sealed partial class OptimizationFixedPointTests{
 
         Assert.Empty(result.Errors);
         Assert.Empty(result.Traces);
+    }
+
+    [Theory]
+    [InlineData("Legacy")]
+    [InlineData("GlobalFixedPoint")]
+    public void OptimizationStagesCanBeInvokedIndependently(string convergenceMode){
+        var source=$$"""
+            using System.Linq;
+            using Seamless.FLinq;
+            namespace Sample;
+            public sealed class Container{
+                [LinqIntercept(true, Optimizations=LinqOptimizations.All, ConvergenceMode=LinqConvergenceMode.{{convergenceMode}}, EmitOptimizationStages=true)]
+                private static int[] Query(int[] source)=>source
+                    .Select(static value=>value)
+                    .Where(static value=>value>0)
+                    .Where(static value=>value<10)
+                    .ToArray();
+                public int[] Run(int[] source)=>Query(source);
+            }
+            """;
+        var generated=Generate(source);
+        Assert.Empty(generated.Errors);
+        Assert.Contains("Pipeline.Where",Assert.Single(generated.Traces));
+
+        var compilation=GenerateExecutable(source);
+        var baseline=GenerateExecutable(source.Replace(", EmitOptimizationStages=true","",StringComparison.Ordinal));
+        var finalBody=InterceptedBody(compilation);
+        Assert.True(SyntaxFactory.AreEquivalent(InterceptedBody(baseline),finalBody));
+        string[] stageNames=["Original","AfterLogicalOptimization","AfterPipelineOptimization","Final"];
+        var stageMethods=compilation.SyntaxTrees.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>())
+            .Where(method=>stageNames.Contains(method.Identifier.ValueText)).ToDictionary(method=>method.Identifier.ValueText);
+        const string removalRule="Algebraic.IdentitySelectRemoval",fusionRule="Pipeline.Where";
+        Assert.DoesNotContain(removalRule,stageMethods["Original"].Body!.ToFullString());
+        var logicalBody=stageMethods["AfterLogicalOptimization"].Body!.ToFullString();
+        Assert.Contains(removalRule,logicalBody);
+        Assert.DoesNotContain(fusionRule,logicalBody);
+        var pipelineBody=stageMethods["AfterPipelineOptimization"].Body!.ToFullString();
+        Assert.Contains(removalRule,pipelineBody);
+        Assert.Contains(fusionRule,pipelineBody);
+        Assert.Contains("&&",pipelineBody);
+        var finalStageBody=stageMethods["Final"].Body!.ToFullString();
+        Assert.Contains(removalRule,finalStageBody);
+        Assert.Contains(fusionRule,finalStageBody);
+
+        using var pe=new MemoryStream();
+        using var pdb=new MemoryStream();
+        var emit=compilation.Emit(pe,pdbStream:pdb,options:new EmitOptions(debugInformationFormat:DebugInformationFormat.PortablePdb));
+        Assert.True(emit.Success,string.Join(Environment.NewLine,emit.Diagnostics));
+        pdb.Position=0;
+        using(var image=new PEReader(new MemoryStream(pe.ToArray())))
+        using(var symbols=MetadataReaderProvider.FromPortablePdbStream(pdb)){
+            var definitions=image.GetMetadataReader();
+            var debug=symbols.GetMetadataReader();
+            var stepType=Assert.Single(definitions.TypeDefinitions
+                .Select(definitions.GetTypeDefinition),type=>definitions.GetString(type.Name).EndsWith("_Steps",StringComparison.Ordinal));
+            foreach(var stageName in stageNames){
+                var method=Assert.Single(stepType.GetMethods(),handle=>definitions.GetString(definitions.GetMethodDefinition(handle).Name)==stageName);
+                var detail=debug.GetMethodDebugInformation(method.ToDebugInformationHandle());
+                var point=detail.GetSequencePoints().First(point=>!point.IsHidden);
+                var document=debug.GetDocument(point.Document.IsNil?detail.Document:point.Document);
+                Assert.EndsWith(".g.cs",debug.GetString(document.Name),StringComparison.Ordinal);
+            }
+        }
+        pe.Position=0;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext(convergenceMode+"OptimizationStages",isCollectible:true);
+        try{
+            var assembly=context.LoadFromStream(pe);
+            var stages=Assert.Single(assembly.GetTypes(),type=>type.Name.EndsWith("_Steps",StringComparison.Ordinal));
+            var exported=Assert.IsType<string>(stages.GetField("OptimizationTraceJson")?.GetRawConstantValue());
+            using var trace=JsonDocument.Parse(exported);
+            var events=trace.RootElement.GetProperty("Events").EnumerateArray().ToArray();
+            var deletion=Assert.Single(events,step=>step.GetProperty("RuleId").GetString()==removalRule);
+            Assert.Contains(deletion.GetProperty("GraphChange").GetProperty("Links").EnumerateArray(),
+                link=>link.GetProperty("Kind").GetString()=="Removed");
+            var fusion=Assert.Single(events,step=>step.GetProperty("RuleId").GetString()==fusionRule);
+            Assert.Equal(2,fusion.GetProperty("GraphChange").GetProperty("Links").EnumerateArray()
+                .Count(link=>link.GetProperty("Kind").GetString()=="Fused"));
+            foreach(var name in stageNames){
+                Assert.False(string.IsNullOrWhiteSpace(trace.RootElement.GetProperty("Stages").GetProperty(name).GetString()));
+                Assert.NotEmpty(trace.RootElement.GetProperty("StageGraphs").GetProperty(name).GetProperty("Nodes").EnumerateArray());
+            }
+            Assert.Contains("&&",trace.RootElement.GetProperty("Stages").GetProperty("AfterPipelineOptimization").GetString());
+            int[] values=[10,4,-1,4,0,7];
+            foreach(var name in stageNames){
+                var stage=stages.GetMethod(name);
+                Assert.NotNull(stage);
+                Assert.Equal(new[]{4,4,7},(int[])stage.Invoke(null,[values])!);
+                Assert.Empty((int[])stage.Invoke(null,[Array.Empty<int>()])!);
+            }
+        }finally{
+            context.Unload();
+        }
+
+        static Microsoft.CodeAnalysis.CSharp.Syntax.BlockSyntax InterceptedBody(CSharpCompilation compilation)=>
+            compilation.SyntaxTrees.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>())
+                .Single(method=>method.Identifier.ValueText.StartsWith("OptimizedLinq_",StringComparison.Ordinal)
+                    &&method.AttributeLists.ToString().Contains("InterceptsLocation",StringComparison.Ordinal)).Body!;
     }
 
     [Fact]
@@ -269,7 +376,7 @@ public sealed partial class OptimizationFixedPointTests{
         var compilation=GeneratorTestHelpers.CreateCompilation([("Container.cs",source)])
             .WithAssemblyName("GlobalFixedPointMeaningProbe");
         var originalTree=compilation.SyntaxTrees.Single();
-        var executableTree=CSharpSyntaxTree.ParseText(source,parseOptions,path:"Container.cs");
+        var executableTree=CSharpSyntaxTree.ParseText(source,parseOptions,path:"Container.cs",encoding:Encoding.UTF8);
         compilation=compilation.ReplaceSyntaxTree(originalTree,executableTree);
         GeneratorDriver driver=CSharpGeneratorDriver.Create(
             [new FLinqIncrementalGenerator().AsSourceGenerator()],

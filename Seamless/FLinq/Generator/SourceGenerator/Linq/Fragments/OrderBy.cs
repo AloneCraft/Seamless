@@ -59,7 +59,7 @@ internal abstract class OrderingBase(int 番号,Enumerable source,FuncFragment k
         var bound=new FirstConsumerOrdering(ordering.FragmentIndex,boundSource,ordering.OwnKeySelector,
             ordering.OwnRawComparer,ordering.OwnDescending,ordering.OwnIsThenBy){
             MaxTakeCountExpression=ordering.MaxTakeCountExpression,
-            SourceContainsAnchor=ordering.SourceContainsAnchor
+            SourceContainsNoHoist=ordering.SourceContainsNoHoist
         };
         bound.ApplyRenderContext(ordering.RenderContext);
         return bound;
@@ -72,7 +72,7 @@ internal abstract class OrderingBase(int 番号,Enumerable source,FuncFragment k
         var stage=new PipelineStage(kind,this.OwnKeySelector,this.OwnRawComparer,this.ElementType,this.ElementType,
             keyType:FuncReturnTypeName(this.OwnKeySelector),descending:this.OwnDescending);
         var pipeline=new PipelineEnumerable(this.FragmentIndex,this.OwnSource,[stage],this.ElementType){
-            SourceContainsAnchor=this.SourceContainsAnchor
+            SourceContainsNoHoist=this.SourceContainsNoHoist
         };
         pipeline.ApplyRenderContext(this.RenderContext);
         return pipeline;

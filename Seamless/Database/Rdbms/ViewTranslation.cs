@@ -7,7 +7,9 @@ public sealed record ViewTranslationColumn(string Name,string CSharpName,Databas
 /// 訳の中で FROM に書ける表やビュー。<paramref name="Access"/> は読み取りの入口 q からたどる式(q を除く)、
 /// <paramref name="RowType"/> は行の型の完全な名前(global:: から)。どちらも生成器が出すコードの名前に合わせる。
 /// </summary>
-public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView);
+public sealed record ViewTranslationRelation(string Schema,string Name,string Access,string RowType,IReadOnlyList<ViewTranslationColumn> Columns,bool IsView){
+    internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
+}
 
 /// <summary>訳すビュー1つ。</summary>
 public sealed record ViewTranslationTarget(string Schema,ViewCatalog View);
@@ -27,7 +29,11 @@ public sealed record ViewTranslationRequest(
     string DatabaseCollation,
     IReadOnlyDictionary<string,string> SchemaIdentifiers,
     IReadOnlyList<ViewTranslationRelation> Relations,
-    IReadOnlyList<ViewTranslationTarget> Views);
+    IReadOnlyList<ViewTranslationTarget> Views){
+    internal IReadOnlyList<SqlTranslation.CatalogScalarRoutine> ScalarRoutines{get;init;}=[];
+    internal bool UseNamespaceReaders{get;init;}
+    internal bool PreserveDuplicateRows{get;init;}
+}
 
 /// <summary>
 /// ビューの訳の結果。<paramref name="Translated"/> に入ったビューだけが <paramref name="Source"/> に含まれる。
@@ -57,4 +63,5 @@ public interface IViewTranslator{
 public sealed record ViewImportOptions(IViewTranslator Translator){
     /// <summary>写しにするビュー(「スキーマ.名前」、SQL 上の名前。大文字小文字は区別しない)。</summary>
     public IReadOnlyCollection<string> SnapshotViews{get;init;}=[];
+    internal bool PreserveDuplicateRows{get;init;}
 }

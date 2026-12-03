@@ -65,9 +65,10 @@ internal sealed class DatabaseConcurrencyGate{
     }
 }
 
-internal sealed class DatabaseReadSessionState(IDisposable? lease){
+internal sealed class DatabaseReadSessionState(IDisposable? lease,long storeRevision=0){
     public IDisposable? Lease{get;}=lease;
     public int Depth{get;set;}
+    internal long StoreRevision{get;}=storeRevision;
 }
 
 public sealed class DatabaseReadSession:IDisposable{

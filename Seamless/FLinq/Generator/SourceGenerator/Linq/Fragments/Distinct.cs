@@ -230,7 +230,7 @@ internal abstract class DistinctByBase(int 番号,Enumerable source,FuncFragment
         // Range の x%C のキーは各符号の区間の先頭 C 個で初めて現れる(RangeModuloDistinctRoot)。Consume の文は列挙子の構造体を使わない。
         if(source is RangeRoot range
             &&comparer=="null"
-            &&!source.TreeContainsAnchor()
+            &&!source.TreeContainsNoHoist()
             &&RangeModuloOrderRoot.TryGetModulus(keySelector,out var modulus)) {
             return new RangeModuloDistinctRoot(番号,range,modulus).GetConsumeExecutionStatement(consumerName);
         }
@@ -270,8 +270,8 @@ internal abstract class DistinctByBase(int 番号,Enumerable source,FuncFragment
         """;
 
     private bool CanMergeWith(DistinctByBase previous) {
-        if(this.KeySelector.ContainsAnchor
-            ||previous.KeySelector.ContainsAnchor
+        if(this.KeySelector.ContainsNoHoist
+            ||previous.KeySelector.ContainsNoHoist
             ||!string.Equals(this.Comparer,previous.Comparer,StringComparison.Ordinal)
             ||this.KeySelector.RequiresStatementInlining
             ||previous.KeySelector.RequiresStatementInlining

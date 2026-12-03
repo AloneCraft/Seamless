@@ -2,9 +2,84 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Database.Transactions.Tests;
 
 public sealed partial class DatabaseTransactionExpansionTests{
+    [Fact]
+    public async Task NestedJoinPairsExpandFromNamedViewAndKeepSqlMultiplicity(){
+        const string source="""
+            using System;using System.Collections;using System.Linq;using System.Reflection;using System.Text.Json;using System.Threading.Tasks;
+            using Seamless.Database;using Seamless.Database.SqlServer.Functions;using Seamless.Linq;
+            namespace NestedJoinPairsView;
+            internal static partial class DatabaseGenerator;
+            public readonly record struct Sale(int Id,int? Item);
+            public readonly record struct Item(int Id,int? Category);
+            public readonly record struct Category(int Id,int? Code,int Price);
+            public readonly record struct Result(int Price);
+            public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
+                public Table<int,Sale> Sales=>this.Table<int,Sale>(static row=>row.Id);
+                public Table<int,Item> Items=>this.Table<int,Item>(static row=>row.Id);
+                public Table<int,Category> Categories=>this.Table<int,Category>(static row=>row.Id);
+            }
+            public static class Views{
+                extension(Database.IReader q){
+                    [ImportedDatabaseView("dbo","NestedPairs")]
+                    public global::Seamless.Collections.ISet<Result> NestedPairs=>SqlProjection.ProjectRows(
+                        q.Sales.JoinPairs((q.Items.Where(item=>item.Id>0).JoinPairs(q.Categories,item=>item.Category,category=>category.Code)),
+                            sale=>sale.Item,item=>(int?)item.Item1.Id),
+                        static row=>new Result(row.Item2.Item2.Price));
+                }
+            }
+            public static class Entry{
+                public static async Task<string> Run(){
+                    using var db=new Database(DatabaseContainerOptions.InMemory with {
+                        IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
+                        TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!
+                    });
+                    _=db.Sales;_=db.Items;_=db.Categories;
+                    await using(var writable=await db.BeginTransactionAsync()){
+                        writable.Sales.Insert(new(1,7));writable.Sales.Insert(new(2,7));writable.Sales.Insert(new(3,8));
+                        writable.Sales.Insert(new(4,null));writable.Sales.Insert(new(5,10));
+                        writable.Items.Insert(new(7,30));writable.Items.Insert(new(8,null));writable.Items.Insert(new(10,40));
+                        writable.Categories.Insert(new(1,30,11));writable.Categories.Insert(new(2,30,11));
+                        writable.Categories.Insert(new(3,null,900));writable.Categories.Insert(new(4,40,22));
+                        await writable.CommitAsync();
+                    }
+                    var query=db.Queries.Single(item=>item.Name=="NestedPairs");
+                    var optimized=(string?)typeof(DatabaseQuery).GetProperty("OptimizedCSharp",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(query);
+                    int[] distinct;
+                    using(var result=query.Execute(db)){
+                        distinct=((IEnumerable)result.Value).Cast<Result>().Select(row=>row.Price).Order().ToArray();
+                    }
+                    using var full=query.Execute(db);
+                    var read=typeof(SqlProjection).GetMethod("ReadSqlRows",BindingFlags.Static|BindingFlags.NonPublic)!;
+                    var rows=(IEnumerable)read.Invoke(null,[full.Value])!;
+                    var prices=rows.Cast<Result>().Select(row=>row.Price).Order().ToArray();
+                    return JsonSerializer.Serialize(new { optimized=optimized is not null, distinct, prices });
+                }
+            }
+            """;
+        var evidence=Environment.GetEnvironmentVariable("SEAMLESS_COUNT_JOIN_EVIDENCE");
+        var (result,generated)=await RunBoundarySourceAsync(source,"NestedJoinPairsView",
+            evidence is null?null:Path.Combine(evidence,"nested-pairs-generated.cs"));
+        using var document=JsonDocument.Parse(result);
+        var root=document.RootElement;
+        Assert.Equal(new[]{11,22},root.GetProperty("distinct").EnumerateArray().Select(static value=>value.GetInt32()));
+        Assert.Equal(new[]{11,11,11,11,22},root.GetProperty("prices").EnumerateArray().Select(static value=>value.GetInt32()));
+        Assert.True(root.GetProperty("optimized").GetBoolean());
+        Assert.Contains(generated,code=>{
+            var declarations=CSharpSyntaxTree.ParseText(code).GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().ToArray();
+            return declarations.Any(type=>type.Modifiers.Any(token=>token.RawKind==(int)SyntaxKind.FileKeyword)&&type.Modifiers.Any(token=>token.RawKind==(int)SyntaxKind.StaticKeyword))
+                &&declarations.SelectMany(type=>type.Members.OfType<MethodDeclarationSyntax>()).Any(method=>
+                    method.Identifier.ValueText.StartsWith("OptimizeQuery",StringComparison.Ordinal)
+                    &&(method.Body is not null||method.ExpressionBody is not null));
+        });
+    }
+
+
+
     [Fact]
     public async Task SnapshotBoundViewKeepsItsSetBoundaryWhileDirectRowsUseThePrimaryKeyIndex(){
         const string source="""
@@ -27,7 +102,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                 [LinqIntercept(true)] private int[] ThroughView(Database.TypedTransaction tx,int limit)=>tx.Outer.Where(row=>row.Id<limit).Join(tx.Identity,row=>this.Key(row),static row=>row.Id,static(a,b)=>a.Id*100+b.Value).ToArray();
                 public static async Task<string> Run(){
                     using var db=new Database(DatabaseContainerOptions.InMemory with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=0,MaxMetadataBytes=1<<20,MaintenanceReserveMemoryBytes=1<<20,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}});
-                    _=db.Inner;await using(var seed=await db.BeginTransactionAsync()){for(var i=1;i<=3;i++)seed.Inner.Add(new(i,i*10));for(var i=0;i<80;i++)seed.Outer.Add(new(i,i%3+1));await seed.CommitAsync();}
+                    _=db.Inner;await using(var seed=await db.BeginTransactionAsync()){for(var i=1;i<=3;i++)seed.Inner.Insert(new(i,i*10));for(var i=0;i<80;i++)seed.Outer.Insert(new(i,i%3+1));await seed.CommitAsync();}
                     await using var read=await db.BeginReadOnlyTransactionAsync();
                     var keyType=typeof(Database).Assembly.GetTypes().Single(type=>type.Name.StartsWith("DatabaseJoinKey_",StringComparison.Ordinal));var key=keyType.GetMethod("Key",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Func<Row,int>>();var available=((global::Seamless.Transactions.Collections.TransactionCollection<int,Row>)read.Inner).Rows.TryGetJoinIndex(key,out _);
                     var entry=new Entry();var values=entry.Query(read,80);var calls=entry.calls;entry.calls=0;var viewValues=entry.ThroughView(read,80);var viewCalls=entry.calls;await read.CommitAsync();return JsonSerializer.Serialize(new{count=values.Length,calls,indexAvailable=available,values,viewValues,viewCalls});
@@ -74,7 +149,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
              private object Observe(Database.TypedTransaction tx,bool expanded){int[] values=[];string? error=null;try{if(this.mode=="emptyinner"){values=expanded?this.QueryEmpty(tx):this.ReferenceEmpty(tx);}else{var limit=this.mode=="emptyouter"?0:70;values=expanded?this.Query(tx,limit):this.Reference(tx,limit);}}catch(InvalidOperationException exception){error=exception.Message;}return new{values,error,events=this.events.ToArray(),this.filters,this.keys,this.results};}
              public static async Task<string> Run(){
               using var db=new Database(DatabaseContainerOptions.InMemory with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=0,MaxMetadataBytes=1<<20,MaintenanceReserveMemoryBytes=1<<20,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}});
-              _=db.Inner;_=db.Empty;await using(var seed=await db.BeginTransactionAsync()){seed.Inner.Add(new(7,31));for(var i=0;i<70;i++)seed.Outer.Add(new(i,7));await seed.CommitAsync();}
+              _=db.Inner;_=db.Empty;await using(var seed=await db.BeginTransactionAsync()){seed.Inner.Insert(new(7,31));for(var i=0;i<70;i++)seed.Outer.Insert(new(i,7));await seed.CommitAsync();}
               await using var read=await db.BeginReadOnlyTransactionAsync();var observations=new List<object>();foreach(var mode in new[]{"normal","filter","key","result","emptyinner","emptyouter"}){var expected=new Entry(mode).Observe(read,false);var actual=new Entry(mode).Observe(read,true);observations.Add(new{mode,expected,actual,equal=JsonSerializer.Serialize(expected)==JsonSerializer.Serialize(actual)});}await read.CommitAsync();return JsonSerializer.Serialize(observations);
              }
             }
@@ -111,13 +186,13 @@ public sealed partial class DatabaseTransactionExpansionTests{
               public static string Run(){
                using var db=new Database(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
                using(var tx=db.BeginTransaction()){
-                tx.Database.Employee.Job.Add(new(new(10),"clerk"));tx.Database.Employee.Job.Add(new(new(20),"lead"));
-                tx.Person.Address.Add(new(new(1),10));tx.Person.Address.Add(new(new(2),20));tx.Person.Address.Add(new(new(3),30));
+                tx.Database.Employee.Job.Insert(new(new(10),"clerk"));tx.Database.Employee.Job.Insert(new(new(20),"lead"));
+                tx.Person.Address.Insert(new(new(1),10));tx.Person.Address.Insert(new(new(2),20));tx.Person.Address.Insert(new(new(3),30));
                 tx.Commit();
                }
                var entry=new Entry();int[] expected;int[] actual;int[] local;bool same;bool sameTransaction;bool ownWrite;
                using(var r=db.BeginRead()){expected=entry.Reference(r);actual=entry.ByReader(r);local=entry.ByLocal(r);same=ReferenceEquals(r.Person.Database,r);}
-               using(var tx=db.BeginTransaction()){tx.Person.Database.Employee.Job.Add(new(new(30),"new"));sameTransaction=ReferenceEquals(tx.Person.Database,tx);ownWrite=tx.Employee.Job.ContainsKey(new(30));}
+               using(var tx=db.BeginTransaction()){tx.Person.Database.Employee.Job.Insert(new(new(30),"new"));sameTransaction=ReferenceEquals(tx.Person.Database,tx);ownWrite=tx.Employee.Job.ContainsKey(new(30));}
                return JsonSerializer.Serialize(new{expected,actual,local,same,sameTransaction,ownWrite});
               }
              }
@@ -167,6 +242,75 @@ public sealed partial class DatabaseTransactionExpansionTests{
     }
 
     [Fact]
+    public async Task GeneratedStageSessionKeepsOneSnapshotWhileAnotherTransactionCommits(){
+        const string source="""
+            using System;
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Text.Json;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Seamless.Database;
+            using Seamless.Linq;
+            namespace StageSnapshot{
+                internal static partial class DatabaseGenerator;
+                public readonly record struct Row(int Id,int Value);
+                public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
+                    public Table<int,Row> Items=>this.Table<int,Row>(static row=>row.Id);
+                }
+                public static class Queries{
+                    extension(Database.IReader q){
+                        public Seamless.Collections.ISet<Views.Positive> Positive=>q.Items
+                            .Where(static row=>row.Value>0).Where(static row=>row.Value<100)
+                            .Select(static row=>new Views.Positive(row.Value));
+                    }
+                }
+                public static class Entry{
+                    public static async Task<string> Run(){
+                        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                        using var db=new Database(DatabaseContainerOptions.InMemory with{
+                            IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,
+                            TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,
+                            TransactionHistory=new(){
+                                MaxRetainedMemoryBytes=64<<10,MaxRetainedStorageBytes=1<<20,MaxMetadataBytes=512<<10,
+                                MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=4<<20,
+                                MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)
+                            }
+                        });
+                        Write(10);
+                        var query=db.Queries.Single(candidate=>candidate.Name=="Positive");
+                        int original,logical,pipeline,final;
+                        using(var stages=query.OpenStageSession!(db,timeout.Token)){
+                            original=Read(stages.ExecuteOriginal([]));
+                            Task update;
+                            using(ExecutionContext.SuppressFlow()){update=Task.Run(()=>Write(20));}
+                            await update.WaitAsync(timeout.Token);
+                            logical=Read(stages.ExecuteLogical!());
+                            pipeline=Read(stages.ExecutePipeline!());
+                            final=Read(stages.ExecuteFinal([]));
+                        }
+                        using var later=query.Execute(db);
+                        return JsonSerializer.Serialize(new[]{original,logical,pipeline,final,Read(later.Value)});
+
+                        void Write(int value){
+                            using var writer=db.BeginTransaction(timeout.Token);
+                            if(value==10){writer.Items.Insert(new(1,value));}
+                            else{writer.Items[1]=new(1,value);}
+                            writer.Commit();
+                        }
+                        static int Read(object? rows)=>((IEnumerable<Views.Positive>)rows!).Single().Value;
+                    }
+                }
+            }
+            namespace StageSnapshot.Views{
+                public readonly record struct Positive(int Value);
+            }
+            """;
+        var(result,_)=await RunBoundarySourceAsync(source,"StageSnapshot");
+        Assert.Equal(new[]{10,10,10,10,20},JsonSerializer.Deserialize<int[]>(result));
+    }
+
+    [Fact]
     public async Task DeclaredViewBodyRunsInCallerCodeAndKeepsSetSemantics(){
         const string source="""
             using System;using System.Linq;using System.Collections.Generic;using System.Text.Json;using Seamless.Database;using Seamless.FLinq;using Seamless.Linq;
@@ -184,7 +328,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
               [LinqIntercept(true)]private IEnumerable<int> Query(Database.Reader r)=>r.Positive.Where(static row=>row.Value>1).Select(static row=>row.Value);
               [LinqIntercept(false)]private IEnumerable<int> Reference(Database.Reader r)=>r.Positive.Where(static row=>row.Value>1).Select(static row=>row.Value);
               public static string Run(){
-               using var db=new Database(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});using(var tx=db.BeginTransaction()){tx.Items.Add(new(1,1));tx.Items.Add(new(2,1));tx.Items.Add(new(3,3));tx.Commit();}
+               using var db=new Database(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});using(var tx=db.BeginTransaction()){tx.Items.Insert(new(1,1));tx.Items.Insert(new(2,1));tx.Items.Insert(new(3,3));tx.Commit();}
                using var r=db.BeginRead();
                Probe.Events.Clear();var entry=new Entry();int[] expected;try{expected=entry.Reference(r).Order().ToArray();}catch(Exception error){throw new InvalidOperationException("reference: "+error,error);}var expectedEvents=Probe.Events.Order().ToArray();Probe.Events.Clear();
                var pending=entry.Query(r);var before=Probe.Events.Count;int[] actual;try{actual=pending.Order().ToArray();}catch(Exception error){throw new InvalidOperationException("expanded: "+error,error);}var events=Probe.Events.Order().ToArray();Probe.Events.Clear();int[] again;try{again=pending.Order().ToArray();}catch(Exception error){throw new InvalidOperationException("again: "+error,error);}var againEvents=Probe.Events.Order().ToArray();
@@ -208,7 +352,9 @@ public sealed partial class DatabaseTransactionExpansionTests{
         Assert.Equal(value.GetProperty("expectedEvents").EnumerateArray().Select(static item=>item.GetString()),value.GetProperty("events").EnumerateArray().Select(static item=>item.GetString()));
         Assert.Equal(value.GetProperty("events").EnumerateArray().Select(static item=>item.GetString()),value.GetProperty("againEvents").EnumerateArray().Select(static item=>item.GetString()));
         // ビューの本体は呼び出し側へ取り込んで展開する(ビューの呼び出しは生成コードに残らない)。
-        var code=string.Join(Environment.NewLine,generated);
-        Assert.DoesNotMatch(@"\br\.Positive",code);
+        var accesses=generated.SelectMany(static code=>global::Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(code).GetRoot()
+            .DescendantNodes().OfType<global::Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax>());
+        Assert.DoesNotContain(accesses,static access=>access.Expression is global::Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax identifier
+            &&identifier.Identifier.ValueText=="r"&&access.Name.Identifier.ValueText=="Positive");
     }
 }

@@ -22,7 +22,7 @@ public sealed class Set<TKey,TRecord>:IReadOnlyCollection<TRecord>,IDisposable w
     /// <summary>表の版。成功した書き込みの回数の合計。値が同じなら、その間に書き込みが無かった。DB を開き直すと 0 から数える。</summary>
     public long Version => this.core.Version;
     internal int MaintenanceCount => this.core.MaintenanceCount;
-    /// <summary>追加する。同じキーがすでにあれば false。</summary>
+    /// <summary>新規行を追加する。同じ行があれば false を返し、値の異なる同一キーの行があれば例外を送出する。</summary>
     public bool Add(TRecord item) {
         // 広げてもログが空かない(予算が足りず広げられなかった)ときに繰り返さないよう、やり直しは3回まで。
         for(var attempt = 0; ; attempt++) {

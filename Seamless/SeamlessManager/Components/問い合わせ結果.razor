@@ -8,8 +8,9 @@
     <label class="引数入力">@表示文言.取得("実行時の計測")<select aria-label="@表示文言.取得("実行時の計測")" @bind="this.計測モード" disabled="@this.実行中か"><option value="@ObjectExecutionMeasurementMode.None">@表示文言.取得("計測なし")</option><option value="@ObjectExecutionMeasurementMode.Summary">@表示文言.取得("軽量実測")</option></select></label>
     <p class="小案内">@表示文言.取得("計測設定は次回の実行に適用します。")</p>
     <トレース設定 値="@this.トレース設定値" 値変更時="値=>this.トレース設定値=値" 操作禁止か="@this.実行中か"/>
-    <button class="主要ボタン" disabled="@実行中か" @onclick="実行時Async"><操作アイコン 種類="実行"/>@(表示文言.取得("実行"))</button>
-    @if(this.実行中か){<button type="button" class="控えめボタン" @onclick="this.実行取消時"><操作アイコン 種類="取消"/>@表示文言.取得("実行を取り消す")</button>}
+    <button class="主要ボタン" disabled="@実行中か" data-ui-sound="pending" @onclick="実行時Async"><操作アイコン 種類="実行"/>@(表示文言.取得("実行"))</button>
+    @if(this.実行中か){<button type="button" class="控えめボタン" data-ui-sound="stop" @onclick="this.実行取消時"><操作アイコン 種類="取消"/>@表示文言.取得("実行を取り消す")</button>}
+    <span hidden data-ui-sound-notice="@完了音">@実行世代</span>
     @if(案内 is not null){<p role="status">@案内</p>}
     @if(結果 is{} 表示){
         @if(表示.Statistics is{} 実測){
@@ -42,6 +43,7 @@
     private CancellationTokenSource? 実行取消;
     private long 実行世代;
     private string? 案内;
+    private string? 完了音;
     protected override void OnParametersSet(){
         if(ReferenceEquals(this.読込済み,this.定義)&&this.読込DB==this.DB名&&this.読込版==this.公開版){return;}
         this.実行世代++;var 前取消=this.実行取消;this.実行取消=null;前取消?.Cancel();this.実行中か=false;
@@ -52,7 +54,7 @@
         if(this.実行中か||this.破棄済みか){return;}
         var 世代=++this.実行世代;
         using var 取消=new CancellationTokenSource();this.実行取消=取消;
-        this.実行中か=true;this.案内=null;this.結果=null;
+        this.実行中か=true;this.案内=null;this.結果=null;this.完了音=null;
         try{
             await this.トレース実行時.InvokeAsync((Guid?)null);
             if(this.破棄済みか||世代!=this.実行世代){return;}
@@ -62,10 +64,10 @@
             if(this.破棄済みか||世代!=this.実行世代){return;}
             this.結果=結果;
             if(計測==ObjectExecutionMeasurementMode.Summary&&結果.Statistics is{} 実測){await this.実測完了時.InvokeAsync(実測);}
-            if(!this.破棄済みか&&世代==this.実行世代){await this.トレース実行時.InvokeAsync(結果.TraceExecutionId);}
+            if(!this.破棄済みか&&世代==this.実行世代){await this.トレース実行時.InvokeAsync(結果.TraceExecutionId);this.完了音="success";}
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){
-            if(!this.破棄済みか&&世代==this.実行世代){this.案内=表示文言.取得("実行を取り消しました。");}
-        }catch(Exception 例外){if(!this.破棄済みか&&世代==this.実行世代){this.案内=例外.Message;}}
+            if(!this.破棄済みか&&世代==this.実行世代){this.案内=表示文言.取得("実行を取り消しました。");this.完了音="cancel";}
+        }catch(Exception 例外){if(!this.破棄済みか&&世代==this.実行世代){this.案内=例外.Message;this.完了音="error";}}
         finally{if(世代==this.実行世代){this.実行中か=false;this.実行取消=null;}}
     }
     private void 実行取消時()=>this.実行取消?.Cancel();

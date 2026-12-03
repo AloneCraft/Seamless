@@ -23,7 +23,7 @@ public sealed partial class AuthorizationManager{
             var roles=current.Roles.ToDictionary(static role=>role.Id);var assignments=current.Bindings.ToHashSet();
             void ValidateRole(SecurityRole role){
                 if(!server&&(role.Rules.IsEmpty||role.Rules.Any(rule=>!current.IsWithin(rule.ResourceId,change.ScopeId)))){throw new AuthorizationException("OutsideDatabaseScope","Every edited role must belong entirely to this database.");}
-                if(role.Rules.Any(static rule=>((rule.Allow|rule.Deny)&(SecurityPermission.ManagePermissions|SecurityPermission.ManageServer))!=0)){operation.Demand(current.ServerId,SecurityPermission.ManageServer);}
+                if(role.Rules.Any(static rule=>((rule.Allow|rule.Deny)&(SecurityPermission.ManagePermissions|AuthorizationPolicySnapshot.ServerPermissions))!=0)){operation.Demand(current.ServerId,SecurityPermission.ManageServer);}
             }
             SecurityRole Existing(Guid id){if(!roles.TryGetValue(id,out var role)){throw new AuthorizationException("UnknownRole","The role is not registered.");}ValidateRole(role);return role;}
             foreach(var role in change.UpsertRoles){if(roles.ContainsKey(role.Id)){Existing(role.Id);}ValidateRole(role);roles[role.Id]=role;}

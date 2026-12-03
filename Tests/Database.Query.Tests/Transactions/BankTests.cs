@@ -23,13 +23,13 @@ public sealed class BankTests{
     [Fact]public async Task GeneratedIndexerTransferAndJoinedScopes(){
         using var database=new BankDatabase(Options());
         await using(var transaction=await database.BeginTransactionAsync()){
-            transaction.Accounts.Add(new(1,100));transaction.Accounts.Add(new(2,0));await transaction.CommitAsync();
+            transaction.Accounts.Insert(new(1,100));transaction.Accounts.Insert(new(2,0));await transaction.CommitAsync();
         }
         await using(var transaction=await database.BeginTransactionAsync()){
             var source=transaction.Accounts[1];var destination=transaction.Accounts[2];
             transaction.Accounts[1]=source with{Balance=source.Balance-40};transaction.Accounts[2]=destination with{Balance=destination.Balance+40};
-            Assert.Throws<InvalidOperationException>(()=>database.Accounts[1]);
-            Assert.Throws<InvalidOperationException>(()=>database.BeginTransaction());
+            DatabaseAssertions.Throws<InvalidOperationException>(()=>database.Accounts[1]);
+            DatabaseAssertions.Throws<InvalidOperationException>(()=>database.BeginTransaction());
             await using(var child=await transaction.BeginTransactionAsync()){
                 Assert.Equal(transaction.Id,child.Id);Assert.Equal(TransactionCommitKind.Voted,(await child.CommitAsync()).Kind);
             }
@@ -46,7 +46,7 @@ public sealed class BankTests{
         try{
             using(var database=new BankDatabase(Options(path))){
                 using(var load=database.BeginTransaction()){load.ImportTablesAsync(new SummarySource(new Account(1,10))).GetAwaiter().GetResult();load.Commit();}
-                await using var transaction=await database.BeginTransactionAsync();id=transaction.Id;transaction.Accounts.Add(new(1,123));lsn=(await transaction.CommitAsync()).Lsn;
+                await using var transaction=await database.BeginTransactionAsync();id=transaction.Id;transaction.Accounts.Insert(new(1,123));lsn=(await transaction.CommitAsync()).Lsn;
                 await database.CheckpointTransactionsAsync();
             }
             using(var database=new BankDatabase(Options(path))){
@@ -62,7 +62,7 @@ public sealed class BankTests{
         var path=Path.Combine(Path.GetTempPath(),"Seamless.C12.Bank",Guid.NewGuid().ToString("N"));
         try{
             using(var database=new BankDatabase(Options(path))){
-                using var transaction=database.BeginTransaction();transaction.Accounts.Add(new(1,123));transaction.Commit();
+                using var transaction=database.BeginTransaction();transaction.Accounts.Insert(new(1,123));transaction.Commit();
             }
             using(var database=new BankDatabase(Options(path))){Assert.Equal(123,database.Accounts[1].Balance);}
             using(var database=new BankDatabase(Options(path))){Assert.Equal(123,database.Accounts[1].Balance);}
@@ -75,25 +75,29 @@ public sealed class BankTests{
         try{
             using(var database=new BankDatabase(Options(path))){_ = database.Accounts;}
             using(var database=new BankDatabase(Options(path))){
-                using var transaction=database.BeginTransaction();transaction.Accounts.Add(new(1,123));transaction.Commit();
+                using var transaction=database.BeginTransaction();transaction.Accounts.Insert(new(1,123));transaction.Commit();
             }
             using(var database=new BankDatabase(Options(path))){Assert.Equal(123,database.Accounts[1].Balance);}
         }finally{if(Directory.Exists(path)){Directory.Delete(path,true);}}
     }
     [Fact]public async Task CompetingUpdatesAreSerializedAndIncompleteJoinedScopeAborts(){
         using var database=new BankDatabase(Options());
-        await using(var seed=await database.BeginTransactionAsync()){seed.Accounts.Add(new(1,0));await seed.CommitAsync();}
-        await Task.WhenAll(Enumerable.Range(0,20).Select(async _=>{
+        await using(var seed=await database.BeginTransactionAsync()){seed.Accounts.Insert(new(1,0));await seed.CommitAsync();}
+        var writers=new Task[20];
+        for(var index=0;index<writers.Length;index++){writers[index]=WriteAsync();}
+        await Task.WhenAll(writers);
+
+        async Task WriteAsync(){
             await using var transaction=await database.BeginTransactionAsync();var row=transaction.Accounts[1];
             await Task.Yield();transaction.Accounts[1]=row with{Balance=row.Balance+1};await transaction.CommitAsync();
-        }));
+        }
         Assert.Equal(20,database.Accounts[1].Balance);
         await using(var root=await database.BeginTransactionAsync()){
             root.Accounts[1]=new(1,999);
             await using(var child=await root.BeginTransactionAsync()){
-                await Assert.ThrowsAsync<InvalidOperationException>(async()=>await root.CommitAsync());
+                await DatabaseAssertions.ThrowsAsync<InvalidOperationException>(async()=>await root.CommitAsync());
             }
-            await Assert.ThrowsAsync<InvalidOperationException>(async()=>await root.CommitAsync());
+            await DatabaseAssertions.ThrowsAsync<InvalidOperationException>(async()=>await root.CommitAsync());
         }
         Assert.Equal(20,database.Accounts[1].Balance);
         await using(var unfinished=await database.BeginTransactionAsync()){unfinished.Accounts[1]=new(1,999);}

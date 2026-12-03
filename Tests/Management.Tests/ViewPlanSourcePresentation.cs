@@ -13,6 +13,100 @@ namespace Management.Tests;
 
 public sealed class ViewPlanSourcePresentation{
     [Fact]
+    public void SelectedViewKeepsItsClosingBraceAndOmitsAdjacentViews(){
+        const string text="""
+            class Views{
+                int Before=>0;
+                int Target(){
+                    return OriginalCall();
+                }
+                int After=>0;
+            }
+            """;
+        var source=new SourceSnapshot("1",[new("Query.cs",text)],[]);
+        var node=new ExecutionPlanNode("target","SourceOperator","OriginalCall",[],null,"Query.cs",text.IndexOf("OriginalCall",StringComparison.Ordinal),14,new()){Layer="Original"};
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Target","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement(new{}));
+        var result=Assert.Single(計画コード表示.元コード(plan,source));
+        Assert.Equal(3,result.開始行);
+        Assert.StartsWith("    int Target()",result.本文);
+        Assert.EndsWith("    }",result.本文);
+        Assert.DoesNotContain("Before",result.本文);
+        Assert.DoesNotContain("After",result.本文);
+        var range=Assert.Single(result.範囲);
+        Assert.Equal("OriginalCall()",result.本文.Substring(range.開始,range.長さ));
+    }
+
+    [Fact]
+    public async Task BeforeAndAfterCodeUseTheirOwnRecordedRangesAndLiveSourceLines(){
+        const string recordedCall="ActualCall ()";
+        const string body="{\r\nvar value = "+recordedCall+";\r\n\r\n      return value;\r\n      }";
+        const string originalText="// first\r\n// second\r\n// third\r\n// fourth\r\nOriginalCall();";
+        var original=new ExecutionPlanNode("original","SourceOperator","OriginalCall",[],null,"Query.cs",originalText.IndexOf("OriginalCall",StringComparison.Ordinal),14,new()){Layer="Original"};
+        var another=original with{Id="argument",Label="Argument",Start=original.Start+8,Length=4};
+        var selected=new ExecutionPlanNode("selected","LibraryOperator","ActualCall",[],null,null,0,0,new()){Layer="Selected"};
+        var source=new SourceSnapshot("1",[new("Query.cs",originalText)],[]);
+        var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
+        var generated=new GeneratedExecutionCode("Unknown","Query",hash,body,[],[],[],[]){
+            PlanRanges=[new("selected",body.IndexOf(recordedCall,StringComparison.Ordinal),recordedCall.Length)]
+        };
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),new('B',64),[original,another,selected],JsonSerializer.SerializeToElement(new{})){
+            GeneratedCode=generated,Edges=[new("original","selected","SourceMapping"),new("argument","selected","SourceMapping")]
+        };
+        var combined=new 統合実行計画([plan],"Query");
+        var before=Assert.Single(計画コード表示.元コード(plan,source));
+        var after=Assert.Single(計画コード表示.生成コード(combined,false));
+        Assert.Equal(2,before.開始行);
+        Assert.Equal("OriginalCall()",before.本文.Substring(before.範囲[0].開始,before.範囲[0].長さ));
+        Assert.Equal("ActualCall()",after.本文.Substring(after.範囲[0].開始,after.範囲[0].長さ));
+        Assert.Equal("{\n    var value=ActualCall();\n    return value;\n}",after.本文);
+        Assert.Empty(計画コード表示.生成コード(combined,true));
+        Assert.Empty(計画コード表示.生成コード(new([plan with{GeneratedCode=generated with{BodyHash=new('F',64)}}],"Query"),false));
+
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestComparison? comparison=null;
+            var rendered=await renderer.RenderComponentAsync<TestComparison>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"計画",plan},{"確認済みソース",source},{"生成元計画",new[]{plan}},{"Capture",(Action<TestComparison>)(value=>comparison=value)}
+            }));
+            var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.True(html.IndexOf("OriginalCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"original\"",StringComparison.Ordinal));
+            Assert.True(html.IndexOf("ActualCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"selected\"",StringComparison.Ordinal));
+            await comparison!.コード位置選択Async("selected",after.範囲[0].開始);
+            html=WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("対応範囲 2件",html);
+            Assert.Contains("data-plan-span-node=\"original\"",html);
+            Assert.Contains("data-plan-span-node=\"selected\"",html);
+        });
+    }
+
+    public sealed class TestComparison:最適化比較{
+        [Parameter]public Action<TestComparison> Capture{get;set;}=null!;
+        protected override void OnInitialized()=>this.Capture(this);
+    }
+
+    [Fact]
+    public async Task IdenticalConstantIsDrawnOnceForBothStages(){
+        var before=new ExecutionPlanNode("before","Constant","42",[],null,"Query.cs",7,2,new()){Layer="Original"};
+        var after=before with{Id="after",Layer="Selected",Properties=new(before.Properties)};
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),new('B',64),[before,after],JsonSerializer.SerializeToElement(new{}));
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<最適化比較>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"計画",plan}}));
+            var html=WebUtility.HtmlDecode(component.ToHtmlString());
+            Assert.Contains("aria-label=\"最適化前後\"",html);
+            Assert.Contains("data-ノード-id=\"before\"",html);
+            Assert.DoesNotContain("data-ノード-id=\"after\"",html);
+            Assert.DoesNotContain("aria-label=\"表示用Result\"",html);
+            Assert.Contains("<h5>最適化前</h5>",html);
+            Assert.Contains("<h5>最適化後</h5>",html);
+            Assert.Contains("Constant · #before",html);
+            Assert.Contains("Constant · #after",html);
+        });
+    }
+
+    [Fact]
     public async Task MultipleCallSitesShareOneBeforeAndAfterComparison(){
         var source=new SourceSnapshot("1",[new("Query.cs","First(); Second();")],[]);
         var original=new ExecutionPlanNode("source","SourceOperator","From source",[],null,"Query.cs",0,7,new()){Layer="Original"};
@@ -41,10 +135,10 @@ public sealed class ViewPlanSourcePresentation{
             }));
             var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.DoesNotContain("対象クエリ / メソッド",html);
-            Assert.Equal(1,System.Text.RegularExpressions.Regex.Matches(html,"class=\"最適化比較\"").Count);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(html,"class=\"最適化比較\""));
             Assert.Equal(2,System.Text.RegularExpressions.Regex.Matches(html,"class=\"計画グラフ詳細\"").Count);
             foreach(var node in combined.計画.Nodes){
-                Assert.Equal(1,System.Text.RegularExpressions.Regex.Matches(html,$"data-ノード-id=\"{node.Id}\"").Count);
+                Assert.Single(System.Text.RegularExpressions.Regex.Matches(html,$"data-ノード-id=\"{node.Id}\""));
             }
         });
     }

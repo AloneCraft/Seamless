@@ -21,13 +21,16 @@
     [Parameter]public RenderFragment? ChildContent{get;set;}
     private ElementReference 根;
     private IJSObjectReference? モジュール,操作;
+    private bool 破棄済みか;
     protected override async Task OnAfterRenderAsync(bool 初回){
-        if(this.診断.Length==0&&this.操作 is null){return;}
+        if(this.破棄済みか||this.診断.Length==0&&this.操作 is null){return;}
         try{
             this.モジュール??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+            // 読み込みを待つ間に破棄されると、要素はもう画面にない(回線が遅いと起きる)。
+            if(this.破棄済みか){return;}
             this.操作??=await this.モジュール.InvokeAsync<IJSObjectReference>("コード診断を初期化",this.根);
             await this.操作.InvokeVoidAsync("update");
         }catch(JSDisconnectedException){}
     }
-    public ValueTask DisposeAsync()=>スクリプト参照.解放Async(this.操作,this.モジュール);
+    public ValueTask DisposeAsync(){this.破棄済みか=true;return スクリプト参照.解放Async(this.操作,this.モジュール);}
 }

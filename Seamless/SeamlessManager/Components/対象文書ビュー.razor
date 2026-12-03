@@ -1,22 +1,64 @@
 <section class="文書領域 対象文書 @(状態.表示=="C#"?"コード文書":null)" aria-label="@状態.名前" data-文書対象="@状態.名前">
     @if(!一括データ表示か){
     <nav class="表示切替" aria-label="@表示文言.取得("文書の表示")">
-        @foreach(var 項目 in 表示項目){<button role="tab" aria-selected="@((状態.表示==項目).ToString().ToLowerInvariant())" data-選択中="@((状態.表示==項目).ToString().ToLowerInvariant())" data-navigation-csharp="@(項目=="C#"?"true":null)" @onclick="()=>表示変更時Async(項目)"><操作アイコン 種類="@表示アイコン(項目)"/>@表示文言.取得(項目)</button>}
+        @foreach(var 項目 in 状態.表示項目){
+            var 統合タブ=this.計画と編集を統合か&&項目=="実行計画";
+            var 選択中=状態.表示==項目||統合タブ&&状態.表示=="C#";
+            <button role="tab" aria-selected="@選択中.ToString().ToLowerInvariant()" data-選択中="@選択中.ToString().ToLowerInvariant()" data-navigation-csharp="@(項目=="C#"||統合タブ?"true":null)" data-ui-sound="change" @onclick="()=>表示変更時Async(項目)"><操作アイコン 種類="@表示アイコン(項目)"/>@表示文言.取得(統合タブ?"C#・実行計画":項目)</button>
+        }
     </nav>
+    }
+    @if(this.計画と編集を統合か&&!this.一括データ表示か&&this.状態.表示 is "実行計画" or "C#"){
+        <div class="計画編集操作">
+            @if(this.状態.表示=="C#"){
+                <button type="button" class="控えめボタン" @onclick='()=>this.表示変更時Async("実行計画")'><操作アイコン 種類="計画"/>@表示文言.取得("計画に戻る")</button>
+            }else if(this.編集可能か){
+                <button type="button" class="控えめボタン" data-ui-sound="open" @onclick="this.定義編集時Async"><操作アイコン 種類="編集"/>@表示文言.取得("定義を編集")</button>
+            }
+        </div>
     }
     @if(状態.データを開いたか){
         <div hidden="@(!一括データ表示か&&状態.表示!="データ")">
-        @if(!公開済みか){
+        @if(this.下書きデータか){
+            @if(this.下書き実行可能か&&this.計画の検証キー is{} 下書き&&this.読取ビュー is{} 定義){
+                <関数データ DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" ビュー="定義" 公開版="公開版" 下書き="下書き"
+                    未保管か="未保管か" 表示中か="@(表示中か&&状態.表示=="データ")" 実行可能か="実行可能か" 計測設定可能か="false" ノード実測可能か="編集可能か"/>
+            }else{
+                <p role="status">@(this.下書き実行案内??"下書きの読み取り実行を利用できません。")</p>
+            }
+        }else if(!公開済みか){
             <section class="未適用テーブル">
                 <span class="未適用印">@表示文言.取得("未適用")</span>
-                <button class="控えめボタン" data-navigation-source="@(左の構造か?"csharp":null)" @onclick="定義編集時Async"><操作アイコン 種類="編集"/>@表示文言.取得("定義を編集")</button>
-                <button type="button" class="主要ボタン" data-navigation-source="database" data-navigation-db="@状態.DBID" @onclick="DBを開くボタン時Async"><操作アイコン 種類="DB"/>@表示文言.取得("DBを開く")</button>
+                @if(!状態.DB内の関数か){
+                    <button class="控えめボタン" data-navigation-source="@(左の構造か?"csharp":null)" data-ui-sound="open" @onclick="定義編集時Async"><操作アイコン 種類="編集"/>@表示文言.取得("定義を編集")</button>
+                }
+                @DBを開くボタン
             </section>
         }else if(状態.対象?.Kind is "Table" or "Set" or "SystemView" or "SystemProperty"){
             <結果グリッド @ref="行データ" DB名="@DB名" テーブル名="@状態.対象.Id" 公開版="公開版" 表示中か="@(表示中か&&(一括データ表示か||状態.表示=="データ"))" 一括画面か="一括データ表示か" 単独保存可能か="単独保存可能か" 編集可能か="@(データ編集可能か&&状態.対象.Kind is not ("SystemView" or "SystemProperty"))" 未保存変更時="データ未保存時"/>
         }else{
-            <関数データ DB名="@DB名" 対象="状態.対象!" 関数="関数対象" ビュー="ビュー定義" 公開版="公開版" 表示中か="@(表示中か&&状態.表示=="データ")" 実行可能か="実行可能か" 資源計測可能か="資源計測可能か" ノード実測可能か="編集可能か" ノード実測時="ノード実測時" 実測完了時="実測時" トレース実行時="トレース時" 資源記録時="資源記録時"/>
+            <関数データ DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" 関数="関数対象" ビュー="ビュー定義" 公開版="公開版" 表示中か="@(表示中か&&状態.表示=="データ")" 実行可能か="実行可能か" 資源計測可能か="資源計測可能か" ノード実測可能か="編集可能か" ノード実測時="ノード実測時" 実測完了時="実測時" トレース実行時="トレース時" 資源記録時="資源記録時"/>
         }
+        </div>
+    }
+    @if(this.最適化を開いたか){
+        <div hidden="@(状態.表示!="最適化")">
+            @if(this.下書きありか&&this.公開計画要求() is not null){
+                <label>@表示文言.取得("表示する版")
+                    <select @bind="this.最適化で選んだ版">
+                        <option value="Draft">@表示文言.取得("下書き")</option>
+                        <option value="Published">@表示文言.取得("公開版")</option>
+                    </select>
+                </label>
+            }
+            @if(this.最適化要求 is {} 最適化){
+                <関数データ @key="最適化" DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" ビュー="@(最適化.DraftRevision is null?this.公開の読取ビュー:this.読取ビュー)"
+                    関数="@(最適化.DraftRevision is null?関数対象:null)" 公開版="公開版" 下書き="最適化.ValidatedSnapshot"
+                    表示中か="@(表示中か&&状態.表示=="最適化")" 実行可能か="実行可能か" 計測設定可能か="false"
+                    ノード実測可能か="編集可能か" 最適化計画="最適化"/>
+            }else{
+                <p role="status">@表示文言.取得("クエリ図を見るには下書きを検証するか、公開版を選んでください。")</p>
+            }
         </div>
     }
     @if(状態.編集部品を開いたか){
@@ -24,8 +66,15 @@
     }
     @if(状態.計画を開いたか){
         <div hidden="@(状態.表示!="実行計画")">
-            @if(!計画を表示できるか){<p role="status">@表示文言.取得("実行計画を取得する前に下書きを保存してください。")</p><button type="button" class="控えめボタン" data-navigation-source="database" data-navigation-db="@状態.DBID" @onclick="DBを開くボタン時Async"><操作アイコン 種類="DB"/>@表示文言.取得("DBを開く")</button>}
-            <div hidden="@(!計画を表示できるか)"><実行計画ビュー DB名="@DB名" 定義ID="@状態.定義ID" 対象="計画要求" ソース="定義.Source" 実測="状態.実測" 実績記録="状態.実績" トレース実行ID="状態.トレース実行ID" 資源記録="状態.資源記録" ノード実測="状態.ノード実測" 表示中か="@(表示中か&&状態.表示=="実行計画"&&計画を表示できるか)"/></div>
+            @if(公開計画を表示か||計画要求 is null){
+                @if(計画の案内 is{} 案内){<p role="status">@表示文言.取得(案内)</p>}
+                <検証診断ポップアップ 診断="検証診断"/>
+                @if(!公開計画を表示か&&(下書き競合か||削除予定か||!編集中の計画に対応するか||検証診断.Any(診断=>診断.Severity=="Error"))){@DBを開くボタン}
+            }
+            @if((計画要求??公開計画要求()) is{} 要求){
+                @if(公開計画を表示か){<p class="小案内">@表示文言.取得("公開版 v{0} の実行計画",公開版)</p>}
+                <実行計画ビュー DB名="@DB名" 定義ID="@状態.定義ID" 対象="要求" 公開計画要求="公開計画要求(明示取得か:true)" ソース="@(公開計画を表示か?公開定義!.Source:定義.Source)" 実測="@(公開計画を表示か?null:状態.実測)" 実績記録="@(公開計画を表示か?null:状態.実績)" トレース実行ID="@(公開計画を表示か?null:状態.トレース実行ID)" 資源記録="@(公開計画を表示か?null:状態.資源記録)" ノード実測="@(公開計画を表示か?null:状態.ノード実測)" 表示中か="@(表示中か&&状態.表示=="実行計画")" 共有描画方式="@共有描画方式" 描画方式変更時="描画方式変更時"/>
+            }
         </div>
     }
     @if(状態.履歴を開いたか){
@@ -46,6 +95,12 @@
     [Parameter]public long 公開版{get;set;}
     [Parameter]public long? 下書き版{get;set;}
     [Parameter]public string? 成果物ハッシュ{get;set;}
+    [Parameter]public bool 編集中の計画に対応するか{get;set;}
+    [Parameter]public DraftKey? 計画の検証キー{get;set;}
+    [Parameter]public long? 計画の検証版{get;set;}
+    [Parameter]public bool 下書き競合か{get;set;}
+    [Parameter]public bool 下書きありか{get;set;}
+    [Parameter]public bool 削除予定か{get;set;}
     [Parameter]public bool 公開済みか{get;set;}
     [Parameter]public bool 未保管か{get;set;}
     [Parameter]public bool 表示中か{get;set;}
@@ -55,6 +110,8 @@
     [Parameter]public bool 編集可能か{get;set;}
     [Parameter]public bool データ編集可能か{get;set;}=true;
     [Parameter]public bool 実行可能か{get;set;}
+    [Parameter]public bool 下書き実行可能か{get;set;}
+    [Parameter]public string? 下書き実行案内{get;set;}
     [Parameter]public bool 資源計測可能か{get;set;}
     [Parameter]public string[] 型候補{get;set;}=[];
     [Parameter]public EventCallback<Definition> 定義変更時{get;set;}
@@ -62,34 +119,79 @@
     [Parameter]public EventCallback 左の構造を開く時{get;set;}
     [Parameter]public EventCallback 未保存変更時{get;set;}
     [Parameter]public EventCallback 表示変更通知{get;set;}
+    [Parameter]public string? 共有描画方式{get;set;}
+    [Parameter]public EventCallback<string> 描画方式変更時{get;set;}
     private 対象定義エディター? エディター;
     private Definition? ビュー読取定義;
-    private QueryDesign? 読取ビュー;
-    private bool 計画を表示できるか=>!this.未保管か&&!this.状態.編集中か;
+    private string? ビュー読取対象;
+    private QueryDesign? 読取ビュー,公開の読取ビュー;
+    private Definition? ビュー読取公開定義;
+    private bool 最適化を開いたか;
+    private string 最適化で選んだ版="Draft";
+    private QueryPlanRequest? 最適化要求{
+        get{
+            if(this.削除予定か||this.下書き競合か){return null;}
+            if(this.下書きありか&&this.最適化で選んだ版=="Published"){return this.公開計画要求();}
+            if(this.計画の検証キー is not null&&this.計画要求 is {ValidatedSnapshot:not null} 検証){return 検証;}
+            if(this.下書きありか||this.未保管か||this.状態.編集中か){return null;}
+            return this.公開計画要求();
+        }
+    }
+    private bool 下書きデータか=>this.下書きありか&&this.状態.対象?.Kind is "View" or "ScalarFunction" or "TableFunction";
+    private RenderFragment DBを開くボタン=>@<button type="button" class="主要ボタン" data-navigation-source="database" data-navigation-db="@状態.DBID" data-ui-sound="open" @onclick="DBを開くボタン時Async"><操作アイコン 種類="DB"/>@表示文言.取得("DBを開く")</button>;
+    private string? 計画の案内=>this.下書き競合か?"DB画面で下書きの競合を解消してください。"
+        :this.削除予定か?"このDBは削除予定です。"
+        :this.検証診断.Any(診断=>診断.Severity=="Error")?"下書きの検証に失敗しました。"
+        :!this.編集中の計画に対応するか?"この接続では、下書きを保管すると実行計画を表示できます。"
+        :this.状態.DB内の関数か?(this.公開計画を表示か?null:"実行計画がありません")
+        :"編集中のC#を検証しています。";
     // 取引を通さない表(Set<T>)は、設計器が宣言を読まないので構造・C# の編集は出さない(データだけ)。
     private bool 左の構造か=>this.状態.対象?.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property";
-    private string[] 表示項目=>this.状態.対象?.Kind switch{
-        "Table"=>["C#","データ","アクセス履歴"],
-        "View" or "ScalarFunction" or "TableFunction"=>["C#","データ","実行計画","実行履歴"],
-        "RegisteredFunction"=>["C#","データ","実行計画","実行履歴","構造"],
-        "Set" or "SystemView" or "SystemProperty"=>["データ"],
-        "Property"=>["データ","C#","実行計画","実行履歴"],
-        _=>["データ","構造","C#","実行計画","実行履歴"]
-    };
+    private bool 計画と編集を統合か=>this.状態.計画と編集を統合か;
     private string 編集表示{get{if(this.状態.表示=="C#"){return "Source";}return "Structure";}}
     private string 実行対象ID{get{if(this.状態.関数?.Target.Origin==FunctionOrigin.RegisteredEntry){return this.状態.関数.Target.ObjectId;}return this.状態.対象!.Id;}}
     private FunctionTarget? 関数対象{get{if(this.状態.関数 is{} 関数){return 関数.Target;}if(this.状態.対象?.Kind is "ScalarFunction" or "TableFunction" or "Property"){return new(FunctionOrigin.DatabaseMember,this.状態.DBID,this.状態.定義ID,this.状態.対象.Id);}return null;}}
     private QueryDesign? ビュー定義=>this.読取ビュー;
-    private QueryPlanRequest 計画要求=>this.状態.履歴計画??new(this.状態.定義ID,this.実行対象ID,this.公開版,this.下書き版,this.成果物ハッシュ);
-    protected override void OnParametersSet(){
-        if(!ReferenceEquals(this.ビュー読取定義,this.定義)){
-            this.ビュー読取定義=this.定義;this.読取ビュー=null;
-            if(this.状態.対象?.Kind=="View"){try{this.読取ビュー=DatabaseDesigner.ReadQuery(this.定義,this.状態.対象.Id);}catch(ManagementException){}}
+    private QueryPlanRequest? 公開計画要求(bool 明示取得か=false){
+        if(this.削除予定か||this.公開定義 is null||this.公開版<=0){return null;}
+        if(this.公開対象 is{} 対象&&(対象.Kind is "View" or "ScalarFunction" or "TableFunction"||明示取得か&&対象.Kind=="Property")){
+            return new(this.状態.定義ID,対象.Id,this.公開版);
         }
+        if(明示取得か&&this.状態.登録関数か){return new(this.状態.定義ID,this.実行対象ID,this.公開版);}
+        return null;
+    }
+    private bool 公開計画を表示か=>this.計画要求 is null&&this.公開計画要求() is not null;
+    private QueryPlanRequest? 計画要求{
+        get{
+            if(this.状態.履歴計画 is{} 履歴){return 履歴;}
+            if(this.編集中の計画に対応するか&&this.計画の検証キー is{} 検証&&this.計画の検証版 is{} 版){
+                return new(this.状態.定義ID,this.実行対象ID,this.公開版,版,検証.BundleHash){ValidatedSnapshot=検証};
+            }
+            if(this.未保管か||this.状態.編集中か||this.下書き競合か||this.編集中の計画に対応するか&&this.下書きありか){return null;}
+            return new(this.状態.定義ID,this.実行対象ID,this.公開版,this.下書き版,this.成果物ハッシュ);
+        }
+    }
+    protected override void OnParametersSet(){
         this.表示を準備();
+    }
+    private void データ定義を読む(){
+        if(ReferenceEquals(this.ビュー読取定義,this.定義)&&ReferenceEquals(this.ビュー読取公開定義,this.公開定義)&&
+            this.ビュー読取対象==this.状態.対象?.Id){return;}
+        this.ビュー読取定義=this.定義;this.ビュー読取公開定義=this.公開定義;this.ビュー読取対象=this.状態.対象?.Id;
+        this.読取ビュー=読む(this.定義,this.状態.対象);
+        this.公開の読取ビュー=ReferenceEquals(this.定義,this.公開定義)?this.読取ビュー:読む(this.公開定義,this.公開対象);
+        static QueryDesign? 読む(Definition? 定義,CatalogObject? 対象){
+            if(定義 is null||対象?.Kind is not ("View" or "ScalarFunction" or "TableFunction")){return null;}
+            try{return DatabaseDesigner.ReadQuery(定義,対象.Id);}catch(ManagementException){return null;}
+        }
     }
     public async Task<bool> 同期Async(bool DBへ移動か=false){if(this.エディター is not null){return await this.エディター.同期Async(DBへ移動か);}return true;}
     private async Task 定義編集時Async(){
+        if(this.計画と編集を統合か&&this.状態.表示=="実行計画"){
+            this.状態.履歴計画=null;
+            await this.表示変更時Async("C#");
+            return;
+        }
         if(this.左の構造か){
             await this.左の構造を開く時.InvokeAsync();
             await this.表示変更時Async("C#");
@@ -106,9 +208,10 @@
     }
     private void 表示を準備(){
         if(this.左の構造か&&this.状態.表示=="構造"){this.状態.表示="データ";}
-        if(this.状態.表示=="データ"){this.状態.データを開いたか=true;}
+        if(this.状態.表示=="データ"){this.データ定義を読む();this.状態.データを開いたか=true;}
         else if(this.状態.表示 is "構造" or "C#"){this.状態.編集部品を開いたか=true;}
         else if(this.状態.表示=="実行計画"){this.状態.計画を開いたか=true;}
+        else if(this.状態.表示=="最適化"){this.データ定義を読む();this.最適化を開いたか=true;}
         else{this.状態.履歴を開いたか=true;}
     }
     private async Task 未保存時(bool 値){this.状態.編集中か=値;await this.未保存変更時.InvokeAsync();}
@@ -124,5 +227,5 @@
         this.状態.実測=new(実績.ExecutionId,実績.DefinitionId,実績.ObjectId,版,実績.ArtifactHash,実績.StartedAtUtc,実績.CompletedAtUtc,実績.Elapsed,実績.DatabaseGateWait,実績.TimeToFirstOutput,実績.ObservedOutputCount,実績.ReturnedOutputCount,実績.IsPartial){GateWaitStartedOffset=実績.GateWaitStartedOffset};
         await this.表示変更時Async("実行計画");
     }
-    private static string 表示アイコン(string 表示)=>表示 switch{"C#"=>"ソース","実行計画"=>"計画","実行履歴" or "アクセス履歴"=>"監査",_=>表示};
+    private static string 表示アイコン(string 表示)=>表示 switch{"C#"=>"ソース","実行計画" or "最適化"=>"計画","実行履歴" or "アクセス履歴"=>"監査",_=>表示};
 }

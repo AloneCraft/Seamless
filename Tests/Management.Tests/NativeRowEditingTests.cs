@@ -1,3 +1,7 @@
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Seamless.Database;
 using Seamless.Management;
 using Seamless.Management.Server;
@@ -5,6 +9,256 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class NativeRowEditingTests{
+    [Fact]
+    public async Task ScheduledRehearsalAppearsInManagerHistoryForTheSelectedBackup(){
+        var definition=NativeWorkflow.Database();
+        var real=Environment.GetEnvironmentVariable("SEAMLESS_TEST_REAL_REHEARSAL")=="1";
+        var root=Root();
+        Guid chosen;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var owner=Admin(service);
+            NativeWorkflow.Publish(service,owner,definition);
+            var version=service.GetDefinition(owner,definition.Id);
+            await service.CommitRowsAsync(owner,new("Native",version.Version,Guid.NewGuid(),[Insert("Rows",new{Id=1,Value=10})]));
+            var old=service.CreateDatabaseBackup(owner,new(definition.Id,Guid.NewGuid()),CancellationToken.None);
+            var latest=service.CreateDatabaseBackup(owner,new(definition.Id,Guid.NewGuid()),CancellationToken.None);
+            Assert.Equal(OperationState.Succeeded,old.State);
+            Assert.Equal(OperationState.Succeeded,latest.State);
+            Assert.DoesNotContain(latest.Manifest!.Files,item=>item.Path.Contains("/.backup-pin-",StringComparison.Ordinal));
+            chosen=latest.Id;
+            if(!real){
+                service.RunRehearsalForTest=(input,_,cancellation)=>{
+                    using var key=DatabaseBackupArchive.ReadRecoveryKey(Path.Combine(input,"recovery.der"));
+                    var manifest=DatabaseBackupArchive.Verify(Path.Combine(input,"backup"),key,null,cancellation);
+                    Assert.Equal(chosen,manifest.Id);
+                    var guest=new DatabaseBackupRehearsalResult("Passed","SL-BACKUP-VM",DateTimeOffset.UtcNow,manifest.Id,
+                        manifest.SavedAt,true,true,[new("Rows",1)],null);
+                    return Task.FromResult(new RehearsalVmReport("restore",guest.Machine,"Passed",0,0,0,guest,null));
+                };
+            }
+            await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
+            server.Start();
+            using var client=ManagementClient.ForLocalPipe(server.PipeName!);
+            var due=DateTimeOffset.UtcNow.AddSeconds(40);
+            var schedule=new DatabaseBackupSchedule("UTC",TimeOnly.FromDateTime(due.UtcDateTime),[due.DayOfWeek]);
+            var saved=await client.SaveDatabaseBackupScheduleAsync(new(definition.Id,0,schedule){Rehearsal=true});
+            Assert.Equal(1,saved.Revision);
+            Assert.Null((await client.DatabaseBackupsAsync(definition.Id)).Scheduling!.Schedule);
+            if(!real){await service.ProcessScheduledRehearsalsAsync(due.AddSeconds(1),false,CancellationToken.None);}
+            using var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(real?20:1));
+            DatabaseBackupRehearsalStatus? item;
+            do{
+                var overview=await client.DatabaseBackupsAsync(definition.Id,deadline.Token);
+                item=overview.Rehearsals.FirstOrDefault();
+                if(item is null||item.State==OperationState.Running){await Task.Delay(2000,deadline.Token);}
+            }while(item is null||item.State==OperationState.Running);
+            Assert.True(item.State==OperationState.Succeeded,item.Reason??item.CleanupError);
+            Assert.Equal(latest.Id,item.BackupId);
+            Assert.Equal(latest.Manifest!.SavedAt,item.SavedAt);
+            Assert.True(item.FilesVerified);
+            Assert.True(item.Opened);
+            Assert.Null(item.CleanupError);
+            Assert.Equal(new DatabaseBackupRehearsalTable("Rows",1),Assert.Single(item.Tables));
+            var history=(await client.DatabaseBackupsAsync(definition.Id)).Rehearsals;
+            using var services=new ServiceCollection().AddLogging().BuildServiceProvider();
+            await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+            var html=await renderer.Dispatcher.InvokeAsync(async ()=>{
+                var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{["履歴"]=history});
+                var panel=await renderer.RenderComponentAsync<Seamless.Management.Components.管理復元試験履歴>(parameters);
+                return System.Net.WebUtility.HtmlDecode(panel.ToHtmlString());
+            });
+            Assert.Contains("復元試験の履歴",html);
+            Assert.Contains("合格",html);
+            Assert.Contains(latest.Id.ToString(),html);
+            Assert.Contains("Rows",html);
+            if(real&&Environment.GetEnvironmentVariable("SEAMLESS_TEST_REHEARSAL_EVIDENCE") is{} evidence){
+                File.WriteAllText(evidence,System.Text.Json.JsonSerializer.Serialize(new{Root=root,History=history},ManagementJson.Options));
+            }
+            if(!real){
+                await service.ProcessScheduledRehearsalsAsync(due.AddSeconds(1),false,CancellationToken.None);
+                Assert.Single((await client.DatabaseBackupsAsync(definition.Id)).Rehearsals);
+                await service.ProcessScheduledRehearsalsAsync(due.AddDays(7).AddSeconds(1),true,CancellationToken.None);
+                Assert.True((await client.DatabaseBackupsAsync(definition.Id)).Rehearsals[0].Skipped);
+            }
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var overview=service.DatabaseBackups(Admin(service),definition.Id);
+            Assert.Contains(overview.Rehearsals,item=>item.BackupId==chosen&&item.State==OperationState.Succeeded);
+        }
+    }
+
+    [Fact]
+    public void RehearsalReportWithDifferentIdentityOrRemainingCopyCannotPass(){
+        var id=Guid.NewGuid();
+        var now=DateTimeOffset.UtcNow;
+        var scheduled=new DatabaseBackupRehearsalStatus(Guid.NewGuid(),OperationState.Running,false,now,now,null,id,now,null,false,false,[],null,null);
+        var guest=new DatabaseBackupRehearsalResult("Passed","SL-BACKUP-VM",now,Guid.NewGuid(),now,true,true,[new("Rows",1)],null);
+        var report=new RehearsalVmReport("restore",guest.Machine,"Passed",0,0,0,guest,null);
+        Assert.Equal(OperationState.Failed,Seamless.Management.Server.ManagementService.ApplyRehearsalReport(scheduled,report).State);
+        report=report with{Result=guest with{BackupId=id},RemainingScratchDirectories=1};
+        var incomplete=Seamless.Management.Server.ManagementService.ApplyRehearsalReport(scheduled,report);
+        Assert.Equal(OperationState.Failed,incomplete.State);
+        Assert.NotNull(incomplete.CleanupError);
+    }
+
+    [Fact]
+    public void RecoveryRehearsalRejectsAnUnselectedHostBeforeOpeningTheBackup(){
+        var scratch=Root();
+        var result=DatabaseBackupRehearsal.Run(Path.Combine(scratch,"missing-backup"),Path.Combine(scratch,"missing-key"),
+            scratch,"other-"+Guid.NewGuid().ToString("N"),CancellationToken.None);
+        Assert.Equal("Skipped",result.State);
+        Assert.False(result.FilesVerified);
+        Assert.False(result.Opened);
+        Assert.False(Directory.Exists(scratch));
+    }
+
+    [Fact]
+    public void ScheduledBackupUsesTheConfiguredLocalDayAcrossClockChanges(){
+        var schedule=new DatabaseBackupSchedule("America/New_York",new(2,30),[DayOfWeek.Sunday]);
+        var spring=NativeBackupOccurrences(schedule,new(2026,3,8,6,0,0,TimeSpan.Zero),new(2026,3,8,8,0,0,TimeSpan.Zero));
+        Assert.True(spring.MissingLocalTime);
+        Assert.Equal(new DateTimeOffset(2026,3,8,7,0,0,TimeSpan.Zero),spring.At);
+
+        schedule=schedule with{LocalTime=new(1,30)};
+        var autumn=NativeBackupOccurrences(schedule,new(2026,11,1,4,0,0,TimeSpan.Zero),new(2026,11,1,8,0,0,TimeSpan.Zero));
+        Assert.False(autumn.MissingLocalTime);
+        Assert.Equal(new DateTimeOffset(2026,11,1,5,30,0,TimeSpan.Zero),autumn.At);
+
+        static DatabaseBackupOccurrence NativeBackupOccurrences(DatabaseBackupSchedule settings,DateTimeOffset start,DateTimeOffset end)=>
+            Assert.Single(Seamless.Management.Server.ManagementService.BackupOccurrences(settings,start,end));
+    }
+
+    [Fact]
+    public async Task SignedOnlineBackupCanBeRestoredWithoutTheSourceManagementStore(){
+        var sourceRoot=Root();
+        var restoredRoot=Root();
+        var operationId=Guid.NewGuid();
+        var definition=NativeWorkflow.Database();
+        DatabaseBackupOperation operation;
+        byte[] recoveryKey;
+        Guid sourceServer;
+        Draft savedDraft;
+        var schedule=new DatabaseBackupSchedule("UTC",new(3,30),[DateTime.UtcNow.AddDays(2).DayOfWeek]);
+        using(var store=ManagementStore.Initialize(sourceRoot,"admin","TestPassword-123"))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var user=Admin(service);
+            sourceServer=store.InstanceId;
+            NativeWorkflow.Publish(service,user,definition);
+            var version=service.GetDefinition(user,definition.Id);
+            await service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[Insert("Rows",new{Id=1,Value=10})]));
+            var currentDraft=service.FindDraft(user,definition.Id);
+            var draftSource=definition.Source.Files.Single();
+            var draftDefinition=definition with{Source=definition.Source with{Revision="saved-before-backup",
+                Files=[draftSource with{Text=draftSource.Text+"\n// preserved draft\n"}]}};
+            savedDraft=service.SaveDraft(user,new(draftDefinition,currentDraft?.Revision??0,version.Version));
+            await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
+            server.Start();
+            using var client=ManagementClient.ForLocalPipe(server.PipeName!);
+            var savedSchedule=await client.SaveDatabaseBackupScheduleAsync(new(definition.Id,0,schedule));
+            Assert.Equal(1,savedSchedule.Revision);
+            Assert.True(savedSchedule.Next>DateTimeOffset.UtcNow);
+            var request=new CreateDatabaseBackupRequest(definition.Id,operationId);
+            using var resumeBackup=new ManualResetEventSlim();
+            var pinned=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            service.AfterBackupPointPinned=()=>{
+                pinned.TrySetResult();
+                if(!resumeBackup.Wait(TimeSpan.FromMinutes(2))){throw new TimeoutException("The backup checkpoint test was not released.");}
+            };
+            var pending=client.CreateDatabaseBackupAsync(request);
+            try{
+                await pinned.Task.WaitAsync(TimeSpan.FromMinutes(2));
+                var overlapping=service.CreateDatabaseBackup(user,new(definition.Id,Guid.NewGuid()),CancellationToken.None);
+                Assert.Equal(operationId,overlapping.Id);
+                Assert.Equal(OperationState.Running,overlapping.State);
+                await service.CommitRowsAsync(user,new("Native",version.Version,Guid.NewGuid(),[Insert("Rows",new{Id=2,Value=20})]));
+                var next=draftDefinition with{Source=draftDefinition.Source with{Revision="published-after-backup"}};
+                NativeWorkflow.Publish(service,user,next,savedDraft.Revision,version.Version);
+                Assert.Equal(version.Version+1,service.GetDefinition(user,definition.Id).Version);
+            }finally{resumeBackup.Set();}
+            var backup=await pending;
+            Assert.Equal(OperationState.Succeeded,backup.State);
+            operation=Assert.IsType<DatabaseBackupOperation>(store.Read<DatabaseBackupOperation>("databaseBackupOperation",backup.Id.ToString("N")));
+            Assert.Equal(OperationState.Succeeded,operation.State);
+            Assert.Equal(version.Version,operation.Manifest!.PublishedVersion);
+            var repeated=await client.CreateDatabaseBackupAsync(request);
+            Assert.Equal(operation.Destination,repeated.Destination);
+            Assert.Equal(operation.Manifest!.SavedAt,repeated.SavedAt);
+            Assert.Equal(repeated,(await client.DatabaseBackupsAsync(definition.Id)).LastCompleted);
+            recoveryKey=await client.ExportDatabaseBackupRecoveryKeyAsync();
+            File.WriteAllBytes(Path.Combine(sourceRoot,"test-backup-recovery.der"),recoveryKey);
+        }
+        using(var store=new ManagementStore(sourceRoot)){
+            var interrupted=operation with{State=OperationState.Running,Manifest=null};
+            var missed=DateTimeOffset.UtcNow.AddMinutes(-15);
+            var scheduling=store.Read<StoredDatabaseBackupSchedule>("databaseBackupSchedule",definition.Id)!;
+            store.Write(()=>{
+                store.Put("databaseBackupOperation",operationId.ToString("N"),interrupted);
+                store.Put("databaseBackupSchedule",definition.Id,scheduling with{
+                    CheckedThrough=missed.AddMinutes(-1),
+                    Schedule=new("UTC",TimeOnly.FromDateTime(missed.UtcDateTime),[missed.DayOfWeek])
+                });
+            });
+            using var service=new Seamless.Management.Server.ManagementService(store);
+            var user=Admin(service);
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var recovered=service.ReadDatabaseBackup(user,operationId);
+            while(recovered.State==OperationState.Running){
+                await Task.Delay(20,timeout.Token);
+                recovered=service.ReadDatabaseBackup(user,operationId);
+            }
+            Assert.Equal(OperationState.Succeeded,recovered.State);
+            Assert.Equal(operation.Destination,recovered.Destination);
+            Assert.Equal(operation.Manifest!.SavedAt,recovered.Manifest!.SavedAt);
+            var overview=service.DatabaseBackups(user,definition.Id);
+            while(overview.Latest?.Skipped!=true){
+                await Task.Delay(20,timeout.Token);
+                overview=service.DatabaseBackups(user,definition.Id);
+            }
+            Assert.Equal(missed,overview.Latest.ScheduledAt);
+            Assert.Equal(operationId,overview.LastCompleted!.Id);
+        }
+
+        using(var store=ManagementStore.Initialize(restoredRoot,"admin","TestPassword-123"))
+        using(var runtime=new NativeRuntime(store,startAuditWorker:false)){
+            Assert.NotEqual(sourceServer,store.InstanceId);
+            using var wrongKey=System.Security.Cryptography.ECDsa.Create();
+            Assert.Throws<InvalidDataException>(()=>runtime.RestoreOnlineBackup(operation.Destination,wrongKey,"admin",CancellationToken.None));
+            using var trustedKey=System.Security.Cryptography.ECDsa.Create();
+            trustedKey.ImportSubjectPublicKeyInfo(recoveryKey,out _);
+            var metadata=Path.Combine(operation.Destination,"registration.json");
+            var original=File.ReadAllBytes(metadata);
+            File.AppendAllText(metadata," ");
+            try{
+                Assert.Throws<InvalidDataException>(()=>runtime.RestoreOnlineBackup(operation.Destination,trustedKey,"admin",CancellationToken.None));
+                Assert.Null(store.FindDatabase("Native"));
+            }finally{File.WriteAllBytes(metadata,original);}
+            var tableReads=new List<DatabaseBackupReadCheck>();
+            var opened=false;
+            var restored=runtime.RestoreOnlineBackup(operation.Destination,trustedKey,"admin",CancellationToken.None,
+                tableRead:tableReads.Add,databaseOpened:()=>opened=true);
+            Assert.True(opened);
+            Assert.Equal(1,Assert.Single(tableReads,item=>item.Table=="Rows").SampledRows);
+            Assert.Equal(schedule.TimeZoneId,store.Read<DatabaseBackupSchedule>("restoredBackupSchedule",operationId.ToString("N"))!.TimeZoneId);
+            Assert.Equal(operation.Manifest!.ArtifactHash,restored.ArtifactHash);
+            Assert.Equal(operation.Manifest.PublishedVersion,restored.Version);
+            Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>
+                runtime.RestoreOnlineBackup(operation.Destination,trustedKey,"admin",CancellationToken.None)).Code);
+        }
+        using(var store=new ManagementStore(restoredRoot))
+        using(var service=new Seamless.Management.Server.ManagementService(store)){
+            var user=Admin(service);
+            var page=await service.ReadRowsAsync(user,new("Native","Rows"));
+            var row=Assert.Single(page.Rows);
+            Assert.Equal(1,row.Values.GetProperty("id").GetInt32());
+            Assert.Equal(10,row.Values.GetProperty("value").GetInt32());
+            var draft=Assert.IsType<Draft>(service.FindDraft(user,definition.Id));
+            Assert.Equal(savedDraft.BaseVersion,draft.BaseVersion);
+            Assert.Equal(savedDraft.Definition.Source.Hash(),draft.Definition.Source.Hash());
+        }
+    }
+
     [Fact]
     public async Task ManagerEditsRuntimeRowsUsingPublishedSchemaAndRejectsStaleEdits(){
         var root=Root();
@@ -27,6 +281,7 @@ public sealed class NativeRowEditingTests{
             var user=Admin(service);
             NativeWorkflow.Publish(service,user,definition);
             version=service.GetDefinition(user,definition.Id);
+            Assert.Equal(version.ArtifactHash,PublishedAssemblyHash());
         }
         ChangeRuntime(catalog=>{
             catalog.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true),new("SQL Label","nvarchar",true,Length:32)]);
@@ -99,12 +354,15 @@ public sealed class NativeRowEditingTests{
             Assert.Equal(System.Text.Json.JsonValueKind.Null,saved.Values.GetProperty("SQL Label").ValueKind);
             Assert.Equal(System.Text.Json.JsonValueKind.Null,saved.Values.GetProperty("Qty").ValueKind);
             NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Revision="2"}},1,version.Version);
+            Assert.Equal(service.GetDefinition(user,definition.Id).ArtifactHash,PublishedAssemblyHash());
             var carried=await service.ReadRowsAsync(user,new("Native",earlier.Table));
             Assert.Equal(latest.RuntimeSchemaRevision,carried.RuntimeSchemaRevision);
             Assert.Equal(saved.Key.GetInt64(),Assert.Single(carried.Rows).Key.GetInt64());
             Assert.Equal(System.Text.Json.JsonValueKind.Null,carried.Rows[0].Values.GetProperty("SQL Label").ValueKind);
         }
 
+        string PublishedAssemblyHash()=>Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(
+            File.ReadAllBytes(Path.Combine(root,"generate","Native","Database.dll"))));
 
         void ChangeRuntime(Action<Seamless.Database.Query.RuntimeSqlCatalog> change){
             using var store=new ManagementStore(root);
@@ -124,6 +382,7 @@ public sealed class NativeRowEditingTests{
             new(table,TableRowChangeKind.Replace,row.Key,row.Stamp,ManagementJson.Element(
                 new Dictionary<string,object?>{["Id"]=id,["SQL Label"]=label})){RuntimeSchemaRevision=revision};
     }
+
     [Fact]public async Task PagesCoverEveryRowOnceAndRejectChangedPrefixes(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"paging-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
@@ -218,6 +477,17 @@ public sealed class NativeRowEditingTests{
         Assert.Equal(22,(await Read(1)).Values.GetProperty("value").GetInt32());
         Assert.Equal("RowConflict",(await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,
             new("Native",1,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Delete,first.Key,first.Stamp)])))).Code);
+
+        first=await Read(1);
+        second=await Read(2);
+        var mixed=await service.CommitRowsAsync(user,new("Native",1,Guid.NewGuid(),[
+            Insert("Rows",new{Id=2,Value=202}),
+            new("Rows",TableRowChangeKind.Replace,second.Key,second.Stamp,ManagementJson.Element(new{Id=1,Value=101})),
+            new("Rows",TableRowChangeKind.Delete,first.Key,first.Stamp)
+        ]));
+        Assert.Equal(3,mixed.ChangedRows);
+        Assert.Equal(101,(await Read(1)).Values.GetProperty("value").GetInt32());
+        Assert.Equal(202,(await Read(2)).Values.GetProperty("value").GetInt32());
 
         NativeWorkflow.Publish(service,user,definition with{Source=definition.Source with{Revision="next"}},1,1);
         Assert.Equal("SchemaMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>service.CommitRowsAsync(user,

@@ -954,6 +954,37 @@ public sealed class PerformanceShapeTests(ITestOutputHelper output) {
     }
 
     [Fact]
+    public void SingletonIntersectKeepsFirstOccurrenceAndConsumesTheLeft() {
+        const string source="""
+            using System.Collections.Generic;
+            using System.Linq;
+            using Seamless.FLinq;
+            namespace Sample;
+            public sealed class Probe{
+                [LinqIntercept(true)] public int[] Single(IEnumerable<int> source,int value) =>
+                    source.Intersect(Enumerable.Repeat(value,1)).ToArray();
+                public static string Run(int value){
+                    var reads=0;
+                    var probe=new Probe();
+                    var values=probe.Single(Left(),value);
+                    return string.Join(",",values)+"|"+reads;
+                    IEnumerable<int> Left(){
+                        reads++;yield return 11;
+                        reads++;yield return 7;
+                        reads++;yield return 7;
+                    }
+                }
+            }
+            """;
+        var (compilation,generated)=ExecutableGeneration.Generate(source,"SingletonIntersect",1);
+        var actual=ExecutableGeneration.Run(compilation,"Sample.Probe",probe=>
+            new[]{7,99}.Select(value=>(string)probe.GetMethod("Run")!.Invoke(null,[value])!).ToArray());
+        Assert.Equal(new[]{"7|3","|3"},actual);
+        Assert.Contains("Inline",generated);
+        Assert.DoesNotContain("HashSetSlim",generated);
+    }
+
+    [Fact]
     public void ArrayDirectConsumeUsesDirectSpanWithoutRuntimeFallback() {
         const string source = """
             using System.Collections.Generic;

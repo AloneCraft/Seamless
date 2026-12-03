@@ -1,4 +1,5 @@
 using System.Text;
+using Seamless.Linq;
 namespace Seamless.Database.SqlServer.Functions;
 /// <summary>
 /// 集約の関数。NULL は数えない。値が1つも無ければ NULL(COUNT は 0)。
@@ -7,7 +8,7 @@ namespace Seamless.Database.SqlServer.Functions;
 public static class AggregateFunctions{
     /// <summary>SUM の int 版。int に収まらなければ 8115。</summary>
     [SqlFunction("SUM")]
-    public static int? Sum(IEnumerable<int?> values){
+    public static int? Sum([UnorderedEnumerable]IEnumerable<int?> values){
         long total=0;
         var any=false;
         foreach(var value in values){
@@ -26,7 +27,7 @@ public static class AggregateFunctions{
     }
     /// <summary>SUM の bigint 版。</summary>
     [SqlFunction("SUM")]
-    public static long? Sum(IEnumerable<long?> values){
+    public static long? Sum([UnorderedEnumerable]IEnumerable<long?> values){
         long total=0;
         var any=false;
         foreach(var value in values){
@@ -46,7 +47,7 @@ public static class AggregateFunctions{
     }
     /// <summary>SUM の decimal 版。精度の上限は翻訳器が型で確かめる。</summary>
     [SqlFunction("SUM")]
-    public static decimal? Sum(IEnumerable<decimal?> values){
+    public static decimal? Sum([UnorderedEnumerable]IEnumerable<decimal?> values){
         decimal total=0;
         var any=false;
         foreach(var value in values){
@@ -62,7 +63,7 @@ public static class AggregateFunctions{
     }
     /// <summary>SUM の float 版。</summary>
     [SqlFunction("SUM")]
-    public static double? Sum(IEnumerable<double?> values){
+    public static double? Sum([UnorderedEnumerable]IEnumerable<double?> values){
         double total=0;
         var any=false;
         foreach(var value in values){
@@ -78,7 +79,7 @@ public static class AggregateFunctions{
     }
     /// <summary>AVG の int 版。合計を件数で割って0の方へ切り捨てる。</summary>
     [SqlFunction("AVG")]
-    public static int? Avg(IEnumerable<int?> values){
+    public static int? Avg([UnorderedEnumerable]IEnumerable<int?> values){
         long total=0;
         long count=0;
         foreach(var value in values){
@@ -94,7 +95,7 @@ public static class AggregateFunctions{
     }
     /// <summary>AVG の bigint 版。</summary>
     [SqlFunction("AVG")]
-    public static long? Avg(IEnumerable<long?> values){
+    public static long? Avg([UnorderedEnumerable]IEnumerable<long?> values){
         Int128 total=0;
         long count=0;
         foreach(var value in values){
@@ -112,7 +113,7 @@ public static class AggregateFunctions{
     /// AVG の decimal 版。結果の scale は max(元の scale,6)。割り算の余りは scale の桁で切り捨てる(本物と同じ)。
     /// </summary>
     [SqlFunction("AVG")]
-    public static decimal? Avg(IEnumerable<decimal?> values,byte scale){
+    public static decimal? Avg([UnorderedEnumerable]IEnumerable<decimal?> values,byte scale){
         decimal total=0;
         long count=0;
         foreach(var value in values){
@@ -130,7 +131,7 @@ public static class AggregateFunctions{
     }
     /// <summary>AVG の float 版。</summary>
     [SqlFunction("AVG")]
-    public static double? Avg(IEnumerable<double?> values){
+    public static double? Avg([UnorderedEnumerable]IEnumerable<double?> values){
         double total=0;
         long count=0;
         foreach(var value in values){

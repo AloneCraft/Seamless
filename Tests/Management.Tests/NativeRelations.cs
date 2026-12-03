@@ -29,11 +29,11 @@ public sealed class NativeRelations{
             dynamic row(int id,int other)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Tables.Row")!,key(id),other)!;
             dynamic key(int id)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Keys.Row")!,id)!;
             using var database=(Seamless.Database.DatabaseContainer)Activator.CreateInstance(loaded.Assembly.GetType("Relations.Db")!,Options())!;dynamic db=database;
-            using(var tx=database.BeginTransaction()){db.As.Add(row(1,2));db.Bs.Add(row(2,1));tx.Commit();}
-            Assert.Throws<Seamless.Database.ForeignKeyViolationException>(()=>{using var tx=database.BeginTransaction();db.As.Add(row(3,99));tx.Commit();});
+            using(var tx=database.BeginTransaction()){db.As.Insert(row(1,2));db.Bs.Insert(row(2,1));tx.Commit();}
+            DatabaseAssertions.Throws<Seamless.Database.ForeignKeyViolationException>(()=>{using var tx=database.BeginTransaction();db.As.Insert(row(3,99));tx.Commit();});
             Assert.Equal(1,(int)db.As.Count);Assert.Equal(1,(int)db.Bs.Count);
-            Assert.Throws<Seamless.Database.ForeignKeyViolationException>(()=>db.Bs.Remove(key(2)));
-            using(var tx=database.BeginTransaction()){db.As.Remove(key(1));db.Bs.Remove(key(2));tx.Commit();}
+            DatabaseAssertions.Throws<Seamless.Database.ForeignKeyViolationException>(()=>db.Bs.Delete(key(2)));
+            using(var tx=database.BeginTransaction()){db.As.Delete(key(1));db.Bs.Delete(key(2));tx.Commit();}
             Assert.Equal(0,(int)db.As.Count+(int)db.Bs.Count);
         }finally{loaded.Context.Unload();}
     }
@@ -42,8 +42,8 @@ public sealed class NativeRelations{
             dynamic row(int id,int other)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Tables.Row")!,key(id),other)!;
             dynamic key(int id)=>Activator.CreateInstance(loaded.Assembly.GetType("Relations.Keys.Row")!,id)!;
             using var database=(Seamless.Database.DatabaseContainer)Activator.CreateInstance(loaded.Assembly.GetType("Relations.Db")!,Options())!;dynamic db=database;
-            dynamic tx=await db.BeginTransactionAsync();try{tx.As.Add(row(1,2));tx.Bs.Add(row(2,1));await tx.CommitAsync();}finally{await tx.DisposeAsync();}
-            dynamic invalid=await db.BeginTransactionAsync();try{invalid.Bs.Remove(key(2));await Assert.ThrowsAsync<Seamless.Database.ForeignKeyViolationException>(async()=>{await invalid.CommitAsync();});}finally{await invalid.DisposeAsync();}
+            dynamic tx=await db.BeginTransactionAsync();try{tx.As.Insert(row(1,2));tx.Bs.Insert(row(2,1));await tx.CommitAsync();}finally{await tx.DisposeAsync();}
+            dynamic invalid=await db.BeginTransactionAsync();try{invalid.Bs.Delete(key(2));await Assert.ThrowsAsync<Seamless.Database.ForeignKeyViolationException>(async()=>{await invalid.CommitAsync();});}finally{await invalid.DisposeAsync();}
             dynamic read=await db.BeginReadOnlyTransactionAsync();try{Assert.Single(((System.Collections.IEnumerable)read.As.Rows).Cast<object>());Assert.Single(((System.Collections.IEnumerable)read.Bs.Rows).Cast<object>());}finally{await read.DisposeAsync();}
         }finally{loaded.Context.Unload();}
     }

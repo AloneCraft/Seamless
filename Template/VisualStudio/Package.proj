@@ -1,0 +1,11 @@
+<Project DefaultTargets="Pack">
+  <Import Project="$(MSBuildExtensionsPath32)/Microsoft/VisualStudio/v$(VisualStudioVersion)/VSSDK/Microsoft.VsSDK.targets" />
+  <ItemGroup>
+    <Payload Include="$(MSBuildThisFileDirectory)SeamlessDB.pkgdef" TargetPath="SeamlessDB.pkgdef" />
+    <Payload Include="$(TemplatePackage)" TargetPath="Templates/%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="Pack">
+    <GenerateFileManifest FileItems="@(Payload)" FileManifest="$(Feed)/SeamlessDB.vsix.files" />
+    <Exec Command="&quot;$(VSIXTool)&quot; package -is64BitBuild -outputPath &quot;$(Feed)/SeamlessDB.vsix&quot; -sourceManifest &quot;$(MSBuildThisFileDirectory)extension.vsixmanifest&quot; -files &quot;$(Feed)/SeamlessDB.vsix.files&quot;" />
+  </Target>
+</Project>

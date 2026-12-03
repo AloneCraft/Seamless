@@ -99,3 +99,4 @@ public readonly struct InsertValue<T>{
     public T Value=>this.IsSpecified?this.value:throw new global::System.InvalidOperationException("The column was omitted.");
     public static implicit operator InsertValue<T>(T value)=>new(value);
 }
+

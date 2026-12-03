@@ -168,14 +168,14 @@ public sealed class CounterOnlyMethodBodyRewriter{
     public void NestedMeaning()=>RunMeaning(false);
 
     [Fact]
-    public void NestedAnchoredMeaning()=>RunMeaning(true);
+    public void NestedNoHoistedMeaning()=>RunMeaning(true);
 
     private static void RunMeaning(bool anchored){
-        // counter scopeの受入と、値/例外・上限・Anchor付き厳密traceを分離する。
+        // counter scopeの受入と、値/例外・上限・NoHoist付き厳密traceを分離する。
         var source=BuildMatrix(true,anchored);
         var name="NestedCounterMeaning";
         var stage="meaning";
-        if(anchored){name+="Anchored";stage+="-anchored";}
+        if(anchored){name+="NoHoisted";stage+="-anchored";}
         var (compilation,generated)=GenerateObserved(source,name,21);
         var observations=new List<object>();
         var failures=new List<string>();
@@ -191,7 +191,7 @@ public sealed class CounterOnlyMethodBodyRewriter{
                         var expectedLogical=TraceEntryCount((string)actual[3],id==6);
                         var expectedPhysical=0L;
                         if(mode==2){expectedPhysical=expectedLogical;}
-                        observations.Add(new{Case=Names[id],Mode=Modes[mode],Failure=failure,Anchored=anchored,TracePolicy=TracePolicy(anchored||mode!=0),ExpectedLogical=expectedLogical,ExpectedPhysical=expectedPhysical,Actual=Snapshot(actual),Reference=Snapshot(reference)});
+                        observations.Add(new{Case=Names[id],Mode=Modes[mode],Failure=failure,NoHoisted=anchored,TracePolicy=TracePolicy(anchored||mode!=0),ExpectedLogical=expectedLogical,ExpectedPhysical=expectedPhysical,Actual=Snapshot(actual),Reference=Snapshot(reference)});
                         if((long)actual[4]!=expectedLogical||(long)actual[5]!=expectedPhysical){
                             failures.Add($"{Names[id]}/{Modes[mode]}/failure{failure}: entry expected {expectedLogical}/{expectedPhysical}, actual {actual[4]}/{actual[5]}");
                         }
@@ -273,8 +273,8 @@ public sealed class CounterOnlyMethodBodyRewriter{
         ];
         if(anchored){
             for(var index=0;index<queries.Length;index++){
-                queries[index]=queries[index].Replace("this.Hit(\"O\",p)","this.Hit(\"O\",p).Anchor",StringComparison.Ordinal)
-                    .Replace("this.Hit(\"I\",q)","this.Hit(\"I\",q).Anchor",StringComparison.Ordinal);
+                queries[index]=queries[index].Replace("this.Hit(\"O\",p)","this.Hit(\"O\",p).NoHoist",StringComparison.Ordinal)
+                    .Replace("this.Hit(\"I\",q)","this.Hit(\"I\",q).NoHoist",StringComparison.Ordinal);
             }
         }
         return BuildProbe(queries,Types,true,true);
@@ -346,7 +346,7 @@ public sealed class CounterOnlyMethodBodyRewriter{
             if(!Equals(expected[3],actual[3])){failures.Add($"{name}/{mode} trace: expected {expected[3]}, actual {actual[3]}");}
             return;
         }
-        // Anchor無しAllは減少を許す。値/例外は上で厳密比較し、各callback/eventの上限は維持する。
+        // NoHoist無しAllは減少を許す。値/例外は上で厳密比較し、各callback/eventの上限は維持する。
         var remaining=new Dictionary<string,int>(StringComparer.Ordinal);
         foreach(var token in ((string)expected[3]).Split(',',StringSplitOptions.RemoveEmptyEntries)){
             remaining.TryGetValue(token,out var count);remaining[token]=count+1;

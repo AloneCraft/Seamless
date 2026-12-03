@@ -18,7 +18,7 @@ public sealed class DemandAnalysisTests {
         ParameterNames=["x"],
         CanInlineAssign=true,
         InlineBody=body,
-        ContainsAnchor=anchor,
+        ContainsNoHoist=anchor,
     };
 
     private static PipelineStage Stage(PipelineStageKind kind,string? value = null,FuncFragment? func = null) =>

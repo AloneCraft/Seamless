@@ -60,9 +60,10 @@ internal static class DatabaseImporter {
             var database=(global::Seamless.Database.DatabaseContainer?)Activator.CreateInstance(databaseType,[options])
                 ??throw new InvalidOperationException($"Database container '{databaseType}' could not be created.");
             try {
-                using var source=new SqlServerImportSource(connectionString,generated.Tables);
+                using var source=new SqlServerImportSource(connectionString,generated.Tables,consistentRead:true);
                 Invoke(databaseType,database,"EnsureTablesCreated",[]);
                 Invoke(databaseType,database,"ImportTables",[source]);
+                source.Complete();
                 importedRows=source.RowsRead;
                 importedRowsByTable=new Dictionary<string,long>(source.RowsReadByTable,StringComparer.Ordinal);
             } finally {

@@ -4,7 +4,7 @@ namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     private readonly DB表示順序 DBの表示順=new();
-    private CatalogDatabase[] 表示DB一覧=>this.DBの表示順.適用(this.DB一覧);
+    private CatalogDatabase[] 表示DB一覧=>this.DBの表示順.適用(this.DB一覧.Where(DB=>DB.PlacementError is null));
     private bool DB表示順を保存できるか(string ID){
         var DB=this.DB一覧.FirstOrDefault(項目=>項目.Id==ID);
         return this.認証有効か&&this.利用者 is{Disabled:false}&&this.表示状態操作 is not null&&this.表示状態診断 is null&&DB is{IsSystem:false}&&DB.Id.StartsWith("db:",StringComparison.Ordinal)&&this.権限があるか(DB.Name,ManagementPermission.View)&&this.DBの表示順.保存値.Union(this.表示DB一覧.Select(項目=>項目.Id),StringComparer.Ordinal).Count()<=256;

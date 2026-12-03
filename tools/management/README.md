@@ -101,14 +101,17 @@ DBの閲覧権限で、テーブルの列・型・キーや、関数の引数・
 
 ## 起動とデバッグ
 
-Visual Studioでは `Seamless.slnx` または `Seamless.Management.slnx` を開き、ツールバーの起動プロファイルを選んでF5を押す。VS Codeではリポジトリを開き、「実行とデバッグ」の一覧から同じ名前の構成を選ぶ。
+Visual Studioでは `Seamless.slnx` を開き、ツールバーから起動プロファイルを選んでF5を押す。VS Codeではリポジトリを開き、「実行とデバッグ」の一覧から同じ名前の構成を選ぶ。共有メニューの表示名、順序、起動対象、通信制限は `tools/dev-env/Sync-DevEnvironment.ps1` でそろえる。`-Check` でファイルを書き換えずにずれを検査できる。
 
 | 起動メニュー | 起動するもの | 開発用の保存先 |
 | --- | --- | --- |
-| SeamlessDB Server + Manager + Client | Server、WindowsテストGUI、既定のブラウザーに表示するManager。GUIはサーバーの所有者IPCに接続し、DB一覧を表示する | `Work/IdeLaunch/server` |
-| SeamlessDB + Manager (Standalone) | Managerのプロセス内に組込DBを起動し、既定のブラウザーにManagerを表示する | `Work/IdeLaunch/standalone` |
+| Seamless 開発サーバー | ServerがDBを開き、既定のブラウザーにManagerを表示する | `Server.exe` が置かれているフォルダー |
+| SeamlessDB Server + Manager + Client | 同じServerとManagerに加え、所有者IPCに接続するWindowsテストGUIを起動する | 同じ `Server.exe` のフォルダー |
+| 通信を遅くして試す | 開発サーバーを起動し、ローカルのHTTPS中継を通してブラウザーでManagerを開く | 同じ `Server.exe` のフォルダー |
 
-初回のF5で開発用DBを初期化する。2回目以降はそれぞれの保存先を再利用する。開発用の待受けはループバックで空きポートを選ぶ。
+通信制限付きの構成は両IDEで、往復の遅れ0・50・150・300 msと、帯域制限なし・1 Mbpsを組み合わせた8通りから選べる。起動にはPATH上のNode.jsと、信頼済みの .NET 開発用 HTTPS 証明書が必要。条件と中継ポートは [presets.json](../dev-env/net-throttle/presets.json) に定義する。
+
+VS CodeのF5は、Serverを発行して変更のある発行ファイルを `Seamless/Database/Server/work` に配置し、そこで `Server.exe` を起動する。`work` は `bin` と `obj` と同じ階層にあり、DB・下書き・設定を保持する。上書きには稼働中のServerの停止が必要。初回起動で管理領域を初期化し、以後は同じ領域を開く。開発用の待受けはループバックで空きポートを選ぶ。
 
 サーバー型のテストGUIは「サーバーの起動を待っています」と表示し、サーバーが接続先を公開したら自動で接続する。通信のタイムアウトは接続先が見つかった時点から数える。
 
@@ -124,6 +127,28 @@ Server.exe manager --root <保存先>
 ```
 
 `serve --workspace-config` はGit管理対象外の `seamless-management.local.json` を読む。
+
+### 運用と開発を並べて動かす
+
+運用中のサーバーとは別に、同じソースとデータの写しで開発用のサーバーを動かす。取り違えを防ぐため、置き場所と設定で見分け、ファイル名は変えない。
+
+- **環境名**: 起動設定ファイルの `EnvironmentName`、または `serve --environment <名前>` で指定する（引数が優先）。Managerの上部バーの札とブラウザーのタブ名（`[開発] Seamless Manager`）に出る。`運用`・`本番`・`production` は赤、それ以外は青で出す。指定しなければ何も出さない。IDEからの開発用起動（`ide`・`ide-standalone`）は常に `開発` と名乗る。
+- **環境名は管理領域に保存しない**: 置き場所ごとの起動設定にだけ持たせる。管理領域を写しても、写した先が運用の名前を名乗らないようにするため。
+- **DBのDLL名は変えない**: 保存データの型の識別には、DLLのアセンブリ名と版が入る（`PersistedTypeIdentity`）。`Develop_db1.dll` のように名前を変えると、運用へ戻したときに型の識別が一致しなくなる。試したDLLを、同じ名前のまま運用へ写す。
+
+開発用の写しを作る手順:
+
+```powershell
+# 1. 運用の管理領域を止めてから写す（backup は停止中の領域だけを受け付ける）
+Server.exe backup --root <運用の保存先> --destination <空の退避先>
+# 2. 開発用の保存先へ戻す
+Server.exe restore --backup <退避先> --destination <開発の保存先>
+# 3. 開発用の起動設定を作る。保存先・ポートを運用と分け、EnvironmentName に「開発」と書く
+Server.exe configure-local --root <開発の保存先> --certificate <開発の保存先>/server.pfx --config <開発の設定ファイル>
+Server.exe serve --config <開発の設定ファイル> --environment 開発
+```
+
+写した管理領域は運用と同じインスタンスIDを持つ。ローカルIPCの名前はインスタンスIDから作らず、起動ごとに `seamless-management-<プロセス番号>-<通し番号>` を作る。つなぐ側は名前を自分で作らず、管理領域の接続情報ファイル（`local-connection.json`・`manager-connection.json`）か、同じPCのGatewayならTCPで受け取るサーバー情報の `OwnerPipeName` から受け取る。そのため、運用と写しを同じ機械で同時に動かしても、IPCが別のサーバーへつながることはない。Windowsでは、同じ名前の受け口が既にあればサーバーの起動を失敗させる。
 
 ローカルWebの既定待受けは数値ループバック・空きポートである。固定する場合は `--manager-port <ポート>` を指定する。外部ブラウザー用の明示設定は `--manager-external-origin https://<DNS名>:<ポート>/` と、必要に応じて `--manager-external-address <待受けIP>` を使う。既存の秘密鍵付き証明書によりHTTPSを提供し、利用者ごとにログイン・認可する。ブラウザーが接続するDNS名と証明書のSAN・信頼チェーンを一致させる。
 
@@ -142,6 +167,42 @@ Server.exe manager --root <保存先>
 ```
 
 `serve --ready-file <ファイル>` はPID・生成時刻・インスタンスID・ネイティブポート・Managerの配信元とパスを記録する。`--stop-file <ファイル>` は、そのファイル作成で正常停止を要求する。`manager --launch-file <新しいファイル>` は描画試験等のため起動情報をファイルへ渡す。このファイルには短時間の起動能力が含まれるため、利用後に削除し、ログへ内容を出力しない。
+
+### VS Code で別のクラスを足す・公開時の処理を書く
+
+Managerの「ソースを開く」は、`<管理ルート>\drafts\<DB名>\` フォルダを VS Code で開き、主ファイル `<DB名>.cs` を表示する。Managerのエディタが書き換えるのは主ファイルだけで、同じフォルダ（下のフォルダも可）に VS Code で足した `*.cs` は「追加ファイル」として同じ `<DB名>.dll` にビルドされる。`users`・`bin`・`obj` と `.` で始まるフォルダは読まない。追加ファイルにも、主ファイルと同じ使用制限（ファイル・ネットワーク・タイマーなどは使えない）がかかる。
+
+```
+drafts\ShopDb\
+  ShopDb.cs          主ファイル（Managerのエディタが書く。表・ビュー・関数）
+  Lib\Pricing.cs     追加ファイル（VS Codeで書く）
+```
+
+```csharp
+// Lib\Pricing.cs
+namespace ShopDb.Lib{
+    public static class Pricing{
+        public static int WithTax(int value)=>value*110/100;
+    }
+}
+```
+
+Managerのコード編集（登録クエリ・C#クエリ）からは、`ShopDb.Lib.Pricing.WithTax(row.Price)` のように呼べる。
+
+DBクラスに `IDatabasePublishEvent` を付けると、公開のたびに新しい版のデータへ `Published` が1回だけ呼ばれる。古い版のデータを移した後、確定の前に、サーバーが開いた取引の中で動くので、表へそのまま書ける。例外を出すと公開は失敗し、前の版がそのまま残る。再起動では呼ばれない。主ファイルの DB クラスは `partial` なので、この処理も追加ファイルに分けて書ける。
+
+```csharp
+// Events\Published.cs
+namespace ShopDb{
+    public sealed partial class Database:global::Seamless.Database.IDatabasePublishEvent{
+        public void Published(global::Seamless.Database.DatabasePublishContext context){
+            if(context.IsFirstPublication){ /* 初期データを入れる */ }
+        }
+    }
+}
+```
+
+公開版のフォルダ（`generations\<DB名>\<版>\`）には主ファイルだけを置き、追加ファイルの本文は `manifest.json` に持つ。変更が無いまま編集を終えると、公開版と同じ中身の追加ファイルは下書きのフォルダから消え、次に開いたときに書き戻される。古い下書きのままManagerで保存すると、VS Code で変えた追加ファイルを上書きしないよう保存を拒否する。
 
 ## 操作の流れ
 
@@ -180,25 +241,10 @@ Windows Releaseを通常起動し、DB作成から自己参照・循環参照の
 
 DLLとデータ世代は管理領域の`generations`以下に保存する。DLL、ソース、マニフェスト、保存済み計画の識別情報を照合する。DB変更は稼働世代を保持して非公開世代へ行を逐次移す。新旧アセンブリを別名で参照するC#の型付きコピーを生成し、制約を検証してから、主定義・依存する問い合わせ・操作結果・履歴をシステムDBの同じ取引で公開する。操作の対象DBは待機し、無関係なDBは継続できる。
 
-### 監査テーブルと既存保存先の明示更新
+### 操作履歴と管理領域の復旧
 
-新規の初期設定は管理DB形式4を作成する。以前の形式3は起動時には変換せず、そのまま従来の管理機能を利用できる。形式4では`AuditSearchV1`能力を公開し、`ManagementClient.AuditEventsAsync`と`ReadSummariesAsync`で詳細履歴・集計をページ取得する。現在の取得APIはサーバー管理権限を要求する。詳細履歴は自動削除しない。
-
-既存の保存先へ監査テーブルを追加するときは、対象サーバーを停止し、未使用のバックアップ先を指定して実行する。以下の`Server.exe`は`Seamless/Database/Server/Server.csproj`のビルド・配布先の実行ファイルを指定する。
-
-```powershell
-.\Server.exe upgrade-audit --root D:\Seamless\Management\Instance1 --backup D:\Seamless\Backups\BeforeAudit
-```
-
-排他ロックとバックアップに成功してから、隣接するステージ領域へ管理レコードを逐次複製する。利用者のパスワードハッシュ・権限・無効状態、定義・下書き・公開版・履歴・インスタンスIDを維持し、旧履歴を監査へ取り込む。DLL・データの`generations`ディレクトリは変更しない。切替前の`system`は旧ディレクトリとして保持する。ステージと旧ディレクトリも使うため、バックアップ先に加えて元の保存先のあるドライブにも空き領域が必要になる。
-
-プロセス停止で`management.audit-upgrade.json`が残った場合、通常起動は拒否する。サーバーを停止した状態で次の明示取消を行い、旧形式に戻してから原因を解消して再試行する。
-
-```powershell
-.\Server.exe rollback-audit-upgrade --root D:\Seamless\Management\Instance1
-```
-
-これは中断した更新の取消専用であり、正常完了後に新しい操作を行ったDBを過去版へ戻す操作ではない。切替の確定後に中断マニフェストが削除されていれば、取消は拒否する。退避されたディレクトリは自動削除しない。
+管理DBは操作履歴と読み取り集計を保存する。履歴の閲覧にはサーバー管理権限が必要となる。
+管理領域の保存方式は従来の形式6に固定する。起動時に `system` のストアと分割取引ログを開き、確定した取引を復元する。必要なファイルが欠けている場合は、ホストを停止した状態でバックアップから復元する。
 
 検索は日時・利用者・DB・操作種別・結果に加え、メッセージと名前空間・クラス・メソッド名などに含まれる文字列を対象とする。空白区切りの複数語はAND条件、大文字小文字は区別しない。ソース閲覧に必要な対象DBの編集権限がない場合、クエリテンプレートの返却とその内容による一致を抑止する。現在は範囲を制限した走査であり、全文検索用の転置索引・形態素解析は持たない。`HasMore`が真なら、結果が0件でも`NextBefore`と`Ceiling`を引き継いで続きを取得する。
 

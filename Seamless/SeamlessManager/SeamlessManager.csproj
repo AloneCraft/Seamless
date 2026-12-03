@@ -13,6 +13,7 @@
     <RequiresAspNetWebAssets>false</RequiresAspNetWebAssets>
   </PropertyGroup>
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Threading.DefaultStackSize" Value="8388608" />
     <Compile Include="ManagerProgram.cs" />
     <ProjectReference Include="../Database/Server/Server.csproj" />
   </ItemGroup>

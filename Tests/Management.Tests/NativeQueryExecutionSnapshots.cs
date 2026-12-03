@@ -19,9 +19,7 @@ public sealed class NativeQueryExecutionSnapshots{
         var references=global::Seamless.Database.Gateway.Tests.GeneratedAssemblyBuilderTests.RuntimeReferences();
         var dotnet=Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe");
         var compiler=new GeneratedAssemblyBuilder(new(Path.Combine(root,"w"),Path.Combine(root,"c"),dotnet,typeof(Seamless.Database.Generator.DatabaseSchemaGenerator).Assembly.Location,references));
-        var options=new DatabaseContainerOptions{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,
-            TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=2<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=1<<20,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)},
-            IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,ManagedMemoryLimitBytes=32<<20,TemporaryStorageLimitBytes=32<<20,TransactionMemoryLimit=1024};
+        var options=global::Seamless.Database.Gateway.Tests.GatewayVersionedTransactions.Options();
         var number=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");var catalog=new DatabaseCatalog("lab",[new("dbo",[new TableCatalog("Items",[new(0,"Id",number,false),new(1,"N",number,false)],new("PK_Items",[new("Id",false)],1))])],"Japanese_CI_AS");
         using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"db"),compiler,options,[catalog,new("anchor",[new SchemaCatalog("dbo",[])])]);var engine=new SqlExecutionEngine(host.Databases);using var administration=new SessionContext(997,"lab");
         foreach(var row in engine.Execute("INSERT INTO dbo.Items VALUES(1,200)",administration).Rows){}

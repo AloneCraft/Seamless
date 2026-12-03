@@ -7,13 +7,14 @@ internal sealed record LinqGenerationConfiguration(
     LinqConvergenceMode ConvergenceMode,
     bool EmitOptimizationTrace,
     bool Reuse,
-    bool Hoist);
+    bool Hoist,
+    bool EmitOptimizationStages = false);
 
 internal sealed class GenerationState(FLinqIncrementalGenerator.Linq傍受対象型 target) {
     public FLinqIncrementalGenerator.Linq傍受対象型 Target { get; } = target;
     public LinqGenerationConfiguration Configuration { get; } = target.Configuration;
-    public OptimizationTraceCollector? Trace { get; } = target.Configuration.EmitOptimizationTrace
-        ? new OptimizationTraceCollector(target.Method.ToDisplayString())
+    public OptimizationTraceCollector? Trace { get; } = target.Configuration.EmitOptimizationTrace||target.Configuration.EmitOptimizationStages
+        ? new OptimizationTraceCollector((target.StandaloneView??target.Method).ToDisplayString())
         : null;
     public FLinqIncrementalGenerator.AnonymousTupleRegistry? AnonymousRegistry { get; } = new();
     public HashSet<string> EmittedUnsafeAccessors { get; } = new(StringComparer.Ordinal);
@@ -28,6 +29,13 @@ internal sealed class GenerationState(FLinqIncrementalGenerator.Linq傍受対象
 public Dictionary<Fragment, ExecutionPlanOrigin> PlanOrigins { get; } = new();
     public List<string> UnsafeAccessorCodes { get; } = new();
     public string? FailureReason { get; set; }
+    internal string? LogicalStageExpression { get; set; }
+    internal string? OriginalStageExpression { get; set; }
+    internal Dictionary<string,string>? LogicalStageSelectTypes { get; set; }
+    internal Dictionary<string,string>? OriginalStageSelectTypes { get; set; }
+    internal ExpressionSyntax? LogicalStageRoot { get; set; }
+    internal string[]? LogicalStageMethods { get; set; }
+    internal string? PipelineStageExpression { get; set; }
     // 呼び出し側へ取り込めなかったビュー・関数(DB の IReader への拡張メンバー)。呼び出し側でコンパイルエラー(FLINQ007)にする。
     public List<MemberBodyInlining.Failure> InlineFailures { get; } = new();
 

@@ -11,6 +11,31 @@ public partial class 実行計画ビュー{
     private 資源ヒートガント? 保存用ヒート;
     private PlanSnapshotViewState 保存状態を取得()=>new(this.描画方式.ToString(),this.共通検索,this.選択ノード?.Id){Sankey=this.保存用サンキー?.保存設定??new(),Heat=this.保存用ヒート?.保存設定??new(),GanttZoom=this.保存用ガント?.保存倍率??1};
     private bool サンキー作成済みか,ガント作成済みか,ヒート作成済みか;
+    private (Guid 実行ID,long? 位置) 再生位置;
+    private 統合実行計画? 再生元計画;
+    private QueryExecutionOperatorFlow[]? 再生元記録;
+    private IReadOnlyDictionary<string,QueryExecutionOperatorFlow>? 再生記録キャッシュ;
+    private IReadOnlyDictionary<string,QueryExecutionOperatorFlow>? 再生記録{
+        get{
+            var 流れ=this.適合観測?.Replay?.OperatorFlows;
+            var 統合=this.表示計画;
+            if(ReferenceEquals(this.再生元計画,統合)&&ReferenceEquals(this.再生元記録,流れ)){return this.再生記録キャッシュ;}
+            this.再生元計画=統合;this.再生元記録=流れ;this.再生記録キャッシュ=null;
+            if(流れ is not{Length:>0}||統合 is null){return null;}
+            var 対応=new Dictionary<string,QueryExecutionOperatorFlow>(StringComparer.Ordinal);
+            var 計画一覧=統合.元計画.ToLookup(QueryVisualizationData.PlanKey,StringComparer.Ordinal);
+            foreach(var 記録 in 流れ){
+                var 候補=計画一覧[記録.PlanKey].Take(2).ToArray();
+                if(候補 is not [var 計画]||!計画.Nodes.Any(ノード=>ノード.Id==記録.NodeId&&ノード.Layer=="Selected"&&
+                    (記録.Scalar&&ノード.Kind=="Fragment"||!記録.Scalar&&ノード.Kind=="PipelineStage"&&ノード.Label is "Where" or "Select"))){continue;}
+                var 接続=記録.Incoming?.Where(辺=>計画.Edges.Any(線=>線.Kind=="SelectedReference"&&線.From==辺.SourceNodeId&&線.To==記録.NodeId))
+                    .Select(辺=>辺 with{SourceNodeId=統合.表示ID(計画,辺.SourceNodeId)}).ToArray();
+                対応.TryAdd(統合.表示ID(計画,記録.NodeId),記録 with{Incoming=接続});
+            }
+            this.再生記録キャッシュ=対応;return 対応;
+        }
+    }
+    private void 再生位置変更時((Guid 実行ID,long? 位置) 値)=>this.再生位置=値;
     private string? 可視化案内;
     private ExecutionPlanDocument? 可視化元計画;
     private QueryPlanResult? 可視化元対象;
@@ -22,6 +47,12 @@ public partial class 実行計画ビュー{
     private Guid? 現在実行ID=>this.トレース実行ID??this.対象適合観測?.ExecutionId??this.対象適合実測?.ExecutionId??this.対象適合資源?.ExecutionId??this.対象適合ノード実測?.ExecutionId;
     private ObjectExecutionProfile? 対象適合ノード実測{get{if(this.取得結果 is{FromDraft:false} 対象&&this.ノード実測 is{} 記録&&記録.DefinitionId==対象.DefinitionId&&記録.ObjectId==対象.Selection.ObjectId&&記録.Version==対象.Version&&記録.ArtifactHash==対象.ArtifactHash){return 記録;}return null;}}
     private ObjectExecutionProfile? 適合ノード実測{get{var 記録=this.対象適合ノード実測;if(記録?.ExecutionId==this.現在実行ID){return 記録;}return null;}}
+    private global::Seamless.Execution.OptimizationDecisionSnapshot? 選択ノードの実行時判断(ExecutionPlanDocument 計画,ExecutionPlanNode ノード){
+        if(this.取得結果 is{} 対象&&this.適合ノード実測 is{} 実測){
+            return QueryVisualizationData.OptimizationDecisionsForNode(実測.OptimizationDecisions,実測.ExecutionId,対象.Selection.Plans,計画,ノード);
+        }
+        return null;
+    }
     private ResourceHeatTrace? 対象適合資源{get{if(this.取得結果 is{FromDraft:false} 対象&&this.資源記録 is{IdentityResolved:true} 記録&&記録.DefinitionId==対象.DefinitionId&&記録.ObjectId==対象.Selection.ObjectId&&記録.Version==対象.Version&&記録.ArtifactHash==対象.ArtifactHash){return 記録;}return null;}}
     private ResourceHeatTrace? 適合資源{get{if(this.資源閲覧拒否か){return null;}if(this.適合保存資源 is{} 保存){return 保存;}var 値=this.対象適合資源;if(値?.ExecutionId==this.現在実行ID){return 値;}return null;}}
     private PlanNodeRef? 共通選択{get{if(this.選択計画 is{} 計画&&this.選択ノード is{} ノード){return new(QueryVisualizationData.PlanKey(計画),ノード.Id);}return null;}}

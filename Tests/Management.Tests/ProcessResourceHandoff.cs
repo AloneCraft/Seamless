@@ -6,8 +6,10 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 
 public sealed class ProcessResourceHandoff{
-    [Theory][InlineData("reset-password",6)][InlineData("upgrade-managed-types",7)]
-    public async Task NormalOfflineCommandsReleaseTheirCopiedStoreAndSignalBeforeFinalHandoff(string command,int expectedFormat){
+    [Fact]
+    public async Task ResetPasswordReleasesTheCopiedStoreAndSignalsBeforeFinalHandoff(){
+        const string command="reset-password";
+        const int expectedFormat=6;
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"handoff-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
         var seed=Path.Combine(directory,"seed");var root=Path.Combine(directory,"copy");var backup=Path.Combine(directory,"backup");Guid instance;
         using(var store=ManagementStore.Initialize(seed,"admin","HandoffOriginal-123")){instance=store.InstanceId;store.Write(()=>store.Put("serverSettings","active",new StoredServerSettings(1,new(){ManagerPort=12345})));}
@@ -15,7 +17,7 @@ public sealed class ProcessResourceHandoff{
         var physicalFiles=Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories).ToArray();Assert.NotEmpty(physicalFiles);var physicalBytes=physicalFiles.Sum(file=>new FileInfo(file).Length);
         var start=new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??"dotnet"){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true};
         foreach(var argument in new[]{typeof(CrashProbe).Assembly.Location,"--management-cli",command,"--root",root,"--backup",backup}){start.ArgumentList.Add(argument);}
-        if(command=="reset-password"){start.ArgumentList.Add("--user");start.ArgumentList.Add("admin");start.Environment["SEAMLESS_MANAGEMENT_PASSWORD"]="HandoffChanged-123";}
+        start.ArgumentList.Add("--user");start.ArgumentList.Add("admin");start.Environment["SEAMLESS_MANAGEMENT_PASSWORD"]="HandoffChanged-123";
         using var child=Process.Start(start)!;var created=child.StartTime.ToUniversalTime();var output=child.StandardOutput.ReadToEndAsync();var errors=child.StandardError.ReadToEndAsync();using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var asyncSignal=-2;var finalSignal=-2;Exception? immediateFailure=null;long waitReturned=0,openedAt=0;
         try{

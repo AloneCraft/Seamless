@@ -221,6 +221,10 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
             if(!File.Exists(databasePath)||!File.ReadAllBytes(databasePath).AsSpan().SequenceEqual(query.Database)){File.WriteAllBytes(databasePath,query.Database);}
         }
+        if(query is null){
+            var exportSource=new Seamless.Database.Compilation.PublishedSqlObjects(source.Files.Select(f=>new Seamless.Database.Compilation.NativeSourceFile(f.Path,f.Text)).ToArray(),source.Defines??[]);
+            WriteIfChanged(Path.Combine(directory,Seamless.Database.Compilation.PublishedSqlObjects.Resource),System.Text.Json.JsonSerializer.Serialize(exportSource));
+        }
         WriteIfChanged(project,Project(source,name,references,analyzers,query,databasePath));
         return new(directory,project,Path.Combine(directory,"bin",name+".dll"),files.ToArray());
     }
@@ -241,6 +245,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
                 new XElement("DefineConstants",string.Join(";",source.Defines??[]))),
             new XElement("ItemGroup",
                 source.Files.Select(file=>new XElement("Compile",new XAttribute("Include",file.Path))),
+                query is null?new XElement("EmbeddedResource",new XAttribute("Include",Seamless.Database.Compilation.PublishedSqlObjects.Resource),new XElement("LogicalName",Seamless.Database.Compilation.PublishedSqlObjects.Resource)):null,
                 references.Select(path=>new XElement("Reference",new XAttribute("Include",Path.GetFileNameWithoutExtension(path)),new XElement("HintPath",path),new XElement("Private","true"))),
                 analyzers.Select(path=>new XElement("Analyzer",new XAttribute("Include",path))),
                 new XElement("CompilerVisibleProperty",new XAttribute("Include","SeamlessManagedDatabase")),

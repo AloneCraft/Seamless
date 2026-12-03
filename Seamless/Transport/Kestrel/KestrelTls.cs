@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -5,7 +6,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core;
 namespace Seamless.Transport.Kestrel;
 
 internal static class KestrelTls{
-    public static void Use(ListenOptions listen,X509Certificate2 certificate,ConnectionQuota? local,ConnectionQuota? shared){
+    public static void Use(ListenOptions listen,X509Certificate2 certificate,ConnectionQuota? local,ConnectionQuota? shared,SslApplicationProtocol? applicationProtocol=null){
         if(ReferenceEquals(local,shared)){shared=null;}
         if(local is not null||shared is not null){
             listen.Use(next=>async connection=>{
@@ -18,7 +19,10 @@ internal static class KestrelTls{
                 finally{connection.Features.Set<HandshakePermits>(null);}
             });
         }
-        listen.UseHttps(certificate,https=>https.HandshakeTimeout=TimeSpan.FromSeconds(15));
+        listen.UseHttps(certificate,https=>{
+            https.HandshakeTimeout=TimeSpan.FromSeconds(15);
+            if(applicationProtocol is{} protocol){https.OnAuthenticate=(_,authentication)=>authentication.ApplicationProtocols=[protocol];}
+        });
         if(local is not null||shared is not null){
             // TLS成功時は後続プロトコルの接続寿命に枠を持ち越さない。
             listen.Use(next=>connection=>{

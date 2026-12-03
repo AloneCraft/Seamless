@@ -55,9 +55,13 @@ public sealed partial class WalFileDevice{
     }
     private WalMetadataPosition MetadataStart(long after,WalMetadataPosition? start){
         if(start is{} saved&&saved.Segment>=this.firstSegment&&saved.Segment<=this.ordinal&&saved.ExpectedLsn<=after+1){return saved;}
+        var (segment,expected)=this.FindSegmentAfter(after);
+        return new(segment,this.options.SectorBytes,expected);
+    }
+    private (long Segment,long ExpectedLsn) FindSegmentAfter(long after){
         var low=this.firstSegment;var high=this.ordinal;
         while(low<high){var middle=low+(high-low)/2;if(this.segmentEnds[middle]<=after){low=middle+1;}else{high=middle;}}
-        long expected=this.baseLsn;if(low>this.firstSegment){expected=checked(this.segmentEnds[low-1]+1);}return new(low,this.options.SectorBytes,expected);
+        long expected=this.baseLsn;if(low>this.firstSegment){expected=checked(this.segmentEnds[low-1]+1);}return (low,expected);
     }
     // 行の復元はwriter/recoveryが検査済み。転記側ではCRCと付随情報の境界だけを読み、業務行を生成しない。
     private static ReadOnlySpan<byte> MetadataPayload(ReadOnlySpan<byte> frame,out Guid id){

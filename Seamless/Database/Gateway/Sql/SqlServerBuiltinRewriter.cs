@@ -14,8 +14,8 @@ internal static class SqlServerBuiltinRewriter{
     internal const string ErrorProcedure="@__seamless_error_procedure";
 
     // 置き換えたものが無ければ元の文をそのまま返す。
-    internal static string Rewrite(TSqlFragment fragment,string sql){
-        var visitor=new Visitor(sql);fragment.Accept(visitor);
+    internal static string Rewrite(TSqlFragment fragment,string sql,Func<short>? connectionDatabaseId=null,Func<string,string>? bindProcedureError=null){
+        var visitor=new Visitor(sql,connectionDatabaseId,bindProcedureError);fragment.Accept(visitor);
         var start=fragment.StartOffset;var text=sql.Substring(start,fragment.FragmentLength);
         foreach(var change in visitor.Changes.OrderByDescending(static c=>c.Offset)){
             text=text.Remove(change.Offset-start,change.Length).Insert(change.Offset-start,change.Text);
@@ -23,23 +23,37 @@ internal static class SqlServerBuiltinRewriter{
         return text;
     }
 
-    private sealed class Visitor(string sql):TSqlFragmentVisitor{
+    private static string? ErrorParameter(string name,int parameterCount)=>parameterCount!=0?null:name switch{
+        "ERROR_NUMBER"=>ErrorNumber,
+        "ERROR_MESSAGE"=>ErrorMessage,
+        "ERROR_SEVERITY"=>ErrorSeverity,
+        "ERROR_STATE"=>ErrorState,
+        "ERROR_LINE"=>ErrorLine,
+        "ERROR_PROCEDURE"=>ErrorProcedure,
+        _=>null
+    };
+
+    private sealed class Visitor(string sql,Func<short>? connectionDatabaseId,Func<string,string>? bindProcedureError):TSqlFragmentVisitor{
         private readonly string sql=sql;
         internal readonly List<(int Offset,int Length,string Text)> Changes=[];
         public override void ExplicitVisit(FunctionCall node){
             if(node.CallTarget is null){
                 var name=node.FunctionName.Value.ToUpperInvariant();
-                string? replacement=name switch{
-                    "ERROR_NUMBER" when node.Parameters.Count==0=>ErrorNumber,
-                    "ERROR_MESSAGE" when node.Parameters.Count==0=>ErrorMessage,
-                    "ERROR_SEVERITY" when node.Parameters.Count==0=>ErrorSeverity,
-                    "ERROR_STATE" when node.Parameters.Count==0=>ErrorState,
-                    "ERROR_LINE" when node.Parameters.Count==0=>ErrorLine,
-                    "ERROR_PROCEDURE" when node.Parameters.Count==0=>ErrorProcedure,
+                if(connectionDatabaseId is not null){
+                    var scalar=ErrorParameter(name,node.Parameters.Count) is{} error&&bindProcedureError is not null
+                        ?bindProcedureError(error):ConnectionFunction(name,node);
+                    if(scalar is not null){
+                        this.Changes.Add((node.StartOffset,node.FragmentLength,scalar));
+                        return;
+                    }
+                    base.ExplicitVisit(node);
+                    return;
+                }
+                string? replacement=ErrorParameter(name,node.Parameters.Count)??(name switch{
                     // 全文検索はインストールされていない扱い。本物でも未インストールなら 0 を返す。
                     "FULLTEXTSERVICEPROPERTY" when node.Parameters.Count==1=>"0",
                     _=>null,
-                };
+                });
                 if(name=="SERVERPROPERTY"&&node.Parameters.Count==1&&node.Parameters[0] is StringLiteral property){
                     replacement=SystemCatalogEmulator.PropertySqlLiteral(property.Value);
                 }
@@ -52,20 +66,42 @@ internal static class SqlServerBuiltinRewriter{
         }
         // IIF(条件, 真, 偽) は共通エンジンが持たないので CASE に直す。中の式も同じ規則で置き換える。
         public override void ExplicitVisit(IIfCall node){
+            if(connectionDatabaseId is not null){base.ExplicitVisit(node);return;}
             this.Changes.Add((node.StartOffset,node.FragmentLength,"CASE WHEN "+Rewrite(node.Predicate,this.sql)+" THEN "+Rewrite(node.ThenExpression,this.sql)+" ELSE "+Rewrite(node.ElseExpression,this.sql)+" END"));
         }
         public override void ExplicitVisit(GlobalVariableExpression node){
+            if(connectionDatabaseId is not null){
+                if(node.Name.Equals("@@VERSION",StringComparison.OrdinalIgnoreCase)){
+                    this.Changes.Add((node.StartOffset,node.FragmentLength,"CAST(N'"+SqlServerVersion.Banner+"' AS nvarchar(300))"));
+                }
+                return;
+            }
             string? replacement=node.Name.ToUpperInvariant() switch{
-                "@@SERVICENAME"=>"N'MSSQLSERVER'",
+                "@@SERVICENAME"=>"N'"+SqlServerVersion.ServiceName+"'",
                 "@@MAX_PRECISION"=>"CAST(38 AS tinyint)",
                 _=>null,
             };
             if(replacement is not null){this.Changes.Add((node.StartOffset,node.FragmentLength,replacement));}
         }
         public override void ExplicitVisit(UserDataTypeReference node){
+            if(connectionDatabaseId is not null){return;}
             if(node.Name.BaseIdentifier.Value.Equals("sysname",StringComparison.OrdinalIgnoreCase)&&node.Name.SchemaIdentifier is null){
                 this.Changes.Add((node.StartOffset,node.FragmentLength,"nvarchar(128)"));
             }
+        }
+
+        // 認証済みの SQL では、現在の接続に関する値だけを置き換える。
+        private string? ConnectionFunction(string name,FunctionCall node){
+            if(name=="SERVERPROPERTY"&&node.Parameters is [StringLiteral property]&&property.Value.Equals("EngineEdition",StringComparison.OrdinalIgnoreCase)){
+                return SystemCatalogEmulator.PropertySqlLiteral(property.Value);
+            }
+            if(node.Parameters.Count!=0){return null;}
+            return name switch{
+                "DB_ID"=>"CAST("+connectionDatabaseId!().ToString(global::System.Globalization.CultureInfo.InvariantCulture)+" AS smallint)",
+                "SCHEMA_ID"=>SystemCatalogEmulator.ProfileDboSchemaId.ToString(global::System.Globalization.CultureInfo.InvariantCulture),
+                "SCHEMA_NAME"=>"CAST(N'dbo' AS nvarchar(128))",
+                _=>null
+            };
         }
     }
 }

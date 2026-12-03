@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Seamless.Database.Query;
 using Seamless.Transactions;
 namespace Seamless.Database.Gateway.Hosting;
@@ -72,10 +71,27 @@ public sealed partial class GatewayTransactionManager{
     }
     private sealed class StatementReadLease(GatewayTransactionManager owner,SessionContext session,LogicalTransaction transaction,IDisposable read):IDisposable{public void Dispose(){try{read.Dispose();}finally{owner.EndReadStatement(session,transaction);}}}
     private void CreateVersionedSavepoint(SessionContext session,string name){
-        var transaction=this.Own(session);if(transaction.Savepoints.Count>=1024){throw new InvalidOperationException("The Gateway savepoint limit was reached.");}var physical=Guid.NewGuid().ToString("N");transaction.Scope!.CreateSavepoint(physical);try{transaction.Savepoints.Add(new(name,physical,transaction.Participants.Keys.ToArray(),transaction.Participants.Where(static pair=>pair.Value.Written).Select(static pair=>pair.Key).ToArray(),new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal)));this.Resize(transaction);}catch{transaction.Scope.ReleaseSavepoint(physical);throw;}
+        var transaction=this.Own(session);
+        var index=transaction.Savepoints.Count;
+        if(index>=1024){throw new InvalidOperationException("The Gateway savepoint limit was reached.");}
+        var physical=Guid.NewGuid().ToString("N");
+        var point=new GatewaySavepoint(name,physical,transaction.Participants.Keys.ToArray(),
+            transaction.Participants.Where(static pair=>pair.Value.Written).Select(static pair=>pair.Key).ToArray(),
+            new Dictionary<int,GatewayParticipant>(transaction.Participants),new Dictionary<string,GatewayNativeQueryVersion>(transaction.NativeChanges,StringComparer.Ordinal));
+        var scope=transaction.Scope!;
+        var ownedOperation=session.RelationAssignmentDepth!=0;
+        scope.CreateSavepoint(physical,ownedOperation);
+        try{
+            transaction.Savepoints.Add(point);
+            this.Resize(transaction);
+        }catch{
+            if(transaction.Savepoints.Count!=index){transaction.Savepoints.RemoveAt(index);}
+            scope.ReleaseSavepoint(physical,ownedOperation);
+            throw;
+        }
     }
     private void RollbackVersionedSavepoint(SessionContext session,string name){
-        var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}var point=transaction.Savepoints[index];transaction.Scope!.RollbackToSavepoint(point.PhysicalName);
+        var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}var point=transaction.Savepoints[index];transaction.Scope!.RollbackToSavepoint(point.PhysicalName,session.RelationAssignmentDepth!=0);
         foreach(var pair in transaction.Participants.ToArray()){
             if(!point.Versions.TryGetValue(pair.Key,out var restored)){pair.Value.VersionedContext?.Dispose();pair.Value.VersionedContext=null;transaction.Participants.Remove(pair.Key);transaction.RetiredParticipants.Add(pair.Value);}
             else if(!ReferenceEquals(restored,pair.Value)){pair.Value.VersionedContext?.Dispose();pair.Value.VersionedContext=null;transaction.RetiredParticipants.Add(pair.Value);transaction.RetiredParticipants.Remove(restored);transaction.Participants[pair.Key]=restored;restored.VersionedContext??=restored.Adapter.Database.EnterGatewayVersionedExecution(new(transaction.Id,session.SessionId),transaction.Scope!);}
@@ -83,13 +99,16 @@ public sealed partial class GatewayTransactionManager{
         }
         transaction.Savepoints.RemoveRange(index+1,transaction.Savepoints.Count-index-1);this.RestoreNativeSavepoint(transaction,point);this.Resize(transaction);session.RefreshTransactionContext();
     }
-    private void ReleaseVersionedSavepoint(SessionContext session,string name){var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}transaction.Scope!.ReleaseSavepoint(transaction.Savepoints[index].PhysicalName);transaction.Savepoints.RemoveAt(index);this.PruneNativeVersions(transaction);this.Resize(transaction);}
+    private void ReleaseVersionedSavepoint(SessionContext session,string name){var transaction=this.Own(session);var index=transaction.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}transaction.Scope!.ReleaseSavepoint(transaction.Savepoints[index].PhysicalName,session.RelationAssignmentDepth!=0);transaction.Savepoints.RemoveAt(index);this.PruneNativeVersions(transaction);this.Resize(transaction);}
     private void CommitVersioned(SessionContext session){
         var transaction=this.Own(session);if(transaction.IsRollbackOnly){throw new SqlQueryException("The transaction is rollback-only.",3930);}if(session.CommitNestedTransaction()){return;}transaction.Completing=true;Exception? failure=null;
         try{
-            foreach(var participant in transaction.Participants.Values.Where(static item=>item.Written||item.GenerationChanged).ToArray()){this.ValidateConstraints(session,this.databases[participant.Adapter.Database.Options.GatewayProfile!.DatabaseId].Name);}
+            foreach(var participant in transaction.Participants.Values.Where(static item=>item.Written||item.GenerationChanged).ToArray()){
+                this.ValidateConstraints(session,this.databases[participant.Adapter.Database.Options.GatewayProfile!.DatabaseId].Name);
+                participant.Adapter.Database.ValidateGatewayDatabaseConstraintChanges();
+            }
             var changes=transaction.Participants.Values.Where(static item=>item.GenerationChanged).Select(static item=>new GenerationChange(item.Registration!.Name,item.Epoch,item.Prepared!.Reference)).ToArray();foreach(var change in changes){this.versioned!.WriteDatabase(transaction.Scope!,change);}foreach(var pair in transaction.NativeChanges){this.versioned!.WriteNative(transaction.Scope!,pair.Key,pair.Value.Reference);IEnumerable<string> dependencies=pair.Value.Source.Dependencies;lock(this.gate){if(this.nativePublished.TryGetValue(pair.Key,out var previous)){dependencies=dependencies.Concat(previous.Version.Source.Dependencies).ToArray();}}foreach(var name in dependencies.Distinct(StringComparer.OrdinalIgnoreCase)){var id=((InProcessDatabaseAdapter)this.generationRegistry!.Resolve(name).Adapter).Database.Options.GatewayProfile!.DatabaseId;this.versioned.TouchNativeDependencies(transaction.Scope!,id);}}
-            byte[] metadata=[];if(changes.Length!=0||transaction.NativeChanges.Count!=0){metadata=JsonSerializer.SerializeToUtf8Bytes(new GenerationCommit("seamless-gateway-generations-v2",changes,transaction.NativeChanges.Select(static pair=>new NativeChange(pair.Key,pair.Value.Reference)).ToArray(),transaction.Participants.Values.Concat(transaction.RetiredParticipants).Where(static participant=>participant.GenerationChanged).Select(static participant=>participant.Prepared!.Reference).Distinct().ToArray()));}
+            byte[] metadata=[];if(changes.Length!=0||transaction.NativeChanges.Count!=0){metadata=EncodeGenerationCommit(new GenerationCommit("seamless-gateway-generations-v2",changes,transaction.NativeChanges.Select(static pair=>new NativeChange(pair.Key,pair.Value.Reference)).ToArray(),transaction.Participants.Values.Concat(transaction.RetiredParticipants).Where(static participant=>participant.GenerationChanged).Select(static participant=>participant.Prepared!.Reference).Distinct().ToArray()));}
             this.failureInjection?.Invoke(GatewayCommitPhase.BeforeWal,0);transaction.Scope!.CommitOwnedAsync(metadata,installation=>{this.failureInjection?.Invoke(GatewayCommitPhase.WalDurable,0);this.PublishVersioned(transaction,installation.Lsn);this.failureInjection?.Invoke(GatewayCommitPhase.AllDatabasesApplied,0);},session.CancellationToken).AsTask().GetAwaiter().GetResult();
         }catch(Exception error){failure=error;}
         finally{
@@ -107,10 +126,11 @@ public sealed partial class GatewayTransactionManager{
         }
     }
     private void PublishVersioned(LogicalTransaction transaction,long lsn){
+        var replacements=transaction.Participants.Values.Where(static item=>item.GenerationChanged).ToArray();
         this.failureInjection?.Invoke(GatewayCommitPhase.BeforePublication,0);lock(this.gate){
-            var replacements=transaction.Participants.Values.Where(static item=>item.GenerationChanged).ToArray();foreach(var participant in replacements){var id=participant.Prepared!.Reference.DatabaseId;var previous=this.published[id];this.versioned!.Generations[previous.Prepared.Reference.GenerationId].Retired=true;var state=new PublishedGenerationState(new(participant.Registration!.Name,participant.Epoch,lsn,participant.Prepared.Reference),previous.State.Current);this.published[id]=new(state,participant.Prepared);this.databases[id]=new(id,participant.Registration.Name,participant.Adapter);this.versioned.Generations[participant.Prepared.Reference.GenerationId].Published=true;this.failureInjection?.Invoke(GatewayCommitPhase.DatabaseApplied,id);}if(replacements.Length!=0){this.generationRegistry!.Publish(replacements.Select(static item=>item.Registration!).ToArray());}this.PublishNativeVersions(transaction);
+            foreach(var participant in replacements){var id=participant.Prepared!.Reference.DatabaseId;var previous=this.published[id];this.versioned!.Generations[previous.Prepared.Reference.GenerationId].Retired=true;var state=new PublishedGenerationState(new(participant.Registration!.Name,participant.Epoch,lsn,participant.Prepared.Reference),previous.State.Current);this.published[id]=new(state,participant.Prepared);this.databases[id]=new(id,participant.Registration.Name,participant.Adapter);this.versioned.Generations[participant.Prepared.Reference.GenerationId].Published=true;this.failureInjection?.Invoke(GatewayCommitPhase.DatabaseApplied,id);}if(replacements.Length!=0){this.generationRegistry!.Publish(replacements.Select(static item=>item.Registration!).ToArray());}this.PublishNativeVersions(transaction);
         }this.failureInjection?.Invoke(GatewayCommitPhase.AfterPublication,0);
-        foreach(var participant in transaction.Participants.Values.Where(static item=>item.GenerationChanged)){this.generationStore!.CompleteAssemblyPlacement(participant.Prepared!,this.failureInjection);}
+        foreach(var participant in replacements){this.generationStore!.CompleteAssemblyPlacement(participant.Prepared!,this.failureInjection);}
     }
     private void CloseVersioned(SessionContext session,LogicalTransaction transaction){
         lock(this.gate){if(transaction.Closed){return;}transaction.Closed=true;this.active.Remove(transaction.Id);}List<Exception>? errors=null;

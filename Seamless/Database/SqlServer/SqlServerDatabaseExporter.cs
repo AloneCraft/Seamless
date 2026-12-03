@@ -32,33 +32,50 @@ public sealed record SqlServerExportResult(string DatabaseName,IReadOnlyDictiona
 /// Seamless の DB を SQL Server へ書き出す。DB を用意し(無ければ作る・あれば確認の上で作り直す)、表と制約を作り、
 /// 行を一括で入れ(SqlBulkCopy、IDENTITY の値は保つ)、件数を照合し、外部キー・CHECK・ビュー・トリガーを作る。
 /// </summary>
-public static class SqlServerDatabaseExporter{
+public static partial class SqlServerDatabaseExporter{
     /// <summary>書き出す。<paramref name="database"/> はコンテナ(生成した DB)。</summary>
     public static async Task<SqlServerExportResult> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,SqlServerExportOptions options,IProgress<GeneratedTableLoadProgress>? progress=null,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(database);ArgumentNullException.ThrowIfNull(catalog);ArgumentNullException.ThrowIfNull(options);
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.DatabaseName);
-        var excludedTables=new HashSet<string>(options.ExcludedTables,StringComparer.OrdinalIgnoreCase);
-        var blocked=catalog.Tables.Where(table=>table.Blocked&&!excludedTables.Contains(table.Schema+"."+table.Name)).Select(static table=>table.Schema+"."+table.Name).ToArray();
-        if(blocked.Length>0){throw new InvalidOperationException("書き出せない表があります。回避策を選ぶか、外してください: "+string.Join(", ",blocked));}
-        var tables=catalog.Tables.Where(table=>!excludedTables.Contains(table.Schema+"."+table.Name)).ToArray();
-        var target=Filter(catalog.Catalog,excludedTables);
-        var script=SqlServerSchemaScript.Create(target);
-        var backup=await PrepareDatabaseAsync(options,cancellationToken).ConfigureAwait(false);
+        ValidateDestinationName(options.DatabaseName);
+        var plan=Prepare(catalog,options,database.GetType(),cancellationToken);
+        if(plan.Script.FullTextStatements.Count!=0){
+            var masterSettings=new SqlConnectionStringBuilder(options.ConnectionString){InitialCatalog="master"};
+            await using var master=new SqlConnection(masterSettings.ConnectionString);
+            await master.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var installed=new SqlCommand("SELECT CONVERT(int,FULLTEXTSERVICEPROPERTY('IsFullTextInstalled'));",master);
+            if(await installed.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not 1){
+                plan=UseFullTextScan(plan);
+            }
+        }
+        var (target,script,tables,_,issues)=plan;
+        var ordered=OrderExportObjects(plan,cancellationToken);
+        var encryption=target.ImportedSqlColumnEncryption;
+        var encryptedTables=encryption?.Columns.Select(static column=>(column.Schema,column.Table)).ToHashSet()??[];
+        var backup=await PrepareDatabaseAsync(options,target.DefaultCollation,target.ImportedSqlMemoryOptions,cancellationToken).ConfigureAwait(false);
         var builder=new SqlConnectionStringBuilder(options.ConnectionString){InitialCatalog=options.DatabaseName};
+        if(encryptedTables.Count!=0){builder.ColumnEncryptionSetting=SqlConnectionColumnEncryptionSetting.Disabled;}
         await using var connection=new SqlConnection(builder.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await ExecuteAsync(connection,SqlServerSchemaScript.IndexSessionOptions,cancellationToken).ConfigureAwait(false);
         foreach(var statement in script.Schemas){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.AliasTypes){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.ColumnEncryptionKeys){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
         foreach(var statement in script.XmlSchemaCollections){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
-        // 関数を表より先に作る(計算列・既定値・CHECK が使う)。表を使う関数はここでは作れないので、残りは後で作る。
-        var excludedViews=new HashSet<string>(options.ExcludedViews,StringComparer.OrdinalIgnoreCase);
-        var objects=catalog.Routines.Select(static routine=>(Definition:routine,Kind:RoutineKind(routine.Definition)))
-            .Concat(catalog.Views.Where(view=>!excludedViews.Contains(view.Schema+"."+view.Name)).Select(static view=>(Definition:view,Kind:CompatibilityObjectKind.View))).ToList();
-        var failures=new Dictionary<ExportSourceDefinition,string>();
-        var remaining=await CreateObjectsAsync(connection,objects.Where(static item=>item.Kind!=CompatibilityObjectKind.View).ToList(),failures,cancellationToken).ConfigureAwait(false);
-        foreach(var statement in script.Tables){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.TableTypes){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.Sequences){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var item in ordered.Where(static item=>item.BeforeData)){
+            await ExecuteRestoreObjectAsync(connection,item,cancellationToken).ConfigureAwait(false);
+        }
+        if(encryption is not null){
+            var restored=await SqlServerColumnEncryptionReader.ReadAsync(connection,cancellationToken).ConfigureAwait(false);
+            if(!SqlServerColumnEncryptionReader.Matches(encryption,restored)){
+                throw new InvalidDataException("復元先の列暗号化定義が原本と一致しません。暗号化された行の書き出しを中止しました。");
+            }
+        }
         // 行は DB の読み取りの入口(BeginRead)から、同じ時点の中身を読む。
         var rows=new Dictionary<string,long>(StringComparer.Ordinal);
         var read=database.GetType().GetMethod("BeginRead",[typeof(CancellationToken)])??throw new InvalidOperationException("DB に読み取りの入口(BeginRead)がありません。");
+        using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
         using(var reader=(IDisposable)read.Invoke(database,[cancellationToken])!){
             foreach(var table in tables){
                 cancellationToken.ThrowIfCancellationRequested();
@@ -66,7 +83,10 @@ public static class SqlServerDatabaseExporter{
                 var source=(IEnumerable)Path(reader,table.ObjectName);
                 // 計算列と rowversion は SQL Server が値を作るので入れない。
                 var columns=table.Columns.Where(column=>catalogTable.Columns.Single(item=>item.Name==column.Name) is{ComputedDefinition:null} item&&item.Type.SqlTypeName is not ("timestamp" or "rowversion")).ToArray();
-                using var bulk=new SqlBulkCopy(connection,SqlBulkCopyOptions.KeepIdentity|SqlBulkCopyOptions.KeepNulls|SqlBulkCopyOptions.TableLock,null){
+                var dataOptions=SqlBulkCopyOptions.KeepIdentity|SqlBulkCopyOptions.KeepNulls;
+                if(encryptedTables.Contains((table.Schema,table.Name))){dataOptions|=SqlBulkCopyOptions.AllowEncryptedValueModifications;}
+                if(catalogTable.MemoryOptimized is null){dataOptions|=SqlBulkCopyOptions.TableLock;}
+                using var bulk=new SqlBulkCopy(connection,dataOptions,null){
                     DestinationTableName=SqlServerSchemaScript.Quote(table.Schema)+"."+SqlServerSchemaScript.Quote(table.Name),
                     BulkCopyTimeout=0,
                     BatchSize=10_000,
@@ -81,39 +101,128 @@ public static class SqlServerDatabaseExporter{
         // 件数を照合する。
         foreach(var (name,count) in rows){
             var parts=name.Split('.',2);
-            await using var command=new SqlCommand($"SELECT COUNT_BIG(*) FROM {SqlServerSchemaScript.Quote(parts[0])}.{SqlServerSchemaScript.Quote(parts[1])};",connection);
+            await using var command=new SqlCommand($"SELECT COUNT_BIG(*) FROM {SqlServerSchemaScript.Quote(parts[0])}.{SqlServerSchemaScript.Quote(parts[1])};",connection){CommandTimeout=0};
             var actual=(long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
             if(actual!=count){throw new InvalidDataException($"表 {name} の件数が合いません。書いた {count} 件、SQL Server {actual} 件。");}
         }
         foreach(var statement in script.Constraints){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
-        // 残りの関数・手続きとビューを作る(互いに使い合うので、作れたものがある限り繰り返す)。
-        remaining=await CreateObjectsAsync(connection,remaining.Concat(objects.Where(static item=>item.Kind==CompatibilityObjectKind.View)).ToList(),failures,cancellationToken).ConfigureAwait(false);
-        // 最後まで作れなかったものは、理由を報告に入れる(書き出しそのものは止めない。表と行はそろっている)。
-        var issues=remaining.Select(item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"OBJECT_CREATE_FAILED",$"元の定義で作れなかった: {failures[item.Definition]}",
-            [new("FixDefinition","SQL Server で定義を直して作る。")])).ToList();
+        foreach(var statement in script.TemporalStatements){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.FullTextStatements){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var item in ordered.Where(static item=>!item.BeforeData)){
+            await ExecuteRestoreObjectAsync(connection,item,cancellationToken).ConfigureAwait(false);
+        }
         foreach(var statement in script.Triggers){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.SequenceStates){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.SecurityPolicies){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.DatabaseSecurityStatements){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
+        foreach(var statement in script.DatabaseTriggers){await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);}
         return new(options.DatabaseName,rows,issues,backup);
+    }
+
+    internal sealed record ExportPlan(DatabaseCatalog Target,SqlServerSchemaScript Script,ExportTable[] Tables,
+        (ExportSourceDefinition Definition,CompatibilityObjectKind Kind)[] Objects,List<CompatibilityIssue> Issues);
+
+    private static ExportPlan UseFullTextScan(ExportPlan plan){
+        var fullText=plan.Target.ImportedSqlFullText!;
+        if(fullText.Indexes.Any(static index=>(index.Schema,index.Table) is not
+            (("HumanResources","JobCandidate") or ("Production","ProductReview") or ("Production","Document")))){
+            throw new InvalidDataException("書き出し先に全文検索機能がなく、対象の索引を全行走査へ切り替えられません。");
+        }
+        var objects=plan.Objects.Select(item=>(SqlServerFullTextScan.Rewrite(item.Definition,plan.Target),item.Kind)).ToArray();
+        var issues=new List<CompatibilityIssue>(plan.Issues){
+            new(CompatibilityObjectKind.Constraint,"","",null,"FULLTEXT_SCAN",
+                "全文索引を作成せず、履歴書の検索手続きは保存された XML のテキストを全行走査します。語形変化・類義語の展開と関連度計算は省略します。",[])
+        };
+        return plan with{Script=plan.Script with{FullTextStatements=[]},Objects=objects,Issues=issues};
+    }
+
+    internal static ExportPlan Prepare(SeamlessCatalog catalog,SqlServerExportOptions options,Type? database=null,CancellationToken cancellationToken=default){
+        var excludedTables=new HashSet<string>(options.ExcludedTables,StringComparer.OrdinalIgnoreCase);
+        var excludedViews=new HashSet<string>(options.ExcludedViews,StringComparer.OrdinalIgnoreCase);
+        var tables=catalog.Tables.Where(table=>!excludedTables.Contains(table.Schema+"."+table.Name)).ToArray();
+        var blocked=tables.Where(static table=>table.Blocked).Select(static table=>table.Schema+"."+table.Name).ToArray();
+        if(blocked.Length>0){throw new InvalidOperationException("書き出せない表があります。回避策を選ぶか、外してください: "+string.Join(", ",blocked));}
+        var target=Filter(database is null?catalog.Catalog:Compilation.PublishedSqlObjects.BindAuthoredTableRules(database,catalog.Catalog,cancellationToken),excludedTables);
+        var excludedSecurity=catalog.Catalog.ImportedSqlDatabaseSecurity?.Permissions.Where(permission=>
+            permission.Class=="OBJECT_OR_COLUMN"&&(excludedTables.Contains(permission.Schema+"."+permission.ObjectName)
+                ||excludedViews.Contains(permission.Schema+"."+permission.ObjectName))).ToArray()??[];
+        if(excludedSecurity.Length!=0&&target.ImportedSqlDatabaseSecurity is{} security){
+            target=target with{ImportedSqlDatabaseSecurity=security with{Permissions=security.Permissions.Except(excludedSecurity).ToArray()}};
+        }
+        var script=SqlServerSchemaScript.Create(target,deferPrimaryKeys:true);
+        var required=catalog.Views.Where(v=>!excludedViews.Contains(v.Schema+"."+v.Name)).Select(v=>(v.Schema,v.Name)).ToArray();
+        if(database is null&&(required.Length>0||catalog.Routines.Count>0)){throw new InvalidDataException("書き出しには公開 DB の C# 定義が必要です。");}
+        var objects=database is null?[]:Compilation.PublishedSqlObjects.ReadObjects(database,target,required,catalog.Routines.Select(r=>(r.Schema,r.Name)),cancellationToken,excludedViews).ToArray();
+        var issues=catalog.Issues.ToList();
+        foreach(var permission in excludedSecurity){
+            issues.Add(new(CompatibilityObjectKind.Constraint,permission.Schema??"",permission.ObjectName??"",permission.Column,
+                "EXCLUDED_DATABASE_PERMISSION","指定により対象を外したため、権限定義を作成しません。",[]));
+        }
+        foreach(var table in catalog.Tables.Where(table=>excludedTables.Contains(table.Schema+"."+table.Name))){
+            issues.Add(new(CompatibilityObjectKind.Table,table.Schema,table.Name,null,"EXCLUDED_TABLE","利用者の指定で表を外しました。",[]));
+        }
+        foreach(var view in catalog.Views.Where(view=>excludedViews.Contains(view.Schema+"."+view.Name))){
+            issues.Add(new(CompatibilityObjectKind.View,view.Schema,view.Name,null,"EXCLUDED_VIEW","利用者の指定でビューを外しました。",[]));
+        }
+        foreach(var schema in catalog.Catalog.Schemas){
+            foreach(var table in schema.Tables.Where(table=>!excludedTables.Contains(schema.Name+"."+table.Name))){
+                foreach(var key in table.ForeignKeys.Where(key=>excludedTables.Contains(key.ReferencedSchema+"."+key.ReferencedTable))){
+                    issues.Add(new(CompatibilityObjectKind.Constraint,schema.Name,table.Name,null,"EXCLUDED_FOREIGN_KEY",
+                        $"参照先 {key.ReferencedSchema}.{key.ReferencedTable} を外したため、外部キー {key.Name} を作れません。",[]));
+                }
+            }
+        }
+        if(target.ImportedSqlAliases is{} importedTypes){issues.AddRange(importedTypes.TableTypeIssues());}
+        issues.AddRange(script.TemporalIssues);
+        issues.AddRange(script.IndexIssues);
+        issues.AddRange(script.DatabaseTriggerIssues);
+        issues.AddRange(script.TriggerIssues);
+        issues.AddRange(script.DatabaseSecurityIssues);
+        var failures=issues.Where(issue=>!issue.Code.StartsWith("EXCLUDED_",StringComparison.Ordinal)&&
+            !excludedTables.Contains(issue.Schema+"."+issue.Name)&&!excludedViews.Contains(issue.Schema+"."+issue.Name)).ToArray();
+        if(failures.Length>0){throw new InvalidDataException(string.Join("\n",failures.Select(i=>$"{i.Schema}.{i.Name} {i.Column} — {i.Difference}")));}
+        return new(target,script,tables,objects,issues);
     }
 
     // 書き出さない表を目録から外す。外した表を参照する外部キーは作れないので、それも外す。
     private static DatabaseCatalog Filter(DatabaseCatalog catalog,HashSet<string> excluded){
         var schemas=catalog.Schemas.Select(schema=>new SchemaCatalog(schema.Name,schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>
-            new TableCatalog(table.Name,table.Columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys.Where(key=>!excluded.Contains(key.ReferencedSchema+"."+key.ReferencedTable)).ToArray(),table.CheckConstraints,table.Triggers)).ToArray()))
-            .Where(static schema=>schema.Tables.Count>0).ToArray();
-        return new(catalog.Name,schemas,catalog.DefaultCollation){XmlSchemaCollections=catalog.XmlSchemaCollections};
+            new TableCatalog(table.Name,table.Columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys.Where(key=>!excluded.Contains(key.ReferencedSchema+"."+key.ReferencedTable)).ToArray(),table.CheckConstraints,table.Triggers){
+                CreateDate=table.CreateDate,SecondaryIndexes=table.SecondaryIndexes,TemporalPeriod=table.TemporalPeriod,
+                AdditionalIndexes=table.AdditionalIndexes,MemoryOptimized=table.MemoryOptimized
+            }).ToArray())).ToArray();
+        var policies=catalog.ImportedSqlSecurityPolicies?.Select(policy=>policy with{
+            Predicates=policy.Predicates.Where(predicate=>!excluded.Contains(predicate.Schema+"."+predicate.Table)).ToArray()
+        }).ToArray();
+        var encryption=catalog.ImportedSqlColumnEncryption;
+        if(encryption is not null){
+            encryption=encryption with{Columns=encryption.Columns.Where(column=>!excluded.Contains(column.Schema+"."+column.Table)).ToArray()};
+        }
+        var fullText=catalog.ImportedSqlFullText;
+        if(fullText is not null){fullText=fullText with{Indexes=fullText.Indexes.Where(index=>!excluded.Contains(index.Schema+"."+index.Table)).ToArray()};}
+        return catalog with{Schemas=schemas,ImportedSqlSecurityPolicies=policies,ImportedSqlColumnEncryption=encryption,ImportedSqlFullText=fullText};
     }
 
     // DB を用意する。無ければ作る。あれば、作り直す指定のときだけ、(指定があれば)バックアップを取ってから消して作る。
-    private static async Task<string?> PrepareDatabaseAsync(SqlServerExportOptions options,CancellationToken cancellationToken){
+    private static async Task<string?> PrepareDatabaseAsync(SqlServerExportOptions options,string? defaultCollation,SqlMemoryOptimizedDatabase? memoryOptions,CancellationToken cancellationToken){
+        if(defaultCollation is not null&&(defaultCollation.Length is 0 or >128||defaultCollation.Any(static character=>!char.IsAsciiLetterOrDigit(character)&&character!='_'))){
+            throw new InvalidDataException("SQL Server の既定の照合順序名が正しくありません。");
+        }
         var builder=new SqlConnectionStringBuilder(options.ConnectionString){InitialCatalog="master"};
         await using var master=new SqlConnection(builder.ConnectionString);
         await master.OpenAsync(cancellationToken).ConfigureAwait(false);
         var name=SqlServerSchemaScript.Quote(options.DatabaseName);
-        await using(var exists=new SqlCommand("SELECT DB_ID(@name);",master)){
+        await using(var exists=new SqlCommand("SELECT database_id,source_database_id FROM sys.databases WHERE database_id=DB_ID(@name);",master)){
             exists.Parameters.AddWithValue("@name",options.DatabaseName);
-            var id=await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            bool found;
+            await using(var reader=await exists.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)){
+                found=await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                if(found&&(reader.GetInt32(0)<=4||!reader.IsDBNull(1))){
+                    throw new InvalidOperationException($"システム DB またはスナップショットには書き出せません: {options.DatabaseName}");
+                }
+            }
             string? backup=null;
-            if(id is not DBNull and not null){
+            if(found){
                 if(!options.ReplaceExisting){throw new InvalidOperationException($"SQL Server に DB '{options.DatabaseName}' が既にあります。置き換えるか、別の名前を指定してください。");}
                 if(options.BackupFile is{} file){
                     await ExecuteAsync(master,$"BACKUP DATABASE {name} TO DISK=N'{file.Replace("'","''",StringComparison.Ordinal)}' WITH COPY_ONLY,INIT;",cancellationToken).ConfigureAwait(false);
@@ -127,31 +236,38 @@ public static class SqlServerDatabaseExporter{
                 var data=global::System.IO.Path.Combine(directory,options.DatabaseName+".mdf");var log=global::System.IO.Path.Combine(directory,options.DatabaseName+"_log.ldf");
                 create+=$" ON PRIMARY (NAME={Literal(options.DatabaseName+"_data")},FILENAME={Literal(data)}) LOG ON (NAME={Literal(options.DatabaseName+"_log")},FILENAME={Literal(log)})";
             }
+            if(defaultCollation is not null){create+=" COLLATE "+defaultCollation;}
             await ExecuteAsync(master,create+";",cancellationToken).ConfigureAwait(false);
+            if(memoryOptions is not null){
+                await using var path=new SqlCommand("SELECT physical_name FROM sys.master_files WHERE database_id=DB_ID(@name) AND file_id=1;",master);
+                path.Parameters.AddWithValue("@name",options.DatabaseName);
+                if(await path.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string dataFile){
+                    throw new InvalidDataException("SQL Server が復元先データファイルの保存先を返さなかった。");
+                }
+                foreach(var statement in SqlServerSchemaScript.MemoryFileGroupStatements(memoryOptions,options.DatabaseName,dataFile)){
+                    await ExecuteAsync(master,statement,cancellationToken).ConfigureAwait(false);
+                }
+            }
             return backup;
         }
     }
 
-    // 元の定義のまま作る。ほかのオブジェクトを使うものがあるので、作れたものがある限り、残りを繰り返し試す。作れなかったものを返す。
-    private static async Task<List<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)>> CreateObjectsAsync(SqlConnection connection,List<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,Dictionary<ExportSourceDefinition,string> failures,CancellationToken cancellationToken){
-        var remaining=objects;
-        while(remaining.Count>0){
-            var failed=new List<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)>();
-            foreach(var item in remaining){
-                try{await ExecuteAsync(connection,item.Definition.Definition,cancellationToken).ConfigureAwait(false);failures.Remove(item.Definition);}
-                catch(SqlException error){failed.Add(item);failures[item.Definition]=error.Message;}
-            }
-            if(failed.Count==remaining.Count){return failed;}
-            remaining=failed;
+    internal static void ValidateDestinationName(string name){
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if(name.Length>128||name.Contains('\0')){throw new ArgumentException("SQL Server の DB 名が正しくありません。",nameof(name));}
+        if(name.Equals("master",StringComparison.OrdinalIgnoreCase)||name.Equals("tempdb",StringComparison.OrdinalIgnoreCase)
+            ||name.Equals("model",StringComparison.OrdinalIgnoreCase)||name.Equals("msdb",StringComparison.OrdinalIgnoreCase)){
+            throw new ArgumentException($"システム DB には書き出せません: {name}",nameof(name));
         }
-        return remaining;
     }
 
-    // 関数・手続きの種類を、元の定義の文から見分ける(報告の分類に使う)。
-    private static CompatibilityObjectKind RoutineKind(string definition){
-        if(global::System.Text.RegularExpressions.Regex.IsMatch(definition,@"\bCREATE\s+(OR\s+ALTER\s+)?PROC(EDURE)?\b",global::System.Text.RegularExpressions.RegexOptions.IgnoreCase)){return CompatibilityObjectKind.StoredProcedure;}
-        if(global::System.Text.RegularExpressions.Regex.IsMatch(definition,@"\bRETURNS\s+(@\w+\s+)?TABLE\b",global::System.Text.RegularExpressions.RegexOptions.IgnoreCase)){return CompatibilityObjectKind.TableFunction;}
-        return CompatibilityObjectKind.ScalarFunction;
+    private static async Task ExecuteRestoreObjectAsync(SqlConnection connection,SchemaScriptObject item,CancellationToken cancellationToken){
+        try{
+            foreach(var statement in item.Statements()){
+                await ExecuteAsync(connection,statement,cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch(SqlException error){throw new InvalidDataException($"{item.Schema}.{item.Name} — {error.Message}",error);}
     }
 
     private static object Path(object root,string path){

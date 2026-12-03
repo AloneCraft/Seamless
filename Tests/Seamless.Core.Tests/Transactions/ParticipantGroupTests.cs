@@ -12,6 +12,38 @@ public sealed class ParticipantGroupTests{
         Assert.Equal(100,fixture.First.For(read)[1].Balance);Assert.Equal(100,fixture.Next.For(read)[1].Balance);Assert.Equal(100,fixture.Other.For(read)[1].Balance);await read.CommitAsync();
     }
     [Fact]
+    public async Task NewDatabaseGroupCanJoinWhileAnotherDatabaseHasAnActiveSnapshot(){
+        await using var fixture=new Fixture();
+        await fixture.Seed();
+        using var group=new VersionedTransactionParticipantGroup(3,0,"database-c",fixture.Budget);
+        using var child=fixture.Create(group,7,"new-database",[1]);
+        await using(var reader=await fixture.Owner.BeginReadOnlyAsync()){
+            Assert.Equal(100,fixture.First.For(reader)[1].Balance);
+            Assert.Throws<InvalidOperationException>(()=>reader.RegisterLiveGroup(group));
+            Task writer;
+            using(ExecutionContext.SuppressFlow()){
+                writer=Task.Run(async()=>{
+                    await using var scope=await fixture.Owner.BeginAsync();
+                    scope.RegisterLiveGroup(group);
+                    group.Register(child);
+                    child.For(scope).Add((1,300));
+                    fixture.Other.For(scope)[1]=(1,200);
+                    await scope.CommitAsync();
+                });
+            }
+            await writer;
+            Assert.Equal(100,fixture.Other.For(reader)[1].Balance);
+            await reader.CommitAsync();
+        }
+        await fixture.Owner.ReclaimHistoryAsync();
+        await using(var current=await fixture.Owner.BeginReadOnlyAsync()){
+            Assert.Equal(300,child.For(current)[1].Balance);
+            Assert.Equal(200,fixture.Other.For(current)[1].Balance);
+            await current.CommitAsync();
+        }
+        await fixture.Owner.RetireVersionedParticipantsAsync([child]);
+    }
+    [Fact]
     public async Task LateGenerationSelectionUsesTheOriginalCatalogAndNativePlanSnapshot(){
         await using var fixture=new Fixture();await fixture.Seed();
         // 安定したカタログの行0が物理世代、行-1がNative計画の識別子を表す。

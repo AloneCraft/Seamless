@@ -27,6 +27,15 @@ using Seamless.Collections;
 using Tsavorite.core;
 namespace Seamless.Collections.Tsavorite;
 
+internal interface IndexedStoreSnapshot<TKey,TValue>:IDisposable{
+    // バッチの記憶域は次の読み取りまで有効。
+    ReadOnlyMemory<KeyValuePair<TKey,TValue>> ReadNext();
+    long AcceptedPayloadBytes{get;}
+}
+internal interface IndexedStoreSnapshotSource<TKey,TValue>{
+    IndexedStoreSnapshot<TKey,TValue> OpenIndexedSnapshot();
+}
+
 /// <summary>
 /// IDictionaryの動作を検証する。
 /// IDictionaryの動作を検証する。
@@ -60,5 +69,4 @@ public interface IDictionary<TKey, TValue>:global::System.Collections.Generic.ID
     new int Count { get; }
     new ICollection<TKey> Keys { get; }
     new ICollection<TValue> Values { get; }
-    internal IEnumerator<TValue> EnumerateValuesWithShortFirstBatch()=>this.Values.GetEnumerator();
 }

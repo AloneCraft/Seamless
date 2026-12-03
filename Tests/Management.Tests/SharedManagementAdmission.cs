@@ -6,6 +6,104 @@ namespace Management.Tests;
 
 [Collection("AuditStorage")]
 public sealed class SharedManagementAdmission{
+    [Fact]
+    public async Task PublishedCalibrationWorkerWaitsForForegroundBeforeRestartingTrial(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"calibration-worker-admission-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","AdmissionTestPassword-123");
+        var started=new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var interrupted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var restarted=new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target=new PublishedCalibrationTarget("admitted-db","dbo.View",1,"asset","plan","node","site",false);
+        using var worker=new PublishedJoinCalibrationWorker(store,(_,_)=>[target],Measure);
+        store.SignalPublishedCalibration("admitted-db");
+        Assert.Equal(TimeSpan.FromSeconds(60),await started.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        using(store.QueryActivity.BeginQuery()){
+            await interrupted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(restarted.Task.IsCompleted);
+        }
+        Assert.Equal(TimeSpan.FromSeconds(60),await restarted.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        async Task<PublishedJoinCalibrationAttempt?> Measure(PublishedCalibrationTarget candidate,TimeSpan limit,CancellationToken stopping){
+            await using var attempt=store.QueryActivity.TryStartCalibration();
+            if(attempt is null){return null;}
+            if(!started.TrySetResult(limit)){
+                restarted.TrySetResult(limit);
+                return null;
+            }
+            using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(attempt.Token,stopping);
+            try{await Task.Delay(Timeout.InfiniteTimeSpan,cancellation.Token);}
+            catch(OperationCanceledException) when(attempt.Token.IsCancellationRequested){interrupted.TrySetResult();}
+            return null;
+        }
+    }
+
+    [Fact]
+    public async Task PublishedCalibrationWorkerAdvancesEachQueryByOneJoinPerRound(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"calibration-rounds-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","AdmissionTestPassword-123");
+        var targets=Enumerable.Range(1,3).SelectMany(query=>Enumerable.Range(1,query)
+            .Select(site=>new PublishedCalibrationTarget("round-db","Q"+query,1,"asset","plan","n"+site,$"Q{query}.{site}",false))).ToArray();
+        var visited=new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var completed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var environment=new PublishedJoinCalibrationEnvironment(Guid.Empty,Guid.Empty,"fixture","fixture","fixture",null,null);
+        using var worker=new PublishedJoinCalibrationWorker(store,(_,_)=>targets,(target,limit,_)=>{
+            visited.Enqueue(target.Site);
+            if(visited.Count==targets.Length){completed.TrySetResult();}
+            return Task.FromResult<PublishedJoinCalibrationAttempt?>(new(Guid.NewGuid(),target,PublishedJoinCalibrationState.Verified,
+                DateTimeOffset.UtcNow,null,environment,null,null,null));
+        });
+        store.SignalPublishedCalibration("round-db");
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(["Q1.1","Q2.1","Q3.1","Q2.2","Q3.2","Q3.3"],visited.ToArray());
+    }
+
+    [Theory]
+    [InlineData("tcp")]
+    [InlineData("pipe")]
+    [InlineData("manager")]
+    public async Task QueryWaitingForExecutionCapacityInterruptsCalibration(string entry){
+        var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"admission-calibration-"+Guid.NewGuid().ToString("N"));
+        var root=Path.Combine(directory,"db");
+        global::Seamless.Management.Server.LocalServerSetup.Initialize(root,"admin","AdmissionTestPassword-123",Path.Combine(directory,"launch.json"));
+        await using var application=await Host.OpenAsync(new(root,ManagementExecutionMode.Server){Certificate=Path.Combine(root,"server.pfx"),Defaults=new(){Port=0},ConcurrentCapacity=1});
+        var operations=Assert.IsType<ConcurrentManagementOperations>(application.Operations);
+        var activity=await operations.InvokeAuthenticatedAsync(Owner,(service,user)=>{
+            NativeWorkflow.Publish(service,user,NativeWorkflow.Database());
+            return service.QueryActivity;
+        },CancellationToken.None);
+        using var pin=System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificateFromFile(Path.Combine(root,global::Seamless.Management.LocalServerConnection.CertificateFileName));
+        using var client=Client(application,entry=="pipe",pin);
+        if(entry=="tcp"){await client.LoginAsync("admin","AdmissionTestPassword-123");}
+
+        var occupied=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder=operations.InvokeAuthenticatedTaskAsync(Owner,async(_,_)=>{
+            occupied.SetResult();
+            await release.Task;
+            return true;
+        },CancellationToken.None);
+        try{
+            await occupied.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var attempt=Assert.IsType<global::Seamless.Database.Gateway.Hosting.ForegroundQueryActivity.CalibrationLease>(activity.TryStartCalibration());
+            Task<TableRows> query;
+            await using(attempt){
+                var queued=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                operations.BeforeExecutionAdmission=()=>queued.TrySetResult();
+                var request=new TableRowsRequest("Native","Rows");
+                query=entry=="manager"?operations.ReadRowsAsync(request):client.ReadRowsAsync(request);
+                await queued.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(attempt.Token.IsCancellationRequested);
+                Assert.False(query.IsCompleted);
+            }
+            Assert.Null(activity.TryStartCalibration());
+            release.SetResult();
+            Assert.Empty((await query.WaitAsync(TimeSpan.FromSeconds(10))).Rows);
+        }finally{
+            release.TrySetResult();
+            await holder;
+        }
+    }
+
     [Theory][InlineData(false)][InlineData(true)]
     public async Task ManagerAndRpcShareTheConfiguredExecutionCapacity(bool pipe){
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"admission-"+Guid.NewGuid().ToString("N"));var root=Path.Combine(directory,"db");

@@ -1,0 +1,17 @@
+{
+  "profiles": {
+    "Benchmark.Dynamic.UI": {
+      "commandName": "Project"
+    },
+    "Benchmark.Dynamic.UI (Debug)": {
+      "commandName": "Executable",
+      "executablePath": "bin/Debug/net10.0-windows/win-x64/Benchmark.Dynamic.UI.exe",
+      "workingDirectory": "bin/Debug/net10.0-windows/win-x64"
+    },
+    "Benchmark.Dynamic.UI (Release)": {
+      "commandName": "Executable",
+      "executablePath": "bin/Release/net10.0-windows/win-x64/Benchmark.Dynamic.UI.exe",
+      "workingDirectory": "bin/Release/net10.0-windows/win-x64"
+    }
+  }
+}

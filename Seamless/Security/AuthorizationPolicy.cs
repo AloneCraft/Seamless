@@ -4,7 +4,9 @@ namespace Seamless.Security;
 
 [Flags]public enum SecurityPermission:ulong{
     None=0,Discover=1,Read=2,Insert=4,Update=8,Delete=16,Execute=32,ReadSource=64,Edit=128,Validate=256,Apply=512,ManagePermissions=1024,ManageServer=2048,
+    CreateDatabase=4096,
     AllDatabase=Discover|Read|Insert|Update|Delete|Execute|ReadSource|Edit|Validate|Apply|ManagePermissions,
+    // 既存のポリシーで All を付与された利用者にも、DB の作成は別途付与する。
     All=AllDatabase|ManageServer
 }
 public enum SecurityResourceKind{Server,Database,Schema,Table,View,ScalarFunction,TableFunction,Procedure,Query}

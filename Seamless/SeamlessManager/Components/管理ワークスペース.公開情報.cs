@@ -2,6 +2,7 @@ namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     private bool Gateway下書き対応か;
+    private bool GatewaySQL実行履歴対応か;
     private async Task 公開カタログ監視Async(CancellationToken cancellation){
         using var timer=new PeriodicTimer(TimeSpan.FromSeconds(2));
         var retry=false;

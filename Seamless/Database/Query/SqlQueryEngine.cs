@@ -7,11 +7,20 @@ namespace Seamless.Database.Query;
 public sealed partial class SqlQueryEngine{
     private readonly ISqlCatalog catalog;
     private readonly int cacheCapacity;
+    internal IntegerMembershipStrategy? MembershipComparison{get;init;}
+    private readonly IntegerMembershipProfile? membershipProfile;
+    internal bool DiagnoseGroupBy{get;init;}
+    internal SqlGroupByProfile? GroupByProfile{get;init;}
+    internal Action<IntegerMembershipStrategy.Observation>? ObserveMembershipDecision{get;init;}
     private readonly object gate=new();
     private readonly Dictionary<CacheKey,SqlQueryPlan>cache=[];
     private readonly Queue<CacheKey>cacheOrder=new();
     private sealed record CacheKey(long Generation,string Database,string Sql,string Parameters,string Mode="ScriptDom");
     public SqlQueryEngine(ISqlCatalog catalog,int cacheCapacity=128){ArgumentNullException.ThrowIfNull(catalog);ArgumentOutOfRangeException.ThrowIfNegative(cacheCapacity);this.catalog=catalog;this.cacheCapacity=cacheCapacity;}
+    /// <summary>実測済みのSQL整数リストの校正値を読み込む。各実行で適格な入力と予算を確認する。</summary>
+    public SqlQueryEngine(ISqlCatalog catalog,Stream calibrationData,string comparisonId,int cacheCapacity=128):this(catalog,cacheCapacity){
+        this.membershipProfile=IntegerMembershipProfile.Read(calibrationData,comparisonId);
+    }
     public SqlQueryPlan Prepare(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null)
         =>this.Prepare(sql,database,parameters,compileProjection:false);
     internal SqlQueryPlan PrepareRuntimeCSharp(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null,Action<string,string?>? observe=null)
@@ -47,16 +56,19 @@ public sealed partial class SqlQueryEngine{
                 return codeCache.GetOrCompile(codeKey,source);
             };
         }
-        var binder=new QueryBinder(snapshot,database,parameters,specializeProjection:specializeProjection,compileProjectionCode:compileCode);
+        var binder=new QueryBinder(snapshot,database,parameters,specializeProjection:specializeProjection,compileProjectionCode:compileCode){
+            MembershipComparison=this.MembershipComparison,MembershipProfile=this.membershipProfile,ObserveMembershipDecision=this.ObserveMembershipDecision,
+            DiagnoseGroupBy=this.DiagnoseGroupBy,GroupByProfile=this.GroupByProfile
+        };
         var bound=binder.BindStatement(statement,compileProjection,observe);
         if(snapshot.Generation!=key.Generation){throw new SqlQueryException("Catalog generation changed while preparing the SQL statement.",3961);}
-        var plan=new SqlQueryPlan(bound,parameters.ToArray(),snapshot,key.Generation);
+        var plan=new SqlQueryPlan(bound,parameters.ToArray(),snapshot,key.Generation){GroupByNodes=binder.GroupByNodes?.ToArray()??[]};
         if(this.cacheCapacity>0&&this.catalog.CanCachePlans){lock(this.gate){if(!this.cache.ContainsKey(key)){while(this.cache.Count>=this.cacheCapacity){this.cache.Remove(this.cacheOrder.Dequeue());}this.cache.Add(key,plan);this.cacheOrder.Enqueue(key);}}}
         return plan;
     }
     internal static TSqlStatement Parse(string sql){
         var parser=new TSql170Parser(true);
-        var fragment=parser.Parse(new StringReader(sql),out var errors);
+        var fragment=ScriptDomQuerySyntax.Parse(parser,sql,out var errors);
         if(errors.Count>0){throw new SqlQueryException(string.Join("; ",errors.Select(x=>x.Message)),102,errors[0].Line);}
         if(fragment is not TSqlScript script||script.Batches.Count!=1||script.Batches[0].Statements.Count!=1){throw new SqlQueryException("Exactly one SQL statement is required.",102);}
         return script.Batches[0].Statements[0];
@@ -69,6 +81,7 @@ public sealed class SqlQueryPlan{
     private readonly long generation;
     internal SqlQueryPlan(BoundQuery query,SqlParameter[]parameters,ISqlCatalog catalog,long generation){this.query=query;this.parameters=parameters;this.catalog=catalog;this.generation=generation;this.Columns=Array.AsReadOnly(query.Columns.ToArray());this.catalog.TrackPlan(this);}
     public IReadOnlyList<SqlColumn>Columns{get;}
+    internal (int Offset,int Length)[] GroupByNodes{get;init;}=[];
     internal string? GeneratedCSharp=>Volatile.Read(ref this.query)?.GeneratedCSharp;
     public SqlQueryResult Execute(IReadOnlyDictionary<string,object?>? parameters=null,ExecutionOptions? options=null){
         this.VerifyGeneration();
@@ -102,11 +115,18 @@ internal sealed record BoundQuery(IReadOnlyList<SqlColumn>Columns,Func<QueryExec
     internal string? GeneratedCSharp{get;init;}
     internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
 }
-internal sealed record QueryExecution(ExecutionScope Scope,IReadOnlyDictionary<string,object?>Parameters,ExecutionOptions?Options=null,int RoutineDepth=0,DateTime?InheritedTimestamp=null){internal DateTime Timestamp{get;}=InheritedTimestamp??Options?.StatementTimestamp??DateTime.Now;}
+internal sealed record QueryExecution(ExecutionScope Scope,IReadOnlyDictionary<string,object?>Parameters,ExecutionOptions?Options=null,int RoutineDepth=0,DateTime?InheritedTimestamp=null){
+    internal DateTime Timestamp{get;}=InheritedTimestamp??Options?.StatementTimestamp??DateTime.Now;
+    internal SequentialTemporaryFiles? SequentialTemporaryFiles{get;init;}
+}
 internal sealed record BindingColumn(SqlColumn Column,string? Qualifier){
     internal Action? MarkRead{get;init;}
 }
 internal sealed record BoundSource(IReadOnlyList<BindingColumn>Columns,Func<QueryExecution,object?[]?,IEnumerable<object?[]>>Rows){
+    internal Func<IntegerMembershipProfile,bool>? MatchesMembershipStore{get;init;}
+    internal Func<DatabaseCalibrationPreference?>? ReadCalibrationPreference{get;init;}
+    internal Func<long?>? ReadKnownRowCount{get;init;}
+    internal SqlGroupByStore? GroupByStore{get;init;}
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
     internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
 }

@@ -1,0 +1,189 @@
+@using Seamless.Execution
+@inject IManagementOperations 管理操作
+@implements IDisposable
+
+<section aria-label="@表示文言.取得("結合方式の比較")">
+    <h4>@表示文言.取得("結合方式の比較")</h4>
+    <div class="設定操作">
+        <button type="button" class="控えめボタン" disabled="@(読込中か||実行中か)" data-calibration-benchmark data-ui-sound="pending" @onclick="比較時Async">@表示文言.取得("今回だけ比較")</button>
+        @if(this.実行中か){<button type="button" class="控えめボタン" @onclick="取消時">@表示文言.取得("キャンセル")</button>}
+    </div>
+    @if(this.案内 is not null){<p role="status">@this.案内</p>}
+    @if(this.記録 is {} 保存){
+        <p>@表示文言.取得("全 {0} 行の値・出現回数・順序が一致しました。",保存.Result.Rows) · @保存.StartedAt.ToLocalTime().ToString("g")</p>
+        @if(保存.OperatorId is{} 演算ID){
+            <p>@表示文言.取得("演算ID") <code>@演算ID</code> · <code>@保存.NodeId</code></p>
+        }
+        @if(保存.Result.DedicatedCalibration is{} 校正){
+            <p>@表示文言.取得("専用校正に掛かった時間 (ms)") @校正.ElapsedMilliseconds.ToString("0.###")</p>
+            @if(校正.SelectedRoute is{} 校正方式){
+                <p>@表示文言.取得("専用校正が選んだ方式") @方式名(校正方式) · <code>@校正.ComparisonId</code></p>
+            }else{
+                <p>@表示文言.取得("専用校正の方式は未取得です。") <code>@校正.UnavailableReason</code></p>
+            }
+        }
+        @if(保存.Result.ResidentKernel is{} 常駐単価){
+            <p>@表示文言.取得("常駐モデルの基礎測定 (ms)") @常駐単価.CalibrationMilliseconds.ToString("0.###") · <code>@常駐単価.ComparisonId</code></p>
+        }
+        <table class="設計表">
+            <thead><tr><th>@表示文言.取得("方式")</th><th>@表示文言.取得("実際の方式")</th><th>@表示文言.取得("判断理由")</th><th>@表示文言.取得("初回 (ms)")</th><th>@表示文言.取得("定常の中央値 (ms)")</th><th>@表示文言.取得("割り当ての中央値 (B)")</th></tr></thead>
+            <tbody>
+                @foreach(var 方式 in 保存.Result.Trials.GroupBy(試行=>試行.Mode)){
+                    var 初回=方式.Single(試行=>試行.Iteration==0);
+                    var 定常=方式.Where(試行=>試行.Iteration>0).ToArray();
+                    var 実経路=定常.Select(試行=>試行.Route).Distinct(StringComparer.Ordinal).ToArray();
+                    <tr><th>@方式名(方式.Key)</th>
+                        <td>@string.Join(" / ",実経路.Select(実際の方式名).Distinct(StringComparer.Ordinal))</td>
+                        <td>
+                            <code>@string.Join(" / ",実経路)</code>
+                            @if(定常.Max(試行=>試行.ReservedMemoryBytes) is{} 予約量){
+                                <div>@表示文言.取得("作業領域の最大予約 {0} B",予約量)</div>
+                            }
+                            @foreach(var 判断 in 定常.Select(試行=>試行.ResidentDecision).OfType<ResidentJoinDecision>().Distinct()){
+                                <div>@表示文言.取得("常駐モデルの選択") @(判断.SelectedRoute is{} 選択?方式名(選択):表示文言.取得("未取得")) · <code>@判断.Status</code></div>
+                            }
+                        </td>
+                        <td>@初回.Milliseconds.ToString("0.###")</td>
+                        <td>@中央値(定常.Select(試行=>試行.Milliseconds)).ToString("0.###")</td>
+                        <td>@中央値(定常.Select(試行=>(double)試行.ThreadAllocatedBytes)).ToString("0.#")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if(保存.Result.LookupStageObservations is{Length:>0} 区間観測){
+            <details>
+                <summary>@表示文言.取得("診断試行の結合構築と結果取得")</summary>
+                <table class="設計表">
+                    <thead><tr><th>@表示文言.取得("方式")</th><th>@表示文言.取得("探索表の構築 (ms)")</th><th>@表示文言.取得("先頭行まで (ms)")</th><th>@表示文言.取得("全行取得 (ms)")</th>
+                        <th title="@表示文言.取得("構築完了時点の配列容量から算出。辞書内部や参照先を含みません。")">@表示文言.取得("探索表の配列要素領域 (B)")</th></tr></thead>
+                    <tbody>
+                        @foreach(var 方式 in 区間観測.Where(試行=>試行.Iteration>0).GroupBy(試行=>試行.Mode)){
+                            var 構築値=方式.Select(試行=>試行.LookupBuildMilliseconds).OfType<double>().ToArray();
+                            var 構築表示=部分計測の中央値(構築値);
+                            var 配列領域表示=部分計測の中央値(方式.Select(試行=>試行.LookupArrayPayloadBytes).OfType<long>().Select(値=>(double)値).ToArray());
+                            if(方式.All(試行=>試行.LookupBuildStatus=="NotApplicable")){
+                                構築表示=表示文言.取得("適用外");
+                                配列領域表示=構築表示;
+                            }
+                            <tr><th>@方式名(方式.Key)</th><td>@構築表示</td>
+                                <td>@部分計測の中央値(方式.Select(試行=>試行.FirstRowMilliseconds).OfType<double>().ToArray())</td>
+                                <td>@中央値(方式.Select(試行=>試行.TotalMilliseconds)).ToString("0.###")</td><td>@配列領域表示</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </details>
+        }
+        @if(保存.Result.StorageObservations is{} 読取観測){
+            <details>
+                <summary>@表示文言.取得("診断試行のストレージ読取")</summary>
+                <dl>
+                    @foreach(var 観測 in 読取観測){
+                        <dt>@方式名(観測.Mode) · <code>@観測.Route</code></dt>
+                        <dd>@表示文言.取得("発行 {0}件・完了 {1} B・最大同時 {2}件・未完了 {3}件",
+                            観測.Reads.Groups.Sum(項目=>項目.Requests),観測.Reads.Groups.Sum(項目=>項目.CompletedBytes),
+                            観測.Reads.PeakInFlight,観測.Reads.Pending)</dd>
+                    }
+                </dl>
+            </details>
+        }
+        <p>@表示文言.取得("この比較のCPU時間とピークメモリは未取得です。")</p>
+    }
+    @if(this.固定可能か&&(this.固定 is not null||this.記録 is not null)){
+        <details>
+            <summary>@表示文言.取得("通常実行の方式設定")</summary>
+            <p>@this.要求.ObjectId · @表示文言.取得("公開版 v{0}",this.要求.ExpectedVersion) · <code>@this.要求.JoinBenchmark!.NodeId</code></p>
+            <p>@表示文言.取得("現在の設定") · @(this.固定 is {} 現在?方式名(現在.Route):表示文言.取得("通常の選択"))</p>
+            <p>@表示文言.取得("同じ公開版のこの結合に適用します。主キー探索は既定のキー符号化を使う読み取り専用の取引が対象です。条件外では通常の選択を使います。")</p>
+            @if(this.記録 is not null){
+                <label>@表示文言.取得("固定する方式")
+                    <select @bind="this.選択方式" disabled="@実行中か">
+                        <option value="">@表示文言.取得("方式を選ぶ")</option>
+                        <option value="Hash">@表示文言.取得("ハッシュ結合")</option>
+                        <option value="PrimaryKey">@表示文言.取得("主キー探索")</option>
+                    </select>
+                </label>
+                <button type="button" class="控えめボタン" disabled="@(実行中か||this.選択方式.Length==0)" @onclick="()=>固定変更時Async(この設定を使うか:true)">@表示文言.取得("通常実行に固定")</button>
+            }
+            @if(this.固定 is not null){
+                <button type="button" class="控えめボタン" disabled="@実行中か" @onclick="()=>固定変更時Async(この設定を使うか:false)">@表示文言.取得("固定を解除")</button>
+            }
+        </details>
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired]public ObjectExecutionRequest 要求{get;set;}=null!;
+    [Parameter]public bool 固定可能か{get;set;}
+    private readonly CancellationTokenSource 寿命=new();
+    private CancellationTokenSource? 取消;
+    private JoinBenchmarkRecord? 記録;
+    private JoinRoutePin? 固定;
+    private string 選択方式="";
+    private string? 案内;
+    private bool 読込中か=true,実行中か;
+
+    protected override async Task OnInitializedAsync(){
+        try{
+            var 読込=this.要求 with{JoinBenchmark=this.要求.JoinBenchmark! with{ReadSaved=true}};
+            var 結果=await this.管理操作.ExecuteObjectAsync(読込,this.寿命.Token);
+            this.記録=結果.JoinBenchmark;this.固定=結果.JoinPin;
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(ManagementException 例外){this.案内=表示文言.取得(例外.Message);}
+        finally{this.読込中か=false;}
+    }
+
+    private async Task 比較時Async(){
+        if(this.読込中か||this.実行中か){return;}
+        this.実行中か=true;
+        this.案内=表示文言.取得("結合方式を比較しています…");
+        using var 操作=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        this.取消=操作;
+        try{
+            var 結果=await this.管理操作.ExecuteObjectAsync(this.要求,操作.Token);
+            this.記録=結果.JoinBenchmark;this.固定=結果.JoinPin;
+            this.案内=表示文言.取得("比較結果を保存しました。");
+        }catch(OperationCanceledException)when(操作.IsCancellationRequested){this.案内=表示文言.取得("比較をキャンセルしました。");}
+        catch(ManagementException 例外){this.案内=表示文言.取得(例外.Message);}
+        finally{this.取消=null;this.実行中か=false;}
+    }
+
+    private async Task 固定変更時Async(bool この設定を使うか){
+        if(this.読込中か||this.実行中か){return;}
+        this.実行中か=true;
+        this.案内=null;
+        try{
+            var 変更=new JoinRoutePinChange(この設定を使うか?this.選択方式:null,この設定を使うか?this.記録?.Id:null,this.固定?.Id);
+            var 要求=this.要求 with{JoinBenchmark=this.要求.JoinBenchmark! with{ChangePin=変更}};
+            var 結果=await this.管理操作.ExecuteObjectAsync(要求,this.寿命.Token);
+            this.記録=結果.JoinBenchmark;this.固定=結果.JoinPin;
+            this.選択方式="";
+            this.案内=表示文言.取得(この設定を使うか?"通常実行の方式を固定しました。":"通常実行の方式の固定を解除しました。");
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(ManagementException 例外){this.案内=表示文言.取得(例外.Message);}
+        finally{this.実行中か=false;}
+    }
+
+    private void 取消時()=>this.取消?.Cancel();
+    public void Dispose(){this.寿命.Cancel();this.寿命.Dispose();}
+    private static double 中央値(IEnumerable<double> 値){
+        var 順序=値.Order().ToArray();
+        return (順序[(順序.Length-1)/2]+順序[順序.Length/2])/2;
+    }
+    private static string 部分計測の中央値(double[] 値)=>値.Length==0?表示文言.取得("未取得"):中央値(値).ToString("0.###");
+    private static string 方式名(string 方式)=>表示文言.取得(方式 switch{
+        nameof(ImportedJoinComparisonMode.Hash)=>"ハッシュ結合",nameof(ImportedJoinComparisonMode.PrimaryKey)=>"主キー探索",
+        nameof(ImportedJoinComparisonMode.ReservedHash)=>"予約付きハッシュ結合",
+        nameof(ImportedJoinComparisonMode.ReservedHashInt32)=>"整数キーの予約付きハッシュ結合",
+        nameof(ImportedJoinComparisonMode.ResidentModel)=>"常駐モデル",
+        nameof(ImportedJoinComparisonMode.DedicatedCalibration)=>"専用校正",_=>"通常の選択"
+    });
+    private static string 実際の方式名(string 方式)=>表示文言.取得(方式 switch{
+        nameof(ImportedJoinLookupRoute.PrimaryKey) or nameof(ImportedJoinLookupRoute.PrimaryKeyPinned) or nameof(ImportedJoinLookupRoute.PrimaryKeyCalibrated)
+            or nameof(ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied) or nameof(ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable)
+            or nameof(ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied) or nameof(ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable)
+            or nameof(ImportedJoinLookupRoute.PrimaryKeyResidentModel)=>"主キー探索",
+        nameof(ImportedJoinLookupRoute.HashReserved)=>"予約付きハッシュ結合",
+        nameof(ImportedJoinLookupRoute.HashReservedInt32)=>"整数キーの予約付きハッシュ結合",
+        nameof(ImportedJoinLookupRoute.EmptyRight) or nameof(ImportedJoinLookupRoute.EmptyRightPinned)=>"右入力が空",_=>"ハッシュ結合"
+    });
+}

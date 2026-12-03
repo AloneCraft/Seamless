@@ -1,5 +1,6 @@
 using Seamless.Management;
 using Seamless.Management.Server;
+using System.Text.Json;
 using Designer=Seamless.Management.DatabaseDesigner;
 using HostService=Seamless.Management.Server.ManagementService;
 
@@ -10,13 +11,39 @@ public sealed class DatabaseDraftPublication{
     private static UserAccount Admin(HostService service)=>service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
     private static ApplyRequest Request(ChangePreview preview,bool confirm=false)=>new(preview.Id,preview.DraftRevision,preview.Token,Guid.NewGuid(),confirm);
 
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task PublicationBlockedByNullKeepsTheDraftAndThePublishedVersion(bool explicitExpression){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new HostService(store);
+        var user=Admin(service);
+        var original=NativeWorkflow.Database();
+        var source=original.Source.Files[0];
+        var nullable=original with{Source=original.Source with{Files=[source with{Text=source.Text.Replace("int Value","int? Value",StringComparison.Ordinal)}]}};
+        NativeWorkflow.Publish(service,user,nullable);
+        await service.CommitRowsAsync(user,new(original.Database,1,Guid.NewGuid(),[
+            new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Value=(int?)null}))
+        ]));
+
+        if(explicitExpression){original=original with{Migration=new(1,[new("Rows","Rows",[new("Value","Value","row.Value")],[])],[])};}
+        var draft=service.SaveDraft(user,new(original,1,1));
+        var preview=service.Preview(user,new(original.Id,draft.Revision));
+        Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+        var failed=service.Apply(user,Request(preview,true));
+        Assert.Equal(OperationState.Failed,failed.State);
+        Assert.Contains("NULL が残っているため公開できません: Rows.Value",failed.Error);
+        Assert.Equal(1,service.GetDefinition(user,original.Id).Version);
+        Assert.Equal(draft.Revision,service.GetDraft(user,original.Id).Revision);
+        Assert.Equal(original.Source.Hash(),service.GetDraft(user,original.Id).Definition.Source.Hash());
+        var row=Assert.Single((await service.ReadRowsAsync(user,new(original.Database,"Rows"))).Rows);
+        Assert.Equal(JsonValueKind.Null,row.Values.GetProperty("value").ValueKind);
+    }
+
     [Fact]
-    public void RecreatedDatabasePublishesAndReopensAlongsideRetiredGenerations(){
+    public void DeletingLastDatabaseRemovesAllItsGenerationsBeforeRecreatingIt(){
         var root=Root();
         var owner=LocalOwnerIdentity.Capture().Account();
         var original=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"SameName");
         var replacement=Designer.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),"SameName");
-        string firstPath,secondPath;
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
         using(var service=new HostService(store)){
             DefinitionVersion Publish(Definition definition,long basis){
@@ -26,11 +53,39 @@ public sealed class DatabaseDraftPublication{
                 Assert.True(result.State==OperationState.Succeeded,result.Error);
                 return service.GetDefinition(owner,definition.Id);
             }
-            firstPath=Publish(original,0).StoragePath;
+            var firstPath=Publish(original,0).StoragePath;
             var second=Publish(Designer.AddSchema(original,"Added"),1);
-            secondPath=second.StoragePath;
             var deletion=service.SaveDraft(owner,new(second.Definition,0,2){DatabaseChange=new("SameName",Delete:true)});
-            Assert.Equal(OperationState.Succeeded,service.Apply(owner,Request(service.Preview(owner,new(original.Id,deletion.Revision)),true)).State);
+            var preview=service.Preview(owner,new(original.Id,deletion.Revision));
+            var blocked=Request(preview,true);
+            var unrelated=Path.Combine(root,"generations","SameName","keep.txt");
+            service.PublicationCheckpoint=(stage,id)=>{
+                if(stage=="Prepared"&&id==blocked.OperationId){File.WriteAllText(unrelated,"keep");}
+            };
+            var failure=service.Apply(owner,blocked);
+            Assert.Equal(OperationState.Failed,failure.State);
+            Assert.Contains(unrelated,failure.Error);
+            Assert.Equal("keep",File.ReadAllText(unrelated));
+            Assert.Contains(service.Databases(owner).Items,item=>item.DefinitionId==original.Id);
+            Assert.True(File.Exists(Path.Combine(failure.BackupPath!,"database","definition-version.json")));
+            File.Delete(unrelated);
+
+            var interrupted=Request(preview,true);
+            service.PublicationCheckpoint=(stage,id)=>{
+                if(stage=="DeletionStaged"&&id==interrupted.OperationId){throw new IOException("interrupted before commit");}
+            };
+            Assert.Equal(OperationState.Failed,service.Apply(owner,interrupted).State);
+            Assert.Contains(service.Databases(owner).Items,item=>item.DefinitionId==original.Id);
+            Assert.True(Directory.Exists(Path.Combine(root,firstPath)));
+            Assert.True(Directory.Exists(Path.Combine(root,second.StoragePath)));
+
+            var deleted=service.Apply(owner,Request(preview,true));
+            Assert.True(deleted.State==OperationState.Succeeded,deleted.Error);
+            Assert.True(File.Exists(Path.Combine(deleted.BackupPath!,"database","definition-version.json")));
+            Assert.DoesNotContain(service.Databases(owner).Items,item=>!item.IsSystem);
+            Assert.False(Directory.Exists(Path.Combine(root,firstPath)));
+            Assert.False(Directory.Exists(Path.Combine(root,second.StoragePath)));
+            Assert.Empty(Directory.EnumerateDirectories(Path.Combine(root,"generations")));
             Assert.Equal(1,Publish(replacement,0).Version);
         }
         using(var store=new ManagementStore(root))
@@ -38,9 +93,45 @@ public sealed class DatabaseDraftPublication{
             var published=service.GetDefinition(owner,replacement.Id);
             Assert.Equal(1,published.Version);
             Assert.Equal(replacement.Id,Assert.Single(service.Databases(owner).Items,item=>item.Name=="SameName").DefinitionId);
-            Assert.NotEqual(firstPath,published.StoragePath);
-            Assert.True(File.Exists(Path.Combine(root,firstPath,"manifest.json")));
-            Assert.True(File.Exists(Path.Combine(root,secondPath,"manifest.json")));
+        }
+    }
+
+    [Fact]
+    public void ReopeningCompletesGenerationRemovalAfterTheDeletionCommits(){
+        var root=Root();
+        var definition=NativeWorkflow.Database();
+        ApplyRequest request;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new HostService(store)){
+            var admin=Admin(service);
+            NativeWorkflow.Publish(service,admin,definition);
+            var draft=service.SaveDraft(admin,new(definition,0,1){DatabaseChange=new("Native",Delete:true)});
+            request=Request(service.Preview(admin,new(definition.Id,draft.Revision)),true);
+            service.PublicationCheckpoint=(stage,id)=>{
+                if(stage=="DeletionCommitted"&&id==request.OperationId){throw new IOException("interrupted after commit");}
+            };
+            Assert.Equal(OperationState.Failed,service.Apply(admin,request).State);
+            Assert.Empty(Directory.EnumerateDirectories(Path.Combine(root,"generations")));
+            Assert.Single(Directory.EnumerateDirectories(Path.Combine(root,"removed-generations")));
+        }
+        var backup=Path.Combine(root,"backups",request.OperationId.ToString("N"));
+        var heldBackup=Path.Combine(root,"held-backup");
+        Directory.Move(backup,heldBackup);
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store)){
+            Assert.Equal(OperationState.Failed,service.GetOperation(Admin(service),request.OperationId).State);
+            Assert.Single(Directory.EnumerateDirectories(Path.Combine(root,"removed-generations")));
+        }
+        Directory.Move(heldBackup,backup);
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store)){
+            var admin=Admin(service);
+            var operation=service.GetOperation(admin,request.OperationId);
+            Assert.Equal(OperationState.Succeeded,operation.State);
+            Assert.True(File.Exists(Path.Combine(operation.BackupPath!,"database","definition-version.json")));
+            Assert.DoesNotContain(service.Databases(admin).Items,item=>!item.IsSystem);
+            Assert.Empty(Directory.EnumerateDirectories(Path.Combine(root,"generations")));
+            Assert.Empty(Directory.EnumerateDirectories(Path.Combine(root,"removed-generations")));
         }
     }
 
@@ -64,11 +155,21 @@ public sealed class DatabaseDraftPublication{
             var child=Designer.Read(published,"Child");
             var draft=Designer.Apply(published,child with{Name="Child0",ForeignKeys=[new("FK_Child_Parent","Parent",["ParentId"],["Id"])]});
             draft=Designer.CopyTable(draft,"Child0","Child1");
+            draft=Designer.CopyTable(draft,"Parent","Parent_Copy");
+            var parentCopy=Designer.Read(draft,"Parent_Copy");
+            Assert.False(parentCopy.UsesRelation);
+            draft=Designer.Apply(draft,parentCopy with{UsesRelation=true});
             service.SaveDraft(owner,new(draft,0,1));
         }
         using(var store=new ManagementStore(root))
         using(var service=new HostService(store){UseSdkBuilds=true}){
             var draft=service.GetDraft(owner,definition.Id);
+            Assert.True(Designer.Read(draft.Definition,"Parent_Copy").UsesRelation);
+            var before=service.GetDefinition(owner,definition.Id);
+            Assert.Equal(1,before.Version);
+            Assert.DoesNotContain("Parent_Copy",Designer.Tables(before.Definition));
+            Assert.False(Designer.Read(before.Definition,"Parent").UsesRelation);
+            Assert.Equal(1,Assert.Single((await service.ReadRowsAsync(owner,new("db0","Parent"))).Rows).Values.GetProperty("id").GetInt32());
             // 再起動後に関係を編集しても、移行元は公開版の Child のままにする。
             var child=Designer.Read(draft.Definition,"Child0");
             var changed=Designer.Apply(draft.Definition,child with{ForeignKeys=[child.ForeignKeys.Single() with{Name="FK_Child0_Parent"}]});
@@ -80,6 +181,12 @@ public sealed class DatabaseDraftPublication{
             var rows=await service.ReadRowsAsync(owner,new("db0","Child0"));
             Assert.Equal(2,Assert.Single(rows.Rows).Values.GetProperty("id").GetInt32());
             Assert.Empty((await service.ReadRowsAsync(owner,new("db0","Child1"))).Rows);
+            var after=service.GetDefinition(owner,definition.Id);
+            Assert.Equal(2,after.Version);
+            Assert.False(Designer.Read(after.Definition,"Parent").UsesRelation);
+            Assert.True(Designer.Read(after.Definition,"Parent_Copy").UsesRelation);
+            Assert.Equal(1,Assert.Single((await service.ReadRowsAsync(owner,new("db0","Parent"))).Rows).Values.GetProperty("id").GetInt32());
+            Assert.Empty((await service.ReadRowsAsync(owner,new("db0","Parent_Copy"))).Rows);
         }
     }
 
@@ -295,6 +402,52 @@ public sealed class DatabaseDraftPublication{
         Assert.Equal("Renamed",Assert.Single(service.Databases(reader).Items,item=>!item.IsSystem).Name);
         Assert.Equal(42,Assert.Single((await service.ReadRowsAsync(reader,new("Renamed","Rows"))).Rows).Values.GetProperty("value").GetInt32());
         Assert.Empty((await service.ReadRowsAsync(reader,new("Renamed","Other"))).Rows);
+    }
+
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task DeletingWithoutBackupRequiresConfirmationAndRemovesTheDatabase(bool interrupted){
+        var root=Root();
+        var definition=NativeWorkflow.Database();
+        ApplyRequest request;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new HostService(store)){
+            var admin=Admin(service);
+            NativeWorkflow.Publish(service,admin,definition);
+            await service.CommitRowsAsync(admin,new("Native",1,Guid.NewGuid(),[
+                new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Value=81}))
+            ]));
+            var ordinaryDraft=service.SaveDraft(admin,new(definition,0,1));
+            var ordinaryPreview=service.Preview(admin,new(definition.Id,ordinaryDraft.Revision));
+            Assert.Equal("InvalidRequest",Assert.Throws<ManagementException>(()=>service.Apply(admin,
+                Request(ordinaryPreview,true) with{SkipDatabaseBackup=true})).Code);
+
+            var draft=service.SaveDraft(admin,new(definition,ordinaryDraft.Revision,1){DatabaseChange=new("Native",Delete:true)});
+            var preview=service.Preview(admin,new(definition.Id,draft.Revision));
+            var unconfirmed=Request(preview) with{SkipDatabaseBackup=true};
+            Assert.Equal("BackupRequired",Assert.Throws<ManagementException>(()=>service.Apply(admin,unconfirmed)).Code);
+            Assert.NotNull(store.FindDatabase("Native"));
+            request=Request(preview,true) with{SkipDatabaseBackup=true};
+            if(interrupted){
+                service.PublicationCheckpoint=(stage,id)=>{
+                    if(stage=="DeletionCommitted"&&id==request.OperationId){throw new IOException("interrupted after commit");}
+                };
+            }
+            var deletion=service.Apply(admin,request);
+            Assert.Equal(interrupted?OperationState.Failed:OperationState.Succeeded,deletion.State);
+            Assert.Null(deletion.BackupPath);
+            Assert.False(Directory.Exists(Path.Combine(root,"backups",request.OperationId.ToString("N"))));
+        }
+        using(var store=new ManagementStore(root))
+        using(var service=new HostService(store)){
+            var admin=Admin(service);
+            Assert.Null(store.FindDatabase("Native"));
+            Assert.False(Directory.Exists(Path.Combine(root,"removed-generations",request.OperationId.ToString("N"))));
+            var result=service.GetOperation(admin,request.OperationId);
+            Assert.Equal(OperationState.Succeeded,result.State);
+            Assert.Equal(result,service.Apply(admin,request));
+            Assert.Empty(service.RecoveryGuide(admin,RecoveryScenario.RestoreFromBackup).Backups);
+        }
+        Assert.Equal("NotFound",Assert.Throws<ManagementException>(()=>RestoreDeletedDatabase.Run(root,request.OperationId,CancellationToken.None)).Code);
     }
 
     [Fact]public async Task DeletionRequiresConfirmationAndACompleteBackupAndCanBeRestored(){

@@ -256,12 +256,24 @@ internal sealed class DeferredTruncationDevice:IDevice {
     public bool Throttle() => inner.Throttle();
     public void WriteAsync(IntPtr sourceAddress,int segmentId,ulong destinationAddress,uint numBytesToWrite,DeviceIOCompletionCallback callback,object context) =>
         inner.WriteAsync(sourceAddress,segmentId,destinationAddress,numBytesToWrite,callback,context);
-    public void ReadAsync(int segmentId,ulong sourceAddress,IntPtr destinationAddress,uint readLength,DeviceIOCompletionCallback callback,object context) =>
-        inner.ReadAsync(segmentId,sourceAddress,destinationAddress,readLength,callback,context);
+    public void ReadAsync(int segmentId,ulong sourceAddress,IntPtr destinationAddress,uint readLength,DeviceIOCompletionCallback callback,object context){
+        var device=this.inner;
+        if(global::Seamless.Execution.QueryStorageReadProbe.Current is{} probe){
+            context=probe.Issue(device,segmentId,sourceAddress,readLength,callback,context);
+            callback=global::Seamless.Execution.QueryStorageReadProbe.Complete;
+        }
+        device.ReadAsync(segmentId,sourceAddress,destinationAddress,readLength,callback,context);
+    }
     public void WriteAsync(IntPtr sourceAddress,ulong destinationAddress,uint numBytesToWrite,DeviceIOCompletionCallback callback,object context) =>
         inner.WriteAsync(sourceAddress,destinationAddress,numBytesToWrite,callback,context);
-    public void ReadAsync(ulong sourceAddress,IntPtr destinationAddress,uint readLength,DeviceIOCompletionCallback callback,object context) =>
-        inner.ReadAsync(sourceAddress,destinationAddress,readLength,callback,context);
+    public void ReadAsync(ulong sourceAddress,IntPtr destinationAddress,uint readLength,DeviceIOCompletionCallback callback,object context){
+        var device=this.inner;
+        if(global::Seamless.Execution.QueryStorageReadProbe.Current is{} probe){
+            context=probe.Issue(device,null,sourceAddress,readLength,callback,context);
+            callback=global::Seamless.Execution.QueryStorageReadProbe.Complete;
+        }
+        device.ReadAsync(sourceAddress,destinationAddress,readLength,callback,context);
+    }
     public long GetFileSize(int segment) => inner.GetFileSize(segment);
     public uint SectorSize => inner.SectorSize;
     public string FileName => inner.FileName;

@@ -1,6 +1,8 @@
 using FactAttribute=Database.Verification.Tests.SqlServerFactAttribute;
+using Seamless.Tests;
 namespace Test.Seamless.Database.Tool;
 
+[Collection(global::Seamless.Tests.SqlServerTestStorage.CollectionName)]
 public sealed class DatabaseToolImportIntegrationTests {
     [Fact,Trait("Category","Integration")]
     public async Task Import_LoadsRowsThroughGeneratedAssembly() {
@@ -10,9 +12,7 @@ public sealed class DatabaseToolImportIntegrationTests {
         var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath(),"DatabaseToolImportIntegration",Guid.NewGuid().ToString("N"));
         var projectFile=Path.Combine(work,"GeneratedDatabase.csproj");
         var storage=Path.Combine(work,"storage");
-        var databaseDirectory=Path.Combine(Path.GetDirectoryName(work)!,"SqlData",databaseName);
         Directory.CreateDirectory(work);
-        Directory.CreateDirectory(databaseDirectory);
         WriteProject(projectFile,root);
         var sourceBuilder=new global::Microsoft.Data.SqlClient.SqlConnectionStringBuilder(configured) {
             InitialCatalog=databaseName,
@@ -22,11 +22,13 @@ public sealed class DatabaseToolImportIntegrationTests {
         };
         await using var master=new global::Microsoft.Data.SqlClient.SqlConnection(masterBuilder.ConnectionString);
         await master.OpenAsync();
+        var databaseDirectory=await SqlServerTestStorage.ResolveAsync(master);
         try {
             var dataFile=Path.Combine(databaseDirectory,databaseName+".mdf").Replace("'","''");
-            var logFile=Path.Combine(databaseDirectory,databaseName+".ldf").Replace("'","''");
+            var logFile=Path.Combine(databaseDirectory,databaseName+"_log.ldf").Replace("'","''");
             await ExecuteAsync(master,$"CREATE DATABASE [{databaseName}] ON PRIMARY (NAME=N'{databaseName}',FILENAME=N'{dataFile}') LOG ON (NAME=N'{databaseName}_log',FILENAME=N'{logFile}');");
-            await ExecuteAsync(master,$"ALTER DATABASE [{databaseName}] SET ALLOW_SNAPSHOT_ISOLATION ON;");
+            await SqlServerTestStorage.VerifyFilesAsync(master,databaseName,databaseDirectory);
+            await ExecuteAsync(master,$"ALTER DATABASE [{databaseName}] SET ALLOW_SNAPSHOT_ISOLATION OFF;");
             await using(var source=new global::Microsoft.Data.SqlClient.SqlConnection(sourceBuilder.ConnectionString)) {
                 await source.OpenAsync();
                 await ExecuteAsync(source,"CREATE TABLE dbo.Items (Id int NOT NULL,Name nvarchar(40) NULL,CONSTRAINT PK_Items PRIMARY KEY (Id)); INSERT dbo.Items (Id,Name) VALUES (1,N'Apple'),(2,NULL);");
@@ -54,11 +56,10 @@ public sealed class DatabaseToolImportIntegrationTests {
             Assert.True(File.Exists(Path.Combine(backup,"seamless-import.json")));
             Assert.True(File.Exists(Path.Combine(storage,"seamless-import.json")));
         } finally {
-            await ExecuteAsync(master,$"IF DB_ID(N'{databaseName}') IS NOT NULL BEGIN ALTER DATABASE [{databaseName}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{databaseName}]; END;");
+            await SqlServerTestStorage.DropAsync(master,databaseName,databaseDirectory);
             if(Directory.Exists(work)) {
                 Directory.Delete(work,recursive:true);
             }
-            Directory.Delete(databaseDirectory,recursive:true);
         }
     }
 
@@ -74,10 +75,7 @@ public sealed class DatabaseToolImportIntegrationTests {
             WorkingDirectory=root,
         };
         startInfo.Environment["ArtifactsPath"]=Path.Combine(Path.GetDirectoryName(projectFile)!,"artifacts");
-        startInfo.ArgumentList.Add("run");
-        startInfo.ArgumentList.Add("--project");
-        startInfo.ArgumentList.Add(Path.Combine(root,"Seamless","Database","Server","Server.csproj"));
-        startInfo.ArgumentList.Add("--");
+        DatabaseToolIntegrationTests.AddServerArguments(startInfo,root);
         startInfo.ArgumentList.Add("database");
         startInfo.ArgumentList.Add("sqlserver");
         foreach(var argument in command) {

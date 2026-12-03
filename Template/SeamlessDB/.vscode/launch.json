@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SeamlessDbApp.Server",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/SeamlessDbApp.Server/bin/Debug/net10.0/SeamlessDbApp.Server.dll",
+      "preLaunchTask": "SeamlessDB ビルド",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "SeamlessDbApp.Client",
+      "type": "coreclr",
+      "request": "launch",
+      "program": "${workspaceFolder}/SeamlessDbApp.Client/bin/Debug/net10.0/SeamlessDbApp.Client.dll",
+      "preLaunchTask": "SeamlessDB ビルド",
+      "cwd": "${workspaceFolder}"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 using Seamless.Management;
 using Seamless.Management.Server;
+using Designer=Seamless.Management.DatabaseDesigner;
 
 namespace Management.Tests;
 
@@ -62,9 +63,12 @@ public sealed class DraftSdkBuilds{
         var user=LocalOwnerIdentity.Capture().Account();
         var id="db-"+Guid.NewGuid().ToString("N");
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase(id,"SnapshotDb");
+        definition=Designer.Apply(definition,new("Rows","",[new("Id","int",true)],[]));
+        definition=Designer.CreateStarterView(definition,"RowsView","",type=>"return q.Rows.Select(row=>new "+type+"(row.Id+1));");
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
-        var request=new SaveDraftRequest(definition,0,0){DatabaseChange=new(null)};
+        Assert.Contains("DatabaseSnapshotPlansV1",service.Info.Capabilities);
+        var request=new SaveDraftRequest(definition,0,0){DatabaseChange=new(null),SnapshotId=Guid.NewGuid()};
         var file=Assert.Single(definition.Source.Files);
         var invalid=definition with{Source=definition.Source with{Files=[file with{Text=file.Text.TrimEnd()[..^1]}]}};
         var errors=service.Preview(user,new(id,0){Snapshot=request with{Definition=invalid}});
@@ -78,6 +82,22 @@ public sealed class DraftSdkBuilds{
         Assert.NotNull(checkedDraft.BundleHash);
         Assert.Null(service.FindDraft(user,id));
         Assert.False(Directory.Exists(Path.Combine(root,"generations","SnapshotDb")));
+        var secondRequest=request with{SnapshotId=Guid.NewGuid()};
+        var secondPreview=service.Preview(user,new(id,0){Snapshot=secondRequest});
+        Assert.True(secondPreview.CanApply,string.Join("\n",secondPreview.Diagnostics.Select(item=>item.Message)));
+        Assert.True(service.CancelConfirmation(user,new(id,0){Snapshot=secondRequest,BundleHash=secondPreview.BundleHash}));
+        var planRequest=new QueryPlanRequest(id,"RowsView",0,checkedDraft.DraftRevision,checkedDraft.BundleHash){
+            ValidatedSnapshot=new(id,request.ExpectedRevision){Snapshot=request,BundleHash=checkedDraft.BundleHash},
+            IncludeGeneratedCode=true
+        };
+        var plan=service.QueryPlans(user,planRequest);
+        Assert.True(plan.FromDraft);
+        Assert.Equal(plan.SourceHash,Assert.IsType<SourceSnapshot>(plan.SnapshotSource).Hash());
+        Assert.Contains(plan.Selection.Plans,item=>item.GeneratedCode?.Status=="Available"&&item.Nodes.Any(node=>node.Label=="Select"));
+        Assert.Null(service.FindDraft(user,id));
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.QueryPlans(user,planRequest with{
+            ValidatedSnapshot=planRequest.ValidatedSnapshot! with{Snapshot=request with{Definition=invalid}}
+        })).Code);
         var apply=new ApplyRequest(id,checkedDraft.DraftRevision,checkedDraft.Token,Guid.NewGuid()){
             BundleHash=checkedDraft.BundleHash,Snapshot=request
         };
@@ -86,12 +106,13 @@ public sealed class DraftSdkBuilds{
         Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.Apply(user,apply with{BundleHash=null})).Code);
         var first=service.Apply(user,apply);
         Assert.True(first.State==OperationState.Succeeded,first.Error);
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.QueryPlans(user,planRequest)).Code);
         Assert.Equal(first,service.Apply(user,apply));
         Assert.False(Directory.Exists(Path.Combine(root,"Temp","source-builds")));
 
         var published=service.GetDefinition(user,id);
         var next=Seamless.Management.DatabaseDesigner.AddSchema(published.Definition,"Next");
-        var nextRequest=new SaveDraftRequest(next,checkedDraft.DraftRevision,1){ClearDatabaseChange=true};
+        var nextRequest=new SaveDraftRequest(next,checkedDraft.DraftRevision,1){ClearDatabaseChange=true,SnapshotId=Guid.NewGuid()};
         var review=service.Preview(user,new(id,nextRequest.ExpectedRevision){Snapshot=nextRequest});
         Assert.True(review.CanApply,string.Join("\n",review.Diagnostics.Select(item=>item.Message)));
         var competing=service.SaveDraft(user,nextRequest with{Definition=Seamless.Management.DatabaseDesigner.AddSchema(published.Definition,"Competing")});

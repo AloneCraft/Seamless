@@ -1,6 +1,7 @@
 namespace Seamless.Management.Server;
 
 public sealed partial class ManagementService{
+    internal string ManagementRoot=>this.store.Root;
     private QueryExecutionHistoryStore? executionHistory;
     private void InitializeExecutionHistory(){
         this.InitializeQueryTrace();

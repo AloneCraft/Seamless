@@ -593,6 +593,18 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"
                 &&invocation.Expression is MemberAccessExpressionSyntax extensionMemberAccess) {
                 var extensionDefinition=method.ReducedFrom??method;
+                if(IsWindowProjection(extensionDefinition)){
+                    // 公開演算を列挙の起点として生成する。名前付き実引数は記述順に評価する。
+                    var receiver=RenderExpressionForGeneratedMethod(extensionMemberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
+                    var arguments=invocation.ArgumentList.Arguments.Select(argument=>
+                        argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
+                    var windowTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
+                    var declaringType=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式);
+                    text=ReplaceExpressionFragment(text,invocationText,
+                        $"{declaringType}.SelectWindow{windowTypeArguments}({receiver}, {string.Join(", ",arguments)})");
+                    foreach(var desc in invocation.DescendantNodes().OfType<InvocationExpressionSyntax>()) processedInvocations.Add(desc);
+                    continue;
+                }
                 var isIEnumerableRoute=extensionDefinition.Name=="AsX"
                     &&method.ReturnType is INamedTypeSymbol { OriginalDefinition: var routeReturnDefinition }
                     &&routeReturnDefinition.ToDisplayString()=="System.Collections.Generic.IEnumerable<T>";
@@ -739,7 +751,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         foreach(var memberAccess in allMemberAccesses.OrderByDescending(static memberAccess => memberAccess.ToString().Length)) {
-            if(!AnchorAnalysis.IsAnchorAccess(memberAccess,semanticModel)) {
+            if(!EvaluationMarkAnalysis.IsNoHoistAccess(memberAccess,semanticModel)) {
                 continue;
             }
 
@@ -798,6 +810,9 @@ public sealed partial class FLinqIncrementalGenerator {
         invocation.Expression is GenericNameSyntax
         ||invocation.Expression is MemberAccessExpressionSyntax { Name: GenericNameSyntax };
 
+    private static bool IsWindowProjection(IMethodSymbol method)=>
+        method.Name=="SelectWindow"&&method.ContainingType.ToDisplayString() is "Seamless.Linq.Enumerable" or "Seamless.Linq.Set";
+
     /// <summary>
     /// キーを長い順に置換する。値が他のキーの一部分（フィールドアクセサ名に元の識別子が
     /// そのまま埋め込まれる等）を含むことがあるため、語境界 (<c>\b</c>) を必須にして
@@ -810,6 +825,10 @@ public sealed partial class FLinqIncrementalGenerator {
 
         foreach(var pair in replacementMap.OrderByDescending(static pair => pair.Key.Length)) {
             var normalizedKey = NormalizeGeneratedExpressionText(pair.Key);
+            if(SyntaxFacts.IsValidIdentifier(normalizedKey)){
+                text=ReplaceIdentifierReference(text,normalizedKey,pair.Value);
+                continue;
+            }
             // \b は両端が単語文字であることを要求するため、`...Aggregate(x=>x)` のように
             // キーが括弧などの非単語文字で終わる（メソッド呼び出し式は常にこの形）場合、
             // 直後が `;`/`,`/`)`/文字列終端などの非単語文字だと \b が一致せず置換が無発火になる。
@@ -849,7 +868,7 @@ public sealed partial class FLinqIncrementalGenerator {
         var explicitTypeArgs = InvocationHasExplicitTypeArguments(invocation) ? RenderTypeArgumentList(method) : string.Empty;
         var declaringType = method.ContainingType.ToDisplayString(完全修飾形式);
         if(method.IsStatic&&invocation.ArgumentList.Arguments.Any(static argument => argument.NameColon is not null)
-            &&(PipelineBuilder.PreservesSystemUnionCall(semanticModel,invocation,method)||HasReorderedRangeArguments(invocation,method))) {
+            &&(PipelineBuilder.PreservesSystemUnionCall(semanticModel,invocation,method)||HasReorderedRangeArguments(invocation,method)||IsWindowProjection(method))) {
             // 名前付き引数の評価と検証の順序を維持する。
             var originalOrder=invocation.ArgumentList.Arguments.Select(argument =>
                 argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
@@ -1031,19 +1050,14 @@ public sealed partial class FLinqIncrementalGenerator {
         return $"{prefix}{parameter.Type.ToDisplayString(完全修飾形式)} {parameter.Name}";
     }
     /// <summary>
-    /// テキスト内の型名を完全修飾名に安全に置換する。
-    /// 既に一致しているか <c>global::</c> 修飾済みなら何もしない。
-    /// 単語境界を考慮した正規表現で部分一致置換を防ぐ。
+    /// 式中の型名を完全修飾し、同じ文字列を含むリテラルや補間文字列のテキストを保つ。
     /// </summary>
     private static string ReplaceTypeNameForGeneratedMethod(string text,string originalName,string qualifiedName) {
         if(originalName==qualifiedName||originalName.StartsWith("global::",StringComparison.Ordinal)) {
             return text;
         }
-        return System.Text.RegularExpressions.Regex.Replace(
-            text,
-            $@"(?<![\w\.:]){System.Text.RegularExpressions.Regex.Escape(originalName)}(?![\w])",
-            qualifiedName,
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        var pattern=$@"(?<![\w\.:]){System.Text.RegularExpressions.Regex.Escape(originalName)}(?![\w])";
+        return ReplaceValueReferences(text,pattern,qualifiedName,preserveLiterals:true);
     }
 
     private static string ReplaceExpressionFragment(string text,string oldText,string newText) =>
@@ -1090,7 +1104,7 @@ public sealed partial class FLinqIncrementalGenerator {
 
     private static string ReplaceIdentifierReference(string text,string identifierText,string replacement) {
         var pattern=$@"(?<![\w\.:])\b{System.Text.RegularExpressions.Regex.Escape(identifierText)}\b";
-        text=ReplaceValueReferences(text,pattern,replacement);
+        text=ReplaceValueReferences(text,pattern,replacement,preserveLiterals:true);
         if(!text.Contains(":"+identifierText,StringComparison.Ordinal)){return text;}
 
         // : に続く識別子は構文で確認し、名前空間の :: や補間文字列の書式と区別する。
@@ -1104,20 +1118,36 @@ public sealed partial class FLinqIncrementalGenerator {
         return text;
     }
 
-    private static string ReplaceValueReferences(string text,string pattern,string replacement){
-        if(text.IndexOf('{')>=0){
-            // { P=P } has an initialized object's member on the left and a captured value on the right.
-            // A replacement selected from the right must not rewrite the left occurrence of the same name.
-            var memberNames=SyntaxFactory.ParseExpression(text).DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-                .Where(IsInitializerMemberName).Select(static identifier=>identifier.Span).ToArray();
-            text=System.Text.RegularExpressions.Regex.Replace(text,pattern,
-                match=>memberNames.Any(span=>span.Start==match.Index&&span.Length==match.Length)?match.Value:replacement,
-                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        }else{
-            text=System.Text.RegularExpressions.Regex.Replace(text,pattern,replacement.Replace("$","$$",StringComparison.Ordinal),
-                System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static string ReplaceValueReferences(string text,string pattern,string replacement,bool preserveLiterals=false){
+        var protectInitializerMembers=text.IndexOf('{')>=0;
+        var protectLiteralTokens=preserveLiterals&&(text.IndexOf('"')>=0||text.IndexOf('\'')>=0);
+        const System.Text.RegularExpressions.RegexOptions options=System.Text.RegularExpressions.RegexOptions.CultureInvariant;
+        if(!protectInitializerMembers&&!protectLiteralTokens){
+            return System.Text.RegularExpressions.Regex.Replace(text,pattern,replacement.Replace("$","$$",StringComparison.Ordinal),options);
         }
-        return text;
+
+        var root=SyntaxFactory.ParseExpression(text,options:GeneratedExpressionParseOptions);
+        // { P=P } の左辺はメンバー名。式の識別子を置換しても、左辺やリテラルの値は保つ。
+        var memberNames=root.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+            .Where(IsInitializerMemberName).Select(static identifier=>identifier.Span).ToArray();
+        Microsoft.CodeAnalysis.Text.TextSpan[] literalSpans=[];
+        if(protectLiteralTokens){
+            literalSpans=root.DescendantTokens()
+                .Where(static token=>token.Parent is LiteralExpressionSyntax or InterpolatedStringTextSyntax or InterpolationFormatClauseSyntax)
+                .Select(static token=>token.Span).ToArray();
+        }
+
+        return System.Text.RegularExpressions.Regex.Replace(text,pattern,match=>{
+            if(memberNames.Any(span=>span.Start==match.Index&&span.Length==match.Length)){
+                return match.Value;
+            }
+            foreach(var span in literalSpans){
+                if(match.Index<span.End&&span.Start<match.Index+match.Length){
+                    return match.Value;
+                }
+            }
+            return replacement;
+        },options);
     }
 
     private static string RenderPropertyForwardExpression(IPropertySymbol property,string receiverText,List<string>? unsafeAccessorCollector) {

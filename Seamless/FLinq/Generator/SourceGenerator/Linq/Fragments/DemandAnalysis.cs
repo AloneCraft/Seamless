@@ -240,7 +240,7 @@ internal static class DemandAnalysis {
     }
 
     private static bool PropagateValuesUsed(PipelineStage stage,Demand output) => stage.Kind switch {
-        PipelineStageKind.Select when !stage.UsesIndex => output.ValuesUsed||stage.ContainsAnchor,
+        PipelineStageKind.Select when !stage.UsesIndex => output.ValuesUsed||stage.ContainsNoHoist,
         PipelineStageKind.Take or PipelineStageKind.Skip or PipelineStageKind.TakeLast or PipelineStageKind.SkipLast
             or PipelineStageKind.Reverse or PipelineStageKind.AsEnumerable or PipelineStageKind.Append or PipelineStageKind.Prepend
             or PipelineStageKind.Concat or PipelineStageKind.DefaultIfEmpty
@@ -266,7 +266,7 @@ internal static class DemandAnalysis {
     // 要素ごとに利用者のラムダを評価する段か(値を使わない Select は評価しない)。
     private static bool EvaluatesLambdaPerElement(PipelineStage stage,Demand output) =>
         stage.Kind==PipelineStageKind.Select
-            ? stage.Func is not null&&(output.ValuesUsed||stage.ContainsAnchor)
+            ? stage.Func is not null&&(output.ValuesUsed||stage.ContainsNoHoist)
             : stage.Func is not null||stage.SecondFunc is not null;
 }
 

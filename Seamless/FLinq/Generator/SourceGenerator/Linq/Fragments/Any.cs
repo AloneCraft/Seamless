@@ -215,7 +215,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
         $"this.Current = Compute(ref this.{this.e}{this.ClosureArgsSuffixForCtorBody(predicate)});";
     public override string? RenderInlineComputation(string destVar,string destType) =>
         source is RangeRoot range
-            ? (predicate.ContainsAnchor ? null : RangePredicateOptimizer.RenderAny(range,predicate,番号,destVar,destType)) // .Anchor を含む述語は評価の回数を変えてはいけないので、範囲の形から答えを出す近道を使わない。
+            ? (predicate.ContainsNoHoist ? null : RangePredicateOptimizer.RenderAny(range,predicate,番号,destVar,destType)) // .NoHoist を含む述語は評価の回数を変えてはいけないので、範囲の形から答えを出す近道を使わない。
                 ??(TryRenderDirectLambda(predicate) is { } rangeLambda
                     ? this.RenderDirectEnumerableCallInline(source,destVar,destType,"Any",rangeLambda)??this.RenderComputeInline(destVar,destType)
                     : this.RenderComputeInline(destVar,destType))
@@ -227,7 +227,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
             {{AggressiveInliningAttribute}}
             private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
                 source.TryGetSpan(out var __span);
-                foreach(var {{this.item}} in __span){
+                foreach(var {{this.item}} in __span{{QueryProbeMarkers.Comment(QueryProbeMarkers.ProjectionAnyInput(番号))}}){
                     bool {{this.temp}}=default!;
                     {{this.FuncAssignStaticIndented("        ",predicate,nameof(predicate),this.temp,this.item)}}
                     if({{this.temp}}) return true;
@@ -238,7 +238,7 @@ internal class Any_predicate(int 番号,Enumerable source,FuncFragment predicate
         : $$"""
             {{AggressiveInliningAttribute}}
             private static bool Compute(ref TEnum source{{this.ClosureMethodParameterSuffix(predicate)}}){
-                while(source.TryGetNext(out var __mn4)){
+                while(source.TryGetNext(out var __mn4){{QueryProbeMarkers.Comment(QueryProbeMarkers.ProjectionAnyInput(番号))}}){
                     var {{this.item}}=__mn4;
                     bool {{this.temp}}=default!;
                     {{this.FuncAssignStaticIndented("        ",predicate,nameof(predicate),this.temp,this.item)}}

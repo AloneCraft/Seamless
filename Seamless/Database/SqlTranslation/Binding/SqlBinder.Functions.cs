@@ -9,8 +9,31 @@ internal sealed partial class SqlBinder{
     // ---- 関数 ----
     private BoundExpression BindFunction(FunctionCall call,BoundScope scope,bool aggregateAllowed){
         var name=call.FunctionName.Value.ToUpperInvariant();
+        if(call.CallTarget is MultiPartIdentifierCallTarget{MultiPartIdentifier.Identifiers:[var functionSchema]}
+            &&call.OverClause is null&&call.WithinGroupClause is null&&call.UniqueRowFilter==UniqueRowFilter.NotSpecified){
+            var routine=this.catalog.ScalarRoutines.FirstOrDefault(item=>
+                item.Schema.Equals(functionSchema.Value,StringComparison.OrdinalIgnoreCase)&&item.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+            if(routine is not null){
+                if(routine.Parameters.Length!=call.Parameters.Count){throw Unsupported(call,"SQLT090","スカラー関数の引数の個数");}
+                var arguments=call.Parameters.Select((parameter,index)=>new BoundArgument(
+                    this.Convert(this.BindScalar(parameter,scope,aggregateAllowed),routine.Parameters[index],parameter),null,null)).ToArray();
+                return new BoundCall(routine.Access,arguments,routine.ReturnType);
+            }
+        }
+        if(call.CallTarget is MultiPartIdentifierCallTarget spatial&&name=="STDISTANCE"){
+            var source=this.ResolveColumn(new ColumnReferenceExpression{MultiPartIdentifier=spatial.MultiPartIdentifier},scope);
+            if(source.Type.Name!="geography"||call.Parameters.Count!=1||call.OverClause is not null||call.WithinGroupClause is not null||call.UniqueRowFilter!=UniqueRowFilter.NotSpecified){
+                throw Unsupported(call,"SQLT090","STDistance の対象または引数");
+            }
+            var other=this.BindScalar(call.Parameters[0],scope,aggregateAllowed);
+            if(other.Type.Name!="geography"&&!SqlTypeRules.IsNull(other.Type)){throw Unsupported(call,"SQLT090","STDistance の引数型");}
+            return new BoundCall($"{FunctionsNamespace}.SqlGeographyFunctions.STDistance",[new(source,null,null),new(this.Convert(other,source.Type,call),null,null)],SqlTypeRules.Float);
+        }
         if(call.CallTarget is MultiPartIdentifierCallTarget target&&name is "VALUE" or "QUERY" or "EXIST"&&this.XmlMethod(name,target,call,scope) is{} xml){
             return xml;
+        }
+        if(call.CallTarget is MultiPartIdentifierCallTarget hierarchy&&name is "GETANCESTOR" or "TOSTRING"&&this.HierarchyMethod(name,hierarchy,call,scope) is{} node){
+            return node;
         }
         if(call.CallTarget is not null){
             throw Unsupported(call,"SQLT090",$"{name} の呼び出し先つきの呼び出し(XML のメソッド・ユーザー定義関数は段階3)");
@@ -20,6 +43,15 @@ internal sealed partial class SqlBinder{
         }
         if(call.WithinGroupClause is not null){
             throw Unsupported(call,"SQLT092","WITHIN GROUP(段階3)");
+        }
+        if(name=="GROUPING"){
+            if(aggregateAllowed&&call.UniqueRowFilter==UniqueRowFilter.NotSpecified&&scope.RollupKeys is{} keys&&call.Parameters is [var parameter]){
+                var key=this.BindScalar(parameter,scope,false);
+                for(var index=0;index<keys.Count;index++){
+                    if(keys[index]==key){return new BoundGrouping(scope,index);}
+                }
+            }
+            throw Unsupported(call,"SQLT037","GROUPING の引数は ROLLUP のキー列を指定してください。");
         }
         if(aggregates.Contains(name)){
             if(!aggregateAllowed){
@@ -40,11 +72,33 @@ internal sealed partial class SqlBinder{
             if(SqlTypeRules.IsNull(type)){
                 type=second.Type;
             }
-            return new BoundCoalesce([this.Convert(first,type,call),this.Convert(second,type,call)],type);
+            return new BoundCoalesce([this.Convert(first,type,call),this.Convert(second,type,call)],type,IsSqlServerIsNull:true);
         }
         return this.BindNamedFunction(name,call.Parameters,call,scope,aggregateAllowed);
     }
     private BoundExpression BindNamedFunction(string name,IList<ScalarExpression> parameters,TSqlFragment at,BoundScope scope,bool aggregateAllowed){
+        if(parameters.Count==0&&procedureFunctions?.TryGetValue(name,out var expression)==true){return expression;}
+        if(this.useAuthenticatedRoutineSession){
+            if(parameters.Count==0&&name is "USER_NAME" or "CURRENT_USER" or "SESSION_USER" or "USER"){
+                return new BoundCall($"{FunctionsNamespace}.SecurityFunctions.GeneratedRoutineUserName",[],SqlTypeRules.NVarChar(128,this.catalog.DatabaseCollation));
+            }
+            if(parameters.Count==0&&name=="ORIGINAL_LOGIN"){
+                return new BoundCall($"{FunctionsNamespace}.SecurityFunctions.GeneratedRoutineOriginalLogin",[],SqlTypeRules.NVarChar(128,this.catalog.DatabaseCollation));
+            }
+            if(name is "IS_MEMBER" or "IS_ROLEMEMBER"&&parameters.Count==1){
+                var argument=this.BindScalar(parameters[0],scope,aggregateAllowed);
+                if(!SqlTypeRules.IsString(argument.Type)&&!SqlTypeRules.IsNull(argument.Type)){throw Unsupported(at,"SQLT098","DB ロール名の型");}
+                var role=this.Convert(argument,SqlTypeRules.NVarChar(-1,this.catalog.DatabaseCollation),at);
+                var method=name=="IS_MEMBER"?"GeneratedRoutineIsMember":"GeneratedRoutineRole";
+                return new BoundCall($"{FunctionsNamespace}.SecurityFunctions.{method}",[new(role,null,null)],SqlTypeRules.Int);
+            }
+            if(name=="SESSION_CONTEXT"&&parameters.Count==1){
+                var key=this.BindScalar(parameters[0],scope,aggregateAllowed);
+                if(!SqlTypeRules.IsString(key.Type)&&!SqlTypeRules.IsNull(key.Type)){throw Unsupported(at,"SQLT098","SESSION_CONTEXT のキーの型");}
+                var text=this.Convert(key,SqlTypeRules.NVarChar(-1,this.catalog.DatabaseCollation),at);
+                return new BoundCall($"{FunctionsNamespace}.SecurityFunctions.GeneratedRoutineSessionValue",[new(text,null,null)],new("sql_variant"));
+            }
+        }
         var methods=SqlFunctionCatalog.Find(name).Where(static method=>!method.GetParameters().Any(static parameter=>parameter.ParameterType.IsGenericType&&parameter.ParameterType.GetGenericTypeDefinition()==typeof(IEnumerable<>))).ToArray();
         if(methods.Length==0){
             throw Unsupported(at,"SQLT096",$"関数 {name}");
@@ -94,6 +148,7 @@ internal sealed partial class SqlBinder{
         foreach(var parameter in method.GetParameters()){
             var type=parameter.ParameterType;
             if(type==typeof(SqlSession)){
+                if(!this.useDefaultSession&&!(this.useDefaultCalendarSettings&&datePart is not null)){return null;}
                 bound.Add(new(null,$"{FunctionsNamespace}.SqlSession.Default",null));
                 continue;
             }
@@ -376,6 +431,18 @@ internal sealed partial class SqlBinder{
                     throw Unsupported(call,"SQLT111","value() の型");
                 }
                 var type=this.ParseDataType(typeName.Value,call);
+                switch(type.Name){
+                    case "nvarchar" when type.Length is{} length:
+                        return new BoundCall($"{FunctionsNamespace}.XmlFunctions.UnicodeValue",
+                            [..arguments,new(null,length.ToString(global::System.Globalization.CultureInfo.InvariantCulture),null)],type);
+                    case "int":return new BoundCall($"{FunctionsNamespace}.XmlFunctions.IntegerValue",arguments,type);
+                    case "money":return new BoundCall($"{FunctionsNamespace}.XmlFunctions.MoneyValue",arguments,type);
+                    case "bit":return new BoundCall($"{FunctionsNamespace}.XmlFunctions.BitValue",arguments,type);
+                    case "decimal":
+                        var (precision,scale)=SqlTypeRules.Shape(type);
+                        return new BoundCall($"{FunctionsNamespace}.XmlFunctions.DecimalValue",[..arguments,
+                            new(null,FormattableString.Invariant($"(byte){precision}"),null),new(null,FormattableString.Invariant($"(byte){scale}"),null)],type);
+                }
                 var value=new BoundCall($"{FunctionsNamespace}.XmlFunctions.Value",arguments,SqlTypeRules.NVarChar(-1,this.catalog.DatabaseCollation));
                 return this.Convert(value,type,call,0,true);
             }
@@ -384,6 +451,27 @@ internal sealed partial class SqlBinder{
             default:
                 return new BoundCall($"{FunctionsNamespace}.XmlFunctions.Exist",arguments,SqlTypeRules.Bit);
         }
+    }
+    private BoundExpression? HierarchyMethod(string name,MultiPartIdentifierCallTarget target,FunctionCall call,BoundScope scope){
+        BoundExpression source;
+        try{
+            source=this.ResolveColumn(new ColumnReferenceExpression{MultiPartIdentifier=target.MultiPartIdentifier},scope);
+        }catch(TranslationUnsupportedException){
+            return null;
+        }
+        if(source.Type.Name!="hierarchyid"){return null;}
+        if(call.OverClause is not null||call.WithinGroupClause is not null||call.UniqueRowFilter!=UniqueRowFilter.NotSpecified){
+            throw Unsupported(call,"SQLT090",name);
+        }
+        var receiver=new BoundArgument(source,null,null);
+        if(name=="TOSTRING"&&call.Parameters.Count==0){
+            return new BoundCall($"{FunctionsNamespace}.SqlHierarchyFunctions.ToPath",[receiver],SqlTypeRules.NVarChar(4000,this.catalog.DatabaseCollation));
+        }
+        if(name=="GETANCESTOR"&&call.Parameters.Count==1){
+            var levels=this.Convert(this.BindScalar(call.Parameters[0],scope,false),SqlTypeRules.Int,call);
+            return new BoundCall($"{FunctionsNamespace}.SqlHierarchyFunctions.GetAncestor",[receiver,new(levels,null,null)],source.Type);
+        }
+        throw Unsupported(call,"SQLT090",$"{name} の引数");
     }
     // value() の第2引数の型名(文字列)を、CAST の型として読む。
     private SqlTypeDescriptor ParseDataType(string text,TSqlFragment at){

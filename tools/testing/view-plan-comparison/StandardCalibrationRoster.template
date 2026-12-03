@@ -1,0 +1,28 @@
+        const string rosterFile="views.json";
+        const string manifestFile="adopted-calibrations.json";
+        var roster=global::System.Text.Json.JsonSerializer.Deserialize<string[][]>(
+            File.ReadAllText(Path.Combine(AppContext.BaseDirectory,rosterFile)))!;
+        if(roster.Length!=145||roster.Any(entry=>entry.Length!=3)){
+            throw new InvalidDataException("Unexpected standard view roster.");
+        }
+        var allViewKeys=roster.Select(entry=>(entry[0],entry[1]+"."+entry[2])).ToHashSet();
+        if(allViewKeys.Count!=145){throw new InvalidDataException("The view roster has duplicate entries.");}
+        var standardViews=roster.Where(entry=>entry[0]==name).Select(entry=>(entry[1],entry[2])).ToHashSet();
+        var arm=Environment.GetEnvironmentVariable("SEAMLESS_STANDARD_CALIBRATION_ARM");
+        if(standardViews.Count==0||arm is not("baseline" or "selected")){
+            throw new InvalidOperationException("Select one standard database and comparison arm.");
+        }
+        var manifestBytes=File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,manifestFile));
+        var manifest=global::System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,Dictionary<string,string[]>>>(manifestBytes)!;
+        foreach(var (database,views) in manifest){
+            foreach(var (view,entries) in views){
+                if(!allViewKeys.Contains((database,view))||entries.Length==0
+                    ||entries.Distinct(StringComparer.Ordinal).Count()!=entries.Length
+                    ||entries.Any(entry=>entry!="ExpandedViewPredicate"&&(!entry.StartsWith("JoinLookup:",StringComparison.Ordinal)||entry.Length<=11))){
+                    throw new InvalidDataException($"The calibration manifest contains an invalid entry for {database}/{view}.");
+                }
+            }
+        }
+        if(manifest.Values.Sum(views=>views.Count)==0){throw new InvalidDataException("The adoption manifest is empty.");}
+        var productManifest=File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,"product.sha256"));
+        Record($"standard-comparison arm={arm} roster={standardViews.Count} calibration-manifest-sha256={Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(manifestBytes))} product-manifest-sha256={Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(productManifest))}");

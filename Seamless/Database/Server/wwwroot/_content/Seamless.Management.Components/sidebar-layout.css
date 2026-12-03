@@ -7,83 +7,157 @@
 .管理ワークスペース .サイドバー開閉:hover{background:#e7ece5}
 .管理ワークスペース .ブランド>.サイドバー開閉{margin-left:2px}
 .管理ワークスペース .ページ位置{display:flex;align-items:center;gap:12px;min-width:0}
+.ツリー全文ヒント{position:fixed;z-index:6;max-inline-size:min(30rem,calc(100vw - 16px));box-sizing:border-box;padding:3px 7px;border-radius:4px;background:#243732;color:#fff;font-size:12px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}
+.ナビゲーション>.文書復元ヘルプ入口{align-self:flex-start;margin-inline-start:12px}
+.文書復元ヘルプ{inset:auto auto 16px 16px;margin:0;inline-size:min(26rem,calc(100vw - 32px));padding:12px 14px;border:1px solid var(--線);border-radius:8px;background:#fff;box-shadow:0 8px 24px #293c2026}
+.文書復元ヘルプ>.小案内{margin:0;padding:0}
 
 .ナビゲーション{
-    --ツリー開閉幅:12px;
-    --ツリー三角幅:9px;
+    container-type:inline-size;
+    --ツリー三角幅:10px;
+    --ツリー三角高:8px;
     --ツリー間隔:4px;
-    --ツリーアイコン幅:16px;
-    --ツリーアイコン位置:calc(var(--ツリー開閉幅) + var(--ツリー間隔));
+    --ツリーアイコン幅:20px;
+    --ツリーアイコン位置:calc(var(--ツリー三角幅) + var(--行間隔));
     --ツリー字下げ:calc(var(--ツリーアイコン位置) + (var(--ツリーアイコン幅) - var(--ツリー三角幅)) / 2);
-    --ツリー列字下げ:calc(var(--ツリーアイコン位置) + var(--ツリーアイコン幅) + var(--ツリー間隔));
     --ツリー線位置:calc((var(--ツリー三角幅) - 1px) / 2);
     --ツリー線色:#d6d5ce;
-    --ツリー行高:24px;
+    --ツリー行高:14px;
+    --ツリー文字余白:1.5px;
 }
+.ナビゲーション{row-gap:var(--行間隔)}
 .ナビゲーション>[data-対象-id="databases"]>.操作帯{order:1}
 .ナビゲーション>[data-対象-id="databases"],.DB一覧 .対象行{min-height:var(--ツリー行高)}
-.DB一覧 :is(.対象行,.ツリー列外枠,.ツリー新規行,.ツリー追加行){margin-block:0 1px}
-.ナビゲーション>[data-対象-id="databases"]>.対象内容,.DB一覧 .対象行>.対象内容{padding-block:1px;line-height:18px}
+.ナビゲーション>[data-対象-id="databases"]{margin-block:0}
+.DB一覧 :is(.対象行,.ツリー列外枠,.ツリー新規行,.ツリー追加行){margin-block:0 var(--行間隔)}
+.ナビゲーション>[data-対象-id="databases"]>.対象内容,.DB一覧 .対象行>.対象内容{padding-block:0;line-height:var(--ツリー行高)}
 .DB一覧 .対象行>.対象内容{gap:var(--ツリー間隔)}
+/* 名前の省略枠は縦に広げ、p などの下端を切らずに行を詰める。 */
+.DB一覧 .対象内容>.対象名{
+    line-height:calc(var(--ツリー行高) + 2 * var(--ツリー文字余白));
+    margin-block:calc(-1 * var(--ツリー文字余白));
+}
+/* テキストだけを透過合成し、Chromium の RGB サブピクセル描画を抑える。 */
+.ナビゲーション :is(.対象名,.区分見出し,.分類名,.件数,.DBツリー公開版,.下書き変更前,.下書き変更後),
+.DB一覧 .対象内容>span:not([class],:has(*)),
+.DB一覧 .ツリー列表示>:is(span,small){filter:opacity(.99)}
 .DB一覧 .対象内容:has(.下書き二段){min-height:0}
-.DB一覧 .下書き二段{grid-auto-rows:auto;row-gap:1px;line-height:18px}
-.DB一覧 .操作ハンドル,.DB一覧 .ハンドル余白{height:var(--ツリー行高)}
+.DB一覧 .下書き二段{grid-auto-rows:auto;row-gap:var(--行間隔)}
+.DB一覧 :is(.操作ハンドル,.ハンドル余白,.行右ボタン){height:var(--ツリー行高)}
 .DB一覧 .ツリー列外枠{height:auto;min-height:var(--ツリー行高)}
-.DB一覧 .ツリー列外枠>.ツリー列行{min-height:var(--ツリー行高);padding-block:0;line-height:18px}
-.DB一覧 :is(.ツリー新規行,.ツリー追加行){height:var(--ツリー行高);min-height:var(--ツリー行高)}
-.DB一覧 .DBツリー公開版,.DB一覧 .DBツリー保存状態{font-size:11px;color:#536454}
-.DB一覧 .DBツリー公開版{flex:none;white-space:nowrap}
-.DB一覧 .DBツリー保存状態{min-width:0;overflow-wrap:anywhere}
-.DB一覧>.対象行>.対象内容>.対象名{flex-shrink:0;max-width:38%}
+.DB一覧 .ツリー列外枠>.ツリー列行{min-height:var(--ツリー行高);padding-block:0;line-height:var(--ツリー行高)}
+.DB一覧 .ツリー新規行{height:var(--ツリー行高);min-height:var(--ツリー行高)}
+.DB一覧 .ツリー追加行{height:auto;min-height:var(--ツリー行高)}
+.DB一覧>button.管理入口,
+.DB一覧>[data-対象-id="physical-topology"]>.対象内容,
+.DB一覧>.システム区分>.対象行:first-child>.対象内容{font-size:14px!important;gap:var(--ツリー間隔)}
+.DB一覧>[data-対象-id="physical-topology"]>.対象内容{padding-inline-start:3px}
+.DB一覧>.システム区分{margin-top:0;color:inherit}
+.DB一覧 .DBツリー公開版{flex:none;white-space:nowrap;font-size:11px;color:#536454}
+.DB一覧 .DBツリー保存状態{
+    display:inline-grid;place-items:center;flex:0 0 18px;
+    inline-size:18px;block-size:var(--ツリー行高);border-radius:4px;color:#276659;
+}
+.DB一覧 .DBツリー保存状態>.操作アイコン{block-size:var(--ツリー行高);inline-size:var(--ツリー行高)}
+.DB一覧 .DBツリー保存状態:has(>[data-操作アイコン="保存"]){color:#9a391d}
+.DB一覧 .DBツリー保存状態:has(>[data-操作アイコン="公開待ち"]){color:#80571d}
+.DB一覧 .DBツリー保存状態:has(>[data-操作アイコン="編集"]){color:#536454}
+.DB一覧 .DBツリー保存状態:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+.DB一覧 .DBツリー保存状態:is(:hover,:focus-visible)::after{
+    content:attr(data-state-label);
+    position:absolute;z-index:2;
+    inset-block-start:100%;inset-inline-end:0;
+    inline-size:max-content;max-inline-size:100%;box-sizing:border-box;
+    padding:3px 7px;border-radius:4px;
+    background:#243732;color:#fff;font-size:11px;line-height:16px;white-space:normal;
+    pointer-events:none;
+}
+@media(prefers-reduced-motion:no-preference){
+    .DB一覧 .DBツリー保存状態>.操作アイコン{animation:DBツリー保存状態表示 320ms ease-out}
+    @keyframes DBツリー保存状態表示{
+        from{transform:scale(.75);opacity:.55}
+        65%{transform:scale(1.12)}
+        to{transform:scale(1);opacity:1}
+    }
+}
+.DB一覧>.対象行>.対象内容>:is(.対象名,.下書き二段){min-width:0;flex:0 1 auto}
+.DB一覧>.対象行>.対象内容>.下書き二段{grid-template-columns:minmax(0,1fr)}
+@container (max-width:232px){
+    .DB一覧>.対象行>.対象内容>:is(.対象名,.下書き二段){min-inline-size:4ch}
+    .DB一覧>.対象行>.対象内容>.DBツリー公開版{position:absolute;inline-size:1px;block-size:1px;overflow:hidden;clip-path:inset(50%)}
+}
 .DB一覧 .枝の開閉{
-    flex-basis:var(--ツリー開閉幅);
+    flex-basis:var(--ツリー三角幅);
     justify-content:flex-start;
-    width:var(--ツリー開閉幅);
+    min-height:var(--ツリー行高);
+    width:var(--ツリー三角幅);
+    margin-inline-end:calc(var(--行間隔) - var(--ツリー間隔));
     font-size:0;
 }
 .DB一覧 .枝の開閉::before{
     content:"";
     width:var(--ツリー三角幅);
-    height:8px;
+    height:var(--ツリー三角高);
     background:currentColor;
     clip-path:polygon(0 0,100% 50%,0 100%);
 }
 .DB一覧 .枝の開閉[aria-expanded=true]::before{
     clip-path:polygon(0 0,100% 0,50% 100%);
 }
-.DB一覧 .DBアイコン{display:inline-flex;flex:0 0 var(--ツリーアイコン幅)}
+.DB一覧 .DBアイコン{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    flex:0 0 var(--ツリーアイコン幅);
+    min-inline-size:0;
+    height:var(--ツリー行高);
+}
+/* 表アイコンの描画の幅を保ち、縦は通常行の高さに収める。 */
+.DB一覧 .DBアイコン>.操作アイコン[data-操作アイコン="テーブル"]{width:23px;height:23px;transform:scale(1.05,.82)}
 .DB一覧 .対象内容:not(:has(>.枝の開閉))>.DBアイコン{margin-inline-start:var(--ツリーアイコン位置)}
 .DB一覧 .対象行.下書き削除行{padding-inline-start:0}
 
 /* 枝の線は三角の中央から伸ばし、子の三角は親のアイコンの中央に揃える。 */
-.DB一覧 .対象行:has(>.対象内容>.枝の開閉[aria-expanded=true]):has(+[data-tree-children]:not([hidden]))::after{
+.DB一覧 .対象行:has(>.対象内容>.枝の開閉[aria-expanded=true]):has(+[data-tree-children]:not([hidden]),~.システム操作)::after{
     content:"";
     position:absolute;
-    inset-block:calc(50% + 4px) -1px;
+    inset-block:calc(50% + var(--ツリー三角高) / 2) calc(-1 * var(--行間隔));
     inset-inline-start:var(--ツリー線位置);
     width:1px;
     background:var(--ツリー線色);
     pointer-events:none;
 }
-.DB一覧 :is(.DB子一覧,.スキーマ子一覧,.オブジェクト子一覧,.ツリー列一覧){
+.DB一覧 :is(.DB子一覧,.スキーマ子一覧,.オブジェクト子一覧,.システム操作){
     padding-inline-start:var(--ツリー字下げ);
-    background:linear-gradient(var(--ツリー線色),var(--ツリー線色)) var(--ツリー線位置) 0/1px 100% no-repeat;
+}
+.DB一覧 :is(.対象行:has(>.対象内容>.枝の開閉[aria-expanded=true])+[data-tree-children]:not([hidden]),.システム区分>.システム操作){
+    position:relative;
+    display:flow-root;
+}
+.DB一覧 :is(.対象行:has(>.対象内容>.枝の開閉[aria-expanded=true])+[data-tree-children]:not([hidden]),.システム区分>.システム操作)::before{
+    content:"";
+    position:absolute;
+    inset-block:0;
+    inset-inline-start:var(--ツリー線位置);
+    width:1px;
+    background:var(--ツリー線色);
+    pointer-events:none;
 }
 .DB一覧 .ツリー列一覧{
-    padding-inline-start:var(--ツリー列字下げ);
+    padding-inline-start:var(--ツリーアイコン位置);
     padding-block:0;
 }
+.DB一覧 .ツリー列外枠{column-gap:var(--ツリー間隔)}
+.DB一覧 .ツリー列外枠>.ツリー列行{padding-inline-start:0}
 .DB一覧 .ツリー列ドラッグ{
-    justify-content:flex-start;
-}
-.DB一覧 .ツリー列ドラッグ>.操作アイコン{
-    /* 16pxのSVG内で点の描画は左端から6pxの位置で始まる。 */
-    transform:translateX(-6px);
+    inline-size:var(--ツリーアイコン幅);
+    flex-basis:var(--ツリーアイコン幅);
+    justify-content:center;
 }
 .DB一覧 .新規入力印{
     display:inline-flex;
     align-items:center;
-    width:var(--ツリー開閉幅);
+    width:var(--ツリー三角幅);
     flex:none;
     font-size:0;
 }

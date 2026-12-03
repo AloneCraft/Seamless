@@ -14,21 +14,42 @@ internal static partial class PipelineBuilder {
         ref string sourceStaticMethods,
         List<PipelineStage> stages,
         ref string currentElementType,
-        List<string>? unsafeAccessorCollector) {
+        List<string>? unsafeAccessorCollector,
+        ref string? comparisonSource,
+        ISet<string>? stageParameterNames) {
         var methodName = (method.ReducedFrom??method).Name;
         if(methodName is not ("Chunk" or "Zip" or "AggregateBy" or "CountBy" or "Join" or "GroupJoin")) {
             return false;
         }
         // 手前の段は他の切り出しと同じく正規化してから切り出す(Reverse().Reverse() の打ち消しなどを経ずに段を作ると、描けない並びが残る)。
-        if(!FlushPipelineStages(ref uniqueNumber,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector)) {
+        if(!FlushPipelineStages(ref uniqueNumber,ref sourceFragment,ref sourceStaticMethods,stages,currentElementType,services,unsafeAccessorCollector,ref comparisonSource,stageParameterNames)) {
             return false;
         }
         if(!TryBuildFragmentBackedStage(semanticModel,invocation,method,services,ref uniqueNumber,sourceFragment,out var nextSource,out var nextStaticMethods,ref currentElementType)) {
             throw Unsupported($"method '{methodName}' could not be built as a Fragment-backed Chain IR stage.");
         }
+        if(comparisonSource is not null&&nextSource is Join join){
+            join.MeasureStageInputs=true;
+            join.MeasureStageLookupRoutes=semanticModel.Compilation.GetTypeByMetadataName("Seamless.Linq.JoinStageMeasurement+GeneratedCounter")
+                ?.GetMembers("RecordLookupRoute").Length>0;
+        }
         sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,nextStaticMethods);
         sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,nextSource.StructMethod);
         sourceFragment=nextSource;
+        if(comparisonSource is not null){
+            // 左入力は切り出し済みの正規化結果。右入力には未記録の複数演算子を含めない。
+            var arguments=invocation.ArgumentList.Arguments;
+            var innerCalls=arguments[0].Expression.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Take(2).ToArray();
+            if(methodName=="Join"&&method.ReducedFrom?.ContainingType.ToDisplayString()=="System.Linq.Enumerable"
+                &&arguments.All(static argument=>argument.NameColon is null)
+                &&(innerCalls.Length==0||innerCalls.Length==1&&semanticModel.GetSymbolInfo(innerCalls[0]).Symbol is IMethodSymbol{
+                    Name:"Where",ReducedFrom:{} innerWhere}&&innerWhere.ContainingType.ToDisplayString()=="System.Linq.Enumerable")){
+                var rendered=arguments.Select(argument=>services.RenderExpression(argument.Expression));
+                comparisonSource=$"global::System.Linq.Enumerable.Join({comparisonSource}, {string.Join(", ",rendered)})";
+            }else{
+                comparisonSource=null;
+            }
+        }
         return true;
     }
 
@@ -273,7 +294,9 @@ internal static partial class PipelineBuilder {
         if(groupJoin) {
             nextSource=new GroupJoin(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
         } else {
-            nextSource=new Join(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
+            var join=new Join(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
+            join.UseImportedPrimaryKey(services.ProveImportedJoinPrimaryKey(invocation));
+            nextSource=join;
         }
         currentElementType=nextSource.ElementType;
         return true;

@@ -3,20 +3,51 @@ using Seamless.Collections;
 namespace Seamless.Database.Rdbms;
 
 public static partial class CSharpDatabaseGenerator{
-    private static string?PreservedTableFeatures(TableCatalog table){
+    private static string?PreservedTableFeatures(TableCatalog table,bool editableDefaults,IReadOnlyDictionary<string,string> checks,
+        IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,SqlServer.AuthoredSqlTrigger> authoredTriggers){
         var features=new List<object>();
         foreach(var column in table.Columns){
-            if(column.IsIdentity){features.Add(new{Kind="Identity",column.Name,column.IdentitySeed,column.IdentityIncrement,column.InitialIdentityValue});}
-            if(column.DefaultDefinition is not null){features.Add(new{Kind="Default",column.Name,column.DefaultDefinition,column.DefaultConstraintName});}
-            if(column.ComputedDefinition is not null){features.Add(new{Kind="Computed",column.Name,column.ComputedDefinition,column.IsComputedPersisted});}
+            if(column.IsIdentity){features.Add(new{Kind="Identity",column.Name,column.IdentitySeed,column.IdentityIncrement,column.InitialIdentityValue,column.IsIdentityNotForReplication});}
+            if(column.DefaultDefinition is{} defaultSql){
+                var expression=column.DefaultExpression??SqlServer.SqlServerConstraintExpression.Parse(defaultSql,check:false);
+                if(expression is not null&&editableDefaults&&SqlServer.SqlServerImportedDefaults.CanApply(column)){
+                    features.Add(new{Kind="DefaultExpression",column.Name,Expression=expression,column.DefaultConstraintName,column.IsDefaultSystemNamed,UsesPublishedDefaultRule=true});
+                }else if(expression is not null){
+                    features.Add(new{Kind="DefaultExpression",column.Name,Expression=expression,column.DefaultConstraintName,column.IsDefaultSystemNamed});
+                }
+                else{features.Add(new{Kind="Default",column.Name,column.DefaultDefinition,column.DefaultConstraintName});}
+            }
+            if(column.ComputedDefinition is{} computedSql){
+                var expression=column.ComputedExpression??SqlServer.SqlServerConstraintExpression.ParseComputed(computedSql);
+                if(expression is not null){features.Add(new{Kind="ComputedExpression",column.Name,Expression=expression,column.IsComputedPersisted});}
+                else{features.Add(new{Kind="Computed",column.Name,column.ComputedDefinition,column.IsComputedPersisted});}
+            }
         }
         // 主キーの名前・列の順と向き・索引の種類も、書き出しで元の形に戻すために残す。
         if(table.PrimaryKey is{} primaryKey&&!primaryKey.Columns.Any(key=>table.Columns.Any(column=>column.Name==key.Name&&column.IsSynthetic))){features.Add(new{Kind="PrimaryKey",Definition=primaryKey});}
         foreach(var key in table.UniqueKeys){features.Add(new{Kind="UniqueKey",Definition=key});}
         // 外部キーの列の組はタプルで持つが、JSON はタプルの中身(フィールド)を書かず [{}] になるので、名前付きで書く。
-        foreach(var key in table.ForeignKeys){features.Add(new{Kind="ForeignKey",Definition=new{key.Name,key.ReferencedSchema,key.ReferencedTable,Columns=key.Columns.Select(static pair=>new{pair.Column,pair.ReferencedColumn}).ToArray(),key.DeleteAction,key.UpdateAction,key.IsSystemNamed}});}
-        foreach(var check in table.CheckConstraints){features.Add(new{Kind="Check",Definition=check});}
-        foreach(var trigger in table.Triggers){features.Add(new{Kind="Trigger",Definition=trigger});}
+        foreach(var key in table.ForeignKeys){features.Add(new{Kind="ForeignKey",Definition=new{key.Name,key.ReferencedSchema,key.ReferencedTable,Columns=key.Columns.Select(static pair=>new{pair.Column,pair.ReferencedColumn}).ToArray(),key.DeleteAction,key.UpdateAction,key.IsSystemNamed,key.IsDisabled,key.IsNotTrusted}});}
+        foreach(var check in table.CheckConstraints){
+            var expression=check.Expression??SqlServer.SqlServerConstraintExpression.Parse(check.Definition,check:true);
+            if(expression is not null&&checks.ContainsKey(check.Name)){
+                features.Add(new{Kind="CheckExpression",check.Name,Expression=expression,check.IsDisabled,check.IsSystemNamed,check.ParentColumn,check.IsNotTrusted,UsesPublishedCheckRule=true});
+            }else if(expression is not null){
+                features.Add(new{Kind="CheckExpression",check.Name,Expression=expression,check.IsDisabled,check.IsSystemNamed,check.ParentColumn,check.IsNotTrusted});
+            }else{features.Add(new{Kind="Check",Definition=check});}
+        }
+        foreach(var trigger in table.Triggers){
+            if(authoredTriggers.TryGetValue(trigger.Name,out var body)){
+                features.Add(new{Kind="Trigger",Definition=new{trigger.Name,trigger.IsInsteadOf,trigger.IsDisabled,AuthoredBody=body}});
+            }else if(triggers.ContainsKey(trigger.Name)){
+                features.Add(new{Kind="Trigger",Definition=new{trigger.Name,trigger.IsInsteadOf,trigger.IsDisabled,UsesPublishedTriggerRule=true}});
+            }else{
+                features.Add(new{Kind="Trigger",Definition=new{trigger.Name,trigger.IsInsteadOf,trigger.IsDisabled,trigger.Program}});
+            }
+        }
+        if(table.TemporalPeriod is{} period){features.Add(new{Kind="TemporalPeriod",Definition=period});}
+        if(table.AdditionalIndexes is{} indexes){features.Add(new{Kind="AdditionalIndexes",Definition=indexes});}
+        if(table.MemoryOptimized is{} memory){features.Add(new{Kind="MemoryOptimized",Definition=memory});}
         if(features.Count==0){return null;}
         return global::System.Text.Json.JsonSerializer.Serialize(features);
     }
@@ -40,7 +71,10 @@ public static partial class CSharpDatabaseGenerator{
                 bytes=next;
                 return column with{Type=type with{RuntimeType=capacity.Value.Type}};
             }).ToArray();
-            return new TableCatalog(table.Name,columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints,table.Triggers){CreateDate=table.CreateDate};
+            return new TableCatalog(table.Name,columns,table.PrimaryKey,table.UniqueKeys,table.ForeignKeys,table.CheckConstraints,table.Triggers){
+                CreateDate=table.CreateDate,SecondaryIndexes=table.SecondaryIndexes,TemporalPeriod=table.TemporalPeriod,
+                AdditionalIndexes=table.AdditionalIndexes,MemoryOptimized=table.MemoryOptimized
+            };
         }).ToArray(),schema.Views,schema.Routines)).ToArray();
         var native=new DatabaseCatalog(catalog.Name,schemas,catalog.DefaultCollation);
         return Generate(native,preserveSqlRows:true,executableViews:false,runtimeSql:false,collectible:false);

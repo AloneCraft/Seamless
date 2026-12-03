@@ -40,7 +40,7 @@ public sealed class Last{
                                     foreach(var difference in differences){failures.Add(context+": "+difference);}
                                     var tracePolicy="PerEventUpperBound";
                                     if(anchored||mode!=0){tracePolicy="Exact";}
-                                    observations.Add(new{Shape=shape,Anchored=anchored,Query=Queries[id],Case=item.Name,Input=item.Values,item.Target,Failure=failure,Mode=Modes[mode],TracePolicy=tracePolicy,Differences=differences,Actual=Snapshot(actual),Reference=Snapshot(reference)});
+                                    observations.Add(new{Shape=shape,NoHoisted=anchored,Query=Queries[id],Case=item.Name,Input=item.Values,item.Target,Failure=failure,Mode=Modes[mode],TracePolicy=tracePolicy,Differences=differences,Actual=Snapshot(actual),Reference=Snapshot(reference)});
                                 }
                             }
                         }
@@ -93,7 +93,7 @@ public sealed class Last{
         }
         string H(string tag,string value){
             var hit="this.Hit("+tag+","+value+")";
-            if(anchored){hit+=".Anchor";}
+            if(anchored){hit+=".NoHoist";}
             return hit;
         }
         var predicate=H("\"P\"","p")+"==this.Target";

@@ -19,7 +19,8 @@ public sealed class 回帰ケース画面:ContentView{
     private CancellationTokenSource? 取消;
     private Task? 実行タスク;
     private string? 展開ファイル;
-    public 回帰ケース画面(){
+    public 回帰ケース画面():this(false){}
+    internal 回帰ケース画面(bool 単独証明){
         this.一覧.ItemTemplate=new DataTemplate(()=>{
             var 表示=new Label{FontSize=12,Padding=4};表示.SetBinding(Label.TextProperty,nameof(RegressionCaseDescriptor.DisplayName));return 表示;
         });
@@ -53,12 +54,18 @@ public sealed class 回帰ケース画面:ContentView{
             }
             catch(Exception 例外){this.詳細.Text=例外.Message;}
         };
+        if(単独証明){
+            this.状態.Text="実行するとメソッドの生成コードと戻り値を検証します。";
+            this.Content=new VerticalStackLayout{Spacing=8,Children={this.状態,this.詳細,中止,展開表示}};
+            return;
+        }
         this.Content=new ScrollView{Content=new VerticalStackLayout{Spacing=8,Padding=12,Children={
             new Label{Text="FLinq回帰ケース",FontSize=20},
             new Label{Text="自動テストと同じソース・期待値で、結果、例外、評価回数、解放とフォールバックを確認します。ZLinq比較を含むケースも同じ一覧から実行できます。"},
             this.検索,this.読込,this.一覧,this.選択実行,this.全実行,中止,展開表示,this.状態,this.詳細,
         }}};
     }
+    internal Task 単独ケースを実行Async(string ケースID)=>this.開始Async(false,ケースID);
     private async Task 開始Async(bool 一覧だけか,string? ケースID){
         if(this.取消 is not null){return;}
         using var 予約=this.実行排他?.予約する();
@@ -92,12 +99,38 @@ public sealed class 回帰ケース画面:ContentView{
                     this.一覧を更新();this.状態.Text=$"{this.ケース.Count}ケース。選択して実行できます。";
                 }else{
                     var 結果一覧=行一覧.Select(行=>JsonSerializer.Deserialize<RegressionCaseResult>(行)!).ToArray();
-                    this.詳細.Text=string.Join("\n\n",結果一覧.Select(結果=>結果.ID+"\n"+結果.Status+" fallback="+結果.FallbackCount+"\n"+結果.Error+"\n"+結果.Output));
+                    this.詳細.Text=string.Join("\n\n",結果一覧.Select(結果=>結果.ID+"\n実行ID  "+(結果.RunId??"未取得")+"\n"+結果.Status+" fallback="+結果.FallbackCount+"\n"+結果.Error+"\n"+出力を表示(結果)));
                     this.状態.Text=$"完了: 合格 {結果一覧.Count(結果=>結果.Status=="Passed")} / 失敗 {結果一覧.Count(結果=>結果.Status=="Failed")} / 未実行 {結果一覧.Count(結果=>結果.Status=="Skipped")}\n保存先: {結果ファイル}";
                 }
             }finally{if(!プロセス.HasExited){プロセス.Kill(true);await プロセス.WaitForExitAsync();}}
         }catch(OperationCanceledException){this.状態.Text="中止しました。途中結果は合格扱いにしません。";}
         catch(Exception 例外){this.状態.Text="実行失敗";this.詳細.Text=例外.ToString();}
+    }
+    private static string 出力を表示(RegressionCaseResult 結果){
+        if(結果.Status!="Passed"||!結果.ID.StartsWith("Test.System.Linq.Intercept.Optimization.IndependentExpansionPair.CompareCountAndProjectionPerformance[",StringComparison.Ordinal)){
+            return 結果.Output;
+        }
+        using var 記録=JsonDocument.Parse(結果.Output);
+        var 内容=記録.RootElement;
+        var 行=new List<string>{
+            $"シード {内容.GetProperty("Seed").GetInt32()}　定常 {内容.GetProperty("SteadyRounds").GetInt32()} 組",
+            "方式　中央値［最小～最大］ ns/回　　既定との差 ns/回　　割り当て B/回"
+        };
+        foreach(var 方式 in 内容.GetProperty("Summary").EnumerateArray()){
+            var 中央値=方式.GetProperty("MedianMillisecondsPerOperation").GetDouble()*1_000_000;
+            var 最小=方式.GetProperty("MinimumMillisecondsPerOperation").GetDouble()*1_000_000;
+            var 最大=方式.GetProperty("MaximumMillisecondsPerOperation").GetDouble()*1_000_000;
+            var 差=方式.GetProperty("DefaultMinusModeMedianMillisecondsPerOperation").GetDouble()*1_000_000;
+            var 割当=方式.GetProperty("MedianAllocatedBytesPerOperation").GetDouble();
+            var 名前=方式.GetProperty("Mode").GetString() switch{
+                "Baseline"=>"両方基準","CountOnly"=>"件数取得のみ展開","ProjectionOnly"=>"射影のみ展開",
+                "Both"=>"両方展開","GeneratorDefault"=>"生成器の既定",var その他=>その他
+            };
+            行.Add($"{名前}　{中央値:F1}［{最小:F1}～{最大:F1}］　既定 − この方式 {差:F1}　{割当:F0} B");
+        }
+        var 相互作用=内容.GetProperty("InteractionMedianMillisecondsPerOperation").GetDouble()*1_000_000;
+        行.Add($"2件を併用したときの追加差　{相互作用:F1} ns/回");
+        return string.Join('\n',行)+"\n\n"+結果.Output;
     }
     private void 一覧を更新()=>this.一覧.ItemsSource=this.ケース.Where(対象ケース=>対象ケース.DisplayName.Contains(this.検索.Text??"",StringComparison.OrdinalIgnoreCase)).ToArray();
     public void 終了する()=>this.取消?.Cancel();

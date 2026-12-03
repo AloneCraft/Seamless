@@ -9,6 +9,7 @@ using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Http;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
+using Seamless.Database.Rdbms;
 using Seamless.Security;
 using Seamless.Transport.Kestrel;
 
@@ -39,7 +40,7 @@ public sealed partial class TdsSession{
         var packetWriter=new TdsPacketWriter(writer,writeTimeout,pendingWrites);
         using var stopped=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if(loginTimeout is{} timeout){stopped.CancelAfter(timeout);}
-        var channel=Channel.CreateBounded<(TdsMessage Message,IDisposable? Reservation)>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true});
+        var channel=Channel.CreateBounded<(TdsMessage Message,IDisposable? Reservation,IDisposable? Activity)>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true});
         var receiving=ReceiveAsync();
         OidcAuthorizationSession? authenticated=null;
         AuthorizationLease? transactionAuthorization=null;
@@ -48,6 +49,7 @@ public sealed partial class TdsSession{
         try{
             await foreach(var entry in channel.Reader.ReadAllAsync(stopped.Token)){
                 using var reservation=entry.Reservation;
+                using var activity=entry.Activity;
                 stopped.Token.ThrowIfCancellationRequested();
                 var message=entry.Message;
                 if(message.PacketType==TdsConstants.PacketTypePreLogin){
@@ -65,10 +67,13 @@ public sealed partial class TdsSession{
                             authenticated=await OidcAuthorizationSession.AuthenticateWithSessionFactoryAsync(protection.Policy.Tokens,protection.SessionFactory,token,stopped.Token);
                         }
                         var database=LoginString(message.Payload,68);
-                        if(string.IsNullOrEmpty(database)){database=this.sqlEngine.Databases.DefaultDatabaseName;}
                         if(authenticated is not null){
                             using var operation=await authenticated.BeginOperationAsync(stopped.Token);
+                            if(string.IsNullOrEmpty(database)&&this.Protection!.Policy.CanCreateDatabase(operation)){database="master";}
+                            if(string.IsNullOrEmpty(database)){database=this.sqlEngine.Databases.DefaultDatabaseName;}
                             if(!this.Protection!.Policy.CanDiscover(operation,database)){throw TdsFedAuthLogin.Rejected();}
+                        }else if(string.IsNullOrEmpty(database)){
+                            database=this.sqlEngine.Databases.DefaultDatabaseName;
                         }
                         _=this.sqlEngine.Databases.Resolve(database);this.sessionContext.DatabaseName=database;this.loginDatabase=database;Volatile.Write(ref this.isAuthenticated,true);
                         await packetWriter.SendLoginAckAsync(database,stopped.Token,this.sqlEngine.Databases.GetDatabaseCollation(database),authenticated is not null);
@@ -110,14 +115,16 @@ public sealed partial class TdsSession{
                             kind="rpc";
                             var parsed=TdsRpcRequest.ParseBounded(message.Payload,MaximumSqlParameters+3);
                             procedure=parsed.Procedure;
-                            if(this.implicitTransactions&&transactionAuthorization is null&&this.StartsImplicitTransaction(parsed)){
+                            this.sessionContext.SqlRequestText=this.RpcText(parsed).Sql;
+                            var beginInDynamicBatch=false;
+                            if(this.implicitTransactions&&transactionAuthorization is null&&this.StartsImplicitTransaction(parsed,out beginInDynamicBatch)){
                                 authorization=await OpenTransactionAuthorizationAsync();
-                                this.sqlEngine.Execute("BEGIN TRANSACTION",this.sessionContext);
+                                if(!beginInDynamicBatch){this.sqlEngine.Execute("BEGIN TRANSACTION",this.sessionContext);}
                             }
                             using var rpcBinding=DatabaseRegistry.EnterSqlSession(this.sessionContext);
                             using var module=this.sessionContext.EnterIdentityScope(new());
                             var returnStatus=0;
-                            (results,output)=this.ExecuteRpc(parsed,authorization,status=>returnStatus=status);
+                            (results,output)=this.ExecuteRpc(parsed,authorization,status=>returnStatus=status,beginInDynamicBatch);
                             try{await packetWriter.SendQueryResultsAsync(results,request.Token,true,output,ObserveAsync,stopped.Token,returnStatus);}
                             catch{
                                 if(procedure is ("sp_prepare" or "sp_prepexec")&&output.FirstOrDefault()?.Value is int handle){this.prepared.Remove(handle);}
@@ -128,6 +135,7 @@ public sealed partial class TdsSession{
                         }
                         kind=managerRequest?"transaction":"batch";
                         text=managerRequest?ReadTransactionCommand(message.Payload,true):ExtractSql(message.Payload);
+                        if(!managerRequest){this.sessionContext.SqlRequestText=text;}
                         var batchText=managerRequest?text:ProtectedBatchText(text);
                         if(!managerRequest&&IsEmptySqlBatch(batchText)){
                             await packetWriter.SendQueryResultsAsync([QueryResult.Empty],request.Token,observe:ObserveAsync,transportCancellation:stopped.Token);
@@ -147,7 +155,36 @@ public sealed partial class TdsSession{
                             resultSets=1;
                             continue;
                         }
-                        var statement=SqlExecutionEngine.ParseAuthorizedStatement(batchText,!managerRequest,out var metadataOnly,!managerRequest,out var localBatch);
+                        if(batchText!=text&&SqlExecutionEngine.ParseAuthorizedDynamicBatch(batchText,multipleOnly:true) is{} dynamicBatch){
+                            var beginImplicit=this.implicitTransactions&&transactionAuthorization is null&&dynamicBatch.Any(StartsImplicitTransaction);
+                            if(beginImplicit){authorization=await OpenTransactionAuthorizationAsync();}
+                            results=this.ExecuteProtectedDynamicBatch(batchText,dynamicBatch,authorization,beginImplicit);
+                            using var dynamicBinding=DatabaseRegistry.EnterSqlSession(this.sessionContext);
+                            await packetWriter.SendQueryResultsAsync(results,request.Token,observe:ObserveAsync,transportCancellation:stopped.Token);
+                            resultSets=results.Count;
+                            continue;
+                        }
+                        TSqlStatement statement;
+                        bool metadataOnly;
+                        IList<TSqlStatement>? localBatch,statementBatch;
+                        try{statement=SqlExecutionEngine.ParseAuthorizedStatement(batchText,!managerRequest,out metadataOnly,!managerRequest,out localBatch,out statementBatch);}
+                        catch(SqlQueryException error) when(error.Number==102){
+                            if(!managerRequest){this.TraceSelectParseFailure(batchText,authorization);}
+                            throw;
+                        }
+                        if(statementBatch is not null){
+                            using var batchBinding=DatabaseRegistry.EnterSqlSession(this.sessionContext);
+                            using var batchIdentity=this.sessionContext.EnterIdentityScope(new());
+                            for(var index=0;index<statementBatch.Count;index++){
+                                request.Token.ThrowIfCancellationRequested();
+                                results=await ExecuteBatchStatementAsync(statementBatch[index]);
+                                await packetWriter.SendQueryResultsAsync(results,request.Token,false,null,ObserveAsync,stopped.Token,0,moreStatements:index+1<statementBatch.Count);
+                                this.FinishSelectHistory(null);
+                                resultSets+=results.Count;
+                                this.sessionContext.FinishRequest();
+                            }
+                            continue;
+                        }
                         var begin=statement is BeginTransactionStatement{Distributed:false,MarkDefined:false,Name:null};
                         var implicitBegin=this.implicitTransactions&&!metadataOnly&&transactionAuthorization is null&&StartsImplicitTransaction(statement);
                         if(begin||implicitBegin){
@@ -160,15 +197,38 @@ public sealed partial class TdsSession{
                             request.Token.ThrowIfCancellationRequested();
                             results=[this.sqlEngine.Execute(batchText,this.sessionContext)];
                         }else{
-                            var statementText=batchText;
-                            if(metadataOnly){statementText=batchText.Substring(statement.StartOffset,statement.FragmentLength);}
-                            results=this.ExecuteProtectedSql(statementText,statement,authorization,metadataOnly:metadataOnly);
+                            // SQL 書き換えには元のバッチに対する構文木の位置を渡す。
+                            results=this.ExecuteProtectedSql(batchText,statement,authorization,metadataOnly:metadataOnly);
                         }
                         if(!this.sessionContext.IsInTransaction){ReleaseTransactionAuthorization();}
                         using var binding=DatabaseRegistry.EnterSqlSession(this.sessionContext);
                         await packetWriter.SendQueryResultsAsync(results,request.Token,observe:ObserveAsync,transportCancellation:stopped.Token);
                         resultSets=results.Count;
                         continue;
+
+                        async ValueTask<IReadOnlyList<QueryResult>> ExecuteBatchStatementAsync(TSqlStatement next){
+                            var statementText=batchText;
+                            var database=this.sessionContext.DatabaseName;
+                            if(next is ExecuteStatement){
+                                var outer=batchText.Substring(next.StartOffset,next.FragmentLength);
+                                var inner=ProtectedBatchText(outer);
+                                if(inner!=outer){
+                                    if(IsEmptySqlBatch(inner)){return [QueryResult.Empty];}
+                                    if(SqlExecutionEngine.ParseAuthorizedDynamicBatch(inner,multipleOnly:true) is{} innerBatch){
+                                        var beginImplicit=this.implicitTransactions&&transactionAuthorization is null&&innerBatch.Any(StartsImplicitTransaction);
+                                        if(beginImplicit){authorization=await OpenTransactionAuthorizationAsync();}
+                                        return this.ExecuteProtectedDynamicBatch(inner,innerBatch,authorization,beginImplicit);
+                                    }
+                                    statementText=inner;
+                                    next=SqlExecutionEngine.ParseAuthorizedStatement(inner);
+                                }
+                            }
+                            if(this.implicitTransactions&&transactionAuthorization is null&&StartsImplicitTransaction(next)){
+                                authorization=await OpenTransactionAuthorizationAsync();
+                                this.sqlEngine.Execute("BEGIN TRANSACTION",this.sessionContext);
+                            }
+                            return this.ExecuteProtectedSql(statementText,next,authorization,definitionDatabase:database,sqlIsBatch:statementText==batchText);
+                        }
 
                         async ValueTask<AuthorizationLease> OpenTransactionAuthorizationAsync(){
                             if(transactionAuthorization is not null||this.sessionContext.IsInTransaction||this.sqlEngine.Databases.GatewayTransactions is null){
@@ -197,12 +257,30 @@ public sealed partial class TdsSession{
                 }
                 catch(HttpSessionException ex)when(authenticated is not null&&!stopped.IsCancellationRequested){failure=ex;await packetWriter.SendErrorAsync("The identity is not permitted to use this SQL target.",stopped.Token,229);}
                 catch(TdsPacketWriter.WriteAborted error){failure=error;throw;}
+                catch(global::Seamless.Transactions.TransactionCommitException ex) when(!stopped.IsCancellationRequested
+                    &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.GetBaseException() is GatewayRecordPageSizeException limit){
+                    failure=ex;await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(limit.Message,stopped.Token,511);
+                }
+                catch(global::Seamless.Transactions.TransactionCommitException ex)when(!stopped.IsCancellationRequested
+                    &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.InnerException is DatabaseConstraintViolationException constraint){
+                    failure=ex;await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(constraint.Message,stopped.Token,547);
+                }
+                catch(SqlQueryException ex) when(!stopped.IsCancellationRequested&&(ex.TriggerRollbackNotice is not null
+                    ||ex.TriggerInformation is not null||ex.TriggerReportedError is not null)){
+                    failure=ex;
+                    await ObserveAsync(stopped.Token);
+                    await packetWriter.SendErrorAsync("The transaction ended in the trigger. The batch has been aborted.",
+                        stopped.Token,ex.Number,ex.Line,ex.TriggerRollbackNotice,ex.TriggerInformation,ex.TriggerReportedError);
+                }
                 catch(Exception ex) when(!stopped.IsCancellationRequested){failure=ex;if(ex is global::Seamless.Transactions.TransactionCommitException{Outcome:not global::Seamless.Transactions.TransactionOutcomeKind.Aborted}){await packetWriter.SendErrorAsync(ex.Message,stopped.Token);return;}await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(ex.Message,stopped.Token,(ex as SqlQueryException)?.Number??50000,(ex as SqlQueryException)?.Line??1);}
+                catch(Exception ex){failure=ex;throw;}
                 finally{
+                    this.FinishSelectHistory(failure);
                     try{this.sessionContext.FinishRequest();}
                     finally{
                         if(!this.sessionContext.IsInTransaction){ReleaseTransactionAuthorization();}
                         Interlocked.CompareExchange(ref this.activeRequest,null,request);this.sessionContext.CancellationToken=CancellationToken.None;
+                        this.sessionContext.SqlRequestText=null;
                         this.requestLog?.Write(new(startedUtc,this.sessionContext.SessionId,previous,kind,procedure,text,declarations,received,resultSets,failure,global::System.Diagnostics.Stopwatch.GetElapsedTime(started)));
                     }
                 }
@@ -218,7 +296,11 @@ public sealed partial class TdsSession{
         }catch(OperationCanceledException) when(stopped.IsCancellationRequested&&!cancellationToken.IsCancellationRequested){
         }finally{
             stopped.Cancel();
-            try{this.activeRequest?.Cancel();this.sessionContext.Dispose();this.prepared.Clear();}
+            try{
+                this.activeRequest?.Cancel();
+                try{this.sessionContext.Dispose();}finally{this.sessionContext.ClearTemporaryTables();}
+                this.prepared.Clear();
+            }
             finally{
                 try{await receiving;}catch(OperationCanceledException){}catch(IOException){}
                 finally{
@@ -227,6 +309,7 @@ public sealed partial class TdsSession{
                     while(channel.Reader.TryRead(out var abandoned)){
                         if(this.Protection is not null&&abandoned.Message.PacketType==0x10){CryptographicOperations.ZeroMemory(abandoned.Message.Payload);}
                         abandoned.Reservation?.Dispose();
+                        abandoned.Activity?.Dispose();
                     }
                 }
             }
@@ -251,18 +334,88 @@ public sealed partial class TdsSession{
                         reservation=bufferedRequests.TryReserve(next.Value.Payload.Length);
                         if(reservation is null){stopped.Cancel();break;}
                     }
+                    IDisposable? activity=null;
                     try{
-                        await channel.Writer.WriteAsync((next.Value,reservation),stopped.Token);
+                        if(next.Value.PacketType is TdsConstants.PacketTypeSqlBatch or TdsConstants.PacketTypeTransactionManager or 0x03){
+                            activity=this.sqlEngine.Databases.GatewayTransactions?.QueryActivity.BeginQuery();
+                        }
+                        await channel.Writer.WriteAsync((next.Value,reservation,activity),stopped.Token);
                         reservation=null;
-                    }finally{reservation?.Dispose();}
+                        activity=null;
+                    }finally{activity?.Dispose();reservation?.Dispose();}
                 }
                 channel.Writer.TryComplete();
             }catch(IOException error)when(error is TdsPacketReader.ReceiveDeadlineExceeded or TdsPacketReader.ReceiveBufferLimitExceeded){stopped.Cancel();channel.Writer.TryComplete();}
             catch(Exception ex){channel.Writer.TryComplete(ex);}
         }
     }
+    private IReadOnlyList<QueryResult> ExecuteProtectedDynamicBatch(string sql,IList<TSqlStatement> statements,AuthorizationLease authorization,bool beginImplicit){
+        var database=this.sessionContext.DatabaseName;
+        using var identity=this.sessionContext.EnterIdentityScope(new());
+        return this.sqlEngine.ExecuteProtectedBatch(this.sessionContext,statements,statement=>{
+            if(beginImplicit&&StartsImplicitTransaction(statement)){
+                this.sqlEngine.Execute("BEGIN TRANSACTION",this.sessionContext);
+                beginImplicit=false;
+            }
+            return this.ExecuteProtectedSql(sql,statement,authorization,definitionDatabase:database,sqlIsBatch:true).Single();
+        });
+    }
+
     private IReadOnlyList<QueryResult> ExecuteProtectedSql(string sql,TSqlStatement statement,AuthorizationLease authorization,
-        IReadOnlyList<SqlParameter>? parameters=null,IReadOnlyDictionary<string,object?>? values=null,bool metadataOnly=false){
+        IReadOnlyList<SqlParameter>? parameters=null,IReadOnlyDictionary<string,object?>? values=null,bool metadataOnly=false,string? definitionDatabase=null,bool sqlIsBatch=false){
+        if(!metadataOnly&&statement is TryCatchStatement block){
+            return this.sqlEngine.ExecuteProtectedReadTryCatch(this.sessionContext,block,child=>
+                this.ExecuteProtectedSql(sql,child,authorization,parameters,values,definitionDatabase:definitionDatabase,sqlIsBatch:true));
+        }
+        if(!metadataOnly&&statement is CreateDatabaseStatement createDatabase){
+            if(this.sessionContext.IsInTransaction){throw new SqlQueryException("CREATE DATABASE requires autocommit.",226);}
+            var policy=this.Protection!.Policy;
+            if(!policy.CanCreateDatabase(authorization)){throw new SqlQueryException("The identity is not permitted to create a database on this host.",229);}
+            if(createDatabase.AttachMode!=AttachMode.None||createDatabase.Containment is not null||createDatabase.FileGroups.Count!=0
+                ||createDatabase.LogOn.Count!=0||createDatabase.Options.Count!=0||createDatabase.DatabaseSnapshot is not null
+                ||createDatabase.CopyOf is not null||createDatabase.Collation is not null){
+                throw new SqlQueryException("Only CREATE DATABASE with a database name is supported.",40515);
+            }
+            var definition=new DatabaseCatalog(createDatabase.DatabaseName.Value,[new SchemaCatalog("dbo",[])],"Japanese_CI_AS");
+            this.sqlEngine.Databases.GatewayTransactions!.CreateDatabaseAsync(definition,authorization,authorization.Snapshot.ServerId,
+                cancellationToken:this.sessionContext.CancellationToken).GetAwaiter().GetResult();
+            return [QueryResult.Empty];
+        }
+        if(!metadataOnly&&statement is CreateUserStatement createUser){
+            if(createUser.UserOptions.Count!=0||createUser.UserLoginOption is not{UserLoginOptionType:UserLoginOptionType.Login,Identifier:{} login}){
+                throw new SqlQueryException("Only CREATE USER name FOR LOGIN name is supported.",40515);
+            }
+            return this.sessionContext.Run<IReadOnlyList<QueryResult>>(()=>{
+                this.Protection!.Policy.CreateDatabaseUser(authorization,this.sessionContext,createUser.Name.Value,login.Value);
+                return [QueryResult.Empty];
+            });
+        }
+        if(!metadataOnly&&statement is CreateRoleStatement or AlterRoleStatement){
+            return this.sessionContext.Run<IReadOnlyList<QueryResult>>(()=>{
+                var policy=this.Protection!.Policy;
+                switch(statement){
+                    case CreateRoleStatement{Owner:null} createRole:
+                        policy.CreateDatabaseRole(authorization,this.sessionContext,createRole.Name.Value);
+                        break;
+                    case AlterRoleStatement{Action:AddMemberAlterRoleAction add} alterRole:
+                        policy.ChangeDatabaseRoleMembership(authorization,this.sessionContext,alterRole.Name.Value,add.Member.Value,true);
+                        break;
+                    case AlterRoleStatement{Action:DropMemberAlterRoleAction drop} alterRole:
+                        policy.ChangeDatabaseRoleMembership(authorization,this.sessionContext,alterRole.Name.Value,drop.Member.Value,false);
+                        break;
+                    default:throw new SqlQueryException("Only CREATE ROLE and ALTER ROLE ADD MEMBER or DROP MEMBER are supported.",40515);
+                }
+                return [QueryResult.Empty];
+            });
+        }
+        if(!metadataOnly&&statement is UseStatement use){
+            var next=use.DatabaseName.Value;
+            if(next.Equals(this.sessionContext.DatabaseName,StringComparison.OrdinalIgnoreCase)){return [QueryResult.Empty];}
+            if(this.sessionContext.IsInTransaction){throw new SqlQueryException("Finish the transaction before changing databases.",40515);}
+            if(!this.Protection!.Policy.CanDiscover(authorization,next)){throw new SqlQueryException("The identity is not permitted to discover this database.",229);}
+            this.sessionContext.DatabaseName=this.sqlEngine.Databases.Resolve(next).Name;
+            return [QueryResult.Empty];
+        }
         if(!metadataOnly&&statement is PredicateSetStatement{Options:SetOptions.ImplicitTransactions} setting){
             this.implicitTransactions=setting.IsOn;
             return [QueryResult.Empty];
@@ -280,32 +433,127 @@ public sealed partial class TdsSession{
             throw new SqlQueryException("SET ROWCOUNT with a positive value is supported only for SELECT.",40515);
         }
         var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization,
-            statement is SelectStatement?name=>this.FindProtectedMetadata(name,authorization):null);
-        if(!metadataOnly&&statement is CreateTableStatement or AlterTableAddTableElementStatement){
+            statement is SelectStatement?name=>this.FindProtectedMetadata(name,authorization):null,definitionDatabase);
+        if(!metadataOnly&&SqlBatchInterpreter.IsLocalTemporaryStatement(statement)){
+            return [this.sqlEngine.ExecuteAuthorizedTemporaryStatement(sql,statement,this.sessionContext,catalog,parameters,values)];
+        }
+        if(!metadataOnly&&statement is (DropTableStatement or DropViewStatement)){
+            var tables=statement is DropTableStatement;
+            var names=statement is DropTableStatement dropTable?dropTable.Objects:((DropViewStatement)statement).Objects;
+            var currentDatabase=this.sessionContext.DatabaseName;
+            if(names.Any(name=>name.ServerIdentifier is not null
+                ||name.DatabaseIdentifier is{} database&&!database.Value.Equals(currentDatabase,StringComparison.OrdinalIgnoreCase))){
+                throw new SqlQueryException("The objects must belong to the selected database.",229);
+            }
+            return [this.sqlEngine.ExecuteAuthorizedModuleDefinition(sql,statement,this.sessionContext,catalog,(registration,current)=>{
+                var policy=this.Protection.Policy;
+                const SecurityPermission required=SecurityPermission.Edit|SecurityPermission.Apply;
+                foreach(var name in names){
+                    var objectName=name.BaseIdentifier.Value;
+                    bool IsName(string value)=>value.Equals(objectName,StringComparison.OrdinalIgnoreCase);
+                    var schema=GatewayDdlCompiler.SchemaOf(name,this.sqlEngine.Databases.SchemaResolution,current.Definition.Schemas,owner=>
+                        tables?owner.Tables.Any(table=>IsName(table.Name)):registration.Views.Any(view=>view.Schema.Equals(owner.Name,StringComparison.OrdinalIgnoreCase)&&IsName(view.Name)));
+                    bool allowed;
+                    if(tables&&current.Tables.FirstOrDefault(table=>table.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&IsName(table.Name)) is{} existing){
+                        allowed=policy.CanAccessTable(authorization,registration.Name,registration.Adapter,new(existing.Schema,existing.Name,[],null,existing.Id),required);
+                    }else if(!tables&&registration.Views.Any(view=>view.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&IsName(view.Name))){
+                        allowed=policy.AccessSqlObject(authorization,registration.Adapter,new(registration.Name,schema,objectName),SecurityResourceKind.View,required) is not null;
+                    }else{
+                        allowed=policy.CanAccessNewObject(authorization,registration.Name,registration.Adapter,schema,objectName,required);
+                    }
+                    if(!allowed){throw new SqlQueryException("The identity is not permitted to drop this object.",229);}
+                }
+            })];
+        }
+        var moduleName=statement switch{CreateViewStatement view=>view.SchemaObjectName,CreateProcedureStatement procedure=>procedure.ProcedureReference.Name,_=>null};
+        if(!metadataOnly&&moduleName is{} module){
+            if(module.DatabaseIdentifier is not null||module.ServerIdentifier is not null){throw new SqlQueryException("The definition cannot specify a database or server name.",166);}
+            var localCatalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection.Policy,authorization,definitionDatabase:this.sessionContext.DatabaseName);
+            return [this.sqlEngine.ExecuteAuthorizedModuleDefinition(sql,statement,this.sessionContext,localCatalog,(registration,current)=>{
+                var schema=GatewayDdlCompiler.SchemaOf(module,this.sqlEngine.Databases.SchemaResolution,current.Definition.Schemas,null);
+                if(!this.Protection.Policy.CanAccessNewObject(authorization,registration.Name,registration.Adapter,schema,module.BaseIdentifier.Value,SecurityPermission.Edit|SecurityPermission.Apply)){
+                    throw new SqlQueryException("The identity is not permitted to create a definition in this schema.",229);
+                }
+                if(registration.Routines.Any(routine=>routine.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)
+                    &&routine.Name.Equals(module.BaseIdentifier.Value,StringComparison.OrdinalIgnoreCase))){
+                    throw new SqlQueryException("An object with this name already exists in the schema.",2714);
+                }
+            })];
+        }
+        if(!metadataOnly&&statement is CreateTableStatement or AlterTableAddTableElementStatement or AlterTableConstraintModificationStatement or CreateIndexStatement){
             var creating=statement is CreateTableStatement;
-            var name=statement is CreateTableStatement create?create.SchemaObjectName:((AlterTableAddTableElementStatement)statement).SchemaObjectName;
+            var name=statement switch{
+                CreateTableStatement create=>create.SchemaObjectName,
+                CreateIndexStatement index=>index.OnName,
+                _=>((AlterTableStatement)statement).SchemaObjectName
+            };
             if(name.ServerIdentifier is not null||name.DatabaseIdentifier is{} target&&!target.Value.Equals(this.sessionContext.DatabaseName,StringComparison.OrdinalIgnoreCase)){
                 throw new SqlQueryException("The table must belong to the selected database.",229);
+            }
+            var definition=statement switch{CreateTableStatement createTable=>createTable.Definition,AlterTableAddTableElementStatement add=>add.Definition,_=>null};
+            ForeignKeyConstraintDefinition[] foreignKeys=[];
+            if(definition is not null){
+                foreignKeys=definition.TableConstraints.Concat(definition.ColumnDefinitions.SelectMany(column=>column.Constraints))
+                    .OfType<ForeignKeyConstraintDefinition>().ToArray();
             }
             return [this.sqlEngine.ExecuteAuthorizedTableDefinition(sql,statement,this.sessionContext,(registration,current)=>{
                 var tableName=name.BaseIdentifier.Value;
                 var schema=GatewayDdlCompiler.SchemaOf(name,this.sqlEngine.Databases.SchemaResolution,current.Definition.Schemas,creating?null:
                     owner=>owner.Tables.Any(table=>table.Name.Equals(tableName,StringComparison.OrdinalIgnoreCase)));
                 const SecurityPermission required=SecurityPermission.Edit|SecurityPermission.Apply;
-                var allowed=creating?this.Protection.Policy.CanAccessNewTable(authorization,registration.Name,registration.Adapter,schema,tableName,required):
+                var allowed=creating?this.Protection.Policy.CanAccessNewObject(authorization,registration.Name,registration.Adapter,schema,tableName,required):
                     current.Tables.FirstOrDefault(table=>table.Name.Equals(tableName,StringComparison.OrdinalIgnoreCase)&&table.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)) is{} existing
                         &&this.Protection.Policy.CanAccessTable(authorization,registration.Name,registration.Adapter,new(existing.Schema,existing.Name,[],null,existing.Id),required);
                 if(!allowed){throw new SqlQueryException("The identity is not permitted to change this table definition.",229);}
+                foreach(var key in foreignKeys){
+                    var reference=key.ReferenceTableName;
+                    if(reference.ServerIdentifier is not null||reference.DatabaseIdentifier is{} ownerDatabase&&!ownerDatabase.Value.Equals(registration.Name,StringComparison.OrdinalIgnoreCase)){
+                        throw new SqlQueryException("The referenced table must belong to the selected database.",229);
+                    }
+                    var parent=reference.BaseIdentifier.Value;
+                    var owner=GatewayDdlCompiler.SchemaOf(reference,this.sqlEngine.Databases.SchemaResolution,current.Definition.Schemas,
+                        candidate=>IsNewSelfReference(candidate.Name)||candidate.Tables.Any(table=>table.Name.Equals(parent,StringComparison.OrdinalIgnoreCase)));
+                    if(IsNewSelfReference(owner)){continue;}
+                    if(current.Tables.FirstOrDefault(table=>table.Name.Equals(parent,StringComparison.OrdinalIgnoreCase)&&table.Schema.Equals(owner,StringComparison.OrdinalIgnoreCase)) is not{} referenced
+                        ||!this.Protection.Policy.CanAccessTable(authorization,registration.Name,registration.Adapter,new(referenced.Schema,referenced.Name,[],null,referenced.Id),SecurityPermission.Read)){
+                        throw new SqlQueryException("The identity is not permitted to reference this table.",229);
+                    }
+                    bool IsNewSelfReference(string candidate)=>creating&&candidate.Equals(schema,StringComparison.OrdinalIgnoreCase)&&parent.Equals(tableName,StringComparison.OrdinalIgnoreCase);
+                }
             })];
         }
         if(statement is ExecuteStatement execute&&!metadataOnly){
             var (target,arguments)=this.ReadProcedureInvocation(execute);
-            var input=arguments.Select(argument=>(argument.Variable?.Name??string.Empty,ReadProcedureArgument(argument.ParameterValue,parameters,values),argument.IsOutput));
+            var input=arguments.Select((argument,index)=>(argument.Variable?.Name??string.Empty,ArgumentValue(argument,index),argument.IsOutput));
             if(this.ExecuteProtectedMetadataProcedure(target,input,authorization) is{} metadata){return [metadata];}
             return this.sqlEngine.ExecuteAuthorizedProcedure(target,this.sessionContext,catalog,(declared,_)=>
                 BindNamedOrPositionalValues(declared,input));
+            object? ArgumentValue(ExecuteParameter argument,int index){
+                var expression=argument.ParameterValue;
+                if(target.Name.Equals("sp_set_session_context",StringComparison.OrdinalIgnoreCase)&&target.Schema.ToLowerInvariant() is "" or "sys"
+                    &&IsSessionContextValue(argument.Variable?.Name??"",index)){
+                    if(expression is IntegerLiteral integer&&int.TryParse(integer.Value,global::System.Globalization.CultureInfo.InvariantCulture,out var number)){return number;}
+                    var collation=catalog.GetDatabaseCollation(target.Database);
+                    if(expression is StringLiteral literal){
+                        return SessionContextArgument(literal.Value,new(literal.IsNational?"nvarchar":"varchar",typeof(string),Collation:collation));
+                    }
+                    if(expression is VariableReference variable&&parameters?.FirstOrDefault(parameter=>parameter.Name.Equals(variable.Name,StringComparison.OrdinalIgnoreCase)) is{} declaration){
+                        return SessionContextArgument(ReadProcedureArgument(expression,parameters,values),declaration.Type with{Collation=declaration.Type.Collation??collation});
+                    }
+                }
+                return ReadProcedureArgument(expression,parameters,values);
+            }
         }
-        var result=this.sqlEngine.ExecuteAuthorizedStatement(sql,statement,this.sessionContext,catalog,catalog.DemandMutation,parameters,values,metadataOnly);
+        Action<string,string?>? observeSelect=null;
+        if(statement is SelectStatement select){
+            var metadata=new SelectHistoryMetadata();
+            select.Accept(metadata);
+            var entry=this.StartSelectHistory(sql,sqlIsBatch?select.StartOffset:0,sqlIsBatch?select.FragmentLength:sql.Length,authorization,parameters,values,
+                metadataOnly||metadata.HasSystemTable&&!metadata.HasUserTable||IsDatabaseNameProbe(select),metadataOnly?"Execute":"Translate");
+            if(entry is not null){observeSelect=entry.Observe;}
+        }
+        var result=this.sqlEngine.ExecuteAuthorizedStatement(sql,statement,this.sessionContext,catalog,catalog.DemandMutation,parameters,values,metadataOnly,observeSelect,
+            authorizedExec:definitionDatabase is not null);
         return !metadataOnly&&this.rowCountLimit>0&&statement is SelectStatement
             ?[new QueryResult(result.Columns,result.Rows.Take(this.rowCountLimit),0)]
             :[result];
@@ -314,7 +562,8 @@ public sealed partial class TdsSession{
         while(sql.Length<=1048576&&SqlExecutionEngine.TryReadExecuteLiteral(sql,out var innerSql)){sql=innerSql;}
         return sql;
     }
-    private bool StartsImplicitTransaction(TdsRpcRequest rpc){
+    private bool StartsImplicitTransaction(TdsRpcRequest rpc,out bool beginInDynamicBatch){
+        beginInDynamicBatch=false;
         var parameters=rpc.Parameters;
         var sql=rpc.Procedure switch{
             "sp_executesql" when parameters.Count>0=>parameters[0].Value as string,
@@ -324,11 +573,18 @@ public sealed partial class TdsSession{
         };
         if(sql is null){return false;}
         // JDBC の列メタデータ RPC は通常のトランザクションを開始しない。
-        try{return StartsImplicitTransaction(SqlExecutionEngine.ParseAuthorizedStatement(ProtectedBatchText(sql)));}
+        try{
+            var statementText=ProtectedBatchText(sql);
+            if(statementText!=sql&&SqlExecutionEngine.ParseAuthorizedDynamicBatch(statementText,multipleOnly:true) is{} dynamicBatch){
+                beginInDynamicBatch=dynamicBatch.Any(StartsImplicitTransaction);
+                return beginInDynamicBatch;
+            }
+            return StartsImplicitTransaction(SqlExecutionEngine.ParseAuthorizedStatement(statementText));
+        }
         catch(SqlQueryException){return false;}
     }
     private static bool StartsImplicitTransaction(TSqlStatement statement)=>statement is
-        InsertStatement or UpdateStatement or DeleteStatement or CreateTableStatement or AlterTableAddTableElementStatement
+        InsertStatement or UpdateStatement or DeleteStatement or CreateTableStatement or AlterTableAddTableElementStatement or AlterTableConstraintModificationStatement or CreateIndexStatement or CreateViewStatement or DropViewStatement or DropTableStatement or CreateProcedureStatement or CreateUserStatement or CreateRoleStatement or AlterRoleStatement
         or SelectStatement{QueryExpression:QuerySpecification{FromClause:not null}};
     private static string? JdbcTransactionEnd(TSqlStatement statement){
         if(statement is not IfStatement{ElseStatement:null,Predicate:BooleanComparisonExpression{
@@ -344,7 +600,7 @@ public sealed partial class TdsSession{
     private static bool IsJdbcAutoCommitBatch(string sql){
         if(sql.Length>1024||!sql.AsSpan().TrimStart().StartsWith("SET",StringComparison.OrdinalIgnoreCase)
             ||!sql.Contains("implicit_transactions",StringComparison.OrdinalIgnoreCase)){return false;}
-        var parsed=new TSql170Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var parsed=ScriptDomQuerySyntax.Parse(new TSql170Parser(true),sql,out var errors) as TSqlScript;
         return errors.Count==0&&parsed?.Batches is [{Statements:[PredicateSetStatement{Options:SetOptions.ImplicitTransactions,IsOn:false},var check]}]
             &&JdbcTransactionEnd(check)=="COMMIT TRANSACTION";
     }
@@ -431,7 +687,7 @@ public sealed partial class TdsSession{
         };
     }
     private static SqlQueryException UnsupportedProcedureCall()=>new("This procedure invocation is unavailable in protected TDS.",40515);
-    private (IReadOnlyList<QueryResult>,IReadOnlyList<TdsRpcParameter>) ExecuteRpc(TdsRpcRequest rpc,AuthorizationLease? authorization=null,Action<int>? publishReturnStatus=null){
+    private (IReadOnlyList<QueryResult>,IReadOnlyList<TdsRpcParameter>) ExecuteRpc(TdsRpcRequest rpc,AuthorizationLease? authorization=null,Action<int>? publishReturnStatus=null,bool beginInDynamicBatch=false){
         var protectedRequest=this.Protection is not null;
         if(protectedRequest){
             if(authorization is null){throw TdsFedAuthLogin.Rejected();}
@@ -440,7 +696,10 @@ public sealed partial class TdsSession{
                 var name=new TSql170Parser(true).ParseSchemaObjectName(new StringReader(rpc.Procedure),out var errors);
                 if(errors.Count!=0){throw UnsupportedProcedureCall();}
                 var target=this.ProcedureTarget(name);
-                if(this.ExecuteProtectedMetadataProcedure(target,Arguments(0),authorization) is{} metadata){return([metadata],[]);}
+                var metadataArguments=target.Name.Equals("sp_set_session_context",StringComparison.OrdinalIgnoreCase)&&target.Schema.ToLowerInvariant() is "" or "sys"
+                    ?rpc.Parameters.Select((argument,index)=>(argument.Name,IsSessionContextValue(argument.Name,index)?SessionContextArgument(argument.Value,argument.Type):argument.Value,argument.Output))
+                    :Arguments(0);
+                if(this.ExecuteProtectedMetadataProcedure(target,metadataArguments,authorization) is{} metadata){return([metadata],[]);}
                 var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
                 if(!rpc.Parameters.Any(static argument=>argument.Output)){
                     return(this.sqlEngine.ExecuteAuthorizedProcedure(target,this.sessionContext,catalog,
@@ -501,7 +760,7 @@ public sealed partial class TdsSession{
                     throw new SqlQueryException("The session prepared statement size limit was reached.",103);
                 }
                 if(rpc.Procedure=="sp_prepare"){
-                    var metadataBatch=declaredOutputs is null?this.ExecuteJdbcColumnMetadata(sql,parameters,null,authorization!,metadataOnly:true):null;
+                    var metadataBatch=declaredOutputs is null?this.ExecuteJdbcMetadata(sql,parameters,null,authorization!,metadataOnly:true):null;
                     var statementText=ProtectedBatchText(sql);
                     var statement=metadataBatch is null?SqlExecutionEngine.ParseAuthorizedStatement(statementText):null;
                     if(declaredOutputs is not null){_ =this.ReadProcedureInvocation(statement!);}
@@ -528,9 +787,14 @@ public sealed partial class TdsSession{
             if(!protectedRequest){return this.sqlEngine.ExecuteModuleBatch(sql,this.sessionContext,parameters,values);}
             var statementText=ProtectedBatchText(sql);
             if(IsEmptySqlBatch(statementText)){return [QueryResult.Empty];}
-            if(statementText!=sql){return this.ExecuteProtectedSql(statementText,SqlExecutionEngine.ParseAuthorizedStatement(statementText),authorization!);}
-            return this.ExecuteJdbcColumnMetadata(sql,parameters,values,authorization!)
-                ??this.ExecuteProtectedSql(sql,SqlExecutionEngine.ParseAuthorizedStatement(sql),authorization!,parameters,values);
+            if(statementText!=sql){
+                if(SqlExecutionEngine.ParseAuthorizedDynamicBatch(statementText,multipleOnly:true) is{} dynamicBatch){
+                    return this.ExecuteProtectedDynamicBatch(statementText,dynamicBatch,authorization!,beginInDynamicBatch);
+                }
+                return this.ExecuteProtectedSql(statementText,SqlExecutionEngine.ParseAuthorizedStatement(statementText),authorization!);
+            }
+            return this.ExecuteJdbcMetadata(sql,parameters,values,authorization!)
+                ??this.ExecuteProtectedSql(sql,this.ParseSelectHistoryStatement(sql,authorization!,parameters,values),authorization!,parameters,values);
         }
         IReadOnlyList<SqlParameter> ParseProtectedDeclarations(HashSet<string>? outputs=null){
             var declaration=p.Count>1?p[1].Value:null;
@@ -637,7 +901,12 @@ public sealed partial class TdsSession{
         if(allowOmitted){
             if(supplied.Keys.Any(name=>!parameters.Any(parameter=>parameter.Name.Equals(name,StringComparison.OrdinalIgnoreCase)))){throw ArgumentsDoNotMatch();}
             foreach(var parameter in parameters){supplied.TryAdd(parameter.Name,null);}
-        }else if(parameters.Count!=supplied.Count||parameters.Any(parameter=>!supplied.ContainsKey(parameter.Name))){throw ArgumentsDoNotMatch();}
+        }else{
+            foreach(var parameter in parameters){
+                if(!supplied.ContainsKey(parameter.Name)&&(!parameter.HasDefault||!supplied.TryAdd(parameter.Name,parameter.DefaultValue))){throw ArgumentsDoNotMatch();}
+            }
+            if(parameters.Count!=supplied.Count){throw ArgumentsDoNotMatch();}
+        }
         return supplied;
     }
     private static SqlQueryException ArgumentsDoNotMatch()=>new("SQL arguments do not match their declarations.",201);

@@ -8,7 +8,8 @@ using System.Collections.Concurrent;
 
 namespace Seamless.Database.Gateway.Hosting;
 
-public sealed record GatewayNativeQueryReference(string Id,string Manifest,string Sha256);
+[global::MemoryPack.MemoryPackable]
+public sealed partial record GatewayNativeQueryReference(string Id,string Manifest,string Sha256);
 
 /// <summary>共送Ecommit が参照する前に、Native のソースと成果物を不変領域へ保存する、E/summary>
 public sealed class GatewayNativeQueryStore{

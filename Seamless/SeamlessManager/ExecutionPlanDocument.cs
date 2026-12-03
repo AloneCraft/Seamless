@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
@@ -10,6 +11,8 @@ public sealed record ExecutionPlanNode(string Id,string Kind,string Label,string
     public string? OutputType{get;init;}
     public string Nullability{get;init;}="Unknown";
     public string Measurement{get;init;}="NotCollected";
+    internal int? OptimizationOperatorId=>this.Properties.TryGetValue("OptimizationDecision.OperatorId",out var value)
+        &&int.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out var id)?id:null;
 }
 public sealed record ExecutionPlanEdge(string From,string To,string Kind,string? InputRole=null);
 public sealed record ExecutionPlanCallSite(string Path,int Start,int Length,string Caller);
@@ -29,6 +32,8 @@ public sealed record ExecutionPlanDocument(int SchemaVersion,string MethodKey,st
     public const int MaximumMetadataBytes=2*1024*1024;
     public const int MaximumNodes=2048;
     public const int MaximumEdges=8192;
+    internal bool HasUniqueOptimizationOperatorId(int operatorId)=>
+        this.Nodes.Where(node=>node.OptimizationOperatorId==operatorId).Take(2).Count()==1;
     public string ToDot(){
         var result=new StringBuilder("digraph ExecutionPlan {\n  rankdir=TB;\n  node [shape=box];\n");
         foreach(var node in this.Nodes){

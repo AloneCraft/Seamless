@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Connections;
@@ -93,7 +94,8 @@ public sealed class TdsServer:IDisposable{
     }
     public void Dispose()=>this.StopAsync().GetAwaiter().GetResult();
     private KestrelTcpHost CreateListener(IPAddress address,int port)=>new(new(address,port),this.HandleAsync,this.certificate,quota:this.connectionQuota,backlog:1024){
-        SharedConnectionQuota=this.sharedConnections,TlsHandshakeQuota=this.handshakes,SharedTlsHandshakeQuota=this.sharedHandshakes
+        SharedConnectionQuota=this.sharedConnections,TlsHandshakeQuota=this.handshakes,SharedTlsHandshakeQuota=this.sharedHandshakes,
+        TlsApplicationProtocol=this.certificate is null?null:new SslApplicationProtocol("tds/8.0")
     };
     private async Task HandleAsync(ConnectionContext connection){
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(this.cts!.Token,connection.ConnectionClosed);

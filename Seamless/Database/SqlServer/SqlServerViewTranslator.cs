@@ -11,15 +11,31 @@ namespace Seamless.Database.SqlServer;
 public sealed class SqlServerViewTranslator:IViewTranslator{
     /// <inheritdoc/>
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
-    public string Version=>"SqlViewTranslator-1";
+    public string Version{
+        get{
+            var version="SqlViewTranslator-13";
+            if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
+            if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
+            if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
+            if(Enabled(SqlViewTranslator.CorrelatedIntegerCountSwitch)){version+="|CorrelatedIntegerCount";}
+            return version;
+        }
+    }
+    private static bool Enabled(string name)=>AppContext.TryGetSwitch(name,out var value)&&value;
 
     /// <inheritdoc/>
     public ViewTranslationResult Translate(ViewTranslationRequest request){
         ArgumentNullException.ThrowIfNull(request);
         var catalog=new TranslationCatalog(request.RootNamespace,request.ContainerType,request.DatabaseCollation,request.Relations.Select(Relation)){
             SchemaIdentifiers=request.SchemaIdentifiers,
+            ScalarRoutines=request.ScalarRoutines,
+            UseNamespaceReaders=request.UseNamespaceReaders,
         };
-        var translator=new SqlViewTranslator(catalog);
+        var translator=new SqlViewTranslator(catalog){
+            ViewDefinition=(schema,name)=>request.Views.FirstOrDefault(target=>
+                string.Equals(target.Schema,schema,StringComparison.OrdinalIgnoreCase)
+                &&string.Equals(target.View.Name,name,StringComparison.OrdinalIgnoreCase))?.View.Definition
+        };
         var translations=new List<ViewTranslation>();
         var translated=new List<ViewTranslationTarget>();
         var issues=new List<CompatibilityIssue>();
@@ -31,7 +47,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
                     [Snapshot(),new("ReadDefinition","定義を読める権限(VIEW DEFINITION)で接続し直すか、暗号化を外した定義を用意すると訳せる。")]));
                 continue;
             }
-            var translation=translator.Translate(target.Schema,target.View.Name,definition);
+            var translation=translator.Translate(target.Schema,target.View.Name,definition,request.PreserveDuplicateRows);
             if(translation.Succeeded){
                 translations.Add(translation);
                 translated.Add(target);
@@ -53,9 +69,11 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         return new(translated,source,issues);
     }
 
-    private static CatalogRelation Relation(ViewTranslationRelation relation)=>
+    internal static CatalogRelation Relation(ViewTranslationRelation relation)=>
         new(relation.Schema,relation.Name,relation.Access,relation.RowType,
-            relation.Columns.Select(static column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable)).ToArray(),relation.IsView);
+            relation.Columns.Select(static column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable)).ToArray(),relation.IsView){
+                IntegralPrimaryKey=relation.IntegralPrimaryKey
+            };
 
     // 取込の目録の型(SQL Server の型名は SqlTypeName、文字列の長さは文字数、max は長さ無し)を翻訳器の型にする。
     private static SqlTypeDescriptor Type(DatabaseType type){

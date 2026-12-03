@@ -25,7 +25,7 @@ public sealed class DatabaseScalarQueryDisposeTests {
             throw;
         }
 
-        Assert.Null(Record.Exception(database.Dispose));
+        Assert.Null(DatabaseAssertions.Exception(database.Dispose));
     }
 
     [Fact,Trait("Category","Unit")]

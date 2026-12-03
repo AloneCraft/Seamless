@@ -28,7 +28,7 @@ public sealed class NativeGatewayAuthentication{
         var storage=Path.Combine(root,"db");
         using var host=await GatewayDatabaseHost.OpenAsync(storage,compiler,options,[catalog,new("outside",[new SchemaCatalog("dbo",[])])]);
         var database=((InProcessDatabaseAdapter)host.Databases.Resolve("sales").Adapter).Database;
-        var row=database.GetType().GetProperty("dbo")!.GetValue(database)!.GetType().GetProperty("Rows")!.PropertyType.GetGenericArguments()[1].FullName!.Replace('+','.');
+        var row=database.GetType().GetProperty("dbo")!.PropertyType.GetProperty("Rows")!.PropertyType.GetGenericArguments()[1].FullName!.Replace('+','.');
         var code="using MemoryPack;using Seamless.Database.Client;public sealed class Query:INativeQueryModule{public IEnumerable<byte[]> Execute(string id,ReadOnlyMemory<byte> args,INativeQueryContext context){var db=(global::"+database.GetType().FullName!.Replace('+','.')+")context.Database;if(id==\"insert\"){db.dbo.Rows.Insert(new global::"+row+"(new(MemoryPackSerializer.Deserialize<int>(args.Span))));yield return MemoryPackSerializer.Serialize(1);}else{yield return MemoryPackSerializer.Serialize((int)db.dbo.Rows.Count);}}}";
         await host.Transactions.InstallNativeQueryAsync(new("secured","Query",[new("Query.cs",code)],[new("insert","sales","","System.Int32","System.Int32",false),new("count","sales","","System.Int32","System.Int32",true)],["sales"]));
         var approved=Assert.Single(host.Transactions.NativeQueries).Manifest;INativeQueryModule? executable=null;
@@ -63,7 +63,7 @@ public sealed class NativeGatewayAuthentication{
         if(!scopedOutcomes){await Assert.ThrowsAsync<NativeQueryException>(()=>client.GetTransactionOutcomeAsync("sales",committedId,timeout.Token));}
         await using(var transaction=await client.BeginTransactionAsync("sales",timeout.Token)){
             Assert.Equal(1,await Execute(transaction,"insert",4));manager.SetDisabled(new(issuer.Id,"dev-user"),true);
-            await Assert.ThrowsAnyAsync<Exception>(()=>transaction.CommitAsync(timeout.Token));Assert.True(transaction.IsCompleted);
+            await DatabaseAssertions.ThrowsAnyAsync<Exception>(()=>transaction.CommitAsync(timeout.Token));Assert.True(transaction.IsCompleted);
         }
         manager.SetDisabled(new(issuer.Id,"dev-user"),false);await using var observer=Client(server.Port);Assert.Equal(2,await observer.ExecuteScalarAsync<int,int>("secured","count","sales",fingerprint,0,timeout.Token));Assert.True(executions>=12);
         if(scopedOutcomes){

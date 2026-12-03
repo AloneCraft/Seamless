@@ -39,7 +39,12 @@ internal static class GeneratedLocalInitializers{
                     continue;
                 }
                 var initialized=variable.WithInitializer(variable.Initializer!.WithValue(assignment.Right));
+                // 代入と同じ位置で評価する計測点も宣言へ移す。
+                var markers=next.GetLeadingTrivia().Where(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)&&
+                    trivia.ToString().StartsWith(QueryProbeMarkers.FlowPrefix,StringComparison.Ordinal))
+                    .SelectMany(trivia=>new[]{trivia,SyntaxFactory.EndOfLine("\n")});
                 statements[index]=declaration.WithDeclaration(declaration.Declaration.WithVariables(SyntaxFactory.SingletonSeparatedList(initialized)))
+                    .WithLeadingTrivia(SyntaxFactory.TriviaList(markers.Concat(declaration.GetLeadingTrivia())))
                     .WithTrailingTrivia(next.GetTrailingTrivia());
                 statements.RemoveAt(index+1);
             }

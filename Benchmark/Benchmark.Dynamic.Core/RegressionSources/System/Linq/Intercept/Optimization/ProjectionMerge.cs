@@ -121,25 +121,25 @@ public sealed class ProjectionMerge:OptimizationTestBase {
             .Select(static p => p.Outer.Id*10+p.Outer.Key)
             .ToList();
 
-    // Anchor を含む射影は評価回数・評価順の変更を禁止するので融合しない。
+    // NoHoist を含む射影は評価回数・評価順の変更を禁止するので融合しない。
     [Fact, Trait("Category","Unit")]
-    public static void AnchorBlocksProjectionMerge() {
+    public static void NoHoistBlocksProjectionMerge() {
         var expected = Numbers().Select(static v => v+1)
             .Select(static v => v*2)
             .ToList();
-        AssertSequenceEqual(expected,AnchorBlocksProjectionMergeOptimized());
-        AssertSequenceEqual(expected,AnchorBlocksProjectionMergeNoOptimized());
+        AssertSequenceEqual(expected,NoHoistBlocksProjectionMergeOptimized());
+        AssertSequenceEqual(expected,NoHoistBlocksProjectionMergeNoOptimized());
     }
 
     [global::Seamless.FLinq.LinqIntercept(true,global::Seamless.FLinq.LinqInstrumentation.Counter)]
-    private static List<int> AnchorBlocksProjectionMergeOptimized() =>
-        Numbers().Select(static v => (v+1).Anchor)
+    private static List<int> NoHoistBlocksProjectionMergeOptimized() =>
+        Numbers().Select(static v => (v+1).NoHoist)
             .Select(static v => v*2)
             .ToList();
 
     [global::Seamless.FLinq.LinqIntercept(false,global::Seamless.FLinq.LinqInstrumentation.Counter)]
-    private static List<int> AnchorBlocksProjectionMergeNoOptimized() =>
-        Numbers().Select(static v => (v+1).Anchor)
+    private static List<int> NoHoistBlocksProjectionMergeNoOptimized() =>
+        Numbers().Select(static v => (v+1).NoHoist)
             .Select(static v => v*2)
             .ToList();
 

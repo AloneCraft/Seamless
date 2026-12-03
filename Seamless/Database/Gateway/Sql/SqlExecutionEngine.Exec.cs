@@ -24,7 +24,7 @@ public sealed partial class SqlExecutionEngine{
             return this.RunDialectExec(sql,session,parameters,values,selected);
         }
         var parser=new TSql170Parser(true);
-        var parsed=parser.Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var parsed=ScriptDomQuerySyntax.Parse(parser,sql,out var errors) as TSqlScript;
         var error=errors.OrderBy(item=>item.Offset).FirstOrDefault();
         if(error is not null){
             // ScriptDom can discard all statements when a later token is malformed.
@@ -32,7 +32,7 @@ public sealed partial class SqlExecutionEngine{
             var tokens=parser.GetTokenStream(new StringReader(sql[..errorOffset]),out _);
             var prefix=ConfirmedStatementEnd(tokens,errorOffset);
             if(prefix>0){
-                parsed=parser.Parse(new StringReader(sql[..prefix]),out var prefixErrors) as TSqlScript;
+                parsed=ScriptDomQuerySyntax.Parse(parser,sql[..prefix],out var prefixErrors) as TSqlScript;
                 error=prefixErrors.OrderBy(item=>item.Offset).FirstOrDefault()??error;
             }
         }

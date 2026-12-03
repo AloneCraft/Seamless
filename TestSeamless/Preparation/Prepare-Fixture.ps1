@@ -1,6 +1,7 @@
 param([string]$Server='localhost')
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Data
+. (Join-Path $PSScriptRoot 'New-TestSqlDatabase.ps1')
 function Open-Database([string]$database) {
     $builder=New-Object System.Data.SqlClient.SqlConnectionStringBuilder
     $builder['Data Source']=$Server; $builder['Initial Catalog']=$database; $builder['Integrated Security']=$true
@@ -16,7 +17,7 @@ $master=Open-Database 'master'
 try {
     $exists=Execute $master "SELECT COUNT(*) FROM sys.databases WHERE name=N'Seamless_Comparison_Fixture'"
     if ($exists -eq 0) {
-        [void](Execute $master 'CREATE DATABASE [Seamless_Comparison_Fixture]')
+        New-TestSqlDatabase $master 'Seamless_Comparison_Fixture'
         $db=Open-Database 'Seamless_Comparison_Fixture'
         try {
             [void](Execute $db @"

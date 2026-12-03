@@ -18,7 +18,7 @@ public sealed class LazyTableStorageTests{
             // 1. 両方の表に書いて保存する。
             using(var database=new LazyTableDatabase(Options(path))){
                 await using var transaction=await database.BeginTransactionAsync();
-                transaction.Accounts.Add(new(1,10));transaction.Others.Add(new(1,100));await transaction.CommitAsync();
+                transaction.Accounts.Insert(new(1,10));transaction.Others.Insert(new(1,100));await transaction.CommitAsync();
                 await database.CheckpointTransactionsAsync();
             }
             // 2. 開き直す。取引を始めても、使っていない表の保存の仕組みは開かない。Others にだけ書いて、保存せずに落とす。
@@ -27,7 +27,7 @@ public sealed class LazyTableStorageTests{
                 var accounts=database.Accounts;
                 await using(var transaction=await database.BeginTransactionAsync()){
                     Assert.False(IsOpen(accounts));
-                    transaction.Others.Add(new(2,200));await transaction.CommitAsync();
+                    transaction.Others.Insert(new(2,200));await transaction.CommitAsync();
                 }
                 Assert.True(IsOpen(database.Others));
                 Assert.False(IsOpen(database.Accounts));
@@ -35,7 +35,7 @@ public sealed class LazyTableStorageTests{
             }
             // 3. 開き直す。Others は開かずに、Accounts にだけ書いて保存する(Others の記録は当てずに残す)。
             using(var database=new LazyTableDatabase(Options(path))){
-                await using(var transaction=await database.BeginTransactionAsync()){transaction.Accounts.Add(new(3,30));await transaction.CommitAsync();}
+                await using(var transaction=await database.BeginTransactionAsync()){transaction.Accounts.Insert(new(3,30));await transaction.CommitAsync();}
                 await database.CheckpointTransactionsAsync();
                 Assert.False(IsOpen(database.Others));
             }
@@ -60,7 +60,7 @@ public sealed class LazyTableStorageTests{
         var path=Path.Combine(Path.GetTempPath(),"Seamless.LazyTables",Guid.NewGuid().ToString("N"));
         try{
             using(var database=new LazyTableDatabase(Options(path))){
-                await using(var transaction=await database.BeginTransactionAsync()){transaction.Accounts.Add(new(1,10));await transaction.CommitAsync();}
+                await using(var transaction=await database.BeginTransactionAsync()){transaction.Accounts.Insert(new(1,10));await transaction.CommitAsync();}
                 var oneTable=database.ResourceUsage.MemoryBytes;
                 Assert.False(IsOpen(database.Others));
                 Assert.Equal(0,database.Others.Count);

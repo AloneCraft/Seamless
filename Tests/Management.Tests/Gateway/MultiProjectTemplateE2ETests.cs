@@ -47,7 +47,7 @@ namespace Seamless.Database.Gateway.Tests {
                     try {
                         var (exitCode1, output1, error1) = await RunClientAsync(dotnetHost, clientDll, repoRoot, port1);
                         Assert.Equal(0, exitCode1);
-                        Assert.Contains("CLIENT_SUCCESS", output1);
+                        Assert.True(output1.Contains("CLIENT_SUCCESS", StringComparison.Ordinal), $"CLIENT_SUCCESS not found.\nOutput:\n{output1}\nError:\n{error1}");
                         Assert.Contains("High-Performance Laptop", output1);
                     } finally {
                         await StopServerAsync(server1);
@@ -64,7 +64,7 @@ namespace Seamless.Database.Gateway.Tests {
                     try {
                         var (exitCode2, output2, error2) = await RunClientAsync(dotnetHost, clientDll, repoRoot, port2);
                         Assert.Equal(0, exitCode2);
-                        Assert.Contains("CLIENT_SUCCESS", output2);
+                        Assert.True(output2.Contains("CLIENT_SUCCESS", StringComparison.Ordinal), $"CLIENT_SUCCESS not found.\nOutput:\n{output2}\nError:\n{error2}");
                         Assert.Contains("High-Performance Laptop", output2);
                     } finally {
                         await StopServerAsync(server2);
@@ -139,7 +139,7 @@ namespace Seamless.Database.Gateway.Tests {
             var output = clientProcess.StandardOutput.ReadToEndAsync(timeout.Token);
             var error = clientProcess.StandardError.ReadToEndAsync(timeout.Token);
             try {
-                await clientProcess.WaitForExitAsync(timeout.Token);
+                await Task.WhenAll(clientProcess.WaitForExitAsync(timeout.Token), output, error);
                 return (clientProcess.ExitCode, await output, await error);
             } catch (OperationCanceledException) when (timeout.IsCancellationRequested) {
                 if (!clientProcess.HasExited) {

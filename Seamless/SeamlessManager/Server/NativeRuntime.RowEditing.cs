@@ -3,8 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Seamless.Database;
-using Seamless.Transactions;
 using Seamless.Execution.Codecs;
+using Seamless.Transactions;
 
 namespace Seamless.Management.Server;
 
@@ -13,14 +13,17 @@ internal sealed partial class NativeRuntime{
     private const int MaximumRowBatch=1000;
 
     internal async Task<TableRows> ReadRowsAsync(TableRowsRequest request,string admittedId,CancellationToken cancellation,Action? authorize=null){
+        using var queryActivity=this.store.QueryActivity.BeginQuery();
         ValidateReadRows(request);
         var gate=this.Gate("db:"+admittedId);
         await gate.WaitAsync(cancellation).ConfigureAwait(false);
+        DefinitionVersion? readVersion=null;
         try{
             // 受付後に名前が別のDBへ付け替えられたなら、新しいDBへの権限より先に接続先の変更(Conflict)として扱う。
             var version=this.RowEditingVersion(request.Database,request.ExpectedVersion,admittedId);
             authorize?.Invoke();
             var database=this.Open(version).Database;
+            readVersion=version;
             var tables=DatabaseTableDeclaration.Read(database.GetType());
             if(!tables.Any(item=>item.Path==request.Table)&&DatabaseTableDeclaration.ReadDirectSets(database.GetType()).SingleOrDefault(item=>item.Path==request.Table) is{} direct){
                 // 取引を通さない表は取引を開かずに読む(他のスレッドの書き込みと並んで動く)。
@@ -29,6 +32,9 @@ internal sealed partial class NativeRuntime{
             }
             using var snapshot=database.BeginReadSession(cancellation);
             var result=ReadPublishedTable(database,tables,request,version.Version,cancellation);authorize?.Invoke();return result;
+        }catch(Exception error){
+            if(readVersion is{} version){this.RecordDatabaseReadError(version,"表 "+request.Table,error);}
+            throw;
         }finally{gate.Release();}
     }
     internal static void ValidateReadRows(TableRowsRequest request){
@@ -47,6 +53,7 @@ internal sealed partial class NativeRuntime{
     }
 
     internal async Task<TableRowCommit> CommitRowsAsync(TableRowBatch request,string admittedId,UserAccount user,CancellationToken cancellation){
+        using var foreground=this.store.QueryActivity.BeginQuery();
         if(request.ExpectedVersion<=0||request.OperationId==Guid.Empty||request.Changes is null||request.Changes.Length is <1 or >MaximumRowBatch||
             request.Changes.Any(change=>change is null||string.IsNullOrWhiteSpace(change.Table))){
             throw new ManagementException("InvalidRequest","稼働版、操作ID、1〜1000行の変更を指定してください。");
@@ -74,34 +81,31 @@ internal sealed partial class NativeRuntime{
                 foreach(var write in writes){write();}
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
-            if(targets.Any(IsRuntimeTable)){
+            var hasRuntime=targets.Any(IsRuntimeTable);
+            var tableChanges=request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal).Select(group=>{
+                var declaration=FindRowTable(declarations,group.Key);
+                return (Rows:group,Declaration:declaration,Table:declaration.GetTable(database));
+            }).ToArray();
+            if(hasRuntime){
                 if(database is not global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime){
                     throw new ManagementException("SchemaMismatch","現在のDBでは動的表を開けません。");
                 }
                 Guid? auditWal=null;
                 using(var runtimeTransaction=runtime.RuntimeSql.BeginTransaction(cancellation)){
                     ApplyRuntimeRows(runtime.RuntimeSql,request.Changes.Where(change=>IsRuntimeTable(change.Table)),cancellation);
-                    foreach(var group in request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal)){
-                        var declaration=FindRowTable(declarations,group.Key);
-                        var change=RowHandler<Action<object,TransactionScope,IEnumerable<TableRowChange>,CancellationToken>>(declaration,nameof(ApplyTypedRows));
-                        change(declaration.GetTable(database),runtimeTransaction.SharedScope,group,cancellation);
-                    }
+                    if(tableChanges.Length>0){ApplyDeclaredRows(runtimeTransaction.SharedScope);}
                     cancellation.ThrowIfCancellationRequested();
                     if(database.MetadataJournal is{} runtimeJournal){
-                        var audit=new AuditEvent(Guid.NewGuid(),request.OperationId,started,DateTimeOffset.UtcNow,this.store.InstanceId,
-                            ManagementStore.Normalize(user.Name),request.Database,version.Definition.Id,AuditAction.DataChange,AuditOutcome.Succeeded,
-                            null,version.ArtifactHash,runtimeTransaction.MetadataTransactionId,"Committed");
-                        runtimeTransaction.CommitWithMetadata(AuditWalPayload.Encode(this.store.InstanceId,runtimeJournal.Device.WalId,audit));
+                        runtimeTransaction.CommitWithMetadata(AuditWalPayload.Encode(this.store.InstanceId,runtimeJournal.Device.WalId,
+                            RowAudit(runtimeTransaction.MetadataTransactionId)));
                         auditWal=runtimeJournal.Device.WalId;
                     }else{runtimeTransaction.Commit();}
                 }
                 if(auditWal is{} wal){this.NotifyAudit(wal);}
+                this.store.SignalPublishedCalibration(admittedId);
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
-            var tableChanges=request.Changes.GroupBy(change=>change.Table,StringComparer.Ordinal).Select(group=>{
-                var declaration=FindRowTable(declarations,group.Key);
-                return (Rows:group,Declaration:declaration,Table:declaration.GetTable(database));
-            }).ToArray();
+
             // 手書きのトリガーは他の表にアクセスできるため、対象表だけの取引では実行できない。
             await using var transaction=await (tableChanges.Any(change=>change.Table is ILegacyRowTriggerTable{HasDmlTriggers:true})
                 ?database.BeginTransactionScopeAsync(cancellation)
@@ -115,6 +119,7 @@ internal sealed partial class NativeRuntime{
                 await transaction.CommitAsync(metadata,cancellation).ConfigureAwait(false);
                 this.NotifyAudit(journal.Device.WalId);
             }else{await transaction.CommitAsync(ReadOnlyMemory<byte>.Empty,cancellation).ConfigureAwait(false);}
+            this.store.SignalPublishedCalibration(admittedId);
             return new(version.Version,request.OperationId,request.Changes.Length);
 
             AuditEvent RowAudit(Guid transactionId)=>new(Guid.NewGuid(),request.OperationId,started,DateTimeOffset.UtcNow,this.store.InstanceId,
@@ -137,7 +142,8 @@ internal sealed partial class NativeRuntime{
 
     private static DatabaseTableDeclaration FindRowTable(DatabaseTableDeclaration[] declarations,string path){
         var declaration=declarations.SingleOrDefault(item=>item.Path==path)??throw new ManagementException("NotFound","表がありません: "+path);
-        if(declaration.Property.PropertyType.GetGenericTypeDefinition()!=typeof(Table<,>)&&declaration.Property.PropertyType.GetGenericTypeDefinition()!=typeof(Relation<,>)){throw new ManagementException("Unsupported","主キー付きの表を指定してください。");}
+        var definition=declaration.Property.PropertyType.GetGenericTypeDefinition();
+        if(definition!=typeof(Table<,>)&&definition!=typeof(Relation<,>)){throw new ManagementException("Unsupported","主キー付きの表を指定してください。");}
         return declaration;
     }
 

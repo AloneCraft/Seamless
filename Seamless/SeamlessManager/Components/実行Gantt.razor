@@ -3,9 +3,9 @@
 <section class="実行ガント" aria-label="@表示文言.取得("実行タイムライン")">
     <div class="ガント操作">
         <label>@表示文言.取得("ノードを検索")<input type="search" aria-label="@表示文言.取得("タイムラインを検索")" value="@this.検索" @oninput="this.検索時Async"/></label>
-        <button type="button" class="控えめボタン" aria-label="@表示文言.取得("縮小")" disabled="@(this.倍率<=1)" @onclick="()=>this.拡大時(0.8)">−</button>
-        <button type="button" class="控えめボタン" aria-label="@表示文言.取得("拡大")" disabled="@(this.倍率>=8)" @onclick="()=>this.拡大時(1.25)">＋</button>
-        <button type="button" class="控えめボタン" @onclick="()=>this.倍率=1">@表示文言.取得("全体表示")</button>
+        <button type="button" class="控えめボタン" aria-label="@表示文言.取得("縮小")" disabled="@(this.倍率<=1)" data-ui-sound="change" @onclick="()=>this.拡大時(0.8)">−</button>
+        <button type="button" class="控えめボタン" aria-label="@表示文言.取得("拡大")" disabled="@(this.倍率>=8)" data-ui-sound="change" @onclick="()=>this.拡大時(1.25)">＋</button>
+        <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.倍率=1">@表示文言.取得("全体表示")</button>
     </div>
     <p class="小案内">@表示文言.取得("横軸は各実行の単調時計による経過時間です。包含区間を合算せず、CPU時間と区別します。")</p>
     <p class="小案内">@表示文言.取得("演算別・Worker別の実区間とCPU・I/Oは、対応する記録がある場合だけ表示します。")</p>

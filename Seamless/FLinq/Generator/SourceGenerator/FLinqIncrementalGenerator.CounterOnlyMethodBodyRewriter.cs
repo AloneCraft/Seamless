@@ -101,7 +101,7 @@ public sealed partial class FLinqIncrementalGenerator {
         INamedTypeSymbol containingType,
         List<string> unsafeAccessors) {
         if(expression is MemberAccessExpressionSyntax anchorAccess
-            &&AnchorAnalysis.IsAnchorAccess(anchorAccess,semanticModel)) {
+            &&EvaluationMarkAnalysis.IsNoHoistAccess(anchorAccess,semanticModel)) {
             return RenderCounterOnlyExpression(anchorAccess.Expression,semanticModel,containingType,unsafeAccessors);
         }
 

@@ -1,0 +1,183 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Seamless.Database.Generator;
+
+namespace Test.SourceGenerator;
+
+public sealed class DatabaseAccessPolicyAnalyzerTests{
+    [Fact,Trait("Category","Unit")]
+    public async Task ReportsParallelOperationsThatShareATransactionOrLock(){
+        var diagnostics=await Analyze("""
+            public static async Task SharedTransaction(Shop.TypedTransaction tx){
+                var alias=tx;
+                await Task.WhenAll(Task.Run(()=>tx.Items.Count),Task.Run(()=>alias.Other.Count));
+            }
+
+            public static async Task SharedLock(Shop db){
+                var first=Task.Run(()=>db.Items.Count);
+                var second=Task.Run(()=>db.Other.Count);
+                await first;
+                await second;
+            }
+
+            public static async Task Sequential(Shop.TypedTransaction tx){
+                var first=Task.Run(()=>tx.Items.Count);
+                await first;
+                var second=Task.Run(()=>tx.Other.Count);
+                await second;
+            }
+
+            public static async Task WaitedInFinally(Shop.TypedTransaction tx,bool trace){
+                var first=Task.Run(()=>tx.Items.Count);
+                try{_ = trace;}
+                finally{
+                    await first;
+                    if(trace){Console.WriteLine("complete");}
+                }
+                var second=Task.Run(()=>tx.Other.Count);
+                await second;
+            }
+
+            public static void ExplicitParallelLoop(Shop.TypedTransaction tx)=>
+                Parallel.For(0,2,index=>{_ = tx.Items.Count;});
+
+            public static async Task SharedArray(Shop.TypedTransaction tx){
+                var operations=new[]{Task.Run(()=>tx.Items.Count),Task.Run(()=>tx.Other.Count)};
+                await Task.WhenAll(operations);
+            }
+
+            public static Task Independent(Shop.TypedTransaction left,Shop.TypedTransaction right)=>
+                Task.WhenAll(Task.Run(()=>left.Items.Count),Task.Run(()=>right.Items.Count));
+
+            public static Task IndependentStarts(Shop db){
+                using var left=db.BeginTransaction();
+                using var right=db.BeginTransaction();
+                return Task.WhenAll(Task.Run(()=>left.Items.Count),Task.Run(()=>right.Items.Count));
+            }
+
+            public static Task NonDatabaseWork(int value)=>Task.WhenAll(Task.Run(()=>value+1),Task.Run(()=>value-1));
+
+            public static Task IndependentAsyncStarts(Shop db){
+                return Task.WhenAll(Task.Run(Write),Task.Run(Write));
+                async Task Write(){
+                    await using var tx=await db.BeginTransactionAsync();
+                    _=tx.Items.Count;
+                }
+            }
+            """);
+        Assert.Equal(4,diagnostics.Length);
+        Assert.All(diagnostics,diagnostic=>Assert.Equal("SDB009",diagnostic.Id));
+        Assert.Contains(diagnostics,diagnostic=>diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan).StartsWith("Task.WhenAll",StringComparison.Ordinal));
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public async Task ReportsEscapingDatabaseHandlesAndAllowsMaterializedValues(){
+        var diagnostics=await Analyze("""
+            public static void Escape(Shop db,Shop.TypedTransaction tx){
+                GC.KeepAlive(db);
+                GC.KeepAlive(tx.Items);
+                object alias=db.Other;
+                GC.KeepAlive(alias);
+                Func<int> read=()=>tx.Other.Count;
+                GC.KeepAlive(read);
+                Func<Shop.Reader> open=()=>db.BeginRead();
+                GC.KeepAlive(open);
+                GC.KeepAlive((db,42));
+                GC.KeepAlive(new { Table=tx.Items });
+                int GetCount()=>db.Items.Count;
+                GC.KeepAlive((Func<int>)GetCount);
+                GC.KeepAlive((Action)tx.Rollback);
+                object assigned;
+                assigned=db.Items;
+                GC.KeepAlive(assigned);
+                var rows=global::System.Linq.Enumerable.Where(db.Items,item=>item.Key>0);
+                GC.KeepAlive(rows);
+            }
+
+            public static void Allowed(Shop db){
+                var count=db.Items.Count;
+                GC.KeepAlive(count);
+                GC.KeepAlive(db.Other.Count);
+                GC.KeepAlive((Func<int>)(()=>count));
+                GC.KeepAlive((Shop?)null);
+                GC.KeepAlive(global::System.Linq.Enumerable.ToArray(db.Items));
+                ReadCount(db);
+            }
+
+            private static int ReadCount(Shop db)=>db.Items.Count;
+            """);
+        Assert.Equal(11,diagnostics.Length);
+        Assert.All(diagnostics,diagnostic=>Assert.Equal("SDB010",diagnostic.Id));
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public async Task BuiltInOperationsAcceptOnlyTheirDatabaseInputs(){
+        var diagnostics=await Analyze("""
+            public static void UseBuiltIn(Shop db,Shop.TypedTransaction tx,Shop.IReader reader){
+                var match=tx.Items.SearchFullText("name","term",FullTextMatch.Exact);
+                GC.KeepAlive(global::System.Linq.Enumerable.ToArray(match));
+                GC.KeepAlive(match);
+                var joined=global::System.Linq.Enumerable.Join(db.Items,db.Other,a=>a.Key,b=>b.Key,(a,b)=>a.Key);
+                GC.KeepAlive(global::System.Linq.Enumerable.ToArray(joined));
+                GC.KeepAlive(joined);
+                _=global::Seamless.Linq.Set.Union(reader.Items,reader.Other);
+                _=global::System.Linq.Enumerable.Union(db.Items,db.Other);
+                _=global::Seamless.Linq.Set.Intersect(reader.Items,reader.Other);
+                _=global::Seamless.Linq.Set.Except(reader.Items,reader.Other);
+                _=global::System.Linq.Enumerable.Intersect(db.Items,db.Other);
+                _=global::System.Linq.Enumerable.Except(db.Items,db.Other);
+                _=global::System.Linq.Enumerable.Where(new[]{1},value=>db.Items.Count==value);
+                _=global::Seamless.Linq.Set.Where(global::Seamless.Linq.Set.Of(1),value=>db.Items.Count==value);
+
+                var filtered=global::Seamless.Linq.Set.Where(reader.Items,item=>item.Key>
+                    global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Avg(
+                        global::System.Linq.Enumerable.Select(reader.Other,item=>(int?)item.Key)));
+                GC.KeepAlive(filtered);
+
+                var projected=global::Seamless.Database.SqlServer.Functions.SqlProjection.ProjectRows(reader.Items,item=>item.Key);
+                var pairs=global::Seamless.Database.SqlServer.Functions.SqlRecursiveCte.CrossJoin(reader.Items,()=>reader.Other);
+                GC.KeepAlive(projected);
+                GC.KeepAlive(pairs);
+                var result=new ResultSet([],global::System.Linq.Enumerable.Select(reader.Items,item=>new object?[]{item.Key})).WithSqlTop(1);
+                GC.KeepAlive(result);
+            }
+
+            public static void RejectExtensionCallback(Shop db){
+                _=new[]{1}.Where(value=>db.Items.Count==value);
+            }
+            """);
+        Assert.Equal(9,diagnostics.Length);
+        Assert.All(diagnostics,diagnostic=>Assert.Equal("SDB010",diagnostic.Id));
+    }
+
+    private static async Task<Diagnostic[]> Analyze(string methods){
+        var source=$$"""
+            using System;
+            using System.Linq;
+            using System.Threading.Tasks;
+            using Seamless.Database;
+            namespace Sample{
+                internal static class DatabaseGenerator;
+                public readonly partial record struct Item(int Key):global::Seamless.Collections.IRecord<int>;
+                public sealed partial class Shop(DatabaseContainerOptions options):DatabaseContainer(options){
+                    public partial Table<int,Item> Items { get; }
+                    public partial Table<int,Item> Other { get; }
+                }
+                public static class Use{
+                    {{methods}}
+                }
+            }
+            """;
+        var compilation=GeneratorTestHelpers.CreateCompilation([("DatabaseAccessPolicy.cs",source)]);
+        GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(compilation,out var output,out _);
+        var compilerErrors=new List<Diagnostic>();
+        foreach(var diagnostic in output.GetDiagnostics()){
+            if(diagnostic.Severity==DiagnosticSeverity.Error){compilerErrors.Add(diagnostic);}
+        }
+        Assert.True(compilerErrors.Count==0,string.Join(Environment.NewLine,compilerErrors));
+        var analysis=new CompilationWithAnalyzers(output,[new DatabaseAccessPolicyAnalyzer()],(AnalyzerOptions?)null);
+        var diagnostics=await analysis.GetAnalyzerDiagnosticsAsync();
+        Assert.All(diagnostics,diagnostic=>Assert.Equal(DiagnosticSeverity.Error,diagnostic.Severity));
+        return diagnostics.ToArray();
+    }
+}

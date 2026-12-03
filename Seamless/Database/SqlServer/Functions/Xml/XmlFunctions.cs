@@ -28,6 +28,9 @@ public static class XmlFunctions{
     private static readonly ConcurrentDictionary<string,XQueryExecutable> queries=new(StringComparer.Ordinal);
     // 同じ行の同じ列に何度も value() を呼ぶので、読んだ文書を文字列ごとに使い回す。
     private static readonly ConditionalWeakTable<string,XdmNode> documents=new();
+    /// <summary>SQL の XML 節の射影を表す。C# のビューは ISet として評価し、SQL では節ごとの行を残す。</summary>
+    public static global::Seamless.Collections.ISet<TResult> ProjectRows<TSource,TResult>(
+        global::Seamless.Collections.ISet<TSource> rows,Func<TSource,TResult> projection)=>SqlProjection.ProjectRows(rows,projection);
     /// <summary>value()。XQuery の結果が空なら NULL、1つならその文字列。2つ以上なら 2389(本物はコンパイル時の誤り)。</summary>
     public static string? Value(string? xml,string query){
         if(xml is null){
@@ -42,6 +45,26 @@ public static class XmlFunctions{
         }
         return Single(Evaluate(node.Node,query),query);
     }
+    /// <summary>value() の結果を指定した長さの nvarchar にする。-1 は max。</summary>
+    public static string? UnicodeValue(string? xml,string query,int length)=>ConversionFunctions.Truncate(Value(xml,query),length);
+    /// <summary>nodes() が返した節の value() を指定した長さの nvarchar にする。</summary>
+    public static string? UnicodeValue(SqlXmlNode? node,string query,int length)=>ConversionFunctions.Truncate(Value(node,query),length);
+    /// <summary>value() の結果を SQL Server の int に変換する。</summary>
+    public static int? IntegerValue(string? xml,string query)=>ConversionFunctions.StringToInt32(Value(xml,query));
+    /// <summary>nodes() が返した節の value() を int に変換する。</summary>
+    public static int? IntegerValue(SqlXmlNode? node,string query)=>ConversionFunctions.StringToInt32(Value(node,query));
+    /// <summary>value() の結果を SQL Server の money に変換する。</summary>
+    public static decimal? MoneyValue(string? xml,string query)=>ConversionFunctions.ToMoney(ConversionFunctions.StringToDecimal(Value(xml,query),4),false);
+    /// <summary>nodes() が返した節の value() を money に変換する。</summary>
+    public static decimal? MoneyValue(SqlXmlNode? node,string query)=>ConversionFunctions.ToMoney(ConversionFunctions.StringToDecimal(Value(node,query),4),false);
+    /// <summary>value() の結果を指定した精度と小数点以下の桁数の decimal に変換する。</summary>
+    public static decimal? DecimalValue(string? xml,string query,byte precision,byte scale)=>SqlArithmetic.Fit(ConversionFunctions.StringToDecimal(Value(xml,query),scale),precision,scale);
+    /// <summary>nodes() が返した節の value() を指定した精度と小数点以下の桁数の decimal に変換する。</summary>
+    public static decimal? DecimalValue(SqlXmlNode? node,string query,byte precision,byte scale)=>SqlArithmetic.Fit(ConversionFunctions.StringToDecimal(Value(node,query),scale),precision,scale);
+    /// <summary>value() の結果を SQL Server の bit に変換する。</summary>
+    public static bool? BitValue(string? xml,string query)=>ConversionFunctions.StringToBit(Value(xml,query));
+    /// <summary>nodes() が返した節の value() を bit に変換する。</summary>
+    public static bool? BitValue(SqlXmlNode? node,string query)=>ConversionFunctions.StringToBit(Value(node,query));
     /// <summary>query()。結果の節をつないだ XML の文字列。xml が NULL なら NULL。</summary>
     public static string? Query(string? xml,string query){
         if(xml is null){

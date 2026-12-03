@@ -13,13 +13,27 @@ public sealed partial class ManagementService{
     }
 
     public Task<ObjectExecutionResult> ExecuteObjectAsync(UserAccount user,ObjectExecutionRequest request,CancellationToken cancellation=default){
+        if(request.JoinBenchmark is{DevelopmentComparison:true}
+            &&(!this.DevelopmentCalibrationComparison||request.JoinBenchmark.ChangePin is not null)){
+            throw new ManagementException("Unsupported","DBの開発用校正比較は開発起動で利用できます。方式の固定は比較画面から変更できません。");
+        }
         var id=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false);
+        if(request.JoinBenchmark?.ChangePin is not null){_=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false);}
         if(request.ResourceHeatOptions is not null){this.AuthorizeResourceHeat(user);}
-        if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.AuthorizeProfile(user,id);}
-        Action authorize=()=>{if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){throw new ManagementException("CatalogChanged","問い合わせのDB識別が変わりました。");}if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){this.AuthorizeProfile(user,id);}};
+        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null;
+        if(requiresSource){this.AuthorizeProfile(user,id);}
+        Action authorize=()=>{
+            if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){
+                throw new ManagementException("CatalogChanged","問い合わせのDB識別が変わりました。");
+            }
+            if(requiresSource){this.AuthorizeProfile(user,id);}
+            if(request.JoinBenchmark?.ChangePin is not null&&this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false)!=id){
+                throw new ManagementException("CatalogChanged","方式を固定するDBの識別が変わりました。");
+            }
+        };
         this.AfterRowAuthorization?.Invoke();var result=this.runtime.ExecuteObjectAsync(request,id,cancellation,authorize);
         if(request.ResourceHeatOptions is not null){result=this.ResourceHeatResultAsync(user,result);}
-        if(request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled){result=this.ProfileResultAsync(user,id,result);}return result;
+        if(requiresSource){result=this.ProfileResultAsync(user,id,result);}return result;
     }
     private void AuthorizeResourceHeat(UserAccount user){lock(this.store.Gate){Require(this.CurrentActor(user),"*",ManagementPermission.Manage);}}
     private async Task<ObjectExecutionResult> ResourceHeatResultAsync(UserAccount user,Task<ObjectExecutionResult> pending){var result=await pending.ConfigureAwait(false);this.AuthorizeResourceHeat(user);return result;}

@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Globalization;
+using Seamless.Database.SqlServer.Functions;
 namespace Seamless.Database.Query;
 internal static class SqlValues{
     private static string ConvertXml(object value,bool explicitConversion){
@@ -18,7 +19,22 @@ internal static class SqlValues{
     internal static object?ConvertTo(object?value,SqlType type,bool explicitConversion=false){
         if(value is null||value is DBNull){return null;}
         if(type.Name.Equals("xml",StringComparison.OrdinalIgnoreCase)){return ConvertXml(value,explicitConversion);}
-        if(type.ClrType==typeof(string)){string text;if(value is byte[]encoded){text=global::System.Text.Encoding.Unicode.GetString(encoded);}else if(value is bool bit){if(bit){text="1";}else{text="0";}}else{text=Convert.ToString(value,CultureInfo.InvariantCulture)??"";}return ConvertString(text,type,explicitConversion);}
+        if(type.ClrType==typeof(string)){
+            var text=value switch{
+                byte[] encoded=>global::System.Text.Encoding.Unicode.GetString(encoded),
+                true=>"1",
+                false=>"0",
+                _=>Convert.ToString(value,CultureInfo.InvariantCulture)??"",
+            };
+            if(value is byte or short or int or long&&type.Length is{}width&&width>0&&text.Length>width){
+                if(value is not long&&type.Name is "char" or "varchar"){
+                    text="*";
+                }else if(type.Name is "char" or "varchar" or "nchar" or "nvarchar"){
+                    throw new SqlQueryException($"Arithmetic overflow converting an integer to {type.Name}.",8115);
+                }
+            }
+            return ConvertString(text,type,explicitConversion);
+        }
         if(type.ClrType==typeof(byte[])){if(value is byte[]bytes){if(type.Length is{}length&&length>=0){if(bytes.Length>length){if(!explicitConversion){throw new SqlQueryException("Binary conversion would truncate.",8152);}return bytes[..length];}if(type.Name=="binary"&&bytes.Length<length){var padded=new byte[length];bytes.CopyTo(padded,0);return padded;}}return bytes;}if(value is byte or short or int or long){return SqlBinaryGuidConversions.IntegerBytes(value,type);}throw new SqlQueryException("Unsupported binary conversion.",245);}
         // 2進値から整数へ。SQL Server と同じく左(上位)側を詰めるか切り捨てる(0x0001 は 1、0xFFFF は int で 65535)。
         if(value is byte[] binary&&(type.ClrType==typeof(byte)||type.ClrType==typeof(short)||type.ClrType==typeof(int)||type.ClrType==typeof(long))){
@@ -41,7 +57,17 @@ internal static class SqlValues{
         if(type.ClrType==typeof(Guid)){return SqlBinaryGuidConversions.GuidValue(value,explicitConversion);}
         if(type.ClrType==typeof(TimeSpan)){if(value is TimeSpan span){return span;}if(value is TimeOnly timeOnly){return timeOnly.ToTimeSpan();}return TimeSpan.Parse(Convert.ToString(value,CultureInfo.InvariantCulture)!,CultureInfo.InvariantCulture);}
         if(type.ClrType==typeof(DateTimeOffset)){var offset=value switch{DateTimeOffset existing=>existing,DateTime date=>new DateTimeOffset(DateTime.SpecifyKind(date,DateTimeKind.Unspecified),TimeSpan.Zero),DateOnly day=>new DateTimeOffset(day.ToDateTime(TimeOnly.MinValue),TimeSpan.Zero),_=>DateTimeOffset.Parse(Convert.ToString(value,CultureInfo.InvariantCulture)!,CultureInfo.InvariantCulture)};try{return new DateTimeOffset(RoundTemporalTicks(offset.Ticks,type.Scale),offset.Offset);}catch(ArgumentOutOfRangeException error){throw new SqlQueryException("Datetimeoffset conversion is outside its valid range: "+error.Message,242);}}
-        if(type.ClrType==typeof(decimal)){var number=Convert.ToDecimal(value,CultureInfo.InvariantCulture);if(type.Scale is{}scale&&scale<29&&decimal.Round(number,scale)!=number){if(explicitConversion){number=decimal.Round(number,scale,MidpointRounding.AwayFromZero);}else{throw new SqlQueryException("Decimal conversion would lose scale.",8115);}}CheckDecimalPrecision(number,type);return number;}
+        if(type.ClrType==typeof(decimal)){
+            if(value is float real){
+                if(explicitConversion){return DecimalFromReal(real,type);}
+                if(type.Name is "money" or "smallmoney"){value=(double)real;}
+            }
+            var number=Convert.ToDecimal(value,CultureInfo.InvariantCulture);
+            if(type.Scale is{}scale&&scale<29&&decimal.Round(number,scale)!=number){
+                if(explicitConversion){number=decimal.Round(number,scale,MidpointRounding.AwayFromZero);}else{throw new SqlQueryException("Decimal conversion would lose scale.",8115);}
+            }
+            CheckDecimalPrecision(number,type);return number;
+        }
         if(type.ClrType==typeof(int)){return checked((int)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
         if(type.ClrType==typeof(long)){return checked((long)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
         if(type.ClrType==typeof(short)){return checked((short)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
@@ -121,7 +147,7 @@ internal static class SqlValues{
     }
     internal static bool IsSupportedCollation(string name)=>name.ToUpperInvariant() is
         "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8";
-    private static string SupportedCollation(string collation){var name=collation.ToUpperInvariant();if(name is "SQL_LATIN1_GENERAL_CP1_CI_AS" or "JAPANESE_CI_AS" or "LATIN1_GENERAL_100_CI_AS" or "LATIN1_GENERAL_BIN2" or "LATIN1_GENERAL_100_BIN2" or "LATIN1_GENERAL_100_BIN2_UTF8"){return name;}throw new SqlQueryException("Unsupported collation: "+collation,40515);}
+    private static string SupportedCollation(string collation){if(IsSupportedCollation(collation)){return collation.ToUpperInvariant();}throw new SqlQueryException("Unsupported collation: "+collation,40515);}
     private static global::System.Text.Encoding?StringEncoding(SqlType type){
         if(type.Name is not("varchar" or "char" or "text")||type.Collation is null){return null;}
         var name=SupportedCollation(type.Collation);int codePage;
@@ -194,7 +220,17 @@ internal static class SqlValues{
     internal static object?Binary(object?left,object?right,SqlBinaryOperator operation,SqlType type){
         if(left is null||right is null){return null;}
         if(type.ClrType==typeof(string)&&operation==SqlBinaryOperator.Add){return Convert.ToString(left,CultureInfo.InvariantCulture)+Convert.ToString(right,CultureInfo.InvariantCulture);}
-        if(type.ClrType==typeof(double)||type.ClrType==typeof(float)){var a=Convert.ToDouble(left,CultureInfo.InvariantCulture);var b=Convert.ToDouble(right,CultureInfo.InvariantCulture);if(b==0&&operation is SqlBinaryOperator.Divide or SqlBinaryOperator.Modulo){throw new SqlQueryException("Divide by zero error encountered.",8134);}double number=operation switch{SqlBinaryOperator.Add=>a+b,SqlBinaryOperator.Subtract=>a-b,SqlBinaryOperator.Multiply=>a*b,SqlBinaryOperator.Divide=>a/b,SqlBinaryOperator.Modulo=>a%b,_=>throw new SqlQueryException("Unsupported floating operation.")};if(!double.IsFinite(number)){throw new SqlQueryException("Invalid floating point result.",8115);}if(type.ClrType==typeof(float)){var single=(float)number;if(!float.IsFinite(single)){throw new SqlQueryException("Floating point overflow.",8115);}return single;}return number;}
+        if(type.ClrType==typeof(double)||type.ClrType==typeof(float)){
+            var real=type.ClrType==typeof(float);
+            double a,b;
+            if(real){a=Convert.ToSingle(left,CultureInfo.InvariantCulture);b=Convert.ToSingle(right,CultureInfo.InvariantCulture);}
+            else{a=Convert.ToDouble(left,CultureInfo.InvariantCulture);b=Convert.ToDouble(right,CultureInfo.InvariantCulture);}
+            if(b==0&&operation is SqlBinaryOperator.Divide or SqlBinaryOperator.Modulo){throw new SqlQueryException("Divide by zero error encountered.",8134);}
+            var number=operation switch{SqlBinaryOperator.Add=>a+b,SqlBinaryOperator.Subtract=>a-b,SqlBinaryOperator.Multiply=>a*b,SqlBinaryOperator.Divide=>a/b,SqlBinaryOperator.Modulo=>a%b,_=>throw new SqlQueryException("Unsupported floating operation.")};
+            if(!double.IsFinite(number)){throw new SqlQueryException("Invalid floating point result.",8115);}
+            if(real){var single=(float)number;if(!float.IsFinite(single)){throw new SqlQueryException("Floating point overflow.",8115);}return single;}
+            return number;
+        }
         if(type.ClrType==typeof(decimal)){return DecimalBinary(Convert.ToDecimal(left,CultureInfo.InvariantCulture),Convert.ToDecimal(right,CultureInfo.InvariantCulture),operation,type);}
         var first=Convert.ToInt64(left,CultureInfo.InvariantCulture);var second=Convert.ToInt64(right,CultureInfo.InvariantCulture);long result=operation switch{SqlBinaryOperator.Add=>checked(first+second),SqlBinaryOperator.Subtract=>checked(first-second),SqlBinaryOperator.Multiply=>checked(first*second),SqlBinaryOperator.Divide=>first/second,SqlBinaryOperator.Modulo=>first%second,SqlBinaryOperator.BitwiseAnd=>first&second,SqlBinaryOperator.BitwiseOr=>first|second,SqlBinaryOperator.BitwiseXor=>first^second,_=>throw new SqlQueryException("Unsupported integer operation.")};if(type.ClrType==typeof(long)){return result;}return checked((int)result);
     }
@@ -206,6 +242,22 @@ internal static class SqlValues{
             case SqlBinaryOperator.Divide:if(b.IsZero){throw new DivideByZeroException();}numerator=a*BigInteger.Pow(10,secondScale);denominator=b*BigInteger.Pow(10,firstScale);break;
             default:throw new SqlQueryException("Unsupported decimal operation.",40515);
         }
+        return RoundDecimal(numerator,denominator,type);
+    }
+    private static decimal DecimalFromReal(float value,SqlType type){
+        if(!float.IsFinite(value)){throw new SqlQueryException("Invalid floating point value.",8115);}
+        // 10進へ先に丸めると、変換先のスケールで丸める際に丸め境界がずれる。
+        var bits=BitConverter.SingleToInt32Bits(value);
+        var exponent=(bits>>23)&0xFF;
+        var significand=bits&0x7FFFFF;
+        if(exponent==0){exponent=1;}else{significand|=1<<23;}
+        var numerator=new BigInteger(significand);
+        if(bits<0){numerator=-numerator;}
+        var shift=exponent-127-23;
+        if(shift>=0){return RoundDecimal(numerator<<shift,BigInteger.One,type);}
+        return RoundDecimal(numerator,BigInteger.One<<-shift,type);
+    }
+    private static decimal RoundDecimal(BigInteger numerator,BigInteger denominator,SqlType type){
         var scale=(int)(type.Scale??28);if(denominator.Sign<0){numerator=-numerator;denominator=-denominator;}var scaled=numerator*BigInteger.Pow(10,scale);var coefficient=BigInteger.DivRem(scaled,denominator,out var remainder);if(BigInteger.Abs(remainder)*2>=denominator){coefficient+=scaled.Sign;}
         while(scale>0&&coefficient%10==0){coefficient/=10;scale--;}
         var negative=coefficient.Sign<0;coefficient=BigInteger.Abs(coefficient);if(scale>28||coefficient>BigInteger.Pow(2,96)-1){throw new OverflowException("Decimal result exceeds the supported CLR decimal range.");}
@@ -235,14 +287,12 @@ internal static class SqlValues{
     }
     private static int CompareText(string left,string right,string?collation){
         if(string.IsNullOrEmpty(collation)){return string.Compare(left,right,StringComparison.Ordinal);}
-        var normalized=SupportedCollation(collation);if(normalized.Contains("_BIN",StringComparison.Ordinal)){return string.Compare(left,right,StringComparison.Ordinal);}
-        var culture="en-US";if(normalized.StartsWith("JAPANESE",StringComparison.Ordinal)){culture="ja-JP";}else if(!normalized.Contains("LATIN1_GENERAL",StringComparison.Ordinal)){throw new SqlQueryException("Unsupported collation: "+collation,40515);}
-        var options=global::System.Globalization.CompareOptions.None;if(normalized.Contains("_CI_",StringComparison.Ordinal)||normalized.EndsWith("_CI",StringComparison.Ordinal)){options|=global::System.Globalization.CompareOptions.IgnoreCase;}if(normalized.Contains("_AI",StringComparison.Ordinal)){options|=global::System.Globalization.CompareOptions.IgnoreNonSpace;}if(!normalized.Contains("_KS",StringComparison.Ordinal)){options|=global::System.Globalization.CompareOptions.IgnoreKanaType;}if(!normalized.Contains("_WS",StringComparison.Ordinal)){options|=global::System.Globalization.CompareOptions.IgnoreWidth;}
-        return global::System.Globalization.CultureInfo.GetCultureInfo(culture).CompareInfo.Compare(left,right,options);
+        return global::Seamless.Database.SqlServer.Functions.SqlCollation.Get(SupportedCollation(collation)).Compare(left,right);
     }
     internal static object?ConvertDate(object?value,SqlType type,int style){
         if(value is null){return null;}if(value is not string text){return ConvertTo(value,type,true);}DateTime date;if(style==112){if(!DateTime.TryParseExact(text,"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out date)){if(!text.Contains('-',StringComparison.Ordinal)){throw new SqlQueryException("Conversion failed for date style 112.",241);}date=ParseDateTime(text);}}else{date=ParseDateTime(text);}if(type.ClrType==typeof(DateOnly)){return DateOnly.FromDateTime(date);}return date;
     }
+    internal static string? FormatDate111(object? value)=>value is null?null:AsDateTime(value).ToString("yyyy'/'MM'/'dd",CultureInfo.InvariantCulture);
     private static DateTime ParseDateTime(string value){if(DateTime.TryParseExact(value,"yyyyMMdd",CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var date)){return date;}return DateTime.Parse(value,CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces);}
     private static DateTime AsDateTime(object?value,bool normalizeOffset=false){if(value is DateOnly date){return date.ToDateTime(TimeOnly.MinValue);}if(value is TimeOnly time){return new DateTime(1900,1,1).Add(time.ToTimeSpan());}if(value is DateTimeOffset offset){if(normalizeOffset){return offset.UtcDateTime;}return offset.DateTime;}return Convert.ToDateTime(value,CultureInfo.InvariantCulture);}
     private static int DateDiff(string part,DateTime first,DateTime second){
@@ -252,8 +302,18 @@ internal static class SqlValues{
     private static bool IsNumber(object value)=>value is byte or short or int or long or decimal or float or double;
     internal static object?Function(string name,object?[]args,string database,DateTime timestamp){
         if(name=="DB_NAME"){return database;}
-        if(name=="GETDATE"){return NormalizeDateTime(timestamp,new("datetime",typeof(DateTime)));}
-        if(name=="SYSDATETIME"){return timestamp;}if(name is "GETUTCDATE" or "SYSUTCDATETIME"){var utc=DateTime.SpecifyKind(timestamp.ToUniversalTime(),DateTimeKind.Unspecified);return name=="GETUTCDATE"?NormalizeDateTime(utc,new("datetime",typeof(DateTime))):utc;}if(name=="NEWID"){return Guid.NewGuid();}
+        if(name is "GETDATE" or "SYSDATETIME" or "GETUTCDATE" or "SYSUTCDATETIME"){
+            var session=SqlSession.ForTimestamp(timestamp);
+            try{
+                return name switch{
+                    "GETDATE"=>DateAndTimeFunctions.GetDate(session),
+                    "GETUTCDATE"=>DateAndTimeFunctions.GetUtcDate(session),
+                    "SYSDATETIME"=>DateAndTimeFunctions.SysDateTime(session),
+                    _=>DateAndTimeFunctions.SysUtcDateTime(session)
+                };
+            }catch(SqlFunctionException error){throw new SqlQueryException(error.Message,error.Number);}
+        }
+        if(name=="NEWID"){return SystemFunctions.NewId();}
         if(name=="ISNULL"){return args[0]??args[1];}
         if(name=="CONCAT"){return string.Concat(args.Select(x=>Convert.ToString(x,CultureInfo.InvariantCulture)));}
         if(args.Any(x=>x is null)){return null;}
@@ -262,6 +322,7 @@ internal static class SqlValues{
             case "DATEDIFF":return DateDiff(Convert.ToString(args[0],CultureInfo.InvariantCulture)!,AsDateTime(args[1],true),AsDateTime(args[2],true));
             case "DATEADD":{var part=Convert.ToString(args[0],CultureInfo.InvariantCulture)!;var count=checked((int)decimal.Truncate(Convert.ToDecimal(args[1],CultureInfo.InvariantCulture)));if(args[2] is DateTimeOffset offset){return new DateTimeOffset(DateAdd(part,count,offset.DateTime),offset.Offset);}return DateAdd(part,count,AsDateTime(args[2]));}
             case "DATEPART":{var date=AsDateTime(args[1]);return Convert.ToString(args[0],CultureInfo.InvariantCulture)!.ToUpperInvariant() switch{"YEAR" or "YY" or "YYYY"=>date.Year,"MONTH" or "MM" or "M"=>date.Month,"DAY" or "DD" or "D"=>date.Day,_=>throw new SqlQueryException("Unsupported datepart.",40515)};}
+            case "DATENAME":return AsDateTime(args[1]).Year.ToString(CultureInfo.InvariantCulture);
             case "DECOMPRESS":{using var input=new MemoryStream((byte[])args[0]!);using var gzip=new global::System.IO.Compression.GZipStream(input,global::System.IO.Compression.CompressionMode.Decompress);using var output=new MemoryStream();gzip.CopyTo(output);return output.ToArray();}
             case "LEFT":{var count=Convert.ToInt32(args[1],CultureInfo.InvariantCulture);if(count<0){throw new SqlQueryException("Invalid length.",537);}return text[..Math.Min(count,text.Length)];}
             case "RIGHT":{var count=Convert.ToInt32(args[1],CultureInfo.InvariantCulture);if(count<0){throw new SqlQueryException("Invalid length.",537);}return text[Math.Max(0,text.Length-count)..];}
@@ -274,6 +335,7 @@ internal static class SqlValues{
             case "CHARINDEX":return Convert.ToString(args[1],CultureInfo.InvariantCulture)!.IndexOf(text,StringComparison.Ordinal)+1;
             case "YEAR":return AsDateTime(args[0]).Year;case "MONTH":return AsDateTime(args[0]).Month;case "DAY":return AsDateTime(args[0]).Day;
             case "ABS":{if(args[0] is int i){return Math.Abs(i);}if(args[0] is long l){return Math.Abs(l);}if(args[0] is decimal d){return Math.Abs(d);}return Math.Abs(Convert.ToDouble(args[0],CultureInfo.InvariantCulture));}
+            case "SIGN":return args[0] is decimal number?Math.Sign(number):Math.Sign((double)ConvertTo(args[0],new("float",typeof(double)),true)!);
             case "ROUND":return Math.Round(Convert.ToDecimal(args[0],CultureInfo.InvariantCulture),Convert.ToInt32(args[1],CultureInfo.InvariantCulture),MidpointRounding.AwayFromZero);
             default:throw new SqlQueryException("Unsupported function: "+name,40515);
         }

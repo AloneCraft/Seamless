@@ -13,7 +13,7 @@
         var 宣言=this.宣言一覧[this.選択番号];
         <コードエディター @key="宣言.Id" 値="@宣言.Text" ラベル="@this.見出し" 宣言表示か="true" 追加クラス="DBコード枠"/>
     }else{
-        <p class="小案内" role="status">@表示文言.取得("表示できるC#ソースがありません。")</p>
+        <p class="小案内" role="status">@(this.読取エラー??表示文言.取得("表示できるC#ソースがありません。"))</p>
     }
 </section>
 @code{
@@ -24,16 +24,19 @@
     private ObjectDefinitionDesign? 読取テーブル;
     private string? 読取スキーマ;
     private ObjectDefinitionPart[] 宣言一覧=[];
+    private string? 読取エラー;
     private int 選択番号;
     private string 見出し=>this.テーブル is not null?"対象のC#":string.IsNullOrEmpty(this.スキーマ)?"データベースのC#ソース（読み取り専用）":"スキーマのクラス定義（読み取り専用）";
     protected override void OnParametersSet(){
         if(ReferenceEquals(this.読取定義,this.定義)&&this.読取スキーマ==this.スキーマ&&ReferenceEquals(this.読取テーブル,this.テーブル)){return;}
-        this.読取定義=this.定義;this.読取スキーマ=this.スキーマ;this.読取テーブル=this.テーブル;this.選択番号=0;
+        this.読取定義=this.定義;this.読取スキーマ=this.スキーマ;this.読取テーブル=this.テーブル;this.選択番号=0;this.読取エラー=null;
         try{
             this.宣言一覧=this.テーブル is{} テーブル
                 ?DatabaseDesigner.ReadTableSourceParts(this.定義.Source,テーブル)
-                :DatabaseDesigner.ReadStructureClassParts(this.定義,this.スキーマ);
+                :string.IsNullOrEmpty(this.スキーマ)
+                    ?Server.ExternalTransferService.ReadDatabaseSourceForDisplay(this.定義)
+                    :DatabaseDesigner.ReadStructureClassParts(this.定義,this.スキーマ);
         }
-        catch(ManagementException){this.宣言一覧=[];}
+        catch(ManagementException 例外){this.宣言一覧=[];this.読取エラー=例外.Message;}
     }
 }

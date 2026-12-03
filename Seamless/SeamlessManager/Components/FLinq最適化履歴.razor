@@ -1,0 +1,59 @@
+@using System.Text.Json
+@implements IDisposable
+@inject IManagementOperations 管理
+
+<section class="問い合わせ最適化" aria-label="@表示文言.取得("最適化")">
+    @if(this.版表示 is {} 版){<span class="版ラベル">@版</span>}
+    @{var 追跡=this.比較記録??this.段階記録;}
+    @if(追跡 is null&&this.読込中か){
+        <p role="status">@表示文言.取得("クエリ図を読み込んでいます…")</p>
+    }else if(this.対象 is not null||追跡 is not null){
+        <最適化段階図 @ref="this.図" 追跡="追跡.GetValueOrDefault()" 段階選択時="this.段階選択時" 選択段階="this.選択段階" 段階変更禁止か="this.段階変更禁止か"
+            図がない時の案内="@(追跡 is null?this.案内??表示文言.取得("この版には段階別のクエリ図がありません。"):null)"/>
+        @if(追跡 is {} 段階){
+            var 記録=OptimizationTraceReader.Read(段階,includeCode:true);
+            @if(記録.Events.Any(OptimizationTraceReader.IsExpressionChange)){
+                <最適化変更履歴 @key="段階" 追跡="記録"/>
+            }
+        }
+    }
+</section>
+
+@code {
+    [Parameter]public QueryPlanRequest? 対象{get;set;}
+    [Parameter]public JsonElement? 比較記録{get;set;}
+    [Parameter]public QueryOptimizationStage 選択段階{get;set;}
+    [Parameter]public bool 段階変更禁止か{get;set;}
+    [Parameter]public EventCallback<QueryOptimizationStage> 段階選択時{get;set;}
+    private JsonElement? 段階記録;
+    private string? 案内,版表示;
+    private bool 読込中か;
+    private QueryPlanRequest? 前の対象;
+    private CancellationTokenSource? 取消;
+    private 最適化段階図? 図;
+    internal void 段階へ移動(QueryOptimizationStage 段階,string? ノードID=null)=>this.図?.段階へ移動(段階,ノードID);
+    protected override async Task OnParametersSetAsync(){
+        if(this.対象==this.前の対象){return;}
+        this.前の対象=this.対象;
+        this.取消?.Cancel();this.取消?.Dispose();this.取消=null;
+        this.段階記録=null;this.版表示=null;this.案内=null;this.読込中か=false;
+        if(this.対象 is not {} 要求){return;}
+        this.取消=new();
+        var 取消=this.取消.Token;
+        this.読込中か=true;
+        try{
+            var 結果=await this.管理.QueryPlansAsync(要求 with{IncludeOptimizationTrace=true},取消);
+            if(取消.IsCancellationRequested){return;}
+            if(結果.DefinitionId!=要求.DefinitionId||結果.Selection.ObjectId!=要求.ObjectId||
+                結果.Version!=要求.ExpectedVersion||結果.DraftRevision!=要求.DraftRevision||結果.FromDraft!=(要求.DraftRevision is not null)){
+                this.案内=表示文言.取得("公開版が変わりました。対象を開き直してください。");return;
+            }
+            this.版表示=結果.DraftRevision is long 下書き版
+                ?表示文言.取得("下書き r{0}",下書き版):表示文言.取得("公開版 v{0}",結果.Version);
+            this.段階記録=結果.OptimizationTrace;
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
+        catch(Exception 例外){if(!取消.IsCancellationRequested){this.案内=例外.Message;}}
+        finally{if(!取消.IsCancellationRequested){this.読込中か=false;}}
+    }
+    public void Dispose(){this.取消?.Cancel();this.取消?.Dispose();}
+}

@@ -15,6 +15,6 @@ public sealed class WorkStoreTests{
         var second=database.CreateWorkStore();var secondDirectory=second.DirectoryPath!;
         database.Dispose();Assert.False(Directory.Exists(secondDirectory));second.Dispose();
         Assert.Equal(0,database.ResourceUsage.MemoryBytes);Assert.Equal(0,database.ResourceUsage.TemporaryStorageBytes);
-        Assert.Throws<ObjectDisposedException>(()=>database.CreateWorkStore());
+        DatabaseAssertions.Throws<ObjectDisposedException>(()=>database.CreateWorkStore());
     }
 }

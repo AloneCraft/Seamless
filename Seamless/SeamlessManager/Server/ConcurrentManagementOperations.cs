@@ -2,6 +2,8 @@ namespace Seamless.Management.Server;
 
 /// <summary>同居サーバーの管理処理を、同じServiceへ有界に配送する。</summary>
 public sealed partial class ConcurrentManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations,IAsyncDisposable{
+    public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.ServerHealth(this.owner,cancellationToken),cancellationToken);
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
     Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.OpenManagedDatabaseSource(this.owner,id),cancellationToken);
@@ -38,7 +40,8 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         using var lease=await this.EnterExecutionAsync(cancellation.Token).ConfigureAwait(false);
         return await Task.Run(operation,cancellation.Token).ConfigureAwait(false);
     }
-    private async Task<T> InvokeTaskAsync<T>(Func<Task<T>> operation,CancellationToken cancellationToken){
+    private async Task<T> InvokeTaskAsync<T>(Func<Task<T>> operation,CancellationToken cancellationToken,bool isQuery=false){
+        using var queryActivity=isQuery?this.service.QueryActivity.BeginQuery():null;
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,this.stopping.Token);
         using var lease=await this.EnterExecutionAsync(cancellation.Token).ConfigureAwait(false);
         //同期的な復旧・DB操作の開始もUIの同期コンテキストから離す。
@@ -58,8 +61,8 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     }
     internal Task<T> InvokeAuthenticatedAsync<T>(Func<UserAccount> authenticate,Func<ManagementService,UserAccount,T> operation,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>operation(this.service,authenticate()),cancellationToken);
-    internal Task<T> InvokeAuthenticatedTaskAsync<T>(Func<UserAccount> authenticate,Func<ManagementService,UserAccount,Task<T>> operation,CancellationToken cancellationToken)=>
-        this.InvokeTaskAsync(()=>operation(this.service,authenticate()),cancellationToken);
+    internal Task<T> InvokeAuthenticatedTaskAsync<T>(Func<UserAccount> authenticate,Func<ManagementService,UserAccount,Task<T>> operation,CancellationToken cancellationToken,bool isQuery=false)=>
+        this.InvokeTaskAsync(()=>operation(this.service,authenticate()),cancellationToken,isQuery);
     public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Info with{Capabilities=[..this.service.Info.Capabilities,"OwnerExternalTransferV1","OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1"]},cancellationToken);
     public Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Databases(this.owner,cursor,versionToken),cancellationToken);
     public Task<CatalogDatabase> RenameDatabaseAsync(RenameDatabaseRequest request,CancellationToken cancellationToken=default)=>
@@ -84,11 +87,13 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetOperation(this.owner,id),cancellationToken);
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Functions(this.owner,request),cancellationToken);
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetFunctionDetails(this.owner,target),cancellationToken);
-    public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeTaskAsync(()=>this.service.ExecuteFunctionAsync(this.owner,frozen,cancellationToken),cancellationToken);}
+    public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeTaskAsync(()=>this.service.ExecuteFunctionAsync(this.owner,frozen,cancellationToken),cancellationToken,isQuery:true);}
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeTaskAsync(()=>this.service.ExecuteAdHocQueryAsync(this.owner,request,cancellationToken),cancellationToken,isQuery:true);
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
-        this.InvokeTaskAsync(()=>this.service.ExecuteObjectAsync(this.owner,request,cancellationToken),cancellationToken);
+        this.InvokeTaskAsync(()=>this.service.ExecuteObjectAsync(this.owner,request,cancellationToken),cancellationToken,isQuery:true);
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>
-        this.InvokeTaskAsync(()=>this.service.ReadRowsAsync(this.owner,request,cancellationToken),cancellationToken);
+        this.InvokeTaskAsync(()=>this.service.ReadRowsAsync(this.owner,request,cancellationToken),cancellationToken,isQuery:true);
     public Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default)=>
         this.InvokeTaskAsync(()=>this.service.CommitRowsAsync(this.owner,batch,cancellationToken),cancellationToken);
     public Task<ExecutionPlanDocument[]> PlansAsync(string definitionId,CancellationToken cancellationToken=default)=>
@@ -101,6 +106,18 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>this.service.RecoveryGuide(this.owner,scenario),cancellationToken);
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerSettings(this.owner),cancellationToken);
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.ReadCalibrationSettings(this.owner,databaseId),cancellationToken);
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.SaveCalibrationSettings(this.owner,edit),cancellationToken);
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.DatabaseBackups(this.owner,definitionId),cancellationToken);
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.SaveDatabaseBackupSchedule(this.owner,edit),cancellationToken);
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>Task.Run(()=>this.service.CreateDatabaseBackup(this.owner,request,cancellationToken).Status(),cancellationToken),cancellationToken).Unwrap();
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.service.ExportDatabaseBackupRecoveryKey(this.owner),cancellationToken);
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.SaveServerSettings(this.owner,request),cancellationToken);
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>

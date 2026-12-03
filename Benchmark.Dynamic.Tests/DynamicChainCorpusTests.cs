@@ -121,6 +121,21 @@ public sealed class DynamicChainCorpusTests{
         await RunAsync(SourceTarget.SystemArray,2,stride:1,requireKnownDefectsToFail:false,style,specs:HandWrittenChain2Specs(QueryOperatorIds.ToArray));
     }
 
+    [Theory,Trait("Category","ChainCorpus")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TsavoriteSingleAndDoubleChainsMatchAcrossLogResidency(bool evict){
+        ExhaustiveQuerySpec[] cases=[
+            new(900_120,[],QueryOperatorIds.Count),
+            new(900_121,[QueryOperatorIds.Where],QueryOperatorIds.Count),
+            new(900_122,[QueryOperatorIds.Where,QueryOperatorIds.Select],QueryOperatorIds.ToArray),
+        ];
+        var executed=await RunAsync(SourceTarget.SystemTsavorite,2,stride:1,requireKnownDefectsToFail:false,
+            specs:cases,storage:new(Kind:"Temporary",IndexBytes:4096,PageBytes:4096,SegmentBytes:65536,MemoryBytes:65536,
+                EvictTsavoriteLog:evict));
+        Assert.Equal(cases.Length,executed);
+    }
+
     // 2026-11-12 の2演算子全組み合わせで見つかった FLinq の限界。Cast<object>().Cast<T>() / OfType<T>() の直後(または直前)に
     // OrderBy / OrderBy(キー) / Reverse が並び、Count / Sum / Any で終わると、FLinq(最適化あり)が FLINQ002(展開できない)になる。
     // 型を消した列の並べ替えを、スカラーの終端へ畳めない。結果は System.Linq と食い違わない(実行時に例外になる)。
@@ -136,14 +151,15 @@ public sealed class DynamicChainCorpusTests{
 
     private static Task RunPairsAsync(SourceTarget target)=>RunAsync(target,1,stride:1,requireKnownDefectsToFail:false);
 
-    private static async Task RunAsync(
+    private static async Task<int> RunAsync(
         SourceTarget target,
         int intermediateCount,
         int stride,
         bool requireKnownDefectsToFail,
         QueryEmissionStyle style=QueryEmissionStyle.Method,
         IReadOnlyList<string>? terminals=null,
-        IEnumerable<ExhaustiveQuerySpec>? specs=null){
+        IEnumerable<ExhaustiveQuerySpec>? specs=null,
+        WorkerStorageSettings? storage=null){
         var seed=Seed256.Parse("0xC0DE");
         var runner=new DynamicWorkerExecutionRunner();
         var intermediates=ExhaustiveQueryEnumerator.GetIntermediateOperatorIds(target);
@@ -168,7 +184,8 @@ public sealed class DynamicChainCorpusTests{
                 new WorkerMeasurementProfile("Corpus-v1",0,1,0,1),
                 RandomQueryGenerator.GeneratorVersion,
                 QueryCapabilityProfile.CurrentProfileVersion.ToString(),
-                BuiltInOperatorCatalog.OperatorSetVersion.ToString());
+                BuiltInOperatorCatalog.OperatorSetVersion.ToString(),
+                StorageSettings:storage);
             var result=await DynamicWorkerRetry.RunAsync(()=>runner.ExecuteAsync(request,query,(int)spec.Ordinal,target,0,CancellationToken.None));
             ChainCorpusProgress.Record(intermediateCount,stride,spec.Ordinal,spec.Operators,spec.Terminal,result.Status,result.AssemblyUnloaded);
             executed++;
@@ -195,5 +212,6 @@ public sealed class DynamicChainCorpusTests{
         Assert.True(
             failures.Count==0,
             $"{failures.Count}/{executed} failed:{Environment.NewLine}{string.Join(Environment.NewLine+Environment.NewLine,failures)}");
+        return executed;
     }
 }

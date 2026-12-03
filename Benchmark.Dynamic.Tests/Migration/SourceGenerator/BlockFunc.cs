@@ -39,6 +39,42 @@ public sealed class BlockFunc{
     private static readonly string[] Modes=["AllOff","NoneOff","AllCounter","NoneCounter"];
 
     [Fact]
+    public void StagesShareTheVariableWrittenByAnotherOperator(){
+        const string source="""
+            using System.Linq;
+            using Seamless.FLinq;
+            namespace Sample;
+            public sealed class Probe{
+                public static int[] Run(int[] source,int limit)=>Query(source,limit);
+                public static int[] RunOrdinary(int[] source,int limit)=>OrdinaryQuery(source,limit);
+                [LinqIntercept(true,Optimizations=LinqOptimizations.All,EmitOptimizationStages=true)]
+                private static int[] Query(int[] source,int limit)=>source
+                    .Where(value=>value>unchecked(limit*2))
+                    .Select(value=>{limit++;return value;}).ToArray();
+                [LinqIntercept(true,Optimizations=LinqOptimizations.All)]
+                private static int[] OrdinaryQuery(int[] source,int limit)=>source
+                    .Where(value=>value>unchecked(limit*2))
+                    .Select(value=>{limit++;return value;}).ToArray();
+            }
+            """;
+        GeneratorIdentity? identity=null;
+        var result=Generate(source,"mutable-capture",ref identity);
+        ExecutableGeneration.Run(result.Compilation,"Sample.Probe",probe=>{
+            var input=new[]{3,3,5,5,7};
+            var expected=new[]{3,5,7};
+            Assert.Equal(expected,(int[])probe.GetMethod("Run")!.Invoke(null,[input,1])!);
+            Assert.Equal(expected,(int[])probe.GetMethod("RunOrdinary")!.Invoke(null,[input,1])!);
+            var steps=Assert.Single(probe.Assembly.GetTypes(),type=>type.Name.EndsWith("_Steps",StringComparison.Ordinal));
+            foreach(var stage in new[]{"Original","AfterLogicalOptimization","AfterPipelineOptimization","Final"}){
+                var execute=steps.GetMethod(stage);
+                Assert.NotNull(execute);
+                Assert.Equal(expected,(int[])execute.Invoke(null,[input,1])!);
+            }
+            return true;
+        });
+    }
+
+    [Fact]
     public void LiteralValuesAndThisCapture(){
         var observations=new List<object>();
         var failures=new List<string>();

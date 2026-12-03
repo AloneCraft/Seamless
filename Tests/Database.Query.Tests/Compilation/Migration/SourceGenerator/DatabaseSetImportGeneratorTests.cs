@@ -20,7 +20,7 @@ public sealed class DatabaseSetImportGeneratorTests {
             result.GeneratedSources,
             static value=>value.HintName.Contains("Catalog.Container.g.cs",StringComparison.Ordinal)).SourceText.ToString();
 
-        Assert.Contains("_=this.Items.Add(row);",generated,StringComparison.Ordinal);
+        Assert.Contains("ImportTableRow(this.Items,row);",generated,StringComparison.Ordinal);
         Assert.DoesNotContain("duplicate tuple",generated,StringComparison.Ordinal);
     }
 }

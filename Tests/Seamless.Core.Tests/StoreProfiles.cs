@@ -7,18 +7,21 @@ namespace Execution.Tests;
 
 public sealed class StoreProfiles{
     [Theory]
-    [InlineData("fixed",512)]
-    [InlineData("doubling",8192)]
+    [InlineData("fixed",512,false)]
+    [InlineData("doubling",8192,false)]
     // ディスク上の行の確認読みは1,024行の区切りでまとめて出す(Scans/Lookup.cs)。同じキーの古い版と新しい版が
     // 同じ区切りにも別の区切りにも入り、利用側の受け皿(4,096件)の切れ目とも重なる件数でも確かめる。
-    [InlineData("doubling",50000)]
-    public void DiskEnumerationPreservesCollidingKeys(string growth,int count){
+    [InlineData("doubling",50000,false)]
+    [InlineData("doubling",50000,true)]
+    public void DiskEnumerationPreservesCollidingKeys(string growth,int count,bool sequential){
         Policy policy=new Policy<Doubling>();
         if(growth=="fixed"){policy=new Policy<Fixed>();}
         using var owner=CommonStore.CreateTemporary(limits:new(){MemoryBytes=32L<<20},options:new(){Growth=policy});
         using var data=owner.CreateTsavorite<int,int>("dictionary");
         using var values=data.Create();
         for(var index=0;index<count;index++){values[index]=index^42;}
+        if(sequential){Assert.True(data.Store.Log.HeadAddress>data.Store.Log.BeginAddress);}
+        using global::Seamless.Collections.Tsavorite.Scans.Lookup.SequentialRequest? scan=sequential?global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential():null;
         var actual=values.ToArray();
         Assert.Equal(count,actual.Length);
         Assert.Equal(count,actual.Select(pair=>pair.Key).Distinct().Count());

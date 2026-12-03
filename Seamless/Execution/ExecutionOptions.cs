@@ -13,7 +13,11 @@ public sealed record ExecutionOptions{
     public string TemporaryDirectory{get;init;}=Path.Combine(Path.GetTempPath(),"Seamless","Execution");
     public CancellationToken CancellationToken{get;init;}
     public int MaximumQueryWorkers{get;init;}=Math.Max(1,Environment.ProcessorCount);
+    internal NumaScanPlacement? NumaScanPlacement{get;init;}
+    internal NumaScanPlacement? AdaptiveNumaCountPlacement{get;init;}
+    internal int NumaCountObservationInterval{get;init;}=NumaCountPolicy.ComparisonInterval;
     public DateTime? StatementTimestamp{get;init;}
+    internal SequentialTemporaryFiles? SequentialTemporaryFiles{get;init;}
 }
 public enum ResourceLimitKind{Memory,TemporaryStorage,SingleElement}
 public sealed class ResourceLimitException(ResourceLimitKind kind,long requestedBytes,long limitBytes):InvalidOperationException($"Resource limit exceeded: {kind}; requested={requestedBytes}; limit={limitBytes}."){

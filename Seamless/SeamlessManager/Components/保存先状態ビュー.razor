@@ -1,0 +1,85 @@
+@using System.Text.Json
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceProvider サービス
+@inject IManagementOperations 管理操作
+@implements IDisposable
+
+<section aria-label="保存先の状態" class="保存先診断">
+    <style>
+        .保存先診断 { display:grid; grid-template-columns:minmax(12rem, 1fr) minmax(0, 3fr); gap:1.25rem; }
+        .保存先診断 nav ul { list-style:none; padding:0; margin:0; }
+        .保存先診断 nav li button { width:100%; text-align:start; overflow-wrap:anywhere; }
+        .保存先診断 nav li small { display:block; }
+        .保存先診断 dd { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 1rem; }
+        @@media(max-width:700px){ .保存先診断 { grid-template-columns:1fr; } }
+    </style>
+    <nav aria-label="DB 保存先">
+        <h3>DB 保存先</h3>
+        <button type="button" class="控えめボタン" disabled="@読込中" @onclick="再読込Async">更新</button>
+        <ul>
+            @foreach(var 行 in this.一覧){
+                var 名前=値(行,"name");
+                <li @key="名前"><button type="button" aria-pressed="@(this.選択==名前)" @onclick="()=>this.選択=名前"><strong>@名前</strong><small>@値(行,"status")</small></button></li>
+            }
+        </ul>
+        @if(this.次 is not null){<button type="button" class="控えめボタン" disabled="@読込中" @onclick="次を読むAsync">続きを取得</button>}
+    </nav>
+    <section aria-label="保存先の詳細">
+        @if(this.失敗 is not null){<p role="alert">@this.失敗</p>}
+        @if(this.読込中){<p role="status">保存先を確認しています…</p>}
+        @if(this.一覧.FirstOrDefault(行=>値(行,"name")==this.選択) is {ValueKind:JsonValueKind.Object} 対象){
+            <h3>@値(対象,"name")</h3>
+            <p>@値(対象,"status")</p>
+            @if(this.フォルダーを開く is not null){
+                <button type="button" class="控えめボタン" @onclick="保存先を開くAsync"><操作アイコン 種類="フォルダー"/> エクスプローラーで開く</button>
+            }
+            <dl>
+                <dt>見つかったもの</dt><dd>@値(対象,"found")</dd>
+                <dt>DB 一覧の表示と読み取りの状態</dt><dd>@値(対象,"reason")</dd>
+                <dt>対処方法</dt><dd>@値(対象,"action")</dd>
+            </dl>
+        }else if(!this.読込中&&this.失敗 is null){
+            <p>@(this.一覧.Count==0?"DB の保存先が見つかりません。":"左の一覧から保存先を選択してください。")</p>
+        }
+    </section>
+</section>
+
+@code{
+    private readonly CancellationTokenSource 寿命=new();
+    private readonly List<JsonElement> 一覧=[];
+    private TableRowCursor? 次;
+    private string? 選択,失敗;
+    private bool 読込中;
+
+    private Action<string>? フォルダーを開く=>this.サービス.GetKeyedService<Action<string>>("OpenStorageDirectory");
+    private async Task 保存先を開くAsync(){
+        if(this.選択 is not {} 名前||this.フォルダーを開く is not {} 開く){return;}
+        this.失敗=null;
+        try{
+            await this.管理操作.InfoAsync(this.寿命.Token);
+            開く(名前);
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(Exception エラー){this.失敗=エラー.Message;}
+    }
+    protected override Task OnInitializedAsync()=>this.再読込Async();
+    private static string 値(JsonElement 行,string 項目)=>行.GetProperty(項目).GetString()??"";
+    private async Task 再読込Async(){
+        this.一覧.Clear();
+        this.次=null;
+        await this.読むAsync(null);
+    }
+    private Task 次を読むAsync()=>this.読むAsync(this.次);
+    private async Task 読むAsync(TableRowCursor? カーソル){
+        this.読込中=true;
+        this.失敗=null;
+        try{
+            var ページ=await this.管理操作.ReadRowsAsync(new("system","StorageStatus",25){Cursor=カーソル},this.寿命.Token);
+            if(this.寿命.IsCancellationRequested){return;}
+            this.一覧.AddRange(ページ.Rows.Select(行=>行.Values));
+            this.次=ページ.NextCursor;
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(Exception エラー){this.失敗=エラー.Message;}
+        finally{this.読込中=false;}
+    }
+    public void Dispose(){this.寿命.Cancel();this.寿命.Dispose();}
+}

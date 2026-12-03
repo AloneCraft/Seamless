@@ -1,4 +1,4 @@
-﻿using Seamless.FLinq;
+using Seamless.FLinq;
 
 using Test.System.Linq.Intercept;
 

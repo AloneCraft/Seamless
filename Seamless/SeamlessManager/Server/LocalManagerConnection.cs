@@ -13,7 +13,7 @@ public sealed record LocalManagerConnection(Guid InstanceId,string PipeName,int 
         var path=Path.Combine(root,FileName);
         if(!File.Exists(path)){return null;}
         var connection=JsonSerializer.Deserialize<LocalManagerConnection>(File.ReadAllText(path),ManagementJson.Options)??throw new InvalidDataException("Managerの接続情報が空です。");
-        if(connection.InstanceId==Guid.Empty||connection.PipeName!=LocalServerConnection.PipeNameFor(connection.InstanceId)){throw new InvalidDataException("ManagerのIPC接続情報が不正です。");}
+        if(connection.InstanceId==Guid.Empty||!LocalServerConnection.IsPipeName(connection.PipeName)){throw new InvalidDataException("ManagerのIPC接続情報が不正です。");}
         _=connection.GetPipeEndpoint();
         if(!LocalProcessIdentity.Matches(connection.Pid,connection.CreationUtc,connection.ProcessIdentity)){return null;}
         return connection;

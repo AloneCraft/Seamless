@@ -22,7 +22,8 @@ using Seamless.Execution;
 namespace Seamless.Linq;
 internal static class ExternalSort<T,TKey>{
     private readonly record struct Row(long Position,TKey Key,T Value);
-    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> keyComparer){
+    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> keyComparer,
+        IQueryStorageSource? inputStorage=null,SequentialTemporaryFiles? sequentialFiles=null){
         using var metadata=scope.Budget.ReserveMemory(2048);
         using var memory=scope.Budget.ReserveMemory(0);
         var runs=new TemporaryFile?[64];
@@ -32,12 +33,15 @@ internal static class ExternalSort<T,TKey>{
             if(comparison!=0){return comparison;}
             return x.Position.CompareTo(y.Position);
         });
-        var threshold=Math.Max(1,(scope.Budget.MemoryLimitBytes-scope.Budget.MemoryBytes)/3);
         var canEncode=scope.Codecs.CanEncode<(long,TKey,T)>();
         global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)>? codec=null;
         if(canEncode){codec=scope.Codecs.Get<(long,TKey,T)>();}
+        // 組み込みの値codecで同期読み取りする退避だけを、別の枝へ引き渡す。
+        if(sequentialFiles is not null&&(!canEncode||!scope.Codecs.CanUseParallelCodec<(long,TKey,T)>())){sequentialFiles=null;}
         long position=0,values=0;
         TemporaryFile? final=null;
+        string? spillRoot=null;
+        var resolvedPlacement=false;
         try{
             foreach(var value in source){
                 scope.ThrowIfUnavailable();
@@ -45,8 +49,10 @@ internal static class ExternalSort<T,TKey>{
                 position=checked(position+1);
                 long size=96;
                 if(codec is not null){size=checked(size+4L*codec.GetEncodedLength((row.Position,row.Key,row.Value)));}
+                // 入力側の演算子も同じ親予算を使う。今の空きとこのバッファの予約から退避の境界を決める。
+                var threshold=Math.Max(1,(scope.Budget.AvailableMemoryBytes+memory.Bytes)/3);
                 if(rows.Count>0&&memory.Bytes+size+Unsafe.SizeOf<Row>()*2L>threshold){
-                    AddRun(WriteRun(),runs,scope,codec!,comparer);
+                    AddRun(WriteRun(),runs,scope,codec!,comparer,spillRoot,sequentialFiles);
                 }
                 var capacity=rows.Capacity;
                 if(rows.Count==capacity){capacity=Math.Max(4,checked(capacity*2));}
@@ -61,11 +67,11 @@ internal static class ExternalSort<T,TKey>{
                 foreach(var row in rows){scope.ThrowIfUnavailable();yield return row.Value;}
                 yield break;
             }
-            if(rows.Count>0){AddRun(WriteRun(),runs,scope,codec!,comparer);}
+            if(rows.Count>0){AddRun(WriteRun(),runs,scope,codec!,comparer,spillRoot,sequentialFiles);}
             foreach(var run in runs){
                 if(run is null){continue;}
                 if(final is null){final=run;}
-                else{final=Merge(scope,final,run,codec!,comparer);}
+                else{final=Merge(scope,final,run,codec!,comparer,spillRoot,sequentialFiles);}
             }
             if(final is not null){
                 using var reader=new Cursor(scope,final,codec!);
@@ -78,28 +84,36 @@ internal static class ExternalSort<T,TKey>{
         TemporaryFile WriteRun(){
             if(codec is null){throw new CodecUnavailableException(typeof((long,TKey,T)));}
             rows.Sort(comparer);
-            var file=scope.CreateTemporaryFile();
+            var placement=resolvedPlacement?default:QuerySpillPlacement.SelectPlacement(inputStorage,scope.Budget,QuerySpillPlacement.OrderBy,
+                QuerySpillPlacement.MergeRuns,scope.TemporaryDirectory,scope.Budget.MemoryLimitBytes,scope.Budget.TemporaryStorageLimitBytes);
+            if(!resolvedPlacement){spillRoot=placement.Directory;}
+            var file=scope.CreateTemporaryFile(spillRoot,sequentialFiles);
             try{
+                if(!resolvedPlacement){
+                    resolvedPlacement=true;
+                    QuerySpillPlacement.RecordOpened("OrderBySpillPlacement",placement);
+                }
                 foreach(var row in rows){Write(scope,file,codec,row);}
                 rows.Clear();rows.Capacity=0;values=0;memory.Resize(0);
                 file.Position=0;return file;
             }catch{file.Dispose();throw;}
         }
     }
-    private static void AddRun(TemporaryFile file,TemporaryFile?[] runs,ExecutionScope scope,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,IComparer<Row> comparer){
+    private static void AddRun(TemporaryFile file,TemporaryFile?[] runs,ExecutionScope scope,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,IComparer<Row> comparer,string? spillRoot,SequentialTemporaryFiles? sequentialFiles){
         try{
             for(var level=0;level<runs.Length;level++){
                 if(runs[level] is null){runs[level]=file;return;}
                 var previous=runs[level]!;
                 runs[level]=null;
-                file=Merge(scope,previous,file,codec,comparer);
+                file=Merge(scope,previous,file,codec,comparer,spillRoot,sequentialFiles);
             }
             throw new OverflowException("The number of sort runs exceeds Int64 capacity.");
         }catch{file.Dispose();throw;}
     }
-    private static TemporaryFile Merge(ExecutionScope scope,TemporaryFile first,TemporaryFile second,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,IComparer<Row> comparer){
-        var output=scope.CreateTemporaryFile();
+    private static TemporaryFile Merge(ExecutionScope scope,TemporaryFile first,TemporaryFile second,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,IComparer<Row> comparer,string? spillRoot,SequentialTemporaryFiles? sequentialFiles){
+        TemporaryFile? output=null;
         try{
+            output=scope.CreateTemporaryFile(spillRoot,sequentialFiles);
             using var left=new Cursor(scope,first,codec);
             using var right=new Cursor(scope,second,codec);
             var hasLeft=left.MoveNext();var hasRight=right.MoveNext();
@@ -113,7 +127,7 @@ internal static class ExternalSort<T,TKey>{
             }
             output.Position=0;
             return output;
-        }catch{output.Dispose();throw;}
+        }catch{output?.Dispose();throw;}
         finally{first.Dispose();second.Dispose();}
     }
     private static void Write(ExecutionScope scope,TemporaryFile file,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,Row row){
@@ -143,7 +157,7 @@ internal static class ExternalSort<T,TKey>{
         BinaryPrimitives.WriteInt32LittleEndian(length,bytes.Length);
         file.Write(length);file.Write(bytes);
     }
-    private sealed class Cursor:IDisposable{
+    private struct Cursor:IDisposable{
         private readonly ExecutionScope scope;
         private readonly TemporaryFile file;
         private readonly long end;
@@ -151,9 +165,9 @@ internal static class ExternalSort<T,TKey>{
         private readonly ResourceReservation memory;
         public Cursor(ExecutionScope scope,TemporaryFile file,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec){
             this.scope=scope;this.file=file;this.codec=codec;
-            this.memory=scope.Budget.ReserveMemory(0);
             file.Position=0;
             this.end=file.Length;
+            this.memory=scope.Budget.ReserveMemory(0);
         }
         public Row Current{get;private set;}
         public bool MoveNext(){

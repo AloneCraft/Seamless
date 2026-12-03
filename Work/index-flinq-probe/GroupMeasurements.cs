@@ -32,7 +32,9 @@ internal sealed class Measurements:IDisposable{
     public object Stop(){
         var io=ProcessIo.Read(process.Handle);
         return new{allocated=GC.GetTotalAllocatedBytes(true)-allocated,workingSetPeak=process.PeakWorkingSet64,
-            readBytes=io.ReadBytes-before.ReadBytes,writeBytes=io.WriteBytes-before.WriteBytes,files,fileBytes,handles};
+            readBytes=io.ReadBytes-before.ReadBytes,writeBytes=io.WriteBytes-before.WriteBytes,
+            readOperations=io.ReadOperations-before.ReadOperations,writeOperations=io.WriteOperations-before.WriteOperations,
+            files,fileBytes,handles};
     }
     [LinqIntercept(false)]
     public void VerifyClean(){

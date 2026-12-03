@@ -7,6 +7,7 @@ function Get-FileHash([Parameter(Mandatory)][string]$LiteralPath,[string]$Algori
 }
 
 Add-Type -AssemblyName System.Data
+. (Join-Path $PSScriptRoot 'New-TestSqlDatabase.ps1')
 Add-Type -Path (Join-Path $PSScriptRoot 'TpcEFlatLoader.cs') -ReferencedAssemblies System.Data,System.Xml
 function Open-Database([string]$name) {
     $builder=New-Object System.Data.SqlClient.SqlConnectionStringBuilder
@@ -60,7 +61,7 @@ try {
         } finally {$db.Dispose()}
     }
     if($manifest.status -ne 'generated') {throw 'The manifest is completed but TPC_E is absent; refusing to recreate it.'}
-    [void](Exec $master 'CREATE DATABASE [TPC_E]')
+    New-TestSqlDatabase $master 'TPC_E'
     [void](Exec $master 'ALTER DATABASE [TPC_E] SET ALLOW_SNAPSHOT_ISOLATION ON')
     $db=Open-Database 'TPC_E'
     try {

@@ -883,9 +883,24 @@ namespace Tsavorite.core
             if (epoch.ThisInstanceProtected())
                 throw new TsavoriteException("Cannot use GrowIndex when using non-async sessions");
 
-            var indexResizeTask = new IndexResizeSMTask<TStoreFunctions, TAllocator>(this);
-            var indexResizeSM = new IndexResizeSM(indexResizeTask);
-            return await stateMachineDriver.RunAsync(indexResizeSM).ConfigureAwait(false);
+            lock (indexEnumerationGate)
+            {
+                if (indexEnumerationCount != 0 || indexGrowthInProgress)
+                    return false;
+                indexGrowthInProgress = true;
+            }
+
+            try
+            {
+                var indexResizeTask = new IndexResizeSMTask<TStoreFunctions, TAllocator>(this);
+                var indexResizeSM = new IndexResizeSM(indexResizeTask);
+                return await stateMachineDriver.RunAsync(indexResizeSM).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (indexEnumerationGate)
+                    indexGrowthInProgress = false;
+            }
         }
 
         /// <summary>

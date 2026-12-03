@@ -60,6 +60,8 @@ public sealed partial class InProcessManagementHost{
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Functions(user,request),cancellationToken).AsTask();
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.GetFunctionDetails(user,target),cancellationToken).AsTask();
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeAsync((service,user)=>service.ExecuteFunctionAsync(user,frozen,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();}
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ExecuteAdHocQueryAsync(user,request,cancellationToken),cancellationToken).AsTask().Unwrap();
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default){
         var frozen=request.Freeze();return this.InvokeAsync((service,user)=>service.ExecuteObjectAsync(user,frozen,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();
     }
@@ -77,8 +79,22 @@ public sealed partial class InProcessManagementHost{
         this.InvokeAsync((service,user)=>service.Queries(user,request),cancellationToken).AsTask();
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.RecoveryGuide(user,scenario),cancellationToken).AsTask();
+    public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken).AsTask();
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerSettings(user),cancellationToken).AsTask();
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ReadCalibrationSettings(user,databaseId),cancellationToken).AsTask();
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.SaveCalibrationSettings(user,edit),cancellationToken).AsTask();
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.DatabaseBackups(user,definitionId),cancellationToken).AsTask();
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.SaveDatabaseBackupSchedule(user,edit),cancellationToken).AsTask();
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>Task.Run(()=>service.CreateDatabaseBackup(user,request,cancellationToken).Status(),cancellationToken),cancellationToken).AsTask().Unwrap();
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync((service,user)=>service.ExportDatabaseBackupRecoveryKey(user),cancellationToken).AsTask();
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.SaveServerSettings(user,request),cancellationToken).AsTask();
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>

@@ -21,4 +21,25 @@ public sealed partial class SqlQueryEngine{
         Assert.Equal(new object?[]{-922337203685477.5808m,214748.3647m,-214748.3648m,1.2346m,-1.2346m,DateOnly.MinValue,DateOnly.MaxValue},row);
         Assert.Equal(8115,Assert.Throws<SqlQueryException>(()=>engine.Prepare("SELECT CAST(922337203685477.5808 AS money)","Original DB").Execute().Rows.ToArray()).Number);
     }
+    [Fact]
+    public void RealOperandsAndMoneyConversionsMatchSqlServer(){
+        var engine=new Seamless.Database.Query.SqlQueryEngine(new SemanticCatalog());
+        var row=Assert.Single(engine.Prepare("""
+            SELECT CAST(-16777216 AS real)+16777217,
+                CAST(CAST(1.23455 AS real) AS money),
+                CAST(CAST(-1.23455 AS real) AS smallmoney),
+                CAST(CAST(1234.5673828125 AS real) AS money)
+            ""","Original DB").Execute().Rows);
+        Assert.Equal(new object?[]{0f,1.2345m,-1.2345m,1234.5674m},row);
+    }
+    [Fact]
+    public void RealToDecimalRoundsTheStoredBinaryValue(){
+        var engine=new Seamless.Database.Query.SqlQueryEngine(new SemanticCatalog());
+        var row=Assert.Single(engine.Prepare("""
+            SELECT CONVERT(decimal(14,2),CONVERT(real,1.255)),
+                CONVERT(decimal(14,2),CONVERT(real,-1.255)),
+                CONVERT(numeric(28,20),CONVERT(real,1)/3)
+            ""","Original DB").Execute().Rows);
+        Assert.Equal(new object?[]{1.25m,-1.25m,0.33333334326744079590m},row);
+    }
 }

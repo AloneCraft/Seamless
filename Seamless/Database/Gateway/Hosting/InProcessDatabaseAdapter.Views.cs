@@ -54,7 +54,7 @@ public sealed partial class InProcessDatabaseAdapter{
 
         IEnumerable<object?[]> Read(){
             using var read=this.AcquireReadSession(session);
-            using var readOnly=this.database.Options.GatewayProfile is not null?this.database.BeginGatewayReadOnlyExecution():null;
+            using var readOnly=this.GatewayProfile is not null?this.database.BeginGatewayReadOnlyExecution():null;
             var rows=query.ReadInSql(this.database,session.SnapshotTransaction?.Scope);
             foreach(var row in rows){
                 scope.ThrowIfUnavailable();

@@ -19,13 +19,18 @@ public sealed class DatabaseRows<TKey,TRecord>:IEnumerable<TRecord> where TKey:s
             this.database.ValidateQueryAccess();var more=TStrategy.Invoke(ref strategy,iterator.Current);this.database.ValidateQueryAccess();if(!more){break;}
         }
     }
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public void IterateMeasured<TStrategy>(ref TStrategy strategy,QueryScanInput input) where TStrategy:struct,IStrategy<TStrategy,TRecord>{
+        if(this.versioned is {} rows){rows.IterateMeasured(ref strategy,input);return;}
+        this.Iterate(ref strategy);
+    }
     public void IterateParallel<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
         if(this.versioned is{} rows){rows.IterateParallel(ref strategy);return;}
         // 従来方式の列挙子とoverlayはworkerへ共有しない。
         this.Iterate(ref strategy);
     }
     public long GetLongCount(){
-        if(this.versioned is{} rows){var count=new CountStrategy();rows.IterateParallel(ref count);return count.Value;}
+        if(this.versioned is{} rows){return rows.GetLongCount();}
         // 従来方式だけは、読取保護下で自己overlayを反映する既存の論理件数を利用できる。
         return this.database.WithReadGate(()=>{
             if(this.source is StoredTable<TKey,TRecord> table){return table.LongCount;}
@@ -33,17 +38,13 @@ public sealed class DatabaseRows<TKey,TRecord>:IEnumerable<TRecord> where TKey:s
             long count=0;foreach(var row in this.source){count=checked(count+1);}return count;
         });
     }
-    private struct CountStrategy:IParallelStrategy<CountStrategy,TRecord>{
-        internal long Value;
-        public static bool Invoke(ref CountStrategy self,TRecord row){self.Value=checked(self.Value+1);return true;}
-        public static CountStrategy CreatePartial(in CountStrategy seed)=>new();
-        public static void Merge(ref CountStrategy result,in CountStrategy partial)=>result.Value=checked(result.Value+partial.Value);
-    }
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public long GetLongCountMeasured(QueryScanInput input)=>this.versioned is {} rows?rows.GetLongCount(input):this.GetLongCount();
     public TResult ExecuteQuery<TResult>(Func<TResult> query){
         ArgumentNullException.ThrowIfNull(query);if(this.versioned is{} rows){return rows.ExecuteQuery(query);}return this.database.WithReadGate(query);
     }
     public ExecutionScope CreateQueryScope(){
-        if(this.versioned is{} rows){return rows.CreateQueryScope();}this.database.ValidateQueryAccess();return this.database.ExecutionResources.CreateChild(this.database.ValidateQueryAccess);
+        if(this.versioned is{} rows){return rows.CreateQueryScope();}return this.database.CreateGeneratedQueryScope(null);
     }
     public QueryResultBuffer<TResult> CreateResultBuffer<TResult>(){
         if(this.versioned is{} rows){return rows.CreateResultBuffer<TResult>();}return new(this.database.ExecutionResources,this.database.ValidateQueryAccess);

@@ -25,11 +25,51 @@ internal static class SqlServerSessionSettings{
         }
         return TryRead(statement,session,out result);
     }
-    internal static bool TryRead(TSqlStatement statement,SessionContext session,out QueryResult result){
+    internal static bool TryRead(TSqlStatement statement,SessionContext session,out QueryResult result,IReadOnlyDictionary<string,object?>? values=null,bool metadataOnly=false,
+        Func<string>? databaseUser=null,Func<string?,int?>? databaseRole=null){
         result=QueryResult.Empty;
-        if(statement is SelectStatement{Into:null,WithCtesAndXmlNamespaces:null,ComputeClauses.Count:0,OptimizerHints.Count:0,QueryExpression:QuerySpecification{SelectElements.Count:1,FromClause:null,WhereClause:null,GroupByClause:null,HavingClause:null,WindowClause:null,TopRowFilter:null,OrderByClause:null,OffsetClause:null,ForClause:null,UniqueRowFilter:UniqueRowFilter.NotSpecified} query}&&query.SelectElements[0] is SelectScalarExpression{Expression:GlobalVariableExpression variable} selected){
+        if(statement is SelectStatement{Into:null,WithCtesAndXmlNamespaces:null,ComputeClauses.Count:0,OptimizerHints.Count:0,QueryExpression:QuerySpecification{SelectElements.Count:1,FromClause:null,WhereClause:null,GroupByClause:null,HavingClause:null,WindowClause:null,TopRowFilter:null,OrderByClause:null,OffsetClause:null,ForClause:null,UniqueRowFilter:UniqueRowFilter.NotSpecified} query}&&query.SelectElements[0] is SelectScalarExpression selected){
+            var name=selected.ColumnName?.Value??"";
+            if(databaseUser is not null&&selected.Expression is FunctionCall{CallTarget:null,OverClause:null,WithinGroupClause:null,
+                UniqueRowFilter:UniqueRowFilter.NotSpecified,Parameters.Count:0} user
+                &&user.FunctionName.Value.Equals("USER_NAME",StringComparison.OrdinalIgnoreCase)){
+                result=new([new ColumnMetadata(name,typeof(string),"nvarchar",false,false,0,128)],metadataOnly?[]:[[databaseUser()]],metadataOnly?0:1);
+                return true;
+            }
+            if(databaseRole is not null&&selected.Expression is FunctionCall{CallTarget:null,OverClause:null,WithinGroupClause:null,
+                UniqueRowFilter:UniqueRowFilter.NotSpecified,Parameters:[StringLiteral or NullLiteral]} member
+                &&(member.FunctionName.Value.Equals("IS_MEMBER",StringComparison.OrdinalIgnoreCase)||member.FunctionName.Value.Equals("IS_ROLEMEMBER",StringComparison.OrdinalIgnoreCase))){
+                var role=(member.Parameters[0] as StringLiteral)?.Value;
+                result=new([new ColumnMetadata(name,typeof(int),"int",true,false,0)],metadataOnly?[]:[[databaseRole(role)]],metadataOnly?0:1);
+                return true;
+            }
+            if(selected.Expression is FunctionCall{CallTarget:null,OverClause:null,WithinGroupClause:null,
+                UniqueRowFilter:UniqueRowFilter.NotSpecified,Parameters:[var argument]} function
+                &&function.FunctionName.Value.Equals("SESSION_CONTEXT",StringComparison.OrdinalIgnoreCase)){
+                var key=argument switch{
+                    StringLiteral literal=>literal.Value,
+                    NullLiteral=>null,
+                    VariableReference reference when values?.TryGetValue(reference.Name,out var bound)==true=>bound,
+                    VariableReference when metadataOnly=>null,
+                    VariableReference=>throw new SqlQueryException("The session context key variable is undeclared.",137),
+                    _=>throw new SqlQueryException("A session context key must be a string.",15666)
+                };
+                if(key is not(null or string)){throw new SqlQueryException("A session context key must be a string.",15666);}
+                result=new([new ColumnMetadata(name,typeof(object),"sql_variant",true,false,0)],[[session.ReadSqlSessionValue((string?)key)]],1);
+                return true;
+            }
+            if(selected.Expression is not GlobalVariableExpression variable){return false;}
+            (string? Text,int Length) serverValue=variable.Name.ToUpperInvariant() switch{
+                "@@VERSION"=>(SqlServerVersion.Banner,300),
+                "@@SERVICENAME"=>(SqlServerVersion.ServiceName,128),
+                _=>default
+            };
+            if(serverValue.Text is{} text){
+                result=new([new ColumnMetadata(name,typeof(string),"nvarchar",false,false,0,serverValue.Length)],[[text]],1);
+                return true;
+            }
             int value;if(variable.Name.Equals("@@TRANCOUNT",StringComparison.OrdinalIgnoreCase)){value=session.TransactionCount;}else if(variable.Name.Equals("@@LOCK_TIMEOUT",StringComparison.OrdinalIgnoreCase)){value=session.LockTimeoutMilliseconds;}else if(variable.Name.Equals("@@TEXTSIZE",StringComparison.OrdinalIgnoreCase)){value=int.MaxValue;}else{return false;}
-            result=new([new ColumnMetadata(selected.ColumnName?.Value??"",typeof(int),"int",false,false,0)],[new object?[]{value}],1);return true;
+            result=new([new ColumnMetadata(name,typeof(int),"int",false,false,0)],[new object?[]{value}],1);return true;
         }
         return false;
     }

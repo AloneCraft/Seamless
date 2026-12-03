@@ -5,15 +5,16 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed class WorkspaceSelection{
-    [Theory][InlineData(true,false)][InlineData(false,false)][InlineData(true,true)]
-    public async Task NewDatabaseInputRequiresDraftSupportAndWaitsForNameEditing(bool draftSupported,bool renaming){
+    [Theory][InlineData(true,true,false)][InlineData(true,false,false)][InlineData(false,true,false)][InlineData(true,true,true)]
+    public async Task NewDatabaseInputRequiresDraftSupportAndAReadyDraftListAndWaitsForNameEditing(bool draftSupported,bool draftListReady,bool renaming){
         await using var component=new 管理ワークスペース();
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
         component.GetType().GetProperty("利用者",flags)!.SetValue(component,new UserInfo("owner",[new("*",ManagementPermission.All)],false));
         component.GetType().GetField("DB一括適用対応か",flags)!.SetValue(component,draftSupported);
+        component.GetType().GetField("未公開DB読込済みか",flags)!.SetValue(component,draftListReady);
         if(renaming){component.GetType().GetField("DB名前変更ID",flags)!.SetValue(component,"db:db");}
         component.GetType().GetMethod("新規DB開始時",flags)!.Invoke(component,null);
-        Assert.Equal(draftSupported&&!renaming,component.GetType().GetField("DB名編集中か",flags)!.GetValue(component));
+        Assert.Equal(draftSupported&&draftListReady&&!renaming,component.GetType().GetField("DB名編集中か",flags)!.GetValue(component));
     }
     [Theory][InlineData(true)][InlineData(false)]
     public async Task ChangingDatabaseClearsThePreviousExecutionContext(bool changeDatabase){

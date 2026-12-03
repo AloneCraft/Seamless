@@ -3,16 +3,21 @@
 <div @ref="根" class="型入力" data-候補表示="@表示中か.ToString().ToLowerInvariant()">
     <input @ref="入力" role="combobox" aria-label="@表示文言.取得(ラベル)" aria-autocomplete="list" aria-expanded="@表示中か.ToString().ToLowerInvariant()"
            aria-controls="@一覧ID" aria-activedescendant="@選択ID" value="@値" @oninput="入力時Async" spellcheck="false" autocomplete="off"/>
-    <button type="button" class="型候補ボタン" tabindex="-1" aria-label="@表示文言.取得("C#型の候補")" title="@表示文言.取得("型を補完 · Ctrl+Space / Alt+↓ · 型名を直接入力できます")" @onclick="開閉時"><操作アイコン 種類="下"/></button>
+    <button type="button" class="型候補ボタン" tabindex="-1" aria-label="@表示文言.取得(候補の説明)" title="@表示文言.取得(候補の説明)" data-ui-sound="open" @onclick="開閉時"><操作アイコン 種類="下"/></button>
     @if(表示中か){
-        <div @ref="一覧" id="@一覧ID" class="操作ポップ 型候補一覧" role="listbox" aria-label="@表示文言.取得("C#型の候補")">
+        <div @ref="一覧" id="@一覧ID" class="操作ポップ 型候補一覧" role="listbox" aria-label="@表示文言.取得(候補の説明)"
+             data-completion-value="@補完値" data-completion-caret="@補完位置">
             @for(var 位置=0;位置<候補一覧.Length;位置++){
                 var 番号=位置;
-                <button type="button" id="@(一覧ID+"-"+番号)" role="option" aria-selected="@((番号==選択位置).ToString().ToLowerInvariant())"
-                        tabindex="-1" aria-label="@候補一覧[番号].Label" class="メニュー項目" @onmousedown:preventDefault="true" @onclick="()=>選択時Async(番号)">@if(候補一覧[番号].IsNamespace){<操作アイコン 種類="フォルダー"/>}else{<操作アイコン 種類="型"/>}<span>@候補一覧[番号].Label</span>@if(候補一覧[番号].IsNamespace){<small>@(表示文言.取得("名前空間"))</small>}</button>
+                var 項目=候補一覧[番号];
+                var 詳細=項目.IsNamespace?表示文言.取得("名前空間"):候補詳細?.Invoke(項目.InsertText);
+                <補完候補行 名前="@項目.Label" アイコン="@(項目.IsNamespace?"フォルダー":"型")" 種類="@詳細" 行クラス="メニュー項目"
+                       選択中か="@(番号==選択位置)" フォーカス保持か="true" 選択時="()=>選択時Async(番号)"
+                       id="@(一覧ID+"-"+番号)" aria-label="@項目.Label" title="@詳細" data-ui-sound="select"
+                       data-completion-dot="@(項目.IsNamespace?項目.InsertText:null)" data-completion-start="@項目.Start" data-completion-length="@項目.Length"/>
             }
-            @if(候補一覧.Length==0){<div class="候補なし">@(表示文言.取得("型名を直接入力できます"))</div>}
-            @if(候補一覧.Length==100){<div class="候補なし">@(表示文言.取得("入力を続けると候補を絞れます"))</div>}
+            @if(候補一覧.Length==0){<div class="候補なし">@(表示文言.取得(指定候補のみか?"一致する候補がありません":"型名を直接入力できます"))</div>}
+            @if(!指定候補のみか&&候補一覧.Length==100){<div class="候補なし">@(表示文言.取得("入力を続けると候補を絞れます"))</div>}
         </div>
     }
 </div>
@@ -21,9 +26,13 @@
     [Parameter]public string ラベル{get;set;}="列の型";
     [Parameter]public EventCallback<string> 値変更時{get;set;}
     [Parameter]public IEnumerable<string> 候補{get;set;}=[];
+    [Parameter]public Func<string,string?>? 候補詳細{get;set;}
+    [Parameter]public bool 指定候補のみか{get;set;}
+    private string 候補の説明=>this.指定候補のみか?"候補を表示":"C#型の候補";
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IEnumerable<string>,CSharpTypeCompletion> 共有候補=new();
     private readonly string 一覧ID="type-"+Guid.NewGuid().ToString("N");
     private ElementReference 根,入力,一覧;
+    internal ValueTask フォーカスAsync()=>this.入力.FocusAsync(preventScroll:true);
     private IJSObjectReference? モジュール,操作,ポップ;
     private DotNetObjectReference<型入力>? 参照;
     private readonly SemaphoreSlim 表示更新=new(1,1);
@@ -36,16 +45,23 @@
     private CSharpTypeCompletion? カタログ;
     private TypeCompletionItem[] 候補一覧=[];
     private sealed record 入力状態(int Caret,bool Focused);
-    private (int 開始,int 長さ)? 選択待ち;
     private int 選択位置;
     protected override void OnParametersSet(){
         if(ReferenceEquals(this.候補,this.前の候補)){return;}
-        this.前の候補=this.候補;this.カタログ=共有候補.GetValue(this.候補,static 候補=>new(候補));
+        this.前の候補=this.候補;
+        if(!this.指定候補のみか){this.カタログ=共有候補.GetValue(this.候補,static 候補=>new(候補));}
         if(this.表示中か){this.候補を更新(false);}
     }
     private void 候補を更新(bool 全候補か){
-        this.カタログ??=共有候補.GetValue(this.候補,static 候補=>new(候補));
-        this.候補一覧=this.カタログ.Complete(this.補完値,this.補完位置,全候補か);
+        if(this.指定候補のみか){
+            var 入力=this.補完値[..Math.Clamp(this.補完位置,0,this.補完値.Length)].Trim();
+            this.候補一覧=this.候補.Where(名前=>全候補か||名前.StartsWith(入力,StringComparison.OrdinalIgnoreCase)||
+                !入力.Contains('.')&&名前.AsSpan(名前.LastIndexOf('.')+1).StartsWith(入力,StringComparison.OrdinalIgnoreCase))
+                .Select(名前=>new TypeCompletionItem(名前,名前,false,0,this.補完値.Length)).ToArray();
+        }else{
+            this.カタログ??=共有候補.GetValue(this.候補,static 候補=>new(候補));
+            this.候補一覧=this.カタログ.Complete(this.補完値,this.補完位置,全候補か);
+        }
         this.選択位置=Math.Clamp(this.選択位置,0,Math.Max(0,this.候補一覧.Length-1));
     }
     private string? 選択ID{
@@ -62,6 +78,8 @@
             if(this.モジュール is null){
                 this.参照=DotNetObjectReference.Create(this);
                 this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+                // 読み込みを待つ間に破棄されると、要素はもう画面にない(回線が遅いと起きる)。
+                if(this.破棄済みか){return;}
                 this.操作=await this.モジュール.InvokeAsync<IJSObjectReference>("型入力を初期化",this.根,this.参照);
             }
             if(this.表示中か&&this.ポップ is null){
@@ -72,17 +90,13 @@
                 await 閉じる対象.DisposeAsync();
             }
             if(this.表示中か){await this.モジュール.InvokeVoidAsync("型候補を表示",this.一覧);}
-            if(this.選択待ち is{} 範囲){
-                this.選択待ち=null;
-                await this.操作!.InvokeVoidAsync("select",範囲.開始,範囲.長さ);
-            }
         }finally{
             this.表示更新.Release();
         }
     }
     private async Task 入力時Async(ChangeEventArgs 引数){
         var 入力値=引数.Value?.ToString()??"";
-        var 世代=++this.入力世代;this.選択待ち=null;
+        var 世代=++this.入力世代;
         var 状態=new 入力状態(入力値.Length,true);
         if(this.操作 is not null){状態=await this.操作.InvokeAsync<入力状態>("inputState");}
         if(世代!=this.入力世代||this.破棄済みか){return;}
@@ -103,15 +117,22 @@
         var 一覧=this.候補一覧;
         if(位置<0||位置>=一覧.Length){return;}
         var 候補=一覧[位置];
-        var 新値=this.補完値[..候補.Start]+候補.InsertText+this.補完値[(候補.Start+候補.Length)..];
-        this.入力世代++;this.補完値=新値;this.補完位置=候補.Start+候補.InsertText.Length;this.値=新値;
-        this.表示中か=候補.IsNamespace;this.選択位置=0;
-        this.選択待ち=(this.補完位置,0);
+        var 元=this.補完値;
+        var 新値=元[..候補.Start]+候補.InsertText+元[(候補.Start+候補.Length)..];
+        var 新位置=候補.Start+候補.InsertText.Length;
+        var 選択開始=新位置;
+        var 選択長=0;
         var 型引数=候補.InsertText.IndexOf('<');
         if(!候補.IsNamespace&&型引数>=0){
             var 終了=候補.InsertText.IndexOfAny([',','>'],型引数+1);
-            if(終了>型引数){this.選択待ち=(候補.Start+型引数+1,終了-型引数-1);}
+            if(終了>型引数){選択開始=候補.Start+型引数+1;選択長=終了-型引数-1;}
         }
+        var 世代=++this.入力世代;
+        if(this.操作 is not null&&!await this.操作.InvokeAsync<bool>("replace",元,候補.Start,候補.Start+候補.Length,
+            候補.InsertText,選択開始,選択開始+選択長)){return;}
+        if(世代!=this.入力世代||this.破棄済みか){return;}
+        this.補完値=新値;this.補完位置=新位置;this.値=新値;
+        this.表示中か=候補.IsNamespace;this.選択位置=0;
         if(this.表示中か){this.候補を更新(true);}
         await this.値変更時.InvokeAsync(新値);
         await this.InvokeAsync(this.StateHasChanged);

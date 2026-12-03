@@ -165,7 +165,7 @@ public sealed class PipelineEnumerable{
     }
 
     [Fact]
-    public void AnchoredExceptions(){
+    public void NoHoistedExceptions(){
         var bundle=Generate(true,"exceptions");
         ObserveAll(bundle,true,"exceptions",[1,2],(item,expected,reference,actual,failures)=>{
             Check(reference.Result==expected.Result,item,"System partial outcome versus independent model",failures);
@@ -302,7 +302,7 @@ public sealed class PipelineEnumerable{
             .Replace("__INSTRUMENTATION__","LinqInstrumentation.None",StringComparison.Ordinal)
             .Replace("__NAME__","Reference",StringComparison.Ordinal);
         var anchor=string.Empty;
-        if(anchored){anchor=".Anchor";}
+        if(anchored){anchor=".NoHoist";}
         var header=PublicHeader;
         if(privateControl){header=PrivateHeader;}
         var source=(header+"\n"+optimized+"\n"+reference+"\n}").Replace("/*ANCHOR*/",anchor,StringComparison.Ordinal);

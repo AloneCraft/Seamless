@@ -23,12 +23,15 @@ public static class ScopedQueryExtensions{
         ArgumentNullException.ThrowIfNull(scope);ArgumentNullException.ThrowIfNull(source);
         scope.ThrowIfUnavailable();
         if(source is ScopedQuery<T> query&&ReferenceEquals(query.Scope,scope)){return query;}
-        return new(scope,()=>source);
+        return new(scope,()=>source,source as IQueryStorageSource);
     }
 }
 public partial class ScopedQuery<T>:IEnumerable<T>{
     private readonly Func<IEnumerable<T>> factory;
-    internal ScopedQuery(ExecutionScope scope,Func<IEnumerable<T>> factory){this.Scope=scope;this.factory=factory;}
+    private readonly IQueryStorageSource? storageSource;
+    internal ScopedQuery(ExecutionScope scope,Func<IEnumerable<T>> factory,IQueryStorageSource? storageSource=null){
+        this.Scope=scope;this.factory=factory;this.storageSource=storageSource;
+    }
     public ExecutionScope Scope{get;}
     internal IEnumerable<T> Items(){
         this.Scope.ThrowIfUnavailable();
@@ -46,11 +49,11 @@ public partial class ScopedQuery<T>:IEnumerable<T>{
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     public ScopedQuery<T> Where(Func<T,bool> predicate){
         ArgumentNullException.ThrowIfNull(predicate);
-        return new(this.Scope,()=>System.Linq.Enumerable.Where(this.Items(),predicate));
+        return new(this.Scope,()=>System.Linq.Enumerable.Where(this.Items(),predicate),this.storageSource);
     }
     public ScopedQuery<TResult> Select<TResult>(Func<T,TResult> selector){
         ArgumentNullException.ThrowIfNull(selector);
-        return new(this.Scope,()=>System.Linq.Enumerable.Select(this.Items(),selector));
+        return new(this.Scope,()=>System.Linq.Enumerable.Select(this.Items(),selector),this.storageSource);
     }
     public ScopedQuery<TResult> SelectMany<TCollection,TResult>(Func<T,IEnumerable<TCollection>> selector,Func<T,TCollection,TResult> resultSelector){
         ArgumentNullException.ThrowIfNull(selector);ArgumentNullException.ThrowIfNull(resultSelector);
@@ -60,11 +63,22 @@ public partial class ScopedQuery<T>:IEnumerable<T>{
         ArgumentNullException.ThrowIfNull(selector);
         return new(this.Scope,()=>System.Linq.Enumerable.SelectMany(this.Items(),x=>this.Source(selector(x))));
     }
-    public ScopedQuery<T> Take(int count)=>new(this.Scope,()=>System.Linq.Enumerable.Take(this.Items(),count));
-    public ScopedQuery<T> Skip(int count)=>new(this.Scope,()=>System.Linq.Enumerable.Skip(this.Items(),count));
+    public ScopedQuery<T> Take(int count)=>new(this.Scope,()=>System.Linq.Enumerable.Take(this.Items(),count),this.storageSource);
+    public ScopedQuery<T> Skip(int count)=>new(this.Scope,()=>System.Linq.Enumerable.Skip(this.Items(),count),this.storageSource);
     public ScopedQuery<T> Concat(IEnumerable<T> other){
         ArgumentNullException.ThrowIfNull(other);
+        if(other is ScopedQuery<T> right&&ReferenceEquals(this.Scope,right.Scope)
+            &&this.CanShareSequentialSpill&&right.CanShareSequentialSpill){
+            return new(this.Scope,()=>this.ConcatSequentialSpill(right));
+        }
         return new(this.Scope,()=>System.Linq.Enumerable.Concat(this.Items(),this.Source(other)));
+    }
+    internal virtual bool CanShareSequentialSpill=>false;
+    internal virtual IEnumerable<T> ReadWithSequentialSpill(SequentialTemporaryFiles files)=>this.Items();
+    private IEnumerable<T> ConcatSequentialSpill(ScopedQuery<T> right){
+        using var files=new SequentialTemporaryFiles(this.Scope,"ScopedConcat");
+        foreach(var item in this.ReadWithSequentialSpill(files)){yield return item;}
+        foreach(var item in files.ReadRight(()=>right.ReadWithSequentialSpill(files))){yield return item;}
     }
     public long LongCount(){
         long count=0;

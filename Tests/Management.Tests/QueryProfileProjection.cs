@@ -1,6 +1,10 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Seamless.Management;
 using Projection=Seamless.Management.QueryProfileProjection;
 using PlanDocument=Seamless.Management.ExecutionPlanDocument;
@@ -49,7 +53,7 @@ public sealed class QueryProfileProjection{
         var bytes=JsonSerializer.SerializeToUtf8Bytes(legacy,ManagementJson.Options);Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)),snapshot.ContentHash);
         Assert.Null(PlanSnapshot.Read(snapshot.ToJson()).Visualization()!.NodeQuantities);
     }
-    [Fact]public void WhereCountsAttachOnlyToTheirOwnStageAndKeepTheFusedIntervalSeparate(){
+    [Fact]public async Task WhereCountsAttachOnlyToTheirOwnStageAndKeepTheFusedIntervalSeparate(){
         var (target,data,profile)=Example();
         var filter=new ExecutionPlanNode("filter","PipelineStage","Where",[],null,null,0,0,[]){Layer="Selected"};
         var plan=data.Plan with{Nodes=[..data.Plan.Nodes,filter]};
@@ -63,6 +67,17 @@ public sealed class QueryProfileProjection{
         var saved=PlanSnapshot.CreateVisualization(target,plan,projection);
         var restored=PlanSnapshot.Read(saved.ToJson()).Visualization()!;
         Assert.Contains(restored.NodeQuantities!,value=>value.Scope=="WherePredicate"&&value.OutputRows.DecimalValue=="2");
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{
+            var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"データ",projection},{"数量",projection.NodeQuantities}
+            });
+            var component=await renderer.RenderComponentAsync<Seamless.Management.Components.ノード実測表示>(parameters);
+            return System.Net.WebUtility.HtmlDecode(component.ToHtmlString());
+        });
+        Assert.Contains("述語で除外",markup);
+        Assert.Contains("<td>3</td><td>2</td><td>1</td>",markup);
     }
     private static (QueryPlanResult Target,QueryVisualizationData Data,ObjectExecutionProfile Profile) Example(){
         var source=new ExecutionPlanNode("private-source-secret","SourceOperator","private-source-secret",[],null,"private/path.cs",10,4,[]){Layer="Original"};

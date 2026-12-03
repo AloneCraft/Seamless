@@ -11,9 +11,6 @@ public sealed class SqlServerBitGenerationTests {
         var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog);
         var record=Assert.Single(generated.Files,static file=>file.RelativePath=="Tables/dbo/Feature.cs").Content;
 
-        Assert.Contains(
-            "public partial global::Seamless.Database.SqlServer.Types.Bit Flag { get; }",
-            record,
-            StringComparison.Ordinal);
+        Assert.Matches(@"public partial global::Seamless\.Database\.SqlServer\.Types\.Bit Flag\s*\{\s*get;\s*\}",record);
     }
 }

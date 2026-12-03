@@ -33,13 +33,18 @@ public sealed class ManagerWebHost:IAsyncDisposable{
         return await StartCoreAsync(sessions,IPAddress.Loopback,0,null,null,
             provider=>new BrowserManagementOperations(sessions,client,SessionId(provider)),null,cancellation);
     }
-    internal static async Task<ManagerWebHost> StartAsync(IManagementOperations operations,Func<DraftSdkBuilder?>? sourceBuilds,int port=0,int sessionCapacity=16,CancellationToken cancellationToken=default,ManagerSolutionStartup? solutionStartup=null){
+    internal static async Task<ManagerWebHost> StartAsync(IManagementOperations operations,Func<DraftSdkBuilder?>? sourceBuilds,int port=0,int sessionCapacity=16,CancellationToken cancellationToken=default,ManagerSolutionStartup? solutionStartup=null,
+        X509Certificate2? certificate=null,int? publicPort=null,string? storageRoot=null){
         ArgumentNullException.ThrowIfNull(operations);
         if(port is <0 or >65535){throw new ArgumentOutOfRangeException(nameof(port));}
+        if(certificate is{HasPrivateKey:false}){throw new ArgumentException("HTTPSの秘密鍵を持つ証明書が必要です。",nameof(certificate));}
+        if(publicPort is not null&&(publicPort is <1 or >65535||port==0||port==publicPort)){throw new ArgumentOutOfRangeException(nameof(publicPort),"中継のポートには、待受けポートと別の固定ポートを指定してください。");}
+        // 試験用の中継を通すときは、画面の起点(Host・Origin の照合先と起動 URL)を中継のポートにする。
+        Uri? publicOrigin=publicPort is{} relay?new((certificate is null?"http":"https")+"://127.0.0.1:"+relay.ToString(System.Globalization.CultureInfo.InvariantCulture)+"/"):null;
         var info=await operations.InfoAsync(cancellationToken).ConfigureAwait(false);
         if(!info.Capabilities.Contains("OwnerSourceProjectsV1",StringComparer.Ordinal)){throw new ManagementException("Permission","OS所有者のホストからローカルManagerを起動してください。");}
         var sessions=new LocalBrowserSessions(info.InstanceId,capacity:sessionCapacity);
-        return await StartCoreAsync(sessions,IPAddress.Loopback,port,null,null,provider=>new BrowserManagementOperations(sessions,operations,SessionId(provider)),sourceBuilds,cancellationToken,solutionStartup).ConfigureAwait(false);
+        return await StartCoreAsync(sessions,IPAddress.Loopback,port,certificate,publicOrigin,provider=>new BrowserManagementOperations(sessions,operations,SessionId(provider)),sourceBuilds,cancellationToken,solutionStartup,storageRoot).ConfigureAwait(false);
     }
     public static async Task<ManagerWebHost> StartExternalAsync(ManagementService service,ConcurrentManagementOperations execution,X509Certificate2 certificate,IPAddress address,int port,Uri? publicOrigin=null,int sessionCapacity=64,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(service);ArgumentNullException.ThrowIfNull(execution);ArgumentNullException.ThrowIfNull(certificate);ArgumentNullException.ThrowIfNull(address);
@@ -51,13 +56,13 @@ public sealed class ManagerWebHost:IAsyncDisposable{
         }
         if((await execution.InfoAsync(cancellationToken).ConfigureAwait(false)).InstanceId!=service.Info.InstanceId){throw new ArgumentException("同じ管理領域の実行ホストが必要です。",nameof(execution));}
         var sessions=new UserBrowserSessions(service,sessionCapacity);
-        return await StartCoreAsync(sessions,address,port,certificate,publicOrigin,provider=>new AuthenticatedManagementOperations(execution,sessions,SessionId(provider)),()=>service.SdkBuilder,cancellationToken).ConfigureAwait(false);
+        return await StartCoreAsync(sessions,address,port,certificate,publicOrigin,provider=>new AuthenticatedManagementOperations(execution,sessions,SessionId(provider)),()=>service.SdkBuilder,cancellationToken,storageRoot:service.ManagementRoot).ConfigureAwait(false);
     }
     private static Func<Task<string?>> SessionId(IServiceProvider provider)=>async()=>{
         var state=await provider.GetRequiredService<AuthenticationStateProvider>().GetAuthenticationStateAsync();
         return state.User.FindFirst("browserSession")?.Value;
     };
-    private static async Task<ManagerWebHost> StartCoreAsync(IManagerBrowserSessions sessions,IPAddress address,int port,X509Certificate2? certificate,Uri? publicOrigin,Func<IServiceProvider,IManagementOperations> resolveOperations,Func<DraftSdkBuilder?>? sourceBuilds,CancellationToken cancellationToken,ManagerSolutionStartup? solutionStartup=null){
+    private static async Task<ManagerWebHost> StartCoreAsync(IManagerBrowserSessions sessions,IPAddress address,int port,X509Certificate2? certificate,Uri? publicOrigin,Func<IServiceProvider,IManagementOperations> resolveOperations,Func<DraftSdkBuilder?>? sourceBuilds,CancellationToken cancellationToken,ManagerSolutionStartup? solutionStartup=null,string? storageRoot=null){
         WebApplication? application=null;
         try{
             var assembly=typeof(ManagerWebHost).Assembly;
@@ -67,10 +72,20 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             builder.WebHost.UseStaticWebAssets();
             builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics",LogLevel.Warning);
             builder.Services.AddSingleton(sessions);
+            if(OperatingSystem.IsWindows()&&storageRoot is not null&&publicOrigin is null&&IPAddress.IsLoopback(address)&&sessions is LocalBrowserSessions{PublishedCatalogOnly:false}){
+                builder.Services.AddKeyedSingleton<Action<string>>("OpenStorageDirectory",name=>{
+                    if(!ManagementPlacement.IsEntryName(name)){throw new IOException("保存先の名前が無効です。");}
+                    var folder=ManagementPlacement.DirectoryPath(Path.Combine(storageRoot,"generations",name),allowShortcut:true);
+                    if(!Directory.Exists(folder)){throw new DirectoryNotFoundException("保存先が見つかりません。"+folder);}
+                    RecoveryGuideCommand.OpenFolder(folder);
+                });
+            }
             builder.Services.AddSingleton(solutionStartup??new ManagerSolutionStartup());
             builder.Services.AddSingleton<Func<DraftSdkBuilder?>>(sourceBuilds??(()=>null));
             builder.Services.AddCascadingAuthenticationState();
             builder.Services.AddScoped<IManagementOperations>(resolveOperations);
+            builder.Services.AddSingleton(new ManagerStageReplayStore(storageRoot is null?null:Path.Combine(storageRoot,"stage-replay-v1")));
+            builder.Services.AddScoped(provider=>new ManagerStageReplaySession(provider.GetRequiredService<ManagerStageReplayStore>(),sessions,SessionId(provider)));
             builder.Services.AddSingleton<global::Seamless.Management.Components.I生成ソース取得>(new 生成ソース取得サービス(sourceBuilds));
             builder.Services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
             builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(options=>{

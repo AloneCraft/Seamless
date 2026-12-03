@@ -105,24 +105,86 @@ public sealed class CSharpCodeCompletion{
         }
         var symbols=model.LookupSymbols(start,container,includeReducedExtensionMethods:true);
         var files=source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
-        var items=new Dictionary<(string,string),(CodeCompletionItem Item,(int File,int Offset) Declaration)>();
+        var expectedType=name is ExpressionSyntax expression?model.GetTypeInfo(expression,cancellationToken).ConvertedType:null;
+        var items=new Dictionary<(string,string),(CodeCompletionItem Item,(int File,int Offset) Declaration,int Rank,bool ObjectMember,bool TypeMatch)>();
         foreach(var symbol in symbols){
             cancellationToken.ThrowIfCancellationRequested();
-            if(!CanSuggest(symbol,staticOnly)||!symbol.Name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)){continue;}
+            if(!CanSuggest(symbol,staticOnly)){continue;}
+            string? sqlName=null;
+            if(compileSchema is not null&&symbol is IPropertySymbol or IMethodSymbol){
+                sqlName=ImportedSqlName(symbol);
+            }
+            var rank=Math.Min(CompletionRank(symbol.Name,prefix),CompletionRank(sqlName,prefix));
+            if(rank==int.MaxValue){continue;}
             var insertion=symbol.Name;
             if(SyntaxFacts.GetKeywordKind(insertion)!=SyntaxKind.None||SyntaxFacts.GetContextualKeywordKind(insertion)!=SyntaxKind.None){insertion="@"+insertion;}
             var declaration=PropertyDeclarationOrder(symbol,container,files);
-            var item=new CodeCompletionItem(symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),insertion,symbol.Kind.ToString()){
+            var detail=symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            if(sqlName is not null&&sqlName!=symbol.Name){detail+=" · SQL "+sqlName;}
+            var item=new CodeCompletionItem(detail,insertion,symbol.Kind.ToString()){
                 DeclaredProperty=declaration.File!=int.MaxValue
             };
             var key=(symbol.Name,item.Kind);
-            if(!items.TryGetValue(key,out var existing)||declaration.CompareTo(existing.Declaration)<0){items[key]=(item,declaration);}
+            if(!items.TryGetValue(key,out var existing)||declaration.CompareTo(existing.Declaration)<0){
+                var actualType=symbol switch{
+                    ILocalSymbol local=>local.Type,IParameterSymbol parameter=>parameter.Type,IPropertySymbol property=>property.Type,
+                    IFieldSymbol field=>field.Type,IMethodSymbol method=>method.ReturnType,_=>null
+                };
+                var typeMatch=expectedType is{TypeKind:not TypeKind.Error}&&actualType is not null&&compilation.ClassifyConversion(actualType,expectedType).IsImplicit;
+                items[key]=(item,declaration,rank,symbol.ContainingType?.SpecialType==SpecialType.System_Object,typeMatch);
+            }
+        }
+        if(receiver is null&&name?.Parent is ArgumentSyntax{Parent:ArgumentListSyntax{Parent:InvocationExpressionSyntax invocation} arguments} argument&&argument.NameColon is null){
+            var used=arguments.Arguments.Where(item=>item.NameColon is not null)
+                .Select(item=>item.NameColon!.Name.Identifier.ValueText).ToHashSet(StringComparer.Ordinal);
+            foreach(var method in model.GetMemberGroup(invocation.Expression,cancellationToken).OfType<IMethodSymbol>()){
+                foreach(var parameter in method.Parameters){
+                    if(used.Contains(parameter.Name)){continue;}
+                    var rank=CompletionRank(parameter.Name,prefix);
+                    if(rank==int.MaxValue){continue;}
+                    var insertion=parameter.Name;
+                    if(SyntaxFacts.GetKeywordKind(insertion)!=SyntaxKind.None){insertion="@"+insertion;}
+                    var item=new CodeCompletionItem(parameter.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),insertion+": ","NamedArgument");
+                    items.TryAdd((parameter.Name,item.Kind),(item,(int.MaxValue,int.MaxValue),rank,false,true));
+                }
+            }
         }
         var ordered=items.Values.OrderBy(candidate=>candidate.Declaration)
-            .ThenByDescending(candidate=>candidate.Item.InsertText.TrimStart('@').StartsWith(prefix,StringComparison.Ordinal))
+            .ThenBy(candidate=>candidate.ObjectMember).ThenBy(candidate=>candidate.Rank).ThenByDescending(candidate=>candidate.TypeMatch)
             .ThenBy(candidate=>candidate.Item.InsertText,StringComparer.Ordinal).ThenBy(candidate=>candidate.Item.Kind,StringComparer.Ordinal)
             .Take(MaximumItems+1).Select(candidate=>candidate.Item).ToArray();
         return new(hash,path,start,end-start,ordered.Take(MaximumItems).ToArray(),ordered.Length>MaximumItems);
+    }
+
+    internal static int CompletionRank(string? name,string prefix){
+        if(name is null){return int.MaxValue;}
+        if(name.Equals(prefix,StringComparison.Ordinal)){return 0;}
+        if(name.StartsWith(prefix,StringComparison.Ordinal)){return 1;}
+        if(name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)){return 2;}
+        var head=0;
+        for(var index=0;index<name.Length&&head<prefix.Length;index++){
+            if((index==0||char.IsUpper(name[index])||name[index-1]=='_')&&
+                char.ToUpperInvariant(name[index])==char.ToUpperInvariant(prefix[head])){head++;}
+        }
+        if(head==prefix.Length){return 3;}
+        return int.MaxValue;
+    }
+
+    private static string? ImportedSqlName(ISymbol symbol){
+        if(symbol.DeclaringSyntaxReferences.Length>0&&!symbol.DeclaringSyntaxReferences.Any(reference=>reference.GetSyntax() switch{
+            PropertyDeclarationSyntax{AttributeLists.Count:>0} or MethodDeclarationSyntax{AttributeLists.Count:>0} or ParameterSyntax{AttributeLists.Count:>0}=>true,
+            _=>false
+        })){return null;}
+        foreach(var attribute in symbol.GetAttributes()){
+            if(attribute.AttributeClass?.ContainingNamespace.ToDisplayString()!="Seamless.Database"){continue;}
+            var index=attribute.AttributeClass.Name switch{
+                "ImportedDatabaseColumnAttribute"=>0,
+                "ImportedDatabaseObjectAttribute" or "ImportedDatabaseViewAttribute" or "ImportedDatabaseRoutineAttribute"=>1,
+                _=>-1
+            };
+            if(index>=0&&attribute.ConstructorArguments.Length>index){return attribute.ConstructorArguments[index].Value as string;}
+        }
+        return null;
     }
 
     private static ITypeSymbol? ProjectionSourceRow(IParameterSymbol parameter,SemanticModel model,CancellationToken cancellation){

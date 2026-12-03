@@ -3,6 +3,27 @@ using Seamless.Database.Query;
 namespace Database.Query.Tests;
 
 public sealed partial class SqlQueryEngine{
+    [Fact]public void DeepParenthesesAreRejectedBeforeParsingAndLeaveTheEngineUsable(){
+        var engine=new Seamless.Database.Query.SqlQueryEngine(new SemanticCatalog());
+        static string Query(int depth)=>"SELECT "+new string('(',depth)+"7"+new string(')',depth);
+        Assert.Equal(7,Assert.Single(engine.Prepare(Query(256),"fixture").Execute().Rows)[0]);
+        var error=Assert.Throws<SqlQueryException>(()=>engine.Prepare("-- first line\n"+Query(257),"fixture"));
+        Assert.Equal(102,error.Number);
+        Assert.Equal(2,error.Line);
+        Assert.Contains("parenthesis nesting",error.Message);
+        foreach(var opening in new[]{"ABS(","(SELECT "}){
+            string RecursiveQuery(int depth)=>"SELECT "+string.Concat(Enumerable.Repeat(opening,depth))+"7"+new string(')',depth);
+            Assert.Equal(7,Assert.Single(engine.Prepare(RecursiveQuery(64),"fixture").Execute().Rows)[0]);
+            Assert.Contains("parenthesis nesting",Assert.Throws<SqlQueryException>(()=>engine.Prepare(RecursiveQuery(65),"fixture")).Message);
+        }
+        var text=new string('(',512);
+        Assert.Equal(text,Assert.Single(engine.Prepare("SELECT '"+text+"'","fixture").Execute().Rows)[0]);
+        Assert.Equal(8,Assert.Single(engine.Prepare("SELECT /* "+text+" */ 8","fixture").Execute().Rows)[0]);
+        var repeated="SELECT "+string.Join(",",Enumerable.Repeat("(1)",257));
+        var row=Assert.Single(engine.Prepare(repeated,"fixture").Execute().Rows);
+        Assert.Equal(257,row.Length);
+        Assert.All(row,value=>Assert.Equal(1,value));
+    }
     [Fact]public void RetainedPlansRejectChangedCatalogGeneration(){
         var catalog=new MutableGenerationCatalog();var engine=new Seamless.Database.Query.SqlQueryEngine(catalog);
         var plan=engine.Prepare("SELECT Id FROM dbo.Items","fixture");

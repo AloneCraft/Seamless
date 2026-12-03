@@ -212,6 +212,12 @@ namespace Seamless.Linq {
             this.arranged=destination;
         }
 
+        // 構築完了時にこの探索表が保持する配列の実容量。辞書内部と参照先の領域は含めない。
+        internal readonly long PreparedArrayPayloadBytes=>
+            (long)this.keys!.Length*Unsafe.SizeOf<TKey>()+
+            ((long)this.counts!.Length+this.groupOf!.Length+this.starts!.Length)*sizeof(int)+
+            ((long)this.elements!.Length+this.arranged!.Length)*Unsafe.SizeOf<TElement>();
+
         /// <summary>PrepareProbe の後に、グループ順に並べた要素。キーの範囲は TryGetRange で得る。</summary>
         public readonly TElement[] Arranged => this.arranged!;
 

@@ -62,7 +62,7 @@ public sealed class ManagementService{
         using var service=new Seamless.Management.Server.ManagementService(store);
         var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
         var definition=Schema();
-        var version=new DefinitionVersion(definition,3,user.Name,DateTimeOffset.UtcNow);
+        var version=new DefinitionVersion(definition,3,user.Name,DateTimeOffset.UtcNow,StoragePath:Path.Combine("generations","Shop",ManagementPlacement.VersionDirectory(3)));
         store.Write(()=>store.Put("active",definition.Id,version));
         var original=service.SaveDraft(user,new(definition,0,2));
         Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.SaveDraft(user,new(definition,original.Revision,2,2))).Code);
@@ -81,7 +81,7 @@ public sealed class ManagementService{
     }
     [Fact]public void DefinitionListDoesNotReturnSource(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);var definition=Schema() with{Source=new("1",[new("large.cs",new string(' ',1<<20))],[])};
-        store.Write(()=>store.Put("active",definition.Id,new DefinitionVersion(definition,1,user.Name,DateTimeOffset.UtcNow)));var page=service.Definitions(user);Assert.Single(page.Items);Assert.True(JsonSerializer.SerializeToUtf8Bytes(page,ManagementJson.Options).Length<2048);Assert.Equal(1<<20,service.GetDefinition(user,definition.Id).Definition.Source.Files[0].Text.Length);
+        store.Write(()=>store.Put("active",definition.Id,new DefinitionVersion(definition,1,user.Name,DateTimeOffset.UtcNow,StoragePath:Path.Combine("generations","Shop",ManagementPlacement.VersionDirectory(1)))));var page=service.Definitions(user);Assert.Single(page.Items);Assert.True(JsonSerializer.SerializeToUtf8Bytes(page,ManagementJson.Options).Length<2048);Assert.Equal(1<<20,service.GetDefinition(user,definition.Id).Definition.Source.Files[0].Text.Length);
     }
     [Fact]public void ChunkedValueSurvivesRollbackAndReopen(){
         var path=Root();var large=new string('あ',200000);using(var store=ManagementStore.Initialize(path,"admin","TestPassword-123")){

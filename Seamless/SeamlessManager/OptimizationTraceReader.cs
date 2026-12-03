@@ -2,7 +2,9 @@ using System.Text.Json;
 
 namespace Seamless.Management;
 
-public sealed record PlanOptimizationEvent(int? Sequence,int? RunId,string Layer,string Phase,string RuleId,int? Round,int? Pass,bool? Changed,bool? Revisited,string? Before,string? After);
+public sealed record PlanOptimizationEvent(int? Sequence,int? RunId,string Layer,string Phase,string RuleId,int? Round,int? Pass,bool? Changed,bool? Revisited,string? Before,string? After){
+    public JsonElement? GraphChange{get;init;}
+}
 public sealed record PlanOptimizationTermination(int? RunId,string Layer,int? RoundCount,string Termination);
 public sealed record PlanOptimizationSummary(int? RewriteCount,int? MaxRewriteDepth,int? OptimizationPassCount,bool? ReachedFixedPoint,string[] AppliedRuleNames);
 public sealed record PlanOptimizationTrace(bool Available,bool Complete,PlanOptimizationEvent[] Events,PlanOptimizationTermination[] LayerTerminations,PlanOptimizationSummary? Summary,string? UnavailableReason=null);
@@ -11,11 +13,35 @@ public sealed record PlanOptimizationTrace(bool Available,bool Complete,PlanOpti
 public static class OptimizationTraceReader{
     public const int MaximumEvents=256;
     private static readonly HashSet<string> KnownRules=new(StringComparer.Ordinal){
-        "Algebraic.CountComparisonToAny","Algebraic.WhereTerminalFusion","Algebraic.IdentitySelectRemoval","Algebraic.Reverse","Algebraic.Rewrite",
+        "Algebraic.CountComparisonToAny","Algebraic.WhereTerminalFusion","Algebraic.OrderByFirstFusion","Algebraic.FuseOperators",
+        "Algebraic.IdentitySelectRemoval","Algebraic.AsEnumerableRemoval","Algebraic.ZeroSkipRemoval","Algebraic.RedundantDistinctRemoval",
+        "Algebraic.RedundantOrderingRemoval","Algebraic.UnusedSelectRemoval","Algebraic.UnusedEndElementRemoval","Algebraic.RemoveOperators",
+        "Algebraic.Reverse","Algebraic.Rewrite",
         "Optimize.PredicatePushdown","Projection.Merge","Pipeline.Distinct","Pipeline.DistinctBy","Pipeline.Take","Pipeline.Skip","Pipeline.Reverse","Pipeline.Where",
         "GroupByConsumptionPlan","JoinConsumptionPlan"
     };
     private static readonly HashSet<string> KnownPhases=new(StringComparer.Ordinal){"AlgebraicRewriter","OptimizeVisitor","ProjectionMergeVisitor","NormalizeStages","SemanticPlan"};
+
+    internal static bool IsExpressionChange(PlanOptimizationEvent item)=>item.Changed==true&&item.Phase!="SemanticPlan";
+
+    internal static ExecutionPlanDocument? StageProfile(JsonElement trace,QueryOptimizationStage stage){
+        if(trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("StageProfiles",out var profiles)||profiles.ValueKind!=JsonValueKind.Object
+            ||!profiles.TryGetProperty(stage.ToString(),out var plan)||plan.ValueKind!=JsonValueKind.Object){return null;}
+        return plan.Deserialize<ExecutionPlanDocument>(ManagementJson.Options);
+    }
+
+    internal static string? FinalPlanKey(JsonElement trace,IEnumerable<ExecutionPlanDocument> plans){
+        if(trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("MethodKey",out var method)
+            ||method.ValueKind!=JsonValueKind.String||!trace.TryGetProperty("Stages",out var stages)||stages.ValueKind!=JsonValueKind.Object
+            ||!stages.TryGetProperty(nameof(QueryOptimizationStage.Final),out var final)||final.ValueKind!=JsonValueKind.String
+            ||final.GetString() is not {Length:>0} code){return null;}
+        var methodKey=method.GetString();
+        // 段階図のコードには、計画の生成本文に続いて述語の補助メソッドが入ることがある。
+        var matches=plans.Where(plan=>plan.MethodKey==methodKey&&plan.GeneratedCode?.BodyText is {Length:>0} body
+                &&(code==body||code.StartsWith(body+"\n\n",StringComparison.Ordinal)))
+            .Select(QueryVisualizationData.PlanKey).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        return matches.Length==1?matches[0]:null;
+    }
 
     public static PlanOptimizationTrace Read(JsonElement trace,bool includeCode=false){
         try{
@@ -30,7 +56,9 @@ public static class OptimizationTraceReader{
                 Object(item);
                 var rule=Text(item,"ruleId")??"Unknown";var phase=Text(item,"phase")??"Unknown";
                 if(!includeCode){rule=Known(rule,KnownRules);phase=Known(phase,KnownPhases);}
-                result.Add(new(Number(item,"sequence"),Number(item,"runId"),Layer(item),phase,rule,Number(item,"round"),Number(item,"pass"),Boolean(item,"changed"),Boolean(item,"revisited"),includeCode?Text(item,"before"):null,includeCode?Text(item,"after"):null));
+                result.Add(new(Number(item,"sequence"),Number(item,"runId"),Layer(item),phase,rule,Number(item,"round"),Number(item,"pass"),Boolean(item,"changed"),Boolean(item,"revisited"),includeCode?Text(item,"before"):null,includeCode?Text(item,"after"):null){
+                    GraphChange=includeCode&&Property(item,"graphChange") is {ValueKind:JsonValueKind.Object} graph?graph.Clone():null
+                });
             }
             var endings=new List<PlanOptimizationTermination>();
             foreach(var item in terminations.Value.EnumerateArray().Take(MaximumEvents)){

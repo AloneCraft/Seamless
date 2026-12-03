@@ -18,16 +18,10 @@ internal static class RecoveryGuideCommand{
         return "\""+process+"\"";
     }}
 
-    // 管理領域の中の印のファイルから、中断した移行を見つける。
-    internal static InterruptedUpgrade[] Detect(string? root){
-        if(string.IsNullOrWhiteSpace(root)||!Directory.Exists(root)){return [];}
-        return RecoveryGuide.KnownUpgrades.Where(upgrade=>File.Exists(Path.Combine(root,upgrade.Marker))).ToArray();
-    }
-
     internal static RecoveryGuideDocument Create(RecoveryScenario scenario,string? root,string? backup,string? error){
         if(root is not null){root=Path.GetFullPath(root);}
         if(backup is not null){backup=Path.GetFullPath(backup);}
-        return RecoveryGuide.Create(scenario,new(Tool,root,backup,Version,error,Detect(root)));
+        return RecoveryGuide.Create(scenario,new(Tool,root,backup,Version,error,[]));
     }
 
     internal static void Write(TextWriter output,RecoveryGuideDocument guide){

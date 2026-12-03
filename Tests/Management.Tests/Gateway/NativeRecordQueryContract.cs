@@ -8,6 +8,15 @@ namespace Seamless.Database.Gateway.Tests.RecordContracts;
 public sealed class NativeRecordQueryContract{
     public interface IFirst{int Run(int input);}
     public interface ISecond{int Run(int input);}
+    public sealed class PublicQueries{public int Count()=>0;}
+
+    [Fact]
+    public void For_BindsTheSchemaApiClass(){
+        var contract=Contract.For<(int,decimal),int,PublicQueries>();
+        var input=NativeRecordCodec<(int,decimal)>.Serialize((2,10m));
+        contract.ValidateArguments(input);
+        Assert.NotEqual(Contract.For<(int,decimal),int,IFirst>().ArgumentsContract,contract.ArgumentsContract);
+    }
 
     [Fact]
     public void For_BindsThePublicInterfaceAndCachesTheContract(){

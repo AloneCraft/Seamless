@@ -1,15 +1,50 @@
 import {Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, hoverTooltip, keymap, lineNumbers} from "@codemirror/view";
 import {defaultKeymap, history, historyKeymap, isolateHistory} from "@codemirror/commands";
-import {acceptCompletion, autocompletion, closeCompletion, completionStatus, selectedCompletion, startCompletion} from "@codemirror/autocomplete";
+import {acceptCompletion, autocompletion, closeCompletion, completionStatus, moveCompletionSelection, selectedCompletion, startCompletion} from "@codemirror/autocomplete";
 import {HighlightStyle, StreamLanguage, syntaxHighlighting} from "@codemirror/language";
 import {tags} from "@lezer/highlight";
 import {csharp} from "@codemirror/legacy-modes/mode/clike";
 import {MergeView} from "@codemirror/merge";
+import {データフロー表示, 接続行余白} from "./data-flow.js";
+import {候補の編集,対の入力,削除の入力,改行の入力,編集キー,行全体の選択} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 
 const editable = new Compartment();
 const leftLines = new Compartment(), rightLines = new Compartment();
-const numbered = lines => lineNumbers({formatNumber: number => lines ? String(lines[number - 1] ?? "") : String(number)});
+const gutterSelection=new WeakMap();
+const selectGutterRange=(view,line,origin)=>{
+    const doc=view.state.doc;
+    const target=doc.lineAt(line.from).number;
+    const {開始,終了,逆順}=行全体の選択(origin,target,number=>number<=doc.lines?doc.line(number).from:undefined,doc.length);
+    view.dispatch({selection:{anchor:逆順?終了:開始,head:逆順?開始:終了}});
+};
+const numbered = lines => lineNumbers({
+    formatNumber: number => lines ? String(lines[number - 1] ?? "") : String(number),
+    domEventHandlers:{
+        pointerdown(view,line,event){
+            if(event.button!==0||gutterSelection.has(view))return false;
+            const gutter=event.target.closest(".cm-gutter");
+            if(!gutter)return false;
+            event.preventDefault();
+            const origin=view.state.doc.lineAt(line.from).number;
+            gutter.setPointerCapture(event.pointerId);
+            gutterSelection.set(view,{origin,pointer:event.pointerId});
+            view.focus();
+            selectGutterRange(view,line,origin);
+            return true;
+        },
+        pointermove(view,line,event){
+            const selection=gutterSelection.get(view);
+            if(selection?.pointer!==event.pointerId)return false;
+            selectGutterRange(view,line,selection.origin);
+            return true;
+        },
+        lostpointercapture(view,_line,event){
+            if(gutterSelection.get(view)?.pointer===event.pointerId)gutterSelection.delete(view);
+            return false;
+        }
+    }
+});
 const setClosing = StateEffect.define();
 const closing = StateField.define({
     create: () => null,
@@ -62,11 +97,8 @@ const editorTheme = EditorView.theme({
     ".比較閉じ記号プレビュー": { color: "#768477" },
     ".cm-tooltip.cm-tooltip-autocomplete": { background: "#fff", border: "1px solid #cdd8ca", borderRadius: "5px", boxShadow: "0 6px 18px #293c2026", zIndex: "12" },
     ".cm-tooltip-autocomplete > ul": { maxHeight: "240px", maxWidth: "min(440px, 85vw)" },
-    ".cm-tooltip-autocomplete > ul > li": { padding: "5px 9px", font: "14px/1.5 system-ui, sans-serif" },
-    ".cm-tooltip-autocomplete > ul > li[aria-selected]": { background: "#e7eee8", color: "#263e32", outline: "1px solid #719879", outlineOffset: "-1px" },
     ".cm-tooltip-autocomplete li.補完区切り": { borderTop: "1px solid #cdd8ca" },
     ".cm-completionIcon": { color: "#306958" },
-    ".cm-completionDetail, .比較候補種別": { color: "#586557", fontSize: "11px", fontStyle: "normal", marginLeft: "8px" },
     "&.比較側なし .比較固定行": { background: "transparent" }
 });
 const colors = HighlightStyle.define([
@@ -76,7 +108,7 @@ const colors = HighlightStyle.define([
     {tag: tags.number, color: "#784f99"},
     {tag: tags.meta, color: "#865399"}
 ]);
-const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme];
+const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, 接続行余白];
 const iconTypes = {NamedType: "type", TypeParameter: "type", Field: "property", Local: "variable", Parameter: "variable"};
 const blocked = EditorView.decorations.compute(["doc"], state => {
     const decorations = new RangeSetBuilder();
@@ -84,10 +116,170 @@ const blocked = EditorView.decorations.compute(["doc"], state => {
     return decorations.finish();
 });
 
+function 比較スクロールを設定(比較,ホスト){
+    const 縦=比較.dom;
+    const 下段=document.createElement("div");
+    下段.className="比較横スクロール";
+    ホスト.append(下段);
+    const 操作=new AbortController();
+    const 設定={signal:操作.signal};
+    const ペイン=[比較.a,比較.b].map((ビュー,位置)=>{
+        const バー=document.createElement("div");
+        バー.setAttribute("role","region");
+        バー.setAttribute("aria-label",位置===0?"現在のC#の横スクロール":"下書きのC#の横スクロール");
+        const 幅=document.createElement("span");
+        バー.append(幅);
+        下段.append(バー);
+        バー.addEventListener("scroll",()=>{ビュー.scrollDOM.scrollLeft=バー.scrollLeft;},設定);
+        ビュー.scrollDOM.addEventListener("scroll",()=>{バー.scrollLeft=ビュー.scrollDOM.scrollLeft;},設定);
+        return {ビュー,バー,幅};
+    });
+    let 測定=0;
+    const 更新する=()=>{
+        if(測定)return;
+        測定=requestAnimationFrame(()=>{
+            測定=0;
+            for(const {ビュー,バー,幅} of ペイン){
+                const 横=ビュー.scrollDOM;
+                const 超過=横.scrollWidth-横.clientWidth;
+                バー.dataset.超過=String(超過>0);
+                バー.tabIndex=超過>0?0:-1;
+                幅.style.width=(バー.clientWidth+超過)+"px";
+                バー.scrollLeft=横.scrollLeft;
+            }
+        });
+    };
+    const 寸法=new ResizeObserver(更新する);
+    const 内容=new MutationObserver(更新する);
+    for(const {ビュー} of ペイン){
+        寸法.observe(ビュー.scrollDOM);
+        寸法.observe(ビュー.contentDOM);
+        内容.observe(ビュー.contentDOM,{childList:true,subtree:true});
+    }
+    縦.addEventListener("scroll",更新する,設定);
+    更新する();
+
+    let ドラッグ;
+    const 終了する=()=>{
+        if(!ドラッグ)return;
+        const ID=ドラッグ.ID;
+        ドラッグ=undefined;
+        delete 縦.dataset.比較ドラッグ;
+        if(縦.hasPointerCapture(ID))縦.releasePointerCapture(ID);
+    };
+    const 制御キー=イベント=>{
+        縦.dataset.比較つかむ=String(イベント.ctrlKey);
+        if(!イベント.ctrlKey)終了する();
+    };
+    document.addEventListener("keydown",制御キー,設定);
+    document.addEventListener("keyup",制御キー,設定);
+    window.addEventListener("blur",()=>{終了する();delete 縦.dataset.比較つかむ;},設定);
+    縦.addEventListener("pointerdown",イベント=>{
+        if(!イベント.ctrlKey||イベント.button!==0||イベント.target.closest("button,a,.cm-tooltip"))return;
+        const ビュー=ペイン.find(({ビュー})=>ビュー.contentDOM.contains(イベント.target))?.ビュー;
+        if(!ビュー)return;
+        const 横=ビュー.scrollDOM;
+        ドラッグ={ID:イベント.pointerId,横,X:イベント.clientX,Y:イベント.clientY,左:横.scrollLeft,上:縦.scrollTop};
+        縦.dataset.比較ドラッグ="true";
+        縦.setPointerCapture(イベント.pointerId);
+        イベント.preventDefault();
+        イベント.stopImmediatePropagation();
+    },{...設定,capture:true});
+    縦.addEventListener("pointermove",イベント=>{
+        制御キー(イベント);
+        if(ドラッグ?.ID!==イベント.pointerId)return;
+        ドラッグ.横.scrollLeft=ドラッグ.左+ドラッグ.X-イベント.clientX;
+        縦.scrollTop=ドラッグ.上+ドラッグ.Y-イベント.clientY;
+    },設定);
+    for(const 種類 of ["pointerup","pointercancel","lostpointercapture"]){
+        縦.addEventListener(種類,イベント=>{if(ドラッグ?.ID===イベント.pointerId)終了する();},設定);
+    }
+    return ()=>{
+        終了する();
+        操作.abort();
+        寸法.disconnect();
+        内容.disconnect();
+        cancelAnimationFrame(測定);
+        下段.remove();
+    };
+}
+
 export function mount(root, host, dotnet) {
+    const データフロー=データフロー表示(root,host,dotnet,()=>版を得る());
     let merge, path, signatureTimer, closingTimer, destroyed = false, active;
-    let leftLine, rightLine;
+    let leftLine, rightLine, 比較スクロールを解除;
     let editQueue = Promise.resolve();
+    // 編集は全文ではなく変更だけを、入力が止まったとき(続けて打つときも1秒以内)・入力欄を離れたとき・問い合わせの直前にまとめて送る。
+    // 補完などの問い合わせは、本文の代わりに、サーバーが update で渡した版番号と位置だけを送る。サーバーの版と合わないときは答えない。
+    let bundle = null, bundleTimer = 0, bundleFirst = 0;
+    const 編集の待ち = 250, 編集の上限 = 1000;
+    function 版を得る() {
+        編集をまとめて送る();
+        return active.expected;
+    }
+    function 編集を予約() {
+        if (!bundle) return;
+        const now = performance.now();
+        if (!bundleFirst) bundleFirst = now;
+        clearTimeout(bundleTimer);
+        bundleTimer = setTimeout(() => {
+            if (merge?.b?.composing) { 編集を予約(); return; }
+            編集をまとめて送る();
+        }, Math.max(composingRetry, Math.min(編集の待ち, bundleFirst + 編集の上限 - now)));
+    }
+    const composingRetry = 50;
+    function 編集をまとめて送る() {
+        clearTimeout(bundleTimer);
+        bundleTimer = 0; bundleFirst = 0;
+        if (!bundle) return;
+        const {changes, session, file} = bundle;
+        bundle = null;
+        if (destroyed || session.rejected || !merge) {
+            if (!session.pending) 編集の完了(session);
+            return;
+        }
+        const list = [];
+        changes.iterChanges((from, to, _fromAfter, _toAfter, text) => list.push({from, to, insert: text.toString()}));
+        if (!list.length) return;
+        const next = merge.b.state.doc.toString();
+        const nextRanges = merge.b.state.field(editableRanges);
+        const baseVersion = session.expected++;
+        session.pending++;
+        const sent = (async () => {
+            try {
+                if (await dotnet.invokeMethodAsync("EditV", file, baseVersion, list)) {
+                    if (baseVersion + 1 > session.version) {
+                        session.version = baseVersion + 1;
+                        session.text = next;
+                        session.ranges = nextRanges;
+                    }
+                } else session.rejected = true;
+            } catch (error) { session.rejected = true; }
+            finally {
+                session.pending--;
+                if (!session.pending && !bundle) 編集の完了(session);
+            }
+        })();
+        editQueue = Promise.all([editQueue, sent]).then(() => {});
+    }
+    // 送った編集がすべて返ったとき。拒否されたときは、最後に受け付けられた本文へ戻す。
+    // 返る間にサーバーが別の理由で本文を変えていたとき(update が届いていたとき)は、サーバーの本文に合わせる。
+    function 編集の完了(session) {
+        if (active !== session || destroyed || !merge) return;
+        if (session.rejected) {
+            session.rejected = false;
+            session.expected = session.version;
+            replace(merge.b, session.text, session.ranges);
+        }
+        const latest = session.latest;
+        session.latest = null;
+        if (latest && latest.version !== session.expected) {
+            session.version = session.expected = latest.version;
+            session.text = latest.after;
+            session.ranges = latest.ranges;
+            replace(merge.b, latest.after, latest.ranges);
+        }
+    }
     let frame = 0;
     let signaturePosition, repair;
     let scrollToDiagnostic = true;
@@ -193,9 +385,7 @@ export function mount(root, host, dotnet) {
         renderFixes();
         void (async () => {
             try {
-                await editQueue;
-                if (repair !== current) return;
-                const items = await dotnet.invokeMethodAsync("QuickFixes", file, doc.toString(), position);
+                const items = await dotnet.invokeMethodAsync("QuickFixesV", file, 版を得る(), position);
                 if (repair !== current || view.state.doc !== doc) return;
                 current.items = items?.filter(fix => rangeAt(view.state, fix.start, fix.start + fix.length)) ?? [];
             } catch {
@@ -213,9 +403,9 @@ export function mount(root, host, dotnet) {
         if (at < 0 || !identifier.test(doc.sliceString(at, at + 1))) return null;
         const file = path;
         try {
-            if (draft) await editQueue;
+            const 版 = 版を得る();
             if (destroyed || file !== path || view.state.doc !== doc) return null;
-            const hint = await dotnet.invokeMethodAsync("Hover", file, doc.toString(), at, draft);
+            const hint = await dotnet.invokeMethodAsync("HoverV", file, 版, at, draft);
             if (!hint || destroyed || file !== path || view.state.doc !== doc) return null;
             return {pos: hint.start, end: hint.start + hint.length, above: true, create() {
                 const dom = document.createElement("div");
@@ -303,7 +493,7 @@ export function mount(root, host, dotnet) {
         if (!context.explicit && !word && !context.matchBefore(/(?:\.|::)$/)) return null;
         const file = path;
         try {
-            const result = await dotnet.invokeMethodAsync("Complete", file, context.state.doc.toString(), context.pos);
+            const result = await dotnet.invokeMethodAsync("CompleteV", file, 版を得る(), context.pos);
             if (destroyed || context.aborted || path !== file || !result ||
                 !rangeAt(context.state, result.start, result.start + result.length)) return null;
             if (!result.items.length) {
@@ -330,8 +520,28 @@ export function mount(root, host, dotnet) {
             selection: {anchor: preview.position + (preview.advance ?? preview.text.length)}, userEvent: "input.complete", annotations: isolateHistory.of("full")});
         return true;
     }
+    let 明示選択=null, 生成した対=null;
+    function 入力操作を適用(view,変更) {
+        if (!変更||!rangeAt(view.state,変更.開始,変更.終了)) return false;
+        const ヘッド=変更.ヘッド??変更.アンカー;
+        const 終端=変更.終了+変更.挿入.length-(変更.終了-変更.開始);
+        if (Math.max(変更.アンカー,ヘッド)>終端&&
+            !rangeAt(view.state,変更.終了,変更.終了+Math.max(変更.アンカー,ヘッド)-終端)) return false;
+        const changes=変更.開始===変更.終了&&!変更.挿入?undefined:{from:変更.開始,to:変更.終了,insert:変更.挿入};
+        view.dispatch({changes,selection:{anchor:変更.アンカー,head:ヘッド},userEvent:"input.complete",
+            annotations:isolateHistory.of("full")});
+        生成した対=変更.対?{対:変更.対,文書:view.state.doc}:null;
+        return true;
+    }
+    function 候補選択を移動(view,下か) {
+        if (!moveCompletionSelection(下か)(view)) return false;
+        明示選択=selectedCompletion(view.state);
+        return true;
+    }
     const commit = EditorView.inputHandler.of((view, from, to, text) => {
-        if (view.composing || view.compositionStarted || from !== to) return false;
+        if (view.composing||view.compositionStarted||!rangeAt(view.state,from,to)||text.length!==1) return false;
+        const 本文=view.state.doc.toString();
+        if (from!==to) return 入力操作を適用(view,対の入力(本文,from,to,text));
         const completion = completionStatus(view.state) === "active" ? selectedCompletion(view.state) : null;
         const member = completion?.doc === view.state.doc && completion.position === from &&
             ["Property", "Field"].includes(completion.kind) &&
@@ -339,24 +549,15 @@ export function mount(root, host, dotnet) {
             rangeAt(view.state, completion.start, completion.end);
         const memberClose = text === ")" && member;
         if (!memberClose && acceptClosing(view, text)) return true;
-        // = は代入・名前付きメンバー・ラムダの入力に使う。選択中の候補を確定しない。
-        if (text === ">" && view.state.sliceDoc(Math.max(0, from - 1), from) === "=") return false;
-        if (!completion || !/^[+\-*/%&|^<>.,;():\[\]]$/.test(text)) return false;
-        const range = rangeAt(view.state, from, to);
-        if (!range || !completion || completion.doc !== view.state.doc || completion.position !== from ||
-            !rangeAt(view.state, completion.start, completion.end) || completion.start === from && !memberClose) return false;
-        if (/^[+\-*/%&|^<>]$/.test(text) && !member) return false;
-        if (text === "(" && !["Method", "NamedType"].includes(completion.kind)) return false;
-        if (text === "." && ["Method", "Event"].includes(completion.kind)) return false;
-        const start = completion.start;
-        const existing = view.state.sliceDoc(completion.end, completion.end + 2);
-        const reuse = (text === "(" || memberClose) && existing.startsWith(text) && rangeAt(view.state, start, completion.end + 1);
-        const insert = completion.label + (text === "(" && !reuse ? "()" : reuse ? "" : text);
-        const anchor = start + completion.label.length + 1;
-        view.dispatch({changes: {from: start, to: completion.end, insert}, selection: {anchor}, userEvent: "input.complete",
-            annotations: isolateHistory.of("full")});
-        if (text === "." || text === ":") startCompletion(view);
-        return true;
+        if (completion?.doc===view.state.doc&&completion.position===from&&(text!==')'||memberClose)) {
+            const 変更=候補の編集(本文,{開始:completion.start,終了:completion.end,位置:from,
+                名前:completion.label,種類:completion.kind},text,completion===明示選択);
+            if (入力操作を適用(view,変更)) {
+                if (text==='.'||text===':') startCompletion(view);
+                return true;
+            }
+        }
+        return 入力操作を適用(view,対の入力(本文,from,to,text));
     });
 
     function refreshClosing(view) {
@@ -367,12 +568,22 @@ export function mount(root, host, dotnet) {
         if (!view.hasFocus || !selection.main.empty || !rangeAt(view.state, position) || view.composing) return;
         closingTimer = setTimeout(async () => {
             try {
-                const result = await dotnet.invokeMethodAsync("Closing", file, doc.toString(), position);
+                const result = await dotnet.invokeMethodAsync("ClosingV", file, 版を得る(), position);
                 if (!result || destroyed || path !== file || !view.hasFocus || view.composing ||
                     view.state.doc !== doc || view.state.selection !== selection || !rangeAt(view.state, position, position + result.existing)) return;
                 view.dispatch({effects: setClosing.of({...result, position})});
             } catch (error) { /* A disconnected editor has no active preview. */ }
         }, 110);
+    }
+    async function 文を完成する(view) {
+        if (acceptClosing(view)) return;
+        const 文書=view.state.doc,位置=view.state.selection.main.head,対象=path;
+        try {
+            const 結果=await dotnet.invokeMethodAsync("ClosingV",対象,版を得る(),位置);
+            if (!結果||destroyed||path!==対象||!view.hasFocus||view.composing||view.state.doc!==文書||view.state.selection.main.head!==位置) return;
+            入力操作を適用(view,{開始:位置,終了:位置+結果.existing,挿入:結果.insert??結果.text,
+                アンカー:位置+(結果.advance??結果.text.length)});
+        } catch (error) { console.error("Closing statement interop failed",error); }
     }
 
     function drawDiagnostics() {
@@ -459,7 +670,7 @@ export function mount(root, host, dotnet) {
         if (!range || !text.slice(range[0], position).includes("(")) return;
         signatureTimer = setTimeout(async () => {
             try {
-                const hints = await dotnet.invokeMethodAsync("Signature", file, text, position);
+                const hints = await dotnet.invokeMethodAsync("SignatureV", file, 版を得る(), position);
                 if (destroyed || repair || path !== file || !view.hasFocus || view.state.selection.main.head !== position || view.state.doc !== doc || !hints?.length) return;
                 signatures.replaceChildren();
                 for (const hint of hints) {
@@ -499,38 +710,25 @@ export function mount(root, host, dotnet) {
             }
         }
         scheduleDraw();
+        if (update.focusChanged && !update.view.hasFocus) 編集をまとめて送る();
         if (!update.docChanged || update.transactions.every(item => item.annotation(Transaction.remote))) return;
-        const initial = update.startState.doc.toString();
-        const changes = [];
-        update.changes.iterChanges((from, to, _fromAfter, _toAfter, text) => {
-            changes.push({from, to, insert: text.toString()});
-        });
-        const session = active;
-        const file = path;
-        const next = update.state.doc.toString();
-        const nextRanges = update.state.field(editableRanges);
-        session.pending++;
-        editQueue = editQueue.then(async () => {
-            try {
-                if (!destroyed && !session.rejected) {
-                    if (await dotnet.invokeMethodAsync("Edit", file, initial, changes)) {
-                        session.text = next;
-                        session.ranges = nextRanges;
-                    } else session.rejected = true;
-                }
-            } catch (error) { session.rejected = true; }
-            finally {
-                session.pending--;
-                if (!session.pending && session.rejected && active === session && !destroyed) {
-                    replace(merge.b, session.text, session.ranges);
-                    session.rejected = false;
-                }
-            }
-        });
+        // 変更だけをためて、まとめて送る。ためた変更は、最初の本文からの1つの変更に合成する。
+        if (bundle && bundle.session === active) bundle.changes = bundle.changes.compose(update.changes);
+        else {
+            編集をまとめて送る();
+            bundle = {changes: update.changes, session: active, file: path};
+        }
+        編集を予約();
     }
 
     return {
-        async flush() { await editQueue; },
+        async flush() { 編集をまとめて送る(); await editQueue; },
+        goToFlow(position,draft){
+            const view=draft?merge?.b:merge?.a;
+            if(!view||position<0||position>view.state.doc.length)return;
+            view.dispatch({selection:{anchor:position},effects:EditorView.scrollIntoView(position,{y:"center"})});
+            view.focus();
+        },
         goTo(position, showFixes = false) {
             if (!merge || position < 0 || position > merge.b.state.doc.length) return;
             const view = merge.b;
@@ -538,34 +736,55 @@ export function mount(root, host, dotnet) {
             view.focus();
             if (showFixes) requestFixes(view);
         },
-        update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true) {
+        update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true, version) {
             if (destroyed) return;
             const leftNumbers = firstLeft?.join(",");
             const rightNumbers = firstRight?.join(",");
             if (!merge || path !== file) {
+                // 別のファイルへ移る前に、ためていた編集を元のファイルの分として送る。
+                編集をまとめて送る();
                 closeFixes();
                 signaturePosition = undefined;
                 signatures.hidden = true;
                 clearTimeout(closingTimer);
+                データフロー.切断();
+                比較スクロールを解除?.();
                 merge?.destroy();
                 leftLine = leftNumbers;
                 rightLine = rightNumbers;
                 path = file;
-                active = {pending: 0, rejected: false, text: after, ranges};
+                active = {pending: 0, rejected: false, text: after, ranges, version, expected: version, latest: null};
                 scrollToDiagnostic = true;
-                merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({"aria-label": "現在の公開版のC#"})]},
+                merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({"aria-label": "現在の公開版のC#",tabindex:"0"})]},
                     b: {doc: after, extensions: [...shared, hover(true), rightLines.of(numbered(firstRight)), editableRanges.init(() => ranges), filter, lockOutside, closing,
                         editable.of([EditorState.readOnly.of(!ranges.length), EditorView.editable.of(Boolean(ranges.length))]),
                         history(), keymap.of([
                             {key: "Tab", run: view => view.state.field(closing)?.tabOnly
                                 ? acceptClosing(view) : acceptCompletion(view) || acceptClosing(view)},
                             {key: "Ctrl-.", run: requestFixes},
-                            {key: "ArrowUp", run: () => moveFix(-1)},
-                            {key: "ArrowDown", run: () => moveFix(1)},
-                            {key: "Enter", run: () => {
-                                if (fixes.hidden || repair?.notice) return false;
-                                applyFix();
-                                return true;
+                            {key: "Ctrl-Shift-Enter",run:view=>{
+                                if (view.composing||view.compositionStarted||!view.state.selection.main.empty) return false;
+                                void 文を完成する(view);return true;
+                            }},
+                            ...["Ctrl-]","Ctrl-[","Ctrl-/","Ctrl-Shift-f","Ctrl-Alt-j"].map(key=>({key,run:view=>{
+                                if (view.composing||view.compositionStarted||view.state.selection.ranges.length!==1) return false;
+                                const {from,to}=view.state.selection.main;
+                                return 入力操作を適用(view,編集キー(view.state.doc.toString(),from,to,key.replaceAll('-', '+').replace(/[a-z]$/u,文字=>文字.toUpperCase())));
+                            }})),
+                            {key: "ArrowUp", run: view => moveFix(-1)||候補選択を移動(view,false)},
+                            {key: "ArrowDown", run: view => moveFix(1)||候補選択を移動(view,true)},
+                            {key: "Enter", run: view => {
+                                if (!fixes.hidden&&!repair?.notice) {applyFix();return true;}
+                                if (acceptCompletion(view)) return true;
+                                if (view.composing||view.compositionStarted||view.state.selection.ranges.length!==1) return false;
+                                const {from,to}=view.state.selection.main;
+                                return 入力操作を適用(view,改行の入力(view.state.doc.toString(),from,to));
+                            }},
+                            {key: "Backspace", run: view => {
+                                const {empty,head}=view.state.selection.main;
+                                if (!empty||view.composing||view.compositionStarted||view.state.selection.ranges.length!==1) return false;
+                                const 対=生成した対?.文書===view.state.doc&&生成した対.対.位置===head-1?生成した対.対:null;
+                                return 入力操作を適用(view,削除の入力(view.state.doc.toString(),head,対,true));
                             }},
                             {key: "Escape", run: view => {
                                 if (closeFixes()) return true;
@@ -579,21 +798,25 @@ export function mount(root, host, dotnet) {
                                 return true;
                             }},
                             ...defaultKeymap, ...historyKeymap]), autocompletion({override: [complete],
-                                optionClass: option => option.startsOtherGroup ? "補完区切り" : "",
+                                optionClass: option => option.startsOtherGroup ? "補完候補行 補完区切り" : "補完候補行",
                                 addToOptions: [{position: 70, render(option) {
                                     const label = document.createElement("small");
-                                    label.className = "比較候補種別";
                                     label.textContent = option.kind;
                                     return label;
                                 }}]}), commit,
                         EditorView.updateListener.of(changed), EditorView.contentAttributes.of({"aria-label": "下書きのC#"})]},
                     highlightChanges: true, gutter: true});
+                比較スクロールを解除=比較スクロールを設定(merge,host);
             } else {
                 replace(merge.a, before);
-                if (!active.pending) {
+                if (active.pending || bundle) {
+                    // 送信中・未送信の編集があるときは、本文を置き換えない。返り終えたあとに、サーバーの本文へ合わせる。
+                    active.latest = {version, after, ranges};
+                } else {
                     const editabilityChanged = Boolean(active.ranges.length) !== Boolean(ranges.length);
                     active.text = after;
                     active.ranges = ranges;
+                    active.version = active.expected = version;
                     replace(merge.b, after, ranges);
                     if (editabilityChanged) {
                         merge.b.dispatch({effects: editable.reconfigure([EditorState.readOnly.of(!ranges.length), EditorView.editable.of(Boolean(ranges.length))])});
@@ -616,10 +839,13 @@ export function mount(root, host, dotnet) {
                 const start = Math.min(Number(first.dataset.diagnosticStart), merge.b.state.doc.length);
                 merge.b.dispatch({effects: EditorView.scrollIntoView(start, {y: "center"})});
             }
+            データフロー.更新(merge,file);
             scheduleDraw();
         },
         dispose() {
             destroyed = true;
+            データフロー.破棄();
+            比較スクロールを解除?.();
             closeFixes();
             fixes.remove();
             document.removeEventListener("pointerdown", closeOutside, true);

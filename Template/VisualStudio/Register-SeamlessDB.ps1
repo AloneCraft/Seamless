@@ -1,0 +1,33 @@
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$TemplatePackage)
+$ErrorActionPreference='Stop'
+$package=Get-Item -LiteralPath $TemplatePackage
+$vsix=Join-Path $package.DirectoryName 'SeamlessDB.vsix'
+$locator=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+if(!(Test-Path -LiteralPath $locator)){return}
+$instances=@(& $locator -products '*' -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.CoreEditor -utf8 -format json | Out-String | ConvertFrom-Json)
+foreach($instance in $instances){
+    if(!$instance.installationPath){continue}
+    $registryTool=Join-Path $instance.installationPath 'Common7/IDE/VsRegEdit.exe'
+    $registration=& $registryTool read local HKLM 'TemplateEngine\Templates\SeamlessDB' InstalledPath string
+    if($LASTEXITCODE -eq 0 -and "$registration" -match 'Value: (.+)$'){
+        $installed=Join-Path $Matches[1].Trim() $package.Name
+        if((Test-Path -LiteralPath $installed) -and (Get-FileHash -LiteralPath $installed).Hash -eq (Get-FileHash -LiteralPath $package.FullName).Hash){
+            continue
+        }
+    }
+    $tool=Join-Path $instance.installationPath 'VSSDK/VisualStudioIntegration/Tools/Bin/VsixUtil.exe'
+    $msbuild=Join-Path $instance.installationPath 'MSBuild/Current/Bin/amd64/MSBuild.exe'
+    if(!(Test-Path -LiteralPath $tool)){throw 'VSIX の作成には Visual Studio SDK が必要です。作成済みの SeamlessDB.vsix は単独でインストールできます。'}
+    & $msbuild (Join-Path $PSScriptRoot 'Package.proj') "-p:TemplatePackage=$($package.FullName)" "-p:Feed=$($package.DirectoryName)" "-p:VSIXTool=$tool" -nologo -verbosity:minimal -nr:false
+    if($LASTEXITCODE -ne 0){throw 'VSIX のパッケージ作成に失敗しました。'}
+    $exe=Join-Path $instance.installationPath 'Common7/IDE/VSIXInstaller.exe'
+    $log=Join-Path $package.DirectoryName ('SeamlessDB-'+$instance.instanceId+'.log')
+    $start=[Diagnostics.ProcessStartInfo]::new($exe)
+    $start.UseShellExecute=$false
+    $start.CreateNoWindow=$true
+    foreach($arg in '/quiet',('/instanceIds:'+$instance.instanceId),('/logFile:'+$log),$vsix){$start.ArgumentList.Add($arg)}
+    $process=[Diagnostics.Process]::Start($start)
+    try{$process.WaitForExit();if($process.ExitCode -ne 0){throw "Visual Studio 登録に失敗しました ($($process.ExitCode)): $log"}}
+    finally{$process.Dispose()}
+}

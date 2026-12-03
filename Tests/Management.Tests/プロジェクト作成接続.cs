@@ -58,7 +58,7 @@ public sealed class プロジェクト作成接続{
         Assert.Contains("ソースプロジェクト",Assert.IsType<string>(案内.GetValue(文書)));
         Assert.True((bool)文書.GetType().GetField("下書きエラーか")!.GetValue(文書)!);
         var 反映結果=案内.GetValue(文書);
-        await (Task)型.GetMethod("実行Async",フラグ)!.Invoke(画面,[new Func<Task>(()=>Task.CompletedTask),false,false])!;
+        await (Task)型.GetMethod("実行Async",フラグ)!.Invoke(画面,[new Func<Task>(()=>Task.CompletedTask),false,false,false])!;
         Assert.Equal(反映結果,案内.GetValue(文書));
     }
     [Theory][InlineData(null)][InlineData("参照DLLの型補完は、SDKで復元・ビルド後に同期すると利用できます。")]

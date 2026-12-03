@@ -1,27 +1,53 @@
+@{
+    HashSet<CatalogObject> 未適用の項目=公開済みか is null?[]:オブジェクト.Where(項目=>!公開済みか(項目)).ToHashSet();
+}
 <div class="DB子一覧" role="group" aria-label="@表示文言.取得("DBの内容")">
-    <所属オブジェクト一覧 @ref="所属一覧[固定所属]" テーブル一覧選択時="テーブル一覧選択時" テーブル一覧選択中か="テーブル一覧選択中か" 行変更ありか="行変更ありか" DBID="@DBID" 表示順世代="@表示順世代" 表示順可能か="表示順可能か" 定義="定義" 公開定義="公開定義" 公開時の項目="公開時の項目" 公開時の問い合わせ列="公開時の問い合わせ列" 削除項目="削除項目.Where(項目=>項目.Schema==固定所属)" 型候補="型候補" 列確定時="列確定時" 未保存変更時="未保存変更時" 選択オブジェクト="選択オブジェクト" 展開状態="展開状態" オブジェクト="オブジェクト.Where(項目=>項目.Schema.Length==0)" 公開済みか="公開済みか" 編集可能か="編集可能か" 編集操作停止中か="編集操作停止中か" 選択時="選択時" 作成要求時="作成要求時" メニュー要求時="メニュー要求時" 対象操作="対象操作"/>
+    <所属オブジェクト一覧 関係図へ追加可能か="@(リレーションシップ選択中か&&編集可能か&&!編集操作停止中か)" @ref="所属一覧[固定所属]" テーブル一覧選択時="テーブル一覧選択時" テーブル一覧選択中か="テーブル一覧選択中か" 行変更ありか="行変更ありか" DBID="@DBID" 表示順世代="@表示順世代" 表示順可能か="表示順可能か" 定義="定義" 公開定義="公開定義" 公開時の項目="公開時の項目" 公開時の問い合わせ列="公開時の問い合わせ列" 削除項目="削除項目.Where(項目=>項目.Schema==固定所属)" 型候補="型候補" 列確定時="列確定時" 未保存変更時="未保存変更時" 選択オブジェクト="選択オブジェクト" 展開状態="展開状態" オブジェクト="オブジェクト.Where(項目=>項目.Schema.Length==0)" 公開済みか="項目=>!未適用の項目.Contains(項目)" 編集可能か="編集可能か" 編集操作停止中か="編集操作停止中か" 選択時="選択時" 作成要求時="作成要求時" メニュー要求時="メニュー要求時" 対象操作="対象操作"/>
     @if(リレーションシップ選択時.HasDelegate){
-        <対象操作ホスト ID="relationships" 名前="@表示文言.取得("リレーションシップ")" 追加ボタンを表示するか="false" 選択中か="リレーションシップ選択中か" 選択時="リレーションシップ選択時"><span class="DBアイコン"><操作アイコン 種類="リレーションシップ"/></span><span class="分類名">@表示文言.取得("リレーションシップ")</span></対象操作ホスト>
+        <div class="オブジェクト分類">
+            <対象操作ホスト ID="relationships" 名前="@表示文言.取得("リレーションシップ")" 追加ボタンを表示するか="false" 選択中か="リレーションシップ選択中か" 選択時="リレーションシップ選択時" 展開中か="@(関係一覧.Length>0||編集可能か&&リレーションシップ反映時 is not null?関係を展開中か:null)" 展開変更時="関係開閉"><span class="DBアイコン"><操作アイコン 種類="リレーションシップ"/></span><span class="分類名">@表示文言.取得("リレーションシップ")</span><span class="件数">@関係一覧.Length</span></対象操作ホスト>
+            @if(関係一覧.Length>0||編集可能か&&リレーションシップ反映時 is not null){
+                <div class="オブジェクト子一覧" data-tree-children hidden="@(!関係を展開中か)">
+                    @foreach(var 項目 in 関係一覧){
+                        var ID="relationship:"+項目.表+"#"+項目.参照.Name;
+                        <対象操作ホスト @key="ID" ID="@ID" 名前="@項目.参照.Name" 追加ボタンを表示するか="false" 選択中か="@(リレーションシップ選択中か&&選択関係 is{} 選択&&選択.表==項目.表&&選択.名前==項目.参照.Name)" 選択時="()=>関係選択時.InvokeAsync((項目.表,項目.参照.Name))" ダブルクリックで改名か="true" 名前変更時="@(関係改名可能か?EventCallback.Factory.Create(this,()=>関係改名開始Async(項目.表,項目.参照.Name)):default)">
+                            <span class="DBアイコン"><操作アイコン 種類="リレーションシップ"/></span>
+                            @if(改名中の関係==(項目.表,項目.参照.Name)){
+                                <インライン名前入力 名前="リレーションシップ名" 初期値="@項目.参照.Name" クラス="ツリー追加入力" 無効か="編集操作停止中か" 確定時="名前=>関係改名確定Async(項目.表,項目.参照.Name,名前)" 取消時="関係改名取消"/>
+                            }else{
+                                <span class="対象名" title="@(項目.参照.Name+" · "+項目.表+" → "+項目.参照.ReferencedTable)">@項目.参照.Name</span>
+                            }
+                        </対象操作ホスト>
+                    }
+                    @if(編集可能か&&リレーションシップ反映時 is{} 反映){
+                        <リレーションシップ追加 @ref="関係追加画面" 定義="定義" 操作停止中か="編集操作停止中か" 反映時="反映" 入力状態変更時="未保存変更時"/>
+                    }
+                </div>
+                @if(関係改名案内 is not null){<p class="ツリー列診断" role="alert">@関係改名案内</p>}
+            }
+        </div>
     }
     @* DB 直下は固定の見出し(テーブル・ビュー・関数・スキーマ)だけを並べ、作ったスキーマは「スキーマ」の見出しの下に置く。 *@
     @if(表示スキーマ.Length>0||削除スキーマ.Length>0||編集可能か&&対象操作 is not null){
+    var 未適用の所属=未適用の項目.Concat(削除項目).Select(項目=>項目.Schema).ToHashSet(StringComparer.Ordinal);
+    if(公開スキーマ is not null){未適用の所属.UnionWith(スキーマ.Except(公開スキーマ,StringComparer.Ordinal));}
     <div class="オブジェクト分類">
-        <対象操作ホスト 追加ボタンを表示するか="false" メニュー要求時="メニュー要求時" ID="@("group:"+ツリー展開状態.スキーマ分類+":")" 名前="@表示文言.取得("スキーマ")" 展開中か="展開状態.分類展開中か(固定所属,ツリー展開状態.スキーマ分類)" 展開変更時="展開=>展開状態.分類を開閉(固定所属,ツリー展開状態.スキーマ分類,展開)">
+        <対象操作ホスト 追加ボタンを表示するか="false" メニュー要求時="メニュー要求時" ID="@("group:"+ツリー展開状態.スキーマ分類+":")" 未適用か="@(削除スキーマ.Length>0||表示スキーマ.Any(未適用の所属.Contains))" 名前="@表示文言.取得("スキーマ")" 展開中か="展開状態.分類展開中か(固定所属,ツリー展開状態.スキーマ分類)" 展開変更時="展開=>展開状態.分類を開閉(固定所属,ツリー展開状態.スキーマ分類,展開)">
             <span class="DBアイコン"><操作アイコン 種類="スキーマ"/></span><span class="分類名">@表示文言.取得("スキーマ")</span><span class="件数">@(表示スキーマ.Length+削除スキーマ.Length)</span>
         </対象操作ホスト>
         <div data-tree-children class="オブジェクト子一覧" hidden="@(!展開状態.分類展開中か(固定所属,ツリー展開状態.スキーマ分類))">
         @foreach(var 名前 in 表示スキーマ){
             <div @key="名前" class="スキーマ枝">
-                <対象操作ホスト 追加ボタンを表示するか="false" メニュー要求時="メニュー要求時" ID="@("schema:"+名前)" 名前="@名前" 選択中か="@(選択オブジェクト is null&&選択スキーマ==名前)" 展開中か="展開状態.スキーマ展開中か(名前)" 展開変更時="展開=>展開状態.スキーマを開閉(名前,展開)" 選択時="()=>所属選択時.InvokeAsync(名前)" 行操作="@スキーマ行操作(名前)">
-                    <span class="DBアイコン"><操作アイコン 種類="スキーマ"/></span><span class="対象名">@名前</span>
+                <対象操作ホスト 追加ボタンを表示するか="false" メニュー要求時="メニュー要求時" ID="@("schema:"+名前)" 未適用か="@未適用の所属.Contains(名前)" 名前="@名前" 選択中か="@(選択オブジェクト is null&&選択スキーマ==名前)" 展開中か="展開状態.スキーマ展開中か(名前)" 展開変更時="展開=>展開状態.スキーマを開閉(名前,展開)" 選択時="()=>所属選択時.InvokeAsync(名前)" 行操作="@スキーマ行操作(名前)">
+                    <span class="DBアイコン"><操作アイコン 種類="スキーマ"/></span><span class="対象名">@名前</span><span class="件数">@オブジェクト.Count(項目=>項目.Schema==名前)</span>
                 </対象操作ホスト>
-                    <div data-tree-children class="スキーマ子一覧" hidden="@(!展開状態.スキーマ展開中か(名前))"><所属オブジェクト一覧 @ref="所属一覧[名前]" DBID="@DBID" 表示順世代="@表示順世代" 表示順可能か="表示順可能か" 定義="定義" 公開定義="公開定義" 公開時の項目="公開時の項目" 公開時の問い合わせ列="公開時の問い合わせ列" 削除項目="削除項目.Where(項目=>項目.Schema==名前)" 型候補="型候補" 列確定時="列確定時" 未保存変更時="未保存変更時" 選択オブジェクト="選択オブジェクト" 展開状態="展開状態" 所属="@名前" オブジェクト="オブジェクト.Where(項目=>項目.Schema==名前)" 公開済みか="公開済みか" 編集可能か="@(編集可能か&&スキーマ.Contains(名前,StringComparer.Ordinal))" 編集操作停止中か="編集操作停止中か" 選択時="選択時" 作成要求時="作成要求時" メニュー要求時="メニュー要求時" 対象操作="対象操作"/></div>
+                    <div data-tree-children class="スキーマ子一覧" hidden="@(!展開状態.スキーマ展開中か(名前))"><所属オブジェクト一覧 関係図へ追加可能か="@(リレーションシップ選択中か&&編集可能か&&!編集操作停止中か)" @ref="所属一覧[名前]" DBID="@DBID" 表示順世代="@表示順世代" 表示順可能か="表示順可能か" 定義="定義" 公開定義="公開定義" 公開時の項目="公開時の項目" 公開時の問い合わせ列="公開時の問い合わせ列" 削除項目="削除項目.Where(項目=>項目.Schema==名前)" 型候補="型候補" 列確定時="列確定時" 未保存変更時="未保存変更時" 選択オブジェクト="選択オブジェクト" 展開状態="展開状態" 所属="@名前" オブジェクト="オブジェクト.Where(項目=>項目.Schema==名前)" 公開済みか="項目=>!未適用の項目.Contains(項目)" 編集可能か="@(編集可能か&&スキーマ.Contains(名前,StringComparer.Ordinal))" 編集操作停止中か="編集操作停止中か" 選択時="選択時" 作成要求時="作成要求時" メニュー要求時="メニュー要求時" 対象操作="対象操作"/></div>
             </div>
         }
         @foreach(var 名前 in 削除スキーマ){
             <div class="対象行 下書き削除行"><div class="対象内容"><span class="DBアイコン"><操作アイコン 種類="スキーマ"/></span><del class="対象名 下書き削除">@名前</del></div>
                 @if(編集可能か&&対象操作?.削除取消 is not null){
-                    <button type="button" class="行右ボタン" aria-label="@表示文言.取得("削除を取り消す")" title="@表示文言.取得("削除を取り消す")" disabled="@(編集操作停止中か||スキーマ処理中か)" @onclick="()=>スキーマ復元Async(名前)"><操作アイコン 種類="戻す"/></button>
+                    <button type="button" class="行右ボタン" aria-label="@表示文言.取得("削除を取り消す")" title="@表示文言.取得("削除を取り消す")" disabled="@(編集操作停止中か||スキーマ処理中か)" data-ui-sound="edit" @onclick="()=>スキーマ復元Async(名前)"><操作アイコン 種類="戻す"/></button>
                 }
             </div>
         }
@@ -42,7 +68,41 @@
     [Parameter]public bool テーブル一覧選択中か{get;set;}
     [Parameter]public bool 行変更ありか{get;set;}
     [Parameter]public EventCallback リレーションシップ選択時{get;set;}
+    [Parameter]public EventCallback<(string 表,string 名前)> 関係選択時{get;set;}
+    [Parameter]public (string 表,string 名前,long 回数)? 選択関係{get;set;}
+    [Parameter]public Func<string,ForeignKeyDesign[],Task<ツリー操作結果>>? リレーションシップ反映時{get;set;}
+    [Parameter]public Func<string,string,string,Task<ツリー操作結果>>? 関係改名時{get;set;}
     [Parameter]public bool リレーションシップ選択中か{get;set;}
+    private リレーションシップ追加? 関係追加画面;
+    private Definition? 関係読取定義;
+    private (string 表,ForeignKeyDesign 参照)[] 関係一覧=[];
+    private (string 表,string 名前)? 改名中の関係;
+    private string? 関係改名案内;
+    private bool 関係改名可能か=>this.編集可能か&&!this.編集操作停止中か&&this.関係改名時 is not null;
+    private async Task 関係改名開始Async(string 表,string 名前){
+        if(!this.関係改名可能か){return;}
+        await this.関係選択時.InvokeAsync((表,名前));
+        this.改名中の関係=(表,名前);
+        this.関係改名案内=null;
+    }
+    private void 関係改名取消(){this.改名中の関係=null;this.関係改名案内=null;}
+    private async Task 関係改名確定Async(string 表,string 旧名,string 名前){
+        if(!this.関係改名可能か||this.関係改名時 is not{} 改名){return;}
+        var 結果=await 改名(表,旧名,名前);
+        this.関係改名案内=結果.案内;
+        if(結果.案内 is null){this.関係改名取消();}
+    }
+    private void 関係一覧を更新(){
+        if(!this.展開状態.展開中か||!this.リレーションシップ選択時.HasDelegate){return;}
+        if(ReferenceEquals(this.関係読取定義,this.定義)){return;}
+        this.関係読取定義=this.定義;
+        try{
+            this.関係一覧=this.定義 is null?[]:DatabaseDesigner.ReadRelationshipModel(this.定義).Tables
+                .SelectMany(表=>表.ForeignKeys.Select(参照=>(表.Path,参照))).ToArray();
+        }catch(Exception 例外)when(例外 is ManagementException or System.Text.Json.JsonException){this.関係一覧=[];}
+    }
+    private bool 関係を展開中か=>this.展開状態.分類展開中か(固定所属,ツリー展開状態.関係分類);
+    private void 関係開閉(bool 展開)=>this.展開状態.分類を開閉(固定所属,ツリー展開状態.関係分類,展開);
     [Parameter]public ツリー対象操作? 対象操作{get;set;}
     private string[] 表示スキーマ=>オブジェクト.Any(項目=>項目.Kind is "SystemProperty" or "SystemView")?スキーマ.Append(DatabaseSystemObjects.Schema).Distinct(StringComparer.Ordinal).ToArray():スキーマ;
     private bool スキーマ作成中か,スキーマ処理中か;
@@ -61,7 +121,7 @@
     // スキーマの行の右端の削除。中身のあるスキーマは理由を表示して消さない。
     private RenderFragment? スキーマ行操作(string 名前){
         if(!this.編集可能か||this.対象操作?.スキーマ削除 is null||!this.スキーマ.Contains(名前,StringComparer.Ordinal)){return null;}
-        return @<text><button type="button" class="行右ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("{0}を削除",名前)" disabled="@(編集操作停止中か||スキーマ処理中か)" @onclick="()=>スキーマ削除Async(名前)" @onclick:stopPropagation="true"><操作アイコン 種類="削除"/></button></text>;
+        return @<text><button type="button" class="行右ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("{0}を削除",名前)" disabled="@(編集操作停止中か||スキーマ処理中か)" data-ui-sound="caution" @onclick="()=>スキーマ削除Async(名前)" @onclick:stopPropagation="true"><操作アイコン 種類="削除"/></button></text>;
     }
     private async Task スキーマ削除Async(string 名前){
         if(this.対象操作?.スキーマ削除 is not{} 削除||this.編集操作停止中か||this.スキーマ処理中か){return;}
@@ -78,6 +138,7 @@
         finally{this.スキーマ処理中か=false;}
     }
     [Parameter]public string[] スキーマ{get;set;}=[];
+    [Parameter]public string[]? 公開スキーマ{get;set;}
     [Parameter]public CatalogObject[] オブジェクト{get;set;}=[];
     [Parameter]public CatalogObject? 選択オブジェクト{get;set;}
     [Parameter]public Func<CatalogObject,bool>? 公開済みか{get;set;}
@@ -105,6 +166,7 @@
     private Definition? 順序の定義;
     private CatalogObject[] 順序の対象=[];
     protected override void OnParametersSet(){
+        this.関係一覧を更新();
         if(this.読取DBID!=this.DBID||this.読取版!=this.表示版||!ReferenceEquals(this.順序の定義,this.定義)||!this.順序の対象.SequenceEqual(this.オブジェクト)){
             this.展開状態.表示順序.既定順に戻す();this.表示順世代=Guid.NewGuid().ToString("N");this.読取DBID=this.DBID;this.読取版=this.表示版;this.順序の定義=this.定義;this.順序の対象=this.オブジェクト.ToArray();
         }
@@ -115,7 +177,7 @@
     public Task 表示順をドロップAsync(string 所属,string 種類,string 世代,string ID,string 対象ID,bool 前か){
         if(this.表示順可能か&&this.表示順世代==世代){this.展開状態.表示順序.対象位置へ移動(this.オブジェクト,所属,種類,ID,対象ID,前か);}return this.InvokeAsync(this.StateHasChanged);
     }
-    public bool 未保存か=>this.スキーマ作成中か||this.所属一覧.Values.Any(一覧=>一覧.未保存か);
+    public bool 未保存か=>this.スキーマ作成中か||this.編集可能か&&this.リレーションシップ反映時 is not null&&this.関係追加画面?.入力中か==true||this.所属一覧.Values.Any(一覧=>一覧.未保存か);
     private const string 固定所属="";
     private readonly Dictionary<string,所属オブジェクト一覧> 所属一覧=new(StringComparer.Ordinal);
     public async Task 列追加を開始Async(string ID){

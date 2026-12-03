@@ -2,6 +2,12 @@ namespace Seamless.Management;
 
 /// <summary>画面が共用する管理操作。実行先の所有権と認証は各実行形態が管理する。</summary>
 public interface IManagementOperations{
+    Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseCalibrationSettings>(new ManagementException("Unsupported","この接続は DB の省メモリ設定に対応していません。"));
+    Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseCalibrationSettings>(new ManagementException("Unsupported","この接続は DB の省メモリ設定に対応していません。"));
+    Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        throw new ManagementException("Unsupported","この接続先は資源監視に対応していません。");
     Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>throw new ManagementException("Unsupported","この接続は Gateway の下書きに対応していません。");
     Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>Task.FromException<CatalogPage<CatalogSchema>>(new ManagementException("Unsupported","この接続は公開スキーマ一覧に対応していません。"));
     Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>Task.FromException<CatalogObjectDetails>(new ManagementException("Unsupported","この接続は公開オブジェクト詳細に対応していません。"));
@@ -9,6 +15,15 @@ public interface IManagementOperations{
     Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>Task.FromException<FunctionDetails>(new ManagementException("Unsupported","この接続は共通関数の詳細に対応していません。"));
     Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default)=>Task.FromException<ObjectExecutionResult>(new ManagementException("Unsupported","この接続は共通関数の実行に対応していません。"));
     Task<QueryTracePage> QueryTraceAsync(QueryTraceQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryTracePage>(new ManagementException("Unsupported","この接続はクエリトレースに対応していません。"));
+    Task<PhysicalCoreMeasurement> MeasurePhysicalCoresAsync(PhysicalCorePair pair,CancellationToken cancellationToken=default)=>Task.FromException<PhysicalCoreMeasurement>(new ManagementException("Unsupported","この接続はコア間計測に対応していません。"));
+    Task<PhysicalPairSmokeResult> MeasurePhysicalPairSmokeAsync(PhysicalPairSmokeRequest request,CancellationToken cancellationToken=default)=>Task.FromException<PhysicalPairSmokeResult>(new ManagementException("Unsupported","この接続は2ペアの動作確認に対応していません。"));
+    Task<PhysicalInterferenceReport> SurveyPhysicalInterferenceAsync(PhysicalInterferenceRequest request,CancellationToken cancellationToken=default)=>Task.FromException<PhysicalInterferenceReport>(new ManagementException("Unsupported","この接続は干渉計測に対応していません。"));
+    Task<PhysicalCacheProbeReading> MeasurePhysicalCacheAsync(PhysicalCacheProbeRequest request,CancellationToken cancellationToken=default)=>Task.FromException<PhysicalCacheProbeReading>(new ManagementException("Unsupported","この接続はキャッシュ計測に対応していません。"));
+    Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>Task.FromException<PhysicalHostReading>(new ManagementException("Unsupported","この接続は物理構成に対応していません。"));
+    Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>Task.FromException<PhysicalStoreMoveStatus>(new ManagementException("Unsupported","この接続はストア移動に対応していません。"));
+    Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>Task.FromException<PhysicalStoreMoveStatus[]>(new ManagementException("Unsupported","この接続はストア移動に対応していません。"));
+    Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
+        Task.FromException<PhysicalStorePlacementComparison?>(new ManagementException("Unsupported","この接続はストア配置の比較に対応していません。"));
     Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>Task.FromException<ResourceHeatReadResult>(new ManagementException("Unsupported","この接続は資源履歴に対応していません。"));
     Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryTraceWatchResult>(new ManagementException("Unsupported","この接続はクエリトレース通知に対応していません。"));
     Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryExecutionHistoryPage>(new ManagementException("Unsupported","この接続は実績履歴に対応していません。"));
@@ -42,6 +57,8 @@ public interface IManagementOperations{
     Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default);
     Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default);
     Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default);
+    Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        Task.FromException<AdHocQueryResult>(new ManagementException("Unsupported","この接続はC#クエリに対応していません。"));
     Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<ObjectExecutionResult>(new ManagementException("Unsupported","この接続はオブジェクト実行に対応していません。"));
     Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default);
@@ -53,6 +70,14 @@ public interface IManagementOperations{
         Task.FromException<RecoveryGuideDocument>(new ManagementException("Unsupported","この接続は復元の手順の表示に対応していません。"));
     Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         Task.FromException<ServerSettingsSnapshot>(new ManagementException("Unsupported","このホストは管理サーバー設定に対応していません。"));
+    Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseBackupOverview>(new ManagementException("Unsupported","この接続ではバックアップを表示できません。"));
+    Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseBackupScheduling>(new ManagementException("Unsupported","この接続では定期バックアップを設定できません。"));
+    Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        Task.FromException<DatabaseBackupStatus>(new ManagementException("Unsupported","この接続ではバックアップを開始できません。"));
+    Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        Task.FromException<byte[]>(new ManagementException("Unsupported","この接続では復旧用の確認ファイルを取得できません。"));
     Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>
         Task.FromException<ServerSettingsSnapshot>(new ManagementException("Unsupported","このホストは管理サーバー設定の保存に対応していません。"));
     Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>
@@ -68,3 +93,7 @@ public interface IManagementOperations{
     Task<AuditReadBufferStatus> ReadAuditStatusAsync(CancellationToken cancellationToken=default)=>
         Task.FromException<AuditReadBufferStatus>(new ManagementException("Unsupported","この接続は参照監査の記録状態に対応していません。"));
 }
+
+/// <summary>接続先の監視値。欠測中も最後に確定した警告水準を保持する。</summary>
+public sealed record ServerHealthMetric(string Id,string Kind,string Target,double? Percent,long? FreeBytes,string Severity,long Transition);
+public sealed record ServerHealthSnapshot(Guid MonitorId,ServerHealthMetric[] Metrics);

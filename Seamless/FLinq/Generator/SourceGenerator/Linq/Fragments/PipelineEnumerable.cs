@@ -40,7 +40,7 @@ internal sealed partial class PipelineEnumerable(int 番号,Enumerable source,IR
         }
     }
 
-    // stage内の関数も、入れ子scalarへのcontext伝播とAnchor/Accessor探索の子として公開する。
+    // stage内の関数も、入れ子scalarへのcontext伝播とNoHoist/Accessor探索の子として公開する。
     protected override IEnumerable<FuncFragment> GetChildFunctions(){
         foreach(var function in base.GetChildFunctions()){
             yield return function;
@@ -201,7 +201,7 @@ internal sealed partial class PipelineEnumerable(int 番号,Enumerable source,IR
             foreach(var function in functions){
                 var plan=ClosureRenderPlan.Create(function!);
                 foreach(var capture in plan.Captures){Add(capture.Name,capture.Name);}
-                foreach(var local in plan.HoistedLocals){Add(local.Name,local.ExpressionText);}
+                foreach(var local in plan.HoistedLocals){Add(local.Name,local.RenderInitializer());}
                 foreach(var callback in plan.Delegates){Add(callback.DelegateFieldName!,callback.DelegateConstructorArg!);}
             }
             if(stage.Kind is PipelineStageKind.Take or PipelineStageKind.Skip or PipelineStageKind.SkipLast or PipelineStageKind.TakeLast){

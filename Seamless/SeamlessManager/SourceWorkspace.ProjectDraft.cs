@@ -17,6 +17,7 @@ public sealed partial class SourceWorkspace{
             throw new ManagementException("Conflict","競合または公開操作の結果を確認してください。");
         }
         var current=MergeDefinitions(saved,this.Current.Definition,latest);
+        // 公開後に個人下書きが消えることがある。次の下書きは新しい公開版で採番する。
         this.Commit(this.State with{
             Current=this.Current with{Definition=current,BaseVersion=published.Version,DraftRevision=0},Published=latest.Source,
             SavedDraftDefinition=latest,SavedDraftHash=latest.Hash()

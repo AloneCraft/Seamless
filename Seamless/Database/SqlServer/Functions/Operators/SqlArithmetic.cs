@@ -104,6 +104,9 @@ public static class SqlArithmetic{
     public static decimal? Negate(decimal? value)=>Subtract(0m,value);
     /// <summary>単項の - の float 版。</summary>
     public static double? Negate(double? value)=>Subtract(0d,value);
+    /// <summary>生成 C# 内で SQL Server の ISNULL を識別するため、その評価結果をそのまま返す。</summary>
+    public static T IsNullResult<T>(T value)=>value;
+
     /// <summary>文字列の + 。どちらかが NULL なら NULL(CONCAT と違う)。</summary>
     public static string? Concat(string? left,string? right){
         if(left is null||right is null){

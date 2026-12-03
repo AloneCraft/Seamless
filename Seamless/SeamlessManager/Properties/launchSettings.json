@@ -1,8 +1,58 @@
 {
   "profiles": {
-    "SeamlessDB + Manager (Standalone)": {
-      "commandName": "Project",
-      "commandLineArgs": "ide-standalone --root Work/IdeLaunch/standalone --build-work-memfs R:"
+    "Seamless 開発サーバー": {
+      "commandName": "Executable",
+      "executablePath": "../Database/Server/bin/Debug/net10.0/Server.exe",
+      "workingDirectory": "../Database/Server/bin/Debug/net10.0",
+      "commandLineArgs": "ide-server"
+    },
+    "中継 遅れ0ms・帯域制限なし": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ0ms・帯域制限なし"
+    },
+    "中継 遅れ0ms・1Mbps": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ0ms・1Mbps"
+    },
+    "中継 遅れ50ms・帯域制限なし": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ50ms・帯域制限なし"
+    },
+    "中継 遅れ50ms・1Mbps": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ50ms・1Mbps"
+    },
+    "中継 遅れ150ms・帯域制限なし": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ150ms・帯域制限なし"
+    },
+    "中継 遅れ150ms・1Mbps": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ150ms・1Mbps"
+    },
+    "中継 遅れ300ms・帯域制限なし": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ300ms・帯域制限なし"
+    },
+    "中継 遅れ300ms・1Mbps": {
+      "commandName": "Executable",
+      "executablePath": "node",
+      "workingDirectory": "../../tools/dev-env/net-throttle",
+      "commandLineArgs": "relay.mjs --listen 47443 --target 127.0.0.1:47444 --condition 遅れ300ms・1Mbps"
     }
   }
 }

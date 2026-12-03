@@ -5,11 +5,23 @@ param(
     [switch]$Worker,
     [string]$DesktopName,
     [switch]$ProbeOnly,
-    [switch]$LiveOnly
+    [switch]$LiveOnly,
+    [switch]$SingleFLinqOnly,
+    [switch]$PairFLinqOnly,
+    [switch]$PairFLinqTimingOnly,
+    [switch]$DatabaseOptimizationOnly,
+    [string]$DatabaseReportPath,
+    [string]$MembershipReplayPath
 )
 $ErrorActionPreference='Stop'
 if(-not [IO.Path]::IsPathRooted($Application) -or -not [IO.Path]::IsPathRooted($OutputDirectory)){throw 'Absolute paths are required'}
 if([IO.Path]::GetPathRoot($OutputDirectory) -ne 'F:\'){throw 'GUI artifacts must be on F'}
+if($DatabaseReportPath -and (!$DatabaseOptimizationOnly -or ![IO.Path]::IsPathRooted($DatabaseReportPath) -or !(Test-Path -LiteralPath $DatabaseReportPath -PathType Leaf))){
+    throw 'The DB report test requires an absolute existing JSON path and DatabaseOptimizationOnly'
+}
+if($MembershipReplayPath -and (!$DatabaseOptimizationOnly -or ![IO.Path]::IsPathRooted($MembershipReplayPath) -or !(Test-Path -LiteralPath $MembershipReplayPath -PathType Leaf))){
+    throw 'The replay test requires an absolute existing record and DatabaseOptimizationOnly'
+}
 [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
 $env:TEMP=$OutputDirectory;$env:TMP=$OutputDirectory
 $env:SEAMLESS_BENCHMARK_DATA_ROOT=Join-Path $OutputDirectory 'profile'
@@ -56,6 +68,20 @@ public static class IsolatedGuiNative{
     [DllImport("user32.dll")]static extern bool EnumDesktopWindows(IntPtr desktop,EnumWindow callback,IntPtr parameter);
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr window,out int pid);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr window,StringBuilder text,int length);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr window,StringBuilder text,int length);
+    public static string DescribeWindows(int pid){
+        var windows=new StringBuilder();
+        EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()),delegate(IntPtr window,IntPtr unused){
+            int owner;GetWindowThreadProcessId(window,out owner);
+            if(owner==pid){
+                var title=new StringBuilder(512);var name=new StringBuilder(256);
+                GetWindowText(window,title,title.Capacity);GetClassName(window,name,name.Capacity);
+                windows.AppendLine(name+" ["+title+"]");
+            }
+            return true;
+        },IntPtr.Zero);
+        return windows.ToString();
+    }
     public static IntPtr MainWindow(int pid){
         IntPtr found=IntPtr.Zero;
         EnumDesktopWindows(GetThreadDesktop(GetCurrentThreadId()),delegate(IntPtr window,IntPtr unused){
@@ -81,6 +107,12 @@ if(-not $Worker){
         $command='"'+$hostPath+'" -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "'+$PSCommandPath+'" -Worker -Application "'+$Application+'" -OutputDirectory "'+$OutputDirectory+'" -DesktopName '+$DesktopName
         if($ProbeOnly){$command+=' -ProbeOnly'}
         if($LiveOnly){$command+=' -LiveOnly'}
+        if($SingleFLinqOnly){$command+=' -SingleFLinqOnly'}
+        if($PairFLinqOnly){$command+=' -PairFLinqOnly'}
+        if($PairFLinqTimingOnly){$command+=' -PairFLinqTimingOnly'}
+        if($DatabaseOptimizationOnly){$command+=' -DatabaseOptimizationOnly'}
+        if($DatabaseReportPath){$command+=' -DatabaseReportPath "'+$DatabaseReportPath+'"'}
+        if($MembershipReplayPath){$command+=' -MembershipReplayPath "'+$MembershipReplayPath+'"'}
         $startup=[IsolatedGuiNative+StartupInfo]::new();$startup.cb=[Runtime.InteropServices.Marshal]::SizeOf($startup);$startup.desktop='winsta0\'+$DesktopName
         if(-not [IsolatedGuiNative]::CreateProcess($hostPath,[Text.StringBuilder]::new($command),[IntPtr]::Zero,[IntPtr]::Zero,$false,0x08000004,[IntPtr]::Zero,$OutputDirectory,[ref]$startup,[ref]$process)){throw [ComponentModel.Win32Exception]::new()}
         if(-not [IsolatedGuiNative]::AssignProcessToJobObject($job,$process.process)){throw [ComponentModel.Win32Exception]::new()}
@@ -115,7 +147,10 @@ try{
         if($window -ne [IntPtr]::Zero){break}
         Start-Sleep -Milliseconds 250
     }while([DateTime]::UtcNow -lt $deadline)
-    if($window -eq [IntPtr]::Zero){throw 'The GUI did not expose its window'}
+    if($window -eq [IntPtr]::Zero){
+        $ownedWindows=[IsolatedGuiNative]::DescribeWindows($app.Id)
+        throw "The GUI did not expose its window. PID=$($app.Id) CPU=$($app.TotalProcessorTime) Windows=$ownedWindows"
+    }
     if([IO.Path]::GetFullPath($app.MainModule.FileName) -ne [IO.Path]::GetFullPath($Application)){throw 'The launched application path differs'}
     Start-Sleep -Seconds 2
     $root=[Windows.Automation.AutomationElement]::FromHandle($window)
@@ -127,9 +162,13 @@ try{
         return $root.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$ID))
     }
     function Require-UI([string]$ID){
-        $element=Find-UI $ID
-        if(-not $element){throw "Missing UI element $ID"}
-        return $element
+        $until=[DateTime]::UtcNow.AddSeconds(5)
+        do{
+            $element=Find-UI $ID
+            if($element){return $element}
+            Start-Sleep -Milliseconds 75
+        }while([DateTime]::UtcNow -lt $until)
+        throw "Missing UI element $ID"
     }
     function Invoke-UI([string]$ID){
         $element=Require-UI $ID
@@ -149,6 +188,22 @@ try{
         if($element.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern,[ref]$pattern)){return $pattern.DocumentRange.GetText(4096)}
         if($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){return $pattern.Current.Value}
         return $element.Current.Name
+    }
+    function Select-ProofCase([string]$Name){
+        Show-UI 'DB最適化.単独ケース'
+        $picker=Require-UI 'DB最適化.単独ケース'
+        $expand=$picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $expand.Expand()
+        $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
+        $until=[DateTime]::UtcNow.AddSeconds(8)
+        do{
+            $option=$root.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
+            if($option){break}
+            Start-Sleep -Milliseconds 100
+        }while([DateTime]::UtcNow -lt $until)
+        if(!$option){throw "単独ケースの選択肢を取得できません。 $Name"}
+        $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if($expand.Current.ExpandCollapseState -eq 'Expanded'){$expand.Collapse()}
     }
     function Record-Step([string]$Step){
         $checks.Add($Step)
@@ -171,6 +226,59 @@ try{
             if($value.Contains($Marker)){return [pscustomobject]@{Element=$element;Text=$value}}
         }
         throw "The visible code text is absent: $Marker"
+    }
+    function Read-FLinqProof([string]$Name,[string]$Id){
+        Select-ProofCase $Name
+        Invoke-UI 'DB最適化.存在判定を比較'
+        $until=[DateTime]::UtcNow.AddMinutes(10)
+        do{
+            $status=Read-UI '回帰ケース.状態'
+            if($status -match '完了:|失敗|中止しました'){break}
+            Start-Sleep -Milliseconds 400
+        }while([DateTime]::UtcNow -lt $until)
+        $observed=Read-UI '回帰ケース.詳細'
+        if(!$status.Contains('完了: 合格 1 / 失敗 0 / 未実行 0') -or !$observed.Contains($Id) -or !$observed.Contains('Passed fallback=0')){
+            throw "FLinqの展開検証に失敗しました。 $status $observed"
+        }
+        $jsonl=($status -split '保存先: ')[-1].Trim()
+        $result=Get-Content -Raw -Encoding utf8 -LiteralPath $jsonl|ConvertFrom-Json
+        if($result.ID -ne $Id -or $result.Status -ne 'Passed' -or $result.FallbackCount -ne 0 -or
+            !$result.RunId -or !$observed.Contains("実行ID  $($result.RunId)")){
+            throw 'FLinq試験記録と画面の実行IDを照合できません。'
+        }
+        return [pscustomobject]@{ Details=$observed; GeneratedPath="$jsonl.generated.cs"; Result=$result }
+    }
+    function Test-SingleFLinqProof{
+        $proof=Read-FLinqProof 'FLinq　TryGetNonEnumeratedCount の展開' 'Test.System.Linq.Intercept.Chain1.TryGetNonEnumeratedCount.count'
+        if(!$proof.Details.Contains('countOptimized: TryGetNonEnumeratedCount=1, result=True, count=4') -or
+            !(Select-String -Quiet -SimpleMatch -LiteralPath $proof.GeneratedPath -Pattern '<c>countOptimized()</c>')){
+            throw '件数取得の実行カウンターまたは生成コードを照合できません。'
+        }
+        $proof.Details | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory 'flinq-proof.txt')
+    }
+    function Test-PairFLinqProof{
+        $id='Test.System.Linq.Intercept.Optimization.IndependentExpansionPair.CountAndProjectionHaveIndependentExecutionEvidence[0]'
+        $proof=Read-FLinqProof 'FLinq　件数取得と射影の組み合わせ' $id
+        foreach($method in @('CountGenerated','ProjectGenerated','RunGeneratorDefault')){
+            if(!(Select-String -Quiet -SimpleMatch -LiteralPath $proof.GeneratedPath -Pattern "<c>$method()</c>")){
+                throw "組み合わせの生成コードに $method がありません。"
+            }
+        }
+        foreach($step in @('Baseline','CountOnly','ProjectionOnly','Both','GeneratorDefault')){
+            if(!$proof.Details.Contains($step)){throw "組み合わせの実行証跡に $step がありません。"}
+        }
+        $proof.Details | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory 'flinq-pair-proof.txt')
+    }
+    function Test-PairFLinqTiming{
+        $id='Test.System.Linq.Intercept.Optimization.IndependentExpansionPair.CompareCountAndProjectionPerformance[0]'
+        $proof=Read-FLinqProof 'FLinq　件数取得と射影の性能比較' $id
+        $timing=$proof.Result.Output|ConvertFrom-Json
+        if($timing.Kind -ne 'IndependentFLinqExpansionPairTiming' -or $timing.Seed -ne 456 -or $timing.SteadyRounds -ne 10 -or
+           $timing.Summary.Count -ne 5 -or $timing.Samples.Count -ne 55 -or !$proof.Details.Contains('定常 10 組') -or
+           !$proof.Details.Contains('既定 − この方式') -or !$proof.Details.Contains('2件を併用したときの追加差')){
+            throw '組み合わせの計測結果を保存記録と画面で確認できません。'
+        }
+        $proof.Details | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory 'flinq-pair-timing.txt')
     }
     function Run-SeedReplay([string]$Name){
         Invoke-UI '動的ライブ.シード再現'
@@ -205,7 +313,152 @@ try{
         if((Require-UI '動的ライブ.停止').Current.IsEnabled -or (Read-UI '動的ライブ.状態') -ne '停止しました'){throw 'The live run did not stop'}
     }
     Capture-UI 'startup'
-    if(-not $ProbeOnly){
+    if($SingleFLinqOnly){
+        Invoke-UI 'DB最適化.タブ'
+        Test-SingleFLinqProof
+        Record-Step 'SingleFLinqThroughCaseSelector'
+    }elseif($PairFLinqOnly){
+        Invoke-UI 'DB最適化.タブ'
+        Test-PairFLinqProof
+        Record-Step 'PairFLinqThroughCaseSelector'
+    }elseif($PairFLinqTimingOnly){
+        Invoke-UI 'DB最適化.タブ'
+        Test-PairFLinqTiming
+        Record-Step 'PairFLinqTimingThroughCaseSelector'
+    }elseif($DatabaseOptimizationOnly){
+        Invoke-UI 'DB最適化.タブ'
+        Show-UI 'DB最適化.検索'
+        $search=Require-UI 'DB最適化.検索'
+        $editCondition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+        $editor=$search.FindFirst([Windows.Automation.TreeScope]::Descendants,$editCondition)
+        if(!$editor){throw 'The DB optimization search editor is missing'}
+        $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('27')
+        $until=[DateTime]::UtcNow.AddSeconds(8)
+        while((Read-UI 'DB最適化.説明') -notmatch '外側の行' -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 100}
+        if((Read-UI 'DB最適化.説明') -notmatch '外側の行'){throw 'The selected strategy description was not visible'}
+        if((Read-UI 'DB最適化.用語説明') -notmatch '全商品の平均価格'){throw 'The glossary description was not visible'}
+        if((Read-UI 'DB最適化.戦略詳細') -notmatch 'PersistedSingleLookup'){throw '正本のD01の英語語幹が画面にありません。'}
+        [void](Require-UI 'DB最適化.結果を開く')
+        Record-Step 'DatabaseOptimizationCatalogAndGlossaryVisible'
+        Capture-UI 'database-optimization'
+        Show-UI 'DB最適化.存在判定を比較'
+        Invoke-UI 'DB最適化.存在判定を比較'
+        $until=[DateTime]::UtcNow.AddSeconds(45)
+        do{
+            $label=Find-UI 'DB最適化.存在判定の比較結果'
+            if($label){
+                $membership=Read-UI 'DB最適化.存在判定の比較結果'
+                if((Require-UI 'DB最適化.存在判定を比較').Current.IsEnabled -and $membership -match '左8192行・右1024行|比較を完了できませんでした'){break}
+            }
+            Start-Sleep -Milliseconds 200
+        }while([DateTime]::UtcNow -lt $until)
+        if(([regex]::Matches($membership,'全行一致・実経路一致')).Count -ne 6 -or
+            ([regex]::Matches($membership,'性能試験(合格|不合格)')).Count -ne 6 -or
+            ([regex]::Matches($membership,'シード456')).Count -ne 6 -or
+            ([regex]::Matches($membership,'シード789')).Count -ne 6){
+            throw "The six membership comparisons did not report both seeds and their executed routes. $membership"
+        }
+        $membership | Set-Content -LiteralPath (Join-Path $OutputDirectory 'membership-results.txt') -Encoding utf8
+        if($membership -match '性能試験不合格'){
+            $failureFiles=@(Get-ChildItem -LiteralPath (Join-Path $env:SEAMLESS_BENCHMARK_DATA_ROOT 'CalibrationRuns') -Filter '*.json')
+            if($failureFiles.Count -ne 1){throw 'Expected one saved comparison run for the failed cases'}
+            $record=Get-Content -Raw -Encoding utf8 -LiteralPath $failureFiles[0].FullName | ConvertFrom-Json
+            $failures=@($record.results | Where-Object {$_.Performance.Failed})
+            if(!$failures.Count -or @($failures | Where-Object {$_.FailureInputs.Count -ne 3}).Count){
+                throw 'A failed case lacks its training and validation inputs'
+            }
+        }
+        Record-Step 'MembershipCalibrationComparedBothSeeds'
+        if($MembershipReplayPath){
+            $original=Get-Content -Raw -Encoding utf8 -LiteralPath $MembershipReplayPath | ConvertFrom-Json
+            $sqlReplay=$original.kind -eq 'SqlMembershipReplay'
+            if($sqlReplay){Select-ProofCase '候補11　整数の存在判定（保存した実表SQL）'}
+            Show-UI 'DB最適化.再現元'
+            (Require-UI 'DB最適化.再現元').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($MembershipReplayPath)
+            if($sqlReplay){Invoke-UI 'DB最適化.存在判定を比較'}else{Invoke-UI 'DB最適化.再実行'}
+            $until=[DateTime]::UtcNow.AddSeconds(45)
+            do{
+                $replayed=Read-UI 'DB最適化.存在判定の比較結果'
+                if($replayed -match '再実行記録　|再実行できませんでした'){break}
+                Start-Sleep -Milliseconds 200
+            }while([DateTime]::UtcNow -lt $until)
+            $sourceId=if($sqlReplay){$original.sourceRunId}else{$original.executionId}
+            if(!$replayed.Contains($sourceId) -or $replayed -notmatch '再実行記録　'){throw "Replay was not recorded. $replayed"}
+            $path=($replayed -split '再実行記録　')[-1].Trim()
+            $again=Get-Content -Raw -Encoding utf8 -LiteralPath $path | ConvertFrom-Json
+            if($sqlReplay){
+                if($again.replayOf -ne $sourceId -or !$again.runId -or $again.runId -eq $sourceId -or $again.profiles.Count -ne 1){throw '元実行とSQL再実行の対応が不正です。'}
+                $picked=$again.profiles[0]
+                foreach($saved in $original.inputs){
+                    $trial=$picked.fixedComparisonsBySeed.([string]$saved.seed)
+                    if($trial.outputRows -ne $saved.expectedRows -or $trial.automatic.actualRoute -ne $original.selectedRoute -or
+                        $trial.automatic.profileSha256 -ne $original.profileSha256 -or $trial.automatic.timingBoundary -ne 'PreparedExecuteToAllRows'){
+                        throw 'SQL再実行の行数、実経路、校正指紋または計時境界が不一致です。'
+                    }
+                }
+                $details=Read-UI 'DB最適化.計測詳細'
+                foreach($saved in $original.inputs){
+                    $trial=$picked.fixedComparisonsBySeed.([string]$saved.seed)
+                    $fixedTime=([double]$trial.fixed.SqlPredicate.median).ToString('G6')
+                    $paired=([double]$trial.automatic.pairedAutoMinusSqlPredicate.median).ToString('G6')
+                    if(!$details.Contains("従来のSQL述語固定  $fixedTime ms    自動 − SQL述語固定の組内差  $paired ms")){
+                        throw '通常SQL述語の固定実測と自動との組内差が元の比較記録に一致しません。'
+                    }
+                }
+                if(!$details.Contains($again.runId) -or !$details.Contains($sourceId) -or !$details.Contains('準備済みクエリのExecute開始から全行取得まで')){throw '共通画面にSQL再実行の結果がありません。'}
+                $details | Set-Content -LiteralPath (Join-Path $OutputDirectory 'sql-replay-details.txt') -Encoding utf8
+            }else{
+                $failed=@($original.results | Where-Object {$_.Performance.Failed})
+                if($again.replayOf -ne $sourceId -or $again.executionId -eq $again.replayOf -or $again.results.Count -ne $failed.Count){throw 'Invalid replay identity or case count'}
+                for($i=0;$i -lt $failed.Count;$i++){
+                    $before=$failed[$i]
+                    $after=$again.results[$i]
+                    if($after.Selected -ne $before.Selected -or $after.OutputRows -ne $before.OutputRows -or
+                        @($after.Samples | Where-Object {$_.Phase -in @('検証','再検証')}).Count -ne 36){throw 'Replayed rows, route, or validation trials differ'}
+                }
+            }
+            $replayed | Set-Content -LiteralPath (Join-Path $OutputDirectory 'membership-replay.txt') -Encoding utf8
+            Record-Step 'MembershipCalibrationReplayedSavedFailure'
+            if($sqlReplay){
+                if(!$details.Contains("左の入力 $($original.inputs[0].outerValues.Count) 行") -or !$details.Contains("右の照合値 $($original.inputs[0].innerValues.Count) 個")){
+                    throw 'SQL再生画面の左右の入力件数が保存した入力と一致しません。'
+                }
+                Test-SingleFLinqProof
+                Record-Step 'SingleFLinqAndSqlCalibrationThroughSameCaseSelector'
+            }
+        }
+        if($DatabaseReportPath){
+            $report=Get-Content -LiteralPath $DatabaseReportPath -Raw -Encoding utf8 | ConvertFrom-Json
+            $calibration=$report.PSObject.Properties.Name -contains 'profiles'
+            $expectedCount=if($calibration){@($report.profiles).Count}else{160}
+            Show-UI 'DB最適化.計測ファイルパス'
+            $field=Require-UI 'DB最適化.計測ファイルパス'
+            $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($DatabaseReportPath)
+            Invoke-UI 'DB最適化.結果を開く'
+            $until=[DateTime]::UtcNow.AddSeconds(12)
+            do{
+                $status=Read-UI 'DB最適化.読込状態'
+                if($status -match "  ${expectedCount}件$"){break}
+                Start-Sleep -Milliseconds 100
+            }while([DateTime]::UtcNow -lt $until)
+            if($status -notmatch "  ${expectedCount}件$"){throw "計測結果の件数が不一致です。$status"}
+            Show-UI 'DB最適化.計測結果'
+            $details=Read-UI 'DB最適化.計測詳細'
+            if($calibration){
+                $first=$report.profiles[0]
+                foreach($value in @($report.runId,$first.comparisonId,$first.selectedRoute,'自動 − 未選択方式固定','自動 − 選択方式固定','固定方式の組内差')){
+                    if(!$details.Contains($value)){throw "校正結果の表示が不足しています。$value"}
+                }
+                if($first.performance -eq 'Fail' -and !$details.Contains('性能不合格')){throw '性能不合格が表示されません。'}
+                if($first.conditions.inputKind -eq 'SqlWhereLiteralList' -and !$details.Contains('計時範囲')){throw 'SQL比較の計時範囲が表示されません。'}
+                $details | Set-Content -LiteralPath (Join-Path $OutputDirectory 'calibration-details.txt') -Encoding utf8
+            }elseif($details -notmatch '初回全行取得' -or $details -notmatch '全行一致' -or $details -notmatch 'SQL Server実行計画'){
+                throw 'The selected result lacks its execution timings or evidence'
+            }
+            Record-Step 'DatabaseReportLoadedThroughPathField'
+            Capture-UI 'database-results'
+        }
+    }elseif(-not $ProbeOnly){
         foreach($id in @('動的ライブ.開始','動的ライブ.停止','動的ライブ.一時停止','動的ライブ.Source','動的ライブ.要素型','動的ライブ.Seed','動的ライブ.試行番号','動的ライブ.シード再現','動的ライブ.テストコピー','動的詳細.Query再実行','動的詳細.Query縮小')){[void](Require-UI $id)}
         foreach($id in @('動的設定.実行','動的結果.タブ.System','動的結果.タブ.Seamless')){
             if(Find-UI $id){throw "Obsolete UI control $id"}

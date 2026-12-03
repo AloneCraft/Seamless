@@ -1,0 +1,610 @@
+@inject IManagementOperations 管理
+@inject IJSRuntime スクリプト
+@implements IAsyncDisposable
+@{
+    var estimates=this.キャッシュ計測状態?.推定()??new Dictionary<string,キャッシュ推定>();
+}
+
+<section @ref="this.比較対象" class="物理ノード図" aria-label="物理構成の性能">
+    <h3>@(this.テスト構成 is not null?"OS 構成上の性能（テスト）":this.推定表示?"実測から推定した構成":"OS 構成上の実測性能")</h3>
+    @if(this.テスト構成 is null){
+        <label><input type="checkbox" @bind="this.推定表示"/> 推定構成を表示</label>
+    }
+    <p>計測可能 @this.許可CPU.Distinct().Count() / @this.コア.SelectMany(core=>core.Topology?.GetValueOrDefault("Processors")?.Split(';',StringSplitOptions.RemoveEmptyEntries)??[]).Distinct().Count() 論理 CPU</p>
+    @if(this.テスト構成 is null){
+    <p role="status" data-physical-active-measurement>
+        @if(this.計測キャッシュ is{} cache){
+            <strong>計測中</strong><span> · @this.キャッシュ計測名(cache)</span>
+        }else if((this.手動経路??this.自動経路) is {} active){
+            <strong>計測中</strong><span> · @this.経路名(active)</span>
+        }else if(this.直近の試料 is{} latest){
+            <strong>直近の計測</strong><span> · @latest</span>
+        }else{
+            <span>計測状況 · @this.キャッシュ状態</span>
+        }
+    </p>
+    }
+    <キャッシュ構成図 コア="this.コア" キャッシュ="this.キャッシュ" 資源="this.資源" NUMA数="this.NUMA数"
+        起点="@this.起点" 終点="@this.終点" コア選択="this.選ぶAsync" 再生中="this.再生中"
+        計測経路="this.計測経路" 直近の自動経路="this.直近の自動経路" 計測キャッシュ="@this.計測キャッシュ" 計測キャッシュコア="this.計測キャッシュコア"
+        経路="@(this.実測.Select(pair=>new キャッシュ構成図.経路測定(pair.Key.Source,pair.Key.Destination,pair.Value)).ToArray())"
+        推定根拠="@(this.推定表示?estimates:null)"
+        OS実測="@(this.テスト構成?.CacheSamples??(this.推定表示?null:this.キャッシュ計測状態?.OS構成の実測()??空の実測))"/>
+    @if(this.テスト構成 is {} fixture){
+        @if(this.コア.Length>1){
+            <p>コアを二つ選ぶと、合成試料による経路の性能を表示します。</p>
+            <p>@this.名前(this.起点) → @this.名前(this.終点)</p>
+            <button type="button" class="控えめボタン" disabled="@(this.起点 is null)" @onclick="選択解除Async">選択を解除</button>
+            @if(this.選択した実測 is {} sample){
+                <button type="button" class="控えめボタン" @onclick="再生切替">@(this.再生中?"再生停止":"再生")</button>
+                <div class="物理経路指標">
+                    <物理経路指標 指標="往復レイテンシ" 単位="ns" 値="sample.RoundTripNanoseconds"/>
+                    <物理経路指標 指標="実効帯域" 単位="GB/s" 値="@(sample.TransferBytesPerSecond/1e9)"/>
+                </div>
+                @foreach(var (workload,interference) in fixture.干渉例(sample)){
+                    <p>@workload · 競合経路 @interference.Concurrent.Source → @interference.Concurrent.Destination · 帯域低下 @interference.BandwidthLoss?.ToString("P0") · 遅延増加 @interference.LatencyIncrease?.ToString("P0")</p>
+                }
+            }else if(this.終点 is not null){
+                <p>この経路の試料はありません。</p>
+            }
+        }else{
+            <p>コア間経路はありません。キャッシュを選ぶと単独試験の試料を表示します。</p>
+        }
+    }else{
+    <section class="コア経路比較" aria-label="コア間経路">
+    <style>
+        .コア計測操作 { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
+        .コア計測凡例,.コア計測結果,.コア計測エラー { margin: .35rem 0; }
+        .コア計測結果 { min-block-size: 1.5em; }
+        .コア計測操作>span { min-inline-size: 11em; }
+    </style>
+    <div class="構成概要">
+    @if(this.コア.Length>1){
+        <p class="コア計測凡例">2つのコアを選んで計測します。実効帯域が大きいほど線が太く、往復レイテンシが小さいほど再生時の点が速く往復します。</p>
+        <div class="コア計測操作">
+            <label>帯域試験の累計アクセス量
+                <select @bind="this.累計アクセスMiB" disabled="@this.即時計測中">
+                    <option value="16">16 MiB</option><option value="64">64 MiB</option>
+                    <option value="256">256 MiB</option><option value="1024">1 GiB</option>
+                </select>
+            </label>
+            <span>@this.名前(this.起点) → @this.名前(this.終点)</span>
+            <button type="button" class="控えめボタン" disabled="@(this.起点 is null||this.終点 is null||this.計測中||this.組を計測中||this.動作確認中)" @onclick="計測Async">選択したコア間を計測</button>
+            <button type="button" class="控えめボタン" disabled="@(this.起点 is null||this.計測中)" @onclick="選択解除Async">選択を解除</button>
+            <button type="button" class="控えめボタン" disabled="@(this.選択した実測 is null)" aria-pressed="@(this.再生中?"true":"false")" @onclick="再生切替">@(this.再生中?"再生停止":"再生")</button>
+            <label><input type="checkbox" @bind="this.自動計測有効" /> 低負荷時に自動計測</label>
+        </div>
+        <div class="コア計測操作">
+            <button type="button" class="主要ボタン" disabled="@(this.即時計測の無効理由 is not null)" @onclick="今すぐ計測">今すぐ計測</button>
+            <button type="button" class="控えめボタン" disabled="@(!this.即時計測中&&!this.自動計測有効)" @onclick="一括停止" title="現在の計測枠を終えた後に停止">停止</button>
+            @if(this.即時計測の無効理由 is{} reason){<small data-immediate-disabled-reason>今すぐ計測 · @reason</small>}
+        </div>
+        <p role="status" data-cache-probe-status>@(this.即時計測中?"代表コアを即時計測":"低負荷時にキャッシュ計測") · @(this.キャッシュ計測状態?.済み??0) / @(this.キャッシュ計測状態?.合計??0) 枠 · @this.キャッシュ状態</p>
+        <p>累計量は単独試験の目標です。試験容量が目標より大きい場合は試験容量を目標とします。時間上限に達した場合は実際のアクセス量を表示します。</p>
+        @if(this.キャッシュ計測状態 is {} cacheState){
+            <details>
+                <summary>コア別のキャッシュ実測</summary>
+                <table>
+                    <thead><tr><th>物理コア</th><th>キャッシュ</th><th>容量（OS 公称）</th><th>容量（実測推定）</th><th>レイテンシ</th><th>実効帯域</th><th>累計アクセス</th></tr></thead>
+                    <tbody>
+                    @foreach(var row in cacheState.性能一覧()){
+                        <tr><td>@this.名前(row.コアID)</td><td>@row.キャッシュ名</td><td>@(row.容量>0?$"{row.容量/1024d:0.##} KiB":"未取得")</td>
+                            <td>@(estimates.GetValueOrDefault(row.キャッシュID)?.表示??"未計測")</td>
+                            <td>@(row.実測 is {NanosecondsPerStep:{} lag} sample?$"{lag:N3} {(sample.Instructions?"ns/命令バイト":"ns/ロード")}":"未計測")</td>
+                            <td>@(row.実測?.EffectiveBytesPerSecond is {} rate?$"{rate/1e9:N2} GB/s":"未計測")</td>
+                            <td>@アクセス量(row.実測)</td></tr>
+                    }
+                    </tbody>
+                </table>
+                <p>L1 命令の値は命令列を実行したときの指標です。</p>
+            </details>
+        }
+        <p role="status">コア間 · @this.自動結果.Count / @this.計測待ち.Length 組 · @this.自動状態</p>
+        @if(this.許可CPU.Length>=4){
+            <div class="コア計測操作" aria-label="通信干渉の探索">
+                <label>送信 CPU <select @bind="this.干渉起点"><option value="">選択</option>@foreach(var cpu in this.許可CPU){<option value="@cpu">@cpu</option>}</select></label>
+                <label>受信 CPU <select @bind="this.干渉終点"><option value="">選択</option>@foreach(var cpu in this.許可CPU){<option value="@cpu">@cpu</option>}</select></label>
+                <label>送信時間の割合 <select @bind="this.干渉負荷"><option value="50">50%</option><option value="100">100%</option></select></label>
+                <button type="button" class="控えめボタン" disabled="@this.干渉操作不可" @onclick="()=>this.干渉探索Async(false)">保存済み結果を読む</button>
+                <button type="button" class="控えめボタン" disabled="@this.干渉操作不可" @onclick="()=>this.干渉探索Async(true)">干渉を探索（3分）</button>
+                <button type="button" class="控えめボタン" disabled="@(this.干渉取消 is null&&!this.干渉継続)" @onclick="this.干渉停止">探索を停止</button>
+                <span role="status">@this.干渉状態</span>
+            </div>
+            @if(this.干渉結果 is {} survey){
+                <p>CPU 特性 @survey.CpuProfiles / @survey.Processors · 基準 @survey.Baselines / @survey.BaselineTotal 方向 · 同時試験 @survey.Comparisons 組 · @survey.State</p>
+                <p>検証経路 @survey.PredictedValidationCases / @survey.Validated · 誤差中央値 @(survey.MedianBandwidthError?.ToString("P1")??"未評価") · 90 パーセンタイル @(survey.P90BandwidthError?.ToString("P1")??"未評価") · 強い競合の見逃し @survey.MissedSevereCases / @survey.SevereValidationCases</p>
+                @if(survey.Estimates.Length>0){
+                    <p>判断可能 @survey.Estimates.Count(item=>item.BandwidthLoss is not null) / @survey.Estimates.Length 経路</p>
+                    <table>
+                        <thead><tr><th>対象経路</th><th>競合経路</th><th>根拠</th><th>帯域低下率</th><th>遅延増加率</th><th>試料</th><th>帯域の検証誤差</th></tr></thead>
+                        <tbody>
+                        @foreach(var result in survey.Estimates.OrderBy(item=>item.BandwidthLoss is null).ThenByDescending(item=>item.BandwidthLoss)){
+                            <tr><td>@result.Route.Source → @result.Route.Destination</td><td>@result.Concurrent.Source → @result.Concurrent.Destination</td>
+                            <td>@(result.Measured?"実測":result.BandwidthLoss is not null?"推定":"判定保留")</td>
+                            <td>@result.BandwidthLoss?.ToString("P1")</td><td>@result.LatencyIncrease?.ToString("P1")</td><td>@result.Samples</td>
+                            <td>@result.BandwidthError?.ToString("P1")</td></tr>
+                        }
+                        </tbody>
+                    </table>
+                }
+            }
+            <div class="コア計測操作" aria-label="2 ペア同時の動作確認">
+                <button type="button" class="控えめボタン" disabled="@(this.動作確認中||this.即時計測中||this.組を計測中||this.計測中)"
+                        @onclick="ペア動作確認Async">@(this.動作確認済み>0&&this.動作確認済み<this.動作確認合計?"2 ペア同時試験を再開":"2 ペア同時試験を開始")</button>
+                <button type="button" class="控えめボタン" disabled="@(!this.動作確認中)" @onclick="動作確認停止">動作確認を停止</button>
+                <span role="status" data-pair-smoke-status>@Math.Min(this.許可CPU.Length,28) 論理 CPU · @this.動作確認済み.ToString("N0") / @this.動作確認合計.ToString("N0") 通り · @this.動作確認状態</span>
+            </div>
+        }
+        <p class="推定状況">リング／メッシュ @this.バス候補() · 内部区間 未計測</p>
+        <details>
+            <summary>往復時間から見た論理 CPU の近接候補</summary>
+            @if(this.近接一覧.Length==0){<p>判定保留。同じ起点で二つ以上の相手を計測し、バッチ平均の範囲が重ならない場合に表示します。</p>}
+            @foreach(var candidate in this.近接一覧){
+                <p>論理 CPU @candidate.Source → @candidate.Destination（安定した測定窓のある @candidate.ComparedPeers 相手の中で最短）</p>
+            }
+        </details>
+        @if(this.近接候補() is {} near){<p class="推定状況">@near</p>}
+        @if(this.自動結果.Count>0||this.実測.Count>0){
+            <p class="コア計測凡例">「暫定・確度低」は未計測の組や測定のばらつきによって変わる可能性があります。</p>
+        }
+        <div class="コア計測結果" data-core-measurement-result role="status">
+            @if(this.計測中){
+                <span>コア間を計測中</span>
+            }else if(this.選択した実測 is {} result){
+                <div class="物理経路指標">
+                    <物理経路指標 指標="往復レイテンシ" 単位="ns" 値="result.RoundTripNanoseconds"/>
+                    <物理経路指標 指標="実効帯域" 単位="GB/s" 値="@(result.TransferBytesPerSecond/1e9)"/>
+                </div>
+                <span>（論理 CPU @result.SourceProcessor → @result.DestinationProcessor、64 KiB 転送、@result.ObservedAt.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")）</span>
+                @if(this.再生中){<span>履歴を再生中</span>}
+                @if(result.LatencyWindow is {} latency&&result.BandwidthWindow is {} bandwidth){
+                    <span> · 16回単位の中央値 · 遅延 @枠情報(latency) · 帯域 @枠情報(bandwidth)、@bandwidth.TransferredBytes.ToString("N0") B</span>
+                    @if(latency.Provisional||bandwidth.Provisional){<span> · 暫定</span>}
+                }
+            }else{
+                <span>帯域 未計測 · 往復レイテンシ 未計測</span>
+            }
+            @if(this.起点 is not null&&this.終点 is not null&&this.許可CPU.Length>=4){
+                <button type="button" class="控えめボタン" disabled="@(this.干渉操作不可||this.選択した実測 is null)" @onclick="選択経路の干渉Async">この経路の保存済み干渉を読む</button>
+            }
+        </div>
+        @if(this.エラー is not null){<p class="コア計測エラー" role="alert">@this.エラー</p>}
+    }
+    </div>
+    </section>
+    }
+</section>
+
+@code{
+    [Parameter]public PhysicalTopologyFixture? テスト構成{get;set;}
+    private static readonly IReadOnlyDictionary<string,PhysicalCacheProbeReading[]> 空の実測=new Dictionary<string,PhysicalCacheProbeReading[]>();
+    private bool 推定表示;
+    [Parameter,EditorRequired]public ResourceLane[] コア{get;set;}=[];
+    [Parameter]public string[] 許可CPU{get;set;}=[];
+    [Parameter]public ResourceLane[] キャッシュ{get;set;}=[];
+    [Parameter]public 物理構成ビュー.資源ノード[][] 資源{get;set;}=[];
+    [Parameter]public int NUMA数{get;set;}
+    [Parameter]public string? 外部選択{get;set;}
+    [Parameter]public EventCallback<(string?,string?)> 選択変更{get;set;}
+    private string? 処理済み外部選択;
+    private readonly CancellationTokenSource 寿命=new();
+    private readonly SemaphoreSlim 即時開始=new(0,1);
+    private readonly Dictionary<(string Source,string Destination),PhysicalCoreMeasurement> 実測=[];
+    private readonly Dictionary<(string Source,string Destination),PhysicalCoreMeasurement> 自動結果=[];
+    private MeasuredCpuProximity.Candidate[] 近接一覧=[];
+    private (string SourceCore,string DestinationCore,string Source,string Destination)[] 計測待ち=[];
+    private string 自動状態="待機中";
+    private Task? 自動計測;
+    private キャッシュ計測? キャッシュ計測状態;
+    private string キャッシュ状態="待機中";
+    private int 試料不足回数;
+    private int 累計アクセスMiB=16;
+    private bool キャッシュ未対応か;
+    private bool 自動計測有効=true;
+    private bool 即時計測中,組を計測中;
+    private CancellationTokenSource? 干渉取消;
+    private string? 干渉起点,干渉終点,干渉状態;
+    private int 干渉負荷=100;
+    private bool 干渉継続;
+    private DateTimeOffset 次の干渉探索;
+    private PhysicalInterferenceRequest? 継続要求;
+    private PhysicalInterferenceReport? 干渉結果;
+    private bool 干渉操作不可=>this.干渉取消 is not null||this.動作確認中||this.組を計測中||this.即時計測中||this.計測中;
+
+    private Task 選択経路の干渉Async(){
+        var result=this.選択した実測;
+        if(result is null){return Task.CompletedTask;}
+        this.干渉起点=result.SourceProcessor;
+        this.干渉終点=result.DestinationProcessor;
+        return this.干渉探索Async(false);
+    }
+
+    private async Task 干渉探索Async(bool run){
+        if(this.干渉操作不可){return;}
+        using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        this.干渉取消=cancellation;
+        if(run){cancellation.CancelAfter(TimeSpan.FromMinutes(3));}
+        this.干渉状態=run?"探索中":"読み込み中";
+        var source=string.IsNullOrEmpty(this.干渉起点)?null:this.干渉起点;
+        var destination=string.IsNullOrEmpty(this.干渉終点)?null:this.干渉終点;
+        var load=this.干渉負荷;
+        if(run){
+            this.干渉継続=true;
+            this.継続要求=new(2,source,destination,load);
+        }
+        try{
+            do{
+                this.干渉結果=await this.管理.SurveyPhysicalInterferenceAsync(new(run?8:0,source,destination,load),cancellation.Token);
+                StateHasChanged();
+                if(!run||this.干渉結果.State=="探索完了"){
+                    if(run){this.干渉継続=false;}
+                    break;
+                }
+                await Task.Delay(this.干渉結果.State=="計測済み"?100:1500,cancellation.Token);
+            }while(true);
+            this.干渉状態=this.干渉結果.State;
+        }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){
+            this.干渉状態=this.干渉継続?"低負荷時に継続":"停止 · 保存済みの試料から再開できます";
+        }catch(ManagementException error){
+            this.干渉継続=false;
+            this.干渉状態=error.Message;
+        }
+        finally{this.干渉取消=null;}
+    }
+
+    private void 干渉停止(){
+        this.干渉継続=false;
+        this.干渉取消?.Cancel();
+        this.干渉状態="停止";
+    }
+
+    private async Task 干渉継続Async(PhysicalInterferenceRequest request,CancellationToken token){
+        this.次の干渉探索=DateTimeOffset.UtcNow.AddSeconds(5);
+        this.組を計測中=true;
+        using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(token);
+        this.干渉取消=cancellation;
+        try{
+            this.干渉結果=await this.管理.SurveyPhysicalInterferenceAsync(request,cancellation.Token);
+            this.干渉状態=this.干渉結果.State;
+            this.干渉継続=this.干渉結果.State!="探索完了"&&this.干渉継続;
+        }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
+        catch(ManagementException error){this.干渉状態=error.Message;}
+        finally{this.干渉取消=null;this.組を計測中=false;}
+        if(!this.破棄済み){StateHasChanged();}
+    }
+    private CancellationTokenSource? 動作確認取消;
+    private bool 動作確認中=>this.動作確認取消 is not null;
+    private int 動作確認済み;
+    private string 動作確認状態="未実施";
+    private int 動作確認合計{
+        get{
+            var 台数=Math.Min(this.許可CPU.Length,28);
+            return 台数<4?0:台数*(台数-1)*(台数-2)*(台数-3)/8;
+        }
+    }
+    private int 計測順序;
+    private string[] 構成=[];
+    private string? 起点,終点,エラー;
+    private bool 計測中,破棄済み,再生中;
+    private (string Source,string Destination)? 自動経路,手動経路,直近の自動経路;
+    private string? 計測キャッシュ;
+    private string? 直近の試料;
+    private string[] 計測キャッシュコア=[];
+    private string[] 計測キャッシュ論理CPU=[];
+    private (string Source,string Destination)[] 計測経路=>
+        new[]{this.自動経路,this.手動経路}.OfType<(string Source,string Destination)>().ToArray();
+    private string? 即時計測の無効理由=>this.動作確認中?"2 ペア同時試験を実行中":this.即時計測中?"代表コアを即時計測中":this.キャッシュ未対応か?"キャッシュ計測を続行できません":
+        this.キャッシュ計測状態 switch{
+            null=>"計測対象の取得待ち",
+            {残りありか:false}=>"未計測のキャッシュ試験がありません",
+            {代表が残るか:false}=>"次の試験は低負荷時の自動計測の対象です",
+            _=>null
+        };
+    private ElementReference 比較対象;
+    private IJSObjectReference? モジュール;
+    private PhysicalCoreMeasurement? 選択した実測=>this.起点 is {} source&&this.終点 is {} destination
+        ?this.実測.GetValueOrDefault((source,destination)):null;
+
+    protected override async Task OnParametersSetAsync(){
+        var 選択入力=this.外部選択;
+        if(選択入力 is {} input&&input!=this.処理済み外部選択){
+            this.処理済み外部選択=input;
+            await this.選ぶAsync(input[(input.IndexOf(':')+1)..]);
+        }
+        if(this.テスト構成 is {} fixture){
+            if(this.実測.Count==0){
+                foreach(var route in fixture.Routes){this.実測.Add((route.Source,route.Destination),route.Result);}
+            }
+            return;
+        }
+        string[] snapshot=[..this.コア.Select(core=>core.Id+" "+core.Topology?.GetValueOrDefault("Processors")),
+            ..this.キャッシュ.Select(cache=>cache.Id+" "+cache.Topology?.GetValueOrDefault("Processors")+" "+cache.Topology?.GetValueOrDefault("CacheSize")),
+            "許可:"+string.Join(';',this.許可CPU)];
+        if(this.構成.SequenceEqual(snapshot)){return;}
+        this.動作確認停止();
+        this.動作確認済み=0;
+        this.動作確認状態="未実施";
+        this.構成=snapshot;
+        this.実測.Clear();
+        this.直近の自動経路=null;
+        this.直近の試料=null;
+        this.自動結果.Clear();
+        this.近接一覧=[];
+        this.計測待ち=計測順(this.コア,this.許可CPU);
+        this.計測順序=0;
+        this.キャッシュ計測状態=new(this.コア,this.キャッシュ,this.許可CPU);
+        this.キャッシュ状態=this.キャッシュ計測状態.残りありか?"待機中":"対応するキャッシュまたは許可された CPU がありません";
+        this.試料不足回数=0;
+        this.キャッシュ未対応か=false;
+        this.即時計測中=false;
+        this.自動状態=this.計測待ち.Length==0?"許可された CPU の組がありません":"待機中";
+        if(this.起点 is not null){await this.選択解除Async();}
+    }
+
+    private static (string,string,string,string)[] 計測順(ResourceLane[] cores,string[] allowed){
+        var permitted=allowed.ToHashSet(StringComparer.Ordinal);
+        var members=cores.SelectMany(core=>(core.Topology?.GetValueOrDefault("Processors")??"")
+            .Split(';',StringSplitOptions.RemoveEmptyEntries).Where(permitted.Contains)
+            .Select((cpu,index)=>(Core:core.Id,Cpu:cpu,Representative:index==0))).ToArray();
+        return (from a in Enumerable.Range(0,members.Length)
+                from b in Enumerable.Range(a+1,members.Length-a-1)
+                let first=members[a]
+                let second=members[b]
+                orderby first.Representative&&second.Representative?0:first.Core==second.Core?1:2
+                select (first.Core,second.Core,first.Cpu,second.Cpu)).ToArray();
+    }
+
+    private async Task 自動計測Async(){
+        var token=this.寿命.Token;
+        string[]? inventory=null;
+        var unavailable=0;
+        try{
+            while(!token.IsCancellationRequested){
+                await this.即時開始.WaitAsync(TimeSpan.FromSeconds(1),token);
+                if(!ReferenceEquals(inventory,this.構成)){
+                    inventory=this.構成;
+                    unavailable=0;
+                }
+                if((!this.自動計測有効&&!this.即時計測中)||this.計測中||this.動作確認中||this.干渉取消 is not null){continue;}
+                if(!this.即時計測中&&this.干渉継続&&this.継続要求 is {} request&&DateTimeOffset.UtcNow>=this.次の干渉探索){
+                    await this.干渉継続Async(request,token);
+                    continue;
+                }
+                if(!this.キャッシュ未対応か&&this.キャッシュ計測状態 is {次:{} 枠} キャッシュ){
+                    await this.キャッシュ計測Async(キャッシュ,枠,token);
+                    continue;
+                }
+                if(this.計測順序>=this.計測待ち.Length){continue;}
+                var pair=this.計測待ち[this.計測順序];
+                this.組を計測中=true;
+                this.自動経路=(pair.SourceCore,pair.DestinationCore);
+                StateHasChanged();
+                try{
+                    var result=await this.管理.MeasurePhysicalCoresAsync(new(pair.Source,pair.Destination,LowLoadOnly:true),token);
+                    if(!ReferenceEquals(inventory,this.構成)){continue;}
+                    if(result.DeferredForHostLoad){
+                        this.自動状態="低負荷になるまで待機中";
+                        continue;
+                    }
+                    this.自動結果[(pair.Source,pair.Destination)]=result;
+                    this.直近の試料=this.経路名((pair.SourceCore,pair.DestinationCore));
+                    this.近接一覧=MeasuredCpuProximity.Infer(this.自動結果.Values);
+                    if(pair.SourceCore!=pair.DestinationCore){
+                        var nodes=(pair.SourceCore,pair.DestinationCore);
+                        this.実測.TryAdd(nodes,result);
+                        this.直近の自動経路=nodes;
+                    }
+                    this.計測順序++;
+                    this.自動状態=this.計測順序==this.計測待ち.Length?"確認完了":"計測を継続";
+                }catch(ManagementException error)when(error.Code is "Busy" or "HostLoad" or "Timeout" or "Unavailable"){
+                    if(!ReferenceEquals(inventory,this.構成)){continue;}
+                    this.自動状態=error.Message;
+                }catch(ManagementException error)when(error.Code=="Unsupported"){
+                    if(!ReferenceEquals(inventory,this.構成)){continue;}
+                    unavailable++;
+                    this.計測順序++;
+                    this.自動状態=$"未計測 {unavailable} 組（CPU の利用制限）";
+                }catch(ManagementException error){
+                    if(!ReferenceEquals(inventory,this.構成)){continue;}
+                    this.自動状態=error.Message;
+                    this.自動計測有効=false;
+                    this.即時計測中=false;
+                    this.エラー=error.Message;
+                }finally{
+                    this.組を計測中=false;
+                    this.自動経路=null;
+                    if(ReferenceEquals(inventory,this.構成)){
+                        if(!this.自動計測有効&&!this.即時計測中&&this.計測順序<this.計測待ち.Length&&this.エラー is null){
+                            this.自動状態="停止中";
+                        }
+                    }
+                    if(!this.破棄済み){StateHasChanged();}
+                }
+            }
+        }catch(OperationCanceledException)when(token.IsCancellationRequested){}
+    }
+
+    private void 再生切替()=>this.再生中=!this.再生中;
+
+    private void 今すぐ計測(){
+        if(this.即時計測の無効理由 is not null){return;}
+        this.即時計測中=true;
+        this.自動計測有効=true;
+        this.キャッシュ状態="代表コアの計測を開始";
+        this.エラー=null;
+        if(this.即時開始.CurrentCount==0){this.即時開始.Release();}
+    }
+
+    private async Task ペア動作確認Async(){
+        var total=this.動作確認合計;
+        if(total==0||this.干渉操作不可){return;}
+        if(this.動作確認済み==total){this.動作確認済み=0;}
+        using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        this.動作確認取消=cancellation;
+        var snapshot=this.構成;
+        var cpus=this.許可CPU.Take(28).ToArray();
+        this.動作確認状態="実行中";
+        try{
+            while(this.動作確認済み<total){
+                var result=await this.管理.MeasurePhysicalPairSmokeAsync(new(cpus,this.動作確認済み,128),cancellation.Token);
+                if(!ReferenceEquals(snapshot,this.構成)){return;}
+                if(result.Total!=total||result.Completed<1||result.Completed>Math.Min(128,total-this.動作確認済み)){
+                    this.動作確認状態="応答の試験件数が一致しません";
+                    return;
+                }
+                this.動作確認済み+=result.Completed;
+                StateHasChanged();
+            }
+            this.動作確認状態="全ケースの受け渡しを確認";
+        }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){
+            if(ReferenceEquals(snapshot,this.構成)){this.動作確認状態="停止";}
+        }catch(ManagementException error){
+            if(ReferenceEquals(snapshot,this.構成)){this.動作確認状態=error.Message;}
+        }finally{this.動作確認取消=null;}
+    }
+
+    private void 動作確認停止()=>this.動作確認取消?.Cancel();
+
+    private void 一括停止(){
+        this.即時計測中=false;
+        this.自動計測有効=false;
+        this.自動状態=this.組を計測中?"現在の組を計測して停止":"停止中";
+        if(this.キャッシュ計測状態?.残りありか==true){this.キャッシュ状態=this.組を計測中?"現在の枠を終えて停止":"停止中";}
+    }
+
+    private static string 枠情報(PhysicalCoreWindow window)=>
+        $"計測 {window.ElapsedMilliseconds:N2} ms / {window.Iterations} 回 / ばらつき {window.BatchVariationPercent:N1}% / CPU 負荷 {window.HostCpuPercent?.ToString("N1")??"未取得"}%";
+
+    internal static string アクセス量(PhysicalCacheProbeReading? reading)=>
+        reading is {AccessBytes:{} bytes,TargetAccessBytes:{} target}
+            ?$"{bytes/1048576d:N2} / {target/1048576d:N2} MiB{(bytes<target?"（目標未達）":"")}":"未計測";
+
+    private async Task キャッシュ計測Async(キャッシュ計測 状態,キャッシュ計測.枠 枠,CancellationToken トークン){
+        this.組を計測中=true;
+        this.計測キャッシュ=枠.キャッシュID;
+        this.計測キャッシュ論理CPU=枠.要求.PressureProcessor is{} pressure?[枠.要求.Processor,pressure]:[枠.要求.Processor];
+        this.計測キャッシュコア=this.計測キャッシュ論理CPU.Select(cpu=>this.コア.FirstOrDefault(core=>
+            (core.Topology?.GetValueOrDefault("Processors")??"").Split(';').Contains(cpu,StringComparer.Ordinal))?.Id)
+            .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
+        StateHasChanged();
+        try{
+            var 結果=await this.管理.MeasurePhysicalCacheAsync(枠.要求 with{LowLoadOnly=!this.即時計測中,
+                AccessMiB=枠.要求.PressureProcessor is null&&枠.比率!=70?this.累計アクセスMiB:null},トークン);
+            if(!ReferenceEquals(状態,this.キャッシュ計測状態)){return;}
+            switch(結果.State){
+                case "HostLoad":
+                    this.キャッシュ状態="低負荷になるまで待機中";
+                    return;
+                case "Preparing":
+                    this.キャッシュ状態="計測バッファを準備中";
+                    return;
+                case "Insufficient" when ++this.試料不足回数<2:
+                    this.キャッシュ状態="試料を再取得中";
+                    return;
+            }
+            this.試料不足回数=0;
+            状態.記録(枠,結果);
+            if(結果.Window is not null&&結果.NanosecondsPerStep is >0){this.直近の試料=this.キャッシュ計測名(枠.キャッシュID);}
+            this.キャッシュ状態=状態.残りありか?"計測を継続":"計測枠を消化";
+        }catch(ManagementException 例外)when(例外.Code=="Busy"){
+            if(ReferenceEquals(状態,this.キャッシュ計測状態)){this.キャッシュ状態=例外.Message;}
+        }catch(ManagementException 例外){
+            if(ReferenceEquals(状態,this.キャッシュ計測状態)){
+                this.キャッシュ状態=例外.Message;
+                this.キャッシュ未対応か=true;
+            }
+        }finally{
+            this.組を計測中=false;
+            this.計測キャッシュ=null;
+            this.計測キャッシュコア=[];
+            this.計測キャッシュ論理CPU=[];
+            if(ReferenceEquals(状態,this.キャッシュ計測状態)){
+                if(!状態.代表が残るか||this.キャッシュ未対応か){this.即時計測中=false;}
+                if(this.即時計測中&&this.即時開始.CurrentCount==0){this.即時開始.Release();}
+                if(!this.自動計測有効&&状態.残りありか){this.キャッシュ状態="停止中";}
+            }
+            if(!this.破棄済み){StateHasChanged();}
+        }
+    }
+
+    private async Task 選ぶAsync(string id){
+        if(this.計測中||!this.コア.Any(core=>core.Id==id)){return;}
+        this.エラー=null;
+        this.再生中=false;
+        if(this.起点 is null||this.終点 is not null){
+            this.起点=id;
+            this.終点=null;
+        }else if(this.起点==id){
+            this.選択解除();
+        }else{
+            this.終点=id;
+        }
+        await this.選択変更.InvokeAsync((this.起点,this.終点));
+    }
+
+    private Task 選択解除Async(){
+        this.選択解除();
+        return this.選択変更.InvokeAsync((this.起点,this.終点));
+    }
+
+    private void 選択解除(){
+        this.起点=null;
+        this.終点=null;
+        this.エラー=null;
+        this.再生中=false;
+    }
+
+    private string 名前(string? id)=>this.コア.FirstOrDefault(core=>core.Id==id)?.Label??"未選択";
+    private string 経路名((string Source,string Destination) pair)=>
+        pair.Source==pair.Destination?this.名前(pair.Source)+" 内の論理 CPU 間":this.名前(pair.Source)+" ↔ "+this.名前(pair.Destination);
+    private string キャッシュ計測名(string id){
+        var label=this.キャッシュ.FirstOrDefault(item=>item.Id==id)?.Label??"キャッシュ";
+        var cores=string.Join(" と ",this.計測キャッシュコア.Select(this.名前));
+        var processors="論理 CPU "+string.Join(" / ",this.計測キャッシュ論理CPU);
+        return (cores.Length==0?processors:cores+" ("+processors+")")+" · "+label;
+    }
+
+    private async Task 計測Async(){
+        if(this.干渉操作不可||this.起点 is not{} source||this.終点 is not{} destination){return;}
+        this.計測中=true;
+        this.手動経路=(source,destination);
+        this.再生中=false;
+        this.エラー=null;
+        var inventory=this.構成;
+        try{
+            var result=await this.管理.MeasurePhysicalCoresAsync(new(source,destination),this.寿命.Token);
+            if(ReferenceEquals(inventory,this.構成)){
+                this.実測[(source,destination)]=result;
+                this.直近の試料=this.経路名((source,destination));
+            }
+        }catch(ManagementException error){this.エラー=error.Message;}
+        catch(OperationCanceledException)when(this.破棄済み){}
+        finally{this.計測中=false;this.手動経路=null;}
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender){
+        if(this.破棄済み){return;}
+        if(this.テスト構成 is null){this.自動計測??=this.自動計測Async();}
+        try{
+            if(this.モジュール is null){
+                this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import",this.寿命.Token,"./_content/Seamless.Management.Components/physical-core-links.js");
+                await this.モジュール.InvokeVoidAsync("initTopologyViewport",this.寿命.Token,this.比較対象);
+            }
+        }catch(JSDisconnectedException){}
+        catch(OperationCanceledException)when(this.破棄済み){}
+    }
+
+    public async ValueTask DisposeAsync(){
+        this.破棄済み=true;
+        this.寿命.Cancel();
+        if(this.自動計測 is not null){await this.自動計測;}
+        this.即時開始.Dispose();
+        if(this.モジュール is not null){
+            try{
+                await this.モジュール.InvokeVoidAsync("disposeTopologyViewport",this.比較対象);
+                await this.モジュール.DisposeAsync();
+            }catch(JSDisconnectedException){}
+        }
+        this.寿命.Dispose();
+    }
+}

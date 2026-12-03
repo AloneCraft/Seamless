@@ -32,8 +32,8 @@ namespace Test.Seamless.Database {
             using(var database=new PersistenceDatabase(options)) {
                 using var reader=database.BeginRead();
                 Assert.Equal(5000,reader.Items.Count);
-                Assert.Contains(new global::Test.Seamless.Database.Spec.Tables.Items(new(0),0.ToString()),reader.Items);
-                Assert.Contains(new global::Test.Seamless.Database.Spec.Tables.Items(new(4999),4999.ToString()),reader.Items);
+                Assert.True(reader.Items.Contains(new global::Test.Seamless.Database.Spec.Tables.Items(new(0),0.ToString())));
+                Assert.True(reader.Items.Contains(new global::Test.Seamless.Database.Spec.Tables.Items(new(4999),4999.ToString())));
                 Assert.Equal(2,reader.Rows.Count);
                 Assert.Equal(new PersistedRow(1,100),reader.Rows[new(1)]);
                 Assert.Equal(new PersistedRow(2,200),reader.Rows[new(2)]);

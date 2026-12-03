@@ -36,7 +36,8 @@ public sealed class WorkspaceStartup{
     }
     public sealed class TestWorkspace:管理ワークスペース{
         [Parameter]public Action<TestWorkspace> Capture{get;set;}=default!;
-        protected override void OnInitialized()=>this.Capture(this);
+        protected override void OnInitialized(){base.OnInitialized();this.Capture(this);}
+        public Task ReadCatalogAsync()=>(Task)typeof(管理ワークスペース).GetMethod("初期カタログを読むAsync",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,null)!;
         public void Refresh()=>this.StateHasChanged();
     }
     public class EmptyOperations:DispatchProxy{

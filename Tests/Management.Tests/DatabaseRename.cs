@@ -13,16 +13,15 @@ namespace Management.Tests;
 public sealed class DatabaseRename{
     private static string Root()=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rename-"+Guid.NewGuid().ToString("N"));
     private static UserAccount Admin()=>new("admin","",[new("*",ManagementPermission.All)]);
-    private static DefinitionVersion Add(ManagementStore store,string id="db",string name="Before"){
-        var version=new DefinitionVersion(Designer.Empty(id,name),1,"admin",DateTimeOffset.UtcNow,"immutable-artifact","generations/immutable");
-        store.Write(()=>{store.Put("active",id,version);store.Put("version",id+":1",version);});return version;
-    }
     private static RenameDatabaseRequest Request(string name="After")=>new("db:db","Before",name,Guid.NewGuid());
     [Fact]public void RenamePreservesTheArtifactAndMovesPermissionsAndPendingQueries(){
         var root=Root();var request=Request(" After ");
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
         using(var service=new Service(store,null,startAuditWorker:false)){
-            var before=Add(store);var user=Admin();service.ChangeUser(user,new("editor","EditorPassword-123",[new("Before",ManagementPermission.View|ManagementPermission.Edit)]));
+            var user=Admin();
+            NativeWorkflow.Publish(service,user,Designer.Empty("db","Before"));
+            var before=service.GetDefinition(user,"db");
+            service.ChangeUser(user,new("editor","EditorPassword-123",[new("Before",ManagementPermission.View|ManagementPermission.Edit)]));
             var pending=service.SaveDraft(user,new(new("pending","Before",DefinitionKind.Query,"Query","Run",new("1",[new("query.cs","public static class Query{}")],[])),0,0));
             var oldToken=service.Databases(user).VersionToken;
             var result=service.RenameDatabase(user,request);
@@ -34,14 +33,15 @@ public sealed class DatabaseRename{
             var editor=service.Authenticate(service.Login(new("editor","EditorPassword-123")).Token);
             Assert.Equal("After",Assert.Single(service.Databases(editor).Items).Name);Assert.Equal("After",Assert.Single(editor.Grants).Database);
             var changed=service.GetDraft(user,pending.Definition.Id);Assert.Equal(pending.Revision+1,changed.Revision);Assert.Equal("After",changed.Definition.Database);
-            Add(store,"reused","Before");Assert.Equal(new[]{"After","Before"},service.Databases(user).Items.Where(item=>!item.IsSystem).Select(item=>item.Name).Order().ToArray());
         }
         using(var store=new ManagementStore(root))using(var service=new Service(store,null,startAuditWorker:false)){
             Assert.Equal("After",service.GetDefinition(Admin(),"db").Database);Assert.Equal("After",service.RenameDatabase(Admin(),request).Name);
         }
     }
     [Fact]public void ConflictPermissionReservedNameAndCancellationLeaveTheCatalogUnchanged(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);Add(store,"other","Taken");
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        NativeWorkflow.Publish(service,Admin(),Designer.Empty("db","Before"));
+        NativeWorkflow.Publish(service,Admin(),Designer.Empty("other","Taken"));
         var user=Admin();var token=service.Databases(user).VersionToken;
         Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.RenameDatabase(user,Request("Taken"))).Code);
         Assert.Equal("NotFound",Assert.Throws<ManagementException>(()=>service.RenameDatabase(user,Request() with{DatabaseId="db:missing"})).Code);
@@ -55,7 +55,8 @@ public sealed class DatabaseRename{
         Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.RenameDatabase(user,Request("Future"))).Code);
     }
     [Fact]public void AFailedTransactionRollsBackEveryChangedRecordAndCanBeRetried(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        NativeWorkflow.Publish(service,Admin(),Designer.Empty("db","Before"));
         service.ChangeUser(Admin(),new("reader","ReaderPassword-123",[new("Before",ManagementPermission.View)]));
         var token=service.Databases(Admin()).VersionToken;var request=Request();service.RenameCheckpoint=()=>throw new IOException("injected before commit");
         Assert.Throws<IOException>(()=>service.RenameDatabase(Admin(),request));Assert.Equal("Before",service.GetDefinition(Admin(),"db").Database);
@@ -64,18 +65,24 @@ public sealed class DatabaseRename{
         service.RenameCheckpoint=null;Assert.Equal("After",service.RenameDatabase(Admin(),request).Name);
     }
     [Fact]public async Task ConcurrentRenamesUseTheExpectedNameAsACompareAndSwap(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        NativeWorkflow.Publish(service,Admin(),Designer.Empty("db","Before"));
         async Task<string> Rename(string name)=>await Task.Run(()=>{try{return service.RenameDatabase(Admin(),Request(name)).Name;}catch(ManagementException error){return error.Code;}});
         var results=await Task.WhenAll(Rename("First"),Rename("Second"));Assert.Single(results,result=>result=="Conflict");
         Assert.Contains(service.GetDefinition(Admin(),"db").Database,new[]{"First","Second"});
     }
     [Fact]public void ReusingAnOldNameDoesNotTransferThePreviousDatabasesHistoryPermissions(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);
-        store.Write(()=>store.AddHistory("admin","Before","Applied","db",1));
-        var original=Assert.Single(service.History(Admin()).Items);
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        var admin=Admin();
+        NativeWorkflow.Publish(service,admin,Designer.Empty("db","Before"));
+        NativeWorkflow.Publish(service,admin,Designer.Empty("replacement","Replacement"));
+        store.Write(()=>store.AddHistory("admin","Before","LegacyHistory","db",1));
+        var original=Assert.Single(service.History(admin).Items,entry=>entry.Action=="LegacyHistory");
         store.Write(()=>store.Put("history",original.Sequence.ToString(System.Globalization.CultureInfo.InvariantCulture),original with{DatabaseDefinitionId=null}));
-        service.ChangeUser(Admin(),new("reader","ReaderPassword-123",[new("Before",ManagementPermission.View)]));
-        service.RenameDatabase(Admin(),Request());Add(store,"replacement","Before");
+        service.ChangeUser(admin,new("reader","ReaderPassword-123",[new("Before",ManagementPermission.View)]));
+        service.RenameDatabase(admin,Request());
+        service.RenameDatabase(admin,new("db:replacement","Replacement","Before",Guid.NewGuid()));
+        Assert.Equal("replacement",store.FindDatabase("Before")!.Definition.Id);
         var reader=service.Authenticate(service.Login(new("reader","ReaderPassword-123")).Token);
         Assert.Contains(service.History(reader).Items,entry=>entry.Sequence==original.Sequence);
         var other=new UserAccount("other","",[new("Before",ManagementPermission.View)]);
@@ -104,15 +111,24 @@ public sealed class DatabaseRename{
         }
     }
     [Fact]public async Task OwnerPipeCarriesTheRenameOperation(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        NativeWorkflow.Publish(service,Admin(),Designer.Empty("db","Before"));
         await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);server.Start();using var client=ManagementClient.ForLocalPipe(server.PipeName!);
         var request=Request();Assert.Equal("After",(await client.RenameDatabaseAsync(request)).Name);Assert.Equal("After",(await client.RenameDatabaseAsync(request)).Name);
     }
     [Fact]public async Task ReusingANameAfterAuthorizationCannotRedirectARequestToAnotherDatabase(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);
-        service.ChangeUser(Admin(),new("reader","ReaderPassword-123",[new("Before",ManagementPermission.View|ManagementPermission.ReadRows)]));
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        var admin=Admin();var definition=NativeWorkflow.Database();
+        NativeWorkflow.Publish(service,admin,definition with{Database="Before"});
+        NativeWorkflow.Publish(service,admin,definition with{Id="replacement",Database="Replacement"});
+        await service.CommitRowsAsync(admin,new("Replacement",1,Guid.NewGuid(),[new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Value=7}))]));
+        service.ChangeUser(admin,new("reader","ReaderPassword-123",[new("Before",ManagementPermission.View|ManagementPermission.ReadRows)]));
         var reader=service.Authenticate(service.Login(new("reader","ReaderPassword-123")).Token);
-        service.AfterRowAuthorization=()=>{service.RenameDatabase(Admin(),Request());Add(store,"replacement","Before");};
+        service.AfterRowAuthorization=()=>{
+            service.RenameDatabase(admin,Request());
+            service.RenameDatabase(admin,new("db:replacement","Replacement","Before",Guid.NewGuid()));
+            Assert.Equal("replacement",store.FindDatabase("Before")!.Definition.Id);
+        };
         Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>service.ReadRowsAsync(reader,new("Before","Rows")))).Code);
         Assert.Equal("After",Assert.Single(store.Read<UserAccount>("user","READER")!.Grants).Database);
     }
@@ -122,7 +138,8 @@ public sealed class DatabaseRename{
         Assert.Equal("Legacy",JsonSerializer.Deserialize<DefinitionVersion>(json,ManagementJson.Options)!.Database);
     }
     [Fact]public void TrustedInProcessOwnerIsIndependentOfAnApplicationAccountWithTheSameName(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        NativeWorkflow.Publish(service,Admin(),Designer.Empty("db","Before"));
         service.ChangeUser(Admin(),new("owner","OwnerPassword-123",[new("Before",ManagementPermission.View)],true));
         var owner=new UserAccount("owner","",[new("*",ManagementPermission.All)]);
         Assert.Equal("After",service.RenameDatabase(owner,Request()).Name);
@@ -133,10 +150,6 @@ public sealed class DatabaseRename{
         CatalogDatabase renamed;
         using(var host=InProcessManagementHost.Create(root)){
             host.Invoke((service,owner)=>NativeWorkflow.Publish(service,owner,Designer.Empty("db","Before")));
-        }
-        Assert.Equal(1,DatabasePlacementMigration.Run(root,root+"-fixture-backup",CancellationToken.None));
-        Assert.True(File.Exists(Path.Combine(root,"generations","Before","v000001","manifest.json")));
-        using(var host=InProcessManagementHost.Open(root)){
             Assert.Equal("After",host.RenameDatabase(Request()).Name);
             renamed=await host.RenameDatabaseAsync(final);
             Assert.Equal(finalName,renamed.Name);
@@ -147,22 +160,18 @@ public sealed class DatabaseRename{
         Assert.Equal(renamed,Assert.Single(service.Databases(owner).Items,item=>!item.IsSystem));
         Assert.Equal(renamed,service.RenameDatabase(owner,final));
     }
-    [Fact]public void EnablingUpdateAuditPreservesTheCurrentNameOfTheDatabaseAndQueries(){
-        var root=Root();
-        using(var store=ManagementStore.InitializeLegacy(root,"admin","TestPassword-123"))using(var service=new Service(store,null,startAuditWorker:false)){
-            NativeWorkflow.Publish(service,Admin(),NativeWorkflow.Database());
-            var query=new Definition("sum","Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs","using System.Linq;using Seamless.Management.Server;namespace Model;public static class Query{public static int Run(ManagementExecutionContext context)=>context.GetDatabase<Db>().Rows.Sum(row=>row.Value);}")],[]));
-            NativeWorkflow.Publish(service,Admin(),query);service.RenameDatabase(Admin(),new("db:db","Native","Renamed",Guid.NewGuid()));
-        }
-        Seamless.Management.Server.ManagementStoreUpgrade.Upgrade(root,root+"-system-backup");
-        var result=Seamless.Management.Server.UpdateAuditUpgrade.Enable(root,"Renamed",root+"-audit-backup");Assert.Equal(OperationState.Succeeded,result.State);
-        using(var store=new ManagementStore(root))using(var service=new Service(store,null,startAuditWorker:false)){
-            Assert.Equal("Renamed",service.GetDefinition(Admin(),"db").Database);Assert.Equal("Renamed",service.GetDefinition(Admin(),"sum").Database);
-            Assert.Equal(0,Assert.Single(service.Execute(Admin(),new("sum",null,ManagementJson.Element(new{})),CancellationToken.None)).Value.GetInt32());
-        }
-    }
     [Fact]public async Task F2OpensTheDatabaseNameInputAndKeepsItEditableAfterAConflict(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);Add(store);Add(store,"other","Taken");
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        Publish("db","Before");
+        Publish("other","Taken");
+        void Publish(string id,string name){
+            var draft=service.SaveDraft(owner,new(Designer.EmptyManagedDatabase(id,name),0,0){DatabaseChange=new(null)});
+            var preview=service.Preview(owner,new(id,draft.Revision));
+            Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+            var result=service.Apply(owner,new(id,draft.Revision,preview.Token,Guid.NewGuid()));
+            Assert.True(result.State==OperationState.Succeeded,result.Error);
+        }
         await using var operations=new ConcurrentManagementOperations(service);await using var component=new 管理ワークスペース();
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
         component.GetType().GetProperty("管理操作",flags)!.SetValue(component,operations);

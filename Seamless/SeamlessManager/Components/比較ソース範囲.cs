@@ -50,6 +50,7 @@ internal sealed class 比較ソース範囲{
     }
 
     public int 表示位置(int 位置)=>変換(位置,this.元位置,this.表示行位置);
+    public bool 行を表示するか(int 行)=>Array.BinarySearch(this.行番号,行)>=0;
     public int 元の位置(int 位置)=>変換(位置,this.表示行位置,this.元位置);
     private static int 変換(int 位置,int[] 開始,int[] 対応){
         var 番号=Array.BinarySearch(開始,位置);

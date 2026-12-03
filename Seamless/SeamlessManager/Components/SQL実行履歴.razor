@@ -1,0 +1,173 @@
+@implements IDisposable
+@inject IManagementOperations 管理
+<section aria-label="SQL 実行履歴">
+    <h2>SQL 実行履歴</h2>
+    <button type="button" disabled="@読込中か" data-ui-sound="pending" @onclick="取得Async">更新</button>
+    <label><input type="checkbox" @bind="メタデータも表示" />メタデータ取得も表示</label>
+    @if(閲覧権限を管理できるか){
+        <details>
+            <summary>SQL 履歴の閲覧権限</summary>
+            <div class="設定入力一覧">
+                <label>認証元 ID<input maxlength="36" @bind="認証元ID"/></label>
+                <label>利用者 ID<input maxlength="1024" @bind="利用者ID"/></label>
+            </div>
+            <button type="button" disabled="@権限変更中か" data-ui-sound="pending" @onclick="()=>権限変更Async(true)">付与</button>
+            <button type="button" disabled="@権限変更中か" data-ui-sound="pending" @onclick="()=>権限変更Async(false)">解除</button>
+            @if(権限エラー is not null){<p role="alert">@権限エラー</p>}
+            @if(権限結果 is not null){<p role="status">@権限結果</p>}
+        </details>
+    }
+    @if(読込中か){
+        <p role="status">読み込み中…</p>
+    }else if(エラー is not null){
+        <p role="alert">@エラー</p>
+    }else if(!表示履歴.Any()){
+        <p role="status">この DB に自分の実行履歴はありません。</p>
+    }else{
+        @foreach(var 実行 in 表示履歴){
+            <details @key="実行.ExecutionId" data-execution-id="@実行.ExecutionId">
+                <summary>@実行.Procedure · @結果(実行.Outcome,実行.ErrorNumber) · @実行.StartedAtUtc.ToString("u")</summary>
+                <div class="@(実行.Select is null?null:"sql-execution-sources")">
+                    <div>
+                        <h3>@(実行.Select is null?"呼び出し元 SQL":"実行した SQL")</h3>
+                        @if(実行.RequestSql is{} SQL){<pre><code>@SQL</code></pre>}
+                        else{<p>SQL テキストの記録はありません。</p>}
+                    </div>
+                    @if(実行.Select is{} 詳細){
+                        <div>
+                            <h3>生成 C#</h3>
+                            @if(詳細.CSharp is{} コード){<pre><code>@コード</code></pre>}
+                            else{<p>この文の C# は生成されていません。</p>}
+                        </div>
+                    }
+                </div>
+                @if(実行.Select is{} 選択){
+                    <p>@段階(選択.Phase)
+                        @if(選択.ErrorLine is{} 行番号){<span> · 行 @行番号</span>}
+                    </p>
+                    @if(選択.ErrorMessage is{} メッセージ){<pre>@メッセージ</pre>}
+                    @if(選択.Arguments.Length>0){
+                        <h3>SQL 引数</h3>
+                        <table>
+                            <thead><tr><th>名前</th><th>SQL 型</th><th>値</th></tr></thead>
+                            <tbody>
+                                @foreach(var 引数 in 選択.Arguments){
+                                    <tr>
+                                        <td>@引数.Name</td><td>@引数.SqlType</td>
+                                        <td><code>@引数値(引数)</code>@if(引数.State=="Null"){<span>（値なし）</span>}</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                    @if(選択.OmittedArguments>0){<p>記録上限により @選択.OmittedArguments 個の引数を省略しました。</p>}
+                }
+                @if(実行.Children.Length>0){
+                    <h3>手続き内で実行した SQL</h3>
+                    <ol>
+                        @foreach(var 内側 in 実行.Children){
+                            <li>
+                                <p>@結果(内側.Outcome,内側.ErrorNumber) · @段階(内側.Phase)
+                                    @if(内側.FailedStatement is{} 文番号){<span> · 文 @文番号</span>}
+                                </p>
+                                @if(内側.Sql is{} 内側SQL){<pre><code>@内側SQL</code></pre>}
+                                @foreach(var 文 in 内側.GeneratedStatements){
+                                    <details>
+                                        <summary>文 @文.StatementNumber のコンパイル済み C#</summary>
+                                        <pre><code>@文.CSharp</code></pre>
+                                    </details>
+                                }
+                                @if(内側.OmittedGeneratedStatements>0){<p>記録上限により生成 C# が @内側.OmittedGeneratedStatements 文分省略されました。</p>}
+                            </li>
+                        }
+                    </ol>
+                }
+                @if(実行.OmittedChildren>0){<p>記録上限により省略された内側の実行が @実行.OmittedChildren 件あります。</p>}
+            </details>
+        }
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired]public string DBID{get;set;}=default!;
+    [Parameter]public bool 閲覧権限を管理できるか{get;set;}
+    private readonly CancellationTokenSource 取消=new();
+    private SqlProcedureExecution[] 履歴=[];
+    private bool メタデータも表示;
+    private IEnumerable<SqlProcedureExecution> 表示履歴=>this.履歴.Where(実行=>this.メタデータも表示||実行.Select?.IsMetadata!=true);
+    private bool 読込中か;
+    private string? エラー;
+    private string 認証元ID="";
+    private string 利用者ID="";
+    private bool 権限変更中か;
+    private string? 権限エラー;
+    private string? 権限結果;
+    protected override Task OnInitializedAsync()=>this.取得Async();
+
+    private async Task 取得Async(){
+        if(this.読込中か){return;}
+        var token=this.取消.Token;
+        this.読込中か=true;
+        this.エラー=null;
+        try{
+            var 操作=(IGatewaySqlProcedureHistoryOperations)this.管理;
+            this.履歴=await 操作.ReadSqlProcedureHistoryAsync(new(this.DBID),token);
+        }catch(OperationCanceledException) when(token.IsCancellationRequested){
+        }catch(ManagementException error){
+            this.エラー=error.Message;
+        }catch(Exception error) when(error is System.IO.IOException or System.Net.Sockets.SocketException){
+            this.エラー="Gateway から SQL 実行履歴を取得できませんでした。";
+        }finally{this.読込中か=false;}
+    }
+
+    private async Task 権限変更Async(bool 付与する){
+        if(!this.閲覧権限を管理できるか||this.権限変更中か){return;}
+        this.権限エラー=null;
+        this.権限結果=null;
+        if(!Guid.TryParse(this.認証元ID,out var 認証元)||認証元==Guid.Empty||string.IsNullOrWhiteSpace(this.利用者ID)){
+            this.権限エラー="認証元 ID と利用者 ID を入力してください。";
+            return;
+        }
+        var token=this.取消.Token;
+        this.権限変更中か=true;
+        try{
+            var 操作=(IGatewaySqlProcedureHistoryOperations)this.管理;
+            var 変更=await 操作.SetSqlHistoryReaderAsync(new(this.DBID,new(認証元,this.利用者ID),付与する),token);
+            this.権限結果=変更?(付与する?"閲覧権限を付与しました。":"閲覧権限を解除しました。")
+                :(付与する?"閲覧権限は付与済みです。":"この利用者への付与はありません。");
+            await this.取得Async();
+        }catch(OperationCanceledException) when(token.IsCancellationRequested){
+        }catch(ManagementException error){
+            this.権限エラー=error.Message;
+        }catch(Exception error) when(error is System.IO.IOException or System.Net.Sockets.SocketException){
+            this.権限エラー="Gateway に SQL 履歴の閲覧権限を変更できませんでした。";
+        }finally{this.権限変更中か=false;}
+    }
+
+    private static string 結果(string 状態,int? 番号)=>状態 switch{
+        "Succeeded"=>"成功",
+        "Cancelled"=>"取消",
+        "Failed" when 番号 is{} 値=>$"失敗（エラー {値}）",
+        "Failed"=>"失敗",
+        _=>状態
+    };
+    private static string 段階(string 値)=>値 switch{
+        "Evaluate"=>"文字列の評価",
+        "Parse"=>"構文解析",
+        "Translate"=>"C# への変換",
+        "Compile"=>"C# のコンパイル",
+        "Execute"=>"実行",
+        _=>値
+    };
+    private static string? 引数値(SqlSelectArgument 引数)=>引数.State switch{
+        "Null"=>"NULL",
+        "Missing"=>"未指定",
+        "Omitted"=>"記録上限により省略",
+        _=>引数.Value
+    };
+
+    public void Dispose(){
+        this.取消.Cancel();
+        this.取消.Dispose();
+    }
+}

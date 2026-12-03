@@ -3,7 +3,7 @@ using Seamless.Management;
 namespace Management.Tests;
 
 // Tables の行の型だけで宣言した表（表のプロパティを DB の生成器が作る表。SQL Server からの取込の出力もこの形）を、
-// 設計器が一覧・読み取り・列の編集・削除できること。名前・所属・外部キーの変更は、表のプロパティそのものの変更なので未対応として止める。
+// 設計器が一覧・読み取り・列の編集・削除できること。外部キーはリレーションシップ編集から変更する。
 // 設計：Document/refactoring-designs/20261115-Managerの設計と実装の照合.md の M2。
 public sealed partial class DatabaseDesigner{
     private static Definition GeneratedTables(){
@@ -32,6 +32,13 @@ public sealed partial class DatabaseDesigner{
         Assert.Contains("struct Order",source.Text);
     }
 
+    [Fact]public void SchemaSourceDisplaysTheAuthoredDeclarationWhenTablesAreGenerated(){
+        var definition=GeneratedTables();
+        var source=Assert.Single(Seamless.Management.DatabaseDesigner.ReadStructureClassParts(definition,"Sales"));
+        Assert.Equal("Schemas/Schema_Sales.cs",source.Path);
+        Assert.Contains("class Schema_Sales",source.Text);
+    }
+
     [Fact]public void EditingAGeneratedTableChangesOnlyItsRowType(){
         var definition=GeneratedTables();
         var order=Seamless.Management.DatabaseDesigner.Read(definition,"Sales.Order");
@@ -53,6 +60,95 @@ public sealed partial class DatabaseDesigner{
         Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>Seamless.Management.DatabaseDesigner.Apply(definition,order with{Schema=""})).Code);
         var relation=new ForeignKeyDesign("FK_Order_Item","Item",["Id"],["Id"]);
         Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>Seamless.Management.DatabaseDesigner.Apply(definition,order with{ForeignKeys=[relation]})).Code);
+    }
+
+    [Fact]public void RelationshipEditorCanAddForeignKeyToGeneratedTableWithoutChangingTheRowSource(){
+        var definition=GeneratedTables();
+        var relation=new ForeignKeyDesign("FK_Order_Item","Item",["Id"],["Id"]);
+        var edited=Seamless.Management.DatabaseDesigner.ApplyRelationships(definition,"Sales.Order",[relation]);
+        Assert.Equal(definition.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs"),edited.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs"));
+        var read=Assert.Single(Seamless.Management.DatabaseDesigner.ReadTables(edited,out _).Single(table=>table.Path=="Sales.Order").ForeignKeys);
+        Assert.Equal(("FK_Order_Item","Item"),(read.Name,read.ReferencedTable));
+        Assert.Equal(["Id"],read.Columns);
+        Assert.Equal(["Id"],read.ReferencedColumns);
+        var compiler=new Seamless.Management.Server.RuntimeCompiler();
+        Assert.DoesNotContain(compiler.CompileSchemaForEditing(edited.Source).GetDiagnostics(),diagnostic=>diagnostic.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        var removed=Seamless.Management.DatabaseDesigner.ApplyRelationships(edited,"Sales.Order",[]);
+        Assert.Empty(Seamless.Management.DatabaseDesigner.ReadTables(removed,out _).Single(table=>table.Path=="Sales.Order").ForeignKeys);
+    }
+
+    [Fact]public void RelationshipViewsReuseTheCurrentDefinitionAndReadEditsSeparately(){
+        var definition=GeneratedTables();
+        var original=Seamless.Management.DatabaseDesigner.ReadRelationshipModel(definition);
+        Assert.Same(original,Seamless.Management.DatabaseDesigner.ReadRelationshipModel(definition));
+        var relation=new ForeignKeyDesign("FK_Order_Item","Item",["Id"],["Id"]);
+        var edited=Seamless.Management.DatabaseDesigner.ApplyRelationships(definition,"Sales.Order",[relation]);
+        var updated=Seamless.Management.DatabaseDesigner.ReadRelationshipModel(edited);
+        Assert.Same(updated,Seamless.Management.DatabaseDesigner.ReadRelationshipModel(edited));
+        Assert.Empty(original.Tables.Single(table=>table.Path=="Sales.Order").ForeignKeys);
+        Assert.Equal(relation.Name,Assert.Single(updated.Tables.Single(table=>table.Path=="Sales.Order").ForeignKeys).Name);
+    }
+
+    [Fact]public void DiagramPositionRoundTripsInSourceAndFollowsTableRename(){
+        var definition=GeneratedTables();
+        var moved=Seamless.Management.DatabaseDesigner.ApplyRelationshipPosition(definition,"Sales.Order",210,120);
+        var legacy=moved with{Source=moved.Source with{Files=moved.Source.Files.Select(file=>file with{
+            Text=System.Text.RegularExpressions.Regex.Replace(file.Text,@"(RelationshipDiagramPosition\(210,120\)\])\r?\n[ \t]*","$1    ")
+        }).ToArray()}};
+        var movedAgain=Seamless.Management.DatabaseDesigner.ApplyRelationshipPosition(legacy,"Sales.Order",380,270);
+        Assert.Equal(definition.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs"),
+            movedAgain.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs"));
+        Assert.Equal(definition.Migration,movedAgain.Migration);
+        var positionSource=Assert.Single(movedAgain.Source.Files,file=>file.Text.Contains("RelationshipDiagramPosition(380,270)",StringComparison.Ordinal));
+        Assert.Matches(@"RelationshipDiagramPosition\(380,270\)\]\r?\n[ \t]*(?:\[|public)",positionSource.Text);
+        Assert.DoesNotContain(movedAgain.Source.Files,file=>file.Text.Contains("RelationshipDiagramPosition(210,120)",StringComparison.Ordinal));
+        var renamed=Seamless.Management.DatabaseDesigner.RenameRelationshipTable(movedAgain,"Sales.Order","Purchases");
+        Assert.Contains("Sales.Purchases",Seamless.Management.DatabaseDesigner.ReadTables(renamed,out _,out var positions).Select(table=>table.Path));
+        Assert.DoesNotContain("Sales.Order",positions.Keys);
+        Assert.Equal((380,270),positions["Sales.Purchases"]);
+        Assert.DoesNotContain(new Seamless.Management.Server.RuntimeCompiler().CompileSchemaForEditing(renamed.Source).GetDiagnostics(),
+            diagnostic=>diagnostic.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+    }
+
+    [Fact]public void RelationshipEditorReadsImportedKeysWithOriginalSqlNamesAndCustomTableGetter(){
+        var definition=GeneratedTables();
+        const string features="""[{"Kind":"ForeignKey","Definition":{"Name":"FK_SQL","ReferencedSchema":"dbo","ReferencedTable":"Items SQL","Columns":[{"Column":"Item ID","ReferencedColumn":"ID SQL"}]}}]""";
+        var files=definition.Source.Files.Select(file=>file.Path switch{
+            "Tables/Item.cs"=>file with{Text=file.Text.Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject(\"dbo\",\"Items SQL\")] public partial struct")
+                .Replace("public partial int Id","[global::Seamless.Database.ImportedDatabaseColumn(\"ID SQL\",-1,\"int\",null)] public partial int Id")},
+            "Tables/Sales/Order.cs"=>file with{Text=file.Text.Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject(\"Sales\",\"Orders SQL\","+Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(features,true)+")] public partial struct")
+                .Replace("public partial int Id","[global::Seamless.Database.ImportedDatabaseColumn(\"Item ID\",-1,\"int\",null)] public partial int Id")},
+            "Schemas/Schema_Sales.cs"=>file with{Text=file.Text.Insert(file.Text.LastIndexOf('}'),"""
+                [global::Seamless.Database.ImportedDatabaseObject("Sales","Orders SQL")]
+                public global::Seamless.Database.Table<global::UserCode.Keys.Sales.Order,global::UserCode.Tables.Sales.Order> Order=>throw null!;
+                """)},
+            _=>file
+        }).ToArray();
+        var imported=definition with{Source=definition.Source with{Files=files}};
+        var relation=Assert.Single(Seamless.Management.DatabaseDesigner.ReadTables(imported,out var originals).Single(table=>table.Path=="Sales.Order").ForeignKeys);
+        Assert.Contains(("Sales.Order","FK_SQL"),originals);
+        Assert.Equal("Item",relation.ReferencedTable);
+        Assert.Equal(["Id"],relation.Columns);
+        Assert.Equal(["Id"],relation.ReferencedColumns);
+        var renamed=Seamless.Management.DatabaseDesigner.RenameRelationship(imported,"Sales.Order","FK_SQL","FK SQL renamed");
+        var model=Seamless.Management.DatabaseDesigner.ReadRelationshipModel(renamed);
+        var current=Assert.Single(model.Tables.Single(table=>table.Path=="Sales.Order").ForeignKeys);
+        Assert.Contains(("Sales.Order","FK SQL renamed"),model.ImportedRelations);
+        Assert.Equal("FK SQL renamed",current.Name);
+        Assert.Equal(relation.ReferencedTable,current.ReferencedTable);
+        Assert.Equal(relation.Columns,current.Columns);
+        Assert.Equal(relation.ReferencedColumns,current.ReferencedColumns);
+    }
+
+    [Fact]public void RelationshipEditorReadsImportedCompositeKeyInItsDeclaredOrder(){
+        var definition=GeneratedTables();
+        const string features="""[{"Kind":"PrimaryKey","Definition":{"Columns":[{"Name":"Name SQL"},{"Name":"Id"}]}}]""";
+        var files=definition.Source.Files.Select(file=>file.Path=="Tables/Item.cs"?file with{Text=file.Text
+            .Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject(\"dbo\",\"Item\","+Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(features,true)+")] public partial struct")
+            .Replace("public partial string Name","[global::Seamless.Database.Key,global::Seamless.Database.ImportedDatabaseColumn(\"Name SQL\")] public partial string Name")}:file).ToArray();
+        var table=Seamless.Management.DatabaseDesigner.ReadTables(definition with{Source=definition.Source with{Files=files}},out _).Single(item=>item.Path=="Item");
+        Assert.Equal(["Id","Name"],table.Columns.Select(column=>column.Name).ToArray());
+        Assert.Equal(["Name","Id"],table.ImportedKeyOrder);
     }
 
     [Fact]public void RemovingAGeneratedTableRemovesItsRowType(){

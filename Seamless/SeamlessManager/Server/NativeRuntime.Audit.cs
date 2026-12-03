@@ -22,8 +22,8 @@ internal sealed partial class NativeRuntime{
     internal string? AuditDeliveryError=>Volatile.Read(ref this.auditError);
     internal bool AuditDeliveryExternallyScheduled{get;set;}
     internal Action<string>? AuditTransferCheckpoint{get;set;}
-    internal bool AuditDeliveryRunning=>this.store.HasAudit&&(!this.auditWorker.IsCompleted||this.AuditDeliveryExternallyScheduled);
-    private void StartAuditDelivery(){if(this.store.HasAudit){this.auditWorker=Task.Run(this.RunAuditDeliveryAsync);}}
+    internal bool AuditDeliveryRunning=>!this.auditWorker.IsCompleted||this.AuditDeliveryExternallyScheduled;
+    private void StartAuditDelivery(){this.auditWorker=Task.Run(this.RunAuditDeliveryAsync);}
     private void StopAuditDelivery(){this.AuditDeliveryExternallyScheduled=false;this.auditStopping.Cancel();this.auditWorker.GetAwaiter().GetResult();}
     private void SignalAudit(){lock(this.auditWakeGate){if(!this.auditStopping.IsCancellationRequested&&this.auditSignal.CurrentCount==0){this.auditSignal.Release();}}}
     private void NotifyAudit(Guid walId){lock(this.auditWakeGate){if(this.auditStopping.IsCancellationRequested){return;}if(this.auditPending.Count<256&&this.auditPending.Add(walId)){this.auditWake.Enqueue(walId);}if(this.auditSignal.CurrentCount==0){this.auditSignal.Release();}}}
@@ -37,7 +37,7 @@ internal sealed partial class NativeRuntime{
         }}catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
     }
     internal async Task DrainAuditOnceAsync(CancellationToken cancellation=default,bool synchronous=false){
-        if(!this.store.HasAudit){return;}if(synchronous){this.auditPass.Wait(cancellation);}else{await this.auditPass.WaitAsync(cancellation).ConfigureAwait(false);}
+        if(synchronous){this.auditPass.Wait(cancellation);}else{await this.auditPass.WaitAsync(cancellation).ConfigureAwait(false);}
         try{
             for(var index=0;index<8;index++){Guid id;lock(this.auditWakeGate){if(!this.auditWake.TryDequeue(out id)){break;}this.auditPending.Remove(id);}var origin=this.store.Read<AuditOrigin>("auditOrigin",id.ToString("N"));if(origin is not null){await this.DeliverOriginAsync(origin,cancellation,synchronous).ConfigureAwait(false);}}
             var page=this.store.SelectPage<AuditOrigin,AuditOrigin>("auditOrigin",this.auditCursor,4,null,static value=>value,64);this.auditCursor=page.NextCursor;if(!page.HasMore){this.auditCursor=0;}
@@ -58,8 +58,29 @@ internal sealed partial class NativeRuntime{
         var metadata=this.store.Read<QueryAuditMetadata>("queryAudit",query.Result.ArtifactHash);if(metadata is not null){QueryAuditMetadataBuilder.Validate(metadata,definition.Source.Hash(),query.Result.ArtifactHash);}
         return new(Guid.NewGuid(),null,started,DateTimeOffset.UtcNow,this.store.InstanceId,ManagementStore.Normalize(user.Name),this.store.CurrentDatabase(definition),definition.Id,AuditAction.DataChange,AuditOutcome.Succeeded,null,query.Result.ArtifactHash,transaction,"Committed",null,metadata?.Namespace,metadata?.TypeName,metadata?.MethodName,metadata?.MethodSignature,metadata?.QueryTemplate,metadata?.ModuleId,metadata?.MetadataToken);
     }
-    private async Task DeliverOriginAsync(AuditOrigin origin,CancellationToken cancellation,bool synchronous=false){
-        if(origin.Drained){return;}var gate=this.Gate("db:"+origin.DefinitionId);if(synchronous){gate.Wait(cancellation);}else{await gate.WaitAsync(cancellation).ConfigureAwait(false);}
+    internal AuditOrigin[] DrainDatabaseDeletionAudit(string databaseId,string[] entries,CancellationToken cancellation){
+        var names=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
+        var origins=this.store.PlacementRecords<AuditOrigin>("auditOrigin").Where(origin=>origin.DefinitionId==databaseId&&!origin.Drained&&
+            ManagementStore.TryNamedGeneration(origin.StoragePath,out var name,out _)&&entries.Contains(name,names)).ToArray();
+        for(var index=0;index<origins.Length;index++){
+            var key=origins[index].WalId.ToString("N");
+            do{
+                cancellation.ThrowIfCancellationRequested();
+                var previous=origins[index].AcknowledgedLsn;
+                this.DeliverOriginAsync(origins[index],cancellation,synchronous:true,gateHeld:true).GetAwaiter().GetResult();
+                origins[index]=this.store.Read<AuditOrigin>("auditOrigin",key)!;
+                if(origins[index].ErrorCode is{} error){throw new ManagementException("RecoveryRequired","削除前の監査ログを転記できません。"+error);}
+                if(!origins[index].Drained&&origins[index].AcknowledgedLsn<origins[index].DurableLsn&&origins[index].AcknowledgedLsn==previous){
+                    throw new ManagementException("RecoveryRequired","削除前の監査ログの転記が進みません。"+key);
+                }
+            }while(!origins[index].Drained&&origins[index].AcknowledgedLsn<origins[index].DurableLsn);
+        }
+        return origins;
+    }
+
+    private async Task DeliverOriginAsync(AuditOrigin origin,CancellationToken cancellation,bool synchronous=false,bool gateHeld=false){
+        if(origin.Drained){return;}var gate=this.Gate("db:"+origin.DefinitionId);
+        if(!gateHeld){if(synchronous){gate.Wait(cancellation);}else{await gate.WaitAsync(cancellation).ConfigureAwait(false);}}
         try{
             var stored=this.store.Read<AuditOrigin>("auditOrigin",origin.WalId.ToString("N"));if(stored is null||stored.Drained){return;}origin=stored;
             try{
@@ -67,7 +88,7 @@ internal sealed partial class NativeRuntime{
                 var current=this.store.Read<DefinitionVersion>("active",origin.DefinitionId);var archived=current is null||current.StoragePath!=origin.StoragePath;
                 var live=this.databases.TryGetValue(origin.DefinitionId,out var instance)&&instance.Path==this.Full(System.IO.Path.Combine(origin.StoragePath,"data"));
                 if(live&&instance!.Compiled.Result.ArtifactHash!=origin.ArtifactHash){throw new InvalidDataException("Active audit artifact mismatch.");}
-                if(!live&&!archived&&origin.RecoveredSession==this.auditSession){return;}
+                if(!gateHeld&&!live&&!archived&&origin.RecoveredSession==this.auditSession){return;}
                 TransactionJournal? detached=null;AuditDeliveryReceipt receipt;long acknowledged;
                 try{
                     TransactionJournal journal;if(live){journal=instance!.Database.MetadataJournal??throw new InvalidDataException("The active metadata journal is missing.");}
@@ -82,7 +103,7 @@ internal sealed partial class NativeRuntime{
                 if(receipt.HasMore){this.NotifyAudit(origin.WalId);}
             }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){throw;}
             catch(Exception error){var code=AuditErrorCode(error);if(origin.ErrorCode!=code){var failed=origin with{ErrorCode=code,StateUpdatedUtc=DateTimeOffset.UtcNow};this.store.Write(()=>this.store.Put("auditOrigin",origin.WalId.ToString("N"),failed));}}
-        }finally{gate.Release();}
+        }finally{if(!gateHeld){gate.Release();}}
     }
     private string AuditOriginPath(AuditOrigin origin){
         var parts=origin.StoragePath.Split(['\\','/'],StringSplitOptions.RemoveEmptyEntries);
@@ -109,5 +130,5 @@ internal sealed partial class NativeRuntime{
 public sealed partial class ManagementService{
     internal bool AuditDeliveryPaused{get=>this.runtime.AuditDeliveryPaused;set=>this.runtime.AuditDeliveryPaused=value;}
     internal Task DrainAuditOnceAsync()=>this.runtime.DrainAuditOnceAsync();
-    public AuditDeliveryPage AuditDeliveryStatus(UserAccount user,long cursor=0){Require(user,"*",ManagementPermission.Manage);if(!this.store.HasAudit){throw new ManagementException("MigrationRequired","監査テーブルを明示導入してください。");}return this.runtime.AuditDeliveryStatus(cursor);}
+    public AuditDeliveryPage AuditDeliveryStatus(UserAccount user,long cursor=0){Require(user,"*",ManagementPermission.Manage);return this.runtime.AuditDeliveryStatus(cursor);}
 }

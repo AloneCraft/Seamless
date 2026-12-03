@@ -1,0 +1,21 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "SeamlessDB ビルド",
+      "type": "process",
+      "command": "dotnet",
+      "args": [
+        "build",
+        "SeamlessDbApp.slnx",
+        "-c",
+        "Debug"
+      ],
+      "problemMatcher": "$msCompile",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    }
+  ]
+}

@@ -45,11 +45,12 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
         var セマンティックモデル = 対象.SemanticModel.Compilation.GetSemanticModel(メソッド構文.SyntaxTree);
-        var 包含型 = 対象.EnclosingType;
+        var 包含型 = 対象.Method.ContainingType;
         // [取り込み] ビュー(プロパティ)・関数(メソッド)など、名前を付けて書いたメンバーの本体を呼び出し側の式へ取り込む。
         // 取り込めなかったビュー・関数は InlineFailures に残り、呼び出し側でコンパイルエラーになる(展開せずに実行時へ回さない)。
         this.state.InlineFailures.Clear();
-        if(MemberBodyInlining.TryInline(メソッド構文,セマンティックモデル,this.state.InlineFailures,out var 取り込んだメソッド,out var 取り込んだモデル)
+        if(MemberBodyInlining.TryInline(メソッド構文,セマンティックモデル,this.state.InlineFailures,out var 取り込んだメソッド,out var 取り込んだモデル,
+                traceHoists:対象.Configuration.EmitOptimizationStages||対象.StandaloneView is not null)
             &&取り込んだモデル.GetDeclaredSymbol(取り込んだメソッド)?.ContainingType is {} 取り込んだ包含型){
             メソッド構文=取り込んだメソッド;
             セマンティックモデル=取り込んだモデル;
@@ -59,7 +60,7 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
         // [集合] Seamless.Linq.Set の呼び出し(ビュー・関数の本体の書き方)は、System.Linq の同じ演算へ下げてから展開する。
-        // 重複を除く演算(Select・SelectMany・Join)の後には Distinct を足すので、結果は Set と同じ。
+        // 射影後の一意性を証明できない演算には Distinct を足し、Set と同じ結果を保つ。
         // [関係代入] 表のプロパティへの代入は、形の分かった差分の処理の呼び出しへ書き換える。書き換えた数は展開した LINQ と同じく数える。
         var 関係代入の数=0;
         if(RelationalAssignmentLowering.TryLower(メソッド構文,セマンティックモデル,out var 代入を書き換えたメソッド,out var 代入を書き換えたモデル,out 関係代入の数)
@@ -108,7 +109,17 @@ public sealed partial class FLinqIncrementalGenerator {
         this.state.PlanOrigins.Clear();
         var 本体ビルダー = new StringBuilder();
         this.state.LinqInvocationCount=0;
-        foreach(var 文 in statements) {
+        var methodStatements=statements.ToArray();
+        for(var index=0;index<methodStatements.Length;index++){
+            var 文=methodStatements[index];
+            if(対象.OptimizeLinq&&(対象.Optimizations&LinqOptimizations.PipelineFusion)!=0
+                &&!対象.CounterInstrumentation&&index+1<methodStatements.Length&&GeneratedNames.Current is{} generatedNames
+                &&SharedWhereProjection.TryRender(文,methodStatements[index+1],セマンティックモデル,generatedNames,out var sharedWhere)){
+                本体ビルダー.Append(sharedWhere);
+                this.state.LinqInvocationCount+=6;
+                index++;
+                continue;
+            }
             if(!文を生成コードへ変換(文,セマンティックモデル,包含型,ref this.state.FragmentNumber,対象.Method.IsStatic,ref this.state.StaticMethods,sourceUnsafeAccessorCollector,generatedFragments,本体ビルダー,ref this.state.LinqInvocationCount,usedNames)) {
                 return false;
             }
@@ -390,7 +401,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     // Consume へ渡すだけの ToArray()/ToList() は、作った配列・List を流しても元の列を流しても要素と順が同じ。
-    // FLinq の契約(.Anchor の無い式は副作用・例外なし)では途中の評価の順も観測されないので、作らずに元の列を直接流す。
+    // FLinq の契約(.NoHoist の無い式は副作用・例外なし)では途中の評価の順も観測されないので、作らずに元の列を直接流す。
     // 途中で例外を投げ得る演算子(Cast)を含む列は、例外の前に Consume が呼ばれる回数が変わるので省かない。
     // 列が Consume の受け手のときは、System.Linq では列(ソース式)を作り終えてから消費側の式を評価する。直接流すと
     // ソース式の評価が消費側の式より後になるので、消費側の式が評価順の観測できない形(変数・フィールド)のときだけ省く。
@@ -407,7 +418,7 @@ public sealed partial class FLinqIncrementalGenerator {
             ||semanticModel.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method
             ||(method.ReducedFrom??method) is not { Name: "ToArray" or "ToList" } definition
             ||!IsSupportedLinqEnumerableMethod(definition)
-            ||AnchorAnalysis.ContainsAnchor(receiver,semanticModel)
+            ||EvaluationMarkAnalysis.ContainsNoHoist(receiver,semanticModel)
             ||receiver.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().Any(static call => call.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Cast" })) {
             return false;
         }
@@ -1644,6 +1655,11 @@ public sealed partial class FLinqIncrementalGenerator {
         ref int linqInvocationCount,
         HashSet<string> usedNames) {
         var originalExpressionForQueryLowering = expression;
+        if(this.state.Target.StandaloneView is not null&&TryRenderOptimizationStageExpression(expression,semanticModel,containingType,
+            out var originalStage,StandaloneStageProjection(expression,semanticModel))){
+            this.state.OriginalStageExpression=originalStage;
+            this.state.OriginalStageSelectTypes=GetRenderedStageSelectTypes(expression,semanticModel,originalStage);
+        }
         if(TryLowerQueriesToExtensionMethods(expression,semanticModel,containingType,out var loweredExpression,out var loweredSemanticModel,out var loweredContainingType)) {
             expression=loweredExpression;
             semanticModel=loweredSemanticModel;
@@ -1665,6 +1681,18 @@ public sealed partial class FLinqIncrementalGenerator {
         var unwrapped = expression;
         while(unwrapped is ParenthesizedExpressionSyntax paren) {
             unwrapped=paren.Expression;
+        }
+        InvocationExpressionSyntax? stageProjection=null;
+        if(this.state.Target.StandaloneView is not null){stageProjection=StandaloneStageProjection(expression,semanticModel);}
+        if((this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)&&
+            TryRenderOptimizationStageExpression(expression,semanticModel,containingType,out var stageExpression,stageProjection)){
+            this.state.LogicalStageExpression=stageExpression;
+            this.state.LogicalStageSelectTypes=GetRenderedStageSelectTypes(expression,semanticModel,stageExpression);
+            this.state.LogicalStageRoot=unwrapped;
+            if(stageProjection is not null){this.state.LogicalStageRoot=StripParentheses(stageProjection.ArgumentList.Arguments[0].Expression);}
+            if(this.state.Target.StandaloneView is not null){
+                this.state.LogicalStageMethods=GetStandaloneStageMethodBindings(expression,semanticModel);
+            }
         }
         if(unwrapped is QueryExpressionSyntax queryExpression) {
             return クエリ式本体生成(
@@ -1730,6 +1758,11 @@ public sealed partial class FLinqIncrementalGenerator {
             replacementMap[NormalizeExpressionText(invocation.ToString())]=tempName;
         }
 
+        if(stageProjection is not null&&this.state.LogicalStageExpression is {} renderedProjection
+            &&this.state.PipelineStageExpression is {} normalizedRows){
+            this.state.PipelineStageExpression=WrapNormalizedStageProjection(renderedProjection,normalizedRows);
+        }
+
         // LINQ の引数ではないラムダ(DB の関数定義など)の本体にある LINQ も展開する。
         var nestedBodies=this.ExpandNestedFunctionBodies(expression,semanticModel,containingType,ref uniqueNumber,unsafeAccessorCollector,replacementMap);
         var rendered = RenderExpressionForGeneratedMethod(
@@ -1792,24 +1825,26 @@ public sealed partial class FLinqIncrementalGenerator {
         optimizedSemanticModel=semanticModel;
         optimizedContainingType=containingType;
         var changed=false;
-        if(TryRewriteScalarAlgebra(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var algebraNode,out var algebraModel,out var algebraType)){
+        var trace=this.state.Trace;
+        var runId=trace?.BeginRun(OptimizationLayer.Syntax)??0;
+        if(TryRewriteScalarAlgebra(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var algebraNode,out var algebraModel,out var algebraType,runId,1)){
             optimizedNode=algebraNode;
             optimizedSemanticModel=algebraModel;
             optimizedContainingType=algebraType;
             changed=true;
         }
-        if(TryPushDownPredicates(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var pushedNode,out var pushedModel,out var pushedType)){
+        if(TryPushDownPredicates(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var pushedNode,out var pushedModel,out var pushedType,runId)){
             optimizedNode=pushedNode;
             optimizedSemanticModel=pushedModel;
             optimizedContainingType=pushedType;
             changed=true;
         }
-        if(TryMergeProjections(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var mergedNode,out var mergedModel,out var mergedType)){
+        if(TryMergeProjections(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var mergedNode,out var mergedModel,out var mergedType,runId)){
             optimizedNode=mergedNode;
             optimizedSemanticModel=mergedModel;
             optimizedContainingType=mergedType;
             changed=true;
-            if(TryRewriteScalarAlgebra(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var tidiedNode,out var tidiedModel,out var tidiedType)){
+            if(TryRewriteScalarAlgebra(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var tidiedNode,out var tidiedModel,out var tidiedType,runId,4)){
                 optimizedNode=tidiedNode;
                 optimizedSemanticModel=tidiedModel;
                 optimizedContainingType=tidiedType;
@@ -1858,13 +1893,14 @@ public sealed partial class FLinqIncrementalGenerator {
 
         if((this.state.Configuration.Optimizations&LinqOptimizations.Rewrite)!=0){
             completedPasses++;
-            var rewritten=AlgebraicRewriter.Rewrite(current.Node,current.SemanticModel);
+            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
+            var rewritten=AlgebraicRewriter.Rewrite(current.Node,current.SemanticModel,edits);
             if(!SyntaxFactory.AreEquivalent(current.Node,rewritten)){
                 if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"TsavoriteGlobalAlgebraicRewrite",out var nextNode,out var nextModel,out var nextType)){
                     trace?.Rollback(checkpoint);
                     return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.RebindFailure(state);
                 }
-                trace?.RecordSyntaxChanges(runId,"AlgebraicRewriter",GetAlgebraicRuleId(current.Node,nextNode),round,1,current.Node,nextNode);
+                if(edits is not null){trace!.RecordSyntaxChanges(runId,nameof(AlgebraicRewriter),"Algebraic.Rewrite",round,1,current.Node,edits);}
                 current=new(nextNode,nextModel,nextType);
                 changed=true;
             }
@@ -1872,13 +1908,14 @@ public sealed partial class FLinqIncrementalGenerator {
 
         if((this.state.Configuration.Optimizations&LinqOptimizations.PredicatePushdown)!=0){
             completedPasses++;
-            var rewritten=OptimizeVisitor.Optimize(current.Node,current.SemanticModel);
+            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
+            var rewritten=OptimizeVisitor.Optimize(current.Node,current.SemanticModel,edits);
             if(!SyntaxFactory.AreEquivalent(current.Node,rewritten)){
                 if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"TsavoriteGlobalPredicatePushdown",out var nextNode,out var nextModel,out var nextType)){
                     trace?.Rollback(checkpoint);
                     return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.RebindFailure(state);
                 }
-                trace?.RecordSyntaxChanges(runId,"OptimizeVisitor","Optimize.PredicatePushdown",round,2,current.Node,nextNode);
+                if(edits is not null){trace!.RecordSyntaxChanges(runId,nameof(OptimizeVisitor),"Optimize.PredicatePushdown",round,2,current.Node,edits);}
                 current=new(nextNode,nextModel,nextType);
                 changed=true;
             }
@@ -1886,13 +1923,14 @@ public sealed partial class FLinqIncrementalGenerator {
 
         if((this.state.Configuration.Optimizations&LinqOptimizations.ProjectionMerge)!=0){
             completedPasses++;
-            var rewritten=ProjectionMergeVisitor.Merge(current.Node,current.SemanticModel);
+            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
+            var rewritten=ProjectionMergeVisitor.Merge(current.Node,current.SemanticModel,edits);
             if(!SyntaxFactory.AreEquivalent(current.Node,rewritten)){
                 if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"TsavoriteGlobalProjectionMerge",out var nextNode,out var nextModel,out var nextType)){
                     trace?.Rollback(checkpoint);
                     return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.RebindFailure(state);
                 }
-                trace?.RecordSyntaxChanges(runId,"ProjectionMergeVisitor","Projection.Merge",round,3,current.Node,nextNode);
+                if(edits is not null){trace!.RecordSyntaxChanges(runId,nameof(ProjectionMergeVisitor),"Projection.Merge",round,3,current.Node,edits);}
                 current=new(nextNode,nextModel,nextType);
                 changed=true;
             }
@@ -1906,33 +1944,15 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.Unchanged(current);
     }
-    private string GetAlgebraicRuleId(SyntaxNode before,SyntaxNode after){
-        var beforeText=before.ToString();
-        var afterText=after.ToString();
-        if((beforeText.Contains(".Count(",StringComparison.Ordinal)
-                ||beforeText.Contains(".LongCount(",StringComparison.Ordinal))
-            &&afterText.Contains(".Any(",StringComparison.Ordinal)){
-            return "Algebraic.CountComparisonToAny";
-        }
-        if(beforeText.Contains(".Where(",StringComparison.Ordinal)
-            &&afterText.Contains(".Any(",StringComparison.Ordinal)){
-            return "Algebraic.WhereTerminalFusion";
-        }
-        if(beforeText.Contains(".Select(",StringComparison.Ordinal)){
-            return "Algebraic.IdentitySelectRemoval";
-        }
-        if(beforeText.Contains(".Reverse(",StringComparison.Ordinal)){
-            return "Algebraic.Reverse";
-        }
-        return "Algebraic.Rewrite";
-    }
     private bool TryRewriteScalarAlgebra<TSyntax>(
         TSyntax node,
         SemanticModel semanticModel,
         INamedTypeSymbol containingType,
         out TSyntax rewrittenNode,
         out SemanticModel rewrittenSemanticModel,
-        out INamedTypeSymbol rewrittenContainingType)
+        out INamedTypeSymbol rewrittenContainingType,
+        int runId,
+        int pass)
         where TSyntax : SyntaxNode {
         rewrittenNode=node;
         rewrittenSemanticModel=semanticModel;
@@ -1942,10 +1962,16 @@ public sealed partial class FLinqIncrementalGenerator {
             if((this.state.Configuration.Optimizations&LinqOptimizations.Rewrite)==0) {
                 break;
             }
-            var rewritten = AlgebraicRewriter.Rewrite(rewrittenNode,rewrittenSemanticModel);
+            var trace=this.state.Trace;
+            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
+            var rewritten = AlgebraicRewriter.Rewrite(rewrittenNode,rewrittenSemanticModel,edits);
             if(!TryRebindRewritten(rewrittenNode,rewritten,rewrittenSemanticModel,rewrittenContainingType,"TsavoriteAlgebraicRewrite",
                 out var nextNode,out var nextModel,out var nextType)) {
                 break;
+            }
+            if(edits is not null){
+                trace!.RecordSyntaxChanges(runId,nameof(AlgebraicRewriter),"Algebraic.Rewrite",iteration+1,pass,rewrittenNode,edits);
+                trace.MarkPass();
             }
             rewrittenNode=nextNode;
             rewrittenSemanticModel=nextModel;
@@ -1967,7 +1993,8 @@ public sealed partial class FLinqIncrementalGenerator {
         INamedTypeSymbol containingType,
         out TSyntax pushedNode,
         out SemanticModel pushedSemanticModel,
-        out INamedTypeSymbol pushedContainingType)
+        out INamedTypeSymbol pushedContainingType,
+        int runId)
         where TSyntax : SyntaxNode {
         pushedNode=node;
         pushedSemanticModel=semanticModel;
@@ -1977,10 +2004,16 @@ public sealed partial class FLinqIncrementalGenerator {
             if((this.state.Configuration.Optimizations&LinqOptimizations.PredicatePushdown)==0) {
                 break;
             }
-            var rewritten = OptimizeVisitor.Optimize(pushedNode,pushedSemanticModel);
+            var trace=this.state.Trace;
+            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
+            var rewritten = OptimizeVisitor.Optimize(pushedNode,pushedSemanticModel,edits);
             if(!TryRebindRewritten(pushedNode,rewritten,pushedSemanticModel,pushedContainingType,"TsavoritePredicatePushdown",
                 out var nextNode,out var nextModel,out var nextType)) {
                 break;
+            }
+            if(edits is not null){
+                trace!.RecordSyntaxChanges(runId,nameof(OptimizeVisitor),"Optimize.PredicatePushdown",iteration+1,2,pushedNode,edits);
+                trace.MarkPass();
             }
             pushedNode=nextNode;
             pushedSemanticModel=nextModel;
@@ -2004,7 +2037,8 @@ public sealed partial class FLinqIncrementalGenerator {
         INamedTypeSymbol containingType,
         out TSyntax mergedNode,
         out SemanticModel mergedSemanticModel,
-        out INamedTypeSymbol mergedContainingType)
+        out INamedTypeSymbol mergedContainingType,
+        int runId)
         where TSyntax : SyntaxNode {
         mergedNode=node;
         mergedSemanticModel=semanticModel;
@@ -2014,10 +2048,16 @@ public sealed partial class FLinqIncrementalGenerator {
             if((this.state.Configuration.Optimizations&LinqOptimizations.ProjectionMerge)==0) {
                 break;
             }
-            var rewritten = ProjectionMergeVisitor.Merge(mergedNode,mergedSemanticModel);
+            var trace=this.state.Trace;
+            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
+            var rewritten = ProjectionMergeVisitor.Merge(mergedNode,mergedSemanticModel,edits);
             if(!TryRebindRewritten(mergedNode,rewritten,mergedSemanticModel,mergedContainingType,"TsavoriteProjectionMerge",
                 out var nextNode,out var nextModel,out var nextType)) {
                 break;
+            }
+            if(edits is not null){
+                trace!.RecordSyntaxChanges(runId,nameof(ProjectionMergeVisitor),"Projection.Merge",iteration+1,3,mergedNode,edits);
+                trace.MarkPass();
             }
             mergedNode=nextNode;
             mergedSemanticModel=nextModel;

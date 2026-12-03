@@ -52,6 +52,12 @@ internal static class NativeDefinitionCommand{
         var json=new JsonSerializerOptions{WriteIndented=true};
         await File.WriteAllTextAsync(Path.Combine(stage,"model.json"),JsonSerializer.Serialize(analysis.Database,json),cancellationToken).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Combine(stage,"diagnostics.json"),JsonSerializer.Serialize(diagnostics,json),cancellationToken).ConfigureAwait(false);
+        if(failed||partial){
+            await File.WriteAllTextAsync(Path.Combine(stage,"manifest.json"),JsonSerializer.Serialize(new{Format="SeamlessDefinitionExportV1",Status="Failed",Vendor=vendor.ToString(),snapshot.Revision,snapshot.Fingerprint,Database=analysis.Database.Name,Diagnostics=diagnostics.Length},json),cancellationToken).ConfigureAwait(false);
+            Directory.Move(stage,output);
+            foreach(var diagnostic in diagnostics){Console.Error.WriteLine($"{diagnostic.ObjectName} {diagnostic.Code} — {diagnostic.Message}");}
+            return 1;
+        }
         var script=new StringBuilder();
         foreach(var statement in generated.Statements){
             if(vendor==SqlVendor.SqlServer){script.AppendLine(statement).AppendLine("GO");}
@@ -61,11 +67,11 @@ internal static class NativeDefinitionCommand{
         await File.WriteAllTextAsync(Path.Combine(stage,"schema.sql"),script.ToString(),cancellationToken).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Combine(stage,"queries.json"),JsonSerializer.Serialize(generated.Queries,json),cancellationToken).ConfigureAwait(false);
         await File.WriteAllTextAsync(Path.Combine(stage,"statements.json"),JsonSerializer.Serialize(generated.Statements,json),cancellationToken).ConfigureAwait(false);
-        var status="Converted";if(failed){status="Failed";}else if(partial){status="Partial";}
+        const string status="Converted";
         await File.WriteAllTextAsync(Path.Combine(stage,"manifest.json"),JsonSerializer.Serialize(new{Format="SeamlessDefinitionExportV1",Status=status,Vendor=vendor.ToString(),snapshot.Revision,snapshot.Fingerprint,snapshot.OriginSnapshotHash,Database=analysis.Database.Name,Tables=analysis.Database.Tables.Length,Queries=generated.Queries.Length,Diagnostics=diagnostics.Length},json),cancellationToken).ConfigureAwait(false);
         Directory.Move(stage,output);
         Console.WriteLine($"{status}: {output}; tables={analysis.Database.Tables.Length}; queries={generated.Queries.Length}; diagnostics={diagnostics.Length}");
-        if(failed){return 1;}if(partial){return 3;}return 0;
+        return 0;
     }
 
     public static async Task<int>RunSqlAsync(string[]arguments,CancellationToken cancellationToken=default){

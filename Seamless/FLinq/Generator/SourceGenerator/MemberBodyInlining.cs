@@ -28,7 +28,7 @@ internal static class MemberBodyInlining{
     private const string SeamlessSetTypeName="Seamless.Linq.Set";
     private const string DatabaseContainerTypeName="Seamless.Database.DatabaseContainer";
 
-    internal static bool TryInline(MethodDeclarationSyntax method,SemanticModel model,List<Failure> failures,out MethodDeclarationSyntax inlined,out SemanticModel inlinedModel){
+    internal static bool TryInline(MethodDeclarationSyntax method,SemanticModel model,List<Failure> failures,out MethodDeclarationSyntax inlined,out SemanticModel inlinedModel,bool traceHoists=false){
         inlined=method;inlinedModel=model;
         var changed=false;
         var rejected=new HashSet<string>(StringComparer.Ordinal);
@@ -41,7 +41,7 @@ internal static class MemberBodyInlining{
                 break;
             }
             var key=candidate.Value.Member.ToDisplayString()+"|"+site;
-            if(!TryBuildReplacement(candidate.Value,inlinedModel,inlined,out var replacement,out var reason)
+            if(!TryBuildReplacement(candidate.Value,inlinedModel,inlined,out var replacement,out var reason,traceHoists)
                 ||!TryRebind(inlined,inlinedModel,candidate.Value.Node,replacement,out var nextMethod,out var nextModel,out reason)){
                 rejected.Add(key);
                 if(IsDatabaseQueryMember(candidate.Value.Member)){failures.Add(new(candidate.Value.Member.ToDisplayString(),site,reason));}
@@ -179,15 +179,17 @@ internal static class MemberBodyInlining{
     /// <summary>DB の生成器が作る入口(IReader など)への拡張メンバー、つまりビュー・関数か。取り込めなければコンパイルエラーにする。</summary>
     private static bool IsDatabaseQueryMember(ISymbol member)=>
         member.ContainingType is {IsExtension:true,ExtensionParameter.Type:INamedTypeSymbol{TypeKind:TypeKind.Interface} reader}
-        &&reader.Name.EndsWith("Reader",StringComparison.Ordinal)
-        &&InheritsDatabaseContainer(reader.ContainingType);
+        &&IsDatabaseReaderInterface(reader);
 
     /// <summary>DB の生成器が作る入口(IReader・I&lt;スキーマ&gt;Reader と、それを実装する Reader・TypedTransaction・スキーマの入口)か。</summary>
     private static bool IsDatabaseEntryType(ITypeSymbol? type)=>
         type is INamedTypeSymbol named&&(IsDatabaseReaderInterface(named)||named.AllInterfaces.Any(IsDatabaseReaderInterface));
 
     private static bool IsDatabaseReaderInterface(INamedTypeSymbol type)=>
-        type.TypeKind==TypeKind.Interface&&type.Name.EndsWith("Reader",StringComparison.Ordinal)&&InheritsDatabaseContainer(type.ContainingType);
+        type.TypeKind==TypeKind.Interface&&type.Name.EndsWith("Reader",StringComparison.Ordinal)&&
+        (InheritsDatabaseContainer(type.ContainingType)||type.ContainingType is null&&
+            type.GetMembers("Database").OfType<IPropertySymbol>().Any(property=>property.Type is INamedTypeSymbol{Name:"IReader",ContainingType:{} owner}&&
+                SymbolEqualityComparer.Default.Equals(owner.ContainingNamespace,type.ContainingNamespace)&&InheritsDatabaseContainer(owner)));
 
     private static bool InheritsDatabaseContainer(INamedTypeSymbol? type){
         for(var current=type;current is not null;current=current.BaseType){
@@ -196,7 +198,7 @@ internal static class MemberBodyInlining{
         return type?.ContainingType is {} outer&&InheritsDatabaseContainer(outer);
     }
 
-    private static bool TryBuildReplacement(Candidate candidate,SemanticModel model,MethodDeclarationSyntax callerMethod,out ExpressionSyntax replacement,out string reason){
+    private static bool TryBuildReplacement(Candidate candidate,SemanticModel model,MethodDeclarationSyntax callerMethod,out ExpressionSyntax replacement,out string reason,bool traceHoists=false){
         replacement=null!;reason=string.Empty;
         var arguments=new Dictionary<ISymbol,ExpressionSyntax>(SymbolEqualityComparer.Default);
         if(candidate.ReceiverParameter is not null){arguments[candidate.ReceiverParameter]=candidate.Receiver!;}
@@ -228,7 +230,7 @@ internal static class MemberBodyInlining{
             }
         }
         var callerNames=new HashSet<string>(callerMethod.DescendantTokens().Where(static token=>token.IsKind(SyntaxKind.IdentifierToken)).Select(static token=>token.ValueText),StringComparer.Ordinal);
-        var rewriter=new BodyRewriter(candidate.BodyModel,arguments,callerNames);
+        var rewriter=new BodyRewriter(candidate.BodyModel,arguments,callerNames,traceHoists);
         var rewritten=(ExpressionSyntax)rewriter.Visit(candidate.Body)!;
         if(rewriter.Failure is {} failure){reason=failure;return false;}
         ExpressionSyntax result=SyntaxFactory.ParenthesizedExpression(rewritten.WithoutTrivia());
@@ -315,16 +317,26 @@ internal static class MemberBodyInlining{
     /// 本体の写しを作る。引数の名前を渡された式へ置き換え、型や静的メンバーは完全な名前で書き、呼び出し側の名前とぶつかる局所の名前を付け替える。
     /// 呼び出しには元の呼び出し先を目印として付け、取り込んだ後に同じ呼び出し先へ結び付いたかを確かめる。
     /// </summary>
-    private sealed class BodyRewriter(SemanticModel model,Dictionary<ISymbol,ExpressionSyntax> arguments,HashSet<string> callerNames):CSharpSyntaxRewriter{
+    private sealed class BodyRewriter(SemanticModel model,Dictionary<ISymbol,ExpressionSyntax> arguments,HashSet<string> callerNames,bool traceHoists):CSharpSyntaxRewriter{
         private readonly Dictionary<ISymbol,string> renamed=new(SymbolEqualityComparer.Default);
         private int nextName;
         public string? Failure{get;private set;}
+
+        public override SyntaxNode? Visit(SyntaxNode? node){
+            var visited=base.Visit(node);
+            if(traceHoists&&visited is ExpressionSyntax&&node is ExpressionSyntax original
+                &&original.Ancestors().Any(ancestor=>ancestor is LambdaExpressionSyntax)){
+                return visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(original,ExecutionPlanHoist.SourceAnnotationKind));
+            }
+            return visited;
+        }
 
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node){
             var visited=base.VisitInvocationExpression(node)!;
             if(model.GetSymbolInfo(node).Symbol is IMethodSymbol method){
                 var id=(method.ReducedFrom??method).OriginalDefinition.GetDocumentationCommentId();
                 if(id is not null){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(BindingAnnotationKind,id));}
+                if(!visited.HasAnnotations(PlanSourceLocation.AnnotationKind)){visited=visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));}
             }
             return visited;
         }
@@ -342,7 +354,8 @@ internal static class MemberBodyInlining{
             var isMemberName=node.Parent is MemberAccessExpressionSyntax access&&access.Name==node
                 ||node.Parent is MemberBindingExpressionSyntax binding&&binding.Name==node
                 ||node.Parent is NameColonSyntax or NameEqualsSyntax
-                ||node.Parent is QualifiedNameSyntax qualified&&qualified.Right==node;
+                ||node.Parent is QualifiedNameSyntax qualified&&qualified.Right==node
+                ||node.Parent is AliasQualifiedNameSyntax alias&&alias.Name==node;
             if(isMemberName){return base.VisitIdentifierName(node);}
             if(symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);
@@ -362,7 +375,7 @@ internal static class MemberBodyInlining{
         }
 
         public override SyntaxNode? VisitGenericName(GenericNameSyntax node){
-            if(node.Parent is not (MemberAccessExpressionSyntax or QualifiedNameSyntax or MemberBindingExpressionSyntax)
+            if(node.Parent is not (MemberAccessExpressionSyntax or QualifiedNameSyntax or AliasQualifiedNameSyntax or MemberBindingExpressionSyntax)
                 &&model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);
             }
@@ -380,6 +393,9 @@ internal static class MemberBodyInlining{
             // 名前空間で修飾した型(Views.ActiveRow など)は、型として完全な名前にする。
             if(model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);
+            }
+            if(model.GetSymbolInfo(node).Symbol is IPropertySymbol){
+                return base.VisitMemberAccessExpression(node)!.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));
             }
             return base.VisitMemberAccessExpression(node);
         }

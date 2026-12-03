@@ -67,7 +67,7 @@ public sealed class RuntimeSchemaStorageContractTests{
             Assert.True(database.DatabaseObjects.ContainsKey(new("dbo.TypedOrders")));Assert.False(database.DatabaseObjects.ContainsKey(new("~runtime.catalog.v1")));Assert.False(database.DatabaseObjects.ContainsKey(new("~runtime.rows.v1")));
             var tables=new Seamless.Database.Gateway.Hosting.InProcessDatabaseAdapter(database).GetTables();Assert.Single(tables);Assert.Equal("TypedOrders",tables[0].TableName);
             database.EnsureTablesCreated();database.ImportTables(new RuntimeGeneratedImport(standalone));
-            Assert.Equal(standalone,database.dbo.TypedOrders[new(standalone.ObjectId)]);Assert.False(database.dbo.TypedOrders.ContainsKey(typedKey));Assert.Empty(database.RuntimeCatalog());Assert.Empty(database.RuntimeRows());
+            Assert.Equal(standalone,database.dbo.TypedOrders[new(standalone.ObjectId)]);Assert.False(database.dbo.TypedOrders.ContainsKey(typedKey));DatabaseAssertions.Empty(database.RuntimeCatalog());DatabaseAssertions.Empty(database.RuntimeRows());
             // 実行時SQLの動的な表は暗黙の取引(DatabaseTransaction)で書く。型付きの取引へ移すまでは基底の入口を使う。
             using(var transaction=((DatabaseContainer)database).BeginTransaction()){database.ImportTables(new RuntimeGeneratedImport(typed));Assert.True(database.RuntimeCatalog().Add(catalog));Assert.True(database.RuntimeRows().Add(row));transaction.Commit();}
             using(var transaction=((DatabaseContainer)database).BeginTransaction()){database.dbo.TypedOrders[typedKey]=new(typedKey.ObjectId,"typed-rollback",2);database.RuntimeCatalog()[catalogKey]=new(catalogKey,"dynamic-rollback",2);database.RuntimeRows()[rowKey]=new(rowKey,[9]);transaction.Rollback();}
@@ -76,7 +76,7 @@ public sealed class RuntimeSchemaStorageContractTests{
         using(var reopened=new RuntimeGeneratedFixture(options)){
             Assert.Equal(reopened.IdentityInBaseConstructor,reopened.CurrentIdentity());using var read=reopened.BeginReadSession();
             Assert.Equal(typed,reopened.dbo.TypedOrders[typedKey]);Assert.Equal(standalone,reopened.dbo.TypedOrders[new(standalone.ObjectId)]);Assert.Equal(catalog,reopened.RuntimeCatalog()[catalogKey]);Assert.Equal(row.Payload,reopened.RuntimeRows()[rowKey].Payload);
-            Assert.Equal(2,reopened.dbo.TypedOrders.Count);Assert.Single(reopened.RuntimeCatalog());Assert.Single(reopened.RuntimeRows());
+            Assert.Equal(2,reopened.dbo.TypedOrders.Count);DatabaseAssertions.Single(reopened.RuntimeCatalog());DatabaseAssertions.Single(reopened.RuntimeRows());
         }
     }
 
@@ -95,7 +95,7 @@ public sealed class RuntimeSchemaStorageContractTests{
             {
                 var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using(var transaction=database.BeginTransaction()){
-                    Assert.True(database.Catalog.Add(firstSchema));Assert.True(database.Rows.Add(firstRow));
+                    database.Catalog.Insert(firstSchema);database.Rows.Insert(firstRow);
                     Assert.Equal(firstSchema,database.Catalog[objectKey]);Assert.Equal(firstRow.Payload,database.Rows[rowKey].Payload);
                     reader=StartRead(database,objectKey,rowKey,started);
                     await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -122,7 +122,7 @@ public sealed class RuntimeSchemaStorageContractTests{
         using(var reopened=new RuntimeSchemaFixture(options)){
             using var read=reopened.BeginReadSession();
             Assert.Equal(firstSchema,reopened.Catalog[objectKey]);Assert.Equal(firstRow.Payload,reopened.Rows[rowKey].Payload);
-            Assert.Single(reopened.Catalog);Assert.Single(reopened.Rows);
+            DatabaseAssertions.Single(reopened.Catalog);DatabaseAssertions.Single(reopened.Rows);
         }
     }
     private static Task<(RuntimeSchemaRecord Schema,RuntimeDataRecord Row)>StartRead(RuntimeSchemaFixture database,RuntimeSchemaKey objectKey,RuntimeDataKey rowKey,TaskCompletionSource started){

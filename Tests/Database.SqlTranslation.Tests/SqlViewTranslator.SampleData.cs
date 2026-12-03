@@ -22,6 +22,13 @@ public sealed partial class SqlViewTranslator{
             }
             var translator=new Seamless.Database.SqlTranslation.SqlViewTranslator(database.Catalog);
             var translations=database.Views.Select(view=>translator.Translate(view.Schema,view.Name,view.Definition)).ToList();
+            if(database.Name=="WideWorldImporters"){
+                foreach(var name in new[]{"Customers","Suppliers"}){
+                    var view=translations.Single(view=>view.Schema=="Website"&&view.Name==name);
+                    Assert.True(view.Succeeded,string.Join("\n",view.Diagnostics));
+                    Assert.Equal("geography",view.Columns.Single(column=>column.Name=="DeliveryLocation").Type.Name);
+                }
+            }
             if(!translations.Any(static translation=>translation.Succeeded)){
                 continue;
             }
@@ -95,7 +102,8 @@ public sealed partial class SqlViewTranslator{
         var rowType=assembly.GetType(relation.RowType["global::".Length..])!;
         var parameters=rowType.GetConstructors().OrderByDescending(static constructor=>constructor.GetParameters().Length).First().GetParameters();
         var columns=relation.Columns.Select(static column=>column.Type.Name switch{
-            "geography" or "geometry" or "hierarchyid" or "sql_variant"=>$"NULL AS [{column.Name}]",
+            "geography"=>$"CONVERT(varbinary(max),[{column.Name}]) AS [{column.Name}]",
+            "geometry" or "hierarchyid" or "sql_variant"=>$"NULL AS [{column.Name}]",
             _=>$"[{column.Name}]"
         });
         using var command=connection.CreateCommand();

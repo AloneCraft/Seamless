@@ -31,6 +31,14 @@ internal sealed class QueryExecutionHistoryStore:IAsyncDisposable{
     }
     internal bool TryRecord(QueryExecutionObservation observation){
         var size=8192L+32L*(observation.DefinitionId.Length+observation.ObjectId.Length+(observation.ArtifactHash?.Length??0)+(observation.ErrorCode?.Length??0));
+        if(observation.Arguments is{} arguments){
+            size+=arguments.Sum(argument=>128L+4L*(argument.Name.Length+argument.Type.Length+argument.ValueJson.Length));
+        }
+        size+=16L*(observation.Replay?.OutputTicks.Length??0);
+        if(observation.Replay?.OperatorFlows is{} flows){
+            size+=flows.Sum(flow=>512L+16L*(flow.InputTicks.Length+flow.OutputTicks.Length)+
+                (flow.Incoming?.Sum(edge=>128L+16L*edge.Ticks.Length)??0));
+        }
         lock(this.gate){
             if(this.closed){return false;}
             var next=++this.sequence;
@@ -104,8 +112,12 @@ internal sealed class QueryExecutionHistoryStore:IAsyncDisposable{
                             memory.Resize(memory.Bytes+256);
                             if(!sequences.TryGetValue(entry.SessionId,out var numbers)){numbers=[];sequences.Add(entry.SessionId,numbers);}numbers.Add(entry.Sequence);
                             var observation=entry.Observation;
-                            if(observation.DefinitionId==query.DefinitionId&&observation.ObjectId==query.ObjectId&&(query.Before is null||string.CompareOrdinal(Key(entry),query.Before)<0)){
-                                const long kept=32768*4;memory.Resize(memory.Bytes+kept);values.Add((entry,kept));
+                            if(observation.DefinitionId==query.DefinitionId&&observation.ObjectId==query.ObjectId&&
+                                (query.ExecutionId is null||observation.ExecutionId==query.ExecutionId)&&
+                                (query.Before is null||string.CompareOrdinal(Key(entry),query.Before)<0)){
+                                var visible=entry;
+                                if(query.ExecutionId is null){visible=entry with{Observation=observation with{Arguments=null,Replay=null}};}
+                                const long kept=32768*4;memory.Resize(memory.Bytes+kept);values.Add((visible,kept));
                                 if(values.Count>query.Limit+1){var oldest=values.MinBy(value=>Key(value.Entry),StringComparer.Ordinal);values.Remove(oldest);memory.Resize(memory.Bytes-oldest.Bytes);}
                             }
                         }
@@ -133,8 +145,62 @@ internal sealed class QueryExecutionHistoryStore:IAsyncDisposable{
         value.DatabaseGateWait<=value.Elapsed&&value.TimeToFirstOutput is not{Ticks:<0}&&!(value.TimeToFirstOutput>value.Elapsed)&&
         value.ObservedOutputCount>=0&&value.ReturnedOutputCount>=0&&value.ReturnedOutputCount<=value.ObservedOutputCount&&
         (value.Outcome is "Succeeded" or "Failed" or "Cancelled")&&(value.Phase is "Execution" or "DatabaseGate" or "VersionBinding")&&
-        (!value.IdentityResolved||value.Version>0&&value.ArtifactHash is{Length:64} hash&&hash.All(Uri.IsHexDigit));
+        (!value.IdentityResolved||value.Version>0&&value.ArtifactHash is{Length:64} hash&&hash.All(Uri.IsHexDigit))&&ValidReplay(value);
+    private static bool ValidReplay(QueryExecutionObservation value){
+        if(value.Replay is not{} replay){return true;}
+        if(replay.InvocationTicks<0||replay.InvocationTicks>value.Elapsed.Ticks||replay.OutputTicks is null||
+            replay.OutputTicks.Length>256||replay.OutputTicks.LongLength>value.ObservedOutputCount||
+            replay.Complete&&(value.IsPartial||replay.OutputTicks.LongLength!=value.ObservedOutputCount)){return false;}
+        var previous=replay.InvocationTicks;
+        foreach(var tick in replay.OutputTicks){
+            if(tick<previous||tick>value.Elapsed.Ticks){return false;}
+            previous=tick;
+        }
+        if(replay.OperatorFlows is{} flows){
+            if(flows.Length>40){return false;}
+            var ids=new HashSet<(string,string)>();
+            var events=0;
+            foreach(var flow in flows){
+                if(flow is null||flow.PlanKey is not{Length:64}||!flow.PlanKey.All(Uri.IsHexDigit)||
+                    flow.NodeId is not{Length:>0 and <=32}||!ids.Add((flow.PlanKey,flow.NodeId))||
+                    flow.InputTicks is null||flow.OutputTicks is null||flow.InputTicks.Length+flow.OutputTicks.Length==0||
+                    !flow.Scalar&&flow.OutputTicks.Length>flow.InputTicks.Length||
+                    !Ordered(flow.InputTicks)||!Ordered(flow.OutputTicks)){return false;}
+                events+=flow.InputTicks.Length+flow.OutputTicks.Length;
+                if(events>192){return false;}
+                if(!flow.Scalar){
+                    for(var index=0;index<flow.OutputTicks.Length;index++){
+                        if(flow.OutputTicks[index]<flow.InputTicks[index]){return false;}
+                    }
+                }
+                if(flow.Incoming is{} incoming){
+                    var sources=new HashSet<string>(StringComparer.Ordinal);
+                    var arrivals=flow.InputTicks.GroupBy(tick=>tick).ToDictionary(group=>group.Key,group=>group.Count());
+                    foreach(var edge in incoming){
+                        if(edge is null||edge.SourceNodeId is not{Length:>0 and <=32}||edge.SourceNodeId==flow.NodeId||
+                            !sources.Add(edge.SourceNodeId)||edge.Ticks is not{Length:>0}||!Ordered(edge.Ticks)){return false;}
+                        foreach(var tick in edge.Ticks){
+                            if(!arrivals.TryGetValue(tick,out var count)||count==0){return false;}
+                            arrivals[tick]=count-1;
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+        bool Ordered(long[] ticks){
+            var last=replay.InvocationTicks;
+            foreach(var tick in ticks){
+                if(tick<last||tick>value.Elapsed.Ticks){return false;}
+                last=tick;
+            }
+            return true;
+        }
+    }
     internal static void Validate(QueryExecutionHistoryQuery query){
+        if(query.ExecutionId is{} execution&&(execution==Guid.Empty||query.Before is not null)){
+            throw new ManagementException("InvalidRequest","実行履歴の詳細には有効な実行IDを指定してください。");
+        }
         if(string.IsNullOrWhiteSpace(query.DefinitionId)||query.DefinitionId.Length>4096||string.IsNullOrWhiteSpace(query.ObjectId)||query.ObjectId.Length>4096||query.Limit is <1 or >100||query.Before is{} before&&(before.Length!=52||before[19]!=':'||!long.TryParse(before.AsSpan(0,19),out _)||!Guid.TryParseExact(before.AsSpan(20),"N",out _))){throw new ManagementException("InvalidRequest","実績履歴の対象またはページ条件が不正です。");}
     }
     public ValueTask DisposeAsync(){lock(this.gate){this.closed=true;if(this.disposal is null){this.signal.Release();this.disposal=this.DisposeCoreAsync();}return new(this.disposal);}}

@@ -19,7 +19,6 @@ internal sealed class AuditDelivery{
     }
     private static SemaphoreSlim SourceGate(TransactionJournal source,ManagementStore target){
         if(source.MetadataConsumer!="audit-v1"){throw new NotSupportedException("The audit-v1 metadata profile is required.");}
-        if(!target.HasAudit){throw new ManagementException("MigrationRequired","監査テーブルを明示導入してください。");}
         return Gates.GetValue(source,static _=>new(1,1));
     }
     private AuditDeliveryReceipt DeliverBatch(TransactionJournal source,ManagementStore target,CancellationToken cancellationToken){

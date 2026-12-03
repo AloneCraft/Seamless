@@ -1,4 +1,4 @@
-﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Operations;
@@ -26,17 +26,25 @@ namespace Seamless.FLinq.Generator;
 internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
     private readonly SemanticModel model;
     private readonly INamedTypeSymbol? enumerableType;
+    private readonly List<(SyntaxNode Before,SyntaxNode After)>? changes;
     private static readonly HashSet<string> FusableTerminals = new(StringComparer.Ordinal) {
         "Count","LongCount","Any","First","FirstOrDefault","Single","SingleOrDefault",
     };
-    private AlgebraicRewriter(SemanticModel model) {
+    private AlgebraicRewriter(SemanticModel model,List<(SyntaxNode Before,SyntaxNode After)>? changes) {
         this.model=model;
         this.enumerableType=model.Compilation.GetTypeByMetadataName("System.Linq.Enumerable");
+        this.changes=changes;
     }
-    public static TSyntax Rewrite<TSyntax>(TSyntax node,SemanticModel model) where TSyntax : SyntaxNode {
-        return new AlgebraicRewriter(model).Visit(node) as TSyntax??node;
+    public static TSyntax Rewrite<TSyntax>(TSyntax node,SemanticModel model,List<(SyntaxNode Before,SyntaxNode After)>? changes) where TSyntax : SyntaxNode {
+        return new AlgebraicRewriter(model,changes).Visit(node) as TSyntax??node;
     }
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
+        var replacement=this.RewriteInvocation(node);
+        if(replacement is null){return base.VisitInvocationExpression(node);}
+        this.changes?.Add((node,replacement));
+        return replacement;
+    }
+    private SyntaxNode? RewriteInvocation(InvocationExpressionSyntax node) {
         if(this.TryReorderWhereRun(node,out var reordered)) return reordered;
         if(this.TryReorderWhereBeforeOrder(node,out var reorderedWhere)) return reorderedWhere;
         if(this.TryFuseWherePredicate(node,out var fused)) return fused;
@@ -60,10 +68,13 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(this.TryRemoveRedundantOrderBeforeTerminal(node,out var strippedOrder)) return strippedOrder;
         if(this.TryFuseOrderByFirst(node,out var minmax)) return minmax;
         if(this.TryRemoveIdentityStage(node,out var stripped)) return stripped;
-        return base.VisitInvocationExpression(node);
+        return null;
     }
     public override SyntaxNode? VisitBinaryExpression(BinaryExpressionSyntax node) {
-        if(this.TryRewriteCountComparison(node,out var rewritten)) return rewritten;
+        if(this.TryRewriteCountComparison(node,out var rewritten)){
+            this.changes?.Add((node,rewritten));
+            return rewritten;
+        }
         return base.VisitBinaryExpression(node);
     }
     // Last系は無match例外とSystem iteratorの走査方向が異なるため融合しない。
@@ -74,7 +85,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(!FusableTerminals.Contains(opName)||opArgs.Count!=0) return false;
         if(Strip(opReceiver) is not InvocationExpressionSyntax whereInv) return false;
         if(!this.TryGetWhereRunMember(whereInv,out var pred,out var whereSource)) return false;
-        result=CreateCall(whereSource,opName,pred);
+        result=OptimizationStageGraphs.MarkFused(CreateCall(whereSource,opName,pred),whereInv,node,"Algebraic.WhereTerminalFusion");
         return true;
     }
     // src.OrderBy(k).First() -> src.MinBy(k)（降順は MaxBy）。全ソート O(n log n) を O(n) スキャンへ。
@@ -96,7 +107,8 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             return false;
         }
         if(oArgs.Count!=1||!TryGetSingleParamLambda(oArgs[0],out _)) return false;   // keySelector のみ・index 無し
-        result=CreateCall(orderSource,descending ? "MaxBy" : "MinBy",oArgs[0].Expression);
+        result=OptimizationStageGraphs.MarkFused(CreateCall(orderSource,descending ? "MaxBy" : "MinBy",oArgs[0].Expression),
+            orderInv,node,"Algebraic.OrderByFirstFusion");
         return true;
     }
     // 非空保証のあるソースに対する Union/UnionBy の First/FirstOrDefault を簡約。
@@ -158,13 +170,13 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }
         if((terminalName is "First" or "FirstOrDefault")&&innerName=="Append"){
             if(this.IsGuaranteedNonEmpty(innerSource)){
-                result=CreateCall(innerSource,terminalName);
+                result=CreateCall(OptimizationStageGraphs.MarkRemoved(innerSource,innerInv,"Algebraic.UnusedEndElementRemoval"),terminalName);
                 return true;
             }else{
             }
         }else if((terminalName is "Last" or "LastOrDefault")&&innerName=="Prepend"){
             if(this.IsGuaranteedNonEmpty(innerSource)){
-                result=CreateCall(innerSource,terminalName);
+                result=CreateCall(OptimizationStageGraphs.MarkRemoved(innerSource,innerInv,"Algebraic.UnusedEndElementRemoval"),terminalName);
                 return true;
             }else{
             }
@@ -252,7 +264,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             return false;
         }
         var cur=Strip(terminalReceiver);
-        var strippedAny=false;
+        var removedStages=new List<(int Remaining,InvocationExpressionSyntax Call)>();
         var intermediateStages=new List<(string MethodName,ArgumentListSyntax Args)>();
         while(cur is InvocationExpressionSyntax inv){
             if(!this.TryGetEnumerableExtensionCall(inv,out var methodName,out var methodSource,out _)){
@@ -260,8 +272,8 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             }else{
             }
             if(methodName=="OrderBy"||methodName=="OrderByDescending"||methodName=="ThenBy"||methodName=="ThenByDescending"||methodName=="Reverse"){
+                removedStages.Add((intermediateStages.Count,inv));
                 cur=Strip(methodSource);
-                strippedAny=true;
                 continue;
             }else{
             }
@@ -282,7 +294,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             }
             break;
         }
-        if(!strippedAny){
+        if(removedStages.Count==0){
             return false;
         }else{
         }
@@ -299,14 +311,22 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             &&(terminalName=="All"
                 ||terminalName=="Any"&&terminalArgs.Count!=0
                 ||intermediateStages.Any(stage=>stage.MethodName=="Where"
-                    ||stage.MethodName=="Select"&&(terminalName!="Any"||AnchorAnalysis.ContainsAnchor(stage.Args.Arguments[0].Expression,this.model))))){
+                    ||stage.MethodName=="Select"&&(terminalName!="Any"||EvaluationMarkAnalysis.ContainsNoHoist(stage.Args.Arguments[0].Expression,this.model))))){
             return false;
         }else{
         }
         var rewritten=cur;
-        for(var i=intermediateStages.Count-1;i>=0;i--){
-            var stage=intermediateStages[i];
-            rewritten=CreateCallWithArgumentList(rewritten,stage.MethodName,stage.Args);
+        var removedIndex=removedStages.Count-1;
+        for(var i=intermediateStages.Count;i>=0;i--){
+            // 残した段を戻す前に、その入力にあった順序演算だけを記録する。
+            while(removedIndex>=0&&removedStages[removedIndex].Remaining==i){
+                rewritten=OptimizationStageGraphs.MarkRemoved(rewritten,removedStages[removedIndex].Call,"Algebraic.RedundantOrderingRemoval");
+                removedIndex--;
+            }
+            if(i>0){
+                var stage=intermediateStages[i-1];
+                rewritten=CreateCallWithArgumentList(rewritten,stage.MethodName,stage.Args);
+            }
         }
         result=CreateCallWithArgumentList(rewritten,terminalName,node.ArgumentList);
         return true;
@@ -384,14 +404,14 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }
         if((terminalName is "Min" or "Max")&&distinctName=="Distinct"){
             if(distinctArgs.Count==0&&terminalArgs.Count==0){
-                result=CreateCallWithArgumentList(distinctSource,terminalName,node.ArgumentList);
+                result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName,node.ArgumentList);
                 return true;
             }else{
             }
         }else if((terminalName is "MinBy" or "MaxBy")&&distinctName=="DistinctBy"){
             if(distinctArgs.Count==1&&terminalArgs.Count==1){
                 if(distinctArgs[0].Expression.ToString()==terminalArgs[0].Expression.ToString()){
-                    result=CreateCallWithArgumentList(distinctSource,terminalName,node.ArgumentList);
+                    result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName,node.ArgumentList);
                     return true;
                 }else{
                 }
@@ -428,22 +448,22 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }
         if(distinctName=="Distinct"&&distinctArgs.Count==0){
             if(terminalName is "First" or "FirstOrDefault"&&terminalArgs.Count==0){
-                result=CreateCall(distinctSource,terminalName);
+                result=CreateCall(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName);
                 return true;
             }else if(terminalName=="Any"){
-                result=CreateCallWithArgumentList(distinctSource,"Any",node.ArgumentList);
+                result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),"Any",node.ArgumentList);
                 return true;
             }else if(terminalName=="Contains"&&terminalArgs.Count==1){
-                result=CreateCallWithArgumentList(distinctSource,"Contains",node.ArgumentList);
+                result=CreateCallWithArgumentList(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),"Contains",node.ArgumentList);
                 return true;
             }else{
             }
         }else if(distinctName=="DistinctBy"){
             if(terminalName is "First" or "FirstOrDefault"&&terminalArgs.Count==0){
-                result=CreateCall(distinctSource,terminalName);
+                result=CreateCall(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),terminalName);
                 return true;
             }else if(terminalName=="Any"&&terminalArgs.Count==0){
-                result=CreateCall(distinctSource,"Any");
+                result=CreateCall(OptimizationStageGraphs.MarkRemoved(distinctSource,distinctInv,"Algebraic.RedundantDistinctRemoval"),"Any");
                 return true;
             }else{
             }
@@ -635,7 +655,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             return false;
         }else{
         }
-        result=innerSource;
+        result=OptimizationStageGraphs.MarkRemoved(OptimizationStageGraphs.MarkRemoved(innerSource,innerInv,"Algebraic.Reverse"),node,"Algebraic.Reverse");
         return true;
     }
     // src.Take(n1).Take(n2) -> src.Take(min(n1, n2))
@@ -684,7 +704,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
     // src.Select(f).Any() -> src.Any()
     // Any は要素があるかだけを見るので、選択子の値は使わない。System.Linq は先頭の1件にだけ選択子を呼ぶ(呼ばないこともある)。
     // 融合した GroupBy の集約などは、全グループの結果選択子を評価していたので、System.Linq より評価の回数が増えていた。
-    // 選択子は 1:1 の写像で、.Anchor を含まなければ評価の回数を変えてよいので、除く(Select の位置の例外は、先頭の1件が例外になる形が無くなるだけ)。
+    // 選択子は 1:1 の写像で、.NoHoist を含まなければ評価の回数を変えてよいので、除く(Select の位置の例外は、先頭の1件が例外になる形が無くなるだけ)。
     private bool TryDropSelectBeforeAny(InvocationExpressionSyntax node,out SyntaxNode result){
         result=null!;
         if(!this.TryGetEnumerableExtensionCall(node,out var outerName,out var outerReceiver,out var outerArgs)){
@@ -702,10 +722,10 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(innerName!="Select"||innerArgs.Count!=1||!TryGetSingleParamLambda(innerArgs[0],out var lambda)){
             return false;
         }
-        if(AnchorAnalysis.ContainsAnchor(lambda,this.model)){
+        if(EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)){
             return false;
         }
-        result=CreateCall(innerSource,"Any");
+        result=CreateCall(OptimizationStageGraphs.MarkRemoved(innerSource,innerInv,"Algebraic.UnusedSelectRemoval"),"Any");
         return true;
     }
     // src.Select(f).Concat(other).Any() -> (src.Select(f).Any() || other.Any())
@@ -731,7 +751,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(Strip(first) is not InvocationExpressionSyntax selectInv
             ||!this.TryGetEnumerableExtensionCall(selectInv,out var selectName,out _,out var selectArgs)
             ||selectName!="Select"||selectArgs.Count!=1||!TryGetSingleParamLambda(selectArgs[0],out var lambda)
-            ||AnchorAnalysis.ContainsAnchor(lambda,this.model)){
+            ||EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)){
             return false;
         }
         var left = CreateCall(first,"Any");
@@ -829,7 +849,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
                 return false;
             }
 
-            if(AnchorAnalysis.ContainsAnchor(stageLambda,this.model)) {
+            if(EvaluationMarkAnalysis.ContainsNoHoist(stageLambda,this.model)) {
                 return false;
             }
 
@@ -845,7 +865,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             return false;
         }
 
-        if(AnchorAnalysis.ContainsAnchor(manyLambda,this.model)) {
+        if(EvaluationMarkAnalysis.ContainsNoHoist(manyLambda,this.model)) {
             return false;
         }
 
@@ -988,7 +1008,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             ||!this.TryGetEnumerableExtensionCall(innerSelectInv,out var innerName,out var innerSource,out var innerArgs)
             ||innerName!="Select"||innerArgs.Count!=1||!TryGetSingleParamLambda(innerArgs[0],out var selector)
             ||selector is not SimpleLambdaExpressionSyntax
-            ||AnchorAnalysis.ContainsAnchor(selector,this.model)){
+            ||EvaluationMarkAnalysis.ContainsNoHoist(selector,this.model)){
             return false;
         }
         // 恒等の包みがあれば残し、包まれた Select だけを内側の列に置き換える。
@@ -1009,7 +1029,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
     // System.Linq(と ZLinq)は、源によって(配列・List・GroupBy の結果など)、飛ばす要素の選択子を呼ばない。融合したループは飛ばす要素にも選択子を呼ぶので、
     // 評価の回数が増えていた(f が 0 除算などで例外を投げる要素を飛ばす形では、System.Linq にない例外になる)。
     // FLinq は「System.Linq が評価しない要素に、ラムダを評価しない」を守る(System.Linq が評価する要素を評価しないのは構わない)ので、源を問わず先に飛ばす。
-    // 選択子は 1:1 の写像なので、先に飛ばしても結果は同じ。添字つき(2引数)の選択子は、添字がずれるので対象外。.Anchor を含む選択子は評価の回数を守る。
+    // 選択子は 1:1 の写像なので、先に飛ばしても結果は同じ。添字つき(2引数)の選択子は、添字がずれるので対象外。.NoHoist を含む選択子は評価の回数を守る。
     private bool TrySkipBeforeSelect(InvocationExpressionSyntax node,out SyntaxNode result){
         result=null!;
         if(!this.TryGetEnumerableExtensionCall(node,out var outerName,out var outerReceiver,out var outerArgs)){
@@ -1027,7 +1047,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(innerName!="Select"||innerArgs.Count!=1||!TryGetSingleParamLambda(innerArgs[0],out var lambda)){
             return false;
         }
-        if(AnchorAnalysis.ContainsAnchor(lambda,this.model)){
+        if(EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)){
             return false;
         }
         var skipped=CreateCall(innerSource,"Skip",outerArgs[0].Expression);
@@ -1297,16 +1317,16 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             if(UnorderedSourceSafety.IsUnorderedSourceType(receiverType)) {
                 return false;
             }
-            result=this.Visit(receiver) as SyntaxNode??receiver;
+            result=OptimizationStageGraphs.MarkRemoved(this.Visit(receiver) as ExpressionSyntax??receiver,node,"Algebraic.AsEnumerableRemoval");
             return true;
         }
         if((name=="Skip"||name=="SkipLast")&&args.Count==1&&args[0].Expression is LiteralExpressionSyntax lit&&lit.Token.Value is 0){
-            result=this.Visit(receiver) as SyntaxNode??receiver;
+            result=OptimizationStageGraphs.MarkRemoved(this.Visit(receiver) as ExpressionSyntax??receiver,node,"Algebraic.ZeroSkipRemoval");
             return true;
         }else{
         }
         if(name=="Select"&&args.Count==1&&TryGetSingleParamLambda(args[0],out var lambda)&&this.IsIdentityLambda(lambda)) {
-            result=this.Visit(receiver) as SyntaxNode??receiver;
+            result=OptimizationStageGraphs.MarkRemoved(this.Visit(receiver) as ExpressionSyntax??receiver,node,"Algebraic.IdentitySelectRemoval");
             return true;
         }
         return false;
@@ -1339,8 +1359,8 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         var normalizedOp = countOnLeft ? op : Reverse(op);
         if(!TryMapToAny(normalizedOp,literal,out var negate)) return false;
         this.TryGetEnumerableExtensionCall(countInv,out _,out var countSource,out var countArgs);
-        // 短絡化は後続の例外やAnchorの評価を省く。既知の有限sourceと全域な述語だけを許す。
-        if(AnchorAnalysis.ContainsAnchor(countInv,this.model)
+        // 短絡化は後続の例外やNoHoistの評価を省く。既知の有限sourceと全域な述語だけを許す。
+        if(EvaluationMarkAnalysis.ContainsNoHoist(countInv,this.model)
             ||!this.IsSafeCountComparisonSource(countSource)
             ||countArgs.Any(argument=>!this.IsSafeCountComparisonLambda(argument.Expression))){return false;}
         ExpressionSyntax any = countArgs.Count==1
@@ -1372,7 +1392,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
     }
     private bool IsSafeCountComparisonLambda(ExpressionSyntax expression){
         return Strip(expression) is LambdaExpressionSyntax{Body:ExpressionSyntax body}
-            &&!AnchorAnalysis.ContainsAnchor(body,this.model)
+            &&!EvaluationMarkAnalysis.ContainsNoHoist(body,this.model)
             &&IsSafeCountComparisonOperation(this.model.GetOperation(body));
     }
     private static bool IsSafeCountComparisonOperation(IOperation? operation){
@@ -1416,7 +1436,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }
         preds.Reverse();           // 実行順（innermost first）
         foreach(var p in preds) {
-            if(p is not LambdaExpressionSyntax l||!this.IsReorderSafe(l)) return false;
+            if(p is not LambdaExpressionSyntax lambda||!OrderFilterReorderSafety.IsSafeLambda(lambda,this.model)) return false;
         }
         var ordered = preds
             .Select(static (p,i) => (p,i))
@@ -1447,10 +1467,6 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             return false;
         }else{
         }
-        if(!this.IsReorderSafe(whereLambda)){
-            return false;
-        }else{
-        }
         if(Strip(whereReceiver) is not InvocationExpressionSyntax orderInv){
             return false;
         }else{
@@ -1476,27 +1492,6 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         return true;
     }
     // --- reorder safety / heuristics ---
-    // 純粋かつ全域: パラメータ参照/リテラル/算術・比較・論理・ビット・条件演算/括弧/プリミティブキャストのみ。
-    // メンバ/プロパティアクセスは受信側が非null値型(struct)のときだけ許可（NRE 不能）。
-    // メソッド/デリゲート呼び出し・インデクサ・代入・生成・throw 等を含めば不可。
-    private bool IsReorderSafe(LambdaExpressionSyntax lambda) {
-        if(lambda.Body is not ExpressionSyntax body) return false;
-        return !AnchorAnalysis.ContainsAnchor(body,this.model)
-               &&!this.HasNullSensitiveMemberAccess(body);
-    }
-    private bool HasNullSensitiveMemberAccess(ExpressionSyntax expression) {
-        foreach(var memberAccess in expression.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()) {
-            var receiver = Strip(memberAccess.Expression);
-            if(!this.IsNonNullableValueReceiver(receiver)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    private bool IsNonNullableValueReceiver(ExpressionSyntax expr) {
-        if(this.model.GetTypeInfo(expr).Type is not { } t||!t.IsValueType) return false;
-        return !(t is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T);
-    }
     private static int Cost(LambdaExpressionSyntax lambda) => lambda.Body is ExpressionSyntax b ? b.DescendantNodesAndSelf().Count() : int.MaxValue;
     // 等値 == を含めば選択性高(0)、範囲比較を含めば中(1)、それ以外(否定/その他)は高め(2)。
     private static int PassRateRank(LambdaExpressionSyntax lambda) {

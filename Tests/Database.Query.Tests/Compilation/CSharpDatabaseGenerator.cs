@@ -4,6 +4,44 @@ using Seamless.Database.Rdbms;
 namespace Database.Compilation.Tests;
 
 public sealed class CSharpDatabaseGenerator{
+    [Fact]
+    public void ExportRestoresImportedTableFunctionsFromPublishedSetBodies(){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var value=new ColumnCatalog(0,"Value",integer,false);
+        var threshold=new ParameterCatalog(1,"@minimum",integer,false);
+        var items=new TableCatalog("Items",[value],new("PK_Items",[new("Value",false)]));
+        var inline=new RoutineCatalog("dbo","InlineProbe",RoutineKind.TableFunction,null,[threshold],[value],"""
+            CREATE FUNCTION dbo.InlineProbe(@minimum int) RETURNS TABLE AS RETURN (
+                SELECT Value FROM dbo.Items WHERE Value >= @minimum
+            );
+            """,false,1,1){SourceObjectType="IF"};
+        var multi=new RoutineCatalog("dbo","MultiProbe",RoutineKind.TableFunction,null,[threshold],[value],"""
+            CREATE FUNCTION dbo.MultiProbe(@minimum int) RETURNS @rows TABLE (Value int NOT NULL) AS BEGIN
+                INSERT INTO @rows SELECT Value FROM dbo.Items WHERE Value >= @minimum;
+                RETURN;
+            END;
+            """,false,1,1){SourceObjectType="TF"};
+        var catalog=new DatabaseCatalog("FunctionExportProbe",[new("dbo",[items],routines:[inline,multi])],"Latin1_General_100_BIN2");
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog,
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
+        Assert.Contains(generated.Files,file=>file.Content.Contains("IsInlineTableFunction=true",StringComparison.Ordinal));
+        Assert.Contains(generated.Files,file=>file.Content.Contains("ReturnTableTypes=new string[]",StringComparison.Ordinal));
+        var snapshot=NativeCompilationSnapshot.Create("imported-table-functions",
+            generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeNamespace+"."+generated.DatabaseName);
+        Assert.Empty(analysis.Diagnostics);
+        var inlineQuery=Assert.Single(analysis.Database.Queries,query=>query.Name=="InlineProbe");
+        Assert.True(inlineQuery.IsInlineTableFunction);
+        var multiQuery=Assert.Single(analysis.Database.Queries,query=>query.Name=="MultiProbe");
+        var table=Assert.IsType<NativeTableFunction>(multiQuery.TableFunction);
+        Assert.Equal("Value",Assert.Single(table.Columns).Name);
+        Assert.IsType<NativeTableFunctionInsert>(Assert.Single(table.Statements));
+        var exported=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
+        Assert.Empty(exported.Diagnostics);
+        Assert.Contains("CREATE FUNCTION [dbo].[InlineProbe] (@minimum int) RETURNS TABLE AS RETURN",exported.SchemaSql,StringComparison.Ordinal);
+        Assert.Contains("CREATE FUNCTION [dbo].[MultiProbe] (@minimum int) RETURNS @",exported.SchemaSql,StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData((byte)1,false,"CLUSTERED","ASC")]
     [InlineData((byte)1,true,"CLUSTERED","DESC")]

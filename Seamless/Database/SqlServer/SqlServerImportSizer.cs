@@ -1,12 +1,15 @@
 using Microsoft.Data.SqlClient;
+using Seamless.Collections.Tsavorite;
 using Seamless.Database.Rdbms;
 using System.Text;
+using Tsavorite.core;
 
 namespace Seamless.Database.SqlServer;
 
 public static class SqlServerImportSizer {
     private const long MinimumPageSize = 1L<<12;
     private const long MaximumPageSize = 1L<<30;
+    private const long MinimumSegmentSize = 1L<<20;
     private const long MinimumMemorySize = MinimumPageSize*2;
     private const long RowOverheadReserve = 1L<<12;
     // 符号化の型ごとの頭(型の識別など)。
@@ -22,10 +25,17 @@ public static class SqlServerImportSizer {
         return Calculate(maximumRowBytes,maximumTableRows);
     }
 
-    public static async Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(
+    public static Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(
         string connectionString,
         IEnumerable<GeneratedTableBinding> tables,
-        CancellationToken cancellationToken=default) {
+        CancellationToken cancellationToken=default)=>
+        MeasureTablesAsync(connectionString,tables,null,cancellationToken);
+
+    internal static async Task<IReadOnlyDictionary<string,SqlServerImportSizing>> MeasureTablesAsync(
+        string connectionString,
+        IEnumerable<GeneratedTableBinding> tables,
+        Action<string>? tableMeasured,
+        CancellationToken cancellationToken) {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         ArgumentNullException.ThrowIfNull(tables);
         await using var connection=new SqlConnection(connectionString);
@@ -40,12 +50,14 @@ public static class SqlServerImportSizer {
             var maximumRowBytes=0L;
             if(!await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) {
                 measured.Add(table.ObjectName,Calculate(0,0));
+                tableMeasured?.Invoke(table.ObjectName);
                 continue;
             }
             maximumTableRows=reader.GetInt64(0);
             // 保存の1件はキーと行の両方を符号化して持つ。キーの無い表は行の全部がキーなので、行の上限の2倍を1件の上限にする。
             maximumRowBytes=checked(reader.GetInt64(1)*2+EntryHeaderReserve);
             measured.Add(table.ObjectName,Calculate(maximumRowBytes,maximumTableRows));
+            tableMeasured?.Invoke(table.ObjectName);
         }
         return measured;
     }
@@ -62,9 +74,12 @@ public static class SqlServerImportSizer {
                 $"A source row requires {maximumRowBytes} bytes, exceeding the 1 GiB Tsavorite page limit.");
         }
         var pageSize=RoundUpPowerOfTwo(Math.Max(MinimumPageSize,maximumRowBytes+RowOverheadReserve));
-        var indexSize=RoundUpPowerOfTwo(Math.Max(64,maximumTableRows));
+        // 取り込み前にも通常の索引と同じ密度で確保する。設定値の単位はバケット数。
+        var indexSize=Math.Max(64,TsavoriteLayout.GetIndexSize(maximumTableRows)/KVSettings.HashBucketSizeBytes);
         var memorySize=Math.Max(MinimumMemorySize,pageSize*2);
-        return new(maximumRowBytes,maximumTableRows,indexSize,pageSize,pageSize,memorySize);
+        // 小さいページごとにログファイルを作ると、大きな表の順次読み出しでもファイルの開閉が増える。
+        var segmentSize=Math.Max(MinimumSegmentSize,pageSize);
+        return new(maximumRowBytes,maximumTableRows,indexSize,pageSize,segmentSize,memorySize);
     }
 
     private static string CreateMeasureQuery(GeneratedTableBinding table) {

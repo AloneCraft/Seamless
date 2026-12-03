@@ -23,13 +23,13 @@ public static partial class DatabaseDesigner{
         if(columns.Length>0){
             var container=Container(compilation,definition);
             var ns=container.ContainingNamespace.ToDisplayString()+".Functions";
+            var rowClass=FunctionResultClass(compilation,container.ContainingNamespace.ToDisplayString(),query.Schema,query.Member.Name);
             var folder="Functions/";
-            if(query.Schema.Length>0){ns+="."+query.Schema;folder+=query.Schema.Replace('.','/')+"/";}
-            var prefix=query.Member.Name+"Result";
-            var rowName=AvailableQueryResultName(definition,compilation,ns,folder,prefix);
+            if(query.Schema.Length>0){folder+=query.Schema.Replace('.','/')+"/";}
+            var rowName=AvailableQueryResultName(definition,compilation,ns+"."+rowClass+"+",folder,query.Member.Name,metadataSeparator:"");
             var row="public readonly record struct @"+rowName+"("+string.Join(", ",columns.Select(column=>column.Type+" @"+column.Name))+");";
-            definition=WriteNewFile(definition,folder+rowName+".cs",[],ns,row);
-            var fullName="global::"+ns+".@"+rowName;
+            definition=WriteNewFile(definition,folder+rowName+".cs",[],ns,"public static partial class @"+rowClass+"{\n"+row+"\n}");
+            var fullName="global::"+ns+".@"+rowClass+".@"+rowName;
             returnType=SetTypePrefix+fullName+">";
             if(expression?.IsKind(SyntaxKind.DefaultLiteralExpression)==true){replacement=SyntaxFactory.ParseExpression(EmptyResult(fullName));}
         }else if(previousResult is not null&&expression is not null){
@@ -44,7 +44,7 @@ public static partial class DatabaseDesigner{
         changed=changed.WithReturnType(SyntaxFactory.ParseTypeName(returnType).WithTriviaFrom(method.ReturnType));
         var source=new SourceEditor().Apply(definition.Source,new(definition.Source.Hash(),method.SyntaxTree.FilePath,method.FullSpan.Start,method.FullSpan.Length,changed.ToFullString()));
         if(previousResult?.DeclaringSyntaxReferences is [var result]&&result.SyntaxTree.FilePath.StartsWith("Functions/",StringComparison.Ordinal)
-            &&result.SyntaxTree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>().All(member=>member is BaseNamespaceDeclarationSyntax||member.Span==result.Span)
+            &&result.GetSyntax() is RecordDeclarationSyntax record&&IsDedicatedResultFile(record)
             &&!source.Files.Where(file=>file.Path!=result.SyntaxTree.FilePath).Any(file=>SyntaxFactory.ParseCompilationUnit(file.Text).DescendantNodes().OfType<SimpleNameSyntax>().Any(name=>name.Identifier.ValueText==previousResult.Name))){
             source=source with{Files=source.Files.Where(file=>file.Path!=result.SyntaxTree.FilePath).ToArray()};
         }
@@ -67,9 +67,9 @@ public static partial class DatabaseDesigner{
         }
         var queryFile="Queries/"+path.Replace('.','/')+".cs";
         var resultFolder=query.Kind=="View"?"Views/":"Functions/";
-        var rowFile=resultFolder+path.Replace('.','/')+".cs";
         var rowSymbol=OwnedQueryResultType(definition,query,container.ContainingNamespace.ToDisplayString());
-        if(rowSymbol?.ContainingNamespace.GetTypeMembers(name).Length>0){
+        var rowFile=rowSymbol?.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath;
+        if(rowSymbol is not null&&(rowSymbol.ContainingType?.GetTypeMembers(name)??rowSymbol.ContainingNamespace.GetTypeMembers(name)).Length>0){
             throw new ManagementException("Conflict","結果の行型と同名のC#型があります。");
         }
         var trees=compilation.SyntaxTrees.ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
@@ -85,7 +85,8 @@ public static partial class DatabaseDesigner{
                 if(rowSymbol is not null&&node is RecordDeclarationSyntax record&&IsSame(model.GetDeclaredSymbol(record),rowSymbol)){
                     identifiers.Add(record.Identifier);
                 }
-                if(node is not SimpleNameSyntax simple||simple.Identifier.ValueText!=query.Member.Name){continue;}
+                if(node is not SimpleNameSyntax simple||
+                    simple.Identifier.ValueText!=query.Member.Name&&simple.Identifier.ValueText!=rowSymbol?.Name){continue;}
                 var binding=model.GetSymbolInfo(simple);
                 if(IsSame(binding.Symbol,query.Member)||IsSame(binding.Symbol,rowSymbol)){identifiers.Add(simple.Identifier);}
                 else if(binding.Symbol is null&&binding.CandidateSymbols.Any(symbol=>IsSame(symbol,query.Member)||IsSame(symbol,rowSymbol))){
@@ -97,7 +98,7 @@ public static partial class DatabaseDesigner{
             if(file.Path==queryFile&&root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>().Count()==1
                 &&root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>().Single().Members.Count==1){
                 fileName="Queries/"+nextPath.Replace('.','/')+".cs";
-            }else if(file.Path==rowFile&&rowSymbol is not null){
+            }else if(file.Path==rowFile&&rowFile.StartsWith(resultFolder,StringComparison.Ordinal)){
                 fileName=resultFolder+nextPath.Replace('.','/')+".cs";
             }
             var text=updated.ToFullString();
@@ -137,20 +138,21 @@ public static partial class DatabaseDesigner{
     }
 
     private static INamedTypeSymbol? OwnedQueryResultType(Definition definition,QueryMember query,string rootNamespace){
-        if(query.Kind=="ScalarFunction"||query.Result is not INamedTypeSymbol row||row.Name!=query.Member.Name||
+        if(query.Kind is not ("TableFunction" or "View")||query.Result is not INamedTypeSymbol row||
+            row.Name!=query.Member.Name&&(query.Kind!="TableFunction"||row.Name!=query.Member.Name+"Result")||
             row.DeclaringSyntaxReferences is not [var declaration]){return null;}
         var folder=query.Kind=="View"?"Views/":"Functions/";
-        var rowFile=folder+query.Path.Replace('.','/')+".cs";
-        if(declaration.SyntaxTree.FilePath==rowFile&&declaration.SyntaxTree.GetRoot().DescendantNodes().OfType<BaseTypeDeclarationSyntax>().Count()==1){
+        var rowFile=folder+(query.Schema.Length==0?"":query.Schema.Replace('.','/')+"/")+row.Name+".cs";
+        if(declaration.SyntaxTree.FilePath==rowFile&&declaration.SyntaxTree.GetRoot().DescendantNodes().OfType<RecordDeclarationSyntax>().Count()==1){
             return row;
         }
         var viewNamespace=rootNamespace+".Views"+(query.Schema.Length==0?"":"."+query.Schema);
-        // 追加ソースがあっても、Manager のビュー行型は主ファイルに残る。
-        var mainFile=ManagedFilePath(definition);
-        if(mainFile is null&&IsManagedDatabaseName(rootNamespace)&&definition.EntryType==rootNamespace+".Database"&&
-            definition.Source.Files is [var primary,..]&&primary.Path==rootNamespace+".cs"){mainFile=primary.Path;}
-        return query.Kind=="View"&&declaration.SyntaxTree.FilePath==mainFile&&
-            row is{IsRecord:true,IsReadOnly:true,TypeKind:TypeKind.Struct,ContainingType:null}&&row.ContainingNamespace.ToDisplayString()==viewNamespace&&
+        var expectedNamespace=query.Kind=="View"?viewNamespace:rootNamespace+".Functions";
+        if(declaration.SyntaxTree.FilePath!=ManagedFilePath(definition)||
+            row is not {IsRecord:true,IsReadOnly:true,TypeKind:TypeKind.Struct}){return null;}
+        var actualNamespace=row.ContainingNamespace.ToDisplayString();
+        return (actualNamespace==expectedNamespace&&query.Kind=="TableFunction"||query.Kind=="View"&&actualNamespace==viewNamespace&&row.ContainingType is null||
+            query.Kind=="TableFunction"&&row.ContainingType is null&&actualNamespace.StartsWith(expectedNamespace+".",StringComparison.Ordinal))&&
             declaration.GetSyntax() is RecordDeclarationSyntax{ParameterList:not null}?row:null;
     }
 }

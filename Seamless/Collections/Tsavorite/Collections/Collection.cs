@@ -43,7 +43,7 @@ public abstract class Collection<
     TStoreFunctions,
     TAllocator,
     TMode
->:IDisposable where TReadFunctions : struct, ISessionFunctions<
+>:IDisposable,global::Seamless.Execution.IQueryStorageSource where TReadFunctions : struct, ISessionFunctions<
         EqualityEmpty,
         TReadOutput,
         EqualityEmpty
@@ -66,12 +66,19 @@ public abstract class Collection<
         TStoreFunctions
     >
     where TMode : struct, IAccessMode {
-    internal bool ScanNext<TScanFunctions>(ref TScanFunctions functions,ref long cursor,long untilAddress=-1)
+    internal Scans.IndexScan<TStoreFunctions,TAllocator> OpenScan(long untilAddress=-1)=>new(this.Store,untilAddress);
+    private protected TsavoriteKV<TStoreFunctions,TAllocator>.IndexedSnapshotLease PinIndexedSnapshot()=>this.CollectionStore.PinIndexedSnapshot();
+
+    internal bool WantsSequentialScan=>Scans.Lookup.SequentialRequested&&this.Store.Log.HeadAddress>this.Store.Log.BeginAddress;
+
+    internal bool ReadSequential<TScanFunctions>(ref TScanFunctions functions,ref long cursor,long untilAddress,int batchSize)
+        where TScanFunctions:IScanIteratorFunctions=>
+        Scans.Lookup.Next(this.Store,ref functions,ref cursor,untilAddress,batchSize);
+
+    internal void ScanAll<TScanFunctions>(ref TScanFunctions functions)
         where TScanFunctions:IScanIteratorFunctions{
-        if(this.Store.Log.HeadAddress<=this.Store.Log.BeginAddress){
-            return this.ReadSession.IterateLookup(ref functions,ref cursor,untilAddress:untilAddress,resetCursor:false);
-        }
-        return Scans.Lookup.Next(this.Store,ref functions,ref cursor,untilAddress);
+        using var scan=this.OpenScan();
+        scan.Next(ref functions);
     }
     /// <summary>
     /// 生存レコードをデシリアライズしてチャンクへ格納する。
@@ -90,7 +97,6 @@ public abstract class Collection<
         public T[] Chunk = ScanChunks.Rent(Math.Max(Const.Chunk_Length,MinimumScanChunkLength));
         public int Count;
         private long LastAcceptedAddress;
-        internal int ReadAheadLimit { get; set; } = int.MaxValue;
         public void ResetChunk() {
             // Dispose 済みの列挙子を Reset() して再利用する経路では返却済みなので、ここで借り直す。
             // 借り直さないと Accept が常に EndBatch を返し、MoveNext の while(true) が抜けられない。
@@ -119,7 +125,7 @@ public abstract class Collection<
             where TSourceLogRecord : ISourceLogRecord;
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private protected bool Accept(T value,RecordMetadata recordMetadata,out CursorRecordResult cursorRecordResult) {
-            if(this.Count>=Math.Min(this.Chunk.Length,this.ReadAheadLimit)) {
+            if(this.Count>=this.Chunk.Length) {
                 if(recordMetadata.Address==this.LastAcceptedAddress) {
                     cursorRecordResult=CursorRecordResult.Skip|CursorRecordResult.EndBatch;
                 } else {
@@ -180,6 +186,26 @@ public abstract class Collection<
         TAllocator
     > CollectionStore;
     internal global::Seamless.Execution.ResourceBudget? SerializationBudget=>this.CollectionStore.SerializationBudget;
+    string? global::Seamless.Execution.IQueryStorageSource.StorageDirectory=>this.CollectionStore.QueryStorageDirectory;
+    global::Seamless.Execution.ResourceBudget? global::Seamless.Execution.IQueryStorageSource.StorageBudget=>this.SerializationBudget;
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetKnownRowCount(out long rows)=>
+        this.CollectionStore.TryGetManagedCount(out rows);
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetStorageWorkload(out long rows,out bool evicted){
+        var log=this.Store.Log;
+        evicted=log.HeadAddress==log.TailAddress;
+        if(!evicted&&log.HeadAddress>log.BeginAddress){rows=0;return false;}
+        return this.CollectionStore.TryGetManagedCount(out rows);
+    }
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetJoinStorageWorkload(out long rows,out global::Seamless.Execution.QueryStorageResidency residency){
+        residency=default;
+        if(!this.CollectionStore.TryGetManagedCount(out rows)){return false;}
+        var log=this.Store.Log;
+        var head=log.HeadAddress;
+        if(rows==0||head<=log.BeginAddress){residency=global::Seamless.Execution.QueryStorageResidency.Resident;}
+        else if(head>=log.TailAddress){residency=global::Seamless.Execution.QueryStorageResidency.Evicted;}
+        else{residency=global::Seamless.Execution.QueryStorageResidency.PartiallyResident;}
+        return true;
+    }
     private protected TsavoriteKV<TStoreFunctions,TAllocator> Store => this.CollectionStore.Store;
     public TryAddResult TryAdd(TKey Key,TValue Value) {
         this.VerifyThreadAffinity();
@@ -352,6 +378,7 @@ public abstract class Collection<
     // 全削除。ログを捨てるので、他の操作用オブジェクトが無いシングル用の型だけが公開する。
     private protected void ClearCore() {
         this.VerifyThreadAffinity(nameof(this.ClearCore));
+        if(this.Store.IndexedSnapshotActive){throw new InvalidOperationException("Cannot clear a store being copied.");}
         this.DisposeAdditionalSessions();
         this.DisposeCoreSessions();
         this.CollectionStore.BeginClear();
@@ -520,9 +547,8 @@ public abstract class Collection<
         collection.VerifyThreadAffinity(nameof(ForEach));
         var readSession = collection.ReadSession;
         var iterator = new IterateLookupForEachIterator<TStrategy>(strategy);
-        var cursor = 0L;
         using(collection.BeginScan()) {
-            collection.ScanNext(ref iterator,ref cursor);
+            collection.ScanAll(ref iterator);
             readSession.BasicContext.CompletePending(wait: true);
         }
         strategy=iterator.Strategy;
@@ -848,9 +874,8 @@ public abstract class Collection<
         other.VerifyThreadAffinity(nameof(IsSubsetOfSet));
         var ReadSession = self.ReadSession;
         var Iterator = new IterateLookupIsSubsetOf<TCollection>(other);
-        var Cursor = 0L;
         using(self.BeginScan()) {
-            self.ScanNext(ref Iterator,ref Cursor);
+            self.ScanAll(ref Iterator);
             ReadSession.BasicContext.CompletePending(wait: true);
         }
         return Iterator.IsSubset;
@@ -927,9 +952,8 @@ public abstract class Collection<
         other.VerifyThreadAffinity(nameof(OverlapsSet));
         var ReadSession = other.ReadSession;
         var Iterator = new IterateLookupOverlaps<TCollection>(self);
-        var Cursor = 0L;
         using(other.BeginScan()) {
-            other.ScanNext(ref Iterator,ref Cursor);
+            other.ScanAll(ref Iterator);
             ReadSession.BasicContext.CompletePending(wait: true);
         }
         return Iterator.FoundOverlap;
@@ -1000,9 +1024,8 @@ public abstract class Collection<
             var Iterator = new IterateLookupIntersectWith<TCollection>(other,keysToExpire);
             // IntersectWith first collects keys to expire, then tombstones them with RMW.
             // This keeps the scan separate from the delete phase and avoids advancing TailAddress early.
-            var Cursor = 0L;
             using(self.BeginScan()) {
-                self.ScanNext(ref Iterator,ref Cursor);
+                self.ScanAll(ref Iterator);
                 ReadSession.BasicContext.CompletePending(wait: true);
             }
             foreach(var keyBytes in keysToExpire) {
@@ -1258,7 +1281,9 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             SpanByteStoreAllocator,
             TMode
         > CollectionInstance;
-        private long Cursor;
+        private Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator>? scan;
+        private readonly bool sequential;
+        private long logCursor;
         private int Index = -1;
         private int Count;
         private bool Done;
@@ -1273,7 +1298,6 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             SpanByteStoreAllocator
         > _session;
         private readonly long _untilAddress;
-        private readonly int initialReadAhead;
         private TIterator _iterator;
         public Enumerator(ClientSession<
             FixedSpanByteKey,//TKey
@@ -1297,14 +1321,14 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             SpanByteStoreFunctions,
             SpanByteStoreAllocator,
             TMode
-        > collection,
-        int initialReadAhead=int.MaxValue) {
+        > collection) {
             this.CollectionInstance=collection;
-            this.initialReadAhead=initialReadAhead;
             this._session=session;
             this._untilAddress=untilAddress;
             this._iterator=iterator;
-            this.Cursor=0;
+            this.scan=null;
+            this.sequential=collection.WantsSequentialScan;
+            this.logCursor=0;
             this.Index=-1;
             this.Count=0;
             this.Done=false;
@@ -1332,16 +1356,24 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
 
             while(true) {
                 this._iterator.ResetChunk();
-                this._iterator.ReadAheadLimit=this.Cursor==0?this.initialReadAhead:int.MaxValue;
                 bool mayHaveMore;
                 using(this.CollectionInstance.BeginScan()) {
-                    mayHaveMore=this.CollectionInstance.ScanNext(ref this._iterator,ref this.Cursor,this._untilAddress);
+                    if(this.sequential){
+                        mayHaveMore=this.CollectionInstance.ReadSequential(ref this._iterator,ref this.logCursor,
+                            this._untilAddress,this._iterator.Chunk.Length);
+                    }else{
+                        this.scan??=this.CollectionInstance.OpenScan(this._untilAddress);
+                        try{mayHaveMore=this.scan.Next(ref this._iterator);}
+                        catch{this.CloseScan();throw;}
+                    }
                     this._session.BasicContext.CompletePending(wait: true);
                 }
                 this.Count=this._iterator.Count;
 
-                if(!mayHaveMore)
+                if(!mayHaveMore){
                     this.Done=true;
+                    this.CloseScan();
+                }
 
                 if(this.Count==0) {
                     if(this.Done) {
@@ -1358,7 +1390,8 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             }
         }
         public void Reset() {
-            this.Cursor=0;
+            this.CloseScan();
+            this.logCursor=0;
             this.Count=0;
             this.Index=-1;
             this.Done=false;
@@ -1370,7 +1403,13 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             this.Index=-1;
             this.Count=0;
             this.CurrentValue=default!;
-            this._iterator.ReturnChunk();
+            try{this.CloseScan();}
+            finally{this._iterator.ReturnChunk();}
+        }
+        private void CloseScan(){
+            var current=this.scan;
+            this.scan=null;
+            current?.Dispose();
         }
     }
     private protected readonly StoreSerializer<TKey,TKeySerializer> keySerializer;
@@ -1392,12 +1431,12 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
         where TStrategy : struct, global::Seamless.Collections.Iteration.IStrategy<TStrategy,TKey> {
         this.VerifyThreadAffinity(nameof(this.IterateKeysCore));
         var iterator = new KeyIterator(this.SerializationBudget);
-        var cursor = 0L;
+        using var scan=new Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator>(this.Store);
         try {
             while(true) {
                 bool mayHaveMore;
                 using(this.BeginScan()) {
-                    mayHaveMore=this.ScanNext(ref iterator,ref cursor);
+                    mayHaveMore=scan.Next(ref iterator);
                     this.ReadSession.BasicContext.CompletePending(wait: true);
                 }
                 for(var index = 0;index<iterator.Count;index++) {
@@ -1419,9 +1458,8 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
         where TStrategy : struct, global::Seamless.Collections.Iteration.IStrategy<TStrategy,TValue> {
         this.VerifyThreadAffinity(nameof(this.IterateValuesCore));
         var iterator = new IterateValuesAdapter<TStrategy>(strategy,this.SerializationBudget);
-        var cursor = 0L;
         using(this.BeginScan()) {
-            this.ScanNext(ref iterator,ref cursor);
+            this.ScanAll(ref iterator);
             this.ReadSession.BasicContext.CompletePending(wait: true);
         }
         strategy=iterator.Strategy;

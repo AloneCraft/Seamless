@@ -13,7 +13,9 @@ public sealed partial class GatewayVersionedTransactions{
     public async Task ConstraintDependenciesAbortTheWholeMultiDatabaseTransaction(bool unique,bool firstWins){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
         var root=Path.Combine(data,"mvcc-constraints-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);Guid committed;
-        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,Options(),[ConstraintDefinition(unique),Definition("b")])){
+        // 2 DB の表と履歴読者のシステム表を、同一の Gateway で復元できる予算を確保する。
+        var options=Options() with{ManagedMemoryLimitBytes=128<<20};
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[ConstraintDefinition(unique),Definition("b")])){
             var engine=new SqlExecutionEngine(host.Databases);using var first=new SessionContext(71,"a");using var second=new SessionContext(72,"a");
             Execute(engine,first,"INSERT b.dbo.Items VALUES(1,100),(2,200)");
             if(unique){Execute(engine,first,"INSERT a.dbo.Items VALUES(1,100),(2,200)");}
@@ -30,7 +32,7 @@ public sealed partial class GatewayVersionedTransactions{
             // 通常競合でdomainを停止せず、別DBに残った私有変更も確定させない。
             Execute(engine,loser,"INSERT b.dbo.Items VALUES(3,300)");VerifyConstraintWinner(engine,loser,unique,firstWins);
         }
-        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,Options())){
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(73,"a");VerifyConstraintWinner(engine,session,unique,firstWins);
             Assert.Equal(TransactionOutcomeKind.Committed,host.Transactions.GetOutcome(committed).Kind);
         }

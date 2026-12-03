@@ -34,6 +34,22 @@ public sealed class AuthorizationPolicySnapshot{
         var rules=new List<PermissionRule>{new(Database,SecurityPermission.Read)};var role=new SecurityRole(Guid.NewGuid(),"reader",rules);var bindings=new[]{new RoleBinding(User,SecurityPrincipalKind.User,role.Id)};var policy=new Seamless.Security.AuthorizationPolicySnapshot(1,Resources(),[role],bindings);
         rules.Clear();bindings[0]=new(new(Authority,"other"),SecurityPrincipalKind.User,role.Id);Assert.True(policy.Resolve(Identity(DateTimeOffset.UtcNow)).Evaluate(Table,SecurityPermission.Read).Allowed);
     }
+    [Fact]public void CreatingADatabaseRequiresAnExplicitHostGrant(){
+        const SecurityPermission create=SecurityPermission.CreateDatabase;
+        var identity=Identity(DateTimeOffset.UtcNow);
+        var admin=Policy(1,new PermissionRule(Server,SecurityPermission.All)).Resolve(identity);
+        Assert.True(admin.Evaluate(Server,SecurityPermission.ManageServer).Allowed);
+        Assert.Equal("NotGranted",admin.Evaluate(Server,create).Code);
+
+        var policy=Policy(2,new PermissionRule(Server,create),new PermissionRule(Database,SecurityPermission.Read));
+        var granted=AuthorizationPolicyDocument.Capture(policy).Restore().Resolve(identity);
+        Assert.True(granted.Evaluate(Server,create).Allowed);
+        Assert.Equal("UnknownTargetOrOperation",granted.Evaluate(Database,create).Code);
+        Assert.Equal(SecurityPermission.Read,granted.Evaluate(Database,SecurityPermission.Read).Granted);
+        Assert.Equal("ExplicitDeny",Policy(3,new PermissionRule(Server,create),new PermissionRule(Server,SecurityPermission.None,create)).Resolve(identity).Evaluate(Server,create).Code);
+        Assert.Throws<ArgumentException>(()=>Policy(1,new PermissionRule(Database,create)));
+        Assert.Throws<ArgumentException>(()=>Policy(1,new PermissionRule(Database,SecurityPermission.None,create)));
+    }
     [Fact]public void BeginningAnOperationPinsItsPermissions(){
         var clock=new Clock();using var manager=new AuthorizationManager(Policy(1,new PermissionRule(Database,SecurityPermission.Read)),clock);var session=manager.CreateSession(Identity(clock.GetUtcNow()));
         using var old=session.BeginOperation();manager.PublishPolicy(Policy(2,new PermissionRule(Database,SecurityPermission.None,SecurityPermission.Read)));old.Demand(Table,SecurityPermission.Read);

@@ -12,7 +12,27 @@ internal sealed partial class SourceBuildArtifactStore{
     internal static CapturedSourceBuild ReadGeneration(SourceProjectBuild build,string path,string? assemblyName=null)=>
         ReadDirectory(build,path,assemblyName is null?"source-build.json":null,CancellationToken.None,assemblyName??"module.dll");
 
-    private static CapturedSourceBuild ReadDirectory(SourceProjectBuild build,string path,string? manifestName,CancellationToken cancellationToken,string moduleName="module.dll"){
+    internal static BuildResult ReadGenerationPlans(SourceProjectBuild build,string path,string? assemblyName,BuildResult? saved){
+        using var captured=ReadDirectory(build,path,assemblyName is null?"source-build.json":null,CancellationToken.None,assemblyName??"module.dll",plansOnly:true);
+        using var stream=new MemoryStream(captured.AssemblyBytes,false);
+        return saved??new(build.SourceHash,build.BundleHash,[],ExecutionPlanDocument.Read(stream));
+    }
+
+    internal static string? HostCompatibilityError(SourceProjectBuild build,Dictionary<string,string> hostHashes){
+        if(ManifestFormat(build)!=2){return null;}
+        using var capture=SourceBuildArtifactInspector.CaptureFiles(CancellationToken.None);
+        foreach(var file in Files(build).Where(file=>file.Shared)){
+            var path=FilePath(build,file,"");
+            if(!hostHashes.TryGetValue(path,out var actual)){
+                actual=capture.HashFile(path);
+                hostHashes.Add(path,actual);
+            }
+            if(actual!=file.Sha256){return "現在のホストの共有依存DLLが公開時と一致しません: "+file.Name+"。互換ホストまたはデータを保持する再ビルドが必要です。";}
+        }
+        return null;
+    }
+
+    private static CapturedSourceBuild ReadDirectory(SourceProjectBuild build,string path,string? manifestName,CancellationToken cancellationToken,string moduleName="module.dll",bool plansOnly=false){
         var capture=SourceBuildArtifactInspector.CaptureFiles(cancellationToken);
         try{
             if(build.BundleHash!=BundleHash(build)){throw new ManagementException("BuildMismatch","保管済み成果物の識別情報が一致しません。");}
@@ -22,6 +42,7 @@ internal sealed partial class SourceBuildArtifactStore{
             }
             var files=Files(build);var hostShared=ManifestFormat(build)==2;
             foreach(var file in files){
+                if(plansOnly&&hostShared&&file.Shared){continue;}
                 var filePath=file.File=="module.dll"?Path.Combine(path,moduleName):FilePath(build,file,path);
                 if(hostShared&&file.Shared){
                     if(capture.HashFile(filePath)!=file.Sha256){throw new ManagementException("BuildMismatch","現在のホストの共有依存DLLが成果物のビルド時と一致しません: "+file.Name);}
@@ -38,6 +59,7 @@ internal sealed partial class SourceBuildArtifactStore{
                     throw new ManagementException("BuildMismatch","DLLに埋め込みPDBがありません。");
                 }
             }
+            if(plansOnly){return new(capture,build with{AssemblyPath=module});}
             var dependencyPaths=files.Where(file=>file.Name.Length>0).ToDictionary(file=>file.Name,file=>FilePath(build,file,path),StringComparer.OrdinalIgnoreCase);
             var dependencies=SourceBuildArtifactInspector.CheckDependencies(module,capture.Read(module),capture,dependencyPaths);
             if(dependencies.Length!=build.Dependencies.Length||dependencies.Any(actual=>!build.Dependencies.Any(expected=>

@@ -24,7 +24,13 @@ public sealed class SqlSession{
     /// <summary>sp_set_session_context で置いた値。SESSION_CONTEXT。</summary>
     public IReadOnlyDictionary<string,object?> SessionContext{get;init;}=new Dictionary<string,object?>(StringComparer.Ordinal);
     /// <summary>既定の設定。</summary>
-    public static SqlSession Default{get;}=new();
+    public static SqlSession Default{get;}=CreateDefault();
+
+    private static SqlSession CreateDefault(){
+        var session=new SqlSession();
+        SqlTemporal.PublishDefaultDateTime(session.StatementTime);
+        return session;
+    }
 
     /// <summary>SQL 文に固定した時刻を取得する。C# から直接呼ぶ場合は呼び出し時刻を取得する。</summary>
     public static SqlSession ForCurrentStatement()=>ForTimestamp(statementTime.Value??DateTime.Now);

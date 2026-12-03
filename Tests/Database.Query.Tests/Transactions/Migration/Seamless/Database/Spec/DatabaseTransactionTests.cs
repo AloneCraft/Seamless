@@ -37,11 +37,11 @@ public sealed class DatabaseTransactionTests {
                 inner.Rollback();
             }
             // 子の取消は根全体を取消し専用にするので、根の確定は失敗する。
-            Assert.ThrowsAny<Exception>(()=>outer.Commit());
+            DatabaseAssertions.ThrowsAny<Exception>(()=>outer.Commit());
         }
 
         using var reader=database.BeginRead();
-        Assert.Empty(reader.Items);
+        DatabaseAssertions.Empty(reader.Items);
     }
 
     [Fact,Trait("Category","Unit")]
@@ -71,7 +71,7 @@ public sealed class DatabaseTransactionTests {
         };
         using var database=new SpecDatabase(options);
         using var transaction=database.BeginTransaction();
-        var error=Assert.Throws<global::Seamless.Execution.ResourceLimitException>(
+        var error=DatabaseAssertions.Throws<global::Seamless.Execution.ResourceLimitException>(
             ()=>transaction.Items.Add(new Tables.Items(new(1),"One")));
         Assert.Equal(global::Seamless.Execution.ResourceLimitKind.TemporaryStorage,error.Kind);
     }

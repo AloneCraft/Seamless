@@ -10,6 +10,7 @@ internal sealed partial class PipelineTerminal{
         var functions=new[]{join.TransactionOuterKey,join.TransactionResult}.Concat(outerStages.Select(static stage=>stage.Func).Where(static function=>function is not null).Select(static function=>function!)).Concat(this.TransactionalOutputFunctions(tail)).Distinct().ToArray();
         var scope=$"__joinResources{this.result}";var lookup=$"__joinLookup{this.result}";var result=$"__joinResult{this.result}";
         var allowParallel=IsParallelValueType(keyType)&&join.TransactionComparer=="null";
+        var joinCounter=join is Join {MeasureStageInputs:true}?$"__stageJoin{this.result}":null;
         var builder=new StringBuilder();
         builder.AppendLine("// [Join/整列/取引] 両入力のsnapshot、Lookup、整列、結果構築、全解放を同じoperationとquery scopeで保護する。");
         builder.AppendLine($"var {this.TransactionJoinOuter}={outer.SourceExpression};");builder.AppendLine($"var {this.TransactionJoinInner}={inner.SourceExpression};");
@@ -20,10 +21,13 @@ internal sealed partial class PipelineTerminal{
         var parallelArgument=this.AppendParallelSlotArgument(builder,allowParallel);
         this.AppendTransactionalOrderArguments(builder,result,actualTypeName,[],tail,0);
         builder.AppendLine($"using var {scope}={this.TransactionJoinOuter}.CreateQueryScope();");
+        if(joinCounter is not null){builder.AppendLine($"var {joinCounter}=global::Seamless.Linq.JoinStageMeasurement.EnterGenerated(\"transactional:{join.TransactionNumber}\");");}
         AppendGroupJoinOwner(builder,join,scope);
         builder.AppendLine("// [内側/並列/キュー] 最初の外側行の後に既存native producerから有界worker Lookupを構築。未知の比較器/codecは逐次格納し、全workerを排出する。");
+        if(join is Join){builder.AppendLine(PlanSourceLocation.JoinMethodMarker(join.TransactionNumber,JoinPlanMethod.Hash,lookup));}
         builder.AppendLine($"using var {lookup}=new global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{innerType}>({scope},{lookup}Comparer,{parallelArgument});");
-        var sequence=this.TransactionJoinOuter;
+        var outerMarker=PlanSourceLocation.JoinScanReceiverMarker(join.TransactionNumber,outer:true);
+        var sequence=$"({outerMarker}{this.TransactionJoinOuter})";
         for(var index=0;index<outerStages.Length;index++){
             var stage=outerStages[index];if(stage.Kind==PipelineStageKind.AsEnumerable){continue;}
             var next=$"__joinOuterStage{index}";
@@ -32,8 +36,10 @@ internal sealed partial class PipelineTerminal{
         builder.AppendLine($"var __joinBuilt=false;global::System.Collections.Generic.IEnumerable<{join.ElementType}> __joinedInput(){{");
         builder.AppendLine("// [外側/評価位置] snapshotの有界batch列挙を一件ずつ進める。result selectorと整列キーを交互に評価し、First/Lastのために先行配列化しない。callbackはproducer上。");
         builder.AppendLine($"foreach(var __outer in {sequence}){{");
-        builder.AppendLine($"if(!__joinBuilt){{__joinBuilt=true;{lookup}.Build(__target=>{{");builder.AppendLine(innerSink.GetDirectExecutionStatement("__target","void"));builder.AppendLine("});}");
-        if(join is Join){builder.AppendLine($"if({lookup}.LongCount==0){{yield break;}}");}
+        if(joinCounter is not null){builder.AppendLine($"{joinCounter}?.Left(__outer);");}
+        builder.AppendLine($"if(!__joinBuilt){{__joinBuilt=true;{lookup}.Build(__target=>{{");
+        builder.AppendLine(innerSink.GetDirectExecutionStatement("__target","void",joinCounter));builder.AppendLine("});}");
+        if(join is Join){builder.AppendLine($"if({lookup}.LongCount==0){{break;}}");}
         builder.AppendLine($"{keyType} __outerKey=default!;");builder.AppendLine(this.FuncAssignStatic(join.TransactionOuterKey,"Join","__outerKey","__outer"));
         if(join is GroupJoin grouping){
             builder.AppendLine("// [GroupJoin/整列/取引] 一致列の寿命と整列作業領域をquery内で管理する。");
@@ -42,7 +48,11 @@ internal sealed partial class PipelineTerminal{
         }else{
             builder.AppendLine("if(!__joinHasKey(__outerKey)){continue;}");
             builder.AppendLine($"foreach(var __inner in {lookup}.Match(__outerKey)){{{join.ElementType} __joined=default!;");
-            builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));builder.AppendLine("yield return __joined;}}}");
+            builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));
+            if(joinCounter is not null){builder.AppendLine($"{joinCounter}?.Output(__joined);");}
+            builder.AppendLine("yield return __joined;}}");
+            if(joinCounter is not null){builder.AppendLine($"{joinCounter}?.Complete();");}
+            builder.AppendLine("}");
         }
         this.AppendTransactionalOrder(builder,scope,result,actualTypeName,join.ElementType,tail,0,"__joinedInput()");
         builder.AppendLine("}));");return builder.ToString();

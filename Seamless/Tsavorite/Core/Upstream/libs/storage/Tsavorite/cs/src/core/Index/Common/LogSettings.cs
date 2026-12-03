@@ -59,7 +59,7 @@ namespace Tsavorite.core
         /// 0..MaxInlineKeySizeLimit. For overflow keys (R11), the low <see cref="RecordDataHeader.kKeyLengthBits"/> bits of the on-disk length
         /// are stored in the RDH field and can be any value 0..fieldMask; the dependency `MaxInlineKeySizeLimit == fieldMask - 1`
         /// ensures the masked-low-N-bits encoding has a consistent contract with the inline-size validation in KVSettings.</para></summary>
-        public const int MaxInlineKeySizeLimit = (1 << RecordDataHeader.kKeyLengthBits) - 2;
+        public const int MaxInlineKeySizeLimit = RecordDataHeader.MaximumInlineKeySize;
 
         /// <summary>Maximum inline value size that fits in the RDH ValueLength field.
         /// <para>Set to one less than the field's max value (`(1 &lt;&lt; <see cref="RecordDataHeader.kValueLengthBits"/>) - 1`), so inline values

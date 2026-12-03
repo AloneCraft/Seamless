@@ -193,14 +193,14 @@ internal sealed class TsavoriteLayout:IDisposable{
     }
     /// <summary>予想件数から索引の大きさを決める。1 バケット(64 バイト)あたり平均 4 件を目安にする。</summary>
     internal static long GetIndexSize(long expectedCount){
-        var buckets=Math.Max(1L,(expectedCount+3)/4);
+        var buckets=Math.Max(1L,checked(expectedCount+3)/4);
         var size=CeilingPowerOfTwo(checked(buckets*64));
         return Math.Max(MinimumIndexSize,size);
     }
     private static long CeilingPowerOfTwo(long value){
         long size=1;
         while(size<value){
-            size<<=1;
+            size=checked(size*2);
         }
         return size;
     }

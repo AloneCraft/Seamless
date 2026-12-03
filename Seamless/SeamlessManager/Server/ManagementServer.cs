@@ -58,9 +58,13 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     internal static ManagementServer ForAuthorization(StoredAuthorization policy,Seamless.Authentication.OidcTokenVerifier tokens,X509Certificate2 certificate,IPEndPoint endpoint,
         Func<GatewayPublicationRequest,Seamless.Security.AuthorizationLease,GatewayPublicationIdentity>? gatewayPublication=null,
         Func<GatewayPublicationListRequest,Seamless.Security.AuthorizationLease,GatewayPublicationList>? gatewayPublications=null,
-        Func<GatewayPublicationApprovalRequest,Seamless.Security.AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval=null,bool gatewayApprovalRegistration=false,GatewayManagementCatalog? catalog=null)=>
-        new(null,new ManagementAuthorizationApi(policy,tokens,gatewayPublication,gatewayPublications,gatewayApproval,gatewayApprovalRegistration){Catalog=catalog},certificate,endpoint,null,4*1024*1024,4*1024*1024,TimeSpan.FromSeconds(15));
-    private ManagementServer(ManagementService? service,ManagementAuthorizationApi? authorization,X509Certificate2? certificate,IPEndPoint? endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout,LocalOwnerIdentity? localOwner=null,LocalBrowserSessions? localBrowser=null){
+        Func<GatewayPublicationApprovalRequest,Seamless.Security.AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval=null,bool gatewayApprovalRegistration=false,GatewayManagementCatalog? catalog=null,
+        Func<global::Seamless.Execution.ExecutionScope>? ownerPipeResources=null,ManagementStore? physicalStore=null,string? storageDirectory=null)=>
+        new(null,new ManagementAuthorizationApi(policy,tokens,gatewayPublication,gatewayPublications,gatewayApproval,gatewayApprovalRegistration){Catalog=catalog,PhysicalStore=physicalStore,PhysicalStorageDirectory=storageDirectory},
+            certificate,endpoint,null,4*1024*1024,4*1024*1024,TimeSpan.FromSeconds(15),
+            ownerPipeResources is null?null:LocalOwnerIdentity.Capture(),ownerPipeResources:ownerPipeResources);
+    private ManagementServer(ManagementService? service,ManagementAuthorizationApi? authorization,X509Certificate2? certificate,IPEndPoint? endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout,LocalOwnerIdentity? localOwner=null,LocalBrowserSessions? localBrowser=null,
+        Func<global::Seamless.Execution.ExecutionScope>? ownerPipeResources=null){
         if(certificate is null&&localOwner is null){throw new ArgumentNullException(nameof(certificate));}
         if(certificate is not null&&!certificate.HasPrivateKey){throw new ArgumentException("秘密鍵を持つサーバー証明書が必要です。",nameof(certificate));}
         if(maximumBufferedRequestBytes is{} maximum){this.bufferedRequests=new(maximum);}
@@ -72,16 +76,18 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         this.responseWriteTimeout=responseWriteTimeout;
         this.managementService=service;this.authorization=authorization;this.localUser=localUser;this.localOwner=localOwner;this.localBrowser=localBrowser;
         if(certificate is not null){this.tcp=new(endpoint??throw new ArgumentNullException(nameof(endpoint)),this.ServeTcpAsync,certificate,this.quota,error=>this.ConnectionFailed?.Invoke(error));}
-        if(localUser is not null){ManagementStore.ValidateAccountName(localUser);this.PipeName=LocalServerConnection.PipeNameFor(this.service.Info.InstanceId);}
-        if(localOwner is not null){this.PipeName=LocalServerConnection.PipeNameFor(this.service.Info.InstanceId);}
+        if(localUser is not null){ManagementStore.ValidateAccountName(localUser);this.PipeName=LocalServerConnection.NewPipeName();}
+        if(localOwner is not null){this.PipeName=LocalServerConnection.NewPipeName();}
         if(OperatingSystem.IsLinux()&&this.PipeName is not null){this.UnixPipePath=LocalServerConnection.PipeEndpointFor(this.PipeName);}
-        if(this.PipeName is not null){this.pipeResources=this.service.CreateTransportResources();this.pipeMemoryPool=new(this.pipeResources);}
+        if(this.PipeName is not null){this.pipeResources=ownerPipeResources?.Invoke()??this.service.CreateTransportResources();this.pipeMemoryPool=new(this.pipeResources);}
     }
     public int Port=>this.tcp?.Port??0;
     public void Start(){if(this.started){throw new InvalidOperationException("起動済みです。");}this.tcp?.StartAsync().GetAwaiter().GetResult();this.started=true;if(this.PipeName is not null){this.pipeAccept=this.AcceptPipeAsync();}}
     private async Task AcceptPipeAsync(){
+        // 最初の受け口だけは、同じ名前の受け口が既にあれば失敗させる。別のプロセスの受け口に混ざると、つなぐ先を取り違えるため。
+        var first=OperatingSystem.IsWindows();
         try{while(!this.stopping.IsCancellationRequested){
-            var pipe=new NamedPipeServerStream(this.UnixPipePath??this.PipeName!,PipeDirection.InOut,32,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+            var pipe=new NamedPipeServerStream(this.UnixPipePath??this.PipeName!,PipeDirection.InOut,32,PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly|(first?PipeOptions.FirstPipeInstance:PipeOptions.None));first=false;
             try{await pipe.WaitForConnectionAsync(this.stopping.Token);}
             catch(UnauthorizedAccessException error){pipe.Dispose();this.ConnectionFailed?.Invoke(error);continue;}
             catch{pipe.Dispose();throw;}
@@ -98,6 +104,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         RpcRequest? request=null;
         IDisposable? reservation=null;
         IDisposable? executionLease=null;
+        IDisposable? queryActivity=null;
         Action<int>? admit=null;
         if(this.bufferedRequests is{} budget){
             admit=bytes=>reservation=budget.TryReserve(bytes)??throw new ManagementException("Busy","管理RPCの受信予算が使用中です。");
@@ -109,9 +116,29 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 else{request=await frames.ReadAsync(ReadRequest,readDeadline.Token,null,admit);}
             }
             if(request is null){throw new EndOfStreamException();}
+            if(request.Operation is "execute" or "executeObject" or "executeReadOnlySql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
+                var activity=this.managementService?.QueryActivity??this.authorization?.Catalog?.Transactions.QueryActivity;
+                queryActivity=activity?.BeginQuery();
+            }
             LocalOwnerIdentity? owner=null;
             if(this.localOwner is not null&&stream is NamedPipeServerStream pipe){this.localOwner.Verify(pipe);owner=this.localOwner;}
-            if(request.Operation=="info"){var info=this.authorization?.Info??this.service.Info;if(this.PipeName is not null){info=info with{Capabilities=[..info.Capabilities,"SameUserPipeV1"]};}if(this.localOwner is not null){info=info with{Capabilities=[..info.Capabilities,"OsOwnerPipeV1"]};}if(owner is not null){info=info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};}if(owner is not null&&this.localBrowser is not null){info=info with{Capabilities=[..info.Capabilities,"LocalBrowserV1"]};}await this.Send(stream,request.Id,"result",info);return;}
+            if(request.Operation=="info"){
+                var info=this.authorization?.Info??this.service.Info;
+                if(this.PipeName is not null){info=info with{Capabilities=[..info.Capabilities,"SameUserPipeV1"]};}
+                if(this.localOwner is not null){info=info with{Capabilities=[..info.Capabilities,"OsOwnerPipeV1"],OwnerPipeName=this.PipeName};}
+                if(owner is not null){
+                    if(this.authorization is{} gatewayAuthorization){
+                        using var infoCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
+                        if(await gatewayAuthorization.CanUseOwnerTransferAsync(request,infoCancellation.Token).ConfigureAwait(false)){
+                            info=info with{Capabilities=[..info.Capabilities,"OwnerExternalTransferV1"]};
+                        }
+                    }else{
+                        info=info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
+                    }
+                    if(this.localBrowser is not null){info=info with{Capabilities=[..info.Capabilities,"LocalBrowserV1"]};}
+                }
+                await this.Send(stream,request.Id,"result",info);return;
+            }
             if(request.Operation is "browserLaunch" or "browserRevoke"){
                 if(owner is null||this.localBrowser is null){throw new ManagementException("Unsupported","ブラウザー起動はOS所有者を確認したローカルIPCでのみ利用できます。");}
                 if(request.Operation=="browserLaunch"){await this.Send(stream,request.Id,"result",this.localBrowser.CreateLaunch());}
@@ -143,7 +170,12 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 await this.Send(stream,request.Id,"result",sourceResult);return;
             }
             // 外部DBの取り込み(接続文字列とパスワードを扱う)は、OS の所有者を確かめた接続だけ。
-            if(request.Operation is "externalConnect" or "externalPreview" or "externalImport" or "externalStatus"){
+            if(request.Operation is "externalConnect" or "externalPreview" or "externalImport" or "externalStatus" or "externalCancel" or "externalDecision"){
+                if(this.authorization is{} gatewayAuthorization){
+                    if(owner is null){throw new ManagementException("Permission","Gateway の外部取り込みはOS所有者を確認したローカルIPCでのみ操作できます。");}
+                    var gatewayResult=await gatewayAuthorization.InvokeOwnerTransferAsync(request,operationToken,this.stopping.Token).ConfigureAwait(false);
+                    await this.Send(stream,request.Id,"result",gatewayResult);return;
+                }
                 if(owner is null){throw new ManagementException("Permission","外部DBの取り込みはOS所有者を確認したローカルIPCでのみ操作できます。");}
                 using var transferCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
                 var transfer=this.transfer??=new(this.service,this.sourceProjects,new WindowsCredentialStore());
@@ -151,6 +183,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                     "externalConnect"=>await transfer.ConnectAsync(ManagementJson.Read<ExternalConnectionRequest>(request.Payload),transferCancellation.Token),
                     "externalPreview"=>await transfer.PreviewAsync(owner.Account(),ManagementJson.Read<ExternalImportPreviewRequest>(request.Payload),transferCancellation.Token),
                     "externalImport"=>transfer.Start(owner.Account(),ManagementJson.Read<ExternalImportRequest>(request.Payload)),
+                    "externalCancel"=>transfer.Cancel(owner.Account(),request.Payload.GetProperty("operationId").GetGuid()),
+                    "externalDecision"=>transfer.Decide(owner.Account(),ManagementJson.Read<ExternalImportDecision>(request.Payload)),
                     _=>transfer.Status(request.Payload.GetProperty("operationId").GetGuid())
                 };
                 await this.Send(stream,request.Id,"result",transferResult);return;
@@ -165,11 +199,23 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             if(request.Operation=="localIdentity"){if(localUser is null&&owner is null){throw new ManagementException("Unsupported","この接続はローカルIPCではありません。");}await this.Send(stream,request.Id,"result",new UserInfo(user.Name,user.Grants,user.Disabled));return;}
             // 満杯の実行枠を待たず、処理中の操作を取り消せる制御経路を維持する。
             if(request.Operation=="cancel"){await this.Send(stream,request.Id,"result",this.Cancel(user,request.Payload),operationToken);return;}
-            if(request.Operation is "queryTrace" or "watchQueryTrace" or "queryResourceHeat"){
+            if(request.Operation=="savePhysicalPlacementMeasurements"){
+                if(this.execution is{} placementAdmission){executionLease=await placementAdmission.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
+                var placementResult=this.service.SavePhysicalPlacementMeasurements(Authenticate(),
+                    ManagementJson.Read<PhysicalPlacementMeasurements>(request.Payload),operationToken);
+                await this.Send(stream,request.Id,"result",placementResult,operationToken);return;
+            }
+            if(request.Operation is "queryTrace" or "watchQueryTrace" or "queryResourceHeat" or "readPhysicalHost" or
+                "measurePhysicalCores" or "measurePhysicalCache" or "measurePhysicalPairSmoke" or "surveyPhysicalInterference"){
                 if(this.execution is{} traceAdmission){executionLease=await traceAdmission.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
                 user=Authenticate();
                 async Task<object> ReadTraceAsync(){
                     if(request.Operation=="queryResourceHeat"){return await this.service.QueryResourceHeatAsync(user,ManagementJson.Read<ResourceHeatQuery>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="readPhysicalHost"){return await this.service.ReadPhysicalHostAsync(user,operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalCores"){return await this.service.MeasurePhysicalCoresAsync(user,ManagementJson.Read<PhysicalCorePair>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalPairSmoke"){return await this.service.MeasurePhysicalPairSmokeAsync(user,ManagementJson.Read<PhysicalPairSmokeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="surveyPhysicalInterference"){return await this.service.SurveyPhysicalInterferenceAsync(user,ManagementJson.Read<PhysicalInterferenceRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalCache"){return await this.service.MeasurePhysicalCacheAsync(user,ManagementJson.Read<PhysicalCacheProbeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
                     if(request.Operation=="queryTrace"){return await this.service.QueryTraceAsync(user,ManagementJson.Read<QueryTraceQuery>(request.Payload),operationToken).ConfigureAwait(false);}
                     using var watch=this.service.BeginQueryTraceWatch(user,ManagementJson.Read<QueryTraceWatchQuery>(request.Payload));
                     return await watch.WaitAsync(operationToken).ConfigureAwait(false);
@@ -180,6 +226,13 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 if(this.execution is{} traceCompletion){executionLease=await traceCompletion.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
                 operationToken.ThrowIfCancellationRequested();this.service.AuthorizeQueryTrace(Authenticate());
                 await this.Send(stream,request.Id,"result",traceResult,operationToken);return;
+            }
+            if(request.Operation=="createDatabaseBackup"){
+                var backup=ManagementJson.Read<CreateDatabaseBackupRequest>(request.Payload);
+                user=Authenticate();
+                var backupResult=await Task.Run(()=>this.service.CreateDatabaseBackup(user,backup,operationToken),operationToken).ConfigureAwait(false);
+                await this.Send(stream,request.Id,"result",backupResult.Status(),operationToken);
+                return;
             }
             if(this.execution is{} executionSlots){executionLease=await executionSlots.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
             operationToken.ThrowIfCancellationRequested();user=Authenticate();
@@ -192,6 +245,10 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 return;
             }
             object result=request.Operation switch{
+                "startStoreMove"=>this.service.StartStoreMove(user,ManagementJson.Read<PhysicalStoreMoveRequest>(request.Payload),operationToken),
+                "readStoreMoves"=>this.service.ReadStoreMoves(user,operationToken),
+                "storePlacementComparison"=>new PhysicalStorePlacementResponse(this.service.StorePlacementComparison(user,
+                    ManagementJson.Read<PhysicalStorePlacementRequest>(request.Payload),operationToken)),
                 "auditEvents"=>this.service.AuditEvents(user,ManagementJson.Read<AuditQuery>(request.Payload)),
                 "queryExecutionHistory"=>await this.service.QueryExecutionHistoryAsync(user,ManagementJson.Read<QueryExecutionHistoryQuery>(request.Payload),operationToken),
                 "auditSummaries"=>this.service.ReadSummaries(user,ManagementJson.Read<AuditQuery>(request.Payload)),
@@ -216,6 +273,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "version"=>this.service.Version(user,Id(request.Payload),request.Payload.GetProperty("version").GetInt64()),
                 "preview"=>this.service.Preview(user,ManagementJson.Read<DraftKey>(request.Payload)),
                 "cancelConfirmation"=>this.service.CancelConfirmation(user,ManagementJson.Read<DraftKey>(request.Payload)),
+                "discardUnpublishedDatabase"=>this.service.DiscardUnpublishedDatabase(user,ManagementJson.Read<DraftKey>(request.Payload)),
                 "previewTable"=>this.service.PreviewTable(user,ManagementJson.Read<TableDraftKey>(request.Payload)),
                 "apply"=>this.service.Apply(user,ManagementJson.Read<ApplyRequest>(request.Payload)),
                 "applyTable"=>this.service.ApplyTable(user,ManagementJson.Read<ApplyTableRequest>(request.Payload)),
@@ -231,6 +289,14 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "auditReadBuffer"=>this.service.ReadAuditStatus(user),
                 "users"=>this.service.Users(user,Cursor(request.Payload)),
                 "serverSettings"=>this.service.ServerSettings(user),
+                "databaseBackupRecoveryKey"=>this.service.ExportDatabaseBackupRecoveryKey(user),
+                "readDatabaseCalibrationSettings"=>this.service.ReadCalibrationSettings(user,ManagementJson.Read<string>(request.Payload)),
+                "saveDatabaseCalibrationSettings"=>this.service.SaveCalibrationSettings(user,ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload)),
+                "databaseBackups"=>this.service.DatabaseBackups(user,ManagementJson.Read<string>(request.Payload)),
+                "saveDatabaseBackupSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=false}),
+                "saveDatabaseRehearsalSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=true}),
+                "databaseBackupOperation"=>this.service.ReadDatabaseBackup(user,ManagementJson.Read<Guid>(request.Payload)).Status(),
+                "serverHealth"=>this.service.ServerHealth(user,operationToken),
                 "recoveryGuide"=>this.service.RecoveryGuide(user,ManagementJson.Read<RecoveryGuideRequest>(request.Payload).Scenario),
                 "authorizationDatabases"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationList>(user,request.Operation,ManagementJson.Read<DatabaseAuthorizationListQuery>(request.Payload),operationToken),
                 "authorizationDatabase"=>await this.service.ManageAuthorizationAsync<DatabaseAuthorizationInfo>(user,request.Operation,ManagementJson.Read<DatabaseAuthorizationQuery>(request.Payload),operationToken),
@@ -247,7 +313,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "functions"=>this.service.Functions(user,ManagementJson.Read<CatalogRequest>(request.Payload)),
                 "functionDetails"=>this.service.GetFunctionDetails(user,ManagementJson.Read<FunctionTarget>(request.Payload)),
                 "executeFunction"=>await this.service.ExecuteFunctionAsync(user,ManagementJson.Read<FunctionExecutionRequest>(request.Payload),operationToken),
-                "executeObject"=>await this.service.ExecuteObjectAsync(user,ManagementJson.Read<ObjectExecutionRequest>(request.Payload),operationToken),
+                "executeAdHocQuery"=>await this.service.ExecuteAdHocQueryAsync(user,ManagementJson.Read<AdHocQueryRequest>(request.Payload),operationToken),
+                "executeObject" or "executeReadOnlySql"=>await this.service.ExecuteObjectAsync(user,ReadObjectRequest(request),operationToken),
                 "commitRows"=>await this.service.CommitRowsAsync(user,ManagementJson.Read<TableRowBatch>(request.Payload),operationToken),
                 "changeUser"=>this.ChangeUser(user,request.Payload),
                 "changePassword"=>this.ChangePassword(user,request.Payload),
@@ -263,11 +330,12 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }catch(Exception error){
             if(request is null){this.ConnectionFailed?.Invoke(error);return;}var actual=error;if(error is System.Reflection.TargetInvocationException{InnerException:{} inner}){actual=inner;}
             var code="OperationFailed";if(actual is ManagementException management){code=management.Code;}else if(actual is Seamless.Security.AuthorizationException denied){code=denied.Code;}else if(actual is Seamless.Authentication.OidcAuthenticationException authentication){code=authentication.Code;}else if(actual is OperationCanceledException){code="Cancelled";}
-            else if(request.Operation=="commitRows"&&actual is Seamless.Database.ForeignKeyViolationException){code="Constraint";}
+            else if(actual is Seamless.Database.DatabaseConstraintViolationException||
+                request.Operation=="commitRows"&&actual is Seamless.Database.ForeignKeyViolationException){code="Constraint";}
             else if(request.Operation=="commitRows"&&actual is JsonException or FormatException or OverflowException){code="Validation";}
             try{await this.WriteResponseAsync(stream,new RpcResponse(request.Id,"error",ManagementJson.Element(new{}),code,actual.Message));}
             catch(ResponseDeliveryAborted){abort?.Invoke();}
-        }finally{executionLease?.Dispose();reservation?.Dispose();}
+        }finally{executionLease?.Dispose();reservation?.Dispose();queryActivity?.Dispose();}
     }
     private static RpcRequest ReadRequest(System.Buffers.ReadOnlySequence<byte> bytes){var reader=new Utf8JsonReader(bytes);var request=JsonSerializer.Deserialize<RpcRequest>(ref reader,ManagementJson.Options)??throw new ManagementException("Protocol","要求がありません。");if(reader.Read()){throw new ManagementException("Protocol","要求の末尾に余分なJSONがあります。");}return request;}
     private object SeedBatch(UserAccount user,JsonElement payload){this.service.SeedBatch(user,ManagementJson.Read<SeedBatchRequest>(payload));return new{success=true};}
@@ -316,11 +384,24 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         this.localBrowser?.Dispose();this.stopping.Cancel();this.managementService?.RequestStop();
         try{if(this.tcp is not null){await this.tcp.DisposeAsync();}}
         finally{
-            try{if(this.pipeAccept is not null){await this.pipeAccept;}await Task.WhenAll(this.connections.Values);this.sourceProjects.Dispose();}
+            try{
+                if(this.pipeAccept is not null){await this.pipeAccept;}
+                await Task.WhenAll(this.connections.Values);
+                if(this.authorization is{} gatewayAuthorization){await gatewayAuthorization.WaitForOwnerTransfersAsync();}
+                this.sourceProjects.Dispose();
+            }
             finally{
+                this.authorization?.Catalog?.DisposeServerHealth();
                 this.pipeMemoryPool?.Dispose();
                 try{this.pipeResources?.Dispose();}finally{this.stopping.Dispose();}
             }
         }
+    }
+    private static ObjectExecutionRequest ReadObjectRequest(RpcRequest request){
+        var execution=ManagementJson.Read<ObjectExecutionRequest>(request.Payload);
+        if((request.Operation=="executeReadOnlySql")!=(execution.ReadOnlySql is not null)){
+            throw new ManagementException("InvalidRequest","SQL 実行の要求が一致しません。");
+        }
+        return execution;
     }
 }

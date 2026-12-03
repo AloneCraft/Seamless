@@ -7,6 +7,10 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
     public Fragment ScalarFragment => scalarFragment;
     public string[] OuterParameterNames { get; init; } =Array.Empty<string>();
     public string BodyExpression { get; init; } = string.Empty;
+    internal sealed record ProjectedAny(PlanSourceLocation Condition,PlanSourceLocation WhenTrue,PlanSourceLocation WhenFalse);
+    internal ProjectedAny? AnyBranches { get; init; }
+    internal string AnyMarker(string part)=>FormattableString.Invariant(
+        $"{PlanSourceLocation.PipelineStageMarkerPrefix}projection-any:{scalarFragment.FragmentIndex}:{part}");
     public string ScalarExpression { get; init; } = string.Empty;
     public string ScalarReturnTypeName { get; init; } = string.Empty;
     public string ScalarStaticMethods { get; init; } = string.Empty;
@@ -98,6 +102,16 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
         var invocation=function+"("+string.Join(",",calls)+")";
         var body=this.BodyExpression.Replace(this.ScalarExpression,invocation);
         body=ReplaceParameterReferences(body,this.OuterParameterNames,arguments);
+        if(this.AnyBranches is not null && SyntaxFactory.ParseExpression(body) is {ContainsDiagnostics:false} expression
+            && StripParentheses(expression) is ConditionalExpressionSyntax conditional
+            && StripParentheses(conditional.WhenTrue) is InvocationExpressionSyntax{Expression:IdentifierNameSyntax call}
+            && call.Identifier.ValueText==function) {
+            // 条件の評価位置を保ち、展開した枝と残った呼び出しにそれぞれ生成範囲を付ける。
+            computation=Marked("true",computation);
+            body=expression.ReplaceNode(conditional,conditional
+                .WithCondition(MarkExpression("condition",conditional.Condition))
+                .WithWhenFalse(MarkExpression("false",conditional.WhenFalse))).ToFullString();
+        }
         return $$"""
             [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
             static {{scalarType}} {{function}}({{string.Join(",",parameters)}}){
@@ -106,6 +120,17 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
             }
             {{destination}}={{body}};
             """;
+
+        string Marked(string part,string code){
+            var marker=this.AnyMarker(part);
+            return $"/*{marker}:begin*/{code}/*{marker}:end*/";
+        }
+        ExpressionSyntax MarkExpression(string part,ExpressionSyntax expression)=>
+            SyntaxFactory.ParseExpression("("+Marked(part,expression.WithoutTrivia().ToFullString())+")").WithTriviaFrom(expression);
+        static ExpressionSyntax StripParentheses(ExpressionSyntax expression){
+            while(expression is ParenthesizedExpressionSyntax parentheses){expression=parentheses.Expression;}
+            return expression;
+        }
     }
 
     private sealed class CaptureAliases(IReadOnlyDictionary<string,string> captures):CSharpSyntaxRewriter{

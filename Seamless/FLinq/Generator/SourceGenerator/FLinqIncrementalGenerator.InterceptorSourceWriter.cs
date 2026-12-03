@@ -171,6 +171,7 @@ public sealed partial class FLinqIncrementalGenerator {
                         // [計測点] 目印付きの本体は計測版の組み立てにだけ渡す。通常版・実行計画・ハッシュは目印のない本体で作る。
                         var 目印付き本体 = ローカル本体;
                         ローカル本体=QueryProbeMarkers.Strip(ローカル本体);
+                        var 目印付き補助処理=ローカル静的メソッド群;
                         ローカル静的メソッド群=QueryProbeMarkers.Strip(ローカル静的メソッド群);
                         if(!string.IsNullOrWhiteSpace(ローカル静的メソッド群)) {
                             インデント付き追記(builder,ローカル静的メソッド群,"    ");
@@ -179,7 +180,11 @@ public sealed partial class FLinqIncrementalGenerator {
                         GeneratedExecutionAnnotations.MethodPlan(builder,target,(state.Trace??new OptimizationTraceCollector(target.Method.ToDisplayString())).CreateDocument());
                         インターセプターXmlコメント追加(builder,target);
                         var planAttributes=new StringBuilder();
-                        ExecutionPlanWriter.Append(planAttributes,target,state,ローカル本体,planDrafts,out var profileBinding);
+                        var previousPlanCount=planDrafts.Count;
+                        ExecutionPlanWriter.Append(planAttributes,target,state,ローカル本体,目印付き本体,目印付き補助処理,planDrafts,out var profileBinding);
+                        if(target.Configuration.EmitOptimizationStages){
+                            WriteOptimizationStageMethods(builder,target,state,ローカル本体,目印付き本体,目印付き補助処理,planDrafts,previousPlanCount,profileBinding);
+                        }
                         if(QueryProfileSource.Write(builder,target,state,ローカル本体,目印付き本体,planAttributes.ToString(),profileBinding,out var profileName)){
                             planDrafts[planDrafts.Count-1]=planDrafts[planDrafts.Count-1] with{ProfiledMethodName=profileName};
                             continue;

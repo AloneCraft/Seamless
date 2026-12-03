@@ -1,14 +1,25 @@
-:root{font-family:Inter,"Segoe UI","Noto Sans JP",system-ui,sans-serif;color:#353631;background:#fff;font-synthesis:none}
+:root{--行間隔:2px;--コード行高:calc(12px + var(--行間隔));font-family:Inter,"Segoe UI","Noto Sans JP",system-ui,sans-serif;color:#353631;background:#fff;font-synthesis:none}
 .操作アイコン{width:16px;height:16px;display:inline-block;flex:0 0 auto;vertical-align:-3px;pointer-events:none}
 .主要ボタン,.控えめボタン,.テキストボタン,.階層戻り,.ソース入口,.操作ハンドル{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .主要ボタン,.控えめボタン{min-height:32px}
 .コマンドアイコン{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
 .メニュー項目[data-破壊的=true] .コマンドアイコン{color:inherit}
 .ソース入口{justify-content:flex-start}
+[data-ui-sound-toggle]::before{content:"";inline-size:.5rem;block-size:.5rem;border:1px solid currentColor;border-radius:50%}
+[data-ui-sound-toggle][aria-pressed=true]::before{background:currentColor}
+.効果音設定{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding:4px 14px 10px}.効果音設定>.ソース入口{margin:0;padding:6px 4px}.効果音設定>select{min-width:0;font:inherit;padding:2px 4px}.効果音試聴{display:flex;flex-wrap:wrap;gap:4px}
+.効果音試聴設定{min-width:0}.効果音試聴設定[open]{flex-basis:100%}.効果音試聴設定>summary{cursor:pointer}.効果音試聴設定[open] .効果音試聴{margin-block-start:4px}
+.資源通知{position:relative;flex:none}.資源通知>summary{cursor:pointer;white-space:nowrap}.資源通知>summary span:not(:empty){margin-inline-start:.35rem}
+.資源通知詳細{position:absolute;inset-block-start:calc(100% + 6px);inset-inline-end:0;z-index:12;inline-size:min(32rem,calc(100vw - 3rem));max-block-size:55vh;overflow:auto;padding:12px;border:1px solid var(--線);border-radius:8px;background:#fff;color:var(--文字);box-shadow:0 8px 24px #293c2026}
+.資源通知詳細 p{overflow-wrap:anywhere;margin:0 0 4px;padding:4px 7px;border-inline-start:3px solid var(--線);font-size:.8rem}
+.資源通知 [data-resource-severity="warning"]{color:#855500;border-color:currentColor}.資源通知 [data-resource-severity="critical"]{color:#ab2739;border-color:currentColor}
 .表アイコン .操作アイコン{width:21px;height:21px}
-.分類名{font-size:11px;color:var(--補助)}.枝の開閉{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;min-height:24px;padding:0!important;width:20px;color:var(--補助)!important;border-radius:4px}.枝の開閉:hover{background:#dce5d8}.枝の開閉:focus-visible{outline:2px solid var(--強調);outline-offset:1px}.所属パンくず{display:flex;gap:6px;align-items:center;color:var(--補助);margin:16px 0 8px}.処理本体ラベル{display:block;margin-top:16px}.問い合わせ本体{display:block;width:100%;min-height:190px;padding:12px;border:1px solid var(--線);border-radius:6px;font-family:Consolas,monospace;font-size:12px;line-height:1.6;resize:vertical;background:#fafbf8;color:var(--文字)}
+.分類名{font-size:11px;color:var(--補助)}.枝の開閉{display:inline-flex;align-items:center;justify-content:center;flex:0 0 20px;min-height:24px;padding:0!important;width:20px;color:var(--補助)!important;border-radius:4px}.枝の開閉:hover{background:#dce5d8}.枝の開閉:focus-visible{outline:2px solid var(--強調);outline-offset:1px}.所属パンくず{display:flex;gap:6px;align-items:center;color:var(--補助);margin:16px 0 8px}.処理本体ラベル{display:block;margin-top:16px}.問い合わせ本体{display:block;width:100%;min-height:190px;padding:12px;border:1px solid var(--線);border-radius:6px;font-family:Consolas,monospace;font-size:12px;line-height:var(--コード行高);resize:vertical;background:#fafbf8;color:var(--文字)}
+:root:has(.管理ワークスペース){scrollbar-gutter:stable}
 body:has(.管理ワークスペース){margin:0}
-.管理ワークスペース{--線:#e9e8e3;--薄:#f7f7f3;--文字:#373832;--補助:#697164;--強調:#267768;display:flex;min-height:100vh;background:#fff;color:var(--文字);font-size:13px;line-height:1.5}
+.管理ワークスペース{--線:#e9e8e3;--薄:#f7f7f3;--文字:#373832;--補助:#697164;--強調:#267768;display:flex;min-height:100vh;background:#fff;color:var(--文字);font-size:13px;line-height:calc(1em + var(--行間隔))}
+.作業領域{overflow-anchor:none}
+.作業領域 :where(ul,ol):not([class])>li+li{margin-block-start:var(--行間隔)}
 .管理ワークスペース *{box-sizing:border-box}
 .管理ワークスペース button,.操作ポップ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
 .管理ワークスペース button:disabled,.操作ポップ button:disabled{opacity:.4;cursor:default}
@@ -27,8 +38,12 @@ body:has(.管理ワークスペース){margin:0}
 .検索入口{display:flex;gap:8px;align-items:center;width:100%;padding:9px 12px!important;border-radius:6px;color:#73756c!important;text-align:left;font-size:12px!important}
 .検索入口:hover{background:#ecece5}.検索入口>span{font-size:22px;line-height:16px}.検索入口 kbd{margin-left:auto;font-size:10px;color:#9a9b92}
 .対象行{position:relative;display:flex;align-items:center;min-height:35px;border-radius:5px;cursor:pointer;margin:1px 0;outline:none}
-.対象行:hover{background:#eeeee8}.対象行[data-選択中=true]{background:#e7ece5;color:#286c5c}
-.対象行:focus-visible,.DB一覧 :is(.対象行,.ツリー列行):focus{outline:2px solid #82afa3;outline-offset:-2px}
+.対象行:hover{background:#eeeee8}.対象行[data-選択中=true]:not(:where(.ナビゲーション[data-external-import-open=true] *)),
+.ナビゲーション .外部取り込み入口[aria-expanded=true]{background:#e7ece5;color:#286c5c}
+.ナビゲーション .外部取り込み入口[aria-expanded=true]{color:#286c5c!important}
+.対象行:focus-visible,.DB一覧 .ツリー列行:focus{outline:2px solid #82afa3;outline-offset:-2px}
+.DB一覧 .対象行:focus{outline:none}
+.DB一覧 .対象行:focus::after{content:"";position:absolute;inset:0 0 -1px;border:2px solid #82afa3;border-radius:inherit;pointer-events:none}
 .DB一覧 .対象行>.対象内容{order:0;flex:1;min-width:0}
 .DB一覧 .対象行>.操作帯{order:1}
 .ツリー列一覧{padding:2px 8px 5px 0;min-width:0}
@@ -36,10 +51,18 @@ body:has(.管理ワークスペース){margin:0}
 .ツリー列行:hover,.ツリー列行:focus-visible{background:#eeeee8}
 .ツリー列行 span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ツリー列行 small{margin-left:auto;color:#879578;overflow:hidden;text-overflow:ellipsis}
+.ツリー表方式{display:grid;gap:4px;padding:4px;min-width:0}
+.ツリー表方式 select{width:100%;min-width:0}
+.ツリー表トリガー{border:0;margin:4px 0;padding:0 4px;min-width:0}
+.ツリー表トリガー legend{padding:0}
+.ツリー表トリガー行{display:flex;align-items:baseline;gap:6px;padding-block:2px}
+.ツリー表トリガー行 input{margin:0;flex:none}
+.ツリー表トリガー行 span{overflow-wrap:anywhere}
+.ツリー表トリガー行 small{color:#526552;white-space:nowrap}
 .下書き二段{display:grid;align-content:center;grid-auto-rows:minmax(23px,auto);min-width:0}
 .対象内容:has(.下書き二段){min-height:62px}
 .対象内容:has(.下書き二段)>.ツリー関数戻り型{align-self:end}
-.所属並び項目>.対象行:has(.下書き二段)>.操作帯,.所属並び項目>.対象行:has(.下書き二段) .未適用印{display:none}
+.所属並び項目>.対象行:has(.下書き二段)>.操作帯{display:none}
 .下書き変更前,.下書き削除{color:#923e32;text-decoration:line-through;text-decoration-thickness:1px}
 .下書き変更前{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .下書き変更後{color:#195e4f;font-weight:600}
@@ -57,7 +80,7 @@ body:has(.管理ワークスペース){margin:0}
 .ツリー列入力 input[type=checkbox]{width:auto}
 .ツリー列診断{color:#a33;white-space:pre-wrap}
 .操作帯{display:flex;gap:0;width:44px;flex-shrink:0;opacity:0;pointer-events:none;transition:opacity 80ms}
-.対象行:hover>.操作帯,.対象行:focus-within>.操作帯,.対象行[data-選択中=true]>.操作帯,.対象行[data-メニュー中=true]>.操作帯{opacity:1;pointer-events:auto}
+.対象行:hover>.操作帯,.対象行:focus-within>.操作帯,.対象行[data-選択中=true]:not(:where(.ナビゲーション[data-external-import-open=true] *))>.操作帯,.対象行[data-メニュー中=true]>.操作帯{opacity:1;pointer-events:auto}
 .操作ハンドル,.ハンドル余白{width:22px;height:25px;display:inline-flex;align-items:center;justify-content:center;color:#a2a397!important;font-size:16px!important;border-radius:4px;padding:0!important}
 .操作ハンドル:hover{background:#dedfd5;color:#5e6256!important}.操作ハンドル[data-ドラッグ-id]{cursor:grab;touch-action:none}
 .対象内容{display:flex;gap:8px;align-items:center;min-width:0;flex:1;padding:5px 9px 5px 0}
@@ -67,25 +90,47 @@ body:has(.管理ワークスペース){margin:0}
 .システム区分{margin-top:25px;color:#8a8e80;font-size:11px}.システム区分 summary{cursor:pointer;padding:7px 13px}.接続フッター{margin-top:auto;border-top:1px solid #e5e4dc;padding:16px 10px 1px;display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:10px;color:#83887a}.接続フッター .接続点{margin:0}.利用者名{display:block;width:100%;padding-left:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .作業領域{--ペイン余白:24px;min-width:0;flex:1;display:flex;flex-direction:column}.上部バー{display:flex;justify-content:space-between;align-items:center;min-height:57px;border-bottom:1px solid var(--線);padding:0 var(--ペイン余白);color:#6d7266;font-size:11px}.環境ラベル{font-size:10px;color:#909486;border:1px solid #e9ebe4;border-radius:20px;padding:3px 10px}
 .変更印{color:#be8e43;font-weight:700}
+.ツリー未適用{display:inline-flex;flex:none;align-items:center;color:#8b692b}
+.ツリー未適用>.操作アイコン{inline-size:13px;block-size:13px}
+.対象内容:has(>.ツリー未適用)>.件数{order:1}
+.DB作業内容:not([hidden]){display:contents}
 .状態通知{min-height:26px;padding:6px var(--ペイン余白) 0;font-size:11px;color:#697563}.状態通知[data-エラー=true]{color:#a64d43;background:#fff7f4;padding-bottom:6px}
+.作業領域>.状態通知{position:relative;box-sizing:border-box;display:flex;flex:none;align-items:center;gap:8px;block-size:2.25rem;padding-block:0}
+.操作通知要約{flex:1;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.処理通知{position:fixed;inset-block-end:1rem;inset-inline-end:1rem;z-index:58;max-inline-size:calc(100vw - 2rem);pointer-events:none;font-size:.875rem}
+.処理通知 .処理表示{padding:.55rem .8rem;border:1px solid var(--線);border-radius:.5rem;background:#fff;color:var(--文字);box-shadow:0 3px 14px #20332624}
+.処理表示:not([hidden]){display:inline-flex;align-items:center;gap:.55em}
+.処理表示::before{content:"";flex:none;inline-size:.9em;block-size:.9em;border:2px solid #b9d5ca;border-block-start-color:#247c70;border-radius:50%;animation:処理表示回転 .8s linear infinite}
+.処理通知:has([data-manager-wait-client]:not([hidden])) [data-manager-wait-server]{display:none}
+@keyframes 処理表示回転{to{transform:rotate(1turn)}}
+@media(prefers-reduced-motion:reduce){.処理表示::before{animation:none}}
+.操作通知{flex:none}
+.操作通知>summary{cursor:pointer;white-space:nowrap}
+.操作通知詳細{position:absolute;inset-block-start:calc(100% + 4px);inset-inline-end:var(--ペイン余白);z-index:12;box-sizing:border-box;inline-size:min(34rem,calc(100% - var(--ペイン余白) - var(--ペイン余白)));max-block-size:45vh;overflow:auto;padding:14px;border:1px solid var(--線);border-radius:8px;background:#fff;box-shadow:0 8px 24px #293c2026;color:var(--文字)}
+.操作通知詳細>p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.状態通知[data-エラー=true] .操作通知詳細>p{color:#a64d43}
 .文書領域{min-width:0;width:100%;box-sizing:border-box;padding:34px var(--ペイン余白,24px) 60px;flex:1}.文書見出し{display:flex;justify-content:space-between;align-items:center;gap:20px}.種類ラベル{font-size:9px;font-weight:600;letter-spacing:2px;color:#9ca68e;margin:0 0 9px}h1{font-size:34px;line-height:1.25;font-weight:650;letter-spacing:-1.3px;margin:0 0 10px}.文書説明{font-size:13px;color:#727b6b;margin:0 0 12px}.文書操作{display:flex;align-items:center;gap:10px;flex-shrink:0}.版ラベル{color:#979e8c;font-size:10px;white-space:nowrap}.省略ボタン{font-size:17px!important;color:#8b9382!important;padding:5px 8px!important;border-radius:5px}.省略ボタン:hover{background:#f0f2eb!important}
 .表示切替{display:flex;align-items:center;gap:22px;border-bottom:1px solid var(--線);margin-top:26px;min-height:39px}.表示切替 button{height:39px;font-size:12px;color:#969d8a;padding:0 0 11px;border-bottom:2px solid transparent}.表示切替 button[data-選択中=true]{color:#407258;border-bottom-color:#407258}.下書き状態{margin-left:auto;font-size:11px;color:#69775b}
 .構造見出し{display:flex;align-items:center;justify-content:space-between;margin:30px 0 13px}h2{font-size:14px;letter-spacing:-.2px;margin:0}h3{font-size:13px;font-weight:600}.テキストボタン{font-size:11px!important;color:#7d8973!important;padding:5px 8px!important;border-radius:4px}.テキストボタン:hover{background:#f1f3ec!important}
 .控えめボタン{font-size:11px!important;padding:6px 11px!important;border:1px solid #e1e5d9!important;border-radius:5px;background:#fff!important;color:#65745a!important;white-space:nowrap}.控えめボタン:hover{background:#f6f8f1!important}.主要ボタン{font-size:11px!important;padding:7px 13px!important;border-radius:5px;background:#326f5b!important;color:white!important;white-space:nowrap}.主要ボタン:hover{background:#275e4b!important}
-.表カード{display:flex;align-items:center;gap:14px;border:1px solid var(--線);border-radius:7px;padding:17px 20px;margin:10px 0;box-shadow:0 1px 2px #232b0010}.表アイコン{width:36px;height:36px;display:grid;place-items:center;border-radius:7px;background:#f0f4e9;color:#829570;font-size:20px}.表カード strong{font-size:12px;font-weight:600}.表カード p{font-size:10px;color:#a0a58f;margin:3px 0 0}.表カード button{margin-left:auto}
+.表カード{display:flex;align-items:center;gap:14px;border:1px solid var(--線);border-radius:7px;padding:17px 20px;margin:0 0 var(--行間隔);box-shadow:0 1px 2px #232b0010}.表アイコン{width:36px;height:36px;display:grid;place-items:center;border-radius:7px;background:#f0f4e9;color:#829570;font-size:20px}.表カード strong{font-size:12px;font-weight:600}.表カード p{font-size:10px;color:#a0a58f;margin:3px 0 0}.表カード button{margin-left:auto}
 .空の構造{border:1px dashed #dfe5d4;border-radius:8px;margin-top:10px;min-height:245px;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#96a486;background:#fcfdf9}.空の構造>span{font-size:30px;color:#c4ceb9}.空の構造 h3{color:#879878;margin:10px 0 2px}.空の構造 p{font-size:11px;color:#a4ae96;margin:5px 10px 18px}
-.概要カード{border:1px solid var(--線);border-radius:9px;width:310px;margin-top:35px;padding:25px}.概要カード>span{display:block;font-size:26px;color:#8b9c78}.概要カード strong{font-size:36px;font-weight:500}.概要カード p{font-size:11px;color:#9da68d;margin:0 0 22px}
-.表入力カード{border:1px solid #dce5d1;background:#fcfdf9;border-radius:8px;padding:22px;margin:15px 0}.表入力カード h3{margin:0 0 18px}.名前入力列{display:flex;gap:20px}.名前入力列 label{display:flex;flex-direction:column;gap:5px;font-size:10px;color:#879674;flex:1}.名前入力列 input,.設計表 input{width:100%;font:inherit;font-size:12px;border:1px solid #e3e8da;border-radius:4px;padding:7px 9px;background:white;color:#556247;outline-color:#7aa97a}.設計表{border-collapse:collapse;width:100%;margin:22px 0 12px}.設計表 th{text-align:left;font-size:10px;font-weight:500;color:#93a17f;padding:7px}.設計表 td{padding:5px}.設計表 input[type=checkbox]{width:15px;accent-color:#518567}.表入力操作{display:flex;align-items:center;gap:10px}.表入力操作>span{flex:1}
-.コード見出し{display:flex;gap:15px;align-items:center;margin-top:24px;background:#fafbf7;border:1px solid var(--線);border-bottom:0;padding:10px 15px;border-radius:7px 7px 0 0}.コード見出し select{border:0;background:transparent;color:#69795a;font:inherit;font-size:11px;max-width:55%}.コード見出し>span{font-size:9px;color:#9ba88a;margin-left:auto}.コード面{display:flex;border:1px solid var(--線);border-radius:0 0 7px 7px;min-height:430px;overflow:hidden;background:#fdfefb}.行番号{font:12px/22px Consolas,monospace;padding:20px 12px 20px 17px;text-align:right;user-select:none;color:#c4cdb8;background:#fafbf7;min-width:48px;max-height:530px;overflow:hidden}.コード面 textarea{flex:1;width:100%;min-height:430px;max-height:530px;resize:vertical;border:0;padding:20px 15px;font:12px/22px Consolas,"Cascadia Code",monospace;background:transparent;color:#526347;outline:none;white-space:pre;tab-size:4}.構造診断{font-size:11px;color:#a16b4d;padding:10px}
+.表入力カード{border:1px solid #dce5d1;background:#fcfdf9;border-radius:8px;padding:22px;margin:15px 0}.表入力カード h3{margin:0 0 18px}.名前入力列{display:flex;gap:20px}.名前入力列 label{display:flex;flex-direction:column;gap:5px;font-size:10px;color:#879674;flex:1}.名前入力列 input,.設計表 input{width:100%;font:inherit;font-size:12px;border:1px solid #e3e8da;border-radius:4px;padding:7px 9px;background:white;color:#556247;outline-color:#7aa97a}.設計表{border-collapse:separate;border-spacing:0 var(--行間隔);width:100%;margin:22px 0 12px}.設計表 th{text-align:left;font-size:10px;font-weight:500;color:#93a17f;padding:7px}.設計表 td{padding:5px}.設計表 input[type=checkbox]{width:15px;accent-color:#518567}.表入力操作{display:flex;align-items:center;gap:10px}.表入力操作>span{flex:1}
+.コード見出し{display:flex;gap:15px;align-items:center;margin-top:24px;background:#fafbf7;border:1px solid var(--線);border-bottom:0;padding:10px 15px;border-radius:7px 7px 0 0}.コード見出し select{border:0;background:transparent;color:#69795a;font:inherit;font-size:11px;max-width:55%}.コード見出し>span{font-size:9px;color:#9ba88a;margin-left:auto}.コード面{display:flex;border:1px solid var(--線);border-radius:0 0 7px 7px;min-height:430px;overflow:hidden;background:#fdfefb}.行番号{font:12px/var(--コード行高) Consolas,monospace;padding:20px 12px 20px 17px;text-align:right;user-select:none;color:#c4cdb8;background:#fafbf7;min-width:48px;max-height:530px;overflow:hidden}.コード面 textarea{flex:1;width:100%;min-height:430px;max-height:530px;resize:vertical;border:0;padding:20px 15px;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace;background:transparent;color:#526347;outline:none;white-space:pre;tab-size:4}.構造診断{font-size:11px;color:#a16b4d;padding:10px}
 .作業領域>.適用カード{margin-inline:var(--ペイン余白)}.適用カード{margin-top:25px;border:1px solid #cbdcc0;border-radius:8px;padding:22px;background:#fcfef9}.適用カード>div>p{font-size:10px;color:#91a47e}.変更内容{font-size:11px;white-space:pre-wrap;max-height:180px;overflow:auto;color:#7c8c6d}.適用操作{display:flex;justify-content:flex-end;gap:9px;margin-top:18px}.作業フッター{display:flex;gap:25px;font-size:10px;color:#78846b;border-top:1px solid #f1f3ea;padding:11px var(--ペイン余白)}
 .操作ポップ{position:fixed;z-index:10000;visibility:hidden;background:#fff;color:#3d4238;min-width:280px;max-width:min(360px,calc(100vw - 24px));border:1px solid #e5e9de;border-radius:9px;box-shadow:0 12px 38px #293c2026,0 2px 7px #293c2014;font:12px/1.5 Inter,"Segoe UI",system-ui,sans-serif;overflow:auto;padding:7px}.メニュー見出し{display:flex;align-items:center;justify-content:space-between;padding:5px 7px;color:#a0a994;font-size:10px}.操作ポップ kbd{font:10px Inter,"Segoe UI",sans-serif;color:#a0ab91}.操作検索{box-sizing:border-box;width:100%;padding:8px 10px;margin:4px 0 7px;border:1px solid #d9e3ce;border-radius:5px;font:inherit;outline-color:#7fa177;background:#fcfef9;color:#5a684d}.メニュー候補{display:flex;flex-direction:column;gap:2px}.メニュー項目{display:flex;align-items:center;gap:11px;text-align:left;padding:8px 10px;border-radius:5px;min-height:34px;white-space:nowrap}.メニュー項目:hover,.メニュー項目:focus-visible{background:#f0f4e9;outline:none}.メニュー項目>span:nth-child(2){flex:1}.メニュー項目[data-破壊的=true]{color:#ad6250}.コマンドアイコン{width:18px;color:#91a77c;text-align:center;font-size:16px}.階層戻り{padding:6px 9px;font-size:10px!important;color:#8da278!important}.メニューフッター{border-top:1px solid #edf1e6;font-size:9px;color:#a9b49a;margin-top:6px;padding:7px 7px 0}.候補なし{font-size:11px;color:#a5ae98;padding:15px}
 .移動中{user-select:none}.移動プレビュー{position:fixed;z-index:11000;pointer-events:none;background:#fff;border:1px solid #cbdabb;border-radius:6px;padding:8px 16px;box-shadow:0 8px 24px #253d2026;color:#5c754b;font:12px system-ui;opacity:.95}.挿入位置{position:fixed;z-index:11001;pointer-events:none;width:3px;background:#65934b;border-radius:3px}
 @media(max-width:1000px){.ナビゲーション{width:218px;min-width:218px}.文書領域{padding-block:28px 45px}.文書操作{gap:6px}.版ラベル{display:none}}
 @media(prefers-reduced-motion:reduce){.操作帯{transition:none}}
-.型入力{position:relative;display:flex;align-items:center}.設計表 .型入力 input{padding-right:30px}.型候補ボタン{position:absolute;right:1px;top:1px;bottom:1px;width:29px;border-radius:0 3px 3px 0;background:#f3f6ee!important;color:#718265!important;font-size:16px!important}.型候補ボタン:hover{background:#e7eddf!important}.型候補一覧{min-width:230px;max-height:260px!important;padding:5px;overflow:auto}.型候補一覧 .メニュー項目{width:100%;font-family:Consolas,"Cascadia Code",monospace;min-height:30px}.型候補一覧 [aria-selected=true]{background:#edf3e6;outline:1px solid #c8d8bb;outline-offset:-1px}
-.型候補一覧 .メニュー項目{display:flex;gap:12px;justify-content:space-between}.型候補一覧 .メニュー項目 small{font:10px system-ui;color:#8b967f;white-space:nowrap}
+.型入力{position:relative;display:flex;align-items:center}.設計表 .型入力 input{padding-right:30px}.型候補ボタン{position:absolute;right:1px;top:1px;bottom:1px;width:29px;border-radius:0 3px 3px 0;background:#f3f6ee!important;color:#718265!important;font-size:16px!important}.型候補ボタン:hover{background:#e7eddf!important}.型候補一覧{min-width:230px;max-height:260px!important;padding:5px;overflow:auto}
+.補完候補行{min-height:28px;min-width:0}
+:is(.型候補一覧,.コード補完候補,.比較ソース .cm-tooltip-autocomplete > ul) > .補完候補行:not([hidden]){display:flex;gap:10px;align-items:baseline;width:100%;padding:5px 9px;text-align:left;min-width:0;font:14px/1.5 system-ui,sans-serif;box-sizing:border-box}
+:is(.型候補一覧,.コード補完候補,.比較ソース .cm-tooltip-autocomplete) .補完候補行 :is(small,.コード補完詳細,.cm-completionDetail){margin:0;color:#6d776a;font:11px/1.5 system-ui,sans-serif;white-space:nowrap}
+.型候補一覧 .補完候補行 small{margin-inline-start:auto}
+:is(.コード補完詳細,.比較ソース .cm-completionDetail){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.型候補一覧 .補完候補行[aria-selected=true],.コード補完候補 .補完候補行[aria-selected=true],.比較ソース .cm-tooltip-autocomplete li.補完候補行[aria-selected=true]{background:#e7eee8;color:#263e32;outline:1px solid #719879;outline-offset:-1px}
 .編集グリッド枠{overflow:auto;max-height:340px;margin:14px 0 4px;border:1px solid #d6dfd1;border-radius:4px;background:#fff}
-.編集グリッド{width:100%;min-width:440px;margin:0;table-layout:fixed;border-collapse:separate;border-spacing:0}
+.編集グリッド{width:100%;min-width:440px;margin:0;table-layout:fixed;border-collapse:separate;border-spacing:0 var(--行間隔)}
 .編集グリッド th{position:sticky;top:0;z-index:1;height:28px;padding:4px 8px;background:#f1f4ee;border-right:1px solid #dfe5db;border-bottom:1px solid #d6dfd1;color:#65745c;font-size:11px;white-space:nowrap;box-sizing:border-box}
 .編集グリッド th:nth-child(2){width:48%}.編集グリッド th.選択列{width:60px;text-align:center}
 .編集グリッド td{height:28px;padding:0;border-right:1px solid #e3e8df;border-bottom:1px solid #e3e8df;box-sizing:border-box;outline:none;background:#fff}
@@ -112,12 +157,12 @@ body:has(.管理ワークスペース){margin:0}
 .移動先強調{outline:2px solid #78ab9a;outline-offset:2px}
 .色付きコード{--読み取り専用背景:#fff0d2;display:grid;grid-template-columns:auto minmax(0,1fr);min-width:0;border:1px solid var(--線);border-radius:0 0 6px 6px;background:#fdfefb;overflow:hidden}
 .色付きコード>.コード補完,.色付きコード>[data-completion-error]{grid-column:1/-1;min-width:0;white-space:normal;padding:4px 8px}
-.コード行番号{position:relative;width:max(48px,calc(var(--コード番号桁,2)*1ch + 20px));min-height:0;overflow:hidden;background:#fafbf7;color:#a9b59d;text-align:right;user-select:none;font:12px/22px Consolas,"Cascadia Code",monospace}
-.コード行番号 pre,.コード色表示,.コード編集枠 textarea{margin:0;border:0;font:12px/22px Consolas,"Cascadia Code",monospace;font-variant-ligatures:none;tab-size:4;box-sizing:border-box;white-space:pre}
-.コード行番号 pre{position:absolute;top:0;right:0;min-width:100%;padding:16px 10px}.コード編集枠{position:relative;min-width:0;min-height:0;overflow:hidden}
+.コード行番号{position:relative;width:max(48px,calc(var(--コード番号桁,2)*1ch + 20px));min-height:0;overflow:hidden;background:#fafbf7;color:#a9b59d;text-align:right;user-select:none;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace}
+.コード行番号 pre,.コード色表示,.コード編集枠 textarea{margin:0;border:0;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace;font-variant-ligatures:none;tab-size:4;box-sizing:border-box;white-space:pre}
+.コード行番号 pre{position:absolute;top:0;right:0;min-width:100%;padding:16px 10px;cursor:pointer}.コード編集枠{position:relative;min-width:0;min-height:0;overflow:hidden}
 .コード色表示{position:absolute;top:0;left:0;width:100%;height:100%;padding:16px 12px;overflow:hidden;pointer-events:none;color:#334039}
 .コード色表示 code{display:block;font:inherit;transform-origin:top left}.コード色表示 .keyword{color:#2356a7}.コード色表示 .string{color:#9b472c}.コード色表示 .number{color:#784f99}.コード色表示 .comment{color:#52814a}.コード色表示 .directive{color:#865399}
-.固定コード行,.固定コード番号{min-width:0;margin:0;background:var(--読み取り専用背景);color:#614a2d;font:12px/22px Consolas,"Cascadia Code",monospace;tab-size:4}
+.固定コード行,.固定コード番号{min-width:0;margin:0;background:var(--読み取り専用背景);color:#614a2d;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace;tab-size:4}
 .固定コード番号{padding:0 10px;text-align:right;user-select:none}.固定コード行{padding:0 12px;overflow:auto}.固定コード行 code{font:inherit}.固定コード行 .keyword{color:#2356a7}
 .コード見出し>.固定行凡例{background:#fff0d2;color:#614a2d;padding:2px 6px;font-size:11px}
 .色付きコード[data-宣言表示=true] :is(.コード編集枠,.コード行番号){background:var(--読み取り専用背景)}
@@ -126,7 +171,7 @@ body:has(.管理ワークスペース){margin:0}
 .色付きコード[data-code-edit-start] .コード行番号{--編集行背景:#fafbf7}
 .対象文書>.文書見出し,.テーブル一括>.文書見出し{justify-content:flex-end}
 .構造クラス表示{margin-block:20px}.対象定義エディター>.構造クラス表示{margin:0}
-.コード編集枠 textarea{display:block;width:100%;height:calc(var(--コード行数)*22px + 32px);min-height:120px;max-height:560px;padding:16px 12px;outline:none;resize:vertical;background:transparent;color:transparent;caret-color:#263e32;overflow:auto}
+.コード編集枠 textarea{display:block;width:100%;height:calc(var(--コード行数)*var(--コード行高) + 32px);min-height:120px;max-height:560px;padding:16px 12px;outline:none;resize:vertical;background:transparent;color:transparent;caret-color:#263e32;overflow:auto}
 .色付きコード[data-待機中=true] .コード色表示{visibility:hidden}.色付きコード[data-待機中=true] textarea{color:#334039}
 .コード編集枠 textarea::selection{background:#b8d3ef80}.プロジェクトコード枠{flex:1;border:0;border-radius:0}.プロジェクトコード枠 .コード編集枠 textarea{height:100%;min-height:360px}
 .変更ソース表示{position:relative}
@@ -143,9 +188,9 @@ body:has(.管理ワークスペース){margin:0}
 .変更診断要約{white-space:pre-wrap;overflow-wrap:anywhere}
 .変更診断要約[data-severity=Error]{border-inline-start:3px solid #b6584b;padding-inline-start:10px}
 @media(max-width:760px){.コード診断吹き出し一覧{grid-template-columns:minmax(0,1fr)}}
-.文書領域.コード文書{padding-bottom:12px}.DBコード枠 .コード編集枠 textarea{height:var(--DBコード高さ,calc(var(--コード行数)*22px + 32px));max-height:none;resize:none}
+.文書領域.コード文書{padding-bottom:12px}.DBコード枠 .コード編集枠 textarea{height:var(--DBコード高さ,calc(var(--コード行数)*var(--コード行高) + 32px));max-height:none;resize:none}
 .DBコード枠[data-宣言表示=true] .コード編集枠 textarea{min-height:0}
-.DBコード枠:has(.固定コード行) .コード編集枠 textarea{min-height:22px}
+.DBコード枠:has(.固定コード行) .コード編集枠 textarea{min-height:var(--コード行高)}
 .色付きコード:has(.固定コード行) :is(.コード行番号 pre,.コード色表示,.コード編集枠 textarea){padding-block:0}
 @media(forced-colors:active){.コード色表示{display:none}.コード編集枠 textarea{color:CanvasText;caret-color:CanvasText}}
 
@@ -195,7 +240,7 @@ body:has(.管理ワークスペース){margin:0}
 .グリッド操作, .計画操作{display:flex;align-items:center;gap:8px}
 .件数バッジ{padding:3px 8px;border-radius:12px;background:#e5f0dc;color:#506e3d;font-size:11px;font-weight:500}
 .グリッド枠{flex:1;overflow:auto;border:1px solid #dce5d3;border-radius:6px;background:white}
-.データ表{width:100%;border-collapse:collapse;font-size:12px;text-align:left}
+.データ表{width:100%;border-collapse:separate;border-spacing:0 var(--行間隔);font-size:12px;text-align:left}
 .データ表 th{position:sticky;top:0;background:#f5f9f0;padding:8px 10px;border-bottom:1px solid #dce5d3;border-right:1px solid #eef3e9;font-weight:600;color:#4c633c;z-index:1}
 .列見出し{display:flex;flex-direction:column;gap:2px}
 .列見出し small{font-size:10px;color:#859a75;font-weight:normal}
@@ -213,13 +258,10 @@ body:has(.管理ワークスペース){margin:0}
 .新規行{background:#f3f9ed}
 .新規入力行{background:#fbfdf8}
 .新規入力印{display:block;text-align:center;font-size:14px;font-weight:700;color:#4c633c}
-.ツリー関数戻り型{display:inline-flex;align-items:center;flex-shrink:0;gap:3px;color:#526552}
-.ツリー関数戻り型:has(.型入力){flex:0 1 10rem;min-width:7rem}
-.ツリー関数戻り型:has(.型入力)+.未適用印{display:none}
-.ツリー関数戻り型 .型入力{flex:1;min-width:0}
-.ツリー関数戻り型 .型入力 input{width:100%;min-width:0;height:24px;box-sizing:border-box;border:1px solid #b5c8b7;border-radius:4px;padding:2px 24px 2px 5px;font:inherit}
-.関数型ボタン{background:transparent;border:0;color:inherit;font:inherit;font-size:12px;padding:2px 4px}
-.関数型ボタン:enabled:hover{background:#dfe9dc}
+.ツリー関数戻り型{flex:0 1 auto;min-width:0;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#526552}
+.ツリー行編集{display:flex;align-items:center;gap:3px;flex:1;min-width:0}
+.ツリー行編集>.ツリー名前入力,.ツリー行の型入力{flex:1;min-width:0}
+.ツリー行の型入力 .型入力 input{width:100%;min-width:0;height:24px;box-sizing:border-box;border:1px solid #b5c8b7;border-radius:4px;padding:2px 24px 2px 5px;font:inherit}
 .変更行{background:#fffcf0}
 .削除行{background:#fdf2f2}
 .データ表 .削除行 .テキストボタン{color:#8d3434}
@@ -254,7 +296,7 @@ body:has(.管理ワークスペース){margin:0}
 .プロパティ名{font-weight:600;color:#5c7849;min-width:90px}
 .プロパティ値{font-family:Consolas,monospace;color:#2e4024;word-break:break-all}
 .DOT枠{border:1px solid #dce5d3;border-radius:6px;background:#1e1e1e;padding:12px;overflow:auto}
-.DOTコード{margin:0;color:#d4d4d4;font-family:Consolas,monospace;font-size:11px;line-height:1.4}
+.DOTコード{margin:0;color:#d4d4d4;font-family:Consolas,monospace;font-size:11px;line-height:calc(1em + var(--行間隔))}
 .成果物検査{margin:0 18px 12px;padding:10px 12px;border:1px solid #dce5d3;border-radius:6px;background:#fafcf8}
 .成果物検査 summary{cursor:pointer;font-size:12px;font-weight:600}
 .成果物入力{display:flex;gap:8px;align-items:center}
@@ -265,7 +307,7 @@ body:has(.管理ワークスペース){margin:0}
 
 .DB名前変更{display:block;flex:1;min-width:0}.DB名前入力{box-sizing:border-box;width:100%;min-width:0;padding:2px 4px;border:1px solid #79a48b;border-radius:3px;font:inherit;background:#fff;color:inherit}.DB名前入力:focus{outline:2px solid #d9e9df;outline-offset:0}
 
-.ソース競合{margin:12px 0;padding:18px;border:1px solid #dbc8a4;border-radius:8px;background:#fffdf7}.ソース競合 header,.ソース競合 footer,.競合採用{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.ソース競合 h2{margin:0;font-size:18px}.競合ファイル{margin:18px 0}.競合ファイル h3{font-size:13px;overflow-wrap:anywhere}.競合比較{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.競合比較 label,.競合ファイル>label{display:flex;flex-direction:column;gap:6px;font-size:12px}.競合比較 textarea,.競合候補{box-sizing:border-box;width:100%;min-height:180px;border:1px solid #dce5d3;border-radius:4px;padding:8px;font:12px/1.5 Consolas,monospace;white-space:pre;resize:vertical}.競合比較 textarea{background:#f7f8f5}.競合候補{min-height:220px}.競合採用{justify-content:flex-start;margin:10px 0;font-size:12px}.競合採用 label{display:flex;gap:6px;align-items:center}@media(max-width:900px){.競合比較{grid-template-columns:1fr}}
+.ソース競合{margin:12px 0;padding:18px;border:1px solid #dbc8a4;border-radius:8px;background:#fffdf7}.ソース競合 header,.ソース競合 footer,.競合採用{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}.ソース競合 h2{margin:0;font-size:18px}.競合ファイル{margin:18px 0}.競合ファイル h3{font-size:13px;overflow-wrap:anywhere}.競合比較{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.競合比較 label,.競合ファイル>label{display:flex;flex-direction:column;gap:6px;font-size:12px}.競合比較 textarea,.競合候補{box-sizing:border-box;width:100%;min-height:180px;border:1px solid #dce5d3;border-radius:4px;padding:8px;font:12px/var(--コード行高) Consolas,monospace;white-space:pre;resize:vertical}.競合比較 textarea{background:#f7f8f5}.競合候補{min-height:220px}.競合採用{justify-content:flex-start;margin:10px 0;font-size:12px}.競合採用 label{display:flex;gap:6px;align-items:center}@media(max-width:900px){.競合比較{grid-template-columns:1fr}}
 
 .ビルド構成入力{display:flex;align-items:center;gap:6px;white-space:nowrap}.ビルド構成入力 select{background:#fdfefa;border:1px solid #dce5d1;border-radius:4px;padding:5px 8px;color:#526944;font:inherit}.ソース操作{flex-wrap:wrap}
 
@@ -302,6 +344,14 @@ body:has(.管理ワークスペース){margin:0}
 .対象情報 dt{color:var(--muted,#81917d);font-size:12px}
 .対象情報 dd{margin:0;overflow-wrap:anywhere}
 .DB情報{padding:12px 0 24px;border-bottom:1px solid var(--line,#e0e7db);margin-bottom:24px}
+.SQLクエリ>label{display:grid;gap:6px;margin:12px 0 8px}
+.SQLクエリ textarea{box-sizing:border-box;width:100%;resize:vertical;padding:10px;border:1px solid var(--line,#e0e7db);border-radius:4px;font:13px/1.5 Consolas,monospace}
+.SQLクエリ>section>details{margin-top:10px;padding:12px;border:1px solid var(--line,#e0e7db);border-radius:6px}
+.SQLクエリ dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px}
+.SQLクエリ dd{margin:0;overflow-wrap:anywhere}
+.SQLクエリ section table{width:100%;text-align:left}
+.SQLクエリ section :is(th,td){padding:4px 8px}
+.DB校正設定{padding-bottom:12px;margin-bottom:12px}.DB校正設定 .小案内{padding-left:0;margin:8px 0}.DB校正設定フォーム,.DB校正設定フォーム label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.DB校正設定フォーム input{width:7rem;max-width:100%;padding:6px 8px;border:1px solid var(--line,#d6e0ce);border-radius:5px;color:inherit;background:var(--surface,#fff)}
 .対象定義エディター{padding:20px 0;min-width:0}
 .対象文書 [role=tabpanel]{min-width:0}
 .問い合わせ結果>output{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -369,38 +419,135 @@ main:has(>.テーブル一括) .グリッド枠{max-height:min(52vh,36rem);flex:
 .参照関係入力{display:flex;flex-wrap:wrap;align-items:end;gap:12px 18px;padding:12px;border:1px solid #dce4d6;border-radius:6px}
 .参照関係入力 label{display:flex;flex-direction:column;gap:4px}
 .関係図操作,.関係の詳細{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}
-.関係図倍率{width:140px;max-width:100%;min-height:36px;margin:0;accent-color:#306958}
+.関係図下書き操作{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-inline-start:auto}
+.関係図下書き操作:has(>.関係図適用状態){position:relative;padding-block-end:18px}
+.関係図適用状態{position:absolute;inset-inline:0;inset-block-end:0;display:flex;justify-content:flex-end;gap:6px;line-height:16px;font-size:12px;color:var(--補助)}
+.関係図適用状態>[role=status]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.関係図状態詳細{flex:none}.関係図状態詳細>summary{cursor:pointer}
+.関係図状態詳細>.操作通知詳細{inset-inline-end:0;inline-size:min(28rem,100%)}
+.関係図状態詳細 .適用結果照会詳細{position:static}
+.関係図検証診断{margin:0;padding-inline-start:1.2em;overflow-wrap:anywhere}
 .関係図操作 span{margin-inline-start:8px;color:#526552;font-size:13px}
+.関係文書.グラフ最大化>.関係図,.関係文書:fullscreen>.関係図{flex:1 0 260px;height:auto;min-height:260px}
+.関係文書:fullscreen{box-sizing:border-box;display:flex;flex-direction:column;gap:8px;width:100%;height:100%;margin:0;padding:18px 24px;overflow:auto;background:#fff}
+.関係端点凡例{display:inline-flex;align-items:center;gap:6px}
+.関係端点凡例 i{display:inline-block;width:9px;height:9px;border:1.6px solid currentColor;border-radius:50%}
+.関係全画面通知{position:absolute;inset-inline-start:100%;inset-block-end:0;width:max-content;max-width:200px;padding:6px;border:1px solid #cbd9ca;border-radius:6px;background:#fff}
+[data-graph-fullscreen][aria-pressed=true]{background:#cee7da}
+.グラフズーム操作{position:absolute;inset-inline-start:12px;inset-block-end:12px;z-index:3;display:grid;justify-items:center;gap:5px;padding:6px;border:1px solid #cbd9ca;border-radius:8px;background:#fbfdf9;box-shadow:0 2px 7px #20332620;cursor:default}
+.グラフズーム操作 output{min-width:4ch;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:#375a4a}
+.グラフズームトラック{position:relative;width:34px;height:108px}
+.グラフズームトラック input{position:absolute;inset:0 auto 0 0;writing-mode:vertical-lr;direction:rtl;width:24px;height:100%;margin:0;accent-color:#306958;cursor:pointer}
+.グラフズーム目盛{position:absolute;inset:7px 1px 7px auto;width:7px;color:#718b77;pointer-events:none}
+.グラフズーム目盛 i{position:absolute;inset-inline-start:0;inset-block-end:var(--目盛位置);width:5px;border-block-start:1px solid currentColor}
+.グラフズーム目盛 i.標準倍率{width:8px;border-block-start-width:2px;color:#306958}
+.グラフズームボタン{display:flex;gap:4px}
+.グラフズームボタン .控えめボタン{inline-size:30px;block-size:30px;min-height:0;justify-content:center;padding:0}
+.計画グラフ表示枠{position:relative;min-width:0;min-height:0}
 .関係図{position:relative;isolation:isolate;height:clamp(340px,59vh,740px);overflow:hidden;border:1px solid #dce4d6;border-radius:8px;background:#f8faf6 radial-gradient(#ccdbd0 1px,transparent 1px) 0 0/18px 18px;cursor:grab;touch-action:none}
 .関係図[data-relation-line-hover],.関係図 .関係図接続名{cursor:pointer}
 .関係図.関係図移動中{cursor:grabbing;user-select:none}
 .関係図 canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .関係図面{position:absolute;inset:0;transform-origin:0 0;pointer-events:none}
-.関係表{cursor:default;position:absolute;box-sizing:border-box;width:190px;border:1px solid #a5bbad;border-radius:7px;background:white;box-shadow:0 2px 6px #18352820;pointer-events:auto}
-.関係表 h2{display:flex;align-items:center;gap:7px;margin:0;padding:9px 10px;background:#e8f0e8;border-radius:6px 6px 0 0;font-size:14px;overflow-wrap:anywhere}
-.関係端子{display:flex;align-items:center;gap:5px;min-height:31px;width:100%;padding:4px 8px;box-sizing:border-box;text-align:left;border-top:1px solid #e0e9df;font-size:13px;overflow-wrap:anywhere}
-.関係端子:enabled{cursor:crosshair}
-.関係端子:disabled{cursor:default}
+.関係表{position:absolute;box-sizing:border-box;width:190px;border:1px solid #a5bbad;border-radius:7px;background:white;box-shadow:0 2px 6px #18352820;pointer-events:auto;cursor:default}
+.関係表[data-relation-x]{z-index:1}
+.関係表.関係表移動中{z-index:2}
+.関係表 h2{display:flex;align-items:center;gap:7px;margin:0;padding:9px 10px;background:#e8f0e8;border-radius:6px 6px 0 0;font-size:14px}
+.関係表 [data-relation-label]{min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.関係表 h2>.操作アイコン,.関係端子>.主キー印{flex:none}
+.関係図全文ヒント{position:absolute;z-index:4;box-sizing:border-box;max-inline-size:min(30rem,calc(100% - 16px));padding:4px 8px;border-radius:4px;background:#243732;color:#fff;font-size:12px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}
 .関係図[data-relation-drop="true"] [data-relation-caption]{cursor:move;user-select:none;touch-action:none}
 .関係図.関係図移動中 [data-relation-caption]{cursor:grabbing}
+.関係表列{position:relative}
+.関係列選択順{position:absolute;right:calc(100% + 5px);top:50%;transform:translateY(-50%);min-width:18px;padding:2px 3px;border-radius:5px;background:#246955;color:#fff;text-align:center;line-height:1.1;pointer-events:none}
+.関係表[data-relation-drop-match]{z-index:1;outline:3px solid var(--関係候補色);animation:関係候補強調 .65s ease-in-out infinite alternate}
+.関係表[data-relation-drop-match="OK"]{--関係候補色:#247654}
+.関係表[data-relation-drop-match="NG"]{--関係候補色:#ad3d2f;outline-style:dashed}
+.関係表[data-relation-drop-match]::after{content:attr(data-relation-drop-match);position:absolute;top:-18px;right:-6px;padding:3px 7px;background:var(--関係候補色);color:#fff;border-radius:5px;font-weight:700;pointer-events:none}
+@keyframes 関係候補強調{from{outline-offset:1px}to{outline-offset:5px}}
+@media(prefers-reduced-motion:reduce){.関係表[data-relation-drop-match]{animation:none}}
+.関係表列:has(.関係列編集) .関係端子{padding-inline-end:26px}
+.関係列編集{position:absolute;right:2px;top:50%;transform:translateY(-50%);opacity:0}
+.関係表列:hover .関係列編集,.関係表列:focus-within .関係列編集{opacity:1}
+.関係図[data-relation-overview="true"] .関係列編集{visibility:hidden}
+.関係表:has(.関係列入力){z-index:3}
+.関係表列:has(.関係列入力)>.関係端子{visibility:hidden}
+.関係列入力{position:absolute;inset:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 39px repeat(3,21px);align-items:center;gap:2px;min-inline-size:214px;margin:0;padding:2px 3px;border:1px solid #8bb7a6;background:#eff7ef;cursor:default;touch-action:auto}
+.関係列入力>input,.関係列入力 .型入力 input{width:100%;min-width:0;height:24px;box-sizing:border-box;padding:2px 4px;border:1px solid #b5c8b7;border-radius:4px;font:inherit;font-size:12px}
+.関係列入力 .型入力 input{padding-inline-end:20px}
+.関係列入力 .型候補ボタン{width:18px;height:22px}
+.関係列入力 .型候補一覧[popover]{inset:auto;margin:0}
+.関係列入力 .行右ボタン,.関係列キー>summary{display:grid;place-items:center;width:100%;height:24px;min-width:0;padding:0;cursor:pointer}
+.関係列キー>summary{list-style:none}
+.関係列キー>summary::-webkit-details-marker{display:none}
+.関係列キー操作{display:flex;align-items:center}
+.関係列キー{flex:1;min-inline-size:0}
+.列主キー切替{position:relative;display:inline-grid;place-items:center;flex:none;inline-size:24px;block-size:24px;color:#596b61;cursor:pointer}
+.列主キー切替 input{position:absolute;inset:0;inline-size:100%;block-size:100%;margin:0!important;opacity:0;cursor:inherit}
+.列主キー切替>span{position:relative;display:grid;place-items:center;inline-size:21px;block-size:21px;border:1px solid #a5bbad;border-radius:4px;pointer-events:none}
+.列主キー切替 b{position:absolute;right:0;bottom:-1px;background:#276952;color:#fff;font-size:10px;line-height:11px;border-radius:2px;visibility:hidden}
+.列主キー切替 input:checked+span{color:#1c664d;background:#dceee5;border-color:#34795f}
+.列主キー切替 input:checked+span b{visibility:visible}
+.列主キー切替 input:focus-visible+span{outline:2px solid #34795f;outline-offset:1px}
+.列主キー切替:has(input:disabled){opacity:.6;cursor:default}
+.関係列キー .関係図キー選択{position:absolute;z-index:1;inset:100% 0 auto;display:grid;gap:2px;max-height:140px;overflow:auto;margin:0;padding:4px 6px;border:1px solid #a5bbad;border-radius:4px;background:#fbfdf9;box-shadow:0 3px 8px #18352830}
+.関係図入力,.関係エラー吹き出し{position:absolute;z-index:2;box-sizing:border-box;max-height:calc(100% - 24px);overflow:auto;background:#fbfdf9;border:1px solid #a5bbad;border-radius:8px;box-shadow:0 4px 14px #18352830;cursor:default;touch-action:auto}
+.関係図入力{top:8px;left:12px;width:min(390px,calc(100% - 24px));display:grid;gap:10px;margin:0;padding:12px}
+.関係図入力 label,.関係図項目{display:grid;gap:4px}
+.関係図入力 .型入力{width:100%;min-width:0}
+.関係図入力操作{display:flex;flex-wrap:wrap;gap:8px}
+.関係図キー選択{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+.関係図キー選択 label{display:flex}
+.関係ツリー入力{min-inline-size:0;display:grid;gap:6px;margin:3px 0 7px 16px;padding:6px;border:0}
+.関係ツリー入力>div>span{display:block;font-size:12px;overflow-wrap:anywhere}
+.関係ツリー入力 .型入力 input{width:100%;min-width:0;padding-inline-end:30px;box-sizing:border-box}
+.関係ツリー名前{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start}
+.関係ツリー列{display:grid;row-gap:var(--行間隔);margin:4px 0 0 7px;padding:0 0 0 7px;border-inline-start:1px solid #ccd8ca;list-style:none}
+.関係ツリー列名{display:flex;justify-content:space-between;gap:5px;font-size:12px;overflow-wrap:anywhere}
+.関係ツリー列名 small{text-align:end;color:#526552}
+.関係エラー吹き出し{top:12px;right:12px;width:max-content;max-width:min(360px,calc(100% - 24px));padding:6px;border-color:#bd6d63;background:#fff5f2}
+.関係エラー吹き出し button{display:block;width:100%;text-align:left;white-space:normal;color:#8d2f24}
+.関係表,.関係表 h2,.関係端子,.関係図接続名,.関係文書 [data-graph-zoom] button{transition:background-color .14s,border-color .14s,box-shadow .14s,color .14s}
+.関係表:has(h2:hover){box-shadow:0 3px 13px #18352842}
+.関係表 h2:hover,.関係表 h2:focus-visible{background:#dceee5}
+.関係図接続名[data-relation-hover="true"]{z-index:1;box-shadow:0 0 0 2px #25896c70}
+.関係図入力,.関係エラー吹き出し,.関係列選択順{animation:関係図表示 .16s ease-out}
+.関係文書.グラフ最大化,.関係文書:fullscreen{animation:関係図表示 .18s ease-out}
+@keyframes 関係図表示{from{opacity:.55}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){.関係文書,.関係文書 *{animation:none!important;transition:none!important}}
+.関係端子{display:flex;align-items:center;gap:5px;min-height:31px;width:100%;padding:4px 8px;box-sizing:border-box;text-align:left;border-top:1px solid #e0e9df;font-size:13px}
+.関係端子:enabled{cursor:crosshair}
+.関係端子:disabled{cursor:default}
 .関係端子:enabled:hover,.関係端子[aria-pressed="true"]{background:#dceee5}
-.関係端子 small{margin-inline-start:auto;color:#526552;text-align:end}
-.関係図接続名{position:absolute;transform:translate(-50%,-50%);max-width:116px;padding:3px 5px;border:1px solid #b9cbbe;border-radius:4px;background:#fbfdf8;color:#285849;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:auto}
-.関係図接続名:hover,.関係図接続名[aria-pressed="true"]{background:#cee7da}
+.関係端子[data-relation-endpoint="source"]{background:#d9ede3;box-shadow:inset 4px 0 #17684f;color:#1b3f32}
+.関係端子[data-relation-endpoint="target"]{background:#dde8f6;box-shadow:inset -4px 0 #365b87;color:#263f60}
+.関係端子[data-relation-endpoint="both"]{background:#e5e9f3;box-shadow:inset 4px 0 #17684f,inset -4px 0 #365b87}
+.関係端子 small{flex:none;max-inline-size:42%;margin-inline-start:auto;color:#526552;text-align:start}
+.関係図 .関係図接続名{position:absolute;transform:translate(-50%,-50%) scale(var(--関係名倍率補正,1));max-width:166px;min-height:22px;box-sizing:border-box;padding:2px 7px;border:1px solid #819e8c;border-radius:7px;background:#fbfdf8;color:#285849;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:auto}
+.関係図接続名[data-relation-error="true"]{color:#8d2f24;border-color:#bd6d63;background:#fff5f2}
+.関係図接続名:hover,.関係図接続名[aria-pressed="true"]{background:#d7ebdf;border-color:#2c765e;color:#174d3b}
+.関係図接続名[aria-pressed="true"]{z-index:2;box-shadow:0 0 0 2px #fff}
+.関係図接続名:has(+.関係図接続名入力){visibility:hidden}
+.関係図 .関係図接続名入力{z-index:5;width:230px;max-width:none;overflow:visible;padding:2px;background:#eff7ef;cursor:text}
+.関係図接続名入力 input{width:100%;box-sizing:border-box;font:inherit}
+.関係図[data-relation-overview=true] [data-relation-edge]:not([aria-pressed=true]):not([data-relation-hover=true]):not([data-relation-preview]):not(:focus-visible){opacity:0;pointer-events:none}
 .関係図空{position:relative;margin:20px;color:#526552}
 .ツリー列外枠.ツリー列編集中{height:auto;min-height:30px}
 .ツリー列確認{border:1px solid var(--線);border-radius:8px;padding:16px;color:var(--文字);max-width:calc(100vw - 32px)}
 .ツリー列確認::backdrop{background:#16251e50}
 .ツリー列確認 p{margin:0 0 12px}
-[data-tree-inline-editor]{display:contents}
+[data-tree-inline-editor]{display:flex;align-items:center;gap:var(--ツリー間隔,4px);flex:1;min-inline-size:0}
+[data-tree-inline-editor]>input{flex:1;min-inline-size:0}
 .ツリー列確認 h2{display:flex;align-items:center;gap:8px;font-size:16px;margin:0 0 14px}
 .名前参照確認{width:min(720px,calc(100vw - 32px))}
 .名前参照確認 pre{padding:8px;max-height:18vh;overflow:auto;background:#f6f7f2;white-space:pre-wrap;overflow-wrap:anywhere}
 .ツリー列確認操作{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+.ツリー列確認 [data-skip-database-backup][hidden]{display:none}
 .ツリー列外枠>.ツリー列編集行{display:flex;flex-wrap:wrap;align-items:center;gap:3px;min-width:0}
 .ツリー列外枠>.ツリー列編集行>input:not([type=checkbox]),.ツリー列外枠>.ツリー列編集行 .型入力 input{height:24px;min-height:0;box-sizing:border-box;padding:2px 5px;font-size:12px}
 .ツリー列外枠>.ツリー列編集行>input:not([type=checkbox]){flex:1 1 58px;min-width:0;width:auto}
-.ツリー列外枠>.ツリー列編集行 .型入力{height:24px;flex:2 1 125px;min-width:min(125px,100%)}
+.ツリー列型入力{flex:2 1 125px;min-width:min(125px,100%)}
+.ツリー列外枠>.ツリー列編集行 .型入力{height:24px;min-width:0}
 .ツリー列外枠>.ツリー列編集行 .型入力 input{padding-right:28px}
 .ツリー列外枠>.ツリー列編集行 .型候補ボタン{width:24px;height:22px}
 .ツリー列外枠>.ツリー列編集行 input[type=checkbox]{margin:0 2px;flex:0 0 auto}
@@ -419,8 +566,8 @@ button.テキストボタン.ツリー追加行{color:#80857e}
 button.テキストボタン.ツリー追加行:hover{color:#405b49}
 /* 名前・コピー・削除は、行にマウスを乗せたとき・フォーカス時・選択中に表示し、通常は名前を読めるようにする。行の高さと位置は変えない。 */
 .対象行 .行右操作{display:none}
-.対象行:hover .行右操作,.対象行:focus-within .行右操作,.対象行[data-選択中=true] .行右操作{display:flex}
-.対象行:has(.ツリー関数戻り型 .型入力)>.行右操作,.対象行:has(.ツリー関数戻り型 .型入力)>.操作帯{display:none}
+.対象行:hover .行右操作,.対象行:focus-within .行右操作,.対象行[data-選択中=true]:not(:where(.ナビゲーション[data-external-import-open=true] *)) .行右操作{display:flex}
+.対象行:has(.ツリー行編集)>:is(.行右操作,.操作帯),.ツリー行編集~.ツリー未適用{display:none}
 /* 生成コード表示: 左ツリーのメニューから開く読取専用のパネル。Escで閉じる。未対応の案内は赤い大きな太字。 */
 .生成コード表示{position:fixed;inset:5vh 4vw;z-index:60;background:#fff;border:1px solid #d6d6cf;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.25);display:flex;flex-direction:column;gap:8px;padding:12px 16px}
 .生成コード見出し{display:flex;justify-content:space-between;align-items:center;gap:8px}
@@ -434,6 +581,40 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 /* 外部DBの取り込み: 左ツリーの「外部DBから取り込む」から開く窓。接続 → 下見 → 取り込み → 報告の順に下へ伸びる。 */
 .外部DB取り込み{position:fixed;inset:5vh 8vw;z-index:60;background:#fff;border:1px solid #d6d6cf;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.25);display:flex;flex-direction:column;gap:8px;padding:12px 16px}
 .外部DB本体{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px}
+.外部DB本体>.設定入力枠{margin:0;min-inline-size:0;padding:10px 14px}
+.取り込み入力枠 legend{max-inline-size:100%;box-sizing:border-box}
+.取り込み入力枠 .設定入力一覧{grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:8px 12px}
+.取り込み入力枠 .設定入力一覧 label{gap:4px;min-inline-size:0}
+.取り込み入力枠 .設定入力一覧 :is(input,select){min-inline-size:0;padding-block:6px}
+.取り込み接続注記{margin-inline-start:.75em;color:#697563;font-size:11px}
+.取り込み接続オプション,.取り込み接続操作,.取り込み接続結果,.取り込み接続文字列{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.取り込み接続オプション,.取り込み接続操作{margin-block-start:6px}
+.取り込み接続オプション .設定チェック,.取り込み入力枠 .小案内{margin:0}
+.取り込み接続操作{justify-content:space-between;align-items:flex-start}
+.取り込み接続結果{margin-inline-start:auto;justify-content:flex-end}
+.取り込み接続結果 .小案内{min-inline-size:0;overflow-wrap:anywhere}
+.取り込み接続文字列{min-inline-size:0}
+.取り込み接続文字列 details{min-inline-size:0}
+.取り込み接続文字列 .外部DB下書き{margin:4px 0 0;overflow-wrap:anywhere}
+.取り込みコピー案内{font-size:12px;color:#697563}
+.取り込みコピー案内:empty{display:none}
+.取り込み入力枠 .取り込みDB指定{display:flex;flex-wrap:wrap;align-items:end}
+.取り込みDB指定 label{flex:1 1 12rem}
+.取り込みDB指定 button{margin-inline-start:auto}
+.外部DB操作{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;flex:none;padding-block-start:8px;border-top:1px solid var(--線)}
+.外部DB進捗{display:grid;gap:4px;flex:1 1 16em;min-inline-size:0}
+.取り込み進捗棒{position:relative;block-size:8px;inline-size:100%;overflow:hidden;border-radius:999px;background:#e5ece6}
+.取り込み進捗棒 span{position:absolute;inset:0;border-radius:inherit;background:var(--強調,#287264);transform:scaleX(var(--取り込み割合,0));transform-origin:left;transition:transform 460ms linear}
+.取り込み進捗棒[data-indeterminate=true] span{inline-size:38%;transform:none;transition:none;animation:取り込み進行 1.6s cubic-bezier(.42,0,.58,1) infinite}
+@keyframes 取り込み進行{from{transform:translateX(-101%)}to{transform:translateX(265%)}}
+.外部DB取り込み .取り込み取消ボタン{border-color:#567064!important;background:#f7faf7!important}
+.外部DB取り込み .取り込み取消ボタン:enabled:hover{border-color:#315e4c!important;background:#e2efe7!important}
+.外部DB取り込み .取り込み取消ボタン:focus-visible{outline:2px solid var(--強調,#287264);outline-offset:2px}
+.外部DB取り込み .取り込み診断[data-エラー=true]{max-block-size:clamp(4rem,24vh,12rem);overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+@media(prefers-reduced-motion:reduce){.取り込み進捗棒 span{transition:none}.取り込み進捗棒[data-indeterminate=true] span{animation:none;transform:translateX(82%)}}
+.外部DB進捗 small{font-variant-numeric:tabular-nums}
+.取り込み中断の選択{flex-basis:100%;max-block-size:45vh;overflow:auto}
+.取り込み中断の選択 ul{max-block-size:12em;overflow:auto}
 .外部DB取り込み .未対応通知{color:#d00000;font-weight:800;margin:4px 0}
 .外部DB差の一覧{list-style:none;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
 .外部DB差の一覧>li{border-top:1px solid #e6e6df;padding-top:6px}
@@ -456,8 +637,15 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .比較エディター .cm-mergeView{max-height:min(56vh,40rem);overflow:auto}
 .比較エディター .cm-mergeViewEditor{min-width:0;overflow:hidden}
 .比較エディター .cm-mergeViewEditor+.cm-mergeViewEditor{border-left:1px solid #dbe2d3}
-.比較エディター .cm-editor .cm-scroller{overflow-x:auto}
-.比較エディター .cm-editor :is(.cm-content,.cm-gutter){line-height:15px}
+.比較エディター .cm-editor .cm-scroller{overflow-x:auto;scrollbar-width:none}
+.比較横スクロール{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid #dbe2d3;background:#f1f5eb}
+.比較横スクロール:not(:has([data-超過=true])){display:none}
+.比較横スクロール>div{min-width:0;height:16px;overflow:auto hidden;scrollbar-width:auto}
+.比較横スクロール>div[data-超過=false]{visibility:hidden}
+.比較横スクロール span{display:block;height:1px}
+.比較エディター [data-比較つかむ=true] .cm-content{cursor:grab}
+.比較エディター [data-比較ドラッグ=true],.比較エディター [data-比較ドラッグ=true] .cm-content{cursor:grabbing}
+.比較エディター .cm-editor :is(.cm-content,.cm-gutter){line-height:calc(1em + var(--行間隔))}
 .比較署名{position:absolute;z-index:4;transform:translateY(-100%);background:white;border:1px solid #bdcfb4;padding:6px 9px;border-radius:6px;box-shadow:0 3px 9px #20332620;font:12px var(--mono,Consolas,monospace);pointer-events:none}
 .比較署名 strong{background:#e0ebde}
 .比較修正候補{position:absolute;z-index:8;max-inline-size:min(38rem,100%);max-block-size:55vh;overflow:auto;padding:10px;background:#fff;border:1px solid #bdcfb4;border-radius:7px;box-shadow:0 4px 14px #20332626}
@@ -476,15 +664,53 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .計画演算アイコン[data-operator=filter],.計画演算アイコン[data-operator=limit]{--演算色:#94531c;--演算背景:#fff1da}
 .計画演算アイコン[data-operator=project],.計画演算アイコン[data-operator=sort]{--演算色:#225c99;--演算背景:#e8f1fc}
 .計画演算アイコン[data-operator=join],.計画演算アイコン[data-operator=combine]{--演算色:#684293;--演算背景:#f1eafa}
+.計画演算アイコン[data-operator=hash-join],.計画演算アイコン[data-operator=point-or-hash-join]{--演算色:#24569a;--演算背景:#e8f0fb;--演算強調色:#173c73}
+.計画演算アイコン[data-operator=nested-loop-join]{--演算色:#81336e;--演算背景:#faedf7;--演算強調色:#542149}
+.計画演算アイコン[data-operator=lookup]{--演算色:#16705e;--演算背景:#e5f4ee}
+.計画演算アイコン[data-operator=array-input]{--演算色:#176957;--演算背景:#e5f4ec}
+.計画演算アイコン[data-operator=pipeline-enumerable]{--演算色:#225c99;--演算背景:#e8f1fc}
+.計画演算アイコン[data-operator=pipeline-terminal]{--演算色:#94531c;--演算背景:#fff1da}
 .計画演算アイコン[data-operator=aggregate],.計画演算アイコン[data-operator=constant]{--演算色:#923b61;--演算背景:#faeaf2}
 .計画演算アイコン .計画演算背景{fill:var(--演算背景);stroke:none}
 .計画演算アイコン .計画演算形状,.計画演算アイコン .計画演算動作{fill:none;stroke:var(--演算色);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
-.計画演算アイコン .計画演算動作{opacity:0;stroke-dasharray:2 12}
-.計画グラフ .計画グラフノード.計画演算ノード{position:relative;padding-inline-start:58px}
-.計画グラフ .計画グラフノード.計画演算ノード[data-選択中=true]{padding-inline-start:57px}
+.計画演算アイコン .計画演算動作{opacity:0;stroke:var(--演算強調色,var(--演算色));stroke-dasharray:2 12}
+.計画グラフ .計画グラフノード.計画演算ノード{position:relative;padding-inline-start:88px}
+.計画グラフ .計画グラフノード.計画演算ノード[data-選択中=true]{padding-inline-start:87px}
 .計画演算ノード>.計画演算アイコン{position:absolute;inset-inline-start:14px;top:50%;transform:translateY(-50%)}
+.段階図演算ノード{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;height:100%;box-sizing:border-box;overflow:hidden;text-align:start}
+.段階図演算ノード>.計画演算アイコン{flex:none}
+.段階図演算ノード>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.段階図演算ノード[aria-pressed=true]{box-shadow:inset 0 0 0 2px #327661}
+.問い合わせ最適化,.段階図{min-inline-size:0;max-inline-size:100%;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.問い合わせ最適化>.版ラベル{display:block}
+.段階図>label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.段階図>details,.段階図スクロール{min-inline-size:0}
+.段階図>details>pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.段階図スクロール{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px}
+.段階図画面{min-inline-size:0;overflow:auto;max-block-size:24rem;overscroll-behavior-inline:contain}
+.段階図画面>svg{display:block;max-width:none}
+.段階図結合動作{opacity:0;stroke:#24569a;stroke-width:1.65;stroke-linecap:round;stroke-dasharray:2 12;pointer-events:none}
+.段階図スクロール>button{min-inline-size:32px}
+.段階図ノード詳細{padding:8px 10px;border-inline-start:3px solid #327661;background:#f0f6f2}
+.段階図ノード詳細>p{margin:4px 0 0}
+.結合ポート図{display:grid;gap:8px;max-inline-size:fit-content;margin-block:12px;padding:12px;border:1px solid #d8e5dc;border-radius:8px;background:#f7faf8}
+.結合ポート図>h5,.結合ポート図>p{margin:0}
+.結合ポート図>h5>span{margin-inline-start:.5em;color:#24569a;font-weight:600}
+.結合ポート経路{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-inline-size:0}
+.結合ポート節{display:inline-flex;align-items:center;gap:5px;min-inline-size:0;padding:4px 7px;border:1px solid #c4d9cb;border-radius:6px;background:white;color:#2d5042;overflow-wrap:anywhere}
+.結合ポート節>small{color:#526a60}
+.結合ポート節[data-value-kind=lookup]{border:1px dashed #3e62a0;background:#eaf1fc;color:#214c86}
+.結合ポート節>.計画演算アイコン{flex:none}
+.結合構築ボタン{font:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:.15em}
+.結合構築ボタン:hover{background:#edf6ef;border-color:#67a381}
+.結合構築ボタン:focus-visible{outline:2px solid #327661;outline-offset:2px}
+.結合ポート矢印{color:#3b6756}.結合ポート参照矢印{color:#24569a}
 @media (prefers-reduced-motion:no-preference){
-    .計画演算アイコン .計画演算動作{animation:計画演算動作 1.05s ease-out infinite}
+    .計画演算アイコン .計画演算動作{animation:計画演算動作 1.05s linear infinite}
+    .計画演算アイコン:is([data-operator=join],[data-operator=hash-join],[data-operator=point-or-hash-join],[data-operator=nested-loop-join]) .計画演算動作{animation-duration:2.4s}
+    .計画演算アイコン .計画演算動作.計画演算動作下{animation-duration:.8s}
+    .段階図結合動作{animation:計画演算動作 2.4s linear infinite}
+    .段階図結合動作下{animation-duration:.8s}
 }
 @keyframes 計画演算動作{
     from{opacity:0;stroke-dashoffset:14}
@@ -499,21 +725,60 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .比較エディター .cm-editor .cm-line.比較編集行,.比較エディター .cm-editor .cm-line .比較編集本文{background:#fff}
 .作業領域 .上部バー>.文書操作{min-width:0;flex-shrink:1;flex-wrap:wrap;justify-content:flex-end}
 .作業領域 .上部バー .環境ラベル{min-width:0;overflow-wrap:anywhere}
+.環境名ラベル{flex:none;margin-right:10px;padding:3px 10px;border-radius:4px;font-size:12px;font-weight:700;color:#fff;background:#2563a8;letter-spacing:.04em}
+.環境名ラベル[data-production="true"]{background:#b42318}
 .変更操作欄{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 16px;margin-block-end:12px}
 .変更操作欄 [data-visible=false]{visibility:hidden}
 .変更操作欄>.適用結果照会,.変更操作欄>.適用操作{display:flex;align-items:center;gap:9px;min-width:0}
 .変更操作欄>.適用結果照会{flex:1 1 24rem}
-.適用結果照会 p{min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
-.適用結果照会 button{flex-shrink:0}
-.変更操作欄>.適用操作{flex-wrap:wrap;justify-content:flex-end;margin:0}
+.適用結果照会{flex-wrap:wrap;position:relative}
+.適用結果照会 p{margin:0}
+.適用結果照会操作{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
+.適用結果照会操作 summary{cursor:pointer}
+.適用結果照会詳細{position:absolute;inset-inline-start:0;inset-block-start:calc(100% + 6px);z-index:12;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:8px;inline-size:min(27rem,100%);padding:12px;background:#fff;border:1px solid #bdcfb4;border-radius:6px;box-shadow:0 3px 9px #20332620}
+.適用結果照会詳細 input{display:block;inline-size:100%;font-family:var(--mono,Consolas,monospace)}
+.適用結果照会詳細 p{grid-column:1/-1}
+.適用結果照会詳細 p:empty{display:none}
+.変更操作欄>.適用操作{position:relative;flex-wrap:wrap;justify-content:flex-end;margin:0;padding-block-end:18px}
 .変更比較>.構造クラス表示{margin:0}
-.作業領域>.状態通知{box-sizing:border-box;block-size:2.25rem;overflow:auto}
 .データ実行操作{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:10px 14px}
 .データ計測設定{position:relative}
 .データ計測設定>summary{display:inline-flex;list-style:none;cursor:pointer}
 .データ計測設定>summary::-webkit-details-marker{display:none}
 .データ計測パネル{position:absolute;inset-block-start:calc(100% + 6px);inset-inline-start:0;z-index:12;width:min(25rem,70vw);max-block-size:65vh;overflow:auto;padding:14px;border:1px solid var(--線,#dbe2d3);border-radius:8px;background:#fff;box-shadow:0 8px 24px #293c2026}
 .データ実行統計{margin-block-start:10px}
-.変更検証中{font-size:12px;color:var(--muted,#61735d)}
+.段階サンキー画面{min-width:0;max-width:100%;max-height:26rem;overflow:auto;border:1px solid #dfe7da;border-radius:8px;background:#fbfcf8}
+.段階サンキー画面 svg{display:block}
+.段階サンキー帯,.段階サンキー進捗{fill:none;stroke:#387ca9}
+.段階サンキー帯{opacity:.23}
+.段階サンキー画面 [data-選択中=true] .段階サンキー帯{opacity:.45}
+.段階サンキーノード{box-sizing:border-box;display:grid;align-content:start;gap:5px;height:100%;padding:10px 12px;border:1px solid #b7cfbd;border-radius:6px;background:#fff;color:#354b41;overflow:hidden}
+.段階サンキーノード strong,.段階サンキーノード code{overflow-wrap:anywhere}
+.変更検証中{position:absolute;inset-inline-end:0;inset-block-end:0;max-inline-size:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:16px;font-size:12px;color:var(--muted,#61735d)}
+.検証診断ボタン{color:#8e3028}
+.検証診断ポップアップ{position:fixed;inset:72px 24px auto auto;margin:0;width:min(36rem,calc(100vw - 48px));max-height:65vh;overflow:auto;padding:14px;background:#fffaf8;color:#472c29;border:1px solid #dcc0b9;border-radius:8px;box-shadow:0 8px 24px #35242128}
+.検証診断ポップアップ header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.検証診断ポップアップ ul{display:grid;gap:8px;padding-inline-start:20px;overflow-wrap:anywhere}
 .比較署名{max-inline-size:100%;overflow-wrap:anywhere}
 .対象定義エディター>.変更ソース表示+.変更ソース表示{margin-block-start:8px}
+.sql-execution-sources{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:1rem}
+.sql-execution-sources>div{min-inline-size:0}
+.sql-execution-sources pre{overflow:auto}
+
+.管理経過時計{display:flex;align-items:center;gap:12px;min-width:0;padding:7px 12px;border:1px solid #d3e3db;border-radius:8px;background:#f4faf7;color:#254b40}
+.管理経過時計[hidden]{display:none}
+.処理通知:has(> .管理経過時計:not([hidden])) .処理表示{display:none}
+.管理経過時計の文字盤{flex:none}
+.管理経過時計の枠{fill:#fff;stroke:#64877d;stroke-width:1.5}
+.管理経過時計の目盛{stroke:#527066;stroke-width:1}
+.管理経過時計の秒針{stroke:#b34834;stroke-width:1.8;stroke-linecap:round}
+.管理経過時計の分針{stroke:#34584c;stroke-width:2.8;stroke-linecap:round}
+.管理経過時計の軸{fill:#34584c}
+.管理経過時計の情報,.管理経過時計の案内{display:grid;min-width:0}
+.管理経過時計 .管理経過時計の案内 small{overflow-wrap:anywhere;color:#4f6a61}
+.管理経過時計 time{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
+.外部DB操作 .管理経過時計{flex:0 1 auto}
+.管理ワークスペース:has(.管理経過時計[data-clock-lock]) [data-manager-clock-action]:not(:disabled){opacity:.55;cursor:default}
+.処理通知:has(> .管理経過時計:not([hidden])){inset-block-start:3.5rem;inset-block-end:auto}
+.処理通知:has(> .管理経過時計[data-clock-lock]) > [data-clock-state=background]{display:none}
+.外部DB操作[data-時計だけ=true]:not(:has(.管理経過時計:not([hidden]))){display:none}

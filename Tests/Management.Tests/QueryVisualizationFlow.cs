@@ -86,7 +86,7 @@ public sealed class QueryVisualizationFlow{
     }
     internal static QueryVisualizationData Fixture(Guid? execution=null){
         ExecutionPlanNode Node(string id)=>new(id,"SourceOperator",id,[],null,null,0,0,[]){Layer="Original"};
-        var plan=new Plan(2,"Queries.Run()","test",new('A',64),new('B',64),[Node("a"),Node("b"),Node("join"),Node("result"),new("expression","Expression","Equal",[],null,null,0,0,[])],JsonSerializer.SerializeToElement(new{})){
+        var plan=new Plan(2,"Queries.Run()","test",new('A',64),new('B',64),[Node("a") with{Kind="SourceInput"},Node("b") with{Kind="SourceInput"},Node("join"),Node("result"),new("expression","Expression","Equal",[],null,null,0,0,[])],JsonSerializer.SerializeToElement(new{})){
             Edges=[new("a","join","OriginalDataFlow","left"),new("b","join","OriginalDataFlow","right"),new("join","result","OriginalDataFlow"),new("expression","join","ExpressionDependency"),new("a","join","SelectedReference"),new("join","expression","SourceMapping")]
         };
         var target=new QueryPlanResult("db",1,new('C',64),new('D',64),false,new("query",[plan.MethodKey],[plan]));

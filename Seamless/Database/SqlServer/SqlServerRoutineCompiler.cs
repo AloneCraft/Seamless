@@ -8,23 +8,381 @@ using SqlParser;
 using SqlParser.Ast;
 using SqlParser.Dialects;
 using SqlParser.Tokens;
+using Seamless.Database.SqlTranslation;
+using ScriptDom=Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace Seamless.Database.SqlServer;
 
-/// <summary>SQL Server scalar CASE の限定形を生成時に C# へ変換する。未対応入力は必ず拒否する。</summary>
+/// <summary>SQL Server のスカラー関数を生成時に型付き C# へ変換する。</summary>
 public static class SqlServerRoutineCompiler{
     public const string CompilerProfile="SqlServerScalarTinyintCaseNvarcharV1";
-    public static bool TryCompile(RoutineCatalog routine,out GeneratedRoutineImplementation?implementation,out string?reason){
+    internal const string ScalarExpressionProfile="SqlServerScalarExpressionV1";
+    private const string OwnerRestoreProfile="SqlServerScalarOwnerRestoreV1";
+    public static bool TryCompile(RoutineCatalog routine,out GeneratedRoutineImplementation?implementation,out string?reason)=>
+        TryCompile(routine,null,out implementation,out reason);
+
+    internal static bool TryCompile(RoutineCatalog routine,string? databaseCollation,out GeneratedRoutineImplementation?implementation,out string?reason)=>
+        TryCompile(routine,databaseCollation,null,out implementation,out reason);
+
+    internal static bool TryCompileWithReader(RoutineCatalog routine,TranslationCatalog catalog,out string? body,out string? reason,out bool owner){
+        var supported=TryCompile(routine,catalog.DatabaseCollation,catalog,out var implementation,out reason);
+        body=implementation?.CSharpBody;
+        owner=implementation?.CompilerProfile==OwnerRestoreProfile;
+        return supported;
+    }
+
+    private static bool TryCompile(RoutineCatalog routine,string? databaseCollation,TranslationCatalog? readerCatalog,out GeneratedRoutineImplementation?implementation,out string?reason){
         ArgumentNullException.ThrowIfNull(routine);
         implementation=null;reason=null;
         try{
-            implementation=Compile(routine);return true;
+            implementation=Compile(routine,databaseCollation,readerCatalog);return true;
         }catch(Unsupported exception){reason=exception.Message;return false;}
+        catch(TranslationUnsupportedException exception){reason=exception.Diagnostic.Message;return false;}
         catch(ParserException exception){reason="CASE parser: "+exception.Message;return false;}
         catch(TokenizeException exception){reason="Tokenizer: "+exception.Message;return false;}
     }
-    private static GeneratedRoutineImplementation Compile(RoutineCatalog routine){
-        if(routine.Kind!=RoutineKind.ScalarFunction||routine.Parameters.Count!=1||routine.ResultColumns.Count!=0||routine.HasMutation){throw new Unsupported("Expected one-parameter read-only scalar function.");}
+
+    internal static bool HasSupportedProfile(RoutineCatalog routine){
+        if(routine.Kind!=RoutineKind.ScalarFunction||routine.ReturnType is null||routine.ResultColumns.Count!=0||routine.HasMutation||routine.Parameters.Any(static p=>p.IsOutput||p.IsTableValued)){return false;}
+        return routine.Implementation?.CompilerProfile switch{
+            ScalarExpressionProfile=>true,
+            CompilerProfile=>routine.Parameters.Count==1&&routine.Parameters[0].Type.Kind==DatabaseTypeKind.Byte&&routine.ReturnType.Kind==DatabaseTypeKind.String,
+            _=>false
+        };
+    }
+
+    internal static string? NativeSnapshotLanguage(RoutineCatalog routine){
+        if(!HasSupportedProfile(routine)||!routine.IsSchemaBound||routine.Definition is not{} definition){return null;}
+        using var text=new StringReader(definition);
+        return new ScriptDom.TSql180Parser(true).Parse(text,out var errors) is
+            ScriptDom.TSqlScript{Batches:[{Statements:[ScriptDom.FunctionStatementBody function]}]}&&errors.Count==0
+            ?NativeSnapshotLanguage(function):null;
+    }
+
+    private static string? NativeSnapshotLanguage(ScriptDom.FunctionStatementBody function){
+        if(function.Options.Count!=2||!function.Options.Any(static option=>option.OptionKind==ScriptDom.FunctionOptionKind.NativeCompilation)||
+            !function.Options.Any(static option=>option.OptionKind==ScriptDom.FunctionOptionKind.SchemaBinding)||
+            function.StatementList?.Statements is not [ScriptDom.BeginEndAtomicBlockStatement atomic]||atomic.Options.Count!=2||
+            !atomic.Options.Any(static option=>option is ScriptDom.IdentifierAtomicBlockOption{OptionKind:ScriptDom.AtomicBlockOptionKind.IsolationLevel} isolation
+                &&isolation.Value.Value.Equals("SNAPSHOT",StringComparison.OrdinalIgnoreCase))){
+            return null;
+        }
+        return atomic.Options.OfType<ScriptDom.LiteralAtomicBlockOption>().SingleOrDefault(static option=>option.OptionKind==ScriptDom.AtomicBlockOptionKind.Language)
+            ?.Value is ScriptDom.StringLiteral{Value:{Length:>0 and <=128} language}?language:null;
+    }
+
+    private static GeneratedRoutineImplementation Compile(RoutineCatalog routine,string? databaseCollation,TranslationCatalog? readerCatalog){
+        var definition=routine.Definition;
+        if(string.IsNullOrWhiteSpace(definition)||definition.Length>1048576){throw new Unsupported("SQL の定義がないか、変換できる長さを超えています。");}
+        using var text=new StringReader(definition);
+        var parsed=new ScriptDom.TSql180Parser(true).Parse(text,out var errors);
+        if(errors.Count>0){var error=errors[0];throw new Unsupported($"SQL の構文エラー ({error.Line}:{error.Column}): {error.Message}");}
+        if(routine.Kind!=RoutineKind.ScalarFunction){
+            var features=new FullTextVisitor();
+            parsed.Accept(features);
+            if(features.Names.Count>0){throw new Unsupported($"SQL Server の全文検索関数 {string.Join("、",features.Names)} を C# から実行するには、全文索引と検索順位の実装が必要です。");}
+            throw new Unsupported($"{routine.Kind} の本体の C# 変換には結果セットまたは手続き文の翻訳が必要です。");
+        }
+        if(routine.ReturnType is null||routine.HasMutation||routine.ResultColumns.Count!=0||routine.Parameters.Any(static p=>p.IsOutput||p.IsTableValued)){
+            throw new Unsupported("読み取り専用スカラー関数の定義または引数メタデータが必要です。");
+        }
+        if(parsed is not ScriptDom.TSqlScript{Batches:[{Statements:[ScriptDom.FunctionStatementBody function]}]}
+            ||function.ReturnType is not ScriptDom.ScalarFunctionReturnType||function.StatementList is null||function.MethodSpecifier is not null
+            ||!string.Equals(function.Name.BaseIdentifier.Value,routine.Name,StringComparison.Ordinal)
+            ||!string.Equals(function.Name.SchemaIdentifier?.Value??"dbo",routine.SchemaName,StringComparison.Ordinal)
+            ||function.Parameters.Count!=routine.Parameters.Count){
+            throw new Unsupported("スカラー関数の SQL 定義と目録が一致しません。");
+        }
+        if(SqlServerDiagramObjectFlags.Read(function) is{} diagram){
+            var program=JsonSerializer.Serialize(JsonSerializer.Serialize(diagram));
+            var body=$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreDiagramObjectFlags({program});";
+            return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(definition))),ScalarExpressionProfile);
+        }
+        if(function.Options.Any(static option=>option.OptionKind==ScriptDom.FunctionOptionKind.NativeCompilation)){
+            if(readerCatalog is not null||NativeSnapshotLanguage(function) is null){
+                throw new Unsupported("ネイティブ関数のアトミックブロックまたはオプションが未対応です。");
+            }
+            var atomic=((ScriptDom.BeginEndAtomicBlockStatement)function.StatementList.Statements[0]).StatementList.Statements;
+            if(atomic is [ScriptDom.ReturnStatement{Expression:{} atomicReturn}]){
+                return CompileExpression(routine,atomicReturn,definition,databaseCollation,nullOnNullInput:false);
+            }
+            return routine.ReturnType.SqlTypeName=="varchar"?CompileNativePadding(routine,atomic):CompileNativeStatus(routine,atomic);
+        }
+        var owner=false;
+        if(function.Options.OfType<ScriptDom.ExecuteAsFunctionOption>()
+            .FirstOrDefault(static option=>option.ExecuteAs.ExecuteAsOption!=ScriptDom.ExecuteAsOption.Caller) is{} execution){
+            owner=readerCatalog is not null&&execution.ExecuteAs.ExecuteAsOption==ScriptDom.ExecuteAsOption.Owner&&routine.OwnerName=="dbo";
+            if(!owner){
+                throw new Unsupported($"スカラー関数の実行主体 EXECUTE AS {execution.ExecuteAs.ExecuteAsOption.ToString().ToUpperInvariant()} は C# の実行経路に未対応です。");
+            }
+        }
+        var statements=function.StatementList.Statements;
+        while(statements is [ScriptDom.BeginEndBlockStatement block]){statements=block.StatementList.Statements;}
+        var nullOnNullInput=function.Options.Any(static option=>option.OptionKind==ScriptDom.FunctionOptionKind.ReturnsNullOnNullInput);
+        if(readerCatalog is not null){
+            if(statements.Count>0&&statements[^1] is ScriptDom.ReturnStatement{Expression:{} readerReturn}
+                &&(owner||readerCatalog.ScalarRoutines.Count>0||statements.Any(static item=>item is ScriptDom.SelectStatement))){
+                var implementation=CompileExpression(routine,readerReturn,definition,databaseCollation,nullOnNullInput,statements.Take(statements.Count-1),readerCatalog);
+                if(!owner){return implementation;}
+                return implementation with{
+                    CSharpBody="global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"+implementation.CSharpBody,
+                    CompilerProfile=OwnerRestoreProfile
+                };
+            }
+            throw new Unsupported("表を読む単純な SELECT 代入と RETURN 式が必要です。");
+        }
+        if(statements is [ScriptDom.ReturnStatement{Expression:{}expression}]){
+            return CompileExpression(routine,expression,definition,databaseCollation,nullOnNullInput);
+        }
+        if(!nullOnNullInput&&routine.Parameters.Count==1&&routine.Parameters[0].Type.SqlTypeName=="tinyint"&&routine.ReturnType.SqlTypeName=="nvarchar"){
+            return CompileCase(routine);
+        }
+        if(statements.Count>0&&statements[^1] is ScriptDom.ReturnStatement{Expression:{} returned}){
+            return CompileExpression(routine,returned,definition,databaseCollation,nullOnNullInput,statements.Take(statements.Count-1));
+        }
+        throw new Unsupported("関数本体の最後に RETURN 式が必要です。");
+    }
+
+    private static GeneratedRoutineImplementation CompileExpression(RoutineCatalog routine,ScriptDom.ScalarExpression expression,string definition,string? collation,bool nullOnNullInput,
+        IEnumerable<ScriptDom.TSqlStatement>? preceding=null,TranslationCatalog? readerCatalog=null){
+        var variables=new Dictionary<string,BoundExpression>(StringComparer.Ordinal);
+        var parameterNames=CSharpDatabaseGenerator.RoutineParameterNames(routine,hasReceiver:readerCatalog is not null);
+        var identifiers=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var parameter in routine.Parameters){
+            var name=parameterNames[parameter.Name];
+            identifiers.Add(name.TrimStart('@'));
+            var type=ExpressionType(parameter.Type,collation);
+            var value=$"({SqlTypeRules.ClrType(type)}){name}";
+            if(type.Name=="date"){
+                value=$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.FromDateOnly({name})";
+            }
+            variables.Add(parameter.Name,new BoundLiteral(value,type));
+        }
+        var catalog=readerCatalog??new TranslationCatalog("","",collation??"SQL_Latin1_General_CP1_CI_AS",[]);
+        var binder=new SqlBinder(catalog,variables:variables,useDefaultSession:false);
+        var emitter=new CSharpEmitter();
+        var scope=new BoundScope(null);
+        var locals=new Dictionary<string,(string Name,SqlTypeDescriptor Type)>(StringComparer.Ordinal);
+        var bodyPrefix=new StringBuilder();
+        var nextLocal=0;
+        foreach(var statement in preceding??[]){
+            AppendStatement(statement,allowDeclaration:true);
+        }
+        void AppendStatement(ScriptDom.TSqlStatement statement,bool allowDeclaration){
+            switch(statement){
+                case ScriptDom.DeclareVariableStatement declaration when allowDeclaration:
+                    foreach(var variable in declaration.Declarations){
+                        var sqlName=variable.VariableName.Value;
+                        if(variable.DataType is not ScriptDom.SqlDataTypeReference sqlType||variables.ContainsKey(sqlName)){
+                            throw new Unsupported($"ローカル変数 {sqlName} の型または名前は未対応です。");
+                        }
+                        string name;
+                        do{name="__seamlessLocal"+(++nextLocal).ToString(CultureInfo.InvariantCulture);}while(!identifiers.Add(name));
+                        var type=binder.LocalVariableType(sqlType);
+                        var value=variable.Value is null?"null":Assignment(variable.Value,type);
+                        if(type.Name=="decimal"){
+                            // 宣言時の NULL にも SQL の桁を残し、公開 C# だけから DECLARE を再生成できるようにする。
+                            var (precision,scale)=SqlTypeRules.Shape(type);
+                            value=FormattableString.Invariant($"global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit({value},{precision},{scale})");
+                        }
+                        if(type.Name is "money" or "smallmoney"){
+                            var small=type.Name=="smallmoney"?"true":"false";
+                            value=$"global::Seamless.Database.SqlServer.Functions.ConversionFunctions.ToMoney({value},{small})";
+                        }
+                        bodyPrefix.Append(SqlTypeRules.ClrType(type)).Append(' ').Append(name).Append('=').Append(value).Append(';');
+                        variables.Add(sqlName,new BoundLiteral(name,type));
+                        locals.Add(sqlName,(name,type));
+                    }
+                    break;
+                case ScriptDom.SetVariableStatement{AssignmentKind:ScriptDom.AssignmentKind.Equals,Expression:{} assigned} set when locals.TryGetValue(set.Variable.Name,out var local):
+                    bodyPrefix.Append(local.Name).Append('=').Append(Assignment(assigned,local.Type)).Append(';');
+                    break;
+                case ScriptDom.IfStatement branch:{
+                    var predicate=binder.BindBoolean(branch.Predicate,scope,aggregateAllowed:false);
+                    bodyPrefix.Append("if((").Append(emitter.ScalarValue(predicate)).Append(")==true){");
+                    AppendStatement(branch.ThenStatement,allowDeclaration:false);
+                    bodyPrefix.Append('}');
+                    if(branch.ElseStatement is{} otherwise){
+                        bodyPrefix.Append("else{");
+                        AppendStatement(otherwise,allowDeclaration:false);
+                        bodyPrefix.Append('}');
+                    }
+                    break;
+                }
+                case ScriptDom.BeginEndBlockStatement block:
+                    foreach(var child in block.StatementList.Statements){AppendStatement(child,allowDeclaration:false);}
+                    break;
+                case ScriptDom.SelectStatement{Into:null,On:null,WithCtesAndXmlNamespaces:null,ComputeClauses.Count:0,OptimizerHints.Count:0,
+                    QueryExpression:ScriptDom.QuerySpecification{UniqueRowFilter:ScriptDom.UniqueRowFilter.NotSpecified,WindowClause:null} select}
+                    when readerCatalog is not null:
+                    AppendSelectAssignment(select);
+                    break;
+                default:
+                    throw new Unsupported($"関数本体の {statement.GetType().Name} は C# 変換に未対応です。");
+            }
+        }
+        var resultType=ExpressionType(routine.ReturnType!,collation);
+        var bound=Bind(expression,resultType);
+        if(binder.Warnings.Count!=0){throw new Unsupported(binder.Warnings[0].Message);}
+        var result=emitter.ScalarResult(bound);
+        var output=routine.ReturnType!;
+        var body=$"return {result};";
+        if(output.RuntimeType==typeof(Types.Bit)){
+            var local="__seamlessResult";
+            while(!identifiers.Add(local)){local+="_";}
+            var bit="global::Seamless.Database.SqlServer.Types.Bit";
+            if(output.IsNullable){body=$"var {local}=({result});if(!{local}.HasValue){{return null;}}if({local}.Value){{return {bit}.One;}}return {bit}.Zero;";}
+            else{body=$"if(({result}).Value){{return {bit}.One;}}return {bit}.Zero;";}
+        }else if(!output.IsNullable){
+            if(resultType.Name is "xml"||SqlTypeRules.IsString(resultType)||SqlTypeRules.IsBinary(resultType)){body=$"return ({result})!;";}
+            else{body=$"return ({result}).Value;";}
+        }
+        body=bodyPrefix.ToString()+body;
+        if(nullOnNullInput){
+            var nullable=routine.Parameters.Where(static parameter=>parameter.Type.IsNullable).Select(parameter=>parameterNames[parameter.Name]+" is null").ToArray();
+            if(nullable.Length>0){
+                if(!output.IsNullable){throw new Unsupported("NULL を返す関数の戻り値メタデータが NULL 非許容です。");}
+                body=$"if({string.Join("||",nullable)}){{return null;}}{body}";
+            }
+        }
+        return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(definition))),ScalarExpressionProfile);
+
+        BoundExpression Bind(ScriptDom.ScalarExpression input,SqlTypeDescriptor target)=>
+            binder.Convert(binder.BindScalar(input,scope,false),target,input,explicitConversion:true);
+        string Assignment(ScriptDom.ScalarExpression input,SqlTypeDescriptor target){
+            var value=emitter.ScalarValue(Bind(input,target));
+            return $"({SqlTypeRules.ClrType(target)})({value})";
+        }
+        void AppendSelectAssignment(ScriptDom.QuerySpecification select){
+            if(select.SelectElements.Count==0||select.SelectElements.Any(static item=>item is not ScriptDom.SelectSetVariable{AssignmentKind:ScriptDom.AssignmentKind.Equals})){
+                throw new Unsupported("関数内の SELECT にはローカル変数への代入だけを指定してください。");
+            }
+            var assignments=select.SelectElements.Cast<ScriptDom.SelectSetVariable>().ToArray();
+            var targets=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var destinations=assignments.Select(assignment=>{
+                var target=assignment.Variable.Name;
+                if(!targets.Add(target)||!locals.TryGetValue(target,out var destination)){
+                    throw new Unsupported($"SELECT の代入先 {target} を一意なローカル変数として解決できません。");
+                }
+                return destination;
+            }).ToArray();
+            var reference=new AssignedVariableReference(targets);
+            select.Accept(reference);
+            if(reference.Found is{} name){throw new Unsupported($"SELECT 代入で代入先 {name} を参照する形は未対応です。");}
+            BoundSelect query;
+            select.SelectElements.Clear();
+            try{
+                foreach(var assignment in assignments){select.SelectElements.Add(new ScriptDom.SelectScalarExpression{Expression=assignment.Expression});}
+                query=(BoundSelect)binder.BindQuery(select,null);
+            }finally{
+                select.SelectElements.Clear();
+                foreach(var assignment in assignments){select.SelectElements.Add(assignment);}
+            }
+            for(var index=0;index<destinations.Length;index++){
+                var column=query.SelectItems[index];
+                query.SelectItems[index]=column with{
+                    Expression=binder.Convert(column.Expression,destinations[index].Type,assignments[index].Expression,explicitConversion:true)
+                };
+            }
+            string row;
+            do{row="__seamlessValue"+(++nextLocal).ToString(CultureInfo.InvariantCulture);}while(!identifiers.Add(row));
+            bodyPrefix.Append("foreach(var ").Append(row).Append(" in ").Append(emitter.ScalarAssignmentRows(query)).Append("){");
+            for(var index=0;index<destinations.Length;index++){
+                bodyPrefix.Append(destinations[index].Name).Append('=').Append(row);
+                if(destinations.Length>1){bodyPrefix.Append(".Item").Append((index+1).ToString(CultureInfo.InvariantCulture));}
+                bodyPrefix.Append(';');
+            }
+            bodyPrefix.Append('}');
+        }
+    }
+
+    private sealed class AssignedVariableReference(HashSet<string> names):ScriptDom.TSqlFragmentVisitor{
+        internal string? Found{get;private set;}
+        public override void ExplicitVisit(ScriptDom.VariableReference node){
+            if(names.Contains(node.Name)){this.Found=node.Name;}
+        }
+        public override void ExplicitVisit(ScriptDom.SelectSetVariable node)=>node.Expression.Accept(this);
+    }
+
+    internal static SqlTypeDescriptor ExpressionType(DatabaseType type,string? collation){
+        if(type.SqlTypeName is null||type.RuntimeType is not null&&type.RuntimeType!=typeof(Types.Bit)){
+            throw new Unsupported($"SQL 型 {type.SqlTypeName??type.Kind.ToString()} の式変換は未対応です。");
+        }
+        var length=type.MaximumLength;
+        if(type.SourceMaximumLength==-1){length=-1;}
+        var result=SqlTypeDescriptor.Of(type.SqlTypeName,length,type.Precision,type.Scale,type.Collation??collation);
+        if(!SqlTypeRules.IsString(result)){result=result with{Collation=null};}
+        _=SqlTypeRules.ClrType(result);
+        return result;
+    }
+
+    private static GeneratedRoutineImplementation CompileNativeStatus(RoutineCatalog routine,IList<ScriptDom.TSqlStatement> statements){
+        if(routine.Parameters is not [{Type:{Kind:DatabaseTypeKind.Byte,RuntimeType:null,SqlTypeName:"tinyint"}} parameter]||
+            routine.ReturnType is not {Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>=1 and <=4000} result||
+            statements.Count is <2 or >257||statements[^1] is not ScriptDom.ReturnStatement{Expression:ScriptDom.StringLiteral fallback}){
+            throw new Unsupported("ネイティブ関数には tinyint 1引数と文字列を返す条件分岐が必要です。");
+        }
+        var size=result.MaximumLength!.Value;
+        var parameterName=CSharpDatabaseGenerator.RoutineParameterNames(routine)[parameter.Name];
+        var body=new StringBuilder("return ").Append(parameterName).Append(" switch{");
+        var seen=new HashSet<byte>();
+        foreach(var statement in statements.Take(statements.Count-1)){
+            if(statement is not ScriptDom.IfStatement{ElseStatement:null,Predicate:ScriptDom.BooleanComparisonExpression{
+                    ComparisonType:ScriptDom.BooleanComparisonType.Equals,FirstExpression:ScriptDom.VariableReference variable,
+                    SecondExpression:ScriptDom.IntegerLiteral number},ThenStatement:ScriptDom.ReturnStatement{Expression:ScriptDom.StringLiteral value}}||
+                !variable.Name.Equals(parameter.Name,StringComparison.OrdinalIgnoreCase)||
+                !byte.TryParse(number.Value,NumberStyles.None,CultureInfo.InvariantCulture,out var key)||!seen.Add(key)){
+                throw new Unsupported("ネイティブ関数の条件分岐には一意な tinyint の比較値が必要です。");
+            }
+            body.Append(key.ToString(CultureInfo.InvariantCulture)).Append("=>").Append(ConvertReturn(value)).Append(',');
+        }
+        body.Append("_=>").Append(ConvertReturn(fallback)).Append("};");
+        return new(body.ToString(),Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routine.Definition!))),CompilerProfile);
+
+        string ConvertReturn(ScriptDom.StringLiteral literal){
+            CheckString(literal.Value,literal.IsNational,int.MaxValue);
+            return JsonSerializer.Serialize(literal.Value[..Math.Min(size,literal.Value.Length)]);
+        }
+    }
+
+    private static GeneratedRoutineImplementation CompileNativePadding(RoutineCatalog routine,IList<ScriptDom.TSqlStatement> statements){
+        if(routine.Parameters is not [{Type:{Kind:DatabaseTypeKind.Int32,RuntimeType:null,SqlTypeName:"int"}} parameter]||
+            routine.ReturnType is not {Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"varchar",MaximumLength:8}||
+            statements is not [
+                ScriptDom.DeclareVariableStatement{Declarations:[{VariableName.Value:"@ReturnValue",Value:null,
+                    DataType:ScriptDom.SqlDataTypeReference{SqlDataTypeOption:ScriptDom.SqlDataTypeOption.VarChar,Parameters:[ScriptDom.IntegerLiteral{Value:"8"}]}}]},
+                ScriptDom.SetVariableStatement{Variable.Name:"@ReturnValue",AssignmentKind:ScriptDom.AssignmentKind.Equals,
+                    Expression:ScriptDom.ConvertCall{Style:null,DataType:ScriptDom.SqlDataTypeReference{
+                        SqlDataTypeOption:ScriptDom.SqlDataTypeOption.VarChar,Parameters:[ScriptDom.IntegerLiteral{Value:"8"}]},
+                        Parameter:ScriptDom.VariableReference input}},
+                ScriptDom.DeclareVariableStatement{Declarations:[
+                    {VariableName.Value:"@i",Value:ScriptDom.IntegerLiteral{Value:"0"},DataType:ScriptDom.SqlDataTypeReference{SqlDataTypeOption:ScriptDom.SqlDataTypeOption.Int}},
+                    {VariableName.Value:"@count",DataType:ScriptDom.SqlDataTypeReference{SqlDataTypeOption:ScriptDom.SqlDataTypeOption.Int},
+                        Value:ScriptDom.BinaryExpression{BinaryExpressionType:ScriptDom.BinaryExpressionType.Subtract,
+                            FirstExpression:ScriptDom.IntegerLiteral{Value:"8"},SecondExpression:ScriptDom.FunctionCall{
+                                CallTarget:null,FunctionName.Value:var length,Parameters:[ScriptDom.VariableReference{Name:"@ReturnValue"}]}}}]},
+                ScriptDom.WhileStatement{Predicate:ScriptDom.BooleanComparisonExpression{ComparisonType:ScriptDom.BooleanComparisonType.LessThan,
+                    FirstExpression:ScriptDom.VariableReference{Name:"@i"},SecondExpression:ScriptDom.VariableReference{Name:"@count"}},
+                    Statement:ScriptDom.BeginEndBlockStatement{StatementList.Statements:[
+                        ScriptDom.SetVariableStatement{Variable.Name:"@ReturnValue",AssignmentKind:ScriptDom.AssignmentKind.Equals,
+                            Expression:ScriptDom.BinaryExpression{BinaryExpressionType:ScriptDom.BinaryExpressionType.Add,
+                                FirstExpression:ScriptDom.StringLiteral{IsNational:false,Value:"0"},
+                                SecondExpression:ScriptDom.VariableReference{Name:"@ReturnValue"}}},
+                        ScriptDom.SetVariableStatement{Variable.Name:"@i",AssignmentKind:ScriptDom.AssignmentKind.AddEquals,
+                            Expression:ScriptDom.IntegerLiteral{Value:"1"}}]}},
+                ScriptDom.ReturnStatement{Expression:ScriptDom.ParenthesisExpression{Expression:ScriptDom.VariableReference{Name:"@ReturnValue"}}}
+            ]||input.Name!=parameter.Name||!length.Equals("LEN",StringComparison.OrdinalIgnoreCase)){
+            throw new Unsupported("ネイティブ関数のゼロ埋めループは、長さ8の整数文字列を処理する形に対応します。");
+        }
+        var argument=CSharpDatabaseGenerator.RoutineParameterNames(routine)[parameter.Name];
+        const string functions="global::Seamless.Database.SqlServer.Functions.";
+        var body=$"var converted={functions}ConversionFunctions.IntegerToString({argument},8);"
+            +$"return {functions}StringFunctions.Substring({functions}SqlArithmetic.Concat(\"00000000\",converted),"
+            +$"{functions}SqlArithmetic.Add({functions}StringFunctions.Len(converted),1),8);";
+        return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(routine.Definition!))),ScalarExpressionProfile);
+    }
+
+    private static GeneratedRoutineImplementation CompileCase(RoutineCatalog routine){
         var parameter=routine.Parameters[0];var returnType=routine.ReturnType;var definition=routine.Definition;
         if(string.IsNullOrWhiteSpace(definition)||definition.Length>1048576||definition.Contains('\\')){throw new Unsupported("Definition missing, too long, or contains an unsupported backslash.");}
         for(var index=0;index<definition.Length;index++){if(definition[index]=='\r'&&(index+1==definition.Length||definition[index+1]!='\n')){throw new Unsupported("Lone CR is unsupported in the routine definition.");}}
@@ -53,7 +411,8 @@ public static class SqlServerRoutineCompiler{
         reader.Keyword("RETURN");reader.Identifier(local);reader.Optional<SemiColon>();reader.Keyword("END");reader.Optional<SemiColon>();reader.End();
         var parsed=new SqlQueryParser().Parse(expression.ToString().AsSpan(),new MsSqlDialect());
         if(parsed.Count!=1||parsed[0] is not Statement.Select statement||statement.Query.Body is not SetExpression.SelectExpression body||body.Select.Projection.Count!=1||body.Select.Projection[0] is not SelectItem.UnnamedExpression projection||projection.Expression is not Expression.Case choice||choice.Operand is not Expression.Identifier operand||operand.Ident.Value!=parameter.Name||choice.Conditions.Count!=arms||choice.Results.Count!=arms||choice.ElseResult is null){throw new Unsupported("Unexpected CASE AST.");}
-        var result=new StringBuilder("return @").Append(parameter.Name[1..]).Append(" switch {");
+        var parameterName=CSharpDatabaseGenerator.RoutineParameterNames(routine)[parameter.Name];
+        var result=new StringBuilder("return @").Append(parameterName.TrimStart('@')).Append(" switch {");
         var seen=new HashSet<int>();
         for(var i=0;i<arms;i++){
             if(choice.Conditions[i] is not Expression.LiteralValue{Value:Value.Number number}||number.Long||!byte.TryParse(number.Value,NumberStyles.None,CultureInfo.InvariantCulture,out var key)||!seen.Add(key)){throw new Unsupported("Unsupported or duplicate CASE key.");}
@@ -74,6 +433,16 @@ public static class SqlServerRoutineCompiler{
     private static void AppendSqlString(StringBuilder builder,string text,bool national){if(national){builder.Append('N');}builder.Append('\'').Append(text.Replace("'","''",StringComparison.Ordinal)).Append('\'');}
     private static bool IsIdentifier(string name){return name.Length>0&&(char.IsAsciiLetter(name[0])||name[0]=='_')&&name.All(static c=>char.IsAsciiLetterOrDigit(c)||c=='_');}
     private sealed class Unsupported(string message):Exception(message);
+    private sealed class FullTextVisitor:ScriptDom.TSqlFragmentVisitor{
+        internal readonly SortedSet<string> Names=new(StringComparer.Ordinal);
+        public override void ExplicitVisit(ScriptDom.FullTextTableReference node){
+            switch(node.FullTextFunctionType){
+                case ScriptDom.FullTextFunctionType.Contains:this.Names.Add("CONTAINSTABLE");break;
+                case ScriptDom.FullTextFunctionType.FreeText:this.Names.Add("FREETEXTTABLE");break;
+            }
+            base.ExplicitVisit(node);
+        }
+    }
     private sealed class Reader(Token[]tokens){
         private int position;
         public void End(){if(this.position!=tokens.Length){throw new Unsupported("Unexpected trailing token.");}}

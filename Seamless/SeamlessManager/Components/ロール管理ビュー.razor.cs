@@ -22,6 +22,7 @@ public partial class ロール管理ビュー{
     private IEnumerable<AuthorizationRoleHeader> 全ロール=>this.メタデータ.Where(項目=>項目.Role is not null).Select(項目=>項目.Role!);
     private IEnumerable<AuthorizationRoleHeader> 表示ロール=>this.全ロール.Skip(this.ロールページ*100).Take(100);
     private IEnumerable<SecurityResource> 資源=>this.メタデータ.Where(項目=>項目.Resource is not null).Select(項目=>項目.Resource!);
+    private const SecurityPermission サーバー専用権限=SecurityPermission.ManageServer|SecurityPermission.CreateDatabase;
     private static readonly SecurityPermission[] 権限=Enum.GetValues<SecurityPermission>().Where(値=>値!=SecurityPermission.None&&((ulong)値&((ulong)値-1))==0).ToArray();
     protected override async Task OnParametersSetAsync(){if(this.表示中か&&!this.取得済みか){await this.一覧取得Async();}}
     public async Task 一覧取得Async(){
@@ -72,7 +73,7 @@ public partial class ロール管理ビュー{
     private async Task 規則削除時Async(規則入力 入力){this.規則.Remove(入力);await this.変更時Async();}
     private bool サーバー資源か(規則入力 入力)=>this.資源.Any(対象=>対象.Id==入力.資源ID&&対象.Kind==SecurityResourceKind.Server);
     private async Task 資源変更時Async(規則入力 入力){
-        if(!this.サーバー資源か(入力)){入力.許可&=~SecurityPermission.ManageServer;入力.拒否&=~SecurityPermission.ManageServer;}
+        if(!this.サーバー資源か(入力)){入力.許可&=~サーバー専用権限;入力.拒否&=~サーバー専用権限;}
         await this.変更時Async();
     }
     private string 資源表示名(SecurityResource 対象){
@@ -121,16 +122,23 @@ public partial class ロール管理ビュー{
         if(this.未確定操作 is not{} 要求||this.処理中か){return;}
         await this.実行Async(async()=>{var 結果=await this.管理操作.AuthorizationChangeResultAsync(要求.OperationId,this.寿命.Token);await this.保存完了Async(結果);});
     }
+    private string? 完了音;
+    private long 完了音番号;
     private async Task 保存完了Async(AuthorizationChangeResult 結果){
         var 対象=this.未確定操作!.ScopeId;this.未確定操作=null;await this.変更通知Async(false);await this.定義取得Async(対象);this.案内=表示文言.取得("ロールを保存しました。ポリシー v")+結果.Version;
+        this.完了音="success";this.完了音番号++;
     }
     private async Task 実行Async(Func<Task> 処理){
         if(this.処理中か){return;}this.処理中か=true;this.エラーか=false;this.案内="";
         try{await 処理();}catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
-        catch(Exception 例外){this.エラーか=true;this.案内=表示文言.取得("操作に失敗しました。編集内容は保持しています。")+例外.Message;}
+        catch(ManagementException 例外)when(例外.Code=="InitializationRequired"){
+            this.取得済みか=true;this.DB一覧.Clear();this.DBID=null;this.メタデータ.Clear();this.ロールID=null;
+            this.案内=表示文言.取得("共通の権限ポリシーは未設定です。");
+        }
+        catch(Exception 例外){this.エラーか=true;this.案内=表示文言.取得("操作に失敗しました。編集内容は保持しています。")+例外.Message;this.完了音="error";this.完了音番号++;}
         finally{this.処理中か=false;if(!this.寿命.IsCancellationRequested){this.StateHasChanged();}}
     }
-    private static string 権限名(SecurityPermission 値)=>表示文言.文脈("権限",値 switch{SecurityPermission.Discover=>"一覧",SecurityPermission.Read=>"参照",SecurityPermission.Insert=>"追加",SecurityPermission.Update=>"更新",SecurityPermission.Delete=>"削除",SecurityPermission.Execute=>"実行",SecurityPermission.ReadSource=>"ソース参照",SecurityPermission.Edit=>"設計編集",SecurityPermission.Validate=>"検証",SecurityPermission.Apply=>"適用",SecurityPermission.ManagePermissions=>"権限管理",SecurityPermission.ManageServer=>"サーバー管理",_=>値.ToString()});
+    private static string 権限名(SecurityPermission 値)=>表示文言.文脈("権限",値 switch{SecurityPermission.Discover=>"一覧",SecurityPermission.Read=>"参照",SecurityPermission.Insert=>"追加",SecurityPermission.Update=>"更新",SecurityPermission.Delete=>"削除",SecurityPermission.Execute=>"実行",SecurityPermission.ReadSource=>"ソース参照",SecurityPermission.Edit=>"設計編集",SecurityPermission.Validate=>"検証",SecurityPermission.Apply=>"適用",SecurityPermission.ManagePermissions=>"権限管理",SecurityPermission.ManageServer=>"サーバー管理",SecurityPermission.CreateDatabase=>"データベースの作成",_=>値.ToString()});
     public void Dispose(){this.寿命.Cancel();this.寿命.Dispose();}
     private sealed class 規則入力(PermissionRule 元){public Guid 資源ID=元.ResourceId;public SecurityPermission 許可=元.Allow,拒否=元.Deny;}
 }

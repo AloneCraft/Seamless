@@ -2,18 +2,22 @@ using System.Collections;
 using System.Reflection;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.Web.HtmlRendering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Components;
+using Seamless.Management.Server;
 using Designer=Seamless.Management.DatabaseDesigner;
 using Document=Seamless.Management.Components.文書状態;
 
 namespace Management.Tests;
 
 public sealed class MenuChangeReview{
-    [Theory][InlineData("Success")][InlineData("OtherDocument")][InlineData("Failure")]
+    [Theory][InlineData("Success")][InlineData("OtherDocument")][InlineData("Failure")][InlineData("PhysicalView")]
+    [InlineData("TableSource")][InlineData("TableData")][InlineData("SystemData")][InlineData("TableList")][InlineData("Schema")][InlineData("HistoricalPlan")][InlineData("Import")]
+    [InlineData("ViewData")][InlineData("Relationship")][InlineData("QueryTab")][InlineData("EmptyQueryTab")][InlineData("QueuedNavigation")]
     public async Task AutomaticReviewKeepsTheSelectedDocumentAndReportsTheResult(string outcome){
         var published=Designer.Empty("definition","ReviewDb");
         var draft=Designer.Apply(published,new("Items","",[new("Id","int",true)],[]));
@@ -34,9 +38,77 @@ public sealed class MenuChangeReview{
             Field(workspace,"DB一覧",new[]{db});
             Get<Dictionary<string,Document>>(workspace,"文書一覧").Add(db.Id,document);
             Invoke(workspace,"文書を選ぶ",db.Id);
-            Invoke(workspace,"対象を文書で開く",new CatalogObject("Items","Items","","Table","Row"),"C#");
+            if(outcome=="ViewData"){Invoke(workspace,"対象を文書で開く",new CatalogObject("Lookup","Lookup","dbo","View","Row"),"データ");}
+            else{Invoke(workspace,"対象を文書で開く",new CatalogObject("Calculation","Calculation","","ScalarFunction","int"),"C#");}
             var firstSelection=Get<string>(workspace,"選択作業文書ID");
             Assert.NotEqual(db.Id,firstSelection);
+
+            if(outcome=="PhysicalView"){
+                Field(workspace,"設定対応か",true);
+                Field(workspace,"物理構成表示",true);
+                Invoke(workspace,"表示中の下書きを検証");
+                Assert.Empty(Get<IDictionary>(workspace,"自動検証一覧"));
+                Assert.False(fake.Started.Task.IsCompleted);
+                Field(workspace,"物理構成表示",false);
+            }else if(outcome is "TableSource" or "TableData" or "SystemData" or "TableList" or "Schema" or "HistoricalPlan" or "Import" or "EmptyQueryTab"){
+                switch(outcome){
+                    case "TableSource":
+                    case "TableData":
+                        Invoke(workspace,"対象を文書で開く",new CatalogObject("Items","Items","","Table","Row"),outcome=="TableSource"?"C#":"データ");
+                        break;
+                    case "SystemData":
+                        Invoke(workspace,"対象を文書で開く",new CatalogObject("Databases","Databases","system","SystemView",""),"データ");
+                        break;
+                    case "TableList":
+                        Field(workspace,"選択作業文書ID","table-data:"+db.Id);
+                        break;
+                    case "Schema":
+                        var schema=(対象文書状態)Invoke(workspace,"対象文書を取得",db.Id,null,"dbo",null)!;
+                        Invoke(workspace,"作業文書を選ぶ",schema.ID);
+                        break;
+                    case "HistoricalPlan":
+                        Invoke(workspace,"対象を文書で開く",new CatalogObject("Lookup","Lookup","dbo","View","Row"),"実行計画");
+                        var view=Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[Get<string>(workspace,"選択作業文書ID")];
+                        view.履歴計画=new(draft.Id,"Lookup",1){HistoricalVersion=1};
+                        break;
+                    case "Import":
+                        Field(workspace,"外部取り込み表示か",true);
+                        break;
+                    case "EmptyQueryTab":
+                        Invoke(workspace,"文書を選ぶ",db.Id);
+                        Invoke(workspace,"DB表示変更時",db.Id,true);
+                        break;
+                }
+                Invoke(workspace,"表示中の下書きを検証");
+                Assert.Empty(Get<IDictionary>(workspace,"自動検証一覧"));
+                Assert.False(fake.Started.Task.IsCompleted);
+                Field(workspace,"外部取り込み表示か",false);
+                Invoke(workspace,"作業文書を選ぶ",firstSelection);
+                Get<Dictionary<string,対象文書状態>>(workspace,"対象文書一覧")[firstSelection].表示="C#";
+            }else if(outcome is "Relationship" or "QueryTab"){
+                var function=published with{Id="function",Kind=DefinitionKind.Query};
+                var functionDraft=draft with{Id=function.Id,Kind=DefinitionKind.Query};
+                var functionDocument=new Document(db,new(function,1,"owner",DateTimeOffset.UtcNow,db.ArtifactHash),new(functionDraft,"owner",1,1,DateTimeOffset.UtcNow));
+                Get<Dictionary<string,Document>>(workspace,"関数定義文書").Add(function.Id,functionDocument);
+                Invoke(workspace,"文書を選ぶ",db.Id);
+                if(outcome=="Relationship"){Field(workspace,"選択作業文書ID","relationships:"+db.Id);}
+                else{
+                    Get<Dictionary<string,string>>(workspace,"CSharpクエリ本文")[db.Id]="1";
+                    Invoke(workspace,"DB表示変更時",db.Id,true);
+                }
+                Invoke(workspace,"表示中の下書きを検証");
+                var scheduled=Get<IDictionary>(workspace,"自動検証一覧");
+                Assert.Same(document,Assert.Single(scheduled.Keys.Cast<Document>()));
+                Invoke(workspace,"作業文書を選ぶ",firstSelection);
+            }else if(outcome=="QueuedNavigation"){
+                Invoke(workspace,"表示中の下書きを検証");
+                var queued=Get<IDictionary>(workspace,"自動検証一覧")[document]!;
+                var pending=(Task)queued.GetType().GetField("処理")!.GetValue(queued)!;
+                Field(workspace,"外部取り込み表示か",true);
+                await pending.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.False(fake.Started.Task.IsCompleted);
+                Field(workspace,"外部取り込み表示か",false);
+            }
 
             Invoke(workspace,"表示中の下書きを検証");
             var state=Get<IDictionary>(workspace,"自動検証一覧")[document]!;
@@ -56,8 +128,97 @@ public sealed class MenuChangeReview{
             Assert.Equal(expected,Get<string>(workspace,"選択作業文書ID"));
             var preview=Assert.IsType<ChangePreview>(document.プレビュー);
             Assert.Equal(outcome!="Failure",preview.CanApply);
+            Invoke(workspace,"表示中の下書きを検証");
+            Assert.Null(state.GetType().GetField("処理")!.GetValue(state));
             if(outcome=="Failure"){Assert.Contains(preview.Diagnostics,item=>item.Code=="Validation"&&item.Message=="Expected rejection");}
         });
+    }
+
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task ReopeningAnUnchangedQueryReusesPendingOrCompletedValidation(bool pending){
+        var operations=DispatchProxy.Create<IManagementOperations,QueryValidationOperations>();
+        var fake=(QueryValidationOperations)(object)operations;
+        fake.HoldFirst=pending;
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>()
+            .AddSingleton<IManagerBrowserSessions>(_=>new LocalBrowserSessions(Guid.NewGuid()))
+            .AddSingleton(provider=>new ManagerStageReplaySession(new(null),provider.GetRequiredService<IManagerBrowserSessions>(),()=>Task.FromResult<string?>(null)))
+            .BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var cache=new クエリ検証記録();
+            var (component,initial)=Render();
+            await fake.FirstRequest.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if(pending){
+                await component.ChangeViewAsync(false,1);
+                var returning=component.ChangeViewAsync(true,1);
+                await component.ChangeViewAsync(false,1);
+                var (other,recreated)=Render();
+                Assert.NotSame(component,other);
+                fake.FirstResponse.SetResult(QueryValidationOperations.Diagnostic);
+                await Task.WhenAll(initial.QuiescenceTask,returning,recreated.QuiescenceTask).WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Contains("Probe diagnostic",recreated.ToHtmlString());
+            }
+            await initial.QuiescenceTask;
+            Assert.Single(fake.Requests);
+            await component.ChangeViewAsync(false,1);
+            await component.ChangeViewAsync(true,1);
+            Assert.Single(fake.Requests);
+            await component.ChangeViewAsync(false,1);
+            var (reopened,reopenedView)=Render();
+            await reopenedView.QuiescenceTask;
+            Assert.Contains("Probe diagnostic",reopenedView.ToHtmlString());
+            Assert.NotSame(component,reopened);
+            Assert.Single(fake.Requests);
+            await reopened.ChangeViewAsync(true,2);
+            await reopened.ChangeViewAsync(true,2,"2");
+            Assert.Equal(new[]{(1L,"1"),(2L,"1"),(2L,"2")},fake.Requests.Select(request=>(request.ExpectedVersion,request.Code)));
+
+            (QueryProbe Component,HtmlRootComponent View) Render(){
+                QueryProbe? tab=null;
+                RenderFragment child=builder=>{
+                    builder.OpenComponent<QueryProbe>(0);
+                    builder.AddComponentParameter(1,"Capture",(Action<QueryProbe>)(value=>tab=value));
+                    builder.AddComponentParameter(2,"DB名","ReviewDb");
+                    builder.AddComponentParameter(3,"公開版",1L);
+                    builder.AddComponentParameter(4,"本文","1");
+                    builder.AddComponentParameter(5,"表示中か",true);
+                    builder.CloseComponent();
+                };
+                var result=renderer.BeginRenderingComponent<CascadingValue<クエリ検証記録>>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    ["Value"]=cache,["IsFixed"]=true,["ChildContent"]=child
+                }));
+                return (Assert.IsType<QueryProbe>(tab),result);
+            }
+        });
+    }
+
+    public sealed class QueryProbe:CSharpクエリ{
+        [Parameter]public Action<QueryProbe> Capture{get;set;}=default!;
+        protected override void OnInitialized()=>this.Capture(this);
+        public Task ChangeViewAsync(bool visible,long version,string? text=null){
+            this.表示中か=visible;this.公開版=version;
+            if(text is not null){this.本文=text;}
+            return this.OnParametersSetAsync();
+        }
+    }
+
+    public class QueryValidationOperations:WorkspaceStartup.EmptyOperations{
+        public readonly List<AdHocQueryRequest> Requests=[];
+        public readonly TaskCompletionSource FirstRequest=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<AdHocQueryResult> FirstResponse=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool HoldFirst;
+        internal static AdHocQueryResult Diagnostic=>new([new("Test","Probe diagnostic",Severity:"Warning")],null);
+        protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(method!.Name==nameof(IManagementOperations.ExecuteAdHocQueryAsync)){
+                this.Requests.Add(Assert.IsType<AdHocQueryRequest>(args![0]));
+                if(this.Requests.Count==1){
+                    this.FirstRequest.SetResult();
+                    if(this.HoldFirst){return this.FirstResponse.Task.WaitAsync((CancellationToken)args[1]!);}
+                }
+                return Task.FromResult(Diagnostic);
+            }
+            return base.Invoke(method,args);
+        }
     }
 
     private const BindingFlags PrivateInstance=BindingFlags.Instance|BindingFlags.NonPublic;

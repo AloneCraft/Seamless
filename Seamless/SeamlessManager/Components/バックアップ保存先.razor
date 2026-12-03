@@ -4,7 +4,7 @@
     <label>@表示文言.取得("バックアップの保存先")
         <input readonly value="@パス" aria-label="@表示文言.取得("バックアップの保存先")"/>
     </label>
-    <button type="button" class="控えめボタン" @onclick="コピーAsync">@表示文言.取得("保存先をコピー")</button>
+    <button type="button" class="控えめボタン" data-ui-sound="confirm" @onclick="コピーAsync">@表示文言.取得("保存先をコピー")</button>
     @if(案内 is not null){<p role="status">@表示文言.取得(案内)</p>}
 </div>
 

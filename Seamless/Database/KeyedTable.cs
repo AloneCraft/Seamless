@@ -5,14 +5,31 @@ using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>候補キーで探索できる物理テーブル。</summary>
-public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IGatewayTruncatableTable,ILegacyRowTriggerTable
+public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IOnlineStoreTable,IGatewayTruncatableTable,ILegacyRowTriggerTable,Query.IKnownSnapshotRowCount
     where TKey:struct
     where TRecord:struct {
     private readonly DatabaseContainer database;
     bool ILegacyRowTriggerTable.HasDmlTriggers=>this.database.HasTableDmlTriggers<TRecord>(this.Name);
+    Task<StoreTransferMeasurement> IOnlineStoreTable.MoveStoreAsync(string workDirectory,string destinationDirectory,
+        Action<StoreTransferPhase> report,global::System.Threading.CancellationToken cancellationToken)=>
+        this.database.MoveStoreAsync(this,workDirectory,destinationDirectory,report,cancellationToken);
+    Task IOnlineStoreTable.WaitForRetiredStores()=>this.WaitForRetiredStores();
+    DatabaseStorePlacementResult IOnlineStoreTable.CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellationToken)=>
+        this.database.CompareStorePlacement(this,baselineWorkRoot,candidateWorkRoot,cancellationToken);
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>? legacyRows;
+    private RetiredStore? retiredStores;
+    private readonly object retirementGate=new();
+    private Task retirement=Task.CompletedTask;
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows{
-        get=>this.legacyRows is{} current&&!this.opening?current:this.OpenRows();
+        get{
+            var current=global::System.Threading.Volatile.Read(ref this.legacyRows);
+            var retired=global::System.Threading.Volatile.Read(ref this.retiredStores);
+            if(retired is not null){
+                var revision=this.database.ReadStoreRevision;
+                for(;retired is not null&&revision<retired.Revision;retired=retired.Previous){current=retired.Rows;}
+            }
+            return current is not null&&!this.opening?current:this.OpenRows();
+        }
         set=>this.legacyRows=value;
     }
     // 使う表だけを開く(設計 20261116-使う表だけを開く.md)：保存の仕組みを初めて使うときに開く処理。開いた後に onOpened(当て直し)を呼ぶ。
@@ -21,6 +38,16 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     private readonly object openGate=new();
     private volatile bool opening;
     internal bool IsStorageOpen=>this.legacyRows is not null;
+    bool Query.IKnownSnapshotRowCount.MatchesMembershipStore(Query.IntegerMembershipProfile profile){
+        var options=this.database.Options;
+        if(options.StorageMode!=DatabaseStorageMode.Memory||this.retiredStores is not null||!this.database.HasPlainReadSnapshot){return false;}
+        return options.TableStorage.TryGetValue(this.Name,out var sizing)
+            ?profile.PageBytes==sizing.PageSize&&profile.SegmentBytes==sizing.SegmentSize&&profile.StoreMemoryBytes==sizing.MemorySize
+            :profile.PageBytes==options.PageSize&&profile.SegmentBytes==options.SegmentSize&&profile.StoreMemoryBytes==options.MemorySize;
+    }
+    long? Query.IKnownSnapshotRowCount.ReadKnownRowCount()=>
+        this.database.HasPlainReadSnapshot&&this.IsStorageOpen&&this.rows is global::Seamless.Execution.IQueryStorageSource source
+        &&source.TryGetKnownRowCount(out var count)?count:null;
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> OpenRows(){
         lock(this.openGate){
             this.openFailure?.Throw();
@@ -74,6 +101,12 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
 
     public string Name { get; }
     internal DatabaseContainer Database=>this.database;
+    internal IndexedStoreSnapshot<TKey,TRecord> OpenIndexedSnapshot(){
+        if(this.rows is not IndexedStoreSnapshotSource<TKey,TRecord> source){
+            throw new NotSupportedException("This table storage cannot open an indexed snapshot.");
+        }
+        return source.OpenIndexedSnapshot();
+    }
     internal Action<TRecord?,TRecord?>? GatewayChanged{get;set;}
     internal Action<TRecord?,TRecord?>? GatewayValidateChange{get;set;}
     internal Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>>? GatewayUpdateBatch{get;set;}
@@ -474,19 +507,20 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     internal bool DirectRemove(TKey key)=>this.rows.Remove(key);
     internal bool DirectTryGetValue(TKey key,out TRecord record)=>this.rows.TryGetValue(key,out record);
     internal long DirectLongCount=>this.rows.GetLongCount();
+    // rows は、この読取に固定されたストア世代を参照する。件数不明時に再集計はしない。
+    internal long? TryGetKnownRowCount()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
+        &&source.TryGetKnownRowCount(out var count)?count:null;
+    internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
+        &&source.TryGetJoinStorageWorkload(out var count,out var residency)?(count,(ulong)residency):null;
     internal IEnumerable<KeyValuePair<TKey,TRecord>> DirectRows=>this.rows;
     internal TKey DirectKey(TRecord record)=>this.keySelector(record);
 
-    public override IEnumerator<TRecord> GetEnumerator()=>this.GetEnumerator(shortFirstBatch:false);
-
-    internal IEnumerator<TRecord> GetEnumerator(bool shortFirstBatch) {
+    public override IEnumerator<TRecord> GetEnumerator() {
         if(this.database.TryGetImplicitCollection(this,out var implicitRows)){return implicitRows.GetEnumerator();}
         if(this.database.TryGatewayVersionedCollection(this,false,out var native)){return native.Rows.GetEnumerator();}
         var overlay=this.database.GetTransactionOverlay(this,create:false);
         if(overlay is not null){return overlay.Rows.GetEnumerator();}
-        return this.database.Stream(()=>shortFirstBatch
-            ?this.rows.EnumerateValuesWithShortFirstBatch()
-            :this.rows.Values.GetEnumerator());
+        return this.database.StreamTableRows(()=>this.rows.Values.GetEnumerator());
     }
 
     internal void IterateForMigration<TStrategy>(ref TStrategy strategy)
@@ -526,10 +560,63 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             return;
         }
         this.disposed=true;
+        this.ReleaseRetiredStores();
         if(this.sharedFactory is not null){this.legacyRows?.Dispose();}
         this.ownedResources.Dispose();
     }
     // 開いていない表は、保存のときに手放す・取り直すものが無い。
-    internal void ReleaseSharedHandle(){this.legacyRows?.Dispose();}
+    internal void ReleaseSharedHandle(){this.ReleaseRetiredStores();this.legacyRows?.Dispose();}
     internal void AcquireSharedHandle(){if(this.legacyRows is not null){this.rows=this.sharedFactory!();}}
+
+    internal RetiredStore PrepareStoreSwitch(long revision)=>new(this.legacyRows??throw new InvalidOperationException("The source table is closed."),revision);
+    internal void SwitchStore(RetiredStore retired,global::Seamless.Execution.IStoreComponent previous,
+        global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> replacement,
+        Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> factory){
+        lock(this.retirementGate){
+            retired.Component=previous;
+            retired.Previous=this.retiredStores;
+            this.sharedFactory=factory;
+            global::System.Threading.Volatile.Write(ref this.retiredStores,retired);
+            global::System.Threading.Volatile.Write(ref this.legacyRows,replacement);
+        }
+    }
+
+    internal void RetireStoresAfter(Task readers,long revision){
+        lock(this.retirementGate){
+            var previous=this.retirement;
+            this.retirement=Task.Run(async()=>{
+                try{await previous.ConfigureAwait(false);}
+                finally{
+                    await readers.ConfigureAwait(false);
+                    this.ReleaseRetiredStores(revision);
+                }
+            });
+        }
+    }
+
+    internal Task WaitForRetiredStores(){lock(this.retirementGate){return this.retirement;}}
+
+    private void ReleaseRetiredStores(long through=long.MaxValue){
+        RetiredStore? released;
+        lock(this.retirementGate){
+            RetiredStore? kept=null;
+            released=this.retiredStores;
+            while(released is not null&&released.Revision>through){kept=released;released=released.Previous;}
+            if(kept is null){global::System.Threading.Volatile.Write(ref this.retiredStores,null);}
+            else{kept.Previous=null;}
+        }
+        List<Exception>? errors=null;
+        for(var retired=released;retired is not null;retired=retired.Previous){
+            try{retired.Rows.Dispose();}catch(Exception error){(errors??=[]).Add(error);}
+            try{retired.Component!.Dispose();}catch(Exception error){(errors??=[]).Add(error);}
+        }
+        if(errors is not null){throw new AggregateException("Unable to close one or more retired stores.",errors);}
+    }
+
+    internal sealed class RetiredStore(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,long revision){
+        internal global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Rows{get;}=rows;
+        internal long Revision{get;}=revision;
+        internal volatile RetiredStore? Previous;
+        internal global::Seamless.Execution.IStoreComponent? Component{get;set;}
+    }
 }

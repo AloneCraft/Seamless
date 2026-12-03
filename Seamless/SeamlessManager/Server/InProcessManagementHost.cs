@@ -28,7 +28,7 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
             if(create){this.store=ManagementStore.Initialize(root,"local-owner",Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));}
             else{this.store=new(root);}
             if(configured){
-                this.SettingsDefaults=(defaults??new(){ReadAuditEnabled=this.store.Format>=5}).Validate();
+                this.SettingsDefaults=(defaults??new(){ReadAuditEnabled=true}).Validate();
                 this.RunningSettings=(ManagementService.SavedServerSettings(this.store)?.Settings??this.SettingsDefaults).Validate();
                 this.service=new(this.store,ManagementService.AuditOptions(this.store,this.RunningSettings),startAuditWorker:false,startReadAuditWorker:false);
                 this.service.AuditExternallyScheduled=true;

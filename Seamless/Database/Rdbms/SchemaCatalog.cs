@@ -13,7 +13,7 @@ public sealed record SchemaCatalog {
     }
 
     public string Name { get; }
-    public IReadOnlyList<TableCatalog> Tables { get; }
+    public IReadOnlyList<TableCatalog> Tables { get; internal init; }
     public IReadOnlyList<ViewCatalog> Views { get; }
     public IReadOnlyList<RoutineCatalog> Routines { get; }
 }

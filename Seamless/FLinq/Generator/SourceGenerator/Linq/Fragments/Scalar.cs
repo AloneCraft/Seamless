@@ -65,7 +65,9 @@ internal abstract class Scalar(int 番号):Fragment(番号) {
         var srcVar = $"__cntSrc{this.result}";
         var fastVar = $"__cntFast{this.result}";
         var countVar = $"__count{this.result}";
+        var codeMarker=PlanSourceLocation.PipelineTerminalMarker(this.FragmentIndex);
         return $$"""
+            /*{{codeMarker}}:begin*/
             {{destType}} {{destVar}};
             {
                 var {{srcVar}}={{sourceExpression}};
@@ -75,12 +77,13 @@ internal abstract class Scalar(int 番号):Fragment(番号) {
                     {{destType}} {{countVar}}=0;
                     using(var __e={{srcVar}}.GetEnumerator()){
                         checked{
-                            while(__e.MoveNext()) {{countVar}}++;
+                            while(__e.MoveNext()) {{QueryProbeMarkers.Comment(QueryProbeMarkers.DirectCountInput(this.FragmentIndex))}}{{countVar}}++;
                         }
                     }
                     {{destVar}}={{countVar}};
                 }
             }
+            /*{{codeMarker}}:end*/
             """;
     }
 

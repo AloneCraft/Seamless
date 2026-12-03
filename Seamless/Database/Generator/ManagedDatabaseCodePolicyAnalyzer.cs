@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Seamless.Database.Generator;
 
@@ -17,14 +18,37 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
     public const string ManagedDatabaseProperty="SeamlessManagedDatabase";
     public const string DiagnosticId="SEAMLESSMANAGED001";
     private static readonly DiagnosticDescriptor Rule=new(DiagnosticId,"Manager が管理する DB で使えないコード","{0}","Seamless.Management",DiagnosticSeverity.Error,isEnabledByDefault:true);
-    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics=>[Rule];
+    private static readonly DiagnosticDescriptor NativeTargetRule=new("SEAMLESSNATIVE001","更新クエリの参照先を確定できません",
+        "更新クエリのDB参照先には、公開する依存DBの名前を定数で指定してください。","Seamless.Management",DiagnosticSeverity.Error,isEnabledByDefault:true);
+    public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics=>[Rule,NativeTargetRule];
 
     public override void Initialize(AnalysisContext context){
         // 生成器の出力(DB 生成器・FLinq の傍受コード)は検査しない。利用者が書いたコードだけを見る。
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start=>{
-            if(!start.Options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue("build_property."+ManagedDatabaseProperty,out var value)||!string.Equals(value?.Trim(),"true",StringComparison.OrdinalIgnoreCase)){return;}
+            var options=start.Options.AnalyzerConfigOptionsProvider.GlobalOptions;
+            if(options.TryGetValue("build_property.SeamlessNativeWriteDependencies",out var names)&&!string.IsNullOrWhiteSpace(names)){
+                var dependencies=global::System.Text.Json.JsonSerializer.Deserialize<string[]>(Convert.FromHexString(names))!.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                start.RegisterOperationAction(analysis=>{
+                    var call=(IInvocationOperation)analysis.Operation;
+                    if(ControlsDatabaseTransaction(call.TargetMethod)){
+                        analysis.ReportDiagnostic(Diagnostic.Create(Rule,call.Syntax.GetLocation(),"取引の開始・確定・終了はサーバーが制御します。"));
+                    }
+                    if(IsNativeDatabaseLookup(call.TargetMethod)&&(call.Arguments.FirstOrDefault()?.Value.ConstantValue is not{HasValue:true,Value:string name}||!dependencies.Contains(name))){
+                        analysis.ReportDiagnostic(Diagnostic.Create(NativeTargetRule,call.Syntax.GetLocation()));
+                    }
+                },OperationKind.Invocation);
+                start.RegisterOperationAction(analysis=>{
+                    var method=(IMethodReferenceOperation)analysis.Operation;
+                    if(ControlsDatabaseTransaction(method.Method)){
+                        analysis.ReportDiagnostic(Diagnostic.Create(Rule,method.Syntax.GetLocation(),"取引の開始・確定・終了はサーバーが制御します。"));
+                    }
+                    if(IsNativeDatabaseLookup(method.Method)){analysis.ReportDiagnostic(Diagnostic.Create(NativeTargetRule,method.Syntax.GetLocation()));}
+                },OperationKind.MethodReference);
+                start.RegisterOperationAction(analysis=>analysis.ReportDiagnostic(Diagnostic.Create(NativeTargetRule,analysis.Operation.Syntax.GetLocation())),OperationKind.DynamicInvocation);
+            }
+            if(!options.TryGetValue("build_property."+ManagedDatabaseProperty,out var value)||!string.Equals(value?.Trim(),"true",StringComparison.OrdinalIgnoreCase)){return;}
             start.RegisterSemanticModelAction(analysis=>{
                 foreach(var (node,reason) in Check(analysis.SemanticModel,analysis.CancellationToken)){
                     analysis.ReportDiagnostic(Diagnostic.Create(Rule,node.GetLocation(),reason));
@@ -32,6 +56,8 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
             });
         });
     }
+
+    private static bool IsNativeDatabaseLookup(IMethodSymbol method)=>method.Name=="GetDatabase"&&method.ContainingType.ToDisplayString()=="Seamless.Database.Client.INativeQueryContext";
 
     /// <summary>1つの構文木を検査し、禁止の理由ごとに節を返す。</summary>
     public static IEnumerable<(SyntaxNode Node,string Reason)> Check(SemanticModel model,global::System.Threading.CancellationToken cancellation){
@@ -70,9 +96,9 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
     }
     private static bool ControlsDatabaseTransaction(ISymbol? symbol){
         if(symbol?.ContainingType is not{} type){return false;}
+        if(type.ToDisplayString()=="Seamless.Database.DatabaseQuery"&&symbol.Name=="Execute"){return true;}
         if(type.ToDisplayString()=="Seamless.Database.Query.RuntimeSqlDatabaseContainer"&&symbol.Name=="RuntimeSql"
             ||type.ToDisplayString() is "Seamless.Database.Query.RuntimeSqlCatalog" or "Seamless.Database.Query.RuntimeSqlCatalog.RuntimeSqlTransaction"){return true;}
-        if(type.ToDisplayString()=="Seamless.Database.DatabaseQuery"&&symbol.Name=="Execute"){return true;}
         if(type.ContainingType is{} owner&&IsDatabaseType(owner)&&type.IsImplicitlyDeclared==false&&
             type.Name is "TypedTransaction" or "Reader"&&symbol.Name is "BeginTransaction" or "BeginTransactionAsync" or "Commit" or "CommitAsync" or "Rollback" or "RollbackAsync" or "Dispose" or "DisposeAsync" or "ImportTablesAsync"){
             return true;
@@ -85,8 +111,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         var runtime=baseType?.ToDisplayString()=="Seamless.Database.Query.RuntimeSqlDatabaseContainer";
         if(arguments.Count!=(runtime?2:1)||arguments[0].Expression is not IdentifierNameSyntax
             ||model.GetSymbolInfo(arguments[0].Expression).Symbol is not IParameterSymbol parameter
-            ||!SymbolEqualityComparer.Default.Equals(parameter.Type,
-                model.Compilation.GetTypeByMetadataName("Seamless.Database.DatabaseContainerOptions"))){return false;}
+            ||!SymbolEqualityComparer.Default.Equals(parameter.Type,model.Compilation.GetTypeByMetadataName("Seamless.Database.DatabaseContainerOptions"))){return false;}
         return !runtime||arguments[1].NameColon is null&&arguments[1].Expression is LiteralExpressionSyntax literal
             &&literal.IsKind(SyntaxKind.StringLiteralExpression)&&!string.IsNullOrWhiteSpace(literal.Token.ValueText);
     }

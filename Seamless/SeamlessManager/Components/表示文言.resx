@@ -6,12 +6,13 @@
   <resheader name="version">
     <value>2.0</value>
   </resheader>
-  <data name=".slnx / .csproj は選択すると開きます。" xml:space="preserve">
-    <value>.slnx / .csproj は選択すると開きます。</value>
+  <data name=".slnx / .sln / .csproj は選択すると開きます。" xml:space="preserve">
+    <value>.slnx / .sln / .csproj は選択すると開きます。</value>
   </data>
-  <data name=".slnx / フォルダー / .csproj" xml:space="preserve">
-    <value>.slnx / フォルダー / .csproj</value>
+  <data name=".slnx / .sln / フォルダー / .csproj" xml:space="preserve">
+    <value>.slnx / .sln / フォルダー / .csproj</value>
   </data>
+  <data name="ソリューションを開く" xml:space="preserve"><value>ソリューションを開く</value></data>
   <data name="· 表示上限に達しました" xml:space="preserve">
     <value>· 表示上限に達しました</value>
   </data>
@@ -323,8 +324,8 @@
   <data name="ホバー・右クリックで対象の操作" xml:space="preserve">
     <value>ホバー・右クリックで対象の操作</value>
   </data>
-  <data name="ホスト内の管理API" xml:space="preserve">
-    <value>ホスト内の管理API</value>
+  <data name="このManagerがつながっているサーバーの環境" xml:space="preserve">
+    <value>このManagerがつながっているサーバーの環境</value>
   </data>
   <data name="メソッド・対象・結果コード" xml:space="preserve">
     <value>メソッド・対象・結果コード</value>
@@ -625,9 +626,6 @@
   </data>
   <data name="行を追加" xml:space="preserve">
     <value>行を追加</value>
-  </data>
-  <data name="左からデータベースを選択してください。" xml:space="preserve">
-    <value>左からデータベースを選択してください。</value>
   </data>
   <data name="左の＋からテーブル・ビュー・関数を作成できます。" xml:space="preserve">
     <value>左の＋からテーブル・ビュー・関数を作成できます。</value>
@@ -995,9 +993,6 @@
   <data name="利用者" xml:space="preserve">
     <value>利用者</value>
   </data>
-  <data name="利用者データベース" xml:space="preserve">
-    <value>利用者データベース</value>
-  </data>
   <data name="利用者を管理" xml:space="preserve">
     <value>利用者を管理</value>
   </data>
@@ -1181,11 +1176,11 @@
   <data name="作成中の操作結果を照会してください。" xml:space="preserve">
     <value>作成中の操作結果を照会してください。</value>
   </data>
-  <data name="成果物を取り込みました。DB画面の「変更を確認」から検証・明示適用へ進めます。" xml:space="preserve">
-    <value>成果物を取り込みました。DB画面の「変更を確認」から検証・明示適用へ進めます。</value>
+  <data name="成果物を取り込みました。DB画面で検証結果を確認し、「この変更を適用」を選べます。" xml:space="preserve">
+    <value>成果物を取り込みました。DB画面で検証結果を確認し、「この変更を適用」を選べます。</value>
   </data>
-  <data name="成果物を選択しました · 「変更を確認」から検証・明示適用へ進めます。" xml:space="preserve">
-    <value>成果物を選択しました · 「変更を確認」から検証・明示適用へ進めます。</value>
+  <data name="成果物を選択しました。DB画面で検証結果を確認できます。" xml:space="preserve">
+    <value>成果物を選択しました。DB画面で検証結果を確認できます。</value>
   </data>
   <data name="接続しています…" xml:space="preserve">
     <value>接続しています…</value>
@@ -1304,8 +1299,8 @@
   <data name="{0}件のプロジェクト · {1}" xml:space="preserve">
     <value>{0}件のプロジェクト · {1}</value>
   </data>
-  <data name="{0} · DB下書き r{1}へ反映しました。DB画面から変更を確認できます。" xml:space="preserve">
-    <value>{0} · DB下書き r{1}へ反映しました。DB画面から変更を確認できます。</value>
+  <data name="{0} · DB下書き r{1}へ反映しました。DB画面に差分と検証結果を表示します。" xml:space="preserve">
+    <value>{0} · DB下書き r{1}へ反映しました。DB画面に差分と検証結果を表示します。</value>
   </data>
   <data name="DB下書き r{0}は保管済みです。画面または追加入力を確認してください。 {1}" xml:space="preserve">
     <value>DB下書き r{0}は保管済みです。画面または追加入力を確認してください。 {1}</value>
@@ -1337,8 +1332,8 @@
   <data name="次回起動時に反映されます。" xml:space="preserve">
     <value>次回起動時に反映されます。</value>
   </data>
-  <data name="取り込んだ後、DB画面で変更を確認して適用できます。" xml:space="preserve">
-    <value>取り込んだ後、DB画面で変更を確認して適用できます。</value>
+  <data name="取り込んだ後、DB画面の「この変更を適用」で公開できます。" xml:space="preserve">
+    <value>取り込んだ後、DB画面の「この変更を適用」で公開できます。</value>
   </data>
   <data name=" 追加の入力の退避先 · " xml:space="preserve">
     <value> 追加の入力の退避先 · </value>
@@ -1441,6 +1436,9 @@
   </data>
   <data name="権限.サーバー管理" xml:space="preserve">
     <value>サーバー管理</value>
+  </data>
+  <data name="権限.データベースの作成" xml:space="preserve">
+    <value>データベースの作成</value>
   </data>
   <data name="C#ソース" xml:space="preserve">
     <value>C#ソース</value>
@@ -1877,6 +1875,9 @@
   <data name="接続種別は未記録" xml:space="preserve">
     <value>接続種別は未記録</value>
   </data>
+  <data name="拡大・縮小" xml:space="preserve">
+    <value>拡大・縮小</value>
+  </data>
   <data name="全体表示" xml:space="preserve">
     <value>全体表示</value>
   </data>
@@ -1928,6 +1929,7 @@
   <data name="型の記録なし" xml:space="preserve">
     <value>型の記録なし</value>
   </data>
+  <data name="SQL型への対応なし" xml:space="preserve"><value>SQL型への対応なし</value></data>
   <data name="NULL許容性" xml:space="preserve">
     <value>NULL許容性</value>
   </data>
@@ -2000,6 +2002,8 @@
   <data name="計測範囲と未収集項目" xml:space="preserve"><value>計測範囲と未収集項目</value></data>
   <data name="出力なし" xml:space="preserve"><value>出力なし</value></data>
   <data name="応答上限による部分取得" xml:space="preserve"><value>応答上限による部分取得</value></data>
+  <data name="実行失敗による部分取得" xml:space="preserve"><value>実行失敗による部分取得</value></data>
+  <data name="実行取消による部分取得" xml:space="preserve"><value>実行取消による部分取得</value></data>
   <data name="取得完了" xml:space="preserve"><value>取得完了</value></data>
   <data name="経過時間はDBゲートの待機開始から結果構築・読取セッション解放までです。通信と上位受付枠の待機は範囲外です。" xml:space="preserve"><value>経過時間はDBゲートの待機開始から結果構築・読取セッション解放までです。通信と上位受付枠の待機は範囲外です。</value></data>
   <data name="初回出力までの時間はDBゲート待機を含みます。観測出力数には上限判定の先読みを含みます。" xml:space="preserve"><value>初回出力までの時間はDBゲート待機を含みます。観測出力数には上限判定の先読みを含みます。</value></data>
@@ -2194,7 +2198,8 @@
   <data name="最大化" xml:space="preserve"><value>最大化</value></data>
   <data name="元の表示に戻す · Esc" xml:space="preserve"><value>元の表示に戻す · Esc</value></data>
   <data name="元に戻す" xml:space="preserve"><value>元に戻す</value></data>
-  <data name="矢印は静的な依存関係です。線の色・破線は接続種別、太さは固定です。実行アニメーションはありません。" xml:space="preserve"><value>矢印は静的な依存関係です。線の色・破線は接続種別、太さは固定です。実行アニメーションはありません。</value></data>
+  <data name="通常の矢印は依存関係を表し、色と破線で接続種別を示します。" xml:space="preserve"><value>通常の矢印は依存関係を表し、色と破線で接続種別を示します。</value></data>
+  <data name="再生中の青い線は、現在位置までに記録された受け取りを示します。" xml:space="preserve"><value>再生中の青い線は、現在位置までに記録された受け取りを示します。</value></data>
   <data name="矢印は静的な制御フローです。戻り辺は破線、太さは固定です。実行アニメーションはありません。" xml:space="preserve"><value>矢印は静的な制御フローです。戻り辺は破線、太さは固定です。実行アニメーションはありません。</value></data>
   <data name="全文選択中は矢印キーでセル移動 · F2で文字編集 · Tabで次のセル · Escで取消" xml:space="preserve"><value>全文選択中は矢印キーでセル移動 · F2で文字編集 · Tabで次のセル · Escで取消</value></data>
   <data name="この要素の意味" xml:space="preserve"><value>この要素の意味</value></data>
@@ -2557,7 +2562,7 @@
   <data name="ビルドして検査" xml:space="preserve"><value>ビルドして検査</value></data>
   <data name="SDKでビルドし、DLL・PDB・元ソース・依存DLLの検査に成功しました。" xml:space="preserve"><value>SDKでビルドし、DLL・PDB・元ソース・依存DLLの検査に成功しました。</value></data>
   <data name="反映・ビルド・取り込み" xml:space="preserve"><value>反映・ビルド・取り込み</value></data>
-  <data name="DB下書きへ反映し、SDKでビルド・検査して取り込みます。適用はDB画面で変更を確認してから行います。" xml:space="preserve"><value>DB下書きへ反映し、SDKでビルド・検査して取り込みます。適用はDB画面で変更を確認してから行います。</value></data>
+  <data name="DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。" xml:space="preserve"><value>DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。</value></data>
   <data name="復元の手順" xml:space="preserve"><value>復元の手順</value></data>
   <data name="困ったときの場面を選ぶと、手順と、チャットAIに貼る問い合わせ文・エージェントに渡す指示文を表示します。Managerに入れないときは、CLIの recovery-guide で同じものを表示できます。" xml:space="preserve"><value>困ったときの場面を選ぶと、手順と、チャットAIに貼る問い合わせ文・エージェントに渡す指示文を表示します。Managerに入れないときは、CLIの recovery-guide で同じものを表示できます。</value></data>
   <data name="復元の場面" xml:space="preserve"><value>復元の場面</value></data>
@@ -2577,4 +2582,182 @@
   <data name="最近の変更適用時のバックアップ" xml:space="preserve"><value>最近の変更適用時のバックアップ</value></data>
   <data name="データベースの下書き" xml:space="preserve"><value>データベースの下書き</value></data>
   <data name="確認するデータベースの下書きがありません。" xml:space="preserve"><value>確認するデータベースの下書きがありません。</value></data>
+  <data name="対応する生成分岐を開く" xml:space="preserve"><value>対応する生成分岐を開く</value></data>
+  <data name="対応する生成分岐" xml:space="preserve"><value>対応する生成分岐</value></data>
+  <data name="選択した演算に対応する生成分岐の記録がありません。" xml:space="preserve"><value>選択した演算に対応する生成分岐の記録がありません。</value></data>
+  <data name="専用C#プロジェクトを開く" xml:space="preserve">
+    <value>専用C#プロジェクトを開く</value>
+  </data>
+  <data name="DBやサーバーでできる操作をロールにまとめ、利用者やグループに割り当てます。" xml:space="preserve">
+    <value>DBやサーバーでできる操作をロールにまとめ、利用者やグループに割り当てます。</value>
+  </data>
+  <data name="共通の権限ポリシーは未設定です。" xml:space="preserve">
+    <value>共通の権限ポリシーは未設定です。</value>
+  </data>
+  <data name="このデータベースの専用C#プロジェクトを選択してください。" xml:space="preserve">
+    <value>このデータベースの専用C#プロジェクトを選択してください。</value>
+  </data>
+  <data name="適用結果が未確定" xml:space="preserve"><value>適用結果が未確定</value></data>
+  <data name="DB画面で下書きの競合を解消してください。" xml:space="preserve"><value>DB画面で下書きの競合を解消してください。</value></data>
+  <data name="このDBは削除予定です。" xml:space="preserve"><value>このDBは削除予定です。</value></data>
+  <data name="この接続では、下書きを保管すると実行計画を表示できます。" xml:space="preserve"><value>この接続では、下書きを保管すると実行計画を表示できます。</value></data>
+  <data name="下書きにエラーがあります。DB画面で検証結果を確認してください。" xml:space="preserve"><value>下書きにエラーがあります。DB画面で検証結果を確認してください。</value></data>
+  <data name="編集中のC#を検証しています。" xml:space="preserve"><value>編集中のC#を検証しています。</value></data>
+  <data name="最適化前後" xml:space="preserve"><value>最適化前後</value></data>
+  <data name="実行の詳細を取得できません" xml:space="preserve"><value>実行の詳細を取得できません</value></data>
+  <data name="メタデータトークン" xml:space="preserve"><value>メタデータトークン</value></data>
+  <data name="実行時の引数" xml:space="preserve"><value>実行時の引数</value></data>
+  <data name="引数なし" xml:space="preserve"><value>引数なし</value></data>
+  <data name="実行時の引数は未記録です" xml:space="preserve"><value>実行時の引数は未記録です</value></data>
+  <data name="クエリ全体の記録を再生" xml:space="preserve"><value>クエリ全体の記録を再生</value></data>
+  <data name="一時停止" xml:space="preserve"><value>一時停止</value></data>
+  <data name="先頭へ" xml:space="preserve"><value>先頭へ</value></data>
+  <data name="再生位置" xml:space="preserve"><value>再生位置</value></data>
+  <data name="呼び出し →" xml:space="preserve"><value>呼び出し →</value></data>
+  <data name="← 観測した出力" xml:space="preserve"><value>← 観測した出力</value></data>
+  <data name="再生できるのは記録された範囲です。全体の観測出力数は{0}件です。" xml:space="preserve"><value>再生できるのは記録された範囲です。全体の観測出力数は{0}件です。</value></data>
+  <data name="この実行には再生用の記録がありません。" xml:space="preserve"><value>この実行には再生用の記録がありません。</value></data>
+  <data name="この計画に対応する演算の入出力記録がありません。" xml:space="preserve"><value>この計画に対応する演算の入出力記録がありません。</value></data>
+  <data name="一部の記録" xml:space="preserve"><value>一部の記録</value></data>
+  <data name="効果音" xml:space="preserve"><value>効果音</value></data>
+  <data name="効果音プリセット" xml:space="preserve"><value>効果音プリセット</value></data>
+  <data name="プリセット {0}" xml:space="preserve"><value>プリセット {0}</value></data>
+  <data name="正常音を試聴" xml:space="preserve"><value>正常音を試聴</value></data>
+  <data name="異常音を試聴" xml:space="preserve"><value>異常音を試聴</value></data>
+  <data name="C#・実行計画" xml:space="preserve"><value>C#・実行計画</value></data>
+  <data name="計画に戻る" xml:space="preserve"><value>計画に戻る</value></data>
+  <data name="元のC#" xml:space="preserve"><value>元のC#</value></data>
+  <data name="生成C#" xml:space="preserve"><value>生成C#</value></data>
+  <data name="表示するコード" xml:space="preserve"><value>表示するコード</value></data>
+  <data name="対応範囲 {0}件" xml:space="preserve"><value>対応範囲 {0}件</value></data>
+  <data name="対応箇所へ移動" xml:space="preserve"><value>対応箇所へ移動</value></data>
+  <data name="対応範囲の記録なし" xml:space="preserve"><value>対応範囲の記録なし</value></data>
+  <data name="コードからノードを選択" xml:space="preserve"><value>コードからノードを選択</value></data>
+  <data name="適用された最適化" xml:space="preserve"><value>適用された最適化</value></data>
+  <data name="元の集合演算が保証する結果の一意性を保つため、射影の後で重複を除きます。" xml:space="preserve"><value>元の集合演算が保証する結果の一意性を保つため、射影の後で重複を除きます。</value></data>
+  <data name="接続履歴" xml:space="preserve"><value>接続履歴</value></data>
+  <data name="サーバー名" xml:space="preserve"><value>サーバー名</value></data>
+  <data name="認証" xml:space="preserve"><value>認証</value></data>
+  <data name="SQL Server 認証" xml:space="preserve"><value>SQL Server 認証</value></data>
+  <data name="ユーザー名" xml:space="preserve"><value>ユーザー名</value></data>
+  <data name="暗号化" xml:space="preserve"><value>暗号化</value></data>
+  <data name="必須" xml:space="preserve"><value>必須</value></data>
+  <data name="オプション" xml:space="preserve"><value>オプション</value></data>
+  <data name="厳格" xml:space="preserve"><value>厳格</value></data>
+  <data name="証明書内のホスト名" xml:space="preserve"><value>証明書内のホスト名</value></data>
+  <data name="サーバー証明書を信頼する" xml:space="preserve"><value>サーバー証明書を信頼する</value></data>
+  <data name="Manager サーバーを実行している Windows アカウントで接続します。" xml:space="preserve"><value>Manager サーバーを実行している Windows アカウントで接続します。</value></data>
+  <data name="接続文字列（パスワードを除く）" xml:space="preserve"><value>接続文字列（パスワードを除く）</value></data>
+  <data name="接続履歴を読めません。" xml:space="preserve"><value>接続履歴を読めません。</value></data>
+  <data name="下見済み · 未公開" xml:space="preserve"><value>下見済み · 未公開</value></data>
+  <data name="下見が完了しました。DB はまだ公開されていません。画面下の「取り込む」で開始します。" xml:space="preserve"><value>下見が完了しました。DB はまだ公開されていません。画面下の「取り込む」で開始します。</value></data>
+  <data name="取り込みに失敗しました · 未公開" xml:space="preserve"><value>取り込みに失敗しました · 未公開</value></data>
+  <data name="今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件" xml:space="preserve"><value>今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件</value></data>
+  <data name="文書の復元" xml:space="preserve"><value>文書の復元</value></data>
+  <data name="下書きを検証中…" xml:space="preserve"><value>下書きを検証中…</value></data>
+  <data name="下書きの検証を待っています。" xml:space="preserve"><value>下書きの検証を待っています。</value></data>
+  <data name="下書きの検証に失敗しました。" xml:space="preserve"><value>下書きの検証に失敗しました。</value></data>
+  <data name="取り込み内容を確認" xml:space="preserve"><value>取り込み内容を確認</value></data>
+  <data name="取り込み内容を再確認" xml:space="preserve"><value>取り込み内容を再確認</value></data>
+  <data name="3. 取り込み内容" xml:space="preserve"><value>3. 取り込み内容</value></data>
+  <data name="取り込み内容を確認しています" xml:space="preserve"><value>取り込み内容を確認しています</value></data>
+  <data name="確認が完了しました。データも取り込むか、スキーマだけ取り込むかを選んでください。" xml:space="preserve"><value>確認が完了しました。データも取り込むか、スキーマだけ取り込むかを選んでください。</value></data>
+  <data name="確認済み · 未公開" xml:space="preserve"><value>確認済み · 未公開</value></data>
+  <data name="新しい DB 名を入力して、取り込み内容を再確認してください。" xml:space="preserve"><value>新しい DB 名を入力して、取り込み内容を再確認してください。</value></data>
+  <data name="写しにするビューを変更しました。取り込む前に、取り込み内容を再確認してください。" xml:space="preserve"><value>写しにするビューを変更しました。取り込む前に、取り込み内容を再確認してください。</value></data>
+  <data name="この段階の絞り込み流量は未収集です。" xml:space="preserve"><value>この段階の絞り込み流量は未収集です。</value></data>
+  <data name="ノード計測区間の欠落 {0} 件" xml:space="preserve"><value>ノード計測区間の欠落 {0} 件</value></data>
+  <data name="呼出 {0}" xml:space="preserve"><value>呼出 {0}</value></data>
+  <data name="判定済み {0} 件、通過 {1} 件、除外 {2} 件" xml:space="preserve"><value>判定済み {0} 件、通過 {1} 件、除外 {2} 件</value></data>
+  <data name="判定済み {0} 件" xml:space="preserve"><value>判定済み {0} 件</value></data>
+  <data name="通過 {0} 件" xml:space="preserve"><value>通過 {0} 件</value></data>
+  <data name="除外 {0} 件" xml:space="preserve"><value>除外 {0} 件</value></data>
+  <data name="実行成果物ハッシュ" xml:space="preserve"><value>実行成果物ハッシュ</value></data>
+  <data name="実行成果物ハッシュは未記録です。" xml:space="preserve"><value>実行成果物ハッシュは未記録です。</value></data>
+  <data name="演算子の入出力の再生" xml:space="preserve"><value>演算子の入出力の再生</value></data>
+  <data name="入力 {0} / {1} 件、出力 {2} / {3} 件" xml:space="preserve"><value>入力 {0} / {1} 件、出力 {2} / {3} 件</value></data>
+  <data name="{0} → {1} · {2} / {3} 件" xml:space="preserve"><value>{0} → {1} · {2} / {3} 件</value></data>
+  <data name="演算子の時刻記録は保存上限を超えています。" xml:space="preserve"><value>演算子の時刻記録は保存上限を超えています。</value></data>
+  <data name="この段階の演算子の時刻は未収集です。" xml:space="preserve"><value>この段階の演算子の時刻は未収集です。</value></data>
+  <data name="結果比較の基準" xml:space="preserve"><value>結果比較の基準</value></data>
+  <data name="元の LINQ と結果が異なります。" xml:space="preserve"><value>元の LINQ と結果が異なります。</value></data>
+  <data name="元の LINQ と結果が一致します。" xml:space="preserve"><value>元の LINQ と結果が一致します。</value></data>
+  <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>共通の表示範囲は一致しました。全行の一致は未確認です。</value></data>
+  <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>取得上限により結果の一致を確認できません。</value></data>
+  <data name="結果出力の値をサンプル表示" xml:space="preserve"><value>結果出力の値をサンプル表示</value></data>
+  <data name="クエリの結果出力（先頭3件まで）" xml:space="preserve"><value>クエリの結果出力（先頭3件まで）</value></data>
+  <data name="再生位置までに表示できる出力値はありません。" xml:space="preserve"><value>再生位置までに表示できる出力値はありません。</value></data>
+  <data name="クエリの結果出力 {0} / {1} 件" xml:space="preserve"><value>クエリの結果出力 {0} / {1} 件</value></data>
+  <data name="つなぎ替えた接続の対応は未記録です。" xml:space="preserve"><value>つなぎ替えた接続の対応は未記録です。</value></data>
+  <data name="削除後の接続のつなぎ替えはありません。" xml:space="preserve"><value>削除後の接続のつなぎ替えはありません。</value></data>
+  <data name="左入力" xml:space="preserve"><value>左入力</value></data>
+  <data name="右入力" xml:space="preserve"><value>右入力</value></data>
+  <data name="つなぎ替え {0} → {1}" xml:space="preserve"><value>つなぎ替え {0} → {1}</value></data>
+  <data name="{0} {1} 件" xml:space="preserve"><value>{0} {1} 件</value></data>
+  <data name="選択ポート {0} · 観測 {1} 件" xml:space="preserve"><value>選択ポート {0} · 観測 {1} 件</value></data>
+  <data name="判定済み件数から通過件数を引いた値" xml:space="preserve"><value>判定済み件数から通過件数を引いた値</value></data>
+  <data name="このポートの値サンプルは未記録です。" xml:space="preserve"><value>このポートの値サンプルは未記録です。</value></data>
+  <data name="この段階のクエリ図を開く" xml:space="preserve"><value>この段階のクエリ図を開く</value></data>
+  <data name="走査の接続先ノードは未記録です。" xml:space="preserve"><value>走査の接続先ノードは未記録です。</value></data>
+  <data name="段階別の所要時間" xml:space="preserve"><value>段階別の所要時間</value></data>
+  <data name="所要時間" xml:space="preserve"><value>所要時間</value></data>
+  <data name="計測条件" xml:space="preserve"><value>計測条件</value></data>
+  <data name="終了条件" xml:space="preserve"><value>終了条件</value></data>
+  <data name="詳細記録なし" xml:space="preserve"><value>詳細記録なし</value></data>
+  <data name="詳細記録込み" xml:space="preserve"><value>詳細記録込み</value></data>
+  <data name="取得上限で終了" xml:space="preserve"><value>取得上限で終了</value></data>
+  <data name="例外で終了" xml:space="preserve"><value>例外で終了</value></data>
+  <data name="正常終了" xml:space="preserve"><value>正常終了</value></data>
+  <data name="未実行" xml:space="preserve"><value>未実行</value></data>
+  <data name="計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。上限や例外で終了した場合はそこまでの時間です。" xml:space="preserve"><value>計測範囲は各段階の呼び出し、列挙、応答用の値への変換です。上限や例外で終了した場合はそこまでの時間です。</value></data>
+  <data name="この変更のノード対応は未記録です。" xml:space="preserve"><value>この変更のノード対応は未記録です。</value></data>
+  <data name="エラーコード {0}" xml:space="preserve"><value>エラーコード {0}</value></data>
+  <data name="待機開始 {0} ms へ移動" xml:space="preserve"><value>待機開始 {0} ms へ移動</value></data>
+  <data name="待機終了 {0} ms へ移動" xml:space="preserve"><value>待機終了 {0} ms へ移動</value></data>
+  <data name="{0} {1} / {2} 件" xml:space="preserve"><value>{0} {1} / {2} 件</value></data>
+  <data name="選択ポート {0} · 記録 {1} 件" xml:space="preserve"><value>選択ポート {0} · 記録 {1} 件</value></data>
+  <data name="{0} · 観測 {1} 件" xml:space="preserve"><value>{0} · 観測 {1} 件</value></data>
+  <data name="計画キー" xml:space="preserve"><value>計画キー</value></data>
+  <data name="このノードと生成コードを開く" xml:space="preserve"><value>このノードと生成コードを開く</value></data>
+  <data name="投影の値" xml:space="preserve"><value>投影の値</value></data>
+  <data name="条件分岐" xml:space="preserve"><value>条件分岐</value></data>
+  <data name="条件が真のとき" xml:space="preserve"><value>条件が真のとき</value></data>
+  <data name="条件が偽のとき" xml:space="preserve"><value>条件が偽のとき</value></data>
+  <data name="DB 設定" xml:space="preserve"><value>DB 設定</value></data>
+  <data name="設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。" xml:space="preserve"><value>設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。</value></data>
+  <data name="省メモリ方式の許容遅延率（%）" xml:space="preserve"><value>省メモリ方式の許容遅延率（%）</value></data>
+  <data name="現在の有効値 {0}" xml:space="preserve"><value>現在の有効値 {0}</value></data>
+  <data name="DB 設定を処理中…" xml:space="preserve"><value>DB 設定を処理中…</value></data>
+  <data name="DB 設定を読み直す" xml:space="preserve"><value>DB 設定を読み直す</value></data>
+  <data name="DB 設定 {0:G}%" xml:space="preserve"><value>DB 設定 {0:G}%</value></data>
+  <data name="既定値 0%" xml:space="preserve"><value>既定値 0%</value></data>
+  <data name="許容遅延率には 0 以上の数値を指定してください。" xml:space="preserve"><value>許容遅延率には 0 以上の数値を指定してください。</value></data>
+  <data name="DB 設定を保存しました。" xml:space="preserve"><value>DB 設定を保存しました。</value></data>
+  <data name="DB 設定が更新されています。最新の設定を確認してください。" xml:space="preserve"><value>DB 設定が更新されています。最新の設定を確認してください。</value></data>
+  <data name="公開 DB がありません。" xml:space="preserve"><value>公開 DB がありません。</value></data>
+  <data name="選んだ方式" xml:space="preserve"><value>選んだ方式</value></data>
+  <data name="実際に使った方式" xml:space="preserve"><value>実際に使った方式</value></data>
+  <data name="校正 ID" xml:space="preserve"><value>校正 ID</value></data>
+  <data name="DB 設定のリビジョン" xml:space="preserve"><value>DB 設定のリビジョン</value></data>
+  <data name="省メモリ方式の許容遅延率" xml:space="preserve"><value>省メモリ方式の許容遅延率</value></data>
+  <data name="既定値" xml:space="preserve"><value>既定値</value></data>
+  <data name="比較の速度差" xml:space="preserve"><value>比較の速度差</value></data>
+  <data name="整数リストの照合方式" xml:space="preserve"><value>整数リストの照合方式</value></data>
+  <data name="ハッシュ照合" xml:space="preserve"><value>ハッシュ照合</value></data>
+  <data name="線形照合" xml:space="preserve"><value>線形照合</value></data>
+  <data name="通常の IN 判定" xml:space="preserve"><value>通常の IN 判定</value></data>
+  <data name="設定された許容範囲に収まるため、省メモリ方式を選びました。" xml:space="preserve"><value>設定された許容範囲に収まるため、省メモリ方式を選びました。</value></data>
+  <data name="条件に合う固定対照の計測結果から方式を選びました。" xml:space="preserve"><value>条件に合う固定対照の計測結果から方式を選びました。</value></data>
+  <data name="今回の条件で利用できる校正がありません。" xml:space="preserve"><value>今回の条件で利用できる校正がありません。</value></data>
+  <data name="今回の読み取りで照合する行数を取得できませんでした。" xml:space="preserve"><value>今回の読み取りで照合する行数を取得できませんでした。</value></data>
+  <data name="作業メモリの予約ができなかったため、線形照合を使いました。" xml:space="preserve"><value>作業メモリの予約ができなかったため、線形照合を使いました。</value></data>
+  <data name="線形照合の速度差（対ハッシュ）" xml:space="preserve"><value>線形照合の速度差（対ハッシュ）</value></data>
+  <data name="照合する行数" xml:space="preserve"><value>照合する行数</value></data>
+  <data name="リストの値の数" xml:space="preserve"><value>リストの値の数</value></data>
+  <data name="線形照合の経過時間" xml:space="preserve"><value>線形照合の経過時間</value></data>
+  <data name="ハッシュ照合の経過時間" xml:space="preserve"><value>ハッシュ照合の経過時間</value></data>
+  <data name="作業メモリの要求量" xml:space="preserve"><value>作業メモリの要求量</value></data>
+  <data name="作業メモリの予約量" xml:space="preserve"><value>作業メモリの予約量</value></data>
+  <data name="以前の実測から算出" xml:space="preserve"><value>以前の実測から算出</value></data>
+  <data name="今回の観測" xml:space="preserve"><value>今回の観測</value></data>
 </root>

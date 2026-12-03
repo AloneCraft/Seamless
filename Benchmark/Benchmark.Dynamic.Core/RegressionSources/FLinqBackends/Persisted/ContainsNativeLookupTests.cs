@@ -1,4 +1,4 @@
-﻿using Seamless.Linq;
+using Seamless.Linq;
 using LinqInterceptAttribute=Seamless.FLinq.LinqInterceptAttribute;
 using ClassInt32=Seamless.TestKit.ClassInt32;
 namespace Test.FLinqBackends.Persisted;

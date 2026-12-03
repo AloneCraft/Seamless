@@ -13,7 +13,9 @@ public sealed record RegressionCaseDescriptor(string ID,string TypeName,string M
         }
     }
 }
-public sealed record RegressionCaseResult(string ID,string Status,string Output,string? Error,long FallbackCount);
+public sealed record RegressionCaseResult(string ID,string Status,string Output,string? Error,long FallbackCount){
+    public string? RunId{get;init;}
+}
 
 /// <summary>GUIと自動検証が共有する、独自型・fixtureを含む回帰ソース一式。</summary>
 public static class RegressionCaseSources{

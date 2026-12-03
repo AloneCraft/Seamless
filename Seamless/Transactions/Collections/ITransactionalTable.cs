@@ -11,15 +11,18 @@ namespace Seamless.Transactions.Collections;
 public interface ITransactionalTable<TKey,TRecord>:ITransactionParticipant where TKey:notnull{
     TransactionCollection<TKey,TRecord> For(TransactionScope scope);
 }
-internal interface ITableChanges<TKey,TRecord>:ITransactionChanges where TKey:notnull{
+internal interface ITableChanges:ITransactionChanges{
+    bool HasPendingWrites{get;}
+}
+internal interface ITableChanges<TKey,TRecord>:ITableChanges where TKey:notnull{
     (bool Found,TRecord Row) Read(TKey key);
     void VisitFinalChanges(Action<TKey,(bool Found,TRecord Row),(bool Found,TRecord Row)> visit);
     void Set(TKey key,TRecord row);
     bool Add(TRecord row);
     bool Remove(TKey key);
-    IEnumerable<TRecord> Rows();
-    void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TRecord>;
-    void IterateParallel<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>;
+    IEnumerable<TRecord> Rows(global::Seamless.Execution.QueryScanInput? input=null);
+    void Iterate<TStrategy>(ref TStrategy strategy,global::Seamless.Execution.QueryScanInput? input=null) where TStrategy:struct,IStrategy<TStrategy,TRecord>;
+    void IterateParallel<TStrategy>(ref TStrategy strategy,global::Seamless.Execution.QueryScanInput? input=null) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>;
     global::Seamless.Execution.QueryResultBuffer<TResult> CreateResultBuffer<TResult>();
     global::Seamless.Execution.ExecutionScope CreateQueryScope();
     global::Seamless.Execution.QueryDictionaryBuffer<TResultKey,TResultValue> CreateDictionaryBuffer<TResultKey,TResultValue>(IEqualityComparer<TResultKey>? comparer) where TResultKey:notnull;
@@ -44,8 +47,14 @@ public sealed class TransactionRows<TKey,TRecord>(TransactionCollection<TKey,TRe
         public bool TryGetValue(TKey key,[global::System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TRecord row)=>this.source.TryGetValue(key,out row);
     }
     public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TRecord>{collection.Iterate(ref strategy);}
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public void IterateMeasured<TStrategy>(ref TStrategy strategy,global::Seamless.Execution.QueryScanInput input)
+        where TStrategy:struct,IStrategy<TStrategy,TRecord>{collection.Iterate(ref strategy,input);}
     public void IterateParallel<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{collection.IterateParallel(ref strategy);}
-    internal long GetLongCount()=>collection.GetLongCount();
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public void IterateParallelMeasured<TStrategy>(ref TStrategy strategy,global::Seamless.Execution.QueryScanInput input)
+        where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{collection.IterateParallel(ref strategy,input);}
+    internal long GetLongCount(global::Seamless.Execution.QueryScanInput? input=null)=>collection.GetLongCount(input);
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     public global::Seamless.Execution.QueryResultBuffer<TResult> CreateResultBuffer<TResult>()=>collection.CreateResultBuffer<TResult>();
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
@@ -58,5 +67,7 @@ public sealed class TransactionRows<TKey,TRecord>(TransactionCollection<TKey,TRe
         return collection.CreateDictionaryBuffer<TResultKey,TResultValue>(comparer);
     }
     public IEnumerator<TRecord> GetEnumerator()=>collection.GetEnumerator();
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public IEnumerable<TRecord> EnumerateMeasured(global::Seamless.Execution.QueryScanInput input)=>collection.Enumerate(input);
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>this.GetEnumerator();
 }

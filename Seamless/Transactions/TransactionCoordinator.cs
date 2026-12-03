@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -27,6 +28,9 @@ public interface ITransactionParticipant{
     TransactionParticipantSnapshot GetCommittedSnapshot()=>throw new NotSupportedException("This participant cannot verify a persisted Gateway snapshot.");
 }
 public readonly record struct TransactionParticipantSnapshot(long RowCount,string Sha256);
+internal interface ISeedSnapshotParticipant{
+    TransactionParticipantSnapshot InspectCommittedSnapshot(Action<object>? inspectRow,CancellationToken cancellationToken);
+}
 public enum TransactionCommitKind{Voted,NoChanges,Committed}
 public readonly record struct TransactionCommitResult(Guid Id,TransactionCommitKind Kind,long Lsn);
 public sealed class TransactionCommitException(Guid id,TransactionOutcomeKind outcome,Exception inner):IOException("Transaction completion failed; inspect Outcome before retrying.",inner){
@@ -37,8 +41,10 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     private readonly object initialization=new();
     private readonly SemaphoreSlim gate=new(1,1);
     private readonly TableAdmission tableAdmission=new();
+    private readonly object storeCopiesGate=new();
+    private volatile StoreCopyProgress[] storeCopies=[];
     private readonly AsyncLocal<Marker?> ambient=new();
-    private readonly Dictionary<(int,int),ITransactionParticipant> participants=[];
+    private readonly ConcurrentDictionary<(int,int),ITransactionParticipant> participants=new();
     private readonly TransactionJournal? journal;
     private readonly PreparedTransactionJournal? preparedJournal;
     private readonly TransactionFailure failure;
@@ -47,16 +53,21 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     private volatile bool stopping;
     private Guid lastAborted;
     private readonly OptimisticDomain? versioned;
+    private readonly Func<long>? captureStoreRevision;
+    internal global::Seamless.Execution.ResourceBudget? DatabaseBudget{get;}
     public TransactionCoordinator(TransactionJournal? journal=null,TransactionFailure? failure=null,PreparedTransactionJournal? preparedJournal=null):this(journal,failure,preparedJournal,new()){}
     public TransactionCoordinator(TransactionJournal? journal,TransactionFailure? failure,PreparedTransactionJournal? preparedJournal,TransactionCoordinatorOptions options){
         ArgumentNullException.ThrowIfNull(options);options.Validate();
         if(journal is not null&&preparedJournal is not null){throw new ArgumentException("Choose one WAL profile.");}
         this.journal=journal;this.preparedJournal=preparedJournal;this.failure=failure??journal?.Writer.Failure??preparedJournal?.Failure??new();
         this.Concurrency=options.Concurrency;
+        this.captureStoreRevision=options.CaptureStoreRevision;
+        this.DatabaseBudget=options.ParentBudget;
         if(options.History is not null){this.versioned=new(this,options);}
     }
     public TransactionConcurrencyMode Concurrency{get;}
     public bool HasCurrentTransaction=>this.ambient.Value?.Active==true;
+    internal long CurrentStoreRevision=>this.ambient.Value is{Active:true} marker?marker.StoreRevision:long.MaxValue;
     private readonly List<Action<TransactionScope>> commitValidators=[];
     public void RegisterCommitValidator(Action<TransactionScope> validator){lock(this.initialization){if(this.started){throw new InvalidOperationException("Register validators before starting transactions.");}this.commitValidators.Add(validator);}}
     internal void ValidateCommit(TransactionScope scope){foreach(var validator in this.commitValidators){validator(scope);}}
@@ -69,8 +80,12 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
         if(this.started){throw new InvalidOperationException("Register the complete typed schema before starting transactions.");}
         if(this.versioned is not null&&participant is not IVersionedTransactionParticipant){throw new NotSupportedException("A versioned domain requires versioned participants.");}
         if(this.versioned is null&&participant is IVersionedTransactionParticipant){throw new NotSupportedException("A versioned participant requires finite domain budgets.");}
+        this.RegisterParticipant(participant);
+    }
+    private void RegisterParticipant(ITransactionParticipant participant){
         if(!this.participants.TryAdd((participant.Partition,participant.TableId),participant)){throw new InvalidOperationException("Duplicate transaction participant.");}
-        try{this.versioned?.Register((IVersionedTransactionParticipant)participant);}catch{this.participants.Remove((participant.Partition,participant.TableId));throw;}
+        try{this.versioned?.Register((IVersionedTransactionParticipant)participant);}
+        catch{this.participants.TryRemove((participant.Partition,participant.TableId),out _);throw;}
     }
     // 使う表だけを開く(設計 20261116-使う表だけを開く.md)：表ごとの当て直しの始まりの位置と、当て直しを保留している表。
     private readonly Dictionary<ITransactionParticipant,long> replayStarts=new(ReferenceEqualityComparer.Instance);
@@ -138,7 +153,11 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
             }
             if(this.journal is not null){
                 // 表ごとの当て直しの始まり(使う表だけを開く)：前の保存のときに開いていなかった表は、その表の位置から当て直す。
-                var earliest=checkpointLsn;foreach(var start in this.replayStarts.Values){earliest=Math.Min(earliest,start);}
+                var earliest=checkpointLsn;
+                foreach(var start in this.replayStarts.Values){
+                    if(start>this.journal.Device.RecoveredLsn){throw new InvalidDataException("A table checkpoint is ahead of the durable WAL.");}
+                    earliest=Math.Min(earliest,start);
+                }
                 if(checkpointLsn>this.journal.Device.RecoveredLsn||earliest<this.journal.Device.FirstAvailableLsn-1){throw new InvalidDataException("Checkpoint is outside retained WAL coverage.");}
                 foreach(var record in this.journal.ReadTransactions()){
                     if(record.Draft.IsPreparation){throw new InvalidDataException("Prepared WAL requires the prepared transaction replay path.");}
@@ -163,6 +182,10 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
             this.AppliedLsn=Math.Max(this.AppliedLsn,checkpointLsn);this.started=true;
         }catch(Exception error){this.failure.Fail(error);throw;}
     }
+    private TableAdmission? indexBuildAdmission;
+    private static readonly IReadOnlyDictionary<ITransactionParticipant,bool> ConcurrentIndexWriters=new Dictionary<ITransactionParticipant,bool>();
+    internal void EnableIndexBuildAdmission(){lock(this.initialization){if(this.started){throw new InvalidOperationException("Register index build admission before recovery.");}this.indexBuildAdmission??=new();}}
+    internal ValueTask<TransactionScope> BeginIndexBuildAsync(CancellationToken cancellationToken)=>this.BeginCore(false,cancellationToken,buildIndex:true);
     public ValueTask<TransactionScope> BeginAsync(CancellationToken cancellationToken=default)=>this.BeginCore(false,cancellationToken);
     public ValueTask<TransactionScope> BeginReadOnlyAsync(CancellationToken cancellationToken=default)=>this.BeginCore(true,cancellationToken);
     internal bool SupportsTableAdmission=>this.versioned is null&&this.preparedJournal is null&&this.Concurrency==TransactionConcurrencyMode.Exclusive;
@@ -170,30 +193,127 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
         if(!this.SupportsTableAdmission){throw new NotSupportedException("Table admission is not available for this transaction profile.");}
         return this.BeginCore(readOnly,cancellationToken,access);
     }
-    private ValueTask<TransactionScope> BeginCore(bool readOnly,CancellationToken cancellationToken,IReadOnlyDictionary<ITransactionParticipant,bool>? access=null){
+    private ValueTask<TransactionScope> BeginCore(bool readOnly,CancellationToken cancellationToken,IReadOnlyDictionary<ITransactionParticipant,bool>? access=null,bool buildIndex=false){
         if(this.HasCurrentTransaction){throw new InvalidOperationException("Start a joined child through the existing transaction scope.");}
         ObjectDisposedException.ThrowIf(this.disposed||this.stopping,this);this.failure.ThrowIfFailed();
         if(!this.started){this.Recover();}
         // 非asyncの入口でholderを設定し、await先でAsyncLocalを書き戻すことに依存しない。
-        var marker=new Marker();this.ambient.Value=marker;return this.Acquire(marker,readOnly,cancellationToken,access:access);
+        var marker=new Marker();this.ambient.Value=marker;return this.Acquire(marker,readOnly,cancellationToken,access:access,buildIndex:buildIndex);
     }
-    private async ValueTask<TransactionScope> Acquire(Marker marker,bool readOnly,CancellationToken cancellationToken,Guid? requestedId=null,IReadOnlyDictionary<ITransactionParticipant,bool>? access=null){
+    private async ValueTask<TransactionScope> Acquire(Marker marker,bool readOnly,CancellationToken cancellationToken,Guid? requestedId=null,IReadOnlyDictionary<ITransactionParticipant,bool>? access=null,bool buildIndex=false){
         var acquired=false;TransactionContext? context=null;
         try{
             // Exclusiveで1つずつ通すのは書き込みの取引だけ。版付きの保存があれば、読み込み専用の取引は開始時点の版を読むので待たない（2026-11-15の決定）。
-            if(this.SupportsTableAdmission){marker.Admission=await this.tableAdmission.Acquire(access,cancellationToken).ConfigureAwait(false);}
+            if(!readOnly&&this.indexBuildAdmission is{} indexAdmission){
+                IReadOnlyDictionary<ITransactionParticipant,bool>? requests=ConcurrentIndexWriters;
+                if(buildIndex){requests=null;}
+                marker.IndexAdmission=await indexAdmission.Acquire(requests,cancellationToken,readOnly:false).ConfigureAwait(false);
+            }
+            if(this.SupportsTableAdmission){marker.Admission=await this.tableAdmission.Acquire(access,cancellationToken,readOnly).ConfigureAwait(false);}
             if(access is null&&this.Concurrency==TransactionConcurrencyMode.Exclusive&&!(readOnly&&this.versioned is not null)){await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);acquired=true;marker.HoldsExclusiveGate=true;}
             cancellationToken.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(this.disposed||this.stopping,this);this.failure.ThrowIfFailed();
             var id=Guid.NewGuid();if(requestedId is{} requested){id=requested;}context=new(id,readOnly){TableAccess=access};
             if(this.versioned is not null){await this.versioned.Start(context,cancellationToken).ConfigureAwait(false);}
+            marker.StoreRevision=this.captureStoreRevision?.Invoke()??long.MaxValue;
             marker.Context=context;return new TransactionScope(this,marker,context);
-        }catch{marker.Active=false;marker.Context=null;if(context is not null){this.versioned?.End(context);}if(acquired){this.gate.Release();}marker.Admission?.Dispose();throw;}
+        }catch{marker.Active=false;marker.Context=null;if(context is not null){this.versioned?.End(context);}if(acquired){this.gate.Release();}marker.Admission?.Dispose();marker.IndexAdmission?.Dispose();throw;}
     }
-    public IDisposable EnterRead(CancellationToken cancellationToken=default){
+    public IDisposable EnterRead(CancellationToken cancellationToken=default)=>this.EnterCurrentRead(cancellationToken,maintenance:false);
+    internal IDisposable EnterStoreMaintenance()=>this.EnterCurrentRead(default,maintenance:true);
+    private IDisposable EnterCurrentRead(CancellationToken cancellationToken,bool maintenance){
         if(this.versioned is not null){throw new NotSupportedException("Use a versioned read-only transaction; raw reads cannot select a snapshot.");}
         if(this.HasCurrentTransaction){throw new InvalidOperationException("Use the explicit transaction collection view.");}
         ObjectDisposedException.ThrowIf(this.disposed||this.stopping,this);
-        this.failure.ThrowIfFailed();return this.EnterExclusiveRead(cancellationToken,shuttingDown:false);
+        this.failure.ThrowIfFailed();return this.EnterExclusiveRead(cancellationToken,shuttingDown:false,maintenance);
+    }
+    internal StoreCopySource<TSnapshot> BeginStoreCopy<TSnapshot>(ITransactionParticipant participant,Func<TSnapshot> capture,CancellationToken cancellationToken)
+        where TSnapshot:class,IDisposable{
+        ArgumentNullException.ThrowIfNull(capture);
+        if(!this.SupportsTableAdmission||this.journal is not{} journal||!this.Owns(participant)){
+            throw new NotSupportedException("Online copy requires the current-value store with a standalone transaction journal.");
+        }
+        // コピー用の読取先を確保する間だけ、コミットの適用と WAL 保持位置の取得を隔離する。
+        using var fence=this.EnterRead(cancellationToken);
+        var lsn=this.AppliedLsn;
+        if(lsn!=journal.Writer.DurableLsn){throw new InvalidDataException("The store and durable WAL are at different positions.");}
+        var retention=journal.Device.RetainTransactionsAfter(lsn);
+        var progress=new StoreCopyProgress(this,participant,lsn);
+        lock(this.storeCopiesGate){this.storeCopies=[..this.storeCopies,progress];}
+        try{return new(capture(),lsn,journal,retention,progress);}
+        catch{progress.Dispose();retention.Dispose();throw;}
+    }
+
+    internal sealed class StoreWritePauseTiming{
+        internal long Started;
+        internal long Resumed;
+    }
+
+    internal async ValueTask<IDisposable> PauseStoreWritesAsync(ITransactionParticipant participant,CancellationToken cancellationToken,
+        StoreWritePauseTiming? timing=null){
+        if(!this.SupportsTableAdmission||this.journal is null||!this.Owns(participant)){
+            throw new NotSupportedException("Pausing store writes requires a table in a standalone current-value database.");
+        }
+        if(this.HasCurrentTransaction){throw new InvalidOperationException("Finish the current transaction before pausing store writes.");}
+        ObjectDisposedException.ThrowIf(this.disposed||this.stopping,this);
+        this.failure.ThrowIfFailed();
+        var pause=await this.tableAdmission.PauseWritesAsync(participant,cancellationToken,timing).ConfigureAwait(false);
+        try{
+            ObjectDisposedException.ThrowIf(this.disposed||this.stopping,this);
+            this.failure.ThrowIfFailed();
+            return pause;
+        }catch{pause.Dispose();throw;}
+    }
+
+    internal Task DrainCurrentStoreReaders()=>this.tableAdmission.DrainCurrentAdmissions();
+
+    internal sealed record StoreCopyCommit(long Lsn,long PreviousLsn,IReadOnlyList<WalEntry> Entries);
+
+    internal sealed class StoreCopyProgress(TransactionCoordinator owner,ITransactionParticipant participant,long baselineLsn):IDisposable{
+        private StoreCopyCommit? latest;
+        internal StoreCopyCommit? Latest=>Volatile.Read(ref this.latest);
+        internal long Applied=>this.Latest?.Lsn??baselineLsn;
+
+        internal void Record(long lsn,List<WalEntry> entries){
+            List<WalEntry>? target=null;
+            foreach(var entry in entries){
+                if(entry.Partition==participant.Partition&&entry.TableId==participant.TableId){(target??=[]).Add(entry);}
+            }
+            if(target is not null){
+                Volatile.Write(ref this.latest,new(lsn,this.Applied,target));
+            }
+        }
+
+        public void Dispose(){
+            lock(owner.storeCopiesGate){owner.storeCopies=Array.FindAll(owner.storeCopies,copy=>!ReferenceEquals(copy,this));}
+        }
+    }
+
+    internal sealed class StoreCopySource<TSnapshot>(TSnapshot snapshot,long baselineLsn,TransactionJournal journal,IDisposable retention,StoreCopyProgress progress):IDisposable
+        where TSnapshot:class,IDisposable{
+        private int disposed;
+        private int snapshotReleased;
+        internal long BaselineLsn{get;}=baselineLsn;
+        internal Guid WalId=>journal.Device.WalId;
+        internal long DurableLsn=>journal.Writer.DurableLsn;
+        internal long TargetAppliedLsn=>progress.Applied;
+        internal StoreCopyCommit? TargetCommit=>progress.Latest;
+        internal TSnapshot Snapshot{get;}=snapshot;
+        internal void ReleaseSnapshot(){
+            if(Interlocked.Exchange(ref this.snapshotReleased,1)==0){this.Snapshot.Dispose();}
+        }
+
+        internal (WalTransaction[] Transactions,WalFileDevice.ReplayPosition? Next) ReadChanges(
+            long after,WalFileDevice.ReplayPosition? position=null,long? through=null){
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref this.disposed)!=0,this);
+            if(after<this.BaselineLsn){throw new ArgumentOutOfRangeException(nameof(after));}
+            return journal.ReadCommittedBatch(after,position,through);
+        }
+
+        public void Dispose(){
+            if(Interlocked.Exchange(ref this.disposed,1)!=0){return;}
+            try{this.ReleaseSnapshot();}
+            finally{progress.Dispose();retention.Dispose();}
+        }
     }
     internal void Release(Marker marker){
         marker.Active=false;
@@ -202,6 +322,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
         if(context is not null){this.versioned?.End(context);}
         if(marker.HoldsExclusiveGate){this.gate.Release();}
         marker.Admission?.Dispose();
+        marker.IndexAdmission?.Dispose();
     }
     public void StopAccepting()=>this.stopping=true;
     /// <summary>外部所有者が分離性と変更集合の凍結を確立した確定要求。版付きscopeの代用にはしない。</summary>
@@ -214,8 +335,8 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
         finally{this.gate.Release();}
     }
     public IDisposable EnterReadForShutdown(){if(this.versioned is not null){this.versioned.WaitForDrain();}return this.EnterExclusiveRead(default,shuttingDown:true);}
-    private IDisposable EnterExclusiveRead(CancellationToken cancellationToken,bool shuttingDown){
-        var admission=this.SupportsTableAdmission?this.tableAdmission.Acquire(null,cancellationToken).AsTask().GetAwaiter().GetResult():null;
+    private IDisposable EnterExclusiveRead(CancellationToken cancellationToken,bool shuttingDown,bool maintenance=false){
+        var admission=this.SupportsTableAdmission?this.tableAdmission.Acquire(null,cancellationToken,readOnly:!shuttingDown&&!maintenance).AsTask().GetAwaiter().GetResult():null;
         var held=false;
         try{
             this.gate.Wait(cancellationToken);held=true;
@@ -232,8 +353,8 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     private ITransactionParticipant ResolveReplayParticipant(WalEntry entry){
         if(this.participants.TryGetValue((entry.Partition,entry.TableId),out var actual)&&actual.CodecIdentity==entry.Codec){return actual;}
         IVersionedTransactionParticipant? match=null;
-        foreach(var group in this.participants.Values.OfType<IVersionedTransactionParticipantGroup>()){
-            if(group.Partition!=entry.Partition||!group.TryResolve(entry,out var child)){continue;}
+        foreach(var pair in this.participants){
+            if(pair.Value is not IVersionedTransactionParticipantGroup group||group.Partition!=entry.Partition||!group.TryResolve(entry,out var child)){continue;}
             if(!group.Owns(child)||child.Partition!=entry.Partition||child.TableId!=entry.TableId||child.CodecIdentity!=entry.Codec||match is not null){throw new InvalidDataException("Ambiguous or invalid WAL participant route.");}match=child;
         }
         return match??throw new InvalidDataException("WAL table/schema identity mismatch.");
@@ -283,7 +404,10 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
                 lsn=receipt.Lsn;await receipt.Durable.ConfigureAwait(false);durable=true;
             }
             installationStarted=true;
+            if(entries.Count!=0){this.DatabaseBudget?.InvalidateJoinCalibrations();}
             foreach(var change in changes){ApplyCommitted(change,lsn);}
+            // 対象表の書き込み枠を返す前に、移動に必要な最後の更新を公開する。
+            foreach(var copy in this.storeCopies){copy.Record(lsn,entries);}
             this.AppliedLsn=Math.Max(this.AppliedLsn,lsn);this.failure.ThrowIfFailed();
             return new(id,TransactionCommitKind.Committed,lsn);
         }catch(Exception error){
@@ -315,7 +439,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
         try{this.versioned?.Dispose();this.disposed=true;}catch{this.gate.Release();throw;}
         this.gate.Release();this.gate.Dispose();return ValueTask.CompletedTask;
     }
-    internal sealed class Marker{public volatile bool Active=true;public bool HoldsExclusiveGate;public TransactionContext? Context;public IDisposable? Admission;}
+    internal sealed class Marker{public volatile bool Active=true;public bool HoldsExclusiveGate;public TransactionContext? Context;public IDisposable? Admission;public IDisposable? IndexAdmission;public long StoreRevision=long.MaxValue;}
     private sealed class ReadLease(SemaphoreSlim gate,IDisposable? admission):IDisposable{
         private SemaphoreSlim? owner=gate;
         public void Dispose(){if(Interlocked.Exchange(ref this.owner,null) is{} held){held.Release();admission?.Dispose();}}
@@ -324,60 +448,202 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     private sealed class TableAdmission{
         private readonly object sync=new();
         private readonly Dictionary<ITransactionParticipant,int> held=new();
-        private TaskCompletionSource changed=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly HashSet<ITransactionParticipant> pausedWrites=[];
+        private readonly Dictionary<ITransactionParticipant,PauseRequest> pendingPauses=new();
+        private AdmissionGeneration admissions=new();
+        private Task previousAdmissions=Task.CompletedTask;
+        private readonly LinkedList<AdmissionRequest> waiters=new();
         private int planned;
         private int exclusiveWaiters;
+        private int exclusiveWriteWaiters;
         private bool exclusive;
+        private bool exclusiveWrite;
 
         internal IDisposable? TryAcquireExclusive(){
             lock(this.sync){
-                if(this.exclusive||this.planned!=0){return null;}
-                this.exclusive=true;return new Lease(this,null);
+                if(this.exclusive||this.planned!=0||this.pausedWrites.Count!=0){return null;}
+                this.exclusive=true;this.exclusiveWrite=true;return this.CreateLease(null);
             }
         }
-        internal async ValueTask<IDisposable> Acquire(IReadOnlyDictionary<ITransactionParticipant,bool>? access,CancellationToken cancellation){
-            var ordered=access?.OrderBy(item=>item.Key.Partition).ThenBy(item=>item.Key.TableId).ToArray();
-            if(ordered is null){lock(this.sync){this.exclusiveWaiters++;}}
-            try{
-                while(true){
-                    Task wait;
-                    lock(this.sync){
-                        cancellation.ThrowIfCancellationRequested();
-                        if(!this.exclusive&&(ordered is null?this.planned==0:
-                            this.exclusiveWaiters==0&&ordered.All(item=>!this.held.TryGetValue(item.Key,out var mode)||mode>0&&!item.Value))){
-                            if(ordered is null){this.exclusive=true;}
-                            else{
-                                this.planned++;
-                                foreach(var (table,write) in ordered){this.held[table]=write?-1:this.held.GetValueOrDefault(table)+1;}
-                            }
-                            return new Lease(this,ordered);
-                        }
-                        wait=this.changed.Task;
-                    }
-                    await wait.WaitAsync(cancellation).ConfigureAwait(false);
-                }
-            }finally{if(ordered is null){lock(this.sync){this.exclusiveWaiters--;this.Signal();}}}
-        }
-        private void Signal(){var previous=this.changed;this.changed=new(TaskCreationOptions.RunContinuationsAsynchronously);previous.TrySetResult();}
-        private void Release(KeyValuePair<ITransactionParticipant,bool>[]? access){
+
+        internal Task DrainCurrentAdmissions(){
             lock(this.sync){
-                if(access is null){this.exclusive=false;}
+                if(this.admissions.Active==0){return this.previousAdmissions;}
+                this.admissions.Drained=new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var drained=this.admissions.Drained.Task;
+                this.admissions=new();
+                return this.previousAdmissions=this.previousAdmissions.IsCompletedSuccessfully?drained:Task.WhenAll(this.previousAdmissions,drained);
+            }
+        }
+
+        private Lease CreateLease(KeyValuePair<ITransactionParticipant,bool>[]? access){
+            this.admissions.Active++;
+            return new(this,access,this.admissions);
+        }
+        internal async ValueTask<IDisposable> PauseWritesAsync(ITransactionParticipant table,CancellationToken cancellation,StoreWritePauseTiming? timing){
+            PauseRequest request;
+            lock(this.sync){
+                cancellation.ThrowIfCancellationRequested();
+                if(this.pausedWrites.Contains(table)||this.pendingPauses.ContainsKey(table)){
+                    throw new InvalidOperationException("A write pause for this store is already in progress.");
+                }
+                if(!this.exclusiveWrite&&this.held.GetValueOrDefault(table)>=0){
+                    var pause=this.StartPause(table,timing);
+                    this.GrantAvailable();
+                    return pause;
+                }
+                request=new(this,table,cancellation,timing);
+                this.pendingPauses.Add(table,request);
+            }
+            using var registration=cancellation.UnsafeRegister(static state=>((PauseRequest)state!).Cancel(),request);
+            return await request.Completion.Task.ConfigureAwait(false);
+        }
+        private WritePause StartPause(ITransactionParticipant table,StoreWritePauseTiming? timing){
+            var pause=new WritePause(this,table,timing);
+            this.pausedWrites.Add(table);
+            if(timing is not null){timing.Started=global::System.Diagnostics.Stopwatch.GetTimestamp();}
+            return pause;
+        }
+        private void GrantPendingPause(PauseRequest request){
+            this.pendingPauses.Remove(request.Table);
+            if(request.Cancellation.IsCancellationRequested){request.Completion.TrySetCanceled(request.Cancellation);return;}
+            request.Completion.SetResult(this.StartPause(request.Table,request.Timing));
+        }
+        private void CancelPendingPause(PauseRequest request){
+            lock(this.sync){
+                if(this.pendingPauses.TryGetValue(request.Table,out var pending)&&ReferenceEquals(pending,request)){
+                    this.pendingPauses.Remove(request.Table);
+                    request.Completion.TrySetCanceled(request.Cancellation);
+                }
+            }
+        }
+        private void ResumeWrites(ITransactionParticipant table,StoreWritePauseTiming? timing){
+            lock(this.sync){
+                this.pausedWrites.Remove(table);
+                if(timing is not null){timing.Resumed=global::System.Diagnostics.Stopwatch.GetTimestamp();}
+                this.GrantAvailable();
+            }
+        }
+        internal async ValueTask<IDisposable> Acquire(IReadOnlyDictionary<ITransactionParticipant,bool>? access,CancellationToken cancellation,bool readOnly){
+            var tables=access?.ToArray();
+            LinkedListNode<AdmissionRequest> waiter;
+            lock(this.sync){
+                cancellation.ThrowIfCancellationRequested();
+                if(this.waiters.Count==0&&this.CanGrant(tables,readOnly)){return this.Grant(tables,readOnly);}
+                waiter=this.waiters.AddLast(new AdmissionRequest(tables,readOnly,cancellation));
+                if(tables is null){if(readOnly){this.exclusiveWaiters++;}else{this.exclusiveWriteWaiters++;}}
+                this.GrantAvailable();
+            }
+            using var registration=cancellation.UnsafeRegister(_=>this.Cancel(waiter),null);
+            return await waiter.Value.Completion.Task.ConfigureAwait(false);
+        }
+        private bool CanGrant(KeyValuePair<ITransactionParticipant,bool>[]? tables,bool readOnly){
+            if(this.exclusive){return false;}
+            if(tables is null){return this.planned==0&&(readOnly||this.pausedWrites.Count==0);}
+            return this.exclusiveWaiters==0&&(this.exclusiveWriteWaiters==0||this.pausedWrites.Count!=0)&&
+                tables.All(item=>(!item.Value||!this.pausedWrites.Contains(item.Key))&&
+                    (!this.held.TryGetValue(item.Key,out var mode)||mode>0&&!item.Value));
+        }
+        private Lease Grant(KeyValuePair<ITransactionParticipant,bool>[]? tables,bool readOnly){
+            if(tables is null){this.exclusive=true;this.exclusiveWrite=!readOnly;}
+            else{
+                this.planned++;
+                foreach(var (table,write) in tables){this.held[table]=write?-1:this.held.GetValueOrDefault(table)+1;}
+            }
+            return this.CreateLease(tables);
+        }
+        private void GrantAvailable(){
+            HashSet<ITransactionParticipant>? earlierWrites=null;
+            for(var waiter=this.waiters.First;waiter is not null;){
+                var next=waiter.Next;
+                var request=waiter.Value;
+                if(request.Cancellation.IsCancellationRequested){
+                    waiter=next;
+                    continue;
+                }
+                if(this.CanGrant(request.Tables,request.ReadOnly)&&
+                    (earlierWrites is null||request.Tables is null||!request.Tables.Any(item=>item.Value&&earlierWrites.Contains(item.Key)))){
+                    this.Remove(waiter);
+                    request.Completion.SetResult(this.Grant(request.Tables,request.ReadOnly));
+                }else if(request.Tables is{} tables){
+                    // 古い書き込み要求が待つ間、同じ表への後続の書き込みを先に通さない。
+                    foreach(var (table,write) in tables){
+                        if(write){(earlierWrites??=[]).Add(table);}
+                    }
+                }
+                waiter=next;
+            }
+        }
+        private void Cancel(LinkedListNode<AdmissionRequest> waiter){
+            lock(this.sync){
+                if(waiter.List is null){return;}
+                this.Remove(waiter);
+                waiter.Value.Completion.TrySetCanceled(waiter.Value.Cancellation);
+                this.GrantAvailable();
+            }
+        }
+        private void Remove(LinkedListNode<AdmissionRequest> waiter){
+            this.waiters.Remove(waiter);
+            if(waiter.Value.Tables is null){
+                if(waiter.Value.ReadOnly){this.exclusiveWaiters--;}else{this.exclusiveWriteWaiters--;}
+            }
+        }
+        private void Release(KeyValuePair<ITransactionParticipant,bool>[]? access,AdmissionGeneration generation){
+            lock(this.sync){
+                if(access is null){
+                    this.exclusive=false;this.exclusiveWrite=false;
+                    if(this.pendingPauses.Count!=0){
+                        foreach(var request in this.pendingPauses.Values.ToArray()){this.GrantPendingPause(request);}
+                    }
+                }
                 else{
                     foreach(var (table,write) in access){
                         if(write||this.held[table]==1){this.held.Remove(table);}else{this.held[table]--;}
+                        if(write&&this.pendingPauses.TryGetValue(table,out var request)){
+                            // 後続の書き込みを起こす前に、終了した書き込みから切り替えへ受付権を渡す。
+                            this.GrantPendingPause(request);
+                        }
                     }
                     this.planned--;
                 }
-                this.Signal();
+                if(--generation.Active==0){generation.Drained?.SetResult();}
+                this.GrantAvailable();
             }
         }
-        private sealed class Lease(TableAdmission owner,KeyValuePair<ITransactionParticipant,bool>[]? access):IDisposable{
+        private sealed record AdmissionRequest(KeyValuePair<ITransactionParticipant,bool>[]? Tables,bool ReadOnly,CancellationToken Cancellation){
+            internal TaskCompletionSource<IDisposable> Completion{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        private sealed class PauseRequest(TableAdmission owner,ITransactionParticipant table,CancellationToken cancellation,StoreWritePauseTiming? timing){
+            internal ITransactionParticipant Table{get;}=table;
+            internal CancellationToken Cancellation{get;}=cancellation;
+            internal StoreWritePauseTiming? Timing{get;}=timing;
+            internal TaskCompletionSource<IDisposable> Completion{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal void Cancel()=>owner.CancelPendingPause(this);
+        }
+        private sealed class AdmissionGeneration{
+            internal int Active;
+            internal TaskCompletionSource? Drained;
+        }
+        private sealed class Lease(TableAdmission owner,KeyValuePair<ITransactionParticipant,bool>[]? access,AdmissionGeneration generation):IDisposable{
             private TableAdmission? admission=owner;
-            public void Dispose()=>Interlocked.Exchange(ref this.admission,null)?.Release(access);
+            public void Dispose()=>Interlocked.Exchange(ref this.admission,null)?.Release(access,generation);
+        }
+        private sealed class WritePause(TableAdmission owner,ITransactionParticipant table,StoreWritePauseTiming? timing):IDisposable{
+            private TableAdmission? admission=owner;
+            public void Dispose()=>Interlocked.Exchange(ref this.admission,null)?.ResumeWrites(table,timing);
         }
     }
 }
 public sealed partial class TransactionScope:IAsyncDisposable{
+    internal global::Seamless.Execution.ImportedJoinComparisonMode? ImportedJoinPin(string site,global::System.Reflection.Assembly queryAssembly)=>
+        this.state.JoinPins is {} pins&&ReferenceEquals(pins.PublishedAssembly,queryAssembly)&&pins.Modes.TryGetValue(site,out var mode)?mode:null;
+    internal global::Seamless.Execution.ImportedJoinCostCalibration? ImportedJoinCalibration(string site,global::System.Reflection.Assembly assembly)=>
+        this.state.JoinCalibrations is{} calibrations&&ReferenceEquals(calibrations.Assembly,assembly)&&calibrations.Profiles.TryGetValue(site,out var value)?value:null;
+    internal long ImportedJoinStoreRevision=>this.state.Marker.StoreRevision;
+    internal global::Seamless.Execution.ResourceBudget? QueryMemoryBudget=>this.state.Owner.DatabaseBudget;
+    internal long ImportedJoinMemoryLimit=>this.QueryMemoryBudget?.MemoryLimitBytes??0;
+    internal (long? Revision,double DelayPercent) ImportedJoinCalibrationPolicy=>
+        this.state.JoinCalibrationPolicy??=(this.QueryMemoryBudget?.ReadJoinCalibrationPolicy?.Invoke()??(null,0d));
     private readonly State state;
     private readonly TransactionScope? parent;
     private readonly global::Seamless.Execution.ResourceReservation? metadata;
@@ -393,6 +659,13 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         this.state.Aborted=true;
     }
     internal void ValidateOwner(TransactionCoordinator owner){if(!ReferenceEquals(this.state.Owner,owner)){throw new ArgumentException("The scope belongs to another transaction owner.",nameof(owner));}using var access=this.Enter(allowQuery:true);}
+    internal void RegisterLiveGroup(VersionedTransactionParticipantGroup group){
+        ArgumentNullException.ThrowIfNull(group);
+        using var access=this.Enter();
+        this.state.Context.EnsureWritable();
+        var domain=this.state.Context.Domain??throw new NotSupportedException("Live database groups require a versioned domain.");
+        domain.RegisterLiveGroup(this.state.Context,group);
+    }
     public TransactionScope BeginNested(){
         using var access=this.Enter();var child=new TransactionScope(this.state,this);this.state.Current=child;return child;
     }
@@ -452,7 +725,18 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         using var access=this.Enter(allowQuery:true);var changes=this.GetChanges(participant);var previous=this.state.QueryThread;this.state.QueryThread=Environment.CurrentManagedThreadId;
         try{operation((TChanges)changes,ref value);this.state.Context.ThrowIfUnavailable();}finally{this.state.QueryThread=previous;}
     }
+    internal bool MoveNextRow<TChanges,TRecord>(ITransactionParticipant participant,IEnumerator<TRecord> iterator)
+        where TChanges:class,ITransactionChanges{
+        using var access=this.Enter(allowQuery:true);
+        // 各行で既存の取引操作と同じ表アクセス、所属、変更セットの型を確認する。
+        _=(TChanges)this.GetChanges(participant);
+        var result=iterator.MoveNext();
+        this.state.Context.ThrowIfUnavailable();
+        return result;
+    }
     internal bool HasChangeSet(ITransactionParticipant participant)=>this.state.Changes.ContainsKey(participant);
+    internal bool HasPendingTableWrites(ITransactionParticipant participant)=>
+        this.state.Changes.TryGetValue(participant,out var changes)&&changes is Collections.ITableChanges{HasPendingWrites:true};
     internal bool HasTablePlan=>this.state.Context.TableAccess is not null;
     internal bool CanWriteTable(ITransactionParticipant participant)=>this.state.Context.CanWriteTable(participant);
     internal void CheckTableAccess(ITransactionParticipant participant,bool write)=>this.state.Context.CheckTableAccess(participant,write);
@@ -506,7 +790,7 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         return ValueTask.CompletedTask;
     }
     public ValueTask DisposeAsync(){if(this.closed||Volatile.Read(ref this.state.Retired)!=0){this.closed=true;return ValueTask.CompletedTask;}return this.RollbackAsync();}
-    private IDisposable Enter(bool requireAvailable=true,bool allowQuery=false){
+    private Access Enter(bool requireAvailable=true,bool allowQuery=false){
         if(Volatile.Read(ref this.state.IndependentMetadata)!=0){throw new InvalidOperationException("Wait for the independent metadata commit before using its parent transaction.");}
         if(requireAvailable&&this.state.Context.IsAborted){this.state.Context.ThrowIfUnavailable();}
         ObjectDisposedException.ThrowIf(this.closed,this);
@@ -552,11 +836,16 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         }
     }
     private sealed class State{
-        internal State(TransactionCoordinator owner,TransactionCoordinator.Marker marker,TransactionContext context){this.Owner=owner;this.Marker=marker;this.Context=context;}
+        internal State(TransactionCoordinator owner,TransactionCoordinator.Marker marker,TransactionContext context){
+            this.Owner=owner;this.Marker=marker;this.Context=context;this.JoinPins=owner.DatabaseBudget?.JoinPins;this.JoinCalibrations=owner.DatabaseBudget?.JoinCalibrations;
+        }
         public TransactionCoordinator Owner{get;}
         public TransactionCoordinator.Marker Marker{get;}
         public Guid Id=>this.Context.Id;
         public TransactionContext Context{get;}
+        internal global::Seamless.Execution.ResourceBudget.JoinPinSnapshot? JoinPins{get;}
+        internal global::Seamless.Execution.ResourceBudget.JoinCalibrationSnapshot? JoinCalibrations{get;}
+        internal (long? Revision,double DelayPercent)? JoinCalibrationPolicy;
         public Dictionary<ITransactionParticipant,ITransactionChanges> Changes{get;}=[];
         public List<ITransactionChanges> Extra{get;}=[];
         public List<Savepoint> Savepoints{get;}=[];
@@ -579,7 +868,7 @@ public sealed partial class TransactionScope:IAsyncDisposable{
             if(errors is not null){throw new AggregateException("Savepoint cleanup failed.",errors);}
         }
     }
-    private sealed class Access(State state,bool operation,bool ownsBusy=true):IDisposable{
+    private readonly struct Access(State state,bool operation,bool ownsBusy=true):IDisposable{
         public void Dispose(){try{if(operation){state.Context.Domain?.EndOperation(state.Context);}}finally{if(ownsBusy){Volatile.Write(ref state.Busy,0);}}}
     }
 }

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Diagnostics;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Sql;
@@ -8,6 +9,53 @@ using Seamless.Database.Query;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class GeneratedAssemblyBuilderTests{
+    [Fact,Trait("Category","Integration")]
+    public async Task PublishedDefaultRulesSupplyGatewayInsertValuesAfterEditing(){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated test root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated test cache root.");
+        var root=Path.Combine(data,"gateway-default-rules-"+Guid.NewGuid().ToString("N"));
+        var id=new ColumnCatalog(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
+        var score=new ColumnCatalog(1,"Score",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false,"((7))");
+        var memo=new ColumnCatalog(2,"Memo",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false,"((3))");
+        var table=new TableCatalog("Items",[id,score,memo],new("PK_Items",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("defaults",[new SchemaCatalog("Sales",[table])],"SQL_Latin1_General_CP1_CI_AS");
+        using var host=await GatewayDatabaseHost.OpenAsync(root,Compiler(data,cache),Options(root),[catalog]);
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(997,"defaults");
+        engine.Execute("INSERT Sales.Items(Id) VALUES(1)",session);
+        var publication=host.Transactions.PublishedCatalog().Single();
+        var source=$$"""
+            namespace {{publication.DatabaseType.Namespace}}.TableRules.Sales {
+                internal static partial class Items {
+                    private static class Default {
+                        public static int Score=>9;
+                        public static int? Memo=>3;
+                    }
+                }
+            }
+            """;
+        host.Transactions.ApplyAuthorSource("defaults",publication.Epoch,source,default);
+        engine.Execute("INSERT Sales.Items(Id) VALUES(2)",session);
+        engine.Execute("INSERT Sales.Items(Id,Score,Memo) VALUES(3,DEFAULT,0),(4,DEFAULT,NULL),(5,0,DEFAULT)",session);
+        var rows=engine.Execute("SELECT Score,Memo FROM Sales.Items ORDER BY Id",session).Rows.ToArray();
+        Assert.Collection(rows,
+            row=>{Assert.Equal(7,row[0]);Assert.Equal(3,row[1]);},
+            row=>{Assert.Equal(9,row[0]);Assert.Equal(3,row[1]);},
+            row=>{Assert.Equal(9,row[0]);Assert.Equal(0,row[1]);},
+            row=>{Assert.Equal(9,row[0]);Assert.Null(row[1]);},
+            row=>{Assert.Equal(0,row[0]);Assert.Equal(3,row[1]);});
+
+        var current=host.Transactions.PublishedCatalog().Single();
+        using var inMemory=(DatabaseContainer)Activator.CreateInstance(current.DatabaseType,[DatabaseContainerOptions.InMemory])!;
+        var adapter=new InProcessDatabaseAdapter(inMemory,current.Generated.Tables,catalog);
+        var standalone=new SqlExecutionEngine(adapter);
+        using var standaloneSession=new SessionContext(998,adapter.DatabaseName);
+        standalone.Execute("INSERT Sales.Items(Id,Memo) VALUES(1,NULL)",standaloneSession);
+        var standaloneRow=Assert.Single(standalone.Execute("SELECT Score,Memo FROM Sales.Items",standaloneSession).Rows);
+        Assert.Equal(9,standaloneRow[0]);
+        Assert.Null(standaloneRow[1]);
+    }
+
     [Fact,Trait("Category","Integration")]
     public async Task BuildLoadExecuteAndUnloadWithoutGlobalFormatterRoots(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated test root.");
@@ -64,10 +112,13 @@ public sealed class GeneratedAssemblyBuilderTests{
                 var engine=new SqlExecutionEngine(source.Adapter);using var session=new SessionContext(10,source.Adapter.DatabaseName);
                 engine.Execute("INSERT dbo.Customer(Id,Name,Removed) VALUES(1,N'original',5)",session);engine.Execute("BEGIN TRANSACTION",session);engine.Execute("UPDATE dbo.Customer SET Name=N'pending' WHERE Id=1",session);
                 var plan=new MigrationPlan(1,[new(1,"Id",SqlType.Int,false),new(2,"Name",new("nvarchar",typeof(string),40),false),new(3,"Removed",SqlType.Int,false)],[new(1,"Id",SqlType.BigInt,false),new(2,"Name",new("nvarchar",typeof(string),40),false),new(4,"Extra",SqlType.Int,true)]);
-                var tablePath=Assert.Single(source.Generated.Tables).ObjectName;Assert.Equal(1,session.Run(()=>TypedGenerationMigrator.Prepare(source,target,[new(tablePath,tablePath,plan)],new MigrationContext(_=>99))));
+                var tablePath=Assert.Single(source.Generated.Tables).ObjectName;
+                using(var guard=RejectSequentialLogReadsDuringCopy()){
+                    Assert.Equal(1,session.Run(()=>TypedGenerationMigrator.Prepare(source,target,[new(tablePath,tablePath,plan)],new MigrationContext(_=>99))));
+                }
                 engine.Execute("ROLLBACK TRANSACTION",session);Assert.Equal("original",Assert.Single(engine.Execute("SELECT Name FROM dbo.Customer",session).Rows)[0]);
                 var targetEngine=new SqlExecutionEngine(target.Adapter);using var targetSession=new SessionContext(11,target.Adapter.DatabaseName);Assert.Equal(new object?[]{1L,"pending",99},Assert.Single(targetEngine.Execute("SELECT Id,Name,Extra FROM dbo.Customer",targetSession).Rows));
-                Assert.Throws<InvalidOperationException>(()=>target.Database.BeginUnpublishedSnapshot());
+                DatabaseAssertions.Throws<InvalidOperationException>(()=>target.Database.BeginUnpublishedSnapshot());
             }
             using var reopened=newArtifact.Load(targetOptions);references.Add(reopened.UnloadReference);var verify=new SqlExecutionEngine(reopened.Adapter);using var verification=new SessionContext(12,reopened.Adapter.DatabaseName);Assert.Equal(new object?[]{1L,"pending",99},Assert.Single(verify.Execute("SELECT Id,Name,Extra FROM dbo.Customer",verification).Rows));
         }
@@ -75,6 +126,20 @@ public sealed class GeneratedAssemblyBuilderTests{
     }
 
     private static DatabaseContainerOptions Options(string path)=>DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"tmp")};
+
+    private static ActivityListener RejectSequentialLogReadsDuringCopy(){
+        var tracking=new AsyncLocal<bool>{Value=true};
+        var listener=new ActivityListener{
+            ShouldListenTo=source=>source.Name is "Seamless.SchemaMigration" or "Tsavorite.SequentialLogScan",
+            Sample=(ref ActivityCreationOptions<ActivityContext> options)=>tracking.Value&&(options.Source.Name=="Seamless.SchemaMigration"||Activity.Current?.Source.Name=="Seamless.SchemaMigration")
+                ?ActivitySamplingResult.AllData:ActivitySamplingResult.None,
+            ActivityStarted=static activity=>{
+                if(activity.Source.Name=="Tsavorite.SequentialLogScan"){throw new InvalidOperationException("Schema migration attempted to scan the sequential log.");}
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        return listener;
+    }
 
     [Fact,Trait("Category","Integration")]
     public async Task WholeDatabaseCopyPreservesKeylessDuplicatesAndInternalRowIds(){
@@ -89,7 +154,7 @@ public sealed class GeneratedAssemblyBuilderTests{
         Assert.Equal(3,TypedGenerationMigrator.Prepare(source,target,migrations,new()));
         var verify=new SqlExecutionEngine(target.Adapter);using var verification=new SessionContext(21,target.Adapter.DatabaseName);Assert.Equal(2,Assert.Single(verify.Execute("SELECT COUNT(*) FROM dbo.Items",verification).Rows)[0]);Assert.Equal(42,Assert.Single(verify.Execute("SELECT Id FROM dbo.Unchanged",verification).Rows)[0]);
         var keyless=artifact.Generated.Tables.Single(table=>table.SourceTable=="Items");var rowId=keyless.Columns.Single(column=>column.IsSynthetic).PropertyName;
-        long[] Ids(LoadedDatabaseGeneration generation){object table=generation.Database;foreach(var part in keyless.ObjectName.Split('.')){table=table.GetType().GetProperty(part)!.GetValue(table)!;}return ((global::System.Collections.IEnumerable)table).Cast<object>().Select(row=>(long)row.GetType().GetProperty(rowId)!.GetValue(row)!).Order().ToArray();}
+        long[] Ids(LoadedDatabaseGeneration generation){object table=generation.Database;foreach(var part in keyless.ObjectName.Split('.')){table=CompiledFixtureCall.GetValue(table.GetType().GetProperty(part)!,table)!;}return ((global::System.Collections.IEnumerable)table).Cast<object>().Select(row=>(long)row.GetType().GetProperty(rowId)!.GetValue(row)!).Order().ToArray();}
         Assert.Equal(new long[]{1,2},Ids(source));Assert.Equal(Ids(source),Ids(target));verify.Execute("INSERT dbo.Items(Value) VALUES(7)",verification);Assert.Equal(new long[]{1,2,3},Ids(target));
     }
 

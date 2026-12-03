@@ -41,6 +41,7 @@ export function initialize(root, bridge) {
         suppressed = { id: source.id, until: performance.now() + 350 };
         clear();
         bridge.invokeMethodAsync('オブジェクト表示順ドロップAsync', source.group, source.id, target, before)
+            .then(() => root.dispatchEvent(new CustomEvent('seamless-ui-sound', { bubbles: true, detail: 'confirm' })))
             .catch(() => bridge.invokeMethodAsync('オブジェクト表示順失敗Async').catch(() => {}));
     };
     const end = () => {

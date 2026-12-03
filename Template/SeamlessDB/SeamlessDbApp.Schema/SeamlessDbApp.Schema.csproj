@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <WarningsAsErrors>$(WarningsAsErrors);FLINQ002</WarningsAsErrors>
+  </PropertyGroup>
+</Project>

@@ -90,7 +90,7 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
     return {
         表示倍率を取得: 現在倍率,
         設定を更新(新世代) { 世代 = 新世代; 送信済み範囲 = ''; 最新範囲 = null; 最新方向 = null; フォーカスID = null; 範囲を予約(); },
-        ノードを表示(ID, X, Y, 幅, 高さ) {
+        ノードを表示(ID, X, Y, 幅, 高さ, フォーカス = true) {
             if (破棄済みか || ![X, Y, 幅, 高さ].every(Number.isFinite)) return;
             const 変換 = 図?.getScreenCTM();
             if (!変換) return;
@@ -98,8 +98,11 @@ export function 計画グラフを初期化(画面, 参照, 世代) {
             const 枠 = 画面.getBoundingClientRect();
             画面.scrollLeft += 中心.x - 枠.left - 画面.clientWidth / 2;
             画面.scrollTop += 中心.y - 枠.top - 画面.clientHeight / 2;
-            フォーカスID = ID; 画面.focus({ preventScroll: true });
-            フォーカスを反映(); 範囲を予約();
+            if (フォーカス) {
+                フォーカスID = ID; 画面.focus({ preventScroll: true });
+                フォーカスを反映();
+            }
+            範囲を予約();
         },
         dispose() {
             表示操作.dispose();
@@ -120,6 +123,25 @@ export function グラフ表示を初期化(根, サイズ変更時 = () => {}) 
     if (!開く || !閉じる) return { dispose() {} };
     const 取消 = new AbortController();
     const 文書 = 根.ownerDocument;
+    const 全画面 = 根.querySelector('[data-graph-fullscreen]');
+    const 全画面通知 = 根.querySelector('[data-graph-fullscreen-status]');
+    if (全画面 && 文書.fullscreenEnabled && typeof 根.requestFullscreen === 'function') {
+        全画面.hidden = false;
+        const 全画面変更 = () => {
+            全画面.setAttribute('aria-pressed', String(文書.fullscreenElement === 根));
+            サイズ変更時();
+        };
+        文書.addEventListener('fullscreenchange', 全画面変更, { signal: 取消.signal });
+        全画面.addEventListener('click', async () => {
+            全画面通知.hidden = true;
+            try {
+                if (文書.fullscreenElement === 根) await 文書.exitFullscreen();
+                else await 根.requestFullscreen();
+            } catch {
+                全画面通知.hidden = false;
+            }
+        }, { signal: 取消.signal });
+    }
     const 背景 = [];
     let 表示中か = false, 元フォーカス = null, 元スクロール = null, 元overflow = '', 元role = null, 元modal = null;
     const 画面 = 根.querySelector('.計画グラフ画面');
@@ -159,7 +181,8 @@ export function グラフ表示を初期化(根, サイズ変更時 = () => {}) 
     }, { signal: 取消.signal });
     閉じる.addEventListener('click', () => 復帰(), { signal: 取消.signal });
     根.addEventListener('keydown', 引数 => {
-        if (!表示中か || 引数.defaultPrevented || 引数.isComposing || 引数.keyCode === 229) return;
+        if (!表示中か || 引数.defaultPrevented || 引数.isComposing || 引数.keyCode === 229 ||
+            引数.key === 'Escape' && 文書.fullscreenElement === 根) return;
         // 対象内のポップオーバーが開いている場合、そのEscapeを先に処理する。
         if (引数.key === 'Escape' && !根.querySelector('[role="dialog"]:not([hidden]),[role="menu"]:not([hidden])')) {
             引数.preventDefault(); 引数.stopPropagation(); 復帰();
@@ -170,7 +193,10 @@ export function グラフ表示を初期化(根, サイズ変更時 = () => {}) 
         }
     }, { signal: 取消.signal });
     根.setAttribute('data-グラフ表示準備', 'true');
-    return { dispose() { 復帰(); 取消.abort(); 接続監視.disconnect(); 根.removeAttribute('data-グラフ表示準備'); } };
+    return { dispose() {
+        if (文書.fullscreenElement === 根) void 文書.exitFullscreen().catch(() => {});
+        復帰(); 取消.abort(); 接続監視.disconnect(); 根.removeAttribute('data-グラフ表示準備');
+    } };
 }
 
 export function 生成範囲を表示(入力, 開始, 長さ) {

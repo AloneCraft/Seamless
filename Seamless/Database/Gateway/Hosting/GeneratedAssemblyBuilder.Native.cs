@@ -42,7 +42,13 @@ public sealed partial class GeneratedAssemblyBuilder{
         // 設定済みFLinq analyzerが通常Tableを展開できるよう、Nativeの独立ビルドにも同じcompiler契約を渡す。
         properties.Add(new XElement("Features","InterceptorsPreview"),new XElement("InterceptorsNamespaces","Intercept"),new XElement("InterceptorsPreviewNamespaces","Intercept"),new XElement("EmitCompilerGeneratedFiles","true"),new XElement("CompilerGeneratedFilesOutputPath",Path.Combine(cache,"generated")));
         var references=new XElement("ItemGroup",this.options.ReferencePaths.Concat(source.Dependencies.Select(name=>inputs[name].AssemblyPath)).Distinct(StringComparer.OrdinalIgnoreCase).Select(path=>new XElement("Reference",new XAttribute("Include",global::System.Reflection.AssemblyName.GetAssemblyName(path).Name!),new XElement("HintPath",path),new XElement("Private","false"))));
-        foreach(var analyzer in this.options.NativeAnalyzerPaths){references.Add(new XElement("Analyzer",new XAttribute("Include",analyzer)));}
+        IEnumerable<string> analyzers=this.options.NativeAnalyzerPaths;
+        if(source.Queries.Any(static query=>!query.IsReadOnly)){
+            properties.Add(new XElement("SeamlessNativeWriteDependencies",Convert.ToHexString(JsonSerializer.SerializeToUtf8Bytes(source.Dependencies))));
+            references.Add(new XElement("CompilerVisibleProperty",new XAttribute("Include","SeamlessNativeWriteDependencies")));
+            analyzers=analyzers.Append(global::Seamless.Execution.CompilationReferences.PathFor(typeof(global::Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer).Assembly));
+        }
+        foreach(var analyzer in analyzers.Distinct(StringComparer.OrdinalIgnoreCase)){references.Add(new XElement("Analyzer",new XAttribute("Include",analyzer)));}
         var project=Path.Combine(root,"Native.csproj");new XDocument(new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),properties,references)).Save(project);
         new XDocument(new XElement("configuration",new XElement("packageSources",new XElement("clear")))).Save(Path.Combine(root,"NuGet.Config"));
         var sourceManifest=Path.Combine(root,"native-source.json");await File.WriteAllTextAsync(sourceManifest,JsonSerializer.Serialize(source),cancellationToken).ConfigureAwait(false);

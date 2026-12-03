@@ -6,7 +6,7 @@ namespace Shared.Linq.IdealRange;
 
 /// <summary>
 /// Range 起点(Enumerable.Range(1,n))の手書き理想ループ版。Shared/Linq.Range/Range_start_count.cs と同じメソッド名・同じ枠。
-/// 範囲の個数・端・添字、値が一意で昇順であることを使う。ラムダは .Anchor が無いので純粋とみなし、
+/// 範囲の個数・端・添字、値が一意で昇順であることを使う。ラムダは .NoHoist が無いので純粋とみなし、
 /// 結果が範囲の形から決まるもの(偶奇の個数、比較の境界、和、単調な選択子の端、x%1000 の並びとグループ)は数式で求める。
 /// n は実行時の個数(CountFor)なので、数式は n によらず成り立つ形にする(桁あふれし得る n では要素を回す)。
 /// </summary>

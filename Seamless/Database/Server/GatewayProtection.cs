@@ -19,7 +19,9 @@ public record GatewayAuthorizationConfiguration(string ManagementRoot,Guid Manag
     public bool ProtectHttp{get;init;}=true;
     public bool ProtectTds{get;init;}
     public GatewayNativeAuthorizationConfiguration? Native{get;init;}
+    public IReadOnlyList<GatewaySqlLogin> SqlLogins{get;init;}=[];
 }
+public sealed record GatewaySqlLogin(string Name,SecuritySubjectId Subject);
 public sealed record GatewayHttpAuthorizationConfiguration(string ManagementRoot,Guid ManagementInstanceId,Guid GatewayWalId,IReadOnlyList<GatewayHttpDatabaseResource> Databases)
     :GatewayAuthorizationConfiguration(ManagementRoot,ManagementInstanceId,GatewayWalId,Databases);
 public sealed record GatewayAuthorizationEndpoint(string ListenAddress,int Port);
@@ -31,7 +33,7 @@ public sealed record GatewayHttpSqlObjectResource(Guid GenerationId,SecurityReso
     public IReadOnlyList<Guid>? DelegatedReadResources{get;init;}
 }
 
-internal sealed partial class GatewayProtection(ManagementStore store,StoredAuthorization policy,OidcTokenVerifier tokens,GatewayAuthorizationConfiguration settings,byte[]? nativeTransactionOutcomeKey):IDisposable{
+internal sealed partial class GatewayProtection(ManagementStore store,StoredAuthorization policy,OidcTokenVerifier tokens,GatewayAuthorizationConfiguration settings,byte[]? nativeTransactionOutcomeKey,IReadOnlyDictionary<SecuritySubjectId,string> sqlLogins):IDisposable{
     internal static GatewayProtection? Open(GatewayStorageConfiguration configuration,string configurationDirectory){
         if(configuration.Authorization is not null&&configuration.HttpAuthorization is not null){throw new InvalidDataException("Specify Authorization or HttpAuthorization, not both.");}
         if((configuration.Authorization??configuration.HttpAuthorization) is not{} settings){return null;}
@@ -57,12 +59,26 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
             var limits=settings.MaximumTransactionDuration is{} duration?new AuthorizationLimits{MaximumTransactionDuration=duration}:null;
             authorization=StoredAuthorization.Open(management,limits:limits);
             var provider=management.Read<OidcProviderSettings>("authorization","oidcProvider")??throw new InvalidDataException("Protected Gateway endpoints require an OIDC provider registered with the initial authorization policy.");
-            return new(management,authorization,OidcTokenVerifier.ForServer(provider,settings.MaximumConcurrentIdentityVerifications),settings,outcomeKey);
+            var sqlLogins=ReadSqlLogins(settings.SqlLogins,provider.Id);
+            return new(management,authorization,OidcTokenVerifier.ForServer(provider,settings.MaximumConcurrentIdentityVerifications),settings,outcomeKey,sqlLogins);
         }catch{
             if(outcomeKey is not null){CryptographicOperations.ZeroMemory(outcomeKey);}
             try{authorization?.Dispose();}finally{management?.Dispose();}
             throw;
         }
+    }
+
+    private static IReadOnlyDictionary<SecuritySubjectId,string> ReadSqlLogins(IReadOnlyList<GatewaySqlLogin>? registrations,Guid authority){
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var subjects=new Dictionary<SecuritySubjectId,string>();
+        foreach(var login in registrations??throw new InvalidDataException("SQL login mappings must be an array.")){
+            if(login is null||string.IsNullOrWhiteSpace(login.Name)||login.Name.Length>128||login.Name!=login.Name.Trim()
+                ||login.Name.Any(char.IsControl)||login.Subject.AuthorityId!=authority||string.IsNullOrWhiteSpace(login.Subject.Value)
+                ||login.Subject.Value.Length>1024||login.Subject.Value.Any(char.IsControl)||!names.Add(login.Name)||!subjects.TryAdd(login.Subject,login.Name)){
+                throw new InvalidDataException("A SQL login mapping has an invalid or duplicate name or subject.");
+            }
+        }
+        return subjects;
     }
 
     internal TdsGatewayAuthorization BindTds(X509Certificate2 certificate,HttpGatewayAuthorization sqlAuthorization)
@@ -91,7 +107,7 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
                 }
             }
             foreach(var item in mapping.SqlObjects??[]){
-                if(item is null||item.GenerationId==Guid.Empty||item.Kind is not(SecurityResourceKind.View or SecurityResourceKind.ScalarFunction or SecurityResourceKind.Procedure)
+                if(item is null||item.GenerationId==Guid.Empty||item.Kind is not(SecurityResourceKind.View or SecurityResourceKind.ScalarFunction or SecurityResourceKind.TableFunction or SecurityResourceKind.Procedure)
                     ||string.IsNullOrWhiteSpace(item.Schema)||string.IsNullOrWhiteSpace(item.Name)
                     ||snapshot.Resource(item.ResourceId) is not{ParentId:{} parent} target||target.Kind!=item.Kind||target.Name!=item.Name
                     ||snapshot.Resource(parent) is not{Kind:SecurityResourceKind.Schema} schema||schema.ParentId!=mapping.ResourceId||schema.Name!=item.Schema
@@ -108,7 +124,9 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
                 }
             }
         }
-        return new(tokens,BeginOperation,DatabaseResource,TableResource,SqlObjectResource,BeginTransaction){PublishedDatabaseResource=AdapterDatabaseResource};
+        return new(tokens,BeginOperation,DatabaseResource,TableResource,SqlObjectResource,BeginTransaction){
+            PublishedDatabaseResource=AdapterDatabaseResource,OwnerRegistry=host.Databases,SqlLogins=sqlLogins
+        };
 
         Guid? AdapterDatabaseResource(IDatabaseAdapter candidate)=>candidate is InProcessDatabaseAdapter adapter
             &&adapter.Database.Options.GatewayProfile is{} profile&&profile.WalId==settings.GatewayWalId
@@ -141,10 +159,19 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
         try{using var session=policy.CreateSession(identity);return new(session.BeginOperation(cancellation));}
         catch(Exception error)when(error is ManagementException or InvalidDataException or IOException){return new((AuthorizationLease?)null);}
     }
-    internal ManagementServer? CreateManagementServer(X509Certificate2? certificate,GatewayManagementCatalog? catalog=null){
+    internal void AttachQueryPlacement(GatewayTransactionManager transactions)=>transactions.AttachQueryPlacement(store.QueryPlacement);
+
+    internal ManagementServer? CreateManagementServer(X509Certificate2? certificate,GatewayManagementCatalog? catalog=null,string? storageDirectory=null){
         if(settings.ManagementEndpoint is not{} endpoint){return null;}
         if(!IPAddress.TryParse(endpoint.ListenAddress,out var address)||endpoint.Port is <0 or >65535||certificate is null){throw new InvalidDataException("Authorization management requires an explicit address, valid port and TLS certificate.");}
-        return ManagementServer.ForAuthorization(policy,tokens,certificate,new(address,endpoint.Port),this.nativePublication,this.nativePublications,this.nativeApproval,settings.Native?.ManageApprovalFile==true,catalog);
+        Func<global::Seamless.Execution.ExecutionScope>? ownerResources=null;
+        if(catalog?.Transactions.IsVersioned==true){
+            ownerResources=()=>new(new(){
+                ParentBudget=store.ResourceBudget,MemoryLimitBytes=store.ResourceBudget.MemoryLimitBytes,TemporaryStorageLimitBytes=0,
+                TemporaryDirectory=Path.Combine(store.Root,"temporary","ipc")
+            });
+        }
+        return ManagementServer.ForAuthorization(policy,tokens,certificate,new(address,endpoint.Port),this.nativePublication,this.nativePublications,this.nativeApproval,settings.Native?.ManageApprovalFile==true,catalog,ownerResources,store,storageDirectory);
     }
     private ValueTask<AuthorizationLease?> BeginTransaction(AuthenticatedIdentity identity,CancellationToken cancellation){
         cancellation.ThrowIfCancellationRequested();

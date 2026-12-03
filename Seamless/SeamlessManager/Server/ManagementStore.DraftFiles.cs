@@ -119,7 +119,7 @@ public sealed partial class ManagementStore{
 
     internal static bool IsPlainDatabase(Definition definition)=>
         definition.Kind==DefinitionKind.Database&&definition.EntryType.Split('.') is [var name,"Database"]&&
-        DatabaseDesigner.IsManagedDatabaseName(name)&&definition.Source.Files is [var file]&&file.Path==name+".cs"&&
+        DatabaseDesigner.IsManagedDatabaseName(name)&&ManagedDatabaseFiles.HasLayout(definition.Source.Files,name)&&
         definition.Source.References.Length==0&&(definition.Source.Defines?.Length??0)==0;
 
     private string DeletionPath(string name)=>Path.Combine(this.DraftRoot,name+".delete");
@@ -183,8 +183,11 @@ public sealed partial class ManagementStore{
         name??=previous?.Draft?.Definition.EntryType.Split('.')[0]??originalName;
         var basis=previous?.Draft?.Definition??(definition with{Migration=null});
         var file=basis.Source.Files[0] with{Path=name+".cs",Text=text};
-        var edited=basis with{EntryType=name+".Database",Source=basis.Source with{Files=[file]}};
-        if(previous is null&&published is not null&&text!=published.Definition.Source.Files[0].Text){
+        // 追加ファイル：VS Code で編集する所有者の下書きはフォルダから読む。Manager 上の利用者の下書きは元の版のものを引き継ぐ。
+        var extras=IsLocalDraft(path)?ManagedDatabaseFiles.Read(Path.GetDirectoryName(path)!,stem):ManagedDatabaseFiles.Extras(basis);
+        var edited=basis with{EntryType=name+".Database",Source=basis.Source with{Files=[file,..extras]}};
+        var publishedExtras=published is null?[]:ManagedDatabaseFiles.Extras(published.Definition);
+        if(previous is null&&published is not null&&(text!=published.Definition.Source.Files[0].Text||!ManagedDatabaseFiles.SameExtras(extras,publishedExtras))){
             edited=edited with{Migration=DatabaseDesigner.RecoverTableMigration(published.Definition,edited)};
         }
         var rename=published is not null&&name!=published.Definition.EntryType.Split('.')[0]?name:null;
@@ -193,8 +196,9 @@ public sealed partial class ManagementStore{
             rename is not null?new DatabaseDraftChange(published.Database,rename):null;
         var hash=DraftHash(text);
         var revision=previous is null?checked((published?.AppliedDraftRevision??0)+1):
-            previous.SourceHash!=hash||previous.DatabaseChange!=change?checked(previous.Row.DraftRevision+1):previous.Row.DraftRevision;
-        if(previous is null&&published is not null&&change is null&&text==published.Definition.Source.Files[0].Text){
+            previous.SourceHash!=hash||previous.DatabaseChange!=change||
+            previous.Draft is{} before&&!ManagedDatabaseFiles.SameExtras(ManagedDatabaseFiles.Extras(before.Definition),extras)?checked(previous.Row.DraftRevision+1):previous.Row.DraftRevision;
+        if(previous is null&&published is not null&&change is null&&text==published.Definition.Source.Files[0].Text&&ManagedDatabaseFiles.SameExtras(extras,publishedExtras)){
             revision=published.AppliedDraftRevision??0;
         }
         var stored=PlainState(new(edited,owner,revision,previous?.Row.BaseVersion??published?.Version??0,File.GetLastWriteTimeUtc(path)){
@@ -239,12 +243,23 @@ public sealed partial class ManagementStore{
             throw new ManagementException("Conflict","VS Codeで保存した変更があります。DBを開き直してください。"+old.Path);
         }
         var text=draft.Definition.Source.Files[0].Text;
-        if(existing is not null||isEditing||active is null||text!=active.Definition.Source.Files[0].Text){
+        var extras=ManagedDatabaseFiles.Extras(draft.Definition);
+        var activeExtras=active is null?[]:ManagedDatabaseFiles.Extras(active.Definition);
+        if(existing is not null||isEditing||active is null||text!=active.Definition.Source.Files[0].Text||!ManagedDatabaseFiles.SameExtras(extras,activeExtras)){
+            if(local){
+                // 追加ファイルは VS Code が書く。Manager は無いものを書き出すだけで、ディスク上の中身と食い違う保存は拒否する。
+                var sameDirectory=existing is{} current&&SameDraftPath(Path.GetDirectoryName(current.Path)!,directory);
+                if(sameDirectory&&!ManagedDatabaseFiles.SameExtras(ManagedDatabaseFiles.Read(directory,name),extras)){
+                    throw new ManagementException("Conflict","VS Codeで保存した追加ファイルの変更があります。DBを開き直してください。"+directory);
+                }
+                ManagedDatabaseFiles.WriteMissing(directory,extras);
+            }
             Directory.CreateDirectory(directory);
             if(!File.Exists(destination)||File.ReadAllText(destination)!=text){SourceWorkspace.Atomic(destination,text);}
         }
         this.plainDrafts[destination]=PlainState(draft,DraftHash(text),isEditing);
         if(existing is{} previous&&!SameDraftPath(destination,previous.Path)){
+            if(local&&previous.File.Draft is{} moved){ManagedDatabaseFiles.RemoveUnchanged(Path.GetDirectoryName(previous.Path)!,ManagedDatabaseFiles.Extras(moved.Definition));}
             RemoveDraftFile(previous.Path);
             this.plainDrafts.Remove(previous.Path);
         }
@@ -271,7 +286,8 @@ public sealed partial class ManagementStore{
             var hash=DraftHash(text);
             if(confirmedSourceHash is not null&&confirmedSourceHash!=hash){
                 var retained=draft with{
-                    Definition=draft.Definition with{Source=draft.Definition.Source with{Files=[draft.Definition.Source.Files[0] with{Text=text}]}},
+                    Definition=ManagedDatabaseFiles.HasLayout(draft.Definition)?ManagedDatabaseFiles.WithPrimaryText(draft.Definition,text)
+                        :draft.Definition with{Source=draft.Definition.Source with{Files=[draft.Definition.Source.Files[0] with{Text=text}]}},
                     Revision=checked(Math.Max(draft.Revision,previous.File.Row.DraftRevision)+1)
                 };
                 this.SavePlainDraft(retained,published,previous,IsLocalDraft(previous.Path),hash,editing:!renamed&&previous.File.Editing);
@@ -385,6 +401,9 @@ public sealed partial class ManagementStore{
         if(this.FindDraftFile(owner,id) is not{} entry){return;}
         if((expectedHash??entry.File.SourceHash) is{} hash&&DraftHash(ReadDraftBody(entry.Path,entry.File))!=hash){
             throw new ManagementException("Conflict","VS Codeで保存した変更があります。内容を確認してから編集を終了してください。");
+        }
+        if(entry.File.Plain&&IsLocalDraft(entry.Path)&&entry.File.Draft is{} removed){
+            ManagedDatabaseFiles.RemoveUnchanged(Path.GetDirectoryName(entry.Path)!,ManagedDatabaseFiles.Extras(removed.Definition));
         }
         RemoveDraftFile(entry.Path);
         this.plainDrafts.Remove(entry.Path);

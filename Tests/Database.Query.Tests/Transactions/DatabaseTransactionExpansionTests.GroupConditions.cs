@@ -44,7 +44,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         TransactionHistory=new(){MaxRetainedMemoryBytes=65536,MaxRetainedStorageBytes=0,MaxMetadataBytes=262144,
                             MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
                     await using(var seed=await db.BeginTransactionAsync()){
-                        for(var id=0;id<4;id++){seed.Accounts.Add(new Account(id,100));}
+                        for(var id=0;id<4;id++){seed.Accounts.Insert(new Account(id,100));}
                         await seed.CommitAsync();
                     }
                     await using var read=await db.BeginReadOnlyTransactionAsync();

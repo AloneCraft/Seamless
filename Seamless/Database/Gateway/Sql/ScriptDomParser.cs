@@ -67,6 +67,23 @@ public static class ScriptDomParser{
     }
     private static SqlQueryException Unsupported(TSqlFragment fragment)=>new($"Unsupported DML syntax: {fragment.GetType().Name}.",40515);
     private static void ValidateNull(ColumnMetadata column,object? value){if(value is null&&!column.IsNullable){throw new SqlQueryException($"Column '{column.Name}' does not allow NULL.",515);}}
+    internal static ParsedCommand PreparedInsert(TableMetadata table,string[] columns,object?[] arguments){
+        if(columns.Length!=arguments.Length){throw new SqlQueryException("INSERT column and value counts differ.",213);}
+        var values=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
+        for(var i=0;i<columns.Length;i++){
+            var column=table.Columns.FirstOrDefault(column=>column.Name.Equals(columns[i],StringComparison.OrdinalIgnoreCase))
+                ??throw new SqlQueryException($"Invalid column name '{columns[i]}'.",207);
+            column.DemandSqlType();
+            ValidateNull(column,arguments[i]);
+            if(!values.TryAdd(column.Name,arguments[i])){throw new SqlQueryException("An INSERT column is repeated.",264);}
+        }
+        foreach(var column in table.Columns){
+            if(!column.IsNullable&&!column.HasInsertDefault&&!values.ContainsKey(column.Name)){
+                throw new SqlQueryException($"Required column '{column.Name}' has no value.",515);
+            }
+        }
+        return new(SqlCommandKind.Insert,table.IdentifierKey,null,values,null){InsertRows=[values]};
+    }
     private sealed class Binder(IDatabaseAdapter adapter,IReadOnlyDictionary<string,object?>? parameters,string? database,Func<ScalarExpression,TableMetadata?,bool,Func<object,object?>>? scalarCompiler,Func<BooleanExpression,TableMetadata,Func<object,bool?>>? predicateCompiler,Action<TableMetadata>? demand,SqlSchemaResolution resolution){
         private TableMetadata? table;
         public string TargetName(TableMetadata metadata)=>demand is not null&&adapter is InProcessDatabaseAdapter?metadata.IdentifierKey:metadata.FullName;
@@ -83,7 +100,13 @@ public static class ScriptDomParser{
             if(this.table is null){throw new SqlQueryException($"Invalid object name '{missing}'.",208);}
             demand?.Invoke(this.table);return this.table;
         }
-        public ColumnMetadata Column(ColumnReferenceExpression reference){if(this.table is null){throw Unsupported(reference);}var name=reference.MultiPartIdentifier.Identifiers.Last().Value;return this.table.Columns.SingleOrDefault(c=>c.Name.Equals(name,StringComparison.OrdinalIgnoreCase))??throw new SqlQueryException($"Invalid column '{name}'.",207);}
+        public ColumnMetadata Column(ColumnReferenceExpression reference){
+            if(this.table is null){throw Unsupported(reference);}
+            var name=reference.MultiPartIdentifier.Identifiers.Last().Value;
+            var column=this.table.Columns.SingleOrDefault(c=>c.Name.Equals(name,StringComparison.OrdinalIgnoreCase))??throw new SqlQueryException($"Invalid column '{name}'.",207);
+            column.DemandSqlType();
+            return column;
+        }
         public Func<object,object?> Scalar(ScalarExpression expression,bool allowColumn){
             if(expression is DefaultLiteral){return _=>SqlDefaultValue.Instance;}
             if(scalarCompiler is not null){return scalarCompiler(expression,this.table,allowColumn);}

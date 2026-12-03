@@ -12,7 +12,7 @@ public sealed partial class MixedSchemaSql{
         var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,MemorySize=1<<20,SegmentSize=1<<20};
         using var database=new MixedDb(options);
         using(var write=database.BeginTransaction()){
-            database.Rows.Add(new(1,10));database.dbo.Rows.Add(new(1,20));database.dbo0.Rows.Add(new(1,30));database.dbo1.Rows.Add(new(1,40));database.dbo.OnlyDbo.Add(new(1,50));write.Commit();
+            database.Rows.Insert(new(1,10));database.dbo.Rows.Insert(new(1,20));database.dbo0.Rows.Insert(new(1,30));database.dbo1.Rows.Insert(new(1,40));database.dbo.OnlyDbo.Insert(new(1,50));write.Commit();
         }
         var adapter=new InProcessDatabaseAdapter(database);var registry=new DatabaseRegistry(){SchemaResolution=SqlSchemaResolution.RootOnly};registry.Register("Mixed",adapter);
         var engine=new SqlExecutionEngine(registry);using var session=new SessionContext(1,"Mixed");
@@ -29,6 +29,21 @@ public sealed partial class MixedSchemaSql{
         Assert.True(SystemCatalogEmulator.TryCatalog("tables",adapter,[],out var tables));
         var owners=tables.Rows.Where(row=>Equals(row[0],"Rows")).Select(row=>(int)row[2]!).Order().ToArray();
         Assert.Equal(new[]{"","dbo","dbo0","dbo1"}.Select(name=>schemaIds[name]).Order(),owners);
+    }
+    [Fact]public void SqlCanWriteBothTableAndRelation(){
+        var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,MemorySize=1<<20,SegmentSize=1<<20};
+        using var database=new MixedDb(options);
+        var adapter=new InProcessDatabaseAdapter(database);
+        var engine=new SqlExecutionEngine(adapter,SqlSchemaResolution.RootOnly);
+        using var session=new SessionContext(1,adapter.DatabaseName);
+        foreach(var name in new[]{"Rows","RelationRows"}){
+            Assert.Equal(1,engine.Execute("INSERT INTO "+name+" VALUES(1,10)",session).RowsAffected);
+            Assert.Equal(2627,Assert.Throws<SqlQueryException>(()=>engine.Execute("INSERT INTO "+name+" VALUES(1,12)",session)).Number);
+            Assert.Equal(1,engine.Execute("UPDATE "+name+" SET Value=11 WHERE Id=1",session).RowsAffected);
+            Assert.Equal(11,Assert.Single(engine.Execute("SELECT Value FROM "+name+" WHERE Id=1",session).Rows)[0]);
+            Assert.Equal(1,engine.Execute("DELETE FROM "+name+" WHERE Id=1",session).RowsAffected);
+            Assert.Empty(engine.Execute("SELECT * FROM "+name,session).Rows);
+        }
     }
     [Fact]public void RuntimeSqlDdlAndMutationKeepTheRootSeparateFromDbo(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"runtime-root-"+Guid.NewGuid().ToString("N"));
@@ -55,9 +70,10 @@ public sealed partial class MixedSchemaSql{
     }
     private sealed class MixedDb(DatabaseContainerOptions options):DatabaseContainer(options){
         public Table<Key,Row> Rows=>this.Table<Key,Row>(row=>new(row.Id));
+        public Relation<Key,Row> RelationRows=>this.Relation<Key,Row>(row=>new(row.Id));
         public Named dbo=>new(this,"dbo");public Named dbo0=>new(this,"dbo0");public Named dbo1=>new(this,"dbo1");
         // 手書きのコンテナは生成器が取引の表の一覧を作らないので、取引の前に全部の表を作っておく。
-        protected override void EnsureTransactionSchema(){_=this.Rows;_=this.dbo.Rows;_=this.dbo.OnlyDbo;_=this.dbo0.Rows;_=this.dbo0.OnlyDbo;_=this.dbo1.Rows;_=this.dbo1.OnlyDbo;}
+        protected override void EnsureTransactionSchema(){_=this.Rows;_=this.RelationRows;_=this.dbo.Rows;_=this.dbo.OnlyDbo;_=this.dbo0.Rows;_=this.dbo0.OnlyDbo;_=this.dbo1.Rows;_=this.dbo1.OnlyDbo;}
     }
     private sealed class Named(DatabaseContainer database,string name):DatabaseSchema(database,name){
         public Table<Key,Row> Rows=>this.Table<Key,Row>(row=>new(row.Id));

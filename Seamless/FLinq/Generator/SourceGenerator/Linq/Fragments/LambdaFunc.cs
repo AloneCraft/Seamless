@@ -3,6 +3,14 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
 internal class LambdaFunc:FuncFragment {
+    internal string? PipelineStageBody { get; init; }
+
+    internal string? RenderPipelineStageBody(){
+        if(this.PipelineStageBody is{} body){return body;}
+        if(this.RequiresStatementInlining||this.SupportingMemberSources.Length!=0||this.HoistedLocals.Length!=0){return null;}
+        return this.RenderInlineExpression(this.ParameterNames);
+    }
+
     public override bool IsIdentity =>
         this.ParameterNames.Length==1
         &&!this.RequiresStatementInlining

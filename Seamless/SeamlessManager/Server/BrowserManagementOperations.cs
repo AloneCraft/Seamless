@@ -1,7 +1,17 @@
 namespace Seamless.Management.Server;
 
 /// <summary>画面の回線が残っていても、新しい管理操作の受付時にセッションを検査する。</summary>
-public sealed partial class BrowserManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations{
+public sealed partial class BrowserManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations,IGatewaySqlProcedureHistoryOperations{
+    public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeTraceAsync(()=>this.operations.ServerHealthAsync(cancellationToken));
+    Task<SqlProcedureExecution[]> IGatewaySqlProcedureHistoryOperations.ReadSqlProcedureHistoryAsync(GatewaySqlProcedureHistoryRequest request,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>this.operations is IGatewaySqlProcedureHistoryOperations history
+            ?history.ReadSqlProcedureHistoryAsync(request,cancellationToken)
+            :throw new ManagementException("Unsupported","この接続は SQL 実行履歴に対応していません。"));
+    Task<bool> IGatewaySqlProcedureHistoryOperations.SetSqlHistoryReaderAsync(GatewaySqlHistoryReaderChange request,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>this.operations is IGatewaySqlProcedureHistoryOperations history
+            ?history.SetSqlHistoryReaderAsync(request,cancellationToken)
+            :throw new ManagementException("Unsupported","この接続は SQL 実行履歴の閲覧権限を管理できません。"));
     public Task<GatewaySchemaDraft> GatewaySchemaDraftAsync(GatewaySchemaDraftRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.operations.GatewaySchemaDraftAsync(request,cancellationToken));
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>
@@ -15,6 +25,15 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.SchemasAsync(request,cancellationToken));
     public Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetObjectDetailsAsync(request,cancellationToken));
     public Task<QueryTracePage> QueryTraceAsync(QueryTraceQuery query,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.QueryTraceAsync(query,cancellationToken));
+    public Task<PhysicalCoreMeasurement> MeasurePhysicalCoresAsync(PhysicalCorePair pair,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.MeasurePhysicalCoresAsync(pair,cancellationToken));
+    public Task<PhysicalPairSmokeResult> MeasurePhysicalPairSmokeAsync(PhysicalPairSmokeRequest request,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.MeasurePhysicalPairSmokeAsync(request,cancellationToken));
+    public Task<PhysicalInterferenceReport> SurveyPhysicalInterferenceAsync(PhysicalInterferenceRequest request,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.SurveyPhysicalInterferenceAsync(request,cancellationToken));
+    public Task<PhysicalCacheProbeReading> MeasurePhysicalCacheAsync(PhysicalCacheProbeRequest request,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.MeasurePhysicalCacheAsync(request,cancellationToken));
+    public Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.ReadPhysicalHostAsync(cancellationToken));
+    public Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.StartStoreMoveAsync(request,cancellationToken));
+    public Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.ReadStoreMovesAsync(cancellationToken));
+    public Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeTraceAsync(()=>this.operations.StorePlacementComparisonAsync(request,cancellationToken));
     public Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.QueryResourceHeatAsync(query,cancellationToken));
     public Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.WatchQueryTraceAsync(query,cancellationToken));
     private async Task<T> InvokeTraceAsync<T>(Func<Task<T>> operation){
@@ -72,6 +91,8 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.FunctionsAsync(request,cancellationToken));
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetFunctionDetailsAsync(target,cancellationToken));
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeAsync(()=>this.operations.ExecuteFunctionAsync(frozen,cancellationToken));}
+    public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.ExecuteAdHocQueryAsync(request,cancellationToken));
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ExecuteObjectAsync(request,cancellationToken));
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ReadRowsAsync(request,cancellationToken));
     public Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.CommitRowsAsync(batch,cancellationToken));
@@ -80,6 +101,18 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<CatalogPage<DefinitionSummary>> QueriesAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.QueriesAsync(request,cancellationToken));
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.RecoveryGuideAsync(scenario,cancellationToken));
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ServerSettingsAsync(cancellationToken));
+    public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.ReadCalibrationSettingsAsync(databaseId,cancellationToken));
+    public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.SaveCalibrationSettingsAsync(edit,cancellationToken));
+    public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.DatabaseBackupsAsync(definitionId,cancellationToken));
+    public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.SaveDatabaseBackupScheduleAsync(edit,cancellationToken));
+    public Task<DatabaseBackupStatus> CreateDatabaseBackupAsync(CreateDatabaseBackupRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.CreateDatabaseBackupAsync(request,cancellationToken));
+    public Task<byte[]> ExportDatabaseBackupRecoveryKeyAsync(CancellationToken cancellationToken=default)=>
+        this.InvokeAsync(()=>this.operations.ExportDatabaseBackupRecoveryKeyAsync(cancellationToken));
     public Task<ServerSettingsSnapshot> SaveServerSettingsAsync(ServerSettingsEdit request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.SaveServerSettingsAsync(request,cancellationToken));
     public Task<Page<UserProfile>> UserProfilesAsync(long cursor=0,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.UserProfilesAsync(cursor,cancellationToken));
     public Task<UserProfile> EditUserProfileAsync(UserProfileEdit request,CancellationToken cancellationToken=default){

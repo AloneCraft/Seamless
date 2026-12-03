@@ -2,8 +2,8 @@
 @inject IJSRuntime スクリプト
 <span data-tree-inline-editor data-tree-edit-revision="@処理番号">
     <input @ref="入力" data-tree-name-editor data-tree-original-name="@初期値" class="@クラス" aria-label="@表示文言.取得(名前)" title="@表示文言.取得("Enterで確定 · Escで取消")" placeholder="@表示文言.取得(プレースホルダー)" value="@編集値" @oninput="入力時" @onkeydown="キー時Async" disabled="@(無効か||確定中か)" autocomplete="off"/>
-    <button type="button" hidden data-tree-edit-commit @onclick="確定Async"></button>
-    <button type="button" hidden data-tree-edit-discard @onclick="取消Async"></button>
+    <button type="button" class="行右ボタン" data-tree-edit-commit title="@表示文言.取得("下書きに反映 · Enter")" aria-label="@表示文言.取得("下書きに反映")" disabled="@(無効か||確定中か||取消済みか)" data-ui-sound="confirm" @onclick="確定Async"><操作アイコン 種類="確認"/></button>
+    <button type="button" class="行右ボタン" data-tree-edit-discard title="@表示文言.取得("取消")" aria-label="@表示文言.取得("取消")" disabled="@(無効か||確定中か||取消済みか)" data-ui-sound="cancel" @onclick="取消Async"><操作アイコン 種類="戻す"/></button>
 </span>
 @code{
     [Parameter]public string 名前{get;set;}="名前";
@@ -29,8 +29,11 @@
         try{
             if(this.破棄済みか){return;}
             this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+            // 読み込みを待つ間に名前が確定すると、この入力欄は画面から消えて破棄される。
+            // 消えた要素をブラウザーへ渡すと例外になり、画面の接続ごと切れるので、待った後に確かめる(回線が遅いと起きる)。
+            if(this.破棄済みか){return;}
             this.IME保護=await this.モジュール.InvokeAsync<IJSObjectReference>("IME入力を保護",this.入力);
-            if(!this.無効か){await this.入力.FocusAsync();}
+            if(!this.無効か&&!this.破棄済みか){await this.入力.FocusAsync();}
         }catch(JSDisconnectedException){}
         finally{this.表示更新.Release();}
     }

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
@@ -102,12 +103,26 @@ public sealed class SqlCollation{
         if(text is null){
             return null;
         }
-        var trimmed=text.TrimEnd(' ');
         if(this.IsBinary){
-            return trimmed;
+            return text.TrimEnd(' ');
         }
-        return Convert.ToHexString(this.compareInfo.GetSortKey(trimmed,this.Options).KeyData);
+        return Convert.ToHexString(this.GetEqualitySortKey(text));
     }
+    // SQL の等価比較と同じ末尾空白の規則で、保存できるキーを作る。NULL は呼び出し側で扱う。
+    internal byte[] GetEqualitySortKey(string text){
+        var trimmed=text.TrimEnd(' ');
+        if(!this.IsBinary){
+            return this.compareInfo.GetSortKey(trimmed,this.Options).KeyData;
+        }
+        // Ordinal は UTF-16 コード単位を比べる。Encoding の代替文字変換を通すと、異なる入力が同じキーになる。
+        var bytes=new byte[checked(trimmed.Length*sizeof(char))];
+        for(var index=0;index<trimmed.Length;index++){
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(index*sizeof(char)),trimmed[index]);
+        }
+        return bytes;
+    }
+    internal string EqualitySortKeyVersion=>this.IsBinary?"utf16le-v1":
+        FormattableString.Invariant($"v1/{this.compareInfo.Version.FullVersion}/{this.compareInfo.Version.SortId:D}");
     /// <summary>大文字へ変換する。言語はこの照合順序の言語。</summary>
     public string ToUpper(string text)=>this.culture.TextInfo.ToUpper(text);
     /// <summary>小文字へ変換する。言語はこの照合順序の言語。</summary>

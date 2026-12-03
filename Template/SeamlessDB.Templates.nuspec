@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package>
+  <metadata>
+    <id>SeamlessDB.Templates</id>
+    <version>0.0.0-seamlessdb.3</version>
+    <authors>Seamless</authors>
+    <description>SeamlessDB の Schema・Server・Client ソリューション。</description>
+    <readme>README.md</readme>
+    <packageTypes><packageType name="Template" /></packageTypes>
+    <license type="expression">MIT</license>
+  </metadata>
+  <files>
+    <file src="SeamlessDB.md" target="README.md" />
+    <file src="SeamlessDB/**/*" target="content" exclude="SeamlessDB/**/bin/**;SeamlessDB/**/obj/**;SeamlessDB/**/.vs/**;SeamlessDB/**/*.user" />
+  </files>
+</package>

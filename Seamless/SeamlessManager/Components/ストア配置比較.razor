@@ -1,0 +1,77 @@
+@inject IManagementOperations 管理
+@implements IDisposable
+
+<section aria-label="ストアの索引走査比較">
+    <h5>同じ行で索引走査を比較</h5>
+    <div class="物理配置操作">
+        <button type="button" class="控えめボタン" disabled="@(読込中||実行 is not null)" @onclick="比較Async">今回だけ比較</button>
+        @if(実行 is not null){
+            <button type="button" class="控えめボタン" @onclick="取消">比較をキャンセル</button>
+        }
+        <span role="status">@状態</span>
+    </div>
+    @if(エラー is not null){<p role="alert">@エラー</p>}
+    @if(記録 is{} 結果){
+        var 現在地=定常中央値(結果.Trials,false);
+        var 候補地=定常中央値(結果.Trials,true);
+        <dl>
+            <dt>比較日時</dt><dd>@結果.Started.ToLocalTime().ToString("g")</dd>
+            <dt>照合した行</dt><dd>@(結果.Rows.ToString("N0")) 件 · キー・値・走査順が一致 · WAL 位置 @結果.ReadPosition</dd>
+            <dt>初回</dt><dd>@結果.SourceVolume @時間(初回(結果.Trials,false)) · @結果.CandidateVolume @時間(初回(結果.Trials,true))</dd>
+            <dt>定常の中央値</dt><dd>@結果.SourceVolume @時間(現在地) · @結果.CandidateVolume @時間(候補地)</dd>
+            @if(結果.Rows>0&&現在地 is >0&&候補地 is{} 候補時間){
+                <dt>現在地に対する所要時間の差</dt><dd>@((候補時間/現在地.Value-1).ToString("+0.0%;-0.0%;0.0%"))</dd>
+            }
+        </dl>
+    }
+    <p>各条件は初回1回・定常6回です。読み取り時点をそろえた一時ストアで測り、OS のキャッシュは通常どおり使います。</p>
+</section>
+
+@code {
+    [Parameter,EditorRequired]public PhysicalStorePlacementRequest 対象{get;set;}=null!;
+    private readonly CancellationTokenSource 終了=new();
+    private CancellationTokenSource? 実行;
+    private PhysicalStorePlacementComparison? 記録;
+    private bool 読込中;
+    private string 状態="";
+    private string? エラー;
+
+    protected override async Task OnInitializedAsync(){
+        this.読込中=true;
+        try{
+            this.記録=await this.管理.StorePlacementComparisonAsync(this.対象,this.終了.Token);
+            this.状態=this.記録 is null?"保存された比較はありません。":"保存済みの比較";
+        }catch(OperationCanceledException) when(this.終了.IsCancellationRequested){}
+        catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
+        finally{this.読込中=false;}
+    }
+
+    private async Task 比較Async(){
+        if(this.読込中||this.実行 is not null){return;}
+        using var run=CancellationTokenSource.CreateLinkedTokenSource(this.終了.Token);
+        this.実行=run;
+        this.エラー=null;
+        this.状態="比較しています。";
+        try{
+            this.記録=await this.管理.StorePlacementComparisonAsync(this.対象 with{Run=true},run.Token)
+                ??throw new ManagementException("InvalidResponse","比較結果を取得できませんでした。");
+            this.状態="比較結果を保存しました。";
+        }catch(OperationCanceledException) when(run.IsCancellationRequested){this.状態="比較を取り消しました。";}
+        catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
+            this.状態="";
+            this.エラー=error.Message;
+        }finally{this.実行=null;}
+    }
+
+    private void 取消()=>this.実行?.Cancel();
+    public void Dispose(){this.終了.Cancel();this.終了.Dispose();}
+
+    private static double? 初回(PhysicalStorePlacementTrial[] trials,bool candidate)=>
+        trials.FirstOrDefault(trial=>trial.Candidate==candidate&&trial.Iteration==0)?.ReadMilliseconds;
+    private static double? 定常中央値(PhysicalStorePlacementTrial[] trials,bool candidate){
+        var sorted=trials.Where(trial=>trial.Candidate==candidate&&trial.Iteration>0).Select(trial=>trial.ReadMilliseconds).Order().ToArray();
+        if(sorted.Length!=6){return null;}
+        return (sorted[2]+sorted[3])/2;
+    }
+    private static string 時間(double? value)=>value is{} ms?ms.ToString("0.###")+" ms":"未取得";
+}

@@ -106,9 +106,26 @@ internal sealed class GeneratedRecordShape{
             var key=this.RecordType.GetField("_Key",BindingFlags.NonPublic|BindingFlags.Instance)??throw new InvalidDataException("The generated record has no key field: "+this.RecordType.FullName);
             return Expression.Property(Expression.Field(record,key),column);
         }
+        var (storage,field)=StoredField(this.RecordType,column);
+        return Expression.Field(Expression.Field(record,storage),field);
+    }
+
+    internal object? ReadStoredColumn(object record,string column){
+        var type=this.RecordType;
+        if(Array.IndexOf(this.keyMembers,column)>=0){
+            var key=type.GetField("_Key",BindingFlags.NonPublic|BindingFlags.Instance)
+                ??throw new InvalidDataException("The generated record has no key field: "+type.FullName);
+            record=key.GetValue(record)!;
+            type=key.FieldType;
+        }
+        var (storage,field)=StoredField(type,column);
+        return field.GetValue(storage.GetValue(record));
+    }
+
+    private static (FieldInfo Storage,FieldInfo Field) StoredField(Type type,string column){
         foreach(var group in new[]{"_C","_S"}){
-            if(this.RecordType.GetField(group,BindingFlags.NonPublic|BindingFlags.Instance) is not{} storage){continue;}
-            if(storage.FieldType.GetField(column,BindingFlags.Public|BindingFlags.Instance) is{} field){return Expression.Field(Expression.Field(record,storage),field);}
+            if(type.GetField(group,BindingFlags.NonPublic|BindingFlags.Instance) is not{} storage){continue;}
+            if(storage.FieldType.GetField(column,BindingFlags.Public|BindingFlags.Instance) is{} field){return (storage,field);}
         }
         throw new InvalidDataException("The generated record has no stored field for the column: "+column);
     }

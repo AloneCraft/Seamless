@@ -94,23 +94,23 @@ public sealed partial class DatabaseTransactionExpansionTests{
             var router=load.LoadFromStream(image).GetType("ParallelHintCase.Router")!;
             using var db=new BankDatabase(DatabaseContainerOptions.InMemory with{MaximumQueryWorkers=2});
             await using(var seed=await db.BeginTransactionAsync()){
-                seed.Accounts.Add(new(1,100));
-                seed.Accounts.Add(new(2,200));
+                seed.Accounts.Insert(new(1,100));
+                seed.Accounts.Insert(new(2,200));
                 await seed.CommitAsync();
             }
             await using var tx=await db.BeginReadOnlyTransactionAsync();
             foreach(var slots in new[]{1,2}){
                 var trace=new List<int>();
-                var rows=Assert.IsType<int[]>(router.GetMethod("Run")!.Invoke(null,[tx,slots,trace]));
+                var rows=Assert.IsType<int[]>(CompiledFixtureCall.Invoke(router.GetMethod("Run")!,null,[tx,slots,trace]));
                 Assert.Equal(new[]{2,2,2,4,4,4},rows.Order().ToArray());
                 Assert.Equal(new[]{slots},trace);
-                Assert.Equal(2,router.GetMethod("GroupCount")!.Invoke(null,[tx,slots]));
+                Assert.Equal(2,CompiledFixtureCall.Invoke(router.GetMethod("GroupCount")!,null,[tx,slots]));
                 var expected=global::System.Linq.Enumerable.GroupBy(tx.Accounts,static row=>row.Id)
                     .Select(static group=>group.Key*100+group.Count()).ToArray();
-                Assert.Equal(expected,Assert.IsType<int[]>(router.GetMethod("Aggregate")!.Invoke(null,[tx,slots])));
+                Assert.Equal(expected,Assert.IsType<int[]>(CompiledFixtureCall.Invoke(router.GetMethod("Aggregate")!,null,[tx,slots])));
             }
             var invalidTrace=new List<int>();
-            var invalid=Assert.Throws<TargetInvocationException>(()=>router.GetMethod("Run")!.Invoke(null,[tx,0,invalidTrace]));
+            var invalid=DatabaseAssertions.Throws<TargetInvocationException>(()=>CompiledFixtureCall.Invoke(router.GetMethod("Run")!,null,[tx,0,invalidTrace]));
             Assert.Equal("maxExecutionSlots",Assert.IsType<ArgumentOutOfRangeException>(invalid.InnerException).ParamName);
             Assert.Equal(new[]{0},invalidTrace);
             await tx.CommitAsync();
@@ -208,17 +208,17 @@ public sealed partial class DatabaseTransactionExpansionTests{
             }
             using var db=new BankDatabase(options);
             await using(var seed=await db.BeginTransactionAsync()){
-                for(var id=0;id<64;id++){seed.Accounts.Add(new(id,100+id));}
+                for(var id=0;id<64;id++){seed.Accounts.Insert(new(id,100+id));}
                 await seed.CommitAsync();
             }
             Array owned;
             await using(var tx=await db.BeginTransactionAsync()){
-                owned=(Array)router.GetMethod("Owned")!.Invoke(null,[tx])!;
-                Assert.Equal(new[]{0,16,16,16},((int[])router.GetMethod("Counts")!.Invoke(null,[tx])!).OrderBy(static x=>x));
-                Assert.Equal(new[]{0,10,20,30},(int[])router.GetMethod("Empty")!.Invoke(null,[tx])!);
-                Assert.Equal(new[]{15,115,216,316},(int[])router.GetMethod("NullableKey")!.Invoke(null,[tx])!);
-                Assert.Equal(new[]{8,8,8,8},(int[])router.GetMethod("PredicateCounts")!.Invoke(null,[tx])!);
-                Assert.Equal(new long[]{8,8,8,8},(long[])router.GetMethod("PredicateLongCounts")!.Invoke(null,[tx])!);
+                owned=(Array)CompiledFixtureCall.Invoke(router.GetMethod("Owned")!,null,[tx])!;
+                Assert.Equal(new[]{0,16,16,16},((int[])CompiledFixtureCall.Invoke(router.GetMethod("Counts")!,null,[tx])!).OrderBy(static x=>x));
+                Assert.Equal(new[]{0,10,20,30},(int[])CompiledFixtureCall.Invoke(router.GetMethod("Empty")!,null,[tx])!);
+                Assert.Equal(new[]{15,115,216,316},(int[])CompiledFixtureCall.Invoke(router.GetMethod("NullableKey")!,null,[tx])!);
+                Assert.Equal(new[]{8,8,8,8},(int[])CompiledFixtureCall.Invoke(router.GetMethod("PredicateCounts")!,null,[tx])!);
+                Assert.Equal(new long[]{8,8,8,8},(long[])CompiledFixtureCall.Invoke(router.GetMethod("PredicateLongCounts")!,null,[tx])!);
                 var sourceRows=tx.Accounts.ToArray();
                 foreach(var limit in new[]{0,8}){
                     var expectedTrace=new List<int>();var actualTrace=new List<int>();
@@ -226,7 +226,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     var expected=sourceRows.Where(row=>row.Id<limit).GroupJoin(sourceRows,
                         row=>Mark(100+row.Id)-102,row=>Mark(row.Id-32)%4,
                         (row,group)=>Mark(1000+row.Id*100+group.Count())).ToArray();
-                    Assert.Equal(expected,(int[])router.GetMethod("SignedCounts")!.Invoke(null,[tx,limit,actualTrace])!);
+                    Assert.Equal(expected,(int[])CompiledFixtureCall.Invoke(router.GetMethod("SignedCounts")!,null,[tx,limit,actualTrace])!);
                     Assert.Equal(expectedTrace,actualTrace);
                     expectedTrace.Clear();actualTrace.Clear();
                     var expectedLong=sourceRows.Where(row=>row.Id<limit).GroupJoin(sourceRows,
@@ -234,7 +234,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                         static (row,group)=>group.LongCount()).ToArray();
                     foreach(var name in new[]{"SignedLongCounts","StaticLongCounts"}){
                         actualTrace.Clear();
-                        Assert.Equal(expectedLong,(long[])router.GetMethod(name)!.Invoke(null,[tx,limit,actualTrace])!);
+                        Assert.Equal(expectedLong,(long[])CompiledFixtureCall.Invoke(router.GetMethod(name)!,null,[tx,limit,actualTrace])!);
                         Assert.Equal(expectedTrace,actualTrace);
                     }
                 }
@@ -297,15 +297,15 @@ public sealed partial class DatabaseTransactionExpansionTests{
             var assembly=load.LoadFromStream(image);var reader=assembly.GetType("GroupLifetimeCase.Router")!;var reference=assembly.GetType("GroupLifetimeCase.Reference")!;var actual=Activator.CreateInstance(reader);var expected=Activator.CreateInstance(reference);
             var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,MaximumQueryWorkers=workers};
             if(versioned){options=options with{TransactionConcurrency=TransactionConcurrencyMode.Optimistic,TransactionHistory=new(){MaxRetainedMemoryBytes=65536,MaxRetainedStorageBytes=0,MaxMetadataBytes=524288,MaintenanceReserveMemoryBytes=65536,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}};}
-            using var db=new BankDatabase(options);await using(var seed=await db.BeginTransactionAsync()){for(var id=0;id<9;id++){seed.Accounts.Add(new(id,100+id));}await seed.CommitAsync();}
+            using var db=new BankDatabase(options);await using(var seed=await db.BeginTransactionAsync()){for(var id=0;id<9;id++){seed.Accounts.Insert(new(id,100+id));}await seed.CommitAsync();}
             foreach(var method in reader.GetMethods(BindingFlags.Public|BindingFlags.Instance|BindingFlags.DeclaredOnly)){
                 foreach(var empty in new[]{false,true}){
                     foreach(var take in new[]{-1,0,1,2,100}){
-                        await using var tx=await db.BeginTransactionAsync();tx.Accounts[1]=new(1,77);tx.Accounts.Remove(2);
-                        if(empty){foreach(var row in tx.Accounts.ToArray()){tx.Accounts.Remove(row.Id);}}
+                        await using var tx=await db.BeginTransactionAsync();tx.Accounts[1]=new(1,77);tx.Accounts.Delete(2);
+                        if(empty){foreach(var row in tx.Accounts.ToArray()){tx.Accounts.Delete(row.Id);}}
                         var a=new List<int>();var e=new List<int>();object? av=null;object? ev=null;Type? ae=null;Type? ee=null;
-                        try{ev=reference.GetMethod(method.Name)!.Invoke(expected,[tx,e,take]);}catch(TargetInvocationException error){ee=error.InnerException!.GetType();}
-                        try{av=method.Invoke(actual,[tx,a,take]);}catch(TargetInvocationException error){ae=error.InnerException!.GetType();}
+                        try{ev=CompiledFixtureCall.Invoke(reference.GetMethod(method.Name)!,expected,[tx,e,take]);}catch(TargetInvocationException error){ee=error.InnerException!.GetType();}
+                        try{av=CompiledFixtureCall.Invoke(method,actual,[tx,a,take]);}catch(TargetInvocationException error){ae=error.InnerException!.GetType();}
                         Assert.Equal(ee,ae);Assert.True(e.SequenceEqual(a),$"{method.Name}, empty={empty}, take={take}: expected [{string.Join(',',e)}], actual [{string.Join(',',a)}]");await tx.RollbackAsync();
                         // query scopeと取引が閉じた後に、全groupと遅延IEnumerableを初めて列挙する。
                         Assert.Equal(Snapshot(ev),Snapshot(av));

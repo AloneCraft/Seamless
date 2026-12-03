@@ -13,12 +13,12 @@
         <label><input type="checkbox" @bind="数値か"/>@表示文言.取得("数値を重ねる")</label>
         <label><input type="checkbox" @bind="折線か"/>@表示文言.取得("観測窓の折線を重ねる")</label>
         <label>@表示文言.取得("ノードを検索")<input type="search" value="@this.検索" @oninput="this.検索時Async"/></label>
-        <button type="button" class="控えめボタン" @onclick="()=>this.倍率=Math.Clamp(this.倍率*1.5,1,8)">@表示文言.取得("拡大")</button><button type="button" class="控えめボタン" @onclick="()=>this.倍率=1">@表示文言.取得("全体表示")</button>
+        <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.倍率=Math.Clamp(this.倍率*1.5,1,8)">@表示文言.取得("拡大")</button><button type="button" class="控えめボタン" data-ui-sound="change" @onclick="()=>this.倍率=1">@表示文言.取得("全体表示")</button>
     </div>
     <div class="ヒート再生操作">
-        <button type="button" class="控えめボタン" disabled="@(this.配置 is null||!this.表示中か)" @onclick="this.再生切替時Async">@表示文言.取得(this.再生名)</button>
+        <button type="button" class="控えめボタン" disabled="@(this.配置 is null||!this.表示中か)" data-ui-sound="@(this.再生取消 is null?"open":"stop")" @onclick="this.再生切替時Async">@表示文言.取得(this.再生名)</button>
         <label>@表示文言.取得("再生速度")<select value="@数(this.再生速度)" @onchange="this.速度変更時Async">@foreach(var speed in new[]{0.25,0.5,1,2,4,8}){<option value="@数(speed)">@数(speed)×</option>}</select></label>
-        <button type="button" class="控えめボタン" @onclick="this.全時間時Async">@表示文言.取得("全時間範囲")</button>
+        <button type="button" class="控えめボタン" data-ui-sound="change" @onclick="this.全時間時Async">@表示文言.取得("全時間範囲")</button>
     </div>
     <p class="小案内">@表示文言.取得("ホスト全体、プロセス、クエリ寄与、ノード寄与を区別します。色は各レーンの百分率の分母に従います。")</p>
     @if(this.エラー is not null){<p role="alert">@this.エラー</p>}

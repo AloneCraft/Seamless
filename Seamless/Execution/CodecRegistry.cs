@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Buffers.Binary;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -25,6 +26,7 @@ public sealed class CodecRegistry{
     private readonly Dictionary<Type,RegisteredCodec> registered=[];
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,object> codecs=new();
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,MemberInfo[]> members=new();
+    private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,CanonicalFieldReader> fieldReaders=new();
     private bool frozen;
     private ResourceBudget? graphBudget;
     private CancellationToken graphCancellation;
@@ -161,6 +163,10 @@ public sealed class CodecRegistry{
         if(type.IsArray){
             var array=(Array)value;
             writer.Int32(array.Length);
+            if(type==typeof(byte[])&&!this.registered.ContainsKey(typeof(byte))){
+                WriteDefaultByteArray((byte[])value,ref writer);
+                return;
+            }
             foreach(var element in array){this.Write(type.GetElementType()!,element,ref writer);}
             return;
         }
@@ -200,6 +206,9 @@ public sealed class CodecRegistry{
         if(type.IsArray){
             var count=reader.Int32();
             if(count<0||count>reader.Remaining){throw new InvalidDataException("Invalid array length.");}
+            if(type==typeof(byte[])&&!this.registered.ContainsKey(typeof(byte))){
+                return ReadDefaultByteArray(count,ref reader);
+            }
             var elementType=type.GetElementType()!;
             var array=Array.CreateInstance(elementType,count);
             for(var i=0;i<count;i++){array.SetValue(this.Read(elementType,ref reader),i);}
@@ -211,16 +220,200 @@ public sealed class CodecRegistry{
             var characters=new char[count];for(var index=0;index<count;index++){characters[index]=unchecked((char)reader.Int16());}
             return Activator.CreateInstance(type,[new string(characters)]);
         }
+        if(RuntimeFeature.IsDynamicCodeSupported&&this.fieldReaders.TryGetValue(type,out var cachedReader)){
+            return this.ReadFields(type,cachedReader,ref reader);
+        }
         var members=this.GetMembers(type);
         if(IsAnonymous(type)){
             var arguments=new object?[members.Length];
             for(var i=0;i<members.Length;i++){arguments[i]=this.Read(MemberType(members[i]),ref reader);}
             return Activator.CreateInstance(type,arguments);
         }
+        if(RuntimeFeature.IsDynamicCodeSupported){
+            var readFields=this.fieldReaders.GetOrAdd(type,static (owner,state)=>state.Registry.BuildFieldReader(owner,state.Members),(Registry:this,Members:members));
+            return this.ReadFields(type,readFields,ref reader);
+        }
         var value=Activator.CreateInstance(type)!;
         foreach(var member in members){((FieldInfo)member).SetValue(value,this.Read(MemberType(member),ref reader));}
         return value;
     }
+
+    private object ReadFields(Type type,CanonicalFieldReader readFields,ref Decoder reader){
+        var value=Activator.CreateInstance(type)!;
+        readFields(this,value,ref reader);
+        return value;
+    }
+
+    private static void WriteDefaultByteArray(byte[] value,ref Encoder writer){
+        // Canonical V1 の各要素のマーカーと値を維持し、長さ計算では要素を読み取らない。
+        var encoded=writer.Reserve(checked(value.Length*2));
+        if(writer.Counting){return;}
+        for(var index=0;index<value.Length;index++){
+            encoded[index*2]=1;
+            encoded[index*2+1]=value[index];
+        }
+    }
+
+    private static byte[] ReadDefaultByteArray(int count,ref Decoder reader){
+        // Canonical V1 stores one presence byte plus one value byte for each byte element.
+        if(count>reader.Remaining/2){throw new InvalidDataException("Invalid array length.");}
+        var encoded=reader.Bytes(count*2);
+        var result=new byte[count];
+        for(var index=0;index<result.Length;index++){
+            var marker=encoded[index*2];
+            if(marker!=1){
+                throw new InvalidDataException(marker==0?"Null encoded for a value type.":"Invalid value marker.");
+            }
+            result[index]=encoded[index*2+1];
+        }
+        return result;
+    }
+
+    private delegate T CanonicalValueReader<T>(CodecRegistry registry,ref Decoder reader);
+    private delegate void CanonicalFieldReader(CodecRegistry registry,object value,ref Decoder reader);
+
+    private CanonicalValueReader<T>? PrepareValueReader<T>(){
+        var type=typeof(T);
+        if(!RuntimeFeature.IsDynamicCodeSupported||!this.CanBuildValueReader(type)){
+            return null;
+        }
+        // 明示コンストラクターを持たない値型は、ボックスを介さず既定値のフィールドへ復号できる。
+        var method=new DynamicMethod("ReadCanonicalValue",type,
+            [typeof(CodecRegistry),typeof(Decoder).MakeByRefType()],typeof(CodecRegistry).Module,true);
+        var il=method.GetILGenerator();
+        this.EmitReadValue(il,type,1);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<CanonicalValueReader<T>>();
+    }
+
+    private bool CanBuildValueReader(Type type)=>
+        type.IsValueType&&!type.IsEnum&&!IsScalar(type)&&!IsFixedText(type)
+        &&Nullable.GetUnderlyingType(type) is null&&!this.registered.ContainsKey(type)
+        &&type.GetConstructor(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,null,Type.EmptyTypes,null) is null;
+
+    private void EmitReadValue(ILGenerator il,Type type,short reader){
+        var value=il.DeclareLocal(type);
+        il.Emit(OpCodes.Ldloca,value);
+        il.Emit(OpCodes.Initobj,type);
+        foreach(var member in this.GetMembers(type)){
+            var field=(FieldInfo)member;
+            il.Emit(OpCodes.Ldloca,value);
+            this.EmitReadField(il,field.FieldType,reader);
+            il.Emit(OpCodes.Stfld,field);
+        }
+        il.Emit(OpCodes.Ldloc,value);
+    }
+
+    private static void ReadRequiredValueMarker(ref Decoder reader){
+        var present=reader.Byte();
+        if(present==0){throw new InvalidDataException("Null encoded for a value type.");}
+        if(present!=1){throw new InvalidDataException("Invalid value marker.");}
+    }
+
+    private CanonicalFieldReader BuildFieldReader(Type owner,MemberInfo[] members){
+        var method=new DynamicMethod("ReadCanonicalFields",typeof(void),
+            [typeof(CodecRegistry),typeof(object),typeof(Decoder).MakeByRefType()],typeof(CodecRegistry).Module,true);
+        var il=method.GetILGenerator();
+        foreach(var member in members){
+            var field=(FieldInfo)member;
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(owner.IsValueType?OpCodes.Unbox:OpCodes.Castclass,owner);
+            this.EmitReadField(il,field.FieldType,2);
+            il.Emit(OpCodes.Stfld,field);
+        }
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<CanonicalFieldReader>();
+    }
+
+    private MethodInfo ResolveFieldReader(Type fieldType){
+        var method=nameof(ReadField);
+        var type=fieldType;
+        if(!this.registered.ContainsKey(fieldType)){
+            var nullable=Nullable.GetUnderlyingType(fieldType);
+            if(nullable is null){
+                if(IsDirectScalar(fieldType)){
+                    method=nameof(ReadScalarField);
+                }
+            }else if(!this.registered.ContainsKey(nullable)&&IsDirectScalar(nullable)){
+                method=nameof(ReadNullableScalarField);
+                type=nullable;
+            }
+        }
+        return typeof(CodecRegistry).GetMethod(method,BindingFlags.Instance|BindingFlags.Static|BindingFlags.NonPublic)!
+            .MakeGenericMethod(type);
+    }
+
+    private void EmitReadField(ILGenerator il,Type fieldType,short reader){
+        // プロパティを保存する型は、従来どおり引数を読んでコンストラクターを呼ぶ。
+        if(this.CanBuildValueReader(fieldType)&&!IsAnonymous(fieldType)){
+            il.Emit(OpCodes.Ldarg,reader);
+            il.Emit(OpCodes.Call,typeof(CodecRegistry).GetMethod(nameof(ReadRequiredValueMarker),BindingFlags.Static|BindingFlags.NonPublic)!);
+            this.EmitReadValue(il,fieldType,reader);
+            return;
+        }
+        var read=this.ResolveFieldReader(fieldType);
+        if(!read.IsStatic){
+            il.Emit(OpCodes.Ldarg_0);
+        }
+        il.Emit(OpCodes.Ldarg,reader);
+        il.Emit(OpCodes.Call,read);
+    }
+
+    private static bool IsDirectScalar(Type type)=>
+        type==typeof(byte)||type==typeof(short)||type==typeof(int)||type==typeof(long)||
+        type==typeof(float)||type==typeof(double)||type==typeof(decimal)||type==typeof(DateTime);
+
+    private static T? ReadNullableScalarField<T>(ref Decoder reader) where T:struct{
+        var marker=reader.Byte();
+        if(marker==0){return null;}
+        if(marker!=1){throw new InvalidDataException("Invalid value marker.");}
+        return ReadScalarField<T>(ref reader);
+    }
+
+    private static T ReadScalarField<T>(ref Decoder reader) where T:struct{
+        var marker=reader.Byte();
+        if(marker==0){throw new InvalidDataException("Null encoded for a value type.");}
+        if(marker!=1){throw new InvalidDataException("Invalid value marker.");}
+        if(typeof(T)==typeof(byte)){
+            var value=reader.Byte();
+            return Unsafe.As<byte,T>(ref value);
+        }
+        if(typeof(T)==typeof(short)){
+            var value=reader.Int16();
+            return Unsafe.As<short,T>(ref value);
+        }
+        if(typeof(T)==typeof(int)){
+            var value=reader.Int32();
+            return Unsafe.As<int,T>(ref value);
+        }
+        if(typeof(T)==typeof(long)){
+            var value=reader.Int64();
+            return Unsafe.As<long,T>(ref value);
+        }
+        if(typeof(T)==typeof(float)){
+            var value=BitConverter.Int32BitsToSingle(reader.Int32());
+            return Unsafe.As<float,T>(ref value);
+        }
+        if(typeof(T)==typeof(double)){
+            var value=BitConverter.Int64BitsToDouble(reader.Int64());
+            return Unsafe.As<double,T>(ref value);
+        }
+        if(typeof(T)==typeof(decimal)){
+            Span<int> parts=stackalloc int[4];
+            for(var i=0;i<parts.Length;i++){parts[i]=reader.Int32();}
+            var value=new decimal(parts);
+            return Unsafe.As<decimal,T>(ref value);
+        }
+        if(typeof(T)==typeof(DateTime)){
+            var value=new DateTime(reader.Int64(),(DateTimeKind)reader.Byte());
+            return Unsafe.As<DateTime,T>(ref value);
+        }
+        throw new global::System.Diagnostics.UnreachableException();
+    }
+
+    // 既存の値マーカー、NULL、列挙型、codecを通しながら、フィールド設定だけを型付きにする。
+    private T ReadField<T>(ref Decoder reader)=>(T)this.Read(typeof(T),ref reader)!;
+
     private abstract class RegisteredCodec{
         public abstract string FormatId{get;}
         public abstract void Write(object? value,ref Encoder writer);
@@ -242,6 +435,7 @@ public sealed class CodecRegistry{
     private sealed class CanonicalCodec<T>(CodecRegistry registry,byte[] header):global::Seamless.Execution.Codecs.IAdapter<T>{
         private readonly CodecRegistry registry=registry;
         private readonly byte[] header=header;
+        private readonly CanonicalValueReader<T>? unboxedRoot=registry.PrepareValueReader<T>();
         public string FormatId=>"seamless-binary-v1:"+Convert.ToHexString(this.header);
         public int GetEncodedLength(T value){
             var writer=new Encoder(default,true);
@@ -258,7 +452,15 @@ public sealed class CodecRegistry{
         public T Decode(ReadOnlySpan<byte> source){
             var reader=new Decoder(source);
             if(!reader.Bytes(this.header.Length).SequenceEqual(this.header)){throw new InvalidDataException("Codec type or format version does not match.");}
-            var value=(T)this.registry.Read(typeof(T),ref reader)!;
+            T value;
+            if(this.unboxedRoot is{} read){
+                var present=reader.Byte();
+                if(present==0){throw new InvalidDataException("Null encoded for a value type.");}
+                if(present!=1){throw new InvalidDataException("Invalid value marker.");}
+                value=read(this.registry,ref reader);
+            }else{
+                value=(T)this.registry.Read(typeof(T),ref reader)!;
+            }
             if(reader.Remaining!=0){throw new InvalidDataException("Trailing codec data.");}
             return value;
         }
@@ -296,7 +498,8 @@ public sealed class CodecRegistry{
         public long Int64()=>BinaryPrimitives.ReadInt64LittleEndian(this.Bytes(8));
         public string String(){
             var count=this.Int32();
-            var bytes=this.Bytes(checked(count*2));
+            if(count<0||count>this.Remaining/2){throw new InvalidDataException("Invalid string length.");}
+            var bytes=this.Bytes(count*2);
             if(BitConverter.IsLittleEndian){return new string(System.Runtime.InteropServices.MemoryMarshal.Cast<byte,char>(bytes));}
             var characters=new char[count];
             for(var i=0;i<count;i++){characters[i]=(char)BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(i*2,2));}

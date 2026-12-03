@@ -1,0 +1,201 @@
+@using Seamless.Execution
+
+@if(this.記録 is null){
+    <p class="小案内">@表示文言.取得("実行時の最適化判断は未取得です。")</p>
+}else if(this.記録.SchemaVersion!=1){
+    <p class="小案内">@表示文言.取得("最適化判断の記録形式 {0} は未対応です。",this.記録.SchemaVersion)</p>
+}else{
+    @foreach(var 判断 in this.記録.Decisions){
+        <details data-plan-key="@判断.PlanKey" open="@(判断.Kind=="SqlGroupBy")">
+            <summary>@種類名(判断.Kind) · @方式名(判断.ActualRoute,判断.Kind)</summary>
+            <p>@理由名(判断.Reason)</p>
+            <dl>
+                @if(判断.SelectedRoute is{} 選択){
+                    <dt>@表示文言.取得("選んだ方式")</dt><dd>@方式名(選択,判断.Kind)</dd>
+                    <dt>@表示文言.取得("実際に使った方式")</dt><dd>@方式名(判断.ActualRoute,判断.Kind)</dd>
+                }
+                @if(判断.Kind=="SqlGroupBy"){
+                    var 上限=判断.Calibration?.FirstOrDefault(value=>value.Name=="GroupsUpperBound");
+                    <dt>@表示文言.取得("グループ数の上限")</dt>
+                    <dd>@if(上限 is null){@表示文言.取得("未取得")}
+                        else{<span title="@根拠名(上限.Evidence)">@上限.Value @単位名(上限.Unit)</span>}</dd>
+                }
+                @if(判断.CalibrationId is{} 校正ID){<dt>@表示文言.取得("校正 ID")</dt><dd><code>@校正ID</code></dd>}
+                @if(判断.CalibrationPolicyRevision is{} 設定版){<dt>@表示文言.取得("DB 設定のリビジョン")</dt><dd>@設定版</dd>}
+                @if(判断.NodeId is {} ノード){<dt>@表示文言.取得("演算ノード")</dt><dd><code>@ノード</code></dd>}
+                else if(判断.Site is not null&&判断.Kind!="SqlGroupBy"){<dt>@表示文言.取得("演算ノード")</dt><dd>@表示文言.取得("未取得")</dd>}
+                @if(判断.TableId is int 表ID){<dt>@表示文言.取得("表 ID")</dt><dd>@表ID</dd>}
+                @if(判断.Partition is int 区画){<dt>@表示文言.取得("パーティション")</dt><dd>@区画</dd>}
+                @if(判断.ReadVersion is long 版){<dt>@表示文言.取得("読取版")</dt><dd>@版</dd>}
+                @if(判断.SourceVolume is {} 入力){<dt>@表示文言.取得("入力のボリューム")</dt><dd><code>@入力</code></dd>}
+                @if(判断.ActualVolume is {} 配置){<dt>@表示文言.取得("退避先のボリューム")</dt><dd><code>@配置</code></dd>}
+                @if(判断.CandidateVolume is {} 候補先){<dt>@表示文言.取得("校正した候補のボリューム")</dt><dd><code>@候補先</code></dd>}
+                @if(判断.CalibrationMeasuredAt is {} 計測日時){<dt>@表示文言.取得("校正日時（UTC）")</dt><dd>@計測日時.UtcDateTime.ToString("u")</dd>}
+            </dl>
+            <table>
+                <caption>@表示文言.取得("候補方式")</caption>
+                <thead><tr><th scope="col">@表示文言.取得("方式")</th><th scope="col">@表示文言.取得("状態")</th><th scope="col">@表示文言.取得("理由")</th></tr></thead>
+                <tbody>
+                    @foreach(var 候補 in 判断.Candidates){
+                        <tr><th scope="row">@方式名(候補.Route,判断.Kind)</th><td>@状態名(候補.Status)</td><td>@理由名(候補.Reason)</td></tr>
+                    }
+                </tbody>
+            </table>
+            @if(判断.ComparedRoutes is {Length:>0} 比較方式){
+                <p>@表示文言.取得("比較で実行した方式 {0}",string.Join("、",比較方式.Select(方式=>方式名(方式,判断.Kind))))</p>
+            }
+            @if(判断.Calibration?.Where(value=>判断.Kind!="SqlGroupBy"||value.Name!="GroupsUpperBound").ToArray() is {Length:>0} 校正値){
+                <table>
+                    <caption>@表示文言.取得("校正値と実行条件")</caption>
+                    <thead><tr><th scope="col">@表示文言.取得("項目")</th><th scope="col">@表示文言.取得("値")</th><th scope="col">@表示文言.取得("根拠")</th></tr></thead>
+                    <tbody>
+                        @if(判断.Kind=="IntegerMembership"&&判断.CalibrationId is not null){
+                            @if(判断.CalibrationPolicyRevision is null&&校正値.Any(項目=>項目.Name=="LinearElapsed")){
+                                <tr><th scope="row">@表示文言.取得("省メモリ方式の許容遅延率")</th><td>0%</td><td>@表示文言.取得("既定値")</td></tr>
+                            }
+                            @if(!校正値.Any(項目=>項目.Name=="LinearRelativeToHashPercent")){
+                                <tr><th scope="row">@表示文言.取得("比較の速度差")</th><td>@表示文言.取得("未計測")</td><td></td></tr>
+                            }
+                        }
+                        @foreach(var 値 in 校正値){
+                            <tr><th scope="row">@校正項目名(値.Name)</th><td>@値.Value @単位名(値.Unit)</td><td>@根拠名(値.Evidence)</td></tr>
+                        }
+                    </tbody>
+                </table>
+            }else if(判断.Kind!="SqlGroupBy"){
+                <p class="小案内">@表示文言.取得("校正値の記録なし")</p>
+            }
+        </details>
+    }
+    @if(this.記録.DroppedDecisions>0){
+        <p class="小案内">@表示文言.取得("採取上限などで記録できなかった判断 {0} 件",this.記録.DroppedDecisions)</p>
+    }
+}
+
+@code{
+    [Parameter]public OptimizationDecisionSnapshot? 記録{get;set;}
+
+    private static string 種類名(string 種類)=>表示文言.取得(種類 switch{
+        "IntegerMembership"=>"整数リストの照合方式",
+        "SqlGroupBy"=>"GROUP BY",
+        "JoinLookup"=>"結合の照合方式",
+        "HistoryScan"=>"版付き表の走査方式",
+        "NumaCountPlacement"=>"NUMA 件数取得のワーカー配置",
+        "OrderBySpillPlacement"=>"外部ソートの退避先",
+        "GroupBySpillPlacement"=>"グループ化の退避先",
+        "SharedWhereStorePlacement"=>"共有フィルターの作業領域",
+        _=>種類
+    });
+
+    private static string 方式名(string 方式,string 種類)=>表示文言.取得(方式 switch{
+        "Hash" when 種類=="IntegerMembership"=>"ハッシュ照合",
+        "Linear"=>"線形照合",
+        "DirectHash" when 種類=="SqlGroupBy"=>"直接ハッシュ",
+        "Tree" when 種類=="SqlGroupBy"=>"ツリー集計",
+        "Sort" when 種類=="SqlGroupBy"=>"並べ替え集計",
+        "SqlPredicate"=>"通常の IN 判定",
+        "Hash"=>"ハッシュ結合",
+        "PrimaryKey"=>"主キー探索",
+        "EmptyRight"=>"右入力が空なので終了",
+        "InitialLog"=>"初期ログ順",
+        "HashIndex"=>"ハッシュ索引順",
+        "Unpinned"=>"ワーカーの配置固定なし",
+        "NumaPinned"=>"NUMA ノードにワーカーを固定",
+        "DefaultWorkDirectory"=>"既定の作業領域",
+        "SeparateVolume"=>"入力とディスクを共有しない作業領域",
+        _=>方式
+    });
+
+    private static string 状態名(string 状態)=>表示文言.取得(状態 switch{
+        "Selected"=>"選択",
+        "Available"=>"適格・未選択",
+        "Excluded"=>"除外",
+        "Compared"=>"比較で実行",
+        "Executed"=>"実行",
+        _=>状態
+    });
+
+    private static string 理由名(string 理由)=>表示文言.取得(理由 switch{
+        "WithinLowMemoryDelayTolerance"=>"設定された許容範囲に収まるため、省メモリ方式を選びました。",
+        "GroupByCalibrationMatched"=>"読み取り条件と作業メモリが、試験用の校正条件を満たしました。",
+        "MeasuredFixedMedian"=>"条件に合う固定対照の計測結果から方式を選びました。",
+        "MissingCalibration" or "CalibrationMismatch" or "CalibrationExpired" or "StoreShapeMismatch"=>"今回の条件で利用できる校正がありません。",
+        "UnknownOuterRows"=>"今回の読み取りで照合する行数を取得できませんでした。",
+        "SnapshotRowCountUnavailable"=>"表の行数を取得できなかったため、校正値を使いませんでした。",
+        "ReservationRejectedBeforeInput"=>"入力を読む前に作業メモリを予約できませんでした。",
+        "ReservationDenied"=>"作業メモリの予約ができなかったため、線形照合を使いました。",
+        "PrimaryKey"=>"結合キーの一致を主キーで直接調べました。",
+        "EmptyRight"=>"右側に行がなく、照合が不要でした。",
+        "HashSwitchDisabled"=>"主キー探索の比較設定が無効です。",
+        "HashComparison"=>"今回の比較でハッシュ結合を指定しました。",
+        "HashPinned"=>"通常実行の設定でハッシュ結合を固定しています。",
+        "PrimaryKeyPinned" or "EmptyRightPinned"=>"通常実行の設定で主キー探索を固定しています。",
+        "HashPinIneligible"=>"この読み取りでは主キー探索の固定条件を満たさないため、通常の選択を使いました。",
+        "HashReadOnlyCanonicalUnavailable"=>"この読み取り取引では主キー探索の適用条件を満たしません。",
+        "EligibleButPointLookupSelected"=>"ハッシュ結合も可能で、今回は主キー探索を選びました。",
+        "UniqueInitialLogOnDevice"=>"対象の初期ログから、読み取り版の行を直接取得できます。",
+        "InitialLogNotMarked"=>"初期ログの範囲が記録されていません。",
+        "ReadVersionBeforeInitialLog"=>"読み取り版が初期ロードの版より古い状態です。",
+        "InitialLogChanged"=>"ログの世代または範囲が初期ロード時から変わっています。",
+        "LogResident"=>"対象の初期ログはメモリに常駐しています。",
+        "EligibleButInitialLogSelected"=>"ハッシュ索引順も可能で、今回は初期ログ順を選びました。",
+        "NoImprovement"=>"今回の比較では配置固定による短縮がありませんでした。",
+        "Learning"=>"採用の判定に必要な比較結果を集めています。",
+        "ReturnBaselineDuringComparison"=>"比較中は配置固定なしの結果を返します。",
+        "PreviouslyAdopted"=>"同じ実行条件で以前採用した配置です。",
+        "EligibleBaseline"=>"配置固定なしでも実行できます。",
+        "MatchedPlacementCalibration"=>"同じ実行条件で校正した退避先に、一時ファイルを開きました。",
+        "EligibleDefaultWorkDirectory"=>"既定の作業領域も候補です。",
+        "InputStorageUnknown"=>"入力の保存場所または読み取り条件を取得できませんでした。",
+        "NoPlacementCalibration"=>"利用できる退避先の校正記録がありません。",
+        "NoMatchingPlacementCalibration"=>"今回の実行条件に合う校正記録がありません。",
+        "SourcePlacementUnverified"=>"入力と既定の作業領域が同じディスクにあることを確認できませんでした。",
+        "CalibratedVolumeUnavailable"=>"校正済みの候補に、今回使える独立したディスク領域がありません。",
+        "GroupByCalibrationIneligible"=>"キー型、値型、比較方法、または退避までにできたグループの条件が校正対象から外れています。",
+        "SharedWhereCalibrationIneligible"=>"共有フィルターの入力型が校正対象から外れています。",
+        _=>理由
+    });
+
+    private static string 校正項目名(string 名前)=>表示文言.取得(名前 switch{
+        "BaselineElapsed"=>"固定なしの経過時間",
+        "CandidateElapsed"=>"固定ありの経過時間",
+        "BaselineWorkers"=>"固定なしのワーカー数",
+        "CandidateWorkers"=>"固定ありのワーカー数",
+        "DefaultPlacementElapsed"=>"既定の作業領域での経過時間",
+        "AlternatePlacementElapsed"=>"候補の作業領域での経過時間",
+        "PlacementTrials"=>"校正試行数",
+        "MaximumLowMemoryDelayPercent"=>"省メモリ方式の許容遅延率",
+        "LinearRelativeToHashPercent"=>"線形照合の速度差（対ハッシュ）",
+        "LeftInputRows"=>"照合する行数",
+        "RightInputValues"=>"リストの値の数",
+        "LinearElapsed"=>"線形照合の経過時間",
+        "HashElapsed"=>"ハッシュ照合の経過時間",
+        "RequestedMemory"=>"作業メモリの要求量",
+        "ReservedMemory"=>"作業メモリの予約量",
+        "InputRows"=>"入力行数",
+        "GroupsUpperBound"=>"グループ数の上限",
+        "MemoryLimit"=>"作業メモリ上限",
+        _=>名前
+    });
+
+    private static string 根拠名(string 根拠)=>表示文言.取得(根拠 switch{
+        "DirectMeasurement"=>"今回の比較実測",
+        "PriorMeasurement"=>"採用時の実測",
+        "ExecutionShape"=>"実行条件",
+        "DerivedFromPriorMeasurement"=>"以前の実測から算出",
+        "Configured"=>"DB 設定",
+        "Observed"=>"今回の観測",
+        "ProvenGroupKeyRange"=>"SQL で指定されたキーの範囲",
+        "ProvenSnapshotRowCount"=>"読み取り時点の表の行数",
+        "ProvenUpperBound"=>"読み取り時点の行数とキー範囲から求めた上限",
+        _=>根拠
+    });
+
+    private static string 単位名(string 単位)=>表示文言.取得(単位 switch{
+        "workers"=>"ワーカー",
+        "rows"=>"行",
+        "groups"=>"グループ",
+        "trials"=>"試行",
+        _=>単位
+    });
+}

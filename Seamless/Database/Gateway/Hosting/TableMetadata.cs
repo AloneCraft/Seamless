@@ -21,6 +21,7 @@ public sealed class ColumnMetadata{
     public int Ordinal{get;}
     public int? StableColumnId{get;internal set;}
     public string? DefaultDefinition{get;internal set;}
+    internal Func<object?>? PublishedDefault{get;set;}
     public bool IsIdentity{get;internal set;}
     public decimal IdentitySeed{get;internal set;}=1;
     public decimal IdentityIncrement{get;internal set;}=1;
@@ -29,7 +30,7 @@ public sealed class ColumnMetadata{
     internal bool IsAuthorFormula{get;set;}
     internal bool IsComputed=>this.IsAuthorFormula||this.ComputedDefinition is not null;
     public bool IsRowVersion=>this.SqlTypeName is "timestamp" or "rowversion";
-    public bool HasInsertDefault=>this.DefaultDefinition is not null||this.IsIdentity||this.IsRowVersion||this.IsComputed;
+    public bool HasInsertDefault=>this.PublishedDefault is not null||this.DefaultDefinition is not null||this.IsIdentity||this.IsRowVersion||this.IsComputed;
     public int? MaximumLength{get;}
     public byte? Precision{get;}
     public byte? Scale{get;}

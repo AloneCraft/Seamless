@@ -64,7 +64,7 @@ namespace Test.Seamless.Database.Spec {
             {
                 //生成されたTable<T>プロパティが実際に読み書きできること
                 Assert.Equal(3,this.Database.Items.Count());
-                Assert.Contains(this.Database.Items,item => item.Name=="Apple");
+                Assert.True(this.Database.Items.Any(item => item.Name=="Apple"));
                 Assert.Equal("Apple",this.Database.Items[new Keys.Items(2)].Name);
                 Assert.True(this.Database.Items.TryGetValue(new(3),out var item));
                 Assert.Equal("Cherry",item.Name);
@@ -158,7 +158,7 @@ namespace Test.Seamless.Database.Spec {
             Assert.Equal(typeof(DatabaseObjectRecord),self.RecordType);
             Assert.False(catalog.ContainsKey(new("Missing")));
             Assert.False(catalog.TryGetValue(new("Missing"),out _));
-            Assert.Throws<KeyNotFoundException>(()=>catalog[new("Missing")]);
+            DatabaseAssertions.Throws<KeyNotFoundException>(()=>catalog[new("Missing")]);
             Assert.Contains(catalog,row => row.Key.Name=="Items");
 
             using var another = new SpecDatabase();

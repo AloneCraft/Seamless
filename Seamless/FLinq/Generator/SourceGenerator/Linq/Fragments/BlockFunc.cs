@@ -15,6 +15,7 @@ namespace Seamless.FLinq.Generator;
 internal sealed class BlockFunc:FuncFragment {
     // 引数・dest・label 置換前のブロック内文テキスト。
     public string BlockBody = string.Empty;
+    internal string? PipelineStageLambda{get;init;}
 
     public override string RenderInlineAssign(string destination,int number,params string[] arguments) {
         var label = $"__blockEnd_{number}_{SanitizeLocalName(destination)}";

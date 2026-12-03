@@ -39,6 +39,11 @@ public sealed partial class ManagementClient(string host,int port,X509Certificat
     private string? pipeName;
     private IPAddress? connectAddress;
     public static ManagementClient ForLocalPipe(string pipeName){ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);return new("",0){pipeName=pipeName};}
+    internal static ManagementClient ForGatewayOwnerPipe(string pipeName,string accessToken){
+        if(!LocalServerConnection.IsPipeName(pipeName)){throw new ArgumentException("IPCの名前が不正です。",nameof(pipeName));}
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+        return new("",0){pipeName=pipeName,Token=accessToken};
+    }
     public static ManagementClient ForLocalTcp(LocalServerConnection endpoint,X509Certificate2? trustedRoot=null)=>new(endpoint.Host,endpoint.Port,trustedRoot){connectAddress=endpoint.GetLoopbackAddress()};
     public Task<UserInfo> LocalIdentityAsync(CancellationToken cancellationToken=default)=>this.CallAsync<UserInfo>("localIdentity","",new{},cancellationToken);
     public string? Token{get;private set;}

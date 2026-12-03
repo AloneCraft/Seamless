@@ -33,6 +33,27 @@ public sealed record DefinitionVersion(Definition Definition,long Version,string
 }
 public sealed record DefinitionHeader(string Id,string Database,DefinitionKind Kind,string EntryType,string EntryMember,bool WritesData);
 public sealed record DefinitionSummary(DefinitionHeader Definition,long Version,string Owner,DateTimeOffset CreatedAt,string ArtifactHash);
+public sealed record CreateDatabaseBackupRequest(string DefinitionId,Guid OperationId);
+public sealed record DatabaseBackupStatus(Guid Id,string Database,OperationState State,DateTimeOffset StartedAt,
+    DateTimeOffset? SavedAt,DateTimeOffset? CompletedAt,long? PublishedVersion,string Destination,string? Error){
+    public DateTimeOffset? ScheduledAt{get;init;}
+    public bool Skipped{get;init;}
+}
+public sealed record DatabaseBackupSchedule(string TimeZoneId,TimeOnly LocalTime,DayOfWeek[] Weekdays);
+public sealed record DatabaseBackupSchedulingEdit(string DefinitionId,long ExpectedRevision,DatabaseBackupSchedule? Schedule){
+    public bool Rehearsal{get;init;}
+}
+public sealed record DatabaseBackupRehearsalTable(string Table,int SampledRows);
+public sealed record DatabaseBackupRehearsalStatus(Guid Id,OperationState State,bool Skipped,DateTimeOffset ScheduledAt,
+    DateTimeOffset? StartedAt,DateTimeOffset? CompletedAt,Guid? BackupId,DateTimeOffset? SavedAt,string? Machine,
+    bool FilesVerified,bool Opened,DatabaseBackupRehearsalTable[] Tables,string? Reason,string? CleanupError);
+public sealed record DatabaseBackupScheduling(long Revision,DatabaseBackupSchedule? Schedule,DateTimeOffset? Next);
+public sealed record DatabaseBackupOverview(DatabaseBackupStatus? Latest,DatabaseBackupStatus? LastCompleted){
+    public DatabaseBackupScheduling? Scheduling{get;init;}
+    public DatabaseBackupScheduling? RehearsalScheduling{get;init;}
+    public bool RehearsalAvailable{get;init;}
+    public DatabaseBackupRehearsalStatus[] Rehearsals{get;init;}=[];
+}
 public sealed record PublishedDefinitionInfo(DefinitionHeader Definition,long Version,string ArtifactHash,AuditQueryInfo? Method=null);
 public sealed record DatabaseDraftChange(string? ExpectedName,string? NewName=null,bool Delete=false){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -51,6 +72,8 @@ public sealed record DraftLookup(Draft? Draft);
 public sealed record DraftSummary(DefinitionHeader Definition,long Revision,long BaseVersion,DateTimeOffset SavedAt);
 public sealed record SaveDraftRequest(Definition Definition,long ExpectedRevision,long BaseVersion,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]long? ExpectedPublishedVersion=null){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? SnapshotId{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DatabaseDraftChange? DatabaseChange{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -82,6 +105,8 @@ public sealed record ApplyRequest(string Id,long DraftRevision,string PreviewTok
     public string? BundleHash{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SaveDraftRequest? Snapshot{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SkipDatabaseBackup{get;init;}
 }
 public sealed record TableChangePreview(ChangePreview Preview,TableSelection[] Tables);
 public sealed record ApplyTableRequest(ApplyRequest Apply,string Table);
@@ -109,7 +134,12 @@ public sealed record SeedBatchRequest(string ValidationDatabaseId,SeedTable[] Ta
 public sealed record ExecutionRow(JsonElement Value);
 public sealed record LoginRequest(string Name,string Password);
 public sealed record LoginResult(string Token,DateTimeOffset ExpiresAt,UserInfo User);
-public sealed record ServerInfo(Guid InstanceId,string ProductVersion,string OperatingSystem,string[] Capabilities);
+public sealed record ServerInfo(Guid InstanceId,string ProductVersion,string OperatingSystem,string[] Capabilities){
+    /// <summary>運用・開発など、このサーバーの置き場所を見分ける名前。起動設定から渡し、管理領域には保存しない。未設定なら null。</summary>
+    public string? EnvironmentName{get;init;}
+    /// <summary>OS所有者向けIPCの名前。起動ごとに変わるため、同じPCのGatewayへ所有者としてつなぐときはここから受け取る。</summary>
+    public string? OwnerPipeName{get;init;}
+}
 public sealed record RpcRequest(Guid Id,string Operation,string? Token,string Database,JsonElement Payload);
 public sealed record RpcResponse(Guid Id,string Kind,JsonElement Payload,string? ErrorCode=null,string? Error=null);
 public sealed class ManagementException(string code,string message):Exception(message){public string Code{get;}=code;}

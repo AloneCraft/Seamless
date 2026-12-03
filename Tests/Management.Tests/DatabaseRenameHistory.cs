@@ -38,25 +38,23 @@ public sealed class DatabaseRenameHistory(ITestOutputHelper output){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rename-history-"+Guid.NewGuid().ToString("N"));
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var request=new RenameDatabaseRequest("db:db","Before","After",Guid.NewGuid());
-        using(var store=ManagementStore.InitializeReadAuditLegacy(root,"admin","TestPassword-123")){
-            var version=new DefinitionVersion(Designer.Empty("db","Before"),1,"admin",DateTimeOffset.UtcNow,"immutable-artifact","generations/immutable");
-            store.Write(()=>{
-                store.Put("active","db",version);
-                store.Put("version","db:1",version);
-            });
+        long initialSequence;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
+        using(var service=new Service(store,null,startAuditWorker:false)){
+            NativeWorkflow.Publish(service,user,Designer.Empty("db","Before"));
+            initialSequence=store.History(0,100,static _=>true).Items.LastOrDefault()?.Sequence??0;
             for(var first=1;first<=count;first+=100){
                 var last=Math.Min(count,first+99);
                 store.Write(()=>{
                     for(var index=first;index<=last;index++){
                         store.AddHistory("admin","Before","LegacyHistory","event-"+index,index);
-                        var subject=index.ToString(CultureInfo.InvariantCulture);
+                        var subject=(initialSequence+index).ToString(CultureInfo.InvariantCulture);
                         var entry=store.Read<HistoryEntry>("history",subject)!;
                         store.Put("history",subject,entry with{DatabaseDefinitionId=null});
                     }
                 });
             }
         }
-        ManagementStoreUpgrade.UpgradePreparedWal(root,root+"-backup");
         using(var store=new ManagementStore(root))
         using(var service=new Service(store,null,startAuditWorker:false)){
             Assert.Equal(6,store.Format);
@@ -71,24 +69,24 @@ public sealed class DatabaseRenameHistory(ITestOutputHelper output){
             }));
             Assert.Equal("After",result.Name);
             Assert.Equal(result,service.RenameDatabase(user,request));
-            AssertLegacyHistory(store,count);
+            AssertLegacyHistory(store,initialSequence,count);
         }
         using(var store=new ManagementStore(root))
         using(var service=new Service(store,null,startAuditWorker:false)){
             Assert.Equal("After",service.GetDefinition(user,"db").Database);
             Assert.Equal("After",service.RenameDatabase(user,request).Name);
-            AssertLegacyHistory(store,count);
+            AssertLegacyHistory(store,initialSequence,count);
         }
     }
 
-    private static void AssertLegacyHistory(ManagementStore store,int count){
-        var cursor=0L;
+    private static void AssertLegacyHistory(ManagementStore store,long initialSequence,int count){
+        var cursor=initialSequence;
         var index=0;
         while(true){
             var page=store.History(cursor,200,static entry=>entry.Action=="LegacyHistory");
             foreach(var entry in page.Items){
                 index++;
-                Assert.Equal(index,entry.Sequence);
+                Assert.Equal(initialSequence+index,entry.Sequence);
                 Assert.Equal("event-"+index,entry.DefinitionId);
                 Assert.Equal("Before",entry.Database);
                 Assert.Equal("db",entry.DatabaseDefinitionId);

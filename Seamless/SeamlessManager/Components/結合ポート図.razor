@@ -1,0 +1,46 @@
+@if(this.方式 is "Hash" or "PointOrHash" or "NestedLoop"){
+    var ハッシュか=this.方式!="NestedLoop";
+    <section class="結合ポート図" aria-label="@表示文言.取得("結合の接続")">
+        <h5>@表示文言.取得("結合の接続") <span>@(ハッシュか?"Hash Join":"Nested Loop Join")</span></h5>
+        @if(this.方式=="PointOrHash"){
+            <p>@表示文言.取得("主キー点検索も候補です。図はハッシュ結合を使う場合の接続です。")</p>
+        }
+        <div class="結合ポート経路">
+            <span class="結合ポート節" data-value-kind="rows"><small>@表示文言.取得("左入力の行")</small><strong>@this.左入力</strong></span>
+            <span class="結合ポート矢印" aria-hidden="true">→</span>
+            <span class="結合ポート節" data-port="@(ハッシュか?"probe":"outer")" data-value-kind="rows">@表示文言.取得(ハッシュか?"プローブ入力":"外側入力")</span>
+        </div>
+        <div class="結合ポート経路">
+            <span class="結合ポート節" data-value-kind="rows"><small>@表示文言.取得("右入力の行")</small><strong>@this.右入力</strong></span>
+            <span class="結合ポート矢印" aria-hidden="true">→</span>
+            @if(ハッシュか){
+                @if(this.構築コードを開く時.HasDelegate){
+                    <button type="button" class="結合ポート節 結合構築ボタン" data-port="build" data-value-kind="rows"
+                        title="@表示文言.取得("Lookup 構築の生成 C# を開く")" @onclick="this.構築コードを開く時">
+                        <計画演算アイコン 演算名="LookupBuild" 大きさ="36"/>
+                        @表示文言.取得("Lookup 構築")
+                    </button>
+                }else{
+                    <span class="結合ポート節" data-port="build" data-value-kind="rows">
+                        <計画演算アイコン 演算名="LookupBuild" 大きさ="36"/>
+                        @表示文言.取得("Lookup 構築")
+                    </span>
+                }
+                <span class="結合ポート参照矢印" aria-hidden="true">⇢</span>
+                <span class="結合ポート節" data-port="lookup" data-value-kind="lookup">@表示文言.取得("探索表参照")</span>
+            }else{
+                <span class="結合ポート節" data-port="inner" data-value-kind="rows">@表示文言.取得("内側入力")</span>
+            }
+        </div>
+        <div class="結合ポート経路">
+            <span class="結合ポート節" data-port="output" data-value-kind="rows">@表示文言.取得("結合結果の行")</span>
+        </div>
+    </section>
+}
+
+@code{
+    [Parameter,EditorRequired]public string 方式{get;set;}="";
+    [Parameter,EditorRequired]public string 左入力{get;set;}="";
+    [Parameter,EditorRequired]public string 右入力{get;set;}="";
+    [Parameter]public EventCallback 構築コードを開く時{get;set;}
+}

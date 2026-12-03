@@ -75,7 +75,22 @@ public sealed partial class TransactionCoordinator{
         }
         internal void Register(IVersionedTransactionParticipant participant){
             var memory=this.metadataBudget.ReserveMemory(256);
-            try{this.epochs.Add(participant,0);this.schemaMemory.Add(memory);}catch{memory.Dispose();throw;}
+            try{
+                this.epochs.EnsureCapacity(checked(this.epochs.Count+1));
+                this.schemaMemory.EnsureCapacity(checked(this.schemaMemory.Count+1));
+                this.epochs.Add(participant,0);
+                this.schemaMemory.Add(memory);
+            }catch{memory.Dispose();throw;}
+        }
+        internal void RegisterLiveGroup(TransactionContext context,VersionedTransactionParticipantGroup group){
+            lock(this.sync){
+                context.EnsureWritable();
+                ObjectDisposedException.ThrowIf(this.disposed||this.owner.stopping||this.owner.disposed,this.owner);
+                if(!this.active.Contains(context)||context.Sealed){throw new InvalidOperationException("Register a database group in an active schema transaction.");}
+                // 物理チェックポイントは全取引の排出後にしか始まらない。
+                group.PrepareEmptyForLiveRegistration();
+                this.owner.RegisterParticipant(group);
+            }
         }
         internal void InitializeVersion(){foreach(var participant in this.epochs.Keys){participant.PrepareForTransactions();this.published=Math.Max(this.published,participant.RecoveredVersion);}this.assigned=this.published;}
         internal void RestoreVersion(long version){this.published=version;}

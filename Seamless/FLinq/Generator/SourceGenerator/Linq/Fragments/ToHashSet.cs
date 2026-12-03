@@ -85,7 +85,7 @@ internal class ToHashSet(int 番号,Enumerable source,string resultType):ToHashS
     }
 
     private string? RenderDistinctStreamingConsume(string consumerName) {
-        if(source.TreeContainsAnchor()||!TryPeelWheres(source,out var root,out var predicates)) {
+        if(source.TreeContainsNoHoist()||!TryPeelWheres(source,out var root,out var predicates)) {
             return null;
         }
         string rootExpression;

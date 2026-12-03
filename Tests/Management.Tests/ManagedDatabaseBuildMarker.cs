@@ -1,6 +1,10 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Seamless.Database.Gateway.Hosting;
+using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using Seamless.Database.SqlServer.Functions;
 
 namespace Management.Tests;
 
@@ -30,6 +34,37 @@ public sealed class ManagedDatabaseBuildMarker{
         var analyzers=compilation.WithAnalyzers([new Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer()],new AnalyzerOptions([],new Options(managed)));
         var diagnostics=await analyzers.GetAnalyzerDiagnosticsAsync();
         Assert.Equal(managed,diagnostics.Any(item=>item.Id==Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer.DiagnosticId&&item.Severity==DiagnosticSeverity.Error));
+    }
+
+    [Fact]
+    public async Task ImportedGetDateDefaultPassesManagedCodePolicy(){
+        var id=new ColumnCatalog(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
+        var date=new ColumnCatalog(1,"ModifiedDate",SqlServerTypeMapper.Map("datetime",false,8,23,3),false,"(getdate())");
+        var catalog=new DatabaseCatalog("ImportedClock",[new("dbo",[new("Items",[id,date],new("PK_Items",[new("Id",false)]))])],"SQL_Latin1_General_CP1_CI_AS");
+        var generated=CSharpDatabaseGenerator.Generate(catalog,new ViewImportOptions(new SqlServerViewTranslator()));
+        var rule=Assert.Single(generated.Files,file=>file.RelativePath=="TableRules/dbo/Items.cs");
+        Assert.Contains("global::System.DateTime ModifiedDate",rule.Content,StringComparison.Ordinal);
+        Assert.Contains("DateAndTimeFunctions.GetDate(global::Seamless.Database.SqlServer.Functions.SqlSession.ForCurrentStatement())",rule.Content,StringComparison.Ordinal);
+        var compilation=Compile(rule.Content);
+        Assert.DoesNotContain(compilation.GetDiagnostics(),item=>item.Severity==DiagnosticSeverity.Error);
+        var analyzer=new Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer();
+        var diagnostics=await compilation.WithAnalyzers([analyzer],new AnalyzerOptions([],new Options(true))).GetAnalyzerDiagnosticsAsync();
+        Assert.DoesNotContain(diagnostics,item=>item.Severity==DiagnosticSeverity.Error);
+    }
+
+    [Fact]
+    public async Task ImportedClockSharesTimestampAcrossStatementEvaluations(){
+        using var session=new SessionContext(1,"clock");
+        using var context=DatabaseRegistry.EnterSqlSession(session);
+        using var statement=session.BeginStatement();
+        var clock=SqlSession.ForCurrentStatement();
+        Assert.Equal(session.StatementTimestamp,clock.StatementTime);
+        var expected=new global::System.Data.SqlTypes.SqlDateTime(clock.StatementTime).Value;
+        await Task.Yield();
+        using var nested=session.BeginStatement();
+        Assert.Equal(clock.StatementTime,SqlSession.ForCurrentStatement().StatementTime);
+        Assert.Equal(expected,DateAndTimeFunctions.GetDate(SqlSession.ForCurrentStatement()));
+        Assert.Equal(clock.StatementUtcTime,DateAndTimeFunctions.SysUtcDateTime(SqlSession.ForCurrentStatement()));
     }
 
     [Theory,InlineData(true),InlineData(false)]

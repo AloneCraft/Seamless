@@ -40,7 +40,7 @@ internal sealed partial class PipelineEnumerable {
         var pipeline=new PipelineEnumerable(this.FragmentIndex,boundSource,stages,elementType){
             skipSingletonOrderKeyEvaluation=demand==OrderedConsumerDemand.Materialize,
             useOrderedFirst=demand==OrderedConsumerDemand.First,
-            SourceContainsAnchor=this.SourceContainsAnchor,
+            SourceContainsNoHoist=this.SourceContainsNoHoist,
             ParallelSlots=this.ParallelSlots,
             OrderHint=this.OrderHint
         };
@@ -298,6 +298,8 @@ internal sealed partial class PipelineEnumerable {
             }
             builder.AppendLine($"{fallbackIndent}    var {valueName}={valuesLocal}[__orderKeyIndex{orderIndex}];");
             var keyName = this.OrderKeyLocalName(orderIndex,orderStage);
+            var keyMarker=PlanSourceLocation.PipelineStageMarker(this.FragmentIndex,this.OrderStageAbsoluteIndex(orderIndex,orderStage));
+            builder.AppendLine($"{fallbackIndent}    /*{keyMarker}:begin*/");
             builder.AppendLine($"{fallbackIndent}    {ComparerKeyType(orderStage)} {keyName}=default!;");
             if(orderStage.Func is null) {
                 builder.AppendLine($"{fallbackIndent}    {keyName}={valueName};");
@@ -305,6 +307,7 @@ internal sealed partial class PipelineEnumerable {
                 builder.AppendLine(IndentBlock(this.FuncAssign(orderStage.Func,orderStage.Kind.ToString(),keyName,valueName),fallbackIndent+"    "));
             }
             builder.AppendLine($"{fallbackIndent}    {this.OrderKeysLocalName(orderIndex,orderStage)}![__orderKeyIndex{orderIndex}]={keyName};");
+            builder.AppendLine($"{fallbackIndent}    /*{keyMarker}:end*/");
             builder.AppendLine($"{fallbackIndent}}}");
         }
         var comparerArgs = orderStages

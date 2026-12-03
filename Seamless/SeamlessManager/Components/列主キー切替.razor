@@ -1,0 +1,11 @@
+<label class="列主キー切替" title="@表示文言.取得("主キー")">
+    <input type="checkbox" aria-label="@表示文言.取得("主キー")" checked="@値" disabled="@無効か"
+           data-original-key="@元の値?.ToString().ToLowerInvariant()" @onchange="引数=>値変更時.InvokeAsync(引数.Value is true)"/>
+    <span aria-hidden="true"><操作アイコン 種類="主キー"/><b>✓</b></span>
+</label>
+@code{
+    [Parameter]public bool 値{get;set;}
+    [Parameter]public bool? 元の値{get;set;}
+    [Parameter]public bool 無効か{get;set;}
+    [Parameter]public EventCallback<bool> 値変更時{get;set;}
+}

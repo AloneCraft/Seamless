@@ -65,8 +65,13 @@ public sealed partial class ManagementService{
         if(request.Arguments.Length!=details.Parameters.Length){throw new ManagementException("InvalidRequest","関数の引数の数が一致しません。");}
         if(request.Target.Origin==FunctionOrigin.DatabaseMember){
             string name;lock(this.store.Gate){name=this.ResolveFunction(user,request.Target,true).Database.Database;}
-            return this.ExecuteObjectAsync(user,new(name,request.Target.ObjectId,request.Arguments,request.Limit,details.Function.Version){MeasurementMode=request.MeasurementMode,TraceOptions=request.TraceOptions,ResourceHeatOptions=request.ResourceHeatOptions},cancellation);
+            return this.ExecuteObjectAsync(user,new(name,request.Target.ObjectId,request.Arguments,request.Limit,details.Function.Version){
+                MeasurementMode=request.MeasurementMode,TraceOptions=request.TraceOptions,ResourceHeatOptions=request.ResourceHeatOptions,
+                ExpectedArtifactHash=details.Function.ArtifactHash,OptimizationStages=request.OptimizationStages,CaptureStageReplay=request.CaptureStageReplay,
+                IncludeOptimizationCode=request.IncludeOptimizationCode,WhereSample=request.WhereSample,JoinSample=request.JoinSample,OperatorSample=request.OperatorSample
+            },cancellation);
         }
+        if(request.OptimizationStages is not null||request.CaptureStageReplay||request.IncludeOptimizationCode||request.WhereSample is not null||request.JoinSample is not null||request.OperatorSample is not null){throw new ManagementException("Unsupported","登録関数の段階別実行入口はありません。");}
         return Task.FromResult(this.ExecuteRegisteredFunction(user,request,details,cancellation));
     }
     private ObjectExecutionResult ExecuteRegisteredFunction(UserAccount user,FunctionExecutionRequest request,FunctionDetails details,CancellationToken cancellation){

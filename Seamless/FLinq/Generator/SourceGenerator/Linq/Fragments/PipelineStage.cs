@@ -17,7 +17,7 @@ internal sealed class PipelineStage(
     bool descending = false,
     bool innerIsArray = false,
     bool innerIsList = false,
-    bool containsAnchor = false,
+    bool containsNoHoist = false,
     GroupByAggregatePlan? aggregatePlan = null,
     GroupByAggregatePlan? aggregateCandidate = null) {
     public PipelineStageKind Kind { get; } = kind;
@@ -33,6 +33,7 @@ internal sealed class PipelineStage(
     // インデックスベースで直接走査する specialize パスを使う。
     public bool InnerIsArray { get; } = innerIsArray;
     public bool InnerIsList { get; } = innerIsList;
+    internal EnumeratedSourcePlan? InnerWhere { get; init; }
     public string? KeyType { get; } = keyType;
     public bool UsesIndex { get; } = usesIndex;
     public bool Descending { get; } = descending;
@@ -41,9 +42,9 @@ internal sealed class PipelineStage(
     // GroupBy の後の Select の段(Select の形)か、結果選択子つきの GroupBy の段(結果選択子の形)に付く。
     public GroupByAggregatePlan? AggregateCandidate { get; } = aggregateCandidate;
     internal bool HasParallelHint{get;set;}
-    public bool ContainsAnchor { get; } = containsAnchor
-        ||func?.ContainsAnchor==true
-        ||secondFunc?.ContainsAnchor==true
-        ||thirdFunc?.ContainsAnchor==true
-        ||(value is not null&&AnchorAnalysis.LooksLikeAnchorText(value));
+    public bool ContainsNoHoist { get; } = containsNoHoist
+        ||func?.ContainsNoHoist==true
+        ||secondFunc?.ContainsNoHoist==true
+        ||thirdFunc?.ContainsNoHoist==true
+        ||(value is not null&&EvaluationMarkAnalysis.LooksLikeNoHoistText(value));
 }

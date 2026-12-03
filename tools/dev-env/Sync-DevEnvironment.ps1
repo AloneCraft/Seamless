@@ -2,8 +2,8 @@
 #   - All.slnx (全プロジェクトの台帳) : 未登録のプロジェクトを足し、消えたものを外し、移動したものを付け替える
 #   - 絞り込み *.slnx : focused-solutions.json の起点から参照をたどって作り直す
 #       Seamless.slnx は台帳の /Main/・/Tests/・/Template/ だけを見せる絞り込み版。Tests.slnx はテスト全部
-#   - .vscode/launch.json : 実行できるプロジェクトごとに「▶ 名前」の起動構成を作る。手書きの構成は残し、参照先だけ直す
-#   - .vscode/tasks.json / Seamless.slnLaunch : 移動したプロジェクトの参照先を直す
+#   - .vscode/launch.json と Seamless.slnLaunch : リポジトリで定義した同じ順序・名前の起動メニューを生成する
+#   - .vscode/tasks.json : 移動したプロジェクトの参照先を直す
 #   - 共有プロジェクト (.projitems/.shproj) の規則を検査する
 # -Check を付けると何も書き換えず、ずれがあれば終了コード 1 を返す。
 # git の pre-commit フック (.githooks/pre-commit) から自動で呼ばれる。
@@ -441,10 +441,17 @@ function Get-Closure([string[]]$roots) {
 }
 
 $allTests = @($solution.SelectNodes('//Project') | ForEach-Object { $_.GetAttribute('Path') } | Where-Object { Test-TestProject $_ })
+$launchExclude = @($Config.launchExclude)
+$runnable = @($solution.SelectNodes('//Project') | ForEach-Object { $_.GetAttribute('Path') } | Where-Object {
+        $p = $_
+        $p.EndsWith('.csproj') -and -not (Test-TestProject $p) -and (Get-OutputType $p) -match '^(Win)?Exe$' -and
+        -not (@($launchExclude | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count)
+    })
 $masterEntries = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 foreach ($node in @($solution.SelectNodes('//Project|//File'))) { [void]$masterEntries.Add($node.GetAttribute('Path')) }
 
 $configChanged = $false
+$seamlessProjects = $null
 $SolutionsToRemove = New-Object System.Collections.Generic.List[string]
 foreach ($property in @($Config.solutions.PSObject.Properties)) {
     $name = $property.Name
@@ -452,6 +459,7 @@ foreach ($property in @($Config.solutions.PSObject.Properties)) {
     $newDefinition = New-Object System.Collections.Generic.List[string]
     foreach ($entry in @($property.Value)) {
         if ($entry -eq '@tests') { $newDefinition.Add($entry); foreach ($t in $allTests) { $roots.Add($t) }; continue }
+        if ($entry -eq '@launch') { $newDefinition.Add($entry); foreach ($p in $runnable) { $roots.Add($p) }; continue }
         # @folder:/名前/ は、台帳でその名前から始まるフォルダ (入れ子も含む) にある Project と File をすべて起点にする
         if ($entry.StartsWith('@folder:')) {
             $newDefinition.Add($entry)
@@ -479,6 +487,7 @@ foreach ($property in @($Config.solutions.PSObject.Properties)) {
     }
     $property.Value = $newDefinition.ToArray()
     $closure = Get-Closure $roots.ToArray()
+    if ($name -eq 'Seamless.slnx') { $seamlessProjects = $closure }
     foreach ($p in $closure) { if (-not $masterEntries.Contains($p)) { $Errors.Add("${MasterName} に未登録: $p ($name が必要としている)") } }
     $existing = Read-TextFile $name
     $bom = if ($existing) { $existing.Bom } else { $false }
@@ -567,9 +576,20 @@ function Get-ExePath([string]$projectRel, [string]$configuration) {
 
 $launchFile = Read-TextFile '.vscode/launch.json'
 $launch = $launchFile.Text | ConvertFrom-Json
+$relaySettings = (Read-TextFile 'tools/dev-env/net-throttle/presets.json').Text | ConvertFrom-Json
+$relayPrefix = '通信を遅くして試す: '
+$serverProfile = 'Seamless 開発サーバー'
+$stageProfilePrefix = 'FLinq 段階別デバッグ · '
+$clientProfile = 'Seamless テストクライアント'
+$serverRelayProfile = 'Seamless 開発サーバー(中継用)'
+$combinedProfile = 'SeamlessDB Server + Manager + Client'
+$serverArgs = @('ide-server')
+$relayArgs = @('--listen', [string]$relaySettings.listenPort, '--target', "127.0.0.1:$($relaySettings.targetPort)")
+$serverRelayArgs = @('ide-server', '--manager-https', '--manager-port', [string]$relaySettings.targetPort,
+    '--manager-public-port', [string]$relaySettings.listenPort)
 $manual = New-Object System.Collections.Generic.List[object]
 foreach ($c in @($launch.configurations)) {
-    if ($c.name.StartsWith($LaunchPrefix)) { continue }
+    if ($c.name.StartsWith($LaunchPrefix) -or $c.name.StartsWith($stageProfilePrefix) -or $c.name -in @($serverProfile, $serverRelayProfile, '通信を遅くする中継')) { continue }
     $c = Repair-Strings $c '.vscode/launch.json'
     $hasPreLaunch = $c.PSObject.Properties.Name -contains 'preLaunchTask'
     if ($c.type -eq 'coreclr' -and $hasPreLaunch -and $c.preLaunchTask) {
@@ -593,16 +613,147 @@ foreach ($c in @($launch.configurations)) {
     $manual.Add($c)
 }
 
-$launchExclude = @($Config.launchExclude)
+$serverProject = Repair-PathText 'Seamless/Database/Server/Server.csproj' '起動メニュー'
+$managerProject = Repair-PathText 'Seamless/SeamlessManager/SeamlessManager.csproj' '起動メニュー'
+$clientProject = Repair-PathText 'Samples/Sample.Management.Client/Sample.Management.Client.csproj' '起動メニュー'
+$benchmarkProject = Repair-PathText 'Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj' '起動メニュー'
+$stageProject = Repair-PathText 'Samples/Sample.FLinq.Stages/Sample.FLinq.Stages.csproj' '起動メニュー'
+
+$serverWork = '${workspaceFolder}/' + [IO.Path]::GetDirectoryName($serverProject).Replace('\', '/') + '/work'
+$serverDeployTask = 'deploy-management-server-debug'
+if ($serverDeployTask -notin @($tasks.tasks | ForEach-Object { $_.label })) {
+    $Errors.Add(".vscode/tasks.json: '$serverDeployTask' が無い")
+}
+$serverConfigurations = [ordered]@{}
+$serverConfigurations[$serverProfile] = $serverArgs
+$serverConfigurations[$serverRelayProfile] = $serverRelayArgs
+$codeServerConfigurations = @(
+    foreach ($name in $serverConfigurations.Keys) {
+        $config = [ordered]@{
+            name = $name; type = 'coreclr'; request = 'launch'
+            program = "$serverWork/Server.exe"; cwd = $serverWork
+            console = 'internalConsole'; args = $serverConfigurations[$name]; preLaunchTask = $serverDeployTask
+        }
+        if ($name -eq $serverRelayProfile) { $config.presentation = [pscustomobject]@{ hidden = $true } }
+        [pscustomobject]$config
+    }
+)
+function New-VsStartupProject([string]$path, [string]$target = '', [string]$action = 'Start') {
+    $item = [ordered]@{ Path = $path.Replace('/', '\'); Action = $action }
+    if ($target) { $item.DebugTarget = $target }
+    return $item
+}
+
+$vsProjects = @{
+    $serverProfile = @(New-VsStartupProject $serverProject $serverProfile)
+    $combinedProfile = @((New-VsStartupProject $serverProject $serverProfile), (New-VsStartupProject $clientProject $clientProfile))
+}
+$launchSettings = @{}
+function Read-ProjectLaunchSettings([string]$project) {
+    $path = [IO.Path]::GetDirectoryName($project).Replace('\', '/') + '/Properties/launchSettings.json'
+    $file = Read-TextFile $path
+    $settings = if ($file) { $file.Text | ConvertFrom-Json } else { [ordered]@{ profiles = [ordered]@{} } }
+    $profiles = [ordered]@{}
+    if ($file) { foreach ($profile in $settings.profiles.PSObject.Properties) { $profiles[$profile.Name] = $profile.Value } }
+    $settings.profiles = $profiles
+    return [pscustomobject]@{ Path = $path; Settings = $settings; Bom = $null -ne $file -and $file.Bom; Newline = if ($file) { $file.Newline } else { "`n" } }
+}
+function Write-ProjectLaunchSettings($file) {
+    Write-TextFile $file.Path ((ConvertTo-PrettyJson $file.Settings) + "`n") $file.Bom $file.Newline
+}
+$serverSettings = Read-ProjectLaunchSettings $serverProject
+foreach ($name in $serverConfigurations.Keys) {
+    $serverSettings.Settings.profiles[$name] = [ordered]@{
+        commandName = 'Project'; commandLineArgs = $serverConfigurations[$name] -join ' '
+    }
+}
+Write-ProjectLaunchSettings $serverSettings
+
+$managerSettings = Read-ProjectLaunchSettings $managerProject
+foreach ($key in @($managerSettings.Settings.profiles.Keys)) {
+    if ($key.StartsWith('中継 ')) { $managerSettings.Settings.profiles.Remove($key) }
+}
+$relayConfigurations = New-Object System.Collections.Generic.List[object]
+$relayCompounds = New-Object System.Collections.Generic.List[object]
+foreach ($delay in $relaySettings.roundTripMs) {
+    foreach ($bandwidth in $relaySettings.bandwidths) {
+        $condition = "遅れ${delay}ms・$($bandwidth.name)"
+        $target = "中継 $condition"
+        $name = $relayPrefix + $condition
+        $codeTarget = $LaunchPrefix + $target
+        $args = @($relayArgs + @('--condition', $condition))
+        $relayConfigurations.Add([pscustomobject][ordered]@{
+            name = $codeTarget; type = 'node'; request = 'launch'
+            program = '${workspaceFolder}/tools/dev-env/net-throttle/relay.mjs'
+            args = $args; console = 'internalConsole'; presentation = [pscustomobject]@{ hidden = $true }
+        })
+        $relayCompounds.Add([pscustomobject][ordered]@{ name = $name; configurations = @($serverRelayProfile, $codeTarget); stopAll = $true })
+        $managerSettings.Settings.profiles[$target] = [ordered]@{
+            commandName = 'Executable'; executablePath = 'node'
+            workingDirectory = '../../tools/dev-env/net-throttle'
+            commandLineArgs = 'relay.mjs ' + ($args -join ' ')
+        }
+        $vsProjects[$name] = @((New-VsStartupProject $serverProject $serverRelayProfile),
+            (New-VsStartupProject $managerProject $target 'StartWithoutDebugging'))
+    }
+}
+Write-ProjectLaunchSettings $managerSettings
+
+$benchmarkSettings = Read-ProjectLaunchSettings $benchmarkProject
+$benchmarkDefault = 'Benchmark.Dynamic.UI'
+$benchmarkSettings.Settings.profiles[$benchmarkDefault] = [ordered]@{ commandName = 'Project' }
+$benchmarkDir = '${workspaceFolder}/' + [IO.Path]::GetDirectoryName($benchmarkProject).Replace('\', '/') + '/'
+foreach ($config in $manual) {
+    if ($config.name -notin @('Benchmark.Dynamic.UI (Debug)', 'Benchmark.Dynamic.UI (Release)')) { continue }
+    $benchmarkSettings.Settings.profiles[$config.name] = [ordered]@{
+        commandName = 'Executable'
+        executablePath = $config.program.Replace($benchmarkDir, '')
+        workingDirectory = $config.cwd.Replace($benchmarkDir, '')
+    }
+    $vsProjects[$config.name] = @(New-VsStartupProject $benchmarkProject $config.name)
+}
+Write-ProjectLaunchSettings $benchmarkSettings
+
+$stageTask = 'build-flinq-stages-debug'
+if ($stageTask -notin @($tasks.tasks | ForEach-Object { $_.label })) {
+    $Errors.Add(".vscode/tasks.json: '$stageTask' が無い")
+}
+$stageProfiles = [ordered]@{
+    '元の LINQ' = 'original'
+    '論理最適化後' = 'logical'
+    'パイプライン最適化後' = 'pipeline'
+    '最終コード' = 'final'
+}
+$stageSettings = Read-ProjectLaunchSettings $stageProject
+foreach ($name in @($stageSettings.Settings.profiles.Keys)) {
+    if ($name.StartsWith($stageProfilePrefix)) { $stageSettings.Settings.profiles.Remove($name) }
+}
+$stageExe = Get-ExePath $stageProject 'Debug'
+$codeStageConfigurations = @(
+    foreach ($label in $stageProfiles.Keys) {
+        $name = $stageProfilePrefix + $label
+        $argument = $stageProfiles[$label]
+        $stageSettings.Settings.profiles[$name] = [ordered]@{
+            commandName = 'Project'; commandLineArgs = $argument
+        }
+        $vsProjects[$name] = @(New-VsStartupProject $stageProject $name)
+        if ($stageExe) {
+            [pscustomobject][ordered]@{
+                name = $name; type = 'coreclr'; request = 'launch'
+                program = $stageExe.Program; cwd = $stageExe.Cwd
+                console = 'internalConsole'; args = @($argument); preLaunchTask = $stageTask
+                justMyCode = $false
+            }
+        }
+    }
+)
+Write-ProjectLaunchSettings $stageSettings
+
 $generated = New-Object System.Collections.Generic.List[object]
-$runnable = @($solution.SelectNodes('//Project') | ForEach-Object { $_.GetAttribute('Path') } | Where-Object {
-        $p = $_
-        $p.EndsWith('.csproj') -and -not (Test-TestProject $p) -and (Get-OutputType $p) -match '^(Win)?Exe$' -and
-        -not (@($launchExclude | Where-Object { $p.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count)
-    })
 $nameCount = @{}
 foreach ($p in $runnable) { $n = [IO.Path]::GetFileNameWithoutExtension($p); $nameCount[$n] = 1 + [int]$nameCount[$n] }
 foreach ($p in $runnable) {
+    if ($p -eq $stageProject) { continue }
     $n = [IO.Path]::GetFileNameWithoutExtension($p)
     if ($nameCount[$n] -gt 1) { $n = "$n ($([IO.Path]::GetDirectoryName($p).Replace('\', '/')))" }
     $generated.Add([pscustomobject][ordered]@{
@@ -611,19 +762,72 @@ foreach ($p in $runnable) {
             request     = 'launch'
             projectPath = '${workspaceFolder}/' + $p
         })
+    $target = if ($p -eq $benchmarkProject) { $benchmarkDefault } else { '' }
+    $vsProjects[$LaunchPrefix + $n] = @(New-VsStartupProject $p $target)
 }
 $sortedGenerated = @($generated | Sort-Object -Property name)
-$newLaunch = [ordered]@{ version = $launch.version; configurations = @($manual.ToArray() + $sortedGenerated) }
-foreach ($p in @($launch.PSObject.Properties)) { if ($p.Name -ne 'version' -and $p.Name -ne 'configurations') { $newLaunch[$p.Name] = $p.Value } }
-Write-TextFile '.vscode/launch.json' ((ConvertTo-PrettyJson $newLaunch) + "`n") $launchFile.Bom $launchFile.Newline
+$combined = [pscustomobject][ordered]@{
+    name = $combinedProfile
+    configurations = @($serverProfile, $clientProfile)
+    preLaunchTask = 'build-seamless-test-client'
+    stopAll = $true
+}
+$compounds = @($combined) + @($launch.compounds | Where-Object {
+    $_.name -ne $combinedProfile -and -not $_.name.StartsWith($relayPrefix) -and
+        $_.name -ne '通信を遅くして試す(開発サーバー + 中継)'
+}) + $relayCompounds.ToArray()
+$newLaunch = [ordered]@{
+    version = $launch.version
+    configurations = @($codeServerConfigurations + $codeStageConfigurations + $manual.ToArray() + $sortedGenerated + $relayConfigurations.ToArray())
+    compounds = $compounds
+}
+foreach ($p in @($launch.PSObject.Properties)) {
+    if ($p.Name -eq 'inputs') {
+        $inputs = @($p.Value | Where-Object { $_.id -ne '中継の条件' })
+        if ($inputs.Count -gt 0) { $newLaunch.inputs = $inputs }
+    } elseif ($p.Name -notin @('version', 'configurations', 'compounds')) { $newLaunch[$p.Name] = $p.Value }
+}
+# ---------------------------------------------------------------- 4. VS / VS Code 共通のメニュー表示
 
-
-# ---------------------------------------------------------------- 4. VS の起動プロファイル
-
-$slnLaunchFile = Read-TextFile 'Seamless.slnLaunch'
-if ($slnLaunchFile) {
-    $after = Repair-JsonText $slnLaunchFile.Text 'Seamless.slnLaunch'
-    if ($after -cne $slnLaunchFile.Text) { Write-TextFile 'Seamless.slnLaunch' $after $slnLaunchFile.Bom $slnLaunchFile.Newline }
+$menuErrorCount = $Errors.Count
+$usedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+$configurationNames = @($newLaunch.configurations | ForEach-Object { $_.name })
+foreach ($compound in $compounds) {
+    foreach ($target in $compound.configurations) {
+        if ($target -notin $configurationNames) { $Errors.Add("起動構成が見つからない: $($compound.name) ($target)") }
+    }
+}
+$menuOrder = 0
+$vsMenu = @(
+    foreach ($item in @($newLaunch.configurations) + @($compounds)) {
+        $name = $item.name
+        $windows = $item.PSObject.Properties['windows']
+        if ($windows -and $windows.Value -and $windows.Value.PSObject.Properties['presentation']) {
+            $Errors.Add("起動メニューの表示設定は OS 別に指定できない: $name")
+        }
+        if ($item.PSObject.Properties['presentation'] -and $item.presentation -and
+            $item.presentation.PSObject.Properties['hidden'] -and $item.presentation.hidden) { continue }
+        if (-not $usedNames.Add($name)) { $Errors.Add("起動メニューに同名の項目がある: $name"); continue }
+        if (-not $vsProjects.ContainsKey($name)) { $Errors.Add("起動メニューの Visual Studio 側に対応するプロジェクトが無い: $name"); continue }
+        # VS Code の並べ替えでも Visual Studio の配列と同じ順序になるようにする。
+        $menuOrder += 1
+        $item | Add-Member -NotePropertyName presentation -NotePropertyValue ([ordered]@{ order = $menuOrder }) -Force
+        [ordered]@{ Name = $name; Projects = $vsProjects[$name] }
+    }
+)
+foreach ($profile in $vsMenu) {
+    foreach ($project in $profile.Projects) {
+        if (-not $seamlessProjects.Contains($project.Path.Replace('\', '/'))) {
+            $Errors.Add("Seamless.slnx に起動対象が無い: $($profile.Name) ($($project.Path))")
+        }
+    }
+}
+if ($Errors.Count -eq $menuErrorCount) {
+    Write-TextFile '.vscode/launch.json' ((ConvertTo-PrettyJson $newLaunch) + "`n") $launchFile.Bom $launchFile.Newline
+    $slnLaunchFile = Read-TextFile 'Seamless.slnLaunch'
+    $slnLaunchBom = $null -ne $slnLaunchFile -and $slnLaunchFile.Bom
+    $slnLaunchNewline = if ($slnLaunchFile) { $slnLaunchFile.Newline } else { "`n" }
+    Write-TextFile 'Seamless.slnLaunch' ((ConvertTo-PrettyJson $vsMenu) + "`n") $slnLaunchBom $slnLaunchNewline
 }
 
 # ---------------------------------------------------------------- 5. 共有プロジェクトの規則 (AGENTS.md)
@@ -648,7 +852,7 @@ if ($Changed.Count -gt 0) {
     $verb = if ($Check) { '更新が必要' } else { '更新した' }
     foreach ($c in $Changed) { Write-Host "${verb}: $c" }
 }
-else { Write-Host 'VS / VS Code の設定はプロジェクト構成と一致しています。' }
+elseif ($Errors.Count -eq 0) { Write-Host 'VS / VS Code の設定はプロジェクト構成と一致しています。' }
 $uniqueErrors = @($Errors | Sort-Object -Unique)
 foreach ($e in $uniqueErrors) { Write-Host "エラー: $e" -ForegroundColor Red }
 if ($uniqueErrors.Count -gt 0) { exit 2 }

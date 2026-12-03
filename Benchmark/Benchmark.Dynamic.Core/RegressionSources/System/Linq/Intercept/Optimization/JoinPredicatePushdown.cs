@@ -304,28 +304,28 @@ public sealed class JoinPredicatePushdown:OptimizationTestBase {
             .Where(static v => v>210&&v<400)
             .ToList();
 
-    // Anchor は評価回数・評価順の変更を禁止するので連言分割しない。
+    // NoHoist は評価回数・評価順の変更を禁止するので連言分割しない。
     [Fact, Trait("Category","Unit")]
-    public static void AnchorBlocksConjunctSplit() {
+    public static void NoHoistBlocksConjunctSplit() {
         var expected = Outers().Join(Inners(),static o => o.Key,static i => i.Key,static (o,i) => new { o,i })
-            .Where(static x => x.o.Id.Anchor>2&&x.i.Id<13)
+            .Where(static x => x.o.Id.NoHoist>2&&x.i.Id<13)
             .Select(static x => x.o.Id*100+x.i.Id)
             .ToList();
-        AssertSequenceEqual(expected,AnchorBlocksConjunctSplitOptimized());
-        AssertSequenceEqual(expected,AnchorBlocksConjunctSplitNoOptimized());
+        AssertSequenceEqual(expected,NoHoistBlocksConjunctSplitOptimized());
+        AssertSequenceEqual(expected,NoHoistBlocksConjunctSplitNoOptimized());
     }
 
     [global::Seamless.FLinq.LinqIntercept(true,global::Seamless.FLinq.LinqInstrumentation.Counter)]
-    private static List<int> AnchorBlocksConjunctSplitOptimized() =>
+    private static List<int> NoHoistBlocksConjunctSplitOptimized() =>
         Outers().Join(Inners(),static o => o.Key,static i => i.Key,static (o,i) => new { o,i })
-            .Where(static x => x.o.Id.Anchor>2&&x.i.Id<13)
+            .Where(static x => x.o.Id.NoHoist>2&&x.i.Id<13)
             .Select(static x => x.o.Id*100+x.i.Id)
             .ToList();
 
     [global::Seamless.FLinq.LinqIntercept(false,global::Seamless.FLinq.LinqInstrumentation.Counter)]
-    private static List<int> AnchorBlocksConjunctSplitNoOptimized() =>
+    private static List<int> NoHoistBlocksConjunctSplitNoOptimized() =>
         Outers().Join(Inners(),static o => o.Key,static i => i.Key,static (o,i) => new { o,i })
-            .Where(static x => x.o.Id.Anchor>2&&x.i.Id<13)
+            .Where(static x => x.o.Id.NoHoist>2&&x.i.Id<13)
             .Select(static x => x.o.Id*100+x.i.Id)
             .ToList();
 

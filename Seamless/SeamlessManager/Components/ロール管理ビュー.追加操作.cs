@@ -2,7 +2,6 @@ namespace Seamless.Management.Components;
 
 public partial class ロール管理ビュー{
     private コマンド登録<string>? 追加登録;
-    public bool 新規開始できるか=>!this.処理中か&&!this.編集ありか&&this.未確定操作 is null;
     private bool 割当展開か;
     private long 割当展開世代;
     private コマンド登録<string> 追加コマンド=>this.追加登録??=new([
@@ -16,9 +15,5 @@ public partial class ロール管理ビュー{
         var 対象=this.全ロール.Single(値=>値.Id.ToString()==ID);await this.選択時Async(対象);
     }
     private Task ロール行選択Async(AuthorizationRoleHeader ロール){if(this.処理中か){return Task.CompletedTask;}return this.選択時Async(ロール);}
-    public async Task 追加開始Async(){
-        if(!this.新規開始できるか){return;}
-        if(!this.取得済みか){await this.一覧取得Async();}
-        await this.新規時Async();await this.InvokeAsync(this.StateHasChanged);
-    }
+
 }

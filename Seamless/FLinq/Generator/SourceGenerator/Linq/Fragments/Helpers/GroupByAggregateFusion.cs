@@ -128,7 +128,11 @@ internal sealed class GroupByAggregatePlan {
                     sb.AppendLine($"{indent}if(!__exists || {valueExpr} > {fieldAccess}) {fieldAccess}={valueExpr};");
                     break;
                 case GroupAggregateKind.Average:
-                    sb.AppendLine($"{indent}{fieldAccess}.Sum+={valueExpr};");
+                    if(item.DeferredCheckedSum){
+                        sb.AppendLine($"{indent}{fieldAccess}.Sum.Add({valueExpr});");
+                    }else{
+                        sb.AppendLine($"{indent}{fieldAccess}.Sum+={valueExpr};");
+                    }
                     sb.AppendLine($"{indent}{fieldAccess}.Count++;");
                     break;
             }
@@ -203,6 +207,7 @@ internal static class GroupByAggregateFusion {
         ref int uniqueNumber,
         out GroupByAggregatePlan plan) {
         plan=null!;
+        if(funcFragment.ContainsNoHoist){return false;}
 
         // Check all references to groupParamName
         var idNodes = bodyExpr.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
@@ -214,13 +219,15 @@ internal static class GroupByAggregateFusion {
 
         var resultTypeSymbol = semanticModel.GetTypeInfo(bodyExpr).ConvertedType
             ??semanticModel.GetTypeInfo(bodyExpr).Type;
-        if(resultTypeSymbol is not null&&services.ContainsAnonymousType(resultTypeSymbol)) {
+        var anonymousResult=resultTypeSymbol is not null&&services.ContainsAnonymousType(resultTypeSymbol);
+        if(anonymousResult&&(!funcFragment.CanInlineAssign||funcFragment.RequiresStatementInlining
+            ||string.IsNullOrWhiteSpace(funcFragment.InlineBody))) {
             return false;
         }
 
         var aggPlan = new GroupByAggregatePlan {
             KeyType=keyType,
-            ResultType=resultTypeSymbol?.ToDisplayString(services.FullyQualifiedFormat)??"object",
+            ResultType=anonymousResult?funcFragment.ReturnTypeName:resultTypeSymbol?.ToDisplayString(services.FullyQualifiedFormat)??"object",
         };
 
         var invocationReplacements = new Dictionary<string,string>(StringComparer.Ordinal);
@@ -287,13 +294,13 @@ internal static class GroupByAggregateFusion {
                 var paramType = method.Parameters[actualArgStartIndex].Type;
                 if(!services.BuildFunc(innerArgExpr,paramType,ref uniqueNumber,out var innerFunc)
                     ||!services.CanUseFunc(innerFunc)
-                    ||innerFunc.ContainsAnchor) {
+                    ||innerFunc.ContainsNoHoist) {
                     return false;
                 }
                 item.InnerFunc=innerFunc;
             }
 
-            DetermineTypes(item,groupElementType,services);
+            if(!DetermineTypes(item,groupElementType)){return false;}
             aggPlan.Items.Add(item);
         }
 
@@ -310,7 +317,7 @@ internal static class GroupByAggregateFusion {
         }
 
         // Render ProjectedResultExpression
-        var bodyText = services.RenderExpression(bodyExpr);
+        var bodyText = anonymousResult?funcFragment.InlineBody:services.RenderExpression(bodyExpr);
 
         // Replace g.Key (and keyParamName if present) with __key
         bodyText=System.Text.RegularExpressions.Regex.Replace(
@@ -338,9 +345,13 @@ internal static class GroupByAggregateFusion {
             }
             string replacementExpr;
             if(item.Kind==GroupAggregateKind.Average){
-                replacementExpr=$"(({item.ResultExpressionType})({fieldAccess}.Sum)/{fieldAccess}.Count)";
+                var sum=fieldAccess+(item.DeferredCheckedSum?".Sum.Value":".Sum");
+                var division=item.ResultExpressionType=="double"?$"((double){sum}/{fieldAccess}.Count)":$"({sum}/{fieldAccess}.Count)";
+                replacementExpr=$"(({item.ResultExpressionType}){division})";
             }else if(item.DeferredCheckedSum){
                 replacementExpr=fieldAccess+".Value";
+            }else if(item.Kind==GroupAggregateKind.Sum&&item.AccumulatorFieldType!=item.ResultExpressionType){
+                replacementExpr=$"(({item.ResultExpressionType}){fieldAccess})";
             }else{
                 replacementExpr=fieldAccess;
             }
@@ -424,8 +435,16 @@ internal static class GroupByAggregateFusion {
         }
     }
 
-    private static void DetermineTypes(GroupAggregateItem item,string groupElementType,PipelineBuildServices services) {
+    private static bool DetermineTypes(GroupAggregateItem item,string groupElementType) {
         var inputType = item.InnerFunc?.ReturnTypeName??groupElementType;
+        inputType=inputType switch{
+            "System.Int32" or "global::System.Int32"=>"int",
+            "System.Int64" or "global::System.Int64"=>"long",
+            "System.Single" or "global::System.Single"=>"float",
+            "System.Double" or "global::System.Double"=>"double",
+            "System.Decimal" or "global::System.Decimal"=>"decimal",
+            _=>inputType,
+        };
         switch(item.Kind) {
             case GroupAggregateKind.Count:
                 item.AccumulatorFieldType="int";
@@ -436,11 +455,14 @@ internal static class GroupByAggregateFusion {
                 item.ResultExpressionType="long";
                 break;
             case GroupAggregateKind.Sum:
+                if(inputType is not ("int" or "long" or "float" or "double" or "decimal")){return false;}
                 item.AccumulatorFieldType=inputType;
                 item.ResultExpressionType=inputType;
-                if(inputType is "int" or "System.Int32" or "global::System.Int32" or "long" or "System.Int64" or "global::System.Int64" or "decimal" or "System.Decimal" or "global::System.Decimal"){
+                if(inputType is "int" or "long" or "decimal"){
                     item.DeferredCheckedSum=true;
                     item.AccumulatorFieldType=$"global::Seamless.Linq.DeferredGroupSum<{inputType}>";
+                }else if(inputType=="float"){
+                    item.AccumulatorFieldType="double";
                 }
                 break;
             case GroupAggregateKind.Min:
@@ -449,12 +471,15 @@ internal static class GroupByAggregateFusion {
                 item.ResultExpressionType=inputType;
                 break;
             case GroupAggregateKind.Average:
-                var sumType = inputType switch {
-                    "int" or "short" or "byte" => "long",
-                    "float" => "float",
-                    "decimal" => "decimal",
-                    _ => "double",
+                var sumType=inputType switch{
+                    "int" or "long"=>"long",
+                    "decimal"=>"decimal",
+                    "float" or "double"=>"double",
+                    _=>null,
                 };
+                if(sumType is null){return false;}
+                item.DeferredCheckedSum=sumType!="double";
+                if(item.DeferredCheckedSum){sumType=$"global::Seamless.Linq.DeferredGroupSum<{sumType}>";}
                 item.AccumulatorFieldType=$"({sumType} Sum, long Count)";
                 item.ResultExpressionType=inputType switch {
                     "decimal" => "decimal",
@@ -463,5 +488,6 @@ internal static class GroupByAggregateFusion {
                 };
                 break;
         }
+        return true;
     }
 }

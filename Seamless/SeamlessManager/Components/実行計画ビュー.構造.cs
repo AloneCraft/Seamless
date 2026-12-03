@@ -5,7 +5,7 @@ namespace Seamless.Management.Components;
 
 public partial class 実行計画ビュー{
     private string 構造段階="Relational";
-    private string コード経路="Auto";
+    private string コード経路="Normal";
     private string? 選択元演算ID{
         get{
             if(this.選択ノード is not{} ノード||this.選択計画 is not{} 計画){return null;}
@@ -41,7 +41,7 @@ public partial class 実行計画ビュー{
     private long 生成世代;
     private CancellationTokenSource? 生成取消;
     private void 構造を初期化(){
-        this.コード経路="Auto";
+        this.コード経路="Normal";
         this.生成世代++;this.生成取消?.Cancel();this.生成取消?.Dispose();this.生成取消=null;
         this.生成取得中か=false;this.生成要求完了か=false;this.生成案内=null;this.取得要求=null;
         this.構造段階="Relational";this.保存表示設定=this.保存表示設定 with{StructureLevel="Relational",GeneratedVariant=null};

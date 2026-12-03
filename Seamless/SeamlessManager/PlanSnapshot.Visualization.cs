@@ -37,7 +37,7 @@ public sealed partial record PlanSnapshot{
         var extension=new PlanSnapshotExtension(visualization.Identity.ExecutionId,visualization.PortQuantities,visualization.LinkQuantities,
             visualization.Clocks,visualization.Intervals,visualization.Events,heat,view??new()){NodeQuantities=visualization.NodeQuantities};
         var diagnostics=visualization.Diagnostics.Where(ProfileDiagnostic).ToArray();if(diagnostics.Length>0){extension=extension with{ProjectionDiagnostics=diagnostics};}
-        var data=original.Data with{Plan=Project(plan,true),Observation=observation,Extension=extension,IncludesCode=includeCode};
+        var data=original.Data with{Plan=Project(plan,true),Observation=ProjectObservation(observation,includeCode),Extension=extension,IncludesCode=includeCode};
         Validate(data);
         if(!includeCode){data=ProjectData(data);}
         var result=Seal(data);_=result.ToJson();return result;

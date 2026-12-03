@@ -1,0 +1,143 @@
+@inject IManagementOperations 管理操作
+@implements IDisposable
+
+<section class="DB情報" aria-label="@表示文言.取得("DBの校正比較")">
+    <h3>@表示文言.取得("DBの校正比較")</h3>
+    <div class="設定操作">
+        <label>@表示文言.取得("比較対象の種類")
+            <select value="@this.種別" disabled="@this.読込中か" @onchange="種類変更時Async">
+                <option value="View">@表示文言.取得("ビュー")</option>
+                <option value="Function">@表示文言.取得("関数")</option>
+            </select>
+        </label>
+        <label>@表示文言.取得("公開クエリを選ぶ")
+            <select data-calibration-target value="@this.選択対象" disabled="@(this.読込中か||this.対象一覧.Length==0)" @onchange="対象変更時Async">
+                <option value="">@表示文言.取得("公開クエリを選ぶ")</option>
+                @foreach(var 項目 in this.対象一覧){
+                    <option @key="項目.ID" value="@項目.ID">@項目.名前</option>
+                }
+            </select>
+        </label>
+        @if(this.カーソル>0){
+            <button type="button" class="控えめボタン" disabled="@this.読込中か" @onclick="()=>this.対象一覧を読むAsync(0)">@表示文言.取得("最初のページ")</button>
+        }
+        @if(this.次のカーソル is{} 次){
+            <button type="button" class="控えめボタン" disabled="@this.読込中か" @onclick="()=>this.対象一覧を読むAsync(次)">@表示文言.取得("次のページ")</button>
+        }
+    </div>
+    <dl class="対象情報">
+        <dt>@表示文言.取得("汎用モデル")</dt><dd>@表示文言.取得("ハードの基礎性能・行幅・行数による比較は未対応です。")</dd>
+    </dl>
+    @if(this.案内 is not null){<p role="status">@this.案内</p>}
+    @if(this.比較候補.Length>0){
+        <label>@表示文言.取得("比較する結合")
+            <select data-calibration-join value="@this.比較番号" @onchange="比較変更時">
+                @for(var 番号=0;番号<this.比較候補.Length;番号++){
+                    <option value="@番号">@this.比較候補[番号].名前</option>
+                }
+            </select>
+        </label>
+        var 比較=this.比較候補[this.比較番号];
+        @if(!比較.専用校正可能か){
+            <p>@表示文言.取得("この結合は専用校正に未対応です。")</p>
+        }
+        var 要求=new ObjectExecutionRequest(this.DB.Name,this.選択対象,[],ExpectedVersion:this.DB.Version){
+            ExpectedArtifactHash=比較.成果物,JoinBenchmark=比較.選択
+        };
+        <結合方式の比較 @key="(this.DB.Id,this.DB.Version,this.選択対象,比較.選択)" 要求="要求" 固定可能か="false"/>
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired]public CatalogDatabase DB{get;set;}=null!;
+    private sealed record 対象項目(string ID,string 名前);
+    private sealed record 比較項目(string 名前,string 成果物,JoinBenchmarkSelection 選択,bool 専用校正可能か);
+    private readonly CancellationTokenSource 寿命=new();
+    private 対象項目[] 対象一覧=[];
+    private 比較項目[] 比較候補=[];
+    private string 種別="View",選択対象="",カタログ版="";
+    private string? 案内;
+    private long カーソル;
+    private long? 次のカーソル;
+    private int 比較番号;
+    private bool 読込中か;
+
+    protected override Task OnInitializedAsync()=>this.対象一覧を読むAsync(0);
+
+    private Task 種類変更時Async(ChangeEventArgs 引数){
+        if(this.読込中か||引数.Value is not string 選択||選択 is not("View" or "Function")||選択==this.種別){return Task.CompletedTask;}
+        this.種別=選択;
+        return this.対象一覧を読むAsync(0);
+    }
+
+    private async Task 対象一覧を読むAsync(long カーソル){
+        if(this.読込中か){return;}
+        this.読込中か=true;
+        this.選択対象="";
+        this.対象一覧=[];
+        this.比較候補=[];
+        this.次のカーソル=null;
+        this.案内=表示文言.取得("読み込み中...");
+        var 停止=this.寿命.Token;
+        try{
+            var 要求=new CatalogRequest(this.DB.Id,カーソル==0?"":this.カタログ版,カーソル,Kind:this.種別,IncludeSystemObjects:false);
+            if(this.種別=="View"){
+                var ページ=await this.管理操作.ObjectsAsync(要求,停止);
+                反映(ページ,ページ.Items.Select(項目=>new 対象項目(項目.Id,項目.Schema+"."+項目.Name)));
+            }else{
+                var ページ=await this.管理操作.FunctionsAsync(要求 with{Kind=null},停止);
+                反映(ページ,ページ.Items.Select(項目=>new 対象項目(項目.Target.ObjectId,項目.Schema+"."+項目.Name)));
+            }
+        }catch(OperationCanceledException)when(停止.IsCancellationRequested){}
+        catch(ManagementException 例外){this.案内=表示文言.取得(例外.Message);}
+        finally{this.読込中か=false;}
+
+        void 反映<T>(CatalogPage<T> ページ,IEnumerable<対象項目> 項目){
+            if(停止.IsCancellationRequested){return;}
+            this.カーソル=カーソル;
+            this.カタログ版=ページ.VersionToken;
+            this.次のカーソル=ページ.HasMore?ページ.NextCursor:null;
+            this.対象一覧=項目.ToArray();
+            this.案内=this.対象一覧.Length==0?表示文言.取得("このページに公開クエリはありません。"):null;
+        }
+    }
+
+    private async Task 対象変更時Async(ChangeEventArgs 引数){
+        if(this.読込中か||引数.Value is not string ID){return;}
+        this.選択対象="";
+        this.比較候補=[];
+        this.比較番号=0;
+        this.案内=null;
+        if(!this.対象一覧.Any(項目=>項目.ID==ID)){return;}
+        this.選択対象=ID;
+        if(this.種別=="Function"){
+            this.案内=表示文言.取得("関数の固定方式比較は未対応です。");
+            return;
+        }
+        this.読込中か=true;
+        this.案内=表示文言.取得("読み込み中...");
+        var 停止=this.寿命.Token;
+        try{
+            var 計画=await this.管理操作.QueryPlansAsync(new(this.DB.DefinitionId,ID,ExpectedVersion:this.DB.Version),停止);
+            if(停止.IsCancellationRequested){return;}
+            if(計画.ArtifactHash!=this.DB.ArtifactHash||計画.Version!=this.DB.Version){
+                this.案内=表示文言.取得("公開版が変わりました。対象を選び直してください。");
+                return;
+            }
+            this.比較候補=計画.Selection.Plans.SelectMany(計画項目=>計画項目.Nodes
+                .Where(ノード=>ノード.Properties.GetValueOrDefault("OptimizationDecision.Comparison")=="ScopedImportedJoin")
+                .Select(ノード=>new 比較項目(ノード.Label+" · "+ノード.Id,計画.ArtifactHash,
+                    new JoinBenchmarkSelection(QueryVisualizationData.PlanKey(計画項目),ノード.Id){DevelopmentComparison=true},
+                    ノード.Properties.GetValueOrDefault("OptimizationDecision.Calibration")=="ReadSnapshot"))).ToArray();
+            this.案内=this.比較候補.Length==0?表示文言.取得("このビューに固定方式を比較できる結合はありません。"):null;
+        }catch(OperationCanceledException)when(停止.IsCancellationRequested){}
+        catch(ManagementException 例外){this.案内=表示文言.取得(例外.Message);}
+        finally{this.読込中か=false;}
+    }
+
+    private void 比較変更時(ChangeEventArgs 引数){
+        if(int.TryParse(引数.Value as string,out var 番号)&&番号>=0&&番号<this.比較候補.Length){this.比較番号=番号;}
+    }
+
+    public void Dispose(){this.寿命.Cancel();this.寿命.Dispose();}
+}

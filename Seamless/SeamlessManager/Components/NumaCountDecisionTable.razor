@@ -1,0 +1,67 @@
+<details aria-label="NUMA 実行計画">
+    <summary>NUMA 実行計画（サーバー全体）</summary>
+    @if(Decisions is null){
+        <p>NUMA の判定履歴は未取得です。</p>
+    }else if(Decisions.Length==0){
+        <p>この起動中に記録された NUMA の判定はありません。</p>
+    }else{
+        <p>読み取り専用の履歴表で <code>Rows.GetLongCount()</code> を実行したときの、表ごとの走査時間です。</p>
+        <div style="overflow-x:auto">
+            <table>
+                <thead><tr><th scope="col">観測時刻</th><th scope="col">パーティション / 表 ID</th><th scope="col">判定</th>
+                    <th scope="col">通常計画</th><th scope="col">NUMA 候補</th><th scope="col">この比較での時間差</th><th scope="col">連続勝利</th></tr></thead>
+                <tbody>
+                    @foreach(var decision in Decisions){
+                        <tr>
+                            <td><time datetime="@decision.ObservedAt.ToString("O")">@decision.ObservedAt.ToLocalTime().ToString("MM/dd HH:mm:ss")</time></td>
+                            <td>@decision.Partition / @decision.TableId</td>
+                            <td>@判定(decision.Outcome)@(decision.Reverted?"（通常計画に復帰）":"")</td>
+                            <td>@実測(decision.BaselineWorkers,decision.BaselineMilliseconds)</td>
+                            <td>@実測(decision.CandidateWorkers,decision.CandidateMilliseconds)</td>
+                            <td>@時間差(decision)</td>
+                            <td>@decision.Wins</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</details>
+
+@code {
+    [Parameter]public PhysicalNumaCountDecision[]? Decisions{get;set;}
+
+    private static string 時間差(PhysicalNumaCountDecision decision){
+        if(decision.Outcome is not ("Learning" or "Adopted" or "Retained" or "NoImprovement" or "InsufficientImprovement")||
+            decision.BaselineMilliseconds is not double baseline||decision.CandidateMilliseconds is not double candidate||
+            !double.IsFinite(baseline)||!double.IsFinite(candidate)||baseline<=0||candidate<=0){
+            return "比較対象外";
+        }
+        if(baseline==candidate){return "同じ時間";}
+        return baseline>candidate?$"{baseline-candidate:0.###} ms 短縮":$"{candidate-baseline:0.###} ms 延長";
+    }
+
+    private static string 判定(string outcome)=>outcome switch{
+        "CandidateReady"=>"候補を生成",
+        "CandidateChanged"=>"候補を変更",
+        "Learning"=>"評価中",
+        "Adopted"=>"採用",
+        "Retained"=>"採用を継続",
+        "InsufficientImprovement"=>"改善幅が不足",
+        "NoImprovement"=>"通常計画より速くない",
+        "ResultMismatch"=>"件数が不一致",
+        "InvalidTiming"=>"測定時間を取得できない",
+        "ShapeChanged"=>"表または走査条件が変化",
+        "LogHeadChanged"=>"ログの退避境界が変化",
+        "SourceUnavailable"=>"主ログの所在を確認できない",
+        "DiskReadPossible"=>"ディスク経由の可能性",
+        "IndexLocationUnavailable"=>"索引の所在を取得できない",
+        "PlacementUnavailable"=>"CPU を割り当てられない",
+        "Stale"=>"古い判定を破棄",
+        _=>outcome
+    };
+
+    private static string 実測(int? workers,double? milliseconds)=>workers is{} count
+        ? $"{count} ワーカー · {(milliseconds is{} value?$"{value:0.###} ms":"未計測")}"
+        : "未計測";
+}

@@ -28,7 +28,7 @@ public sealed partial record PlanSnapshot(int Format,PlanSnapshotData Data,strin
     public const int MaximumBytes=ExecutionPlanDocument.MaximumMetadataBytes;
     private static readonly JsonSerializerOptions Options=new(ManagementJson.Options){MaxDepth=64,UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow};
     private static readonly UTF8Encoding StrictUtf8=new(false,true);
-    private static readonly HashSet<string> Kinds=new(StringComparer.Ordinal){"SourceOperator","Fragment","PipelineStage","Expression","LoweringDecision","RuntimeCondition","Unknown"};
+    private static readonly HashSet<string> Kinds=new(StringComparer.Ordinal){"SourceOperator","SourceInput","Fragment","PipelineStage","LibraryOperator","EnumeratedInput","Expression","LoweringDecision","RuntimeCondition","Unknown"};
     private static readonly HashSet<string> Layers=new(StringComparer.Ordinal){"Unknown","Original","Selected","Optimization","GeneratedControl","OriginalExpression"};
     private static readonly HashSet<string> Edges=new(StringComparer.Ordinal){"OriginalDataFlow","ExpressionDependency","SelectedReference","SourceMapping","Unknown"};
     private static readonly HashSet<string> DisplayLayers=new(StringComparer.Ordinal){"All","Selected","Original","OriginalExpression","Logical","Optimization","Unknown"};
@@ -90,8 +90,9 @@ public sealed partial record PlanSnapshot(int Format,PlanSnapshotData Data,strin
     private static bool HashEquals(string? left,string right)=>left is not null&&string.Equals(left,right,StringComparison.OrdinalIgnoreCase);
     private static string Known(string value,HashSet<string> allowed){if(allowed.Contains(value)){return value;}return "Unknown";}
     private static QueryExecutionObservation? ProjectObservation(QueryExecutionObservation? value,bool includeCode){
-        if(value is null||includeCode){return value;}
-        return value with{ErrorCode=null};
+        if(value is null){return null;}
+        if(includeCode){return value with{Arguments=null,Replay=null};}
+        return value with{ErrorCode=null,Arguments=null,Target=null,Replay=null};
     }
     private static ExecutionPlanDocument Project(ExecutionPlanDocument plan,bool includeCode){
         ValidatePlan(plan);

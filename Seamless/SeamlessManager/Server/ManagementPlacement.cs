@@ -83,8 +83,11 @@ internal static class ManagementPlacement{
 
     internal static bool TryVersionDirectory(string name,out long version){
         version=0;
-        return name.Length>=7&&name[0]=='v'&&long.TryParse(name.AsSpan(1),global::System.Globalization.NumberStyles.None,
-            global::System.Globalization.CultureInfo.InvariantCulture,out version)&&version>0&&name==VersionDirectory(version);
+        var separator=name.IndexOf('-');
+        var number=separator<0?name:name[..separator];
+        return number.Length>=7&&number[0]=='v'&&long.TryParse(number.AsSpan(1),global::System.Globalization.NumberStyles.None,
+            global::System.Globalization.CultureInfo.InvariantCulture,out version)&&version>0&&number==VersionDirectory(version)&&
+            (separator<0||name.Length-separator==33&&name.AsSpan(separator+1).IndexOfAnyExcept("0123456789abcdef")<0);
     }
 
     private const string PlacementIdentity=".seamless-generation";
@@ -103,6 +106,30 @@ internal static class ManagementPlacement{
                 throw new IOException("公開世代と保存先の識別情報が一致しません。"+logical+" → "+path);
             }
         }
+    }
+
+    internal static string? PublishedStorageIssue(string generation){
+        var paths=DataPaths(generation);
+        var wal=paths[2].Path;
+        try{
+            if(!Directory.EnumerateFiles(wal,"segment-*.wal").Any()){return "取引ログ (WAL) がありません。 "+wal;}
+        }catch(DirectoryNotFoundException){return "取引ログ (WAL) の保存先がありません。 "+wal;}
+        var metadata=Path.Combine(paths[1].Path,"store.json");
+        SourceWorkspace.CheckLinks(metadata);
+        try{
+            using var file=new FileStream(metadata,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            if(file.Length>64L<<20){return "ストアの管理情報が診断の読み取り上限を超えています。 "+metadata;}
+            using var json=System.Text.Json.JsonDocument.Parse(file);
+            var root=json.RootElement;
+            if(root.ValueKind!=System.Text.Json.JsonValueKind.Object||
+                !root.TryGetProperty("Format",out var format)||format.ValueKind!=System.Text.Json.JsonValueKind.String||format.GetString()!=global::Seamless.Execution.Store.FormatName||
+                !root.TryGetProperty("Checkpoints",out var checkpoints)||checkpoints.ValueKind!=System.Text.Json.JsonValueKind.Array){
+                return "ストアの管理情報の形式が不正です。 "+metadata;
+            }
+        }catch(FileNotFoundException){return "ストアの管理情報がありません。 "+metadata;}
+        catch(DirectoryNotFoundException){return "ストアの保存先がありません。 "+paths[1].Path;}
+        catch(System.Text.Json.JsonException error){return "ストアの管理情報を解釈できません。 "+metadata+" "+error.Message;}
+        return null;
     }
 
     internal static void SealData(string generation){
@@ -126,6 +153,9 @@ internal static class ManagementPlacement{
         return [("data",Path.Combine(generation,"data"),data),("store-v2",Path.Combine(data,"store-v2"),store),("wal-v2",Path.Combine(data,"wal-v2"),wal)];
     }
 
+    internal static bool OverlapsGeneration(string generation,string path)=>
+        Overlaps(generation,path)||DataPaths(generation).Any(item=>Overlaps(item.Path,path));
+
     internal static bool Overlaps(string first,string second)=>Contains(first,second)||Contains(second,first);
 
     private static bool Contains(string parent,string child){
@@ -134,40 +164,33 @@ internal static class ManagementPlacement{
     }
 
     internal static bool HasDatabaseEntry(string root,DefinitionVersion version){
-        var parts=version.StoragePath.Split(['/', '\\'],StringSplitOptions.None);
-        string name;
-        bool shortcut;
-        if(parts is ["generations",var named,_]&&IsEntryName(named)){
-            name=named;
-            shortcut=OperatingSystem.IsWindows();
-        }else if(parts is ["generations",var legacy]&&Guid.TryParseExact(legacy,"N",out _)){
-            name=legacy;
-            shortcut=false;
-        }else{return true;}
+        if(!ManagementStore.IsPublishedDatabasePath(version)){return false;}
+        _=ManagementStore.TryNamedGeneration(version.StoragePath,out var name,out _);
         var path=Path.Combine(root,"generations",name);
         return Directory.Exists(path)||File.Exists(path)||new DirectoryInfo(path).LinkTarget is not null
-            ||shortcut&&File.Exists(path+".lnk");
+            ||OperatingSystem.IsWindows()&&File.Exists(path+".lnk");
     }
 
-    internal static void InheritData(string prior,string next){
+    internal static void InheritData(string prior,string next,List<string>? allocated=null){
         CheckData(prior);
         var oldData=Path.Combine(prior,"data");
         var newData=Path.Combine(next,"data");
         var oldTarget=DirectoryPath(oldData);
-        if(oldTarget!=oldData){CreateNextLink(oldTarget,newData,next);}
+        if(oldTarget!=oldData){CreateNextLink(oldTarget,newData,next,allocated);}
         var newTarget=DirectoryPath(newData);
         foreach(var name in new[]{"store-v2","wal-v2"}){
             var previous=Path.Combine(oldTarget,name);
             var target=DirectoryPath(previous);
-            if(target!=previous){CreateNextLink(target,Path.Combine(newTarget,name),next);}
+            if(target!=previous){CreateNextLink(target,Path.Combine(newTarget,name),next,allocated);}
         }
     }
 
-    private static void CreateNextLink(string previous,string link,string generation){
+    private static void CreateNextLink(string previous,string link,string generation,List<string>? allocated){
         var destination=Path.Combine(Path.GetDirectoryName(previous)!,
             Path.GetFileName(previous)+"-"+Path.GetFileName(generation)+"-"+Guid.NewGuid().ToString("N"));
         SourceWorkspace.CheckLinks(destination);
         Directory.CreateDirectory(destination);
+        allocated?.Add(destination);
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);
         CreateDirectoryLink(link,destination);
     }

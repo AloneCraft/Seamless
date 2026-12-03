@@ -66,8 +66,8 @@ public sealed class DatabaseDisplayOrder{
             Assert.Same(originalTree,trees["db:a"]);Assert.Same(editor,Field<Dictionary<string,ツリー列一覧>>(Field<Dictionary<string,所属オブジェクト一覧>>(trees["db:a"],"所属一覧")[""],"列画面")["Items"]);
             Assert.Equal("PendingA",Field<string>(editor,"列名"));Assert.True(editor.未保存か);
             var html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());Assert.True(html.IndexOf("data-db-tree=\"db:b\"",StringComparison.Ordinal)<html.IndexOf("data-db-tree=\"db:a\"",StringComparison.Ordinal));
-            Assert.Matches("class=\"対象名\">A</span>\\s*<span class=\"変更印\"",html);
-            Assert.DoesNotMatch("class=\"対象名\">B</span>\\s*<span class=\"変更印\"",html);
+            Assert.Matches("class=\"対象名\"[^>]*>A</span>\\s*<span class=\"変更印\"",html);
+            Assert.DoesNotMatch("class=\"対象名\"[^>]*>B</span>\\s*<span class=\"変更印\"",html);
         });
     }
     [Fact]public async Task DragRequestsUseTheSameBrowserOrderAndRejectUnavailableOrUnauthorizedTargets(){

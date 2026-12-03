@@ -31,8 +31,10 @@ internal sealed class ScopedLookup<TKey,TElement>:IDisposable{
     private Dictionary<Key,MemoryGroup>? index;
     private List<MemoryGroup>? groups=[];
     private DiskLookup<TKey,TElement>? disk;
+    private readonly IQueryStorageSource? storageSource;
     private bool disposed;
-    internal ScopedLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer,bool allowSpill=true,ResourceBudget.MemoryPool? retentionPool=null,long maxRetention=0){
+    internal ScopedLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer,bool allowSpill=true,ResourceBudget.MemoryPool? retentionPool=null,long maxRetention=0,IQueryStorageSource? storageSource=null){
+        this.storageSource=storageSource;
         this.scope=scope;this.comparer=comparer;
         if(comparer is null){scope.Codecs.Get<TKey>();}
         this.spillAllowed=allowSpill;this.canSpill=allowSpill&&scope.Codecs.CanEncode<TKey>()&&scope.Codecs.CanEncode<TElement>();
@@ -172,6 +174,9 @@ internal sealed class ScopedLookup<TKey,TElement>:IDisposable{
         if(this.index!.TryGetValue(this.Token(key,buffer),out var group)){return group;}
         return System.Linq.Enumerable.Empty<TElement>();
     }
+    internal bool ContainsKey(TKey key)=>this.disk is{} spill
+        ?spill.ContainsKey(key):this.Match(key) is IGrouping<TKey,TElement>;
+
     internal IGrouping<TKey,TElement>? FindGroup(TKey key,out long identity){
         this.Check();
         if(this.disk is not null){
@@ -202,11 +207,24 @@ internal sealed class ScopedLookup<TKey,TElement>:IDisposable{
         return new(key,ReadOnlyMemory<byte>.Empty);
     }
     private void Spill(){
-        var disk=new DiskLookup<TKey,TElement>(this.scope,this.comparer);
+        QuerySpillPlacementChoice placement=new(null,"GroupByCalibrationIneligible");
+        if(this.storageSource is{} source&&this.comparer is null&&typeof(TKey)==typeof(int)&&
+            typeof(TElement)==typeof(int)&&this.scope.Codecs.UsesDefaultInt32Codec){
+            var snapshot=QuerySpillPlacement.Snapshot(source,this.scope.Budget);
+            if(snapshot is not{HasRules:true}){
+                placement=new(null,"NoPlacementCalibration");
+            }else if(this.groups is{Count:>=16} groups&&
+                System.Linq.Enumerable.All(groups,static group=>((IKnownGroupingCount)group).Count==1)){
+                placement=QuerySpillPlacement.SelectMeasured(snapshot,source,QuerySpillPlacement.GroupBy,"distinct-prefix",
+                    this.scope.TemporaryDirectory,this.scope.Budget.MemoryLimitBytes,this.scope.Budget.TemporaryStorageLimitBytes);
+            }
+        }
+        var disk=new DiskLookup<TKey,TElement>(this.scope,this.comparer,placement.Directory);
         try{
             foreach(var group in this.groups!){
                 group.WriteTo(disk);
             }
+            if(this.storageSource is not null){QuerySpillPlacement.RecordOpened("GroupBySpillPlacement",placement);}
             this.disk=disk;this.groups=null;this.index=null;this.memory.Resize(0);
         }catch{disk.Dispose();throw;}
     }

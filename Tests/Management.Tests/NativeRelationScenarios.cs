@@ -29,7 +29,7 @@ public sealed class NativeRelationScenarios{
     [Fact]public async Task BatchInsertDefersSelfReferenceAndMultiTableCycles(){
         const string actions="""
             namespace Relations{
-                public static class CompoundWrites{
+                public static class BatchWrites{
                     public static void AddToDatabase(Db db,Tables.Row[] rows)=>db.As.InsertRange(rows);
                     public static void AddToTransaction(Db.TypedTransaction tx,Tables.Row[] a,Tables.Row[] b){
                         tx.As.InsertRange(a);
@@ -43,12 +43,12 @@ public sealed class NativeRelationScenarios{
         try{
             using(var database=(DatabaseContainer)Activator.CreateInstance(self.Assembly.GetType("Relations.Db")!,Options())!){
                 var rows=Rows(self.Assembly,(1,2),(2,1));
-                self.Assembly.GetType("Relations.CompoundWrites")!.GetMethod("AddToDatabase")!.Invoke(null,[database,rows]);
+                CompiledFixtureCall.Invoke(self.Assembly.GetType("Relations.BatchWrites")!.GetMethod("AddToDatabase")!,null,[database,rows]);
                 Assert.Equal(2,(int)((dynamic)database).As.Count);
             }
             using var explicitDatabase=(DatabaseContainer)Activator.CreateInstance(cycle.Assembly.GetType("Relations.Db")!,Options())!;
             dynamic db=explicitDatabase;
-            var apply=cycle.Assembly.GetType("Relations.CompoundWrites")!.GetMethod("AddToTransaction")!;
+            var apply=cycle.Assembly.GetType("Relations.BatchWrites")!.GetMethod("AddToTransaction")!;
             dynamic successful=await db.BeginTransactionAsync();
             try{
                 apply.Invoke(null,[(object)successful,Rows(cycle.Assembly,(1,2)),Rows(cycle.Assembly,(2,1))]);
@@ -80,7 +80,7 @@ public sealed class NativeRelationScenarios{
             dynamic key(int id)=>Activator.CreateInstance(loaded.Assembly.GetType("Shapes.Keys.Row")!,3,id)!;
             using(var tx=database.BeginTransaction()){db.As.Insert(row(1,2));db.Bs.Insert(row(2,3));db.Nested.Cs.Insert(row(3,1));tx.Commit();}
             using(var tx=database.BeginTransaction()){tx.CreateSavepoint("unchanged");db.Nested.Cs.Delete(key(3));tx.RollbackToSavepoint("unchanged");tx.Commit();}
-            Assert.Throws<ForeignKeyViolationException>(()=>{db.As.Insert(row(8,2,4));});
+            DatabaseAssertions.Throws<ForeignKeyViolationException>(()=>{db.As.Insert(row(8,2,4));});
             using(var tx=database.BeginTransaction()){Assert.True((bool)db.As.Replace(key(1),row(7,2)));Assert.True((bool)db.Nested.Cs.Replace(key(3),row(3,7)));tx.Commit();}
             using(var tx=database.BeginTransaction()){db.As.Delete(key(7));db.Bs.Delete(key(2));db.Nested.Cs.Delete(key(3));tx.Commit();}
             Assert.Equal(0,(int)db.As.Count+(int)db.Bs.Count+(int)db.Nested.Cs.Count);
@@ -231,8 +231,8 @@ public sealed class NativeRelationScenarios{
         var loaded=Load(source);
         try{
             using var database=(DatabaseContainer)Activator.CreateInstance(loaded.Assembly.GetType("BulkRelations.Db")!,Options() with{MemorySize=64<<20,SegmentSize=64<<20})!;
-            var change=database.GetType().GetMethod("Change")!.CreateDelegate<Action<int>>(database);
-            void CommitStep(int step){using var transaction=database.BeginTransaction();change(step);transaction.Commit();}
+            var change=CompiledFixtureCall.Bind(database.GetType().GetMethod("Change")!,wrapTargetExceptions:false);
+            void CommitStep(int step){using var transaction=database.BeginTransaction();change.Invoke(database,[step]);transaction.Commit();}
             var counts=new List<RelationValidationWork>();
             database.ObserveRelationValidation=counts.Add;
             CommitStep(0);
@@ -254,7 +254,7 @@ public sealed class NativeRelationScenarios{
         var loaded=Load(NativeRelations.Source);try{
             var options=Options();using var database=(DatabaseContainer)Activator.CreateInstance(loaded.Assembly.GetType("Relations.Db")!,options)!;dynamic db=database;var type=loaded.Assembly.GetType("Relations.Tables.Row")!;var keyType=loaded.Assembly.GetType("Relations.Keys.Row")!;
             var source=new Dictionary<string,object[]>{{"As",[Activator.CreateInstance(type,Activator.CreateInstance(keyType,1),2)!]},{"Bs",[Activator.CreateInstance(type,Activator.CreateInstance(keyType,2),1)!]}};
-            Assert.Throws<InvalidOperationException>(()=>{db.ImportTables(new ImportSource(source,true));});Assert.Equal(0,(int)db.As.Count+(int)db.Bs.Count);
+            DatabaseAssertions.Throws<InvalidOperationException>(()=>{db.ImportTables(new ImportSource(source,true));});Assert.Equal(0,(int)db.As.Count+(int)db.Bs.Count);
             db.ImportTables(new ImportSource(source));Assert.Equal(1,(int)db.As.Count);Assert.Equal(1,(int)db.Bs.Count);
         }finally{loaded.Context.Unload();}
     }

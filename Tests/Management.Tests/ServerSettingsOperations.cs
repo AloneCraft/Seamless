@@ -57,7 +57,14 @@ public sealed class ServerSettingsOperations{
     [Fact]public async Task EditorPreservesDirtyInputAndConflictsAndCanUndo(){
         using var store=ManagementStore.Initialize(Root("settings-ui"),"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
-        service.AttachServerSettings(new(new(),new(),[],"certificate.pfx",null,14336,"http://127.0.0.1:24503/"));
+        using var key=System.Security.Cryptography.RSA.Create(2048);
+        var request=new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=localhost",key,System.Security.Cryptography.HashAlgorithmName.SHA256,System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+        var san=new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        request.CertificateExtensions.Add(san.Build());
+        using var certificate=request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1),DateTimeOffset.UtcNow.AddDays(1));
+        var defaults=new ManagementServerSettings{ManagerPort=24503,ReadAuditWindowSeconds=120,ReadAuditSaveSeconds=10,MaximumPendingWriteBytes=1048576};
+        service.AttachServerSettings(new(defaults,defaults with{Port=0},[nameof(ManagementServerSettings.Port)],"certificate.pfx",null,23456,"http://127.0.0.1:24503/"){PublicationCertificate=certificate});
         await using var operations=new ConcurrentManagementOperations(service);
         using var provider=new ServiceCollection().AddLogging().AddSingleton<IManagementOperations>(operations).AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
@@ -65,17 +72,25 @@ public sealed class ServerSettingsOperations{
             TestView? view=null;var dirty=false;
             var parameters=new Dictionary<string,object?>{{"表示中か",true},{"Capture",(Action<TestView>)(component=>view=component)},{"未保存変更時",EventCallback.Factory.Create<bool>(new object(),value=>dirty=value)}};
             var rendered=await renderer.RenderComponentAsync<TestView>(ParameterView.FromDictionary(parameters));
-            var initial=await operations.ServerSettingsAsync();await Invoke(view!,"値変更時Async",initial.Next with{ManagerPort=24503});Assert.True(dirty);
-            parameters["表示中か"]=false;await view!.SetParametersAsync(ParameterView.FromDictionary(parameters));
+            Assert.DoesNotContain("ローカルManagerのポート",Html(rendered.ToHtmlString()));
+            Assert.DoesNotContain("受信バッファ予算",Html(rendered.ToHtmlString()));
+            await Invoke(view!,"値変更時Async","https://wrong.example:24504/");Assert.True(dirty);
+            await view!.保存Async();Assert.True(dirty);
+            Assert.Contains("HTTPS証明書の名前",Html(rendered.ToHtmlString()));
+            var url="https://localhost:24504/";
+            await Invoke(view,"値変更時Async",url);
+            parameters["表示中か"]=false;await view.SetParametersAsync(ParameterView.FromDictionary(parameters));
             parameters["表示中か"]=true;await view.SetParametersAsync(ParameterView.FromDictionary(parameters));Assert.True(dirty);
-            await view.保存Async();Assert.False(dirty);var html=Html(rendered.ToHtmlString());Assert.Contains("次回起動時に反映",html);Assert.Contains("v1 · 再起動待ち",html);Assert.DoesNotContain("v@",html);
-            var saved=await operations.ServerSettingsAsync();await Invoke(view,"値変更時Async",saved.Next with{ReadAuditWindowSeconds=120});
+            await view.保存Async();Assert.False(dirty);Assert.Contains("再起動",Html(rendered.ToHtmlString()));
+            var saved=await operations.ServerSettingsAsync();
+            Assert.Equal(defaults with{ExternalManagerOrigin=url},Seamless.Management.Server.ManagementService.SavedServerSettings(store)!.Settings);
+            await Invoke(view,"値変更時Async",(object)null!);
             await operations.SaveServerSettingsAsync(new(saved.Version,saved.Next with{ReadAuditWindowSeconds=180}));
-            await view.保存Async();Assert.True(dirty);Assert.Equal(120,((ManagementServerSettings)Get(view,"編集値")!).ReadAuditWindowSeconds);Assert.Contains("入力は保持",Html(rendered.ToHtmlString()));
+            await view.保存Async();Assert.True(dirty);Assert.Null(Get(view,"公開起点"));Assert.Contains("入力は保持",Html(rendered.ToHtmlString()));
             await view.再取得Async();Assert.True(dirty);await Invoke(view,"取消時Async");await view.再取得Async();Assert.False(dirty);
-            Assert.Equal(180,((ManagementServerSettings)Get(view,"編集値")!).ReadAuditWindowSeconds);
-            Set(view,"応答期限ミリ秒",-1d);await Invoke(view,"変更通知Async");await view.保存Async();Assert.True(dirty);Assert.Contains("設定範囲外",Html(rendered.ToHtmlString()));
-            await Invoke(view,"取消時Async");Assert.False(dirty);
+            Assert.Equal(url,Get(view,"公開起点"));
+            await Invoke(view,"値変更時Async",(object)null!);await view.保存Async();Assert.False(dirty);
+            Assert.Equal(defaults with{ReadAuditWindowSeconds=180},Seamless.Management.Server.ManagementService.SavedServerSettings(store)!.Settings);
         });
     }
 
@@ -100,7 +115,7 @@ public sealed class ServerSettingsOperations{
                     Assert.False(current.RestartRequired);Assert.Equal(managerPort,current.Running.ManagerPort);Assert.Equal(managerPort,new Uri(current.ManagerOrigin).Port);
                     Assert.Equal(1048576,current.Running.MaximumPendingWriteBytes);Assert.Equal(120,audit.WindowSeconds);Assert.Equal(10,audit.SaveIntervalSeconds);
                 }
-            }finally{File.WriteAllText(stop,"stop");Assert.Equal(0,await server.WaitAsync(TimeSpan.FromSeconds(15)));}
+            }finally{await LocalServerSetup.StopAndConfirmClosedAsync(server,stop,root);}
         }
         using var reopened=new ManagementStore(root);var persisted=Seamless.Management.Server.ManagementService.SavedServerSettings(reopened)!;
         Assert.Equal(14336,persisted.Settings.Port);Assert.Equal(managerPort,persisted.Settings.ManagerPort);
@@ -114,6 +129,5 @@ public sealed class ServerSettingsOperations{
     private static string Root(string prefix)=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,prefix+"-"+Guid.NewGuid().ToString("N"));
     private static string Html(string value)=>System.Net.WebUtility.HtmlDecode(value);
     private static object? Get(SettingsView target,string name)=>typeof(SettingsView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(target);
-    private static void Set(SettingsView target,string name,object? value)=>typeof(SettingsView).GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(target,value);
     private static Task Invoke(SettingsView target,string name,params object[] args)=>(Task)typeof(SettingsView).GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(target,args)!;
 }

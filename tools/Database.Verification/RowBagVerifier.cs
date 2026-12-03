@@ -103,6 +103,13 @@ public sealed class RowBagVerifier{
                 case byte[]bytes:writer.Write((byte)4);writer.Write(bytes.Length);writer.Write(bytes);break;
                 case Guid guid:writer.Write((byte)5);writer.Write(guid.ToByteArray());break;
                 case DateTime date:writer.Write((byte)6);writer.Write(date.Ticks);writer.Write((byte)date.Kind);break;
+                case float number:writer.Write((byte)7);writer.Write(number);break;
+                case double number:writer.Write((byte)8);writer.Write(number);break;
+                case DateTimeOffset date:writer.Write((byte)9);writer.Write(date.Ticks);writer.Write(date.Offset.Ticks);break;
+                case TimeSpan time:writer.Write((byte)10);writer.Write(time.Ticks);break;
+                case DateOnly date:writer.Write((byte)11);writer.Write(date.DayNumber);break;
+                case TimeOnly time:writer.Write((byte)12);writer.Write(time.Ticks);break;
+                case global::System.Data.SqlTypes.SqlDecimal number:writer.Write((byte)13);writer.Write(number.ToString());break;
                 default:throw new NotSupportedException("Exact verification encoding is not implemented for "+value.GetType());
             }
         }

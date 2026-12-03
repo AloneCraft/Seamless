@@ -3,11 +3,14 @@ using System.Reflection;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Seamless.Database;
+using Seamless.Database.Gateway.Hosting;
+using Seamless.Database.Query;
 
 namespace Seamless.Management.Server;
 
 internal static partial class TypedMigration{
     private delegate void RowWriter(IEnumerable<object[]> rows,CancellationToken cancellation,Action rowCopied,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot);
+    private delegate void TableCopy(object source,CancellationToken cancellation,Action rowCopied,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot);
     private static bool SameAssemblyName(Type before,Type after)=>string.Equals(before.Assembly.GetName().Name,after.Assembly.GetName().Name,StringComparison.OrdinalIgnoreCase);
     private static bool UseValueBridge(Type before,Type after,TablePlan[] tables)=>SameAssemblyName(before,after)||tables.Any(table=>table.Types.Any(type=>type.IsCollectible));
     private static CompiledMigration CompileReader(Type before,Type after,byte[] beforeBytes,TablePlan[] tables,CapturedSourceBuild? beforeBuild){
@@ -19,7 +22,7 @@ internal static partial class TypedMigration{
             code.Append("public static global::System.Collections.Generic.IEnumerable<object[]> Read").Append(index).Append("(object source,global::System.Threading.CancellationToken cancellation){var before=(previous::").Append(TypeName(before)).Append(")source;foreach(var row in before.").Append(Access(table.Before.Path)).Append("){cancellation.ThrowIfCancellationRequested();yield return new object[]{");
             for(var column=0;column<parameters.Length;column++){
                 if(column>0){code.Append(',');}
-                if(table.Values[column]=="default"&&table.RequiredValues[column] is null){code.Append("null");continue;}
+                if(UsesDefault(table,column)){code.Append("null");continue;}
                 var type=converter.Prepare(parameters[column]);
                 if(table.RequiredValues[column] is{} message){
                     code.Append(CheckedExpression(table.Values[column],type,message,before.Assembly,"previous::"));continue;
@@ -36,6 +39,7 @@ internal static partial class TypedMigration{
         }
         return Emit(code,references);
     }
+    internal static string AdHocTypeName(Type type)=>ReaderTypeName(type,null);
     private static string ReaderTypeName(Type type,Assembly? before,string alias="previous::"){
         if(type.IsArray){return ReaderTypeName(type.GetElementType()!,before,alias)+"["+new string(',',type.GetArrayRank()-1)+"]";}
         var prefix="global::";if(type.Assembly==before){prefix=alias;}
@@ -50,75 +54,62 @@ internal static partial class TypedMigration{
             return name+"<"+string.Join(",",values)+">";
         }));
     }
-    private static Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?> CreateSharedCopy(Assembly readerAssembly,DatabaseInstance before,DatabaseInstance after,MigrationDefinition? migration){
-        var tables=Plan(before.Database.GetType(),after.Database.GetType(),migration).Tables;var readers=new Func<object,CancellationToken,IEnumerable<object[]>>[tables.Length];var writers=new RowWriter[tables.Length];
-        var converter=new MigrationValueConverter(before.Assembly,after.Assembly);var parameters=new Type[tables.Length][];
+    private static bool UsesDefault(TablePlan table,int index)=>table.Values[index]=="default"&&table.RequiredValues[index] is null;
+    private static Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?> CreateSharedCopy(Assembly readerAssembly,DatabaseInstance before,DatabaseInstance after,TablePlan[] tables){
+        var copies=new TableCopy[tables.Length];
         for(var index=0;index<tables.Length;index++){
-            var table=tables[index];readers[index]=readerAssembly.GetType("Migration")!.GetMethod("Read"+index)!.CreateDelegate<Func<object,CancellationToken,IEnumerable<object[]>>>();
-            parameters[index]=table.Types;
-            for(var parameter=0;parameter<parameters[index].Length;parameter++){
-                if(table.Values[parameter]=="default"&&table.RequiredValues[parameter] is null){converter.PrepareDefault(parameters[index][parameter]);}
-                else{converter.Prepare(parameters[index][parameter]);}
+            var table=tables[index];var reader=readerAssembly.GetType("Migration")!.GetMethod("Read"+index)!.CreateDelegate<Func<object,CancellationToken,IEnumerable<object[]>>>();
+            var converter=new MigrationValueConverter(before.Assembly,after.Assembly);
+            for(var parameter=0;parameter<table.Types.Length;parameter++){
+                if(UsesDefault(table,parameter)){converter.PrepareDefault(table.Types[parameter]);}
+                else{converter.Prepare(table.Types[parameter]);}
             }
             var types=table.After.Property.PropertyType.GenericTypeArguments;var method=nameof(CreateSetWriter);if(types.Length==2){method=nameof(CreateKeyedWriter);}
             var factory=typeof(TypedMigration).GetMethod(method,BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types).CreateDelegate<Func<object,TablePlan,RowWriter>>();
-            writers[index]=factory(table.After.GetTable(after.Database),table);
+            var writer=factory(table.After.GetTable(after.Database),table);
+            copies[index]=(source,cancellation,rowCopied,snapshot)=>{
+                var rows=converter.ConvertRows(reader(source,cancellation),table.Types,after.Database.ExecutionResources.Budget,cancellation);
+                writer(rows,cancellation,rowCopied,snapshot);
+            };
         }
-        return(source,_,cancellation,checkpoint,snapshot)=>{
-            long count=0;
-            for(var index=0;index<tables.Length;index++){
-                var path=tables[index].After.Path;
-                var rows=converter.ConvertRows(readers[index](source,cancellation),parameters[index],after.Database.ExecutionResources.Budget,cancellation);
-                writers[index](rows,cancellation,()=>{count++;checkpoint?.Invoke(path,count);},snapshot);
-            }
-        };
+        return(source,_,cancellation,checkpoint,snapshot)=>RunCopies(before,after,tables,copies,source,cancellation,checkpoint,snapshot);
     }
-    private delegate void CompiledRowWriter(object source,CancellationToken cancellation,Action rowCopied,
-        DatabaseContainer.UnpublishedSnapshotBuilder? snapshot);
-    private static Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?>
-        CreateCompiledCopy(Assembly readerAssembly,DatabaseInstance after,TablePlan[] tables){
-        var reader=readerAssembly.GetType("Migration")!;
-        var writers=new CompiledRowWriter[tables.Length];
+
+    private static Action<object,object,CancellationToken,Action<string,long>?,DatabaseContainer.UnpublishedSnapshotBuilder?> CreateCompiledCopy(Assembly readerAssembly,DatabaseInstance before,DatabaseInstance after,TablePlan[] tables){
+        var copies=new TableCopy[tables.Length];
         for(var index=0;index<tables.Length;index++){
-            var table=tables[index].After;
-            var types=table.Property.PropertyType.GenericTypeArguments;
-            var factory=typeof(TypedMigration).GetMethod(types.Length==2?nameof(CreateCompiledKeyedWriter):nameof(CreateCompiledFullRowWriter),
-                BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types).CreateDelegate<Func<object,MethodInfo,CompiledRowWriter>>();
-            writers[index]=factory(table.GetTable(after.Database),reader.GetMethod("Read"+index)!);
+            var table=tables[index];var types=table.After.Property.PropertyType.GenericTypeArguments;
+            var method=types.Length==2?nameof(CreateCompiledKeyedCopy):nameof(CreateCompiledSetCopy);
+            var factory=typeof(TypedMigration).GetMethod(method,BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types).CreateDelegate<Func<object,MethodInfo,TableCopy>>();
+            copies[index]=factory(table.After.GetTable(after.Database),readerAssembly.GetType("Migration")!.GetMethod("Read"+index)!);
         }
-        return(source,_,cancellation,checkpoint,snapshot)=>{
-            long count=0;
-            for(var index=0;index<writers.Length;index++){
-                var path=tables[index].After.Path;
-                writers[index](source,cancellation,()=>checkpoint?.Invoke(path,++count),snapshot);
-            }
-        };
-    }
-    private static CompiledRowWriter CreateCompiledKeyedWriter<TKey,TRecord>(object target,MethodInfo reader)
-        where TKey:struct where TRecord:struct{
-        var table=(Table<TKey,TRecord>)target;
-        var rows=reader.CreateDelegate<Func<object,CancellationToken,IEnumerable<TRecord>>>();
-        return(source,cancellation,rowCopied,snapshot)=>{
-            foreach(var row in rows(source,cancellation)){
-                if(snapshot is not null){snapshot.Insert(table,row);}
-                else if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
-                rowCopied();
-            }
-        };
-    }
-    private static CompiledRowWriter CreateCompiledFullRowWriter<TRecord>(object target,MethodInfo reader) where TRecord:notnull{
-        var table=(Table<TRecord>)target;
-        var rows=reader.CreateDelegate<Func<object,CancellationToken,IEnumerable<TRecord>>>();
-        return(source,cancellation,rowCopied,snapshot)=>{
-            foreach(var row in rows(source,cancellation)){
-                if(snapshot is not null){snapshot.Insert(table,row);}
-                else if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
-                rowCopied();
-            }
-        };
+        return(source,_,cancellation,checkpoint,snapshot)=>RunCopies(before,after,tables,copies,source,cancellation,checkpoint,snapshot);
     }
 
+    private static void RunCopies(DatabaseInstance before,DatabaseInstance after,TablePlan[] tables,TableCopy[] copies,object source,CancellationToken cancellation,Action<string,long>? checkpoint,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot){
+        var jobs=new List<MigrationCopyJob>(tables.Length);
+        var placement=new MigrationPhysicalPlacement();
+        var progressGate=new object();
+        long total=0;
+        for(var index=0;index<tables.Length;index++){
+            var table=tables[index];var copy=copies[index];
+            var disks=snapshot is null?null:placement.Resolve(StorageDirectory(before,table.Before),StorageDirectory(after,table.After));
+            jobs.Add(new(table.After.Path,disks,context=>before.Database.WithMigrationReadSession(()=>{
+                long local=0;
+                copy(source,context.CancellationToken,()=>{
+                    local=checked(local+1);
+                    if(checkpoint is not null){lock(progressGate){checkpoint(table.After.Path,checked(++total));}}
+                },snapshot);
+                return local;
+            })));
+        }
+        MigrationCopyScheduler.Run(jobs,new MigrationContext(cancellationToken:cancellation),Math.Min(before.Database.ExecutionResources.MaximumQueryWorkers,after.Database.ExecutionResources.MaximumQueryWorkers));
+    }
 
+    private static string? StorageDirectory(DatabaseInstance instance,DatabaseTableDeclaration declaration){
+        var table=declaration.GetTable(instance.Database);
+        return table.GetType().GetProperty("Name")?.GetValue(table) is string name?instance.Database.MigrationStorageDirectory(name):null;
+    }
     // 列の値の配列(TablePlan.Columns の順)から行を作る。生成した行は作り方に従い、手書きの行は同じ型の並びのコンストラクターを呼ぶ。
     private static Func<object[],TRecord> Constructor<TRecord>(TablePlan table){
         var values=Expression.Parameter(typeof(object[]),"values");
@@ -133,24 +124,43 @@ internal static partial class TypedMigration{
     }
     private static RowWriter CreateKeyedWriter<TKey,TRecord>(object target,TablePlan plan) where TKey:struct where TRecord:struct{
         var table=(Table<TKey,TRecord>)target;var create=Constructor<TRecord>(plan);
-        return(rows,cancellation,rowCopied,snapshot)=>{
-            foreach(var values in rows){
-                cancellation.ThrowIfCancellationRequested();var row=create(values);
-                if(snapshot is not null){snapshot.Insert(table,row);}
-                else if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
-                rowCopied();
-            }
-        };
+        return(rows,cancellation,rowCopied,snapshot)=>WriteKeyedRows(table,rows.Select(create),cancellation,rowCopied,snapshot);
     }
     private static RowWriter CreateSetWriter<TRecord>(object target,TablePlan plan) where TRecord:struct{
         var table=(Table<TRecord>)target;var create=Constructor<TRecord>(plan);
-        return(rows,cancellation,rowCopied,snapshot)=>{
-            foreach(var values in rows){
-                cancellation.ThrowIfCancellationRequested();var row=create(values);
-                if(snapshot is not null){throw new ManagementException("MigrationRequired","キーなし表の非公開スナップショット移行には対応していません。");}
-                if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
-                rowCopied();
-            }
-        };
+        return(rows,cancellation,rowCopied,snapshot)=>WriteSetRows(table,rows.Select(create),cancellation,rowCopied,snapshot);
+    }
+
+    private static TableCopy CreateCompiledKeyedCopy<TKey,TRecord>(object target,MethodInfo method) where TKey:struct where TRecord:struct{
+        var table=(Table<TKey,TRecord>)target;
+        var reader=method.CreateDelegate<Func<object,CancellationToken,IEnumerable<TRecord>>>();
+        return(source,cancellation,rowCopied,snapshot)=>WriteKeyedRows(table,reader(source,cancellation),cancellation,rowCopied,snapshot);
+    }
+
+    private static TableCopy CreateCompiledSetCopy<TRecord>(object target,MethodInfo method) where TRecord:struct{
+        var table=(Table<TRecord>)target;
+        var reader=method.CreateDelegate<Func<object,CancellationToken,IEnumerable<TRecord>>>();
+        return(source,cancellation,rowCopied,snapshot)=>WriteSetRows(table,reader(source,cancellation),cancellation,rowCopied,snapshot);
+    }
+
+    private static void WriteKeyedRows<TKey,TRecord>(Table<TKey,TRecord> table,IEnumerable<TRecord> rows,CancellationToken cancellation,Action rowCopied,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot) where TKey:struct where TRecord:struct{
+        using var iterator=rows.GetEnumerator();
+        if(!iterator.MoveNext()){return;}
+        using var writer=snapshot?.OpenMigrationWriter(table as StoredTable<TKey,TRecord>??throw new InvalidOperationException("Only a stored table of this database can be built."));
+        do{
+            cancellation.ThrowIfCancellationRequested();
+            if(writer is not null){writer.Insert(iterator.Current);}
+            else if(!table.Add(iterator.Current)){throw new InvalidOperationException("移行先のキーが重複します。");}
+            rowCopied();
+        }while(iterator.MoveNext());
+    }
+
+    private static void WriteSetRows<TRecord>(Table<TRecord> table,IEnumerable<TRecord> rows,CancellationToken cancellation,Action rowCopied,DatabaseContainer.UnpublishedSnapshotBuilder? snapshot) where TRecord:struct{
+        foreach(var row in rows){
+            cancellation.ThrowIfCancellationRequested();
+            if(snapshot is not null){throw new ManagementException("MigrationRequired","キーなし表の非公開スナップショット移行には対応していません。");}
+            if(!table.Add(row)){throw new InvalidOperationException("移行先のキーが重複します。");}
+            rowCopied();
+        }
     }
 }

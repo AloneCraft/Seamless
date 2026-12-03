@@ -1,0 +1,476 @@
+@using System.Diagnostics
+@using System.Globalization
+@using Seamless.Linq
+@using Seamless.Management.Server
+@implements IAsyncDisposable
+@inject ManagerStageReplaySession 記録保管
+
+@if(this.実行一覧.Length>0||this.保存一覧.Length>0||this.保存案内 is not null){
+<details class="データ実行統計">
+    <summary>@表示文言.取得("行の流れを再生")</summary>
+    @if(this.保存一覧.Length>0){
+        <label>@表示文言.取得("再生する実行")
+            <select value="@this.保存選択" @onchange="保存切替時Async" disabled="@this.保存操作中か">
+                <option value="">@表示文言.取得(this.比較 is null?"実行を選ぶ":"今回の実行")</option>
+                @foreach(var 保存 in this.保存一覧){
+                    <option value="@保存.ExecutionId">@段階名(保存.Stage) · @保存.SavedAt.ToLocalTime().ToString("g") · @保存版名(保存)</option>
+                }
+            </select>
+        </label>
+    }
+    @if(this.保存案内 is not null){<p role="status">@this.保存案内</p>}
+    @if(this.実行一覧.Length>0){
+        <label>@表示文言.取得("再生する段階")
+            <select value="@this.選択" @onchange="切替時">
+                @for(var 番号=0;番号<this.実行一覧.Length;番号++){
+                    <option value="@番号">@段階名(this.実行一覧[番号].Stage)</option>
+                }
+            </select>
+        </label>
+        var 実行=this.実行一覧[this.選択];
+        var 記録=実行.Replay;
+        <p>@表示文言.取得("表示 {0} 件・消費 {1} 件",実行.Returned,実行.Observed) · @実行.ExecutionId</p>
+        @if(実行.ArtifactHash is {} ハッシュ){
+            <p class="計画成果物ハッシュ">@表示文言.取得("実行成果物ハッシュ") <code>@ハッシュ</code></p>
+        }else{
+            <p>@表示文言.取得("実行成果物ハッシュは未記録です。")</p>
+        }
+        @if(実行.Source is {} ソース){
+            <最適化段階図 @key="実行.ExecutionId" @ref="this.保存した図" 追跡="ソース.Trace" 選択段階="実行.Stage" 保存した段階か="true"/>
+        }else if(this.対応図ありか(実行)){
+            <button type="button" class="控えめボタン" @onclick="()=>this.段階図を開く時.InvokeAsync(実行.Stage)">@表示文言.取得("この段階のクエリ図を開く")</button>
+        }else if(this.保存表示か){
+            <p>@表示文言.取得("この実行で表示できる生成 C# はありません。")</p>
+        }
+        <button type="button" class="控えめボタン" @onclick="再生時Async">@(this.再生中 is null?表示文言.取得("再生"):表示文言.取得("停止"))</button>
+        @if(this.保存選択.Length==0&&this.保存対象 is not null&&this.記録保管.Available){
+            <button type="button" class="控えめボタン" disabled="@(this.保存操作中か||this.保存一覧.Any(保存=>保存.ExecutionId==実行.ExecutionId))"
+                @onclick="()=>this.保存時Async(実行)">@表示文言.取得("この実行を保存")</button>
+        }
+        <label>@表示文言.取得("経過時間")
+            <input type="range" min="0" max="@Math.Max(1,記録.DurationTicks)" value="@this.位置" @oninput="位置時"/>
+            <output>@ミリ秒(this.位置) / @ミリ秒(記録.DurationTicks) ms</output>
+        </label>
+        var 再生済み出力=記録.OutputTicks.Count(時刻=>時刻<=this.位置);
+        <p>@表示文言.取得("結果の記録 {0} / {1} 件",再生済み出力,記録.OutputTicks.Length)
+            @if(!記録.OutputComplete){<span> · @表示文言.取得("結果記録は一部のみ")</span>}
+        </p>
+        @if(this.サンプル元の結果(実行) is {} 結果){
+            var サンプル数=Math.Min(3,Math.Min(再生済み出力,実行.Returned));
+            <h4>@表示文言.取得("クエリの結果出力（先頭3件まで）")</h4>
+            @if(サンプル数==0){
+                <p>@表示文言.取得("再生位置までに表示できる出力値はありません。")</p>
+            }else{
+                <ol>
+                    @if(結果.IsSequence){
+                        @for(var 番号=0;番号<サンプル数;番号++){
+                            <li><code>@結果.Rows[番号].GetRawText()</code></li>
+                        }
+                    }else{
+                        <li><code>@(結果.Value?.GetRawText()??"null")</code></li>
+                    }
+                </ol>
+            }
+        }
+        @if(記録.DroppedScanEvents>0){<p role="status">@表示文言.取得("ページ記録の欠落 {0} 件",記録.DroppedScanEvents)</p>}
+        @if(記録.Joins is {Length:>0} 結合一覧){
+            var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.Joins??[])
+                .Max(結合=>Math.Max(結合.Left,Math.Max(結合.Right,結合.Output)));
+            @for(var 番号=0;番号<結合一覧.Length;番号++){
+                var 結合番号=番号+1;
+                var 指定=this.結合採取指定(実行,結合番号);
+                <段階結合流量 @key="(実行.ExecutionId,番号)" 番号="結合番号" 計測="結合一覧[番号]" 最大件数="基準" 位置="this.位置"
+                    サンプル="@(記録.JoinSamples?.JoinNumber==結合番号?記録.JoinSamples:null)" 採取指定時="指定"
+                    方式履歴="@(記録.JoinRouteChanges?.Where(項目=>項目.JoinNumber==結合番号).ToArray())" 時刻へ移動時="this.移動時"/>
+            }
+        }
+        @if(記録.DroppedJoins>0){<p role="status">@表示文言.取得("結合記録の欠落 {0} 件",記録.DroppedJoins)</p>}
+        @if(記録.WhereRegions is {Length:>0} 絞り込み一覧){
+            var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.WhereRegions??[])
+                .SelectMany(実測=>実測.Counts).Max(実測=>実測.InputCount);
+            @foreach(var 実測 in 絞り込み一覧){
+                @foreach(var 件数 in 実測.Counts){
+                    var サンプル=記録.WhereSamples is {} 値&&値.PlanKey==実測.PlanKey&&値.InstanceId==実測.InstanceId&&値.NodeId==件数.NodeId?値:null;
+                    <段階絞り込み流量 @key="(実行.ExecutionId,実測.InstanceId,件数.NodeId)" 計測="件数" 呼出番号="実測.InstanceId"
+                        完全か="実測.Complete" 最大件数="基準" コード対応か="@this.実測ノード対応か(実行,実測.PlanKey,実測.InstanceId,件数.NodeId)"
+                        ノード図を開く時="ノード=>this.対応ノードを開く時(実行,ノード)" サンプル="サンプル" 位置="this.位置"
+                        採取可能か="@(!this.保存表示か&&this.採取指定時.HasDelegate)"
+                        採取指定時="ポート=>this.採取指定時.InvokeAsync(new(実行.Stage,実測.PlanKey,実測.InstanceId,件数.NodeId,ポート))"/>
+                }
+            }
+        }else if(this.絞り込みノードありか(実行)){
+            <p>@表示文言.取得("この段階の絞り込み流量は未収集です。")</p>
+        }
+        @if(記録.DroppedWhereProfileRegions>0){<p role="status">@表示文言.取得("ノード計測区間の欠落 {0} 件",記録.DroppedWhereProfileRegions)</p>}
+        @if(記録.OperatorRegions is {Length:>0} 演算一覧){
+            var 基準=this.実行一覧.SelectMany(段階=>段階.Replay.OperatorRegions??[])
+                .SelectMany(区間=>区間.Flows.SelectMany(演算=>(演算.Incoming??[]).Select(辺=>区間.TransferTotal(演算.NodeId,辺))))
+                .DefaultIfEmpty(1).Max();
+            <h4>@表示文言.取得("演算子の入出力の再生")</h4>
+            @foreach(var 区間 in 演算一覧){
+                <段階演算流量 @key="(実行,区間.InstanceId)" 区間="区間" 位置="this.位置" 最大件数="基準"
+                    サンプル="記録.OperatorSamples" 採取可能か="@(!this.保存表示か&&this.演算採取指定時.HasDelegate)"
+                    採取指定時="指定=>this.演算採取指定時.InvokeAsync(new QueryStageOperatorSampleRequest(実行.Stage,指定.PlanKey,区間.InstanceId,指定.NodeId,指定.Output))"
+                    コード対応か="(計画,ノード)=>this.実測ノード対応か(実行,計画,区間.InstanceId,ノード)" ノード図を開く時="ノード=>this.対応ノードを開く時(実行,ノード)"/>
+            }
+        }else if(記録.OperatorRegionsOmitted){
+            <p role="status">@表示文言.取得("演算子の時刻記録は保存上限を超えています。")</p>
+        }else{
+            <p>@表示文言.取得("この段階の演算子の時刻は未収集です。")</p>
+        }
+        @if(記録.Scans.Length==0){
+            <p>@表示文言.取得("この実行のダブルバッファ走査記録はありません。")</p>
+        }else{
+            <label>@表示文言.取得("走査")
+                <select value="@this.選択走査" @onchange="走査切替時">
+                    @for(var 番号=0;番号<記録.Scans.Length;番号++){
+                        var 走査名=(番号+1).ToString(CultureInfo.CurrentCulture);
+                        if(記録.Scans[番号].Receiver is {} 宛先){走査名+=" · "+宛先.Label;}
+                        if(記録.Scans[番号].Worker is int 担当){走査名+=" · "+表示文言.取得("ワーカー {0}",担当);}
+                        <option value="@番号">@走査名</option>
+                    }
+                </select>
+            </label>
+            var 走査=記録.Scans[this.選択走査];
+            var 接続先=走査.Receiver;
+            var 出来事=走査.Events;
+            var 待機=出来事.FirstOrDefault(項目=>項目.EndTicks is long 終了&&項目.Ticks<=this.位置&&this.位置<終了);
+            var 最大件数=this.実行一覧.SelectMany(段階=>段階.Replay.Scans.Select(項目=>項目.RecordsEmitted??0).Append(段階.Observed)).Max();
+            @if(走査 is {RecordsEmitted:long 送出,EmissionTicks:{} 送出時刻}){
+                var 表示件数=送出時刻.Count(時刻=>時刻<=this.位置);
+                var 幅=流量幅(送出,最大件数);
+                var 進捗=流量進捗(表示件数,送出);
+                <figure>
+                    <figcaption>@(接続先 is null?表示文言.取得("走査の送出 {0} 件",送出):表示文言.取得("走査から {0} へ · 送出 {1} 件",接続先.Label,送出))</figcaption>
+                    <svg viewBox="0 0 460 76" width="460" style="max-width:100%" role="img"
+                        aria-label="@(接続先 is null?表示文言.取得("走査からの送出 {0} / {1} 件",表示件数,送出)
+                            :表示文言.取得("走査から {0} への送出 {1} / {2} 件",接続先.Label,表示件数,送出))">
+                        <text x="8" y="21" fill="currentColor">@表示文言.取得("走査")</text>
+                        <text x="452" y="21" text-anchor="end" fill="currentColor">@(接続先?.Label??表示文言.取得("送出")) @表示件数</text>
+                        <rect x="8" y="36" width="55" height="32" rx="4" fill="currentColor" opacity="0.15"/>
+                        <path d="M 63 52 C 158 52 250 52 350 52" stroke-width="@幅" stroke="#387ca9" opacity="0.23" fill="none"/>
+                        <path d="M 63 52 C 158 52 250 52 350 52" pathLength="100" stroke-dasharray="@($"{進捗} 100")"
+                            stroke-width="@幅" stroke="@(待機 is null?"#387ca9":"#cb7a11")" fill="none"/>
+                        <rect x="350" y="36" width="55" height="32" rx="4" fill="currentColor" opacity="0.15"/>
+                    </svg>
+                    @if(送出>送出時刻.Length){<p>@表示文言.取得("送出時刻の記録 {0} / {1} 件",送出時刻.Length,送出)</p>}
+                </figure>
+            }
+            var 結果表示=表示文言.取得("クエリの結果出力 {0} / {1} 件",再生済み出力,実行.Observed);
+            var 結果幅=流量幅(実行.Observed,最大件数);
+            var 結果進捗=流量進捗(再生済み出力,実行.Observed);
+            <figure>
+                <figcaption>@結果表示</figcaption>
+                <svg viewBox="0 0 460 35" width="460" style="max-width:100%" role="img" aria-label="@結果表示">
+                    <path d="M 63 17.5 H 350" stroke-width="@結果幅" stroke="#368263" opacity="0.23" fill="none"/>
+                    <path d="M 63 17.5 H 350" pathLength="100" stroke-dasharray="@($"{結果進捗} 100")"
+                        stroke-width="@結果幅" stroke="#368263" fill="none"/>
+                </svg>
+            </figure>
+            @if(接続先 is null){<p>@表示文言.取得("走査の接続先ノードは未記録です。")</p>}
+            else if(this.走査先のコード対応か(実行,接続先)){
+                <button type="button" class="控えめボタン" @onclick="()=>this.対応ノードを開く時(実行,接続先.NodeId)">@表示文言.取得("走査の接続先と生成コードを開く")</button>
+            }
+            var 索引走査=走査.Kind=="Indexed";
+            var バッファ=索引走査?出来事.Select(項目=>項目.Frame).Distinct().Order().DefaultIfEmpty(0).ToArray():new long[]{0,1};
+            var 高さ=20+40*バッファ.Length;
+            <svg viewBox="@($"0 0 820 {高さ}")" width="820" style="max-width:100%" role="img"
+                aria-label="@表示文言.取得(索引走査?"索引走査の読込時間軸":"ダブルバッファ A/B 時間軸")">
+                @for(var レーン=0;レーン<バッファ.Length;レーン++){
+                    var Y=24+40*レーン;
+                    var 番号=バッファ[レーン];
+                    <g>
+                        <text x="5" y="@(Y+5)" font-size="@(番号==2?10:16)" fill="currentColor">@バッファ名(番号)</text>
+                        <line x1="25" x2="800" y1="@Y" y2="@Y" stroke="currentColor" opacity="0.35"/>
+                    </g>
+                }
+                @foreach(var 項目 in 出来事){
+                    var Y=24+40*Array.IndexOf(バッファ,項目.Frame);
+                    var 状態=走査状態(項目);
+                    if(項目.EndTicks is long 終了){
+                        <line x1="@X(項目.Ticks,記録.DurationTicks)" x2="@X(終了,記録.DurationTicks)" y1="@Y" y2="@Y"
+                            stroke="@色(項目.Kind)" stroke-width="6" stroke-dasharray="@待機線種(項目.Kind)">
+                            <title>@($"{状態} · {ミリ秒(項目.Ticks)}–{ミリ秒(終了)} ms")</title>
+                        </line>
+                    }else{
+                        <circle cx="@X(項目.Ticks,記録.DurationTicks)" cy="@Y" r="4" fill="@色(項目.Kind)">
+                            <title>@($"{状態} · {表示文言.取得("ページ {0}",項目.Page)} · {ミリ秒(項目.Ticks)} ms")</title>
+                        </circle>
+                    }
+                }
+                <line x1="@X(this.位置,記録.DurationTicks)" x2="@X(this.位置,記録.DurationTicks)" y1="5" y2="@(高さ-13)" stroke="currentColor" stroke-dasharray="4 3"/>
+            </svg>
+            @if(待機 is not null){<p>@表示文言.取得("ページ {0} の読込待ち",待機.Page)</p>}
+            <table>
+                <thead><tr><th>@表示文言.取得("時刻")</th><th>@表示文言.取得("バッファ")</th><th>@表示文言.取得("ページ")</th><th>@表示文言.取得("状態")</th></tr></thead>
+                <tbody>
+                    @foreach(var 項目 in 出来事){
+                        <tr>
+                            <td>
+                                @if(項目.EndTicks is long 終了){
+                                    <button type="button" class="控えめボタン" aria-label="@表示文言.取得("待機開始 {0} ms へ移動",ミリ秒(項目.Ticks))"
+                                        @onclick="()=>移動時(項目.Ticks)">@ミリ秒(項目.Ticks) ms</button>
+                                    <span>–</span>
+                                    <button type="button" class="控えめボタン" aria-label="@表示文言.取得("待機終了 {0} ms へ移動",ミリ秒(終了))"
+                                        @onclick="()=>移動時(終了)">@ミリ秒(終了) ms</button>
+                                }else{
+                                    <button type="button" class="控えめボタン" @onclick="()=>移動時(項目.Ticks)">@ミリ秒(項目.Ticks) ms</button>
+                                }
+                            </td>
+                            <td>@バッファ名(項目.Frame)</td><td>@項目.Page</td><td>@走査状態(項目)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+</details>
+}
+
+@code{
+    private static string バッファ名(long 番号)=>番号 switch{0=>"A",1=>"B",_=>表示文言.取得("照合")};
+    [Parameter]public QueryOptimizationComparison? 比較{get;set;}
+    [Parameter]public StageReplayTarget? 保存対象{get;set;}
+    [Parameter]public string? 対応最終計画キー{get;set;}
+    [Parameter]public bool 結果出力をサンプル表示か{get;set;}
+    [Parameter]public EventCallback<QueryOptimizationStage> 段階図を開く時{get;set;}
+    [Parameter]public EventCallback<(QueryOptimizationStage 段階,string ノードID)> 実測ノード図を開く時{get;set;}
+    [Parameter]public EventCallback<QueryStageWhereSampleRequest> 採取指定時{get;set;}
+    [Parameter]public EventCallback<QueryStageJoinSampleRequest> 結合採取指定時{get;set;}
+    [Parameter]public EventCallback<QueryStageOperatorSampleRequest> 演算採取指定時{get;set;}
+
+    private EventCallback<JoinStageMeasurement.PortKind> 結合採取指定(StageReplayArchive 実行,int 番号){
+        if(this.保存表示か||!this.結合採取指定時.HasDelegate||実行.Replay.JoinSampleSourceKey is not {} キー
+            ||実行.Replay.JoinSampleSites is not {} 計測点||計測点[番号-1] is not {} 実行位置){return default;}
+        return EventCallback.Factory.Create<JoinStageMeasurement.PortKind>(this,
+            ポート=>this.結合採取指定時.InvokeAsync(new(実行.Stage,キー,番号,実行位置,ポート)));
+    }
+    private Guid? 前回比較;
+    private SavedStageReplay[] 保存一覧=[];
+    private StageReplayTarget? 前回保存対象;
+    private string? 保存案内;
+    private long 保存世代;
+    private bool 保存操作中か;
+    private string 保存選択="";
+    private bool 保存表示か=>this.保存選択.Length>0;
+    private StageReplayArchive[] 実行一覧=[];
+    private 最適化段階図? 保存した図;
+    private bool 保存図に絞り込みあり;
+    private Task 対応ノードを開く時(StageReplayArchive 実行,string ノード){
+        if(実行.Source is null){return this.実測ノード図を開く時.InvokeAsync((実行.Stage,ノード));}
+        this.保存した図?.段階へ移動(実行.Stage,ノード);
+        return Task.CompletedTask;
+    }
+    private readonly HashSet<QueryOptimizationStage> 対応図=[];
+    private readonly HashSet<QueryOptimizationStage> 絞り込みを含む段階=[];
+    private readonly Dictionary<QueryOptimizationStage,(string 計画キー,HashSet<string> ノード)> 段階図のコード対応=[];
+    private int 選択,選択走査;
+    private long 位置;
+    private readonly CancellationTokenSource 寿命=new();
+    private CancellationTokenSource? 再生中;
+
+    private bool 今回の比較と一致か(StageReplayArchive 実行)=>
+        this.比較 is {ArtifactHash:{} ハッシュ} 比較&&比較.ComparisonId==実行.ComparisonId
+        &&string.Equals(ハッシュ,実行.ArtifactHash,StringComparison.OrdinalIgnoreCase)
+        &&比較.Executions.Any(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId);
+
+    private bool 対応図ありか(StageReplayArchive 実行)=>
+        実行.CanOpenSource&&this.段階図を開く時.HasDelegate&&this.対応図.Contains(実行.Stage)&&this.今回の比較と一致か(実行);
+
+    private bool 絞り込みノードありか(StageReplayArchive 実行)=>
+        実行.Replay.OperatorRegions?.Any(区間=>区間.Labels.ContainsValue("Where"))==true
+        ||実行.Source is not null&&this.保存図に絞り込みあり
+        ||this.絞り込みを含む段階.Contains(実行.Stage)&&(!this.保存表示か||this.今回の比較と一致か(実行));
+
+    private bool 実測ノード対応か(StageReplayArchive 実行,string 計画キー,long 呼出,string ノードID){
+        if(実行.Source is {} ソース){return ソース.PlanKey==計画キー&&ソース.MeasuredNodes.Contains(ノードID,StringComparer.Ordinal);}
+        if(!this.実測ノード図を開く時.HasDelegate||!this.段階図のコード対応.TryGetValue(実行.Stage,out var 対応)
+            ||対応.計画キー!=計画キー||!対応.ノード.Contains(ノードID)||!this.対応図ありか(実行)){
+            return false;
+        }
+        if(!this.保存表示か){return true;}
+        var 元の記録=this.比較!.Executions.First(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId).Replay;
+        return 元の記録?.WhereRegions?.Any(区間=>区間.InstanceId==呼出&&区間.PlanKey==計画キー&&区間.Counts.Any(件数=>件数.NodeId==ノードID))==true||
+            元の記録?.OperatorRegions?.Any(区間=>区間.InstanceId==呼出&&区間.Flows.Any(演算=>演算.PlanKey==計画キー&&演算.NodeId==ノードID))==true;
+    }
+
+    private bool 走査先のコード対応か(StageReplayArchive 実行,QueryScanReceiver 接続先)=>
+        実行.Source is {} ソース?実行.Stage==QueryOptimizationStage.Final&&ソース.PlanKey==接続先.PlanKey&&ソース.MeasuredNodes.Contains(接続先.NodeId,StringComparer.Ordinal)
+        :this.実測ノード図を開く時.HasDelegate&&実行.Stage==QueryOptimizationStage.Final&&接続先.PlanKey==this.対応最終計画キー
+        &&this.段階図のコード対応.TryGetValue(実行.Stage,out var 対応)&&対応.ノード.Contains(接続先.NodeId)&&this.対応図ありか(実行)
+        &&this.比較!.Executions.First(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId).Replay?.Scans
+            .Any(項目=>項目.Receiver==接続先)==true;
+
+    private ObjectExecutionResult? サンプル元の結果(StageReplayArchive 実行){
+        if(!this.結果出力をサンプル表示か||this.保存表示か||this.比較 is not {} 比較||比較.ComparisonId!=実行.ComparisonId){return null;}
+        return 比較.Executions.FirstOrDefault(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId)?.Result;
+    }
+
+    protected override void OnParametersSet(){
+        if(this.比較?.ComparisonId==this.前回比較){return;}
+        this.前回比較=this.比較?.ComparisonId;
+        this.対応図.Clear();
+        this.絞り込みを含む段階.Clear();
+        this.段階図のコード対応.Clear();
+        if(this.比較 is {Trace:{} 追跡} 比較記録){
+            foreach(var 段階 in 比較記録.Executions.Select(実行=>実行.Stage).Distinct()){
+                var 図=OptimizationStageGraphView.Read(追跡,段階);
+                if(図.Nodes.Length==0){continue;}
+                this.対応図.Add(段階);
+                if(図.Nodes.Any(項目=>項目.Label=="Where")){this.絞り込みを含む段階.Add(段階);}
+                var 計画=段階==QueryOptimizationStage.Final?null:OptimizationTraceReader.StageProfile(追跡,段階);
+                var キー=段階==QueryOptimizationStage.Final?this.対応最終計画キー:計画 is null?null:QueryVisualizationData.PlanKey(計画);
+                if(キー is null){continue;}
+                var ノード=図.Nodes.Where(項目=>項目.Start is not null
+                    &&(計画 is null||計画.Nodes.Any(計画ノード=>計画ノード.Id==項目.Id&&計画ノード.Label==項目.Label)))
+                    .Select(項目=>項目.Id).ToHashSet(StringComparer.Ordinal);
+                this.段階図のコード対応.Add(段階,(キー,ノード));
+            }
+        }
+        this.今回の実行に戻る();
+    }
+
+    protected override async Task OnParametersSetAsync(){
+        if(this.保存対象==this.前回保存対象){return;}
+        this.前回保存対象=this.保存対象;
+        var 世代=++this.保存世代;
+        this.保存一覧=[];this.保存案内=null;this.保存操作中か=false;
+        this.今回の実行に戻る();
+        if(this.保存対象 is not {} 対象||!this.記録保管.Available){return;}
+        this.保存操作中か=true;
+        try{
+            var 一覧=await this.記録保管.ListAsync(対象);
+            if(世代==this.保存世代){this.保存一覧=一覧;}
+        }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
+        finally{if(世代==this.保存世代){this.保存操作中か=false;}}
+    }
+
+    private void 今回の実行に戻る(){
+        this.保存選択="";
+        this.実行一覧=this.比較 is {} 比較?StageReplayArchive.FromComparison(比較):[];
+        this.選択=0;
+        this.選択走査=0;
+        this.移動時(0);
+    }
+
+    private void 切替時(ChangeEventArgs 引数){
+        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<this.実行一覧.Length){
+            this.選択=番号;
+            this.選択走査=0;
+            this.移動時(0);
+        }
+    }
+    private void 走査切替時(ChangeEventArgs 引数){
+        if(int.TryParse(引数.Value?.ToString(),out var 番号)&&番号>=0&&番号<this.実行一覧[this.選択].Replay.Scans.Length){this.選択走査=番号;}
+    }
+    private void 位置時(ChangeEventArgs 引数){
+        if(long.TryParse(引数.Value?.ToString(),out var 値)){this.移動時(Math.Clamp(値,0,this.実行一覧[this.選択].Replay.DurationTicks));}
+    }
+    private void 移動時(long 値){this.再生中?.Cancel();this.位置=値;}
+
+    private async Task 再生時Async(){
+        if(this.再生中 is {} 前回){前回.Cancel();return;}
+        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        this.再生中=取消;
+        var 全体=this.実行一覧[this.選択].Replay.DurationTicks;
+        var 開始位置=this.位置>=全体?0:this.位置;
+        var 所要時間=Math.Clamp(TimeSpan.FromTicks(全体-開始位置).TotalMilliseconds,500,10000);
+        var 開始=Stopwatch.GetTimestamp();
+        try{
+            while(true){
+                取消.Token.ThrowIfCancellationRequested();
+                var 割合=Math.Min(1,Stopwatch.GetElapsedTime(開始).TotalMilliseconds/所要時間);
+                this.位置=開始位置+(long)((全体-開始位置)*割合);
+                if(割合>=1){break;}
+                this.StateHasChanged();
+                await Task.Delay(30,取消.Token);
+            }
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
+        finally{this.再生中=null;}
+    }
+
+    private async Task 保存時Async(StageReplayArchive 記録){
+        if(this.保存操作中か||this.保存対象 is not {} 対象||!this.記録保管.Available||
+            this.比較 is not {} 比較||比較.ComparisonId!=記録.ComparisonId){return;}
+        var 世代=this.保存世代;
+        this.保存案内=null;this.保存操作中か=true;
+        try{
+            this.段階図のコード対応.TryGetValue(記録.Stage,out var 対応);
+            var 保存=await this.記録保管.SaveAsync(対象,記録.WithSource(対象,比較,対応.計画キー,対応.ノード));
+            if(世代!=this.保存世代){return;}
+            this.保存一覧=[保存,..this.保存一覧.Where(既存=>既存.ExecutionId!=保存.ExecutionId)];
+            this.保存案内=表示文言.取得("実行を保存しました。");
+        }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
+        finally{if(世代==this.保存世代){this.保存操作中か=false;}}
+    }
+    private async Task 保存切替時Async(ChangeEventArgs 引数){
+        if(this.保存操作中か){return;}
+        var 値=引数.Value?.ToString()??"";
+        if(値.Length==0){
+            this.今回の実行に戻る();
+            return;
+        }
+        if(this.保存対象 is not {} 対象||!Guid.TryParse(値,out var ID)||!this.保存一覧.Any(実行=>実行.ExecutionId==ID)){return;}
+        var 世代=this.保存世代;
+        this.保存案内=null;this.保存操作中か=true;
+        try{
+            var 記録=await this.記録保管.ReadAsync(対象,ID);
+            if(世代!=this.保存世代){return;}
+            this.実行一覧=[記録];
+            this.保存図に絞り込みあり=記録.Source is {} ソース&&OptimizationStageGraphView.Read(ソース.Trace,記録.Stage).Nodes.Any(ノード=>ノード.Label=="Where");
+            this.保存選択=値;
+            this.選択=0;this.選択走査=0;this.移動時(0);
+        }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}
+        finally{if(世代==this.保存世代){this.保存操作中か=false;}}
+    }
+    private string 保存版名(SavedStageReplay 保存){
+        if(this.保存対象?.DraftBundleHash is not null){return 表示文言.取得("下書き");}
+        return 表示文言.取得("公開版 v{0}",保存.PublishedVersion);
+    }
+    private static bool 保存操作例外か(Exception 例外)=>例外 is ManagementException or IOException or InvalidDataException or UnauthorizedAccessException or System.Text.Json.JsonException;
+    private void 保存失敗時(long 世代,Exception 例外){
+        if(世代!=this.保存世代){return;}
+        this.保存案内=表示文言.取得("実行記録を保存または読込できません。");
+        if(例外 is ManagementException 管理例外){
+            this.保存案内=表示文言.取得(管理例外.Message);
+            if(管理例外.Code is "Authentication" or "Permission"){this.保存一覧=[];this.今回の実行に戻る();}
+        }
+    }
+    public ValueTask DisposeAsync(){
+        this.保存世代++;
+        this.寿命.Cancel();
+        this.寿命.Dispose();
+        return ValueTask.CompletedTask;
+    }
+
+    private static string ミリ秒(long 時刻)=>TimeSpan.FromTicks(時刻).TotalMilliseconds.ToString("0.###",CultureInfo.CurrentCulture);
+    private static string 流量幅(long 件数,long 基準)=>(24d*件数/Math.Max(1,基準)).ToString("0.###",CultureInfo.InvariantCulture);
+    private static string 流量進捗(int 件数,long 全件数)=>(100d*件数/Math.Max(1,全件数)).ToString("0.###",CultureInfo.InvariantCulture);
+    private static string X(long 時刻,long 全体)=>(25+775*(時刻/(double)Math.Max(1,全体))).ToString("0.###",CultureInfo.InvariantCulture);
+    private static string 色(string 値)=>値 switch{
+        "ReadFailed" or "ReadIssueFailed" or "WaitFailed"=>"#c43838",
+        "ReadCancelled" or "WaitCancelled"=>"#6955a3",
+        "ReadCompleted" or "DemandReady"=>"#268453",
+        "DemandPending" or "WaitCompleted"=>"#cb7a11",
+        _=>"#2c7cba"
+    };
+    private static string? 待機線種(string 値)=>値 switch{"WaitFailed"=>"4 2","WaitCancelled"=>"1 3",_=>null};
+    private static string 走査状態(QueryScanEvent 項目){
+        var 状態=表示文言.取得(項目.Kind switch{
+            "ReadRequested" when 項目.ReadAhead==true=>"先読み要求","ReadRequested"=>"読込要求",
+            "ReadCompleted"=>"読込完了","ReadFailed"=>"読込エラー","ReadIssueFailed"=>"読込要求エラー",
+            "ReadCancelled"=>"読込取消","DemandReady"=>"到達時に準備済み","DemandPending"=>"到達時に読込中",
+            "WaitCompleted"=>"待機完了","WaitFailed"=>"待機エラー","WaitCancelled"=>"待機終了（取消）",_=>項目.Kind
+        });
+        if(項目.ErrorCode is uint コード){
+            return $"{状態} · {表示文言.取得("エラーコード {0}",$"0x{コード:X8}")}";
+        }
+        return 状態;
+    }
+    private static string 段階名(QueryOptimizationStage 段階)=>表示文言.取得(段階 switch{
+        QueryOptimizationStage.Original=>"元の LINQ",
+        QueryOptimizationStage.AfterLogicalOptimization=>"論理最適化後",
+        QueryOptimizationStage.AfterPipelineOptimization=>"パイプライン最適化後",
+        _=>"最終コード"
+    });
+}

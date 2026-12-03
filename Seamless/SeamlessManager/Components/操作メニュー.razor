@@ -4,14 +4,14 @@
 <div @ref="要素" class="操作ポップ" role="dialog" aria-label="@表示文言.取得("操作メニュー")" data-操作メニュー>
     <header class="メニュー見出し"><span>@見出し</span><kbd>esc</kbd></header>
     <input class="操作検索" aria-label="@表示文言.取得("アクションを検索")" placeholder="@表示文言.取得("アクションを検索…")" value="@検索語" @oninput="検索変更時"/>
-    @if(階層.Length>0){<button type="button" class="階層戻り" @onclick="戻る時"><操作アイコン 種類="左"/> @階層表示</button>}
+    @if(階層.Length>0){<button type="button" class="階層戻り" data-ui-sound="close" @onclick="戻る時"><操作アイコン 種類="左"/> @階層表示</button>}
     <div role="menu" aria-label="@表示文言.取得("対象の操作")" class="メニュー候補">
         @foreach(var 組 in 表示グループ()){
-            <button type="button" role="menuitem" data-サブメニュー class="メニュー項目" @onclick="()=>階層へ移動(組)"><span class="コマンドアイコン"><操作アイコン 種類="@組"/></span><span>@表示文言.取得(組)</span><操作アイコン 種類="右"/></button>
+            <button type="button" role="menuitem" data-サブメニュー class="メニュー項目" data-ui-sound="open" @onclick="()=>階層へ移動(組)"><span class="コマンドアイコン"><操作アイコン 種類="@組"/></span><span>@表示文言.取得(組)</span><操作アイコン 種類="右"/></button>
         }
         @foreach(var 操作 in 表示コマンド()){
             <button type="button" role="menuitem" class="メニュー項目" data-破壊的="@操作.破壊的か.ToString().ToLowerInvariant()" disabled="@(!操作.実行できるか(対象)||登録.実行中か)"
-                    @onclick="()=>選択時.InvokeAsync(操作.ID)">
+                    data-ui-sound="@操作音(操作)" @onclick="()=>選択時.InvokeAsync(操作.ID)">
                 <span class="コマンドアイコン"><操作アイコン 種類="@アイコン名(操作)"/></span><span>@表示文言.取得(操作.表示名)</span><kbd>@操作.ショートカット</kbd>
             </button>
         }
@@ -20,6 +20,16 @@
     <footer class="メニューフッター">@(表示文言.取得("↑↓ 選択　Enter 実行"))</footer>
 </div>
 @code{
+    private static string 操作音(操作コマンド<T対象> 操作){
+        if(操作.破壊的か||操作.アイコン=="削除"){return "caution";}
+        return 操作.ID switch{
+            "更新" or "保管"=>"pending",
+            "閉じる"=>"close",
+            "対象コピー"=>"edit",
+            "DB表示上" or "DB表示下" or "DB表示既定"=>"change",
+            _=>"open"
+        };
+    }
     [Parameter,EditorRequired]public コマンド登録<T対象> 登録{get;set;}=default!;
     [Parameter,EditorRequired]public T対象 対象{get;set;}=default!;
     [Parameter]public string 見出し{get;set;}="操作";
@@ -41,8 +51,10 @@
         if(firstRender){
             this.参照=DotNetObjectReference.Create(this);
             this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+            // 読み込みを待つ間にメニューが閉じて破棄されると、要素はもう画面にない(回線が遅いと起きる)。
+            if(this.破棄済みか){return;}
             this.表示=await this.モジュール.InvokeAsync<IJSObjectReference>("メニューを開く",this.要素,this.起点,this.X,this.Y,this.中央か,this.参照);
-        }else if(this.モジュール is not null){
+        }else if(this.モジュール is not null&&!this.破棄済みか){
             await this.モジュール.InvokeVoidAsync("メニュー内へフォーカス",this.要素);
         }
     }

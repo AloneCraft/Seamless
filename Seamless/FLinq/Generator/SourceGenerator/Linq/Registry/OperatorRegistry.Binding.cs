@@ -12,6 +12,7 @@ public sealed partial class FLinqIncrementalGenerator {
         private readonly IReadOnlyDictionary<string,string>? replacementMap;
         private readonly GenerationPipeline pipeline;
         private readonly FragmentBuildContext buildContext;
+        private readonly bool captureStageSource;
         private string staticMethods=string.Empty;
 
         internal FragmentFactoryContext(
@@ -24,7 +25,7 @@ public sealed partial class FLinqIncrementalGenerator {
             int uniqueNumber,
             List<string>? unsafeAccessorCollector,
             IReadOnlyDictionary<string,string>? replacementMap,
-            GenerationPipeline pipeline) {
+            GenerationPipeline pipeline,bool captureStageSource=false) {
             this.invocation=invocation;
             this.sourceExpression=sourceExpression;
             this.argumentStartIndex=argumentStartIndex;
@@ -33,6 +34,7 @@ public sealed partial class FLinqIncrementalGenerator {
             this.unsafeAccessorCollector=unsafeAccessorCollector;
             this.replacementMap=replacementMap;
             this.pipeline=pipeline;
+            this.captureStageSource=captureStageSource;
         }
 
         internal SemanticModel SemanticModel => this.buildContext.SemanticModel;
@@ -43,14 +45,21 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         internal string StaticMethods => this.staticMethods;
         internal string ResultType => this.method.ReturnType.ToDisplayString(完全修飾形式);
+        internal string? StageSource { get; private set; }
+        internal EnumeratedSourcePlan? SelectManyInnerWhere { get; private set; }
 
         internal int TakeUniqueNumber() => this.UniqueNumber++;
 
         internal ref int UniqueNumberReference => ref this.buildContext.UniqueNumber;
 
         internal bool TryBuildSource(out Enumerable source) {
-            source=null!;
-            if(!this.pipeline.列挙式フラグメント生成(this.buildContext.SemanticModel,this.sourceExpression,this.buildContext.ContainingType,ref this.buildContext.UniqueNumber,out source,out var sourceMethods,this.unsafeAccessorCollector)) {
+            string sourceMethods;
+            if(this.captureStageSource){
+                if(!this.pipeline.BuildStageSequence(this.SemanticModel,this.sourceExpression,this.ContainingType,ref this.buildContext.UniqueNumber,
+                    out source,out sourceMethods,this.unsafeAccessorCollector,out var stage)){return false;}
+                this.StageSource=stage;
+            }else if(!this.pipeline.列挙式フラグメント生成(this.SemanticModel,this.sourceExpression,this.ContainingType,ref this.buildContext.UniqueNumber,
+                out source,out sourceMethods,this.unsafeAccessorCollector)){
                 return false;
             }
             this.AppendStaticMethods(sourceMethods);
@@ -73,10 +82,14 @@ public sealed partial class FLinqIncrementalGenerator {
                 return false;
             }
             var methodParameterIndex=relativeIndex;
-            return methodParameterIndex>=0
-                &&methodParameterIndex<this.method.Parameters.Length
-                &&this.pipeline.関数式フラグメント生成(expression,this.method.Parameters[methodParameterIndex].Type,ref this.buildContext.UniqueNumber,out function,this.buildContext.SemanticModel,this.buildContext.ContainingType)
-                &&this.pipeline.関数フラグメントが利用可能か(function);
+            if(methodParameterIndex<0||methodParameterIndex>=this.method.Parameters.Length
+                ||!this.pipeline.関数式フラグメント生成(expression,this.method.Parameters[methodParameterIndex].Type,ref this.buildContext.UniqueNumber,out function,this.SemanticModel,this.ContainingType)
+                ||!this.pipeline.関数フラグメントが利用可能か(function)){return false;}
+            if(relativeIndex==0&&this.method.ReducedFrom is {Name:"SelectMany"} definition
+                &&definition.ContainingType.ToDisplayString()=="System.Linq.Enumerable"){
+                this.SelectManyInnerWhere=EnumeratedSourcePlan.MarkInnerWhere(expression,function,this.SemanticModel);
+            }
+            return true;
         }
 
         internal bool TryBuildExpressionArgument(int relativeIndex,string? parameterName,out string expression,out bool consumed) {

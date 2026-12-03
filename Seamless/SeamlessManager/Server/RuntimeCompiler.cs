@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
@@ -28,7 +29,16 @@ public sealed record CompiledSource(byte[] AssemblyBytes,BuildResult Result):IDi
 }
 
 public sealed class RuntimeCompiler{
+    private static readonly ActivitySource Activity=new("Seamless.Management.RuntimeCompiler");
+
     public CompiledSource Compile(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies=null,string? entryType=null,string? entryMember=null)=>this.CompileCore(source,dependencies,entryType,entryMember,null);
+    internal CompiledSource CompileAdHoc(SourceSnapshot source,IReadOnlyList<byte[]> dependencies,Guid instanceId,Func<SemanticModel,DiagnosticInfo[]> check){
+        using var activity=Activity.StartActivity(nameof(CompileAdHoc));
+        activity?.SetTag("seamless.store_instance_id",instanceId.ToString("N"));
+        var compiled=this.CompileCore(source,dependencies,null,null,null,check);
+        activity?.SetTag("seamless.source_hash",compiled.Result.SourceHash);
+        return compiled;
+    }
     internal CompiledSource CompileForGeneration(SourceSnapshot source,Guid generation){if(generation==Guid.Empty){throw new ArgumentException("A generation identity is required.",nameof(generation));}return this.CompileCore(source,null,null,null,generation.ToString("N"));}
     /// <summary>コンパイルと同じ準備でDB生成器とFLinq生成器を走らせ、利用者ファイルと生成ファイルを返す。ユーザーコードの実行とEmitは行わない。</summary>
     /// <remarks>方針違反や生成器の診断があっても、得られた生成ファイルはそのまま返す。区分は利用者・DB生成器・FLinq生成器。</remarks>
@@ -84,13 +94,19 @@ public sealed class RuntimeCompiler{
         linq.RunGeneratorsAndUpdateCompilation(compilation,out var output,out diagnostics);
         return output;
     }
-    private CompiledSource CompileCore(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies,string? entryType,string? entryMember,string? generation){
+    private CompiledSource CompileCore(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies,string? entryType,string? entryMember,string? generation,
+        Func<SemanticModel,DiagnosticInfo[]>? check=null){
         var prepared=this.Prepare(source,dependencies,generation,checkPolicy:false);var hash=prepared.Hash;var parse=prepared.Parse;
         Compilation compilation=prepared.Compilation;
         var schemaCompilation=RunSchemaGenerators(prepared.Compilation,parse,out var schemaDiagnostics);
         var policy=ValidatePolicy((CSharpCompilation)schemaCompilation,prepared.Trees);
+        if(check is not null){
+            policy=[..policy,..check(schemaCompilation.GetSemanticModel(prepared.Trees.Single(tree=>tree.FilePath=="Query.cs")))];
+        }
         if(policy.Length>0){return new([],new(hash,"",policy,[]));}
-        var databaseDiagnostics=schemaCompilation.WithAnalyzers([new global::Seamless.Database.Generator.RelationalAssignmentAnalyzer()])
+        var databaseDiagnostics=schemaCompilation.WithAnalyzers([
+            new global::Seamless.Database.Generator.RelationalAssignmentAnalyzer(),
+            new global::Seamless.Database.Generator.DatabaseAccessPolicyAnalyzer()])
             .GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
         if(databaseDiagnostics.Any(item=>item.Severity==DiagnosticSeverity.Error)){
             return new([],new(hash,"",databaseDiagnostics.Select(SourceEditor.ToDiagnostic).ToArray(),[]));
@@ -107,7 +123,13 @@ public sealed class RuntimeCompiler{
         }
         var output=RunLinqGenerator(compilation,parse,out var linqDiagnostics);
         output=output.AddSyntaxTrees(schemaCompilation.SyntaxTrees.Except(compilation.SyntaxTrees));
-        using var pe=new MemoryStream();var emit=output.Emit(pe);
+        using var pe=new MemoryStream();
+        ResourceDescription[] resources=[];
+        if(entryType is null&&check is null){
+            var exportSource=new Seamless.Database.Compilation.PublishedSqlObjects(source.Files.Select(f=>new Seamless.Database.Compilation.NativeSourceFile(f.Path,f.Text)).ToArray(),source.Defines??[]);
+            resources=[exportSource.AsResource()];
+        }
+        var emit=output.Emit(pe,manifestResources:resources);
         var diagnostics=schemaDiagnostics.Concat(linqDiagnostics).Concat(emit.Diagnostics).Where(item=>item.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning).Distinct().Select(SourceEditor.ToDiagnostic).Select(item=>{if(item.Code is "FLINQ002" or "CS8785"){return item with{Severity="Error"};}return item;}).ToArray();
         if(!emit.Success||diagnostics.Any(item=>item.Severity=="Error")){return new([],new(hash,"",diagnostics,[]));}
         var bytes=pe.ToArray();var artifactHash=Convert.ToHexString(SHA256.HashData(bytes));QueryAuditMetadata? audit=null;if(auditEntry is not null){audit=QueryAuditMetadataBuilder.Create(auditEntry,schemaCompilation,bytes,hash,artifactHash);}pe.Position=0;return new(bytes,new(hash,artifactHash,diagnostics,ExecutionPlanDocument.Read(pe))){AuditMetadata=audit};

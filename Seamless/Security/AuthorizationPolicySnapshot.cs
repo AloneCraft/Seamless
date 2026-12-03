@@ -5,13 +5,14 @@ namespace Seamless.Security;
 
 /// <summary>操作の開始と監査に使用する不変のポリシー版。</summary>
 public sealed class AuthorizationPolicySnapshot{
+    internal const SecurityPermission ServerPermissions=SecurityPermission.ManageServer|SecurityPermission.CreateDatabase;
+    internal const SecurityPermission KnownPermissions=SecurityPermission.AllDatabase|ServerPermissions;
     private readonly FrozenDictionary<Guid,SecurityResource> resources;
     private readonly FrozenDictionary<Guid,SecurityRole> roles;
     private readonly FrozenDictionary<(SecuritySubjectId,SecurityPrincipalKind),ImmutableArray<Guid>> bindings;
     private readonly FrozenDictionary<Guid,Guid[]> paths;
     public long Version{get;}
     public Guid ServerId{get;}
-    internal string RoleName(Guid id)=>this.roles[id].Name;
     internal IEnumerable<SecurityResource> Resources=>this.resources.Values;
     internal IEnumerable<SecurityRole> Roles=>this.roles.Values;
     internal IEnumerable<RoleBinding> Bindings=>this.bindings.SelectMany(static entry=>entry.Value.Select(id=>new RoleBinding(entry.Key.Item1,entry.Key.Item2,id)));
@@ -35,8 +36,8 @@ public sealed class AuthorizationPolicySnapshot{
         }
         this.paths=paths.ToFrozenDictionary();
         foreach(var role in this.roles.Values){foreach(var rule in role.Rules){
-            if(!this.resources.TryGetValue(rule.ResourceId,out var resource)||((rule.Allow|rule.Deny)&~SecurityPermission.All)!=0){throw new ArgumentException("A permission rule has an unknown resource or operation.");}
-            if(resource.Kind!=SecurityResourceKind.Server&&((rule.Allow|rule.Deny)&SecurityPermission.ManageServer)!=0){throw new ArgumentException("Server administration cannot be granted at a database scope.");}
+            if(!this.resources.TryGetValue(rule.ResourceId,out var resource)||((rule.Allow|rule.Deny)&~KnownPermissions)!=0){throw new ArgumentException("A permission rule has an unknown resource or operation.");}
+            if(resource.Kind!=SecurityResourceKind.Server&&((rule.Allow|rule.Deny)&ServerPermissions)!=0){throw new ArgumentException("Server permissions require the server scope.");}
         }}
         var assignments=bindings.ToArray();if(assignments.Length>100000){throw new ArgumentException("Too many role assignments.");}
         foreach(var binding in assignments){binding.Subject.Validate();if(!Enum.IsDefined(binding.Kind)||!this.roles.ContainsKey(binding.RoleId)){throw new ArgumentException("An assignment refers to an unknown role or principal kind.");}}
@@ -52,6 +53,7 @@ public sealed class AuthorizationPolicySnapshot{
     }
     internal ReadOnlySpan<Guid> Path(Guid resource){if(this.paths.TryGetValue(resource,out var path)){return path;}return[];}
     public SecurityResource? Resource(Guid id)=>this.resources.GetValueOrDefault(id);
+    internal string RoleName(Guid id)=>this.roles[id].Name;
     public bool IsWithin(Guid resource,Guid ancestor)=>this.Path(resource).Contains(ancestor);
 }
 
@@ -59,18 +61,24 @@ public sealed class AuthorizationSnapshot{
     private readonly AuthorizationPolicySnapshot policy;
     private readonly FrozenDictionary<Guid,(SecurityPermission Allow,SecurityPermission Deny)> permissions;
     public long PolicyVersion=>this.policy.Version;
+    internal Guid ServerId=>this.policy.ServerId;
     public SecuritySubjectId Subject{get;}
     public DateTimeOffset MembershipVerifiedAt{get;}
     public ImmutableArray<Guid> Roles{get;}
     internal AuthorizationSnapshot(AuthorizationPolicySnapshot policy,SecuritySubjectId subject,DateTimeOffset verified,ImmutableArray<Guid> roles,FrozenDictionary<Guid,(SecurityPermission,SecurityPermission)> permissions){this.policy=policy;this.Subject=subject;this.MembershipVerifiedAt=verified;this.Roles=roles;this.permissions=permissions;}
     public SecurityResource? Resource(Guid id)=>this.policy.Resource(id);
+    internal string[] EnabledRoleNames()=>this.Roles.Select(this.policy.RoleName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     internal IEnumerable<SecurityResource> NamedChildren(Guid parent,string name)=>this.policy.Resources.Where(resource=>
         resource.ParentId==parent&&string.Equals(resource.Name,name,StringComparison.OrdinalIgnoreCase));
-    internal string[] EnabledRoleNames()=>this.Roles.Select(this.policy.RoleName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     public PermissionDecision Evaluate(Guid resource,SecurityPermission required){
-        var path=this.policy.Path(resource);if(path.IsEmpty||required==SecurityPermission.None||(required&~SecurityPermission.All)!=0){return new(false,"UnknownTargetOrOperation",SecurityPermission.None,SecurityPermission.None);}
+        var path=this.policy.Path(resource);
+        if(path.IsEmpty||required==SecurityPermission.None||(required&~AuthorizationPolicySnapshot.KnownPermissions)!=0||
+            (required&SecurityPermission.CreateDatabase)!=0&&resource!=this.policy.ServerId){
+            return new(false,"UnknownTargetOrOperation",SecurityPermission.None,SecurityPermission.None);
+        }
         var allow=SecurityPermission.None;var deny=SecurityPermission.None;
         foreach(var id in path){if(this.permissions.TryGetValue(id,out var rule)){allow|=rule.Allow;deny|=rule.Deny;}}
+        if(resource!=this.policy.ServerId){allow&=~SecurityPermission.CreateDatabase;deny&=~SecurityPermission.CreateDatabase;}
         if((deny&required)!=0){return new(false,"ExplicitDeny",allow&~deny,deny);}
         if((allow&required)!=required){return new(false,"NotGranted",allow&~deny,deny);}
         return new(true,"Allowed",allow&~deny,deny);

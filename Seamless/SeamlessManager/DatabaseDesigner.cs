@@ -1,6 +1,8 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+using Seamless.Database;
 
 namespace Seamless.Management;
 
@@ -10,7 +12,12 @@ public sealed record ColumnDesign(string Name,string Type,bool PrimaryKey,string
     internal bool HasNoSqlMapping{get;init;}
 }
 public sealed record ForeignKeyDesign(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns);
-public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){public bool UsesRelation{get;init;} public string Path=>string.Join(".",new[]{this.Schema,this.Name}.Where(value=>value.Length>0));}
+internal sealed record TableTriggerDesign(string Name,TriggerEvent Events,bool Enabled);
+public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){
+    public string Path=>string.Join(".",new[]{this.Schema,this.Name}.Where(value=>value.Length>0));
+    public bool UsesRelation{get;init;}
+    internal string[] ImportedKeyOrder{get;init;}=[];
+}
 /// <summary>ソースの対象宣言だけを変更する。GUIで解釈できない宣言は拒否し、C#編集へ渡す。</summary>
 public static partial class DatabaseDesigner{
     public static Definition Empty(string id,string name)=>new(id,name,DefinitionKind.Database,"UserCode.ManagedDb","",new("1",[new("Database.cs","using Seamless.Database;\nnamespace UserCode;\ninternal static partial class DatabaseGenerator;\npublic sealed partial class ManagedDb(DatabaseContainerOptions options):DatabaseContainer(options){\n}\n")],[]));
@@ -42,20 +49,21 @@ public static partial class DatabaseDesigner{
         var database=Container(compilation,definition);
         var oldNamespace=database.ContainingNamespace;
         var converted=new List<string>();
+        var renamedFiles=new List<SourceFile>();
         foreach(var file in definition.Source.Files){
             var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==file.Path);
             var unit=(CompilationUnitSyntax)tree.GetRoot();
-            if(unit.ContainsDiagnostics||unit.ContainsDirectives||unit.AttributeLists.Count>0||unit.Externs.Count>0||
+            if(unit.ContainsDiagnostics||(managedPath is null||file.Path==managedPath)&&(unit.ContainsDirectives||unit.AttributeLists.Count>0||unit.Externs.Count>0||
                 unit.Usings.Any(item=>item.GlobalKeyword.RawKind!=0)||unit.Members.Count==0||
-                unit.Members.Any(item=>item is not BaseNamespaceDeclarationSyntax)){
+                unit.Members.Any(item=>item is not BaseNamespaceDeclarationSyntax))){
                 throw new ManagementException("Validation","1ファイルにまとめられない宣言があります: "+file.Path);
             }
             var rewrite=new ManagedDatabaseRename(compilation.GetSemanticModel(tree),database,oldNamespace,name);
             var updated=(CompilationUnitSyntax)rewrite.Visit(unit)!;
             if(managedPath is not null){
-                // 名前だけを変更する1ファイル定義は、末尾コメントを含めてソース全体を引き継ぐ。
-                var renamed=definition.Source with{Files=[file with{Path=name+".cs",Text=updated.ToFullString()}]};
-                return definition with{EntryType=name+".Database",Source=renamed};
+                // 名前だけを変更する定義は、末尾コメントを含めてソース全体を引き継ぐ。主ファイルだけ新しい名前にし、追加ファイルのパスは変えない。
+                renamedFiles.Add(file with{Path=file.Path==managedPath?name+".cs":file.Path,Text=updated.ToFullString()});
+                continue;
             }
             foreach(var member in updated.Members.OfType<BaseNamespaceDeclarationSyntax>()){
                 var block=member as NamespaceDeclarationSyntax??SyntaxFactory.NamespaceDeclaration(member.Name)
@@ -67,6 +75,7 @@ public static partial class DatabaseDesigner{
                 converted.Add(block.ToFullString().TrimEnd());
             }
         }
+        if(managedPath is not null){return definition with{EntryType=name+".Database",Source=definition.Source with{Files=renamedFiles.ToArray()}};}
         var source=definition.Source with{Files=[new(name+".cs",string.Join("\n",converted)+"\n")]};
         return definition with{EntryType=name+".Database",Source=source};
     }
@@ -96,10 +105,17 @@ public static partial class DatabaseDesigner{
     }
     private static string? ManagedFilePath(Definition definition){
         var entryType=definition.EntryType.Split('.');
-        if(entryType is [var name,"Database"]&&definition.Source.Files is [var file]&&file.Path==name+".cs"){return file.Path;}
+        if(entryType is [var name,var container]&&(container=="Database"||container==name)&&
+            ManagedDatabaseFiles.HasLayout(definition.Source.Files,name)){return definition.Source.Files[0].Path;}
         return null;
     }
     private static Definition AppendManagedDeclarations(Definition definition,string path,string ns,string[] usings,string declaration){
+        var source=definition.Source.Files.Single(file=>file.Path==path);
+        var root=ManagedQueryRoot(SyntaxFactory.ParseCompilationUnit(source.Text),definition);
+        if(root is not null&&NamespaceName(root)==ns&&usings.Length==0){
+            var edit=AppendMember(root,FormatCompactSource(declaration));
+            return ManagedDatabaseFiles.ReplaceFile(definition,source,source.Text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Text));
+        }
         var block=FormatCompactSource("namespace "+ns+"{\n"+string.Concat(usings.Select(value=>"using "+value+";\n"))+declaration+"\n}");
         return AppendManagedSource(definition,path,block);
     }
@@ -182,10 +198,196 @@ public static partial class DatabaseDesigner{
     }
     private static INamedTypeSymbol[] RowTypes(IPropertySymbol property){if(property.Type is not INamedTypeSymbol{TypeArguments.Length:2} table||table.Name is not ("Table" or "Relation")||table.TypeArguments.Any(type=>type is not INamedTypeSymbol)){throw new ManagementException("Unsupported","この表はC#で編集してください。");}return table.TypeArguments.Cast<INamedTypeSymbol>().ToArray();}
     private static string TypeName(ITypeSymbol type)=>type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(SymbolDisplayFormat.FullyQualifiedFormat.MiscellaneousOptions|SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier));
-    private static TypeDeclarationSyntax Declaration(INamedTypeSymbol type)=>type.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() as TypeDeclarationSyntax??throw new ManagementException("Unsupported","複数の宣言や外部型はC#で編集してください: "+type.Name);
+    private static TypeDeclarationSyntax Declaration(INamedTypeSymbol type){
+        var declarations=type.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath).Take(2).ToArray();
+        if(declarations.Length==1&&declarations[0].GetSyntax() is TypeDeclarationSyntax source){return source;}
+        throw new ManagementException("Unsupported","複数の宣言や外部型はC#で編集してください: "+type.Name);
+    }
     public static TableDesign Read(Definition definition,string path)=>ReadTable(definition,path,Property(Container(Compilation(definition),definition),path));
-    internal static TableDesign[] ReadTables(Definition definition)=>TableProperties(Container(Compilation(definition),definition))
-        .Select(item=>ReadTable(definition,item.Key,item.Value)).ToArray();
+    // 同じ定義を左ツリー・関係図・追加欄で読む。保存するのは設計情報だけで、Roslynのコンパイルは保持しない。
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Definition,RelationshipReader> RelationshipReaders=new();
+    internal sealed record RelationshipModel(IReadOnlyList<TableDesign> Tables,IReadOnlySet<(string Table,string Name)> ImportedRelations,IReadOnlyDictionary<string,(int X,int Y)> Positions);
+    private sealed class RelationshipReader{
+        private readonly object gate=new();
+        private RelationshipModel? model;
+        internal RelationshipModel Read(Definition definition){
+            lock(this.gate){
+                if(this.model is not null){return this.model;}
+                var tables=ReadTables(definition,out var imported,out var positions);
+                this.model=new(tables.OrderBy(table=>table.Path,StringComparer.Ordinal).ToArray(),imported,positions);
+                return this.model;
+            }
+        }
+    }
+    internal static RelationshipModel ReadRelationshipModel(Definition definition)=>RelationshipReaders.GetValue(definition,static _=>new()).Read(definition);
+    internal static TableDesign[] ReadTables(Definition definition,out HashSet<(string Table,string Name)> importedRelations)=>
+        ReadTables(definition,out importedRelations,out _);
+    internal static TableDesign[] ReadTables(Definition definition,out HashSet<(string Table,string Name)> importedRelations,out Dictionary<string,(int X,int Y)> diagramPositions){
+        importedRelations=[];
+        diagramPositions=new(StringComparer.Ordinal);
+        var properties=TableProperties(Container(Compilation(definition),definition));
+        var tables=properties.Select(item=>ReadTable(definition,item.Key,item.Value,validateEditor:false)).ToArray();
+        var imported=new Dictionary<(string Schema,string Name),(string Path,Dictionary<string,string> Columns,string? Features)>();
+        foreach(var (path,property) in properties){
+            if(DiagramPosition(property)?.ConstructorArguments is{Length:2} coordinates&&
+               coordinates[0].Value is int x&&coordinates[1].Value is int y&&x>=0&&y>=0){diagramPositions.Add(path,(x,y));}
+            var row=RowTypes(property)[1];
+            var attribute=row.GetAttributes().Concat(property.GetAttributes()).FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
+            if(attribute?.ConstructorArguments is not{Length:3} arguments||
+               arguments[0].Value is not string schema||arguments[1].Value is not string name){continue;}
+            var columns=new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach(var column in Columns(row)){
+                var sqlName=column.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")
+                    ?.ConstructorArguments[0].Value as string;
+                columns.Add(sqlName??column.Name,column.Name);
+            }
+            imported.Add((schema,name),(path,columns,arguments[2].Value as string));
+        }
+        var positions=tables.Select((table,index)=>(table.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
+        foreach(var source in imported.Values){
+            if(source.Features is null){continue;}
+            using var document=global::System.Text.Json.JsonDocument.Parse(source.Features);
+            var relations=new List<ForeignKeyDesign>();
+            var index=positions[source.Path];
+            var table=tables[index];
+            foreach(var feature in document.RootElement.EnumerateArray()){
+                var kind=feature.GetProperty("Kind").GetString();
+                if(kind=="PrimaryKey"){
+                    var original=feature.GetProperty("Definition").GetProperty("Columns").EnumerateArray()
+                        .Select(column=>source.Columns.GetValueOrDefault(column.GetProperty("Name").GetString()!)).OfType<string>().ToArray();
+                    var current=table.Columns.Where(column=>column.PrimaryKey).Select(column=>column.Name).ToHashSet(StringComparer.Ordinal);
+                    if(original.Length==current.Count&&current.SetEquals(original)){table=table with{ImportedKeyOrder=original};}
+                }
+                if(kind!="ForeignKey"){continue;}
+                var key=feature.GetProperty("Definition");
+                var targetSchema=key.GetProperty("ReferencedSchema").GetString()!;
+                var targetName=key.GetProperty("ReferencedTable").GetString()!;
+                var targetPath=imported.TryGetValue((targetSchema,targetName),out var target)?target.Path:string.Join(".",new[]{targetSchema,targetName}.Where(part=>part.Length>0));
+                var pairs=key.GetProperty("Columns").EnumerateArray().Select(pair=>(From:pair.GetProperty("Column").GetString()!,To:pair.GetProperty("ReferencedColumn").GetString()!)).ToArray();
+                var name=key.GetProperty("Name").GetString()!;
+                relations.Add(new(name,targetPath,pairs.Select(pair=>source.Columns.GetValueOrDefault(pair.From,pair.From)).ToArray(),
+                    pairs.Select(pair=>target.Columns?.GetValueOrDefault(pair.To,pair.To)??pair.To).ToArray()));
+                importedRelations.Add((source.Path,name));
+            }
+            tables[index]=table with{ForeignKeys=[..table.ForeignKeys,..relations]};
+        }
+        return tables;
+    }
+    private static AttributeData? DiagramPosition(IPropertySymbol property)=>property.GetAttributes()
+        .FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.RelationshipDiagramPositionAttribute");
+    internal static Definition ApplyRelationshipPosition(Definition definition,string path,int x,int y){
+        if(x<0||y<0){throw new ManagementException("Validation","テーブルの位置が範囲外です。");}
+        var property=Property(Container(Compilation(definition),definition),path);
+        if(IsGeneratedTable(property)){
+            definition=ApplyRelationships(definition,path,[]);
+            property=Property(Container(Compilation(definition),definition),path);
+        }
+        if(property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not PropertyDeclarationSyntax syntax){
+            throw new ManagementException("Unsupported","この表の位置はC#で編集してください。");
+        }
+        var position=(PropertyDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(FormattableString.Invariant(
+            $"[global::Seamless.Database.RelationshipDiagramPosition({x},{y})] int Placeholder => 0;"))!;
+        var leading=syntax.GetLeadingTrivia();
+        var indentation=leading.LastOrDefault().IsKind(SyntaxKind.WhitespaceTrivia)?leading.Last():default;
+        var attributeList=position.AttributeLists[0].WithTrailingTrivia(SyntaxFactory.EndOfLine(FileNewLine(syntax)));
+        if(indentation.RawKind!=0){attributeList=attributeList.WithTrailingTrivia(attributeList.GetTrailingTrivia().Add(indentation));}
+        var trimmed=syntax.WithoutLeadingTrivia();
+        PropertyDeclarationSyntax updated;
+        if(DiagramPosition(property)?.ApplicationSyntaxReference?.GetSyntax() is AttributeSyntax previous){
+            if(previous.Parent is AttributeListSyntax{Attributes.Count:1} previousList&&
+                !previousList.GetTrailingTrivia().Any(trivia=>trivia.IsKind(SyntaxKind.EndOfLineTrivia))&&
+                previousList.GetTrailingTrivia().All(trivia=>trivia.IsKind(SyntaxKind.WhitespaceTrivia))){
+                updated=syntax.ReplaceNode(previousList,attributeList.WithLeadingTrivia(previousList.GetLeadingTrivia()));
+            }else{
+                updated=syntax.ReplaceNode(previous,position.AttributeLists[0].Attributes[0].WithTriviaFrom(previous));
+            }
+        }else{
+            updated=trimmed.WithAttributeLists(trimmed.AttributeLists.Insert(0,attributeList)).WithLeadingTrivia(leading);
+        }
+        var text=syntax.SyntaxTree.GetRoot().ReplaceNode(syntax,updated).ToFullString();
+        var files=definition.Source.Files.Select(file=>file.Path==syntax.SyntaxTree.FilePath?file with{Text=text}:file).ToArray();
+        return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+    }
+    internal static string[] RelationshipKeyOrder(TableDesign 表)=>表.ImportedKeyOrder.Length>0?表.ImportedKeyOrder:表.Columns.Where(列=>列.PrimaryKey).Select(列=>列.Name).ToArray();
+    internal static string? RelationshipProblem(TableDesign 子,TableDesign? 親,ForeignKeyDesign 参照,bool 取り込みか){
+        if(親 is null){return "参照先のテーブルがありません。";}
+        if(参照.Columns.Length==0||参照.Columns.Length!=参照.ReferencedColumns.Length||
+           参照.Columns.Distinct(StringComparer.Ordinal).Count()!=参照.Columns.Length||
+           参照.ReferencedColumns.Distinct(StringComparer.Ordinal).Count()!=参照.ReferencedColumns.Length){return "列の対応を確認してください。";}
+        for(var i=0;i<参照.Columns.Length;i++){
+            var 子列=子.Columns.FirstOrDefault(列=>列.Name==参照.Columns[i]);
+            var 親列=親.Columns.FirstOrDefault(列=>列.Name==参照.ReferencedColumns[i]);
+            if(子列 is null||親列 is null){return "参照に使う列がありません。";}
+            if(!取り込みか&&子列.Type.TrimEnd('?')!=親列.Type.TrimEnd('?')){return "対応する列の型が一致しません。";}
+        }
+        if(!取り込みか&&!親.Columns.Where(列=>列.PrimaryKey).Select(列=>列.Name).ToHashSet(StringComparer.Ordinal).SetEquals(参照.ReferencedColumns)){
+            return "参照先の主キーが変更されています。";
+        }
+        return null;
+    }
+    internal static Definition ApplyRelationships(Definition definition,string path,ForeignKeyDesign[] relations){
+        var property=Property(Container(Compilation(definition),definition),path);
+        if(property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not PropertyDeclarationSyntax syntax){
+            throw new ManagementException("Unsupported","この表の外部キーはC#で編集してください。");
+        }
+        var prefix=string.Join("\n",relations.Select(relation=>"[global::Seamless.Database.ForeignKey("+Literal(relation.Name)+","+Literal(relation.ReferencedTable)+
+            ",new string[]{"+string.Join(",",relation.Columns.Select(Literal))+"},new string[]{"+string.Join(",",relation.ReferencedColumns.Select(Literal))+"})]"));
+        string sourcePath;
+        Func<string,string> update;
+        if(IsGeneratedTable(property)){
+            var owner=property.ContainingType.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath)
+                .Select(reference=>reference.GetSyntax()).OfType<TypeDeclarationSyntax>().First();
+            var origin=RowTypes(property)[1].GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
+            if(origin?.ConstructorArguments is{Length:3} arguments&&arguments[0].Value is string schema&&arguments[1].Value is string name){
+                prefix+="\n[global::Seamless.Database.ImportedDatabaseObject("+Literal(schema)+","+Literal(name)+")]";
+            }
+            var edit=AppendMember(owner,prefix+"\npublic partial "+syntax.Type+" "+syntax.Identifier.Text+"{get;}");
+            sourcePath=owner.SyntaxTree.FilePath;
+            update=text=>text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Text);
+        }else{
+            var root=syntax.SyntaxTree.GetRoot();
+            var attributes=property.GetAttributes().Where(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ForeignKeyAttribute")
+                .Select(attribute=>attribute.ApplicationSyntaxReference?.Span).ToHashSet();
+            var lists=syntax.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>!attributes.Contains(attribute.Span)))))
+                .Where(list=>list.Attributes.Count>0);
+            var parsed=(PropertyDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(prefix+"\nint Placeholder => 0;")!;
+            var updated=syntax.WithAttributeLists(SyntaxFactory.List(lists.Concat(parsed.AttributeLists))).WithTriviaFrom(syntax);
+            sourcePath=syntax.SyntaxTree.FilePath;
+            update=_=>root.ReplaceNode(syntax,updated).ToFullString();
+        }
+        var files=definition.Source.Files.Select(file=>file.Path==sourcePath?file with{Text=update(file.Text)}:file).ToArray();
+        return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+    }
+    internal static Definition RenameRelationship(Definition definition,string path,string previous,string name){
+        if(previous==name){return definition;}
+        var model=ReadRelationshipModel(definition);
+        var table=model.Tables.SingleOrDefault(table=>table.Path==path);
+        if(table is null||!table.ForeignKeys.Any(relation=>relation.Name==previous)){
+            throw new ManagementException("NotFound","リレーションシップがありません。");
+        }
+        if(model.Tables.Any(table=>table.ForeignKeys.Any(relation=>relation.Name==name))){
+            throw new ManagementException("Conflict","同名のリレーションシップがあります。");
+        }
+        if(!model.ImportedRelations.Contains((path,previous))){
+            var relations=table.ForeignKeys.Where(relation=>!model.ImportedRelations.Contains((path,relation.Name)))
+                .Select(relation=>relation.Name==previous?relation with{Name=name}:relation).ToArray();
+            return ApplyRelationships(definition,path,relations);
+        }
+        var property=Property(Container(Compilation(definition),definition),path);
+        var metadata=RowTypes(property)[1].GetAttributes().Concat(property.GetAttributes()).First(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
+        if(metadata.ConstructorArguments[2].Value is not string json||metadata.ApplicationSyntaxReference?.GetSyntax() is not AttributeSyntax{ArgumentList:{} arguments} attribute||
+           (arguments.Arguments.FirstOrDefault(argument=>argument.NameColon?.Name.Identifier.ValueText=="sourceFeatures")??arguments.Arguments.ElementAtOrDefault(2)) is not{} source){
+            throw new ManagementException("Unsupported","取り込み元の外部キー定義を編集できません。");
+        }
+        var features=global::System.Text.Json.Nodes.JsonNode.Parse(json)!.AsArray();
+        var key=features.Where(feature=>feature?["Kind"]?.GetValue<string>()=="ForeignKey")
+            .Select(feature=>feature!["Definition"]!).Single(feature=>feature["Name"]?.GetValue<string>()==previous);
+        key["Name"]=name;
+        var text=Literal(features.ToJsonString());
+        var files=definition.Source.Files.Select(file=>file.Path==attribute.SyntaxTree.FilePath
+            ?file with{Text=file.Text.Remove(source.Expression.SpanStart,source.Expression.Span.Length).Insert(source.Expression.SpanStart,text)}:file).ToArray();
+        return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+    }
     internal static MigrationDefinition? RecoverTableMigration(Definition published,Definition draft){
         var beforeCompilation=Compilation(published);
         var afterCompilation=Compilation(draft);
@@ -251,6 +453,14 @@ public static partial class DatabaseDesigner{
     }
     private static bool PartialTableDeclaration(PropertyDeclarationSyntax syntax)=>syntax.Modifiers.Any(SyntaxKind.PartialKeyword)&&
         syntax.AccessorList is{} accessors&&accessors.Accessors.All(accessor=>accessor.SemicolonToken.IsKind(SyntaxKind.SemicolonToken));
+    internal static Definition RenameRelationshipTable(Definition definition,string path,string name){
+        var design=Read(definition,path);
+        if(name==design.Name){return definition;}
+        if(IsGeneratedTable(Property(Container(Compilation(definition),definition),path))){
+            definition=ApplyRelationships(definition,path,[]);
+        }
+        return Apply(definition,design with{Name=name});
+    }
     // [予約名] すべての入口がルートの入口を返す Database を持つので、表・スキーマ・ビュー・関数の名前に使えない(DB生成器の SDB002 と同じ)。
     private const string RootAccessName="Database";
     private static void ObjectName(string value){Identifier(value);if(value==RootAccessName){throw new ManagementException("Validation","名前 Database は、入口からルートへ戻る Database と重なるので使えません。");}}
@@ -266,14 +476,18 @@ public static partial class DatabaseDesigner{
         var line=source.Lines.GetLineFromPosition(owner.SpanStart);
         var indent=source.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(line.Start,owner.SpanStart));
         if(!indent.AsSpan().Trim().IsEmpty){
-            indent=new string(' ',4*owner.Ancestors().Count(node=>node is NamespaceDeclarationSyntax or TypeDeclarationSyntax));
+            indent=new string(' ',4*owner.Ancestors().Count(node=>node is NamespaceDeclarationSyntax or TypeDeclarationSyntax or ExtensionBlockDeclarationSyntax));
         }
         var indented=string.Join(newLine,member.Trim().ReplaceLineEndings("\n").Split('\n')
             .Select(text=>indent+"    "+text));
         if(owner is TypeDeclarationSyntax type&&type.OpenBraceToken.RawKind==0&&type.SemicolonToken is{RawKind:>0,IsMissing:false} semicolon){
             return(semicolon.SpanStart,semicolon.Span.Length,"{"+newLine+indented+newLine+indent+"}");
         }
-        var close=owner is NamespaceDeclarationSyntax ns?ns.CloseBraceToken:((TypeDeclarationSyntax)owner).CloseBraceToken;
+        var close=owner switch{
+            NamespaceDeclarationSyntax ns=>ns.CloseBraceToken,
+            ExtensionBlockDeclarationSyntax extension=>extension.CloseBraceToken,
+            _=>((TypeDeclarationSyntax)owner).CloseBraceToken
+        };
         if(close.RawKind==0||close.IsMissing){throw new ManagementException("Validation","宣言を追加する前に、クラスの閉じ括弧を確認してください。");}
         var previous=close.GetPreviousToken();
         var start=previous.Span.End;
@@ -448,6 +662,57 @@ public static partial class DatabaseDesigner{
             ArgumentList.Arguments.Count:1} factory?factory:null;
     }
 
+    internal static TableTriggerDesign[] ReadTableTriggers(Definition definition,string path)=>
+        TableTriggerDeclarations(definition,path).Select(static item=>item.Trigger).ToArray();
+
+    internal static Definition SetTableTriggerEnabled(Definition definition,string path,TableTriggerDesign baseline,bool enabled){
+        var matches=TableTriggerDeclarations(definition,path).Where(item=>item.Trigger.Name==baseline.Name).ToArray();
+        if(matches is not [var match]||match.Trigger!=baseline){
+            throw new ManagementException("Conflict","トリガーの宣言が変更されています。現在の定義を確認してください。");
+        }
+        if(baseline.Enabled==enabled){return definition;}
+        var invocation=match.Invocation;
+        var literal=SyntaxFactory.LiteralExpression(enabled?SyntaxKind.TrueLiteralExpression:SyntaxKind.FalseLiteralExpression);
+        var changed=match.EnabledArgument is{} argument
+            ?invocation.ReplaceNode(argument.Expression,literal.WithTriviaFrom(argument.Expression))
+            :invocation.AddArgumentListArguments(SyntaxFactory.Argument(literal).WithNameColon(SyntaxFactory.NameColon("enabled")));
+        var file=definition.Source.Files.Single(item=>item.Path==invocation.SyntaxTree.FilePath);
+        var source=file.Text.Remove(invocation.SpanStart,invocation.Span.Length).Insert(invocation.SpanStart,changed.ToString());
+        return ManagedDatabaseFiles.ReplaceFile(definition,file,source);
+    }
+
+    private static IEnumerable<(TableTriggerDesign Trigger,InvocationExpressionSyntax Invocation,ArgumentSyntax? EnabledArgument)>
+        TableTriggerDeclarations(Definition definition,string path){
+        var compilation=Compilation(definition);
+        var property=Property(Container(compilation,definition),path);
+        property=property.PartialImplementationPart??property;
+        if(property.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not PropertyDeclarationSyntax syntax||
+            syntax.SyntaxTree.FilePath==GeneratedTablesPath||TableGetter(syntax)?.Expression is not
+                MemberAccessExpressionSyntax{Name.Identifier.ValueText:"Table"}){yield break;}
+        var model=compilation.GetSemanticModel(syntax.SyntaxTree);
+        var triggers=new List<(TableTriggerDesign,InvocationExpressionSyntax,ArgumentSyntax?)>();
+        var expression=TableGetterExpression(syntax);
+        while(expression is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:var receiver}} invocation
+            &&model.GetOperation(invocation) is IInvocationOperation call
+            &&call.TargetMethod.ContainingType.OriginalDefinition.ToDisplayString() is "Seamless.Database.Table<TKey, TRecord>" or "Seamless.Database.Table<TRecord>"){
+            var events=call.TargetMethod.Name switch{
+                "AfterInsert"=>TriggerEvent.Insert,
+                "AfterUpdate"=>TriggerEvent.Update,
+                "AfterDelete"=>TriggerEvent.Delete,
+                _=>call.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="events")?.Value.ConstantValue
+                    is {HasValue:true,Value:int mask}?(TriggerEvent)mask:0
+            };
+            var state=call.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="enabled");
+            if((int)events is >=1 and <=7&&(state is null||state.Value.ConstantValue is {HasValue:true,Value:bool})
+                &&call.Arguments.FirstOrDefault(static argument=>argument.Parameter?.Name=="handler")?.Value
+                    is IDelegateCreationOperation{Target:IMethodReferenceOperation reference}){
+                triggers.Add((new(reference.Method.Name,events,state?.Value.ConstantValue.Value is not false),invocation,state?.Syntax as ArgumentSyntax));
+            }
+            expression=receiver;
+        }
+        for(var index=triggers.Count-1;index>=0;index--){yield return triggers[index];}
+    }
+
     private static string ManagedColumnType(string type){
         var name=type.TrimEnd('?');
         return name is "Guid" or "DateTime" or "DateTimeOffset" or "DateOnly" or "TimeOnly" or "TimeSpan"
@@ -478,7 +743,7 @@ public static partial class DatabaseDesigner{
         foreach(var change in changes.OrderByDescending(change=>change.Start)){
             source=source.Remove(change.Start,change.Length).Insert(change.Start,change.Text);
         }
-        return definition with{Source=definition.Source with{Files=[file with{Text=source}]}};
+        return ManagedDatabaseFiles.ReplaceFile(definition,file,source);
 
         static bool IsGeneratedRows(NamespaceDeclarationSyntax block)=>
             !block.ContainsDirectives&&

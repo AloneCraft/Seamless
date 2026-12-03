@@ -83,11 +83,22 @@ internal sealed partial class SqlBinder{
         }
     }
     private BoundExpression Compare(string operation,BoundExpression left,BoundExpression right,TSqlFragment at){
+        if(left.Type.Name=="sql_variant"||right.Type.Name=="sql_variant"){
+            var (variant,text)=left.Type.Name=="sql_variant"?(left,right):(right,left);
+            if(this.useAuthenticatedRoutineSession&&operation is "Equal" or "NotEqual"
+                &&text.Type.Name is "nchar" or "nvarchar"&&text.Type.Length is >0 and <=4000){
+                var collation=text.Type.Collation??this.catalog.DatabaseCollation;
+                var matches=new BoundCall($"{FunctionsNamespace}.SqlCompare.VariantUnicodeEquals",
+                    [new(variant,null,null),new(text,null,null),new(null,CSharpNames.String(collation),null)],SqlTypeRules.Bit);
+                return operation=="Equal"?matches:new BoundNot(matches);
+            }
+            throw Unsupported(at,"SQLT064","sql_variant の値比較");
+        }
         var type=SqlTypeRules.Common(left.Type,right.Type);
         if(SqlTypeRules.IsNull(type)){
             type=SqlTypeRules.Int;
         }
-        if(type.Name is "xml" or "text" or "ntext" or "image"){
+        if(type.Name is "xml" or "text" or "ntext" or "image" or "geography"){
             throw Unsupported(at,"SQLT064",$"{type.Name} の比較(本物ではエラー 402)");
         }
         return new BoundComparison(operation,this.Convert(left,type,at),this.Convert(right,type,at),this.CollationOf(left,right));
@@ -107,6 +118,11 @@ internal sealed partial class SqlBinder{
                 return this.BindScalar(parenthesis.Expression,scope,aggregateAllowed);
             case ColumnReferenceExpression column:
                 return this.ResolveColumn(column,scope);
+            case VariableReference variable:
+                if(this.variables is not null&&this.variables.TryGetValue(variable.Name,out var binding)){
+                    return binding;
+                }
+                throw Unsupported(variable,"SQLT117",$"宣言されていない変数 {variable.Name}");
             case IntegerLiteral integer:
                 return IntegerLiteralOf(integer.Value,false);
             case NumericLiteral numeric:
@@ -348,6 +364,14 @@ internal sealed partial class SqlBinder{
                 return new BoundColumn(found[0].Row,found[0].Column);
             }
         }
+        if(parts.Length>=2&&columnName is "Lat" or "Long" or "STSrid"){
+            var receiver=new MultiPartIdentifier();
+            foreach(var identifier in reference.MultiPartIdentifier.Identifiers.SkipLast(1)){receiver.Identifiers.Add(identifier);}
+            var source=this.ResolveColumn(new ColumnReferenceExpression{MultiPartIdentifier=receiver},scope);
+            if(source.Type.Name=="geography"){
+                return new BoundCall($"{FunctionsNamespace}.SqlGeographyFunctions.{columnName}",[new(source,null,null)],columnName=="STSrid"?SqlTypeRules.Int:SqlTypeRules.Float);
+            }
+        }
         throw new TranslationUnsupportedException("SQLT072",$"列 {string.Join(".",parts)} が見つからない(本物ではエラー 207)。",reference.StartLine,reference.StartColumn);
     }
     // ---- 副問い合わせ ----
@@ -365,7 +389,9 @@ internal sealed partial class SqlBinder{
         return select;
     }
     // ---- 型 ----
-    private SqlTypeDescriptor DataType(DataTypeReference reference){
+    internal SqlTypeDescriptor LocalVariableType(SqlDataTypeReference reference)=>this.DataType(reference,defaultLength:1);
+
+    private SqlTypeDescriptor DataType(DataTypeReference reference,int defaultLength=30){
         string name;
         var parameters=new List<string>();
         switch(reference){
@@ -375,6 +401,7 @@ internal sealed partial class SqlBinder{
                 break;
             case UserDataTypeReference user:
                 name=user.Name.BaseIdentifier.Value.ToLowerInvariant();
+                if(name=="sysname"&&user.Name.Identifiers.Count==1){return SqlTypeRules.NVarChar(128,catalog.DatabaseCollation);}
                 break;
             default:
                 throw Unsupported(reference,"SQLT080",reference.GetType().Name);
@@ -391,8 +418,8 @@ internal sealed partial class SqlBinder{
         byte? scale=null;
         if(name is "char" or "varchar" or "nchar" or "nvarchar" or "binary" or "varbinary"){
             if(parameters.Count==0){
-                // 長さを書かない CAST・CONVERT は 30(本物と同じ)。
-                length=30;
+                // 省略時は CAST・CONVERT なら30、変数宣言なら1。
+                length=defaultLength;
             }else if(parameters[0].Equals("max",StringComparison.OrdinalIgnoreCase)){
                 length=-1;
             }else{

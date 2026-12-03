@@ -3,9 +3,20 @@ namespace Seamless.Management;
 public sealed record GatewaySchemaDraftRequest(string DatabaseId,long Version,string? ExpectedSourceHash=null);
 public sealed record GatewaySchemaDraft(string Path,string TypeNamespace,string? SourceHash,bool Published);
 
+/// <summary>公開 DB の省メモリ設定。未設定はリビジョン0と null で表す。</summary>
+public sealed record DatabaseCalibrationSettings(long Revision,double? MaximumLowMemoryDelayPercent);
+/// <summary>別の管理者の保存を上書きしないよう、読んだ設定のリビジョンを指定する。</summary>
+public sealed record DatabaseCalibrationSettingsEdit(string DatabaseId,long ExpectedRevision,double MaximumLowMemoryDelayPercent);
+
 public sealed record CatalogDatabase(string Id,string Name,string DefinitionId,long Version,string ArtifactHash,bool IsSystem){
     public string? PlacementError{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? HostCompatibilityError{get;init;}
     public bool DeletionPending{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanManageSqlHistoryReaders{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CanManageCalibrationSettings{get;init;}
 }
 public sealed record RenameDatabaseRequest(string DatabaseId,string ExpectedName,string Name,Guid OperationId);
 public sealed record CatalogRequest(string DatabaseId,string VersionToken="",long Cursor=0,string? Schema=null,string? Kind=null,string? ObjectId=null,string? NameFilter=null,bool IncludeSystemObjects=true);
@@ -21,12 +32,13 @@ public sealed record CatalogField(string Name,string Type){
 }
 public sealed record CatalogSource(string DefinitionId,long Version,string ArtifactHash,string? Path,int Start,int Length,bool Available){public string? UnavailableReason{get;init;}}
 public sealed record CatalogObjectDetails(CatalogObject Object,CatalogField[] Columns,CatalogField[] KeyMembers,CatalogField[] Parameters,string? ReturnType,CatalogSource Source,ForeignKeyDesign[]? ForeignKeys=null){
+    /// <summary>公開された C# の表で、集合代入を使うかを表す。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UsesRelation{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CatalogViewSource? ViewSource{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CatalogTableConstraint[]? Constraints{get;init;}
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public bool? UsesRelation{get;init;}
 }
 public sealed record CatalogViewSource(string? OriginalCSharp,string? OptimizedCSharp,string? ImportedSql);
 public sealed record CatalogTableConstraint(string Name,string Kind,bool IsDisabled);

@@ -13,4 +13,5 @@
     <Compile Remove="RegressionSources/**/*.cs" />
     <EmbeddedResource Include="RegressionSources/**/*.cs" LogicalName="RegressionSources/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="../../Document/performance/20261130-Seamlessネイティブ最適化のゴールプロンプト.md" LogicalName="DatabaseOptimizationLedger.md" /></ItemGroup>
 </Project>

@@ -56,43 +56,6 @@ public sealed class ContextualAdditions{
         Assert.Equal(role,Get<Guid?>(view,"ロールID"));Assert.Single(Get<IList>(view,"規則").Cast<object>());
     }
 
-    [Fact]public async Task SettingsPlusOpensExistingOptionalInputsAndRespectsFixedProperties(){
-        var view=new サーバー設定ビュー();var settings=new ManagementServerSettings();
-        var snapshot=new ServerSettingsSnapshot(1,settings,settings,false,[nameof(ManagementServerSettings.ResponseWriteTimeout)],"isolated","",null,1,0,"http://127.0.0.1/");
-        Set(view,"情報",snapshot);Set(view,"編集値",settings);
-        var commands=Commands(view);
-        Assert.DoesNotContain(commands.検索("settings",""),command=>command.ID=="timeout");
-        await commands.実行Async("request","settings");
-        Assert.True(Get<bool>(view,"通信予算展開か"));Assert.Same(settings,Get<ManagementServerSettings>(view,"編集値"));
-        await Assert.ThrowsAsync<InvalidOperationException>(()=>commands.実行Async("timeout","settings"));
-    }
-
-    [Fact]public async Task EmbeddedSettingsWithoutAvailableCommandsDoNotOpenAnEmptyMenu(){
-        var view=new サーバー設定ビュー();var settings=new ManagementServerSettings();
-        var snapshot=new ServerSettingsSnapshot(1,settings,settings,false,[],"isolated","",null,1,0,"http://127.0.0.1/"){
-            ExecutionMode=ManagementExecutionMode.Embedded,
-            UnavailableProperties=[nameof(ManagementServerSettings.MaximumBufferedRequestBytes),nameof(ManagementServerSettings.MaximumPendingWriteBytes),nameof(ManagementServerSettings.ResponseWriteTimeout),nameof(ManagementServerSettings.ExternalManagerOrigin)]
-        };
-        Set(view,"情報",snapshot);Set(view,"編集値",settings);
-        var commands=Commands(view);Assert.Empty(commands.検索("settings",""));
-        var host=new 追加メニューホスト();Parameter(host,"ID","settings");Parameter(host,"登録",commands);
-        var request=new 対象操作要求("settings",default,0,0);
-        Invoke(host,"開く時",request);Assert.Null(Get<対象操作要求?>(host,"要求"));
-        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoRenderScripts>().BuildServiceProvider();
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            var rendered=await renderer.RenderComponentAsync<追加メニューホスト>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                ["ID"]="settings",["名前"]="Settings",["登録"]=commands,["実行時"]=EventCallback.Factory.Create<string>(new object(),(string ID)=>commands.実行Async(ID,"settings"))
-            }));
-            var html=rendered.ToHtmlString();var plus=Regex.Match(html,"<button\\b[^>]*>");
-            Assert.True(plus.Success);Assert.Contains("disabled",plus.Value);Assert.DoesNotContain("role=\"dialog\"",html);
-        });
-        Set(view,"情報",snapshot with{ExecutionMode=ManagementExecutionMode.Server,UnavailableProperties=[]});
-        Invoke(host,"開く時",request);Assert.Equal(request,Get<対象操作要求?>(host,"要求"));
-        Set(view,"情報",snapshot);Invoke(host,"OnParametersSet");Assert.Null(Get<対象操作要求?>(host,"要求"));
-        Assert.Same(settings,Get<ManagementServerSettings>(view,"編集値"));
-    }
-
     [Fact]public async Task AuditPlusAddsSearchFieldsAndKeepsExistingConditionsVisible(){
         var view=new 監査ビュー();var commands=Commands(view);
         Assert.False((bool)Invoke(view,"条件表示か","database")!);

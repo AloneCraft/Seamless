@@ -1,12 +1,32 @@
-<div class="最適化比較" aria-label="@表示文言.取得("最適化前後の実行計画")">
-    @foreach(var (見出し,表示層,層) in new[]{("最適化前","Original",計画表示層.元のクエリ),("最適化後",論理処理か?"Logical":"Selected",計画表示層.処理)}){
-        <section @key="表示層" aria-label="@表示文言.取得(見出し)">
+@implements IAsyncDisposable
+@inject IJSRuntime スクリプト
+<link rel="stylesheet" href="./_content/Seamless.Management.Components/plan-code-link.css"/>
+
+<div class="最適化比較" @ref="this.比較領域" aria-label="@表示文言.取得("最適化前後の実行計画")">
+    @foreach(var (見出し,表示層,層,同じ図の最適化後) in this.比較する段階()){
+        var 元か=層==計画表示層.元のクエリ;
+        var 段階=元か?"original":"selected";
+        <section @key="表示層" class="@(同じ図の最適化後 is not null?"計画共通図":null)" data-plan-phase="@段階" aria-label="@表示文言.取得(見出し)">
             <h4>@表示文言.取得(見出し)</h4>
+            @if(同じ図の最適化後 is not null){
+                <div class="計画コード対">@this.コード欄(true)@this.コード欄(false)</div>
+            }else{
+                @this.コード欄(元か)
+            }
             @if(!this.計画.Nodes.Any(ノード=>計画グラフ配置.層を取得(ノード)==層)){
                 <p>@表示文言.取得(層==計画表示層.処理&&this.展開記録なしか?"この公開成果物にFLinqの展開記録がありません。":"この段階のノードは未収集です。")</p>
             }else{
-                <計画グラフ 計画="計画" 初期表示層="@表示層" 表示層固定か="true" 対応コード一覧="対応コード一覧"
-                    ノード選択時="ノード選択時" 実測データ="実測データ" 共有検索語="@共有検索語" 共有検索変更時="共有検索変更時"/>
+                @if(元か){
+                    <計画グラフ @ref="this.元の図" 計画="計画" 初期表示層="@表示層" 表示層固定か="true" 対応コード一覧="対応コード一覧"
+                        構築コードへの移動="this.構築コードへの移動"
+                        ノード選択時="ノードを選ぶ時Async" 実測データ="実測データ" 共有検索語="@共有検索語" 共有検索変更時="共有検索変更時"
+                        同じ図の最適化後="同じ図の最適化後"/>
+                }else{
+                    <計画グラフ @ref="this.採用図" 計画="計画" 初期表示層="@表示層" 表示層固定か="true" 対応コード一覧="対応コード一覧"
+                        構築コードへの移動="this.構築コードへの移動"
+                        ノード選択時="ノードを選ぶ時Async" 実測データ="実測データ" 共有検索語="@共有検索語" 共有検索変更時="共有検索変更時"
+                        演算再生記録="演算再生記録" 再生位置="再生位置"/>
+                }
             }
         </section>
     }
@@ -20,4 +40,58 @@
     [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
     [Parameter]public EventCallback<ExecutionPlanNode?> ノード選択時{get;set;}
     [Parameter]public QueryVisualizationData? 実測データ{get;set;}
+    [Parameter]public IReadOnlyDictionary<string,QueryExecutionOperatorFlow>? 演算再生記録{get;set;}
+    [Parameter]public long? 再生位置{get;set;}
+    private RenderFragment コード欄(bool 元か)=>@<div class="計画コード欄" data-plan-code-side="@(元か?"original":"selected")">
+        @{
+            var 文書=this.文書一覧(元か);
+            var 番号=this.文書番号(元か);
+            var 現在=文書.ElementAtOrDefault(番号);
+            var 選択=this.対応項目(元か);
+            var 現在範囲=選択.ElementAtOrDefault(this.対応番号(元か));
+            var 全候補=this.全対応候補(元か);
+            var 選択候補=Array.FindIndex(全候補,値=>値.文書==番号&&値.範囲==現在範囲);
+        }
+        <strong>@表示文言.取得(元か?"元のC#":"生成C#")</strong>
+        @if(文書.Length>1){
+            <select aria-label="@表示文言.取得("表示するコード")" value="@番号" @onchange="引数=>this.文書変更(元か,引数)">
+                @for(var i=0;i<文書.Length;i++){<option value="@i">@文書[i].名前</option>}
+            </select>
+        }else if(現在 is not null){<small class="計画コード名前" title="@現在.名前">@現在.名前</small>}
+        <div class="計画コードスクロール" tabindex="0" aria-label="@表示文言.取得(元か?"元のC#":"生成C#")"
+            data-plan-span-start="@現在範囲?.開始" data-plan-span-length="@現在範囲?.長さ" data-plan-span-node="@this.対応ID(元か)" data-plan-reveal="@this.移動番号">
+            @if(現在 is not null){
+                <pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code>@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre>
+            }else{<p role="status">@表示文言.取得(元か?"対応するソース範囲を取得できません。":"この計画には最終生成C#構造の記録がありません。")</p>}
+        </div>
+        <div class="計画対応操作">
+            @if(全候補.Length>1){
+                <label>@表示文言.取得("対応範囲 {0}件",全候補.Length)
+                    <select value="@選択候補" @onchange="引数=>this.対応変更Async(元か,引数)">
+                        @for(var i=0;i<全候補.Length;i++){<option value="@i">@文書[全候補[i].文書].名前 · @this.範囲名(文書[全候補[i].文書],全候補[i].範囲)</option>}
+                    </select>
+                </label>
+            }
+            @if(現在範囲 is not null){
+                <button type="button" class="控えめボタン" data-ui-sound="open" @onclick="()=>this.対応へ移動Async(元か)">@表示文言.取得("対応箇所へ移動")</button>
+            }else if(this.選択ありか){<span role="status">@表示文言.取得("対応範囲の記録なし")</span>}
+            @if(現在?.範囲.Length>0){
+                <select aria-label="@表示文言.取得("コードからノードを選択")" value="" @onchange="引数=>this.範囲選択時Async(元か,引数)">
+                    <option value="">@表示文言.取得("コードからノードを選択")</option>
+                    @for(var i=0;i<現在.範囲.Length;i++){<option value="@i">@this.範囲名(現在,現在.範囲[i])</option>}
+                </select>
+            }
+        </div>
+    </div>;
+    private (string 見出し,string 表示層,計画表示層 層,ExecutionPlanNode? 同じ図の最適化後)[] 比較する段階(){
+        // 定数・空集合は前後の計画が同じ位置と値を指す。
+        if(!this.論理処理か&&this.計画.Nodes is [var 元,var 後]&&
+            元 is{Kind:"Constant",Layer:"Original"}&&後 is{Kind:"Constant",Layer:"Selected"}&&
+            元.Inputs.Length==0&&後.Inputs.Length==0&&
+            元.Properties.Count==後.Properties.Count&&元.Properties.All(項目=>後.Properties.GetValueOrDefault(項目.Key)==項目.Value)&&
+            (後 with{Id=元.Id,Layer=元.Layer,Inputs=元.Inputs,Properties=元.Properties})==元){
+            return [("最適化前後","Original",計画表示層.元のクエリ,後)];
+        }
+        return [("最適化前","Original",計画表示層.元のクエリ,null),("最適化後",this.論理処理か?"Logical":"Selected",計画表示層.処理,null)];
+    }
 }

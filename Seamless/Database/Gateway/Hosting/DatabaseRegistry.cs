@@ -15,10 +15,17 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     public GatewayTransactionManager? GatewayTransactions{get;}
     /// <summary>SQL でスキーマを書かない名前の探し方と、作るときの置き場。既定は SQL Server と同じ(dbo→根、作るのは dbo)。</summary>
     public SqlSchemaResolution SchemaResolution{get;init;}=SqlSchemaResolution.SqlServer;
+    internal bool IncludeGroupByStore{get;init;}
     public long Generation{get;}
     public string DefaultDatabaseName{get;private set;}="master";
     public IReadOnlyCollection<DatabaseRegistration> Databases=>this.databases.Values;
-    public void Register(string name,IDatabaseAdapter adapter,bool readOnly=false,string schemaFingerprint="",IReadOnlyList<DatabaseViewDefinition>? views=null,IReadOnlyList<DatabaseRoutineDefinition>? routines=null,string? defaultCollation=null){
+    public void Register(string name,IDatabaseAdapter adapter,bool readOnly=false,string schemaFingerprint="",IReadOnlyList<DatabaseViewDefinition>? views=null,IReadOnlyList<DatabaseRoutineDefinition>? routines=null,string? defaultCollation=null)=>
+        this.Register(name,adapter,null,readOnly,schemaFingerprint,views,routines,defaultCollation);
+    internal void Register(string name,IDatabaseAdapter adapter,ImportedSqlOrigin? sqlOrigin,bool readOnly=false,string schemaFingerprint="",
+        IReadOnlyList<DatabaseViewDefinition>? views=null,IReadOnlyList<DatabaseRoutineDefinition>? routines=null,string? defaultCollation=null)=>
+        this.Register(new DatabaseRegistration(name,adapter,readOnly,schemaFingerprint,views??[],routines??[],defaultCollation){SqlOrigin=sqlOrigin});
+    internal void Register(DatabaseRegistration registration){
+        var (name,adapter,_,_,views,routines,_)=registration;
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(adapter);
         lock(this.publicationGate){
@@ -27,9 +34,12 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
             if(this.GatewayTransactions is not null){if(candidate.Database.Options.GatewayProfile is null){throw new InvalidOperationException("All registered Gateway databases must use the common storage profile.");}this.GatewayTransactions.Register(name,candidate);}
             else if(candidate.Database.Options.GatewayProfile is not null){throw new InvalidOperationException("The database requires its owning Gateway transaction manager.");}
         }
-        if(adapter is InProcessDatabaseAdapter native){views=native.IncludeNativeViews(name,views??[]);}
-        var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase){{name,new(name,adapter,readOnly,schemaFingerprint,views??[],routines??[],defaultCollation)}};
-        if(adapter is InProcessDatabaseAdapter inProcess){inProcess.SetViews(views??[]);inProcess.SetRoutines(routines??[]);}
+        var registeredViews=views;
+        if(adapter is InProcessDatabaseAdapter inProcess){
+            registeredViews=inProcess.IncludeNativeViews(name,registeredViews);
+            inProcess.SetViews(registeredViews);inProcess.SetRoutines(routines);
+        }
+        var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase){{name,registration with{Views=registeredViews}}};
         if(next.Count==1){this.DefaultDatabaseName=name;}Volatile.Write(ref this.databases,next);
         }
     }
@@ -46,13 +56,15 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     internal void Publish(IReadOnlyList<DatabaseRegistration> replacements){
         lock(this.publicationGate){var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase);foreach(var replacement in replacements){if(!next.ContainsKey(replacement.Name)){throw new InvalidOperationException("A generation publication cannot add a database.");}next[replacement.Name]=replacement;}Volatile.Write(ref this.databases,next);}if(this.GatewayTransactions?.IsVersioned!=true){this.ReleaseObsoletePlans();}
     }
-    public SqlTable? FindTable(SqlObjectName name){
-        if(name.Name.StartsWith('#')){
-            // 一時表は現在の接続のものだけを見る。行は実行のたびにその時点の内容を返す。
-            var temporary=sqlSession.Value?.TemporaryTables.GetValueOrDefault(name.Name);
-            if(temporary is null){return null;}
-            return new(name,temporary.Columns,_=>temporary.Rows.ToArray());
+    internal void PublishCreated(DatabaseRegistration registration){
+        lock(this.publicationGate){
+            var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase);
+            if(!next.TryAdd(registration.Name,registration)){throw new InvalidOperationException("The database name is already registered.");}
+            Volatile.Write(ref this.databases,next);
         }
+    }
+    public SqlTable? FindTable(SqlObjectName name){
+        if(name.Name.StartsWith('#')){return FindTemporaryTable(name);}
         this.RejectForeignDatabaseTransaction(name.Database);
         if(name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase)&&name.Name.Equals("databases",StringComparison.OrdinalIgnoreCase)){
             var reference=this.databases.Values.FirstOrDefault();if(reference is null){return null;}if(!SystemCatalogEmulator.TryEmulate("SELECT * FROM sys.databases",reference.Adapter,out var shape)){return null;}
@@ -70,7 +82,9 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         if(!this.databases.TryGetValue(name.Database,out var registration)){return null;}
         registration=this.GatewayTransactions?.ResolveGeneration(registration)??registration;
         using var read=ReadSqlDatabase(registration.Adapter);
-        if(SystemCatalogEmulator.IsMetadataSchema(name.Schema)){return SystemCatalogEmulator.FindMetadataTable(name,registration,this.SchemaResolution);}
+        if(SystemCatalogEmulator.IsMetadataSchema(name.Schema)){
+            return SystemCatalogEmulator.FindMetadataTable(name,registration,this.SchemaResolution);
+        }
         var isSys=name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase);
         if((isSys||name.Schema.Equals("seamless",StringComparison.OrdinalIgnoreCase)&&name.Name.Equals("generated_methods",StringComparison.OrdinalIgnoreCase))&&SystemCatalogEmulator.TryCatalog(name.Name,registration.Adapter,registration.Views,registration.Routines,out var catalog,registration.Name)){
             if(isSys){
@@ -101,7 +115,14 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     }
 
     internal SqlTable? FindAuthorizedTable(SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata> demand,Action<IDatabaseAdapter,SqlObjectName> demandView){
-        if(name.Name.StartsWith('#')||name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase)
+        if(name.Name.StartsWith('#')){
+            if(sqlSession.Value is{} session&&name.Database.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)
+                &&(name.Schema.Length==0||name.Schema.Equals("dbo",StringComparison.OrdinalIgnoreCase))){
+                return FindTemporaryTable(name);
+            }
+            return null;
+        }
+        if(name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase)
             ||name.Schema.Equals("seamless",StringComparison.OrdinalIgnoreCase)&&name.Name.Equals("generated_methods",StringComparison.OrdinalIgnoreCase)){
             return null;
         }
@@ -115,14 +136,15 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         return FindPhysicalTable(registration,name,demand);
     }
 
-    private static DatabaseViewDefinition? FindView(DatabaseRegistration registration,SqlObjectName name)=>registration.Views.FirstOrDefault(view=>string.Equals(view.Schema,name.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(view.Name,name.Name,StringComparison.OrdinalIgnoreCase));
-    private static SqlTable BindView(DatabaseRegistration registration,DatabaseViewDefinition view)=>new(new(registration.Name,view.Schema,view.Name),view.Columns,null,view.Definition){NativeViewRows=view.NativeRows};
-
-    internal SqlRoutine? FindAuthorizedScalarFunction(SqlObjectName name,Action<IDatabaseAdapter,SqlObjectName> demand){
-        var routine=this.FindAuthorizedSqlRoutine(name,RoutineKind.ScalarFunction,demand);
-        if(routine is null){return null;}
-        return new(routine.Value.Name,routine.Value.Definition.Definition);
+    private static SqlTable? FindTemporaryTable(SqlObjectName name){
+        var temporary=sqlSession.Value?.TemporaryTables.GetValueOrDefault(name.Name);
+        if(temporary is null){return null;}
+        return new(name,temporary.Columns,_=>temporary.Rows.ToArray());
     }
+
+    private static DatabaseViewDefinition? FindView(DatabaseRegistration registration,SqlObjectName name)=>registration.Views.FirstOrDefault(view=>string.Equals(view.Schema,name.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(view.Name,name.Name,StringComparison.OrdinalIgnoreCase));
+    private static SqlTable BindView(DatabaseRegistration registration,DatabaseViewDefinition view)=>
+        new(new(registration.Name,view.Schema,view.Name),view.Columns,null,view.Definition){NativeViewRows=view.NativeRows};
 
     internal (SqlObjectName Name,DatabaseRoutineDefinition Definition)? FindAuthorizedSqlRoutine(SqlObjectName name,RoutineKind kind,Action<IDatabaseAdapter,SqlObjectName> demand){
         if(name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase)){return null;}
@@ -130,10 +152,51 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         if(!this.databases.TryGetValue(name.Database,out var registration)){return null;}
         registration=this.GatewayTransactions?.ResolveGeneration(registration)??registration;
         using var read=ReadSqlDatabase(registration.Adapter);
-        if(FindRegisteredRoutine(registration,name) is not{Catalog:{} catalog,Native:null,GeneratedMethod:null} routine
-            ||routine.Definition is null&&routine.Author is null||catalog.Kind!=kind||catalog.HasMutation&&kind!=RoutineKind.StoredProcedure){return null;}
+        if(FindRegisteredRoutine(registration,name) is not{Catalog:{} catalog,GeneratedMethod:null} routine
+            ||routine.Definition is null&&routine.Author is null||catalog.Kind!=kind
+            ||kind!=RoutineKind.ScalarFunction&&routine.Native is not null
+            ||catalog.HasMutation&&kind!=RoutineKind.StoredProcedure&&!(kind==RoutineKind.TableFunction&&routine.TableReader is not null)){return null;}
         var resolved=new SqlObjectName(registration.Name,routine.Schema,routine.Name);demand(registration.Adapter,resolved);
         return(resolved,routine);
+    }
+
+    SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){
+        InProcessDatabaseAdapter? native=null;
+        var entry=this.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,_)=>native=adapter as InProcessDatabaseAdapter);
+        if(native is null||entry?.Definition.TableReader is not{} table){return null;}
+        return table.Bind((args,scope)=>RunTableReader(native,table,args,scope,static (_,write)=>{
+            if(write){throw new SqlQueryException("The function database is read only.",229);}
+        }));
+    }
+
+    internal static IEnumerable<object?[]> RunTableReader(InProcessDatabaseAdapter adapter,NativeTableReader table,
+        IReadOnlyList<object?> arguments,global::Seamless.Execution.ExecutionScope scope,Action<string,bool> demand,
+        (Func<string> UserName,Func<string?,int?> Role,Func<string> OriginalLogin)? databaseIdentity=null)
+        =>ConsumeTableReader(adapter,table,arguments,demand,rows=>SqlQueryResult.StoreRows(scope,rows),databaseIdentity);
+
+    internal static bool TableReaderHasRows(InProcessDatabaseAdapter adapter,NativeTableReader table,
+        IReadOnlyList<object?> arguments,global::Seamless.Execution.ExecutionScope scope,Action<string,bool> demand,
+        (Func<string> UserName,Func<string?,int?> Role,Func<string> OriginalLogin)? databaseIdentity=null)
+        =>ConsumeTableReader(adapter,table,arguments,demand,rows=>{
+            scope.ThrowIfUnavailable();
+            using var iterator=rows.GetEnumerator();
+            var found=iterator.MoveNext();
+            scope.ThrowIfUnavailable();
+            return found;
+        },databaseIdentity);
+
+    private static T ConsumeTableReader<T>(InProcessDatabaseAdapter adapter,NativeTableReader table,
+        IReadOnlyList<object?> arguments,Action<string,bool> demand,Func<IEnumerable<object?[]>,T> consume,
+        (Func<string> UserName,Func<string?,int?> Role,Func<string> OriginalLogin)? databaseIdentity){
+        var session=CurrentSqlSession??throw new SqlQueryException("The function requires an active SQL session.",40515);
+        var manager=adapter.GatewayTransactions??throw new SqlQueryException("The function database is unavailable.",208);
+        using var read=manager.AcquireRead(session,adapter);
+        return manager.ExecuteNativeOperation(session,()=>{
+            using var receiver=new RoutineReceiverLease(adapter,table.Receiver,session.SnapshotTransaction?.Scope,demand);
+            using var identity=databaseIdentity is{} context
+                ?SqlServer.Functions.SecurityFunctions.EnterGeneratedRoutine(context.UserName,session.ReadSqlSessionValue,context.Role,context.OriginalLogin):null;
+            return consume(table.Invoke(receiver.Value,arguments));
+        });
     }
 
     /// <summary>手続きの名前を、登録済みの定義だけから解決する。DB を読まないのでロックを取らない(取引の中の EXEC が自分の書き込みロックを待たない)。</summary>
@@ -145,24 +208,57 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     }
     private static DatabaseRoutineDefinition? FindRegisteredRoutine(DatabaseRegistration registration,SqlObjectName name)=>registration.Routines.FirstOrDefault(routine=>string.Equals(routine.Schema,name.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(routine.Name,name.Name,StringComparison.OrdinalIgnoreCase));
 
-    private static SqlTable? FindPhysicalTable(DatabaseRegistration registration,SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata>? demand=null){
+    private SqlTable? FindPhysicalTable(DatabaseRegistration registration,SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata>? demand=null){
         var identifier=new TableMetadata(name.Schema,name.Name,[]).IdentifierKey;
         var table=registration.Adapter.FindTable(registration.Adapter is InProcessDatabaseAdapter?identifier:name.Schema+"."+name.Name);
         if(table is null){return null;}
         demand?.Invoke(registration.Name,registration.Adapter,table);
-        var columns=table.Columns.Select(c=>new SqlColumn(c.Name,new SqlType(c.SqlTypeName,c.ClrType,c.MaximumLength,c.Precision,c.Scale,c.Collation),c.IsNullable,name,c.Ordinal)).ToArray();
-        return new(new(registration.Name,table.SchemaName,table.TableName),columns,Read);
+        var columns=table.Columns.Select(c=>new SqlColumn(c.Name,new SqlType(c.SqlTypeName,c.ClrType,c.MaximumLength,c.Precision,c.Scale,c.Collation),c.IsNullable,name,c.Ordinal){IsSqlUnsupported=c.IsSqlUnsupported}).ToArray();
+        var inProcess=registration.Adapter as InProcessDatabaseAdapter;
+        return new(new(registration.Name,table.SchemaName,table.TableName),columns,Read){
+            FindEqualityIndex=FindEqualityIndex,
+            ReadKnownRowCount=inProcess is null?null:()=>inProcess.ReadKnownRowCount(table.IdentifierKey),
+            MatchesMembershipStore=inProcess is null?null:profile=>inProcess.MatchesMembershipStore(table.IdentifierKey,profile),
+            ReadCalibrationPreference=inProcess is null?null:()=>inProcess.Database.CalibrationPreference,
+            GroupByStore=this.IncludeGroupByStore?GroupByStore():null
+        };
+        SqlGroupByStore? GroupByStore(){
+            if(inProcess?.Database.Options is not {GatewayProfile:null,StorageMode:DatabaseStorageMode.Storage} options){return null;}
+            return options.TableStorage.TryGetValue(table.IdentifierKey,out var store)
+                ?new("Storage",store.IndexSize,store.PageSize,store.SegmentSize,store.MemorySize)
+                :new("Storage",options.IndexSize,options.PageSize,options.SegmentSize,options.MemorySize);
+        }
+        SqlEqualityIndex? FindEqualityIndex(int ordinal){
+            if(columns.Any(column=>column.IsSqlUnsupported)){return null;}
+            var index=(registration.Adapter as InProcessDatabaseAdapter)?.FindEqualityIndex(table.IdentifierKey,ordinal);
+            return index is null?null:index with{Read=(value,token)=>ReadCore(token,(session,cancellation)=>index.Read(value,cancellation))};
+        }
         IEnumerable<object?[]> Read(CancellationToken cancellation){
+            return ReadCore(cancellation,(session,_)=>registration.Adapter is InProcessDatabaseAdapter adapter
+                ?adapter.ExecuteSqlSource(table.IdentifierKey,session).Rows:registration.Adapter.ExecuteSelect(table.FullName,null,null,session).Rows);
+        }
+        IEnumerable<object?[]> ReadCore(CancellationToken cancellation,Func<SessionContext,CancellationToken,IEnumerable<object?[]>> rows){
             SessionContext? ownedSession=null;var session=sqlSession.Value;
             if(session is null){ownedSession=new(0,registration.Name){CancellationToken=cancellation};session=ownedSession;}
             using var owned=ownedSession;
             using var read=ReadSqlDatabase(registration.Adapter,session);
-            foreach(var row in registration.Adapter.ExecuteSelect(registration.Adapter is InProcessDatabaseAdapter?table.IdentifierKey:table.FullName,null,null,session).Rows){cancellation.ThrowIfCancellationRequested();yield return row;}
+            foreach(var row in rows(session,cancellation)){cancellation.ThrowIfCancellationRequested();yield return row;}
         }
     }
     private IEnumerable<object?[]> DatabaseRows(){
         yield return SqlServerDatabaseOptionCatalog.Expand(["master",1,"Japanese_CI_AS",(byte)0,"ONLINE",SqlServerVersion.CompatibilityLevel,false,(byte)0,"MULTI_USER",true,(byte)1,"FULL",0,"DATABASE_DEFAULT",(byte)0,"NONE",false,null]);
-        var id=5;foreach(var database in this.databases.Values){yield return SqlServerDatabaseOptionCatalog.Expand([database.Name,id++,database.DefaultCollation??"Japanese_CI_AS",(byte)0,"ONLINE",SqlServerVersion.CompatibilityLevel,database.IsReadOnly,(byte)0,"MULTI_USER",true,(byte)1,"FULL",0,"DATABASE_DEFAULT",(byte)0,"NONE",false,null]);}
+        foreach(var (database,id) in this.SqlDatabaseEntries()){yield return SqlServerDatabaseOptionCatalog.Expand([database.Name,id,database.DefaultCollation??"Japanese_CI_AS",(byte)0,"ONLINE",SqlServerVersion.CompatibilityLevel,database.IsReadOnly,(byte)0,"MULTI_USER",true,(byte)1,"FULL",0,"DATABASE_DEFAULT",(byte)0,"NONE",false,null]);}
+    }
+    private IEnumerable<(DatabaseRegistration Database,int Id)> SqlDatabaseEntries(){
+        var id=5;
+        foreach(var database in this.databases.Values){yield return (database,id++);}
+    }
+    internal short SqlDatabaseId(string name){
+        if(name.Equals("master",StringComparison.OrdinalIgnoreCase)){return 1;}
+        foreach(var (database,id) in this.SqlDatabaseEntries()){
+            if(database.Name.Equals(name,StringComparison.OrdinalIgnoreCase)){return checked((short)id);}
+        }
+        throw new SqlQueryException("The selected database is unavailable.",4060);
     }
     public SqlRoutine? FindRoutine(SqlObjectName name){
         this.RejectForeignDatabaseTransaction(name.Database);
@@ -310,12 +406,27 @@ public sealed record DatabaseViewDefinition(string Schema,string Name,string? De
     public string? OwnerName{get;init;}
     internal int? StableObjectId{get;init;}
     internal bool HideSqlDefinition{get;init;}
-    internal DatabaseQuery? NativeQuery{get;init;}
-    internal Type? NativeRowType=>this.NativeQuery?.ResultType;
     internal Func<global::Seamless.Execution.ExecutionScope,IEnumerable<object?[]>>? NativeRows{get;init;}
+    internal DatabaseQuery? NativeQuery{get;init;}
     internal IReadOnlyList<NativeViewReference>? NativeReferences{get;init;}
     internal IReadOnlyList<NativeViewColumnReference>? NativeColumnReferences{get;init;}
+    internal Type? NativeRowType=>this.NativeQuery?.ResultType;
 }
 public sealed record DatabaseRoutineDefinition(string Schema,string Name,string? Definition,RoutineCatalog? Catalog=null,GeneratedRoutineBinding? GeneratedMethod=null,SqlNativeRoutine? Native=null){
     internal AuthorProcedure? Author{get;init;}
+    internal SqlServer.SqlServerKeyedUpdateProcedure? KeyedUpdate{get;init;}
+    internal NativeScalarReader? ScalarReader{get;init;}
+    internal NativeTableReader? TableReader{get;init;}
+}
+
+internal sealed record NativeTableReader(Type Receiver,IReadOnlyList<SqlParameter> Parameters,IReadOnlyList<SqlColumn> Columns,
+    Func<object?,IReadOnlyList<object?>,IEnumerable<object?[]>> Invoke){
+    internal SqlNativeTableRoutine Bind(Func<IReadOnlyList<object?>,global::Seamless.Execution.ExecutionScope,IEnumerable<object?[]>> invoke,
+        Func<IReadOnlyList<object?>,global::Seamless.Execution.ExecutionScope,bool>? hasRows=null)
+        =>new(this.Parameters,this.Columns,invoke){HasRows=hasRows};
+}
+
+internal sealed record NativeScalarReader(Type Receiver,IReadOnlyList<SqlParameter> Parameters,SqlType ReturnType,bool IsNullable,
+    Func<object?,IReadOnlyList<object?>,object?> Invoke){
+    internal SqlNativeRoutine Bind(Func<IReadOnlyList<object?>,object?> invoke)=>new(this.Parameters,this.ReturnType,this.IsNullable,invoke);
 }

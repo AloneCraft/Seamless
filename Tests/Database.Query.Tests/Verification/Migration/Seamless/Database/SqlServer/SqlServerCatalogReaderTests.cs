@@ -26,8 +26,8 @@ public sealed class SqlServerCatalogReaderTests {
         try {
             var generated=await global::Seamless.Database.SqlServer.SqlServerDatabaseGenerator.GenerateAsync(connectionString);
             var source=Assert.Single(generated.Files,file=>file.RelativePath==$"Tables/dbo/{tableName}.cs").Content;
-            Assert.Contains("public partial int Id { get; }",source,StringComparison.Ordinal);
-            Assert.Contains("public partial string? Name { get; }",source,StringComparison.Ordinal);
+            Assert.Matches(@"public partial int Id\s*\{\s*get;\s*\}",source);
+            Assert.Matches(@"public partial string\? Name\s*\{\s*get;\s*\}",source);
             Assert.Contains("[global::Seamless.Database.Key]",source,StringComparison.Ordinal);
             Assert.DoesNotContain(generated.Files,file=>file.RelativePath.StartsWith("Keys/",StringComparison.Ordinal));
         } finally {

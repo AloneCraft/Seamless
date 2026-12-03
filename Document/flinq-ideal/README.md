@@ -1,4 +1,4 @@
-﻿# FLinq 理想ループ比較と IL 監査
+# FLinq 理想ループ比較と IL 監査
 
 FLinq が意図した変換をしているか、その出力が「手書きの理想ループ」と比べて最良かを確かめるための仕組みと、現在分かっていることをまとめる。
 
@@ -41,7 +41,7 @@ dotnet Benchmark/Benchmark.Audit/bin/Release/net10.0/Benchmark.Audit.dll compare
 ## 手書きの理想ループ版
 
 - `Benchmark.System.Linq.Enumerable.Ideal`(配列)・`.List.Ideal`・`.IEnumerable.Ideal`・`.Range.Ideal`・`Benchmark.Optimization.Ideal`(複合連鎖)。書き方は `理想版の記述規則.md`。
-- 前提は FLinq の `.Anchor` 契約と同じ(2026-10-02 改訂): `.Anchor` の無い式は副作用・例外なしとみなし、評価の省略・並べ替え・数式化(Range の偶数の個数、和の公式、`x%1000` の並びなど)をしてよい。`.Anchor` を書いた式だけ System.Linq と同じ回数で評価する。
+- 前提は FLinq の `.NoHoist` 契約と同じ(2026-10-02 改訂): `.NoHoist` の無い式は副作用・例外なしとみなし、評価の省略・並べ替え・数式化(Range の偶数の個数、和の公式、`x%1000` の並びなど)をしてよい。`.NoHoist` を書いた式だけ System.Linq と同じ回数で評価する。
 - `Benchmark.Audit.Tests` で、結果ダイジェストが比較相手(単一演算子は ZLinq、複合連鎖は全最適化版)と一致すること、LINQ 実装を呼ばないこと、定数の写しがずれていないことを検査する。
 
 ## 3者計測(FLinq・比較相手・理想)
@@ -60,7 +60,7 @@ dotnet exec Benchmark/Benchmark.Headless/bin/Release/net10.0-windows10.0.19041/w
 同じビルドを2回測り、`Benchmark.Audit noise --first <1回目>... --second <2回目>... --md Work/ideal/noise.md` で行ごとの理想比 g=ln(FLinq/理想) とぶれ e を求めて分類する。e は比の周回間の差 |g1−g2| と、FLinq・理想それぞれの周回内のばらつき((四分位範囲/中央値)/2)の大きい方。実装ごとの所要時間は周回(プロセス)ごとに中央値で11%動くが、3者に共通の分が比で打ち消され、比の差は中央値5%に収まる。2回とも g&gt;e の行が改善対象で、3%未満は記録のみ、2回とも g&lt;-e の行は理想版の見直し対象。
 
 結果の要約（2026-10-02〜2026-10-04、`baseline2` → `baseline13`）:
-- `.Anchor` 契約に合わせた理想版と FLinq 側の段階的修正（Range の数式化・剰余類直接構築、GroupJoin 探索表省略、Consume 直結時の ToArray/ToList 省略、静的フラグによる計数器停止、探索表の単一配列化など）により、**全803行の `FLinq÷理想` の幾何平均は `1.597`（baseline2）→ `1.296`（baseline3）→ `0.976`（baseline13）** まで改善し、全体平均で手書き理想版と同等以下に到達した（Array `0.968`、List `0.946`、IEnumerable `0.988`、Range `0.997`）。
+- `.NoHoist` 契約に合わせた理想版と FLinq 側の段階的修正（Range の数式化・剰余類直接構築、GroupJoin 探索表省略、Consume 直結時の ToArray/ToList 省略、静的フラグによる計数器停止、探索表の単一配列化など）により、**全803行の `FLinq÷理想` の幾何平均は `1.597`（baseline2）→ `1.296`（baseline3）→ `0.976`（baseline13）** まで改善し、全体平均で手書き理想版と同等以下に到達した（Array `0.968`、List `0.946`、IEnumerable `0.988`、Range `0.997`）。
 - 生成コードの可読性・安全性としても、生成列挙子および生成クラスのインスタンスメンバーを `this.` 修飾に統一し、GroupBy 集計や Join 外側走査の不要な一時変数を除去した。
 
 ## 生成器の修正の前後比較
@@ -89,8 +89,8 @@ dotnet exec <Benchmark.Headless.dll> --import-jsonl Work/ideal/baseline-1/*.json
 ## 結果の誤り(理想版との比較で発見)
 
 - (修正済み 2026-10-02)`src.Order().Where(p).Consume(c)` など、配列・List 起点で並べ替えの後ろに段が続く連鎖: ソースが最初から昇順のとき、並べ替えを省く直接経路が後続の `Where`/`Select` を適用せず全件を流していた。昇順でないときはソース式を2回評価していた。直接経路を並べ替えだけの連鎖に限り、昇順でないときは取得済みのソース列挙子を並べ替えの列挙子へ引き渡すよう直した。回帰テストは `Test/SourceGenerator/SortedOrderDirectConsumeTests.cs`。
-- (修正済み 2026-10-03)`Enumerable.Range(1,n).Count(x => x>=F())` のように、Range の比較述語の右辺に巻き上げ対象の呼び出しがあると、範囲の形から件数・真偽を出す近道(`RangePredicateOptimizer`)が巻き上げた変数 `__hoist*` を参照するのに宣言を出さず、生成コードがコンパイルできなかった。近道の5か所で巻き上げの宣言を値の式の前に出すよう直した。回帰テストは `Test/SourceGenerator/AnchorShortcutTests.cs`。
-- (修正済み 2026-10-03)`.Anchor` を書いた述語・連鎖でも、Range の述語の近道(All/Any/Count)と、Select の後の Count を列挙せずに出す近道が使われ、評価の回数が System.Linq と変わっていた。`.Anchor` を含むときは近道を使わない。`.Anchor` は生成コードでは消えるので、ソースの根を作るときに構文から記録する(`Fragment.SourceContainsAnchor`・`TreeContainsAnchor`)。
+- (修正済み 2026-10-03)`Enumerable.Range(1,n).Count(x => x>=F())` のように、Range の比較述語の右辺に巻き上げ対象の呼び出しがあると、範囲の形から件数・真偽を出す近道(`RangePredicateOptimizer`)が巻き上げた変数 `__hoist*` を参照するのに宣言を出さず、生成コードがコンパイルできなかった。近道の5か所で巻き上げの宣言を値の式の前に出すよう直した。回帰テストは `Test/SourceGenerator/NoHoistShortcutTests.cs`。
+- (修正済み 2026-10-03)`.NoHoist` を書いた述語・連鎖でも、Range の述語の近道(All/Any/Count)と、Select の後の Count を列挙せずに出す近道が使われ、評価の回数が System.Linq と変わっていた。`.NoHoist` を含むときは近道を使わない。`.NoHoist` は生成コードでは消えるので、ソースの根を作るときに構文から記録する(`Fragment.SourceContainsNoHoist`・`TreeContainsNoHoist`)。
 - (未修正)ソースを返す補助メソッドに `[LinqIntercept(false)]` が無く、その本体が生成コードへ展開されるとき、本体中の静的フィールドへの修飾なし参照(`SourceCalls++`)が CS0103、型名で修飾しても CS0117 になる例があった(上のテストを作る途中で発見。補助メソッドに `[LinqIntercept(false)]` を付けると起きない)。
 
 テストの書き方の注意: FLinq は `[LinqIntercept(true)]` のメソッドの**呼び出し箇所**を本体展開版へ差し替える。反射でそのメソッドを直接呼ぶと差し替わらず、`static class` の中でも差し替わらない。生成コードを実行して確かめるテストは、公開の入口メソッドから属性付きメソッドを呼び、差し替えが生成されたこと(`InterceptsLocationAttribute(1,` の数)も確かめる。

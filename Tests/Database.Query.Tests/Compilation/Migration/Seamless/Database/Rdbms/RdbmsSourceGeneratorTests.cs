@@ -21,7 +21,7 @@ public sealed class RdbmsSourceGeneratorTests {
         {
             //コンテナとスキーマ。スキーマのクラスは、DB の生成器が表のプロパティを足すので partial
             var database = Assert.Single(result.Files,static file=>file.RelativePath=="TinyStore.cs").Content;
-            Assert.Contains("public global::TinyStore.Schemas.sales sales { get; }",database,StringComparison.Ordinal);
+            Assert.Contains("public global::TinyStore.Schemas.sales sales{get;}",database,StringComparison.Ordinal);
             Assert.Contains("this.sales=new(this);",database,StringComparison.Ordinal);
             Assert.Contains("public sealed partial class sales(",database,StringComparison.Ordinal);
             Assert.DoesNotContain("Records",database,StringComparison.Ordinal);

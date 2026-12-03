@@ -11,11 +11,13 @@ public sealed class TemporaryFile:Stream{
     private readonly string path;
     private readonly FileStream stream;
     private readonly ResourceReservation reservation;
+    private readonly SequentialTemporaryFiles? reuse;
+    private readonly string? reuseParent;
     private bool disposed;
-    internal TemporaryFile(ExecutionScope scope,string path){
-        this.scope=scope;this.path=path;
+    internal TemporaryFile(ExecutionScope scope,string path,SequentialTemporaryFiles? reuse=null,string? reuseParent=null,bool existing=false){
+        this.scope=scope;this.path=path;this.reuse=reuse;this.reuseParent=reuseParent;
         this.reservation=scope.Budget.ReserveTemporaryStorage(0);
-        try{this.stream=new(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,1,FileOptions.None);}
+        try{this.stream=new(path,existing?FileMode.Open:FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,1,FileOptions.None);}
         catch{this.reservation.Dispose();throw;}
     }
     public override bool CanRead=>!this.disposed;
@@ -52,10 +54,15 @@ public sealed class TemporaryFile:Stream{
     protected override void Dispose(bool disposing){
         if(!disposing||this.disposed){base.Dispose(disposing);return;}
         this.disposed=true;
-        try{this.stream.Dispose();}
+        var kept=false;
+        try{kept=this.reuse?.TryKeep(this.reuseParent!,this.path,this.stream)==true;}
         finally{
-            try{File.Delete(this.path);}
-            finally{this.reservation.Dispose();this.scope.Release(this);base.Dispose(disposing);}
+            try{
+                if(!kept){
+                    try{this.stream.Dispose();}
+                    finally{File.Delete(this.path);}
+                }
+            }finally{this.reservation.Dispose();this.scope.Release(this);base.Dispose(disposing);}
         }
     }
 }

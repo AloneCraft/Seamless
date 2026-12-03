@@ -7,13 +7,18 @@ namespace Seamless.Management.Components;
 
 public partial class 管理ワークスペース{
     [Parameter]public UserInfo? 利用者{get;set;}
-    [Parameter]public string 接続方式{get;set;}="ローカルIPC";
+    /// <summary>サーバーの起動設定にある環境名(運用・開発など)。並べて動かしたサーバーを取り違えないよう、上部バーとタブ名に出す。</summary>
+    private string? 環境名;
+    private bool 題名反映済みか;
+    /// <summary>運用中のサーバーは赤、それ以外は青で出す。</summary>
+    private bool 運用環境か=>this.環境名 is{} 名前&&(名前 is "運用" or "本番"||string.Equals(名前,"production",StringComparison.OrdinalIgnoreCase));
     [Parameter]public string? ビルド作業先{get;set;}
     [Parameter]public string? ビルド作業パス{get;set;}
     [Parameter]public string? ログアウト先{get;set;}
     [Parameter]public string? 起動ソリューション{get;set;}
     [Parameter]public SourceProjectOpenRequest? 起動プロジェクト{get;set;}
     private void ソリューションを開く時(){
+        this.物理構成表示=false;
         this.設定表示か=false;
         this.利用者管理表示か=false;
         this.ロール表示か=false;
@@ -28,6 +33,7 @@ public partial class 管理ワークスペース{
     private readonly CancellationTokenSource 寿命=new();
     private bool 破棄済みか;
     private bool Gateway公開カタログか;
+    private bool 開発校正比較対応か;
     private Task? 公開カタログ監視;
     private CatalogDatabase[] DB一覧=[];
     private readonly Dictionary<string,文書状態> 文書一覧=new(StringComparer.Ordinal);
@@ -36,21 +42,28 @@ public partial class 管理ワークスペース{
     private long 次カーソル;
     private string カタログ版="";
     private bool 次ページがあるか,認証有効か=true;
-    private bool 監査対応か,監査表示か;
+    private bool 監査対応か,監査表示か,オンラインバックアップ対応か;
     private bool 監査を利用できるか=>this.監査対応か&&this.権限があるか("*",ManagementPermission.Manage);
-    private void 監査を開く(){if(this.監査を利用できるか){this.ロール表示か=false;this.設定表示か=false;this.利用者管理表示か=false;this.プロジェクト表示か=false;this.監査表示か=true;}}
+    private void 監査を開く(){if(this.監査を利用できるか){this.物理構成表示=false;this.ロール表示か=false;this.設定表示か=false;this.利用者管理表示か=false;this.プロジェクト表示か=false;this.監査表示か=true;}}
     private bool 利用者管理対応か,利用者管理表示か,管理未保存か;
     private bool 設定対応か,設定表示か,設定未保存か;
     private bool ロール対応か,ロール表示か,ロール未保存か;
     private bool ロールを利用できるか=>this.ロール対応か&&this.権限があるか("*",ManagementPermission.Manage);
-    private void ロールを開く(){if(this.ロールを利用できるか){this.設定表示か=false;this.利用者管理表示か=false;this.監査表示か=false;this.プロジェクト表示か=false;this.ロール表示か=true;}}
+    private void ロールを開く(){if(this.ロールを利用できるか){this.物理構成表示=false;this.設定表示か=false;this.利用者管理表示か=false;this.監査表示か=false;this.プロジェクト表示か=false;this.ロール表示か=true;}}
     private bool 設定を利用できるか=>this.設定対応か&&this.権限があるか("*",ManagementPermission.Manage);
-    private void 設定を開く(){if(this.設定を利用できるか){this.ロール表示か=false;this.監査表示か=false;this.利用者管理表示か=false;this.プロジェクト表示か=false;this.設定表示か=true;}}
+    private void 設定を開く(){if(this.設定を利用できるか){this.物理構成表示=false;this.ロール表示か=false;this.監査表示か=false;this.利用者管理表示か=false;this.プロジェクト表示か=false;this.設定表示か=true;}}
     private bool 利用者管理を利用できるか=>this.利用者管理対応か&&this.権限があるか("*",ManagementPermission.Manage);
-    private void 利用者管理を開く(){if(this.利用者管理を利用できるか){this.ロール表示か=false;this.設定表示か=false;this.監査表示か=false;this.プロジェクト表示か=false;this.利用者管理表示か=true;}}
+    private void 利用者管理を開く(){if(this.利用者管理を利用できるか){this.物理構成表示=false;this.ロール表示か=false;this.設定表示か=false;this.監査表示か=false;this.プロジェクト表示か=false;this.利用者管理表示か=true;}}
+    private const string 保存先ビュー名="StorageStatus";
     private string? システムビュー表示;
-    private string 作業場所{get{if(this.ロール表示か){return "ロールと権限";}if(this.設定表示か){return "サーバー設定";}if(this.利用者管理表示か){return "利用者";}if(this.監査表示か){return "監査";}return "データベース";}}
-    private int 処理中数;
+    private bool 物理構成表示;
+    private bool 作業画面を選択中か=>this.選択DBID is not null||this.選択作業文書ID is not null||this.DB変更一覧表示か||
+        this.ロール表示か||this.設定表示か||this.利用者管理表示か||this.監査表示か||this.プロジェクト表示か;
+    private bool 物理構成を表示するか=>this.設定を利用できるか&&(this.物理構成表示||!this.作業画面を選択中か);
+    private string 作業場所{get{if(this.物理構成を表示するか){return "物理構成";}if(this.ロール表示か){return "ロールと権限";}if(this.設定表示か){return "サーバー設定";}if(this.利用者管理表示か){return "利用者";}if(this.監査表示か){return "監査";}return "データベース";}}
+    private readonly List<(long 番号,string 案内)> 実行中の操作=[];
+    private long 操作受付番号;
+    private int 処理中数=>this.実行中の操作.Count;
     private string 案内=表示文言.取得("接続しています…");
     private bool 外部取り込みできるか,外部取り込み表示か;
     private bool エラーか,表入力中か,DB名編集中か,DB保存先指定中か,保存先フォーカス待ちか,プロジェクト生成中か;
@@ -93,15 +106,28 @@ public partial class 管理ワークスペース{
     private long メニュー世代;
     private double メニューX,メニューY;
     private bool パレットか;
-    private bool 操作中か=>this.コマンド?.実行中か==true||this.処理中数>0||this.ソース下書き処理中か;
-    private bool DB作成できるか=>this.認証有効か&&this.利用者 is{Disabled:false} 利用者&&利用者.Grants.Any(許可=>(許可.Permissions&ManagementPermission.Edit)!=0);
+    private readonly 管理作業時計 作業時計=new();
+    private bool 操作中か=>this.コマンド?.実行中か==true||this.処理中数>0||this.ソース下書き処理中か||this.作業時計.実行中か;
+    private void 作業時計変更時(){if(!this.破棄済みか){_=this.InvokeAsync(this.StateHasChanged);}}
+    private static string 適用時計の案内(文書状態 文書)=>表示文言.取得(文書.DB変更 is{Delete:true}?"データベースを削除中":"スキーマ変更を適用中");
+    private string? 処理の案内{
+        get{
+            if(this.実行中の操作.Count>0){return this.実行中の操作[^1].案内;}
+            if(this.操作中か||this.プロジェクト生成中か){return 表示文言.取得("処理中…");}
+            return null;
+        }
+    }
+    private bool DB作成できるか=>this.未公開DB一覧使用可能か&&!this.作業時計.実行中か&&this.認証有効か&&this.利用者 is{Disabled:false} 利用者&&利用者.Grants.Any(許可=>(許可.Permissions&ManagementPermission.Edit)!=0);
     private 文書状態? 現在文書{get{if(this.選択DBID is not null&&!this.公開情報表示か(this.選択DBID)&&this.文書一覧.TryGetValue(this.選択DBID,out var 文書)){return 文書;}return null;}}
     private bool スナップショット検証対応か;
+    private bool スナップショット計画対応か;
     private bool DB確認時ビルド対応か;
     private bool ソリューション取り込み可能か,ソリューション参照か,プロジェクト表示か,プロジェクト未保存か,ソース操作できるか,ソース参照できるか,ソース下書きできるか,ソース成果物できるか,ソースSDKビルドできるか,ソース成果物取込できるか,ソース下書き処理中か,ソース競合できるか,ソース構成できるか;
     private bool 未保管の作業があるか=>this.DB名編集中か||this.DB名前変更ID is not null||this.DBツリー画面.Values.Any(木=>木.未保存か)||this.ロール未保存か||this.設定未保存か||this.管理未保存か||this.プロジェクト未保存か||this.文書一覧.Values.Any(文書=>文書.未保管か)||this.関数定義文書.Values.Any(文書=>文書.未保管か)||this.対象文書一覧.Values.Any(文書=>文書.編集中か||文書.データ編集中か);
 
-    protected override async Task OnInitializedAsync(){
+    protected override void OnInitialized(){
+        this.作業時計.終了=this.寿命.Token;
+        this.作業時計.変更時+=this.作業時計変更時;
         this.コマンド=new(new 操作コマンド<管理対象>[]{
             new("登録関数データ","データ",対象=>対象.種類=="登録関数",_=>true,対象=>this.登録関数表示時Async(対象,"データ"),["data","function"],アイコン:"データ"),
             new("登録関数編集","構造",対象=>対象.種類=="登録関数",対象=>this.対象文書(対象) is{} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>this.登録関数表示時Async(対象,"構造"),["edit","function"],アイコン:"編集"),
@@ -116,7 +142,6 @@ public partial class 管理ワークスペース{
             new("関数作成","関数",対象=>追加項目か(対象,"Function"),対象=>this.作成できるか(対象),対象=>{this.問い合わせ作成開始時(対象,DatabaseQueryKind.ScalarFunction);return Task.CompletedTask;},["function","値","行","作成"],アイコン:"関数"),
             new("その他の定義","C#でその他の定義を追加",対象=>追加項目か(対象,"Other"),対象=>this.作成できるか(対象),対象=>{this.文書を選ぶ(対象.ID);this.プロジェクト対象定義ID=null;this.ソリューション参照か=false;this.プロジェクト表示か=true;return Task.CompletedTask;},["stored","procedure","作業辞書","定義"],グループ:"その他",アイコン:"ソース"),
             new("問い合わせ編集","問い合わせを編集",対象=>対象.種類=="問い合わせ",対象=>this.対象文書(対象) is{} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>this.対象表示を開くAsync(対象.表!,"構造"),["view","function","編集"],アイコン:"編集"),
-            new("ロール","ロールと権限を表示",対象=>対象.種類 is not ("作成" or "表追加")&&this.ロールを利用できるか,_=>this.認証有効か,_=>{this.ロールを開く();return Task.CompletedTask;},["role","権限","割り当て"],アイコン:"ロール"),
             new("プロジェクト","専用C#プロジェクトを開く",対象=>対象.種類 is "DB" or "文書"&&this.ソース操作できるか,対象=>this.対象文書(対象) is{DB変更:not{Delete:true}} 文書&&文書.定義.Kind==DefinitionKind.Database&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>{
                 var 文書=this.対象文書(対象)!;
                 this.文書を選ぶ(文書.DB.Id);this.プロジェクト対象定義ID=文書.定義.Id;this.ソリューション参照か=false;this.プロジェクト表示か=true;return Task.CompletedTask;
@@ -140,73 +165,202 @@ public partial class 管理ワークスペース{
             new("DB削除","データベースの削除・取消",対象=>対象.種類=="DB"&&this.DB一括適用対応か,
                 対象=>this.対象DB(対象) is{} DB&&this.DB削除を下書きにできるか(DB),対象=>this.DB削除を切り替えるAsync(this.対象DB(対象)!),["削除","delete"],アイコン:"削除"),
             new("新しいDB","新しいデータベース",対象=>対象.種類=="分類"&&this.DB一括適用対応か,_=>this.DB作成できるか,_=>{this.新規DB開始時();return Task.CompletedTask;},["作成","database","new"],アイコン:"DB"),
-            new("外部DB取り込み","外部DBから取り込む",対象=>対象.種類=="分類",_=>this.DB作成できるか&&this.外部取り込みできるか,_=>{this.外部取り込み開始時();return Task.CompletedTask;},["取り込み","import","sqlserver"],アイコン:"DB"),
+            new("外部DB取り込み","外部DBから取り込む",対象=>対象.種類=="分類",_=>this.外部取り込みを開始できるか,_=>this.外部取り込み開始時Async(),["取り込み","import","sqlserver"],アイコン:"DB"),
             new("更新","一覧を更新",対象=>対象.種類 is not ("作成" or "表追加"),_=>this.認証有効か,_=>this.更新Async(),["再取得","refresh"],グループ:"表示",アイコン:"更新"),
-            new("計画","実行計画を表示",対象=>対象.種類=="問い合わせ",対象=>this.対象文書(対象) is not null,対象=>{this.問い合わせ表示時(this.対象文書(対象)!,対象.表!);this.クエリ計画表示時();return Task.CompletedTask;},["plan","flinq","最適化"],グループ:"表示",アイコン:"計画"),
-            new("保管","下書きを保管",対象=>対象.種類 is not ("作成" or "表追加")&&this.対象文書(対象) is not null,対象=>this.対象文書(対象) is{} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>this.下書きを保管Async(this.対象文書(対象)!),["保存","save","draft"],ショートカット:"",アイコン:"保存"),
+            new("計画","実行計画を表示",対象=>対象.種類=="問い合わせ",対象=>this.対象文書(対象) is not null,対象=>this.対象表示を開くAsync(対象.表!,"実行計画"),["plan","flinq","最適化"],グループ:"表示",アイコン:"計画"),
+            new("問い合わせ最適化","最適化を見る",対象=>対象.種類=="問い合わせ"&&
+                this.対象文書(対象)?.オブジェクト.Any(項目=>項目.Id==対象.表&&項目.Kind is "View" or "ScalarFunction" or "TableFunction")==true,
+                _=>this.認証有効か,対象=>this.対象表示を開くAsync(対象.表!,"最適化"),["flinq","optimization","段階"],グループ:"表示",アイコン:"計画"),
+            new("保管","下書きを保管",対象=>対象.種類 is not ("作成" or "表追加")&&this.対象文書(対象) is{DB変更:not{Delete:true}},対象=>this.対象文書(対象) is{} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>this.下書きを保管Async(this.対象文書(対象)!),["保存","save","draft"],ショートカット:"",アイコン:"保存"),
             new("閉じる","この表示を閉じる",対象=>対象.種類=="文書",_=>true,対象=>{this.作業文書を閉じる(対象.文書ID??対象.ID);return Task.CompletedTask;},["close","文書"],グループ:"表示",アイコン:"閉じる"),
             new("対象コピー","コピー",対象=>対象.種類 is "表" or "問い合わせ",対象=>this.作成できるか(対象),対象=>this.ツリー操作をメニューから実行Async(対象,(_,項目)=>this.ツリーコピーAsync(対象.ID,項目,メニューから:true)),["copy","複製"],アイコン:"コピー"),
             new("スキーマ削除","削除",対象=>対象.種類=="スキーマ",対象=>this.作成できるか(対象),対象=>this.スキーマ削除をメニューから実行Async(対象),["delete","remove","schema"],アイコン:"削除"),
-            new("対象削除","削除",対象=>対象.種類 is "表" or "問い合わせ",対象=>this.作成できるか(対象),対象=>this.ツリー操作をメニューから実行Async(対象,(操作,項目)=>操作.削除(項目)),["delete","remove"],アイコン:"削除"),
+            new("対象削除","削除",対象=>対象.種類 is "表" or "問い合わせ",対象=>this.作成できるか(対象),対象=>this.ツリー操作をメニューから実行Async(対象,(_,項目)=>this.ツリー削除Async(対象.ID,項目,メニューから:true)),["delete","remove"],アイコン:"削除"),
         }.Select(操作=>操作 with{表示するか=対象=>操作.表示するか(対象)&&this.公開メニュー操作か(対象,操作.ID)&&this.ツリーメニュー操作か(対象,操作.ID)&&
-            (!this.パレットか||操作.ID is not ("ロール" or "設定" or "利用者" or "監査" or "保管" or "新しいDB" or "プロジェクト" or "プロジェクト保存"))}));
-        await this.処理Async(async()=>{var 情報=await this.管理操作.InfoAsync(this.寿命.Token);this.表示状態インスタンスID=情報.InstanceId;this.Gateway下書き対応か=情報.Capabilities.Contains("GatewaySchemaDraftV1",StringComparer.Ordinal);this.Gateway公開カタログか=情報.Capabilities.Contains("PublishedDatabaseCatalogV1",StringComparer.Ordinal);this.資源計測対応か=情報.Capabilities.Contains("ResourceHeatV1",StringComparer.Ordinal);this.ロール対応か=情報.Capabilities.Contains("DatabaseAuthorizationV1",StringComparer.Ordinal);this.設定対応か=情報.Capabilities.Contains("ServerSettingsV1",StringComparer.Ordinal);this.利用者管理対応か=情報.Capabilities.Contains("UserProfilesV1",StringComparer.Ordinal);this.監査対応か=情報.Capabilities.Contains("AuditSearchV1",StringComparer.Ordinal);this.スナップショット検証対応か=情報.Capabilities.Contains("DatabaseSnapshotPreviewV1",StringComparer.Ordinal);this.DB確認時ビルド対応か=情報.Capabilities.Contains("DatabaseSdkConfirmationV1",StringComparer.Ordinal);this.DB一括適用対応か=情報.Capabilities.Contains("DatabaseDraftV1",StringComparer.Ordinal);this.ソリューション取り込み可能か=情報.Capabilities.Contains("OwnerSolutionDraftsV1",StringComparer.Ordinal);this.ソース構成できるか=情報.Capabilities.Contains("OwnerSourceConfigurationsV1",StringComparer.Ordinal);this.ソース競合できるか=情報.Capabilities.Contains("OwnerSourceConflictsV1",StringComparer.Ordinal);this.ソース操作できるか=情報.Capabilities.Contains("OwnerSourceProjectsV1",StringComparer.Ordinal);this.外部取り込みできるか=情報.Capabilities.Contains("OwnerExternalTransferV1",StringComparer.Ordinal)&&this.管理操作 is IManagementTransferOperations;this.ソース参照できるか=情報.Capabilities.Contains("OwnerSourceDirectoryV1",StringComparer.Ordinal);this.ソース下書きできるか=情報.Capabilities.Contains("OwnerSourceDraftsV1",StringComparer.Ordinal);this.ソース成果物できるか=情報.Capabilities.Contains("OwnerSourceBuildsV1",StringComparer.Ordinal);this.ソースSDKビルドできるか=情報.Capabilities.Contains("OwnerSourceSdkBuildV1",StringComparer.Ordinal);this.ソース成果物取込できるか=情報.Capabilities.Contains("OwnerSourceBuildImportsV1",StringComparer.Ordinal)&&情報.Capabilities.Contains("OwnerSourceBuildPublicationV1",StringComparer.Ordinal);await this.更新Async();var 最初=this.DB一覧.FirstOrDefault(DB=>!DB.IsSystem);if(最初 is not null){await this.DBを開くAsync(最初.Id);}});
+            (!this.パレットか||操作.ID is not ("設定" or "利用者" or "監査" or "保管" or "新しいDB" or "プロジェクト" or "プロジェクト保存"))}));
+    }
+    private async Task 初期カタログを読むAsync(){
+        var 終了=this.寿命.Token;
+        var 情報取得=this.管理操作.InfoAsync(終了);
+        var 一覧取得=this.管理操作.DatabasesAsync(cancellationToken:終了);
+        await Task.WhenAll(情報取得,一覧取得);
+        if(終了.IsCancellationRequested){return;}
+        var 情報=await 情報取得;
+        this.表示状態インスタンスID=情報.InstanceId;
+        this.環境名=情報.EnvironmentName;
+        this.Gateway下書き対応か=情報.Capabilities.Contains("GatewaySchemaDraftV1",StringComparer.Ordinal);
+        this.Gateway公開カタログか=情報.Capabilities.Contains("PublishedDatabaseCatalogV1",StringComparer.Ordinal);
+        this.開発校正比較対応か=情報.Capabilities.Contains(Server.ManagementService.DevelopmentCalibrationComparisonCapability,StringComparer.Ordinal);
+        this.GatewaySQL実行履歴対応か=情報.Capabilities.Contains("GatewaySqlProcedureHistoryV1",StringComparer.Ordinal);
+        this.資源計測対応か=情報.Capabilities.Contains("ResourceHeatV1",StringComparer.Ordinal);
+        this.ロール対応か=情報.Capabilities.Contains("DatabaseAuthorizationV1",StringComparer.Ordinal);
+        this.設定対応か=情報.Capabilities.Contains("ServerSettingsV1",StringComparer.Ordinal);
+        this.利用者管理対応か=情報.Capabilities.Contains("UserProfilesV1",StringComparer.Ordinal);
+        this.監査対応か=情報.Capabilities.Contains("AuditSearchV1",StringComparer.Ordinal);
+        this.オンラインバックアップ対応か=情報.Capabilities.Contains("OnlineDatabaseBackupV1",StringComparer.Ordinal);
+        this.スナップショット検証対応か=情報.Capabilities.Contains("DatabaseSnapshotPreviewV1",StringComparer.Ordinal);
+        this.スナップショット計画対応か=情報.Capabilities.Contains("DatabaseSnapshotPlansV1",StringComparer.Ordinal);
+        this.DB確認時ビルド対応か=情報.Capabilities.Contains("DatabaseSdkConfirmationV1",StringComparer.Ordinal);
+        this.DB一括適用対応か=情報.Capabilities.Contains("DatabaseDraftV1",StringComparer.Ordinal);
+        this.ソリューション取り込み可能か=情報.Capabilities.Contains("OwnerSolutionDraftsV1",StringComparer.Ordinal);
+        this.ソース構成できるか=情報.Capabilities.Contains("OwnerSourceConfigurationsV1",StringComparer.Ordinal);
+        this.ソース競合できるか=情報.Capabilities.Contains("OwnerSourceConflictsV1",StringComparer.Ordinal);
+        this.ソース操作できるか=情報.Capabilities.Contains("OwnerSourceProjectsV1",StringComparer.Ordinal);
+        this.外部取り込みできるか=情報.Capabilities.Contains("OwnerExternalTransferV1",StringComparer.Ordinal)&&this.管理操作 is IManagementTransferOperations;
+        this.ソース参照できるか=情報.Capabilities.Contains("OwnerSourceDirectoryV1",StringComparer.Ordinal);
+        this.ソース下書きできるか=情報.Capabilities.Contains("OwnerSourceDraftsV1",StringComparer.Ordinal);
+        this.ソース成果物できるか=情報.Capabilities.Contains("OwnerSourceBuildsV1",StringComparer.Ordinal);
+        this.ソースSDKビルドできるか=情報.Capabilities.Contains("OwnerSourceSdkBuildV1",StringComparer.Ordinal);
+        this.ソース成果物取込できるか=情報.Capabilities.Contains("OwnerSourceBuildImportsV1",StringComparer.Ordinal)&&情報.Capabilities.Contains("OwnerSourceBuildPublicationV1",StringComparer.Ordinal);
+        this.一覧の最初のページを反映(await 一覧取得);
+        this.案内=表示文言.取得("接続済み");
         this.表示状態情報読込済みか=true;
+    }
+    private async Task 画面イベントを初期化Async(){
+        this.参照=DotNetObjectReference.Create(this);
+        this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
+        this.相互操作=await this.モジュール.InvokeAsync<IJSObjectReference>("初期化",this.根,this.参照);
+        this.オブジェクト順モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/object-order.js");
+        this.オブジェクト順操作=await this.オブジェクト順モジュール.InvokeAsync<IJSObjectReference>("initialize",this.根,this.参照);
+        await this.サイドバーを初期化Async();
+        if(this.サイドバー操作 is null){throw new InvalidOperationException("Sidebar initialization did not complete.");}
     }
     protected override async Task OnAfterRenderAsync(bool firstRender){
         try{
             if(firstRender){
-                this.参照=DotNetObjectReference.Create(this);
-                this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
-                this.相互操作=await this.モジュール.InvokeAsync<IJSObjectReference>("初期化",this.根,this.参照);
-                this.オブジェクト順モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/object-order.js");
-                this.オブジェクト順操作=await this.オブジェクト順モジュール.InvokeAsync<IJSObjectReference>("initialize",this.根,this.参照);
-                await this.サイドバーを初期化Async();
-                if(this.サイドバー操作 is null){throw new InvalidOperationException("Sidebar initialization did not complete.");}
-                this.画面イベント準備済みか=true;
+                var 終了=this.寿命.Token;
+                await Task.WhenAll(this.初期カタログを読むAsync(),this.画面イベントを初期化Async());
+                if(終了.IsCancellationRequested||this.破棄済みか){return;}
+                // 最初のクリックを、以前の開閉状態で上書きしない。
+                await this.ブラウザー表示状態を準備Async();
+                if(終了.IsCancellationRequested||this.破棄済みか){return;}
+                if(this.ソース操作できるか&&this.起動ソリューション is not null){this.ソリューションを開く時();}
+                this.操作受付中か=true;
+                await this.InvokeAsync(this.StateHasChanged);
+                return;
             }
-            if(!this.画面イベント準備済みか||this.画面初期化失敗か){return;}
+            if(!this.操作受付中か||this.破棄済みか){return;}
+            if(this.表示状態情報読込済みか&&!this.題名反映済みか){this.題名反映済みか=true;await this.モジュール!.InvokeVoidAsync("題名に環境名を出す",this.環境名);}
             if(this.Gateway公開カタログか&&this.表示状態情報読込済みか){this.公開カタログ監視??=this.公開カタログ監視Async(this.寿命.Token);}
             if(this.保存先フォーカス待ちか&&this.操作受付中か){this.保存先フォーカス待ちか=false;await this.新保存先入力.FocusAsync();}
+            var 初回読込=this.初回未公開DB読込 is null&&this.DB一括適用対応か;
+            this.初回未公開DB読込??=this.初回未公開DBを読むAsync();
             await this.システム追加を反映Async();
+            await this.初回未公開DB読込;
+            if(this.破棄済みか){return;}
+            if(初回読込){await this.InvokeAsync(this.StateHasChanged);}
             await this.ブラウザー表示状態を反映Async();
-            if(!this.操作受付中か&&this.表示状態情報読込済みか&&!this.表示状態復元中か&&this.ソース操作できるか&&this.起動ソリューション is not null){
-                this.ソリューションを開く時();
-            }
+            await this.選んだ関係をツリーに表示Async();
             this.表示中の下書きを検証();
-            if(!this.操作受付中か&&this.表示状態情報読込済みか&&!this.表示状態復元中か&&!this.破棄済みか){this.操作受付中か=true;await this.InvokeAsync(this.StateHasChanged);}
         }catch(JSDisconnectedException){}
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
-        catch(Exception 例外)when(!this.操作受付中か&&(例外 is JSException or InvalidOperationException)){
-            this.画面初期化失敗か=true;this.操作受付中か=false;
+        catch(Exception 例外)when(!this.操作受付中か&&(例外 is JSException or InvalidOperationException or ManagementException or IOException or System.Net.Sockets.SocketException or OperationCanceledException)){
+            this.画面初期化失敗か=true;
+            this.エラーか=true;this.案内=例外.Message;
             if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
         }
     }
     private bool 権限があるか(string DB,ManagementPermission 権限)=>this.認証有効か&&this.利用者 is{Disabled:false} 利用者&&利用者.Grants.Any(許可=>(許可.Database=="*"||許可.Database==DB)&&(許可.Permissions&権限)==権限);
     private CatalogDatabase? 対象DB(管理対象 対象)=>this.DB一覧.FirstOrDefault(DB=>DB.Id==対象.ID);
     private 文書状態? 対象文書(管理対象 対象){if(this.公開情報表示か(対象.ID)){return null;}if(対象.文書ID is{} ID&&this.対象文書一覧.TryGetValue(ID,out var 作業文書)){return this.対象の定義文書(作業文書);}this.文書一覧.TryGetValue(対象.ID,out var 文書);return 文書;}
-    private async Task 処理Async(Func<Task> 処理){
-        this.エラーか=false;this.処理中数++;
-        try{await 処理();}
-        catch(Exception 例外){this.エラーか=true;this.案内=例外.Message;if(例外 is ManagementException{Code:"Authentication"}){this.認証有効か=false;}}
-        finally{this.処理中数--;}
+    private string? 操作完了音;
+    private long 操作完了音番号;
+    private void 操作音を通知(string 音){this.操作完了音=音;this.操作完了音番号++;}
+    private async Task 処理Async(Func<Task> 処理,string 待機案内="処理中…",string? 時計キー=null,string? 時計対象=null){
+        using var 時計=時計キー is null?null:this.作業時計.開始(時計キー,表示文言.取得(待機案内),時計対象);
+        if(時計キー is not null&&時計 is null){return;}
+        this.エラーか=false;
+        var 番号=++this.操作受付番号;
+        this.実行中の操作.Add((番号,表示文言.取得(待機案内)));
+        try{
+            if(this.操作受付中か){this.StateHasChanged();await Task.Yield();}
+            await 処理();
+        }
+        catch(Exception 例外){this.エラーか=true;this.案内=例外.Message;this.操作音を通知(例外 is OperationCanceledException?"cancel":"error");if(例外 is ManagementException{Code:"Authentication"}){this.認証有効か=false;}}
+        finally{
+            this.実行中の操作.RemoveAll(操作=>操作.番号==番号);
+            if(this.操作受付中か&&!this.破棄済みか){this.StateHasChanged();}
+        }
+    }
+    private void 一覧の最初のページを反映(CatalogPage<CatalogDatabase> ページ){
+        this.DB一覧=ページ.Items;
+        this.カタログ版=ページ.VersionToken;
+        this.次カーソル=ページ.NextCursor;
+        this.次ページがあるか=ページ.HasMore;
     }
     private async Task 更新Async(){
         var ページ=await this.管理操作.DatabasesAsync(cancellationToken:this.寿命.Token);
-        this.DB一覧=ページ.Items;
-        if(this.DB一括適用対応か){await this.未公開DBを読むAsync();}
-        this.カタログ版=ページ.VersionToken;
+        this.一覧の最初のページを反映(ページ);
+        if(this.DB一括適用対応か){await (this.初回未公開DB読込??Task.CompletedTask);await this.未公開DBを読むAsync();}
         foreach(var DB in this.DB一覧.Where(DB=>DB.Version>0)){if(this.公開情報表示か(DB.Id)){await this.公開DBを読むAsync(DB,true);}else if(this.文書一覧.TryGetValue(DB.Id,out var 文書)){文書.DB情報を更新(DB);await this.登録関数を読むAsync(DB);}}
-        this.次カーソル=ページ.NextCursor;this.次ページがあるか=ページ.HasMore;this.案内=表示文言.取得("接続済み");
+        this.案内=表示文言.取得("接続済み");
     }
-    private Task 次ページ時Async()=>this.処理Async(async()=>{var ページ=await this.管理操作.DatabasesAsync(this.次カーソル,this.カタログ版,this.寿命.Token);this.DB一覧=[..this.DB一覧,..ページ.Items];this.次カーソル=ページ.NextCursor;this.次ページがあるか=ページ.HasMore;});
-    private Task DBを開く時Async(string ID)=>this.処理Async(()=>this.DBを開くAsync(ID));
-    private async Task DBを開くAsync(string ID){
+    private Task 次ページ時Async()=>this.処理Async(this.DBの次ページを読むAsync);
+    private async Task DBの次ページを読むAsync(){
+        var ページ=await this.管理操作.DatabasesAsync(this.次カーソル,this.カタログ版,this.寿命.Token);
+        this.DB一覧=[..this.DB一覧,..ページ.Items];
+        this.次カーソル=ページ.NextCursor;this.次ページがあるか=ページ.HasMore;
+    }
+    private Task DBを開く時Async(string ID)=>this.DBまたはシステムビューを開く時Async(ID,"Databases");
+    private Task DBまたはシステムビューを開く時Async(string ID,string システムビュー名)=>this.処理Async(async()=>{
+        if(!await this.DB選択を照合Async(ID,削除予定を開くか:true)){return;}
+        this.DB表示変更時(ID,false);
+        await this.DBまたはシステムビューを開くAsync(ID,システムビュー名);
+    });
+    private async Task<bool> DB選択を照合Async(string ID,bool 削除予定を開くか=false){
+        var DB=this.DB一覧.FirstOrDefault(項目=>項目.Id==ID);
+        if(DB is not null&&DB.Version>0&&!DB.IsSystem&&this.カタログ版.Length>0){
+            var 最新=await this.管理操作.DatabasesAsync(cancellationToken:this.寿命.Token);
+            if(最新.VersionToken!=this.カタログ版){
+                var 定義ID=DB.DefinitionId;
+                var 一覧=最新.Items.ToList();
+                while(最新.HasMore){
+                    最新=await this.管理操作.DatabasesAsync(最新.NextCursor,最新.VersionToken,this.寿命.Token);
+                    一覧.AddRange(最新.Items);
+                }
+                this.DB一覧=[..一覧,..this.DB一覧.Where(項目=>項目.Version==0&&!一覧.Any(現在=>現在.Id==項目.Id))];
+                this.カタログ版=最新.VersionToken;
+                this.次カーソル=最新.NextCursor;
+                this.次ページがあるか=false;
+                DB=一覧.FirstOrDefault(項目=>項目.Id==ID&&項目.DefinitionId==定義ID);
+            }
+        }
+        if(DB is null){
+            this.エラーか=true;this.案内="公開データベースの一覧が変わりました。更新された一覧から選び直してください。";
+            return false;
+        }
+        return (削除予定を開くか&&this.DLL不一致のDB削除を開けるか(DB))||this.DB定義を開けるか(DB);
+    }
+    private bool DB定義を開けるか(CatalogDatabase DB){
+        if(DB.HostCompatibilityError is{} DLLエラー){
+            this.エラーか=true;this.案内=DLLエラー;return false;
+        }
+        if(DB.IsSystem||!string.IsNullOrWhiteSpace(DB.DefinitionId)){return true;}
+        this.エラーか=true;this.案内=DB.PlacementError??"この保存先には登録済みのDB定義がありません。";
+        return false;
+    }
+    private Task DBを開くAsync(string ID)=>this.DBまたはシステムビューを開くAsync(ID,"Databases");
+    private async Task DBまたはシステムビューを開くAsync(string ID,string システムビュー名){
+        this.物理構成表示=false;
         var DB=this.DB一覧.Single(項目=>項目.Id==ID);
+        if(this.DLL不一致のDB削除を開けるか(DB)){
+            await this.DB文書を読み込むAsync(DB);
+            if(this.文書一覧[ID].DB変更 is not{Delete:true}){
+                this.DB定義を開けるか(DB);
+                return;
+            }
+            this.システムビュー表示=null;
+            this.文書を選ぶ(ID);
+            this.タブ順序.追加(this.対象文書を取得(ID).ID);
+            this.案内=表示文言.取得("このDBは削除予定です。");
+            this.エラーか=false;
+            return;
+        }
+        if(!this.DB定義を開けるか(DB)){return;}
         var 同期済みか=!this.文書一覧.TryGetValue(ID,out var 編集文書)||await this.定義編集を同期Async(編集文書,DBへ移動か:true);
         this.文書を選ぶ(ID);
         var 世代=this.対象選択世代;
-        if(DB.IsSystem){this.システムビュー表示="Databases";return;}
+        if(DB.IsSystem){this.システムビュー表示=システムビュー名;return;}
         this.システムビュー表示=null;
         await this.DB文書を読み込むAsync(DB);
         var 対象文書=this.対象文書を取得(ID);this.タブ順序.追加(対象文書.ID);
@@ -219,7 +373,11 @@ public partial class 管理ワークスペース{
             var 公開=DB.Version>0?await this.管理操作.GetDefinitionAsync(DB.DefinitionId,this.寿命.Token):null;
             var 下書き=await this.管理操作.FindDraftAsync(DB.DefinitionId,this.寿命.Token);
             if(公開 is null&&下書き is null){throw new ManagementException("NotFound","未公開DBの下書きがありません。");}
-            var 文書=new 文書状態(DB,公開,下書き);
+            var 文書=new 文書状態(DB,公開,下書き,this.寿命.Token);
+            if(下書き is not null&&下書き.DatabaseChange is not{Delete:true}){
+                try{文書.定義=Server.ExternalTransferService.PrepareImportedDefinition(文書.定義);}
+                catch(ManagementException 例外){this.案内=例外.Message;this.エラーか=true;}
+            }
             if(this.ソース成果物取込できるか&&文書.下書き版>0&&this.管理操作 is IManagementSourceOperations ソース操作){
                 if(await ソース操作.FindImportedSourceBuildAsync(文書.検証キー,this.寿命.Token) is{} 成果物){文書.成果物を選択(成果物);}
             }
@@ -230,7 +388,7 @@ public partial class 管理ワークスペース{
             }
         }
         else if(this.管理ソースを開けるか){await this.管理ソースの下書きを読むAsync(this.文書一覧[ID]);}
-        if(DB.Version>0&&!this.登録関数一覧.ContainsKey(ID)){await this.登録関数を読むAsync(DB);}
+        if(DB.HostCompatibilityError is null&&DB.Version>0&&!this.登録関数一覧.ContainsKey(ID)){await this.登録関数を読むAsync(DB);}
     }
     private bool DB変更一覧表示か;
     private IEnumerable<文書状態> DB変更一覧=>this.DB一覧.Select(DB=>this.文書一覧.GetValueOrDefault(DB.Id))
@@ -238,11 +396,12 @@ public partial class 管理ワークスペース{
             this.対象文書一覧.Values.Any(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か));
     private Task DB変更一覧を開くAsync()=>this.処理Async(async()=>{
         this.文書を選ぶ(null);
+        var 操作印=this.現在の文書操作印();
+        await (this.初回未公開DB読込??=this.初回未公開DBを読むAsync());
+        if(this.破棄済みか||操作印!=this.現在の文書操作印()){return;}
         this.DB変更一覧表示か=true;
         while(this.次ページがあるか){
-            var ページ=await this.管理操作.DatabasesAsync(this.次カーソル,this.カタログ版,this.寿命.Token);
-            this.DB一覧=[..this.DB一覧,..ページ.Items];
-            this.次カーソル=ページ.NextCursor;this.次ページがあるか=ページ.HasMore;
+            await this.DBの次ページを読むAsync();
         }
         foreach(var DB in this.DB一覧.Where(DB=>!DB.IsSystem&&this.権限があるか(DB.Name,ManagementPermission.Edit)).ToArray()){
             if(!this.DB変更一覧表示か){break;}
@@ -252,6 +411,7 @@ public partial class 管理ワークスペース{
         }
     });
     private void 文書を選ぶ(string? ID){
+        this.物理構成表示=false;
         this.対象選択世代++;
         this.DB変更一覧表示か=false;
         this.ツリー所属選択中か=true;
@@ -262,7 +422,7 @@ public partial class 管理ワークスペース{
     private void コード変更時(文書状態 文書,ChangeEventArgs 引数){
         if(文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){return;}
         var コード=引数.Value?.ToString()??"";
-        文書.定義=文書.定義 with{Source=文書.定義.Source with{Files=文書.定義.Source.Files.Select(ファイル=>{if(ファイル.Path==文書.選択ファイル){return ファイル with{Text=コード};}return ファイル;}).ToArray()}};
+        文書.下書き定義を変更(文書.定義 with{Source=文書.定義.Source with{Files=文書.定義.Source.Files.Select(ファイル=>{if(ファイル.Path==文書.選択ファイル){return ファイル with{Text=コード};}return ファイル;}).ToArray()}});
         文書.プレビュー=null;
     }
     private Task 下書きを保管Async(文書状態 文書)=>this.処理Async(async()=>{
@@ -274,6 +434,7 @@ public partial class 管理ワークスペース{
         }
         var 結果=await this.下書き保管本体Async(文書);
         this.案内=表示文言.取得("下書きを保管しました · r")+結果.Revision;
+        this.操作音を通知("success");
         if(this.DB確認時ビルド対応か||文書.基準版==0||文書.DB変更 is{Delete:true}){return;}
         try{var build=await this.管理操作.BuildAsync(new(文書.定義.Id,結果.Revision),this.寿命.Token);this.保持計画=build.Plans;}catch{}
     });
@@ -294,14 +455,75 @@ public partial class 管理ワークスペース{
         public string? 入力;
         public string? 予約入力;
         public DateTimeOffset 検証開始時刻;
+        public long 計時開始;
+        public long 受付番号;
         public DraftKey? 検証キー;
         public Task? 処理;
     }
     private readonly Dictionary<文書状態,自動検証状態> 自動検証一覧=[];
+    private long 検証時計番号;
+    private 自動検証状態? 表示中の検証時計=>!this.作業時計.実行中か&&this.現在文書 is{} 文書&&this.自動検証一覧.TryGetValue(文書,out var 検証)&&検証.計時開始!=0?検証:null;
     private string 検証入力(文書状態 文書)=>System.Text.Json.JsonSerializer.Serialize(this.保管要求(文書) with{Definition=文書.定義 with{Source=文書.定義.Source with{Files=[]}}})
         +文書.定義.Hash()+文書.検証キー.BundleHash;
     private ChangePreview? 現在の検証(文書状態 文書)=>
         文書.競合した下書き is null&&this.自動検証一覧.TryGetValue(文書,out var 検証)&&検証.入力==this.検証入力(文書)?文書.プレビュー:null;
+    private bool 未保管の下書きを検証できるか(文書状態 文書)=>this.スナップショット検証対応か&&文書.定義.Kind==DefinitionKind.Database;
+    private string? 適用不可理由(文書状態 文書,ChangePreview? 確認){
+        if(文書.未確定操作 is not null){return 表示文言.取得("適用結果が未確定");}
+        if(!文書.未適用か){return 表示文言.取得("適用する変更がありません。");}
+        if(文書.競合した下書き is not null){return 表示文言.取得("DB画面で下書きの競合を解消してください。");}
+        if(!this.権限があるか(文書.DB.Name,ManagementPermission.Apply)){return 表示文言.取得("適用する権限がありません。");}
+        if(文書.DB変更 is{Delete:true}&&!this.権限があるか(文書.DB.Name,ManagementPermission.Manage)){return 表示文言.取得("適用する権限がありません。");}
+        if(this.操作中か){return 表示文言.取得("処理中…");}
+        if(!this.未保管の下書きを検証できるか(文書)&&(文書.未保管か||文書.下書き版==0)){
+            return 表示文言.取得("この接続では保管後に自動検証できます。");
+        }
+        if(確認 is not null){return 確認.CanApply?null:表示文言.取得("下書きの検証に失敗しました。");}
+        var 実行中=this.自動検証一覧.TryGetValue(文書,out var 検証)&&検証.処理 is{IsCompleted:false}&&
+            検証.入力 is not null&&検証.入力==検証.予約入力;
+        return 表示文言.取得(実行中?"下書きを検証中…":"下書きの検証を待っています。");
+    }
+    private DraftKey? 計画の検証キー(文書状態 文書)=>
+        this.現在の検証(文書) is{CanApply:true,BundleHash:not null}&&
+        this.自動検証一覧.GetValueOrDefault(文書)?.検証キー is{Snapshot:not null,BundleHash:not null} キー?キー:null;
+    private readonly HashSet<string> CSharpクエリ表示DB=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> CSharpクエリ本文=new(StringComparer.Ordinal);
+    private bool CSharpクエリ可能か(文書状態 文書)=>文書.DB変更 is not{Delete:true}&&
+        this.権限があるか(文書.DB.Name,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute|ManagementPermission.Apply);
+    private bool DB定義入力中か=>this.作成入力表示中か&&(this.問い合わせ入力 is not null||this.表入力中か);
+    private bool DBのCSharpクエリを表示するか(文書状態 文書)=>this.CSharpクエリ可能か(文書)&&
+        this.現在対象文書 is not{スキーマか:true}&&this.CSharpクエリ表示DB.Contains(文書.DB.Id)&&!this.DB定義入力中か;
+    private void DB表示変更時(string ID,bool クエリか){
+        if(クエリか){this.CSharpクエリ表示DB.Add(ID);}
+        else{this.CSharpクエリ表示DB.Remove(ID);}
+    }
+    private string 下書きデータ案内(文書状態 文書){
+        if(文書.競合した下書き is not null){return "DB画面で下書きの競合を解消してください。";}
+        if(this.現在の検証(文書) is{CanApply:false}){return "下書きの検証エラーをDB画面で確認してください。";}
+        if(!this.スナップショット計画対応か){return "この接続では下書きを試行実行できません。";}
+        return "下書きを検証しています。";
+    }
+    private IEnumerable<文書状態> 表示中の検証対象(){
+        if(this.物理構成を表示するか||this.ロール表示か||this.設定表示か||this.利用者管理表示か||
+           this.監査表示か||this.プロジェクト表示か||this.外部取り込み表示か){return [];}
+        if(this.DB変更一覧表示か){return this.DB変更一覧;}
+        if(this.現在文書 is not{DB.IsSystem:false} 文書||this.テーブル一覧表示か){return [];}
+        if(this.現在対象文書 is{スキーマか:true}){return [];}
+        if(this.現在対象文書 is{対象.Kind:var 種類} 対象){
+            if(対象.表示=="C#"&&種類!="Table"||対象.表示=="実行計画"&&対象.履歴計画 is null){return [this.対象の定義文書(対象)];}
+            if(対象.表示=="データ"&&種類 is "View" or "ScalarFunction" or "TableFunction"&&this.CSharpクエリ可能か(文書)){return [文書];}
+            return [];
+        }
+        if(this.リレーションシップ選択中か(文書.DB.Id)){return [文書];}
+        if(this.DBのCSharpクエリを表示するか(文書)){
+            return string.IsNullOrWhiteSpace(this.CSharpクエリ本文.GetValueOrDefault(文書.DB.Id))?[]:[文書];
+        }
+        return new[]{文書}.Concat(this.関数定義文書.Values.Where(項目=>項目.DB.Id==文書.DB.Id));
+    }
+
+    private bool 検証する下書きか(文書状態 文書)=>文書.未適用か&&文書.未確定操作 is null&&
+        文書.競合した下書き is null&&this.権限があるか(文書.DB.Name,ManagementPermission.Apply);
+
     private void 表示中の下書きを検証(){
         if(this.操作中か){return;}
         foreach(var (文書,状態) in this.自動検証一覧.Where(項目=>!項目.Key.未適用か||
@@ -309,14 +531,7 @@ public partial class 管理ワークスペース{
             this.自動検証一覧.Remove(文書);
             if(状態.検証キー is{} キー){_=this.検証成果物を解放Async(キー);}
         }
-        if(this.ロール表示か||this.設定表示か||this.利用者管理表示か||this.監査表示か||this.プロジェクト表示か){return;}
-        var 対象=this.DB変更一覧表示か?this.DB変更一覧:
-            this.現在対象文書 is{DBか:false} 対象文書
-                ?対象文書.表示=="C#"&&this.文書一覧.TryGetValue(対象文書.DBID,out var 所有)?new[]{所有}:[]
-                :this.現在文書 is{} 開いた文書
-                    ?new[]{開いた文書}.Concat(this.関数定義文書.Values.Where(項目=>項目.DB.Id==開いた文書.DB.Id))
-                    :[];
-        foreach(var 文書 in 対象.Where(項目=>項目.未適用か&&項目.未確定操作 is null&&項目.競合した下書き is null&&this.権限があるか(項目.DB.Name,ManagementPermission.Apply))){
+        foreach(var 文書 in this.表示中の検証対象().Where(this.検証する下書きか)){
             var 入力=this.検証入力(文書);
             if(!this.自動検証一覧.TryGetValue(文書,out var 状態)){this.自動検証一覧[文書]=状態=new();}
             if(状態.予約入力!=入力){
@@ -330,37 +545,52 @@ public partial class 管理ワークスペース{
     private async Task 下書きを自動検証Async(文書状態 文書,自動検証状態 状態){
         await Task.Yield();
         string? 入力=null;
+        DraftKey? 保留キー=null;
         try{
-            if(状態.検証キー is{} 以前){状態.検証キー=null;await this.管理操作.CancelConfirmationAsync(以前,this.寿命.Token);}
             while(状態.検証開始時刻-DateTimeOffset.UtcNow is{Ticks:>0} 残り){
                 await Task.Delay(残り,this.寿命.Token);
             }
             入力=状態.予約入力;
-            if(入力!=this.検証入力(文書)||!this.検証が有効か(文書,状態)){return;}
+            if(!this.検証を始められるか(文書,状態,入力)){return;}
+            if(状態.検証キー is{} 以前){
+                状態.検証キー=null;状態.入力=null;文書.プレビュー=null;
+                await this.管理操作.CancelConfirmationAsync(以前,this.寿命.Token);
+                if(!this.検証を始められるか(文書,状態,入力)){return;}
+            }
             状態.入力=入力;文書.プレビュー=null;
             var キー=文書.検証キー;
-            if(this.スナップショット検証対応か&&文書.定義.Kind==DefinitionKind.Database){
-                キー=キー with{Snapshot=this.保管要求(文書)};
+            if(this.未保管の下書きを検証できるか(文書)){
+                キー=キー with{Snapshot=this.保管要求(文書) with{SnapshotId=Guid.NewGuid()}};
+                保留キー=キー;
             }else if(文書.未保管か||文書.下書き版==0){
                 文書.プレビュー=new("",キー.Id,キー.Revision,文書.基準版,[],[],false,[new("Unavailable",表示文言.取得("この接続では保管後に自動検証できます。"))]);
                 return;
             }
+            状態.受付番号=++this.検証時計番号;
+            状態.計時開始=Environment.TickCount64;
+            this.StateHasChanged();
             var 確認=await this.管理操作.PreviewAsync(キー,this.寿命.Token);
             var 解除=キー with{BundleHash=確認.BundleHash};
             if(入力==this.検証入力(文書)&&this.検証が有効か(文書,状態)){
                 文書.プレビュー=確認;状態.検証キー=解除;
-            }else if(確認.CanApply){await this.検証成果物を解放Async(解除);}
+                保留キー=null;
+            }else if(保留キー is null&&確認.CanApply){await this.検証成果物を解放Async(解除);}
         }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
         catch(Exception 例外)when(例外 is ManagementException or IOException or InvalidOperationException){
             if(入力==this.検証入力(文書)){
                 if(例外 is ManagementException{Code:"Conflict"}&&await this.最新下書きと照合Async(文書)){文書.プレビュー=null;}
-                else{文書.プレビュー=new("",文書.定義.Id,文書.下書き版,文書.基準版,[],[],false,[new("Validation",例外.Message)]);}
+                else{文書.プレビュー=new("",文書.定義.Id,文書.下書き版,文書.基準版,[],[],false,[new((例外 as ManagementException)?.Code??"Validation",例外.Message)]);}
             }
         }finally{
+            if(保留キー is{} キー){await this.検証成果物を解放Async(キー);}
             状態.処理=null;
+            状態.計時開始=0;
             if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
         }
     }
+    private bool 検証を始められるか(文書状態 文書,自動検証状態 状態,string? 入力)=>
+        !this.操作中か&&this.検証が有効か(文書,状態)&&this.検証する下書きか(文書)&&this.表示中の検証対象().Contains(文書)&&
+        入力==状態.予約入力&&入力==this.検証入力(文書);
     private bool 検証が有効か(文書状態 文書,自動検証状態 状態)=>!this.破棄済みか&&文書.未適用か&&
         ReferenceEquals(this.自動検証一覧.GetValueOrDefault(文書),状態);
 
@@ -393,33 +623,59 @@ public partial class 管理ワークスペース{
     }
     private bool 比較本文を反映(文書状態 文書,(Definition 元,Definition 更新) 値){
         if(this.操作中か||文書.未確定操作 is not null||!ReferenceEquals(文書.定義,値.元)||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){return false;}
-        文書.定義=値.更新;文書.プレビュー=null;this.StateHasChanged();
+        文書.下書き定義を変更(値.更新);this.StateHasChanged();
         return true;
     }
+    private Task 下書き履歴を移動Async(文書状態 文書,bool 取り消すか)=>this.処理Async(async()=>{
+        if(文書.未確定操作 is not null||文書.競合した下書き is not null||文書.DB変更 is{Delete:true}||
+            !this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){return;}
+        this.ツリーの入力を確認(文書);
+        await this.定義編集を同期Async(文書);
+        if(!文書.下書き履歴を移動(取り消すか)){return;}
+        foreach(var 対象 in this.対象文書一覧.Values.Where(項目=>項目.DBID==文書.DB.Id).ToArray()){
+            if(対象.対象 is{} 旧対象&&旧対象.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"){
+                var 更新=文書.オブジェクト.FirstOrDefault(項目=>項目.Id==旧対象.Id&&
+                    (項目.Kind==旧対象.Kind||項目.Kind is "ScalarFunction" or "TableFunction"&&旧対象.Kind is "ScalarFunction" or "TableFunction"));
+                if(更新 is null){this.作業文書を閉じる(対象.ID);}
+                else{対象.対象=更新;}
+            }
+        }
+        this.操作音を通知(取り消すか?"cancel":"confirm");
+    });
 
     private Task 変更を適用Async(文書状態 文書)=>this.処理Async(async()=>{
         this.ツリーの入力を確認(文書);
         await this.定義編集を同期Async(文書);
         if(文書.未確定操作 is not null||this.現在の検証(文書) is not{CanApply:true} 確認){throw new InvalidOperationException("最新の下書きの検証が完了していません。");}
         var 検証=this.自動検証一覧[文書];
+        var DB削除か=文書.DB変更 is{Delete:true};
+        var バックアップを省くか=false;
         if(確認.RequiresBackup){
-            var 対象=文書.DB変更 is{Delete:true}
+            var 対象=DB削除か
                 ?表示文言.取得("データベース「{0}」の定義と保存済みの行を削除します。",文書.DB.Name)
                 :表示文言.取得("データベース「{0}」に、データの削除を含む変更を適用します。",文書.DB.Name);
-            if(await this.モジュール!.InvokeAsync<string>("バックアップ適用確認",this.寿命.Token,this.根,対象)!="apply"){return;}
+            this.作業時計.段階を変更("paused",表示文言.取得("確認待ち"));
+            var 選択=await this.モジュール!.InvokeAsync<string>("バックアップ適用確認",this.寿命.Token,this.根,対象,DB削除か);
+            バックアップを省くか=DB削除か&&選択=="apply-without-backup";
+            if(選択!="apply"&&!バックアップを省くか){this.操作音を通知("cancel");return;}
             if(!ReferenceEquals(確認,this.現在の検証(文書))){
                 throw new InvalidOperationException(表示文言.取得("最新の下書きの検証が完了していません。"));
             }
         }
-        var 要求=new ApplyRequest(文書.定義.Id,確認.DraftRevision,確認.Token,Guid.NewGuid(),確認.RequiresBackup){BundleHash=確認.BundleHash,Snapshot=検証.検証キー?.Snapshot};
+        this.作業時計.段階を変更("running",適用時計の案内(文書));
+        var 要求=new ApplyRequest(文書.定義.Id,確認.DraftRevision,確認.Token,Guid.NewGuid(),確認.RequiresBackup){
+            BundleHash=確認.BundleHash,Snapshot=検証.検証キー?.Snapshot,SkipDatabaseBackup=バックアップを省くか
+        };
         文書.未確定操作=要求;
         try{
             var 結果=await this.管理操作.ApplyAsync(要求,this.寿命.Token);
             if(結果.State!=OperationState.Succeeded){
+                if(結果.State==OperationState.Cancelled){this.操作音を通知("cancel");}
                 if(結果.State is OperationState.Failed or OperationState.Cancelled){
                     文書.未確定操作=null;
                     検証.入力=null;文書.プレビュー=null;
                     if(await this.最新下書きと照合Async(文書)){
+                        if(結果.State==OperationState.Failed){this.操作音を通知("error");}
                         this.案内=文書.競合した下書き is null?表示文言.取得("最新の下書きを再検証します。"):"";
                         return;
                     }
@@ -427,19 +683,42 @@ public partial class 管理ワークスペース{
                 throw new InvalidOperationException(結果.State+" · "+結果.Error);
             }
             await this.DB適用完了時Async(文書,結果);
+            this.操作音を通知("success");
         }catch(ManagementException 例外)when(例外.Code=="Conflict"){
             文書.未確定操作=null;
             検証.入力=null;文書.プレビュー=null;
             if(!await this.最新下書きと照合Async(文書)){throw;}
             this.案内=文書.競合した下書き is null?表示文言.取得("最新の下書きを再検証します。"):"";
+            this.操作音を通知("error");
         }
-    });
+    },"下書きを確認中","apply:"+文書.定義.Id,文書.DB.Name);
+    private (Guid ID,string 案内)? 操作IDコピー結果;
+
+    private async Task 操作IDをコピーAsync(Guid ID){
+        try{
+            await this.スクリプト.InvokeVoidAsync("navigator.clipboard.writeText",this.寿命.Token,ID.ToString());
+            this.操作IDコピー結果=(ID,"クリップボードへ写しました。");
+            this.操作音を通知("confirm");
+        }catch(JSException){
+            this.操作IDコピー結果=(ID,"クリップボードへ写せませんでした。文を選んで写してください。");
+        }
+    }
+
     private Task 操作結果照会Async(文書状態 文書)=>this.処理Async(async()=>{
         var 要求=文書.未確定操作??throw new InvalidOperationException("照会対象の操作がありません。");
         var 結果=await this.管理操作.GetOperationAsync(要求.OperationId,this.寿命.Token);
         this.案内=表示文言.取得("操作状態 · ")+結果.State;
-        if(結果.State==OperationState.Succeeded){await this.DB適用完了時Async(文書,結果);}
-        else if(結果.State is OperationState.Failed or OperationState.Cancelled){文書.未確定操作=null;this.案内+=" · "+結果.Error;}
+        if(結果.State==OperationState.Succeeded){
+            await this.DB適用完了時Async(文書,結果);
+            this.操作音を通知("success");
+        }else if(結果.State is OperationState.Failed or OperationState.Cancelled){
+            文書.未確定操作=null;
+            文書.プレビュー=null;
+            if(this.自動検証一覧.TryGetValue(文書,out var 検証)){検証.入力=null;}
+            this.案内+=" · "+結果.Error;
+            this.エラーか=結果.State==OperationState.Failed;
+            this.操作音を通知(this.エラーか?"error":"cancel");
+        }
     });
     private void 新規DB開始時(){
         if(!this.DB一括適用対応か||!this.DB作成できるか){return;}
@@ -479,7 +758,7 @@ public partial class 管理ワークスペース{
             this.DB保存先指定中か=false;
             this.案内=表示文言.取得("データベース「{0}」の専用C#プロジェクトを保存しました。",this.作成完了DB名);
         }finally{this.プロジェクト生成中か=false;}
-    });
+    },"プロジェクトを生成中","project-create",this.作成完了DB名);
     private void プロジェクト生成スキップ(){this.DB保存先指定中か=false;this.新プロジェクト保存先="";this.作成完了定義=null;this.作成完了DB名=null;}
     private void プロジェクト保存開始時(文書状態 文書){
         if(this.表入力中か||this.スキーマ入力中か||this.問い合わせ入力 is not null){this.案内=表示文言.取得("入力中の定義を下書きへ反映してからプロジェクトを保存してください。");this.エラーか=true;return;}
@@ -500,10 +779,19 @@ public partial class 管理ワークスペース{
             if(文書.オブジェクト.FirstOrDefault(項目=>項目.Id==表&&項目.Kind=="Table") is{} 項目){this.対象を文書で開く(項目,"構造");this.表入力中か=false;}
         }catch(ManagementException 例外){this.エラーか=true;this.案内=例外.Message;}
     }
-    private void 表を下書きに追加時(文書状態 文書){
-        if(!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){this.案内=表示文言.取得("現在このテーブルを編集できません。");return;}
-        try{文書.定義=DatabaseDesigner.Apply(文書.定義,new TableDesign(this.表名,this.スキーマ名,this.入力列.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元の名前,列.式)).ToArray(),this.編集前の表?.ForeignKeys??[],this.編集前の表?.OriginalPath){UsesRelation=this.表入力方式=="Relation"});文書.プレビュー=null;this.新規作成入力=null;this.表入力中か=false;this.案内=表示文言.取得("テーブルを下書きへ反映しました。稼働DBへ未適用です。");var 項目=文書.オブジェクト.Single(項目=>項目.Kind=="Table"&&項目.Id==string.Join(".",new[]{this.スキーマ名,this.表名}.Where(値=>値.Length>0)));this.対象を文書で開く(項目,"構造");}
-        catch(Exception 例外){this.エラーか=true;this.案内=例外.Message;}
+    private Task 表を下書きに追加時Async(文書状態 文書){
+        if(this.操作中か){return Task.CompletedTask;}
+        if(!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){this.案内=表示文言.取得("現在このテーブルを編集できません。");return Task.CompletedTask;}
+        return this.処理Async(async()=>{
+            var 設計=new TableDesign(this.表名,this.スキーマ名,this.入力列.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元の名前,列.式)).ToArray(),this.編集前の表?.ForeignKeys??[],this.編集前の表?.OriginalPath){UsesRelation=this.表入力方式=="Relation"};
+            var 結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.Apply(定義,設計),名前を検査:設計.OriginalPath is null);
+            if(結果.キャンセルか){return;}
+            if(結果.案内 is{} 案内){this.エラーか=true;this.案内=案内;return;}
+            this.新規作成入力=null;this.表入力中か=false;this.案内=表示文言.取得("テーブルを下書きへ反映しました。稼働DBへ未適用です。");
+            var 項目=文書.オブジェクト.Single(項目=>項目.Kind=="Table"&&項目.Id==設計.Path);
+            var 木=this.DBツリー状態(文書.DB.Id);木.分類を開閉(設計.Schema,"Table",true);木.テーブルを開閉(項目.Id,true);
+            this.対象を文書で開く(項目,"構造");
+        });
     }
     private async Task メニュー要求時Async(対象操作要求 要求){
         this.メニューID=要求.ID;var ID=要求.ID;var 種類="DB";string? 表=null;var 所属="";string? 追加種類=null;
@@ -521,10 +809,17 @@ public partial class 管理ワークスペース{
         this.メニュー起点=要求.起点;this.メニューX=要求.X;this.メニューY=要求.Y;this.パレットか=false;this.メニュー世代++;
     }
     private void メニューを閉じる時(){this.メニュー対象=null;this.メニューID=null;}
-    private async Task コマンド選択時Async(string ID){var 対象=this.メニュー対象;this.メニューを閉じる時();if(対象 is not null&&this.コマンド is not null){await this.処理Async(()=>this.コマンド.実行Async(ID,対象));}}
+    private async Task コマンド選択時Async(string ID){
+        var 対象=this.メニュー対象;
+        this.メニューを閉じる時();
+        if(対象 is null||this.コマンド is null){return;}
+        var 待機案内=ID is "対象削除" or "スキーマ削除"?"オブジェクトを下書きから削除しています…":"処理中…";
+        await this.処理Async(()=>this.コマンド.実行Async(ID,対象),待機案内);
+    }
     private Task 文書のメニュー時Async()=>this.メニュー要求時Async(new("tab:"+this.選択DBID,this.文書操作起点,0,0));
     [JSInvokable]public Task パレットを開くAsync(){this.メニュー対象=new("分類","databases");if(this.現在文書 is not null){this.メニュー対象=new("文書",this.選択DBID!){文書ID=this.選択作業文書ID};}this.メニュー見出し=表示文言.取得("コマンド");this.メニュー起点=this.根;this.パレットか=true;this.メニュー世代++;return this.InvokeAsync(this.StateHasChanged);}
     public async ValueTask DisposeAsync(){
+        this.作業時計.変更時-=this.作業時計変更時;
         if(this.破棄済みか){return;}
         this.破棄済みか=true;
         try{this.寿命.Cancel();

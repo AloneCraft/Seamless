@@ -51,6 +51,13 @@ public sealed class VersionedTransactionParticipantGroup:IVersionedTransactionPa
     }
     public bool Owns(IVersionedTransactionParticipant participant){lock(this.gate){return !this.disposed&&this.members.TryGetValue((participant.TableId,participant.CodecIdentity),out var member)&&ReferenceEquals(member.Participant,participant);}}
     public void PrepareForTransactions(){lock(this.gate){this.Check();foreach(var member in this.members.Values){member.Participant.PrepareForTransactions();}this.prepared=true;}}
+    internal void PrepareEmptyForLiveRegistration(){
+        lock(this.gate){
+            this.Check();
+            if(this.members.Count!=0||this.closed is not null){throw new InvalidOperationException("A live database group must be empty before registration.");}
+            this.prepared=true;
+        }
+    }
     public bool TryResolve(WalEntry entry,out IVersionedTransactionParticipant participant){
         lock(this.gate){this.Check();if(entry.Partition==this.Partition&&this.members.TryGetValue((entry.TableId,entry.Codec),out var member)){participant=member.Participant;return true;}participant=null!;return false;}
     }

@@ -153,15 +153,67 @@ public sealed partial class GatewayVersionedTransactions{
     }
 
     [Theory,Trait("Category","Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DatabaseCopyPreservesCommittedAndRolledBackTruncateIdentity(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
+        var path=Path.Combine(data,"truncate-copy-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=Options() with{ManagedMemoryLimitBytes=128<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
+        using var source=await GatewayDatabaseHost.OpenAsync(Path.Combine(path,"source"),compiler,options,[Definition("a")]);
+        Assert.Equal(versioned,source.Transactions.IsVersioned);
+        var engine=new SqlExecutionEngine(source.Databases);
+        using var session=new SessionContext(63,"a");
+        Execute(engine,session,"""
+            BEGIN TRANSACTION;
+            CREATE TABLE dbo.CommittedReset(Id int IDENTITY(31,7) PRIMARY KEY,N int NOT NULL);
+            CREATE TABLE dbo.RolledBackReset(Id int IDENTITY(31,7) PRIMARY KEY,N int NOT NULL);
+            COMMIT TRANSACTION;
+            INSERT dbo.CommittedReset(N) VALUES(1),(2);
+            INSERT dbo.RolledBackReset(N) VALUES(1),(2);
+            BEGIN TRANSACTION;
+            TRUNCATE TABLE dbo.RolledBackReset;
+            ROLLBACK TRANSACTION;
+            BEGIN TRANSACTION;
+            TRUNCATE TABLE dbo.CommittedReset;
+            COMMIT TRANSACTION;
+            """);
+
+        var original=Assert.Single(source.Transactions.PublishedCatalog());
+        var destination=Path.Combine(path,"copy");
+        using(var backup=await source.CopyDatabaseAsync("a",destination,compiler,options)){
+            var saved=Assert.Single(backup.Transactions.PublishedCatalog());
+            Assert.Equal(original.Hash,saved.Hash);
+            Assert.Equal(original.DatabaseType.Module.ModuleVersionId,saved.DatabaseType.Module.ModuleVersionId);
+            Assert.Equal(saved.Hash,Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(
+                File.ReadAllBytes(Path.Combine(destination,"generate","a","Database.dll")))));
+        }
+        using var copy=await GatewayDatabaseHost.OpenAsync(destination,compiler,options);
+        Assert.Equal(original.Hash,Assert.Single(copy.Transactions.PublishedCatalog()).Hash);
+        Assert.Equal(versioned,copy.Transactions.IsVersioned);
+        var copiedEngine=new SqlExecutionEngine(copy.Databases);
+        using var copiedSession=new SessionContext(64,"a");
+        Assert.Empty(copiedEngine.Execute("SELECT Id FROM dbo.CommittedReset",copiedSession).Rows);
+        Assert.Equal(new object?[]{31,38},copiedEngine.Execute("SELECT Id FROM dbo.RolledBackReset ORDER BY Id",copiedSession).Rows.Select(static row=>row[0]));
+
+        Execute(copiedEngine,copiedSession,"INSERT dbo.CommittedReset(N) VALUES(3); INSERT dbo.RolledBackReset(N) VALUES(3);");
+        Assert.Equal(31,Assert.Single(copiedEngine.Execute("SELECT Id FROM dbo.CommittedReset WHERE N=3",copiedSession).Rows)[0]);
+        Assert.Equal(45,Assert.Single(copiedEngine.Execute("SELECT Id FROM dbo.RolledBackReset WHERE N=3",copiedSession).Rows)[0]);
+    }
+
+    [Theory,Trait("Category","Integration")]
     [InlineData(TransactionConcurrencyMode.Optimistic,TransactionConcurrencyMode.Optimistic)]
     [InlineData(TransactionConcurrencyMode.Optimistic,TransactionConcurrencyMode.Exclusive)]
     [InlineData(TransactionConcurrencyMode.Exclusive,TransactionConcurrencyMode.Optimistic)]
     public async Task IdentityAndRowVersionReservationsSurviveBusinessRollbackAndRecovery(TransactionConcurrencyMode initialMode,TransactionConcurrencyMode recoveredMode){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;var path=Path.Combine(data,"mvcc-values-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
-        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,Options() with{TransactionConcurrency=initialMode},[Definition("a")])){
+        var options=Options() with{ManagedMemoryLimitBytes=128<<20};
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options with{TransactionConcurrency=initialMode},[Definition("a")])){
             var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(50,"a");Execute(engine,session,"CREATE TABLE dbo.Generated(Id int IDENTITY(10,2) PRIMARY KEY,N int NOT NULL,Stamp rowversion); BEGIN TRANSACTION; INSERT dbo.Generated(N)VALUES(1)");var aborted=Assert.Single(engine.Execute("SELECT Id,Stamp FROM dbo.Generated",session).Rows);Assert.Equal(10,aborted[0]);Assert.Equal(1UL,global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian((byte[])aborted[1]!));Execute(engine,session,"ROLLBACK TRANSACTION; INSERT dbo.Generated(N)VALUES(2)");var committed=Assert.Single(engine.Execute("SELECT Id,Stamp FROM dbo.Generated",session).Rows);Assert.Equal(12,committed[0]);Assert.Equal(2UL,global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian((byte[])committed[1]!));host.Transactions.Checkpoint();
         }
-        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,Options() with{TransactionConcurrency=recoveredMode})){var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(51,"a");Execute(engine,session,"INSERT dbo.Generated(N)VALUES(3)");var row=engine.Execute("SELECT Id,Stamp FROM dbo.Generated ORDER BY Id",session).Rows.Last();Assert.Equal(14,row[0]);Assert.Equal(3UL,global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian((byte[])row[1]!));}
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options with{TransactionConcurrency=recoveredMode})){var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(51,"a");Execute(engine,session,"INSERT dbo.Generated(N)VALUES(3)");var row=engine.Execute("SELECT Id,Stamp FROM dbo.Generated ORDER BY Id",session).Rows.Last();Assert.Equal(14,row[0]);Assert.Equal(3UL,global::System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian((byte[])row[1]!));}
     }
     [Fact,Trait("Category","Integration")]
     public async Task SqlWritersOnDifferentIntegerPrimaryKeysCommitWithoutATableWideConflict(){
@@ -181,7 +233,8 @@ public sealed partial class GatewayVersionedTransactions{
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,Options())){var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(12,"b");Assert.Equal(new object?[]{220,7},Assert.Single(engine.Execute("SELECT N,Extra FROM dbo.Items",session).Rows));Assert.Throws<global::Seamless.Database.Query.SqlQueryException>(()=>engine.Execute("SELECT Other FROM dbo.Items",session).Rows.ToArray());}
     }
-    internal static DatabaseContainerOptions Options()=>new(){TransactionConcurrency=TransactionConcurrencyMode.Optimistic,TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=2<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=1<<20,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)},IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,ManagedMemoryLimitBytes=32<<20,TemporaryStorageLimitBytes=32<<20,TransactionMemoryLimit=1024};
+    // 機能試験では実ディスクへの共通チェックポイントの完了を待つ。取引開始の期限は専用の試験で検証する。
+    internal static DatabaseContainerOptions Options()=>new(){TransactionConcurrency=TransactionConcurrencyMode.Optimistic,TransactionHistory=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=2<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=1<<20,MaintenanceWaitTimeout=TimeSpan.FromMinutes(1)},IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536,ManagedMemoryLimitBytes=32<<20,TemporaryStorageLimitBytes=32<<20,TransactionMemoryLimit=1024};
     private static DatabaseCatalog Definition(string name)=>new(name,[new SchemaCatalog("dbo",[new TableCatalog("Items",[new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),new(1,"N",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false)],new("pk",[new("Id",false)]))])],"Japanese_CI_AS");
     private static void Execute(SqlExecutionEngine engine,SessionContext session,string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var row in result.Rows){}}}
     [Theory,Trait("Category","Integration")]

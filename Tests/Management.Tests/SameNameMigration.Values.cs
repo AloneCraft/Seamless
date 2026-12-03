@@ -21,7 +21,7 @@ public sealed partial class SameNameMigration{
         var table=Property(before.Database,"Rows")!;
         using(var write=before.Database.BeginTransaction()){
             var row=Activator.CreateInstance(rowType,[1,nullColumn=="Score"?null:7,nullColumn=="Title"||explicitExpression&&nullColumn is null?null:"text"]);
-            Assert.Null(table.GetType().GetMethod("Insert",[rowType])!.Invoke(table,[row]));
+            table.GetType().GetMethod("Insert",[rowType])!.Invoke(table,[row]);
             write.Commit();
         }
         MigrationDefinition? migration=null;

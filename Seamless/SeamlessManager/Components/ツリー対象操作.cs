@@ -13,6 +13,7 @@ public sealed class ツリー対象操作{
     internal Func<string,Task<ツリー操作結果>>? 表作成開始{get;init;}
     public required Func<string,Task<ツリー操作結果>> スキーマ作成{get;init;}
     public required Func<CatalogObject,string,Task<ツリー操作結果>> 名前変更{get;init;}
+    internal Func<ObjectDefinitionDesign,string,string,Task<ツリー操作結果>>? 名前と型を変更{get;init;}
     public required Func<CatalogObject,Task<ツリー操作結果>> コピー{get;init;}
     public required Func<CatalogObject,Task<ツリー操作結果>> 削除{get;init;}
     /// <summary>空のスキーマを下書きから消す。中身のあるスキーマは理由を返して消さない。</summary>

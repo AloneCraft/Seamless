@@ -1,0 +1,126 @@
+@if(!入力中か){
+    <ツリー新規行 説明="リレーションシップを追加" 無効か="操作停止中か" 入力開始時="開始Async"/>
+}else{
+    <div class="ツリー追加行" role="group" aria-label="@表示文言.取得("リレーションシップを追加")">
+        <span class="新規入力印" aria-hidden="true">＊</span>
+        @if(名前編集中か){
+            <インライン名前入力 名前="リレーションシップ名" プレースホルダー="FK_Parent_Child" 初期値="@名前" クラス="ツリー追加入力" 無効か="操作停止中か" 確定時="名前確定" 取消時="名前取消Async"/>
+        }else{
+            <button type="button" class="関係ツリー名前" title="@表示文言.取得("名前の変更")" disabled="@(操作停止中か||反映中か)" data-ui-sound="edit" @onclick="()=>名前編集中か=true">@名前</button>
+        }
+    </div>
+    @if(名前.Length>0){
+        <fieldset class="関係ツリー入力" data-edit-focus-lock aria-label="@表示文言.取得("リレーションシップを追加")" disabled="@(操作停止中か||反映中か)">
+            <div class="関係ツリー表" role="group" aria-label="@表示文言.取得("親テーブル")">
+                <span>@表示文言.取得("親テーブル")</span>
+                <型入力 ラベル="親テーブル" 値="@親入力" 候補="表候補" 指定候補のみか="true" 値変更時="値=>表入力(値,true)"/>
+                @if(親表 is{} 親){
+                    <ul class="関係ツリー列" aria-label="@表示文言.取得("主キー")">
+                        @foreach(var キー in DatabaseDesigner.RelationshipKeyOrder(親)){
+                            var 列=親.Columns.Single(候補=>候補.Name==キー);
+                            <li @key="キー" class="関係ツリー列名"><span><操作アイコン 種類="主キー"/> @列.Name</span><small>@列.Type</small></li>
+                        }
+                    </ul>
+                }
+            </div>
+            <div class="関係ツリー表" role="group" aria-label="@表示文言.取得("子テーブル")">
+                <span>@表示文言.取得("子テーブル")</span>
+                <型入力 ラベル="子テーブル" 値="@子入力" 候補="表候補" 指定候補のみか="true" 値変更時="値=>表入力(値,false)"/>
+                @if(親表 is{} 参照先&&子表 is not null){
+                    <ul class="関係ツリー列" aria-label="@表示文言.取得("外部キー")">
+                        @foreach(var キー in DatabaseDesigner.RelationshipKeyOrder(参照先)){
+                            var 選択=対応列.GetValueOrDefault(キー)??string.Empty;
+                            <li @key="(参照先.Path,キー)">
+                                <span class="関係ツリー列名"><span>→ @キー</span><small>@子列の型(選択)</small></span>
+                                <型入力 ラベル="@表示文言.取得("{0}に対応する子の列",キー)" 値="@選択" 候補="子列候補" 候補詳細="子列の型" 指定候補のみか="true" 値変更時="値=>対応列[キー]=値"/>
+                            </li>
+                        }
+                    </ul>
+                }
+            </div>
+            <div class="関係図入力操作">
+                <button type="button" class="主要ボタン" data-edit-apply disabled="@(!反映可能か)" data-ui-sound="confirm" @onclick="反映Async">@表示文言.取得("下書きに反映")</button>
+                <button type="button" class="控えめボタン" data-edit-cancel data-ui-sound="cancel" @onclick="閉じるAsync">@表示文言.取得("取消")</button>
+            </div>
+        </fieldset>
+    }
+    @if(案内 is not null){<p class="ツリー列診断" role="alert">@案内</p>}
+}
+
+@code{
+    [Parameter]public Definition? 定義{get;set;}
+    [Parameter]public bool 操作停止中か{get;set;}
+    [Parameter,EditorRequired]public Func<string,ForeignKeyDesign[],Task<ツリー操作結果>> 反映時{get;set;}=default!;
+    [Parameter]public EventCallback 入力状態変更時{get;set;}
+    internal bool 入力中か{get;private set;}
+    private bool 名前編集中か,反映中か;
+    private string 名前="",親入力="",子入力="";
+    private string? 案内;
+    private Definition? 読取定義;
+    private IReadOnlyList<TableDesign> 表一覧=[];
+    private string[] 表候補=[],子列候補=[];
+    private IReadOnlySet<(string Table,string Name)> 取込参照=new HashSet<(string Table,string Name)>();
+    private readonly Dictionary<string,string> 対応列=new(StringComparer.Ordinal);
+    private TableDesign? 親表=>this.表一覧.FirstOrDefault(表=>表.Path==this.親入力.Trim());
+    private TableDesign? 子表=>this.表一覧.FirstOrDefault(表=>表.Path==this.子入力.Trim());
+    private string? 子列の型(string 名前)=>this.子表?.Columns.FirstOrDefault(列=>列.Name==名前.Trim())?.Type;
+    private bool 反映可能か=>!this.名前編集中か&&this.親表 is{} 親&&this.子表 is{} 子&&親.Columns.Any(列=>列.PrimaryKey)&&
+        親.Columns.Where(列=>列.PrimaryKey).All(列=>子.Columns.Any(候補=>候補.Name==this.対応列.GetValueOrDefault(列.Name)?.Trim()));
+    protected override void OnParametersSet(){
+        if(this.入力中か){this.表一覧を読む();}
+    }
+    private async Task 開始Async(){
+        this.入力中か=this.名前編集中か=true;
+        this.表一覧を読む();
+        await this.入力状態変更時.InvokeAsync();
+    }
+    private void 表一覧を読む(){
+        if(this.定義 is not{} 定義||ReferenceEquals(this.読取定義,定義)){return;}
+        this.読取定義=定義;
+        try{
+            var 関係=DatabaseDesigner.ReadRelationshipModel(定義);
+            this.表一覧=関係.Tables;
+            this.取込参照=関係.ImportedRelations;
+            this.表候補=this.表一覧.Select(表=>表.Path).ToArray();
+            this.子列候補=this.子表?.Columns.Select(列=>列.Name).ToArray()??[];
+        }catch(Exception 例外)when(例外 is ManagementException or System.Text.Json.JsonException){
+            this.表一覧=[];this.表候補=[];this.子列候補=[];this.案内=例外.Message;
+        }
+    }
+    private void 名前確定(string 値){this.名前=値;this.名前編集中か=false;}
+    private Task 名前取消Async(){
+        if(this.名前.Length==0){return this.閉じるAsync();}
+        this.名前編集中か=false;
+        return Task.CompletedTask;
+    }
+    private void 表入力(string 値,bool 親か){
+        var 前=(親か?this.親表:this.子表)?.Path;
+        if(親か){this.親入力=値;}
+        else{this.子入力=値;this.子列候補=this.子表?.Columns.Select(列=>列.Name).ToArray()??[];}
+        if(前!=(親か?this.親表:this.子表)?.Path){this.対応列.Clear();}
+    }
+    private async Task 反映Async(){
+        if(this.操作停止中か||this.反映中か||!this.反映可能か||this.子表 is not{} 子||this.親表 is not{} 親){return;}
+        var キー=DatabaseDesigner.RelationshipKeyOrder(親);
+        var 関係=new ForeignKeyDesign(this.名前,親.Path,キー.Select(列=>this.対応列[列].Trim()).ToArray(),キー);
+        if(this.表一覧.Any(表=>表.ForeignKeys.Any(参照=>参照.Name==this.名前))){
+            this.案内=表示文言.取得("同名のリレーションシップがあります。");return;
+        }
+        if(DatabaseDesigner.RelationshipProblem(子,親,関係,false) is{} 問題){this.案内=表示文言.取得(問題);return;}
+        this.反映中か=true;
+        try{
+            var 既存=子.ForeignKeys.Where(参照=>!this.取込参照.Contains((子.Path,参照.Name)));
+            var 結果=await this.反映時(子.Path,[..既存,関係]);
+            this.案内=結果.案内;
+            if(結果 is{案内:null,キャンセルか:false}){await this.閉じるAsync();}
+        }finally{this.反映中か=false;}
+    }
+    private async Task 閉じるAsync(){
+        this.入力中か=this.名前編集中か=false;
+        this.名前=this.親入力=this.子入力="";
+        this.対応列.Clear();
+        this.子列候補=[];
+        this.案内=null;
+        await this.入力状態変更時.InvokeAsync();
+    }
+}

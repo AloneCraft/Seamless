@@ -16,5 +16,8 @@
   "dotnet.testWindow.enableNextTest": true,
   "dotnet.testWindow.disableAutoDiscovery": false,
   "workbench.sideBar.location": "left",
+  "git-graph.repository.onLoad.showCheckedOutBranch": false,
+  "git-graph.repository.onLoad.showSpecificBranches": ["main"],
+  "git-graph.repository.onlyFollowFirstParent": true,
   "git-graph.repository.showCommitsOnlyReferencedByTags": false
 }

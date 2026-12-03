@@ -1113,7 +1113,7 @@ public abstract partial class IdealBase<T> {
 
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
     private void SequenceEqual_second_Impl() {
-        // 同じ純粋なソース式同士なので等しい(.Anchor が無いので比べない)。
+        // 同じ純粋なソース式同士なので等しい(.NoHoist が無いので比べない)。
         this.consumer.Consume(true);
     }
 

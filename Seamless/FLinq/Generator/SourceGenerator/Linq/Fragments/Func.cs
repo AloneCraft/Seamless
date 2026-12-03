@@ -8,6 +8,11 @@ namespace Seamless.FLinq.Generator;
 // 評価式にはunchecked等の生成用文脈を含める。元のlambdaを再描画する束縛には、その前の式を使う。
 internal readonly record struct HoistedLocal(string Name,string TypeName,string ExpressionText,string BindingExpressionText,bool Deferred=false){
     internal string ValueExpression=>this.Deferred?$"{this.Name}.Value":this.Name;
+    internal ExecutionPlanHoist? Trace{get;init;}
+    internal string RenderInitializer(){
+        if(this.Trace is not{} trace){return this.ExpressionText;}
+        return $"/*{trace.Marker}:begin*/{this.ExpressionText}/*{trace.Marker}:end*/";
+    }
 }
 
 /*
@@ -62,10 +67,11 @@ internal abstract class FuncFragment {
     // 式位置ではなく文として展開する必要があるラムダかどうか。
     // LINQ scalar を内包するラムダは enumerator 生成・TryGetNext 呼び出しが必要になる。
     public bool RequiresStatementInlining;
-    // Anchor を含む式は生成コード上では identity だが、評価回数・評価順を変え得る最適化では境界として扱う。
-    public bool ContainsAnchor;
+    // NoHoist を含む式は生成コード上では identity だが、評価回数・評価順を変え得る最適化では境界として扱う。
+    public bool ContainsNoHoist;
     public string? ExecutionNote;
     internal (string Path,int Start,int Length)? PlanSource;
+    internal PlanSourceLocation[] FusedPlanSources=[];
     // 二番目の引数を同期的な標準LINQ集計の入力にしか使わない。
     public bool BorrowsGroupOnly;
     public bool ReadsGroupCountOnly;
@@ -153,7 +159,7 @@ internal abstract class FuncFragment {
 
         rewrittenBody=this.QualifyHoistedLocalReferences(rewrittenBody);
         builder.Append($"{destination}={rewrittenBody};");
-        this.ContainsAnchor|=AnchorAnalysis.LooksLikeAnchorText(rewrittenBody);
+        this.ContainsNoHoist|=EvaluationMarkAnalysis.LooksLikeNoHoistText(rewrittenBody);
         return builder.ToString();
     }
 
@@ -197,7 +203,7 @@ internal abstract class FuncFragment {
         }
 
         rewrittenBody=this.QualifyHoistedLocalReferences(rewrittenBody);
-        this.ContainsAnchor|=AnchorAnalysis.LooksLikeAnchorText(rewrittenBody);
+        this.ContainsNoHoist|=EvaluationMarkAnalysis.LooksLikeNoHoistText(rewrittenBody);
         return CanOmitOuterParentheses(rewrittenBody) ? rewrittenBody : $"({rewrittenBody})";
     }
 
