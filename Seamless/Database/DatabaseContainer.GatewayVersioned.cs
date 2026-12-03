@@ -129,6 +129,9 @@ public abstract partial class DatabaseContainer{
         Func<string,Action<object>?>? inspectRows=null,Action<string,long>? recordCount=null,Action? verify=null){
         this.EnsureAvailable();var seed=this.Options.GatewayVersionedSeed??throw new InvalidOperationException("A private versioned seed capability is required.");this.EnsureSharedStorage();seed.CheckOwner(this,owner);
         if(!this.sharedReady||this.sharedCheckpoint.CommitVersion!=1||this.sharedCheckpoint.Lsn!=0||this.unpublishedSnapshot is not null||this.ambientTransaction.Value is not null||this.ambientReadSession.Value is not null||this.sharedCoordinator!.HasCurrentTransaction){throw new InvalidOperationException("Finish the initial snapshot before sealing the private seed.");}
+        if(this.DatabaseConstraintValidator is{} check){
+            this.ReadGatewayVersionedSeed(owner,()=>{check(this.gatewayVersionedExecution.Value!.Scope);return true;});
+        }
         this.sharedCoordinator.StopAccepting();using var drained=this.sharedCoordinator.EnterReadForShutdown();
         try{
             foreach(var handle in this.sharedHandles){handle.Release();}

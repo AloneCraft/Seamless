@@ -11,7 +11,7 @@ internal sealed partial class NativeRuntime{
 
     internal Task<string> RunStoreMoveAsync(DefinitionVersion version,string tableName,string sourcePath,string root,Guid allocation,
         bool recover,Action authorizeTarget,Func<string,CancellationToken,Task> validate,Action<string,StoreTransferPhase> report,CancellationToken cancellationToken,
-        Action<Task>? onRetirement=null){
+        Action<Task>? onRetirement=null,Action<StoreTransferMeasurement>? onMeasurement=null){
         var id=version.Definition.Id;
         lock(this.storeMoveGate){
             if(this.storeMovesClosed){throw new ObjectDisposedException(nameof(NativeRuntime));}
@@ -66,7 +66,8 @@ internal sealed partial class NativeRuntime{
                 try{
                     report(destination,StoreTransferPhase.Allocated);
                     SourceWorkspace.CheckLinks(work);
-                    await table.MoveStoreAsync(work,destination,phase=>report(destination,phase),token).ConfigureAwait(false);
+                    var measurement=await table.MoveStoreAsync(work,destination,phase=>report(destination,phase),token).ConfigureAwait(false);
+                    onMeasurement?.Invoke(measurement);
                 }
                 catch(Exception error) when(error is not OperationCanceledException||!token.IsCancellationRequested){
                     if(TableStorage.IsMovePublished(generation,layout,tableName,root,allocation)){throw;}
@@ -87,6 +88,10 @@ internal sealed partial class NativeRuntime{
         return declaration?.GetTable(database) as IOnlineStoreTable??
             throw new ManagementException("Unsupported","この表形式はオンライン移動に対応していません。"+tableName);
     }
+
+    internal DatabaseStorePlacementResult CompareStorePlacement(DefinitionVersion active,string table,
+        string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellation)=>
+        ResolveOnlineTable(this.Open(active).Database,table).CompareStorePlacement(baselineWorkRoot,candidateWorkRoot,cancellation);
 
     internal async Task ReclaimRetiredStoreAsync(string databaseId,long version,string storagePath,string artifactHash,string table,
         string source,Guid request,CancellationToken cancellation,Action? detached=null){

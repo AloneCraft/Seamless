@@ -30,7 +30,7 @@ public sealed class NativeRecordQueryContract{
         internal static readonly NativeRecordQueryContract Value=Bind(Cache<TArguments,TResult>.Value,typeof(TContract));
     }
     private static NativeRecordQueryContract Bind(NativeRecordQueryContract values,Type contract){
-        if(!contract.IsInterface||contract.ContainsGenericParameters){throw new ArgumentException("A native public contract must be a closed interface.",nameof(contract));}
+        if((!contract.IsInterface&&(!contract.IsClass||contract.IsAbstract))||contract.ContainsGenericParameters){throw new ArgumentException("A native public contract must be a closed interface or concrete schema API class.",nameof(contract));}
         // 同名・同じ表示版でも別ビルドを区別する。生成先のDLLはクライアントとサーバーで異なるため含めない。
         var identity="seamless-native-public-contract-v1|"+contract.Module.ModuleVersionId.ToString("N")+"/"+contract.MetadataToken.ToString("X8",CultureInfo.InvariantCulture)+"|"+contract.AssemblyQualifiedName
             +"|"+typeof(NativeRecordQueryContract).Module.ModuleVersionId.ToString("N")

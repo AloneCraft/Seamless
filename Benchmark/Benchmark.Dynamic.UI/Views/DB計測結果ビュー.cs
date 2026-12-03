@@ -28,6 +28,11 @@ internal sealed class DB計測結果ビュー:VerticalStackLayout{
         this.Children.Add(this.詳細);
     }
 
+    internal void 校正を表示(string パス,IReadOnlyList<CalibrationBenchmarkResult> 校正){
+        this.ファイルパス.Text=パス;
+        this.比較を表示(Path.GetFileName(パス),校正.ToArray());
+    }
+
     private async Task 読込Async(){
         try{
             var パス=this.ファイルパス.Text?.Trim();
@@ -43,23 +48,54 @@ internal sealed class DB計測結果ビュー:VerticalStackLayout{
                 ストリーム=File.OpenRead(パス);
             }
             await using var 入力=ストリーム;
-            var 結果=await DatabaseBenchmarkReport.ReadAsync(入力);
-            this.一覧.ItemsSource=結果.ToArray();
-            this.一覧.IsVisible=true;
-            this.一覧.SelectedIndex=0;
-            this.状態.Text=$"{ファイル名}  {結果.Count}件";
-        }catch(Exception 例外) when(例外 is IOException or JsonException or InvalidDataException or UnauthorizedAccessException or ArgumentException){
-            this.状態.Text="DB計測結果を読み込めませんでした。";
+            var (クエリ,校正)=await DatabaseBenchmarkReport.ReadComparisonsAsync(入力);
+            object[] 結果=校正.Count>0?校正.ToArray():クエリ.ToArray();
+            this.比較を表示(ファイル名,結果);
+        }catch(Exception 例外) when(例外 is IOException or JsonException or InvalidDataException or InvalidOperationException or FormatException or UnauthorizedAccessException or ArgumentException){
+            this.一覧.ItemsSource=null;
+            this.一覧.IsVisible=false;
+            this.詳細.Text=null;
+            this.状態.Text="DB計測結果を読み込めませんでした。"+例外.Message;
         }
     }
 
+    private void 比較を表示(string ファイル名,object[] 結果){
+        this.一覧.ItemsSource=結果;
+        this.一覧.IsVisible=true;
+        this.一覧.SelectedIndex=0;
+        this.状態.Text=$"{ファイル名}  {結果.Length}件";
+    }
+
     private void 詳細を表示(){
+        if(this.一覧.SelectedItem is CalibrationBenchmarkResult 校正){
+            var 判定=校正.Failed switch{true=>"性能不合格",false=>"両シードで遅い条件には該当せず",null=>"性能判定は未取得"};
+            var 行=new List<string>{$"候補 {校正.CandidateId}  {校正.Strategy}  {校正.InputKind}  {校正.OuterRows} × {校正.InnerRows}",
+                $"左の入力 {校正.OuterRows:N0} 行    右の照合値 {校正.InnerRows:N0} 個（Hashの構築対象）",
+                $"校正が選んだ方式  {校正.SelectedRoute}    {判定}"};
+            foreach(var 試行 in 校正.Trials){
+                行.Add($"シード {試行.Seed}    入口 {試行.Entry??"未取得"}    実行方式 {試行.ActualRoute??"未取得"}");
+                if(校正.InputKind=="SqlWhereLiteralList"){
+                    行.Add("計時範囲  "+(試行.TimingBoundary switch{"PreparedExecuteToAllRows"=>"準備済みクエリのExecute開始から全行取得まで",null=>"記録上は未取得",var 記録=>記録}));
+                }
+                行.Add($"全結果取得の中央値    自動 {ミリ秒(試行.AutoMilliseconds)}    {校正.SelectedRoute}固定 {ミリ秒(試行.SelectedMilliseconds)}    {試行.AlternativeRoute}固定 {ミリ秒(試行.AlternativeMilliseconds)}");
+                行.Add($"組内差の中央値    自動 − 選択方式固定 {ミリ秒(試行.AutoMinusSelectedMilliseconds)}    自動 − 未選択方式固定 {ミリ秒(試行.AutoMinusAlternativeMilliseconds)}");
+                行.Add($"固定方式の組内差    {校正.SelectedRoute} − {試行.AlternativeRoute}  {ミリ秒(試行.SelectedMinusAlternativeMilliseconds)}");
+                if(校正.InputKind=="SqlWhereLiteralList"){
+                    行.Add($"従来のSQL述語固定  {ミリ秒(試行.SqlPredicateMilliseconds)}    自動 − SQL述語固定の組内差  {ミリ秒(試行.AutoMinusSqlPredicateMilliseconds)}");
+                }
+                if(試行.OutputRows is{} 件数){行.Add($"取得行数  {件数:N0}");}
+            }
+            if(校正.ReplayOf is{} 元実行){行.Add($"再現元の実行ID  {元実行}");}
+            行.Add($"実行ID  {校正.RunId??"未取得"}\n校正元比較ID  {校正.ComparisonId}\n生ログ  {校正.SourceLog??"未取得"}\nSHA-256  {校正.SourceSha256??"未取得"}");
+            this.詳細.Text=string.Join("\n",行);
+            return;
+        }
         if(this.一覧.SelectedItem is not DatabaseBenchmarkResult 選択){
             this.詳細.Text=null;
             return;
         }
         var 倍率=選択.SeamlessToSql is{} 値?$"{値:N2}倍":"比較条件または測定の証拠が不足";
-        var 行数=選択.Rows is{} 行?$"{行:N0}行":"件数未取得";
+        var 行数=選択.Rows is{} 取得件数?$"{取得件数:N0}行":"件数未取得";
         var 照合=選択.Exact?$"全行一致  {行数}":$"全行一致の記録なし  {行数}";
         var 経路=選択.Route is "unavailable"?"FLinq生成フックなし":選択.Route??"未取得";
         this.詳細.Text=$"""
@@ -82,5 +118,6 @@ internal sealed class DB計測結果ビュー:VerticalStackLayout{
     private static string 時間(DatabaseBenchmarkStatistics? 計測)=>
         計測 is{} 統計?$"中央値 {統計.Median:N3} ms  範囲 {統計.Minimum:N3}–{統計.Maximum:N3} ms  {統計.Count}回":"未取得";
     private static string 数値(double? 値,string 単位)=>値 is{} 記録?$"{記録:N3} {単位}":"未取得";
+    private static string ミリ秒(double? 値)=>値 is{} 記録?$"{記録:G6} ms":"未取得";
     private static string メモリ(double? バイト)=>バイト is{} 値?$"{値/(1024*1024):N2} MiB":"未取得";
 }

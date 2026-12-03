@@ -697,9 +697,9 @@ internal sealed partial class PipelineEnumerable {
             builder.AppendLine("    }");
             builder.AppendLine($"    while({enumeratorName}.TryGetNext(out var {this.ItemName(0)})) {{");
             this.AppendCounterCall(builder,"        ","IncrementPhysicalMoveNext");
-            var outerCurrentName0 = this.AppendSelectManyHead(builder,selectManyStage,selectManyIndex,this.ItemName(0));
-            var collectionExpression0 = this.SelectManyCollectionExpression(selectManyStage,selectManyIndex,outerCurrentName0);
-            builder.AppendLine($"        this.{arrayName}={collectionExpression0};");
+            var collectionExpression0 = this.AppendSelectManyHead(builder,selectManyStage,selectManyIndex,this.ItemName(0));
+            // 計測の呼び出しはセレクターの戻り型を使う。元の式で証明した配列型に戻して保持する。
+            builder.AppendLine($"        this.{arrayName}=({selectManyStage.InnerElementType}[])({collectionExpression0});");
             builder.AppendLine($"        this.{indexName}=0;");
             builder.AppendLine($"        this.{hasValueName}=true;");
             builder.AppendLine("        break;");
@@ -709,22 +709,28 @@ internal sealed partial class PipelineEnumerable {
             builder.AppendLine("    }");
         } else {
             var innerEnumeratorName = this.InnerEnumeratorName(selectManyIndex);
-            builder.AppendLine($"    if(this.{innerEnumeratorName} is not null) {{");
+            var list = selectManyStage.InnerIsList;
+            var hasInnerName = this.InnerHasValueName(selectManyIndex);
+            var hasInner = list ? $"this.{hasInnerName}" : $"this.{innerEnumeratorName} is not null";
+            var innerType = list ? "List" : "IEnumerable";
+            builder.AppendLine($"    if({hasInner}) {{");
             builder.AppendLine($"        if(this.{innerEnumeratorName}.MoveNext()) {{");
             builder.AppendLine($"            var {innerItemName}=this.{innerEnumeratorName}.Current;");
             this.AppendSelectManyTail(builder,selectManyStage,selectManyIndex,innerItemName,breakStatement,successStatement,"            ");
             builder.AppendLine("        }");
             builder.AppendLine($"        this.{innerEnumeratorName}.Dispose();");
-            builder.AppendLine($"        this.{innerEnumeratorName}=null;");
+            builder.AppendLine($"        this.{innerEnumeratorName}={(list ? "default" : "null")};");
+            if(list){builder.AppendLine($"        this.{hasInnerName}=false;");}
             builder.AppendLine("    }");
             builder.AppendLine($"    while({enumeratorName}.TryGetNext(out var {this.ItemName(0)})) {{");
             this.AppendCounterCall(builder,"        ","IncrementPhysicalMoveNext");
-            var outerCurrentName = this.AppendSelectManyHead(builder,selectManyStage,selectManyIndex,this.ItemName(0));
-            var collectionExpression = this.SelectManyCollectionExpression(selectManyStage,selectManyIndex,outerCurrentName);
-            builder.AppendLine($"        this.{innerEnumeratorName}=((global::System.Collections.Generic.IEnumerable<{selectManyStage.InnerElementType}>){collectionExpression}).GetEnumerator();");
+            var collectionExpression = this.AppendSelectManyHead(builder,selectManyStage,selectManyIndex,this.ItemName(0));
+            builder.AppendLine($"        this.{innerEnumeratorName}=((global::System.Collections.Generic.{innerType}<{selectManyStage.InnerElementType}>){collectionExpression}).GetEnumerator();");
+            if(list){builder.AppendLine($"        this.{hasInnerName}=true;");}
             builder.AppendLine("        break;");
             builder.AppendLine("    }");
-            builder.AppendLine($"    if(this.{innerEnumeratorName} is null) {{");
+            var noInner = list ? $"!this.{hasInnerName}" : $"this.{innerEnumeratorName} is null";
+            builder.AppendLine($"    if({noInner}) {{");
             builder.AppendLine(IndentBlock(endStatement,"        "));
             builder.AppendLine("    }");
         }
@@ -744,8 +750,11 @@ internal sealed partial class PipelineEnumerable {
             // resultSelector の出力は専用名にする。後続 Select 段は配列 index(=selectManyIndex+1)から
             // ItemName(selectManyIndex+2) を出力に使うため、ItemName(selectManyIndex+2) を流用すると衝突する。
             currentName=this.SelectManyResultName(selectManyIndex);
+            // セレクターの引数は値渡し。内側のラムダも今回の外側の値を捕捉する。
+            var outerArgument=$"__outerArgument{this.item}_{selectManyIndex}";
+            builder.AppendLine(IndentBlock($"var {outerArgument}=this.{this.OuterName(selectManyIndex)};",indent));
             builder.AppendLine(IndentBlock($"{selectManyStage.OutputType} {currentName}=default!;",indent));
-            builder.AppendLine(IndentBlock(this.FuncAssign(resultSelector,nameof(PipelineStageKind.SelectMany),currentName,this.OuterName(selectManyIndex),innerItemName),indent));
+            builder.AppendLine(IndentBlock(this.FuncAssign(resultSelector,nameof(PipelineStageKind.SelectMany),currentName,outerArgument,innerItemName),indent));
         }
         for(var index = selectManyIndex+1;index<stages.Count;index++) {
             var stage = stages[index];
@@ -755,7 +764,7 @@ internal sealed partial class PipelineEnumerable {
         return currentName;
     }
 
-    // SelectMany より前段のステージを適用し、outerValue フィールドへの代入とインデックス更新までを行う。
+    // 前段の処理と外側の値の保存を出力し、今回の引数を使う内側シーケンスの式を返す。
     private string AppendSelectManyHead(StringBuilder builder,PipelineStage selectManyStage,int selectManyIndex,string outerCurrentName) {
         var currentName = outerCurrentName;
         for(var index = 0;index<selectManyIndex;index++) {
@@ -766,19 +775,11 @@ internal sealed partial class PipelineEnumerable {
         this.AppendCounterCall(builder,"        ","IncrementLogicalSelectManyOuter");
         builder.AppendLine($"        this.{outerName}={currentName};");
         if(selectManyStage.UsesIndex) {
-            builder.AppendLine($"        this.{this.StateName(selectManyIndex)}++;");
+            var indexArgument=$"__indexArgument{this.item}_{selectManyIndex}";
+            builder.AppendLine($"        var {indexArgument}=++this.{this.StateName(selectManyIndex)};");
+            return this.FuncInvoke(selectManyStage.Func!,nameof(PipelineStageKind.SelectMany),currentName,indexArgument);
         }
-        return currentName;
-    }
-
-    private string SelectManyCollectionExpression(PipelineStage selectManyStage,int selectManyIndex,string currentName) {
-        string[] selectorArguments;
-        if(selectManyStage.UsesIndex) {
-            selectorArguments=new[] { currentName,$"this.{this.StateName(selectManyIndex)}" };
-        } else {
-            selectorArguments=new[] { currentName };
-        }
-        return this.FuncInvoke(selectManyStage.Func!,nameof(PipelineStageKind.SelectMany),selectorArguments);
+        return this.FuncInvoke(selectManyStage.Func!,nameof(PipelineStageKind.SelectMany),currentName);
     }
 
     private string AppendStage(StringBuilder builder,PipelineStage stage,string currentName,int index,string breakStatement = "break;") {
@@ -852,6 +853,9 @@ internal sealed partial class PipelineEnumerable {
         }
         var (preCode,condExpr)=this.FuncInvokeCondition(stage.Func!,nameof(PipelineStageKind.Where),this.TempName(index),arguments);
         if(!string.IsNullOrEmpty(preCode)) {
+            if(stage.Func is BlockFunc{PlanSource:not null} predicate){
+                builder.AppendLine($"    {QueryProbeMarkers.WhereEntry}_={PlanConditionMarker(predicate)}{currentName};");
+            }
             builder.AppendLine(IndentBlock(preCode,"    "));
         }
         builder.AppendLine("    "+QueryProbeMarkers.ObserveWhereValue(currentName));

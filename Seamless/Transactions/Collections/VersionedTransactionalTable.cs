@@ -100,6 +100,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         private readonly global::System.Collections.Generic.HashSet<ScanState> scans=[];
         private bool disposed;
         internal Changes(VersionedTransactionalTable<TKey,TRecord> table,TransactionContext context){this.table=table;this.context=context;this.changes=new(table.resources,table.memoryLimit);}
+        public bool HasPendingWrites=>!this.changes.IsEmpty;
         public (bool Found,TRecord Row) Read(TKey key){
             this.context.ThrowIfUnavailable();using var encoded=this.table.resources.Encode(key);this.context.ObserveRead(this.table,encoded.Memory.Span);
             if(this.changes.TryGetValue(key,out var own)){if(own.Deleted){return(false,default!);}return(true,this.table.Clone(own.Record));}

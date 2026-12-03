@@ -19,7 +19,7 @@ public sealed class SqlServerRoundtrip{
         var targetName="Seamless_Roundtrip_Target_"+run;
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath(),"SqlServerRoundtrip",run);
         Directory.CreateDirectory(root);
-        var connection=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("ConnectionStrings__Source")??"Server=localhost;Database=master;Integrated Security=True;Encrypt=False;TrustServerCertificate=True;Connect Timeout=15"){InitialCatalog="master"};
+        var connection=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master"};
         await using var master=new SqlConnection(connection.ConnectionString);await master.OpenAsync();
         var dataDirectory=await SqlServerTestStorage.ResolveAsync(master);
         await File.WriteAllTextAsync(Path.Combine(root,"owner.json"),JsonSerializer.Serialize(new{

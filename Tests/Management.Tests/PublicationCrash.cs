@@ -51,6 +51,9 @@ public static class CrashProbe{
         }
         if(args.Length==3&&args[0]=="--authorization-policy-probe"){return AuthorizationPolicyStorage.RunProbe(args[1],args[2]);}
         if(args.Length==2&&args[0]=="--external-table-storage-crash"){return ExternalTableStorage.CrashAfterCommit(args[1]).GetAwaiter().GetResult();}
+        if(args is ["--store-placement-comparison",var comparisonRoot,var comparisonVolume]){
+            return ExternalTableStorage.ComparePlacementsAcrossVolumesAsync(comparisonRoot,comparisonVolume).GetAwaiter().GetResult();
+        }
         if(args is ["--online-store-move-crash",var moveRoot,var moveId,var moveStage,var moveMarker]){
             return ExternalTableStorage.StopDuringOnlineMoveAsync(moveRoot,Guid.Parse(moveId),moveStage,moveMarker).GetAwaiter().GetResult();
         }
@@ -86,13 +89,13 @@ public static class CrashProbe{
         }
         if(args.Length!=4||args[0]!="--publication-probe"){return 2;}var root=args[1];var phase=args[2];var marker=args[3];
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
-        service.PublicationCheckpoint=(current,id)=>{if(current!=phase){return;}using var process=Process.GetCurrentProcess();var temporary=marker+".tmp";File.WriteAllText(temporary,JsonSerializer.Serialize(new{Id=id,Pid=process.Id,Created=process.StartTime.ToUniversalTime(),Phase=current,OwnerHandleFlags=RecoveryLockDiagnostic.OwnerHandleFlags(store)}));File.Move(temporary,marker);Thread.Sleep(Timeout.Infinite);};
+        service.PublicationCheckpoint=(current,id)=>{if(current!=phase){return;}using var process=Process.GetCurrentProcess();var temporary=marker+".tmp";File.WriteAllText(temporary,JsonSerializer.Serialize(new{Id=id,Pid=process.Id,Created=process.StartTime.ToUniversalTime(),Phase=current,OwnerHandleFlags=RecoveryLockDiagnostic.OwnerHandleFlags(store),HasCalibrationReservation=store.ReadPublishedCalibrationReservation("db") is not null}));File.Move(temporary,marker);Thread.Sleep(Timeout.Infinite);};
         NativeWorkflow.Publish(service,user,NativeWorkflow.Database());return 0;
     }
 }
 public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output){
     private static string DotNetExecutable=>Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??(OperatingSystem.IsWindows()?Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe"):"dotnet");
-    [Theory][InlineData("Prepared",false)][InlineData("Committed",true)]public async Task Recover(string phase,bool committed){
+    [Theory][InlineData("Prepared",false)][InlineData("PromotionPending",true)][InlineData("Committed",true)]public async Task Recover(string phase,bool committed){
         await RecoverOnce(phase,committed,output);
     }
     private static async Task RecoverOnce(string phase,bool committed,Xunit.Abstractions.ITestOutputHelper? output=null,bool kernelWait=true,bool observeSignal=true){
@@ -102,6 +105,7 @@ public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output
         try{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));var elapsed=Stopwatch.StartNew();while(!File.Exists(marker)){Assert.False(process.HasExited,"公開試験プロセスが準備前に終了しました。");await Task.Delay(50,timeout.Token);}ready=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(marker));
             Assert.Equal(process.Id,ready.GetProperty("Pid").GetInt32());Assert.Equal(process.StartTime.ToUniversalTime(),ready.GetProperty("Created").GetDateTime());
+            Assert.Equal(phase=="Committed",ready.GetProperty("HasCalibrationReservation").GetBoolean());
             if(OperatingSystem.IsWindows()){Assert.Equal(0,ready.GetProperty("OwnerHandleFlags").GetInt32()&1);}
             process.Kill(entireProcessTree:true);
             // .NETのHasExited高速経路と区別し、保持中のOSプロセスハンドルの終了を待つ。
@@ -117,6 +121,12 @@ public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output
         using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);var operation=service.GetOperation(user,ready.GetProperty("Id").GetGuid());
         if(committed){Assert.Equal(OperationState.Succeeded,operation.State);Assert.Equal(1,service.GetDefinition(user,"db").Version);Assert.Contains(service.History(user).Items,item=>item.Action=="Applied");}
         else{Assert.Equal(OperationState.OutcomeUnknown,operation.State);Assert.Throws<ManagementException>(()=>service.GetDefinition(user,"db"));Assert.DoesNotContain(service.History(user).Items,item=>item.Action=="Applied");}
+        if(committed){
+            var active=service.GetDefinition(user,"db");
+            Assert.Equal(new PublishedCalibrationReservation(1,"db",active.Version,active.ArtifactHash),store.ReadPublishedCalibrationReservation("db"));
+        }else{
+            Assert.Null(store.ReadPublishedCalibrationReservation("db"));
+        }
     }
     internal static async Task<int> RunRecoveryProbeAsync(int repetitions){
         ArgumentOutOfRangeException.ThrowIfLessThan(repetitions,1);ArgumentOutOfRangeException.ThrowIfGreaterThan(repetitions,32);
@@ -138,5 +148,6 @@ public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
         var draft=service.SaveDraft(user,new(NativeWorkflow.Database(),0,0));var preview=service.Preview(user,new("db",draft.Revision));service.PublicationCheckpoint=(phase,id)=>{if(phase=="Prepared"){service.Cancel(user,id);}};
         var result=service.Apply(user,new("db",draft.Revision,preview.Token,Guid.NewGuid()));Assert.Equal(OperationState.Cancelled,result.State);Assert.Throws<ManagementException>(()=>service.GetDefinition(user,"db"));
+        Assert.Null(store.ReadPublishedCalibrationReservation("db"));
     }
 }

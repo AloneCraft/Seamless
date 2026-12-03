@@ -1,7 +1,9 @@
 using System.Reflection;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.SqlClient;
 using Seamless.Database.Client;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Native;
@@ -29,6 +31,59 @@ internal sealed class Queries(INativeQueryContext context):IPrebuiltQueries{
 }
 
 public sealed class GatewayNativeQueryStore{
+    [Fact]
+    public async Task GatewayQueryRequestsInterruptCalibrationWithoutWaitingForItsCleanup(){
+        var root=Root();
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"store"),compiler,
+            new(){IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536},[new("fixture",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")]);
+        await host.Transactions.InstallPrebuiltNativeQueryAsync(Artifact(root,host));
+        using var gateway=new GatewayServer(host.Databases,new(){TdsPort=0,HttpPort=0,NativePort=0});
+        gateway.Start();
+        var queryActivity=host.Transactions.QueryActivity;
+
+        await CheckInterruption(async()=>{
+            using var sql=new SqlConnection($"Data Source=127.0.0.1,{gateway.TdsPort};Initial Catalog=fixture;User Id=sa;Password=dummy;Encrypt=False;TrustServerCertificate=True;Connect Timeout=5;");
+            await sql.OpenAsync();
+            using var command=sql.CreateCommand();
+            command.CommandText="SELECT 37 AS n";
+            Assert.Equal(37,await command.ExecuteScalarAsync());
+        });
+        await CheckInterruption(async()=>{
+            using var client=new HttpClient();
+            using var response=await client.PostAsJsonAsync($"http://127.0.0.1:{gateway.HttpPort}/api/sql?database=fixture",new{query="SELECT 41 AS n"});
+            response.EnsureSuccessStatusCode();
+            using var result=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(41,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("n").GetInt32());
+        });
+        await CheckInterruption(()=>Check(gateway.NativePort,host));
+        await gateway.StopAsync();
+        await using var next=Assert.IsType<ForegroundQueryActivity.CalibrationLease>(queryActivity.TryStartCalibration());
+        Assert.False(next.Token.IsCancellationRequested);
+
+        async Task CheckInterruption(Func<Task> execute){
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var candidate=queryActivity.TryStartCalibration();
+            while(candidate is null){
+                await Task.Delay(1,deadline.Token);
+                candidate=queryActivity.TryStartCalibration();
+            }
+            await using var trial=candidate;
+            using var releaseCleanup=new ManualResetEventSlim();
+            var enteredCleanup=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var callback=trial.Token.Register(()=>{
+                enteredCleanup.TrySetResult();
+                releaseCleanup.Wait();
+            });
+            try{
+                await execute().WaitAsync(deadline.Token);
+                Assert.True(trial.Token.IsCancellationRequested);
+                await enteredCleanup.Task.WaitAsync(deadline.Token);
+                Assert.Null(queryActivity.TryStartCalibration());
+            }finally{releaseCleanup.Set();}
+        }
+    }
+
     [Theory,InlineData(false),InlineData(true)]
     public async Task PreparePrebuilt_PublishesInvalidatesAndRecoversWithoutNativeCompilation(bool versioned){
         var root=Root();var compiler=GeneratedAssemblyBuilderTests.Compiler(root,Path.Combine(root,"cache"));var storage=Path.Combine(root,"store");

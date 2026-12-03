@@ -1,5 +1,7 @@
 # Seamlessアプリケーションのテンプレート
 
+3プロジェクトの新規作成・導入手順は [SeamlessDB](SeamlessDB.md) を参照してください。Visual Studio 2026 向けには、導入スクリプトが Visual Studio SDK で `Work/SeamlessDB/feed/SeamlessDB.vsix` を作成し、現在のユーザーのテンプレート一覧に登録します。作成済みの VSIX は単独でインストールできます。生成したアプリの復元には、同じフィードの Seamless SDK パッケージを使用します。
+
 `Seamless.Application/Seamless.Application.slnx`は、編集・ビルドできるテンプレートの正本です。リポジトリの`Seamless.slnx`の`Template`フォルダーからも、同じ5プロジェクトを開けます。
 
 | プロジェクト | 役割 |

@@ -22,6 +22,21 @@ public static class DatabaseBenchmarkReport{
     private const int MaximumBytes=8*1024*1024;
 
     public static async Task<IReadOnlyList<DatabaseBenchmarkResult>> ReadAsync(Stream input,CancellationToken cancellation=default){
+        using var document=await ReadDocumentAsync(input,cancellation).ConfigureAwait(false);
+        return ReadMatrix(document.RootElement);
+    }
+
+    public static async Task<(IReadOnlyList<DatabaseBenchmarkResult> Queries,IReadOnlyList<CalibrationBenchmarkResult> Calibrations)>
+        ReadComparisonsAsync(Stream input,CancellationToken cancellation=default){
+        using var document=await ReadDocumentAsync(input,cancellation).ConfigureAwait(false);
+        var root=document.RootElement;
+        if(root.ValueKind==JsonValueKind.Object&&root.TryGetProperty("profiles",out _)){
+            return ([],CalibrationBenchmarkResult.Read(root));
+        }
+        return (ReadMatrix(root),[]);
+    }
+
+    private static async Task<JsonDocument> ReadDocumentAsync(Stream input,CancellationToken cancellation){
         using var content=new MemoryStream();
         var buffer=new byte[32*1024];
         while(await input.ReadAsync(buffer.AsMemory(),cancellation).ConfigureAwait(false) is >0 and var length){
@@ -29,7 +44,11 @@ public static class DatabaseBenchmarkReport{
             content.Write(buffer,0,length);
         }
         content.Position=0;
-        var report=await JsonSerializer.DeserializeAsync<Matrix>(content,cancellationToken:cancellation).ConfigureAwait(false);
+        return await JsonDocument.ParseAsync(content,cancellationToken:cancellation).ConfigureAwait(false);
+    }
+
+    private static IReadOnlyList<DatabaseBenchmarkResult> ReadMatrix(JsonElement root){
+        var report=root.Deserialize<Matrix>();
         if(report?.Databases is not{Count:>0}){throw new InvalidDataException("DBの計測結果が見つかりません。");}
         var results=new List<DatabaseBenchmarkResult>();
         foreach(var (database,run) in report.Databases){

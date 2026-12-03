@@ -67,7 +67,18 @@ public partial class ScopedQuery<T>:IEnumerable<T>{
     public ScopedQuery<T> Skip(int count)=>new(this.Scope,()=>System.Linq.Enumerable.Skip(this.Items(),count),this.storageSource);
     public ScopedQuery<T> Concat(IEnumerable<T> other){
         ArgumentNullException.ThrowIfNull(other);
+        if(other is ScopedQuery<T> right&&ReferenceEquals(this.Scope,right.Scope)
+            &&this.CanShareSequentialSpill&&right.CanShareSequentialSpill){
+            return new(this.Scope,()=>this.ConcatSequentialSpill(right));
+        }
         return new(this.Scope,()=>System.Linq.Enumerable.Concat(this.Items(),this.Source(other)));
+    }
+    internal virtual bool CanShareSequentialSpill=>false;
+    internal virtual IEnumerable<T> ReadWithSequentialSpill(SequentialTemporaryFiles files)=>this.Items();
+    private IEnumerable<T> ConcatSequentialSpill(ScopedQuery<T> right){
+        using var files=new SequentialTemporaryFiles(this.Scope,"ScopedConcat");
+        foreach(var item in this.ReadWithSequentialSpill(files)){yield return item;}
+        foreach(var item in files.ReadRight(()=>right.ReadWithSequentialSpill(files))){yield return item;}
     }
     public long LongCount(){
         long count=0;

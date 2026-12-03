@@ -298,6 +298,30 @@ public sealed class RuntimeSqlCatalogTests{
     }
 
     [Fact,Trait("Category","Integration")]
+    public void NativeExecDepthLimitPreservesCompletedStatements(){
+        using var database=new RuntimeSqlCatalogFixture(Options());
+        using(var transaction=database.RuntimeSql.BeginTransaction()){
+            database.RuntimeSql.CreateTable("dbo","Scores",[new("Id","int",false,IsPrimaryKey:true)]);
+            transaction.Commit();
+        }
+        var registry=new DatabaseRegistry();
+        registry.Register("scores",new InProcessDatabaseAdapter(database));
+        var engine=new SqlExecutionEngine(registry);
+        using var session=new SessionContext(1,"scores");
+        var nested="SELECT "+new string('(',257)+"7"+new string(')',257);
+        using(var batch=engine.Exec("INSERT INTO dbo.Scores VALUES (1);\n"+nested+";\nDELETE FROM dbo.Scores;",session).GetEnumerator()){
+            Assert.True(batch.MoveNext());
+            Assert.Equal(1,batch.Current.RowsAffected);
+            var error=Assert.Throws<SqlQueryException>(()=>batch.MoveNext());
+            Assert.Equal(102,error.Number);
+            Assert.Equal(2,error.Line);
+            Assert.Contains("statement 2",error.Message,StringComparison.Ordinal);
+            Assert.Contains("parenthesis nesting",error.Message,StringComparison.Ordinal);
+        }
+        Assert.Equal(1,Assert.Single(Assert.Single(engine.Exec("SELECT Id FROM dbo.Scores",session)).Rows)[0]);
+    }
+
+    [Fact,Trait("Category","Integration")]
     public void NativeExecRebindsCompiledSelectsAfterSameNameDdlAcrossDialects(){
         using var database=new RuntimeSqlCatalogFixture(Options());
         var registry=new DatabaseRegistry();

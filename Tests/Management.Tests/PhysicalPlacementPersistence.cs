@@ -1,10 +1,35 @@
 using Seamless.Execution;
 using Seamless.Management;
 using Seamless.Management.Server;
+using System.Text.Json;
 
 namespace Management.Tests;
 
 public sealed class PhysicalPlacementPersistence{
+    [Fact]
+    public void MoveLoadKeepsSharedDisksOnceAndDoesNotInventMissingCounters(){
+        var read=new ResourceLane("read","Disk read","Storage","Host","ReadBytesPerSecond","BytesPerSecond",PhysicalResourceId:"shared");
+        var write=read with{Id="write",Metric="WriteBytesPerSecond"};
+        var other=read with{Id="other",PhysicalResourceId="unrelated"};
+        var reading=new ResourceHeatReading([read,write,other],
+            [new("host:cpu",1,2,25,25),new("read",1,2,0,null),new("write",2,2,99,null),new("other",1,2,123,null)],[]);
+        var started=DateTimeOffset.UtcNow;
+        var result=StoreMoveLoadCapture.Summarize(reading,started,started.AddSeconds(1),
+            new HashSet<string>{"shared","source-only"},new HashSet<string>{"shared"});
+        Assert.Equal(25,result.HostCpuPercent);
+        Assert.True(result.SourceDisksIdentified);
+        Assert.True(result.DestinationDisksIdentified);
+        Assert.Equal(2,result.Disks.Length);
+        var disk=Assert.Single(result.Disks,device=>device.Device=="shared");
+        Assert.True(disk.Source&&disk.Destination);
+        Assert.Equal(0,disk.ReadBytesPerSecond);
+        Assert.Null(disk.WriteBytesPerSecond);
+        Assert.Null(Assert.Single(result.Disks,device=>device.Device=="source-only").ReadBytesPerSecond);
+        var restored=ManagementJson.Read<PhysicalStoreMoveLoad>(JsonSerializer.SerializeToElement(result,ManagementJson.Options));
+        Assert.Equal(result,restored);
+        Assert.Equal(result.GetHashCode(),restored.GetHashCode());
+    }
+
     [Fact]
     public Task RemoteManagerUsesHostAuthorizationAndCommitsItsObservation()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var parent=Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath();

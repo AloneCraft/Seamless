@@ -11,7 +11,10 @@ namespace Seamless.Transactions.Collections;
 public interface ITransactionalTable<TKey,TRecord>:ITransactionParticipant where TKey:notnull{
     TransactionCollection<TKey,TRecord> For(TransactionScope scope);
 }
-internal interface ITableChanges<TKey,TRecord>:ITransactionChanges where TKey:notnull{
+internal interface ITableChanges:ITransactionChanges{
+    bool HasPendingWrites{get;}
+}
+internal interface ITableChanges<TKey,TRecord>:ITableChanges where TKey:notnull{
     (bool Found,TRecord Row) Read(TKey key);
     void VisitFinalChanges(Action<TKey,(bool Found,TRecord Row),(bool Found,TRecord Row)> visit);
     void Set(TKey key,TRecord row);

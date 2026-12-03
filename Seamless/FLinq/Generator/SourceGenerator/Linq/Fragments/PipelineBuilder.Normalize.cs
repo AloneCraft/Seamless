@@ -289,6 +289,17 @@ internal static partial class PipelineBuilder {
         try {
             var leftExpr = left.RenderInlineExpression(parameterNames);
             var rightExpr = right.RenderInlineExpression(parameterNames);
+            string? pipelineStageBody=null;
+            if((left.HoistedLocals.Length!=0||right.HoistedLocals.Length!=0)
+                &&left is LambdaFunc leftSelector&&right is LambdaFunc rightSelector
+                &&leftSelector.RenderPipelineStageBody() is{} leftStageBody
+                &&rightSelector.RenderPipelineStageBody() is{} rightStageBody){
+                var rightParameter=right.ParameterNames[0];
+                if(rightParameter!=parameterNames[0]){
+                    rightStageBody=FuncFragment.ReplaceParameterReference(rightStageBody,rightParameter,parameterNames[0]);
+                }
+                pipelineStageBody=$"({leftStageBody})&&({rightStageBody})";
+            }
             merged=new LambdaFunc {
                 ReturnTypeName="bool",
                 ParameterTypeNames=left.ParameterTypeNames.ToArray(),
@@ -296,6 +307,7 @@ internal static partial class PipelineBuilder {
                 CanGenerateMethod=left.CanGenerateMethod&&right.CanGenerateMethod,
                 CanInlineAssign=true,
                 InlineBody=$"({leftExpr})&&({rightExpr})",
+                PipelineStageBody=pipelineStageBody,
                 CapturedLocals=left.CapturedLocals.Concat(right.CapturedLocals).Distinct().ToArray(),
                 HoistedLocals=left.HoistedLocals.Concat(right.HoistedLocals).Distinct().ToArray(),
                 BodyUnsafeAccessorCodes=left.BodyUnsafeAccessorCodes.Concat(right.BodyUnsafeAccessorCodes).Distinct().ToArray(),

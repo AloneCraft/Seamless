@@ -9,6 +9,20 @@ $work = Join-Path $projectDirectory 'work'
 $intermediate = Join-Path $projectDirectory 'obj'
 $staging = Join-Path $intermediate ('dev-publish-' + [Guid]::NewGuid().ToString('N'))
 $stamp = Join-Path $intermediate 'development-server-deploy.json'
+$timingEnabled = $env:MANAGER_STARTUP_TIMINGS -eq '1'
+$phaseClock = [Diagnostics.Stopwatch]::StartNew()
+
+function Write-StartupTiming([string]$phase) {
+    if ($timingEnabled) { Write-Host "[manager-startup] $phase $($phaseClock.ElapsedMilliseconds) ms" }
+    $phaseClock.Restart()
+}
+
+function Get-FileDigest([string]$path, [Security.Cryptography.SHA256]$algorithm) {
+    $stream = [IO.FileStream]::new($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 65536, [IO.FileOptions]::SequentialScan)
+    try { return [Convert]::ToBase64String($algorithm.ComputeHash($stream)) }
+    finally { $stream.Dispose() }
+}
+
 $managementFiles = @(
     '.management-initialize.lock', 'management.lock', 'system', 'generations', 'drafts', 'backups',
     'temporary', 'Temp', 'Temp.link', 'Temp.lnk', 'execution-history-tsavorite-v1',
@@ -78,9 +92,11 @@ function Get-PublishInputFingerprint {
 }
 
 function Test-DeployedFiles($files) {
-    if (!$files -or !(@($files | Where-Object Path -EQ 'Server.exe').Count)) { return $false }
+    if (!$files) { return $false }
+    $serverFound = $false
     $checkedDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $files) {
+        if ($file.Path -ieq 'Server.exe') { $serverFound = $true }
         if ([IO.Path]::IsPathRooted($file.Path) -or $file.Path -match '(^|[\\/])\.\.([\\/]|$)') { return $false }
         $destination = Join-Path $work $file.Path
         $directory = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($destination))
@@ -92,7 +108,7 @@ function Test-DeployedFiles($files) {
         if (!$item.Exists -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Length -ne $file.Length -or [string]$item.LastWriteTimeUtc.Ticks -cne $file.UtcTicks) { return $false }
     }
-    return $true
+    return $serverFound
 }
 
 Assert-NotLink $work
@@ -120,8 +136,10 @@ try {
         catch [IO.IOException] { throw 'work の Server を停止してから F5 を実行してください。' }
     }
 
+    Write-StartupTiming 'deploy-locks'
     Assert-NotLink $stamp
     $fingerprint = Get-PublishInputFingerprint
+    Write-StartupTiming 'input-fingerprint'
     if ($fingerprint -and [IO.File]::Exists($stamp)) {
         $canReuse = $false
         try {
@@ -129,6 +147,7 @@ try {
             $canReuse = $previous.Inputs -ceq $fingerprint -and (Test-DeployedFiles $previous.Files)
         }
         catch { Write-Verbose '前回の配置記録を読み取れなかったため、発行します。' }
+        Write-StartupTiming 'deployed-files'
         if ($canReuse) {
             Write-Host "変更がないため Server の発行・配置を省略しました。 $work"
             return
@@ -137,6 +156,7 @@ try {
     [IO.File]::Delete($stamp)
     & dotnet publish (Join-Path $projectDirectory 'Server.csproj') -c Debug -m:1 -p:SeamlessPublishGarnetFromRuntime=true -o $staging
     if ($LASTEXITCODE -ne 0) { throw "Server の発行に失敗しました。終了コード $LASTEXITCODE" }
+    Write-StartupTiming 'publish'
     if (!(Test-Path -LiteralPath (Join-Path $staging 'Server.exe') -PathType Leaf)) {
         throw '発行結果に Server.exe がありません。'
     }
@@ -156,18 +176,24 @@ try {
         }
     }
     $updated = 0
-    foreach ($file in $files) {
-        $destination = Join-Path $work $file.FullName.Substring($staging.Length + 1)
-        if ([IO.File]::Exists($destination) -and
-            (Get-Item -LiteralPath $destination).Length -eq $file.Length -and
-            (Get-FileHash -LiteralPath $file.FullName).Hash -eq (Get-FileHash -LiteralPath $destination).Hash) {
-            continue
+    $placementHash = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in $files) {
+            $destination = Join-Path $work $file.FullName.Substring($staging.Length + 1)
+            if ([IO.File]::Exists($destination) -and
+                ([IO.FileInfo]::new($destination)).Length -eq $file.Length -and
+                (Get-FileDigest $file.FullName $placementHash) -ceq (Get-FileDigest $destination $placementHash)) {
+                continue
+            }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+            [IO.File]::Copy($file.FullName, $destination, $true)
+            $updated++
         }
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-        [IO.File]::Copy($file.FullName, $destination, $true)
-        $updated++
-    }
-    if ($fingerprint -and $fingerprint -ceq (Get-PublishInputFingerprint)) {
+    } finally { $placementHash.Dispose() }
+    Write-StartupTiming 'deploy-files'
+    $fingerprintUnchanged = $fingerprint -and $fingerprint -ceq (Get-PublishInputFingerprint)
+    Write-StartupTiming 'confirm-input-fingerprint'
+    if ($fingerprintUnchanged) {
         $deployed = foreach ($file in $files) {
             $relative = $file.FullName.Substring($staging.Length + 1)
             $item = [IO.FileInfo]::new((Join-Path $work $relative))

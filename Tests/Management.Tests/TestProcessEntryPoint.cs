@@ -11,6 +11,9 @@ internal static class TestProcessEntryPoint{
         if(arguments.Length>0&&arguments[0]=="--datagrip-view-fixture"){
             return global::Seamless.Database.Gateway.Tests.DataGripViewFixture.Run(arguments);
         }
+        if(arguments.Length>0&&arguments[0]=="--join-lookup-resources"){
+            return global::Test.Management.JoinLookupResourceProbe.Run(arguments[1..]);
+        }
         return Task.FromResult(CrashProbe.Main(arguments));
     }
 }

@@ -16,6 +16,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
     private readonly PreparedTransactionJournal journal;
     private readonly TransactionCoordinator commitCoordinator;
     private readonly ResourceBudget budget;
+    internal ForegroundQueryActivity QueryActivity{get;}=new();
     internal void AttachQueryPlacement(QueryPlacementState placement)=>this.budget.AttachQueryPlacement(placement);
     private readonly string directory;
     private readonly Action<GatewayCommitPhase,int>? failureInjection;
@@ -138,6 +139,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
                 apply();
                 this.ValidateConstraints(session,database);
                 foreignKeys?.Validate();
+                adapter.Database.ValidateGatewayDatabaseConstraintChanges();
                 session.CancellationToken.ThrowIfCancellationRequested();
             }catch(Exception failure){
                 if(transaction.Scope?.CanRestoreSavepoint==false){session.MarkRollbackOnly();}
@@ -146,6 +148,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
                     catch(Exception recovery){session.MarkRollbackOnly();throw new AggregateException(failure,recovery);}
                 }
                 if(failure is TableCheckException check){throw new SqlQueryException(check.Message,547);}
+                if(failure is DatabaseConstraintViolationException constraint){throw new SqlQueryException(constraint.Message,547);}
                 throw;
             }
             try{session.ReleaseSavepoint(savepoint);}

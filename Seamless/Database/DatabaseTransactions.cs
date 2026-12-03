@@ -14,9 +14,12 @@ using ExecutionStore=Seamless.Execution.Store;
 namespace Seamless.Database;
 
 internal enum StoreTransferPhase{Allocated,Copying,CatchingUp,ReadyForCutover,WaitingForCutover}
+internal sealed record StoreTransferMeasurement(double TransferMilliseconds,double InitialCopyMilliseconds,long InitialRows,long InitialPayloadBytes,
+    long WalChanges,long WalPayloadBytes,int CutoverAttempts,double WritePauseMilliseconds,double LongestWritePauseMilliseconds);
 
 internal interface IOnlineStoreTable{
-    Task MoveStoreAsync(string workDirectory,string destinationDirectory,Action<StoreTransferPhase> report,CancellationToken cancellationToken);
+    Task<StoreTransferMeasurement> MoveStoreAsync(string workDirectory,string destinationDirectory,Action<StoreTransferPhase> report,CancellationToken cancellationToken);
+    DatabaseStorePlacementResult CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellationToken);
     Task WaitForRetiredStores();
 }
 
@@ -191,6 +194,9 @@ public abstract partial class DatabaseContainer{
             var access=new Dictionary<ITransactionParticipant,bool>();
             var writing=writes.ToHashSet(StringComparer.Ordinal);
             foreach(var path in reads!.Concat(this.RelationDependencies(writing))){access[this.ResolveParticipant(path)]=false;}
+            if(writing.Count!=0){
+                foreach(var path in this.DatabaseConstraintDependencies()){access[this.ResolveParticipant(path)]=false;}
+            }
             foreach(var path in writing){access[this.ResolveParticipant(path)]=true;}
             if(writing.Count!=0&&this.importedIdentityResets is not null){access[this.ResolveParticipant(ImportedIdentityResetsTable)]=true;}
             foreach(var index in this.fullTextIndexes.Values){
@@ -271,19 +277,24 @@ public abstract partial class DatabaseContainer{
 
     internal sealed record StoreTransferCheckpoint(string TableName,string Directory,Guid WalId,long AppliedThrough,string ComponentState);
 
-    internal async Task MoveStoreAsync<TKey,TRecord>(StoredTable<TKey,TRecord> table,string workDirectory,string destinationDirectory,
+    internal async Task<StoreTransferMeasurement> MoveStoreAsync<TKey,TRecord>(StoredTable<TKey,TRecord> table,string workDirectory,string destinationDirectory,
         Action<StoreTransferPhase> report,CancellationToken cancellationToken) where TKey:struct where TRecord:struct{
+        var started=Stopwatch.GetTimestamp();
         var destination=ExecutionStore.Open(workDirectory,options:new(){ComponentDirectories=new Dictionary<string,string>{{table.Name,destinationDirectory}}});
         var installed=false;
         try{
             using var transfer=this.PrepareStoreTransfer(table,destination,cancellationToken);
             report(StoreTransferPhase.Copying);
+            var copyStarted=Stopwatch.GetTimestamp();
             transfer.CopyInitialRows(cancellationToken);
+            var copyElapsed=Stopwatch.GetElapsedTime(copyStarted).TotalMilliseconds;
             report(StoreTransferPhase.CatchingUp);
             transfer.CatchUp(cancellationToken);
             transfer.SaveDestination();
             while(true){
-                if(installed=await transfer.TryInstallAsync(cancellationToken,()=>report(StoreTransferPhase.ReadyForCutover)).ConfigureAwait(false)){return;}
+                if(installed=await transfer.TryInstallAsync(cancellationToken,()=>report(StoreTransferPhase.ReadyForCutover)).ConfigureAwait(false)){
+                    return transfer.Measurement(Stopwatch.GetElapsedTime(started).TotalMilliseconds,copyElapsed);
+                }
                 report(StoreTransferPhase.WaitingForCutover);
                 // 受付を再開した後に、連続して切り替え枠を取得しない。
                 await Task.Delay(100,cancellationToken).ConfigureAwait(false);
@@ -302,7 +313,14 @@ public abstract partial class DatabaseContainer{
         private StoreTransferCheckpoint? saved;
         private (ExecutionStore.PreparedPlacement File,Guid Baseline,Dictionary<string,long> TablePositions)? prepared;
         private bool copied,failed,disposed,installed;
+        private long initialRows,initialPayloadBytes,walChanges,walPayloadBytes;
+        private int cutoverAttempts;
+        private double writePauseMilliseconds,longestWritePauseMilliseconds;
         internal long AppliedThrough{get;private set;}=source.BaselineLsn;
+
+        internal StoreTransferMeasurement Measurement(double elapsed,double copyElapsed)=>
+            new(elapsed,copyElapsed,this.initialRows,this.initialPayloadBytes,this.walChanges,this.walPayloadBytes,
+                this.cutoverAttempts,this.writePauseMilliseconds,this.longestWritePauseMilliseconds);
 
         internal void CopyInitialRows(CancellationToken cancellationToken){
             this.RequireUsable();
@@ -314,7 +332,9 @@ public abstract partial class DatabaseContainer{
                         cancellationToken.ThrowIfCancellationRequested();
                         rows.Add(pair.Key,pair.Value);
                     }
+                    this.initialRows+=batch.Length;
                 }
+                this.initialPayloadBytes=source.Snapshot.AcceptedPayloadBytes;
                 source.ReleaseSnapshot();
                 this.copied=true;
             }catch{this.failed=true;throw;}
@@ -337,7 +357,7 @@ public abstract partial class DatabaseContainer{
                     cancellationToken.ThrowIfCancellationRequested();
                     foreach(var entry in transaction.Draft.Entries){
                         if(entry.Partition==participant.Partition&&entry.TableId==participant.TableId){
-                            participant.ReplayTo(entry,this.Write,this.Remove);
+                            this.Replay(entry);
                         }
                     }
                     this.AppliedThrough=transaction.Lsn;
@@ -357,7 +377,8 @@ public abstract partial class DatabaseContainer{
         private async ValueTask<bool> TryFinishCatchUpAsync(Func<long,Func<bool>,bool> finalize,CancellationToken cancellationToken){
             this.RequireCopied();
             using var activity=StoreMoveActivities.StartActivity("Switch store placement");
-            var timing=activity is null?null:new TransactionCoordinator.StoreWritePauseTiming();
+            var timing=new TransactionCoordinator.StoreWritePauseTiming();
+            this.cutoverAttempts++;
             var outcome="Faulted";
             var started=Stopwatch.GetTimestamp();
             long waitingEnded=0,followUpEnded=0,publishStarted=0,publishEnded=0;
@@ -387,7 +408,7 @@ public abstract partial class DatabaseContainer{
                                     walPending=true;
                                     break;
                                 }
-                                try{participant.ReplayTo(entry,this.Write,this.Remove);}
+                                try{this.Replay(entry);}
                                 catch{this.failed=true;throw;}
                             }
                             if(!walPending){
@@ -410,6 +431,12 @@ public abstract partial class DatabaseContainer{
                     return published;
                 }
             }finally{
+                var writePause=0d;
+                if(timing is{Started:>0,Resumed:>0}){
+                    writePause=Stopwatch.GetElapsedTime(timing.Started,timing.Resumed).TotalMilliseconds;
+                    this.writePauseMilliseconds+=writePause;
+                    this.longestWritePauseMilliseconds=Math.Max(this.longestWritePauseMilliseconds,writePause);
+                }
                 if(activity is not null){
                     activity.SetTag("store.move.outcome",outcome);
                     var writerWaitEnded=timing is{Started:>0}?timing.Started:waitingEnded;
@@ -420,11 +447,15 @@ public abstract partial class DatabaseContainer{
                         activity.SetTag("store.move.buffered_commit_applied",bufferedCommitApplied);
                     }
                     if(publishEnded!=0){activity.SetTag("store.move.publish.ms",Stopwatch.GetElapsedTime(publishStarted,publishEnded).TotalMilliseconds);}
-                    if(timing is{Started:>0,Resumed:>0}){
-                        activity.SetTag("store.move.write_pause.ms",Stopwatch.GetElapsedTime(timing.Started,timing.Resumed).TotalMilliseconds);
-                    }else{activity.SetTag("store.move.write_pause.ms",0d);}
+                    activity.SetTag("store.move.write_pause.ms",writePause);
                 }
             }
+        }
+
+        private void Replay(WalEntry entry){
+            participant.ReplayTo(entry,this.Write,this.Remove);
+            this.walChanges++;
+            this.walPayloadBytes+=(long)entry.Key.Length+(entry.Row?.Length??0);
         }
 
         private void Write(TKey key,TRecord record)=>rows[key]=record;
@@ -616,7 +647,10 @@ public abstract partial class DatabaseContainer{
         }
         participant=new TransactionalTable<TKey,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>{var found=table.DirectTryGetValue(key,out var row);return(found,row);},table.DirectSet,key=>table.DirectRemove(key),keySelector,
-            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()),checkWriteKey:null,
+            ()=>{
+                using var scan=global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential();
+                return table.DirectRows.GetEnumerator();
+            },checkWriteKey:null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,
             knownRowCount:table.TryGetKnownRowCount,joinWorkload:table.TryGetJoinWorkload);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);
@@ -897,7 +931,7 @@ public abstract partial class DatabaseContainer{
         var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;if(id==0){id=1;}
         var participant=new TransactionalTable<TRecord,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,
-            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)),
+            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)).GetEnumerator(),
             this.Options.GatewayProfile is null?table.CheckNativeInlineKey:null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;

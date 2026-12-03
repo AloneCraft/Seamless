@@ -125,6 +125,10 @@ internal static class ObjectExecutionProfiling{
 
     private static string FlowLabel(ExecutionPlanNode node){
         if(node.Label=="PipelineTerminal"&&node.Properties.TryGetValue("GeneratorState.terminalKind",out var terminal)){return terminal;}
+        if(node.Label=="Any"&&node.Properties.TryGetValue("GeneratedProjectionOperand",out var operand)){
+            if(operand=="Left"){return QueryStageOperatorRegion.AnyOnLeft;}
+            if(operand=="Right"){return QueryStageOperatorRegion.AnyOnRight;}
+        }
         if(node.Label=="Any"&&node.Properties.TryGetValue("GeneratedProjectionBranch",out var branch)){
             return branch=="True"?QueryStageOperatorRegion.AnyWhenTrue:QueryStageOperatorRegion.AnyWhenFalse;
         }

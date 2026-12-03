@@ -37,6 +37,9 @@ public sealed class ScopedOrderedQuery<T,TKey>:ScopedQuery<T>,IOrderedEnumerable
         :base(scope,()=>ExternalSort<T,TKey>.Sort(scope,source(),selector,comparer,inputStorage)){
         this.source=source;this.selector=selector;this.comparer=comparer;this.inputStorage=inputStorage;
     }
+    internal override bool CanShareSequentialSpill=>true;
+    internal override IEnumerable<T> ReadWithSequentialSpill(SequentialTemporaryFiles files)=>
+        ExternalSort<T,TKey>.Sort(this.Scope,this.source(),this.selector,this.comparer,this.inputStorage,files);
     public ScopedOrderedQuery<T,(TKey,TNext)> ThenBy<TNext>(Func<T,TNext> selector,IComparer<TNext>? comparer=null){
         ArgumentNullException.ThrowIfNull(selector);
         return new(this.Scope,this.source,x=>(this.selector(x),selector(x)),new CompositeComparer<TKey,TNext>(this.comparer,comparer??Comparer<TNext>.Default),this.inputStorage);

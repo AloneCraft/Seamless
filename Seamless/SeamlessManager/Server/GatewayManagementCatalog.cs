@@ -195,6 +195,6 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         static CatalogField[] Columns(IReadOnlyList<ColumnCatalog> columns)=>columns.Select(c=>new CatalogField(c.Name,TypeName(c.Type))).ToArray();
         static CatalogObject Descriptor(string kind,string schema,string name)=>new("["+schema.Replace("]","]]")+"].["+name.Replace("]","]]")+"]",name,schema,kind,"");
     }
-    internal static string Id(GatewayTransactionManager.CatalogPublication db)=>"db:"+db.Id.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
+    internal static string Id(GatewayTransactionManager.CatalogPublication db)=>GatewayTransactionManager.CatalogDefinitionId(db.Id);
     private sealed record DatabasePage(long Cursor=0,string VersionToken="");
 }

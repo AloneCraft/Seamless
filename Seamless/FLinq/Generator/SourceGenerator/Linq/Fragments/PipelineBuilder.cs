@@ -415,17 +415,24 @@ internal static partial class PipelineBuilder {
 
         bool TryRenderSelector(FuncFragment? candidate,out string lambda,int parameterCount=1){
             lambda=string.Empty;
-            if(candidate is not LambdaFunc selector||!selector.CanInlineAssign
-                ||selector.ParameterNames.Length!=parameterCount||selector.CapturedLocals.Any(local=>stageParameterNames?.Contains(local.Name)!=true)
-                ||selector.HoistedLocals.Length!=0||selector.BodyUnsafeAccessorCodes.Length!=0){
+            if(candidate is null
+                ||candidate.ParameterNames.Length!=parameterCount||candidate.CapturedLocals.Any(local=>stageParameterNames?.Contains(local.Name)!=true)
+                ||candidate.BodyUnsafeAccessorCodes.Length!=0){
                 return false;
             }
-            // 内側のスカラー演算を展開する前の式を、外側の正規化済みの段へ戻す。
-            var body=selector switch{
-                InlinedScalarFunc {PipelineStageBody:{} stageBody}=>stageBody,
-                {RequiresStatementInlining:false,SupportingMemberSources.Length:0}=>selector.RenderInlineExpression(selector.ParameterNames),
-                _=>null
-            };
+            if(candidate is DelegateFuncFragment{PipelineStageLambda:{} callback} retained
+                &&retained.PipelineStageCaptures.All(name=>stageParameterNames?.Contains(name)==true)){
+                lambda=callback;
+                return true;
+            }
+            if(!candidate.CanInlineAssign){return false;}
+            if(candidate is BlockFunc{PipelineStageLambda:{} block}){
+                lambda=block;
+                return true;
+            }
+            if(candidate is not LambdaFunc selector){return false;}
+            // 巻き上げや内側のスカラー展開より前の式を正規化済みの段に戻す。
+            var body=selector.RenderPipelineStageBody();
             if(body is null){return false;}
             var parameters=parameterCount==1?selector.ParameterNames[0]:$"({string.Join(", ",selector.ParameterNames)})";
             lambda=$"{parameters} => {body}";

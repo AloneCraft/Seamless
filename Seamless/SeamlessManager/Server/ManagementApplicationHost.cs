@@ -6,6 +6,7 @@ namespace Seamless.Management.Server;
 
 public sealed record ManagementHostOptions(string Root,ManagementExecutionMode Mode){
     internal ManagerSolutionStartup? SolutionStartup{get;init;}
+    internal bool DevelopmentCalibrationComparison{get;init;}
     public string? Certificate{get;init;}
     public string? CertificatePassword{get;init;}
     public ManagementServerSettings? Defaults{get;init;}
@@ -61,17 +62,27 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
                 if(host.RunningSettings.ExternalManagerOrigin is not null){throw new ManagementException("ExecutionMode","外部Managerの受付にはサーバー型を指定してください。");}
                 // 組み込み型でも、DB の下書きと生成コードの表示は SDK のビルドを使う(11/12・11/15 の決定)。
                 DraftSdkBuilder? sourceBuilds=null;
-                await host.Embedded.InvokeAsync((service,_)=>{service.UseSdkBuilds=true;service.PreviewStopping=host.stopping.Token;service.EnvironmentName=options.EnvironmentName;sourceBuilds=service.SdkBuilder;return true;},cancellation).ConfigureAwait(false);
+                await host.Embedded.InvokeAsync((service,_)=>{
+                    service.UseSdkBuilds=true;
+                    service.PreviewStopping=host.stopping.Token;
+                    service.EnvironmentName=options.EnvironmentName;
+                    service.DevelopmentCalibrationComparison=options.DevelopmentCalibrationComparison;
+                    sourceBuilds=service.SdkBuilder;
+                    return true;
+                },cancellation).ConfigureAwait(false);
                 host.Manager=await ManagerWebHost.StartAsync(host.Embedded,()=>sourceBuilds,options.ManagerPort??host.RunningSettings.ManagerPort,sessionCapacity:1,cancellationToken:cancellation,solutionStartup:options.SolutionStartup,
                     certificate:options.ManagerCertificate,publicPort:options.ManagerPublicPort,storageRoot:Path.GetFullPath(options.Root)).ConfigureAwait(false);
                 await host.Embedded.InvokeAsync((service,_)=>{
-                    service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0,host.Manager.Origin.AbsoluteUri){Mode=ManagementExecutionMode.Embedded});return true;
+                    service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0,host.Manager.Origin.AbsoluteUri){Mode=ManagementExecutionMode.Embedded});
+                    service.StartPublishedJoinCalibrationWorker();return true;
                 },cancellation).ConfigureAwait(false);
                 host.audit=host.RunEmbeddedAuditAsync();
             }else{
+                var started=Environment.TickCount64;
                 if(create){host.store=ManagementStore.Initialize(options.Root,"local-owner",Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));}
                 else{host.store=new(options.Root);}
                 host.ownsStore=true;
+                ManagementStartupTiming.Write("open-management-store",started);
                 var defaults=(options.Defaults??new(){ReadAuditEnabled=true}).Validate();
                 var running=(ManagementService.SavedServerSettings(host.store)?.Settings??defaults).Validate();
                 await host.StartServerAsync(host.store,defaults,running,[],options.Certificate!,options.CertificatePassword,null,options.ConcurrentCapacity,options.EnvironmentName,cancellation,options).ConfigureAwait(false);
@@ -90,11 +101,18 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
         }
     }
     private async Task StartServerAsync(ManagementStore store,ManagementServerSettings defaults,ManagementServerSettings running,string[] overrides,string certificatePath,string? password,string? configuration,int capacity,string? environmentName,CancellationToken cancellation,ManagementHostOptions? options=null){
-        this.RunningSettings=running.Validate();this.service=new(store,ManagementService.AuditOptions(store,running)){UseSdkBuilds=true,PreviewStopping=this.stopping.Token,EnvironmentName=environmentName};
+        var started=Environment.TickCount64;
+        this.RunningSettings=running.Validate();this.service=new(store,ManagementService.AuditOptions(store,running)){
+            UseSdkBuilds=true,PreviewStopping=this.stopping.Token,EnvironmentName=environmentName,
+            DevelopmentCalibrationComparison=options?.DevelopmentCalibrationComparison==true
+        };
+        ManagementStartupTiming.Write("recover-management-service",started);
         this.certificate=X509CertificateLoader.LoadPkcs12FromFile(certificatePath,password);
         this.concurrent=new(this.service,capacity);this.Operations=this.concurrent;
+        started=Environment.TickCount64;
         this.Manager=await ManagerWebHost.StartAsync(this.concurrent,()=>this.service.SdkBuilder,options?.ManagerPort??running.ManagerPort,cancellationToken:cancellation,
             certificate:options?.ManagerCertificate,publicPort:options?.ManagerPublicPort,storageRoot:store.Root).ConfigureAwait(false);
+        ManagementStartupTiming.Write("manager-http-listening",started);
         if(running.ExternalManagerOrigin is{} origin){
             var external=new Uri(origin);this.ExternalManager=await ManagerWebHost.StartExternalAsync(this.service,this.concurrent,this.certificate,IPAddress.Parse(running.ExternalManagerAddress),external.Port,external,cancellationToken:cancellation).ConfigureAwait(false);
         }
@@ -105,6 +123,7 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
         var address=IPAddress.Parse(running.Address);
         if(IPAddress.IsLoopback(address)){this.local=LocalServerConnection.Publish(store.Root,store.InstanceId,this.server.Port,this.certificate,this.server.PipeName,address,this.server.UnixPipePath);}
         this.localManager=LocalManagerConnection.Publish(store.Root,store.InstanceId,this.server.PipeName!,this.server.UnixPipePath);
+        this.service.StartPublishedJoinCalibrationWorker();
     }
     private async Task RunEmbeddedAuditAsync(){
         var readInterval=TimeSpan.FromSeconds(this.RunningSettings.ReadAuditSaveSeconds);var transferInterval=TimeSpan.FromMilliseconds(250);

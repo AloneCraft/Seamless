@@ -192,24 +192,7 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
                     fixedScanBuffers.Add(scan.ObjectName);
                 }
             }
-            var options=GeneratedDatabaseLoader.Options(storeDirectory,generated.Tables,storage);
-            if(!string.IsNullOrEmpty(managedLimit)){
-                var budget=long.Parse(managedLimit,CultureInfo.InvariantCulture);
-                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
-                while(options.ManagedMemoryLimitBytes>budget){
-                    var reducible=storage.Where(pair=>!fixedScanBuffers.Contains(pair.Key)&&pair.Value.MemorySize/2>=sizing[pair.Key].MemorySize)
-                        .OrderByDescending(static pair=>pair.Value.MemorySize)
-                        .ThenBy(static pair=>pair.Key,StringComparer.Ordinal)
-                        .FirstOrDefault();
-                    if(reducible.Key is null){
-                        throw new InvalidOperationException(
-                            $"The {budget} byte budget is below the {options.ManagedMemoryLimitBytes} byte comparison minimum for {name}.");
-                    }
-                    storage[reducible.Key]=reducible.Value with{MemorySize=reducible.Value.MemorySize/2};
-                    options=GeneratedDatabaseLoader.Options(storeDirectory,generated.Tables,storage);
-                }
-                options=options with{ManagedMemoryLimitBytes=budget};
-            }
+            var options=ComparisonOptions(name,storeDirectory,generated.Tables,sizing,storage,managedLimit,fixedScanBuffers);
             foreach(var (table,settings) in storage){
                 Record($"storage table={table} log-buffer-bytes={settings.MemorySize} index-buckets={settings.IndexSize} page-bytes={settings.PageSize}");
             }
@@ -766,8 +749,10 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
                 var type=assembly.GetType($"{generated.TypeNamespace}.{generated.DatabaseName}",true)!;
                 Progress($"{name} 表の容量見積り");
                 var sizing=await SqlServerImportSizer.MeasureTablesAsync(source,generated.Tables);
-                var options=GeneratedDatabaseLoader.Options(directory,generated.Tables,
-                    sizing.ToDictionary(static pair=>pair.Key,static pair=>ComparisonStorage(pair.Value),StringComparer.Ordinal));
+                var storage=sizing.ToDictionary(static pair=>pair.Key,static pair=>ComparisonStorage(pair.Value),StringComparer.Ordinal);
+                var managedLimit=Environment.GetEnvironmentVariable("SEAMLESS_NATIVE_PERFORMANCE_MANAGED_LIMIT_BYTES");
+                var options=ComparisonOptions(name,directory,generated.Tables,sizing,storage,managedLimit);
+                Progress($"{name} メモリ予算 {options.ManagedMemoryLimitBytes} B、表ログバッファ計 {storage.Values.Sum(static table=>table.MemorySize)} B");
                 using var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
                 Progress($"{name} 行の取り込み");
                 using(var rows=new SqlServerImportSource(source,generated.Tables)){
@@ -830,6 +815,29 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
         if(requireResults){
             Assert.True(timedOut.Count==0&&reported==0,report.ToString());
         }
+    }
+
+    private static DatabaseContainerOptions ComparisonOptions(string database,string directory,IReadOnlyList<GeneratedTableBinding> tables,
+        IReadOnlyDictionary<string,SqlServerImportSizing> sizing,Dictionary<string,DatabaseTableStorageOptions> storage,
+        string? managedLimit,IReadOnlySet<string>? fixedScanBuffers=null){
+        var options=GeneratedDatabaseLoader.Options(directory,tables,storage);
+        if(string.IsNullOrEmpty(managedLimit)){return options;}
+
+        var budget=long.Parse(managedLimit,CultureInfo.InvariantCulture);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(budget);
+        while(options.ManagedMemoryLimitBytes>budget){
+            var reducible=storage.Where(pair=>fixedScanBuffers?.Contains(pair.Key)!=true&&pair.Value.MemorySize/2>=sizing[pair.Key].MemorySize)
+                .OrderByDescending(static pair=>pair.Value.MemorySize)
+                .ThenBy(static pair=>pair.Key,StringComparer.Ordinal)
+                .FirstOrDefault();
+            if(reducible.Key is null){
+                throw new InvalidOperationException(
+                    $"The {budget} byte budget is below the {options.ManagedMemoryLimitBytes} byte comparison minimum for {database}.");
+            }
+            storage[reducible.Key]=reducible.Value with{MemorySize=reducible.Value.MemorySize/2};
+            options=GeneratedDatabaseLoader.Options(directory,tables,storage);
+        }
+        return options with{ManagedMemoryLimitBytes=budget};
     }
 
     private static DatabaseTableStorageOptions ComparisonStorage(SqlServerImportSizing sizing){

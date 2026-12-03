@@ -1,3 +1,4 @@
+using Seamless.Database;
 using Seamless.Execution;
 
 namespace Seamless.Management.Server;
@@ -67,8 +68,18 @@ public sealed partial class ManagementService{
     }
 
     public PhysicalStoreMoveStatus[] ReadStoreMoves(UserAccount user,CancellationToken cancellation=default){
+        return this.ReadStoreMovesCore(user,cancellation)??throw new OperationCanceledException(cancellation);
+    }
+
+    internal Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(UserAccount user,CancellationToken cancellation){
+        var result=this.ReadStoreMovesCore(user,cancellation);
+        return result is null?Task.FromCanceled<PhysicalStoreMoveStatus[]>(cancellation):Task.FromResult(result);
+    }
+
+    private PhysicalStoreMoveStatus[]? ReadStoreMovesCore(UserAccount user,CancellationToken cancellation){
+        if(cancellation.IsCancellationRequested){return null;}
         lock(this.store.Gate){
-            cancellation.ThrowIfCancellationRequested();
+            if(cancellation.IsCancellationRequested){return null;}
             this.AuthorizeQueryTrace(user);
             var actor=this.CurrentActor(user);
             return this.Records<StoreMoveRecord>(CurrentStoreMoveKind).Concat(this.Records<LatestTableStoreMove>(LatestTableStoreMoveKind)
@@ -113,6 +124,7 @@ public sealed partial class ManagementService{
         var request=record.Request;
         var status=record.Status;
         Task? retirement=null;
+        long? sourceFileBytes=null;
         try{
             PhysicalStoreMoveStatus result;
             try{
@@ -123,14 +135,23 @@ public sealed partial class ManagementService{
                         if(active is null||active.Version!=record.Version||active.StoragePath!=record.StoragePath||active.ArtifactHash!=record.ArtifactHash){
                             throw new ManagementException("Conflict","DB の公開世代が変更されました。配置を更新してください。");
                         }
+                        StoreTransferMeasurement? measured=null;
+                        using var load=new StoreMoveLoadCapture();
                         var destination=await this.runtime.RunStoreMoveAsync(active,request.Table,status.SourcePath,record.TargetRoot,request.Id,recover,
                             ()=>this.ValidateStoreMoveTarget(status.DestinationVolume,record.TargetRoot,request.DestinationIdentity),ValidateCapacityAndLoadAsync,
                             (path,phase)=>{
+                                if(phase==StoreTransferPhase.Allocated){load.Start(status.SourcePath,path,token);}
                                 var progress=status with{State=phase.ToString(),DestinationPath=path};
                                 lock(this.store.Gate){this.storeMoveProgress[request.Id]=progress;}
                                 this.StoreMoveCheckpoint?.Invoke(progress);
-                            },token,readers=>retirement=readers).ConfigureAwait(false);
+                            },token,readers=>retirement=readers,measurement=>measured=measurement).ConfigureAwait(false);
                         result=status with{State="Succeeded",DestinationPath=destination};
+                        if(measured is not null){
+                            var observedLoad=load.Finish(token);
+                            result=result with{Measurement=new(DateTimeOffset.UtcNow,sourceFileBytes,measured.TransferMilliseconds,
+                                measured.InitialCopyMilliseconds,measured.InitialRows,measured.InitialPayloadBytes,measured.WalChanges,
+                                measured.WalPayloadBytes,measured.CutoverAttempts,measured.WritePauseMilliseconds,measured.LongestWritePauseMilliseconds){Load=observedLoad}};
+                        }
                         break;
                     }catch(ManagementException error) when(error.Code=="StoreMoveDeferred"||recover&&error.Code=="Permission"){
                         lock(this.store.Gate){this.storeMoveProgress[request.Id]=status with{State="Waiting",Error=error.Message};}
@@ -167,6 +188,7 @@ public sealed partial class ManagementService{
             var bytes=StoreSize(source,cancellation);
             var drive=AuthorizedMoveVolume(status.DestinationVolume);
             if(bytes>=drive.AvailableFreeSpace){throw new ManagementException("StoreMoveDeferred","宛先の空き容量を待っています。");}
+            sourceFileBytes=bytes;
             if(!recover){return;}
             using var load=new OsResourceHeatProvider(hostSummary:true);
             load.Read(cancellation);

@@ -30,7 +30,14 @@ public sealed class DraftStartup{
         AppDomain.CurrentDomain.FirstChanceException+=Observe;
         try{
             var html=await renderer.Dispatcher.InvokeAsync(async()=>{
-                var component=await renderer.RenderComponentAsync<管理ワークスペース>(ParameterView.Empty);
+                WorkspaceStartup.TestWorkspace? workspace=null;
+                var parameters=ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    {"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)}
+                });
+                var component=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(parameters);
+                Assert.DoesNotContain("PublishedDb",component.ToHtmlString());
+                await workspace!.ReadCatalogAsync();
+                workspace.Refresh();
                 return component.ToHtmlString();
             });
             Assert.Contains("PublishedDb",html);

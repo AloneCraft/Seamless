@@ -17,6 +17,7 @@ public sealed record ExecutionOptions{
     internal NumaScanPlacement? AdaptiveNumaCountPlacement{get;init;}
     internal int NumaCountObservationInterval{get;init;}=NumaCountPolicy.ComparisonInterval;
     public DateTime? StatementTimestamp{get;init;}
+    internal SequentialTemporaryFiles? SequentialTemporaryFiles{get;init;}
 }
 public enum ResourceLimitKind{Memory,TemporaryStorage,SingleElement}
 public sealed class ResourceLimitException(ResourceLimitKind kind,long requestedBytes,long limitBytes):InvalidOperationException($"Resource limit exceeded: {kind}; requested={requestedBytes}; limit={limitBytes}."){

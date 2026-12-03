@@ -243,6 +243,7 @@ public sealed class AdHocQueries{
         Assert.Contains("表示 1 件・消費 2 件",markup);
         Assert.Contains("取得上限で終了",markup);
         Assert.Contains("System.IO.IOException",markup);
+        Assert.Contains("元の LINQ は結果を返し、この段階は例外で終了しました。",markup);
         Assert.Contains("例外までの観測出力 1 件",markup);
         Assert.Contains("この段階は未対応です。",markup);
         var summary=markup[..markup.IndexOf("<details open>",StringComparison.Ordinal)];
@@ -280,6 +281,19 @@ public sealed class AdHocQueries{
         var single=await Render(comparison with{Executions=[comparison.Executions[0]]});
         Assert.DoesNotContain("段階別の所要時間",single);
         Assert.Contains("1.500 ms",single);
+
+        var originalError=comparison.Executions[1] with{Stage=QueryOptimizationStage.Original};
+        var otherError=originalError with{Stage=QueryOptimizationStage.Final,ExecutionId=Guid.NewGuid()};
+        foreach(var (execution,expected) in new[]{
+            (otherError,"元の LINQ と例外の型と例外までの出力件数が一致します。"),
+            (otherError with{ObservedOutputCount=0},"元の LINQ と同じ型の例外ですが、例外までの出力件数が異なります。"),
+            (otherError with{ObservedOutputCount=null},"元の LINQ と同じ型の例外です。"),
+            (otherError with{ErrorType="System.InvalidOperationException"},"元の LINQ と例外の型が異なります。"),
+            (comparison.Executions[0] with{Stage=QueryOptimizationStage.Final},"元の LINQ は例外で終了し、この段階は結果を返しました。")
+        }){
+            var errorComparison=await Render(comparison with{Executions=[originalError,execution]});
+            Assert.Contains(expected,errorComparison);
+        }
 
         var final=new QueryOptimizationExecution(QueryOptimizationStage.Final,id,complete,1,null,null){
             Replay=new(10,[1],true,[],0){OptimizationDecisions=new(1,id,[
@@ -449,6 +463,53 @@ public sealed class AdHocQueries{
         sessions.Name="owner";sessions.Permissions=ManagementPermission.View;
         denied=await Assert.ThrowsAsync<ManagementException>(()=>reopened.ReadAsync(target,archive.ExecutionId));
         Assert.Equal("Permission",denied.Code);
+    }
+
+    [Fact]
+    public async Task SavedStageSourceReopensTheExecutedVersionWithCurrentPermissions(){
+        var root=Root();
+        var target=new Seamless.Management.Components.StageReplayTarget("ReplayDb","replay",1,"Sales.OpenOrders");
+        const QueryOptimizationStage stage=QueryOptimizationStage.AfterLogicalOptimization;
+        var code="return rows.Where(predicate);"+new string(' ',140_000);
+        var trace=System.Text.Json.JsonSerializer.SerializeToElement(new{
+            Stages=new{Original="other stage",AfterLogicalOptimization=code},
+            StageGraphs=new{AfterLogicalOptimization=new{Nodes=new[]{new{Id="filter",Label="Where",Inputs=Array.Empty<string>(),Start=7,Length=4}},Complete=true}}
+        });
+        var run=new QueryOptimizationExecution(stage,Guid.NewGuid(),null,1,null,"System.Exception"){
+            ObservedOutputCount=0,Replay=new(1,[],false,[],0)
+        };
+        var comparison=new QueryOptimizationComparison(Guid.NewGuid(),[run]){ArtifactHash=new string('F',64),Trace=trace};
+        var replay=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison));
+        var planKey=new string('C',64);
+        var archive=replay.WithSource(target,comparison,planKey,["filter"]);
+        Assert.Null(replay.WithSource(target,comparison with{Trace=null},null,null).Source);
+        using var sessions=new ReplayTestSessions();
+        ManagerStageReplaySession Open()=>new(new(root),sessions,()=>Task.FromResult<string?>("session"));
+        var first=Open();
+        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(target,replay.WithSource(target,comparison,null,["filter"])));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(target,replay.WithSource(target,comparison,planKey,["other"])));
+        var entry=await first.SaveAsync(target,archive);
+        Assert.Equal(entry,await first.SaveAsync(target,archive));
+        Assert.Throws<InvalidDataException>(()=>replay.WithSource(target,comparison with{ArtifactHash=new string('B',64)},planKey,["filter"]));
+        Assert.Throws<InvalidDataException>(()=>replay.WithSource(target,comparison with{Executions=[run with{ExecutionId=Guid.NewGuid()}]},planKey,["filter"]));
+        var reopened=Open();
+        var nextVersion=target with{PublishedVersion=2};
+        var restored=await reopened.ReadAsync(nextVersion,entry.ExecutionId);
+        var source=Assert.IsType<Seamless.Management.Components.SavedStageSource>(restored.Source);
+        Assert.Equal(target,source.Target);
+        Assert.Equal(planKey,source.PlanKey);
+        Assert.Equal("filter",Assert.Single(source.MeasuredNodes));
+        var graph=OptimizationStageGraphView.Read(source.Trace,stage);
+        Assert.Equal(code,graph.Code);
+        Assert.Equal(7,Assert.Single(graph.Nodes).Start);
+        Assert.Null(OptimizationStageGraphView.Read(source.Trace,QueryOptimizationStage.Original).Code);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>first.SaveAsync(nextVersion,archive));
+        sessions.Permissions=ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute;
+        Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>first.SaveAsync(target,archive))).Code);
+        var timingOnly=await reopened.ReadAsync(target,entry.ExecutionId);
+        Assert.Null(timingOnly.Source);
+        Assert.False(timingOnly.CanOpenSource);
+        Assert.Equal(run.Replay.DurationTicks,timingOnly.Replay.DurationTicks);
     }
 
     private sealed class ReplayTestSessions:IManagerBrowserSessions{
@@ -1499,12 +1560,24 @@ public sealed class AdHocQueries{
         Assert.False(partialRegion.Complete);
         Assert.Equal(2,Assert.Single(partialRegion.Counts).OutputCount);
         var previous=service.GetDefinition(owner,definition.Id);
+        var replayRoot=Root();
+        var replayTarget=new Seamless.Management.Components.StageReplayTarget("ComparisonDb",definition.Id,previous.Version,permitted.ObjectId);
+        var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(partial.OptimizationComparison));
+        var selectedNode=Assert.Single(partialRegion.Counts,count=>count.InputCount>0);
+        var saved=new ManagerStageReplayStore(replayRoot).Save(owner.Name,replayTarget,
+            archive.WithSource(replayTarget,partial.OptimizationComparison,partialRegion.PlanKey,[selectedNode.NodeId]));
         var changed=definition with{Source=definition.Source with{Files=definition.Source.Files.Select(file=>file with{
             Text=file.Text.Replace("row.Value<100","row.Value<8",StringComparison.Ordinal)
         }).ToArray()}};
         NativeWorkflow.Publish(service,owner,changed,revision:1,version:1);
         var current=service.GetDefinition(owner,definition.Id);
         Assert.NotEqual(previous.ArtifactHash,current.ArtifactHash);
+        var restored=new ManagerStageReplayStore(replayRoot).Read(owner.Name,replayTarget with{PublishedVersion=current.Version},saved.ExecutionId);
+        Assert.Equal(previous.ArtifactHash,restored.ArtifactHash);
+        var savedCode=OptimizationStageGraphView.Read(restored.Source!.Trace,saved.Stage).Code;
+        Assert.Equal(OptimizationStageGraphView.Read(partial.OptimizationComparison.Trace!.Value,saved.Stage).Code,savedCode);
+        var currentPlan=await client.QueryPlansAsync(new(definition.Id,permitted.ObjectId,current.Version){IncludeOptimizationTrace=true});
+        Assert.NotEqual(savedCode,OptimizationStageGraphView.Read(currentPlan.OptimizationTrace!.Value,saved.Stage).Code);
         var staleDiagram=await Assert.ThrowsAsync<ManagementException>(()=>client.QueryPlansAsync(
             new("comparison","Sales.Active",previous.Version){IncludeOptimizationTrace=true}));
         Assert.Equal("SchemaMismatch",staleDiagram.Code);
@@ -1517,6 +1590,58 @@ public sealed class AdHocQueries{
         })).OptimizationComparison);
         Assert.Equal(current.ArtifactHash,fresh.ArtifactHash);
         Assert.Empty(Assert.Single(fresh.Executions).Result!.Rows);
+    }
+
+    [Fact]
+    public async Task PublishedAndValidatedOrderViewsPreserveExceptionsInAllFourStages(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false){UseSdkBuilds=true};
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=Designer.Empty("order-errors","OrderErrors");
+        definition=Designer.Apply(definition,new("Orders","",[new("Id","int",true),new("Quantity","int",false)],[]));
+        definition=Designer.CreateStarterView(definition,"SelectedOrders","",
+            type=>"return q.Orders.Where(row=>12/row.Quantity>1).Select(row=>new "+type+"(row.Id));");
+        NativeWorkflow.Publish(service,owner,definition);
+        var published=service.GetDefinition(owner,definition.Id);
+        var changed=published.Definition with{Source=published.Definition.Source with{Files=published.Definition.Source.Files
+            .Select(file=>file with{Text=file.Text.Replace("12/row.Quantity","24/row.Quantity",StringComparison.Ordinal)}).ToArray()}};
+        var snapshot=new SaveDraftRequest(changed,1,published.Version);
+        var validation=service.Preview(owner,new(definition.Id,snapshot.ExpectedRevision){Snapshot=snapshot});
+        Assert.True(validation.CanApply,string.Join("\n",validation.Diagnostics.Select(item=>item.Message)));
+        var draft=new DraftKey(definition.Id,snapshot.ExpectedRevision){Snapshot=snapshot,BundleHash=validation.BundleHash};
+        var stages=Enum.GetValues<QueryOptimizationStage>();
+        var view=new ObjectExecutionRequest("OrderErrors","SelectedOrders",[],ExpectedVersion:published.Version);
+        await service.CommitRowsAsync(owner,new("OrderErrors",published.Version,Guid.NewGuid(),[
+            new("Orders",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Quantity=3})),
+            new("Orders",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=2,Quantity=4}))]));
+        for(var pass=0;pass<2;pass++){
+            if(pass==1){
+                await service.CommitRowsAsync(owner,new("OrderErrors",published.Version,Guid.NewGuid(),[
+                    new("Orders",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=3,Quantity=0}))]));
+            }
+            var normal=await service.ExecuteObjectAsync(owner,view with{OptimizationStages=stages});
+            var detailed=await service.ExecuteObjectAsync(owner,view with{OptimizationStages=stages,CaptureStageReplay=true});
+            var preview=await service.ExecuteAdHocQueryAsync(owner,new("OrderErrors",published.Version,"0"){
+                Draft=draft,DraftObject=view,OptimizationStages=stages,CaptureStageReplay=true
+            });
+            foreach(var comparison in new[]{normal.OptimizationComparison,detailed.OptimizationComparison,preview.OptimizationComparison}){
+                var runs=Assert.IsType<QueryOptimizationComparison>(comparison).Executions;
+                Assert.Equal(stages,runs.Select(run=>run.Stage));
+                Assert.All(runs,run=>{
+                    Assert.Null(run.UnavailableReason);
+                    if(pass==0){
+                        Assert.Null(run.ErrorType);
+                        Assert.Equal(new[]{1,2},run.Result!.Rows.Select(row=>row.GetProperty("id").GetInt32()).Order());
+                        Assert.Equal(runs[0].Result!.Rows.Select(row=>row.GetRawText()),run.Result.Rows.Select(row=>row.GetRawText()));
+                    }else{
+                        Assert.Equal(typeof(DivideByZeroException).FullName,run.ErrorType);
+                        Assert.Null(run.Result);
+                        Assert.NotNull(run.ObservedOutputCount);
+                        Assert.Equal(normal.OptimizationComparison!.Executions[0].ObservedOutputCount,run.ObservedOutputCount);
+                    }
+                });
+            }
+        }
     }
 
     [Fact]
@@ -1816,6 +1941,46 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
+    public async Task PublishedPredicateLinksTheAppliedHoistToItsGeneratedInitializer(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        const string database="HoistedPredicateDb";
+        var definition=Designer.Empty("hoisted-predicate",database);
+        definition=Designer.Apply(definition,new("Items","",[new("Id","int",true)],[]));
+        definition=Designer.ApplyQuery(definition,new("AboveProduct","",DatabaseQueryKind.ScalarFunction,[],
+            [new("left","int"),new("right","int")],"int[]",
+            "return new[]{5,6,7,8}.Where(value=>value>unchecked(left*right)).ToArray();"));
+        NativeWorkflow.Publish(service,owner,definition);
+        await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
+        server.Start();
+        using var client=ManagementClient.ForLocalPipe(server.PipeName!);
+        var response=await client.ExecuteObjectAsync(new ObjectExecutionRequest(database,"AboveProduct",
+            [ManagementJson.Element(2),ManagementJson.Element(3)],ExpectedVersion:1){
+            OptimizationStages=Enum.GetValues<QueryOptimizationStage>(),IncludeOptimizationCode=true
+        });
+        var comparison=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
+        Assert.Equal(Enum.GetValues<QueryOptimizationStage>(),comparison.Executions.Select(item=>item.Stage));
+        foreach(var execution in comparison.Executions){
+            Assert.Null(execution.ErrorType);
+            Assert.Equal(new[]{7,8},execution.Result!.Value!.Value.EnumerateArray().Select(value=>value.GetInt32()));
+        }
+        var trace=comparison.Trace!.Value;
+        var pipeline=OptimizationStageGraphView.Read(trace,QueryOptimizationStage.AfterPipelineOptimization);
+        Assert.Contains("unchecked(arg0*arg1)",pipeline.Code);
+        Assert.All(pipeline.Nodes,node=>Assert.Empty(node.Hoists));
+        var final=OptimizationStageGraphView.Read(trace,QueryOptimizationStage.Final);
+        var where=Assert.Single(final.Nodes,node=>node.Label=="Where");
+        var hoist=Assert.Single(where.Hoists);
+        Assert.Equal("left*right",hoist.Expression);
+        Assert.False(hoist.Deferred);
+        Assert.NotEmpty(Assert.IsType<string>(hoist.SourceFile));
+        Assert.True(hoist.SourceLine>0&&hoist.SourceColumn>0);
+        Assert.NotEmpty(hoist.Local);
+        Assert.Equal("unchecked(arg0*arg1)",final.Code!.Substring(hoist.Start!.Value,hoist.Length!.Value));
+    }
+
+    [Fact]
     public async Task NestedScalarPipelinePreservesShortCircuitAndUsesThePublishedArguments(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var service=new Service(store,null,startAuditWorker:false);
@@ -2026,6 +2191,51 @@ public sealed class AdHocQueries{
             var region=Assert.Single(replay.OperatorRegions!,candidate=>candidate.Labels.ContainsValue(label));
             var node=Assert.Single(region.Labels,item=>item.Value==label).Key;
             return (region,node,Assert.Single(region.Flows,flow=>flow.NodeId==node));
+        }
+    }
+
+    [Theory]
+    [InlineData("&&",4,2,"false,true,false,false")]
+    [InlineData("||",4,2,"true,true,false,true")]
+    public async Task SelectManyProjectionLinksShortCircuitOperandsToTheirMeasuredCalls(string operation,int leftCalls,int rightCalls,string expected){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        NativeWorkflow.Publish(service,owner,NativeWorkflow.Database());
+        var stages=Enum.GetValues<QueryOptimizationStage>();
+        var divisor=operation=="&&"?"x>0?1:0":"x>0?0:1";
+        var code=$"new[]{{1,-2}}.SelectMany(x=>new[]{{0,1}},(x,y)=>new[]{{x}}.Any(a=>a>0){operation}new[]{{y}}.Any(b=>b/({divisor})>0)).ToArray()";
+        var response=await service.ExecuteAdHocQueryAsync(owner,new("Native",1,code){OptimizationStages=stages,IncludePlan=true,CaptureStageReplay=true});
+        Assert.DoesNotContain(response.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
+        var comparison=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
+        Assert.Equal(stages,comparison.Executions.Select(run=>run.Stage));
+        foreach(var run in comparison.Executions){
+            Assert.True(run.Result is not null,$"{run.Stage}: {run.ErrorType} {run.UnavailableReason}");
+            Assert.Equal(expected,string.Join(",",run.Result.Rows.Select(row=>row.GetRawText())));
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,run.Stage);
+            if(run.Stage==QueryOptimizationStage.Final){
+                Assert.True(graph.LogicalOperandMappingUnavailable);
+                continue;
+            }
+            Assert.False(graph.LogicalOperandMappingUnavailable);
+            var flatten=Assert.Single(graph.Nodes,node=>node.Label=="SelectMany");
+            var condition=Assert.Single(graph.Nodes,node=>node.Id==flatten.ProjectionInput);
+            Assert.Equal(operation,condition.Label);
+            Assert.Equal(operation,graph.Code!.Substring(condition.Start!.Value,condition.Length!.Value));
+            Assert.Equal(2,condition.Inputs.Length);
+            var region=Assert.Single(run.Replay!.OperatorRegions!);
+            foreach(var (id,expectedCalls) in condition.Inputs.Zip(new[]{leftCalls,rightCalls})){
+                var operand=Assert.Single(graph.Nodes,node=>node.Id==id);
+                Assert.Equal("Any",operand.Label);
+                Assert.Equal("Any",graph.Code.Substring(operand.Start!.Value,operand.Length!.Value));
+                Assert.Equal(id==condition.Inputs[0]?QueryStageOperatorRegion.AnyOnLeft:QueryStageOperatorRegion.AnyOnRight,region.Labels[id]);
+                var flow=Assert.Single(region.Flows,item=>item.NodeId==id);
+                Assert.Equal(expectedCalls,flow.InputTicks.Length);
+                Assert.Equal(expectedCalls,flow.OutputTicks.Length);
+            }
+            var archive=Assert.Single(Seamless.Management.Components.StageReplayArchive.FromComparison(comparison),item=>item.Stage==run.Stage);
+            var reopened=Seamless.Management.Components.StageReplayArchive.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options));
+            Assert.Equal(region.Labels,Assert.Single(reopened.Replay.OperatorRegions!).Labels);
         }
     }
 
@@ -2870,6 +3080,7 @@ public sealed class AdHocQueries{
     [InlineData("y=>y>0",").ToArray()","bool next(",false)]
     [InlineData("y=>y>0",")","TryGetNext",false)]
     [InlineData("y=>y>0",",(x,y)=>x*10+y)","TryGetNext",true)]
+    [InlineData("y=>y>i",")","TryGetNext",false)]
     [InlineData("(int @class)=>@class>0",")","TryGetNext",false)]
     public async Task EditorMeasuresTheIndexedSelectManyFilter(string predicate,string suffix,string generatedScope,bool projectsResult){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
@@ -3342,6 +3553,50 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
+    public async Task EditorShowsTheGeneratedSortBoundaryAndPreservesNullSourceValidation(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        NativeWorkflow.Publish(service,LocalOwnerIdentity.Capture().Account(),NativeWorkflow.Database());
+        await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
+        server.Start();
+        using var client=ManagementClient.ForLocalPipe(server.PipeName!);
+        var stages=Enum.GetValues<QueryOptimizationStage>();
+
+        var actual=await Compare("new[]{9,8,7,6,5,4,9,1}.OrderBy(value=>value%4).ToArray()");
+        foreach(var execution in actual.Executions){
+            Assert.Null(execution.UnavailableReason);
+            Assert.Null(execution.ErrorType);
+            Assert.Equal(new[]{8,4,9,5,9,1,6,7},execution.Result!.Rows.Select(row=>row.GetInt32()));
+        }
+        var trace=actual.Trace!.Value;
+        foreach(var stage in stages.Where(stage=>stage!=QueryOptimizationStage.Final)){
+            Assert.All(OptimizationStageGraphView.Read(trace,stage).Nodes,node=>Assert.Empty(node.Hoists));
+        }
+        var final=OptimizationStageGraphView.Read(trace,QueryOptimizationStage.Final);
+        var terminal=Assert.Single(final.Nodes,node=>node.Label=="ToArray");
+        var bound=Assert.Single(terminal.Hoists);
+        Assert.True(bound.GeneratedSpanLength);
+        Assert.Null(bound.SourceFile);
+        Assert.EndsWith(".Length",bound.Expression,StringComparison.Ordinal);
+        Assert.Equal(bound.Expression,final.Code!.Substring(bound.Start!.Value,bound.Length!.Value));
+        Assert.Contains($"if({bound.Local}==0)",final.Code,StringComparison.Ordinal);
+
+        var missing=await Compare("int[] source=null!;return source.OrderBy(value=>value%4).ToArray();");
+        Assert.All(missing.Executions.Where(execution=>execution.Stage is QueryOptimizationStage.Original or QueryOptimizationStage.Final),execution=>{
+            Assert.Null(execution.UnavailableReason);
+            Assert.Equal(typeof(ArgumentNullException).FullName,execution.ErrorType);
+        });
+
+        async Task<QueryOptimizationComparison> Compare(string expression){
+            var response=await client.ExecuteAdHocQueryAsync(new("Native",1,expression){OptimizationStages=stages,IncludePlan=true});
+            Assert.DoesNotContain(response.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
+            var comparison=Assert.IsType<QueryOptimizationComparison>(response.OptimizationComparison);
+            Assert.Equal(stages,comparison.Executions.Select(execution=>execution.Stage));
+            return comparison;
+        }
+    }
+
+    [Fact]
     public async Task PublishedEditorRecordsEachWhereFusionAsItsOwnChange(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var service=new Service(store,null,startAuditWorker:false);
@@ -3700,6 +3955,51 @@ public sealed class AdHocQueries{
     private readonly record struct SideEffectSampleRecord(int Id):global::Seamless.Collections.IRecord<int>{
         public int Key{get;init;}=Id;
         public int Computed=>throw new InvalidOperationException("Sampling must not invoke this getter.");
+    }
+
+    [Fact]
+    public async Task DetailedEditorBlockPredicatePreservesStageResultsAndPartialFlow(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=LocalOwnerIdentity.Capture().Account();
+        NativeWorkflow.Publish(service,owner,NativeWorkflow.Database());
+        await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
+        server.Start();
+        using var client=ManagementClient.ForLocalPipe(server.PipeName!);
+        const string filter="""
+            .Where(value=>{
+                var quotient=12/value;
+                if(quotient<4){return false;}
+                return quotient>3;
+            }).ToArray()
+            """;
+        var stages=Enum.GetValues<QueryOptimizationStage>();
+        var request=new AdHocQueryRequest("Native",1,"new[]{5,2,3,1}"+filter){
+            OptimizationStages=stages,IncludePlan=true,CaptureStageReplay=true
+        };
+        var normal=await client.ExecuteAdHocQueryAsync(request);
+        Assert.DoesNotContain(normal.Diagnostics,diagnostic=>diagnostic.Severity=="Error");
+        var comparison=Assert.IsType<QueryOptimizationComparison>(normal.OptimizationComparison);
+        Assert.Equal(stages,comparison.Executions.Select(item=>item.Stage));
+        foreach(var item in comparison.Executions){
+            Assert.Equal(new[]{2,3,1},item.Result!.Rows.Select(row=>row.GetInt32()));
+            var observed=Assert.Single(item.Replay!.WhereRegions!);
+            var count=Assert.Single(observed.Counts);
+            Assert.True(observed.Complete);
+            Assert.Equal((4L,3L),(count.InputCount,count.OutputCount));
+            var graph=OptimizationStageGraphView.Read(comparison.Trace!.Value,item.Stage);
+            Assert.Contains(graph.Nodes,node=>node.Id==count.NodeId&&node.Label=="Where"&&node.Start.HasValue);
+        }
+        var failed=await client.ExecuteAdHocQueryAsync(request with{Code="new[]{2,0,3}"+filter});
+        var failure=Assert.IsType<QueryOptimizationComparison>(failed.OptimizationComparison);
+        Assert.Equal(stages,failure.Executions.Select(item=>item.Stage));
+        foreach(var item in failure.Executions){
+            Assert.Equal(typeof(DivideByZeroException).FullName,item.ErrorType);
+            var observed=Assert.Single(item.Replay!.WhereRegions!);
+            var count=Assert.Single(observed.Counts);
+            Assert.False(observed.Complete);
+            Assert.Equal((1L,1L),(count.InputCount,count.OutputCount));
+        }
     }
 
     [Fact]

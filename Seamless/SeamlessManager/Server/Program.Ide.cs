@@ -24,6 +24,14 @@ internal sealed record ManagerSolutionStartup(string? Solution=null,string? Mana
     }
 }
 
+internal static class ManagementStartupTiming{
+    internal static void Write(string phase,long started){
+        if(Environment.GetEnvironmentVariable("MANAGER_STARTUP_TIMINGS")=="1"){
+            Console.WriteLine($"[manager-startup] {phase} {Environment.TickCount64-started} ms");
+        }
+    }
+}
+
 public static partial class Program{
     private static async Task<int> RunIdeAsync(string[] args){
         var options=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -63,9 +71,10 @@ public static partial class Program{
         var mode=standalone?ManagementExecutionMode.Embedded:ManagementExecutionMode.Server;
         var defaults=new ManagementServerSettings{Address="127.0.0.1",Port=0,ManagerPort=0};
         // 開発用起動は運用と並べて動かすことがあるため、取り違えないよう常に「開発」と名乗る。
-        var hostOptions=new ManagementHostOptions(root,mode){Defaults=defaults,SolutionStartup=startup,EnvironmentName="開発",
+        var hostOptions=new ManagementHostOptions(root,mode){Defaults=defaults,SolutionStartup=startup,EnvironmentName="開発",DevelopmentCalibrationComparison=true,
             ManagerCertificate=managerCertificate,ManagerPort=managerPort,ManagerPublicPort=publicPort};
-        var create=ManagementStore.CanInitialize(root);
+        var started=Environment.TickCount64;
+        var create=!executableRoot&&ManagementStore.CanInitialize(root);
         if(!standalone){
             var config=Path.Combine(root,ManagementLaunchConfiguration.FileName);
             if(executableRoot){
@@ -76,7 +85,10 @@ public static partial class Program{
             hostOptions=hostOptions with{Certificate=Path.Combine(root,"server.pfx")};
             create=false;
         }
+        ManagementStartupTiming.Write("resolve-management-root",started);
+        started=Environment.TickCount64;
         await using var host=await (create?ManagementApplicationHost.CreateAsync(hostOptions):ManagementApplicationHost.OpenAsync(hostOptions));
+        ManagementStartupTiming.Write("host-ready",started);
         using var stop=new CancellationTokenSource();
         ConsoleCancelEventHandler cancel=(_,eventArgs)=>{eventArgs.Cancel=true;stop.Cancel();};
         Console.CancelKeyPress+=cancel;

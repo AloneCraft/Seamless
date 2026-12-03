@@ -119,7 +119,7 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
     public IEnumerable<object?[]> ReadVerificationRows(GeneratedTableBinding table)=>this.ReadVerificationSql(CreateSelect(table,this.memoryOptimizedTables.Contains((table.SourceSchema,table.SourceTable)),this.encryptedColumns));
 
     // 接続専用の一時表に確定したバッチだけを残す。利用者の判断を待つ前に元DBの読み取り取引を閉じる。
-    internal void StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token){
+    internal void StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token,Action<string>? completed=null){
         this.staged=new();
         foreach(var binding in this.tables.Values){
             token.ThrowIfCancellationRequested();
@@ -150,6 +150,7 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
             string order=string.Join(",",keys.Select(key=>"src."+key));
             long total=0;
             const int batch=4096;
+            var finished=false;
             do{
                 token.ThrowIfCancellationRequested();
                 if(stop()){break;}
@@ -163,8 +164,9 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
                 total=checked(total+copied);
                 this.CapturedRows=checked(this.CapturedRows+copied);
                 progress(binding.ObjectName,total);
-                if(keys.Length==0||copied<batch){break;}
+                if(keys.Length==0||copied<batch){finished=true;break;}
             }while(true);
+            if(finished){completed?.Invoke(binding.ObjectName);}
         }
         this.Complete();
     }

@@ -81,4 +81,95 @@ public sealed class ConcatThenStatelessConsumeTests {
         Assert.Equal(expected.Split('|'),actual.Split('|'));
         Assert.Contains("concatSecondRoot",generated);
     }
+
+    [Fact]
+    public void 生成したConcatは右を開く前に左を一度閉じる() {
+        const string source = """
+            using System;
+            using System.Collections;
+            using System.Collections.Generic;
+            using System.Linq;
+            using Seamless.FLinq;
+
+            namespace Sample;
+
+            [LinqIntercept(false)]
+            public sealed class Lifetime {
+                [LinqIntercept(true)]
+                public IEnumerable<int> Filter(IEnumerable<int> left,IEnumerable<int> right) =>
+                    left.Concat(right).Where(value=>value!=0);
+
+                [LinqIntercept(true)]
+                public int[] Materialize(IEnumerable<int> left,IEnumerable<int> right) =>
+                    left.Concat(right).Where(value=>value!=0).ToArray();
+
+                [LinqIntercept(true)]
+                public void Consume(IEnumerable<int> left,IEnumerable<int> right,Sink sink) =>
+                    sink.Consume(left.Concat(right).Where(value=>value!=0));
+
+                public static string Run(string mode,string stop) {
+                    var events=new List<string>();
+                    var result=new List<int>();
+                    var query=new Lifetime();
+                    var left=new Rows("L",events,[3,3],false,stop=="left-move");
+                    var right=new Rows("R",events,[2,0],stop=="right-open",false);
+                    try {
+                        if(mode=="direct") {
+                            query.Consume(left,right,new Sink(result,stop=="first"));
+                        } else {
+                            var rows=mode=="array"?query.Materialize(left,right):query.Filter(left,right);
+                            foreach(var value in rows) {
+                                result.Add(value);
+                                if(stop=="first"){break;}
+                            }
+                        }
+                    } catch(InvalidOperationException error) {
+                        events.Add(error.Message);
+                    }
+                    return string.Join(",",result)+"|"+string.Join(",",events);
+                }
+            }
+
+            public sealed class Sink(List<int> result,bool stop) {
+                public void Consume<T>(T value) {
+                    result.Add((int)(object)value!);
+                    if(stop){throw new InvalidOperationException("stop");}
+                }
+            }
+
+            internal sealed class Rows(string name,List<string> events,int[] values,bool failOpen,bool failMove):IEnumerable<int> {
+                public IEnumerator<int> GetEnumerator() {
+                    events.Add(name+".open");
+                    if(failOpen){throw new InvalidOperationException(name+".error");}
+                    return new Reader(name,events,values,failMove);
+                }
+                IEnumerator IEnumerable.GetEnumerator()=>GetEnumerator();
+                private sealed class Reader(string name,List<string> events,int[] values,bool failMove):IEnumerator<int> {
+                    private int index=-1;
+                    public int Current=>values[this.index];
+                    object IEnumerator.Current=>this.Current;
+                    public bool MoveNext() {
+                        if(failMove){throw new InvalidOperationException(name+".error");}
+                        return ++this.index<values.Length;
+                    }
+                    public void Dispose()=>events.Add(name+".close");
+                    public void Reset()=>throw new NotSupportedException();
+                }
+            }
+            """;
+        var (compilation,generated)=ExecutableGeneration.Generate(source,"ConcatBranchLifetime",3);
+        Assert.Contains("concatSecondRoot",generated);
+        ExecutableGeneration.Run(compilation,"Sample.Lifetime",type=>{
+            var run=type.GetMethod("Run")!;
+            foreach(var mode in new[]{"lazy","array","direct"}) {
+                Assert.Equal("3,3,2|L.open,L.close,R.open,R.close",run.Invoke(null,[mode,"all"]));
+                var rightOpenFailure=mode=="array"?"|L.open,L.close,R.open,R.error":"3,3|L.open,L.close,R.open,R.error";
+                Assert.Equal(rightOpenFailure,run.Invoke(null,[mode,"right-open"]));
+                Assert.Equal("|L.open,L.close,L.error",run.Invoke(null,[mode,"left-move"]));
+            }
+            Assert.Equal("3|L.open,L.close",run.Invoke(null,["lazy","first"]));
+            Assert.Equal("3|L.open,L.close,stop",run.Invoke(null,["direct","first"]));
+            return true;
+        });
+    }
 }

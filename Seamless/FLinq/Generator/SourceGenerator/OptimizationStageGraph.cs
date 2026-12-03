@@ -4,12 +4,18 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Seamless.FLinq.Generator;
 
-internal sealed record OptimizationStageGraph(OptimizationStageNode[] Nodes,bool Complete);
+internal sealed record OptimizationStageGraph(OptimizationStageNode[] Nodes,bool Complete){
+    public bool? LogicalOperandMappingUnavailable{get;init;}
+}
 internal sealed record OptimizationStageNode(string Id,string Label,string Kind,string[] Inputs,int? Start,int? Length){
     public string? ProjectionInput{get;init;}
     public string? JoinMethod{get;init;}
     public string? JoinOuterInput{get;init;}
     public string? JoinInnerInput{get;init;}
+    public OptimizationStageHoist[]? Hoists{get;init;}
+}
+internal sealed record OptimizationStageHoist(string Expression,string Local,bool Deferred,string? SourceFile,int? SourceLine,int? SourceColumn,int? Start,int? Length){
+    public bool GeneratedSpanLength{get;init;}
 }
 internal sealed record OptimizationGraphChange(OptimizationStageGraph Before,OptimizationStageGraph After,OptimizationGraphLink[] Links){
     // null は未確定。空配列は削除後に接続をつなぎ替える必要がなかったことを表す。
@@ -129,22 +135,34 @@ internal static class OptimizationStageGraphs{
                 ?Add(label,"Input",[],selector.SpanStart,selector.Span.Length)
                 :Visit(collection,label);
         }
-        string? VisitProjectionValue(ExpressionSyntax value){
+        string? VisitProjectionValue(ExpressionSyntax value,int depth=0){
+            if(depth>=MaximumNodes||nodes.Count>=MaximumNodes){complete=false;return null;}
             var expression=value;
             while(expression is ParenthesizedExpressionSyntax parenthesized){expression=parenthesized.Expression;}
+            if(expression is BinaryExpressionSyntax logical&&IsShortCircuit(logical)){
+                var left=VisitProjectionValue(logical.Left,depth+1);
+                var right=VisitProjectionValue(logical.Right,depth+1);
+                var token=logical.OperatorToken;
+                return left is not null&&right is not null?Add(token.Text,"LogicalBinary",[left,right],token.SpanStart,token.Span.Length):null;
+            }
             if(expression is not ConditionalExpressionSyntax conditional){return Visit(value,"投影の値");}
-            var whenTrue=VisitProjectionValue(conditional.WhenTrue);
-            var whenFalse=VisitProjectionValue(conditional.WhenFalse);
+            var whenTrue=VisitProjectionValue(conditional.WhenTrue,depth+1);
+            var whenFalse=VisitProjectionValue(conditional.WhenFalse,depth+1);
             return whenTrue is not null&&whenFalse is not null
                 ?Add("条件分岐","Conditional",[whenTrue,whenFalse],conditional.Condition.SpanStart,conditional.Condition.Span.Length):null;
         }
-        bool ContainsProjectionQuery(ExpressionSyntax value)=>value switch{
-            ParenthesizedExpressionSyntax parenthesized=>ContainsProjectionQuery(parenthesized.Expression),
-            ConditionalExpressionSyntax conditional=>ContainsProjectionQuery(conditional.WhenTrue)||ContainsProjectionQuery(conditional.WhenFalse),
-            InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access}=>operators.Contains(access.Name.Identifier.ValueText)
-                ||removalOrigins is not null&&value.HasAnnotations(RemovedOperatorsAnnotation),
-            _=>removalOrigins is not null&&value.HasAnnotations(RemovedOperatorsAnnotation)
-        };
+        static bool IsShortCircuit(BinaryExpressionSyntax value)=>value.Kind() is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression;
+        bool ContainsProjectionQuery(ExpressionSyntax value,int depth=0){
+            if(depth>=MaximumNodes){complete=false;return false;}
+            return value switch{
+                ParenthesizedExpressionSyntax parenthesized=>ContainsProjectionQuery(parenthesized.Expression,depth+1),
+                ConditionalExpressionSyntax conditional=>ContainsProjectionQuery(conditional.WhenTrue,depth+1)||ContainsProjectionQuery(conditional.WhenFalse,depth+1),
+                BinaryExpressionSyntax logical when IsShortCircuit(logical)=>ContainsProjectionQuery(logical.Left,depth+1)||ContainsProjectionQuery(logical.Right,depth+1),
+                InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access}=>operators.Contains(access.Name.Identifier.ValueText)
+                    ||removalOrigins is not null&&value.HasAnnotations(RemovedOperatorsAnnotation),
+                _=>removalOrigins is not null&&value.HasAnnotations(RemovedOperatorsAnnotation)
+            };
+        }
         string? Add(string label,string kind,string[] inputs,int start,int length){
             if(nodes.Count==MaximumNodes){complete=false;return null;}
             var id="n"+nodes.Count.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
@@ -324,6 +342,7 @@ internal static class OptimizationStageGraphs{
         if(plan is null){return null;}
         var physical=plan.Nodes.Where(node=>node.Kind is "Fragment" or "PipelineStage" or "LibraryOperator" or "EnumeratedInput" or "Conditional").ToArray();
         if(physical.Length==0){return null;}
+        var hoistRanges=ReadHoistRanges(body,physical);
         var ids=new HashSet<string>(physical.Take(MaximumNodes).Select(node=>node.Id),StringComparer.Ordinal);
         var nodes=physical.Take(MaximumNodes).Select(node=>{
             int? start=null,length=null;
@@ -340,7 +359,7 @@ internal static class OptimizationStageGraphs{
                 }
             }
             var label=node.Label;
-            if(label=="PipelineTerminal"&&node.Properties.ContainsKey("GeneratedPipelineStageMarker")
+            if(label=="PipelineTerminal"&&(node.Properties.ContainsKey("GeneratedPipelineStageMarker")||node.Hoists?.Any(hoist=>hoist.GeneratedSpanLength)==true)
                 &&node.Properties.TryGetValue("GeneratorState.terminalKind",out var terminal)){label=terminal;}
             node.Properties.TryGetValue("PhysicalJoin.Method",out var joinMethod);
             node.Properties.TryGetValue("PhysicalJoin.OuterInput",out var joinOuterInput);
@@ -350,10 +369,42 @@ internal static class OptimizationStageGraphs{
                 ProjectionInput=projectionInput is not null&&ids.Contains(projectionInput)?projectionInput:null,
                 JoinMethod=joinMethod,
                 JoinOuterInput=joinOuterInput is not null&&ids.Contains(joinOuterInput)?joinOuterInput:null,
-                JoinInnerInput=joinInnerInput is not null&&ids.Contains(joinInnerInput)?joinInnerInput:null
+                JoinInnerInput=joinInnerInput is not null&&ids.Contains(joinInnerInput)?joinInnerInput:null,
+                Hoists=node.Hoists?.Select(hoist=>{
+                    hoistRanges.TryGetValue(hoist.Marker,out var range);
+                    var expression=hoist.GeneratedSpanLength&&range.Start is int expressionStart&&range.Length is int expressionLength
+                        ?body.Substring(expressionStart,expressionLength):hoist.Expression;
+                    return new OptimizationStageHoist(expression,range.Local??hoist.Local,hoist.Deferred,hoist.SourceFile,hoist.SourceLine,hoist.SourceColumn,range.Start,range.Length){
+                        GeneratedSpanLength=hoist.GeneratedSpanLength
+                    };
+                }).ToArray()
             };
         }).ToArray();
         return new(nodes,plan.MetadataComplete&&physical.Length<=MaximumNodes);
+    }
+
+    private static Dictionary<string,(int? Start,int? Length,string? Local)> ReadHoistRanges(string body,ExecutionPlanNode[] nodes){
+        var ranges=new Dictionary<string,(int?,int?,string?)>(StringComparer.Ordinal);
+        if(!nodes.Any(node=>node.Hoists is {Length:>0})){return ranges;}
+        var starts=new Dictionary<string,int>(StringComparer.Ordinal);
+        // 説明用の行コメントに表示される文字列を除き、実際に出力された C# の目印だけを使う。
+        foreach(var trivia in SyntaxFactory.ParseCompilationUnit(body).DescendantTrivia()){
+            if(!trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)){continue;}
+            var marker=trivia.ToString();
+            if(!marker.StartsWith("/*"+ExecutionPlanHoist.MarkerPrefix,StringComparison.Ordinal)){continue;}
+            if(marker.EndsWith(":begin*/",StringComparison.Ordinal)){
+                starts[marker.Substring(2,marker.Length-10)]=trivia.Span.End;
+            }else if(marker.EndsWith(":end*/",StringComparison.Ordinal)){
+                var key=marker.Substring(2,marker.Length-8);
+                if(starts.TryGetValue(key,out var start)&&trivia.SpanStart>start&&!ranges.ContainsKey(key)){
+                    var local=key.StartsWith(ExecutionPlanHoist.MarkerPrefix+"span-length:",StringComparison.Ordinal)
+                        ?trivia.Token.Parent?.FirstAncestorOrSelf<VariableDeclaratorSyntax>()?.Identifier.ValueText:null;
+                    ranges.Add(key,(start,trivia.SpanStart-start,local));
+                }
+                starts.Remove(key);
+            }
+        }
+        return ranges;
     }
 
     private static ExpressionSyntax? SingleReturn(BlockSyntax? body)=>

@@ -40,7 +40,7 @@ public sealed partial class TdsSession{
         var packetWriter=new TdsPacketWriter(writer,writeTimeout,pendingWrites);
         using var stopped=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         if(loginTimeout is{} timeout){stopped.CancelAfter(timeout);}
-        var channel=Channel.CreateBounded<(TdsMessage Message,IDisposable? Reservation)>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true});
+        var channel=Channel.CreateBounded<(TdsMessage Message,IDisposable? Reservation,IDisposable? Activity)>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true});
         var receiving=ReceiveAsync();
         OidcAuthorizationSession? authenticated=null;
         AuthorizationLease? transactionAuthorization=null;
@@ -49,6 +49,7 @@ public sealed partial class TdsSession{
         try{
             await foreach(var entry in channel.Reader.ReadAllAsync(stopped.Token)){
                 using var reservation=entry.Reservation;
+                using var activity=entry.Activity;
                 stopped.Token.ThrowIfCancellationRequested();
                 var message=entry.Message;
                 if(message.PacketType==TdsConstants.PacketTypePreLogin){
@@ -260,6 +261,10 @@ public sealed partial class TdsSession{
                     &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.GetBaseException() is GatewayRecordPageSizeException limit){
                     failure=ex;await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(limit.Message,stopped.Token,511);
                 }
+                catch(global::Seamless.Transactions.TransactionCommitException ex)when(!stopped.IsCancellationRequested
+                    &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.InnerException is DatabaseConstraintViolationException constraint){
+                    failure=ex;await ObserveAsync(stopped.Token);await packetWriter.SendErrorAsync(constraint.Message,stopped.Token,547);
+                }
                 catch(SqlQueryException ex) when(!stopped.IsCancellationRequested&&(ex.TriggerRollbackNotice is not null
                     ||ex.TriggerInformation is not null||ex.TriggerReportedError is not null)){
                     failure=ex;
@@ -304,6 +309,7 @@ public sealed partial class TdsSession{
                     while(channel.Reader.TryRead(out var abandoned)){
                         if(this.Protection is not null&&abandoned.Message.PacketType==0x10){CryptographicOperations.ZeroMemory(abandoned.Message.Payload);}
                         abandoned.Reservation?.Dispose();
+                        abandoned.Activity?.Dispose();
                     }
                 }
             }
@@ -328,10 +334,15 @@ public sealed partial class TdsSession{
                         reservation=bufferedRequests.TryReserve(next.Value.Payload.Length);
                         if(reservation is null){stopped.Cancel();break;}
                     }
+                    IDisposable? activity=null;
                     try{
-                        await channel.Writer.WriteAsync((next.Value,reservation),stopped.Token);
+                        if(next.Value.PacketType is TdsConstants.PacketTypeSqlBatch or TdsConstants.PacketTypeTransactionManager or 0x03){
+                            activity=this.sqlEngine.Databases.GatewayTransactions?.QueryActivity.BeginQuery();
+                        }
+                        await channel.Writer.WriteAsync((next.Value,reservation,activity),stopped.Token);
                         reservation=null;
-                    }finally{reservation?.Dispose();}
+                        activity=null;
+                    }finally{activity?.Dispose();reservation?.Dispose();}
                 }
                 channel.Writer.TryComplete();
             }catch(IOException error)when(error is TdsPacketReader.ReceiveDeadlineExceeded or TdsPacketReader.ReceiveBufferLimitExceeded){stopped.Cancel();channel.Writer.TryComplete();}
@@ -589,7 +600,7 @@ public sealed partial class TdsSession{
     private static bool IsJdbcAutoCommitBatch(string sql){
         if(sql.Length>1024||!sql.AsSpan().TrimStart().StartsWith("SET",StringComparison.OrdinalIgnoreCase)
             ||!sql.Contains("implicit_transactions",StringComparison.OrdinalIgnoreCase)){return false;}
-        var parsed=new TSql170Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var parsed=ScriptDomQuerySyntax.Parse(new TSql170Parser(true),sql,out var errors) as TSqlScript;
         return errors.Count==0&&parsed?.Batches is [{Statements:[PredicateSetStatement{Options:SetOptions.ImplicitTransactions,IsOn:false},var check]}]
             &&JdbcTransactionEnd(check)=="COMMIT TRANSACTION";
     }

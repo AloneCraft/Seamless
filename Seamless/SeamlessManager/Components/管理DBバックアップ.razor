@@ -7,7 +7,7 @@
     </button>
     @if(this.表示中か){
         <div class="文書操作">
-            <button type="button" class="主要ボタン" disabled="@(this.作成取消 is not null)" @onclick="作成時Async">今すぐバックアップ</button>
+            <button type="button" class="主要ボタン" disabled="@(this.作成取消 is not null||this.共通時計?.実行中か==true)" data-manager-clock-action="@("backup:"+定義ID)" data-manager-clock-label="バックアップを作成中" data-manager-clock-target="@DB名" @onclick="作成時Async">今すぐバックアップ</button>
             @if(this.作成取消 is not null){
                 <button type="button" class="控えめボタン" data-ui-sound="cancel" @onclick="取消時">バックアップをキャンセル</button>
             }
@@ -69,7 +69,9 @@
 </section>
 
 @code{
+    [CascadingParameter]private 管理作業時計? 共通時計{get;set;}
     [Parameter,EditorRequired] public string 定義ID{get;set;}="";
+    [Parameter]public string? DB名{get;set;}
     [Parameter] public bool 確認ファイルを取得できるか{get;set;}
     private readonly CancellationTokenSource 寿命=new();
     private CancellationTokenSource? 作成取消;
@@ -115,22 +117,43 @@
 
     private async Task 作成時Async(){
         if(this.作成取消 is not null){return;}
+        using var 時計=this.共通時計?.開始("backup:"+this.定義ID,"バックアップを作成中",this.DB名);
+        if(this.共通時計 is not null&&時計 is null){return;}
+        var 終了=this.共通時計?.終了??this.寿命.Token;
+        var ID=Guid.NewGuid();
         this.失敗=null;
         this.案内="バックアップしています。";
-        using var 取消=new CancellationTokenSource();
+        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(終了);
         this.作成取消=取消;
         try{
-            var 結果=await this.管理操作.CreateDatabaseBackupAsync(new(this.定義ID,Guid.NewGuid()),取消.Token);
+            var 結果=await this.管理操作.CreateDatabaseBackupAsync(new(this.定義ID,ID),取消.Token);
+            if(結果.State==OperationState.Running){結果=await this.バックアップ結果を待つAsync(結果.Id,終了);}
             this.案内=状態(結果.State);
-        }catch(OperationCanceledException) when(取消.IsCancellationRequested){
-            this.案内="バックアップの取消を要求しました。";
-        }catch(Exception エラー){
+        }catch(OperationCanceledException)when(!終了.IsCancellationRequested&&取消.IsCancellationRequested){
+            this.共通時計?.段階を変更("running","バックアップの取消を確認中");
+            try{
+                var 結果=await this.バックアップ結果を待つAsync(ID,終了);
+                this.案内=状態(結果.State);
+            }catch(Exception エラー)when(!終了.IsCancellationRequested){
+                this.失敗="バックアップの結果を確認できません。履歴を更新してください。 "+エラー.Message;
+            }catch(OperationCanceledException)when(終了.IsCancellationRequested){}
+        }catch(OperationCanceledException)when(終了.IsCancellationRequested){}
+        catch(Exception エラー){
             this.案内=null;
             this.失敗=エラー.Message;
         }finally{
             this.作成取消=null;
         }
         await this.読込Async();
+    }
+
+    private async Task<DatabaseBackupStatus> バックアップ結果を待つAsync(Guid ID,CancellationToken 終了){
+        while(true){
+            var 履歴=await this.管理操作.DatabaseBackupsAsync(this.定義ID,終了);
+            if(履歴.Latest is not{} 最新||最新.Id!=ID){throw new InvalidOperationException("同じ操作 ID のバックアップ記録がありません。");}
+            if(最新.State!=OperationState.Running){return 最新;}
+            await Task.Delay(500,終了);
+        }
     }
 
     private void 取消時()=>this.作成取消?.Cancel();

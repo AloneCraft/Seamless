@@ -1,0 +1,25 @@
+<manager-stopwatch class="管理経過時計" hidden data-clock-key="@操作キー" data-clock-sequence="@受付番号"
+                   data-clock-state="@状態" data-clock-label="@案内" data-clock-target="@対象" data-clock-offset="@経過ミリ秒">
+    <svg class="管理経過時計の文字盤" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
+        <circle cx="32" cy="32" r="29" class="管理経過時計の枠"/>
+        @for(var 目盛=0;目盛<60;目盛++){
+            var 長さ=目盛%5==0?7:3;
+            <line x1="32" y1="7" x2="32" y2="@(7+長さ)" transform="rotate(@(目盛*6) 32 32)" class="管理経過時計の目盛"/>
+        }
+        <line x1="32" y1="36" x2="32" y2="17" class="管理経過時計の分針" data-clock-minute/>
+        <line x1="32" y1="39" x2="32" y2="9" class="管理経過時計の秒針" data-clock-second/>
+        <circle cx="32" cy="32" r="2.5" class="管理経過時計の軸"/>
+    </svg>
+    <div class="管理経過時計の情報">
+        <span class="管理経過時計の案内" role="status"><strong data-clock-label-text></strong><small data-clock-target-text></small></span>
+        <time aria-label="@表示文言.取得("経過時間")" data-clock-time>00:00</time>
+    </div>
+</manager-stopwatch>
+@code{
+    [Parameter]public string? 操作キー{get;set;}
+    [Parameter]public long 受付番号{get;set;}
+    [Parameter]public string 状態{get;set;}="idle";
+    [Parameter]public string? 案内{get;set;}
+    [Parameter]public string? 対象{get;set;}
+    [Parameter]public long 経過ミリ秒{get;set;}
+}

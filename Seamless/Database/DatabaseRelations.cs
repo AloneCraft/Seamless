@@ -36,6 +36,8 @@ public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access)
 }
 
 public abstract partial class DatabaseContainer{
+    private static readonly global::System.Diagnostics.ActivitySource RelationAssignmentActivities=new("Seamless.Database.RelationAssignments");
+
     private sealed record RelationValidator(string Constraint,string Child,string Parent,Action<DatabaseContainer,TransactionScope?,DatabaseTransactionState?,Dictionary<object,ChildScan>?> Validate,
         Action<Func<string,IEnumerable>,Func<string,object,bool>,CancellationToken> ValidateProjected);
     private sealed record ChildScan(IEnumerable Rows,List<Action<object>> Checks);
@@ -130,6 +132,7 @@ public abstract partial class DatabaseContainer{
     public void ValidateRelations(){foreach(var relation in this.RelationValidators){relation.Validate(this,null,null,null);}}
     private void ValidateRelations(TransactionScope scope){
         if(this.ambientTransaction.Value is null){this.ValidateRelationChanges(scope,null);}
+        this.ValidateDatabaseConstraintChanges(scope);
     }
 
     private readonly AsyncLocal<Action<Action>?> gatewayRelationAssignments=new();
@@ -148,7 +151,7 @@ public abstract partial class DatabaseContainer{
             }
             execute(()=>{
                 using var batch=new PreparedRelationAssignments(this,scope,gateway:true);
-                prepare(scope!,batch);
+                using(RelationAssignmentActivities.StartActivity("Prepare replacement")){prepare(scope!,batch);}
                 batch.Apply();
             });
             return;
@@ -171,9 +174,10 @@ public abstract partial class DatabaseContainer{
         scope.CreateSavepoint(savepoint);
         try{
             using(var batch=new PreparedRelationAssignments(this,scope)){
-                prepare(batch);
+                using(RelationAssignmentActivities.StartActivity("Prepare replacement")){prepare(batch);}
                 batch.Apply();
                 this.ValidateRelationChanges(scope,null,batch.Targets);
+                this.ValidateDatabaseConstraints(scope);
             }
             scope.ReleaseSavepoint(savepoint);
         }catch(Exception failure){
@@ -241,7 +245,10 @@ public abstract partial class DatabaseContainer{
             if(!this.targets.Add(destination)){throw new InvalidOperationException("The same relation cannot be assigned twice in one operation.");}
         }
 
-        internal void Apply(){foreach(var plan in this.plans){plan.Apply();}}
+        internal void Apply(){
+            using var activity=RelationAssignmentActivities.StartActivity("Apply differences");
+            foreach(var plan in this.plans){plan.Apply();}
+        }
 
         void IDisposable.Dispose(){for(var index=this.plans.Count-1;index>=0;index--){this.plans[index].Plan.Dispose();}}
     }

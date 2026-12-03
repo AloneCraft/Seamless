@@ -51,6 +51,10 @@ public sealed record QueryVisualizationData(QueryVisualizationIdentity Identity,
             var matching=sites[site].Take(2).ToArray();
             if(matching.Length!=1){return decision with{PlanKey=null,NodeId=null};}
             var match=matching[0];
+            if(decision.OperatorId is{} operatorId
+                &&(match.Node.OptimizationOperatorId!=operatorId||!match.Plan.HasUniqueOptimizationOperatorId(operatorId))){
+                return decision with{PlanKey=null,NodeId=null};
+            }
             return decision with{PlanKey=PlanKey(match.Plan),NodeId=match.Node.Id};
         }).ToArray()};
     }

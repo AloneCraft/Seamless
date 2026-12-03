@@ -17,7 +17,7 @@ public sealed partial class ManagementService{
                 Dedicated=item.Dedicated,PublishedVersion=item.Location.PublishedVersion
             },item.Location.LogicalPath))
             .ToArray(),()=>this.AuthorizeQueryTrace(user),token).ConfigureAwait(false);
-        return reading with{StoreMoveSupported=true};
+        return reading with{StoreMoveSupported=true,StorePlacementComparisonSupported=true};
     }
 
     internal bool SavePhysicalPlacementMeasurements(UserAccount user,PhysicalPlacementMeasurements measurements,CancellationToken cancellation){

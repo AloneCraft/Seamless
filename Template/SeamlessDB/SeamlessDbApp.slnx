@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj" />
+  <Project Path="SeamlessDbApp.Server/SeamlessDbApp.Server.csproj" />
+  <Project Path="SeamlessDbApp.Client/SeamlessDbApp.Client.csproj" />
+</Solution>

@@ -77,6 +77,7 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             !options.GlobalOptions.TryGetValue("build_property.SeamlessFLinqGeneration",out var enabled)||!string.Equals(enabled,"false",StringComparison.OrdinalIgnoreCase));
         var analysisCompilation=context.CompilationProvider.Select(static (compilation,cancellationToken)=>
             global::Shared.Database.Generation.DatabaseAnalysisCompilation.Create(compilation,cancellationToken));
+        RegisterNativeApi(context,analysisCompilation);
         var declaredJoinKeys=context.SyntaxProvider.CreateSyntaxProvider(
             static(node,_)=>node is InvocationExpressionSyntax{Parent:ArrowExpressionClauseSyntax{Parent:PropertyDeclarationSyntax}},
             static(syntaxContext,cancellationToken)=>GenerationPipeline.RenderDeclaredJoinKey(syntaxContext.SemanticModel,(InvocationExpressionSyntax)syntaxContext.Node,cancellationToken))

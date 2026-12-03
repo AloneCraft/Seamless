@@ -19,6 +19,10 @@
         @@keyframes 物理計測ノード { 50% { stroke-width:4; stroke-opacity:.65; } }
         @@media(prefers-reduced-motion:reduce) { .キャッシュ図スクロール [data-measuring-path], .キャッシュ図スクロール g[data-measuring-node] rect:is(.コア節,.キャッシュ節) { animation:none; } }
         .キャッシュ図スクロール .層背景 { fill:#edf3ee; }
+        .キャッシュ図スクロール .CPUブロック { fill:#f1f7f1; stroke:#8ca899; stroke-width:1.5; }
+        .キャッシュ図スクロール .配線接点 { fill:var(--層の色); }
+        .キャッシュ図スクロール .配線の橋の下地 { fill:none; stroke:#f6f9f6; stroke-width:5; pointer-events:none; }
+        .キャッシュ図スクロール .CPU内配線 .配線の橋の下地 { stroke:#f1f7f1; }
         .キャッシュ図スクロール .接続線 { fill:none; stroke:var(--層の色); stroke-width:1.4; opacity:.84; }
         .キャッシュ図スクロール[data-inferred=true] .接続線 { stroke-dasharray:4 3; }
         .キャッシュ図スクロール .キャッシュ節 { fill:#f9fdf9; stroke:var(--層の色); }
@@ -43,11 +47,18 @@
             }).OrderBy(item=>item.Center).ToArray())).ToArray();
         var tracks=Math.Max(1,Math.Max(this.コア.Length,tiers.Select(tier=>tier.Items.Length).DefaultIfEmpty(0).Max()));
         var last=first+(tracks-1)*step;
-        const int resourcesPerRow=8;
+        const int resourcesPerRow=8,resourceStep=260,resourceBand=176,cpuTop=40;
         static int 段数(int count)=>(count+resourcesPerRow-1)/resourcesPerRow;
-        var width=Math.Max(last+cardWidth/2+12,160+this.資源.Select(row=>Math.Min(resourcesPerRow,row.Length)).DefaultIfEmpty().Max()*240);
-        var height=tiers.Length*band+116+this.資源.Sum(row=>段数(row.Length))*150;
+        var CPU=this.資源.SelectMany(row=>row).FirstOrDefault(node=>node.ID=="pci:cpu");
+        var 資源行=this.資源.Select(row=>row.Where(node=>node.ID!="pci:cpu").ToArray()).Where(row=>row.Length>0).ToArray();
+        var cpuWidth=Math.Max(310,last+cardWidth/2+22);
         var coreY=tiers.Length*band+12;
+        var cpuBottom=cpuTop+coreY+cardHeight+69;
+        var largestRow=資源行.Select(row=>Math.Min(resourcesPerRow,row.Length)).DefaultIfEmpty().Max();
+        var width=Math.Max(cpuWidth+22,155+largestRow*resourceStep);
+        var height=cpuBottom+30;
+        if(資源行.Length>0){height=cpuBottom+145+(資源行.Sum(row=>段数(row.Length))-1)*resourceBand+80;}
+        var cpuPort=155+resourceStep*Math.Clamp((cpuWidth/2-155)/resourceStep,0,resourcesPerRow-1);
         var inferred=this.推定根拠 is not null;
         var showMeasurements=inferred||this.OS実測 is not null;
         var 最大帯域=Math.Max(1,this.経路.Select(item=>item.Result.TransferBytesPerSecond).DefaultIfEmpty(1).Max());
@@ -65,13 +76,17 @@
             var turn=coreY-24+18*spread;
             return (track,target,turn);
         }
-        string キャッシュ接続パス(int row,int port,int coreX,int member,int memberCount){
+        物理配線図.点[] キャッシュ接続節点(int row,int port,int coreX,int member,int memberCount){
             var bottom=row*band+12+cardHeight;
-            if(row==tiers.Length-1){return $"M {port} {bottom} L {coreX} {coreY}";}
+            if(row==tiers.Length-1){return [new(port,bottom),new(coreX,coreY)];}
             var (track,target,turn)=キャッシュ分岐(row,coreX);
             var exit=bottom+5+member*12d/Math.Max(1,memberCount-1);
-            return $"M {port} {bottom} V {数値(exit)} H {数値(track)} V {数値(turn)} H {数値(target)} V {coreY}";
+            return [new(port,bottom),new(port,exit),new(track,exit),new(track,turn),new(target,turn),new(target,coreY)];
         }
+        string キャッシュ接続パス(int row,int port,int coreX,int member,int memberCount)=>
+            "M "+string.Join(" L ",キャッシュ接続節点(row,port,coreX,member,memberCount).Select(point=>point.ToString()));
+        var キャッシュ線=new List<(物理配線図.線 線,string 色,string? コア,bool トランクか)>();
+        var キャッシュ接点=new List<(物理配線図.点 位置,string 色)>();
         string? コア間パス((string Source,string Destination) pair){
             var source=Array.FindIndex(this.コア,core=>core.Id==pair.Source);
             var destination=Array.FindIndex(this.コア,core=>core.Id==pair.Destination);
@@ -87,8 +102,15 @@
     <div class="キャッシュ図スクロール" data-cache-scroll data-inferred="@(inferred?"true":"false")" tabindex="0" aria-label="キャッシュ接続図のスクロール領域">
         <svg viewBox="@($"0 0 {width} {height}")" width="@width" height="@height" role="group"
              aria-label="@($"キャッシュ {this.キャッシュ.Length} 個、物理 CPU コア {this.コア.Length} 基の接続")">
+            <g data-cpu-block data-resource="@CPU?.ID" role="@(CPU is null?null:"button")" tabindex="@(CPU is null?null:"0")"
+               @onclick="()=>CPU is null?Task.CompletedTask:this.資源を選ぶ(CPU.ID)" @onkeydown="e=>CPU is null?Task.CompletedTask:this.資源を選ぶ時(e,CPU.ID)">
+                <title>CPU · @CPU?.注記</title>
+                <rect class="CPUブロック" x="5" y="5" width="@cpuWidth" height="@(cpuBottom-5)" rx="9"/>
+                <text class="節名" x="18" y="27">CPU @if(CPU is not null){<tspan font-weight="400"> · @CPU.注記</tspan>}</text>
+            </g>
+            <g class="CPU内配線" transform="@($"translate(0 {cpuTop})")">
             @for(var row=0;row<tiers.Length;row++){
-                <rect class="層背景" x="0" y="@(row*band+5)" width="@width" height="56" rx="6"/>
+                <rect class="層背景" x="12" y="@(row*band+5)" width="@(cpuWidth-14)" height="56" rx="6"/>
             }
             @for(var row=0;row<tiers.Length;row++){
                 var tier=tiers[row];
@@ -123,28 +145,44 @@
                             if(slot<0){slot=sharedTracks.Count;sharedTracks.Add([]);}
                             sharedTracks[slot].Add((left,right));
                             laneY+=18d*slot/(slot+6d);
-                            <path class="接続線" data-cache-trunk="@cacheId" style="@($"--層の色:{color}")"
-                                  @onclick="()=>this.選択ID=cacheId"
-                                  d="@($"M {数値(left)} {数値(laneY)} H {数値(right)} M {center} {y+cardHeight} V {数値(laneY)}")"/>
+                            キャッシュ線.Add((new(cacheId,[new(left,laneY),new(right,laneY)]),color,null,true));
+                            キャッシュ線.Add((new(cacheId,[new(center,y+cardHeight),new(center,laneY)]),color,null,false));
+                            if(left<center&&center<right){キャッシュ接点.Add((new(center,laneY),color));}
                         }
                         @foreach(var coreIndex in members){
                             var coreX=first+coreIndex*step;
                             var (track,target,turn)=キャッシュ分岐(row,coreX);
-                            var path=members.Length==1?キャッシュ接続パス(row,center,coreX,0,1):
-                                $"M {数値(track)} {数値(laneY)} V {数値(turn)} H {数値(target)} V {coreY}";
-                            <path class="接続線" style="@($"--層の色:{color};stroke-width:{数値(this.選択コア(this.コア[coreIndex].Id)?3:1.4)}")" data-cache-source="@cacheId" data-os-cache-link="@this.コア[coreIndex].Id"
-                                  @onclick="()=>this.選択ID=cacheId"
-                                  d="@path"/>
+                            var points=members.Length==1?キャッシュ接続節点(row,center,coreX,0,1):
+                                new 物理配線図.点[]{new(track,laneY),new(track,turn),new(target,turn),new(target,coreY)};
+                            キャッシュ線.Add((new(cacheId,points),color,this.コア[coreIndex].Id,false));
+                            if(members.Length>2&&coreIndex!=members[0]&&coreIndex!=members[^1]){キャッシュ接点.Add((new(track,laneY),color));}
                         }
                     }
                 }
+            }
+            @{
+                var キャッシュ配線=物理配線図.経路を描く(キャッシュ線.Select(item=>item.線).ToArray());
+            }
+            @for(var i=0;i<キャッシュ線.Count;i++){
+                var item=キャッシュ線[i];
+                var id=item.線.系統;
+                <path class="接続線" style="@($"--層の色:{item.色};stroke-width:{数値(item.コア is not null&&this.選択コア(item.コア)?3:1.4)}")"
+                      data-cache-trunk="@(item.トランクか?id:null)" data-cache-source="@(item.コア is null?null:id)" data-os-cache-link="@item.コア" d="@キャッシュ配線.パス[i]" @onclick="()=>this.選択ID=id"/>
+            }
+            @foreach(var 橋 in キャッシュ配線.交差一覧){
+                var item=キャッシュ線[橋.線番号];
+                <path class="配線の橋の下地" d="@橋.パス"/>
+                <path class="接続線" data-wire-crossing="cache" d="@橋.パス" style="@($"--層の色:{item.色}")" pointer-events="none"/>
+            }
+            @foreach(var (位置,色) in キャッシュ接点.Distinct()){
+                <circle class="配線接点" data-wire-junction="cache" style="@($"--層の色:{色}")" cx="@数値(位置.X)" cy="@数値(位置.Y)" r="2.6"/>
             }
             @for(var row=0;row<tiers.Length;row++){
                 var tier=tiers[row];
                 var y=row*band+12;
                 var color=層色(tier.Key);
                 var previous=first-step;
-                <g><text class="節名" x="7" y="@(y+24)">@tier.Key</text></g>
+                <g><text class="節名" x="18" y="@(y+24)">@tier.Key</text></g>
                 @for(var i=0;i<tier.Items.Length;i++){
                     var entry=tier.Items[i];
                     var center=Math.Clamp(entry.Center,previous+step,last-(tier.Items.Length-i-1)*step);
@@ -181,7 +219,7 @@
                     }
                 }
             }
-            <g><text class="節名" x="7" y="@(coreY+24)">物理コア</text></g>
+            <g><text class="節名" x="18" y="@(coreY+24)">物理コア</text></g>
             @for(var index=0;index<this.コア.Length;index++){
                 var core=this.コア[index];
                 var center=first+index*step;
@@ -227,24 +265,35 @@
                     }
                 }
             }
+            </g>
             @{
-                var positions=this.資源.SelectMany((row,rowIndex)=>row.Select((node,index)=>{
-                    var h=node.容量 is >0?Math.Sqrt((32+4*Math.Log2(1+node.容量.Value/(1L<<20)))/1.8)*14:54;
-                    var rowNumber=this.資源.Take(rowIndex).Sum(previous=>段数(previous.Length))+index/resourcesPerRow;
-                    return (Node:node,X:150+index%resourcesPerRow*240,Y:coreY+115+rowNumber*150,W:node.容量 is >0?h*1.8:166,H:h);
+                var positions=資源行.SelectMany((row,rowIndex)=>row.Select((node,index)=>{
+                    var h=node.容量 is >0?Math.Min(110,Math.Sqrt((32+4*Math.Log2(1+node.容量.Value/(1L<<20)))/1.8)*14):54;
+                    var rowNumber=資源行.Take(rowIndex).Sum(previous=>段数(previous.Length))+index/resourcesPerRow;
+                    return (Node:node,X:155+index%resourcesPerRow*resourceStep,Y:cpuBottom+145+rowNumber*resourceBand,W:node.容量 is >0?h*1.8:166,H:h,Row:rowNumber);
                 })).ToDictionary(item=>item.Node.ID,StringComparer.Ordinal);
+                List<物理配線図.外部節> 資源節=positions.Values.Select(item=>new 物理配線図.外部節(item.Node.ID,item.Node.親,item.X,item.Y-item.H/2,item.Y+item.H/2,item.Row)).ToList();
+                if(CPU is not null){資源節.Add(new(CPU.ID,null,cpuPort,5,cpuBottom,-1));}
+                var 外部配線=物理配線図.外部をつなぐ(inferred?[]:資源節.ToArray());
+                var 外部図=物理配線図.経路を描く(外部配線.線一覧);
+                var 推定系統=positions.Values.Where(item=>item.Node.推定接続&&item.Node.親 is not null).Select(item=>item.Node.親).ToHashSet();
+            }
+            @for(var i=0;i<外部配線.線一覧.Length;i++){
+                var 線=外部配線.線一覧[i];
+                <path class="接続線" data-resource-from="@線.系統" data-resource-to="@線.接続先" style="--層の色:#43806a"
+                      stroke-dasharray="@(推定系統.Contains(線.系統)?"5 4":null)" d="@外部図.パス[i]"/>
+            }
+            @foreach(var 橋 in 外部図.交差一覧){
+                <path class="配線の橋の下地" d="@橋.パス"/>
+                <path class="接続線" data-wire-crossing="resource" d="@橋.パス" style="--層の色:#43806a"
+                      stroke-dasharray="@(推定系統.Contains(外部配線.線一覧[橋.線番号].系統)?"5 4":null)"/>
+            }
+            @foreach(var (系統,場所) in 外部配線.接続点){
+                <circle class="配線接点" data-wire-junction="resource" data-resource-bus="@系統" style="--層の色:#43806a" cx="@数値(場所.X)" cy="@数値(場所.Y)" r="3"/>
             }
             @foreach(var item in positions.Values){
                 var node=item.Node;
-                if(!inferred&&node.親 is {} parent&&positions.TryGetValue(parent,out var from)){
-                    var middle=(from.Y+from.H+item.Y)/2;
-                    <path class="接続線" data-resource-from="@parent" data-resource-to="@node.ID" style="--層の色:#43806a" stroke-dasharray="@(node.推定接続?"5 4":null)"
-                        d="@FormattableString.Invariant($"M {from.X} {from.Y+from.H/2} V {middle} H {item.X} V {item.Y-item.H/2}")"/>
-                }
-            }
-            @foreach(var item in positions.Values){
-                var node=item.Node;
-                var note=node.所属コア is not null?"":inferred?"接続未計測":node.ID!="pci:cpu"&&(node.親 is null||!positions.ContainsKey(node.親))?"接続先未取得":"";
+                var note=node.所属コア is not null?"":inferred?"接続未計測":node.ID!="pci:cpu"&&(node.親 is null||node.親!=CPU?.ID&&!positions.ContainsKey(node.親))?"接続先未取得":"";
                 <g data-resource="@node.ID" role="button" tabindex="0" aria-pressed="@(node.強調?"true":"false")"
                     @onclick="()=>this.資源を選ぶ(node.ID)" @onkeydown="e=>this.資源を選ぶ時(e,node.ID)">
                     <title>@node.名前 · @node.注記 · @note</title>

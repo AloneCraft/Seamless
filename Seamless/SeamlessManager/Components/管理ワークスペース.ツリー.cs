@@ -25,6 +25,7 @@ public partial class 管理ワークスペース{
         return 状態;
     }
     private Task DBツリー開閉時Async(string ID,bool 展開か)=>this.処理Async(async()=>{
+        this.表示状態復元待ちDB.Remove(ID);
         if(展開か&&!await this.DB選択を照合Async(ID)){return;}
         await this.DBツリーを開閉Async(ID,展開か);
     });

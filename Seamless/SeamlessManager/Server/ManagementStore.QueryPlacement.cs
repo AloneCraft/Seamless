@@ -11,6 +11,13 @@ public sealed partial class ManagementStore{
 
     internal QueryPlacementState QueryPlacement{get;}=new();
     internal SemaphoreSlim PhysicalHostRead{get;}=new(1,1);
+    internal PhysicalPlacementObservation? ReadPhysicalPlacementObservation(){
+        var observation=this.Read<PhysicalPlacementObservation>(PhysicalObservationKind,PhysicalSubject);
+        if(observation is not null&&observation.Host==Environment.MachineName&&observation.Environment==ProfileEnvironment.Current){
+            return observation;
+        }
+        return null;
+    }
     internal string? PhysicalInterferenceFingerprint(){
         lock(this.Gate){
             var observation=this.Read<PhysicalPlacementObservation>(PhysicalObservationKind,PhysicalSubject);

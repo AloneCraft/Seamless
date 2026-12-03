@@ -17,7 +17,7 @@ export function 段階図の対応コードを表示(強調, フォーカス) {
         欄.scrollLeft += 範囲.left - 枠.left - 16;
     }
     if (フォーカス) {
-        欄.scrollIntoView({ block: "nearest", inline: "nearest" });
+        強調.scrollIntoView({ block: "center", inline: "nearest" });
         強調.focus({ preventScroll: true });
     }
 }
@@ -1428,4 +1428,133 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
         行番号欄.removeEventListener('pointermove', 行を移動);
         行番号欄.removeEventListener('lostpointercapture', 行選択を終了);
     } };
+}
+
+// ブラウザーで計時する。サーバーの再描画は工程と受付結果だけを伝える。
+if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwatch')) {
+    class 管理経過時計 extends HTMLElement {
+        static observedAttributes = ['data-clock-key','data-clock-sequence','data-clock-state','data-clock-label','data-clock-target','data-clock-offset'];
+        #受付;
+        #操作;
+        #開始;
+        #累計 = 0;
+        #フレーム;
+        #更新待ち = false;
+        #動きを減らす = matchMedia('(prefers-reduced-motion: reduce)');
+
+        connectedCallback() { this.#更新する(); }
+
+        disconnectedCallback() {
+            if (this.#フレーム !== undefined) cancelAnimationFrame(this.#フレーム);
+            this.#フレーム = undefined;
+        }
+
+        attributeChangedCallback() { this.#更新する(); }
+
+        受付を待つ(ボタン) {
+            if (this.hasAttribute('data-clock-lock')) return false;
+            this.#受付 = {
+                キー: ボタン.dataset.managerClockAction,
+                番号: this.dataset.clockSequence,
+                開始: performance.now(),
+                案内: ボタン.dataset.managerClockLabel,
+                対象: ボタン.dataset.managerClockTarget
+            };
+            this.setAttribute('data-clock-lock','');
+            this.#更新する();
+            return true;
+        }
+
+        #更新する() {
+            if (this.#更新待ち) return;
+            this.#更新待ち = true;
+            queueMicrotask(() => {
+                this.#更新待ち = false;
+                if (this.isConnected) this.#描画する();
+            });
+        }
+
+        #描画する() {
+            const { clockKey: キー, clockSequence: 番号, clockState: 状態, clockLabel: 案内, clockTarget: 対象 } = this.dataset;
+            const 現在 = performance.now();
+            const 同じ受付 = this.#受付 !== undefined && this.#受付.キー === キー;
+            const 応答済み = 同じ受付 && this.#受付.番号 !== 番号;
+            if (this.#受付 && !応答済み && (状態 === 'idle' || 状態 === 'background')) {
+                this.#操作 = undefined;
+                this.#開始 = this.#受付.開始;
+                this.#累計 = 0;
+                this.#表示する(this.#受付.案内,this.#受付.対象);
+                return;
+            }
+            const 受付 = 応答済み ? this.#受付 : undefined;
+            this.#受付 = undefined;
+            this.toggleAttribute('data-clock-lock',状態 === 'running' || 状態 === 'paused' || 状態 === 'unknown');
+            if (状態 === 'idle') {
+                this.hidden = true;
+                this.#操作 = undefined;
+                this.#開始 = undefined;
+                this.#累計 = 0;
+                this.#針を止める();
+                return;
+            }
+            const 操作 = キー + ':' + 番号;
+            if (操作 !== this.#操作) {
+                this.#操作 = 操作;
+                this.#累計 = 受付 ? 0 : Number(this.dataset.clockOffset) || 0;
+                this.#開始 = 受付?.開始 ?? 現在;
+            }
+            if (状態 === 'running' || 状態 === 'background') {
+                this.#開始 ??= 現在;
+            } else if (this.#開始 !== undefined) {
+                this.#累計 += 現在 - this.#開始;
+                this.#開始 = undefined;
+            }
+            this.#表示する(案内,対象);
+        }
+
+        #表示する(案内,対象) {
+            const 案内欄 = this.querySelector('[data-clock-label-text]');
+            const 対象欄 = this.querySelector('[data-clock-target-text]');
+            if (案内欄.textContent !== (案内 ?? '')) 案内欄.textContent = 案内 ?? '';
+            if (対象欄.textContent !== (対象 ?? '')) 対象欄.textContent = 対象 ?? '';
+            this.hidden = false;
+            this.#針を止める();
+            this.#文字盤を更新する(performance.now());
+        }
+
+        #針を止める() {
+            if (this.#フレーム !== undefined) cancelAnimationFrame(this.#フレーム);
+            this.#フレーム = undefined;
+        }
+
+        #文字盤を更新する(現在) {
+            const 経過 = Math.max(0,(this.#累計 + (this.#開始 === undefined ? 0 : 現在 - this.#開始)) / 1000);
+            const 秒 = Math.floor(経過);
+            const 分 = Math.floor(秒 / 60);
+            const 時 = Math.floor(分 / 60);
+            const 二桁 = 値 => String(値).padStart(2,'0');
+            const 時刻 = (時 ? 時 + ':' : '') + 二桁(分 % 60) + ':' + 二桁(秒 % 60);
+            const 時刻欄 = this.querySelector('[data-clock-time]');
+            if (時刻欄.textContent !== 時刻) {
+                時刻欄.textContent = 時刻;
+                時刻欄.dateTime = 'PT' + 秒 + 'S';
+            }
+            const 針秒 = this.#動きを減らす.matches ? 秒 : 経過;
+            this.querySelector('[data-clock-second]').setAttribute('transform','rotate(' + (針秒 % 60 * 6) + ' 32 32)');
+            this.querySelector('[data-clock-minute]').setAttribute('transform','rotate(' + (針秒 % 3600 / 10) + ' 32 32)');
+            if (this.#開始 !== undefined && this.isConnected) {
+                this.#フレーム = requestAnimationFrame(時点 => this.#文字盤を更新する(時点));
+            }
+        }
+    }
+
+    customElements.define('manager-stopwatch',管理経過時計);
+    document.addEventListener('click',引数 => {
+        const ボタン = 引数.target.closest?.('button[data-manager-clock-action]:enabled');
+        const 時計 = ボタン?.closest('[data-manager-clock-scope]')?.querySelector('manager-stopwatch');
+        if (時計 && !時計.受付を待つ(ボタン)) {
+            引数.preventDefault();
+            引数.stopImmediatePropagation();
+        }
+    },true);
 }

@@ -627,9 +627,6 @@
   <data name="行を追加" xml:space="preserve">
     <value>行を追加</value>
   </data>
-  <data name="左からデータベースを選択してください。" xml:space="preserve">
-    <value>左からデータベースを選択してください。</value>
-  </data>
   <data name="左の＋からテーブル・ビュー・関数を作成できます。" xml:space="preserve">
     <value>左の＋からテーブル・ビュー・関数を作成できます。</value>
   </data>
@@ -995,9 +992,6 @@
   </data>
   <data name="利用者" xml:space="preserve">
     <value>利用者</value>
-  </data>
-  <data name="利用者データベース" xml:space="preserve">
-    <value>利用者データベース</value>
   </data>
   <data name="利用者を管理" xml:space="preserve">
     <value>利用者を管理</value>

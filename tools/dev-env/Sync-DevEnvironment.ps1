@@ -579,6 +579,7 @@ $launch = $launchFile.Text | ConvertFrom-Json
 $relaySettings = (Read-TextFile 'tools/dev-env/net-throttle/presets.json').Text | ConvertFrom-Json
 $relayPrefix = '通信を遅くして試す: '
 $serverProfile = 'Seamless 開発サーバー'
+$stageProfilePrefix = 'FLinq 段階別デバッグ · '
 $clientProfile = 'Seamless テストクライアント'
 $serverRelayProfile = 'Seamless 開発サーバー(中継用)'
 $combinedProfile = 'SeamlessDB Server + Manager + Client'
@@ -588,7 +589,7 @@ $serverRelayArgs = @('ide-server', '--manager-https', '--manager-port', [string]
     '--manager-public-port', [string]$relaySettings.listenPort)
 $manual = New-Object System.Collections.Generic.List[object]
 foreach ($c in @($launch.configurations)) {
-    if ($c.name.StartsWith($LaunchPrefix) -or $c.name -in @($serverProfile, $serverRelayProfile, '通信を遅くする中継')) { continue }
+    if ($c.name.StartsWith($LaunchPrefix) -or $c.name.StartsWith($stageProfilePrefix) -or $c.name -in @($serverProfile, $serverRelayProfile, '通信を遅くする中継')) { continue }
     $c = Repair-Strings $c '.vscode/launch.json'
     $hasPreLaunch = $c.PSObject.Properties.Name -contains 'preLaunchTask'
     if ($c.type -eq 'coreclr' -and $hasPreLaunch -and $c.preLaunchTask) {
@@ -616,6 +617,7 @@ $serverProject = Repair-PathText 'Seamless/Database/Server/Server.csproj' '起�
 $managerProject = Repair-PathText 'Seamless/SeamlessManager/SeamlessManager.csproj' '起動メニュー'
 $clientProject = Repair-PathText 'Samples/Sample.Management.Client/Sample.Management.Client.csproj' '起動メニュー'
 $benchmarkProject = Repair-PathText 'Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj' '起動メニュー'
+$stageProject = Repair-PathText 'Samples/Sample.FLinq.Stages/Sample.FLinq.Stages.csproj' '起動メニュー'
 
 $serverWork = '${workspaceFolder}/' + [IO.Path]::GetDirectoryName($serverProject).Replace('\', '/') + '/work'
 $serverDeployTask = 'deploy-management-server-debug'
@@ -712,10 +714,46 @@ foreach ($config in $manual) {
 }
 Write-ProjectLaunchSettings $benchmarkSettings
 
+$stageTask = 'build-flinq-stages-debug'
+if ($stageTask -notin @($tasks.tasks | ForEach-Object { $_.label })) {
+    $Errors.Add(".vscode/tasks.json: '$stageTask' が無い")
+}
+$stageProfiles = [ordered]@{
+    '元の LINQ' = 'original'
+    '論理最適化後' = 'logical'
+    'パイプライン最適化後' = 'pipeline'
+    '最終コード' = 'final'
+}
+$stageSettings = Read-ProjectLaunchSettings $stageProject
+foreach ($name in @($stageSettings.Settings.profiles.Keys)) {
+    if ($name.StartsWith($stageProfilePrefix)) { $stageSettings.Settings.profiles.Remove($name) }
+}
+$stageExe = Get-ExePath $stageProject 'Debug'
+$codeStageConfigurations = @(
+    foreach ($label in $stageProfiles.Keys) {
+        $name = $stageProfilePrefix + $label
+        $argument = $stageProfiles[$label]
+        $stageSettings.Settings.profiles[$name] = [ordered]@{
+            commandName = 'Project'; commandLineArgs = $argument
+        }
+        $vsProjects[$name] = @(New-VsStartupProject $stageProject $name)
+        if ($stageExe) {
+            [pscustomobject][ordered]@{
+                name = $name; type = 'coreclr'; request = 'launch'
+                program = $stageExe.Program; cwd = $stageExe.Cwd
+                console = 'internalConsole'; args = @($argument); preLaunchTask = $stageTask
+                justMyCode = $false
+            }
+        }
+    }
+)
+Write-ProjectLaunchSettings $stageSettings
+
 $generated = New-Object System.Collections.Generic.List[object]
 $nameCount = @{}
 foreach ($p in $runnable) { $n = [IO.Path]::GetFileNameWithoutExtension($p); $nameCount[$n] = 1 + [int]$nameCount[$n] }
 foreach ($p in $runnable) {
+    if ($p -eq $stageProject) { continue }
     $n = [IO.Path]::GetFileNameWithoutExtension($p)
     if ($nameCount[$n] -gt 1) { $n = "$n ($([IO.Path]::GetDirectoryName($p).Replace('\', '/')))" }
     $generated.Add([pscustomobject][ordered]@{
@@ -740,7 +778,7 @@ $compounds = @($combined) + @($launch.compounds | Where-Object {
 }) + $relayCompounds.ToArray()
 $newLaunch = [ordered]@{
     version = $launch.version
-    configurations = @($codeServerConfigurations + $manual.ToArray() + $sortedGenerated + $relayConfigurations.ToArray())
+    configurations = @($codeServerConfigurations + $codeStageConfigurations + $manual.ToArray() + $sortedGenerated + $relayConfigurations.ToArray())
     compounds = $compounds
 }
 foreach ($p in @($launch.PSObject.Properties)) {

@@ -22,6 +22,8 @@ public interface IManagementOperations{
     Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>Task.FromException<PhysicalHostReading>(new ManagementException("Unsupported","この接続は物理構成に対応していません。"));
     Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>Task.FromException<PhysicalStoreMoveStatus>(new ManagementException("Unsupported","この接続はストア移動に対応していません。"));
     Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>Task.FromException<PhysicalStoreMoveStatus[]>(new ManagementException("Unsupported","この接続はストア移動に対応していません。"));
+    Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
+        Task.FromException<PhysicalStorePlacementComparison?>(new ManagementException("Unsupported","この接続はストア配置の比較に対応していません。"));
     Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>Task.FromException<ResourceHeatReadResult>(new ManagementException("Unsupported","この接続は資源履歴に対応していません。"));
     Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryTraceWatchResult>(new ManagementException("Unsupported","この接続はクエリトレース通知に対応していません。"));
     Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryExecutionHistoryPage>(new ManagementException("Unsupported","この接続は実績履歴に対応していません。"));

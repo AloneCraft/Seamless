@@ -36,7 +36,7 @@ public sealed partial class TdsSession{
     private IReadOnlyList<QueryResult>? ExecuteJdbcMetadata(string sql,IReadOnlyList<SqlParameter> parameters,
         IReadOnlyDictionary<string,object?>? values,AuthorizationLease authorization,bool metadataOnly=false){
         if(sql.Length>16384||!sql.AsSpan().TrimStart().StartsWith("DECLARE",StringComparison.OrdinalIgnoreCase)){return null;}
-        var parsed=new TSql170Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var parsed=ScriptDomQuerySyntax.Parse(new TSql170Parser(true),sql,out var errors) as TSqlScript;
         if(errors.Count!=0||parsed?.Batches is not [{Statements:[
             DeclareTableVariableStatement{Body:{AsDefined:false,VariableName:{} variable,
                 Definition:{TableConstraints.Count:0,Indexes.Count:0,SystemTimePeriod:null} definition}},

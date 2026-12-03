@@ -45,11 +45,12 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
         var セマンティックモデル = 対象.SemanticModel.Compilation.GetSemanticModel(メソッド構文.SyntaxTree);
-        var 包含型 = 対象.EnclosingType;
+        var 包含型 = 対象.Method.ContainingType;
         // [取り込み] ビュー(プロパティ)・関数(メソッド)など、名前を付けて書いたメンバーの本体を呼び出し側の式へ取り込む。
         // 取り込めなかったビュー・関数は InlineFailures に残り、呼び出し側でコンパイルエラーになる(展開せずに実行時へ回さない)。
         this.state.InlineFailures.Clear();
-        if(MemberBodyInlining.TryInline(メソッド構文,セマンティックモデル,this.state.InlineFailures,out var 取り込んだメソッド,out var 取り込んだモデル)
+        if(MemberBodyInlining.TryInline(メソッド構文,セマンティックモデル,this.state.InlineFailures,out var 取り込んだメソッド,out var 取り込んだモデル,
+                traceHoists:対象.Configuration.EmitOptimizationStages||対象.StandaloneView is not null)
             &&取り込んだモデル.GetDeclaredSymbol(取り込んだメソッド)?.ContainingType is {} 取り込んだ包含型){
             メソッド構文=取り込んだメソッド;
             セマンティックモデル=取り込んだモデル;

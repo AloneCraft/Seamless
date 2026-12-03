@@ -15,7 +15,9 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         get{
             var version="SqlViewTranslator-13";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
+            if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
             if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
+            if(Enabled(SqlViewTranslator.CorrelatedIntegerCountSwitch)){version+="|CorrelatedIntegerCount";}
             return version;
         }
     }

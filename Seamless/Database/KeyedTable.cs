@@ -10,10 +10,12 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     where TRecord:struct {
     private readonly DatabaseContainer database;
     bool ILegacyRowTriggerTable.HasDmlTriggers=>this.database.HasTableDmlTriggers<TRecord>(this.Name);
-    global::System.Threading.Tasks.Task IOnlineStoreTable.MoveStoreAsync(string workDirectory,string destinationDirectory,
+    Task<StoreTransferMeasurement> IOnlineStoreTable.MoveStoreAsync(string workDirectory,string destinationDirectory,
         Action<StoreTransferPhase> report,global::System.Threading.CancellationToken cancellationToken)=>
         this.database.MoveStoreAsync(this,workDirectory,destinationDirectory,report,cancellationToken);
     Task IOnlineStoreTable.WaitForRetiredStores()=>this.WaitForRetiredStores();
+    DatabaseStorePlacementResult IOnlineStoreTable.CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellationToken)=>
+        this.database.CompareStorePlacement(this,baselineWorkRoot,candidateWorkRoot,cancellationToken);
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>? legacyRows;
     private RetiredStore? retiredStores;
     private readonly object retirementGate=new();

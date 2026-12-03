@@ -4,7 +4,7 @@
 <section class="問い合わせ結果" aria-label="@表示文言.取得("問い合わせの実行")">
     @if(this.最適化計画 is not null){
         <FLinq最適化履歴 @ref="this.対象の最適化" 対象="@(this.表示中か?this.最適化計画:null)" 比較記録="this.比較?.Trace"
-            選択段階="this.選択段階" 段階選択時="段階=>this.選択段階=段階"/>
+            選択段階="this.選択段階" 段階選択時="段階=>this.選択段階=段階" 段階変更禁止か="this.実行中か"/>
     }
     @foreach(var 引数 in 引数一覧){<label class="引数入力">@引数.名前 <small>@引数.型</small><input aria-label="@表示文言.取得("引数 {0}",引数.名前)" @bind="引数.値" @bind:event="oninput" disabled="@実行中か"/></label>}
     <div class="データ実行操作">
@@ -14,7 +14,7 @@
         }
         @if(this.段階実行可能か){
             @if(this.最適化計画 is null){
-                <label>@表示文言.取得("最適化段階")
+                <label>@表示文言.取得("実行・表示する段階")
                     <select @bind="選択段階" disabled="@実行禁止か">
                         @foreach(var 段階 in 全段階){<option value="@段階">@段階名(段階)</option>}
                     </select>
@@ -24,13 +24,13 @@
             @if(this.段階詳細記録か){
                 <label class="設定チェック"><input type="checkbox" @bind="結果出力サンプルを指定か" disabled="@実行中か"/>@表示文言.取得("結果出力の値をサンプル表示")</label>
                 @if(this.採取指定 is {} 採取){
-                    <span role="status">@表示文言.取得("次の詳細実行で {0} の {1} を採取",採取.NodeId,段階絞り込み流量.ポート名(採取.Port))</span>
+                    <span role="status">@表示文言.取得("採取するポート · {0} / {1} / {2}",段階名(採取.Stage),採取.NodeId,段階絞り込み流量.ポート名(採取.Port))</span>
                     <button type="button" class="控えめボタン" @onclick="()=>this.採取指定=null">@表示文言.取得("採取指定を解除")</button>
                 }else if(this.結合採取指定 is {} 結合採取){
-                    <span role="status">@表示文言.取得("次の詳細実行で {0} の {1} を採取",$"Join {結合採取.JoinNumber}",段階結合流量.ポート名(結合採取.Port))</span>
+                    <span role="status">@表示文言.取得("採取するポート · {0} / {1} / {2}",段階名(結合採取.Stage),$"Join {結合採取.JoinNumber}",段階結合流量.ポート名(結合採取.Port))</span>
                     <button type="button" class="控えめボタン" @onclick="()=>this.結合採取指定=null">@表示文言.取得("採取指定を解除")</button>
                 }else if(this.演算採取指定 is{} 演算採取){
-                    <span role="status">@表示文言.取得("次の詳細実行で {0} の {1} を採取",演算採取.NodeId,表示文言.取得(演算採取.Output?"出力":"入力"))</span>
+                    <span role="status">@表示文言.取得("採取するポート · {0} / {1} / {2}",段階名(演算採取.Stage),演算採取.NodeId,表示文言.取得(演算採取.Output?"出力":"入力"))</span>
                     <button type="button" class="控えめボタン" @onclick="()=>this.演算採取指定=null">@表示文言.取得("採取指定を解除")</button>
                 }
             }
@@ -66,7 +66,10 @@
     @if(this.比較 is {} 比較結果){
         <段階実行結果 比較="比較結果" 段階図を開く時="段階図へ移動"/>
     }
-    @if(this.最適化計画 is null&&this.比較 is {Trace:{} 段階記録} 図付き){<最適化段階図 @key="(nameof(最適化段階図),図付き.ComparisonId)" @ref="this.段階図" 追跡="段階記録"/>}
+    @if(this.最適化計画 is null&&this.比較 is {Trace:{} 段階記録} 図付き){
+        <最適化段階図 @key="(nameof(最適化段階図),図付き.ComparisonId)" @ref="this.段階図" 追跡="段階記録"
+            選択段階="this.選択段階" 段階選択時="段階=>this.選択段階=段階" 段階変更禁止か="this.実行中か"/>
+    }
     @if(this.最適化計画 is null&&this.比較 is {Trace:{} 追跡Json} 比較付き
         &&OptimizationTraceReader.Read(追跡Json,includeCode:true) is {Available:true} 追跡
         &&追跡.Events.Any(OptimizationTraceReader.IsExpressionChange)){
@@ -114,7 +117,8 @@
     private FLinq最適化履歴? 対象の最適化;
     private void 段階図へ移動(QueryOptimizationStage 段階)=>this.実測ノード図へ移動((段階,null));
     private void 実測ノード図へ移動((QueryOptimizationStage 段階,string? ノードID) 対応){
-        if(this.最適化計画 is not null){this.選択段階=対応.段階;this.対象の最適化?.段階へ移動(対応.段階,対応.ノードID);}
+        this.選択段階=対応.段階;
+        if(this.最適化計画 is not null){this.対象の最適化?.段階へ移動(対応.段階,対応.ノードID);}
         else{this.段階図?.段階へ移動(対応.段階,対応.ノードID);}
     }
     private bool 段階詳細記録か;

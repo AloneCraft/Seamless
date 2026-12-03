@@ -65,6 +65,7 @@
     <Compile Include="../SqlServerTestStorage.cs" Link="SqlServerTestStorage.cs" />
     <Compile Include="../Database.Query.Tests/DatabaseAssertions.cs" Link="DatabaseAssertions.cs" />
     <Compile Include="../Database.Query.Tests/CompiledFixtureCall.cs" Link="CompiledFixtureCall.cs" />
+    <Compile Include="../../TestSeamless/ProcessMetrics.cs" Link="ProcessMetrics.cs" />
     <EmbeddedResource Include="../../TestSeamless/Preparation/Resolve-TestSqlDirectory.sql" LogicalName="Seamless.Tests.Resolve-TestSqlDirectory.sql" />
   </ItemGroup>
 </Project>

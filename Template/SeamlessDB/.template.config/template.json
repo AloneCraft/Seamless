@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json.schemastore.org/template",
+  "author": "Seamless",
+  "classifications": [
+    "Database",
+    "Seamless"
+  ],
+  "identity": "Seamless.DB.CSharp",
+  "groupIdentity": "Seamless.DB",
+  "defaultName": "SeamlessApp",
+  "name": "SeamlessDB",
+  "description": "スキーマに記述した LINQ をサーバー上で実行する型付き DB アプリケーション。",
+  "shortName": "seamlessdb",
+  "preferNameDirectory": true,
+  "tags": {
+    "language": "C#",
+    "type": "project"
+  },
+  "primaryOutputs": [
+    {
+      "path": "SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj"
+    },
+    {
+      "path": "SeamlessDbApp.Server/SeamlessDbApp.Server.csproj"
+    },
+    {
+      "path": "SeamlessDbApp.Client/SeamlessDbApp.Client.csproj"
+    }
+  ],
+  "sources": [
+    {
+      "exclude": [
+        "**/[Bb]in/**",
+        "**/[Oo]bj/**",
+        "**/.vs/**",
+        ".template.config/**",
+        "**/*.user"
+      ]
+    }
+  ],
+  "symbols": {
+    "projectIdentifier": {
+      "type": "derived",
+      "valueSource": "name",
+      "valueTransform": "safe_namespace",
+      "replaces": "SeamlessDbApp",
+      "fileRename": "SeamlessDbApp"
+    }
+  }
+}

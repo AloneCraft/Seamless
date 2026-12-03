@@ -57,7 +57,7 @@ internal sealed class ClosureRenderPlan {
             yield return capture.Name;
         }
         foreach(var hoistedLocal in this.HoistedLocals) {
-            yield return hoistedLocal.ExpressionText;
+            yield return hoistedLocal.RenderInitializer();
         }
         foreach(var func in this.Delegates) {
             yield return func.DelegateConstructorArg!;
@@ -99,7 +99,7 @@ internal sealed class ClosureRenderPlan {
 
     internal GeneratedCodeBlock HoistedLocalDeclarations() {
         return GeneratedCodeBlock.Leaf(string.Join("\n",this.HoistedLocals.Select(static local =>
-            $"{local.TypeName} {local.Name}={local.ExpressionText};")));
+            $"{local.TypeName} {local.Name}={local.RenderInitializer()};")));
     }
 
     internal GeneratedCodeBlock StaticDelegateLocalDeclarations() {

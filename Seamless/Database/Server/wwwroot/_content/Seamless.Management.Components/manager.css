@@ -115,7 +115,6 @@ body:has(.管理ワークスペース){margin:0}
 .控えめボタン{font-size:11px!important;padding:6px 11px!important;border:1px solid #e1e5d9!important;border-radius:5px;background:#fff!important;color:#65745a!important;white-space:nowrap}.控えめボタン:hover{background:#f6f8f1!important}.主要ボタン{font-size:11px!important;padding:7px 13px!important;border-radius:5px;background:#326f5b!important;color:white!important;white-space:nowrap}.主要ボタン:hover{background:#275e4b!important}
 .表カード{display:flex;align-items:center;gap:14px;border:1px solid var(--線);border-radius:7px;padding:17px 20px;margin:0 0 var(--行間隔);box-shadow:0 1px 2px #232b0010}.表アイコン{width:36px;height:36px;display:grid;place-items:center;border-radius:7px;background:#f0f4e9;color:#829570;font-size:20px}.表カード strong{font-size:12px;font-weight:600}.表カード p{font-size:10px;color:#a0a58f;margin:3px 0 0}.表カード button{margin-left:auto}
 .空の構造{border:1px dashed #dfe5d4;border-radius:8px;margin-top:10px;min-height:245px;display:flex;align-items:center;justify-content:center;flex-direction:column;color:#96a486;background:#fcfdf9}.空の構造>span{font-size:30px;color:#c4ceb9}.空の構造 h3{color:#879878;margin:10px 0 2px}.空の構造 p{font-size:11px;color:#a4ae96;margin:5px 10px 18px}
-.概要カード{border:1px solid var(--線);border-radius:9px;width:310px;margin-top:35px;padding:25px}.概要カード>span{display:block;font-size:26px;color:#8b9c78}.概要カード strong{font-size:36px;font-weight:500}.概要カード p{font-size:11px;color:#9da68d;margin:0 0 22px}
 .表入力カード{border:1px solid #dce5d1;background:#fcfdf9;border-radius:8px;padding:22px;margin:15px 0}.表入力カード h3{margin:0 0 18px}.名前入力列{display:flex;gap:20px}.名前入力列 label{display:flex;flex-direction:column;gap:5px;font-size:10px;color:#879674;flex:1}.名前入力列 input,.設計表 input{width:100%;font:inherit;font-size:12px;border:1px solid #e3e8da;border-radius:4px;padding:7px 9px;background:white;color:#556247;outline-color:#7aa97a}.設計表{border-collapse:separate;border-spacing:0 var(--行間隔);width:100%;margin:22px 0 12px}.設計表 th{text-align:left;font-size:10px;font-weight:500;color:#93a17f;padding:7px}.設計表 td{padding:5px}.設計表 input[type=checkbox]{width:15px;accent-color:#518567}.表入力操作{display:flex;align-items:center;gap:10px}.表入力操作>span{flex:1}
 .コード見出し{display:flex;gap:15px;align-items:center;margin-top:24px;background:#fafbf7;border:1px solid var(--線);border-bottom:0;padding:10px 15px;border-radius:7px 7px 0 0}.コード見出し select{border:0;background:transparent;color:#69795a;font:inherit;font-size:11px;max-width:55%}.コード見出し>span{font-size:9px;color:#9ba88a;margin-left:auto}.コード面{display:flex;border:1px solid var(--線);border-radius:0 0 7px 7px;min-height:430px;overflow:hidden;background:#fdfefb}.行番号{font:12px/var(--コード行高) Consolas,monospace;padding:20px 12px 20px 17px;text-align:right;user-select:none;color:#c4cdb8;background:#fafbf7;min-width:48px;max-height:530px;overflow:hidden}.コード面 textarea{flex:1;width:100%;min-height:430px;max-height:530px;resize:vertical;border:0;padding:20px 15px;font:12px/var(--コード行高) Consolas,"Cascadia Code",monospace;background:transparent;color:#526347;outline:none;white-space:pre;tab-size:4}.構造診断{font-size:11px;color:#a16b4d;padding:10px}
 .作業領域>.適用カード{margin-inline:var(--ペイン余白)}.適用カード{margin-top:25px;border:1px solid #cbdcc0;border-radius:8px;padding:22px;background:#fcfef9}.適用カード>div>p{font-size:10px;color:#91a47e}.変更内容{font-size:11px;white-space:pre-wrap;max-height:180px;overflow:auto;color:#7c8c6d}.適用操作{display:flex;justify-content:flex-end;gap:9px;margin-top:18px}.作業フッター{display:flex;gap:25px;font-size:10px;color:#78846b;border-top:1px solid #f1f3ea;padding:11px var(--ペイン余白)}
@@ -686,6 +685,7 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .問い合わせ最適化>.版ラベル{display:block}
 .段階図>label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .段階図>details,.段階図スクロール{min-inline-size:0}
+.段階図>details>pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .段階図スクロール{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:4px}
 .段階図画面{min-inline-size:0;overflow:auto;max-block-size:24rem;overscroll-behavior-inline:contain}
 .段階図画面>svg{display:block;max-width:none}
@@ -764,3 +764,21 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .sql-execution-sources{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:1rem}
 .sql-execution-sources>div{min-inline-size:0}
 .sql-execution-sources pre{overflow:auto}
+
+.管理経過時計{display:flex;align-items:center;gap:12px;min-width:0;padding:7px 12px;border:1px solid #d3e3db;border-radius:8px;background:#f4faf7;color:#254b40}
+.管理経過時計[hidden]{display:none}
+.処理通知:has(> .管理経過時計:not([hidden])) .処理表示{display:none}
+.管理経過時計の文字盤{flex:none}
+.管理経過時計の枠{fill:#fff;stroke:#64877d;stroke-width:1.5}
+.管理経過時計の目盛{stroke:#527066;stroke-width:1}
+.管理経過時計の秒針{stroke:#b34834;stroke-width:1.8;stroke-linecap:round}
+.管理経過時計の分針{stroke:#34584c;stroke-width:2.8;stroke-linecap:round}
+.管理経過時計の軸{fill:#34584c}
+.管理経過時計の情報,.管理経過時計の案内{display:grid;min-width:0}
+.管理経過時計 .管理経過時計の案内 small{overflow-wrap:anywhere;color:#4f6a61}
+.管理経過時計 time{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
+.外部DB操作 .管理経過時計{flex:0 1 auto}
+.管理ワークスペース:has(.管理経過時計[data-clock-lock]) [data-manager-clock-action]:not(:disabled){opacity:.55;cursor:default}
+.処理通知:has(> .管理経過時計:not([hidden])){inset-block-start:3.5rem;inset-block-end:auto}
+.処理通知:has(> .管理経過時計[data-clock-lock]) > [data-clock-state=background]{display:none}
+.外部DB操作[data-時計だけ=true]:not(:has(.管理経過時計:not([hidden]))){display:none}

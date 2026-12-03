@@ -5,10 +5,81 @@ using Seamless.Collections.Tsavorite;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Service=Seamless.Management.Server.ManagementService;
+using RpcServer=Seamless.Management.Server.ManagementServer;
 
 namespace Management.Tests;
 
 public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputHelper output){
+    internal static async Task<int> ComparePlacementsAcrossVolumesAsync(string work,string candidateVolume){
+        work=Path.GetFullPath(work);
+        var sourceVolume=Path.GetPathRoot(work)!;
+        if(Path.Exists(work)||candidateVolume!=Path.GetPathRoot(candidateVolume)||string.Equals(sourceVolume,candidateVolume,StringComparison.OrdinalIgnoreCase)){
+            throw new ArgumentException("未使用の作業領域と、それとは別の候補ボリュームを指定してください。");
+        }
+        var left=global::Seamless.Execution.PhysicalDiskIdentity.Resolve(sourceVolume,stable:true);
+        var right=global::Seamless.Execution.PhysicalDiskIdentity.Resolve(candidateVolume,stable:true);
+        Assert.NotNull(left);
+        Assert.NotNull(right);
+        Assert.Empty(left.Intersect(right,StringComparer.Ordinal));
+        var previous=Environment.GetEnvironmentVariable("SEAMLESS_PLACEMENT_VOLUMES");
+        Environment.SetEnvironmentVariable("SEAMLESS_PLACEMENT_VOLUMES",sourceVolume+";"+candidateVolume);
+        try{
+            await ManagementTransport.WithServerCertificate(async certificate=>{
+                var root=Path.Combine(work,"management");
+                PhysicalStorePlacementRequest request;
+                PhysicalStorePlacementComparison compared;
+                using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){
+                    Configure(root,("Rows",Path.Combine(work,"source")));
+                    using var service=new Service(store);
+                    await using var server=new RpcServer(service,certificate,new(System.Net.IPAddress.Loopback,0));
+                    var admin=User(service);
+                    service.ChangeUser(admin,new("viewer","ViewerPassword-123",[new("Native",ManagementPermission.View)]));
+                    NativeWorkflow.Publish(service,admin,NativeWorkflow.Database());
+                    var version=service.GetDefinition(admin,"db");
+                    await service.CommitRowsAsync(admin,new("Native",version.Version,Guid.NewGuid(),[Insert("Rows",1,10),Insert("Rows",2,20),Insert("Rows",3,30)]));
+                    server.Start();
+                    using var client=new ManagementClient("localhost",server.Port,certificate);
+                    await client.LoginAsync("admin","TestPassword-123");
+                    var observed=await client.ReadPhysicalHostAsync();
+                    Assert.True(observed.StorePlacementComparisonSupported);
+                    var source=Assert.Single(observed.Stores,location=>location.DatabaseName=="Native"&&location.Role=="Table:Rows");
+                    Assert.True(source.Dedicated);
+                    Assert.Equal(sourceVolume,source.Volume);
+                    var target=Assert.Single(observed.Volumes,item=>item.Root==candidateVolume);
+                    Assert.True(target.PlacementAllowed);
+                    request=new(source.DatabaseId,"Rows",version.Version,source.Path,candidateVolume,target.PlacementIdentity!,observed.PlacementFingerprint!);
+                    Assert.Null(await client.StorePlacementComparisonAsync(request));
+                    Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>client.StorePlacementComparisonAsync(
+                        request with{PublishedVersion=version.Version+1,Run=true}))).Code);
+                    await client.LoginAsync("viewer","ViewerPassword-123");
+                    Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>client.StorePlacementComparisonAsync(request))).Code);
+                    await client.LoginAsync("admin","TestPassword-123");
+                    compared=Assert.IsType<PhysicalStorePlacementComparison>(await client.StorePlacementComparisonAsync(request with{Run=true}));
+                    Assert.Equal(3,compared.Rows);
+                    Assert.Equal(14,compared.Trials.Length);
+                    Assert.Equal(sourceVolume,compared.SourceVolume);
+                    Assert.Equal(candidateVolume,compared.CandidateVolume);
+                    Assert.Equal(3,(await service.ReadRowsAsync(admin,new("Native","Rows"))).Rows.Length);
+                    var generation=Path.Combine(root,version.StoragePath);
+                    var layout=TableStorage.Read(generation)!;
+                    Assert.Equal(source.Path,TableStorage.OpenDirectories(generation,layout.Id)!["Rows"]);
+                }
+                using(var store=new ManagementStore(root))
+                using(var service=new Service(store))
+                await using(var server=new RpcServer(service,certificate,new(System.Net.IPAddress.Loopback,0))){
+                    server.Start();
+                    using var client=new ManagementClient("localhost",server.Port,certificate);
+                    await client.LoginAsync("admin","TestPassword-123");
+                    var reopened=Assert.IsType<PhysicalStorePlacementComparison>(await client.StorePlacementComparisonAsync(request));
+                    Assert.Equal(compared.Id,reopened.Id);
+                    Assert.Equal(compared.Trials,reopened.Trials);
+                    Console.WriteLine(JsonSerializer.Serialize(reopened,ManagementJson.Options));
+                }
+            });
+            return 0;
+        }finally{Environment.SetEnvironmentVariable("SEAMLESS_PLACEMENT_VOLUMES",previous);}
+    }
+
     internal static async Task<int> BrowserStoreMoveAsync(string work,string volume,string node,string edge,string script,string stage){
         if(stage is not ("copying" or "published" or "reclaim-detached" or "reclaim-deleted" or "reclaim-superseded")){
             throw new ArgumentException("停止段階を確認してください。");
@@ -120,6 +191,16 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
         }
         Assert.True(completed.State=="Succeeded",completed.Error);
         Assert.Equal(interrupted.DestinationPath,completed.DestinationPath);
+        if(stage=="published"){
+            Assert.NotNull(interrupted.Measurement);
+            Assert.Null(completed.Measurement);
+        }else{
+            var measurement=Assert.IsType<PhysicalStoreMoveMeasurement>(completed.Measurement);
+            Assert.True(measurement.InitialRows>0);
+            Assert.True(measurement.InitialPayloadBytes>0);
+            Assert.InRange(measurement.LongestWritePauseMilliseconds,0d,measurement.WritePauseMilliseconds);
+            if(reclaimInterrupted){Assert.Equal(interrupted.Measurement,measurement);}
+        }
         Assert.Equal(completed.DestinationPath,TableStorage.OpenDirectories(generation,layout.Id)!["Rows"]);
         string? afterManifestHash=null;
         if(published){
@@ -430,8 +511,20 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     Assert.False(moving.IsCompleted);
                     writer.Commit();
                 }
-                await moving.WaitAsync(deadline.Token);
+                var measurement=await moving.WaitAsync(deadline.Token);
                 Assert.True(ready>=2);
+                Assert.Equal(1L,measurement.InitialRows);
+                var key=1;
+                var value=new CopyRow(1,10);
+                var keyBytes=global::Seamless.Execution.Codecs.CanonicalSerializer<int>.Serialize(ref key).Length;
+                var valueBytes=global::Seamless.Execution.Codecs.CanonicalSerializer<CopyRow>.Serialize(ref value).Length;
+                Assert.Equal((long)keyBytes+valueBytes,measurement.InitialPayloadBytes);
+                Assert.Equal(1L,measurement.WalChanges);
+                Assert.True(measurement.WalPayloadBytes>0);
+                Assert.Equal(timings.Count,measurement.CutoverAttempts);
+                Assert.Equal(timings.Sum(timing=>timing.Paused),measurement.WritePauseMilliseconds);
+                Assert.Equal(timings.Max(timing=>timing.Paused),measurement.LongestWritePauseMilliseconds);
+                Assert.InRange(measurement.InitialCopyMilliseconds,0d,measurement.TransferMilliseconds);
                 Assert.Equal(new CopyRow(1,11),db.Rows[1]);
                 var paths=global::Seamless.Execution.Store.ReadPublishedComponentDirectories(Path.Combine(root,"db","store-v2"));
                 Assert.Equal(destination,paths["Rows"]);
@@ -752,6 +845,47 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
             });
             Assert.Equal(new CopyRow(1,20),restored.Rows[1]);
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
+    }
+
+    [Fact]
+    public void StorePlacementComparisonUsesTheSameCommittedRowsAndKeepsTheOriginalStore(){
+        var root=Path.Combine(Path.GetTempPath(),"placement-comparison-"+Guid.NewGuid().ToString("N"));
+        var original=Directory.CreateDirectory(Path.Combine(root,"original")).FullName;
+        var baseline=Path.Combine(root,"baseline");
+        var candidate=Path.Combine(root,"candidate");
+        var options=global::Seamless.Database.DatabaseContainerOptions.OnStorage(Path.Combine(root,"db")) with{
+            SharedStoreOptions=new(){ComponentDirectories=new Dictionary<string,string>{{"Rows",original}}},
+            RecordSerialization=global::Seamless.Database.DatabaseRecordSerialization.CanonicalV1,
+            IndexSize=64,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
+        };
+        try{
+            using var db=new CopyDatabase(options){DiscardOnDispose=true};
+            using(var transaction=db.BeginTransaction()){
+                db.Rows.Insert(new(1,10));
+                db.Rows.Insert(new(2,20));
+                db.Rows.Insert(new(3,30));
+                transaction.Commit();
+            }
+            using(var transaction=db.BeginTransaction()){
+                db.Rows[1]=new(1,11);
+                db.Rows.Delete(2);
+                db.Other.Insert(new(99,99));
+                transaction.Commit();
+            }
+            var result=db.CompareStorePlacement(db.Rows,baseline,candidate,default);
+            Assert.True(result.ReadPosition>0);
+            Assert.Equal(2,result.Rows);
+            Assert.Equal(14,result.Trials.Length);
+            Assert.Equal(Enumerable.Range(0,7),result.Trials.Where(trial=>!trial.Candidate).Select(trial=>trial.Iteration));
+            Assert.Equal(Enumerable.Range(0,7),result.Trials.Where(trial=>trial.Candidate).Select(trial=>trial.Iteration));
+            Assert.All(result.Trials,trial=>Assert.True(double.IsFinite(trial.ReadMilliseconds)&&trial.ReadMilliseconds>=0));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(baseline));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(candidate));
+            Assert.Equal(new CopyRow(1,11),db.Rows[1]);
+            Assert.False(db.Rows.ContainsKey(2));
+            Assert.Equal(new CopyRow(3,30),db.Rows[3]);
+            Assert.Equal(new CopyRow(99,99),db.Other[99]);
+        }finally{Directory.Delete(root,true);}
     }
 
     [Theory]

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace Seamless.Management.Server;
@@ -10,11 +11,13 @@ internal sealed partial class OsResourceHeatProvider{
         private long previous;
         private readonly List<string> unavailable=[];
         private readonly bool hostSummary;
-        internal WindowsCounters(bool hostSummary){
+        private readonly bool summaryStorage;
+        internal WindowsCounters(bool hostSummary,bool summaryStorage){
             this.hostSummary=hostSummary;
+            this.summaryStorage=summaryStorage;
             if(PdhOpenQueryW(null,0,out this.query)!=0){this.unavailable.Add("Windows performance counters are unavailable.");return;}
             this.Add(@"\Processor Information(*)\% Processor Time","CPU","CpuTime","Percent");
-            if(hostSummary){return;}
+            if(hostSummary&&!summaryStorage){return;}
             this.Add(@"\PhysicalDisk(*)\Disk Read Bytes/sec","Storage","ReadBytesPerSecond","BytesPerSecond");
             this.Add(@"\PhysicalDisk(*)\Disk Write Bytes/sec","Storage","WriteBytesPerSecond","BytesPerSecond");
         }
@@ -37,8 +40,11 @@ internal sealed partial class OsResourceHeatProvider{
                     if(status!=0){diagnostics.Add(counter.Metric+" counter values unavailable.");continue;}
                     for(var index=0;index<count&&lanes.Count<MaximumLanes;index++){
                         var item=Marshal.PtrToStructure<CounterItem>(buffer+checked(index*Marshal.SizeOf<CounterItem>()));var name=Marshal.PtrToStringUni(item.Name);
-                        if(name is null||(this.hostSummary?(counter.Kind!="CPU"||name!="_Total"):name.Contains("_Total",StringComparison.Ordinal))){continue;}
-                        var id=this.hostSummary?"host:cpu":"windows:"+counter.Kind+":"+name+":"+counter.Metric;ResourcePercentBasis? basis=null;Dictionary<string,string>? topology=null;
+                        if(name is null){continue;}
+                        var summaryCpu=this.hostSummary&&counter.Kind=="CPU";
+                        var total=name.Contains("_Total",StringComparison.Ordinal);
+                        if(summaryCpu?name!="_Total":total){continue;}
+                        var id=summaryCpu?"host:cpu":"windows:"+counter.Kind+":"+name+":"+counter.Metric;ResourcePercentBasis? basis=null;Dictionary<string,string>? topology=null;
                         if(counter.Kind=="CPU"){
                             basis=new("One logical CPU = 100%",1,"LogicalCPU","PDH Processor Information/% Processor Time");
                             topology=new(){["ProcessorInstance"]=name};var parts=name.Split(',');
@@ -47,13 +53,23 @@ internal sealed partial class OsResourceHeatProvider{
                             }
                         }
                         topology??=new(){["OsDiskCounterInstance"]=name};topology["Source"]="Windows PDH";
-                        var lane=new ResourceLane(id,name+" "+counter.Metric,counter.Kind,"Host",counter.Metric,counter.Unit,PercentBasis:basis,Topology:topology);lanes.Add(lane);
+                        string? device=null;
+                        if(this.summaryStorage&&counter.Kind=="Storage"){
+                            var space=name.IndexOf(' ');
+                            var number=name.AsSpan();
+                            if(space>=0){number=number[..space];}
+                            if(uint.TryParse(number,NumberStyles.None,CultureInfo.InvariantCulture,out var disk)){
+                                device="windows-disk:"+disk.ToString(CultureInfo.InvariantCulture);
+                            }
+                        }
+                        var lane=new ResourceLane(id,name+" "+counter.Metric,counter.Kind,"Host",counter.Metric,counter.Unit,PhysicalResourceId:device,PercentBasis:basis,Topology:topology);lanes.Add(lane);
                         if(this.previous==0||item.Status>1||!double.IsFinite(item.Value)||item.Value<0){samples.Add(Missing(id,at,"NoData","PDH requires two valid observations for this counter."));}
                         else{double? percent=null;if(basis is not null){percent=item.Value;}samples.Add(new(id,this.previous,at,item.Value,percent));}
                     }
                 }finally{Marshal.FreeHGlobal(buffer);}
             }
             this.previous=at;
+            if(this.summaryStorage){return;}
             var memory=new MemoryStatus{Length=(uint)Marshal.SizeOf<MemoryStatus>()};
             if(GlobalMemoryStatusEx(ref memory)&&memory.TotalPhysical>0){
                 at=Stopwatch.GetTimestamp();

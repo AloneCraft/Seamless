@@ -16,6 +16,43 @@ public sealed class EarlyIntegerJoinPredicateCollection;
 
 [Collection(nameof(EarlyIntegerJoinPredicate))]
 public sealed class EarlyIntegerJoinPredicate{
+    private const string SwitchName="Seamless.SqlTranslation.CompareEarlyIntegerJoinPredicate";
+
+    [Theory]
+    [InlineData("JOIN", "p.KeyId=d.Id AND d.Category<64", true)]
+    [InlineData("LEFT JOIN", "p.KeyId=d.Id AND d.Category<64", false)]
+    [InlineData("JOIN", "p.KeyId=d.Id AND CONVERT(tinyint,d.Category)<64", false)]
+    [InlineData("JOIN", "p.KeyId=d.Id AND (d.Category<64 OR p.Id=1)", false)]
+    public void OnlyEligiblePredicatesMove(string join, string condition, bool eligible){
+        var number=new SqlTypeDescriptor("int");
+        var id=new CatalogColumn("Id","Id",number,false);
+        var key=new CatalogColumn("KeyId","KeyId",number,true);
+        var category=new CatalogColumn("Category","Category",number,false);
+        var catalog=new TranslationCatalog("Calibration","global::Calibration.Database","Latin1_General_100_BIN2",[
+            new("dbo","Probe","Database.dbo.Probe","global::Calibration.Probe",[id,key]),
+            new("dbo","Dimension","Database.dbo.Dimension","global::Calibration.Dimension",[id,category]),
+        ]);
+        var translator=new SqlViewTranslator(catalog);
+        var sql=$"CREATE VIEW dbo.CaseView AS SELECT p.Id,d.Category FROM dbo.Probe p {join} dbo.Dimension d ON {condition}";
+        AppContext.TryGetSwitch(SwitchName,out var original);
+        try{
+            AppContext.SetSwitch(SwitchName,false);
+            var baseline=translator.Translate("dbo","CaseView",sql);
+            AppContext.SetSwitch(SwitchName,true);
+            var candidate=translator.Translate("dbo","CaseView",sql);
+            Assert.True(baseline.Succeeded);
+            Assert.True(candidate.Succeeded);
+            if(eligible){
+                Assert.Contains("JoinPairs(q.Database.dbo.Dimension,",baseline.MemberSource);
+                Assert.Contains("JoinPairs(q.Database.dbo.Dimension.Where(",candidate.MemberSource);
+            }else{
+                Assert.Equal(baseline.MemberSource,candidate.MemberSource);
+            }
+        }finally{
+            AppContext.SetSwitch(SwitchName,original);
+        }
+    }
+
     private const string ExpandedSwitch="Seamless.SqlTranslation.CompareExpandedViewPredicate";
 
     [Theory]
@@ -74,6 +111,7 @@ public sealed class EarlyIntegerJoinPredicate{
     [global::Seamless.FLinq.LinqIntercept(false)]
     public void ImportedLeftPrimaryKeyKeepsUnmatchedNullAndRepeatedOuterKeys(){
         const string compare="Seamless.SqlTranslation.CompareImportedLeftPrimaryKey";
+        const string countSwitch="Seamless.SqlTranslation.CompareCorrelatedIntegerCount";
         var id=new ColumnCatalog(1,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
         var match=new ColumnCatalog(2,"MatchId",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false);
         var payload=id with{Ordinal=2,Name="Payload"};
@@ -91,14 +129,22 @@ public sealed class EarlyIntegerJoinPredicate{
             new ViewCatalog("DuplicatePayloads",[payload with{Ordinal=1,Type=match.Type}],null,"""
                 CREATE VIEW dbo.DuplicatePayloads AS SELECT r.Payload FROM dbo.OuterRows l
                 LEFT JOIN dbo.RightRows r ON l.MatchId=r.Id
+                """),
+            new ViewCatalog("Counts",[id,payload],null,"""
+                CREATE VIEW dbo.Counts AS SELECT l.Id,
+                (SELECT COUNT(*) FROM dbo.RightRows r WHERE r.Payload=l.MatchId) AS Payload
+                FROM dbo.OuterRows l
                 """)])],DefaultCollation:"Latin1_General_100_BIN2");
         AppContext.TryGetSwitch(compare,out var original);
+        AppContext.TryGetSwitch(countSwitch,out var originalCount);
         var context=new AssemblyLoadContext(nameof(ImportedLeftPrimaryKeyKeepsUnmatchedNullAndRepeatedOuterKeys),true);
         try{
+            AppContext.SetSwitch(countSwitch,true);
             var options=new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true};
             AppContext.SetSwitch(compare,false);
             var generated=CSharpDatabaseGenerator.Generate(catalog,options);
             Assert.Contains(generated.Files,file=>file.Content.Contains(".LeftJoinPairsWithPrimaryKey(",StringComparison.Ordinal));
+            Assert.Contains(generated.Files,file=>file.Content.Contains(".ProjectCorrelatedIntegerCount(",StringComparison.Ordinal));
             var source=generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content));
             var artifact=new NativeDatabaseCompiler().Emit(NativeCompilationSnapshot.Create("left-join-calibration",source));
             Assert.True(!artifact.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,artifact.Diagnostics));
@@ -141,6 +187,17 @@ public sealed class EarlyIntegerJoinPredicate{
             var benchmark=DatabaseJoinBenchmark.Run(duplicates,database,duplicateSite,row=>
                 global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(row,row!.GetType()));
             Assert.Equal(4,benchmark.Rows);
+            var counts=Assert.Single(database.Queries,item=>item.Name=="dbo.Counts");
+            using(var profile=QueryProfiler.Begin()){
+                using var result=counts.Execute(database);
+                var rows=SqlProjection.ReadSqlRows(Assert.IsAssignableFrom<IEnumerable>(result.Value)).Cast<object>();
+                var actual=rows.Select(row=>((int)row.GetType().GetProperty("Id")!.GetValue(row)!,
+                    (int)row.GetType().GetProperty("Payload")!.GetValue(row)!)).OrderBy(row=>row.Item1).ToArray();
+                Assert.Equal(new[]{(1,2),(2,2),(3,1),(4,0)},actual);
+                var decision=Assert.Single(profile.Complete().OptimizationDecisions!.Decisions);
+                Assert.Equal("SortedKeys",decision.ActualRoute);
+            }
+
             (int Id,int? Payload)[] Read(DatabaseQuery query){
                 using var result=query.Execute(database);
                 return SqlProjection.ReadSqlRows(Assert.IsAssignableFrom<IEnumerable>(result.Value)).Cast<object>()
@@ -149,6 +206,7 @@ public sealed class EarlyIntegerJoinPredicate{
             }
         }finally{
             AppContext.SetSwitch(compare,original);
+            AppContext.SetSwitch(countSwitch,originalCount);
             context.Unload();
         }
     }

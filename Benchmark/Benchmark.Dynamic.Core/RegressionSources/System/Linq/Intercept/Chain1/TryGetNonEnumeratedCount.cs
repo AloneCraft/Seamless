@@ -4,7 +4,14 @@ public sealed class TryGetNonEnumeratedCount(ITestOutputHelper output):LinqChain
     [Fact, Trait("Category","Unit")]
     public void count() {
         var expectedResult = Source().TryGetNonEnumeratedCount(out var expected);
-        this.MeasureOptimized(nameof(countOptimized),() => countOptimized(expectedResult,expected));
+        this.MeasureOptimized(nameof(countOptimized),() => {
+            var counter=LinqCounterScope.Counter;
+            var before=counter.TryGetNonEnumeratedCount;
+            countOptimized(expectedResult,expected);
+            var calls=counter.TryGetNonEnumeratedCount-before;
+            Assert.Equal(1L,calls);
+            global::Benchmark.Dynamic.Core.RegressionEvidence.Record($"countOptimized: TryGetNonEnumeratedCount={calls}, result={expectedResult}, count={expected}");
+        });
         this.MeasureOptimized(nameof(countNoOptimized),() => countNoOptimized(expectedResult,expected));
     }
 

@@ -3,45 +3,52 @@
 @inject IJSRuntime スクリプト
 
 <section class="段階図" aria-label="@表示文言.取得("段階別のクエリ図")">
-    <label>@表示文言.取得("表示する段階")
-        <select @ref="this.段階選択" @bind="this.段階" @bind:after="this.段階変更時Async">
-            @foreach(var 値 in 段階一覧){<option value="@値">@段階名(値)</option>}
-        </select>
-    </label>
+    @if(this.保存した段階か){
+        <p tabindex="-1" @ref="this.段階選択">@表示文言.取得("実行時のクエリ図 · {0}",段階名(this.段階))</p>
+    }else{
+        <label>@表示文言.取得(this.段階選択時.HasDelegate?"実行・表示する段階":"表示する段階")
+            <select @ref="this.段階選択" @bind="this.段階" @bind:after="this.段階変更時Async" disabled="@this.段階変更禁止か">
+                @foreach(var 値 in 段階一覧){<option value="@値">@段階名(値)</option>}
+            </select>
+        </label>
+    }
+    @if(this.図.LogicalOperandMappingUnavailable){
+        <p class="小案内">@表示文言.取得("最終コードでは、左の条件と右の条件を分けて表示するための記録がありません。")</p>
+    }
     @if(this.図.Nodes.Length>0){
         var 横=30+this.図.Nodes.Max(ノード=>X(ノード))+ノード幅;
         var 縦=8+this.図.Nodes.Max(ノード=>Y(ノード))+ノード高さ;
         <div class="段階図スクロール">
             <button type="button" class="控えめボタン" aria-label="@表示文言.取得("図を左へ")" title="@表示文言.取得("図を左へ")" @onclick="()=>this.図を横へ移動Async(-1)">◀</button>
             <div class="段階図画面" @ref="this.図画面">
-            <svg width="@横" height="@縦" role="group" aria-label="@表示文言.取得("段階別のクエリ図")">
-                @foreach(var ノード in this.図.Nodes){
-                    foreach(var 入力 in ノード.Inputs){
-                        var 元=this.索引[入力];
-                        var 結合入力=結合入力位置(ノード,入力);
-                        var 投影入力=ノード.ProjectionInput==入力;
-                        var 接続Y=Y(ノード)+ノード高さ/2+結合入力*16+(投影入力?16:0);
-                        <line x1="@(X(元)+ノード幅)" y1="@(Y(元)+ノード高さ/2)" x2="@X(ノード)" y2="@接続Y"
-                            stroke="currentColor" opacity="0.55" stroke-dasharray="@(投影入力?"4 3":null)">
-                            @if(ノード.InputRole(入力) is {} 役割){<title>@表示文言.取得(役割)</title>}
-                        </line>
-                        @if(結合入力!=0){
-                            <line class="段階図結合動作 @(結合入力>0?"段階図結合動作下":null)" x1="@(X(元)+ノード幅)"
-                                y1="@(Y(元)+ノード高さ/2)" x2="@X(ノード)" y2="@接続Y" aria-hidden="true"/>
+                <svg width="@横" height="@縦" role="group" aria-label="@表示文言.取得("段階別のクエリ図")">
+                    @foreach(var ノード in this.図.Nodes){
+                        foreach(var 入力 in ノード.Inputs){
+                            var 元=this.索引[入力];
+                            var 結合入力=結合入力位置(ノード,入力);
+                            var 投影入力=ノード.ProjectionInput==入力;
+                            var 接続Y=Y(ノード)+ノード高さ/2+結合入力*16+(投影入力?16:0);
+                            <line x1="@(X(元)+ノード幅)" y1="@(Y(元)+ノード高さ/2)" x2="@X(ノード)" y2="@接続Y"
+                                stroke="currentColor" opacity="0.55" stroke-dasharray="@(投影入力?"4 3":null)">
+                                @if(ノード.InputRole(入力) is {} 役割){<title>@表示文言.取得(役割)</title>}
+                            </line>
+                            @if(結合入力!=0){
+                                <line class="段階図結合動作 @(結合入力>0?"段階図結合動作下":null)" x1="@(X(元)+ノード幅)"
+                                    y1="@(Y(元)+ノード高さ/2)" x2="@X(ノード)" y2="@接続Y" aria-hidden="true"/>
+                            }
                         }
                     }
-                }
-                @foreach(var ノード in this.図.Nodes){
-                    <foreignObject x="@X(ノード)" y="@Y(ノード)" width="@ノード幅" height="@ノード高さ">
-                        <button type="button" xmlns="http://www.w3.org/1999/xhtml" class="控えめボタン 段階図演算ノード"
-                            data-node-id="@ノード.Id" data-node-label="@ノード.Label" title="@ノード.Label" aria-pressed="@((this.選択==ノード).ToString().ToLowerInvariant())"
-                            @onclick="()=>this.選択時(ノード)">
-                            <計画演算アイコン 演算名="@ノード.Label" 演算種別="@ノード.Kind" 結合方式="@ノード.JoinMethod"/>
-                            <span>@演算表示(ノード)</span>
-                        </button>
-                    </foreignObject>
-                }
-            </svg>
+                    @foreach(var ノード in this.図.Nodes){
+                        <foreignObject x="@X(ノード)" y="@Y(ノード)" width="@ノード幅" height="@ノード高さ">
+                            <button type="button" xmlns="http://www.w3.org/1999/xhtml" class="控えめボタン 段階図演算ノード"
+                                data-node-id="@ノード.Id" data-node-label="@ノード.Label" title="@ノード.Label" aria-pressed="@((this.選択==ノード).ToString().ToLowerInvariant())"
+                                @onclick="()=>this.選択時(ノード)">
+                                <計画演算アイコン 演算名="@ノード.Label" 演算種別="@ノード.Kind" 結合方式="@ノード.JoinMethod"/>
+                                <span>@演算表示(ノード)</span>
+                            </button>
+                        </foreignObject>
+                    }
+                </svg>
             </div>
             <button type="button" class="控えめボタン" aria-label="@表示文言.取得("図を右へ")" title="@表示文言.取得("図を右へ")" @onclick="()=>this.図を横へ移動Async(1)">▶</button>
         </div>
@@ -61,7 +68,28 @@
                     @if(選んだ処理.InputRole(入力) is {} 役割){<p>@表示文言.取得(役割) · @演算表示(this.索引[入力])</p>}
                 }
             }
-            @if(選んだ処理.Start is null){<p>@表示文言.取得("この処理に対応するコードはありません。")</p>}
+            @if(選んだ処理.Start is null&&!選んだ処理.Hoists.Any(式=>式.Start is not null)){
+                <p>@表示文言.取得("この処理に対応するコードはありません。")</p>
+            }
+            @if(選んだ処理.Hoists.Length>0){
+                <details>
+                    <summary>@表示文言.取得("ループの外に移した式")</summary>
+                    <ul>
+                        @foreach(var 式 in 選んだ処理.Hoists){
+                            <li>
+                                <code>@式.Expression</code> → <code>@式.Local</code>
+                                @if(式.SourceLine is >0 && 式.SourceColumn is >0){
+                                    <span> · @表示文言.取得("元の C#") @式.SourceFile @(式.SourceLine):@(式.SourceColumn)</span>
+                                }
+                                <p>@巻き上げの理由(式)</p>
+                                @if(式.Start is int 位置&&式.Length is int 範囲){
+                                    <button type="button" class="控えめボタン" @onclick="()=>this.巻き上げコードへ移動時(位置,範囲)">@表示文言.取得("移動先の C# を見る")</button>
+                                }
+                            </li>
+                        }
+                    </ul>
+                </details>
+            }
         </div>
     }
     @if(this.段階==QueryOptimizationStage.Final&&this.選択 is {Label:"Join",JoinMethod:{} 方式,JoinOuterInput:{} 左,JoinInnerInput:{} 右} 結合){
@@ -70,9 +98,11 @@
     }
     @if(this.図.Code is {} コード){
         var 選択=this.選択;
+        var コード開始=this.巻き上げコード範囲?.Start??選択?.Start;
+        var コード長さ=this.巻き上げコード範囲?.Length??選択?.Length;
         <details @key="this.コード表示世代" open="@this.コード表示か">
             <summary>@表示文言.取得("C# を見る")</summary>
-            @if(選択 is {Start:int 開始,Length:int 長さ}){
+            @if(コード開始 is int 開始&&コード長さ is int 長さ){
                 <pre style="overflow-x:auto">@コード[..開始]<mark tabindex="-1" @ref="this.対応コード">@コード.Substring(開始,長さ)</mark>@コード[(開始+長さ)..]</pre>
             }else{
                 <pre style="overflow-x:auto">@コード</pre>
@@ -84,7 +114,9 @@
 @code{
     private const int ノード幅=220,ノード高さ=80;
     [Parameter,EditorRequired]public JsonElement 追跡{get;set;}
-    [Parameter]public QueryOptimizationStage 初期段階{get;set;}
+    [Parameter]public QueryOptimizationStage? 選択段階{get;set;}
+    [Parameter]public bool 段階変更禁止か{get;set;}
+    [Parameter]public bool 保存した段階か{get;set;}
     [Parameter]public EventCallback<QueryOptimizationStage> 段階選択時{get;set;}
     [Parameter]public string? 図がない時の案内{get;set;}
     private static readonly QueryOptimizationStage[] 段階一覧=Enum.GetValues<QueryOptimizationStage>();
@@ -92,6 +124,11 @@
     private OptimizationStageGraphView 図=new(null,[],false);
     private Dictionary<string,OptimizationStageGraphItem> 索引=new(StringComparer.Ordinal);
     private OptimizationStageGraphItem? 選択;
+    private (int Start,int Length)? 巻き上げコード範囲;
+    private static string 巻き上げの理由(OptimizationStageHoistView 式)=>表示文言.取得(式.GeneratedSpanLength
+        ?"生成した整列処理で、長さが変わらない入力範囲の件数をループ前に確定します。"
+        :式.Deferred?"最初に必要になったときに評価し、同じ値を再利用します。"
+        :"行に依存せず、先に評価できるため、繰り返しの前に一度だけ計算します。");
     private JsonElement? 読込済み;
     private ElementReference 段階選択;
     private ElementReference 図画面;
@@ -102,8 +139,9 @@
     private int コード表示世代;
 
     protected override void OnParametersSet(){
-        if(this.読込済み is {} 追跡&&追跡.Equals(this.追跡)){return;}
-        if(this.読込済み is null){this.段階=this.初期段階;}
+        var 選択=this.選択段階??this.段階;
+        if(this.読込済み is {} 追跡&&追跡.Equals(this.追跡)&&this.段階==選択){return;}
+        this.段階=選択;
         this.読込済み=this.追跡;
         this.更新();
     }
@@ -126,11 +164,13 @@
         this.図=OptimizationStageGraphView.Read(this.追跡,this.段階);
         this.索引=this.図.Nodes.ToDictionary(ノード=>ノード.Id,StringComparer.Ordinal);
         this.選択=null;
+        this.巻き上げコード範囲=null;
         this.移動予約=false;
         this.コード表示か=false;
     }
     private void 選択時(OptimizationStageGraphItem ノード,bool コードへ移動か=false){
         this.選択=ノード;
+        this.巻き上げコード範囲=null;
         this.コード表示か=ノード.Start is not null&&(コードへ移動か||
             ノード is not {Label:"Join",JoinMethod:"Hash" or "PointOrHash",JoinOuterInput:not null,JoinInnerInput:not null});
         this.移動予約=this.コード表示か;
@@ -140,7 +180,14 @@
     }
     private EventCallback 構築コードへの移動(OptimizationStageGraphItem 結合){
         if(結合 is not {Start:not null,JoinMethod:"Hash" or "PointOrHash"}){return default;}
-        return EventCallback.Factory.Create(this,this.コードへ移動時);
+        return EventCallback.Factory.Create(this,()=>{
+            this.巻き上げコード範囲=null;
+            this.コードへ移動時();
+        });
+    }
+    private void 巻き上げコードへ移動時(int 位置,int 範囲){
+        this.巻き上げコード範囲=(位置,範囲);
+        this.コードへ移動時();
     }
     private void コードへ移動時(){
         this.コード表示か=true;
@@ -164,6 +211,7 @@
     }
     public ValueTask DisposeAsync()=>スクリプト参照.解放Async(null,this.スクロール操作);
     private static string 演算表示(OptimizationStageGraphItem ノード)=>表示文言.取得(ノード.Label switch{
+        "&&"=>"両方を満たす","||"=>"どちらかを満たす",
         "ArrayRoot"=>"配列入力","PipelineEnumerable" or "PipelineEnumerator"=>"行を順に取り出す","PipelineTerminal"=>"結果をまとめる",
         "Where"=>"絞り込み","Select"=>"値を変換","Join"=>"結合","ToArray"=>"配列にまとめる","ToList"=>"リストにまとめる",
         "OrderBy" or "OrderByDescending"=>"並べ替え","Take"=>"先頭から取得","Skip"=>"先頭を飛ばす",_=>ノード.Label

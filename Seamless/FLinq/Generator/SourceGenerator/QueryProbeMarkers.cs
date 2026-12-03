@@ -14,6 +14,7 @@ internal static class QueryProbeMarkers{
     internal const string Unknown="/*flinq-probe:unknown*/";
     internal const string Prefix="/*flinq-probe:";
     internal const string FlowPrefix=Prefix+"flow:";
+    internal const string WhereEntry=Prefix+"where-entry*/";
     internal const string WhereValue=Prefix+"where-value*/";
     internal const string DirectSpanTopK=Prefix+"direct-span-top-k*/";
     internal static string ObserveWhereValue(string local)=>WhereValue+"_="+local+";";
@@ -29,5 +30,5 @@ internal static class QueryProbeMarkers{
     /// <summary>目印を取り除く。通常版・実行計画・ハッシュには目印のない本体を使い、生成ソースを目印の導入前と同じにする。</summary>
     internal static string Strip(string text)=>text.IndexOf(Prefix,StringComparison.Ordinal)<0?text:
         System.Text.RegularExpressions.Regex.Replace(text.Replace(Input,"").Replace(Unknown,""),
-            @"/\*flinq-probe:(?:(?:direct|predicate)-count|projection-any-input):[0-9]+\*/|(?m:^[ \t]*/\*flinq-probe:(?:flow:[^\r\n]*\*/[^\r\n]*|direct-span-top-k\*/|where-value\*/[^\r\n]*|join-method:[0-9]+:(?:Hash|PointOrHash):[_a-zA-Z][_a-zA-Z0-9]*\*/)\r?\n)","");
+            @"/\*flinq-probe:(?:(?:direct|predicate)-count|projection-any-input):[0-9]+\*/|(?m:^[ \t]*/\*flinq-probe:(?:flow:[^\r\n]*\*/[^\r\n]*|direct-span-top-k\*/|where-(?:entry|value)\*/[^\r\n]*|join-method:[0-9]+:(?:Hash|PointOrHash):[_a-zA-Z][_a-zA-Z0-9]*\*/)\r?\n)","");
 }

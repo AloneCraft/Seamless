@@ -32,13 +32,13 @@ internal static class Lookup{
     private static readonly AsyncLocal<bool> PreferSequential=new();
     internal static bool SequentialRequested=>PreferSequential.Value;
 
-    internal static IDisposable RequestSequential(){
+    internal static SequentialRequest RequestSequential(){
         var scope=new SequentialRequest(PreferSequential.Value);
         PreferSequential.Value=true;
         return scope;
     }
 
-    private sealed class SequentialRequest(bool previousValue):IDisposable{
+    internal readonly struct SequentialRequest(bool previousValue):IDisposable{
         public void Dispose()=>PreferSequential.Value=previousValue;
     }
 

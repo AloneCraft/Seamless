@@ -20,7 +20,7 @@
     }
     @if(this.保存案内 is not null){<p role="status">@this.保存案内</p>}
     @if(this.実行一覧.Length>0){
-        <label>@表示文言.取得("最適化段階")
+        <label>@表示文言.取得("再生する段階")
             <select value="@this.選択" @onchange="切替時">
                 @for(var 番号=0;番号<this.実行一覧.Length;番号++){
                     <option value="@番号">@段階名(this.実行一覧[番号].Stage)</option>
@@ -35,8 +35,12 @@
         }else{
             <p>@表示文言.取得("実行成果物ハッシュは未記録です。")</p>
         }
-        @if(this.対応図ありか(実行)){
+        @if(実行.Source is {} ソース){
+            <最適化段階図 @key="実行.ExecutionId" @ref="this.保存した図" 追跡="ソース.Trace" 選択段階="実行.Stage" 保存した段階か="true"/>
+        }else if(this.対応図ありか(実行)){
             <button type="button" class="控えめボタン" @onclick="()=>this.段階図を開く時.InvokeAsync(実行.Stage)">@表示文言.取得("この段階のクエリ図を開く")</button>
+        }else if(this.保存表示か){
+            <p>@表示文言.取得("この実行で表示できる生成 C# はありません。")</p>
         }
         <button type="button" class="控えめボタン" @onclick="再生時Async">@(this.再生中 is null?表示文言.取得("再生"):表示文言.取得("停止"))</button>
         @if(this.保存選択.Length==0&&this.保存対象 is not null&&this.記録保管.Available){
@@ -89,7 +93,7 @@
                     var サンプル=記録.WhereSamples is {} 値&&値.PlanKey==実測.PlanKey&&値.InstanceId==実測.InstanceId&&値.NodeId==件数.NodeId?値:null;
                     <段階絞り込み流量 @key="(実行.ExecutionId,実測.InstanceId,件数.NodeId)" 計測="件数" 呼出番号="実測.InstanceId"
                         完全か="実測.Complete" 最大件数="基準" コード対応か="@this.実測ノード対応か(実行,実測.PlanKey,実測.InstanceId,件数.NodeId)"
-                        ノード図を開く時="ノード=>this.実測ノード図を開く時.InvokeAsync((実行.Stage,ノード))" サンプル="サンプル" 位置="this.位置"
+                        ノード図を開く時="ノード=>this.対応ノードを開く時(実行,ノード)" サンプル="サンプル" 位置="this.位置"
                         採取可能か="@(!this.保存表示か&&this.採取指定時.HasDelegate)"
                         採取指定時="ポート=>this.採取指定時.InvokeAsync(new(実行.Stage,実測.PlanKey,実測.InstanceId,件数.NodeId,ポート))"/>
                 }
@@ -107,7 +111,7 @@
                 <段階演算流量 @key="(実行,区間.InstanceId)" 区間="区間" 位置="this.位置" 最大件数="基準"
                     サンプル="記録.OperatorSamples" 採取可能か="@(!this.保存表示か&&this.演算採取指定時.HasDelegate)"
                     採取指定時="指定=>this.演算採取指定時.InvokeAsync(new QueryStageOperatorSampleRequest(実行.Stage,指定.PlanKey,区間.InstanceId,指定.NodeId,指定.Output))"
-                    コード対応か="(計画,ノード)=>this.実測ノード対応か(実行,計画,区間.InstanceId,ノード)" ノード図を開く時="ノード=>this.実測ノード図を開く時.InvokeAsync((実行.Stage,ノード))"/>
+                    コード対応か="(計画,ノード)=>this.実測ノード対応か(実行,計画,区間.InstanceId,ノード)" ノード図を開く時="ノード=>this.対応ノードを開く時(実行,ノード)"/>
             }
         }else if(記録.OperatorRegionsOmitted){
             <p role="status">@表示文言.取得("演算子の時刻記録は保存上限を超えています。")</p>
@@ -165,7 +169,7 @@
             </figure>
             @if(接続先 is null){<p>@表示文言.取得("走査の接続先ノードは未記録です。")</p>}
             else if(this.走査先のコード対応か(実行,接続先)){
-                <button type="button" class="控えめボタン" @onclick="()=>this.実測ノード図を開く時.InvokeAsync((実行.Stage,接続先.NodeId))">@表示文言.取得("走査の接続先と生成コードを開く")</button>
+                <button type="button" class="控えめボタン" @onclick="()=>this.対応ノードを開く時(実行,接続先.NodeId)">@表示文言.取得("走査の接続先と生成コードを開く")</button>
             }
             var 索引走査=走査.Kind=="Indexed";
             var バッファ=索引走査?出来事.Select(項目=>項目.Frame).Distinct().Order().DefaultIfEmpty(0).ToArray():new long[]{0,1};
@@ -250,6 +254,13 @@
     private string 保存選択="";
     private bool 保存表示か=>this.保存選択.Length>0;
     private StageReplayArchive[] 実行一覧=[];
+    private 最適化段階図? 保存した図;
+    private bool 保存図に絞り込みあり;
+    private Task 対応ノードを開く時(StageReplayArchive 実行,string ノード){
+        if(実行.Source is null){return this.実測ノード図を開く時.InvokeAsync((実行.Stage,ノード));}
+        this.保存した図?.段階へ移動(実行.Stage,ノード);
+        return Task.CompletedTask;
+    }
     private readonly HashSet<QueryOptimizationStage> 対応図=[];
     private readonly HashSet<QueryOptimizationStage> 絞り込みを含む段階=[];
     private readonly Dictionary<QueryOptimizationStage,(string 計画キー,HashSet<string> ノード)> 段階図のコード対応=[];
@@ -264,13 +275,15 @@
         &&比較.Executions.Any(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId);
 
     private bool 対応図ありか(StageReplayArchive 実行)=>
-        this.段階図を開く時.HasDelegate&&this.対応図.Contains(実行.Stage)&&this.今回の比較と一致か(実行);
+        実行.CanOpenSource&&this.段階図を開く時.HasDelegate&&this.対応図.Contains(実行.Stage)&&this.今回の比較と一致か(実行);
 
     private bool 絞り込みノードありか(StageReplayArchive 実行)=>
         実行.Replay.OperatorRegions?.Any(区間=>区間.Labels.ContainsValue("Where"))==true
+        ||実行.Source is not null&&this.保存図に絞り込みあり
         ||this.絞り込みを含む段階.Contains(実行.Stage)&&(!this.保存表示か||this.今回の比較と一致か(実行));
 
     private bool 実測ノード対応か(StageReplayArchive 実行,string 計画キー,long 呼出,string ノードID){
+        if(実行.Source is {} ソース){return ソース.PlanKey==計画キー&&ソース.MeasuredNodes.Contains(ノードID,StringComparer.Ordinal);}
         if(!this.実測ノード図を開く時.HasDelegate||!this.段階図のコード対応.TryGetValue(実行.Stage,out var 対応)
             ||対応.計画キー!=計画キー||!対応.ノード.Contains(ノードID)||!this.対応図ありか(実行)){
             return false;
@@ -282,7 +295,8 @@
     }
 
     private bool 走査先のコード対応か(StageReplayArchive 実行,QueryScanReceiver 接続先)=>
-        this.実測ノード図を開く時.HasDelegate&&実行.Stage==QueryOptimizationStage.Final&&接続先.PlanKey==this.対応最終計画キー
+        実行.Source is {} ソース?実行.Stage==QueryOptimizationStage.Final&&ソース.PlanKey==接続先.PlanKey&&ソース.MeasuredNodes.Contains(接続先.NodeId,StringComparer.Ordinal)
+        :this.実測ノード図を開く時.HasDelegate&&実行.Stage==QueryOptimizationStage.Final&&接続先.PlanKey==this.対応最終計画キー
         &&this.段階図のコード対応.TryGetValue(実行.Stage,out var 対応)&&対応.ノード.Contains(接続先.NodeId)&&this.対応図ありか(実行)
         &&this.比較!.Executions.First(段階=>段階.Stage==実行.Stage&&段階.ExecutionId==実行.ExecutionId).Replay?.Scans
             .Any(項目=>項目.Receiver==接続先)==true;
@@ -377,11 +391,12 @@
 
     private async Task 保存時Async(StageReplayArchive 記録){
         if(this.保存操作中か||this.保存対象 is not {} 対象||!this.記録保管.Available||
-            this.比較?.ComparisonId!=記録.ComparisonId){return;}
+            this.比較 is not {} 比較||比較.ComparisonId!=記録.ComparisonId){return;}
         var 世代=this.保存世代;
         this.保存案内=null;this.保存操作中か=true;
         try{
-            var 保存=await this.記録保管.SaveAsync(対象,記録);
+            this.段階図のコード対応.TryGetValue(記録.Stage,out var 対応);
+            var 保存=await this.記録保管.SaveAsync(対象,記録.WithSource(対象,比較,対応.計画キー,対応.ノード));
             if(世代!=this.保存世代){return;}
             this.保存一覧=[保存,..this.保存一覧.Where(既存=>既存.ExecutionId!=保存.ExecutionId)];
             this.保存案内=表示文言.取得("実行を保存しました。");
@@ -402,6 +417,7 @@
             var 記録=await this.記録保管.ReadAsync(対象,ID);
             if(世代!=this.保存世代){return;}
             this.実行一覧=[記録];
+            this.保存図に絞り込みあり=記録.Source is {} ソース&&OptimizationStageGraphView.Read(ソース.Trace,記録.Stage).Nodes.Any(ノード=>ノード.Label=="Where");
             this.保存選択=値;
             this.選択=0;this.選択走査=0;this.移動時(0);
         }catch(Exception 例外)when(保存操作例外か(例外)){this.保存失敗時(世代,例外);}

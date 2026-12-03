@@ -43,7 +43,7 @@ public partial class 管理ワークスペース{
         }
         if(DB is null){throw new ManagementException("NotFound","反映先DBの一覧を更新してください。");}
         if(公開?.Definition.Kind==DefinitionKind.Query){this.関数定義文書[定義.Id]=new(DB,公開,下書き){定義=定義};}
-        else{this.文書一覧[DB.Id]=new(DB,公開,下書き){定義=定義};}
+        else{this.文書一覧[DB.Id]=new(DB,公開,下書き,this.寿命.Token){定義=定義};}
         if(!this.DB一覧.Any(候補=>候補.Id==DB.Id)){this.DB一覧=[..this.DB一覧,DB];}
         this.タブ順序.追加(DB.Id);this.文書を選ぶ(DB.Id);this.ソース表示か=false;this.保持計画=[];
         this.プロジェクト表示か=false;

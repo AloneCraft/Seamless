@@ -1,0 +1,32 @@
+using Shop.Client;
+using Shop.Schema;
+using Seamless.Database.Client;
+
+await using var connection=new NativeQueryClient("127.0.0.1",int.Parse(args.Single()));
+var client=new QueriesClient(connection,typeof(Queries).Module.ModuleVersionId.ToString("N"));
+if(await client.NextAsync(40)!=41||typeof(QueriesClient).GetMethod("HiddenAsync") is not null){
+    throw new Exception("スキーマ編集後の公開契約と一致しません。");
+}
+// Release の実行入口が最適化されたメソッドを呼ぶことを、実際にロードした DLL で照合する。
+var dispatch=typeof(QueriesRpcDispatch).GetMethod(nameof(Queries.FindByPrice))!;
+var body=dispatch.GetMethodBody()!.GetILAsByteArray()!;
+var optimized=typeof(Queries).Assembly.GetTypes()
+    .Where(type=>type.Namespace?.StartsWith("Intercept.",StringComparison.Ordinal)==true)
+    .SelectMany(type=>type.GetMethods(System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic))
+    .Where(method=>method.Name.StartsWith("OptimizedLinq_FindByPrice_",StringComparison.Ordinal));
+if(!optimized.Any(method=>body.AsSpan().IndexOf(new byte[]{0x28}.Concat(BitConverter.GetBytes(method.MetadataToken)).ToArray())>=0)){
+    throw new Exception("検索の実行入口が FLinq 最適化メソッドを呼んでいません。");
+}
+if(await client.CountAsync()!=0){throw new Exception("新規DBが空ではありません。");}
+await client.AddItemAsync(7,1000m);
+await client.AddItemAsync(8,5000m);
+await client.AddItemAsync(9,5001m);
+var ids=new List<int>();
+await foreach(var row in client.FindByPriceAsync(1000m,5000m)){ids.Add(row.Id);}
+if(!ids.Order().SequenceEqual(new[]{7,8})){throw new Exception("検索結果が価格帯と一致しません。");}
+await client.SetPriceAsync(9,2000m);
+await client.DeleteItemAsync(8);
+ids.Clear();
+await foreach(var row in client.FindByPriceAsync(1000m,5000m)){ids.Add(row.Id);}
+if(await client.CountAsync()!=2||!ids.Order().SequenceEqual(new[]{7,9})){throw new Exception("更新・削除が反映されませんでした。");}
+Console.WriteLine("PASS: Count, FindByPrice, AddItem, SetPrice, DeleteItem");

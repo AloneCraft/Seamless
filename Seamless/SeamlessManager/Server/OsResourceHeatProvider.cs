@@ -14,9 +14,11 @@ internal sealed partial class OsResourceHeatProvider:IResourceHeatProvider{
     private bool disposed;
     private const int MaximumLanes=512;
     private readonly bool hostSummary;
-    internal OsResourceHeatProvider(bool hostSummary=false){
+    private readonly bool summaryStorage;
+    internal OsResourceHeatProvider(bool hostSummary=false,bool summaryStorage=false){
         this.hostSummary=hostSummary;
-        if(OperatingSystem.IsWindows()){this.windows=new(hostSummary);}
+        this.summaryStorage=hostSummary&&summaryStorage;
+        if(OperatingSystem.IsWindows()){this.windows=new(hostSummary,this.summaryStorage);}
         if(OperatingSystem.IsLinux()&&!hostSummary){
             try{
                 foreach(var path in Directory.EnumerateDirectories("/sys/devices/system/node","node*").Take(256)){
@@ -47,15 +49,18 @@ internal sealed partial class OsResourceHeatProvider:IResourceHeatProvider{
         });
         if(OperatingSystem.IsLinux()){
             Category("CPU",()=>this.ReadLinuxCpu(lanes,samples,cancellationToken));
-            Category("Memory",()=>this.ReadLinuxMemory(lanes,samples));
-            if(!this.hostSummary){
+            if(!this.summaryStorage){Category("Memory",()=>this.ReadLinuxMemory(lanes,samples));}
+            if(!this.hostSummary||this.summaryStorage){
                 Category("Disk",()=>this.ReadLinuxDisk(lanes,samples,cancellationToken));
+            }
+            if(!this.hostSummary){
                 Category("NUMA",()=>ReadLinuxNuma(lanes,samples,cancellationToken));
             }
         }else if(this.windows is{} windows){
             Category("WindowsCounters",()=>windows.Read(lanes,samples,diagnostics,cancellationToken));
         }else{diagnostics.Add("Host CPU, disk and NUMA counters are unsupported on this OS.");}
         Category("NIC",()=>{
+            if(this.summaryStorage){return;}
             foreach(var nic in NetworkInterface.GetAllNetworkInterfaces().Take(256)){
                 cancellationToken.ThrowIfCancellationRequested();if(lanes.Count>=MaximumLanes){break;}
                 try{
@@ -110,8 +115,12 @@ internal sealed partial class OsResourceHeatProvider:IResourceHeatProvider{
             var fields=line.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);if(fields.Length<14){continue;}
             // 個別partitionと親deviceの二重加算をせず、/sys/blockに存在するデバイスを独立表示する。
             var name=fields[2];if(!Directory.Exists("/sys/block/"+name)){continue;}var at=Stopwatch.GetTimestamp();
-            foreach(var field in new[]{("read",5),("write",9)}){
-                var lane=new ResourceLane("disk:"+name+":"+field.Item1,name+" "+field.Item1,"Storage","Host","BytesPerSecond","BytesPerSecond",Topology:new(){["OsBlockDevice"]=name,["Source"]="/proc/diskstats; /sys/block"});lanes.Add(lane);
+            foreach(var field in new[]{("read",5,"ReadBytesPerSecond"),("write",9,"WriteBytesPerSecond")}){
+                string? device=null;
+                var metric="BytesPerSecond";
+                if(this.summaryStorage){device="linux-block:"+fields[0]+":"+fields[1];metric=field.Item3;}
+                var lane=new ResourceLane("disk:"+name+":"+field.Item1,name+" "+field.Item1,"Storage","Host",metric,"BytesPerSecond",
+                    PhysicalResourceId:device,Topology:new(){["OsBlockDevice"]=name,["Source"]="/proc/diskstats; /sys/block"});lanes.Add(lane);
                 samples.Add(this.Rate(lane,double.Parse(fields[field.Item2],CultureInfo.InvariantCulture)*512,at));
             }
         }

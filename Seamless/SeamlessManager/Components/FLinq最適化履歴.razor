@@ -8,7 +8,7 @@
     @if(追跡 is null&&this.読込中か){
         <p role="status">@表示文言.取得("クエリ図を読み込んでいます…")</p>
     }else if(this.対象 is not null||追跡 is not null){
-        <最適化段階図 @ref="this.図" 追跡="追跡.GetValueOrDefault()" 段階選択時="this.段階選択時" 初期段階="this.選択段階"
+        <最適化段階図 @ref="this.図" 追跡="追跡.GetValueOrDefault()" 段階選択時="this.段階選択時" 選択段階="this.選択段階" 段階変更禁止か="this.段階変更禁止か"
             図がない時の案内="@(追跡 is null?this.案内??表示文言.取得("この版には段階別のクエリ図がありません。"):null)"/>
         @if(追跡 is {} 段階){
             var 記録=OptimizationTraceReader.Read(段階,includeCode:true);
@@ -23,6 +23,7 @@
     [Parameter]public QueryPlanRequest? 対象{get;set;}
     [Parameter]public JsonElement? 比較記録{get;set;}
     [Parameter]public QueryOptimizationStage 選択段階{get;set;}
+    [Parameter]public bool 段階変更禁止か{get;set;}
     [Parameter]public EventCallback<QueryOptimizationStage> 段階選択時{get;set;}
     private JsonElement? 段階記録;
     private string? 案内,版表示;

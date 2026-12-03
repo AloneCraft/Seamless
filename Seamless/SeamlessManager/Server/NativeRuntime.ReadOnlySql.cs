@@ -10,7 +10,7 @@ namespace Seamless.Management.Server;
 
 internal sealed partial class NativeRuntime{
     private ObjectExecutionResult ExecuteReadOnlySql(ObjectExecutionRequest request,string text,DefinitionVersion version,DatabaseContainer database,Action? authorize,CancellationToken cancellation){
-        if(request.OptimizationStages is not null||request.Arguments.Length!=0||
+        if(request.JoinBenchmark is not null||request.OptimizationStages is not null||request.Arguments.Length!=0||
             string.IsNullOrWhiteSpace(text)||Encoding.UTF8.GetByteCount(text)>65536){
             throw new ManagementException("InvalidRequest","64 KiB 以内の読み取り専用 SELECT を1文指定してください。");
         }

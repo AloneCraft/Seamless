@@ -87,6 +87,8 @@ public sealed record QueryStageWhereRegion(string PlanKey,long InstanceId,bool C
 public sealed record QueryStageOperatorRegion(long InstanceId,QueryExecutionOperatorFlow[] Flows,Dictionary<string,string> Labels){
     internal const string AnyWhenTrue="Any · 条件が真のとき";
     internal const string AnyWhenFalse="Any · 条件が偽のとき";
+    internal const string AnyOnLeft="Any · 左の条件";
+    internal const string AnyOnRight="Any · 右の条件";
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string[]? SampleableNodes{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

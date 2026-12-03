@@ -20,6 +20,9 @@
   </Folder>
   <Folder Name="/Template/">
     <File Path="Template/README.md" />
+    <Project Path="Template/SeamlessDB/SeamlessDbApp.Schema/SeamlessDbApp.Schema.csproj" />
+    <Project Path="Template/SeamlessDB/SeamlessDbApp.Server/SeamlessDbApp.Server.csproj" />
+    <Project Path="Template/SeamlessDB/SeamlessDbApp.Client/SeamlessDbApp.Client.csproj" />
     <File Path="Template/Verify.ps1" />
     <File Path="Template/Seamless.Application/Seamless.Application.slnx" />
     <File Path="Template/Seamless.Application/Directory.Build.props" />
@@ -94,6 +97,7 @@
     <Project Path="Samples/Sample.NetShop/Sample.NetShop.csproj" />
     <Project Path="Samples/Sample.VirtualDb/Sample.VirtualDb.csproj" />
     <Project Path="Samples/Sample.Management.Client/Sample.Management.Client.csproj" />
+    <Project Path="Samples/Sample.FLinq.Stages/Sample.FLinq.Stages.csproj" />
   </Folder>
   <Folder Name="/Shared/">
     <Project Path="Shared/Database.Generation/Database.Generation.shproj" />

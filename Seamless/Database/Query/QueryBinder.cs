@@ -303,8 +303,19 @@ internal sealed partial class QueryBinder{
         var compiled=compileProjection?CompiledSqlUnion.For(observe):null;
         return new(columns,Rows){GeneratedCSharp=compiled is null?null:CompiledSqlUnion.Source};
         IEnumerable<object?[]> Rows(QueryExecution execution,object?[]? outerRow){
+            if(binary.All&&execution.SequentialTemporaryFiles is null){return ReuseAcrossBranches(execution,outerRow);}
+            return Combine(execution,outerRow,null);
+        }
+
+        IEnumerable<object?[]> ReuseAcrossBranches(QueryExecution execution,object?[]? outerRow){
+            using var files=new global::Seamless.Execution.SequentialTemporaryFiles(execution.Scope);
+            var branch=execution with{SequentialTemporaryFiles=files};
+            foreach(var row in Combine(branch,outerRow,files)){yield return row;}
+        }
+
+        IEnumerable<object?[]> Combine(QueryExecution execution,object?[]? outerRow,global::Seamless.Execution.SequentialTemporaryFiles? files){
             var first=left.Rows(execution,outerRow);
-            var second=right.Rows(execution,outerRow);
+            var second=files is null?right.Rows(execution,outerRow):files.ReadRight(()=>right.Rows(execution,outerRow));
             return compiled is null?UnionInterpreted():compiled(first,second,types.Length,ConvertValue,binary.All?null:Sort,comparer.Compare);
 
             IEnumerable<object?[]> Sort(IEnumerable<object?[]> values)=>SqlBoundedOperators.Sort(execution,values,static row=>row,comparer);

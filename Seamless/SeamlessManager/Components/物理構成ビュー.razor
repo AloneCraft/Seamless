@@ -168,6 +168,50 @@
                     }
                 </tbody>
             </table>
+            @if(this.移動一覧.FirstOrDefault(状態=>同じ表か(store,状態)) is{State:"Succeeded"} 済み){
+                <details>
+                    <summary>直近の移動実測</summary>
+                    @if(済み.Measurement is{} 実測){
+                        <dl>
+                            <dt>移動経路</dt><dd>@済み.SourceVolume → @済み.DestinationVolume · 公開版 @済み.PublishedVersion</dd>
+                            <dt>完了時刻</dt><dd>@実測.CompletedAt.ToLocalTime().ToString("g")</dd>
+                            @if(実測.SourceFileBytes is{} 容量バイト){
+                                <dt>開始前の移動元ファイル量</dt><dd>@(容量バイト.ToString("N0")) バイト</dd>
+                            }
+                            <dt>移動処理の時間</dt><dd>@時間(実測.TransferMilliseconds) · 初回コピー @時間(実測.InitialCopyMilliseconds)</dd>
+                            <dt>コピーした行</dt><dd>@(実測.InitialRows.ToString("N0")) 件 · キーと値 @(実測.InitialPayloadBytes.ToString("N0")) バイト</dd>
+                            <dt>更新の反映</dt><dd>@(実測.WalChanges.ToString("N0")) 操作 · キーと値 @(実測.WalPayloadBytes.ToString("N0")) バイト</dd>
+                            <dt>書き込みを止めた時間</dt><dd>合計 @時間(実測.WritePauseMilliseconds) · 最長 @時間(実測.LongestWritePauseMilliseconds) · 切り替え試行 @実測.CutoverAttempts 回</dd>
+                        </dl>
+                        @if(実測.Load is{} 負荷){
+                            <h5>移動中の CPU とディスク</h5>
+                            <p>観測時間 @負荷.StartedAt.ToLocalTime().ToString("HH:mm:ss.fff") ～ @負荷.FinishedAt.ToLocalTime().ToString("HH:mm:ss.fff")
+                                · ホスト全体の CPU 平均 @(負荷.HostCpuPercent is{} CPU?CPU.ToString("0.#")+"%":"未計測")</p>
+                            @if(負荷.Disks.Length>0){
+                                <table>
+                                    <thead><tr><th>ディスク</th><th>平均読み取り</th><th>平均書き込み</th></tr></thead>
+                                    <tbody>
+                                        @foreach(var ディスク in 負荷.Disks){
+                                            <tr @key="ディスク.Device">
+                                                <th scope="row">@移動時の役割(ディスク) · @ディスク.Device</th>
+                                                <td>@帯域(ディスク.ReadBytesPerSecond)</td>
+                                                <td>@帯域(ディスク.WriteBytesPerSecond)</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
+                            @if(!負荷.SourceDisksIdentified){<p>移動元の物理ディスクを識別できませんでした。</p>}
+                            @if(!負荷.DestinationDisksIdentified){<p>移動先の物理ディスクを識別できませんでした。</p>}
+                            <p>CPU とディスクの値には、同じ時間帯の他の処理も含まれます。</p>
+                        }else{
+                            <p>移動中の CPU とディスクは未計測です。</p>
+                        }
+                    }else{
+                        <p>この移動の計測記録はありません。</p>
+                    }
+                </details>
+            }
             @if(候補 is not null){
                 <h4>配置候補の比較</h4>
                 <dl>
@@ -177,8 +221,17 @@
                     <dt>現在地のディスク運用実測</dt><dd>@ディスク観測(現在,store.Volume)</dd>
                     <dt>候補地のディスク運用実測</dt><dd>@ディスク観測(現在,候補.Root)</dd>
                     <dt>観測条件</dt><dd>@時刻(現在) · ディスク全体の読み書き</dd>
-                    <dt>予想所要時間・見込まれる改善</dt><dd>未評価。対象ストアの転送量と候補経路の性能が必要です。</dd>
+                    <dt>移動費の見込み</dt><dd>未評価</dd>
                 </dl>
+                @if(現在.StorePlacementComparisonSupported&&store.Dedicated&&store.Role.StartsWith("Table:",StringComparison.Ordinal)){
+                    if(現在.PlacementFingerprint is{} 指紋&&候補 is{PlacementAllowed:true,PlacementIdentity:{} 候補ID}&&
+                        現在.Volumes.Any(volume=>volume.Root==store.Volume&&volume.PlacementAllowed)){
+                        var 比較対象=new PhysicalStorePlacementRequest(store.DatabaseId,store.Role[6..],store.PublishedVersion,store.Path,候補.Root,候補ID,指紋);
+                        <ストア配置比較 @key="比較対象" 対象="比較対象"/>
+                    }else{
+                        <p>配置比較には、現在地と候補地の両方に許可された比較作業領域が必要です。</p>
+                    }
+                }
                 @if(現在.StoreMoveSupported&&store.Dedicated&&store.Role.StartsWith("Table:",StringComparison.Ordinal)){
                     <details @key="(store.DatabaseId,store.Role,store.Path,store.PublishedVersion,候補.Root,候補.PlacementIdentity)">
                         <summary>実データの移動</summary>
@@ -188,7 +241,8 @@
                             <dt>移動先</dt><dd><code>@候補.Root</code></dd>
                             <dt>実行条件</dt><dd>移動を許可されたボリュームの専用ストアが対象です。同じ DB の移動状況と現在の配置を受付時に確認します。</dd>
                         </dl>
-                        <button type="button" class="控えめボタン" disabled="@(!候補.StoreMoveAllowed||候補.PlacementIdentity is null||移動受付中か||このDBは移動中か(store.DatabaseId))"
+                        <button type="button" class="控えめボタン" disabled="@(!候補.StoreMoveAllowed||候補.PlacementIdentity is null||移動受付中か||このDBは移動中か(store.DatabaseId)||共通時計?.実行中か==true)"
+                                data-manager-clock-action="@("store-move:"+store.DatabaseId+":"+store.Role)" data-manager-clock-label="ストアを移動中" data-manager-clock-target="@(store.DatabaseName+" / "+store.Role[6..])"
                                 @onclick="()=>移動開始Async(store,候補)">実データの移動を開始</button>
                     </details>
                 }
@@ -203,6 +257,7 @@
 @code {
     [Parameter]public EventCallback<(string DB,string 表)> 表選択{get;set;}
     private readonly CancellationTokenSource 終了=new();
+    private (Guid ID,TaskCompletionSource 完了)? 移動完了待ち;
     private readonly List<PhysicalHostReading> 履歴=[];
     private PhysicalHostReading? 最新;
     private int 比較番号=-1;
@@ -221,6 +276,7 @@
     private string? 候補ルート;
     private string? エラー;
     private bool 観測中;
+    [CascadingParameter]private 管理作業時計? 共通時計{get;set;}
     private bool 移動受付中か;
     private PhysicalStoreMoveStatus[] 移動一覧=[];
     private PhysicalHostReading? 比較=>比較番号>=0&&比較番号<履歴.Count?履歴[比較番号]:null;
@@ -319,10 +375,12 @@
         lane.Topology?.GetValueOrDefault("Processors")?.Split(';',StringSplitOptions.RemoveEmptyEntries)??[];
 
     private async Task 観測Async(){
+        var 終了=this.終了.Token;
         this.観測中=true;
         this.エラー=null;
         try{
-            var 新規=await this.管理.ReadPhysicalHostAsync(this.終了.Token);
+            var 新規=await this.管理.ReadPhysicalHostAsync(終了);
+            if(終了.IsCancellationRequested){return;}
             if(this.最新 is {} 前回){
                 this.履歴.Add(前回);
                 if(this.履歴.Count>30){this.履歴.RemoveAt(0);}
@@ -332,7 +390,7 @@
             this.最新=新規;
             this.ストア番号=選択 is null?-1:Array.FindIndex(新規.Stores,場所=>場所.DatabaseId==選択.DatabaseId&&場所.Role==選択.Role);
         }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
-        catch(OperationCanceledException) when(this.終了.IsCancellationRequested){}
+        catch(OperationCanceledException) when(終了.IsCancellationRequested){}
         finally{this.観測中=false;}
     }
 
@@ -350,16 +408,25 @@
     private async Task 移動開始Async(PhysicalStoreLocation 場所,PhysicalVolume? 宛先){
         if(this.移動受付中か||このDBは移動中か(場所.DatabaseId)||宛先 is not{StoreMoveAllowed:true,PlacementIdentity:{} 識別}||
             !場所.Dedicated||!場所.Role.StartsWith("Table:",StringComparison.Ordinal)){return;}
+        using var 時計=this.共通時計?.開始("store-move:"+場所.DatabaseId+":"+場所.Role,"ストアを移動中",場所.DatabaseName+" / "+場所.Role[6..]);
+        if(this.共通時計 is not null&&時計 is null){return;}
+        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.終了.Token,this.共通時計?.終了??CancellationToken.None);
+        var 終了=取消.Token;
         this.移動受付中か=true;
         this.エラー=null;
         try{
-            var 受付=await this.管理.StartStoreMoveAsync(new(Guid.NewGuid(),場所.DatabaseId,場所.Role[6..],場所.Path,宛先.Root,識別),this.終了.Token);
-            if(!this.移動一覧.Any(移動=>移動.Id==受付.Id)){
-                this.移動一覧=[..this.移動一覧.Where(移動=>移動.DatabaseId!=受付.DatabaseId||移動.Table!=受付.Table),受付];
+            var 受付=await this.管理.StartStoreMoveAsync(new(Guid.NewGuid(),場所.DatabaseId,場所.Role[6..],場所.Path,宛先.Root,識別),終了);
+            if(終了.IsCancellationRequested){return;}
+            if(this.移動一覧.FirstOrDefault(移動=>移動.Id==受付.Id) is{} 確認){受付=確認;}
+            else{this.移動一覧=[..this.移動一覧.Where(移動=>移動.DatabaseId!=受付.DatabaseId||移動.Table!=受付.Table),受付];}
+            if(時計 is not null&&受付.State is not ("Succeeded" or "Failed")){
+                var 完了=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                this.移動完了待ち=(受付.Id,完了);
+                await 完了.Task.WaitAsync(終了);
             }
         }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
-        catch(OperationCanceledException) when(this.終了.IsCancellationRequested){}
-        finally{this.移動受付中か=false;}
+        catch(OperationCanceledException) when(終了.IsCancellationRequested){}
+        finally{this.移動完了待ち=null;this.移動受付中か=false;}
     }
 
     private async Task 移動を監視Async(CancellationToken キャンセル){
@@ -370,6 +437,12 @@
                 try{
                     var 状態=await this.管理.ReadStoreMovesAsync(キャンセル);
                     if(キャンセル.IsCancellationRequested){return;}
+                    if(this.移動完了待ち is{} 待ち){
+                        if(状態.FirstOrDefault(移動=>移動.Id==待ち.ID) is{} 確認){
+                            if(確認.State is "Succeeded" or "Failed"){待ち.完了.TrySetResult();}
+                            else if(this.共通時計?.状態=="unknown"){this.共通時計.段階を変更("running","ストアを移動中");}
+                        }else{this.共通時計?.段階を変更("unknown","移動結果を確認中");}
+                    }
                     if(!this.移動一覧.SequenceEqual(状態)){
                         this.移動一覧=状態;
                         if(this.最新 is{} 観測){
@@ -380,7 +453,7 @@
                 }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){
                     if(キャンセル.IsCancellationRequested){return;}
                     this.エラー=error.Message;
-                    this.移動一覧=[];
+                    if(this.移動完了待ち is not null){this.共通時計?.段階を変更("unknown","移動結果を確認中");}
                     await this.InvokeAsync(this.StateHasChanged);
                 }
             }while(await 間隔.WaitForNextTickAsync(キャンセル));
@@ -417,6 +490,16 @@
     };
 
     private static string 時刻(PhysicalHostReading reading)=>$"{reading.Started:yyyy-MM-dd HH:mm:ss.fff zzz} ～ {reading.Finished:HH:mm:ss.fff}";
+    private static string 時間(double milliseconds)=>milliseconds.ToString("0.###")+" ms";
+    private static string 帯域(double? bytesPerSecond){
+        if(bytesPerSecond is{} value){return (value/1048576d).ToString("0.###")+" MiB/s";}
+        return "未計測";
+    }
+    private static string 移動時の役割(PhysicalStoreMoveDiskLoad disk){
+        if(disk.Source&&disk.Destination){return "移動元・移動先で共用";}
+        if(disk.Source){return "移動元";}
+        return "移動先";
+    }
     private static string 容量(long bytes)=>$"{bytes/1073741824d:N2} GiB";
     private static string 値(PhysicalHostReading? reading,ResourceLane lane){
         var sample=reading?.Samples.FirstOrDefault(item=>item.LaneId==lane.Id&&item.State=="Available");

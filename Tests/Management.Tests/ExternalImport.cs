@@ -20,6 +20,15 @@ namespace Management.Tests;
 /// 下見 → 保存先なしで取り込み → プロジェクトを保存 → 行の読み取り → バックアップ付きの置き換えまで通す。
 /// </summary>
 public sealed class ExternalImport{
+    [Fact]
+    public void FullImportWorkIncludesDefinitionChecksAndPerTablePhases(){
+        const int definitions=71+20+21+17;
+        Assert.Equal(132,ExternalTransferService.PlannedImportWork(definitions,71,true,false,false));
+        Assert.Equal(345,ExternalTransferService.PlannedImportWork(definitions,71,false,false,false));
+        Assert.Equal(416,ExternalTransferService.PlannedImportWork(definitions,71,false,true,false));
+        Assert.Equal(417,ExternalTransferService.PlannedImportWork(definitions,71,false,true,true));
+    }
+
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
     public Task AdventureWorksManagerImportBuildsUnderSdkPolicies()=>ManagerImportBuildsUnderSdkPolicies("AdventureWorks2016");
 
@@ -1544,12 +1553,14 @@ public sealed class ExternalImport{
         var report=first.Report!;
         var updates=progress.Where(status=>status.OperationId==first.OperationId).ToArray();
         Assert.Equal(report.Tables.Length,updates.Count(status=>status.Phase=="Sizing"&&status.Table is not null));
-        Assert.Contains(updates,status=>status.Phase=="Building"&&status.WorkCompleted==1+report.Tables.Length);
-        Assert.Contains(updates,status=>status.Phase=="Publishing"&&status.WorkCompleted==2+2*report.Tables.Length);
-        Assert.All(updates.Where(status=>status.State=="Running"),status=>Assert.True(status.WorkCompleted<status.WorkTotal));
+        var definitions=preview.Tables.Length+preview.Views.Length+preview.Routines.Length+preview.Issues.Length;
+        Assert.Contains(updates,status=>status.Phase=="Building"&&status.WorkCompleted==1+definitions+report.Tables.Length);
+        Assert.Contains(updates,status=>status.Phase=="Verifying"&&status.WorkCompleted==2+definitions+2*report.Tables.Length);
+        Assert.Contains(updates,status=>status.Phase=="Publishing"&&status.WorkCompleted==2+definitions+3*report.Tables.Length);
+        Assert.All(updates.Where(status=>status.State=="Running"&&status.WorkTotal.HasValue),status=>Assert.True(status.WorkCompleted<status.WorkTotal));
         Assert.Null(report.ProjectPath);
         Assert.Null(report.Backup);
-        Assert.Equal(3+2*report.Tables.Length,first.WorkTotal);
+        Assert.Equal(3+definitions+3*report.Tables.Length,first.WorkTotal);
         Assert.Equal(first.WorkTotal,first.WorkCompleted);
         Assert.Equal(preview.Routines,report.Routines);
         var published=service.GetDefinition(user,report.DefinitionId);
@@ -1587,7 +1598,7 @@ public sealed class ExternalImport{
         Assert.Equal("Failed",refused.State);
         var replaced=await RunAsync(transfer,new(new(connection,source,"Imported",[]),again.Token,Path.Combine(root,"project3"),true,Guid.NewGuid()));
         Assert.True(replaced.State=="Succeeded",replaced.Error);
-        Assert.Equal(4+2*report.Tables.Length,replaced.WorkTotal);
+        Assert.Equal(4+definitions+3*report.Tables.Length,replaced.WorkTotal);
         Assert.Equal(replaced.WorkTotal,replaced.WorkCompleted);
         Assert.Equal(report.DefinitionId,replaced.Report!.DefinitionId);
         Assert.Equal(report.Version+1,replaced.Report.Version);

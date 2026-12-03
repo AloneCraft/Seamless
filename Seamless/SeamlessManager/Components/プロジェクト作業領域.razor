@@ -68,8 +68,8 @@
                         @if(SDKビルド可能か){
                             <p class="小案内">@(表示文言.取得("DB下書きへ反映後、ManagerがこのプロジェクトをSDKでビルドして検査します。IDEでビルドしたDLLのサーバー上の絶対パスを指定することもできます。"))</p>
                             <div class="成果物入力">
-                                @if(下書き反映可能か&&成果物取込可能か&&編集文書.情報.Database is not null){<button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@処理中か" title="@表示文言.取得("DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。")" @onclick="()=>反映してビルドし取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("反映・ビルド・取り込み"))</button>}
-                                <button type="button" class="@(下書き反映可能か&&成果物取込可能か?"控えめボタン":"主要ボタン")" data-ui-sound="pending" disabled="@処理中か" @onclick="()=>SDKビルド検査時Async(編集文書)"><操作アイコン 種類="検査"/>@(表示文言.取得("ビルドして検査"))</button>
+                                @if(下書き反映可能か&&成果物取込可能か&&編集文書.情報.Database is not null){<button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||共通時計?.実行中か==true)" data-manager-clock-action="sdk-import" data-manager-clock-label="下書きを反映してビルド中" data-manager-clock-target="@System.IO.Path.GetFileName(編集文書.情報.ProjectPath)" title="@表示文言.取得("DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。")" @onclick="()=>反映してビルドし取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("反映・ビルド・取り込み"))</button>}
+                                <button type="button" class="@(下書き反映可能か&&成果物取込可能か?"控えめボタン":"主要ボタン")" data-ui-sound="pending" disabled="@(処理中か||共通時計?.実行中か==true)" data-manager-clock-action="sdk-build" data-manager-clock-label="C# をビルド中" data-manager-clock-target="@System.IO.Path.GetFileName(編集文書.情報.ProjectPath)" @onclick="()=>SDKビルド検査時Async(編集文書)"><操作アイコン 種類="検査"/>@(表示文言.取得("ビルドして検査"))</button>
                             </div>
                         }else{
                             <p class="小案内">@(表示文言.取得("DB下書きへ反映後、IDEでビルドしたDLLのサーバー上の絶対パスを指定します。"))</p>

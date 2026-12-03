@@ -104,6 +104,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         RpcRequest? request=null;
         IDisposable? reservation=null;
         IDisposable? executionLease=null;
+        IDisposable? queryActivity=null;
         Action<int>? admit=null;
         if(this.bufferedRequests is{} budget){
             admit=bytes=>reservation=budget.TryReserve(bytes)??throw new ManagementException("Busy","管理RPCの受信予算が使用中です。");
@@ -115,6 +116,10 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 else{request=await frames.ReadAsync(ReadRequest,readDeadline.Token,null,admit);}
             }
             if(request is null){throw new EndOfStreamException();}
+            if(request.Operation is "execute" or "executeObject" or "executeReadOnlySql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
+                var activity=this.managementService?.QueryActivity??this.authorization?.Catalog?.Transactions.QueryActivity;
+                queryActivity=activity?.BeginQuery();
+            }
             LocalOwnerIdentity? owner=null;
             if(this.localOwner is not null&&stream is NamedPipeServerStream pipe){this.localOwner.Verify(pipe);owner=this.localOwner;}
             if(request.Operation=="info"){
@@ -242,6 +247,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             object result=request.Operation switch{
                 "startStoreMove"=>this.service.StartStoreMove(user,ManagementJson.Read<PhysicalStoreMoveRequest>(request.Payload),operationToken),
                 "readStoreMoves"=>this.service.ReadStoreMoves(user,operationToken),
+                "storePlacementComparison"=>new PhysicalStorePlacementResponse(this.service.StorePlacementComparison(user,
+                    ManagementJson.Read<PhysicalStorePlacementRequest>(request.Payload),operationToken)),
                 "auditEvents"=>this.service.AuditEvents(user,ManagementJson.Read<AuditQuery>(request.Payload)),
                 "queryExecutionHistory"=>await this.service.QueryExecutionHistoryAsync(user,ManagementJson.Read<QueryExecutionHistoryQuery>(request.Payload),operationToken),
                 "auditSummaries"=>this.service.ReadSummaries(user,ManagementJson.Read<AuditQuery>(request.Payload)),
@@ -323,11 +330,12 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }catch(Exception error){
             if(request is null){this.ConnectionFailed?.Invoke(error);return;}var actual=error;if(error is System.Reflection.TargetInvocationException{InnerException:{} inner}){actual=inner;}
             var code="OperationFailed";if(actual is ManagementException management){code=management.Code;}else if(actual is Seamless.Security.AuthorizationException denied){code=denied.Code;}else if(actual is Seamless.Authentication.OidcAuthenticationException authentication){code=authentication.Code;}else if(actual is OperationCanceledException){code="Cancelled";}
-            else if(request.Operation=="commitRows"&&actual is Seamless.Database.ForeignKeyViolationException){code="Constraint";}
+            else if(actual is Seamless.Database.DatabaseConstraintViolationException||
+                request.Operation=="commitRows"&&actual is Seamless.Database.ForeignKeyViolationException){code="Constraint";}
             else if(request.Operation=="commitRows"&&actual is JsonException or FormatException or OverflowException){code="Validation";}
             try{await this.WriteResponseAsync(stream,new RpcResponse(request.Id,"error",ManagementJson.Element(new{}),code,actual.Message));}
             catch(ResponseDeliveryAborted){abort?.Invoke();}
-        }finally{executionLease?.Dispose();reservation?.Dispose();}
+        }finally{executionLease?.Dispose();reservation?.Dispose();queryActivity?.Dispose();}
     }
     private static RpcRequest ReadRequest(System.Buffers.ReadOnlySequence<byte> bytes){var reader=new Utf8JsonReader(bytes);var request=JsonSerializer.Deserialize<RpcRequest>(ref reader,ManagementJson.Options)??throw new ManagementException("Protocol","要求がありません。");if(reader.Read()){throw new ManagementException("Protocol","要求の末尾に余分なJSONがあります。");}return request;}
     private object SeedBatch(UserAccount user,JsonElement payload){this.service.SeedBatch(user,ManagementJson.Read<SeedBatchRequest>(payload));return new{success=true};}

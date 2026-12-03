@@ -329,7 +329,7 @@ public sealed partial class TdsSession{
     private QueryResult? TryReadRoutineSourceBatch(string sql,AuthorizationLease authorization){
         if(sql.Length>4096||!sql.AsSpan().TrimStart().StartsWith("USE",StringComparison.OrdinalIgnoreCase)
             ||!sql.Contains("sp_helptext",StringComparison.OrdinalIgnoreCase)){return null;}
-        var script=new TSql170Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var script=ScriptDomQuerySyntax.Parse(new TSql170Parser(true),sql,out var errors) as TSqlScript;
         if(errors.Count!=0||script?.Batches is not [{Statements:[UseStatement use,ExecuteStatement execute]}]
             ||!use.DatabaseName.Value.Equals(this.sessionContext.DatabaseName,StringComparison.OrdinalIgnoreCase)){return null;}
         var (target,arguments)=this.ReadProcedureInvocation(execute);

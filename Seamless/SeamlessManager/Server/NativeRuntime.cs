@@ -57,6 +57,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal Assembly Assembly{get;private set;}=null!;
     internal DatabaseContainer Database{get;private set;}=null!;
     internal Guid? AuditDestination{get;private set;}
+    internal long? JoinPinVersion{get;set;}
     internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false){
         using var stream=new MemoryStream(this.Compiled.AssemblyBytes,false);
         if(this.Compiled.ImportedBuild is{} imported&&imported.Build.PdbSha256.Length!=0){using var pdb=new MemoryStream(imported.PdbBytes,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
@@ -117,14 +118,19 @@ internal sealed partial class NativeRuntime:IDisposable{
     }
     // [段階7] 設定されていれば、DB 定義の下書きは SDK でビルドする(内蔵のコンパイルを使わない)。製品の入口(ManagementApplicationHost)で有効にする。
     internal DraftSdkBuilder? SdkBuilder{get;set;}
-    internal CompiledSource Compile(Definition definition){
-        if(definition.Kind==DefinitionKind.Database){return this.SdkBuilder?.Build(definition)??this.compiler.Compile(definition.Source);}
+    internal CompiledSource Compile(Definition definition)=>this.Compile(definition,default);
+    private CompiledSource Compile(Definition definition,CancellationToken cancellationToken){
+        cancellationToken.ThrowIfCancellationRequested();
+        if(definition.Kind==DefinitionKind.Database){
+            return this.SdkBuilder?.Build(definition,cancellationToken)??this.compiler.Compile(definition.Source);
+        }
         var version=this.DatabaseDefinition(this.store.CurrentDatabase(definition));using var database=this.ReadArtifact(version);
-        return this.CompileQuery(definition,database.AssemblyBytes);
+        return this.CompileQuery(definition,database.AssemblyBytes,cancellationToken);
     }
     // 登録クエリは公開済みの DB の成果物を参照してビルドする。SDK のビルドが有効なら SDK で作る(段階7(3))。
-    internal CompiledSource CompileQuery(Definition query,byte[] database)=>
-        this.SdkBuilder?.BuildQuery(query,database)??this.compiler.Compile(query.Source,[database],query.EntryType,query.EntryMember);
+    internal CompiledSource CompileQuery(Definition query,byte[] database)=>this.CompileQuery(query,database,default);
+    private CompiledSource CompileQuery(Definition query,byte[] database,CancellationToken cancellationToken)=>
+        this.SdkBuilder?.BuildQuery(query,database,cancellationToken)??this.compiler.Compile(query.Source,[database],query.EntryType,query.EntryMember);
     internal AnalysisResult Analyze(Definition definition){
         var references=SourceEditor.PlatformReferences().Cast<Microsoft.CodeAnalysis.MetadataReference>().ToList();
         if(definition.Kind==DefinitionKind.Query){using var database=this.ReadArtifact(this.DatabaseDefinition(this.store.CurrentDatabase(definition)));references.Add(Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(database.AssemblyBytes));}
@@ -307,7 +313,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         this.store.RequirePlacement(version);
         ManagementPlacement.CheckData(this.Full(version.StoragePath));
         var path=this.Full(System.IO.Path.Combine(version.StoragePath,"data"));
-        if(this.databases.TryGetValue(version.Definition.Id,out var cached)&&(cached.Path!=path||cached.Compiled.Result.ArtifactHash!=version.ArtifactHash)){
+        if(this.databases.TryGetValue(version.Definition.Id,out var cached)&&(cached.Path!=path||cached.Compiled.Result.ArtifactHash!=version.ArtifactHash||cached.JoinPinVersion!=version.Version)){
             this.RequireNoStoreMove(version.Definition.Id);
             if(this.databases.TryRemove(version.Definition.Id,out var stale)){stale.Dispose();}
         }
@@ -317,6 +323,9 @@ internal sealed partial class NativeRuntime:IDisposable{
                 instance=new DatabaseInstance(version.Definition,path,this.ReadArtifact(version),this.store.QueryPlacement);
                 instance.Open();
                 instance.Database.CalibrationPreferenceReader=()=>this.store.ReadCalibrationPreference(id);
+                PublishJoinPins(instance.Database,this.ReadJoinPins(version));
+                this.RestorePublishedJoinCalibrations(version,instance.Database);
+                instance.JoinPinVersion=version.Version;
                 this.AuditOriginOpened(version,instance);
                 this.databaseReadErrors.TryRemove(id,out _);
                 return instance;
@@ -356,7 +365,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             if(definition.Kind==DefinitionKind.Database){this.RequireNoStoreMove(databaseId);}
             if(selected is not null&&(selected.ImportedBuild is null||selected.ImportedBuild.Build.DefinitionHash!=definition.Hash()||selected.Result.SourceHash!=definition.Source.Hash())){throw new ManagementException("Conflict","適用定義と選択済み成果物が一致しません。");}
             var old=this.store.Read<DefinitionVersion>("active",definition.Id);if(old is not null){this.store.RequirePlacement(old);}CompiledSource compiled;
-            if(enableAuditGeneration is{} auditGeneration){if(selected is not null||definition.Kind!=DefinitionKind.Database||old is null||old.Definition.Hash()!=definition.Hash()){throw new ManagementException("Conflict","監査導入は現在のDB定義をそのまま使用してください。");}compiled=this.compiler.CompileForGeneration(definition.Source,auditGeneration);}else{compiled=selected?.Retain()??this.Compile(definition);}
+            if(enableAuditGeneration is{} auditGeneration){if(selected is not null||definition.Kind!=DefinitionKind.Database||old is null||old.Definition.Hash()!=definition.Hash()){throw new ManagementException("Conflict","監査導入は現在のDB定義をそのまま使用してください。");}compiled=this.compiler.CompileForGeneration(definition.Source,auditGeneration);}else{compiled=selected?.Retain()??this.Compile(definition,cancellationToken);}
             using var owned=compiled;cancellationToken.ThrowIfCancellationRequested();
             if(backupPath is not null&&old is not null&&fill is null){this.BackupGeneration(old,backupPath,cancellationToken);}
             if(definition.Kind==DefinitionKind.Query){var db=this.DatabaseDefinition(this.store.CurrentDatabase(definition));var prepared=this.Save(definition,compiled,old?.Version??0,db.ArtifactHash);commit(new(prepared,[]));return;}
@@ -391,12 +400,13 @@ internal sealed partial class NativeRuntime:IDisposable{
                     CopyRuntimeSql(source.Database,instance.Database,cancellationToken);
                 }
                 if(publishedEvent){RunPublishedEvent(instance,old?.Version??0,cancellationToken);}
+                instance.Database.ValidatePublishedDatabaseConstraints(cancellationToken);
                 var rebuilt=new List<PreparedDefinition>();long cursor=0;
                 do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);
                     foreach(var query in page.Items){
                         cancellationToken.ThrowIfCancellationRequested();
                         using var result=confirmedQueries is null
-                            ?this.CompileQuery(query.Definition,compiled.AssemblyBytes)
+                            ?this.CompileQuery(query.Definition,compiled.AssemblyBytes,cancellationToken)
                             :this.ReadConfirmedQuery(query,confirmedQueries,cancellationToken);
                         rebuilt.Add(this.Save(query.Definition,result,query.Version,candidate.ArtifactHash));
                     }
@@ -664,6 +674,7 @@ internal sealed partial class NativeRuntime:IDisposable{
     }
     internal IEnumerable<ExecutionRow> Execute(Definition definition,ExecuteRequest request,UserAccount user,CancellationToken cancellationToken,Action? beforeCompletion=null)=>this.ExecuteCore(definition,request,user,cancellationToken,beforeCompletion,null);
     private IEnumerable<ExecutionRow> ExecuteCore(Definition definition,ExecuteRequest request,UserAccount user,CancellationToken cancellationToken,Action? beforeCompletion,FunctionExecutionCapture? capture){
+        using var queryActivity=this.store.QueryActivity.BeginQuery();
         var started=DateTimeOffset.UtcNow;
         if(definition.Kind!=DefinitionKind.Query||request.MaximumRows is <1 or >10000){throw new ManagementException("Validation","問い合わせと1〜10000行の上限を指定してください。");}
         DatabaseInstance? temporary=null;DefinitionVersion version;var gateKey="";var databaseName=this.store.CurrentDatabase(definition);
@@ -702,6 +713,6 @@ internal sealed partial class NativeRuntime:IDisposable{
         }finally{execution?.End();context?.Unload();loaded?.Dispose();temporary?.Dispose();gate.Release();}
         if(completedRead is{} sample){this.ReadCompleted?.Invoke(sample);}
     }
-    public void Dispose(){this.StopStoreMoves();this.StopAuditDelivery();foreach(var item in this.databases.Values){item.Dispose();}this.databases.Clear();}
+    public void Dispose(){this.publishedJoinCalibrationWorker?.Dispose();this.StopStoreMoves();this.StopAuditDelivery();foreach(var item in this.databases.Values){item.Dispose();}this.databases.Clear();}
     private static object Materialize(JsonElement value,Type type)=>RuntimeValueJson.Deserialize(value,type)??throw new ManagementException("Validation","行の値を構築できません。");
 }

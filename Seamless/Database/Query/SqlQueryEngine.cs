@@ -115,7 +115,10 @@ internal sealed record BoundQuery(IReadOnlyList<SqlColumn>Columns,Func<QueryExec
     internal string? GeneratedCSharp{get;init;}
     internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
 }
-internal sealed record QueryExecution(ExecutionScope Scope,IReadOnlyDictionary<string,object?>Parameters,ExecutionOptions?Options=null,int RoutineDepth=0,DateTime?InheritedTimestamp=null){internal DateTime Timestamp{get;}=InheritedTimestamp??Options?.StatementTimestamp??DateTime.Now;}
+internal sealed record QueryExecution(ExecutionScope Scope,IReadOnlyDictionary<string,object?>Parameters,ExecutionOptions?Options=null,int RoutineDepth=0,DateTime?InheritedTimestamp=null){
+    internal DateTime Timestamp{get;}=InheritedTimestamp??Options?.StatementTimestamp??DateTime.Now;
+    internal SequentialTemporaryFiles? SequentialTemporaryFiles{get;init;}
+}
 internal sealed record BindingColumn(SqlColumn Column,string? Qualifier){
     internal Action? MarkRead{get;init;}
 }

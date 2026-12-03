@@ -133,6 +133,15 @@
             }
             @if(this.選択ノード is {} 判断ノード&&判断ノード.Properties.ContainsKey("OptimizationDecision.Site")){
                 <実行時の最適化判断 記録="@(this.選択ノードの実行時判断(plan,判断ノード))"/>
+                @if(表示結果 is {FromDraft:false} 比較対象&&this.対象 is {HistoricalVersion:null} 要求
+                    &&判断ノード.Properties.TryGetValue("OptimizationDecision.Comparison",out var 対応)&&対応=="ScopedImportedJoin"){
+                    var 選択=new JoinBenchmarkSelection(QueryVisualizationData.PlanKey(plan),判断ノード.Id);
+                    var 比較要求=new ObjectExecutionRequest(this.DB名,要求.ObjectId,[],ExpectedVersion:比較対象.Version){
+                        ExpectedArtifactHash=比較対象.ArtifactHash,JoinBenchmark=選択
+                    };
+                    <結合方式の比較 @key="((比較対象.DefinitionId,比較対象.Version,比較対象.ArtifactHash,選択))" 要求="比較要求"
+                        固定可能か="@(判断ノード.Properties.GetValueOrDefault("OptimizationDecision.Pinning")=="ReadSnapshot")"/>
+                }
             }
             @if(this.共通可視化 is{} 可視化){
                 @if(this.描画方式!=計画描画方式.DAG){<ノード実測表示 データ="可視化" 数量="@(可視化.NodeQuantities?.Where(値=>this.選択ノード is null||値.Node.NodeId==this.選択ノード.Id).ToArray()??[])"/>}

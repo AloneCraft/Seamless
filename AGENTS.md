@@ -25,6 +25,10 @@ You are a professional assistant. You must conduct all interactions, explanation
 ## Database Change Policy
 - When changing local database schema or persisted data such as `Work\UI\runs.db`, apply the database change directly to the target database with an explicit backup.
 - Do not rely on application startup, schema version bumps, automatic deletion, or automatic migration code to perform local DB changes unless the user explicitly requests that approach.
+
+## 校正候補の変更レビュー
+- 校正定義・戦略・適用箇所を追加または変更するときは、採否台帳の[校正候補の横断レビュー登録](Document/performance/20261130-Seamlessネイティブ最適化のゴールプロンプト.md#校正候補の横断レビュー登録)で、既存機構の再利用、静的に証明できる条件、測定を共用できる範囲を調べる。
+- 実装後は、変更対象の候補IDを `audit_calibration_catalog.py --require-review` に渡し、同じ版のWorkerの候補・戦略出力と照合する。通常DB入口の全行結果と実経路の証跡を採否台帳に結び付ける。
 ## Shared Project Visibility Policy
 - Every `.projitems` file that owns shared source files must have a corresponding `.shproj` in the same directory and that `.shproj` must be registered in `All.slnx` (the registry of every project), so all managed source files are visible in Solution Explorer.
 - The `.shproj` `ProjectGuid` must exactly match the `.projitems` `SharedGUID`, and its `Label="Shared"` import must reference the exact existing `.projitems` file name.

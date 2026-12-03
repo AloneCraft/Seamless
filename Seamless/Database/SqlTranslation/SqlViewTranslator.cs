@@ -17,7 +17,9 @@ public sealed record ViewTranslation(string Schema,string Name,string? RowType,s
 /// </summary>
 public sealed class SqlViewTranslator(TranslationCatalog catalog){
     internal const string ExpandViewPredicateSwitch="Seamless.SqlTranslation.CompareExpandedViewPredicate";
+    internal const string EarlyIntegerJoinPredicateSwitch="Seamless.SqlTranslation.CompareEarlyIntegerJoinPredicate";
     internal const string ImportedLeftPrimaryKeySwitch="Seamless.SqlTranslation.CompareImportedLeftPrimaryKey";
+    internal const string CorrelatedIntegerCountSwitch="Seamless.SqlTranslation.CompareCorrelatedIntegerCount";
     private readonly TranslationCatalog catalog=catalog;
     internal Func<string,string,string?>? ViewDefinition{get;init;}
     /// <summary>ビューを1つ訳す。</summary>

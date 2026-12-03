@@ -2,6 +2,7 @@ using MemoryPack;
 using Seamless.Collections;
 using Seamless.Database;
 using Seamless.Transactions;
+using Xunit.Abstractions;
 namespace Seamless.Database.Transactions.Tests.Relational;
 
 // 関係代入(Document/refactoring-designs/20261117-関係代入.md)の試験。
@@ -11,6 +12,23 @@ internal static partial class DatabaseGenerator;
 public sealed partial class RelationShopDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
     public partial Relation<int,Item> Items{get;set;}
     public partial Relation<Tag> Tags{get;set;}
+}
+
+public sealed partial class WarehouseConstraintDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
+    public partial Relation<int,Item> Stock{get;set;}
+    public partial Relation<int,Item> Movements{get;set;}
+    public Table<int,Item> Reservations=>this.Table<int,Item>(static row=>row.Key);
+    public Table<Tag> Notes=>this.Table<Tag>();
+
+    [DatabaseConstraint]
+    private static bool StockMatchesMovements(IReader rows){
+        var stock=rows.Stock.GroupBy(static row=>row.Name).ToDictionary(static group=>group.Key,static group=>group.Sum(row=>(long)row.Key));
+        var movements=rows.Movements.GroupBy(static row=>row.Name).ToDictionary(static group=>group.Key,static group=>group.Sum(row=>(long)row.Key));
+        return stock.Count==movements.Count&&stock.All(pair=>movements.TryGetValue(pair.Key,out var amount)&&amount==pair.Value);
+    }
+
+    [DatabaseConstraint]
+    private static bool WarehouseCapacity(IReader rows)=>rows.Reservations.Count(static row=>row.Name=="east")<=1;
 }
 
 [MemoryPackable]public readonly partial record struct RelationLink(int Key,int ParentKey):IRecord<int>;
@@ -432,7 +450,7 @@ public sealed class RelationalAssignmentDifferenceTests{
     }
 }
 
-public sealed class RelationalAssignmentDatabaseTests{
+public sealed class RelationalAssignmentDatabaseTests(ITestOutputHelper output){
     private static readonly Item A=new(1,"a",true),B=new(2,"b",false),C=new(3,"c",true);
 
     private static DatabaseContainerOptions Options(bool versioned){
@@ -449,6 +467,116 @@ public sealed class RelationalAssignmentDatabaseTests{
         var rows=read.Items.OrderBy(static row=>row.Key).ToArray();
         await read.CommitAsync();
         return rows;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DatabaseConstraintsCheckTheCompleteReplacementAndRollbackToItsSavepoint(bool versioned){
+        using var database=new WarehouseConstraintDatabase(Options(versioned));
+        await using(var tx=await database.BeginTransactionAsync()){
+            this.ReplaceWarehouse(tx,2,2,reverse:false);
+            this.ReplaceWarehouse(tx,3,3,reverse:true);
+            tx.Notes.Insert(new("prior"));
+            var error=DatabaseAssertions.Throws<DatabaseConstraintViolationException>(()=>this.ReplaceWarehouse(tx,7,8,reverse:true));
+            Assert.Equal("StockMatchesMovements",error.Constraint);
+            Assert.Equal(3,DatabaseAssertions.Single(tx.Stock).Key);
+            Assert.Equal(3,DatabaseAssertions.Single(tx.Movements).Key);
+            Assert.Equal("prior",DatabaseAssertions.Single(tx.Notes).Name);
+            await tx.CommitAsync();
+        }
+        await using(var tx=await database.BeginTransactionAsync()){
+            tx.Stock=tx.Stock.Union(new[]{new Item(9,"east",true)});
+            var error=await DatabaseAssertions.ThrowsAsync<DatabaseConstraintViolationException>(async()=>await tx.CommitAsync());
+            Assert.Equal("StockMatchesMovements",error.Constraint);
+        }
+        await using var read=await database.BeginReadOnlyTransactionAsync();
+        Assert.Equal(3,DatabaseAssertions.Single(read.Stock).Key);
+        Assert.Equal(3,DatabaseAssertions.Single(read.Movements).Key);
+        Assert.Equal("prior",DatabaseAssertions.Single(read.Notes).Name);
+    }
+
+    [global::Seamless.FLinq.LinqIntercept(true)]
+    private void ReplaceWarehouse(WarehouseConstraintDatabase.TypedTransaction transaction,int stock,int movements,bool reverse){
+        if(reverse){
+            transaction.AssignRelations(_=>new{Movements=new[]{new Item(movements,"east",true)},Stock=new[]{new Item(stock,"east",true)}});
+        }else{
+            transaction.AssignRelations(_=>new{Stock=new[]{new Item(stock,"east",true)},Movements=new[]{new Item(movements,"east",true)}});
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DatabaseConstraintScanRejectsConcurrentInsertsWithDifferentKeys(bool readFirst){
+        using var database=new WarehouseConstraintDatabase(Options(versioned:true));
+        var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inserted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var committed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var winner=Task.Run(async()=>{
+            await using var tx=await database.BeginTransactionAsync(timeout.Token);
+            if(readFirst){Assert.Equal(0,tx.Reservations.Count);}
+            tx.Reservations.Insert(new(1,"east",true));
+            ready.SetResult();
+            await inserted.Task.WaitAsync(timeout.Token);
+            await tx.CommitAsync(timeout.Token);
+            committed.SetResult();
+        });
+        var loser=Task.Run(async()=>{
+            await ready.Task.WaitAsync(timeout.Token);
+            await using var tx=await database.BeginTransactionAsync(timeout.Token);
+            if(readFirst){Assert.Equal(0,tx.Reservations.Count);}
+            tx.Reservations.Insert(new(2,"east",true));
+            inserted.SetResult();
+            await committed.Task.WaitAsync(timeout.Token);
+            var error=await DatabaseAssertions.ThrowsAsync<TransactionAbortedException>(async()=>await tx.CommitAsync(timeout.Token));
+            Assert.Equal(TransactionAbortReason.Conflict,error.Reason);
+        });
+        await Task.WhenAll(winner,loser);
+        await using var read=await database.BeginReadOnlyTransactionAsync(timeout.Token);
+        Assert.Equal(1,DatabaseAssertions.Single(read.Reservations).Key);
+    }
+
+    [Theory]
+    [InlineData(128)]
+    [InlineData(1024)]
+    public async Task DatabaseConstraintReportsTheCostOfFullValidationForASmallReplacement(int count){
+        using var database=new WarehouseConstraintDatabase(Options(versioned:false));
+        var rows=Enumerable.Range(1,count).Select(key=>new Item(key,key%8+"",true)).ToArray();
+        var replacement=rows.ToArray();
+        replacement[^1]=replacement[^1] with{Key=count+8};
+        database.ApplyRelationAssignments(null,batch=>{
+            batch.Prepare(database.Stock,rows);
+            batch.Prepare(database.Movements,rows);
+        });
+        var sample=new Dictionary<string,List<double>>(StringComparer.Ordinal);
+        using var listener=new global::System.Diagnostics.ActivityListener{
+            ShouldListenTo=source=>source.Name=="Seamless.Database.RelationAssignments",
+            Sample=(ref global::System.Diagnostics.ActivityCreationOptions<global::System.Diagnostics.ActivityContext> _)=>global::System.Diagnostics.ActivitySamplingResult.AllData,
+            ActivityStopped=activity=>{
+                if(activity.Parent?.OperationName!="WarehouseConstraintTiming"){return;}
+                if(!sample.TryGetValue(activity.OperationName,out var samples)){sample.Add(activity.OperationName,samples=[]);}
+                samples.Add(activity.Duration.TotalMilliseconds);
+            }
+        };
+        global::System.Diagnostics.ActivitySource.AddActivityListener(listener);
+        await using var scope=await database.BeginTransactionScopeAsync();
+        for(var index=0;index<7;index++){
+            var input=index%2==0?replacement:rows;
+            using var measurement=new global::System.Diagnostics.Activity("WarehouseConstraintTiming").Start();
+            database.ApplyRelationAssignments(scope,batch=>{
+                batch.Prepare(database.Stock,input);
+                batch.Prepare(database.Movements,input);
+            });
+        }
+        foreach(var name in new[]{"Prepare replacement","Apply differences","Evaluate database constraints"}){
+            Assert.True(sample.TryGetValue(name,out var times),name);
+            Assert.Equal(7,times.Count);
+            var median=times.Skip(1).Order().ElementAt(3);
+            output.WriteLine($"{count} rows/table, 2 tables, 2 keys replaced: {name} median {median:F4} ms");
+        }
+        await scope.CommitAsync();
     }
 
     private static async Task<string[]> ReadTags(RelationShopDatabase db){

@@ -1,0 +1,40 @@
+# SeamlessDB の新規作成
+
+.NET 10 SDK を使います。リポジトリのルートから PowerShell 7 で次を一度実行します。
+
+```powershell
+./Template/Install-SeamlessDB.ps1
+```
+
+このコマンドは Seamless SDK とテンプレートをビルドし、既定ではリポジトリ内の `Work/SeamlessDB/feed` をローカル NuGet ソースに登録します。生成したアプリは SDK を NuGet から復元します。フィードの場所を移す場合は NuGet のソース設定も更新します。
+
+- Visual Studio の「新しいプロジェクトの作成」で **SeamlessDB** を選び、名前を入力します。
+- VS Code では C# Dev Kit をインストールし、空のウィンドウで **.NET: New Project** を実行して **SeamlessDB** を選びます。
+- ターミナルからは `dotnet new seamlessdb -n Shop` で同じ構成を作れます。ハイフンなどは C# の名前として使える形にそろえます。例として `Blue-Shop` のソリューション名とプロジェクト名の先頭は `Blue_Shop` になります。
+
+`Shop.Schema/Schema.cs` に表と LINQ を書きます。`Queries` クラスに直接宣言する `public` インスタンスメソッドがクライアント API になります。非公開の補助メソッドや行のプロパティは通信の入口になりません。同期の通常メソッドに引数を必要な数だけ宣言でき、更新には `void` も使えます。ジェネリックメソッド、同名のオーバーロード、参照渡しはビルド時に診断します。
+
+サーバーは生成したモジュールを登録し、受け取った要求をスキーマの関数へ渡します。FLinq はスキーマのビルドで関数本体を解析し、対応する LINQ を最適化します。クライアントは単一結果や更新を `await` で、行の列を `await foreach` で受け取ります。スキーマの変更後はソリューションをビルドし、サーバーとクライアントを同じビルドのスキーマで起動してください。
+
+## Shop を実行する
+
+両方の IDE で `Shop.Server` を先に起動します。サーバーが待ち受けを表示したら `Shop.Client` を起動します。初期状態は空のインメモリ DB で、既定の接続先は `127.0.0.1:51234` です。ターミナルでは別々のウィンドウで次を実行できます。
+
+```powershell
+dotnet run --project Shop.Server
+dotnet run --project Shop.Client
+```
+
+たとえばクライアントの `Program.cs` で、生成済みの `client` を使って次のように書けます。
+
+```csharp
+await client.AddItemAsync(7, 1500m);
+await foreach (var item in client.FindByPriceAsync(1000m, 5000m))
+{
+    Console.WriteLine(item.Price);
+}
+await client.SetPriceAsync(7, 1800m);
+await client.DeleteItemAsync(7);
+```
+
+テンプレートの受入試験は `Template/Verify-SeamlessDB.ps1` で実行します。配布用の2個のパッケージを置いたフォルダーを `-Feed`、未使用の検証先を `-OutputDirectory` に指定します。

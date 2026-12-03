@@ -7,7 +7,7 @@ public partial class 管理ワークスペース{
     private int? 復元選択位置;
     private string? 文書復元操作印,文書保存診断;
     private bool 復元タブを準備したか,文書復元要求か;
-    private string 現在の文書操作印()=>System.Text.Json.JsonSerializer.Serialize(new{this.対象選択世代,this.選択作業文書ID,this.選択DBID,表示=this.現在対象文書?.表示,順序=this.タブ順序.順序.ToArray(),this.ロール表示か,this.設定表示か,this.利用者管理表示か,this.監査表示か,this.プロジェクト表示か});
+    private string 現在の文書操作印()=>System.Text.Json.JsonSerializer.Serialize(new{this.対象選択世代,this.選択作業文書ID,this.選択DBID,表示=this.現在対象文書?.表示,順序=this.タブ順序.順序.ToArray(),this.ロール表示か,this.設定表示か,this.利用者管理表示か,this.監査表示か,this.プロジェクト表示か,this.物理構成表示,this.DB変更一覧表示か,this.システム展開か});
     private void 文書復元を準備(ブラウザー表示状態 状態){
         if(状態.Documents is null){return;}
         this.文書復元待ち.Clear();this.復元文書ID.Clear();this.復元タブを準備したか=false;

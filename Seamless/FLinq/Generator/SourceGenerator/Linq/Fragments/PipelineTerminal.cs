@@ -37,6 +37,9 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
     }
 
     internal bool IsArrayTerminal=>terminalKind==PipelineTerminalKind.ToArray;
+    internal ExecutionPlanHoist? DirectOrderLengthHoist=>terminalKind is PipelineTerminalKind.ToArray or PipelineTerminalKind.ToList
+        ?new($"{ExecutionPlanHoist.MarkerPrefix}span-length:{this.FragmentIndex}",$"__pipelineSpan{this.result}.Length",$"__pipelineLen{this.result}",false,null,null,null){GeneratedSpanLength=true}
+        :null;
     internal bool SupportsQueryProfile=>func1 is null&&pipeline.Stages.All(stage=>stage.Kind is PipelineStageKind.Where or PipelineStageKind.Select)
         &&(terminalKind==PipelineTerminalKind.Sum||this.IsArrayTerminal&&pipeline.Stages.Count(stage=>stage.Kind==PipelineStageKind.Where) is >=1 and <=4);
     private string SourceItemName()=>GeneratedNames.PreferLocal($"__pipelineItem{this.result}_0",pipeline.Stages.FirstOrDefault(static stage=>stage.Func is not null)?.Func??func1);
@@ -4018,20 +4021,28 @@ if({{arrayExprFod}}.Length==0) {
         }
         var builder=new StringBuilder();
         builder.AppendLine($"{actualTypeName} {actualVariableName};");
+        var inputName=$"__orderInput{this.result}";
+        var directlyOrderedSource=orderStageIndex==0?pipeline.Source as DirectSpanRootBase:null;
+        if(directlyOrderedSource is not null){
+            builder.AppendLine(directlyOrderedSource.RenderSourceBinding(inputName));
+            sourceExpression=RenderEnumeratorExpression(directlyOrderedSource.EnumeratorTypeName,inputName);
+        }
         builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");
         // OrderBy の引数は列挙前に1回評価する。空/1件でも factory や例外を省略しない。
         var capturedComparerName=$"__orderCapturedComparer{this.result}";
         builder.AppendLine($"    global::System.Collections.Generic.IComparer<{keyType}>? {capturedComparerName}={comparerArg};");
         comparerArg=capturedComparerName;
+        if(directlyOrderedSource is not null){builder.AppendLine($"    global::System.ArgumentNullException.ThrowIfNull({inputName},\"source\");");}
         builder.AppendLine($"    var {spanName}={directSpanExpression};");
-        builder.AppendLine($"    if({spanName}.Length==0) {{");
+        var bound=this.DirectOrderLengthHoist!;
+        builder.AppendLine($"    var {nName}=/*{bound.Marker}:begin*/{spanName}.Length/*{bound.Marker}:end*/;");
+        builder.AppendLine($"    if({nName}==0) {{");
         if(terminalKind==PipelineTerminalKind.ToArray){
             builder.AppendLine($"        {actualVariableName}=global::System.Array.Empty<{pipeline.ElementType}>();");
         }else{
             builder.AppendLine($"        {actualVariableName}=new global::System.Collections.Generic.List<{pipeline.ElementType}>();");
         }
         builder.AppendLine("    } else {");
-        builder.AppendLine($"        var {nName}={spanName}.Length;");
         builder.AppendLine($"        int[]? {indexesPoolName}=null;");
         builder.AppendLine($"        {keyType}[]? {keysPoolName}=null;");
         builder.AppendLine($"        var __indexesInline{this.result}=default(global::Seamless.Linq.GeneratedCodeHelpers.InlineBuffer16<int>);");
@@ -4043,27 +4054,27 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine($"            if({nName}==1) {{");
         builder.AppendLine($"                {indexesName}[0]=0;");
         builder.AppendLine("            } else {");
-        builder.AppendLine($"            for(var {iName}=0;{iName}<{nName};{iName}++) {{");
-        builder.AppendLine($"                {indexesName}[{iName}]={iName};");
-        builder.AppendLine($"                var __srcItem{this.result}={spanName}[{iName}];");
+        builder.AppendLine($"                for(var {iName}=0;{iName}<{nName};{iName}++) {{");
+        builder.AppendLine($"                    {indexesName}[{iName}]={iName};");
+        builder.AppendLine($"                    var __srcItem{this.result}={spanName}[{iName}];");
         if(orderStage.Func is not null){
-            builder.AppendLine($"                {keyType} __keyVal{this.result}=default!;");
-            builder.AppendLine(IndentLines(this.FuncAssignStatic(orderStage.Func,"OrderBy",$"__keyVal{this.result}",$"__srcItem{this.result}"),"                "));
-            builder.AppendLine($"                {keysName}[{iName}]=__keyVal{this.result};");
+            builder.AppendLine($"                    {keyType} __keyVal{this.result}=default!;");
+            builder.AppendLine(IndentLines(this.FuncAssignStatic(orderStage.Func,"OrderBy",$"__keyVal{this.result}",$"__srcItem{this.result}"),"                    "));
+            builder.AppendLine($"                    {keysName}[{iName}]=__keyVal{this.result};");
         }else{
-            builder.AppendLine($"                {keysName}[{iName}]=__srcItem{this.result};");
+            builder.AppendLine($"                    {keysName}[{iName}]=__srcItem{this.result};");
         }
-        builder.AppendLine("            }");
-            builder.AppendLine($"                if({nName}<=16) {{");
-            if(keyType=="int" && (string.IsNullOrEmpty(orderStage.Value) || orderStage.Value == "null")){
-                builder.AppendLine($"                    global::Seamless.Linq.GeneratedCodeHelpers.InsertionSortIndexes({indexesName},{keysName},{(isDescending ? "true" : "false")});");
-            }else{
-                builder.AppendLine($"                    global::Seamless.Linq.GeneratedCodeHelpers.InsertionSortIndexes<{keyType}>({indexesName},{keysName},{comparerArg},{(isDescending ? "true" : "false")});");
-            }
-            builder.AppendLine("                } else {");
-            builder.AppendLine($"                    var {comparerVarName}=new {comparerStructName}({keysPoolName}!,{comparerArg});");
-                    builder.AppendLine($"                    global::Seamless.Linq.GeneratedCodeHelpers.SortIndexes({indexesPoolName}!,{nName},{comparerVarName});");
-                    builder.AppendLine("                }");
+        builder.AppendLine("                }");
+        builder.AppendLine($"                if({nName}<=16) {{");
+        if(keyType=="int" && (string.IsNullOrEmpty(orderStage.Value) || orderStage.Value == "null")){
+            builder.AppendLine($"                    global::Seamless.Linq.GeneratedCodeHelpers.InsertionSortIndexes({indexesName},{keysName},{(isDescending ? "true" : "false")});");
+        }else{
+            builder.AppendLine($"                    global::Seamless.Linq.GeneratedCodeHelpers.InsertionSortIndexes<{keyType}>({indexesName},{keysName},{comparerArg},{(isDescending ? "true" : "false")});");
+        }
+        builder.AppendLine("                } else {");
+        builder.AppendLine($"                    var {comparerVarName}=new {comparerStructName}({keysPoolName}!,{comparerArg});");
+        builder.AppendLine($"                    global::Seamless.Linq.GeneratedCodeHelpers.SortIndexes({indexesPoolName}!,{nName},{comparerVarName});");
+        builder.AppendLine("                }");
         builder.AppendLine("            }");
         if(terminalKind==PipelineTerminalKind.ToArray){
             builder.AppendLine($"            {actualVariableName}=global::System.GC.AllocateUninitializedArray<{pipeline.ElementType}>({nName});");
@@ -4083,8 +4094,12 @@ if({{arrayExprFod}}.Length==0) {
             builder.AppendLine("            }");
         }
         builder.AppendLine("        } finally {");
-        builder.AppendLine($"            if({indexesPoolName} is not null) global::System.Buffers.ArrayPool<int>.Shared.Return({indexesPoolName});");
-        builder.AppendLine($"            if({keysPoolName} is not null) global::System.Buffers.ArrayPool<{keyType}>.Shared.Return({keysPoolName});");
+        builder.AppendLine($"            if({indexesPoolName} is not null) {{");
+        builder.AppendLine($"                global::System.Buffers.ArrayPool<int>.Shared.Return({indexesPoolName});");
+        builder.AppendLine("            }");
+        builder.AppendLine($"            if({keysPoolName} is not null) {{");
+        builder.AppendLine($"                global::System.Buffers.ArrayPool<{keyType}>.Shared.Return({keysPoolName});");
+        builder.AppendLine("            }");
         builder.AppendLine("        }");
         builder.AppendLine("    }");
         builder.AppendLine("}");
@@ -5964,7 +5979,10 @@ if({{arrayExprFod}}.Length==0) {
                         var {{leftName}}={{left.SourceExpression}};
                         var {{rightName}}={{right.SourceExpression}};
                         var {{repeatedName}}={{repeated.SourceExpression}};
-                        if({{leftName}} is not null&&{{rightName}} is not null&&global::System.Object.ReferenceEquals({{leftName}},{{repeatedName}})){
+                        global::System.ArgumentNullException.ThrowIfNull({{rightName}},"first");
+                        global::System.ArgumentNullException.ThrowIfNull({{repeatedName}},"second");
+                        global::System.ArgumentNullException.ThrowIfNull({{leftName}},"first");
+                        if(global::System.Object.ReferenceEquals({{leftName}},{{repeatedName}})){
                             using var membership=new global::Seamless.Linq.HashSetSlim<int>({{rightName}}.Length,null);
                             foreach(var value in {{rightName}})membership.Add(value);
                             if({{leftName}}.Length<=256){

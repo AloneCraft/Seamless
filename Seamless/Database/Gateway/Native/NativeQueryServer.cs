@@ -147,13 +147,14 @@ public sealed partial class NativeQueryServer:IDisposable{
     private async Task ConnectionAsync(LengthPrefixedPipe stream,CancellationToken stop,long connectionId,OidcAuthorizationSession? identity,Action? verifyOwner=null){
         using(var lifetime=CancellationTokenSource.CreateLinkedTokenSource(stop)){
             using var authorization=identity is null?null:new NativeConnectionAuthorization(this.authorization!,identity,lifetime);
-            var input=Channel.CreateBounded<(object Request,IDisposable? Reservation)>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true});
+            var input=Channel.CreateBounded<(object Request,IDisposable? Reservation,IDisposable? Activity)>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true});
             var requestGate=new object();long receivedSequence=0,activeSequence=0,cancelledSequence=0;CancellationTokenSource? activeCancellation=null;
             using var gatewaySession=new SessionContext(-connectionId,this.databases.DefaultDatabaseName){CancellationToken=lifetime.Token};
             var receive=ReceiveAsync();DatabaseTransaction? transaction=null;string? transactionDatabase=null;Guid transactionId=default;
             try{
                 await foreach(var entry in input.Reader.ReadAllAsync(lifetime.Token).ConfigureAwait(false)){
                     using var reservation=entry.Reservation;
+                    using var activity=entry.Activity;
                     lifetime.Token.ThrowIfCancellationRequested();
                     if(entry.Request is CancellationBarrier barrier){
                         var acknowledgement=new byte[8];BinaryPrimitives.WriteInt64LittleEndian(acknowledgement,barrier.Sequence);
@@ -266,11 +267,12 @@ public sealed partial class NativeQueryServer:IDisposable{
                 try{transaction?.Dispose();}
                 finally{
                     try{await receive.ConfigureAwait(false);}catch(OperationCanceledException){}catch(IOException){}catch(SocketException){}
-                    finally{while(input.Reader.TryRead(out var abandoned)){abandoned.Reservation?.Dispose();}}
+                    finally{while(input.Reader.TryRead(out var abandoned)){abandoned.Reservation?.Dispose();abandoned.Activity?.Dispose();}}
                 }
             }
             async Task ReceiveAsync(){
                 IDisposable? reservation=null;
+                IDisposable? activity=null;
                 object Parse(ReadOnlySequence<byte> frame){verifyOwner?.Invoke();verifyOwner=null;return this.ReadConnectionMessage(frame);}
                 Func<ReadOnlySequence<byte>,object> parse=Parse;
                 if(this.bufferedRequests is{} budget){
@@ -291,13 +293,15 @@ public sealed partial class NativeQueryServer:IDisposable{
                             reservation?.Dispose();reservation=null;
                         }else if(request is NativeQueryRequest query&&!ReferenceEquals(query,DiscoverConnectionPolicy)){
                             lock(requestGate){request=new QueuedRequest(query,checked(++receivedSequence));}
+                            activity=this.databases.GatewayTransactions?.QueryActivity.BeginQuery();
                         }
-                        await input.Writer.WriteAsync((request,reservation),lifetime.Token).ConfigureAwait(false);
+                        await input.Writer.WriteAsync((request,reservation,activity),lifetime.Token).ConfigureAwait(false);
                         reservation=null;
+                        activity=null;
                     }
                     input.Writer.TryComplete();lifetime.Cancel();
                 }catch(Exception ex){input.Writer.TryComplete(ex);lifetime.Cancel();}
-                finally{reservation?.Dispose();}
+                finally{activity?.Dispose();reservation?.Dispose();}
             }
         }
     }

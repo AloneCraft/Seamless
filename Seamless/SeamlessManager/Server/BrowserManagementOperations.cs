@@ -32,6 +32,8 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.ReadPhysicalHostAsync(cancellationToken));
     public Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.StartStoreMoveAsync(request,cancellationToken));
     public Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.ReadStoreMovesAsync(cancellationToken));
+    public Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeTraceAsync(()=>this.operations.StorePlacementComparisonAsync(request,cancellationToken));
     public Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.QueryResourceHeatAsync(query,cancellationToken));
     public Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>this.InvokeTraceAsync(()=>this.operations.WatchQueryTraceAsync(query,cancellationToken));
     private async Task<T> InvokeTraceAsync<T>(Func<Task<T>> operation){

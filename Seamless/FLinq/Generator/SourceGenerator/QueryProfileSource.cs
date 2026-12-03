@@ -414,11 +414,12 @@ internal static class QueryProfileSource{
     private static (string Body,string Helpers)? InstrumentFinalStageWhere(FLinqIncrementalGenerator.Linq傍受対象型 target,
         GenerationState state,ExecutionProfileBinding? binding,string body,string helpers,ProjectionInstrumentation? projection){
         var directSpanTopK=body.IndexOf(QueryProbeMarkers.DirectSpanTopK,StringComparison.Ordinal)>=0;
+        var hasBlockWhereHelper=helpers.IndexOf(QueryProbeMarkers.WhereEntry,StringComparison.Ordinal)>=0;
         if(binding?.Document.CallSite is not{} site||!Available(target)||target.Method.IsAsync
             ||state.GeneratedFragments.Count!=1
             ||state.GeneratedFragments[0] is not(Enumerable or PipelineTerminal)
             ||(!directSpanTopK&&state.GeneratedFragments[0] is PipelineTerminal{IsArrayTerminal:false})
-            ||(projection is null&&!directSpanTopK&&state.GeneratedFragments[0] is not(SelectManyBase or PipelineEnumerable)
+            ||(projection is null&&!directSpanTopK&&!hasBlockWhereHelper&&state.GeneratedFragments[0] is not(SelectManyBase or PipelineEnumerable)
                 &&!binding.Document.Nodes.Any(node=>node.Label=="Join"||node.Properties.ContainsKey("GeneratedInnerWhereMarker")))
             ||target.SemanticModel.Compilation.GetTypeByMetadataName("Seamless.Execution.IQueryProbe")?.GetMembers("Where")
                 .OfType<IMethodSymbol>().Any(method=>method.Arity==1)!=true
@@ -681,6 +682,10 @@ internal static class QueryProfileSource{
             string? terminalUpstream=null;
             string? whereValue=null;
             foreach(var statement in next.Statements){
+                if(Has(statement,QueryProbeMarkers.WhereEntry)){
+                    if(this.WhereIndex(statement) is{} start&&startedWhere.Add(start)){statements.Add(this.WhereInput(start));}
+                    continue;
+                }
                 if(Has(statement,QueryProbeMarkers.WhereValue)){
                     whereValue=this.supportsWhereValues&&statement is ExpressionStatementSyntax{Expression:AssignmentExpressionSyntax{Right:IdentifierNameSyntax value}}
                         ?value.Identifier.Text:null;
@@ -752,8 +757,8 @@ internal static class QueryProfileSource{
         }
         private string? Marker(SyntaxTriviaList trivia)=>this.localDepth>1?null:trivia.Where(item=>item.IsKind(SyntaxKind.MultiLineCommentTrivia)).Select(item=>item.ToString()).FirstOrDefault(text=>text==QueryProbeMarkers.Input||text==QueryProbeMarkers.Unknown);
         private static SyntaxTriviaList StripTrivia(SyntaxTriviaList trivia)=>SyntaxFactory.TriviaList(trivia.Where(item=>!(item.IsKind(SyntaxKind.MultiLineCommentTrivia)&&item.ToString().StartsWith(QueryProbeMarkers.Prefix,StringComparison.Ordinal))));
-        private int? WhereIndex(ExpressionSyntax condition){
-            foreach(var mark in condition.DescendantTrivia()){
+        private int? WhereIndex(SyntaxNode marked){
+            foreach(var mark in marked.DescendantTrivia()){
                 if(!mark.IsKind(SyntaxKind.MultiLineCommentTrivia)||!this.whereNodes.TryGetValue(mark.ToString(),out var node)){continue;}
                 return this.RememberWhere(node);
             }

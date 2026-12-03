@@ -21,6 +21,8 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
     public Task<PhysicalHostReading> ReadPhysicalHostAsync(CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalHostReading>("readPhysicalHost","system",new {},cancellationToken);
     public Task<PhysicalStoreMoveStatus> StartStoreMoveAsync(PhysicalStoreMoveRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalStoreMoveStatus>("startStoreMove","system",request,cancellationToken);
     public Task<PhysicalStoreMoveStatus[]> ReadStoreMovesAsync(CancellationToken cancellationToken=default)=>this.CallAsync<PhysicalStoreMoveStatus[]>("readStoreMoves","system",new{},cancellationToken);
+    public async Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
+        (await this.CallAsync<PhysicalStorePlacementResponse>("storePlacementComparison","system",request,cancellationToken).ConfigureAwait(false)).Comparison;
     /// <summary>確定済みの物理構成に対応する配置の比較結果を管理DBに登録する。</summary>
     public Task<bool> SavePhysicalPlacementMeasurementsAsync(PhysicalPlacementMeasurements measurements,CancellationToken cancellationToken=default)=>
         this.CallAsync<bool>("savePhysicalPlacementMeasurements","system",measurements,cancellationToken);

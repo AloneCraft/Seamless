@@ -129,18 +129,24 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     internal static string SerializeStageTrace(OptimizationTraceDocument trace,string? original,string? logical,string? pipeline,string finalBody,
-        ExecutionPlanDocument? finalPlan,GeneratedPlanRange[]? finalRanges=null,Dictionary<string,ExecutionPlanDocument>? stageProfiles=null)=>
-        NetStandardJson.Serialize(new{
+        ExecutionPlanDocument? finalPlan,GeneratedPlanRange[]? finalRanges=null,Dictionary<string,ExecutionPlanDocument>? stageProfiles=null){
+        var originalGraph=OptimizationStageGraphs.FromCode(original,includeProjectionValues:true);
+        var finalGraph=OptimizationStageGraphs.FromPlan(finalPlan,finalBody,finalRanges);
+        if(originalGraph?.Nodes.Any(node=>node.Kind=="LogicalBinary")==true&&finalGraph?.Nodes.Any(node=>node.Kind=="LogicalBinary")!=true){
+            finalGraph=(finalGraph??new OptimizationStageGraph([],false)) with{LogicalOperandMappingUnavailable=true};
+        }
+        return NetStandardJson.Serialize(new{
             trace.SchemaVersion,trace.MethodKey,trace.Events,trace.LayerTerminations,trace.Summary,
             StageProfiles=stageProfiles,
             Stages=new{Original=original,AfterLogicalOptimization=logical,AfterPipelineOptimization=pipeline,Final=finalBody},
             StageGraphs=new{
-                Original=OptimizationStageGraphs.FromCode(original,includeProjectionValues:true),
+                Original=originalGraph,
                 AfterLogicalOptimization=OptimizationStageGraphs.FromCode(logical,includeProjectionValues:true),
                 AfterPipelineOptimization=OptimizationStageGraphs.FromCode(pipeline,includeProjectionValues:true),
-                Final=OptimizationStageGraphs.FromPlan(finalPlan,finalBody,finalRanges)
+                Final=finalGraph
             }
         });
+    }
 
     private static void WriteOptimizationStageMethods(StringBuilder builder,Linq傍受対象型 target,GenerationState state,string finalBody,string markedBody,
         string markedHelpers,List<ExecutionPlanDraft> plans,int previousPlanCount,ExecutionProfileBinding? binding){
@@ -341,7 +347,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var call=syntax.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>().FirstOrDefault(invocation=>
                 invocation.Expression is MemberAccessExpressionSyntax member&&member.Name.SpanStart+returnPrefix.Length==filters[index].Start);
             var predicate=call?.ArgumentList.Arguments.LastOrDefault()?.Expression;
-            if(predicate is not LambdaExpressionSyntax{ExpressionBody:not null,Modifiers.Count:0} lambda){return null;}
+            if(predicate is not LambdaExpressionSyntax{Modifiers.Count:0} lambda){return null;}
             var parameter=SingleParameter(lambda);
             if(parameter is null){return null;}
             predicates.Add(lambda,(index,parameter));
@@ -507,6 +513,21 @@ public sealed partial class FLinqIncrementalGenerator {
             var upstreamArgument=whereUpstream is null?"":","+whereUpstream;
             var sample=valueProbe?","+parameter:"";
             var begin=$"{sourceOutput}{probe}.WhereInput({index}{upstreamArgument});";
+            if(lambda.Block is{} predicateBlock){
+                // 述語の後処理が正常に終わったときだけ判定を確定する。
+                var end=Name("__whereCompleted");
+                if(valueProbe){
+                    var sampleName=Name("__whereInputValue");
+                    begin+=$"var {sampleName}={parameter};";
+                    sample=","+sampleName;
+                }
+                var returns=predicateBlock.DescendantNodes(node=>node is not(AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
+                    .OfType<ReturnStatementSyntax>();
+                var rewrittenBlock=predicateBlock.ReplaceNodes(returns,(_,statement)=>
+                    SyntaxFactory.ParseStatement($"{{{passed}=({statement.Expression});goto {end};}}").WithTriviaFrom(statement));
+                return lambda.WithBody(SyntaxFactory.ParseStatement(
+                    $"{{{begin}bool {passed};{rewrittenBlock}{end}:;{probe}.Where({index},{passed}{sample});return {passed};}}"));
+            }
             if(StripParentheses(lambda.ExpressionBody!) is ThrowExpressionSyntax thrownPredicate){
                 return lambda.WithBody(SyntaxFactory.ParseStatement($"{{{begin}throw {thrownPredicate.Expression};}}"));
             }
@@ -527,6 +548,9 @@ public sealed partial class FLinqIncrementalGenerator {
             var properties=new Dictionary<string,string>();
             if(sampledNodes.Contains(node.Id)){properties.Add("GeneratedOperatorValueFlow","True");}
             if(branches.TryGetValue(node.Id,out var branch)&&branch is not null){properties.Add("GeneratedProjectionBranch",branch);}
+            if(branches.ContainsKey(node.Id)&&profileGraph.FirstOrDefault(parent=>parent.Kind=="LogicalBinary"&&parent.Inputs.Contains(node.Id,StringComparer.Ordinal)) is {} logical){
+                properties.Add("GeneratedProjectionOperand",logical.Inputs[0]==node.Id?"Left":"Right");
+            }
             return new ExecutionPlanNode(node.Id,node.Kind=="Input"?"EnumeratedInput":"PipelineStage",node.Label,node.Inputs,
                 null,null,node.Start??0,node.Length??0,properties){Layer="Selected"};
         }).ToArray();

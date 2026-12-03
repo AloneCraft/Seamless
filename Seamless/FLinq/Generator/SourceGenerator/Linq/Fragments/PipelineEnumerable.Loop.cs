@@ -202,6 +202,9 @@ internal sealed partial class PipelineEnumerable {
         builder.AppendLine(IndentBlock(string.Format(successStatement,sourceCurrentName),"            "));
         builder.AppendLine("        }");
         builder.AppendLine($"        this.{this.StateName(concatIndex)}=2;");
+        if(stage.Kind==PipelineStageKind.Concat) {
+            builder.AppendLine($"        {enumeratorName}.Dispose();");
+        }
         builder.AppendLine("    }");
         if(stage.Kind==PipelineStageKind.Concat) {
             builder.AppendLine($"    while({this.SecondEnumeratorName(this.SecondOrdinal(concatIndex))}.TryGetNext(out var {this.ItemName(concatIndex+1)})) {{");

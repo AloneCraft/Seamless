@@ -7,7 +7,6 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
     public Fragment ScalarFragment => scalarFragment;
     public string[] OuterParameterNames { get; init; } =Array.Empty<string>();
     public string BodyExpression { get; init; } = string.Empty;
-    internal string? PipelineStageBody { get; init; }
     internal sealed record ProjectedAny(PlanSourceLocation Condition,PlanSourceLocation WhenTrue,PlanSourceLocation WhenFalse);
     internal ProjectedAny? AnyBranches { get; init; }
     internal string AnyMarker(string part)=>FormattableString.Invariant(

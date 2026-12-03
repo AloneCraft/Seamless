@@ -293,6 +293,8 @@ internal sealed partial class PipelineEnumerable {
             body.AppendLine($"    {consumerName}.Consume({currentName});");
             return "{\n"+body.ToString().TrimEnd()+"\n}";
         }
+        var secondDeclaration = $"using var {secondName}={secondExpression};";
+        string SecondLoop() => this.RenderRootLoop(secondRoot,secondPredicates,secondName,secondItemName,StagesBody(secondItemName));
         string firstLoop;
         if(firstRoot is RangeRoot range) {
             var start = $"__concatStart{this.result}";
@@ -320,10 +322,32 @@ internal sealed partial class PipelineEnumerable {
                     """;
             }
         } else {
-            firstLoop=$"using var {firstName}={firstExpression};\n"+this.RenderRootLoop(firstRoot,firstPredicates,firstName,firstItemName,StagesBody(firstItemName));
+            var firstTraversal = this.RenderRootLoop(firstRoot,firstPredicates,firstName,firstItemName,StagesBody(firstItemName));
+            if(firstRoot is not DirectSpanRootBase) {
+                var firstClosed = $"__concatFirstClosed{this.result}";
+                // 右の式の評価時点を維持し、右の取得前に左の列挙子を閉じる。
+                return $$"""
+                    {
+                        {{localDeclarations}}
+                        var {{firstName}}={{firstExpression}};
+                        var {{firstClosed}}=false;
+                        try {
+                            {{secondDeclaration}}
+                            {{IndentLines(firstTraversal,"        ").TrimStart()}}
+                            {{firstClosed}}=true;
+                            {{firstName}}.Dispose();
+                            {{IndentLines(SecondLoop(),"        ").TrimStart()}}
+                        } finally {
+                            if(!{{firstClosed}}) {
+                                {{firstName}}.Dispose();
+                            }
+                        }
+                    }
+                    """;
+            }
+            firstLoop=$"using var {firstName}={firstExpression};\n"+firstTraversal;
         }
         // 第1ソースが Range のときも、第2ソースの式は第1ソースの引数の検査の後、要素を流す前に評価する(従来の構造体の作成と同じ順)。
-        var secondDeclaration = $"using var {secondName}={secondExpression};";
         string body;
         if(firstRoot is RangeRoot) {
             var split = firstLoop.IndexOf("var __concatEnd",StringComparison.Ordinal);
@@ -336,7 +360,7 @@ internal sealed partial class PipelineEnumerable {
             {
                 {{localDeclarations}}
                 {{IndentLines(body,"    ").TrimStart()}}
-                {{IndentLines(this.RenderRootLoop(secondRoot,secondPredicates,secondName,secondItemName,StagesBody(secondItemName)),"    ").TrimStart()}}
+                {{IndentLines(SecondLoop(),"    ").TrimStart()}}
             }
             """;
     }
@@ -730,6 +754,10 @@ internal sealed partial class PipelineEnumerable {
             outerBody.AppendLine($"        var {innerItemName}={innerArrName}[{innerIdxName}];");
             outerBody.AppendLine(IndentLines(innerLoopCode,"        "));
             outerBody.AppendLine($"    }}");
+        } else if(selectManyStage.InnerIsList) {
+            outerBody.AppendLine($"    foreach(var {innerItemName} in (global::System.Collections.Generic.List<{innerElementType}>){innerSeqName}){{");
+            outerBody.AppendLine(IndentLines(innerLoopCode,"        "));
+            outerBody.AppendLine("    }");
         } else {
             outerBody.AppendLine($"    if({innerSeqName} is {innerElementType}[] {innerArrName}){{");
             outerBody.AppendLine($"        for(var {innerIdxName}=0;{innerIdxName}<{innerArrName}.Length;{innerIdxName}++){{");

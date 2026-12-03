@@ -221,7 +221,7 @@ public partial class Dictionary<TKey, TValue, TKeySerializer, TValueSerializer> 
         Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator>? scan=null;
         try{
             scan=this.OpenScan(lease.EndAddress);
-            return new CopySnapshot(lease,scan,new KeyValueIterator(this.SerializationBudget));
+            return new CopySnapshot(lease,scan,new IndexedCopyIterator(this.SerializationBudget));
         }catch{
             try{scan?.Dispose();}
             finally{lease.Dispose();}
@@ -230,11 +230,26 @@ public partial class Dictionary<TKey, TValue, TKeySerializer, TValueSerializer> 
     }
     IndexedStoreSnapshot<TKey,TValue> IndexedStoreSnapshotSource<TKey,TValue>.OpenIndexedSnapshot()=>this.OpenIndexedSnapshot();
 
-    private sealed class CopySnapshot(IDisposable lease,Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator> scan,KeyValueIterator iterator)
+    private sealed class IndexedCopyIterator(global::Seamless.Execution.ResourceBudget? budget):IterateLookupIteratorFunctions_List<KeyValuePair<TKey,TValue>>{
+        private readonly StoreSerializer<TKey,TKeySerializer> keySerializer=new(budget);
+        private readonly StoreSerializer<TValue,TValueSerializer> valueSerializer=new(budget);
+        internal long AcceptedPayloadBytes{get;private set;}
+        public override bool Reader<TSourceLogRecord>(in TSourceLogRecord logRecord,RecordMetadata recordMetadata,long numberOfRecords,out CursorRecordResult cursorRecordResult){
+            if(logRecord.Info.Tombstone){return Skip(out cursorRecordResult);}
+            var key=logRecord.Key;
+            var value=logRecord.ValueSpan;
+            var accepted=this.Accept(new(this.keySerializer.Deserialize(key),this.valueSerializer.Deserialize(value)),recordMetadata,out cursorRecordResult);
+            if(cursorRecordResult==CursorRecordResult.Accept){this.AcceptedPayloadBytes+=(long)key.Length+value.Length;}
+            return accepted;
+        }
+    }
+
+    private sealed class CopySnapshot(IDisposable lease,Scans.IndexScan<SpanByteStoreFunctions,SpanByteStoreAllocator> scan,IndexedCopyIterator iterator)
         :IndexedStoreSnapshot<TKey,TValue>{
-        private KeyValueIterator reader=iterator;
+        private IndexedCopyIterator reader=iterator;
         private bool complete;
         private bool disposed;
+        public long AcceptedPayloadBytes=>this.reader.AcceptedPayloadBytes;
 
         public ReadOnlyMemory<KeyValuePair<TKey,TValue>> ReadNext(){
             ObjectDisposedException.ThrowIf(this.disposed,this);

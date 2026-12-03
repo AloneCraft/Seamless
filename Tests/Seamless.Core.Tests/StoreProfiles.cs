@@ -21,7 +21,7 @@ public sealed class StoreProfiles{
         using var values=data.Create();
         for(var index=0;index<count;index++){values[index]=index^42;}
         if(sequential){Assert.True(data.Store.Log.HeadAddress>data.Store.Log.BeginAddress);}
-        using var scan=sequential?global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential():null;
+        using global::Seamless.Collections.Tsavorite.Scans.Lookup.SequentialRequest? scan=sequential?global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential():null;
         var actual=values.ToArray();
         Assert.Equal(count,actual.Length);
         Assert.Equal(count,actual.Select(pair=>pair.Key).Distinct().Count());

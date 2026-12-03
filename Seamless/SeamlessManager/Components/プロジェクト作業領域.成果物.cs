@@ -3,20 +3,29 @@ namespace Seamless.Management.Components;
 public partial class プロジェクト作業領域{
     private Task 成果物検査時Async(ソース文書 文書)=>this.実行Async(()=>this.成果物検査Async(文書),false);
     // DLL の場所を空にして検査を頼むと、サーバーが SDK でビルドしてから検査する(取り込みのときも同じくビルドし直して検査する)。
-    private Task SDKビルド検査時Async(ソース文書 文書){
+    [Microsoft.AspNetCore.Components.CascadingParameter]private 管理作業時計? 共通時計{get;set;}
+    private async Task SDKビルド検査時Async(ソース文書 文書){
+        using var 時計=this.共通時計?.開始("sdk-build",表示文言.取得("C# をビルド中"),Path.GetFileName(文書.情報.ProjectPath));
+        if(this.共通時計 is not null&&時計 is null){return;}
         文書.成果物パス="";
-        return this.実行Async(()=>this.成果物検査Async(文書),false,完了音か:true);
+        await this.実行Async(()=>this.成果物検査Async(文書),false,完了音か:true);
     }
     private void 完了音を通知(string 結果){this.完了音=結果;this.完了音番号++;}
     private Task 成果物取込時Async(ソース文書 文書)=>this.実行Async(()=>this.成果物取込Async(文書),false);
     // 1回の操作で、DB の下書きへの反映・SDK のビルドと検査・取り込みまで進める。
     // 移行の内容は DB 画面の差分に表示し、「この変更を適用」で公開する。
-    private Task 反映してビルドし取込時Async(ソース文書 文書)=>this.実行Async(async()=>{
-        await this.DB下書きへ反映Async(文書);
-        文書.成果物パス="";
-        await this.成果物検査Async(文書);
-        await this.成果物取込Async(文書);
-    },false,完了音か:true);
+    private async Task 反映してビルドし取込時Async(ソース文書 文書){
+        using var 時計=this.共通時計?.開始("sdk-import",表示文言.取得("下書きを反映してビルド中"),Path.GetFileName(文書.情報.ProjectPath));
+        if(this.共通時計 is not null&&時計 is null){return;}
+        await this.実行Async(async()=>{
+            await this.DB下書きへ反映Async(文書);
+            文書.成果物パス="";
+            this.共通時計?.段階を変更("running",表示文言.取得("C# をビルド中"));
+            await this.成果物検査Async(文書);
+            this.共通時計?.段階を変更("running",表示文言.取得("ビルド成果物を取り込み中"));
+            await this.成果物取込Async(文書);
+        },false,完了音か:true);
+    }
     private async Task 成果物検査Async(ソース文書 文書){
         文書.成果物=null;文書.成果物案内=null;文書.成果物エラーか=false;
         try{

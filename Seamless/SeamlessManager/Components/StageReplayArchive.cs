@@ -15,6 +15,25 @@ internal sealed record StageReplayArchive(int Format,QueryOptimizationStage Stag
     public Guid? ComparisonId{get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? ArtifactHash{get;init;}
+    internal SavedStageSource? Source{get;init;}
+    internal bool CanOpenSource{get;init;}=true;
+
+    internal StageReplayArchive WithSource(StageReplayTarget target,QueryOptimizationComparison comparison,string? planKey,IEnumerable<string>? measuredNodes){
+        if(ComparisonId!=comparison.ComparisonId||ArtifactHash is null||ArtifactHash!=comparison.ArtifactHash
+            ||!comparison.Executions.Any(run=>run.Stage==Stage&&run.ExecutionId==ExecutionId)){
+            throw new InvalidDataException("保存する実行と生成コードの識別情報が一致しません。");
+        }
+        var stage=Stage.ToString();
+        if(comparison.Trace is not {ValueKind:JsonValueKind.Object} trace||!trace.TryGetProperty("Stages",out var bodies)
+            ||bodies.ValueKind!=JsonValueKind.Object||!bodies.TryGetProperty(stage,out var body)||body.ValueKind!=JsonValueKind.String
+            ||string.IsNullOrEmpty(body.GetString())){return this;}
+        var graphs=new Dictionary<string,JsonElement>();
+        if(trace.TryGetProperty("StageGraphs",out var stages)&&stages.ValueKind==JsonValueKind.Object
+            &&stages.TryGetProperty(stage,out var graph)&&graph.ValueKind==JsonValueKind.Object){graphs.Add(stage,graph);}
+        var selected=JsonSerializer.SerializeToElement(new{Stages=new Dictionary<string,JsonElement>{{stage,body}},StageGraphs=graphs});
+        return this with{Source=new(target,Stage,ExecutionId,comparison.ComparisonId,ArtifactHash,selected,planKey,
+            measuredNodes?.Order(StringComparer.Ordinal).ToArray()??[])};
+    }
 
     internal static StageReplayArchive[] FromComparison(QueryOptimizationComparison comparison)=>comparison.Executions
         .Where(execution=>execution is {ExecutionId:not null,ObservedOutputCount:not null,Replay:not null})
@@ -141,7 +160,8 @@ internal sealed record StageReplayArchive(int Format,QueryOptimizationStage Stag
             if(region.SampleableNodes is{} sampleable&&(sampleable.Length is <1 or >24
                 ||sampleable.Distinct(StringComparer.Ordinal).Count()!=sampleable.Length
                 ||sampleable.Any(id=>id is null||!nodes.Contains(id)||region.Labels[id] is not("Select" or "Count" or "LongCount"
-                    or "Any" or QueryStageOperatorRegion.AnyWhenTrue or QueryStageOperatorRegion.AnyWhenFalse)))){return false;}
+                    or "Any" or QueryStageOperatorRegion.AnyWhenTrue or QueryStageOperatorRegion.AnyWhenFalse
+                    or QueryStageOperatorRegion.AnyOnLeft or QueryStageOperatorRegion.AnyOnRight)))){return false;}
             if(region.JoinInputRoles is{} roles){
                 if(roles.Count is <1 or >24){return false;}
                 foreach(var (node,inputs) in roles){
@@ -239,3 +259,6 @@ internal sealed record StageReplayArchive(int Format,QueryOptimizationStage Stag
         return true;
     }
 }
+
+internal sealed record SavedStageSource(StageReplayTarget Target,QueryOptimizationStage Stage,Guid ExecutionId,Guid ComparisonId,
+    string ArtifactHash,JsonElement Trace,string? PlanKey,string[] MeasuredNodes);

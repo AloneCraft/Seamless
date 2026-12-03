@@ -404,8 +404,8 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
                 lsn=receipt.Lsn;await receipt.Durable.ConfigureAwait(false);durable=true;
             }
             installationStarted=true;
-            foreach(var change in changes){ApplyCommitted(change,lsn);}
             if(entries.Count!=0){this.DatabaseBudget?.InvalidateJoinCalibrations();}
+            foreach(var change in changes){ApplyCommitted(change,lsn);}
             // 対象表の書き込み枠を返す前に、移動に必要な最後の更新を公開する。
             foreach(var copy in this.storeCopies){copy.Record(lsn,entries);}
             this.AppliedLsn=Math.Max(this.AppliedLsn,lsn);this.failure.ThrowIfFailed();
@@ -644,7 +644,6 @@ public sealed partial class TransactionScope:IAsyncDisposable{
     internal long ImportedJoinMemoryLimit=>this.QueryMemoryBudget?.MemoryLimitBytes??0;
     internal (long? Revision,double DelayPercent) ImportedJoinCalibrationPolicy=>
         this.state.JoinCalibrationPolicy??=(this.QueryMemoryBudget?.ReadJoinCalibrationPolicy?.Invoke()??(null,0d));
-
     private readonly State state;
     private readonly TransactionScope? parent;
     private readonly global::Seamless.Execution.ResourceReservation? metadata;
@@ -726,7 +725,18 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         using var access=this.Enter(allowQuery:true);var changes=this.GetChanges(participant);var previous=this.state.QueryThread;this.state.QueryThread=Environment.CurrentManagedThreadId;
         try{operation((TChanges)changes,ref value);this.state.Context.ThrowIfUnavailable();}finally{this.state.QueryThread=previous;}
     }
+    internal bool MoveNextRow<TChanges,TRecord>(ITransactionParticipant participant,IEnumerator<TRecord> iterator)
+        where TChanges:class,ITransactionChanges{
+        using var access=this.Enter(allowQuery:true);
+        // 各行で既存の取引操作と同じ表アクセス、所属、変更セットの型を確認する。
+        _=(TChanges)this.GetChanges(participant);
+        var result=iterator.MoveNext();
+        this.state.Context.ThrowIfUnavailable();
+        return result;
+    }
     internal bool HasChangeSet(ITransactionParticipant participant)=>this.state.Changes.ContainsKey(participant);
+    internal bool HasPendingTableWrites(ITransactionParticipant participant)=>
+        this.state.Changes.TryGetValue(participant,out var changes)&&changes is Collections.ITableChanges{HasPendingWrites:true};
     internal bool HasTablePlan=>this.state.Context.TableAccess is not null;
     internal bool CanWriteTable(ITransactionParticipant participant)=>this.state.Context.CanWriteTable(participant);
     internal void CheckTableAccess(ITransactionParticipant participant,bool write)=>this.state.Context.CheckTableAccess(participant,write);
@@ -780,7 +790,7 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         return ValueTask.CompletedTask;
     }
     public ValueTask DisposeAsync(){if(this.closed||Volatile.Read(ref this.state.Retired)!=0){this.closed=true;return ValueTask.CompletedTask;}return this.RollbackAsync();}
-    private IDisposable Enter(bool requireAvailable=true,bool allowQuery=false){
+    private Access Enter(bool requireAvailable=true,bool allowQuery=false){
         if(Volatile.Read(ref this.state.IndependentMetadata)!=0){throw new InvalidOperationException("Wait for the independent metadata commit before using its parent transaction.");}
         if(requireAvailable&&this.state.Context.IsAborted){this.state.Context.ThrowIfUnavailable();}
         ObjectDisposedException.ThrowIf(this.closed,this);
@@ -858,7 +868,7 @@ public sealed partial class TransactionScope:IAsyncDisposable{
             if(errors is not null){throw new AggregateException("Savepoint cleanup failed.",errors);}
         }
     }
-    private sealed class Access(State state,bool operation,bool ownsBusy=true):IDisposable{
+    private readonly struct Access(State state,bool operation,bool ownsBusy=true):IDisposable{
         public void Dispose(){try{if(operation){state.Context.Domain?.EndOperation(state.Context);}}finally{if(ownsBusy){Volatile.Write(ref state.Busy,0);}}}
     }
 }

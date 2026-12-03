@@ -100,6 +100,10 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             case BoundSelect select:
                 var projection=select.Distinct?null:UsesXmlNodes(select.From)?"XmlFunctions":
                     preserveProjection||select.SelectItems.Any(static item=>item.Expression.Type.Name is "geography" or "xml")?"SqlProjection":null;
+                if(projection=="SqlProjection"&&AppContext.TryGetSwitch(SqlViewTranslator.CorrelatedIntegerCountSwitch,out var compareCount)
+                    &&compareCount&&this.TryProjectCorrelatedIntegerCount(select,context,branch,build) is{} counted){
+                    return counted;
+                }
                 return this.Select(select,context,(row,inner)=>build(select.SelectItems.Select(item=>this.Expression(item.Expression,inner)).ToList(),$"(object)({branch},{row})"),projection);
             default:
                 throw new InvalidOperationException(query.GetType().Name);
@@ -108,6 +112,55 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         static bool UsesXmlNodes(BoundFrom from)=>from is BoundNodesFrom
             ||from is BoundJoinFrom join&&(UsesXmlNodes(join.Left)||UsesXmlNodes(join.Right));
     }
+    private string? TryProjectCorrelatedIntegerCount(BoundSelect select,Context context,int branch,Func<IReadOnlyList<string>,string,string> build){
+        if(select is not{From:BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}} outer,Where:null,
+            Distinct:false,HasAggregates:false,Having:null,GroupBy.Count:0}){
+            return null;
+        }
+        var index=-1;
+        BoundSelect? correlation=null;
+        BoundExpression? outerKey=null;
+        BoundExpression? innerKey=null;
+        for(var column=0;column<select.Items.Count;column++){
+            var value=select.Items[column].Expression;
+            if(value is BoundColumn){continue;}
+            if(index>=0||value is not BoundScalarSubquery{Query:var subquery}
+                ||subquery is not{From:BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}} inner,
+                    HasAggregates:true,Distinct:false,Having:null,GroupBy.Count:0,
+                    Where:BoundComparison{Operation:"Equal"} equality}
+                ||subquery.Items is not [{Expression:BoundAggregate{Kind:"COUNT",Argument:null,Distinct:false,Type.Name:"int"}}]){
+                return null;
+            }
+            if(IsBoundIntegerColumn(equality.Left,outer.Row)&&IsBoundIntegerColumn(equality.Right,inner.Row)){
+                outerKey=equality.Left;
+                innerKey=equality.Right;
+            }else if(IsBoundIntegerColumn(equality.Right,outer.Row)&&IsBoundIntegerColumn(equality.Left,inner.Row)){
+                outerKey=equality.Right;
+                innerKey=equality.Left;
+            }else{
+                return null;
+            }
+            index=column;
+            correlation=subquery;
+        }
+        if(correlation is null||outerKey is null||innerKey is null){return null;}
+        var x=this.Variable("c");
+        var y=this.Variable("c");
+        var count=this.Variable("count");
+        var left=this.From(outer,context,select.Scope);
+        var right=this.From(correlation.From,context,correlation.Scope);
+        var leftContext=context.With(select.Scope,new(x,[]));
+        var rightContext=context.With(correlation.Scope,new(y,[]));
+        var values=select.Items.Select(item=>this.Expression(item.Expression,leftContext)).ToArray();
+        var identity=$"(object)({branch},{x})";
+        var scalar=build(values,identity);
+        values[index]=count;
+        var grouped=build(values,identity);
+        return $"{F}.SqlProjection.ProjectCorrelatedIntegerCount({left},{right},{x}=>{this.Expression(outerKey,leftContext)},{y}=>{this.Expression(innerKey,rightContext)},({x},{count})=>{grouped},{x}=>{scalar})";
+    }
+    private static bool IsBoundIntegerColumn(BoundExpression expression,RowBinding row)=>
+        expression.Type.Name=="int"&&IntegerInput(expression) is BoundColumn column&&ReferenceEquals(column.Row,row);
+
     /// <summary>派生表の行の型。1列は ValueTuple&lt;T&gt;、2列以上はタプルの書き方(列は Item1・Item2…)。</summary>
     internal static string TupleType(IReadOnlyList<SqlTypeDescriptor> types,bool identity){
         var names=types.Select(SqlTypeRules.ClrType).ToList();
@@ -250,13 +303,26 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 var leftKeys=new List<string>();
                 var rightKeys=new List<string>();
                 var residual=new List<BoundExpression>();
+                var enableEarlyRight=!tableRoutine
+                    &&join.Kind==JoinKind.Inner
+                    &&join.Right is BoundTableFrom{AsOf:null,Row:{LocalSource:null,Relation.IsView:false}}
+                    &&AppContext.TryGetSwitch(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch,out var earlyEnabled)
+                    &&earlyEnabled;
                 foreach(var conjunct in SqlBinder.Conjuncts(join.Condition)){
                     if(conjunct is BoundComparison{Operation:"Equal"} equal&&this.EquiKeys(equal,scope,leftRows,rightRows,join,context,l,r) is{} keys){
                         leftKeys.Add(keys.Left);
                         rightKeys.Add(keys.Right);
+                        enableEarlyRight&=IntegerInput(equal.Left) is BoundColumn&&IntegerInput(equal.Right) is BoundColumn;
                     }else{
                         residual.Add(conjunct);
                     }
+                }
+                if(enableEarlyRight&&leftKeys.Count!=0&&residual.Count!=0
+                    &&residual.All(c=>IsEarlyIntegerJoinPredicate(c,rightRows))){
+                    var filter=residual.Aggregate(static (x,y)=>new BoundLogical('&',x,y));
+                    var predicate=this.Expression(filter,context.With(scope,new(r,join.Right.Prefix)));
+                    right=$"{right}.Where({r}=>({predicate})==true)";
+                    residual.Clear();
                 }
                 string joined;
                 if(leftKeys.Count==0){
@@ -285,6 +351,26 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             default:
                 throw new InvalidOperationException(from.GetType().Name);
         }
+    }
+    private static bool IsEarlyIntegerJoinPredicate(BoundExpression expression,HashSet<RowBinding> rightRows){
+        if(expression is not BoundComparison comparison){return false;}
+        return IsColumnWithLiteral(comparison.Left,comparison.Right,rightRows)
+            ||IsColumnWithLiteral(comparison.Right,comparison.Left,rightRows);
+
+        static bool IsColumnWithLiteral(BoundExpression column,BoundExpression constant,HashSet<RowBinding> rows)=>
+            IntegerInput(column) is BoundColumn reference&&rows.Contains(reference.Row)
+            &&IntegerInput(constant) is BoundLiteral;
+    }
+    private static BoundExpression? IntegerInput(BoundExpression expression){
+        static int Width(SqlTypeDescriptor type)=>type.Name switch{
+            "tinyint"=>1,"smallint"=>2,"int"=>4,"bigint"=>8,_=>0,
+        };
+        while(expression is BoundConvert conversion){
+            var sourceWidth=Width(conversion.Operand.Type);
+            if(sourceWidth==0||sourceWidth>Width(conversion.Type)){return null;}
+            expression=conversion.Operand;
+        }
+        return Width(expression.Type)>0?expression:null;
     }
     private static bool PhysicalTableSets(BoundFrom from)=>from switch{
         BoundFilteredTableFrom filtered=>PhysicalTableSets(filtered.Table),
@@ -366,17 +452,6 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         var a=this.Variable("l");
         var b=this.Variable("r");
         return $"{left}.LeftJoin({source}.Select({n}=>({join.Right.ElementType}?){n}),{l}=>{leftKey},{r}=>{rightKey},({a},{b})=>({tuple})({a},{b}))";
-    }
-    private static BoundExpression? IntegerInput(BoundExpression expression){
-        static int Width(SqlTypeDescriptor type)=>type.Name switch{
-            "tinyint"=>1,"smallint"=>2,"int"=>4,"bigint"=>8,_=>0,
-        };
-        while(expression is BoundConvert conversion){
-            var sourceWidth=Width(conversion.Operand.Type);
-            if(sourceWidth==0||sourceWidth>Width(conversion.Type)){return null;}
-            expression=conversion.Operand;
-        }
-        return Width(expression.Type)>0?expression:null;
     }
     private static bool IsExactIntegralPrimaryKey(BoundComparison equal,RowBinding row,string keyName)=>
         IsExactIntegralPrimaryKey(equal.Left,equal.Right,row,keyName)

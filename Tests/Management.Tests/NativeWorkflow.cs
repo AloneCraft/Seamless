@@ -21,7 +21,12 @@ public sealed class NativeWorkflow{
         var root=Root();
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))using(var service=new Seamless.Management.Server.ManagementService(store)){
             var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);Publish(service,user,Database());
+            var first=service.GetDefinition(user,"db");
+            var firstReservation=new PublishedCalibrationReservation(1,"db",first.Version,first.ArtifactHash);
+            Assert.Equal(firstReservation,store.ReadPublishedCalibrationReservation("db"));
             var insert=Query("insert","context.GetDatabase<Db>().Rows.Insert(new Tables.Row(new(1),9));return 9;",true);Publish(service,user,insert);
+            Assert.Null(store.ReadPublishedCalibrationReservation(insert.Id));
+            Assert.Equal(firstReservation,store.ReadPublishedCalibrationReservation("db"));
             Assert.Equal(9,Assert.Single(service.Execute(user,Request("insert"),CancellationToken.None)).Value.GetInt32());
             var failure=Query("fail","context.GetDatabase<Db>().Rows.Insert(new Tables.Row(new(2),90));throw new System.InvalidOperationException(\"failure\");",true);Publish(service,user,failure);
             Assert.ThrowsAny<Exception>(()=>service.Execute(user,Request("fail"),CancellationToken.None).ToArray());
@@ -37,6 +42,8 @@ public sealed class NativeWorkflow{
             var brokenDependency=service.SaveDraft(user,new(expanded,2,1));Assert.False(service.Preview(user,new("db",brokenDependency.Revision)).CanApply);Assert.Equal(1,service.GetDefinition(user,"db").Version);
             var extraTable=Database() with{Source=Database().Source with{Revision="4",Files=Database().Source.Files.Select(file=>file with{Text=file.Text.Replace("public Table<Keys.Row,Tables.Row> Rows=>","public Table<Keys.Row,Tables.Row> Other=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));public Table<Keys.Row,Tables.Row> Rows=>",StringComparison.Ordinal)}).ToArray()}};
             Publish(service,user,extraTable,3,1);Assert.Equal(2,service.GetDefinition(user,"sum").Version);Assert.Equal(9,Assert.Single(service.Execute(user,Request("sum"),CancellationToken.None)).Value.GetInt32());
+            var second=service.GetDefinition(user,"db");
+            Assert.Equal(new PublishedCalibrationReservation(1,"db",2,second.ArtifactHash),store.ReadPublishedCalibrationReservation("db"));
             var incompatible=extraTable with{Source=extraTable.Source with{Revision="5",Files=extraTable.Source.Files.Select(file=>file with{Text=file.Text.Replace("public partial int Value{get;}","public partial long Value{get;}",StringComparison.Ordinal)}).ToArray()}};
             var rejected=service.SaveDraft(user,new(incompatible,4,2));var impact=service.Preview(user,new("db",rejected.Revision));Assert.False(impact.CanApply);Assert.Contains(impact.Diagnostics,item=>item.Code=="MigrationRequired");Assert.Equal(2,service.GetDefinition(user,"db").Version);
         }

@@ -47,6 +47,7 @@ public sealed partial class ManagementStore{
             this.Write(()=>this.Put(CalibrationSettingsKind,definitionId,
                 new DatabaseCalibrationSettings(preference.Revision,preference.MaximumLowMemoryDelayPercent)));
             this.calibrationPreferences[definitionId]=preference;
+            this.SignalPublishedCalibration(definitionId);
             return preference;
         }
     }

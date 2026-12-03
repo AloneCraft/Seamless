@@ -17,6 +17,46 @@ public sealed class SqlTransactionSemantics{
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task DatabaseConstraintChecksGatewayCommitBeforeRowsArePublished(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
+        var directory=Path.Combine(data,"warehouse-gateway-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=128<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=global::Seamless.Transactions.TransactionConcurrencyMode.Exclusive};}
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        TableCatalog Table(string name)=>new(name,[new(0,"Id",integer,false),new(1,"Quantity",integer,false)],
+            new("PK_"+name,[new("Id",false)]));
+        var catalog=new DatabaseCatalog("warehouse",[new("dbo",[Table("Stock"),Table("Movements")])]);
+        using var host=await GatewayDatabaseHost.OpenAsync(directory,compiler,options,[catalog]);
+        var initial=Assert.Single(host.Transactions.PublishedCatalog());
+        host.Transactions.ApplyAuthorSource("warehouse",initial.Epoch,$$"""
+            using Seamless.Database;
+            using System.Linq;
+            namespace {{initial.Generated.TypeNamespace}}{
+                public sealed partial class {{initial.Generated.DatabaseName}}{
+                    [DatabaseConstraint]
+                    private static bool StockMatchesMovements(IReader rows)=>
+                        rows.dbo.Stock.Sum(row=>(long)row.Quantity)==rows.dbo.Movements.Sum(row=>(long)row.Quantity);
+                }
+            }
+            """,default);
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(326,"warehouse");
+        Execute(engine,session,"BEGIN TRANSACTION; INSERT dbo.Stock VALUES(1,9); INSERT dbo.Movements VALUES(1,10),(2,-1); COMMIT TRANSACTION;");
+        Assert.Equal(9,Scalar(engine,session,"SELECT SUM(Quantity) FROM dbo.Stock;"));
+        Execute(engine,session,"BEGIN TRANSACTION; INSERT dbo.Stock VALUES(2,11); INSERT dbo.Movements VALUES(3,10);");
+        var error=Assert.Throws<global::Seamless.Transactions.TransactionCommitException>(()=>Execute(engine,session,"COMMIT TRANSACTION;"));
+        Assert.Equal(global::Seamless.Transactions.TransactionOutcomeKind.Aborted,error.Outcome);
+        Assert.Equal("StockMatchesMovements",Assert.IsType<DatabaseConstraintViolationException>(error.InnerException).Constraint);
+        Assert.False(session.IsInTransaction);
+        Assert.Equal(9,Scalar(engine,session,"SELECT SUM(Quantity) FROM dbo.Stock;"));
+        Assert.Equal(9,Scalar(engine,session,"SELECT SUM(Quantity) FROM dbo.Movements;"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PublishedRelationKeepsRowsAndSupportsSqlWrites(bool versioned){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
         var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");

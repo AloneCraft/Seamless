@@ -1,0 +1,20 @@
+{
+  "profiles": {
+    "FLinq 段階別デバッグ · 元の LINQ": {
+      "commandName": "Project",
+      "commandLineArgs": "original"
+    },
+    "FLinq 段階別デバッグ · 論理最適化後": {
+      "commandName": "Project",
+      "commandLineArgs": "logical"
+    },
+    "FLinq 段階別デバッグ · パイプライン最適化後": {
+      "commandName": "Project",
+      "commandLineArgs": "pipeline"
+    },
+    "FLinq 段階別デバッグ · 最終コード": {
+      "commandName": "Project",
+      "commandLineArgs": "final"
+    }
+  }
+}

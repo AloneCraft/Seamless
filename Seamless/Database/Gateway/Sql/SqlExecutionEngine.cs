@@ -25,7 +25,7 @@ public sealed partial class SqlExecutionEngine{
         if(TryReadExecuteLiteral(sql,out var innerSql)){return this.ExecuteModuleBatch(innerSql,session);}
         // 既知のSSMSバッチを全トークンで照合し、利用者の複文はAST境界で分割する。
         var parser=new TSql160Parser(true);
-        var script=parser.Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var script=ScriptDomQuerySyntax.Parse(parser,sql,out var errors) as TSqlScript;
         if(errors.Count>0){throw new SqlQueryException(errors[0].Message,102,errors[0].Line);}
         if(script is null){throw new SqlQueryException("SQL script was not parsed.",102);}
         if(SqlServerFileTableProfile.TryBatch(script,sql,out var databaseUse,out var fileTableSelect)){
@@ -141,7 +141,7 @@ public sealed partial class SqlExecutionEngine{
     }
     private static TSqlScript? ParseAuthorizedScript(string sql){
         if(sql.Length>1048576){throw new SqlQueryException("SQL text exceeds the query limit.",103);}
-        var script=new TSql170Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;
+        var script=ScriptDomQuerySyntax.Parse(new TSql170Parser(true),sql,out var errors) as TSqlScript;
         if(errors.Count>0){throw new SqlQueryException(errors[0].Message,102,errors[0].Line);}
         return script;
     }
@@ -753,11 +753,11 @@ public sealed partial class SqlExecutionEngine{
         ResultColumns(result.Columns,session.DatabaseName),
         session.Enumerate(this.registry.EnumerateSql(session,result.Rows)),-1);
 
-    private static bool IsReadStatement(string sql){var script=new TSql160Parser(true).Parse(new StringReader(sql),out var errors) as TSqlScript;return errors.Count==0&&script is not null&&script.Batches.Sum(static batch=>batch.Statements.Count)==1&&script.Batches.SelectMany(static batch=>batch.Statements).Single() is SelectStatement or PrintStatement;}
+    private static bool IsReadStatement(string sql){var script=ScriptDomQuerySyntax.Parse(new TSql160Parser(true),sql,out var errors) as TSqlScript;return errors.Count==0&&script is not null&&script.Batches.Sum(static batch=>batch.Statements.Count)==1&&script.Batches.SelectMany(static batch=>batch.Statements).Single() is SelectStatement or PrintStatement;}
     private QueryResult ExecuteCore(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values){
         if(string.IsNullOrWhiteSpace(sql)){return QueryResult.Empty;}
         var parser=new TSql160Parser(true);
-        var fragment=parser.Parse(new StringReader(sql),out var errors);
+        var fragment=ScriptDomQuerySyntax.Parse(parser,sql,out var errors);
         if(errors.Count>0){throw new SqlQueryException(errors[0].Message,102,errors[0].Line);}
         if(fragment is not TSqlScript parsed||parsed.Batches.Sum(b=>b.Statements.Count)!=1){throw new SqlQueryException("Use ExecuteBatch for multiple statements.");}
         var statement=parsed.Batches.SelectMany(b=>b.Statements).Single();

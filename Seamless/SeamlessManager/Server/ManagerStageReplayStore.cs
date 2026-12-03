@@ -21,6 +21,11 @@ internal sealed class ManagerStageReplayStore(string? root){
         if(archive.ArtifactHash is null||archive.ComparisonId is null){throw new InvalidDataException("実行した成果物を確認できません。");}
         var bytes=JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
         _=StageReplayArchive.Read(bytes);
+        if(archive.Source is {} source){
+            ValidateSource(source,target,archive);
+            bytes=JsonSerializer.SerializeToUtf8Bytes(new{archive,source},ManagementJson.Options);
+            if(bytes.Length>ManagementWire.MaximumBytes){throw new InvalidDataException("生成コードを含む実行記録のサイズ上限を超えています。");}
+        }
         lock(this.gate){
             var folder=this.Folder(user,target);
             var files=ReadFiles(folder);
@@ -54,11 +59,35 @@ internal sealed class ManagerStageReplayStore(string? root){
         lock(this.gate){
             var file=ReadFiles(this.Folder(user,target)).SingleOrDefault(value=>value.Entry.ExecutionId==executionId);
             if(file.Path is null){throw new ManagementException("NotFound","保存した実行が見つかりません。");}
-            var archive=StageReplayArchive.Read(ReadBytes(file.Path));
+            var bytes=ReadBytes(file.Path);
+            using var document=JsonDocument.Parse(bytes);
+            if(document.RootElement.ValueKind!=JsonValueKind.Object){throw new InvalidDataException("保存された実行記録の形式が不正です。");}
+            var archive=StageReplayArchive.Read(document.RootElement.TryGetProperty("archive",out var run)
+                ?Encoding.UTF8.GetBytes(run.GetRawText()):bytes);
             if(archive.ExecutionId!=file.Entry.ExecutionId||archive.Stage!=file.Entry.Stage||archive.ArtifactHash is null||archive.ComparisonId is null){
                 throw new InvalidDataException("保存された実行の識別情報が一致しません。");
             }
+            if(run.ValueKind!=JsonValueKind.Undefined){
+                if(!document.RootElement.TryGetProperty("source",out var value)||value.Deserialize<SavedStageSource>(ManagementJson.Options) is not {} source){
+                    throw new InvalidDataException("保存された生成コードを読み取れません。");
+                }
+                ValidateSource(source,target with{PublishedVersion=file.Entry.PublishedVersion},archive);
+                return archive with{Source=source};
+            }
             return archive;
+        }
+    }
+
+    private static void ValidateSource(SavedStageSource source,StageReplayTarget target,StageReplayArchive archive){
+        if(source.Target!=target||source.ExecutionId!=archive.ExecutionId||source.Stage!=archive.Stage||
+            source.ComparisonId!=archive.ComparisonId||source.ArtifactHash!=archive.ArtifactHash){
+            throw new InvalidDataException("保存された生成コードと実行の識別情報が一致しません。");
+        }
+        var graph=OptimizationStageGraphView.Read(source.Trace,source.Stage);
+        if(graph.Code is not {Length:>0}||source.MeasuredNodes is not {Length:<=96}
+            ||(source.PlanKey is {} key?key.Length!=64||!key.All(Uri.IsHexDigit):source.MeasuredNodes.Length!=0)
+            ||source.MeasuredNodes.Any(id=>!graph.Nodes.Any(node=>node.Id==id&&node.Start.HasValue))){
+            throw new InvalidDataException("保存された生成コードと計測ノードの対応が不正です。");
         }
     }
 
@@ -93,7 +122,7 @@ internal sealed class ManagerStageReplayStore(string? root){
     private static byte[] ReadBytes(string path){
         SourceWorkspace.CheckLinks(path);
         using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
-        if(stream.Length>StageReplayArchive.MaximumBytes){throw new InvalidDataException("段階実行記録のサイズ上限を超えています。");}
+        if(stream.Length>ManagementWire.MaximumBytes){throw new InvalidDataException("保存された実行記録のサイズ上限を超えています。");}
         var bytes=new byte[(int)stream.Length];
         stream.ReadExactly(bytes);
         return bytes;
@@ -115,7 +144,7 @@ internal sealed class ManagerStageReplaySession(ManagerStageReplayStore store,IM
 
     internal async Task<SavedStageReplay> SaveAsync(StageReplayTarget target,StageReplayArchive archive){
         var id=await sessionId().ConfigureAwait(false);
-        var requireSource=HasSourceSamples(archive);
+        var requireSource=archive.Source is not null||HasSourceSamples(archive);
         var user=Authorize(id,target,requireSource);
         var result=store.Save(user.Name,target,archive);
         _=Authorize(id,target,requireSource);
@@ -126,8 +155,8 @@ internal sealed class ManagerStageReplaySession(ManagerStageReplayStore store,IM
         var id=await sessionId().ConfigureAwait(false);
         var user=Authorize(id,target);
         var result=store.Read(user.Name,target,executionId);
-        _=Authorize(id,target,HasSourceSamples(result));
-        return result;
+        user=Authorize(id,target,HasSourceSamples(result));
+        return HasPermissions(user,target,requireSource:true)?result:result with{Source=null,CanOpenSource=false};
     }
 
     private UserInfo Authorize(string? id,StageReplayTarget target,bool requireSource=false){
@@ -138,13 +167,15 @@ internal sealed class ManagerStageReplaySession(ManagerStageReplayStore store,IM
             !ValidHash(target.SourceHash)||!ValidHash(target.DraftBundleHash)){
             throw new ManagementException("InvalidRequest","記録の問い合わせを特定できません。");
         }
+        if(!HasPermissions(user,target,requireSource)){throw new ManagementException("Permission","この問い合わせの実行記録を扱う権限がありません。");}
+        return user;
+    }
+
+    private static bool HasPermissions(UserInfo user,StageReplayTarget target,bool requireSource){
         var permissions=ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute;
         if(target.SourceHash is not null||target.DraftBundleHash is not null){permissions|=ManagementPermission.Apply;}
         if(requireSource&&target.ObjectId is not null){permissions|=ManagementPermission.Edit;}
-        if(user.Disabled||!user.Grants.Any(grant=>(grant.Database=="*"||grant.Database==target.Database)&&(grant.Permissions&permissions)==permissions)){
-            throw new ManagementException("Permission","この問い合わせの実行記録を扱う権限がありません。");
-        }
-        return user;
+        return !user.Disabled&&user.Grants.Any(grant=>(grant.Database=="*"||grant.Database==target.Database)&&(grant.Permissions&permissions)==permissions);
     }
 
     private static bool ValidHash(string? hash)=>hash is null||hash.Length==64&&hash.All(Uri.IsHexDigit);

@@ -77,6 +77,7 @@ internal abstract class DirectSpanRootBase(
     public override bool CountPreserving => true;
     public override string StructMethod => string.Empty;
     public override string GetEnumeratorExpression => RenderEnumeratorExpression(this.EnumeratorTypeName,this.SourceExpression);
+    internal string RenderSourceBinding(string localName)=>$"{this.SourceTypeName} {localName}={this.SourceExpression};";
     public override string GetEnumeratorPrimaryConstructorParameters => $"{this.SourceTypeName} source";
     public override string GetEnumeratorFields => $"private {this.IndexTypeName} {this.e}=-1;";
     public override string GetTryGetNextBody => $$"""

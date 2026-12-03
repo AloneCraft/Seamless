@@ -7,7 +7,7 @@ namespace Seamless.FLinq.Generator;
 internal readonly record struct PlanSourceLocation(string Path,int Start,int Length){
     internal const string AnnotationKind="SeamlessOriginalCallRange";
 
-    internal static SyntaxAnnotation Annotation(SyntaxNode node)=>new(AnnotationKind,
+    internal static SyntaxAnnotation Annotation(SyntaxNode node,string kind=AnnotationKind)=>new(kind,
         FormattableString.Invariant($"{Convert.ToBase64String(Encoding.UTF8.GetBytes(node.SyntaxTree.FilePath))}:{node.SpanStart}:{node.Span.Length}"));
 
     internal static string FusedMarker(PlanSourceLocation[] sources){
@@ -61,8 +61,8 @@ internal readonly record struct PlanSourceLocation(string Path,int Start,int Len
         }
     }
 
-    internal static IEnumerable<PlanSourceLocation> Read(SyntaxNode node){
-        foreach(var annotation in node.GetAnnotations(AnnotationKind)){
+    internal static IEnumerable<PlanSourceLocation> Read(SyntaxNode node,string kind=AnnotationKind){
+        foreach(var annotation in node.GetAnnotations(kind)){
             var parts=annotation.Data?.Split(':');
             if(parts?.Length!=3||!int.TryParse(parts[1],out var start)||!int.TryParse(parts[2],out var length)){continue;}
             yield return new(Encoding.UTF8.GetString(Convert.FromBase64String(parts[0])),start,length);

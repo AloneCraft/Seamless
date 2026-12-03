@@ -56,6 +56,9 @@ internal sealed partial class PipelineEnumerable {
                         builder.AppendLine($"private {stage.InnerElementType}[] {this.InnerArrayName(index)} = global::System.Array.Empty<{stage.InnerElementType}>();");
                         builder.AppendLine($"private int {this.InnerIndexName(index)} = 0;");
                         builder.AppendLine($"private bool {this.InnerHasValueName(index)} = false;");
+                    } else if(stage.InnerIsList) {
+                        builder.AppendLine($"private global::System.Collections.Generic.List<{stage.InnerElementType}>.Enumerator {this.InnerEnumeratorName(index)} = default;");
+                        builder.AppendLine($"private bool {this.InnerHasValueName(index)} = false;");
                     } else {
                         builder.AppendLine($"private global::System.Collections.Generic.IEnumerator<{stage.InnerElementType}>? {this.InnerEnumeratorName(index)} = null;");
                     }
@@ -351,10 +354,23 @@ internal sealed partial class PipelineEnumerable {
     protected override string GetEnumeratorDisposeBody {
         get {
             var builder = new StringBuilder();
+            int? concatIndex=null;
             for(var index = 0;index<stages.Count;index++) {
+                if(stages[index].Kind==PipelineStageKind.Concat) {
+                    concatIndex=index;
+                }
                 if(stages[index].Kind==PipelineStageKind.SelectMany&&!stages[index].InnerIsArray) {
-                    builder.AppendLine($"if(this.{this.InnerEnumeratorName(index)} is not null) {{");
-                    builder.AppendLine($"    this.{this.InnerEnumeratorName(index)}.Dispose();");
+                    var enumerator = this.InnerEnumeratorName(index);
+                    if(stages[index].InnerIsList) {
+                        var active = this.InnerHasValueName(index);
+                        builder.AppendLine($"if(this.{active}) {{");
+                        builder.AppendLine($"    this.{enumerator}.Dispose();");
+                        builder.AppendLine($"    this.{enumerator}=default;");
+                        builder.AppendLine($"    this.{active}=false;");
+                    } else {
+                        builder.AppendLine($"if(this.{enumerator} is not null) {{");
+                        builder.AppendLine($"    this.{enumerator}.Dispose();");
+                    }
                     builder.AppendLine("}");
                 } else if(stages[index].Kind is PipelineStageKind.Distinct or PipelineStageKind.DistinctBy or PipelineStageKind.Union or PipelineStageKind.UnionBy) {
                     builder.AppendLine($"this.{this.SetName(index)}?.Dispose();");
@@ -400,7 +416,15 @@ internal sealed partial class PipelineEnumerable {
             foreach(var index in this.SecondSources.Select(static (_,index) => index)) {
                 builder.AppendLine($"{this.SecondEnumeratorName(index)}.Dispose();");
             }
-            builder.AppendLine($"{this.e}.Dispose();");
+            if(concatIndex is int concat) {
+                // 右枝への遷移で左を閉じている。途中終了のときだけ左をここで閉じる。
+                builder.AppendLine($"if(this.{this.StateName(concat)}<=1) {{");
+                builder.AppendLine($"    this.{this.StateName(concat)}=2;");
+                builder.AppendLine($"    {this.e}.Dispose();");
+                builder.AppendLine("}");
+            } else {
+                builder.AppendLine($"{this.e}.Dispose();");
+            }
             return builder.ToString().TrimEnd();
         }
     }

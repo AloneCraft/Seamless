@@ -5,6 +5,7 @@ public sealed record PhysicalHostReading(DateTimeOffset Started,DateTimeOffset F
     ResourceSample[] Samples,string[] Diagnostics,PhysicalStoreLocation[] Stores,PhysicalVolume[] Volumes,string[]? ProbeProcessors=null){
     public string? PlacementFingerprint{get;init;}
     public bool StoreMoveSupported{get;init;}
+    public bool StorePlacementComparisonSupported{get;init;}
     public PhysicalNumaCountDecision[]? NumaCountDecisions{get;init;}
 }
 public sealed record PhysicalNumaCountDecision(DateTimeOffset ObservedAt,int Partition,int TableId,string Outcome,bool Reverted,
@@ -20,11 +21,40 @@ public sealed record PhysicalStoreLocation(string DatabaseId,string DatabaseName
 }
 public sealed record PhysicalStoreCopy(string DestinationVolume,bool Transferring);
 public sealed record PhysicalStoreMoveRequest(Guid Id,string DatabaseId,string Table,string SourcePath,string DestinationVolume,string DestinationIdentity);
+public sealed record PhysicalStorePlacementRequest(string DatabaseId,string Table,long PublishedVersion,string SourcePath,
+    string CandidateVolume,string CandidateIdentity,string PlacementFingerprint,bool Run=false);
+public sealed record PhysicalStorePlacementTrial(bool Candidate,int Iteration,double ReadMilliseconds);
+public sealed record PhysicalStorePlacementComparison(Guid Id,DateTimeOffset Started,DateTimeOffset Finished,
+    string SourceVolume,string CandidateVolume,long ReadPosition,long Rows,PhysicalStorePlacementTrial[] Trials);
+public sealed record PhysicalStorePlacementResponse(PhysicalStorePlacementComparison? Comparison);
 public sealed record PhysicalStoreMoveStatus(Guid Id,string DatabaseId,string Table,string SourcePath,string DestinationVolume,
     string State,string? DestinationPath=null,string? Error=null){
     public long PublishedVersion{get;init;}
     public string? SourceVolume{get;init;}
+    public PhysicalStoreMoveMeasurement? Measurement{get;init;}
 }
+public sealed record PhysicalStoreMoveMeasurement(DateTimeOffset CompletedAt,long? SourceFileBytes,
+    double TransferMilliseconds,double InitialCopyMilliseconds,long InitialRows,long InitialPayloadBytes,long WalChanges,long WalPayloadBytes,
+    int CutoverAttempts,double WritePauseMilliseconds,double LongestWritePauseMilliseconds){
+    public PhysicalStoreMoveLoad? Load{get;init;}
+}
+public sealed record PhysicalStoreMoveLoad(DateTimeOffset StartedAt,DateTimeOffset FinishedAt,double? HostCpuPercent,
+    bool SourceDisksIdentified,bool DestinationDisksIdentified,PhysicalStoreMoveDiskLoad[] Disks){
+    public bool Equals(PhysicalStoreMoveLoad? other)=>other is not null&&this.StartedAt==other.StartedAt&&this.FinishedAt==other.FinishedAt&&
+        this.HostCpuPercent==other.HostCpuPercent&&this.SourceDisksIdentified==other.SourceDisksIdentified&&
+        this.DestinationDisksIdentified==other.DestinationDisksIdentified&&this.Disks.AsSpan().SequenceEqual(other.Disks);
+    public override int GetHashCode(){
+        var hash=new HashCode();
+        hash.Add(this.StartedAt);
+        hash.Add(this.FinishedAt);
+        hash.Add(this.HostCpuPercent);
+        hash.Add(this.SourceDisksIdentified);
+        hash.Add(this.DestinationDisksIdentified);
+        foreach(var disk in this.Disks){hash.Add(disk);}
+        return hash.ToHashCode();
+    }
+}
+public sealed record PhysicalStoreMoveDiskLoad(string Device,bool Source,bool Destination,double? ReadBytesPerSecond,double? WriteBytesPerSecond);
 public sealed record PhysicalVolume(string Root,long AvailableBytes,long TotalBytes,bool PlacementAllowed){
     public string? PlacementIdentity{get;init;}
     public bool StoreMoveAllowed{get;init;}

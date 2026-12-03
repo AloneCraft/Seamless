@@ -30,7 +30,7 @@
 }
 @{
     var 基準=複数段階
-        ?this.比較.Executions.FirstOrDefault(実行=>実行.Stage==QueryOptimizationStage.Original)?.Result
+        ?this.比較.Executions.FirstOrDefault(実行=>実行.Stage==QueryOptimizationStage.Original)
         :null;
 }
 @foreach(var 実行 in this.比較.Executions){
@@ -45,10 +45,10 @@
         @if(実行.Replay is {} 再生){
             <実行時の最適化判断 記録="再生.OptimizationDecisions"/>
         }
+        @if(比較の説明(基準,実行) is {} 説明){
+            <p class="小案内">@表示文言.取得(説明)</p>
+        }
         @if(実行.Result is {} 結果){
-            @if(基準 is not null){
-                <p class="小案内">@表示文言.取得(実行.Stage==QueryOptimizationStage.Original?"結果比較の基準":比較結果(基準,結果))</p>
-            }
             @if(結果.IsSequence){
                 @if(実行.ObservedOutputCount is int 消費){
                     <p>@表示文言.取得("表示 {0} 件・消費 {1} 件",結果.Rows.Length,消費)
@@ -75,6 +75,19 @@
 @code{
     [Parameter,EditorRequired]public QueryOptimizationComparison 比較{get;set;}=default!;
     [Parameter]public EventCallback<QueryOptimizationStage> 段階図を開く時{get;set;}
+
+    private static string? 比較の説明(QueryOptimizationExecution? 基準,QueryOptimizationExecution 実行){
+        if(基準 is null||基準 is {Result:null,ErrorType:null}||実行 is {Result:null,ErrorType:null}){return null;}
+        if(実行.Stage==QueryOptimizationStage.Original){return "結果比較の基準";}
+        if(基準.Result is {} 元の結果&&実行.Result is {} 段階の結果){return 比較結果(元の結果,段階の結果);}
+        if(基準.ErrorType is null){return "元の LINQ は結果を返し、この段階は例外で終了しました。";}
+        if(実行.ErrorType is null){return "元の LINQ は例外で終了し、この段階は結果を返しました。";}
+        if(基準.ErrorType!=実行.ErrorType){return "元の LINQ と例外の型が異なります。";}
+        if(基準.ObservedOutputCount is null||実行.ObservedOutputCount is null){return "元の LINQ と同じ型の例外です。";}
+        return 基準.ObservedOutputCount==実行.ObservedOutputCount
+            ?"元の LINQ と例外の型と例外までの出力件数が一致します。"
+            :"元の LINQ と同じ型の例外ですが、例外までの出力件数が異なります。";
+    }
 
     private static string 比較結果(ObjectExecutionResult 基準,ObjectExecutionResult 結果){
         const string 不一致="元の LINQ と結果が異なります。";

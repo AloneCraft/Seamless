@@ -16,6 +16,13 @@
             "problemMatcher": []
         },
         {
+            "label": "build-flinq-stages-debug",
+            "command": "dotnet",
+            "type": "process",
+            "args": ["build", "${workspaceFolder}/Samples/Sample.FLinq.Stages/Sample.FLinq.Stages.csproj", "-c", "Debug", "-m:1"],
+            "problemMatcher": "$msCompile"
+        },
+        {
             "label": "build",
             "command": "dotnet",
             "type": "process",

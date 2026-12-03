@@ -288,6 +288,11 @@ internal static partial class PipelineBuilder {
         }
         var innerIsArray = invocation.ArgumentList.Arguments[0].Expression is LambdaExpressionSyntax { Body: ExpressionSyntax collectionSelectorBodyExpr }
             &&semanticModel.GetTypeInfo(collectionSelectorBodyExpr).Type is IArrayTypeSymbol;
+        // 生成式が直接 new する List に限る。任意の List 型の式では派生型の IEnumerable 実装が使われ得る。
+        var innerIsList = invocation.ArgumentList.Arguments[0].Expression is LambdaExpressionSyntax {Body:BaseObjectCreationExpressionSyntax listCreation}
+            &&semanticModel.GetTypeInfo(listCreation).Type is INamedTypeSymbol list
+            &&SymbolEqualityComparer.Default.Equals(list.OriginalDefinition,semanticModel.Compilation.GetTypeByMetadataName("System.Collections.Generic.List`1"))
+            &&SymbolEqualityComparer.Default.Equals(list.TypeArguments[0],method.TypeArguments[1]);
 
         FuncFragment? resultSelector = null;
         var outputType = innerElementType;
@@ -313,7 +318,8 @@ internal static partial class PipelineBuilder {
             innerElementType: innerElementType,
             keyType: null,
             usesIndex: usesIndex,
-            innerIsArray: innerIsArray){InnerWhere=innerWhere});
+            innerIsArray: innerIsArray,
+            innerIsList: innerIsList){InnerWhere=innerWhere});
         currentElementType=outputType;
         return true;
     }

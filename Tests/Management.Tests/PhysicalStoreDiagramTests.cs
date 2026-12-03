@@ -12,6 +12,40 @@ namespace Management.Tests;
 
 public sealed class PhysicalStoreDiagramTests{
     [Fact]
+    public void UnrelatedCrossingUsesAnArcWhileAConnectedBranchGetsADot(){
+        var crossing=物理配線図.経路を描く([
+            new("pci",[new(10,30),new(95,30)]),
+            new("disk",[new(60,10),new(60,80)]),
+            new("pci",[new(24,10),new(24,80)])
+        ]);
+        Assert.Equal("M 55 30 Q 60 20 65 30",Assert.Single(crossing.交差一覧).パス);
+        Assert.Contains(" Q ",crossing.パス[0]);
+        var nearby=物理配線図.経路を描く([
+            new("horizontal",[new(10,30),new(95,30)]),
+            new("first",[new(60,10),new(60,80)]),
+            new("second",[new(66,10),new(66,80)])
+        ]);
+        Assert.Equal("M 55 30 Q 63 20 71 30",Assert.Single(nearby.交差一覧).パス);
+
+        var wiring=物理配線図.外部をつなぐ([
+            new("cpu",null,155,5,240,-1),
+            new("pch","cpu",155,360,410,0),
+            new("cpu-pcie","cpu",415,360,410,0),
+            new("memory",null,155,536,586,1),
+            new("disk","pch",155,712,762,2),
+            new("volume","disk",155,888,938,3),
+            new("network",null,415,712,762,2)
+        ]);
+        Assert.Equal(new 物理配線図.点(155,240),wiring.線一覧[0].経路[0]);
+        Assert.Contains(wiring.接続点,item=>item.系統=="cpu");
+        Assert.Contains(wiring.線一覧,item=>item.系統=="pch"&&item.接続先=="disk");
+        Assert.Contains(wiring.線一覧,item=>item.系統=="disk"&&item.接続先=="volume");
+        Assert.DoesNotContain(wiring.線一覧,item=>item.接続先 is "memory" or "network");
+        Assert.DoesNotContain(wiring.線一覧,item=>item.系統=="pch"&&item.経路.Zip(item.経路.Skip(1))
+            .Any(segment=>segment.First.X==155&&segment.Second.X==155&&segment.First.Y<586&&segment.Second.Y>536));
+    }
+
+    [Fact]
     public async Task NumaMembershipAndMemoryControllerWiringAreDrawnSeparately(){
         var core=new ResourceLane("core","コア 0","PhysicalCore","Host","Topology","",Topology:new(){["Processors"]="cpu0"});
         var cpu=new ResourceLane("cpu0","CPU 0","CPU","Host","Topology","",Topology:new(){["LogicalProcessor"]="cpu0",["NUMA"]="node0"});
@@ -68,8 +102,8 @@ public sealed class PhysicalStoreDiagramTests{
             }));
             return component.ToHtmlString();
         });
-        Assert.Contains("data-cache-source=\"l2\" data-os-cache-link=\"core\" d=\"M 132 54 V 59 H 85 V 222 H 115 V 246\"",html);
-        Assert.Contains("data-cache-source=\"l1i\" data-os-cache-link=\"core\" d=\"M 132 132 V 137 H 179 V 222 H 149 V 246\"",html);
+        Assert.Contains("data-cache-source=\"l2\" data-os-cache-link=\"core\" d=\"M 132 54 L 132 59 L 85 59 L 85 222 L 115 222 L 115 246\"",html);
+        Assert.Contains("data-cache-source=\"l1i\" data-os-cache-link=\"core\" d=\"M 132 132 L 132 137 L 179 137 L 179 222 L 149 222 L 149 246\"",html);
         Assert.Contains("data-cache-source=\"l1d\" data-os-cache-link=\"core\" d=\"M 132 210 L 132 246\"",html);
         Assert.Contains("data-measuring-from=\"l1d\" data-measuring-to=\"core\" d=\"M 132 210 L 132 246\"",html);
     }

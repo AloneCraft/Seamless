@@ -17,7 +17,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     private readonly Action<TKey> remove;
     private readonly Action<TKey>? checkWriteKey;
     private readonly Func<TRecord,TKey> keyOf;
-    private readonly Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows;
+    private readonly Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows;
     private readonly ExecutionScope resources;
     private readonly long memoryLimit;
     private readonly bool detachedBaseRows;
@@ -26,14 +26,14 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     internal bool CanReturnDetachedBaseRows=>this.detachedBaseRows&&!this.resources.Codecs.HasCustomCodecs;
     public TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows):
-        this(partition,tableId,codecIdentity,resources,memoryLimit,read,write,remove,keyOf,rows,null){
+        this(partition,tableId,codecIdentity,resources,memoryLimit,read,write,remove,keyOf,()=>rows().GetEnumerator(),null){
     }
     internal TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,
-        Func<IEnumerable<KeyValuePair<TKey,TRecord>>> rows,Action<TKey>? checkWriteKey,bool detachedBaseRows=false,
+        Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows,Action<TKey>? checkWriteKey,bool detachedBaseRows=false,
         Func<long?>? knownRowCount=null,Func<(long Rows,ulong Residency)?>? joinWorkload=null){
         this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.resources=resources;this.memoryLimit=memoryLimit;
-        this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.rows=rows;this.checkWriteKey=checkWriteKey;
+        this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.openRows=openRows;this.checkWriteKey=checkWriteKey;
         this.detachedBaseRows=detachedBaseRows;
         this.knownRowCount=knownRowCount;this.joinWorkload=joinWorkload;
     }
@@ -47,11 +47,14 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         // 順序の異なる復元でも比較できる。キーを含む各行の hash を和・xor・件数で束ねる。
         using var rowHasher=global::System.Security.Cryptography.IncrementalHash.CreateHash(global::System.Security.Cryptography.HashAlgorithmName.SHA256);
         Span<byte> sum=stackalloc byte[32];sum.Clear();Span<byte> xor=stackalloc byte[32];xor.Clear();Span<byte> rowHash=stackalloc byte[32];Span<byte> lengths=stackalloc byte[8];long count=0;
-        foreach(var pair in this.rows()){
-            this.resources.ThrowIfUnavailable();using var key=this.resources.Encode(pair.Key);using var row=this.resources.Encode(pair.Value);
-            global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengths,key.Memory.Length);global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengths[4..],row.Memory.Length);
-            rowHasher.AppendData(lengths);rowHasher.AppendData(key.Memory.Span);rowHasher.AppendData(row.Memory.Span);if(!rowHasher.TryGetHashAndReset(rowHash,out _)){throw new InvalidOperationException("Snapshot hash failed.");}
-            var carry=0;for(var index=0;index<32;index++){xor[index]^=rowHash[index];var value=sum[index]+rowHash[index]+carry;sum[index]=unchecked((byte)value);carry=value>>8;}count=checked(count+1);
+        using(var rows=this.openRows()){
+            while(rows.MoveNext()){
+                var pair=rows.Current;
+                this.resources.ThrowIfUnavailable();using var key=this.resources.Encode(pair.Key);using var row=this.resources.Encode(pair.Value);
+                global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengths,key.Memory.Length);global::System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(lengths[4..],row.Memory.Length);
+                rowHasher.AppendData(lengths);rowHasher.AppendData(key.Memory.Span);rowHasher.AppendData(row.Memory.Span);if(!rowHasher.TryGetHashAndReset(rowHash,out _)){throw new InvalidOperationException("Snapshot hash failed.");}
+                var carry=0;for(var index=0;index<32;index++){xor[index]^=rowHash[index];var value=sum[index]+rowHash[index]+carry;sum[index]=unchecked((byte)value);carry=value>>8;}count=checked(count+1);
+            }
         }
         global::System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(lengths,count);rowHasher.AppendData(lengths);rowHasher.AppendData(global::System.Text.Encoding.UTF8.GetBytes(this.CodecIdentity));rowHasher.AppendData(sum);rowHasher.AppendData(xor);
         return new(count,Convert.ToHexString(rowHasher.GetHashAndReset()));
@@ -78,6 +81,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             var snapshot=new Changes(this.table,this.context);
             try{var changes=this.changes.CreateSnapshot();snapshot.changes.Dispose();snapshot.changes=changes;return snapshot;}catch{snapshot.Dispose();throw;}
         }
+        public bool HasPendingWrites=>!this.changes.IsEmpty;
         internal long? TryGetKnownRowCount()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
             ?this.table.knownRowCount?.Invoke():null;
         internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
@@ -114,14 +118,18 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             if(this.context is{IsReadOnly:true,Domain:null} context){
                 // Canonical基表の列挙は各行を独立した値として復号する。共有値や個別に登録したcodecには従来の複製を使う。
                 var detached=this.table.CanReturnDetachedBaseRows;
-                foreach(var pair in this.table.rows()){
+                using var rows=this.table.openRows();
+                while(rows.MoveNext()){
+                    var pair=rows.Current;
                     context.ThrowIfUnavailable();
                     yield return detached?pair.Value:this.table.Snapshot(pair.Value);
                 }
                 yield break;
             }
-            foreach(var pair in this.table.rows()){
-                var current=this.Read(pair.Key);if(current.Found){yield return current.Row;}
+            using(var rows=this.table.openRows()){
+                while(rows.MoveNext()){
+                    var current=this.Read(rows.Current.Key);if(current.Found){yield return current.Row;}
+                }
             }
             foreach(var pair in this.changes.Enumerate()){
                 if(!pair.Value.Deleted&&!this.table.read(pair.Key).Found){yield return this.table.Snapshot(pair.Value.Record);}
@@ -586,7 +594,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
     internal IEnumerable<TRecord> Enumerate(QueryScanInput? input){
         using var iterator=this.scope.Use(this.table,input,
             static(ITableChanges<TKey,TRecord> changes,QueryScanInput? scan)=>changes.Rows(scan).GetEnumerator());
-        while(this.Use(_=>iterator.MoveNext())){yield return iterator.Current;}
+        while(this.scope.MoveNextRow<ITableChanges<TKey,TRecord>,TRecord>(this.table,iterator)){yield return iterator.Current;}
     }
     protected internal override TKey KeyOf(TRecord row)=>this.keyOf(row);
     // [関係代入] 取引の表は読むたびに新しい包みを返すので、同じ保存先・同じ取引なら同じ表とみなす。

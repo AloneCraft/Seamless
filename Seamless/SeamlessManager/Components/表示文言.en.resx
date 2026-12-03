@@ -627,9 +627,6 @@
   <data name="行を追加" xml:space="preserve">
     <value>Add row</value>
   </data>
-  <data name="左からデータベースを選択してください。" xml:space="preserve">
-    <value>Select a database from the sidebar.</value>
-  </data>
   <data name="左の＋からテーブル・ビュー・関数を作成できます。" xml:space="preserve">
     <value>Use + in the sidebar to create tables, views, and functions.</value>
   </data>
@@ -995,9 +992,6 @@
   </data>
   <data name="利用者" xml:space="preserve">
     <value>Users</value>
-  </data>
-  <data name="利用者データベース" xml:space="preserve">
-    <value>User databases</value>
   </data>
   <data name="利用者を管理" xml:space="preserve">
     <value>Manage users</value>
@@ -2819,6 +2813,12 @@
   <data name="結果比較の基準" xml:space="preserve"><value>Result comparison baseline</value></data>
   <data name="元の LINQ と結果が異なります。" xml:space="preserve"><value>The result differs from the original LINQ result.</value></data>
   <data name="元の LINQ と結果が一致します。" xml:space="preserve"><value>The result matches the original LINQ result.</value></data>
+  <data name="元の LINQ は結果を返し、この段階は例外で終了しました。" xml:space="preserve"><value>The original LINQ returned a result. This stage threw an exception.</value></data>
+  <data name="元の LINQ は例外で終了し、この段階は結果を返しました。" xml:space="preserve"><value>The original LINQ threw an exception. This stage returned a result.</value></data>
+  <data name="元の LINQ と例外の型が異なります。" xml:space="preserve"><value>The exception type differs from the original LINQ.</value></data>
+  <data name="元の LINQ と同じ型の例外です。" xml:space="preserve"><value>The exception type matches the original LINQ.</value></data>
+  <data name="元の LINQ と例外の型と例外までの出力件数が一致します。" xml:space="preserve"><value>The exception type and the number of outputs before the exception match the original LINQ.</value></data>
+  <data name="元の LINQ と同じ型の例外ですが、例外までの出力件数が異なります。" xml:space="preserve"><value>The exception type matches the original LINQ. The number of outputs before the exception differs.</value></data>
   <data name="共通の表示範囲は一致しました。全行の一致は未確認です。" xml:space="preserve"><value>The rows shown by both stages match. A full result match is unverified.</value></data>
   <data name="取得上限により結果の一致を確認できません。" xml:space="preserve"><value>The retrieval limit prevented the result comparison.</value></data>
   <data name="結果出力の値をサンプル表示" xml:space="preserve"><value>Show query output samples</value></data>
@@ -2858,6 +2858,7 @@
   <data name="このノードと生成コードを開く" xml:space="preserve"><value>Open this node and its generated code</value></data>
   <data name="次の詳細実行でこのポートの値を採取" xml:space="preserve"><value>Sample this port on the next detailed run</value></data>
   <data name="次の詳細実行で {0} の {1} を採取" xml:space="preserve"><value>Next detailed run will sample {1} on node {0}</value></data>
+  <data name="採取するポート · {0} / {1} / {2}" xml:space="preserve"><value>Port to sample · {0} / {1} / {2}</value></data>
   <data name="採取指定を解除" xml:space="preserve"><value>Clear sample selection</value></data>
   <data name="再生位置までの値サンプルはありません。" xml:space="preserve"><value>No sample values at this playback position.</value></data>
   <data name="選択ポートの値サンプル" xml:space="preserve"><value>Sample values for the selected port</value></data>
@@ -2918,6 +2919,10 @@
   <data name="この版には段階別のクエリ図がありません。" xml:space="preserve"><value>This version has no query diagram by stage.</value></data>
   <data name="クエリ図を見るには下書きを検証するか、公開版を選んでください。" xml:space="preserve"><value>Validate the draft or select a published version to see its query diagram.</value></data>
   <data name="表示する段階" xml:space="preserve"><value>Stage to show</value></data>
+  <data name="実行・表示する段階" xml:space="preserve"><value>Stage to run and show</value></data>
+  <data name="再生する段階" xml:space="preserve"><value>Stage to replay</value></data>
+  <data name="実行時のクエリ図 · {0}" xml:space="preserve"><value>Query diagram from this run · {0}</value></data>
+  <data name="この実行で表示できる生成 C# はありません。" xml:space="preserve"><value>Generated C# is unavailable for this run.</value></data>
   <data name="図を左へ" xml:space="preserve"><value>Scroll diagram left</value></data>
   <data name="図を右へ" xml:space="preserve"><value>Scroll diagram right</value></data>
   <data name="記録のある処理を表示しています。" xml:space="preserve"><value>Showing recorded operations.</value></data>
@@ -3011,6 +3016,11 @@
   <data name="条件分岐" xml:space="preserve"><value>Conditional</value></data>
   <data name="条件が真のとき" xml:space="preserve"><value>When true</value></data>
   <data name="条件が偽のとき" xml:space="preserve"><value>When false</value></data>
+  <data name="左の条件" xml:space="preserve"><value>Left condition</value></data>
+  <data name="右の条件" xml:space="preserve"><value>Right condition</value></data>
+  <data name="両方を満たす" xml:space="preserve"><value>Both conditions</value></data>
+  <data name="どちらかを満たす" xml:space="preserve"><value>Either condition</value></data>
+  <data name="最終コードでは、左の条件と右の条件を分けて表示するための記録がありません。" xml:space="preserve"><value>The final code has no record that distinguishes the left condition from the right.</value></data>
   <data name="DB 設定" xml:space="preserve"><value>Database settings</value></data>
   <data name="設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。" xml:space="preserve"><value>Changes take effect on the next execution. With matching calibration, the query can use a lower-memory method within the allowed slowdown.</value></data>
   <data name="省メモリ方式の許容遅延率（%）" xml:space="preserve"><value>Allowed slowdown for lower memory (%)</value></data>
@@ -3048,4 +3058,32 @@
   <data name="作業メモリの予約量" xml:space="preserve"><value>Working memory reserved</value></data>
   <data name="以前の実測から算出" xml:space="preserve"><value>Derived from prior measurements</value></data>
   <data name="今回の観測" xml:space="preserve"><value>Observed in this run</value></data>
+  <data name="DBの校正比較" xml:space="preserve"><value>Database calibration comparison</value></data>
+  <data name="比較対象の種類" xml:space="preserve"><value>Query type</value></data>
+  <data name="公開クエリを選ぶ" xml:space="preserve"><value>Select a published query</value></data>
+  <data name="最初のページ" xml:space="preserve"><value>First page</value></data>
+  <data name="汎用モデル" xml:space="preserve"><value>General model</value></data>
+  <data name="専用校正" xml:space="preserve"><value>Query-specific calibration</value></data>
+  <data name="ハードの基礎性能・行幅・行数による比較は未対応です。" xml:space="preserve"><value>Comparison based on hardware performance, row width and row count is unavailable.</value></data>
+  <data name="この結合は専用校正に未対応です。" xml:space="preserve"><value>Query-specific calibration is unavailable for this join.</value></data>
+  <data name="専用校正に掛かった時間 (ms)" xml:space="preserve"><value>Query-specific calibration time (ms)</value></data>
+  <data name="専用校正が選んだ方式" xml:space="preserve"><value>Strategy selected by query-specific calibration</value></data>
+  <data name="専用校正の方式は未取得です。" xml:space="preserve"><value>No strategy was obtained from query-specific calibration.</value></data>
+  <data name="診断試行のストレージ読取" xml:space="preserve"><value>Storage reads in diagnostic runs</value></data>
+  <data name="予約付きハッシュ結合" xml:space="preserve"><value>Memory-reserved hash join</value></data>
+  <data name="常駐モデル" xml:space="preserve"><value>Resident cost model</value></data>
+  <data name="常駐モデルの基礎測定 (ms)" xml:space="preserve"><value>Resident cost calibration (ms)</value></data>
+  <data name="常駐モデルの選択" xml:space="preserve"><value>Resident cost model selection</value></data>
+  <data name="作業領域の最大予約 {0} B" xml:space="preserve"><value>Maximum reserved workspace {0} B</value></data>
+  <data name="発行 {0}件・完了 {1} B・最大同時 {2}件・未完了 {3}件" xml:space="preserve"><value>{0} requests issued · {1} B completed · {2} peak concurrent · {3} pending</value></data>
+  <data name="比較する結合" xml:space="preserve"><value>Join to compare</value></data>
+  <data name="このページに公開クエリはありません。" xml:space="preserve"><value>This page has no published queries.</value></data>
+  <data name="関数の固定方式比較は未対応です。" xml:space="preserve"><value>Fixed-strategy comparison is unavailable for functions.</value></data>
+  <data name="公開版が変わりました。対象を選び直してください。" xml:space="preserve"><value>The published version changed. Select the query again.</value></data>
+  <data name="このビューに固定方式を比較できる結合はありません。" xml:space="preserve"><value>This view has no join eligible for fixed-strategy comparison.</value></data>
+  <data name="演算ID" xml:space="preserve"><value>Operator ID</value></data>
+  <data name="判断理由" xml:space="preserve"><value>Decision reason</value></data>
+  <data name="割り当ての中央値 (B)" xml:space="preserve"><value>Median allocations (B)</value></data>
+  <data name="この比較のCPU時間とピークメモリは未取得です。" xml:space="preserve"><value>CPU time and peak memory were not collected for this comparison.</value></data>
+  <data name="DBの開発用校正比較は開発起動で利用できます。方式の固定は比較画面から変更できません。" xml:space="preserve"><value>Launch in IDE mode to use database calibration comparison. This comparison cannot change strategy pins.</value></data>
 </root>

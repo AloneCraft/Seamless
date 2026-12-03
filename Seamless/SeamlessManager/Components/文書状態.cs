@@ -1,6 +1,20 @@
 namespace Seamless.Management.Components;
 
+internal sealed class クエリ検証記録(CancellationToken 寿命=default){
+    private (AdHocQueryRequest 要求,Task<DiagnosticInfo[]> 処理)? 最新;
+    internal Task<DiagnosticInfo[]>? 送信済み(AdHocQueryRequest 要求)=>
+        this.最新 is{} 記録&&記録.要求==要求&&!記録.処理.IsFaulted&&!記録.処理.IsCanceled?記録.処理:null;
+    internal Task<DiagnosticInfo[]> 検証Async(AdHocQueryRequest 要求,IManagementOperations 管理){
+        if(this.送信済み(要求) is{} 処理){return 処理;}
+        処理=this.送信Async(要求,管理);
+        this.最新=(要求,処理);
+        return 処理;
+    }
+    private async Task<DiagnosticInfo[]> 送信Async(AdHocQueryRequest 要求,IManagementOperations 管理)=>
+        (await 管理.ExecuteAdHocQueryAsync(要求,寿命)).Diagnostics;
+}
 internal sealed class 文書状態{
+    internal クエリ検証記録 クエリ検証{get;}
     public CatalogDatabase DB{get;private set;}
     public void DB情報を更新(CatalogDatabase 情報){
         if(情報.Id!=this.DB.Id){throw new ArgumentException("異なるDBの情報です。",nameof(情報));}
@@ -140,7 +154,8 @@ internal sealed class 文書状態{
             return "すべての変更を公開済み";
         }
     }
-    public 文書状態(CatalogDatabase DB,DefinitionVersion? 公開,Draft? 下書き){
+    public 文書状態(CatalogDatabase DB,DefinitionVersion? 公開,Draft? 下書き,CancellationToken 寿命=default){
+        this.クエリ検証=new(寿命);
         this.DB=DB;
         this.定義=公開 is null?下書き!.Definition.Freeze():公開.Definition.Freeze() with{Migration=null};
         this.公開定義=公開 is null?null:this.定義;

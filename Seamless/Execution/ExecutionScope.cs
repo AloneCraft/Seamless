@@ -83,10 +83,20 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
         try{owner.Attach(this);this.Own(owner);return owner;}catch{owner.Dispose();throw;}
     }
     public TemporaryFile CreateTemporaryFile()=>this.CreateTemporaryFile(null);
-    internal TemporaryFile CreateTemporaryFile(string? root){
+    internal TemporaryFile CreateTemporaryFile(string? root)=>this.CreateTemporaryFile(root,null);
+    internal TemporaryFile CreateTemporaryFile(string? root,SequentialTemporaryFiles? sequentialFiles){
+        this.ThrowIfUnavailable();
+        var parent=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root??this.options.TemporaryDirectory));
+        if((sequentialFiles??this.options.SequentialTemporaryFiles) is{} reuse){return reuse.Create(this,parent);}
+        lock(this.gate){
+            var file=new TemporaryFile(this,this.AllocateTemporaryFilePath(parent));
+            this.resources.Add(file);
+            return file;
+        }
+    }
+    internal string AllocateTemporaryFilePath(string parent){
         lock(this.gate){
             this.ThrowIfUnavailable();
-            var parent=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root??this.options.TemporaryDirectory));
             if(!this.temporaryDirectories.TryGetValue(parent,out var directory)){
                 var path=Path.Combine(parent,"scope-"+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(path);
@@ -102,9 +112,7 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
                     throw;
                 }
             }
-            var file=new TemporaryFile(this,Path.Combine(directory.Path,Guid.NewGuid().ToString("N")+".tmp"));
-            this.resources.Add(file);
-            return file;
+            return Path.Combine(directory.Path,Guid.NewGuid().ToString("N")+".tmp");
         }
     }
     public void Own(IDisposable resource){

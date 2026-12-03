@@ -12,6 +12,12 @@ internal sealed record ExecutionPlanNode(string Id,string Kind,string Label,stri
     public string? OutputType{get;init;}
     public string Nullability{get;init;}="Unknown";
     public string Measurement{get;init;}="NotCollected";
+    public ExecutionPlanHoist[]? Hoists{get;init;}
+}
+internal sealed record ExecutionPlanHoist(string Marker,string Expression,string Local,bool Deferred,string? SourceFile,int? SourceLine,int? SourceColumn){
+    internal const string MarkerPrefix="flinq-hoist:";
+    internal const string SourceAnnotationKind="SeamlessHoistSourceRange";
+    public bool GeneratedSpanLength{get;init;}
 }
 internal sealed record ExecutionPlanEdge(string From,string To,string Kind,string? InputRole=null);
 internal sealed record ExecutionPlanCallSite(string Path,int Start,int Length,string Caller);
@@ -91,6 +97,7 @@ internal static class ExecutionPlanWriter{
             var visitKey=(fragment,joinScan?.Marker);
             if(seen.TryGetValue(visitKey,out var existing)){return existing;}
             var id="fragment"+seen.Count;seen.Add(visitKey,id);var inputs=new List<string>();var properties=new Dictionary<string,string>();
+            List<FuncFragment>? fragmentFunctions=null;
             if(fragment is Join loweredJoin){
                 var hash=PlanSourceLocation.JoinLookupLocal(markedBody,loweredJoin.TransactionNumber,JoinPlanMethod.Hash);
                 var pointOrHash=PlanSourceLocation.JoinLookupLocal(markedBody,loweredJoin.TransactionNumber,JoinPlanMethod.PointOrHash);
@@ -102,12 +109,12 @@ internal static class ExecutionPlanWriter{
                 if(loweredJoin.DecisionSite is{} decisionSite){
                     properties["OptimizationDecision.Version"]="1";
                     properties["OptimizationDecision.Site"]=decisionSite;
-                    properties["OptimizationDecision.Kind"]="JoinLookup";
-                    properties["OptimizationDecision.Candidates"]="Hash,PrimaryKey";
-                    properties["OptimizationDecision.Proof"]="ImportedIntegralPrimaryKey";
                     if(loweredJoin.DecisionOperatorId is{} operatorId){
                         properties["OptimizationDecision.OperatorId"]=operatorId.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
                     }
+                    properties["OptimizationDecision.Kind"]="JoinLookup";
+                    properties["OptimizationDecision.Candidates"]="Hash,PrimaryKey";
+                    properties["OptimizationDecision.Proof"]="ImportedIntegralPrimaryKey";
                     properties["OptimizationDecision.Calibration"]=loweredJoin.SupportsCostCalibration?"ReadSnapshot":"NotUsed";
                     if(loweredJoin.SupportsDecisionComparison){properties["OptimizationDecision.Comparison"]="ScopedImportedJoin";}
                     if(loweredJoin.SupportsDecisionPinning){properties["OptimizationDecision.Pinning"]="ReadSnapshot";}
@@ -126,7 +133,10 @@ internal static class ExecutionPlanWriter{
             for(var type=fragment.GetType();type is not null&&typeof(Fragment).IsAssignableFrom(type);type=type.BaseType){
                 foreach(var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)){
                     var value=field.GetValue(fragment);var key=field.Name;if(key.StartsWith("<",StringComparison.Ordinal)&&key.IndexOf('>')>1){key=key.Substring(1,key.IndexOf('>')-1);}
-                    if(value is FuncFragment {ExecutionNote:not null} function){executionNotes.Add(function.ExecutionNote);}
+                    if(value is FuncFragment function){
+                        if(function.ExecutionNote is not null){executionNotes.Add(function.ExecutionNote);}
+                        if(includeStageLocations&&function.HoistedLocals.Length!=0){(fragmentFunctions??=[]).Add(function);}
+                    }
                     if(value is bool||value is Enum||value is string){properties["GeneratorState."+key]=value.ToString()??"";}
                     if(value is JoinConsumptionPlan||value is GroupByConsumptionPlan){properties["SelectedPlan."+key]=value.ToString()??"";}
                     if(value is JoinConsumptionPlan{Lookup:JoinLookupKind.Empty or JoinLookupKind.Singleton} fixedJoin){
@@ -254,7 +264,11 @@ internal static class ExecutionPlanWriter{
                             return projectionId;
                         }
                     }
-                    nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,stageSource?.Path??origin?.Path,stageSource?.Start??origin?.Start??0,stageSource?.Length??origin?.Length??0,stageProperties));
+                    var functions=new[]{stage.Func,stage.SecondFunc,stage.ThirdFunc}.OfType<FuncFragment>();
+                    if(stage.AggregatePlan is{} aggregate){functions=functions.Concat(aggregate.Items.Select(item=>item.InnerFunc).OfType<FuncFragment>());}
+                    nodes.Add(new(stageId,"PipelineStage",stage.Kind.ToString(),stageInputs.ToArray(),origin?.QueryId,stageSource?.Path??origin?.Path,stageSource?.Start??origin?.Start??0,stageSource?.Length??origin?.Length??0,stageProperties){
+                        Hoists=AppliedHoists(functions)
+                    });
                     var probe=QueryProbeMarkers.Stage(fragment.FragmentIndex,ordinal++);
                     if(!profileStages.ContainsKey(probe)){profileStages.Add(probe,(stageId,stage.Kind.ToString()));}
                     preceding=stageId;
@@ -266,8 +280,21 @@ internal static class ExecutionPlanWriter{
                 label=fragment is LongCount_predicate?"LongCount":"Count";
             }
             properties["Implementation"]=fragment.GetType().FullName??label;properties["AlgorithmDetails"]="Only explicitly recorded decisions are known";properties["SourceMapping"]=origin?.Level??"Unknown";properties["LoweredExpression"]=origin?.Expression??"";
-            nodes.Add(new(id,"Fragment",label,inputs.Distinct().ToArray(),origin?.QueryId,origin?.Path,origin?.Start??0,origin?.Length??0,properties));
+            var generatedHoist=includeStageLocations&&fragment is PipelineTerminal terminal?terminal.DirectOrderLengthHoist:null;
+            nodes.Add(new(id,"Fragment",label,inputs.Distinct().ToArray(),origin?.QueryId,origin?.Path,origin?.Start??0,origin?.Length??0,properties){
+                Hoists=AppliedHoists(fragmentFunctions,generatedHoist)
+            });
             return id;
+        }
+        ExecutionPlanHoist[]? AppliedHoists(IEnumerable<FuncFragment>? functions,ExecutionPlanHoist? generated=null){
+            if(!includeStageLocations||functions is null&&generated is null){return null;}
+            IEnumerable<ExecutionPlanHoist> candidates=(functions??[]).SelectMany(function=>function.HoistedLocals).Select(local=>local.Trace).OfType<ExecutionPlanHoist>();
+            if(generated is not null){candidates=candidates.Append(generated);}
+            var applied=candidates
+                .Where(trace=>body.IndexOf("/*"+trace.Marker+":begin*/",StringComparison.Ordinal)>=0
+                    ||helpers.IndexOf("/*"+trace.Marker+":begin*/",StringComparison.Ordinal)>=0)
+                .Distinct().ToArray();
+            return applied.Length>0?applied:null;
         }
         foreach(var fragment in state.GeneratedFragments){state.PlanOrigins.TryGetValue(fragment,out var origin);Visit(fragment,origin);}
         foreach(var note in executionNotes.Distinct(StringComparer.Ordinal)){

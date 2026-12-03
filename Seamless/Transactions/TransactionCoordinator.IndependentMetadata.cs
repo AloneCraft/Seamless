@@ -45,7 +45,7 @@ public sealed partial class TransactionScope{
             try{return(this.state.Context,new IndependentMetadataPin(this.state,access));}catch{Volatile.Write(ref this.state.IndependentMetadata,0);throw;}
         }catch{access.Dispose();throw;}
     }
-    private sealed class IndependentMetadataPin(State state,IDisposable access):IDisposable{
+    private sealed class IndependentMetadataPin(State state,Access access):IDisposable{
         public void Dispose(){Volatile.Write(ref state.IndependentMetadata,0);access.Dispose();}
     }
 }

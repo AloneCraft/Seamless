@@ -20,7 +20,7 @@ public partial class 管理ワークスペース{
     private QueryDesign? 問い合わせ入力;
     private QueryDesign? 実行問い合わせ;
     private static bool 追加項目か(管理対象 対象,string 種類)=>(対象.種類 is "作成" or "DB" or "スキーマ" or "オブジェクト分類")&&(対象.追加種類 is null||対象.追加種類==種類);
-    private bool 作成できるか(管理対象 対象)=>this.認証有効か&&this.対象文書(対象) is{未確定操作:null} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit);
+    private bool 作成できるか(管理対象 対象)=>!this.作業時計.実行中か&&this.認証有効か&&this.対象文書(対象) is{未確定操作:null} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit);
     private void 作成入力を閉じる(){if(this.新規作成入力 is not null){return;}this.表入力中か=false;this.スキーマ入力中か=false;this.スキーマ作成DBID=null;this.問い合わせ入力=null;}
     private Task 追加メニュー要求時Async(対象操作要求 要求)=>this.メニュー要求時Async(要求);
     private void スキーマ作成開始時(管理対象 対象){

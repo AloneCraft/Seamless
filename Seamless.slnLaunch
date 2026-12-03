@@ -10,6 +10,46 @@
     ]
   },
   {
+    "Name": "FLinq 段階別デバッグ · 元の LINQ",
+    "Projects": [
+      {
+        "Path": "Samples\\Sample.FLinq.Stages\\Sample.FLinq.Stages.csproj",
+        "Action": "Start",
+        "DebugTarget": "FLinq 段階別デバッグ · 元の LINQ"
+      }
+    ]
+  },
+  {
+    "Name": "FLinq 段階別デバッグ · 論理最適化後",
+    "Projects": [
+      {
+        "Path": "Samples\\Sample.FLinq.Stages\\Sample.FLinq.Stages.csproj",
+        "Action": "Start",
+        "DebugTarget": "FLinq 段階別デバッグ · 論理最適化後"
+      }
+    ]
+  },
+  {
+    "Name": "FLinq 段階別デバッグ · パイプライン最適化後",
+    "Projects": [
+      {
+        "Path": "Samples\\Sample.FLinq.Stages\\Sample.FLinq.Stages.csproj",
+        "Action": "Start",
+        "DebugTarget": "FLinq 段階別デバッグ · パイプライン最適化後"
+      }
+    ]
+  },
+  {
+    "Name": "FLinq 段階別デバッグ · 最終コード",
+    "Projects": [
+      {
+        "Path": "Samples\\Sample.FLinq.Stages\\Sample.FLinq.Stages.csproj",
+        "Action": "Start",
+        "DebugTarget": "FLinq 段階別デバッグ · 最終コード"
+      }
+    ]
+  },
+  {
     "Name": "Benchmark.Dynamic.UI (Debug)",
     "Projects": [
       {

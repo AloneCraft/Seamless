@@ -30,6 +30,7 @@ namespace Seamless.Collections.Tsavorite;
 internal interface IndexedStoreSnapshot<TKey,TValue>:IDisposable{
     // バッチの記憶域は次の読み取りまで有効。
     ReadOnlyMemory<KeyValuePair<TKey,TValue>> ReadNext();
+    long AcceptedPayloadBytes{get;}
 }
 internal interface IndexedStoreSnapshotSource<TKey,TValue>{
     IndexedStoreSnapshot<TKey,TValue> OpenIndexedSnapshot();

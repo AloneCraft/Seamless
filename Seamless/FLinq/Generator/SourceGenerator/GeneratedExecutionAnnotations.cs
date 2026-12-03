@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 namespace Seamless.FLinq.Generator;
 
 /// <summary>実際に出力する文へ説明を付ける。実行順序・式・usingの構造は変更しない。</summary>
@@ -13,7 +14,7 @@ internal static class GeneratedExecutionAnnotations{
     internal static string Apply(string source){
         if(string.IsNullOrWhiteSpace(source)){return source;}
         var root=CSharpSyntaxTree.ParseText(source,new CSharpParseOptions(LanguageVersion.Preview)).GetRoot();
-        return new Annotator().Visit(root)!.ToFullString();
+        return new Annotator(root.SyntaxTree.GetText()).Visit(root)!.ToFullString();
     }
     internal static void MethodPlan(StringBuilder builder,FLinqIncrementalGenerator.Linq傍受対象型 target,OptimizationTraceDocument document){
         var location=target.Method.Locations.FirstOrDefault()?.GetLineSpan();
@@ -44,7 +45,7 @@ internal static class GeneratedExecutionAnnotations{
         builder.AppendLine("    internal const string "+target.MethodName+"_DebugPlan="+data+";");
         builder.AppendLine("#endif");
     }
-    private sealed class Annotator:CSharpSyntaxRewriter{
+    private sealed class Annotator(SourceText source):CSharpSyntaxRewriter{
         private int statement;
         public override SyntaxNode? Visit(SyntaxNode? node){
             if(node is null){return null;}
@@ -53,8 +54,17 @@ internal static class GeneratedExecutionAnnotations{
             var result=base.Visit(node);
             if(result is null){return null;}
             if(comment is null){return result;}
-            var trivia=SyntaxFactory.ParseLeadingTrivia("\n// [手順 "+number+"] "+comment+"\n");
-            return result.WithLeadingTrivia(trivia.AddRange(result.GetLeadingTrivia()));
+            var line=source.Lines.GetLineFromPosition(node.SpanStart);
+            var end=line.Start;
+            while(end<node.SpanStart&&source[end] is ' ' or '\t'){end++;}
+            var indent=source.ToString(TextSpan.FromBounds(line.Start,end));
+            var prefix=string.Empty;
+            if(end<node.SpanStart){
+                if(node is not CatchClauseSyntax){indent+="    ";}
+                prefix="\n"+indent;
+            }
+            var trivia=SyntaxFactory.ParseLeadingTrivia(prefix+"// [手順 "+number+"] "+comment+"\n"+indent);
+            return result.WithLeadingTrivia(result.GetLeadingTrivia().AddRange(trivia));
         }
         public override SyntaxNode? VisitMethodDeclaration(MethodDeclarationSyntax node){
             var result=(MethodDeclarationSyntax)base.VisitMethodDeclaration(node)!;

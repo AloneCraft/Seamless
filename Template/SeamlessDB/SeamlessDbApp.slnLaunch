@@ -1,0 +1,20 @@
+[
+  {
+    "Name": "SeamlessDbApp.Server",
+    "Projects": [
+      {
+        "Path": "SeamlessDbApp.Server\\SeamlessDbApp.Server.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "SeamlessDbApp.Client",
+    "Projects": [
+      {
+        "Path": "SeamlessDbApp.Client\\SeamlessDbApp.Client.csproj",
+        "Action": "Start"
+      }
+    ]
+  }
+]

@@ -232,7 +232,11 @@ public sealed partial class ManagementStore{
         var assemblyDirectory=this.PublishDatabaseAssembly(entry,sourceExists?source:destination);
         if(sourceExists){Directory.Move(source,destination);}
         if(promotion.PreviousPath is{} previous){this.RetirePublishedDatabaseAssembly(previous,assemblyDirectory);}
-        this.Write(()=>this.Put<GenerationPromotion?>("generationPromotion",promotion.Id,null));
+        this.Write(()=>{
+            this.Put<GenerationPromotion?>("generationPromotion",promotion.Id,null);
+            this.ReservePublishedCalibration(active);
+        });
+        this.SignalPublishedCalibration(promotion.Id);
     }
 
     internal static DatabasePlacement ReadPlacement(string directory,string name,string relative,long version){

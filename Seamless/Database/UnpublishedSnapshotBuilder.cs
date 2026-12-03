@@ -143,6 +143,7 @@ public abstract partial class DatabaseContainer{
                     if(this.owner.Options.TransactionHistory is not null){this.owner.sharedCheckpoint.CommitVersion=1;}
                     this.owner.unpublishedSnapshot=null;this.owner.EnsureSharedReady();
                     if(this.owner.RelationValidators.Length>0){var read=this.owner.BeginReadOnlyTransactionScopeAsync().AsTask().GetAwaiter().GetResult();try{foreach(var relation in this.owner.RelationValidators){relation.Validate(this.owner,read,null,null);}}finally{read.DisposeAsync().AsTask().GetAwaiter().GetResult();}}
+                    if(this.owner.Options.GatewayProfile is null){this.owner.ValidatePublishedDatabaseConstraints();}
                     this.completed=true;
                 }
                 catch{this.owner.unpublishedSnapshot=this;this.failed=true;throw;}

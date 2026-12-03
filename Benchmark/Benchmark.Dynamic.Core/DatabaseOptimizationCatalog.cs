@@ -4,16 +4,20 @@ using System.Text.RegularExpressions;
 namespace Benchmark.Dynamic.Core;
 
 public sealed record DatabaseOptimizationCandidate(string Id,string Title,string? Description,string Decision,string Evidence){
+    public IReadOnlyList<string> ReviewMechanisms{get;init;}=[];
     public string DisplayName=>this.Id+"  "+this.Title;
 }
 
 public sealed record DatabaseOptimizationTerm(string Name,string Description);
 
 public sealed record DatabaseCalibrationStrategy(string Id,string Name,string Implementation,string Measurements,string Decision){
+    public IReadOnlyList<string> ReviewMechanisms{get;init;}=[];
+    public string? EnglishStem{get;init;}
+    public IReadOnlyList<string>? CandidateIds{get;init;}
     public string DisplayName=>this.Id+"  "+this.Name;
 }
 
-public static class DatabaseOptimizationCatalog{
+public static partial class DatabaseOptimizationCatalog{
     private const string ResourceName="DatabaseOptimizationLedger.md";
     private static readonly Regex CandidateId=new(@"^[0-9]{2}[a-z]*$",RegexOptions.CultureInvariant);
     private static readonly Lazy<ReadOnlyCollection<DatabaseOptimizationCandidate>> Candidates=new(ReadLedger);
@@ -62,21 +66,42 @@ public static class DatabaseOptimizationCatalog{
         using var reader=OpenLedger();
         var result=new List<DatabaseCalibrationStrategy>();
         var ids=new HashSet<string>(StringComparer.Ordinal);
+        var stems=new HashSet<string>(StringComparer.Ordinal);
+        var candidates=All.ToDictionary(candidate=>candidate.Id,StringComparer.Ordinal);
         var inside=false;
+        var hasMapping=false;
         while(reader.ReadLine() is{} line){
-            if(line.StartsWith("| 戦略ID |",StringComparison.Ordinal)){inside=true;continue;}
+            if(line.StartsWith("| 戦略ID |",StringComparison.Ordinal)){
+                inside=true;
+                hasMapping=line.EndsWith("| 英語語幹 | 対応候補ID |",StringComparison.Ordinal);
+                continue;
+            }
             if(!inside){continue;}
             if(!line.StartsWith('|')){break;}
             if(line.StartsWith("|---",StringComparison.Ordinal)){continue;}
             var cells=line.Split('|',StringSplitOptions.TrimEntries);
-            if(cells.Length!=7||cells[0].Length!=0||cells[6].Length!=0||!Regex.IsMatch(cells[1],@"^D[0-9]{2}$")||
+            if(cells.Length!=(hasMapping?9:7)||cells[0].Length!=0||cells[^1].Length!=0||!Regex.IsMatch(cells[1],@"^D[0-9]{2}$")||
                 cells.Skip(2).Take(4).Any(string.IsNullOrWhiteSpace)||!ids.Add(cells[1])){
                 throw new InvalidDataException("方式選択台帳の戦略行を識別できません。"+line);
             }
-            result.Add(new(cells[1],cells[2],cells[3],cells[4],cells[5]));
+            var strategy=new DatabaseCalibrationStrategy(cells[1],cells[2],cells[3],cells[4],cells[5]);
+            if(hasMapping){
+                var stem=cells[6]=="—"?null:cells[6];
+                string[] links=cells[7]=="—"?[]:cells[7].Split(',',StringSplitOptions.TrimEntries);
+                if(stem is not null&&(!Regex.IsMatch(stem,@"^[A-Z][a-zA-Z0-9]*$")||!stems.Add(stem))||
+                    stem is null&&(cells[2]!="未割当"||links.Length!=0)||
+                    links.Distinct(StringComparer.Ordinal).Count()!=links.Length||links.Any(id=>!candidates.ContainsKey(id))){
+                    throw new InvalidDataException("戦略の英語語幹または候補IDが不正です。"+cells[1]);
+                }
+                var decisions=links.Select(id=>id+" "+candidates[id].Decision);
+                strategy=strategy with{EnglishStem=stem,CandidateIds=Array.AsReadOnly(links),
+                    Decision=links.Length==0?strategy.Decision:strategy.Decision+" / "+string.Join("、",decisions)};
+            }
+            result.Add(strategy);
         }
         if(result.Count==0){throw new InvalidDataException("方式選択台帳に戦略がありません。");}
-        return result.AsReadOnly();
+        ValidateReuseReviews(candidates.Keys,result);
+        return result.Select(strategy=>strategy with{ReviewMechanisms=ReviewIds(strategy.Id,forStrategy:true)}).ToList().AsReadOnly();
     }
 
     private static ReadOnlyCollection<DatabaseOptimizationCandidate> ReadLedger(){
@@ -94,9 +119,10 @@ public static class DatabaseOptimizationCatalog{
                 throw new InvalidDataException("採否台帳の行を識別できません。ID "+cells[0]);
             }
             var id=cells[0];
-            list.Add(Presentation.TryGetValue(id,out var label)
+            DatabaseOptimizationCandidate candidate=Presentation.TryGetValue(id,out var label)
                 ?new(id,label.Title,label.Description,cells[2].Trim(),cells[3].Trim())
-                :new(id,cells[1].Trim(),null,cells[2].Trim(),cells[3].Trim()));
+                :new(id,cells[1].Trim(),null,cells[2].Trim(),cells[3].Trim());
+            list.Add(candidate with{ReviewMechanisms=ReviewIds(id,forStrategy:false)});
         }
         if(list.Count==0){throw new InvalidDataException("採否台帳に候補がありません。");}
         return list.AsReadOnly();

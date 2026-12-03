@@ -73,7 +73,9 @@ internal static class GeneratedControlFlowCapture{
         var libraryFilters=InnerWhereNodes(plan);
         var stageMarkers=plan.Nodes.Where(node=>!mapped.Contains(node.Id)&&node.Properties.ContainsKey("GeneratedPipelineStageMarker"))
             .ToLookup(node=>node.Properties["GeneratedPipelineStageMarker"],StringComparer.Ordinal);
-        if((needed.Count==0&&libraryFilters.Count==0&&stageMarkers.Count==0)||method.Body is not {} body){return bodyText;}
+        var hoists=new HashSet<string>(plan.Nodes.SelectMany(node=>node.Hoists??[])
+            .Select(hoist=>"/*"+hoist.Marker+":begin*/"),StringComparer.Ordinal);
+        if((needed.Count==0&&libraryFilters.Count==0&&stageMarkers.Count==0&&hoists.Count==0)||method.Body is not {} body){return bodyText;}
         var nodes=plan.Nodes.ToDictionary(node=>node.Id,StringComparer.Ordinal);
 
         var queued=new HashSet<string>(StringComparer.Ordinal);
@@ -128,7 +130,7 @@ internal static class GeneratedControlFlowCapture{
         }
 
         bool Add(SyntaxNode node,int offset,out bool hasOrderKeys){
-            var added=false;
+            var added=hoists.Count>0&&node.DescendantTrivia().Any(trivia=>trivia.IsKind(SyntaxKind.MultiLineCommentTrivia)&&hoists.Contains(trivia.ToString()));
             hasOrderKeys=false;
             if(stageMarkers.Count>0){
                 foreach(var range in MarkedRanges(node,node.ToString(),stageMarkers,"/*"+PlanSourceLocation.PipelineStageMarkerPrefix,trimToTokens:true)){
