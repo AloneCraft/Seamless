@@ -95,6 +95,9 @@ internal sealed partial class NativeRuntime{
             trace?.Bound(version.Version,version.ArtifactHash);
             var instance=this.Open(version);
             var database=instance.Database;
+            if(request.ReadOnlySql is{} sql){
+                return this.ExecuteReadOnlySql(request,sql,version,database,authorize,cancellation);
+            }
             var catalogItem=NativeCatalog.Read(database.GetType(),version).SingleOrDefault(item=>item.Details.Object.Id==request.ObjectId);
             var descriptor=catalogItem?.Details;
             if(descriptor is null||descriptor.Object.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "Property")){

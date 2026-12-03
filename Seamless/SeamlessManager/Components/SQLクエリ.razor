@@ -1,0 +1,43 @@
+@using Seamless.Execution
+@inject IManagementOperations 管理
+<details class="DB情報 SQLクエリ">
+    <summary>SQL クエリ</summary>
+    <label>読み取り専用 SQL
+        <textarea rows="5" maxlength="65536" spellcheck="false" @bind="SQL" @bind:event="oninput" disabled="@実行中"></textarea>
+    </label>
+    <button type="button" class="主要ボタン" @onclick="実行Async" disabled="@(実行中||string.IsNullOrWhiteSpace(SQL))">SQL を実行</button>
+    @if(実行中){<p role="status">実行中…</p>}
+    @if(エラー is not null){<p role="alert">@エラー</p>}
+    @if(結果 is{} 実行){
+        <問い合わせ結果表 結果="実行"/>
+        @if(実行.SqlGroupPlan is {Length:>0} ノード){
+            <section aria-label="SQL 実行計画">
+                <h3>SQL 実行計画</h3>
+                @foreach(var node in ノード){
+                    <button type="button" class="控えめボタン" aria-pressed="@((選択==node.Site).ToString().ToLowerInvariant())"
+                            data-group-by-node="@node.Site" @onclick="()=>選択=node.Site">GROUP BY（位置 @(node.Offset+1)）</button>
+                }
+                @if(選択 is{} site){
+                    var snapshot=実行.SqlDecisions;
+                    <実行時の最適化判断 記録="@(snapshot is null?null:snapshot with{Decisions=snapshot.Decisions.Where(d=>d.Kind=="SqlGroupBy"&&d.Site==site).ToArray()})"/>
+                    @if(snapshot?.Decisions.Any(d=>d.Kind=="SqlGroupBy"&&d.Site==site)!=true){<p>このノードの実行時判断は未取得です。</p>}
+                }
+            </section>
+        }
+    }
+</details>
+@code{
+    [Parameter,EditorRequired]public string DB名{get;set;}="";
+    [Parameter,EditorRequired]public long 公開版{get;set;}
+    private string SQL="";
+    private bool 実行中;
+    private string? エラー,選択;
+    private ObjectExecutionResult? 結果;
+    private async Task 実行Async(){
+        if(実行中){return;}
+        実行中=true;エラー=null;選択=null;結果=null;
+        try{結果=await 管理.ExecuteObjectAsync(new(DB名,"SQL",[],ExpectedVersion:公開版){ReadOnlySql=SQL});}
+        catch(Exception exception){エラー=exception.Message;}
+        finally{実行中=false;}
+    }
+}

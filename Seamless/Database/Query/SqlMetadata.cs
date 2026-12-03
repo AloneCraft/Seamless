@@ -47,6 +47,7 @@ public sealed record SqlColumn(string Name,SqlType Type,bool IsNullable,SqlObjec
 public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Columns,Func<CancellationToken,IEnumerable<object?[]>>? Rows=null,string? ViewDefinition=null){
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
     internal Func<long?>? ReadKnownRowCount{get;init;}
+    internal SqlGroupByStore? GroupByStore{get;init;}
     internal Func<IntegerMembershipProfile,bool>? MatchesMembershipStore{get;init;}
     internal Func<DatabaseCalibrationPreference?>? ReadCalibrationPreference{get;init;}
     internal Func<IReadOnlySet<int>,ExecutionScope,IEnumerable<object?[]>>? ProjectedRows{get;init;}

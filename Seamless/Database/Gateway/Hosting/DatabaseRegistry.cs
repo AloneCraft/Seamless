@@ -15,6 +15,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     public GatewayTransactionManager? GatewayTransactions{get;}
     /// <summary>SQL でスキーマを書かない名前の探し方と、作るときの置き場。既定は SQL Server と同じ(dbo→根、作るのは dbo)。</summary>
     public SqlSchemaResolution SchemaResolution{get;init;}=SqlSchemaResolution.SqlServer;
+    internal bool IncludeGroupByStore{get;init;}
     public long Generation{get;}
     public string DefaultDatabaseName{get;private set;}="master";
     public IReadOnlyCollection<DatabaseRegistration> Databases=>this.databases.Values;
@@ -207,7 +208,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     }
     private static DatabaseRoutineDefinition? FindRegisteredRoutine(DatabaseRegistration registration,SqlObjectName name)=>registration.Routines.FirstOrDefault(routine=>string.Equals(routine.Schema,name.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(routine.Name,name.Name,StringComparison.OrdinalIgnoreCase));
 
-    private static SqlTable? FindPhysicalTable(DatabaseRegistration registration,SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata>? demand=null){
+    private SqlTable? FindPhysicalTable(DatabaseRegistration registration,SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata>? demand=null){
         var identifier=new TableMetadata(name.Schema,name.Name,[]).IdentifierKey;
         var table=registration.Adapter.FindTable(registration.Adapter is InProcessDatabaseAdapter?identifier:name.Schema+"."+name.Name);
         if(table is null){return null;}
@@ -218,8 +219,15 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
             FindEqualityIndex=FindEqualityIndex,
             ReadKnownRowCount=inProcess is null?null:()=>inProcess.ReadKnownRowCount(table.IdentifierKey),
             MatchesMembershipStore=inProcess is null?null:profile=>inProcess.MatchesMembershipStore(table.IdentifierKey,profile),
-            ReadCalibrationPreference=inProcess is null?null:()=>inProcess.Database.CalibrationPreference
+            ReadCalibrationPreference=inProcess is null?null:()=>inProcess.Database.CalibrationPreference,
+            GroupByStore=this.IncludeGroupByStore?GroupByStore():null
         };
+        SqlGroupByStore? GroupByStore(){
+            if(inProcess?.Database.Options is not {GatewayProfile:null,StorageMode:DatabaseStorageMode.Storage} options){return null;}
+            return options.TableStorage.TryGetValue(table.IdentifierKey,out var store)
+                ?new("Storage",store.IndexSize,store.PageSize,store.SegmentSize,store.MemorySize)
+                :new("Storage",options.IndexSize,options.PageSize,options.SegmentSize,options.MemorySize);
+        }
         SqlEqualityIndex? FindEqualityIndex(int ordinal){
             if(columns.Any(column=>column.IsSqlUnsupported)){return null;}
             var index=(registration.Adapter as InProcessDatabaseAdapter)?.FindEqualityIndex(table.IdentifierKey,ordinal);

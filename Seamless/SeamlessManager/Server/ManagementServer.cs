@@ -307,7 +307,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "functionDetails"=>this.service.GetFunctionDetails(user,ManagementJson.Read<FunctionTarget>(request.Payload)),
                 "executeFunction"=>await this.service.ExecuteFunctionAsync(user,ManagementJson.Read<FunctionExecutionRequest>(request.Payload),operationToken),
                 "executeAdHocQuery"=>await this.service.ExecuteAdHocQueryAsync(user,ManagementJson.Read<AdHocQueryRequest>(request.Payload),operationToken),
-                "executeObject"=>await this.service.ExecuteObjectAsync(user,ManagementJson.Read<ObjectExecutionRequest>(request.Payload),operationToken),
+                "executeObject" or "executeReadOnlySql"=>await this.service.ExecuteObjectAsync(user,ReadObjectRequest(request),operationToken),
                 "commitRows"=>await this.service.CommitRowsAsync(user,ManagementJson.Read<TableRowBatch>(request.Payload),operationToken),
                 "changeUser"=>this.ChangeUser(user,request.Payload),
                 "changePassword"=>this.ChangePassword(user,request.Payload),
@@ -388,5 +388,12 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 try{this.pipeResources?.Dispose();}finally{this.stopping.Dispose();}
             }
         }
+    }
+    private static ObjectExecutionRequest ReadObjectRequest(RpcRequest request){
+        var execution=ManagementJson.Read<ObjectExecutionRequest>(request.Payload);
+        if((request.Operation=="executeReadOnlySql")!=(execution.ReadOnlySql is not null)){
+            throw new ManagementException("InvalidRequest","SQL 実行の要求が一致しません。");
+        }
+        return execution;
     }
 }

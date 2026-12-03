@@ -24,6 +24,8 @@ public sealed record ObjectExecutionRequest(string Database,string ObjectId,Json
     public bool IncludeOptimizationCode{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ExpectedArtifactHash{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReadOnlySql{get;init;}
     public ObjectExecutionRequest Freeze(){
         if(this.Arguments is null){throw new ManagementException("InvalidRequest","引数を指定してください。");}
         this.ResourceHeatOptions?.Validate();
@@ -34,6 +36,10 @@ public sealed record ObjectExecutionResult(long Version,bool IsSequence,JsonElem
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ObjectExecutionStatistics? Statistics{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Seamless.Execution.OptimizationDecisionSnapshot? SqlDecisions{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SqlGroupPlanNode[]? SqlGroupPlan{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Guid? TraceExecutionId{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ResourceHeatTrace? ResourceHeat{get;init;}
@@ -42,6 +48,7 @@ public sealed record ObjectExecutionResult(long Version,bool IsSequence,JsonElem
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryOptimizationComparison? OptimizationComparison{get;init;}
 }
+public sealed record SqlGroupPlanNode(string Site,int Offset,int Length);
 /// <summary>DBゲートの待機開始から結果構築・列挙・読取セッション解放までの実測。</summary>
 public sealed record ObjectExecutionStatistics(Guid ExecutionId,string DefinitionId,string ObjectId,long Version,string ArtifactHash,
     DateTimeOffset StartedAtUtc,DateTimeOffset CompletedAtUtc,TimeSpan Elapsed,TimeSpan DatabaseGateWait,TimeSpan? TimeToFirstOutput,

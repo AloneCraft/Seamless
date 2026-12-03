@@ -413,6 +413,10 @@
                         <button @ref="文書操作起点" class="省略ボタン" aria-label="@表示文言.取得("文書の操作")" data-ui-sound="open" @onclick="文書のメニュー時Async"><操作アイコン 種類="その他"/></button>
                     </div>
                 </div>
+                @if(文書.基準版>0&&!文書.DB.IsSystem&&現在対象文書 is{対象:null,スキーマか:false}
+                    &&文書.DB変更 is not{Delete:true}&&権限があるか(文書.DB.Name,ManagementPermission.Execute|ManagementPermission.ReadRows|ManagementPermission.Edit)){
+                    <SQLクエリ @key="(文書.DB.Id,文書.基準版)" DB名="@文書.DB.Name" 公開版="文書.基準版"/>
+                }
                 @if(文書.DB.CanManageCalibrationSettings&&現在対象文書 is{対象:null,スキーマか:false}&&文書.DB変更 is not{Delete:true}){
                     <管理DB校正設定 @key="(typeof(管理DB校正設定),文書.DB.Id)" DBID="@文書.DB.Id"/>
                 }

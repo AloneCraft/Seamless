@@ -87,7 +87,7 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
     public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<AdHocQueryResult>("executeAdHocQuery",request.Database,request,cancellationToken);
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
-        this.CallAsync<ObjectExecutionResult>("executeObject",request.Database,request,cancellationToken);
+        this.CallAsync<ObjectExecutionResult>(request.ReadOnlySql is null?"executeObject":"executeReadOnlySql",request.Database,request,cancellationToken);
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<TableRows>("readRows",request.Database,request,cancellationToken);
     public Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default)=>

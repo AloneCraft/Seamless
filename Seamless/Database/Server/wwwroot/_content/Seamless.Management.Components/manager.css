@@ -345,6 +345,13 @@ body:has(.管理ワークスペース){margin:0}
 .対象情報 dt{color:var(--muted,#81917d);font-size:12px}
 .対象情報 dd{margin:0;overflow-wrap:anywhere}
 .DB情報{padding:12px 0 24px;border-bottom:1px solid var(--line,#e0e7db);margin-bottom:24px}
+.SQLクエリ>label{display:grid;gap:6px;margin:12px 0 8px}
+.SQLクエリ textarea{box-sizing:border-box;width:100%;resize:vertical;padding:10px;border:1px solid var(--line,#e0e7db);border-radius:4px;font:13px/1.5 Consolas,monospace}
+.SQLクエリ>section>details{margin-top:10px;padding:12px;border:1px solid var(--line,#e0e7db);border-radius:6px}
+.SQLクエリ dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 16px}
+.SQLクエリ dd{margin:0;overflow-wrap:anywhere}
+.SQLクエリ section table{width:100%;text-align:left}
+.SQLクエリ section :is(th,td){padding:4px 8px}
 .DB校正設定{padding-bottom:12px;margin-bottom:12px}.DB校正設定 .小案内{padding-left:0;margin:8px 0}.DB校正設定フォーム,.DB校正設定フォーム label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.DB校正設定フォーム input{width:7rem;max-width:100%;padding:6px 8px;border:1px solid var(--line,#d6e0ce);border-radius:5px;color:inherit;background:var(--surface,#fff)}
 .対象定義エディター{padding:20px 0;min-width:0}
 .対象文書 [role=tabpanel]{min-width:0}

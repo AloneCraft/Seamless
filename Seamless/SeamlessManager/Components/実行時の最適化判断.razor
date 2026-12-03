@@ -6,7 +6,7 @@
     <p class="小案内">@表示文言.取得("最適化判断の記録形式 {0} は未対応です。",this.記録.SchemaVersion)</p>
 }else{
     @foreach(var 判断 in this.記録.Decisions){
-        <details data-plan-key="@判断.PlanKey">
+        <details data-plan-key="@判断.PlanKey" open="@(判断.Kind=="SqlGroupBy")">
             <summary>@種類名(判断.Kind) · @方式名(判断.ActualRoute,判断.Kind)</summary>
             <p>@理由名(判断.Reason)</p>
             <dl>
@@ -14,10 +14,16 @@
                     <dt>@表示文言.取得("選んだ方式")</dt><dd>@方式名(選択,判断.Kind)</dd>
                     <dt>@表示文言.取得("実際に使った方式")</dt><dd>@方式名(判断.ActualRoute,判断.Kind)</dd>
                 }
+                @if(判断.Kind=="SqlGroupBy"){
+                    var 上限=判断.Calibration?.FirstOrDefault(value=>value.Name=="GroupsUpperBound");
+                    <dt>@表示文言.取得("グループ数の上限")</dt>
+                    <dd>@if(上限 is null){@表示文言.取得("未取得")}
+                        else{<span title="@根拠名(上限.Evidence)">@上限.Value @単位名(上限.Unit)</span>}</dd>
+                }
                 @if(判断.CalibrationId is{} 校正ID){<dt>@表示文言.取得("校正 ID")</dt><dd><code>@校正ID</code></dd>}
                 @if(判断.CalibrationPolicyRevision is{} 設定版){<dt>@表示文言.取得("DB 設定のリビジョン")</dt><dd>@設定版</dd>}
                 @if(判断.NodeId is {} ノード){<dt>@表示文言.取得("演算ノード")</dt><dd><code>@ノード</code></dd>}
-                else if(判断.Site is not null){<dt>@表示文言.取得("演算ノード")</dt><dd>@表示文言.取得("未取得")</dd>}
+                else if(判断.Site is not null&&判断.Kind!="SqlGroupBy"){<dt>@表示文言.取得("演算ノード")</dt><dd>@表示文言.取得("未取得")</dd>}
                 @if(判断.TableId is int 表ID){<dt>@表示文言.取得("表 ID")</dt><dd>@表ID</dd>}
                 @if(判断.Partition is int 区画){<dt>@表示文言.取得("パーティション")</dt><dd>@区画</dd>}
                 @if(判断.ReadVersion is long 版){<dt>@表示文言.取得("読取版")</dt><dd>@版</dd>}
@@ -38,7 +44,7 @@
             @if(判断.ComparedRoutes is {Length:>0} 比較方式){
                 <p>@表示文言.取得("比較で実行した方式 {0}",string.Join("、",比較方式.Select(方式=>方式名(方式,判断.Kind))))</p>
             }
-            @if(判断.Calibration is {Length:>0} 校正値){
+            @if(判断.Calibration?.Where(value=>判断.Kind!="SqlGroupBy"||value.Name!="GroupsUpperBound").ToArray() is {Length:>0} 校正値){
                 <table>
                     <caption>@表示文言.取得("校正値と実行条件")</caption>
                     <thead><tr><th scope="col">@表示文言.取得("項目")</th><th scope="col">@表示文言.取得("値")</th><th scope="col">@表示文言.取得("根拠")</th></tr></thead>
@@ -56,7 +62,7 @@
                         }
                     </tbody>
                 </table>
-            }else{
+            }else if(判断.Kind!="SqlGroupBy"){
                 <p class="小案内">@表示文言.取得("校正値の記録なし")</p>
             }
         </details>
@@ -71,6 +77,7 @@
 
     private static string 種類名(string 種類)=>表示文言.取得(種類 switch{
         "IntegerMembership"=>"整数リストの照合方式",
+        "SqlGroupBy"=>"GROUP BY",
         "JoinLookup"=>"結合の照合方式",
         "HistoryScan"=>"版付き表の走査方式",
         "NumaCountPlacement"=>"NUMA 件数取得のワーカー配置",
@@ -83,6 +90,9 @@
     private static string 方式名(string 方式,string 種類)=>表示文言.取得(方式 switch{
         "Hash" when 種類=="IntegerMembership"=>"ハッシュ照合",
         "Linear"=>"線形照合",
+        "DirectHash" when 種類=="SqlGroupBy"=>"直接ハッシュ",
+        "Tree" when 種類=="SqlGroupBy"=>"ツリー集計",
+        "Sort" when 種類=="SqlGroupBy"=>"並べ替え集計",
         "SqlPredicate"=>"通常の IN 判定",
         "Hash"=>"ハッシュ結合",
         "PrimaryKey"=>"主キー探索",
@@ -101,14 +111,18 @@
         "Available"=>"適格・未選択",
         "Excluded"=>"除外",
         "Compared"=>"比較で実行",
+        "Executed"=>"実行",
         _=>状態
     });
 
     private static string 理由名(string 理由)=>表示文言.取得(理由 switch{
         "WithinLowMemoryDelayTolerance"=>"設定された許容範囲に収まるため、省メモリ方式を選びました。",
+        "GroupByCalibrationMatched"=>"読み取り条件と作業メモリが、試験用の校正条件を満たしました。",
         "MeasuredFixedMedian"=>"条件に合う固定対照の計測結果から方式を選びました。",
         "MissingCalibration" or "CalibrationMismatch" or "CalibrationExpired" or "StoreShapeMismatch"=>"今回の条件で利用できる校正がありません。",
         "UnknownOuterRows"=>"今回の読み取りで照合する行数を取得できませんでした。",
+        "SnapshotRowCountUnavailable"=>"表の行数を取得できなかったため、校正値を使いませんでした。",
+        "ReservationRejectedBeforeInput"=>"入力を読む前に作業メモリを予約できませんでした。",
         "ReservationDenied"=>"作業メモリの予約ができなかったため、線形照合を使いました。",
         "PrimaryKey"=>"結合キーの一致を主キーで直接調べました。",
         "EmptyRight"=>"右側に行がなく、照合が不要でした。",
@@ -155,6 +169,7 @@
         "RequestedMemory"=>"作業メモリの要求量",
         "ReservedMemory"=>"作業メモリの予約量",
         "InputRows"=>"入力行数",
+        "GroupsUpperBound"=>"グループ数の上限",
         "MemoryLimit"=>"作業メモリ上限",
         _=>名前
     });
@@ -166,12 +181,16 @@
         "DerivedFromPriorMeasurement"=>"以前の実測から算出",
         "Configured"=>"DB 設定",
         "Observed"=>"今回の観測",
+        "ProvenGroupKeyRange"=>"SQL で指定されたキーの範囲",
+        "ProvenSnapshotRowCount"=>"読み取り時点の表の行数",
+        "ProvenUpperBound"=>"読み取り時点の行数とキー範囲から求めた上限",
         _=>根拠
     });
 
     private static string 単位名(string 単位)=>表示文言.取得(単位 switch{
         "workers"=>"ワーカー",
         "rows"=>"行",
+        "groups"=>"グループ",
         "trials"=>"試行",
         _=>単位
     });

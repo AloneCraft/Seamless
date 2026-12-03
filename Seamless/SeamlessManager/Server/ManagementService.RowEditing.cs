@@ -15,7 +15,7 @@ public sealed partial class ManagementService{
     public Task<ObjectExecutionResult> ExecuteObjectAsync(UserAccount user,ObjectExecutionRequest request,CancellationToken cancellation=default){
         var id=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false);
         if(request.ResourceHeatOptions is not null){this.AuthorizeResourceHeat(user);}
-        var requiresSource=request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode;
+        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode;
         if(requiresSource){this.AuthorizeProfile(user,id);}
         Action authorize=()=>{
             if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){
