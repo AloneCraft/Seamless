@@ -62,4 +62,3 @@ public sealed class SelectManyConcreteListTests {
         Assert.True(System.Text.RegularExpressions.Regex.IsMatch(generated,@"foreach\s*\([^\r\n]+in\s*\(global::System.Collections.Generic.List<(?:int|global::System.Int32)>\)"));
     }
 }
-

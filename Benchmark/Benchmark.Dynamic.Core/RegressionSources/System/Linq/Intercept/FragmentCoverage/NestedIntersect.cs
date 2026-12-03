@@ -21,4 +21,3 @@ public sealed class NestedIntersect{
     [global::Seamless.FLinq.LinqIntercept(false)]
     private static global::System.Collections.Generic.HashSet<int> RunSystem(int[] left,int[] right)=>left.Intersect(right.Intersect(left)).ToHashSet();
 }
-
