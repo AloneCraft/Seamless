@@ -132,6 +132,6 @@ public record UserSalesSummary(string UserName, long TotalAmount);
 ## 関連項目
 
 - [ゼロアロケーション LINQ (FLinq)](ゼロアロケーションLINQ入門.md) : プロジェクト設定とインターセプト確認法
-- [ORマッパーとの根本的相違](../architecture/ORマッパーとの相違.md) : EF Core や Dapper と比較したオーバーヘッドの違い
+- [ORマッパーとの根本的相違](../architecture/ORマッパーとの相違.md) : 組み込み時に省ける DB ドライバー・SQL 解析と、ビルド時に使う生成器
 - [データベースエンジンの内部構造](../architecture/データベースエンジン内部構造.md) : WAL、整合性チェック、クラッシュ復旧のメカニズム
 - [サーバー・クライアント共通設計](サーバー・クライアント共通設計.md) : クライアントアプリとサーバーで同一スキーマを共有する方法

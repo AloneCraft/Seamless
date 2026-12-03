@@ -1,80 +1,57 @@
-# ORマッパーとの根本的相違 (ORM vs Compile-Time Typed Database)
+# OR マッパーとの相違
 
-C# / .NET のエコシステムにおいて、データベースアクセスといえば **Entity Framework Core (EF Core)** や **Dapper** などのオブジェクト・リレーショナル・マッパー（ORM）が長年デファクトスタンダードとして利用されてきました。
+商品コード `P001` の在庫を調べるとき、アプリと DB が別プロセスなら、その間を要求と結果が往復します。Seamless の型付き DB をアプリ内に開いた場合、生成された読み取り口から同じプロセスのテーブルにアクセスできます。図では主キー `Id = 1` の商品を例にします。
 
-しかし、ゲームクライアント、高頻度トレーディング、大規模マイクロサービスなど、ミリ秒単位の低レイテンシとゼロアロケーションが求められる領域では、ORM の内部構造が致命的なボトルネックになります。
+## 読むとき、何がアプリに届くか
 
-Seamless の **型付きDBアクセス（Compile-time Typed Database）** は、従来の ORM とは設計思想・アーキテクチャの根底から異なります。
+「次へ」で両方の経路を一段ずつ進められます。各列の上がアプリ、下が保存先です。矢印に沿って SQL、引数、行のバイト列、戻り値の札が動きます。形式が変わる場面では、到着した箱で札が切り替わり、図の下に変換前後が表示されます。ファイル I/O が必要な場合は、ファイルに要求が着く場面と、ファイルからストアへバイトが戻る場面を続けて示します。札には運んでいる値を表示します。「実測したバイト」の位置は、通信メッセージの種別バイトまたはファイルの先頭を 0 として数えています。Seamless 側の空白はドライバーに対応する段です。点線の箱はコンパイル時の生成を示します。実行時のストアへの矢印は箱の横を通ります。ファイルまでの経路は各図のファイル用ボタンから直接開けます。**点線は同じメモリの参照、二重線は別領域へのバイトコピー**です。「送信」「同期」「書き出す」は通信・ファイル I/O の境界を示します。OS 内部のコピー回数は計測していません。
 
----
+<figure class="db-flow" data-operation="read"><figcaption>主キー 1 を指定し、在庫 3 を受け取る</figcaption><div class="flow-lanes">
+<section><h3>PostgreSQL 17</h3><ol><li><div class="flow-node"><b>アプリ</b><small>主キー 1</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>SQL と引数を渡す</span></div><div class="flow-node"><b>DB ドライバー</b><small>SELECT と主キーパラメーター</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>通信形式で送信</span></div><div class="flow-node"><b>SQL サーバー</b><small>SQL を解析、または準備済み計画を使用</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>計画を実行</span></div><div class="flow-node"><b>ストレージ</b><small>キーで検索。必要ならファイルから読む</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>結果を符号化</span></div><div class="flow-node"><b>送信バッファ</b><small>結果の列を通信形式に変換</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>結果を受信</span></div><div class="flow-node"><b>DB ドライバー</b><small>受信データから列の値を取り出す</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>列を型に対応づける</span></div><div class="flow-node"><b>アプリ</b><small>在庫 3。ORM を使う場合はここでマッピング</small></div></li></ol></section>
+<section><h3>Seamless</h3><ol><li><div class="flow-node"><b>アプリ</b><small>scope.Products[1]</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>型付きで直接呼ぶ</span></div><div class="flow-node"><b>生成された読み取り口</b><small>DB ドライバー・通信・SQL 解析を省く</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>キーを符号化して検索</span></div><div class="flow-node"><b>Tsavorite の候補レコード</b><small>必要ならストレージから取得</small></div></li><li><div class="flow-edge copy"><i aria-hidden="true"></i><span>コピー ｜ ToArray()</span></div><div class="flow-node"><b>読み取り用の配列</b><small>キーと履歴値をそれぞれ複製</small></div></li><li><div class="flow-edge view"><i aria-hidden="true"></i><span>参照 ｜ AsSpan(21)</span></div><div class="flow-node"><b>行本体の範囲</b><small>履歴値と同じ配列。先頭のヘッダーを除く</small></div></li><li><div class="flow-edge copy"><i aria-hidden="true"></i><span>コピー ｜ ToArray()</span></div><div class="flow-node"><b>行本体の別配列</b><small>キーと版を照合。対象の版がまだ見つからなければ前の候補へ</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>可視版の行を復号</span></div><div class="flow-node"><b>アプリ</b><small>Product.Stock は 3。削除版なら行なし</small></div></li></ol></section>
+</div></figure>
 
-## 1. 根本的なアプローチの比較
+### どの処理を省けるか
 
-| 観点 | 従来の OR マッパー (EF Core / Dapper) | Seamless 型付きデータベース |
-| :--- | :--- | :--- |
-| **スキーマ・メタデータの解決** | **実行時 (Runtime)**<br/>リフレクション、属性走査、モデルビルド | **コンパイル時 (Compile-time)**<br/>Roslyn Source Generator により完全解決 |
-| **SQL / コマンドの生成** | **実行時文字列組み立て**<br/>LINQ 式木（Expression Tree）のパース | **不要**<br/>C# の型・メソッド呼び出しとして直接実行 |
-| **データ読み出しとバインディング** | `DbDataReader` からの動的マッピング<br/>ボクシング・型変換・中間オブジェクト生成 | **Direct Memory Read**<br/>`Span<T>` / Blittable ポインタから直接読み出し |
-| **Change Tracking (変更監視)** | スナップショット比較・プロキシオブジェクト（二重保持） | **WAL (Write-Ahead Log) 追記**<br/>差分操作の追記ログのみを管理 |
-| **ヒープアロケーション** | クエリごとに大量の GC アロケーション発生 | **完全ゼロ〜極小 (Zero-Allocation)** |
-| **クライアント動作** | 重厚（モバイルや Unity では GC スパイクの原因） | **超軽量** (ゲームループ内 120fps でも安全) |
+| 処理 | 組み込みの型付きアクセス |
+| --- | --- |
+| 外部 DB ドライバー、接続、通信プロトコル | **実行時に不要。** 同じプロセスのテーブルを呼ぶ。外部 DB 向けに SQL やパラメーターを送る区間がない。 |
+| SQL の構文・意味解析、実行計画の作成 | **この主キー検索では不要。** キーを受け取る型付きメソッドが検索を行う。キー照合と取引の可視性判定は必要。 |
+| ORM による列名とプロパティの対応づけ | **不要。** 読み取り口の戻り値は行型として決まる。永続化したバイトから行型を復元する処理は残る。 |
+| C# のソース生成器・診断アナライザー | **ビルド時に使用。** 検証用プロジェクトは DB 生成器を `OutputItemType="Analyzer"` で読み込む。`DatabaseContainerGenerator` が型付きの入口を生成し、`DatabaseAccessPolicyAnalyzer` が同じ取引の並行操作などを検査する。各行の読み書きでこれらを起動する必要はない。 |
 
----
+左の図は PostgreSQL 17 の拡張問い合わせプロトコルを使う例です。SQL と引数は Parse と Bind で別々に渡します。更新は同期コミットを想定し、WAL を同期しても、テーブルのページを書き出す時点は別に選べます。図は PostgreSQL の公開実装に沿った概略です。Manager からアクセスする場合には、画面と管理サービスの間で行データを受け渡す区間があります。
 
-## 2. なぜ ORM はオーバーヘッドを避けられないのか？
+## 書くとき、どこで形式が変わるか
 
-### A. 式木（Expression Tree）の実行時パース
-EF Core では、`db.Users.Where(u => u.Age > 20)` を実行する際、ラムダ式はコードではなく **式木（`Expression<Func<User, bool>>`）** として渡されます。
-EF Core の内部では、この木構造を実行時に走査し、SQL 文字列（`SELECT ... WHERE Age > 20`）へトランスパイルします。この過程で数十〜数百個の一時オブジェクトがヒープにアロケーションされ、CPU サイクルを浪費します。
+商品を `new Product(1, "P001", 5)` に更新する履歴付きの例です。取引中の代入は書き手に見えます。独立した読み取りから新版が見えるのは確定後です。
 
-### B. `DbDataReader` からの動的抽出とボクシング
-ADO.NET の基盤である `DbDataReader` は、カラムデータを `object` や列インデックス経由で返します。値型（`int`, `Guid`, `DateTime`）を読み出すだけでも、ボクシングや実行時型チェックのコストが必ず発生します。
+<figure class="db-flow" data-operation="write"><figcaption>同じ商品の在庫を 5 に更新する</figcaption><div class="flow-lanes">
+<section><h3>PostgreSQL 17</h3><ol><li><div class="flow-node"><b>アプリ</b><small>主キー 1、在庫 5</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>SQL と引数を渡す</span></div><div class="flow-node"><b>DB ドライバー</b><small>UPDATE とパラメーター</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>通信形式で送信</span></div><div class="flow-node"><b>SQL サーバー</b><small>SQL を解析、または準備済み計画を使用</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>計画を実行</span></div><div class="flow-node"><b>書き込み取引</b><small>対象行を更新。変更済みページは別途データファイルへ書き出す</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>ログを書いて同期</span></div><div class="flow-node"><b>WAL ファイル</b><small>永続コミットを行う WAL 方式の例</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>確定結果を返信</span></div><div class="flow-node"><b>ドライバー → アプリ</b><small>更新の成否を受け取る</small></div></li></ol></section>
+<section><h3>Seamless</h3><ol><li><div class="flow-node"><b>アプリ</b><small>tx.Products[1] = product</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>型付きで直接代入</span></div><div class="flow-node"><b>書き込み取引</b><small>更新を保留。DB ドライバー・SQL 解析を省く</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>確定時にログを同期</span></div><div class="flow-node"><b>確定処理</b><small>取引フレームを WAL に書き、同期完了を待つ</small></div></li><li><div class="flow-edge "><i aria-hidden="true"></i><span>取引のキーと行を符号化</span></div><div class="flow-node"><b>行のバイト列</b><small>P001・在庫 5 の行本体は実測 21 バイト</small></div></li><li><div class="flow-edge view"><i aria-hidden="true"></i><span>参照 ｜ ReadOnlySpan</span></div><div class="flow-node"><b>履歴ストアの入口</b><small>同じ行バッファの範囲を渡す</small></div></li><li><div class="flow-edge copy"><i aria-hidden="true"></i><span>コピー ｜ CopyTo</span></div><div class="flow-node"><b>Tsavorite の新版</b><small>ヘッダー付きの別配列を RMW に渡す。旧版を保持し、新版を公開</small></div></li><li><div class="flow-edge io"><i aria-hidden="true"></i><span>チェックポイントで書き出す</span></div><div class="flow-node"><b>ストアファイル</b><small>更新後のスナップショットで在庫 3 と 5 を確認</small></div></li></ol></section>
+</div></figure>
 
-### C. Change Tracker のメモリフットプリント
-EF Core の変更追跡機能は、DB から読み出した全エンティティの「元の状態」をバックアップとしてメモリ内に二重保持します。数万件のデータを読み出すだけで、メモリ使用量は一気に跳ね上がります。
+確定時には取引ログ（WAL）を書きます。ストアのファイルで新版を観測できる時点とは区別できます。次の図では、操作を切り替えると、古い版が残る様子と、削除が読み手とファイルに反映される時点を比較できます。
 
----
+[在庫の更新・削除を図で追う](データベースエンジン内部構造.md#stock-history)
 
-## 3. Seamless 型付きDBの技術的解決策
+### 商品 P001 の実測比較
 
-```mermaid
-sequenceDiagram
-    participant User as ユーザーコード
-    participant Gen as Source Generator (コンパイル時)
-    participant Store as Tsavorite / Persisted (実行時)
+隔離した Windows x64 の PostgreSQL 17.12 に主キー `1`、商品コード `P001`、在庫 `3` を登録しました。バイナリー形式の `Bind` で在庫を `5` に更新し、`SELECT id, stock FROM products WHERE id=$1` で読み直しました。`CHECKPOINT` 後、テーブルファイルの第0ページと `pageinspect` の取得結果が一致することを確かめ、行の位置を照合しました。以下はこの実行のオフセットです。
 
-    Note over User, Gen: コンパイル時に型安全なテーブルとアクセサを展開
-    Gen-->>User: テーブル型、直列化コード、直接メモリアクセサを提供
+| 観測対象 | 主キー1 | 在庫5 |
+| --- | --- | --- |
+| PostgreSQL `Bind`（更新要求） | 17 · `00 00 00 01` | 25 · `00 00 00 05` |
+| PostgreSQL `DataRow`（更新後の再読取） | 11 · `00 00 00 01` | 19 · `00 00 00 05` |
+| PostgreSQL テーブルファイル（第0ページ） | 8136 · `01 00 00 00` | 8148 · `05 00 00 00` |
+| Seamless `hlog.0`（履歴版2の行本体） | 170 · `01 00 00 00` | 186 · `05 00 00 00` |
 
-    Note over User, Store: 実行時 (実行時パースやリフレクションは一切ゼロ)
-    User->>Store: tx.Users.Add(record) / tx.Commit()
-    Store->>Store: WAL へバイナリ追記 (WriteThrough)
-    Store-->>User: 完了 (GC アロケーション極小)
+PostgreSQL の通信欄は今回指定したバイナリー形式の整数です。テーブルファイルでは、今回の実行環境のリトルエンディアンで格納されていました。書き込みの5段目で Span がストアの入口に届き、6段目で別配列にコピーした行が履歴版2としてストア内に設置されます。最終場面では、両側のファイルへの矢印と実測した位置を表示します。
 
-    User->>Store: r.Users.Where(u => u.Level > 3)
-    Store->>User: Span<T> / Blittable 直接走査で要素を還元
-```
+### PostgreSQL の参照先
 
-1. **コンパイル時静的バインディング**:
-   テーブル構造、カラムオフセット、シリアライザはコンパイル時に Roslyn によって生成されます。実行時には単なる具象クラスの通常のメソッド呼び出しとして実行されるため、メタデータ解決コストは **完全に 0** です。
-2. **Direct Blittable Read**:
-   データはメモリマップトファイルや RAM 上の連続したバイナリバッファに配置されます。値の読み出しは、ポインタ演算または `MemoryMarshal.Cast` を用いた直接メモリ参照となるため、中間コピーすら発生しません。
-3. **WAL による軽量トランザクション**:
-   変更追跡用の複製インスタンスを持たず、変更操作そのものをコンパクトなバイナリ形式で Write-Ahead Log（WAL）へストリーム書き込みします。
+- [拡張問い合わせプロトコル（Parse、Bind、Execute）](https://www.postgresql.org/docs/17/protocol-flow.html#PROTOCOL-FLOW-EXT-QUERY)
+- [WAL の先行書き込みと同期](https://www.postgresql.org/docs/17/wal-intro.html)
+- [バッファ管理の実装（bufmgr.c）](https://github.com/postgres/postgres/blob/REL_17_STABLE/src/backend/storage/buffer/bufmgr.c)
 
----
-
-## 4. サーバー・クライアント共通化への恩恵
-
-このオーバーヘッドの完全排除は、**「同じコードをクライアント環境（Unity やモバイル）で動かせるか」** を決定づけます。
-
-従来の ORM はメモリ・CPU 負荷が高すぎるため、サーバー側でしか実用的に動かせず、クライアント側には SQLite 等の別ライブラリを入れる必要がありました。
-Seamless の型付きDBは、ハードウェアの生性能に近いリソース効率で動作するため、**リソース制約の厳しいモバイル端末や 60fps/120fps を維持しなければならないゲームクライアントでも全く問題なく動作**します。
-
----
-
-## 関連項目
-
-- [C# の性能限界を引き出す](../performance/CSharpの性能限界を引き出す技術.md) : Unsafe, Span, MemoryPack の詳細
-- [データベースエンジンの内部構造](データベースエンジン内部構造.md) : WAL とトランザクション
-- [サーバー・クライアント共通アーキテクチャ](../guides/サーバー・クライアント共通設計.md) : 同一コードによるクロスプラットフォーム開発
+<script type="module" src="../images/db-flow.js?v=file-version"></script>

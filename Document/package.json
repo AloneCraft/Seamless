@@ -1,0 +1,7 @@
+{
+  "name": "seamless-docs",
+  "private": true,
+  "dependencies": {
+    "@alonecraft/page-design": "github:AloneCraft/PageDesign#v0.1.0"
+  }
+}

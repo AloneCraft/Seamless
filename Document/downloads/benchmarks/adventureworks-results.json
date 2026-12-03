@@ -1,0 +1,24 @@
+{
+  "Dataset": "AdventureWorks2016",
+  "View": "Sales.vSalesPerson",
+  "SqlServer": "17.00.1155",
+  "Rows": 17,
+  "NullQuota": 3,
+  "Examples": [
+    {
+      "BusinessEntityID": 274,
+      "SalesQuota": null,
+      "SalesYTD": 559697.5639
+    },
+    {
+      "BusinessEntityID": 275,
+      "SalesQuota": 300000.0,
+      "SalesYTD": 3763178.1787
+    },
+    {
+      "BusinessEntityID": 276,
+      "SalesQuota": 250000.0,
+      "SalesYTD": 4251368.5497
+    }
+  ]
+}

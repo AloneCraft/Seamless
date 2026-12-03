@@ -1,5 +1,7 @@
 - name: 性能とハードウェア適合 (Performance)
   items:
+    - name: トップページの比較を再現する
+      href: トップページの比較を再現する.md
     - name: 先行の構造体LINQを超えた理由
       href: 構造体LINQを超えた理由.md
     - name: C#の性能限界を引き出す技術

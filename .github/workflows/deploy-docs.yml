@@ -38,13 +38,24 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Node.js を準備
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: 文書の依存パッケージを取得
+        working-directory: Document
+        run: npm ci
+
       - name: Install DocFX
         run: dotnet tool install -g docfx
 
       - name: Build DocFX Site
         run: |
+          dotnet build Seamless/Database/Client/Client.csproj -c Release
           docfx metadata Document/docfx.json
           docfx build Document/docfx.json
+          test -s Document/_site/public/page-design/tokens.css
 
       - name: Setup Pages
         uses: actions/configure-pages@v5

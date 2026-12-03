@@ -221,6 +221,12 @@
       }
     },
     {
+      "name": "▶ LinqComparison",
+      "type": "dotnet",
+      "request": "launch",
+      "projectPath": "${workspaceFolder}/Document/benchmarks/linq/LinqComparison.csproj"
+    },
+    {
       "name": "▶ Sample.NetShop",
       "type": "dotnet",
       "request": "launch",
@@ -246,6 +252,12 @@
       "presentation": {
         "order": 21
       }
+    },
+    {
+      "name": "▶ ViewComparison",
+      "type": "dotnet",
+      "request": "launch",
+      "projectPath": "${workspaceFolder}/Document/benchmarks/adventureworks/ViewComparison.csproj"
     },
     {
       "name": "▶ Worker",

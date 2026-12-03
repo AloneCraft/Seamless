@@ -4,6 +4,67 @@
 
 「**メモリに載り切らない膨大なデータであっても、.NET 標準のコレクション・LINQ・C# クラスの書き味のまま、極限の性能でストレージへ分散して扱える**」ことを目指して設計されています。
 
+## 目的から選ぶ
+
+- DB ドライバーや SQL 解析をどこで省けるか知りたい → [組み込み DB の読み書きを比較する](architecture/ORマッパーとの相違.md)
+- まず動かしたい → [5分で始める Seamless](guides/はじめに.md)
+- 型やメソッドを調べたい → [API リファレンス](api/index.md)
+- データベースの使い方を知りたい → [型付き DB アクセス入門](guides/型付きDBアクセス入門.md)
+- 内部の仕組みを知りたい → [全体アーキテクチャ](architecture/全体アーキテクチャ.md)
+- パッケージやサンプルを入手したい → [最新版をダウンロード](https://github.com/AloneCraft/Seamless/releases/latest)
+- ソースコードを読みたい → [GitHub](https://github.com/AloneCraft/Seamless)
+
+<!-- benchmark-examples:start -->
+
+## 整数10万件を絞り込み、合計する
+
+同じ配列から正の整数を選び、各値を long で2倍して合計します。3実装とも 2,499,950,000 を返します。
+
+<div class="benchmark-bars" aria-label="平均実行時間の比較">
+<div><span>標準 LINQ</span><meter min="0" max="90596.103922526" value="90596.103922526" aria-label="標準 LINQの平均実行時間 90.60 マイクロ秒"></meter></div>
+<div><span>ZLinq</span><meter min="0" max="90596.103922526" value="54276.412963867" aria-label="ZLinqの平均実行時間 54.28 マイクロ秒"></meter></div>
+<div><span>Seamless FLinq</span><meter min="0" max="90596.103922526" value="35502.986283736" aria-label="Seamless FLinqの平均実行時間 35.50 マイクロ秒"></meter></div>
+</div>
+
+| 実装 | 平均時間（µs） | 誤差（±µs） | 割り当て（B/回） |
+| --- | ---: | ---: | ---: |
+| 標準 LINQ | 90.60 | 13.05 | 104 |
+| ZLinq | 54.28 | 2.21 | 0 |
+| Seamless FLinq | 35.50 | 1.24 | 0 |
+
+Intel Core i7-14700F · Windows 11 (10.0.26300.9974) · .NET SDK 10.0.404／.NET 10.0.15 (10.0.15, 10.0.1526.53008) · 2026-11-30 · Seamless 0.1.0。
+誤差は BenchmarkDotNet の 99.9% 信頼区間の半幅です。短時間の計測のため、差は測定誤差と併せて読んでください。
+
+- [このベンチマークを再計測する（ZIP）](downloads/benchmarks/linq-comparison.zip)
+- [測定結果（JSON）](downloads/benchmarks/linq-results.json)
+- [測定条件・SHA-256・ビューの再現手順](performance/トップページの比較を再現する.md)
+
+## 同じ営業担当者ビューを SQL と C# で読む
+
+AdventureWorks2016 の Sales.vSalesPerson と、Seamless が同じ基表から組み立てた型付きビューを比較しました。
+
+```sql
+SELECT BusinessEntityID, SalesQuota, SalesYTD
+FROM Sales.vSalesPerson;
+```
+
+```csharp
+await using var reader = await db.BeginReadOnlyTransactionAsync();
+var rows = reader.SalesPeopleView().ToArray();
+```
+
+**全17行が一致**。売上目標が NULL の行は 3 行ありました。
+
+| 担当者ID | 売上目標 | 年間累計売上 |
+| ---: | ---: | ---: |
+| 274 | NULL | 559697.5639 |
+| 275 | 300000.0000 | 3763178.1787 |
+| 276 | 250000.0000 | 4251368.5497 |
+
+[ビュー照合の再現手順](performance/トップページの比較を再現する.md#ビュー照合を再現する)
+
+<!-- benchmark-examples:end -->
+
 ---
 
 <div class="my-4 d-flex justify-content-center">
@@ -232,7 +293,7 @@ var total = list.Where(x => x % 2 == 0).Select(x => x * 2).Sum();
         <ul class="list-unstyled mb-0 small">
           <li class="py-1">👉 <a href="vision/マルチプラットフォーム展開.md">マルチプラットフォーム展開</a></li>
           <li class="py-1">👉 <a href="vision/将来的な可能性と展望.md">将来的な可能性と次世代データストア像</a></li>
-          <li class="py-1">👉 <a href="api/index.md">📚 API リファレンス (全10パッケージ完全網羅)</a></li>
+          <li class="py-1">👉 <a href="api/index.md">📚 API リファレンス</a></li>
         </ul>
       </div>
     </div>
