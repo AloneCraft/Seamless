@@ -12,8 +12,16 @@ internal static class SqlServerTestStorage{
         using var reader=new StreamReader(resource);
         var sql=await reader.ReadToEndAsync();
         await using var command=new SqlCommand(sql,master);
+        var linuxDirectory=OperatingSystem.IsLinux()
+            ?Environment.GetEnvironmentVariable("SEAMLESS_TEST_SQLSERVER_LINUX_DATA_DIRECTORY")
+            :null;
+        if(linuxDirectory is not null&&(!Path.IsPathFullyQualified(linuxDirectory)||linuxDirectory=="/"||
+            !StringComparer.Ordinal.Equals(linuxDirectory,Path.TrimEndingDirectorySeparator(Path.GetFullPath(linuxDirectory))))){
+            throw new InvalidOperationException("検証用 SQL Server の Linux 保存先は正規化した絶対パスで指定してください。");
+        }
+        command.Parameters.Add("@expectedLinuxDirectory",global::System.Data.SqlDbType.NVarChar,260).Value=(object?)linuxDirectory??DBNull.Value;
         return (string)(await command.ExecuteScalarAsync()
-            ??throw new InvalidOperationException("G ドライブの SQL Server 保存先を確認できません。"));
+            ??throw new InvalidOperationException("検証用 SQL Server の保存先を確認できません。"));
     }
 
     internal static async Task VerifyFilesAsync(SqlConnection master,string database,string directory,string? dataFileStem=null){
@@ -29,7 +37,7 @@ internal static class SqlServerTestStorage{
         command.Parameters.AddWithValue("@data",data);
         command.Parameters.AddWithValue("@log",log);
         command.Parameters.AddWithValue("@directory",directory+Path.DirectorySeparatorChar);
-        if(await command.ExecuteScalarAsync() is not 1){throw new InvalidOperationException("検証用 DB のデータとログが予定の G ドライブにありません: "+database);}
+        if(await command.ExecuteScalarAsync() is not 1){throw new InvalidOperationException("検証用 DB のデータとログが指定した保存先にありません: "+database);}
     }
 
     internal static async Task RestoreFileAsync(SqlConnection master,string database,string directory,string file,string? collation=null,string? dataFileStem=null){
