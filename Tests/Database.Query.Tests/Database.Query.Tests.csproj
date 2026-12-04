@@ -48,6 +48,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../SqlServerTestStorage.cs" Link="SqlServerTestStorage.cs" />
+    <Compile Include="../Database/校正を利用して動的ディスパッチ.cs" Link="Database/校正を利用して動的ディスパッチ.cs" />
     <EmbeddedResource Include="../../TestSeamless/Preparation/Resolve-TestSqlDirectory.sql" LogicalName="Seamless.Tests.Resolve-TestSqlDirectory.sql" />
   </ItemGroup>
 </Project>

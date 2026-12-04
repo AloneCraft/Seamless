@@ -555,6 +555,48 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
     }
 
     [Fact]
+    public async Task ManagerManualCalibrationPublishesTheRecordedJoinSelection(){
+        var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"manual-api-"+Guid.NewGuid().ToString("N"));
+        var 生成結果=GenerateCompositeJoinView();
+        var 定義=new Definition("manual-api",生成結果.DatabaseName,DefinitionKind.Database,
+            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("manual-api",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
+        var 所有者=LocalOwnerIdentity.Capture().Account();
+        using var ストア=ManagementStore.Initialize(ルート,"admin","TestPassword-123");
+        using var サービス=new ManagementService(ストア,null,startAuditWorker:false);
+        global::Management.Tests.NativeWorkflow.Publish(サービス,所有者,定義);
+        var 公開済みの値=サービス.GetDefinition(所有者,定義.Id);
+        const long 幅の広いキー=1L<<34;
+        await サービス.CommitRowsAsync(所有者,new(定義.Database,1,Guid.NewGuid(),Enumerable.Range(1,4)
+            .Select(識別子=>new TableRowChange("dbo.LeftRows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=識別子,MatchA=識別子%2+1,MatchB=幅の広いキー})))
+            .Append(new("dbo.RightRows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{A=1,B=幅の広いキー,Payload=11})))
+            .Append(new("dbo.RightRows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{A=2,B=幅の広いキー,Payload=22}))).ToArray()));
+        Assert.False(サービス.校正設定を保存する(所有者,new("db:"+定義.Id,0,0){AutomaticCalibration=false}).AutomaticCalibration);
+        var 要求=new ObjectExecutionRequest(定義.Database,"dbo.Matches",[],ExpectedVersion:公開済みの値.Version){ExpectedArtifactHash=公開済みの値.ArtifactHash};
+        var 応答=await サービス.ExecuteObjectAsync(所有者,要求 with{Calibrate=true});
+        var 計測校正=Assert.Single(応答.Value!.Value.GetProperty("operators").EnumerateArray());
+        var 読取処理=await サービス.ExecuteObjectAsync(所有者,要求 with{MeasurementMode=ObjectExecutionMeasurementMode.Profiled});
+        var 判断=Assert.Single(読取処理.Profile!.OptimizationDecisions!.Decisions,項目=>項目.Kind=="JoinLookup");
+        Assert.NotNull(判断.CalibrationId);
+        Assert.Equal(判断.CalibrationId,計測校正.GetProperty("calibrationId").GetString());
+        Assert.Equal(判断.OperatorId,計測校正.GetProperty("operatorId").GetInt32());
+        Assert.Equal(4,読取処理.Rows.Length);
+        Assert.All(計測校正.GetProperty("comparison").GetProperty("trials").EnumerateArray(),試行=>
+            Assert.True(試行.GetProperty("peakBudgetMemoryBytes").GetInt64()>=0));
+        output.WriteLine(応答.Value.Value.GetRawText());
+
+        global::Management.Tests.NativeWorkflow.Publish(サービス,所有者,定義 with{Source=定義.Source with{Revision="manual-api-v2"}},revision:1,version:1);
+        var 再公開した版=サービス.GetDefinition(所有者,定義.Id);
+        Assert.Equal(2,再公開した版.Version);
+        Assert.NotEqual(公開済みの値.ArtifactHash,再公開した版.ArtifactHash);
+        var 変更後=await サービス.ExecuteObjectAsync(所有者,要求 with{
+            ExpectedVersion=再公開した版.Version,ExpectedArtifactHash=再公開した版.ArtifactHash,MeasurementMode=ObjectExecutionMeasurementMode.Profiled
+        });
+        Assert.Null(Assert.Single(変更後.Profile!.OptimizationDecisions!.Decisions,項目=>項目.Kind=="JoinLookup").CalibrationId);
+        Assert.Equal(読取処理.Rows.Select(行=>行.GetRawText()).Order(),変更後.Rows.Select(行=>行.GetRawText()).Order());
+        output.WriteLine(ManagementJson.Element(new{再公開した版.Version,Rows=変更後.Rows.Length,PreviousCalibrationId=判断.CalibrationId}).GetRawText());
+    }
+
+    [Fact]
     public async Task PublishedTypedJoinCalibrationKeepsOnlyVerifiedCurrentDataAcrossRestart(){
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"typed-join-job-"+Guid.NewGuid().ToString("N"));
         var 生成結果=GenerateCompositeJoinView();

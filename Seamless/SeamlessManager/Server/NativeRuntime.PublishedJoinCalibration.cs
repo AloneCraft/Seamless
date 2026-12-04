@@ -30,6 +30,36 @@ internal sealed partial class NativeRuntime{
         if(自動校正か){this.store.公開校正の開始を通知する(定義ID);}
     }
 
+    private void 手動の公開校正を保存する(DefinitionVersion 公開版,DatabaseQuery 対象クエリ,DatabaseContainer 対象DB,
+        ExecutionPlanDocument[] 計画一覧,DatabaseViewCalibrationResult 結果,DateTimeOffset 開始時刻){
+        if(this.store.公開校正の予約を読む(公開版.Definition.Id) is not{} メモリ予約||
+            メモリ予約.Version!=公開版.Version||メモリ予約.ArtifactHash!=公開版.ArtifactHash){return;}
+        var 校正候補箇所=対象クエリ.GetCalibrationSites?.Invoke();
+        var 対象一覧=公開校正対象.校正できる結合を探す(公開版,対象クエリ.Name,計画一覧)
+            .Where(対象=>校正候補箇所 is null||校正候補箇所.Any(演算箇所=>演算箇所.OperatorId==対象.OperatorId&&演算箇所.Site==対象.Site)).ToArray();
+        var 実行環境=公開結合校正の実行環境.現在の環境を取得する();
+        var 先行試行=new List<公開結合校正の先行結果>();
+        foreach(var 対象 in 対象一覧){
+            var 項目=結果.Operators.SingleOrDefault(値=>値.OperatorId==対象.OperatorId);
+            if(項目 is null){break;}
+            if(項目.UnavailableReason=="ResultMismatch"){
+                this.store.公開結合校正の試行を保存する(メモリ予約,new(項目.RunId,対象,公開結合校正の状態.結果不一致,
+                    開始時刻,null,実行環境,null,null,項目.UnavailableReason){Round=先行試行.Count+1,EarlierComparisons=先行試行.ToArray()});
+                break;
+            }
+            if(項目 is not{CalibrationId:not null,Comparison:{専用校正の計測結果:{} 計測記録,照合の結果:{} 検証結果,計測時の校正位置:{} 校正位置}}){
+                先行試行.Add(校正の根拠を読む(対象DB,対象.Site));
+                continue;
+            }
+            var 試行記録=new 公開結合校正試行(項目.RunId,対象,公開結合校正の状態.検証済み,
+                開始時刻,校正位置,実行環境,計測記録,検証結果,null){
+                Round=先行試行.Count+1,EarlierComparisons=先行試行.ToArray(),ReusedSteadyTrials=項目.Comparison.再利用した定常試行数
+            };
+            if(!this.store.公開結合校正の試行を保存する(メモリ予約,試行記録)){break;}
+            先行試行.Add(校正の根拠を読む(対象DB,対象.Site));
+        }
+    }
+
     private 公開校正対象[] 公開結合校正の対象を探す(string 定義ID,CancellationToken 取消トークン)=>
         this.WithDatabaseIdentity(定義ID,取消トークン,()=>{
             if(!this.公開時の自動校正を使うか(定義ID)||this.store.公開校正の予約を読む(定義ID) is not{} メモリ予約||

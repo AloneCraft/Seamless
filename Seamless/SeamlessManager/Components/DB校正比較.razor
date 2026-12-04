@@ -18,6 +18,9 @@
                 }
             </select>
         </label>
+        @if(this.選択対象.Length!=0){
+            <button type="button" class="主要ボタン" disabled="@this.読込中か" @onclick="今すぐ計測時Async">@表示文言.取得("今すぐ計測")</button>
+        }
         @if(this.カーソル>0){
             <button type="button" class="控えめボタン" disabled="@this.読込中か" @onclick="()=>this.対象一覧を読むAsync(0)">@表示文言.取得("最初のページ")</button>
         }
@@ -63,6 +66,27 @@
     private bool 読込中か;
 
     protected override Task OnInitializedAsync()=>this.対象一覧を読むAsync(0);
+
+    private async Task 今すぐ計測時Async(){
+        if(this.読込中か||this.選択対象.Length==0){return;}
+        this.読込中か=true;
+        this.案内=表示文言.取得("校正中…");
+        try{
+            var 要求=new ObjectExecutionRequest(this.DB.Name,this.選択対象,[],ExpectedVersion:this.DB.Version){
+                ExpectedArtifactHash=this.DB.ArtifactHash,Calibrate=true
+            };
+            var 結果=await this.管理操作.ExecuteObjectAsync(要求,this.寿命.Token);
+            if(結果.Value is not{} 表示値||!表示値.TryGetProperty("operators",out var 演算一覧)){
+                this.案内=表示文言.取得("校正結果を取得できませんでした。");
+                return;
+            }
+            this.案内=演算一覧.GetArrayLength()==0?表示文言.取得("校正の対象となる演算がありません。"):
+                string.Join(" / ",演算一覧.EnumerateArray().Select(演算=>$"{演算.GetProperty("operatorId").GetInt32()} · "+
+                    (演算.GetProperty("calibrationId").GetString()??演算.GetProperty("unavailableReason").GetString())));
+        }catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
+        catch(ManagementException 例外){this.案内=表示文言.取得(例外.Message);}
+        finally{this.読込中か=false;}
+    }
 
     private Task 種類変更時Async(ChangeEventArgs 引数){
         if(this.読込中か||引数.Value is not string 選択||選択 is not("View" or "Function")||選択==this.種別)

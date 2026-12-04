@@ -8,6 +8,11 @@
     </button>
     @if(this.表示中か){
         @if(this.設定 is{} 現在){
+            @if(現在.AutomaticCalibration is{} 自動校正){
+                <label><input type="checkbox" checked="@自動校正" disabled="@this.処理中か" @onchange="自動校正変更時Async"/>
+                    @表示文言.取得("空き時間に自動校正する")
+                </label>
+            }
             <p class="小案内">@表示文言.取得("設定は保存後の次の実行から有効です。条件に合う校正があるときに、許容範囲内で省メモリ方式を選びます。")</p>
             <form class="DB校正設定フォーム" @onsubmit="保存時Async" @onsubmit:preventDefault>
                 <label>@表示文言.取得("省メモリ方式の許容遅延率（%）")
@@ -50,13 +55,19 @@
     });
 
     private Task 保存時Async()=>this.処理Async(async()=>{
-        if(this.設定 is not{} 現在||this.競合か){return;}
-        if(!double.TryParse(this.入力,NumberStyles.Float,CultureInfo.InvariantCulture,out var 値)||!double.IsFinite(値)||値<0){
+        if(this.設定 is not{} 現在||this.競合か)
+            return;
+        if(!double.TryParse(this.入力,NumberStyles.Float,CultureInfo.InvariantCulture,out var 許容遅延率)||!double.IsFinite(許容遅延率)||許容遅延率<0){
             this.エラー=表示文言.取得("許容遅延率には 0 以上の数値を指定してください。");
             return;
         }
-        this.表示を更新(await this.管理.SaveCalibrationSettingsAsync(new(this.DBID,現在.Revision,値),this.寿命.Token));
+        this.表示を更新(await this.管理.SaveCalibrationSettingsAsync(new(this.DBID,現在.Revision,許容遅延率),this.寿命.Token));
         this.案内=表示文言.取得("DB 設定を保存しました。");
+    });
+
+    private Task 自動校正変更時Async(ChangeEventArgs 変更)=>this.処理Async(async()=>{
+        if(this.設定 is not{} 現在||変更.Value is not bool 自動校正){return;}
+        this.設定=await this.管理.SaveCalibrationSettingsAsync(new(this.DBID,現在.Revision,0){AutomaticCalibration=自動校正},this.寿命.Token);
     });
 
     private void 表示を更新(DatabaseCalibrationSettings 設定){

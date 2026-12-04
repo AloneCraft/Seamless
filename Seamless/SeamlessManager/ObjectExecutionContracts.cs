@@ -26,6 +26,8 @@ public sealed record ObjectExecutionRequest(string Database,string ObjectId,Json
     public string? ExpectedArtifactHash{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JoinBenchmarkSelection? JoinBenchmark{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Calibrate{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ReadOnlySql{get;init;}
     public ObjectExecutionRequest Freeze(){

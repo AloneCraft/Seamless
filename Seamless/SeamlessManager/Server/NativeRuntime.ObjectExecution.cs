@@ -37,6 +37,11 @@ internal sealed partial class NativeRuntime{
         if(request.MeasurementMode is not (ObjectExecutionMeasurementMode.None or ObjectExecutionMeasurementMode.Summary or ObjectExecutionMeasurementMode.Profiled)){
             throw new ManagementException("InvalidRequest","対応する計測モードを指定してください。");
         }
+        if(request.Calibrate&&(request.ExpectedVersion is not >0||request.ExpectedArtifactHash is not {Length:64}||request.Arguments.Length!=0||
+            request.JoinBenchmark is not null||request.ReadOnlySql is not null||request.MeasurementMode!=ObjectExecutionMeasurementMode.None||
+            request.OptimizationStages is not null||request.TraceOptions is not null||request.ResourceHeatOptions is not null)){
+            throw new ManagementException("InvalidRequest","校正する公開クエリと公開版・成果物を指定してください。");
+        }
         if((request.CaptureStageReplay||request.IncludeOptimizationCode)&&request.OptimizationStages is null){
             throw new ManagementException("InvalidRequest","段階別の詳細記録またはコード取得には実行する段階を指定してください。");
         }
@@ -113,6 +118,18 @@ internal sealed partial class NativeRuntime{
             }
             // ビュー・関数は IReader への拡張メンバー。DB生成器が作る入口(Queries)を名前で選び、読み込み専用の入口を開いて呼ぶ。
             var query=database.Queries.SingleOrDefault(item=>item.Name==request.ObjectId)??throw new ManagementException("NotFound","公開された問い合わせがありません: "+request.ObjectId);
+            if(request.Calibrate){
+                if(!DatabaseJoinBenchmark.引数なしの結果を比較できるか(query)){
+                    throw new ManagementException("Unsupported","この公開クエリでは全行を使った校正を利用できません。");
+                }
+                var candidates=query.GetCalibrationSites is not null?null:
+                    公開校正対象.校正できる結合を探す(version,query.Name,instance.Compiled.Result.Plans)
+                        .Select(site=>(site.OperatorId!.Value,site.Site)).ToArray();
+                var calibrationStarted=DateTimeOffset.UtcNow;
+                var calibrated=database.公開ビューを校正する(query,cancellation,candidates);
+                this.手動の公開校正を保存する(version,query,database,instance.Compiled.Result.Plans,calibrated,calibrationStarted);
+                return new(version.Version,false,ManagementJson.Element(calibrated),[],[],false);
+            }
             if(request.JoinBenchmark is {} selected){
                 var compared=this.ExecuteJoinBenchmark(query,database,version,instance.Compiled.Result.Plans,selected,authorize,cancellation);
                 return new(version.Version,false,null,[],[],false){JoinBenchmark=compared.Benchmark,JoinPin=compared.Pin};

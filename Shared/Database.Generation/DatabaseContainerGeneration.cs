@@ -864,6 +864,39 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         builder.AppendLine("    ];");
         builder.AppendLine("    public override global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> Queries=>GeneratedQueries;");
         builder.AppendLine("    internal static global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> __ProjectedQueryCatalog()=>GeneratedQueries;");
+        if(校正APIを生成するか){
+            var DB名=Identifier(container.Name);
+            builder.AppendLine("    public DatabaseStatistics Statistics=>new(this);");
+            builder.AppendLine($"    public sealed class DatabaseStatistics{{private readonly {DB名} データベース;internal DatabaseStatistics({DB名} データベース)=>this.データベース=データベース;");
+            builder.AppendLine("        public global::Seamless.Database.CalibrationMode CalibrationMode{get=>this.データベース.GeneratedCalibrationMode;set=>this.データベース.GeneratedCalibrationMode=value;}");
+            builder.AppendLine("        public CalibrationViews Views=>new(this.データベース);");
+            builder.AppendLine("    }");
+            ビューの校正APIを生成する("CalibrationViews",校正ビュー一覧,0);
+            builder.AppendLine($"    public readonly struct ViewCalibration{{private readonly {DB名} データベース;private readonly int クエリ番号;internal ViewCalibration({DB名} データベース,int クエリ番号){{this.データベース=データベース;this.クエリ番号=クエリ番号;}}");
+            builder.AppendLine("        public global::Seamless.Database.DatabaseViewCalibrationResult Calibrate()=>this.データベース.CalibrateGeneratedView(GeneratedQueries[this.クエリ番号]);");
+            // 定義と同じアセンブリの試験補助が、校正の対象 DB と公開クエリを名前の文字列なしで解決するための読み取り口。
+            builder.AppendLine($"        internal {DB名} 対象データベース=>this.データベース;");
+            builder.AppendLine("        internal global::Seamless.Database.DatabaseQuery 対象クエリ=>GeneratedQueries[this.クエリ番号];");
+            builder.AppendLine("    }");
+
+            void ビューの校正APIを生成する(string 型名,IEnumerable<(string[] Path,int Index)> ビュー一覧,int 同時発行数){
+                builder.AppendLine($"    public readonly struct {型名}{{private readonly {DB名} データベース;internal {型名}({DB名} データベース)=>this.データベース=データベース;");
+                var グループ一覧=ビュー一覧.GroupBy(ビュー=>ビュー.Path[同時発行数],StringComparer.Ordinal).ToArray();
+                foreach(var 観測したグループ in グループ一覧){
+                    var 先頭=観測したグループ.First();
+                    if(先頭.Path.Length==同時発行数+1){
+                        builder.AppendLine($"        public ViewCalibration {Identifier(観測したグループ.Key)}=>new(this.データベース,{先頭.Index});");
+                    }else{
+                        builder.AppendLine($"        public {型名}_{先頭.Index} {Identifier(観測したグループ.Key)}=>new(this.データベース);");
+                    }
+                }
+                builder.AppendLine("    }");
+                foreach(var 観測したグループ in グループ一覧){
+                    var 先頭=観測したグループ.First();
+                    if(先頭.Path.Length>同時発行数+1){ビューの校正APIを生成する(型名+"_"+先頭.Index,観測したグループ,同時発行数+1);}
+                }
+            }
+        }
         builder.AppendLine("}");
         if(コンテナーの名前空間.Length>0){builder.AppendLine("}");}
         return builder.ToString();

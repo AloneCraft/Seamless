@@ -18,17 +18,17 @@ public sealed partial class ManagementService{
             throw new ManagementException("Unsupported","DBの開発用校正比較は開発起動で利用できます。方式の固定は比較画面から変更できません。");
         }
         var id=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false);
-        if(request.JoinBenchmark?.ChangePin is not null){_=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false);}
+        if(request.JoinBenchmark?.ChangePin is not null||request.Calibrate){_=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false);}
         if(request.ResourceHeatOptions is not null){this.AuthorizeResourceHeat(user);}
-        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null;
+        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null||request.Calibrate;
         if(requiresSource){this.AuthorizeProfile(user,id);}
         Action authorize=()=>{
             if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){
                 throw new ManagementException("CatalogChanged","問い合わせのDB識別が変わりました。");
             }
             if(requiresSource){this.AuthorizeProfile(user,id);}
-            if(request.JoinBenchmark?.ChangePin is not null&&this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false)!=id){
-                throw new ManagementException("CatalogChanged","方式を固定するDBの識別が変わりました。");
+            if((request.JoinBenchmark?.ChangePin is not null||request.Calibrate)&&this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false)!=id){
+                throw new ManagementException("CatalogChanged","最適化の対象DBの識別が変わりました。");
             }
         };
         this.AfterRowAuthorization?.Invoke();var result=this.runtime.ExecuteObjectAsync(request,id,cancellation,authorize);
