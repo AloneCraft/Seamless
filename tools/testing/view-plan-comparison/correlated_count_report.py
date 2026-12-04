@@ -18,8 +18,15 @@ def summarize_fixed_arms(root):
     for arm in ARMS:
         summary = result["arms"].get(arm)
         view = summary["views"].get(VIEW, {}) if summary is not None else {}
-        snapshot = view.get("runtimeDecisions")
-        if snapshot is None or snapshot.get("DroppedDecisions") != 0:
+        if "runtimeDecisions" not in view:
+            routes_by_arm[arm] = None
+            continue
+        snapshot = view["runtimeDecisions"]
+        if snapshot is None:
+            # A completed QueryProfiler writes JSON null when it recorded no decisions.
+            routes_by_arm[arm] = []
+            continue
+        if snapshot.get("DroppedDecisions") != 0:
             routes_by_arm[arm] = None
             continue
         routes_by_arm[arm] = [
