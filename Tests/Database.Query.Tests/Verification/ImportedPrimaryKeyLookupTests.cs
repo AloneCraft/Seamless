@@ -109,7 +109,7 @@ public sealed class ImportedPrimaryKeyLookupTests{
                     object?[] outputs=[0L,false];
                     Assert.False(Assert.IsType<bool>(workload.Invoke(storageRows,outputs)));
                     Assert.False(Assert.IsType<bool>(outputs[1]));
-                    var joinWorkload=collection.GetType().GetMethod("TryGetJoinWorkload",BindingFlags.Instance|BindingFlags.NonPublic)!;
+                    var joinWorkload=collection.GetType().GetMethod("結合の入力条件を取得する",BindingFlags.Instance|BindingFlags.NonPublic)!;
                     var actual=Assert.IsType<(long Rows,ulong Residency)>(joinWorkload.Invoke(collection,null));
                     Assert.Equal(4096,actual.Rows);
                     Assert.Equal((ulong)global::Seamless.Execution.QueryStorageResidency.PartiallyResident,actual.Residency);

@@ -16,7 +16,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
     private readonly PreparedTransactionJournal journal;
     private readonly TransactionCoordinator commitCoordinator;
     private readonly ResourceBudget budget;
-    internal ForegroundQueryActivity QueryActivity{get;}=new();
+    internal 前景クエリの活動 前景クエリの活動状態{get;}=new();
     internal void AttachQueryPlacement(QueryPlacementState placement)=>this.budget.AttachQueryPlacement(placement);
     private readonly string directory;
     private readonly Action<GatewayCommitPhase,int>? failureInjection;

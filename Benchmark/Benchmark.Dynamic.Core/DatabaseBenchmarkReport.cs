@@ -31,7 +31,7 @@ public static class DatabaseBenchmarkReport{
         using var document=await ReadDocumentAsync(input,cancellation).ConfigureAwait(false);
         var root=document.RootElement;
         if(root.ValueKind==JsonValueKind.Object&&root.TryGetProperty("profiles",out _)){
-            return ([],CalibrationBenchmarkResult.Read(root));
+            return ([],CalibrationBenchmarkResult.校正の比較結果を読む(root));
         }
         return (ReadMatrix(root),[]);
     }

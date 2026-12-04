@@ -22,10 +22,7 @@ public sealed partial class SqlQueryEngine{
             return parameter with{Type=type};
         }).ToArray();
         var key=new CacheKey(this.catalog.Generation,database,sql,string.Join(";",parameters.Select(parameter=>parameter.Name+":"+parameter.Type+":"+parameter.IsNullable+":"+parameter.IsColumnValue)),"Owned:"+dialect+":"+statementNumber);
-        if(this.catalog.CanCachePlans){
-            SqlQueryPlan?cached;lock(this.gate){this.cache.TryGetValue(key,out cached);}
-            if(cached is not null){if(cached.IsCurrent){return cached;}lock(this.gate){this.cache.Clear();this.cacheOrder.Clear();}}
-        }
+        if(this.TryGetCachedPlan(key) is{} cached){return cached;}
         var snapshot=new SqlCatalogSnapshot(this.catalog,database,key.Generation);
         if(syntax is null){
             var document=new SqlParserCsAdapter().Parse(sql,dialect);
@@ -36,14 +33,7 @@ public sealed partial class SqlQueryEngine{
         var bound=new QueryBinder(snapshot,database,parameters,specializeProjection:specialize).BindBasic(syntax,dialect,compileProjection:specialize);
         if(snapshot.Generation!=key.Generation){throw new SqlQueryException("Catalog generation changed while preparing the SQL statement.",3961);}
         var plan=new SqlQueryPlan(bound,parameters.ToArray(),snapshot,key.Generation);
-        if(this.cacheCapacity>0&&this.catalog.CanCachePlans){
-            lock(this.gate){
-                if(!this.cache.ContainsKey(key)){
-                    while(this.cache.Count>=this.cacheCapacity){this.cache.Remove(this.cacheOrder.Dequeue());}
-                    this.cache.Add(key,plan);this.cacheOrder.Enqueue(key);
-                }
-            }
-        }
+        this.CachePlan(key,plan);
         return plan;
     }
 

@@ -40,19 +40,6 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
         Assert.Equal(new byte[]{1,2,3},Assert.Single(rows));
     }
 
-    [Fact]public void SpillPlacementRequiresKnownDisjointDisksAndSpace(){
-        IReadOnlySet<string> input=new DiskSet{"disk-a","disk-b"};
-        var candidates=new (string Root,long Available,IReadOnlySet<string>? Disks)[]{
-            ("unknown",1000,null),
-            ("overlap",900,new DiskSet{"disk-b","disk-c"}),
-            ("too-small",49,new DiskSet{"disk-c"}),
-            ("eligible",100,new DiskSet{"disk-d"}),
-            ("larger",150,new DiskSet{"disk-e"})
-        };
-        Assert.Equal("larger",QuerySpillPlacement.Select(input,candidates,50));
-        Assert.Null(QuerySpillPlacement.Select(input,candidates,151));
-        Assert.Null(QuerySpillPlacement.Select(new DiskSet(),candidates,50));
-    }
     [Fact]public void DiskLookupKeepsAllFilesIncludingIndexGrowthInTheSelectedRoot(){
         var parent=Path.Combine(Path.GetTempPath(),"spill-placement-"+Guid.NewGuid().ToString("N"));
         var normal=Path.Combine(parent,"normal");

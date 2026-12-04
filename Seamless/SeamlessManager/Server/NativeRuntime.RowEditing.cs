@@ -13,7 +13,7 @@ internal sealed partial class NativeRuntime{
     private const int MaximumRowBatch=1000;
 
     internal async Task<TableRows> ReadRowsAsync(TableRowsRequest request,string admittedId,CancellationToken cancellation,Action? authorize=null){
-        using var queryActivity=this.store.QueryActivity.BeginQuery();
+        using var queryActivity=this.store.前景クエリの活動状態.前景クエリを始める();
         ValidateReadRows(request);
         var gate=this.Gate("db:"+admittedId);
         await gate.WaitAsync(cancellation).ConfigureAwait(false);
@@ -53,7 +53,7 @@ internal sealed partial class NativeRuntime{
     }
 
     internal async Task<TableRowCommit> CommitRowsAsync(TableRowBatch request,string admittedId,UserAccount user,CancellationToken cancellation){
-        using var foreground=this.store.QueryActivity.BeginQuery();
+        using var foreground=this.store.前景クエリの活動状態.前景クエリを始める();
         if(request.ExpectedVersion<=0||request.OperationId==Guid.Empty||request.Changes is null||request.Changes.Length is <1 or >MaximumRowBatch||
             request.Changes.Any(change=>change is null||string.IsNullOrWhiteSpace(change.Table))){
             throw new ManagementException("InvalidRequest","稼働版、操作ID、1〜1000行の変更を指定してください。");
@@ -102,7 +102,7 @@ internal sealed partial class NativeRuntime{
                     }else{runtimeTransaction.Commit();}
                 }
                 if(auditWal is{} wal){this.NotifyAudit(wal);}
-                this.store.SignalPublishedCalibration(admittedId);
+                this.store.公開校正の開始を通知する(admittedId);
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
 
@@ -119,7 +119,7 @@ internal sealed partial class NativeRuntime{
                 await transaction.CommitAsync(metadata,cancellation).ConfigureAwait(false);
                 this.NotifyAudit(journal.Device.WalId);
             }else{await transaction.CommitAsync(ReadOnlyMemory<byte>.Empty,cancellation).ConfigureAwait(false);}
-            this.store.SignalPublishedCalibration(admittedId);
+            this.store.公開校正の開始を通知する(admittedId);
             return new(version.Version,request.OperationId,request.Changes.Length);
 
             AuditEvent RowAudit(Guid transactionId)=>new(Guid.NewGuid(),request.OperationId,started,DateTimeOffset.UtcNow,this.store.InstanceId,

@@ -125,6 +125,7 @@ public sealed partial class ManagementService{
         var status=record.Status;
         Task? retirement=null;
         long? sourceFileBytes=null;
+        var recalibrate=false;
         try{
             PhysicalStoreMoveStatus result;
             try{
@@ -174,6 +175,7 @@ public sealed partial class ManagementService{
                 }
                 lock(this.store.Gate){
                     this.SaveStoreMove(finished,reclaim);
+                    recalibrate=result.State=="Succeeded";
                     if(reclaim is not null){this.QueueStoreReclaim(reclaim,retirement!);}
                 }
             }catch(Exception error){
@@ -182,6 +184,7 @@ public sealed partial class ManagementService{
             }
         }finally{
             lock(this.store.Gate){this.storeMoveProgress.Remove(request.Id);this.storeMoveWorkers.Remove(request.DatabaseId);}
+            if(recalibrate){this.store.公開校正の開始を通知する(request.DatabaseId);}
         }
 
         async Task ValidateCapacityAndLoadAsync(string source,CancellationToken cancellation){

@@ -34,27 +34,27 @@ public sealed class GatewayGenerationStoreTests{
             var first=host.Transactions.PublishedCatalog().Single(item=>item.Name=="policyA");
             var second=host.Transactions.PublishedCatalog().Single(item=>item.Name=="policyB");
             firstId=first.Id;secondId=second.Id;
-            Assert.Null(first.Adapter.Database.CalibrationPreference);
-            host.Transactions.SaveCalibrationSettings(first.Id,new("db:"+first.Id,0,0),CancellationToken.None);
-            Assert.Equal(0,first.Adapter.Database.CalibrationPreference!.MaximumLowMemoryDelayPercent);
-            Assert.Null(second.Adapter.Database.CalibrationPreference);
+            Assert.Null(first.Adapter.Database.実行時の校正設定);
+            host.Transactions.校正設定を保存する(first.Id,new("db:"+first.Id,0,0),CancellationToken.None);
+            Assert.Equal(0,first.Adapter.Database.実行時の校正設定!.許容遅延率);
+            Assert.Null(second.Adapter.Database.実行時の校正設定);
             Assert.Equal("Conflict",Assert.Throws<Seamless.Management.ManagementException>(()=>
-                host.Transactions.SaveCalibrationSettings(first.Id,new("db:"+first.Id,0,1),CancellationToken.None)).Code);
-            Assert.Equal(expected,host.Transactions.SaveCalibrationSettings(first.Id,new("db:"+first.Id,1,3.5),CancellationToken.None));
+                host.Transactions.校正設定を保存する(first.Id,new("db:"+first.Id,0,1),CancellationToken.None)).Code);
+            Assert.Equal(expected,host.Transactions.校正設定を保存する(first.Id,new("db:"+first.Id,1,3.5),CancellationToken.None));
 
             using var session=new SessionContext(195,"policyA");
             var engine=new SqlExecutionEngine(host.Databases);
             _=engine.Execute("CREATE TABLE dbo.SettingsProbe(Id int PRIMARY KEY)",session);
             var published=host.Transactions.PublishedCatalog().Single(item=>item.Id==first.Id);
             Assert.True(published.Epoch>first.Epoch);
-            Assert.Equal(3.5,published.Adapter.Database.CalibrationPreference!.MaximumLowMemoryDelayPercent);
-            Assert.Equal(expected,host.Transactions.ReadCalibrationSettings(first.Id));
+            Assert.Equal(3.5,published.Adapter.Database.実行時の校正設定!.許容遅延率);
+            Assert.Equal(expected,host.Transactions.校正設定を読む(first.Id));
         }
         using var reopened=await GatewayDatabaseHost.OpenAsync(root,compiler,options);
         var recovered=reopened.Transactions.PublishedCatalog().Single(item=>item.Id==firstId);
-        Assert.Equal(expected,reopened.Transactions.ReadCalibrationSettings(firstId));
-        Assert.Equal(3.5,recovered.Adapter.Database.CalibrationPreference!.MaximumLowMemoryDelayPercent);
-        Assert.Equal(new Seamless.Management.DatabaseCalibrationSettings(0,null),reopened.Transactions.ReadCalibrationSettings(secondId));
+        Assert.Equal(expected,reopened.Transactions.校正設定を読む(firstId));
+        Assert.Equal(3.5,recovered.Adapter.Database.実行時の校正設定!.許容遅延率);
+        Assert.Equal(new Seamless.Management.DatabaseCalibrationSettings(0,null),reopened.Transactions.校正設定を読む(secondId));
     }
 
     [Theory,Trait("Category","Integration")]

@@ -12,6 +12,9 @@ from urllib.parse import unquote, urlsplit
 LINK = re.compile(r"\[[^\]\n]+\]\(([^)\n]+)\)")
 REVIEW_HEADING = "### 校正候補の横断レビュー登録"
 REVIEW_DECISIONS = {"同じ実装を再利用", "共通部分を抽出", "専用経路を維持", "静的に確定", "追加比較が必要"}
+PROGRESS_HEADING = "### 戦略別の到達工程と再開地点"
+PROGRESS_STAGES = ("definition", "comparator", "measurement", "profile", "product", "runtime", "regression")
+PROGRESS_STATES = {"確認": "Verified", "一部": "Partial", "未完了": "Incomplete", "適用外": "NotApplicable"}
 
 
 def require(condition, message):
@@ -95,7 +98,66 @@ def linked_surfaces(ledger, links):
     return surfaces
 
 
-def audit(ledger, candidate_file, strategy_file, required_reviews=()):
+def audit_progress(ledger, section, strategies_by_candidate):
+    progress = {}
+    heading = f"{PROGRESS_HEADING}\n"
+    if heading not in section:
+        return progress
+    require(section.count(heading) == 1, "到達工程表の見出しが重複しています。")
+    body = section.split(heading, 1)[1].split("\n### ", 1)[0]
+    for line in body.splitlines():
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.split("|")]
+        candidate = cells[1]
+        if candidate in {"候補ID", "---"}:
+            continue
+        require(re.fullmatch(r"[0-9]{2}[a-z]*", candidate), f"到達工程の候補IDが不正 {candidate}")
+        require(len(cells) == 14 and not cells[-1] and all(cells[1:-1]), f"到達工程の列が不正 {line}")
+        strategy, details = cells[2], cells[3:-1]
+        require(strategy in strategies_by_candidate.get(candidate, []), f"到達工程の対応が不明 {candidate} {strategy}")
+        bucket = progress.setdefault(candidate, {})
+        require(strategy not in bucket, f"到達工程の重複 {candidate} {strategy}")
+        stages = {}
+        for stage, field in zip(PROGRESS_STAGES, details[:len(PROGRESS_STAGES)], strict=True):
+            status, _, basis = field.partition(" ")
+            require(status in PROGRESS_STATES and basis, f"到達工程の状態または根拠が不明 {candidate} {stage}")
+            if status in {"確認", "一部"}:
+                paths = LINK.findall(basis)
+                require(paths, f"到達工程の証跡がありません {candidate} {stage}")
+                for path in paths:
+                    target = urlsplit(path)
+                    require(not target.scheme and target.path and (ledger.parent / unquote(target.path)).is_file(),
+                            f"到達工程の証跡がありません {candidate} {path}")
+            stages[stage] = dict(status=PROGRESS_STATES[status], basis=basis)
+        last, next_step, condition = details[len(PROGRESS_STAGES):]
+        bucket[strategy] = dict(stages=stages, lastObservation=last, nextAction=next_step, prerequisite=condition)
+    require(progress, "到達工程表に登録がありません。")
+    return progress
+
+
+def verify_worker_progress(candidates, progress, required_progress):
+    for ident in required_progress:
+        require(ident in progress, f"正本に到達工程が登録されていません {ident}")
+    has_progress = any("Progress" in item for item in candidates)
+    if not has_progress:
+        require(not required_progress, "Workerが到達工程を出力していません。")
+        return False
+    for item in candidates:
+        expected = {
+            strategy: {
+                "Stages": {name: {"Status": stage["status"], "Basis": stage["basis"]}
+                           for name, stage in record["stages"].items()},
+                "LastObservation": record["lastObservation"], "NextAction": record["nextAction"],
+                "Prerequisite": record["prerequisite"],
+            }
+            for strategy, record in progress.get(item["Id"], {}).items()
+        }
+        require(item.get("Progress") == expected, f"Workerの到達工程または再開地点が不一致 {item['Id']}")
+    return True
+
+
+def audit(ledger, candidate_file, strategy_file, required_reviews=(), required_progress=()):
     data = ledger.read_bytes()
     document = data.decode("utf-8-sig").replace("\r\n", "\n")
     section = document.split("\n## 採否台帳", 1)[1].split("\n## ", 1)[0]
@@ -151,12 +213,19 @@ def audit(ledger, candidate_file, strategy_file, required_reviews=()):
         require(item.get("ReviewMechanisms") == candidate_reviews[item["Id"]], f"CLIの候補レビューが不一致 {item['Id']}")
     for item in strategies:
         require(item.get("ReviewMechanisms") == strategy_reviews[item["Id"]], f"CLIの戦略レビューが不一致 {item['Id']}")
+    progress = audit_progress(ledger, section, by_candidate)
+    worker_progress_verified = verify_worker_progress(candidates, progress, required_progress)
+    mapped_pairs = [(candidate, strategy) for candidate, strategy_ids in by_candidate.items()
+                    for strategy in strategy_ids]
+    missing_pairs = [dict(candidateId=candidate, strategyId=strategy) for candidate, strategy in mapped_pairs
+                     if strategy not in progress.get(candidate, {})]
     inventory = {}
     for ident, (decision, evidence) in rows.items():
         links = LINK.findall(evidence)
         strategy_ids = by_candidate[ident]
         strategy_links = [link for key in strategy_ids for cell in registry[key][1:3] for link in LINK.findall(cell)]
         inventory[ident] = dict(strategies=strategy_ids, reviews=candidate_reviews[ident], ledgerLinks=links,
+                                progress=progress.get(ident, {}),
                                 linkedSurfaces=linked_surfaces(ledger, links + strategy_links),
                                 mappingStatus=("Mapped" if strategy_ids else "CalibrationNotApplicable"
                                                if decision.startswith("校正不要") else "Unresolved"))
@@ -170,6 +239,11 @@ def audit(ledger, candidate_file, strategy_file, required_reviews=()):
             "strategyCount": len(registry), "definedStems": stems, "reservedStrategyIds": reserved,
             "strategiesWithoutCandidate": unmapped, "candidatesWithoutStrategyId": [k for k, v in by_candidate.items() if not v],
             "strategiesByCandidate": {k: v for k, v in by_candidate.items() if v}, "candidateInventory": inventory,
+            "candidatesWithoutStageTracking": [key for key in rows if key not in progress],
+            "mappedCandidateStrategyPairCount": len(mapped_pairs),
+            "trackedCandidateStrategyPairCount": len(mapped_pairs) - len(missing_pairs),
+            "mappedCandidateStrategyPairsWithoutStageTracking": missing_pairs,
+            "workerStageTrackingVerified": worker_progress_verified,
             "strategyInventory": strategy_inventory,
             "reviewMechanismCount": len(reviews), "reviewApplicationCount": sum(len(item["applications"]) for item in reviews),
             "reviews": reviews, "candidatesWithoutReview": [key for key, ids in candidate_reviews.items() if not ids]}
@@ -180,7 +254,8 @@ if __name__ == "__main__":
     for name in ("ledger", "candidates", "strategies", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--require-review", action="append", default=[], metavar="候補ID")
+    parser.add_argument("--require-progress", action="append", default=[], metavar="候補ID")
     args = parser.parse_args()
-    report = audit(args.ledger, args.candidates, args.strategies, args.require_review)
+    report = audit(args.ledger, args.candidates, args.strategies, args.require_review, args.require_progress)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(report["candidateCount"], report["strategyCount"], len(report["definedStems"]), len(report["candidatesWithoutStrategyId"]))

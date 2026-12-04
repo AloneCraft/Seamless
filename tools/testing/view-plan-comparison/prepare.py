@@ -40,6 +40,11 @@ def main(stage, run):
     if len(views) != 145 or len(set(map(tuple, views))) != 145:
         raise ValueError("Incomplete view inventory")
     (work / "views.json").write_text(json.dumps(views), encoding="utf-8")
+    if stage == "calibration-standard-regression":
+        scans = [[r["database"], *r["query"].split(".", 1)] for r in records if r["workload"] == "base-table"]
+        if len(scans) != 15 or len(set(map(tuple, scans))) != len(scans) or len({r[0] for r in scans + views}) != 14:
+            raise ValueError("Incomplete standard regression inventory")
+        (work / "standard-scans.json").write_text(json.dumps(scans), encoding="utf-8")
     rsp = (template / "compiler.rsp").read_text(encoding="utf-8-sig").splitlines()
     refs = []
     for line in rsp:
@@ -57,7 +62,26 @@ def main(stage, run):
         cs = (template / "ConstrainedMatrix.cs").read_text(encoding="utf-8-sig")
         cs = replace(cs, "Environment.ProcessorCount!=4", "Environment.ProcessorCount!=1")
         cs = replace(cs, "result.GetInt32(1)!=4||result.GetInt32(2)!=4", "result.GetInt32(1)!=1||result.GetInt32(2)!=1")
-        cs = replace(cs, "foreach(var scan in namedQuery is null?scans:[])", "foreach(var scan in scans.Take(0))")
+        if stage == "calibration-standard-regression":
+            anchor = "            var failures=new List<string>();"
+            cs = replace(cs, anchor, """            var requiredScans=ReadRoster("standard-scans.json");
+            var requiredViews=ReadRoster("views.json");
+            if(requiredScans.Count+requiredViews.Count==0||
+                !requiredScans.IsSubsetOf(scans.Select(scan=>(scan.SourceSchema,scan.SourceTable)))||
+                !requiredViews.IsSubsetOf(generated.Views.Select(view=>(view.SourceSchema,view.SourceName)))){
+                throw new InvalidDataException($"Missing standard regression workloads for {name}.");
+            }
+            Record($"standard-regression scans={requiredScans.Count} views={requiredViews.Count}");
+            HashSet<(string Schema,string Name)> ReadRoster(string file)=>global::System.Text.Json.JsonSerializer
+                .Deserialize<string[][]>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,file)))!
+                .Where(entry=>entry[0]==name).Select(entry=>(entry[1],entry[2])).ToHashSet();
+""" + anchor)
+            cs = replace(cs, "foreach(var scan in namedQuery is null?scans:[])",
+                         "foreach(var scan in scans.Where(scan=>requiredScans.Contains((scan.SourceSchema,scan.SourceTable))))")
+            cs = replace(cs, "foreach(var view in generated.Views)",
+                         "foreach(var view in generated.Views.Where(view=>requiredViews.Contains((view.SourceSchema,view.SourceName))))")
+        else:
+            cs = replace(cs, "foreach(var scan in namedQuery is null?scans:[])", "foreach(var scan in scans.Take(0))")
         if stage in ("calibration-fixture", "calibration-product", "calibration-expanded-predicate", "calibration-correlated-count", *lookup_view_filters):
             anchor = "        await new TranslatedViewImport().MeasureNativeDatabase(selected);"
             cs = replace(cs, anchor, r'''
@@ -469,6 +493,9 @@ exit "$failures"
         if stage == "calibration-dw-eligibility":
             databases = sorted({v[0] for v in views if v[0].startswith("AdventureWorksDW")})
             option = "SEAMLESS_DW_PREDICATE_ELIGIBILITY=1"
+        elif stage == "calibration-standard-regression":
+            databases = sorted({row[0] for row in scans + views})
+            option = "SEAMLESS_NATIVE_PERFORMANCE_VERIFY_ONLY=1"
         else:
             databases = sorted({v[0] for v in views})
             option = "SEAMLESS_NATIVE_PERFORMANCE_VERIFY_ONLY=1"
@@ -484,6 +511,8 @@ for db in {" ".join(databases)}; do
 done
 exit "$failures"
 """
+        if stage == "calibration-standard-regression":
+            run_body = f'install -m 644 "{wsl}/standard-scans.json" "$target/app/standard-scans.json"\n' + run_body
         if stage=="calibration-standard-measure":
             copy_manifest=f'install -m 644 "{wsl}/adopted-calibrations.json" "$target/app/adopted-calibrations.json"'
             copy_product_manifest=f'install -m 644 "{wsl}/product.sha256" "$target/app/product.sha256"'

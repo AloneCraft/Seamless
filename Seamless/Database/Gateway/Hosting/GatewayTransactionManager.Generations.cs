@@ -131,7 +131,7 @@ public sealed partial class GatewayTransactionManager{
     }
     private DatabaseRegistration GenerationRegistration(string name,InProcessDatabaseAdapter adapter,GeneratedAssemblyArtifact artifact,GatewaySchemaCatalog schema){
         var databaseId=adapter.Database.Options.GatewayProfile!.DatabaseId;
-        adapter.Database.CalibrationPreferenceReader=()=>this.ReadCalibrationPreference(databaseId);
+        adapter.Database.DB校正設定の読取処理=()=>this.DB校正設定を読む(databaseId);
         var definition=schema.Definition;var views=definition.Schemas.SelectMany(item=>item.Views.Select(view=>{
             var original=view.Definition??throw new InvalidDataException("A persisted view definition is missing.");
             var executable=Sql.SqlExecutionEngine.ResolveImportedSqlNames(original,name,definition.SqlOrigin);

@@ -160,16 +160,26 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             }
         });
         context.RegisterSourceOutput(analysisCompilation.Combine(context.CompilationProvider).Combine(generationEnabled),
-            static (productionContext,input)=>{
-                if(!input.Right){return;}
-                var (analysis,original)=input.Left;
-                var index=0;
-                foreach(var tree in analysis.SyntaxTrees.Except(original.SyntaxTrees)){
-                    if(!tree.FilePath.EndsWith(".Queries.g.cs",StringComparison.Ordinal)){continue;}
-                    var model=analysis.GetSemanticModel(tree);
-                    foreach(var declaration in tree.GetRoot(productionContext.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>()){
-                        var source=BuildStandaloneView(declaration,model,productionContext.CancellationToken);
-                        if(source is not null){productionContext.AddSource("StandaloneView"+index+++".g.cs",SourceText.From(source,Encoding.UTF8));}
+            static (生成コンテキスト,入力)=>{
+                if(!入力.Right)
+                    return;
+                var (解析結果,元の入力)=入力.Left;
+                var 位置=0;
+                var 校正ソース一覧=new List<単独クエリ校正ソース>();
+                foreach(var 構文木 in 解析結果.SyntaxTrees.Except(元の入力.SyntaxTrees)){
+                    if(!構文木.FilePath.EndsWith(".Queries.g.cs",StringComparison.Ordinal)){continue;}
+                    var モデル=解析結果.GetSemanticModel(構文木);
+                    foreach(var 宣言 in 構文木.GetRoot(生成コンテキスト.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>()){
+                        var 入力元=BuildStandaloneView(宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース);
+                        if(入力元 is not null){生成コンテキスト.AddSource("StandaloneView"+位置+++".g.cs",SourceText.From(入力元,Encoding.UTF8));}
+                        if(校正ソース is not null){校正ソース一覧.Add(校正ソース);}
+                    }
+                }
+                foreach(var グループ in 校正ソース一覧.GroupBy(static ソース=>ソース.ソース名,StringComparer.OrdinalIgnoreCase)){
+                    var 複数あるか=グループ.Count()>1;
+                    foreach(var 校正ソース in グループ){
+                        var ソース名=複数あるか?校正ソース.判定型.Substring("global::".Length).Replace('.','/')+".g.cs":校正ソース.ソース名;
+                        生成コンテキスト.AddSource(ソース名,校正ソース.本文);
                     }
                 }
             });

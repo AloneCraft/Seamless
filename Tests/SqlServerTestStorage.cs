@@ -40,7 +40,7 @@ internal static class SqlServerTestStorage{
         if(await command.ExecuteScalarAsync() is not 1){throw new InvalidOperationException("検証用 DB のデータとログが指定した保存先にありません: "+database);}
     }
 
-    internal static async Task RestoreFileAsync(SqlConnection master,string database,string directory,string file,string? collation=null,string? dataFileStem=null){
+    internal static async Task RestoreFileAsync(SqlConnection master,string masterConnectionString,string database,string directory,string file,string? collation=null,string? dataFileStem=null){
         static string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
         static string Identifier(string value)=>"["+value.Replace("]","]]",StringComparison.Ordinal)+"]";
         if(collation is not null&&(collation.Length is 0 or >128||collation.Any(static c=>!char.IsAsciiLetterOrDigit(c)&&c!='_'))){
@@ -53,7 +53,8 @@ internal static class SqlServerTestStorage{
             +(collation is null?"":" COLLATE "+collation);
         await using(var create=new SqlCommand(createSql,master)){await create.ExecuteNonQueryAsync();}
         await VerifyFilesAsync(master,database,directory,dataFileStem);
-        var settings=new SqlConnectionStringBuilder(master.ConnectionString){InitialCatalog=database,Pooling=false};
+        // 開いた接続から認証情報が除かれるため、別セッションには呼び出し元の設定を使う。
+        var settings=new SqlConnectionStringBuilder(masterConnectionString){InitialCatalog=database,Pooling=false};
         await using var target=new SqlConnection(settings.ConnectionString);
         await target.OpenAsync();
         using var script=File.OpenText(file);

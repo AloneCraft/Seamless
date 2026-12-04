@@ -108,6 +108,41 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
     internal static IReadOnlyList<NativeViewDependencies> ReadGatewayViewDependencies(Type database,CancellationToken cancellationToken)=>
         ReadAnalysis(database,cancellationToken)?.ViewDependencies??[];
 
+    internal static string[]? ReadCalibrationStorageScope(Type database,DatabaseQuery query,CancellationToken cancellationToken){
+        var analysis=ReadAnalysis(database,cancellationToken);
+        if(analysis is null){return null;}
+        var definitions=analysis.Database.Queries.Where(item=>item.Parameters.Length==0&&(item.IsView||item.IsInlineTableFunction)
+            &&DatabaseObjectName(item.Schema,item.Name)==query.Name).Take(2).ToArray();
+        if(definitions is not [var definition]){return null;}
+        var tables=new HashSet<string>(StringComparer.Ordinal);
+        if(!ReadQuery(definition.Query)||tables.Count==0){return null;}
+        return tables.Order(StringComparer.Ordinal).ToArray();
+
+        bool ReadQuery(NativeQuery source){
+            if(source.Table is not{} table||source.RecursiveCte is not null||!source.RecursiveSourceColumns.IsDefault||source.SystemTimeAsOf is not null
+                ||!analysis.Database.Tables.Any(item=>item.Schema==table.Schema&&item.Name==table.Name)){return false;}
+            tables.Add(DatabaseObjectName(table.Schema,table.Name));
+            return source.Stages.All(stage=>stage switch{
+                NativeJoin join=>ReadQuery(join.Right)&&join.Keys.All(key=>ReadValue(key.Left)&&ReadValue(key.Right)),
+                NativeSetOperation set=>ReadQuery(set.Right),
+                NativeSelect select=>select.Columns.All(column=>ReadValue(column.Expression)),
+                NativeFilter filter=>ReadValue(filter.Predicate),
+                NativeOrder order=>ReadValue(order.Ordering.Expression),
+                NativeGroup group=>group.Keys.All(ReadValue),
+                NativeAggregate aggregate=>aggregate.Expression is null||ReadValue(aggregate.Expression),
+                NativeTake or NativeDistinct=>true,
+                _=>false
+            });
+        }
+        bool ReadValue(NativeExpression expression)=>expression switch{
+            NativeScalarQuery scalar=>ReadQuery(scalar.Query),
+            NativeColumnExpression or NativeConstantExpression or NativeParameterExpression=>true,
+            NativeBinaryExpression or NativeUnaryExpression or NativeSqlOperator or NativeSqlConversion or NativeGroupedAggregate=>Operands(expression).All(ReadValue),
+            _=>false
+        };
+        static string DatabaseObjectName(string schema,string name)=>string.IsNullOrEmpty(schema)?name:schema+"."+name;
+    }
+
     internal static IEnumerable<(string Schema,string Name,string Sql)> ReadGatewayViewSelects(Type database,CancellationToken cancellationToken){
         var analysis=ReadAnalysis(database,cancellationToken);
         if(analysis is null){yield break;}

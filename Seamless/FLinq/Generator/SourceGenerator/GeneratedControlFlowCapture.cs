@@ -11,12 +11,14 @@ namespace Seamless.FLinq.Generator;
 /// <summary>説明付与後の実メソッドを束縛し、属性外の本文相対範囲だけを保存する。</summary>
 internal static class GeneratedControlFlowCapture{
     private const int BodyLimit=65536,BlockLimit=2048,OperationLimit=8192,RegionLimit=2048,DetailLimit=4096,ByteLimit=2*1024*1024;
-    internal static string Complete(string source,ImmutableArray<FLinqIncrementalGenerator.Linq傍受対象型> targets,ExecutionPlanDraft[] drafts){
+    internal static string Complete(string source,ImmutableArray<FLinqIncrementalGenerator.Linq傍受対象型> targets,ExecutionPlanDraft[] drafts,
+        SyntaxTree? companion=null){
         if(drafts.Length==0||targets.Length==0){return source;}
         var options=targets[0].Invocation.SyntaxTree.Options as CSharpParseOptions??new CSharpParseOptions(LanguageVersion.Preview);
         var tree=CSharpSyntaxTree.ParseText(source,options,path:targets[0].SourcePath+".FLinq.control.g.cs");
         var root=tree.GetRoot();
         var compilation=targets[0].SemanticModel.Compilation.AddSyntaxTrees(tree);
+        if(companion is not null){compilation=compilation.AddSyntaxTrees(companion);}
         var model=compilation.GetSemanticModel(tree);
         var plans=new Dictionary<string,ExecutionPlanDraft>(StringComparer.Ordinal);
         foreach(var draft in drafts){if(!plans.ContainsKey(draft.OriginalJson)){plans.Add(draft.OriginalJson,draft);}}

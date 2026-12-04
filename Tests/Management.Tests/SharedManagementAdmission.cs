@@ -13,26 +13,26 @@ public sealed class SharedManagementAdmission{
         var started=new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
         var interrupted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var restarted=new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var target=new PublishedCalibrationTarget("admitted-db","dbo.View",1,"asset","plan","node","site",false);
-        using var worker=new PublishedJoinCalibrationWorker(store,(_,_)=>[target],Measure);
-        store.SignalPublishedCalibration("admitted-db");
+        var target=new 公開校正対象("admitted-db","dbo.View",1,"asset","plan","node","site",false);
+        using var worker=new 公開結合校正ワーカー(store,(_,_)=>[target],Measure);
+        store.公開校正の開始を通知する("admitted-db");
         Assert.Equal(TimeSpan.FromSeconds(60),await started.Task.WaitAsync(TimeSpan.FromSeconds(10)));
-        using(store.QueryActivity.BeginQuery()){
+        using(store.前景クエリの活動状態.前景クエリを始める()){
             await interrupted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.False(restarted.Task.IsCompleted);
         }
         Assert.Equal(TimeSpan.FromSeconds(60),await restarted.Task.WaitAsync(TimeSpan.FromSeconds(10)));
 
-        async Task<PublishedJoinCalibrationAttempt?> Measure(PublishedCalibrationTarget candidate,TimeSpan limit,CancellationToken stopping){
-            await using var attempt=store.QueryActivity.TryStartCalibration();
+        async Task<公開結合校正試行?> Measure(公開校正対象 candidate,TimeSpan limit,CancellationToken stopping){
+            await using var attempt=store.前景クエリの活動状態.校正を開始できるか();
             if(attempt is null){return null;}
             if(!started.TrySetResult(limit)){
                 restarted.TrySetResult(limit);
                 return null;
             }
-            using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(attempt.Token,stopping);
+            using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(attempt.中断トークン,stopping);
             try{await Task.Delay(Timeout.InfiniteTimeSpan,cancellation.Token);}
-            catch(OperationCanceledException) when(attempt.Token.IsCancellationRequested){interrupted.TrySetResult();}
+            catch(OperationCanceledException) when(attempt.中断トークン.IsCancellationRequested){interrupted.TrySetResult();}
             return null;
         }
     }
@@ -42,17 +42,17 @@ public sealed class SharedManagementAdmission{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"calibration-rounds-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","AdmissionTestPassword-123");
         var targets=Enumerable.Range(1,3).SelectMany(query=>Enumerable.Range(1,query)
-            .Select(site=>new PublishedCalibrationTarget("round-db","Q"+query,1,"asset","plan","n"+site,$"Q{query}.{site}",false))).ToArray();
+            .Select(site=>new 公開校正対象("round-db","Q"+query,1,"asset","plan","n"+site,$"Q{query}.{site}",false))).ToArray();
         var visited=new System.Collections.Concurrent.ConcurrentQueue<string>();
         var completed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var environment=new PublishedJoinCalibrationEnvironment(Guid.Empty,Guid.Empty,"fixture","fixture","fixture",null,null);
-        using var worker=new PublishedJoinCalibrationWorker(store,(_,_)=>targets,(target,limit,_)=>{
+        var environment=new 公開結合校正の実行環境(Guid.Empty,Guid.Empty,"fixture","fixture","fixture",null,null);
+        using var worker=new 公開結合校正ワーカー(store,(_,_)=>targets,(target,limit,_)=>{
             visited.Enqueue(target.Site);
             if(visited.Count==targets.Length){completed.TrySetResult();}
-            return Task.FromResult<PublishedJoinCalibrationAttempt?>(new(Guid.NewGuid(),target,PublishedJoinCalibrationState.Verified,
+            return Task.FromResult<公開結合校正試行?>(new(Guid.NewGuid(),target,公開結合校正の状態.検証済み,
                 DateTimeOffset.UtcNow,null,environment,null,null,null));
         });
-        store.SignalPublishedCalibration("round-db");
+        store.公開校正の開始を通知する("round-db");
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(["Q1.1","Q2.1","Q3.1","Q2.2","Q3.2","Q3.3"],visited.ToArray());
     }
@@ -69,7 +69,7 @@ public sealed class SharedManagementAdmission{
         var operations=Assert.IsType<ConcurrentManagementOperations>(application.Operations);
         var activity=await operations.InvokeAuthenticatedAsync(Owner,(service,user)=>{
             NativeWorkflow.Publish(service,user,NativeWorkflow.Database());
-            return service.QueryActivity;
+            return service.前景クエリの活動状態;
         },CancellationToken.None);
         using var pin=System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificateFromFile(Path.Combine(root,global::Seamless.Management.LocalServerConnection.CertificateFileName));
         using var client=Client(application,entry=="pipe",pin);
@@ -84,7 +84,7 @@ public sealed class SharedManagementAdmission{
         },CancellationToken.None);
         try{
             await occupied.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            var attempt=Assert.IsType<global::Seamless.Database.Gateway.Hosting.ForegroundQueryActivity.CalibrationLease>(activity.TryStartCalibration());
+            var attempt=Assert.IsType<global::Seamless.Database.Gateway.Hosting.前景クエリの活動.校正リース>(activity.校正を開始できるか());
             Task<TableRows> query;
             await using(attempt){
                 var queued=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -92,10 +92,10 @@ public sealed class SharedManagementAdmission{
                 var request=new TableRowsRequest("Native","Rows");
                 query=entry=="manager"?operations.ReadRowsAsync(request):client.ReadRowsAsync(request);
                 await queued.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                Assert.True(attempt.Token.IsCancellationRequested);
+                Assert.True(attempt.中断トークン.IsCancellationRequested);
                 Assert.False(query.IsCompleted);
             }
-            Assert.Null(activity.TryStartCalibration());
+            Assert.Null(activity.校正を開始できるか());
             release.SetResult();
             Assert.Empty((await query.WaitAsync(TimeSpan.FromSeconds(10))).Rows);
         }finally{

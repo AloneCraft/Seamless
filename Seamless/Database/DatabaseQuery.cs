@@ -68,6 +68,10 @@ public sealed class DatabaseQuery{
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     public Func<object,DatabaseQueryStageSession>? BindProjectedStages{get;init;}
 
+    /// <summary>生成済み計画の演算 ID と校正可能な結合箇所。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public Func<(int OperatorId,string Site)[]>? GetCalibrationSites{get;init;}
+
     /// <summary>読み込み専用の入口を開いて呼ぶ。引数は <see cref="Parameters"/> の型の値で、数と順を合わせる。</summary>
     public DatabaseQueryResult Execute(DatabaseContainer database,params object?[] arguments){
         ArgumentNullException.ThrowIfNull(database);ArgumentNullException.ThrowIfNull(arguments);

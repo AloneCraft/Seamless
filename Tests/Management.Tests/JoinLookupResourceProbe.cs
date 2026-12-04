@@ -37,7 +37,7 @@ internal static class JoinLookupResourceProbe{
                 Console.WriteLine(JsonSerializer.Serialize(new{ArtifactSha256=Convert.ToHexString(SHA256.HashData(bytes))}));
                 return 0;
             }
-            var basis=await ResidentJoinKernelBenchmark.MeasureAsync(CancellationToken.None).ConfigureAwait(false);
+            var basis=await 常駐結合の基礎計測器.基礎単価を測定する(CancellationToken.None).ConfigureAwait(false);
             var basisBytes=JsonSerializer.SerializeToUtf8Bytes(basis);
             WriteNew(output,bytes);
             WriteNew(BasisPath(output),basisBytes);
@@ -235,9 +235,9 @@ internal static class JoinLookupResourceProbe{
             }
 
             Reading Read(ImportedJoinComparisonMode comparisonMode,bool verify,bool measureBuild=false,bool typed=false){
-                using var comparison=ImportedJoinComparison.Begin(site,comparisonMode,measureCalibrationInput:false,
-                    residentKernelProfile:comparisonMode==ImportedJoinComparisonMode.ResidentModel?residentBasis:null,measureLookupBuild:measureBuild,
-                    useTypedCompositeProbe:typed);
+                using var comparison=ImportedJoinComparison.比較計測を開始する(site,comparisonMode,校正入力を計測するか:false,
+                    常駐結合の校正:comparisonMode==ImportedJoinComparisonMode.ResidentModel?residentBasis:null,探索表構築を計測するか:measureBuild,
+                    型付き複合キー探索を使うか:typed);
                 using var digest=verify?IncrementalHash.CreateHash(HashAlgorithmName.SHA256):null;
                 long rows=0;
                 Span<byte> length=stackalloc byte[sizeof(int)];
@@ -251,14 +251,14 @@ internal static class JoinLookupResourceProbe{
                     }
                     rows++;
                 }
-                if(comparison.ActualRoute is not{} route||comparison.ActualOperatorId!=target.OptimizationOperatorId){
+                if(comparison.ActualRoute is not{} route||comparison.実行した演算ID!=target.OptimizationOperatorId){
                     throw new InvalidDataException("The sampled query did not execute the selected operator.");
                 }
-                return new(rows,route.ToString(),comparison.ActualOperatorId,comparison.ReservedHashBytes,
+                return new(rows,route.ToString(),comparison.実行した演算ID,comparison.予約付きハッシュの予約バイト数,
                     digest is null?null:Convert.ToHexString(digest.GetHashAndReset())){
-                    LookupArrayPayloadBytes=comparison.LookupArrayPayloadBytes,
-                    SelectedRoute=comparison.ResidentDecision?.SelectedRoute,
-                    TypedCompositeProbe=comparison.UsedTypedCompositeProbe
+                    LookupArrayPayloadBytes=comparison.探索表配列の実体バイト数,
+                    SelectedRoute=comparison.常駐結合の判断?.SelectedRoute,
+                    TypedCompositeProbe=comparison.型付き複合キー探索を使ったか
                 };
             }
         }finally{

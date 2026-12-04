@@ -106,23 +106,24 @@ internal static class ExecutionPlanWriter{
                     properties["PhysicalJoin.Method"]=(hash is not null?JoinPlanMethod.Hash:JoinPlanMethod.PointOrHash).ToString();
                     properties["PhysicalJoin.LookupLocal"]=state.ProfileBodyRenames.TryGetValue(lookupLocal,out var renamed)?renamed:lookupLocal;
                 }
-                if(loweredJoin.DecisionSite is{} decisionSite){
+                if(loweredJoin.判断する演算箇所 is{} decisionSite){
                     properties["OptimizationDecision.Version"]="1";
                     properties["OptimizationDecision.Site"]=decisionSite;
-                    if(loweredJoin.DecisionOperatorId is{} operatorId){
+                    if(loweredJoin.判断対象の演算ID is{} operatorId){
                         properties["OptimizationDecision.OperatorId"]=operatorId.ToString(global::System.Globalization.CultureInfo.InvariantCulture);
                     }
+                    if(loweredJoin.校正判定型 is{} selector){properties["OptimizationDecision.Selector"]=selector;}
                     properties["OptimizationDecision.Kind"]="JoinLookup";
                     properties["OptimizationDecision.Candidates"]="Hash,PrimaryKey";
                     properties["OptimizationDecision.Proof"]="ImportedIntegralPrimaryKey";
-                    properties["OptimizationDecision.Calibration"]=loweredJoin.SupportsCostCalibration?"ReadSnapshot":"NotUsed";
-                    if(loweredJoin.SupportsDecisionComparison){properties["OptimizationDecision.Comparison"]="ScopedImportedJoin";}
-                    if(loweredJoin.SupportsDecisionPinning){properties["OptimizationDecision.Pinning"]="ReadSnapshot";}
-                    if(loweredJoin.SupportsReservedHash){properties["OptimizationDecision.ReservedHash"]="ReadSnapshot";}
-                    if(loweredJoin.SupportsCalibratedTypedComposite){properties["OptimizationDecision.TypedCompositeCalibration"]="ReadSnapshot";}
-                    if(loweredJoin.SupportsReservedInt32Hash){properties["OptimizationDecision.ReservedHashInt32"]="ReadSnapshot";}
-                    if(loweredJoin.SupportsResidentModel){properties["OptimizationDecision.ResidentModel"]="ResidentInt32";}
-                    if(loweredJoin.SupportsResidentInt32HashChoice){properties["OptimizationDecision.ResidentReservedHashInt32"]="ReadSnapshot";}
+                    properties["OptimizationDecision.Calibration"]=loweredJoin.費用校正を使用できるか?"ReadSnapshot":"NotUsed";
+                    if(loweredJoin.方式を比較できるか){properties["OptimizationDecision.Comparison"]="ScopedImportedJoin";}
+                    if(loweredJoin.方式を固定できるか){properties["OptimizationDecision.Pinning"]="ReadSnapshot";}
+                    if(loweredJoin.予約付きハッシュを使えるか){properties["OptimizationDecision.ReservedHash"]="ReadSnapshot";}
+                    if(loweredJoin.型付き複合キーの校正を使えるか){properties["OptimizationDecision.TypedCompositeCalibration"]="ReadSnapshot";}
+                    if(loweredJoin.整数キーの予約付きハッシュを使えるか){properties["OptimizationDecision.ReservedHashInt32"]="ReadSnapshot";}
+                    if(loweredJoin.常駐モデルを使えるか){properties["OptimizationDecision.ResidentModel"]="ResidentInt32";}
+                    if(loweredJoin.常駐モデルで整数キーのハッシュを選べるか){properties["OptimizationDecision.ResidentReservedHashInt32"]="ReadSnapshot";}
                 }
             }
             if(fragment is SourceRootBase{EnumeratedPlan:{} enumerated}){

@@ -84,7 +84,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         public bool HasPendingWrites=>!this.changes.IsEmpty;
         internal long? TryGetKnownRowCount()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
             ?this.table.knownRowCount?.Invoke():null;
-        internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
+        internal (long Rows,ulong Residency)? 結合の入力条件を取得する()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
             ?this.table.joinWorkload?.Invoke():null;
         public (bool Found,TRecord Row) Read(TKey key){
             this.context?.ThrowIfUnavailable();
@@ -202,6 +202,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
     }
     internal object? FullTextSource{get;set;}
     internal TransactionScope Scope=>this.scope;
+    internal JoinStorageTableId JoinStorageTableId=>new(this.table.Partition,this.table.TableId);
     public TransactionRows<TKey,TRecord> Rows=>new(this);
     // The migration owns one transaction operation until all independent table readers have ended.
     internal IEnumerable<TRecord> BindMigrationRows()=>this.Use(static changes=>changes.Rows());
@@ -210,8 +211,8 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
     internal long? TryGetKnownRowCount()=>this.scope.Use<long?,ITableChanges<TKey,TRecord>>(this.table,
         static changes=>changes is TransactionalTable<TKey,TRecord>.Changes shared?shared.TryGetKnownRowCount():null);
     internal bool? TryGetKnownRowPresence()=>this.TryGetKnownRowCount() is{} count?count!=0:null;
-    internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.scope.Use<(long Rows,ulong Residency)?,ITableChanges<TKey,TRecord>>(this.table,
-        static changes=>changes is TransactionalTable<TKey,TRecord>.Changes shared?shared.TryGetJoinWorkload():null);
+    internal (long Rows,ulong Residency)? 結合の入力条件を取得する()=>this.scope.Use<(long Rows,ulong Residency)?,ITableChanges<TKey,TRecord>>(this.table,
+        static changes=>changes is TransactionalTable<TKey,TRecord>.Changes shared?shared.結合の入力条件を取得する():null);
     internal bool SupportsCanonicalPrimaryKeyLookup=>this.scope.IsReadOnly&&
         this.table is TransactionalTable<TKey,TRecord>{CanReturnDetachedBaseRows:true}
             or VersionedTransactionalTable<TKey,TRecord>{UsesCanonicalKeyEncoding:true};

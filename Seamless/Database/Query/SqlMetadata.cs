@@ -47,9 +47,9 @@ public sealed record SqlColumn(string Name,SqlType Type,bool IsNullable,SqlObjec
 public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Columns,Func<CancellationToken,IEnumerable<object?[]>>? Rows=null,string? ViewDefinition=null){
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
     internal Func<long?>? ReadKnownRowCount{get;init;}
-    internal SqlGroupByStore? GroupByStore{get;init;}
-    internal Func<IntegerMembershipProfile,bool>? MatchesMembershipStore{get;init;}
-    internal Func<DatabaseCalibrationPreference?>? ReadCalibrationPreference{get;init;}
+    internal 整数グループ集計ストア条件? グループ集計のストア条件{get;init;}
+    internal Func<整数存在判定校正,bool>? 存在判定のストア条件と一致するか{get;init;}
+    internal Func<DB校正設定?>? DB校正設定を読む{get;init;}
     internal Func<IReadOnlySet<int>,ExecutionScope,IEnumerable<object?[]>>? ProjectedRows{get;init;}
     internal Action<SqlColumn>? ObserveColumnBinding{get;init;}
     internal Func<ExecutionScope,IEnumerable<object?[]>>? NativeViewRows{get;init;}
@@ -57,7 +57,7 @@ public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Column
 internal sealed record SqlEqualityIndex(string Collation,Func<string,CancellationToken,IEnumerable<object?[]>> Read);
 internal interface IKnownSnapshotRowCount{
     long? ReadKnownRowCount();
-    bool MatchesMembershipStore(IntegerMembershipProfile profile);
+    bool 存在判定のストア条件と一致するか(整数存在判定校正 校正);
 }
 public sealed record SqlRoutine(SqlObjectName Name,string? Definition,SqlNativeRoutine? Native=null);
 public enum SqlDefinitionKind{View,ScalarFunction}

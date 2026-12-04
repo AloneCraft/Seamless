@@ -5,10 +5,10 @@ internal sealed partial class QueryBinder{
     private readonly ISqlCatalog catalog;
     internal bool DiagnoseGroupBy{get;init;}
     internal List<(int Offset,int Length)>? GroupByNodes{get;private set;}
-    internal SqlGroupByProfile? GroupByProfile{get;init;}
-    internal IntegerMembershipStrategy? MembershipComparison{get;init;}
-    internal IntegerMembershipProfile? MembershipProfile{get;init;}
-    internal Action<IntegerMembershipStrategy.Observation>? ObserveMembershipDecision{get;init;}
+    internal 整数グループ集計校正? 整数グループ集計の校正{get;init;}
+    internal 整数存在判定戦略? 存在判定の方式比較{get;init;}
+    internal 整数存在判定校正? 整数存在判定の校正{get;init;}
+    internal Action<整数存在判定戦略.方式の観測結果>? 存在判定の判断を記録する{get;init;}
     private readonly string database;
     private readonly IReadOnlyList<SqlParameter>parameters;
     private readonly HashSet<SqlObjectName>viewStack;
@@ -55,27 +55,27 @@ internal sealed partial class QueryBinder{
                 source=Cross(left,right);
             }
         }
-        var aggregateBindings=new List<AggregateBinding>();
-        Func<EvalFrame,bool?>?predicate=null;
-        if(query.WhereClause is{} where){
-            predicate=this.BindBoolean(where.SearchCondition,source.Columns,outer,null);
-            source=this.BindEqualityIndex(source,where.SearchCondition,outer);
-            if(!compileProjection&&this.MembershipComparison is{} comparison&&where.SearchCondition is InPredicate membership&&membership.StartOffset==comparison.PredicateOffset){
-                source=this.BindIntegerMembershipComparison(source,membership,predicate,comparison);
-                predicate=null;
-            }else if(root&&!compileProjection&&this.MembershipProfile is{} profile&&where.SearchCondition is InPredicate literals
-                &&source.MatchesMembershipStore is not null&&query.TopRowFilter is null&&query.OffsetClause is null&&query.OrderByClause is null
+        var 集計の対応付け=new List<AggregateBinding>();
+        Func<EvalFrame,bool?>?述語=null;
+        if(query.WhereClause is{} 絞り込み条件){
+            述語=this.BindBoolean(絞り込み条件.SearchCondition,source.Columns,outer,null);
+            source=this.BindEqualityIndex(source,絞り込み条件.SearchCondition,outer);
+            if(!compileProjection&&this.存在判定の方式比較 is{} 方式比較&&絞り込み条件.SearchCondition is InPredicate 存在判定&&存在判定.StartOffset==方式比較.述語の位置){
+                source=this.整数存在判定を結び付ける(source,存在判定,述語,方式比較);
+                述語=null;
+            }else if(root&&!compileProjection&&this.整数存在判定の校正 is{} 校正値&&絞り込み条件.SearchCondition is InPredicate 定数一覧
+                &&source.存在判定のストア条件と一致するか is not null&&query.TopRowFilter is null&&query.OffsetClause is null&&query.OrderByClause is null
                 &&query.GroupByClause is null&&query.HavingClause is null&&query.UniqueRowFilter!=UniqueRowFilter.Distinct
-                &&query.SelectElements.All(element=>element is SelectScalarExpression{Expression:ColumnReferenceExpression} or SelectStarExpression)){
-                var automatic=new IntegerMembershipStrategy(literals.StartOffset,IntegerMembershipStrategy.Route.Automatic,this.ObserveMembershipDecision){Profile=profile};
-                source=this.BindIntegerMembershipComparison(source,literals,predicate,automatic,requireMeasuredStore:true);
-                predicate=null;
+                &&query.SelectElements.All(要素=>要素 is SelectScalarExpression{Expression:ColumnReferenceExpression} or SelectStarExpression)){
+                var 自動方式=new 整数存在判定戦略(定数一覧.StartOffset,整数存在判定戦略.方式.Automatic,this.存在判定の判断を記録する){校正値=校正値};
+                source=this.整数存在判定を結び付ける(source,定数一覧,述語,自動方式,測定済みストアが必要か:true);
+                述語=null;
             }
         }
-        var groupExpressions=new List<BoundScalar>();
+        var 集計式一覧=new List<BoundScalar>();
         if(query.GroupByClause is{} group){
             if(group.All||group.GroupByOption!=GroupByOption.None){throw Unsupported(group);}
-            foreach(var spec in group.GroupingSpecifications){if(spec is not ExpressionGroupingSpecification item){throw Unsupported(spec);}groupExpressions.Add(this.BindScalar(item.Expression,source.Columns,outer,null));}
+            foreach(var spec in group.GroupingSpecifications){if(spec is not ExpressionGroupingSpecification item){throw Unsupported(spec);}集計式一覧.Add(this.BindScalar(item.Expression,source.Columns,outer,null));}
         }
         var projections=new List<BoundScalar>();var columns=new List<SqlColumn>();
         var windows=new List<SqlWindowGroup>();
@@ -89,19 +89,19 @@ internal sealed partial class QueryBinder{
             }else if(element is SelectScalarExpression scalar){
                 var value=scalar.Expression is FunctionCall{OverClause:not null} function
                     ?this.BindWindow(function,query.WindowClause,source.Columns,outer,windows,ref windowCount)
-                    :this.BindScalar(scalar.Expression,source.Columns,outer,aggregateBindings);
+                    :this.BindScalar(scalar.Expression,source.Columns,outer,集計の対応付け);
                 var name=scalar.ColumnName?.Value??value.Origin?.Name??"";
                 projections.Add(value);columns.Add(new(name,value.Type,value.Nullable,value.Origin?.Source,columns.Count){IsComputedFloatingPoint=IsFloating(value.Type)&&value.IsComputedFloatingPoint});
             }else{throw Unsupported(element);}
         }
         Func<EvalFrame,bool?>?having=null;
-        if(query.HavingClause is{} havingClause){having=this.BindBoolean(havingClause.SearchCondition,source.Columns,outer,aggregateBindings);}
+        if(query.HavingClause is{} havingClause){having=this.BindBoolean(havingClause.SearchCondition,source.Columns,outer,集計の対応付け);}
         var order=new List<(BoundScalar Value,bool Descending)>();
         if(query.OrderByClause is{} orderBy){foreach(var item in orderBy.OrderByElements){
             BoundScalar value;
             if(item.Expression is IntegerLiteral ordinal){var position=int.Parse(ordinal.Value,global::System.Globalization.CultureInfo.InvariantCulture)-1;if(position<0||position>=projections.Count){throw new SqlQueryException("ORDER BY position outside select list.",108);}value=projections[position];}
             else if(item.Expression is ColumnReferenceExpression reference&&reference.MultiPartIdentifier.Identifiers.Count==1&&columns.FindIndex(x=>Equal(x.Name,reference.MultiPartIdentifier.Identifiers[0].Value)) is var aliasIndex&&aliasIndex>=0){value=projections[aliasIndex];}
-            else{value=this.BindScalar(item.Expression,source.Columns,outer,aggregateBindings);}
+            else{value=this.BindScalar(item.Expression,source.Columns,outer,集計の対応付け);}
             order.Add((value,item.SortOrder==SortOrder.Descending));
         }}
         BoundScalar?top=null;
@@ -113,7 +113,7 @@ internal sealed partial class QueryBinder{
             offset=this.BindScalar(page.OffsetExpression,[],outer,null);
             if(page.FetchExpression is{} count){fetch=this.BindScalar(count,[],outer,null);}
         }
-        var grouped=groupExpressions.Count>0||aggregateBindings.Count>0||having is not null;
+        var grouped=集計式一覧.Count>0||集計の対応付け.Count>0||having is not null;
         if(windows.Count>0&&grouped){throw Unsupported(query);}
         if(grouped){
             if(query.SelectElements.Any(x=>x is SelectStarExpression)){throw new SqlQueryException("A grouped SELECT requires explicit projection columns.",40515);}
@@ -123,37 +123,37 @@ internal sealed partial class QueryBinder{
             if(query.OrderByClause is{} groupedOrder){foreach(var item in groupedOrder.OrderByElements){if(item.Expression is IntegerLiteral){continue;}if(item.Expression is ColumnReferenceExpression reference&&reference.MultiPartIdentifier.Identifiers.Count==1&&columns.Any(x=>Equal(x.Name,reference.MultiPartIdentifier.Identifiers[0].Value))){continue;}ValidateGrouping(item.Expression,groupSql);}}
         }
         var captured=source;
-        var hasCompiledFilter=predicate is not null&&windows.Count==0;
+        var hasCompiledFilter=述語 is not null&&windows.Count==0;
         var compiled=compileProjection&&!grouped
             ?this.specializeProjection?CompiledSqlProjection.ForBound(hasCompiledFilter,projections,order.Select(item=>item.Value).ToArray(),this.compileProjectionCode)
                 :CompiledSqlProjection.For(hasCompiledFilter,observe)
             :null;
         // 単純なキー列と行件数だけなら、元の行を並べずキー別に数えられる。
-        var compactCounts=groupExpressions.Count>0&&aggregateBindings.Count>0&&
+        var compactCounts=集計式一覧.Count>0&&集計の対応付け.Count>0&&
             query.GroupByClause!.GroupingSpecifications.All(item=>item is ExpressionGroupingSpecification{Expression:ColumnReferenceExpression})&&
-            aggregateBindings.All(item=>item is {Name:"COUNT" or "COUNT_BIG", Value:null, Distinct:false});
+            集計の対応付け.All(item=>item is {Name:"COUNT" or "COUNT_BIG", Value:null, Distinct:false});
         var groupSite=this.DiagnoseGroupBy&&query.GroupByClause is{} clause
             ?clause.StartOffset.ToString(global::System.Globalization.CultureInfo.InvariantCulture):null;
         if(groupSite is not null&&query.GroupByClause is{} groupClause){(this.GroupByNodes??=[]).Add((groupClause.StartOffset,groupClause.FragmentLength));}
-        var groupDomain=groupSite is not null&&groupExpressions.Count==1&&groupExpressions[0].Type==SqlType.Int
-            ?this.ProveGroupByDomain(query,captured,groupExpressions[0]):null;
+        var groupDomain=groupSite is not null&&集計式一覧.Count==1&&集計式一覧[0].Type==SqlType.Int
+            ?this.ProveGroupByDomain(query,captured,集計式一覧[0]):null;
         var profileEligible=root&&groupDomain.HasValue&&compactCounts&&order.Count==1&&!order[0].Descending
-            &&ReferenceEquals(order[0].Value.Origin,groupExpressions[0].Origin)&&query.SelectElements.Count==2
+            &&ReferenceEquals(order[0].Value.Origin,集計式一覧[0].Origin)&&query.SelectElements.Count==2
             &&query.UniqueRowFilter==UniqueRowFilter.NotSpecified&&having is null&&top is null&&offset is null
-            &&aggregateBindings.Count==1&&aggregateBindings[0].Name=="COUNT_BIG";
-        var directKey=profileEligible&&groupExpressions[0].Origin is{} origin
-            ?Array.FindIndex(captured.Columns.ToArray(),column=>ReferenceEquals(column.Column,origin)):-1;
-        var compiledGroup=compileProjection&&grouped&&!compactCounts?CompiledSqlGrouping.For(observe):null;
-        var valueReaders=compiled is null?[]:projections.Select(static item=>item.Value).ToArray();
+            &&集計の対応付け.Count==1&&集計の対応付け[0].Name=="COUNT_BIG";
+        var 直接キー列=profileEligible&&集計式一覧[0].Origin is{} 参照元
+            ?Array.FindIndex(captured.Columns.ToArray(),列=>ReferenceEquals(列.Column,参照元)):-1;
+        var コンパイル済みの集計=compileProjection&&grouped&&!compactCounts?CompiledSqlGrouping.For(observe):null;
+        var 値の読取処理一覧=compiled is null?[]:projections.Select(static 項目=>項目.Value).ToArray();
         var sortReaders=compiled is null?[]:order.Select(static item=>item.Value.Value).ToArray();
-        var existence=predicate is null&&!grouped&&top is null&&offset is null&&order.Count==0
+        var existence=述語 is null&&!grouped&&top is null&&offset is null&&order.Count==0
             &&query.UniqueRowFilter==UniqueRowFilter.NotSpecified
             &&query.SelectElements.All(element=>element is SelectStarExpression or SelectScalarExpression{Expression:IntegerLiteral})
             ?captured.HasRows:null;
-        return new(columns,Rows){GeneratedCSharp=compiledGroup is null?compiled?.Source:CompiledSqlGrouping.Source,HasRows=existence};
+        return new(columns,Rows){GeneratedCSharp=コンパイル済みの集計 is null?compiled?.Source:CompiledSqlGrouping.Source,HasRows=existence};
         IEnumerable<object?[]>Rows(QueryExecution execution,object?[]?outerRow){
             var rows=captured.Rows(execution,outerRow);
-            if(predicate is not null&&(compiled is null||windows.Count>0)){rows=rows.Where(row=>predicate(new(row,outerRow,execution))==true);}
+            if(述語 is not null&&(compiled is null||windows.Count>0)){rows=rows.Where(row=>述語(new(row,outerRow,execution))==true);}
             if(windows.Count>0){
                 rows=InitializeWindowRows(rows,windowCount);
                 foreach(var window in windows){rows=window.Execute(rows,execution,outerRow);}
@@ -161,7 +161,7 @@ internal sealed partial class QueryBinder{
             IEnumerable<(object?[] Values,object?[] Keys)>projected;
             if(compiled is not null){
                 var frames=rows.Select(row=>new EvalFrame(row,outerRow,execution));
-                projected=compiled.Execute(frames,windows.Count==0?predicate:null,valueReaders,sortReaders);
+                projected=compiled.Execute(frames,windows.Count==0?述語:null,値の読取処理一覧,sortReaders);
             }
             else if(grouped){projected=GroupRows(rows,execution,outerRow);}
             else{projected=Project(rows,execution,outerRow);}
@@ -185,50 +185,52 @@ internal sealed partial class QueryBinder{
             foreach(var row in rows){if(ProjectFrame(new(row,outerRow,execution)) is{} result){yield return result;}}
         }
         (object?[],object?[])?ProjectFrame(EvalFrame frame){
-            if(having is not null&&having(frame)!=true){return null;}
+            if(having is not null&&having(frame)!=true)
+                return null;
             return(projections.Select(x=>x.Value(frame)).ToArray(),order.Select(x=>x.Value.Value(frame)).ToArray());
         }
         IEnumerable<(object?[],object?[])>GroupRows(IEnumerable<object?[]>rows,QueryExecution execution,object?[]?outerRow){
-            var comparer=new SqlRowComparer(types:groupExpressions.Select(x=>x.Type).ToArray());
-            if(groupSite is not null&&global::Seamless.Execution.QueryProfiler.Current is{} profiler){
-                var known=captured.ReadKnownRowCount?.Invoke();
-                var preference=captured.ReadCalibrationPreference?.Invoke();
-                var profile=this.GroupByProfile;
-                var baseline=compactCounts?"Tree":"Sort";
-                var reason=profile is null?"MissingCalibration":directKey<0?"RangeProofUnavailable":
-                    profile.RejectReason(groupDomain,known,captured.GroupByStore,execution.Scope,preference?.MaximumLowMemoryDelayPercent??0);
-                var selected=reason is null?"DirectHash":baseline;
-                if(reason is null){
-                    try{using var preliminary=execution.Scope.Budget.ReserveMemory(profile!.PeakQueryReservationBytes);}
-                    catch(global::Seamless.Execution.ResourceLimitException){reason="ReservationRejectedBeforeInput";}
+            var 比較器=new SqlRowComparer(types:集計式一覧.Select(左の値=>左の値.Type).ToArray());
+            if(groupSite is not null&&global::Seamless.Execution.QueryProfiler.Current is{} 実行プロファイラー){
+                var 既知の入力行数=captured.ReadKnownRowCount?.Invoke();
+                var 校正設定=captured.DB校正設定を読む?.Invoke();
+                var 校正=this.整数グループ集計の校正;
+                var 基準方式=compactCounts?"Tree":"Sort";
+                var 診断理由=校正 is null?"MissingCalibration":直接キー列<0?"RangeProofUnavailable":
+                    校正.適用できない理由を取得する(groupDomain,既知の入力行数,captured.グループ集計のストア条件,execution.Scope,校正設定?.許容遅延率??0);
+                var 選択方式=診断理由 is null?"DirectHash":基準方式;
+                if(診断理由 is null){
+                    try{using var 事前予約=execution.Scope.Budget.ReserveMemory(校正!.PeakQueryReservationBytes);}
+                    catch(global::Seamless.Execution.ResourceLimitException){診断理由="ReservationRejectedBeforeInput";}
                 }
-                var actual=reason is null?"DirectHash":baseline;
-                var detail=reason??"GroupByCalibrationMatched";
-                var upperBound=groupDomain is long domain&&known is long count?Math.Min(count,domain):groupDomain??known;
-                var evidence=groupDomain is null?"ProvenSnapshotRowCount":known is null?"ProvenGroupKeyRange":"ProvenUpperBound";
-                global::Seamless.Execution.OptimizationDecisionValue[]? metrics=upperBound is long upper
-                    ?[new("GroupsUpperBound",upper,"groups",evidence)]:null;
-                global::Seamless.Execution.OptimizationDecisionCandidate[] candidates=selected==actual
-                    ?[new(actual,"Selected",detail)]
-                    :[new(selected,"Excluded",detail),new(actual,"Executed",detail)];
-                profiler.RecordDecision(new("SqlGroupBy",groupSite,actual,detail,candidates){
-                    SelectedRoute=selected,CalibrationId=profile?.CalibrationId,CalibrationPolicyRevision=preference?.Revision,Calibration=metrics
+                var 実行方式=診断理由 is null?"DirectHash":基準方式;
+                var 診断詳細=診断理由??"GroupByCalibrationMatched";
+                var 証明した上限=groupDomain is long 値域&&既知の入力行数 is long 件数?Math.Min(件数,値域):groupDomain??既知の入力行数;
+                var 根拠=groupDomain is null?"ProvenSnapshotRowCount":既知の入力行数 is null?"ProvenGroupKeyRange":"ProvenUpperBound";
+                global::Seamless.Execution.OptimizationDecisionValue[]? 校正指標=証明した上限 is long 上限
+                    ?[new("GroupsUpperBound",上限,"groups",根拠)]:null;
+                global::Seamless.Execution.OptimizationDecisionCandidate[] 候補一覧=選択方式==実行方式
+                    ?[new(実行方式,"Selected",診断詳細)]
+                    :[new(選択方式,"Excluded",診断詳細),new(実行方式,"Executed",診断詳細)];
+                実行プロファイラー.RecordDecision(new("SqlGroupBy",groupSite,実行方式,診断詳細,候補一覧){
+                    SelectedRoute=選択方式,CalibrationId=校正?.CalibrationId,CalibrationPolicyRevision=校正設定?.設定版,Calibration=校正指標
                 });
-                if(actual=="DirectHash"){return SqlCountGroups.ReadDirectHash(directKey,rows,execution,outerRow,comparer,aggregateBindings,ProjectFrame);}
+                if(実行方式=="DirectHash")
+                    return SqlCountGroups.ReadDirectHash(直接キー列,rows,execution,outerRow,比較器,集計の対応付け,ProjectFrame);
             }
             if(compactCounts){
-                return SqlCountGroups.Read(rows,execution,outerRow,ReadKey,comparer,aggregateBindings,ProjectFrame);
+                return SqlCountGroups.Read(rows,execution,outerRow,ReadKey,比較器,集計の対応付け,ProjectFrame);
             }
-            var ordered=groupExpressions.Count==0?rows:SqlBoundedOperators.Sort(execution,rows,row=>ReadKey(new(row,outerRow,execution)),comparer);
+            var ordered=集計式一覧.Count==0?rows:SqlBoundedOperators.Sort(execution,rows,row=>ReadKey(new(row,outerRow,execution)),比較器);
             var frames=ordered.Select(row=>new EvalFrame(row,outerRow,execution));
             var emptyFrame=new EvalFrame(new object?[captured.Columns.Count],outerRow,execution);
-            return compiledGroup is not null
-                ?compiledGroup(frames,groupExpressions.Count==0?null:ReadKey,comparer.Compare,Begin,emptyFrame,
+            return コンパイル済みの集計 is not null
+                ?コンパイル済みの集計(frames,集計式一覧.Count==0?null:ReadKey,比較器.Compare,Begin,emptyFrame,
                     static (state,frame)=>state.Add(frame),Finish,ProjectFrame)
                 :GroupInterpreted();
 
-            object?[] ReadKey(EvalFrame frame)=>groupExpressions.Select(x=>x.Value(frame)).ToArray();
-            AggregateState[] Begin()=>aggregateBindings.Select(binding=>new AggregateState(binding,execution.Scope,execution.Options)).ToArray();
+            object?[] ReadKey(EvalFrame frame)=>集計式一覧.Select(x=>x.Value(frame)).ToArray();
+            AggregateState[] Begin()=>集計の対応付け.Select(binding=>new AggregateState(binding,execution.Scope,execution.Options)).ToArray();
             static EvalFrame Finish(EvalFrame first,AggregateState[] states)=>first with{Aggregates=states.Select(state=>state.Finish()).ToArray()};
             IEnumerable<(object?[],object?[])>GroupInterpreted(){
                 object?[]? key=null;
@@ -237,11 +239,11 @@ internal sealed partial class QueryBinder{
                 try{
                     foreach(var frame in frames){
                         var next=ReadKey(frame);
-                        if(states is not null&&comparer.Compare(key,next)!=0&&Complete() is{} result){yield return result;}
+                        if(states is not null&&比較器.Compare(key,next)!=0&&Complete() is{} result){yield return result;}
                         if(states is null){key=next;first=frame;states=Begin();}
                         foreach(var state in states){state.Add(frame);}
                     }
-                    if(states is null&&groupExpressions.Count==0){states=Begin();}
+                    if(states is null&&集計式一覧.Count==0){states=Begin();}
                     if(states is not null&&Complete() is{} last){yield return last;}
                 }finally{Release();}
 
@@ -367,7 +369,7 @@ internal sealed partial class QueryBinder{
                 var read=definition.Rows??throw new SqlQueryException("No row source for "+name);
                 return new(definition.Columns.Select(x=>new BindingColumn(x with{Source=name,IsComputedFloatingPoint=false},alias)).ToArray(),(execution,_)=>Read(execution)){
                     FindEqualityIndex=definition.FindEqualityIndex,ReadKnownRowCount=definition.ReadKnownRowCount,
-                    MatchesMembershipStore=definition.MatchesMembershipStore,ReadCalibrationPreference=definition.ReadCalibrationPreference,GroupByStore=definition.GroupByStore
+                    存在判定のストア条件と一致するか=definition.存在判定のストア条件と一致するか,DB校正設定を読む=definition.DB校正設定を読む,グループ集計のストア条件=definition.グループ集計のストア条件
                 };
                 IEnumerable<object?[]>Read(QueryExecution execution){foreach(var row in read(execution.Scope.CancellationToken)){execution.Scope.ThrowIfUnavailable();if(row.Length!=definition.Columns.Count){throw new SqlQueryException("Row column count differs from metadata: "+name);}yield return row;}}
             }

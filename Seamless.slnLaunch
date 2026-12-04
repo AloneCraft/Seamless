@@ -170,6 +170,15 @@
     ]
   },
   {
+    "Name": "▶ LinqComparison",
+    "Projects": [
+      {
+        "Path": "Document\\benchmarks\\linq\\LinqComparison.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
     "Name": "▶ Sample.NetShop",
     "Projects": [
       {
@@ -192,6 +201,15 @@
     "Projects": [
       {
         "Path": "TestSeamless\\TestSeamless.csproj",
+        "Action": "Start"
+      }
+    ]
+  },
+  {
+    "Name": "▶ ViewComparison",
+    "Projects": [
+      {
+        "Path": "Document\\benchmarks\\adventureworks\\ViewComparison.csproj",
         "Action": "Start"
       }
     ]

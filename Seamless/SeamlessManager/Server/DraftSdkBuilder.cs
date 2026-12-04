@@ -94,10 +94,11 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             if(!Directory.Exists(generated)){return [];}
             var files=new List<GeneratedSourceFile>();
             foreach(var path in Directory.EnumerateFiles(generated,"*.cs",SearchOption.AllDirectories).Order(StringComparer.Ordinal)){
-                var parts=Path.GetRelativePath(generated,path).Split(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+                var relative=Path.GetRelativePath(generated,path);
+                var parts=relative.Split(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
                 var kind=parts[0] switch{"Seamless.Database.Generator"=>"Database","Seamless.FLinq.Generator"=>"FLinq",_=>null};
                 if(kind is null){continue;}
-                files.Add(new(kind,Path.GetFileName(path),File.ReadAllText(path,Encoding.UTF8)));
+                files.Add(new(kind,RuntimeCompiler.GeneratedHintPath(relative),File.ReadAllText(path,Encoding.UTF8)));
             }
             return files.ToArray();
     }

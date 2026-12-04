@@ -234,9 +234,9 @@ public sealed partial class ManagementStore{
         if(promotion.PreviousPath is{} previous){this.RetirePublishedDatabaseAssembly(previous,assemblyDirectory);}
         this.Write(()=>{
             this.Put<GenerationPromotion?>("generationPromotion",promotion.Id,null);
-            this.ReservePublishedCalibration(active);
+            this.公開校正を予約する(active);
         });
-        this.SignalPublishedCalibration(promotion.Id);
+        this.公開校正の開始を通知する(promotion.Id);
     }
 
     internal static DatabasePlacement ReadPlacement(string directory,string name,string relative,long version){

@@ -9,154 +9,154 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Seamless.FLinq.Generator;
 
 public sealed partial class FLinqIncrementalGenerator{
-    private const string SqlComparisonType="Seamless.Database.SqlServer.Functions.SqlCompare";
-    private const string SqlProjectionType="Seamless.Database.SqlServer.Functions.SqlProjection";
-    private const string SqlJoinKeyType="Seamless.Database.SqlServer.Functions.SqlJoinKey";
+    private const string SQL比較器の型名="Seamless.Database.SqlServer.Functions.SqlCompare";
+    private const string SQL投影の型名="Seamless.Database.SqlServer.Functions.SqlProjection";
+    private const string SQL結合キーの型名="Seamless.Database.SqlServer.Functions.SqlJoinKey";
 
-    private static ImportedJoinPrimaryKey? ProveImportedJoinPrimaryKey(InvocationExpressionSyntax join,SemanticModel model){
-        if(join.ArgumentList.Arguments is not {Count:4} arguments||
-            model.GetSymbolInfo(join).Symbol is not IMethodSymbol{Name:"Join",TypeArguments.Length:4} method||
+    private static 取り込み表の主キー探索の証明? 取り込み表の主キー探索を証明する(InvocationExpressionSyntax 結合の呼び出し,SemanticModel 意味モデル){
+        if(結合の呼び出し.ArgumentList.Arguments is not {Count:4} arguments||
+            意味モデル.GetSymbolInfo(結合の呼び出し).Symbol is not IMethodSymbol{Name:"Join",TypeArguments.Length:4} method||
             (method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"||
-            model.GetSymbolInfo(WithoutParentheses(arguments[0].Expression)).Symbol is not IPropertySymbol{
+            意味モデル.GetSymbolInfo(WithoutParentheses(arguments[0].Expression)).Symbol is not IPropertySymbol{
                 ContainingType.TypeKind:TypeKind.Interface,
                 Type:INamedTypeSymbol{TypeArguments.Length:1} set}||
             set.OriginalDefinition.ToDisplayString()!="Seamless.Collections.ISet<T>"||
             set.TypeArguments[0] is not INamedTypeSymbol row||
             WithoutParentheses(arguments[2].Expression) is not SimpleLambdaExpressionSyntax{Body:ExpressionSyntax body} selector||
-            model.GetDeclaredSymbol(selector.Parameter) is not IParameterSymbol parameter||
-            model.Compilation.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2") is not {} collection||
+            意味モデル.GetDeclaredSymbol(selector.Parameter) is not IParameterSymbol parameter||
+            意味モデル.Compilation.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2") is not {} collection||
             collection.GetMembers("SupportsCanonicalPrimaryKeyLookup").Length==0){
             return null;
         }
         var joinType=method.TypeArguments[2];
         var lifted=joinType is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T};
         var valueType=lifted?((INamedTypeSymbol)joinType).TypeArguments[0]:joinType;
-        var inner=model.GetOperation(body);
+        var inner=意味モデル.GetOperation(body);
         INamedTypeSymbol key;
         IPropertySymbol? singleColumn=null;
-        ImportedJoinKeyPart[]? keyParts=null;
-        if(StripWidening(inner) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access&&
+        取り込み表の結合キー成分[]? keyParts=null;
+        if(値を保つ型変換を除く(inner) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access&&
             SymbolEqualityComparer.Default.Equals(instance.Parameter,parameter)){
             // Nullable への持ち上げは等値性を保つ。整数幅が違う場合は復元に範囲検査が必要になる。
             singleColumn=access.Property;
-            if(IntegralWidth(valueType)==0||!SymbolEqualityComparer.Default.Equals(valueType,singleColumn.Type)||
-                !TryProveImportedKey(row,new(StringComparer.Ordinal){{singleColumn.Name,(singleColumn,0)}},model.Compilation,default,out key,out _)){
+            if(整数型の幅を取得する(valueType)==0||!SymbolEqualityComparer.Default.Equals(valueType,singleColumn.Type)||
+                !取り込み表のキーを証明する(row,new(StringComparer.Ordinal){{singleColumn.Name,(singleColumn,0)}},意味モデル.Compilation,default,out key,out _)){
                 return null;
             }
         }else if(joinType.SpecialType!=SpecialType.System_Object||
-            !TryProveCompositeJoinKey(row,parameter,inner,model,arguments[1].Expression,out key,out keyParts)){
+            !複合結合の主キー探索を証明する(row,parameter,inner,意味モデル,arguments[1].Expression,out key,out keyParts)){
             return null;
         }
-        string? decisionOrigin=null;
-        var recorder=model.Compilation.GetTypeByMetadataName("Seamless.Execution.QueryProfiler");
-        if(recorder?.GetMembers("RecordImportedJoinDecision").Length is >0){
-            using var sha=global::System.Security.Cryptography.SHA256.Create();
-            var origin=FormattableString.Invariant($"{model.SyntaxTree.FilePath}\n{join.SpanStart}\n{join.Span.Length}");
-            decisionOrigin=Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(origin)));
+        string? 判断の起点=null;
+        var 記録器=意味モデル.Compilation.GetTypeByMetadataName("Seamless.Execution.QueryProfiler");
+        if(記録器?.GetMembers("RecordImportedJoinDecision").Length is >0){
+            using var SHA256指紋=global::System.Security.Cryptography.SHA256.Create();
+            var 参照元=FormattableString.Invariant($"{意味モデル.SyntaxTree.FilePath}\n{結合の呼び出し.SpanStart}\n{結合の呼び出し.Span.Length}");
+            判断の起点=Convert.ToBase64String(SHA256指紋.ComputeHash(Encoding.UTF8.GetBytes(参照元)));
         }
-        var comparison=model.Compilation.GetTypeByMetadataName("Seamless.Execution.ImportedJoinComparison");
-        var operatorIdentity=recorder?.GetMembers("RecordImportedJoinDecision").OfType<IMethodSymbol>()
-            .Any(method=>method.Parameters.Length==3&&method.Parameters[2].Type.SpecialType==SpecialType.System_Int32)==true
+        var 方式比較=意味モデル.Compilation.GetTypeByMetadataName("Seamless.Execution.ImportedJoinComparison");
+        var 演算IDの契約=記録器?.GetMembers("RecordImportedJoinDecision").OfType<IMethodSymbol>()
+            .Any(メソッド=>メソッド.Parameters.Length==3&&メソッド.Parameters[2].Type.SpecialType==SpecialType.System_Int32)==true
             &&collection.GetMembers("RecordImportedJoinRoute").OfType<IMethodSymbol>()
-                .Any(method=>method.Parameters.Length==4&&method.Parameters[3].Type.SpecialType==SpecialType.System_Int32);
-        var storedColumns=row.GetMembers().OfType<IPropertySymbol>().Where(member=>member.GetAttributes().Any(static attribute=>
-            attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")).ToArray();
-        var residentModel=valueType.SpecialType==SpecialType.System_Int32&&storedColumns.Length==2
-            &&storedColumns.All(member=>member.Type.SpecialType==SpecialType.System_Int32&&member.GetAttributes().All(static attribute=>
-                attribute.AttributeClass?.ToDisplayString()!="Seamless.Database.ComputedColumnAttribute"))
-            &&comparison?.GetMembers("IsResidentModelRequested").Length is >0
+                .Any(メソッド=>メソッド.Parameters.Length==4&&メソッド.Parameters[3].Type.SpecialType==SpecialType.System_Int32);
+        var 保存列一覧=row.GetMembers().OfType<IPropertySymbol>().Where(メンバー=>メンバー.GetAttributes().Any(static 属性=>
+            属性.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")).ToArray();
+        var 常駐モデル=valueType.SpecialType==SpecialType.System_Int32&&保存列一覧.Length==2
+            &&保存列一覧.All(メンバー=>メンバー.Type.SpecialType==SpecialType.System_Int32&&メンバー.GetAttributes().All(static 属性=>
+                属性.AttributeClass?.ToDisplayString()!="Seamless.Database.ComputedColumnAttribute"))
+            &&方式比較?.GetMembers("IsResidentModelRequested").Length is >0
             &&collection.GetMembers("SelectResidentModelHash").OfType<IMethodSymbol>()
-                .Any(method=>method.Parameters.Length==4&&method.Parameters[2].Type.SpecialType==SpecialType.System_Boolean);
-        string? int32KeyColumn=null;
+                .Any(メソッド=>メソッド.Parameters.Length==4&&メソッド.Parameters[2].Type.SpecialType==SpecialType.System_Boolean);
+        string? 整数キー列=null;
         if(singleColumn is not null&&valueType.SpecialType==SpecialType.System_Int32&&row.IsValueType
-            &&comparison?.GetMembers("IsReservedInt32HashRequested").Length is >0&&collection.GetMembers("TryReserveImportedInt32Hash").Length!=0){
-            int32KeyColumn=singleColumn.Name;
+            &&方式比較?.GetMembers("IsReservedInt32HashRequested").Length is >0&&collection.GetMembers("TryReserveImportedInt32Hash").Length!=0){
+            整数キー列=singleColumn.Name;
         }
         return new(collection.Construct(key,row).ToDisplayString(完全修飾形式),key.ToDisplayString(完全修飾形式),lifted,
-            collection.GetMembers("HasRowsForPrimaryKeyLookup").Length!=0,decisionOrigin,
-            comparison?.GetMembers("IsPrimaryKeyEnabled").Length is >0,
-            comparison?.GetMembers("SelectRoute").Length is >0&&collection.GetMembers("ImportedJoinPin")
-                .OfType<IMethodSymbol>().Any(method=>method.Parameters.Length==2),
-            collection.GetMembers("SelectImportedJoinRoute").Length!=0,operatorIdentity,
-            comparison?.GetMembers("IsReservedHashRequested").Length is >0&&collection.GetMembers("TryReserveImportedHash").Length!=0,
-            residentModel,comparison?.GetMembers("RecordLookupBuildComplete").Length is >0,int32KeyColumn,
-            collection.GetMembers("SelectResidentModelHash").OfType<IMethodSymbol>().Any(method=>method.Parameters.Length==6),
-            comparison?.GetMembers("RecordLookupBuildComplete").OfType<IMethodSymbol>()
-                .Any(method=>method.Parameters.Length==2&&method.Parameters[1].RefKind==RefKind.In)==true,
-            keyParts,comparison?.GetMembers("TrySelectTypedCompositeProbe").Length is >0,
+            collection.GetMembers("HasRowsForPrimaryKeyLookup").Length!=0,判断の起点,
+            方式比較?.GetMembers("IsPrimaryKeyEnabled").Length is >0,
+            方式比較?.GetMembers("SelectRoute").Length is >0&&collection.GetMembers("ImportedJoinPin")
+                .OfType<IMethodSymbol>().Any(メソッド=>メソッド.Parameters.Length==2),
+            collection.GetMembers("SelectImportedJoinRoute").Length!=0,演算IDの契約,
+            方式比較?.GetMembers("IsReservedHashRequested").Length is >0&&collection.GetMembers("TryReserveImportedHash").Length!=0,
+            常駐モデル,方式比較?.GetMembers("RecordLookupBuildComplete").Length is >0,整数キー列,
+            collection.GetMembers("SelectResidentModelHash").OfType<IMethodSymbol>().Any(メソッド=>メソッド.Parameters.Length==6),
+            方式比較?.GetMembers("RecordLookupBuildComplete").OfType<IMethodSymbol>()
+                .Any(メソッド=>メソッド.Parameters.Length==2&&メソッド.Parameters[1].RefKind==RefKind.In)==true,
+            keyParts,方式比較?.GetMembers("TrySelectTypedCompositeProbe").Length is >0,
             collection.GetMembers("TryReserveCalibratedTypedHash").Length!=0&&collection.GetMembers("SelectImportedJoinRoute").OfType<IMethodSymbol>()
-                .Any(method=>method.Parameters.Length==4&&method.Parameters[3].Type.SpecialType==SpecialType.System_Boolean));
+                .Any(候補メソッド=>候補メソッド.Parameters.Length==4&&候補メソッド.Parameters[3].Type.SpecialType==SpecialType.System_Boolean));
     }
 
-    private static bool TryProveCompositeJoinKey(INamedTypeSymbol row,IParameterSymbol parameter,IOperation? inner,SemanticModel model,
-        ExpressionSyntax outerSelector,out INamedTypeSymbol key,out ImportedJoinKeyPart[]? keyParts){
-        key=null!;
-        keyParts=null;
-        if(!row.IsUnmanagedType||
-            WithoutParentheses(outerSelector) is not SimpleLambdaExpressionSyntax{Body:ExpressionSyntax outerBody} outerLambda||
-            model.GetDeclaredSymbol(outerLambda.Parameter) is not IParameterSymbol outerParameter||
-            !TryReadSqlJoinKeyParts(inner,out var buildParts)||
-            !TryReadSqlJoinKeyParts(model.GetOperation(outerBody),out var probeParts)||
+    private static bool 複合結合の主キー探索を証明する(INamedTypeSymbol 行の型,IParameterSymbol 行の仮引数,IOperation? 内側入力,SemanticModel 意味モデル,
+        ExpressionSyntax 外側のキー選択子,out INamedTypeSymbol キー,out 取り込み表の結合キー成分[]? キー成分){
+        キー=null!;
+        キー成分=null;
+        if(!行の型.IsUnmanagedType||
+            WithoutParentheses(外側のキー選択子) is not SimpleLambdaExpressionSyntax{Body:ExpressionSyntax outerBody} outerLambda||
+            意味モデル.GetDeclaredSymbol(outerLambda.Parameter) is not IParameterSymbol outerParameter||
+            !SQL結合キーの成分を読み取る(内側入力,out var buildParts)||
+            !SQL結合キーの成分を読み取る(意味モデル.GetOperation(outerBody),out var probeParts)||
             buildParts.Length!=probeParts.Length){
             return false;
         }
         var bindings=new Dictionary<string,(IPropertySymbol Column,long Value)>(StringComparer.Ordinal);
         var probeColumns=new IPropertySymbol?[probeParts.Length];
         for(var index=0;index<buildParts.Length;index++){
-            var build=WithoutSqlJoinKeyBoxing(buildParts[index]);
-            var probe=WithoutSqlJoinKeyBoxing(probeParts[index]);
-            if(StripWidening(build) is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access||
-                !SymbolEqualityComparer.Default.Equals(instance.Parameter,parameter)||
-                IntegralWidth(access.Property.Type)==0||
-                !SymbolEqualityComparer.Default.Equals(NonNullableIntegral(build.Type),access.Property.Type)||
-                !SymbolEqualityComparer.Default.Equals(NonNullableIntegral(probe.Type),access.Property.Type)||
+            var build=SQL結合キーのボックス化を除く(buildParts[index]);
+            var probe=SQL結合キーのボックス化を除く(probeParts[index]);
+            if(値を保つ型変換を除く(build) is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access||
+                !SymbolEqualityComparer.Default.Equals(instance.Parameter,行の仮引数)||
+                整数型の幅を取得する(access.Property.Type)==0||
+                !SymbolEqualityComparer.Default.Equals(NULL許容を除いた整数型を取得する(build.Type),access.Property.Type)||
+                !SymbolEqualityComparer.Default.Equals(NULL許容を除いた整数型を取得する(probe.Type),access.Property.Type)||
                 bindings.ContainsKey(access.Property.Name)){
                 return false;
             }
             bindings.Add(access.Property.Name,(access.Property,index));
-            if(StripWidening(probe) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation probeInstance} probeAccess&&
+            if(値を保つ型変換を除く(probe) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation probeInstance} probeAccess&&
                 SymbolEqualityComparer.Default.Equals(probeInstance.Parameter,outerParameter)&&
-                SymbolEqualityComparer.Default.Equals(NonNullableIntegral(probeAccess.Property.Type),access.Property.Type)&&
-                IsStoredImportedColumn(probeAccess.Property,model.Compilation,default)){
+                SymbolEqualityComparer.Default.Equals(NULL許容を除いた整数型を取得する(probeAccess.Property.Type),access.Property.Type)&&
+                IsStoredImportedColumn(probeAccess.Property,意味モデル.Compilation,default)){
                 probeColumns[index]=probeAccess.Property;
             }
         }
-        if(!TryProveImportedKey(row,bindings,model.Compilation,default,out key,out var members)||!key.IsUnmanagedType){
+        if(!取り込み表のキーを証明する(行の型,bindings,意味モデル.Compilation,default,out キー,out var members)||!キー.IsUnmanagedType){
             return false;
         }
         // 条件式の列順から、生成された主キーコンストラクターの宣言順に戻す。
-        keyParts=new ImportedJoinKeyPart[members.Length];
+        キー成分=new 取り込み表の結合キー成分[members.Length];
         for(var index=0;index<members.Length;index++){
             var (column,partIndex)=bindings[members[index]];
             var probeColumn=probeColumns[(int)partIndex];
-            keyParts[index]=new((int)partIndex,column.Type.ToDisplayString(完全修飾形式),probeColumn?.Name,
+            キー成分[index]=new((int)partIndex,column.Type.ToDisplayString(完全修飾形式),probeColumn?.Name,
                 probeColumn?.Type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T});
         }
         return true;
     }
 
-    private static bool TryReadSqlJoinKeyParts(IOperation? expression,out ImmutableArray<IOperation> parts){
-        if(StripWidening(expression) is IInvocationOperation call&&call.TargetMethod.Name=="Of"&&
-            call.TargetMethod.ContainingType.ToDisplayString()==SqlJoinKeyType&&
+    private static bool SQL結合キーの成分を読み取る(IOperation? 式,out ImmutableArray<IOperation> 成分一覧){
+        if(値を保つ型変換を除く(式) is IInvocationOperation call&&call.TargetMethod.Name=="Of"&&
+            call.TargetMethod.ContainingType.ToDisplayString()==SQL結合キーの型名&&
             call.TargetMethod.ContainingType.GetMembers("ReadPart").Length!=0&&
             call.Arguments.Length==1&&call.Arguments[0].Value is IArrayCreationOperation{Initializer:{ElementValues:var values}}&&values.Length>1){
-            parts=values;
+            成分一覧=values;
             return true;
         }
-        parts=[];
+        成分一覧=[];
         return false;
     }
 
-    private static IOperation WithoutSqlJoinKeyBoxing(IOperation value)=>
-        value is IConversionOperation{IsImplicit:true,OperatorMethod:null,Type.SpecialType:SpecialType.System_Object} boxing?boxing.Operand:value;
+    private static IOperation SQL結合キーのボックス化を除く(IOperation 値)=>
+        値 is IConversionOperation{IsImplicit:true,OperatorMethod:null,Type.SpecialType:SpecialType.System_Object} boxing?boxing.Operand:値;
 
-    private static ITypeSymbol? NonNullableIntegral(ITypeSymbol? type)=>
-        type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable?nullable.TypeArguments[0]:type;
+    private static ITypeSymbol? NULL許容を除いた整数型を取得する(ITypeSymbol? 型)=>
+        型 is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable?nullable.TypeArguments[0]:型;
 
-    private static bool TryUseStandalonePrimaryKey(IMethodSymbol query,IParameterSymbol reader,Compilation compilation,
-        string body,CancellationToken cancellation,out string rewritten){
-        rewritten=body;
-        if(query.AssociatedSymbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellation)
+    private static bool 単独クエリの主キー探索を書き出す(IMethodSymbol 対象クエリ,IParameterSymbol 読取元,Compilation コンパイル,
+        string 本文,CancellationToken 取消トークン,out string 書き換えた本文){
+        書き換えた本文=本文;
+        if(対象クエリ.AssociatedSymbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(取消トークン)
                 is not PropertyDeclarationSyntax{ExpressionBody.Expression:InvocationExpressionSyntax projection}||
             projection.ArgumentList.Arguments.Count!=2||
             projection.ArgumentList.Arguments[0].Expression is not InvocationExpressionSyntax{
@@ -166,39 +166,39 @@ public sealed partial class FLinqIncrementalGenerator{
             projection.FirstAncestorOrSelf<ExtensionBlockDeclarationSyntax>()?.ParameterList?.Parameters is not{Count:1} receiver){
             return false;
         }
-        var model=compilation.GetSemanticModel(projection.SyntaxTree);
-        if(model.GetSymbolInfo(projection,cancellation).Symbol is not IMethodSymbol projectMethod||!SetCallLowering.IsSqlProjection(projectMethod)||
-            model.GetSymbolInfo(where,cancellation).Symbol is not IMethodSymbol{Name:"Where"} whereMethod||
+        var model=コンパイル.GetSemanticModel(projection.SyntaxTree);
+        if(model.GetSymbolInfo(projection,取消トークン).Symbol is not IMethodSymbol projectMethod||!SetCallLowering.IsSqlProjection(projectMethod)||
+            model.GetSymbolInfo(where,取消トークン).Symbol is not IMethodSymbol{Name:"Where"} whereMethod||
             whereMethod.ContainingType.ToDisplayString()!="Seamless.Linq.Set"||
-            model.GetSymbolInfo(table,cancellation).Symbol is not IPropertySymbol{
+            model.GetSymbolInfo(table,取消トークン).Symbol is not IPropertySymbol{
                 ContainingType.TypeKind:TypeKind.Interface,Type:INamedTypeSymbol{TypeArguments.Length:1} tableType} tableMember||
             tableType.OriginalDefinition.ToDisplayString()!="Seamless.Collections.ISet<T>"||
             tableType.TypeArguments[0] is not INamedTypeSymbol row||
             tableMember.ContainingType.ContainingType?.GetTypeMembers("__IReadOnlyQueryReader").FirstOrDefault() is not{} snapshotReader||
-            model.GetDeclaredSymbol(lambda.Parameter,cancellation) is not IParameterSymbol rowParameter||
-            !TryReadStandaloneKeyAlternatives(model.GetOperation(predicate,cancellation),rowParameter,cancellation,out var alternatives)||
-            !TryProveImportedKey(row,alternatives[0],compilation,cancellation,out var key,out var members)){
+            model.GetDeclaredSymbol(lambda.Parameter,取消トークン) is not IParameterSymbol rowParameter||
+            !単独クエリのキー候補を読み取る(model.GetOperation(predicate,取消トークン),rowParameter,取消トークン,out var alternatives)||
+            !取り込み表のキーを証明する(row,alternatives[0],コンパイル,取消トークン,out var key,out var members)){
             return false;
         }
-        var lookupType=compilation.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2");
+        var lookupType=コンパイル.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2");
         if(lookupType?.GetMembers("SupportsCanonicalPrimaryKeyLookup").Length is not >0){return false;}
 
         // 生成済みの表参照だけを使い、どちらの経路でも表の取得は一度にする。
         ExpressionSyntax root=table;
         while(root is MemberAccessExpressionSyntax member){
-            if(model.GetSymbolInfo(member,cancellation).Symbol is not IPropertySymbol{ContainingType.TypeKind:TypeKind.Interface}){
+            if(model.GetSymbolInfo(member,取消トークン).Symbol is not IPropertySymbol{ContainingType.TypeKind:TypeKind.Interface}){
                 return false;
             }
             root=member.Expression;
         }
         if(root is not IdentifierNameSyntax name||name.Identifier.ValueText!=receiver[0].Identifier.ValueText){return false;}
-        var source=table.ReplaceNode(root,SyntaxFactory.IdentifierName(reader.Name)).WithoutTrivia();
-        if(SyntaxFactory.ParseStatement("{\n"+body+"\n}",options:projection.SyntaxTree.Options as CSharpParseOptions)
+        var source=table.ReplaceNode(root,SyntaxFactory.IdentifierName(読取元.Name)).WithoutTrivia();
+        if(SyntaxFactory.ParseStatement("{\n"+本文+"\n}",options:projection.SyntaxTree.Options as CSharpParseOptions)
                 is not BlockSyntax{Statements.Count:2} generated||
             generated.Statements[0] is not LocalDeclarationStatementSyntax{Declaration.Variables.Count:1} rows||
             generated.Statements[1] is not ReturnStatementSyntax{Expression:{} output}||
             WithoutParentheses(output) is not InvocationExpressionSyntax{ArgumentList.Arguments.Count:2} call||
-            call.Expression.ToString()!="global::"+SqlProjectionType+".ProjectRows"||
+            call.Expression.ToString()!="global::"+SQL投影の型名+".ProjectRows"||
             call.ArgumentList.Arguments[0].Expression is not IdentifierNameSyntax input||
             input.Identifier.ValueText!=rows.Declaration.Variables[0].Identifier.ValueText){
             return false;
@@ -230,9 +230,9 @@ public sealed partial class FLinqIncrementalGenerator{
                 lookups.AppendLine($"if(source.TryGetValue(new {keyType}({arguments}),out var row{constructors.Count})){{yield return row{constructors.Count};}}");
             }
         }
-        rewritten=$$"""
+        書き換えた本文=$$"""
             var __primaryKeyRows={{source}};
-            if({{reader.Name}} is {{snapshotReader.ToDisplayString(完全修飾形式)}}{HasReadOnlySnapshot:true}
+            if({{読取元.Name}} is {{snapshotReader.ToDisplayString(完全修飾形式)}}{HasReadOnlySnapshot:true}
                 &&__primaryKeyRows is {{collection}}{SupportsCanonicalPrimaryKeyLookup:true} __keyedRows){
                 return {{lookup}};
             }
@@ -249,36 +249,36 @@ public sealed partial class FLinqIncrementalGenerator{
         return expression;
     }
 
-    private static bool TryReadStandaloneKeyAlternatives(IOperation? predicate,IParameterSymbol row,CancellationToken cancellation,
-        out List<Dictionary<string,(IPropertySymbol Column,long Value)>> alternatives){
-        alternatives=[];
-        if(StripWidening(predicate) is not IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals,OperatorMethod:null} test||
-            StripWidening(test.RightOperand)?.ConstantValue is not{HasValue:true,Value:true}||
-            StripWidening(test.LeftOperand) is not{} filter){
+    private static bool 単独クエリのキー候補を読み取る(IOperation? 述語,IParameterSymbol 行の型,CancellationToken 取消トークン,
+        out List<Dictionary<string,(IPropertySymbol Column,long Value)>> 選択肢一覧){
+        選択肢一覧=[];
+        if(値を保つ型変換を除く(述語) is not IBinaryOperation{OperatorKind:BinaryOperatorKind.Equals,OperatorMethod:null} test||
+            値を保つ型変換を除く(test.RightOperand)?.ConstantValue is not{HasValue:true,Value:true}||
+            値を保つ型変換を除く(test.LeftOperand) is not{} filter){
             return false;
         }
         // | gives alternatives, and & within one alternative must bind every key component.
-        foreach(var alternative in FlattenStandalonePredicate(filter,BinaryOperatorKind.Or)){
-            cancellation.ThrowIfCancellationRequested();
+        foreach(var alternative in 単独クエリの述語を展開する(filter,BinaryOperatorKind.Or)){
+            取消トークン.ThrowIfCancellationRequested();
             var bindings=new Dictionary<string,(IPropertySymbol Column,long Value)>(StringComparer.Ordinal);
-            foreach(var conjunct in FlattenStandalonePredicate(alternative,BinaryOperatorKind.And)){
-                if(!TryReadSqlIntegralEquality(conjunct,row,out var column,out var literal)||
+            foreach(var conjunct in 単独クエリの述語を展開する(alternative,BinaryOperatorKind.And)){
+                if(!SQL整数の等値比較を読み取る(conjunct,行の型,out var column,out var literal)||
                     bindings.ContainsKey(column.Name)){
                     return false;
                 }
                 bindings.Add(column.Name,(column,literal));
             }
-            alternatives.Add(bindings);
+            選択肢一覧.Add(bindings);
         }
-        return alternatives.Count>0;
+        return 選択肢一覧.Count>0;
     }
 
-    private static IEnumerable<IOperation> FlattenStandalonePredicate(IOperation expression,BinaryOperatorKind op){
+    private static IEnumerable<IOperation> 単独クエリの述語を展開する(IOperation 式,BinaryOperatorKind 二項演算子){
         var pending=new Stack<IOperation>();
-        pending.Push(expression);
+        pending.Push(式);
         while(pending.Count!=0){
             var next=pending.Pop();
-            if(StripWidening(next) is IBinaryOperation{OperatorMethod:null} binary&&binary.OperatorKind==op){
+            if(値を保つ型変換を除く(next) is IBinaryOperation{OperatorMethod:null} binary&&binary.OperatorKind==二項演算子){
                 pending.Push(binary.RightOperand);
                 pending.Push(binary.LeftOperand);
             }else{
@@ -287,52 +287,52 @@ public sealed partial class FLinqIncrementalGenerator{
         }
     }
 
-    private static bool TryProveImportedKey(INamedTypeSymbol row,Dictionary<string,(IPropertySymbol Column,long Value)> bindings,
-        Compilation compilation,CancellationToken cancellation,out INamedTypeSymbol key,out string[] members){
-        key=null!;
-        members=[];
-        var record=row.AllInterfaces.FirstOrDefault(static item=>
+    private static bool 取り込み表のキーを証明する(INamedTypeSymbol 行の型,Dictionary<string,(IPropertySymbol Column,long Value)> 列の束縛,
+        Compilation コンパイル,CancellationToken 取消トークン,out INamedTypeSymbol キー,out string[] メンバー一覧){
+        キー=null!;
+        メンバー一覧=[];
+        var record=行の型.AllInterfaces.FirstOrDefault(static item=>
             item.OriginalDefinition.ToDisplayString()=="Seamless.Collections.IRecord<TKey>");
         if(record?.TypeArguments[0] is not INamedTypeSymbol{TypeKind:TypeKind.Struct} rowKey){return false;}
-        var storedKey=row.GetMembers("Key").OfType<IPropertySymbol>().FirstOrDefault(property=>
+        var storedKey=行の型.GetMembers("Key").OfType<IPropertySymbol>().FirstOrDefault(property=>
             SymbolEqualityComparer.Default.Equals(property.Type,rowKey)&&
-            GetStandalonePropertyRead(property,compilation,cancellation) is IFieldReferenceOperation{Instance:IInstanceReferenceOperation});
-        if(storedKey is null||GetStandalonePropertyRead(storedKey,compilation,cancellation) is not IFieldReferenceOperation storage){return false;}
-        foreach(var (column,_) in bindings.Values){
+            GetStandalonePropertyRead(property,コンパイル,取消トークン) is IFieldReferenceOperation{Instance:IInstanceReferenceOperation});
+        if(storedKey is null||GetStandalonePropertyRead(storedKey,コンパイル,取消トークン) is not IFieldReferenceOperation storage){return false;}
+        foreach(var (column,_) in 列の束縛.Values){
             var attributes=column.GetAttributes();
             if(!attributes.Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")||
                 !attributes.Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")||
                 attributes.Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ComputedColumnAttribute")||
-                GetStandalonePropertyRead(column,compilation,cancellation) is not IPropertyReferenceOperation{
+                GetStandalonePropertyRead(column,コンパイル,取消トークン) is not IPropertyReferenceOperation{
                     Instance:IFieldReferenceOperation{Instance:IInstanceReferenceOperation} keyStorage} keyColumn||
                 !SymbolEqualityComparer.Default.Equals(storage.Field,keyStorage.Field)||
                 !SymbolEqualityComparer.Default.Equals(keyColumn.Property.ContainingType,rowKey)||
                 keyColumn.Property.Name!=column.Name||
-                !IsFieldRead(GetStandalonePropertyRead(keyColumn.Property,compilation,cancellation))){
+                !IsFieldRead(GetStandalonePropertyRead(keyColumn.Property,コンパイル,取消トークン))){
                 return false;
             }
         }
         foreach(var constructor in rowKey.InstanceConstructors){
-            if(constructor.DeclaredAccessibility!=Accessibility.Public||constructor.Parameters.Length!=bindings.Count){continue;}
+            if(constructor.DeclaredAccessibility!=Accessibility.Public||constructor.Parameters.Length!=列の束縛.Count){continue;}
             foreach(var attribute in constructor.GetAttributes()){
                 if(attribute.AttributeClass?.ToDisplayString()!="Seamless.Database.GeneratedRecordConstructorAttribute"||
                     attribute.ConstructorArguments.Length!=1||
-                    attribute.ConstructorArguments[0] is not{Kind:TypedConstantKind.Array} names||names.Values.Length!=bindings.Count){
+                    attribute.ConstructorArguments[0] is not{Kind:TypedConstantKind.Array} names||names.Values.Length!=列の束縛.Count){
                     continue;
                 }
-                var ordered=new List<string>(bindings.Count);
+                var ordered=new List<string>(列の束縛.Count);
                 var seen=new HashSet<string>(StringComparer.Ordinal);
                 for(var index=0;index<names.Values.Length;index++){
                     if(names.Values[index].Value is not string member||
-                        !bindings.TryGetValue(member,out var binding)||!seen.Add(member)||
+                        !列の束縛.TryGetValue(member,out var binding)||!seen.Add(member)||
                         !SymbolEqualityComparer.Default.Equals(binding.Column.Type,constructor.Parameters[index].Type)){
                         break;
                     }
                     ordered.Add(member);
                 }
-                if(ordered.Count==bindings.Count){
-                    key=rowKey;
-                    members=ordered.ToArray();
+                if(ordered.Count==列の束縛.Count){
+                    キー=rowKey;
+                    メンバー一覧=ordered.ToArray();
                     return true;
                 }
             }
@@ -340,55 +340,55 @@ public sealed partial class FLinqIncrementalGenerator{
         return false;
     }
 
-    private static bool TryReadSqlIntegralEquality(IOperation? predicate,IParameterSymbol row,out IPropertySymbol column,out long literal){
-        column=null!;
-        literal=0;
-        if(StripWidening(predicate) is not IInvocationOperation equal||
-            equal.TargetMethod.Name!="Equal"||equal.TargetMethod.ContainingType.ToDisplayString()!=SqlComparisonType||
-            equal.Arguments.Length!=1||StripWidening(equal.Arguments[0].Value) is not IInvocationOperation compare||
-            compare.TargetMethod.Name!="Compare"||compare.TargetMethod.ContainingType.ToDisplayString()!=SqlComparisonType||
-            compare.TargetMethod.TypeArguments.Length!=1||IntegralWidth(compare.TargetMethod.TypeArguments[0])==0||
+    private static bool SQL整数の等値比較を読み取る(IOperation? 述語,IParameterSymbol 行の型,out IPropertySymbol 列,out long リテラル){
+        列=null!;
+        リテラル=0;
+        if(値を保つ型変換を除く(述語) is not IInvocationOperation equal||
+            equal.TargetMethod.Name!="Equal"||equal.TargetMethod.ContainingType.ToDisplayString()!=SQL比較器の型名||
+            equal.Arguments.Length!=1||値を保つ型変換を除く(equal.Arguments[0].Value) is not IInvocationOperation compare||
+            compare.TargetMethod.Name!="Compare"||compare.TargetMethod.ContainingType.ToDisplayString()!=SQL比較器の型名||
+            compare.TargetMethod.TypeArguments.Length!=1||整数型の幅を取得する(compare.TargetMethod.TypeArguments[0])==0||
             compare.Arguments.Length!=2){
             return false;
         }
-        var left=StripWidening(compare.Arguments[0].Value);
-        var right=StripWidening(compare.Arguments[1].Value);
+        var left=値を保つ型変換を除く(compare.Arguments[0].Value);
+        var right=値を保つ型変換を除く(compare.Arguments[1].Value);
         if(left?.ConstantValue.HasValue==true){(left,right)=(right,left);}
         if(left is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation source} property||
-            !SymbolEqualityComparer.Default.Equals(row,source.Parameter)||
-            IntegralWidth(property.Property.Type)==0||
+            !SymbolEqualityComparer.Default.Equals(行の型,source.Parameter)||
+            整数型の幅を取得する(property.Property.Type)==0||
             property.Property.Type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T}||
             right?.ConstantValue is not{HasValue:true,Value:byte or short or int or long} constant){
             return false;
         }
-        literal=Convert.ToInt64(constant.Value,CultureInfo.InvariantCulture);
+        リテラル=Convert.ToInt64(constant.Value,CultureInfo.InvariantCulture);
         if(property.Property.Type.SpecialType switch{
-            SpecialType.System_Byte=>literal is <byte.MinValue or >byte.MaxValue,
-            SpecialType.System_Int16=>literal is <short.MinValue or >short.MaxValue,
-            SpecialType.System_Int32=>literal is <int.MinValue or >int.MaxValue,
+            SpecialType.System_Byte=>リテラル is <byte.MinValue or >byte.MaxValue,
+            SpecialType.System_Int16=>リテラル is <short.MinValue or >short.MaxValue,
+            SpecialType.System_Int32=>リテラル is <int.MinValue or >int.MaxValue,
             _=>false
         }){return false;}
-        column=property.Property;
+        列=property.Property;
         return true;
     }
 
-    private static IOperation? StripWidening(IOperation? operation){
+    private static IOperation? 値を保つ型変換を除く(IOperation? 演算){
         while(true){
-            if(operation is IParenthesizedOperation parentheses){operation=parentheses.Operand;continue;}
-            if(operation is IConversionOperation{OperatorMethod:null} conversion&&
+            if(演算 is IParenthesizedOperation parentheses){演算=parentheses.Operand;continue;}
+            if(演算 is IConversionOperation{OperatorMethod:null} conversion&&
                 (conversion.Conversion.IsIdentity||
-                    (IntegralWidth(conversion.Operand.Type) is >0 and var width&&width<=IntegralWidth(conversion.Type))||
+                    (整数型の幅を取得する(conversion.Operand.Type) is >0 and var width&&width<=整数型の幅を取得する(conversion.Type))||
                     (conversion.Operand.Type?.SpecialType==SpecialType.System_Boolean&&
                         conversion.Type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable&&
                         nullable.TypeArguments[0].SpecialType==SpecialType.System_Boolean))){
-                operation=conversion.Operand;
+                演算=conversion.Operand;
                 continue;
             }
-            return operation;
+            return 演算;
         }
     }
 
-    private static int IntegralWidth(ITypeSymbol? type){
+    private static int 整数型の幅を取得する(ITypeSymbol? type){
         if(type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable){type=nullable.TypeArguments[0];}
         return type?.SpecialType switch{
             SpecialType.System_Byte=>1,

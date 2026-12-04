@@ -41,7 +41,7 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         return await Task.Run(operation,cancellation.Token).ConfigureAwait(false);
     }
     private async Task<T> InvokeTaskAsync<T>(Func<Task<T>> operation,CancellationToken cancellationToken,bool isQuery=false){
-        using var queryActivity=isQuery?this.service.QueryActivity.BeginQuery():null;
+        using var queryActivity=isQuery?this.service.前景クエリの活動状態.前景クエリを始める():null;
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,this.stopping.Token);
         using var lease=await this.EnterExecutionAsync(cancellation.Token).ConfigureAwait(false);
         //同期的な復旧・DB操作の開始もUIの同期コンテキストから離す。
@@ -107,9 +107,9 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerSettings(this.owner),cancellationToken);
     public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync(()=>this.service.ReadCalibrationSettings(this.owner,databaseId),cancellationToken);
+        this.InvokeAsync(()=>this.service.校正設定を読む(this.owner,databaseId),cancellationToken);
     public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync(()=>this.service.SaveCalibrationSettings(this.owner,edit),cancellationToken);
+        this.InvokeAsync(()=>this.service.校正設定を保存する(this.owner,edit),cancellationToken);
     public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.DatabaseBackups(this.owner,definitionId),cancellationToken);
     public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>

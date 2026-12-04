@@ -225,6 +225,10 @@ internal static class DatabaseImporter {
         private readonly AssemblyDependencyResolver resolver=new(mainAssemblyPath);
 
         protected override Assembly? Load(AssemblyName assemblyName) {
+            // 行型の登録先とストレージのシリアライザーは、同じプロバイダーを使う。
+            if(assemblyName.Name=="MemoryPack.Core") {
+                return typeof(MemoryPack.MemoryPackSerializer).Assembly;
+            }
             var shared=Default.Assemblies.FirstOrDefault(assembly=>assembly.GetName().Name==assemblyName.Name);
             if(shared is not null) {
                 return shared;

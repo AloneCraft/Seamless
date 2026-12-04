@@ -90,8 +90,8 @@ internal sealed partial class NativeRuntime{
     }
 
     internal DatabaseStorePlacementResult CompareStorePlacement(DefinitionVersion active,string table,
-        string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellation)=>
-        ResolveOnlineTable(this.Open(active).Database,table).CompareStorePlacement(baselineWorkRoot,candidateWorkRoot,cancellation);
+        string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellation,bool captureReadDiagnostics)=>
+        ResolveOnlineTable(this.Open(active).Database,table).CompareStorePlacement(baselineWorkRoot,candidateWorkRoot,cancellation,captureReadDiagnostics);
 
     internal async Task ReclaimRetiredStoreAsync(string databaseId,long version,string storagePath,string artifactHash,string table,
         string source,Guid request,CancellationToken cancellation,Action? detached=null){

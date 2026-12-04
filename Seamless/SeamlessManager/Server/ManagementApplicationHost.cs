@@ -74,7 +74,7 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
                     certificate:options.ManagerCertificate,publicPort:options.ManagerPublicPort,storageRoot:Path.GetFullPath(options.Root)).ConfigureAwait(false);
                 await host.Embedded.InvokeAsync((service,_)=>{
                     service.AttachServerSettings(new(host.Embedded.SettingsDefaults!,host.RunningSettings,[],"",null,0,host.Manager.Origin.AbsoluteUri){Mode=ManagementExecutionMode.Embedded});
-                    service.StartPublishedJoinCalibrationWorker();return true;
+                    service.公開結合校正ワーカーを開始する();return true;
                 },cancellation).ConfigureAwait(false);
                 host.audit=host.RunEmbeddedAuditAsync();
             }else{
@@ -123,7 +123,7 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
         var address=IPAddress.Parse(running.Address);
         if(IPAddress.IsLoopback(address)){this.local=LocalServerConnection.Publish(store.Root,store.InstanceId,this.server.Port,this.certificate,this.server.PipeName,address,this.server.UnixPipePath);}
         this.localManager=LocalManagerConnection.Publish(store.Root,store.InstanceId,this.server.PipeName!,this.server.UnixPipePath);
-        this.service.StartPublishedJoinCalibrationWorker();
+        this.service.公開結合校正ワーカーを開始する();
     }
     private async Task RunEmbeddedAuditAsync(){
         var readInterval=TimeSpan.FromSeconds(this.RunningSettings.ReadAuditSaveSeconds);var transferInterval=TimeSpan.FromMilliseconds(250);

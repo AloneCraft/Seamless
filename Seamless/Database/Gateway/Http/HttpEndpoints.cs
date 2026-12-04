@@ -19,7 +19,7 @@ public static class HttpEndpoints{
     internal static bool IsQueryRequest(string? path,string method)=>path=="/api/sql"&&HttpMethods.IsPost(method)||IsTablePath(path)&&HttpMethods.IsGet(method);
     public static async Task HandleRequestAsync(global::System.Net.HttpListenerContext context,IDatabaseAdapter adapter,SqlExecutionEngine sqlEngine,CancellationToken cancellationToken=default){
         var request=new Exchange(context);
-        using var activity=IsQueryRequest(request.Path,request.HttpMethod)?sqlEngine.Databases.GatewayTransactions?.QueryActivity.BeginQuery():null;
+        using var activity=IsQueryRequest(request.Path,request.HttpMethod)?sqlEngine.Databases.GatewayTransactions?.前景クエリの活動状態.前景クエリを始める():null;
         await HandleRequestAsync(request,adapter,sqlEngine,null,cancellationToken).ConfigureAwait(false);
     }
     internal static Task HandleRequestAsync(HttpContext context,IDatabaseAdapter adapter,SqlExecutionEngine sqlEngine,HttpSessionStore? sessions,CancellationToken cancellationToken,HttpGatewayAuthorization? protection=null,AuthorizationLease? operation=null,ResourceBudget? requestBodyBudget=null,long? maximumRequestBodyBytes=null,FrameBufferQuota? pendingWrites=null,TimeSpan? responseWriteTimeout=null,Func<ValueTask<(AuthorizationLease Lease,byte[] Proof)?>>? beginTransaction=null,HttpSessionStore.Lease? continuedSession=null,FrameBufferQuota? sharedRequestBodies=null)=>HandleRequestAsync(new Exchange(context,pendingWrites,responseWriteTimeout),adapter,sqlEngine,sessions,cancellationToken,protection,operation,requestBodyBudget,maximumRequestBodyBytes,beginTransaction,continuedSession,sharedRequestBodies);

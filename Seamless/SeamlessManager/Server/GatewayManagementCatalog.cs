@@ -47,10 +47,13 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         }
         return new(relative,db.Generated.TypeNamespace,hash,source==db.Schema.AuthorSource);
     }
-    internal DatabaseCalibrationSettings ReadCalibrationSettings(string id,AuthorizationLease operation)=>
-        transactions.ReadCalibrationSettings(this.CalibrationSettingsDatabase(id,operation));
-    internal DatabaseCalibrationSettings SaveCalibrationSettings(DatabaseCalibrationSettingsEdit edit,AuthorizationLease operation)=>
-        transactions.SaveCalibrationSettings(this.CalibrationSettingsDatabase(edit.DatabaseId,operation),edit,operation.CancellationToken);
+    internal DatabaseCalibrationSettings 校正設定を読む(string id,AuthorizationLease operation)=>
+        transactions.校正設定を読む(this.CalibrationSettingsDatabase(id,operation));
+    internal DatabaseCalibrationSettings 校正設定を保存する(DatabaseCalibrationSettingsEdit edit,AuthorizationLease operation){
+        var databaseId=this.CalibrationSettingsDatabase(edit.DatabaseId,operation);
+        if(edit.AutomaticCalibration is not null){throw new ManagementException("Unsupported","この接続では自動校正モードを切り替えられません。");}
+        return transactions.校正設定を保存する(databaseId,edit,operation.CancellationToken);
+    }
     private int CalibrationSettingsDatabase(string id,AuthorizationLease operation){
         operation.ThrowIfCancellationRequested();
         var database=transactions.PublishedCatalog().SingleOrDefault(candidate=>Id(candidate)==id);
@@ -195,6 +198,6 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         static CatalogField[] Columns(IReadOnlyList<ColumnCatalog> columns)=>columns.Select(c=>new CatalogField(c.Name,TypeName(c.Type))).ToArray();
         static CatalogObject Descriptor(string kind,string schema,string name)=>new("["+schema.Replace("]","]]")+"].["+name.Replace("]","]]")+"]",name,schema,kind,"");
     }
-    internal static string Id(GatewayTransactionManager.CatalogPublication db)=>GatewayTransactionManager.CatalogDefinitionId(db.Id);
+    internal static string Id(GatewayTransactionManager.CatalogPublication db)=>GatewayTransactionManager.公開カタログの定義IDを取得する(db.Id);
     private sealed record DatabasePage(long Cursor=0,string VersionToken="");
 }

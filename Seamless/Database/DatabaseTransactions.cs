@@ -19,7 +19,7 @@ internal sealed record StoreTransferMeasurement(double TransferMilliseconds,doub
 
 internal interface IOnlineStoreTable{
     Task<StoreTransferMeasurement> MoveStoreAsync(string workDirectory,string destinationDirectory,Action<StoreTransferPhase> report,CancellationToken cancellationToken);
-    DatabaseStorePlacementResult CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellationToken);
+    DatabaseStorePlacementResult CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellationToken,bool captureReadDiagnostics);
     Task WaitForRetiredStores();
 }
 
@@ -189,6 +189,23 @@ public abstract partial class DatabaseContainer{
         this.EnsureAvailable();
         if(this.Options.GatewayProfile is not null){throw new InvalidOperationException("Use the owning Gateway transaction rather than a standalone transaction scope.");}
         if(this.ambientReadSession.Value is not null||this.ambientTransaction.Value is not null){throw new InvalidOperationException("A legacy/read scope is already active.");}
+        var foreground=this.前景処理を開始する();
+        try{
+            var pending=this.OpenTransactionScope(readOnly,cancellationToken,reads,writes);
+            if(foreground is null){return pending;}
+            return TrackForegroundAsync(pending,foreground);
+        }catch{foreground?.Dispose();throw;}
+
+        static async ValueTask<TransactionScope> TrackForegroundAsync(ValueTask<TransactionScope> pending,IDisposable foreground){
+            try{
+                var scope=await pending.ConfigureAwait(false);
+                try{scope.OnReleased(foreground.Dispose);}
+                catch{await scope.DisposeAsync().ConfigureAwait(false);throw;}
+                return scope;
+            }catch{foreground.Dispose();throw;}
+        }
+    }
+    private ValueTask<TransactionScope> OpenTransactionScope(bool readOnly,CancellationToken cancellationToken,string[]? reads,string[]? writes){
         this.EnsureSharedReady();
         if(writes is not null&&this.sharedCoordinator!.SupportsTableAdmission){
             var access=new Dictionary<ITransactionParticipant,bool>();
@@ -484,13 +501,17 @@ public abstract partial class DatabaseContainer{
                     if(!string.Equals(activePath,sourcePath,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal)){
                         throw new InvalidOperationException("The source table placement changed while the copy was running.");
                     }
-                    var revision=checked(owner.storeRevision+1);
+                    var previousRevision=owner.storeRevision;
+                    var revision=checked(previousRevision+1);
                     var retired=table.PrepareStoreSwitch(revision);
                     cancellationToken.ThrowIfCancellationRequested();
                     owner.ValidateStorePlacement(table.Name,checkpoint,through);
+                    var budget=owner.executionResources.Budget;
+                    var calibration=budget.ストア移動後の校正を準備する(table.Name,previousRevision,revision);
                     if(!placement.File.TryPublish(liveComponent,out var previous,withinBudget)){return false;}
                     owner.sharedCheckpoint.TableLsn=placement.TablePositions;
                     table.SwitchStore(retired,previous!,rows,Open);
+                    budget.ストア移動後の校正を反映する(calibration);
                     Volatile.Write(ref owner.storeRevision,revision);
                     this.installed=true;
                     table.RetireStoresAfter(coordinator.DrainCurrentStoreReaders(),revision);
@@ -652,7 +673,7 @@ public abstract partial class DatabaseContainer{
                 return table.DirectRows.GetEnumerator();
             },checkWriteKey:null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,
-            knownRowCount:table.TryGetKnownRowCount,joinWorkload:table.TryGetJoinWorkload);
+            knownRowCount:table.TryGetKnownRowCount,joinWorkload:table.結合の入力条件を取得する);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);
         if(this.lazyTables.ContainsKey(name)){this.sharedCoordinator.DeferReplay(participant,this.TableCheckpointLsn(name));}
         this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
@@ -1038,16 +1059,35 @@ public abstract partial class DatabaseContainer{
     }
     internal long RuntimeBackupPosition=>this.sharedCoordinator!.AppliedLsn;
 
-    internal DatabaseCalibrationPosition? ReadCalibrationPosition(){
+    internal DB校正位置? ReadCalibrationPosition(string[]? storageScope=null){
         if(this.sharedJournal is not{} journal||this.sharedCoordinator is not{SupportsTableAdmission:true} coordinator||
             (!coordinator.HasCurrentTransaction&&!this.HasPlainReadSnapshot)){return null;}
         var applied=coordinator.AppliedLsn;
         if(applied!=journal.Writer.DurableLsn){return null;}
         // LSN は行の版を示す。行の変更を伴わないストア移動は配置で区別する。
-        var directories=this.sharedParticipants.Keys.Order(StringComparer.Ordinal)
-            .Select(name=>this.sharedStore!.GetComponentDirectory(name));
+        if(storageScope is not null&&!storageScope.All(this.sharedParticipants.ContainsKey)){storageScope=null;}
+        var names=storageScope??this.sharedParticipants.Keys.Order(StringComparer.Ordinal).ToArray();
+        var directories=names
+            .Select(name=>this.sharedStore!.GetComponentDirectory(name)).ToArray();
         var placement=Convert.ToHexString(SHA256.HashData(global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(directories)));
-        return new(journal.Device.WalId,applied,placement);
+        var 読取媒体=directories.Distinct(StringComparer.Ordinal).Select(directory=>new{
+            Directory=directory,Disks=PhysicalDiskIdentity.Resolve(directory,stable:true)?.Order(StringComparer.Ordinal).ToArray()
+        }).ToArray();
+        string? 物理配置=null;
+        if(読取媒体.Any(entry=>entry.Disks is{Length:>0})){
+            物理配置=Convert.ToHexString(SHA256.HashData(global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(読取媒体)));
+        }
+        return new(journal.Device.WalId,applied,placement){PhysicalStorageFingerprint=物理配置,
+            StorageScopeFingerprint=storageScope is null?null:Convert.ToHexString(SHA256.HashData(global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(storageScope)))};
+    }
+
+    internal JoinStorageTable[]? DescribeJoinStorageTables(JoinStorageTableId[]? tables){
+        if(tables is null){return null;}
+        var matches=this.sharedParticipants.Where(entry=>tables.Contains(new(entry.Value.Partition,entry.Value.TableId)))
+            .Select(entry=>new JoinStorageTable(entry.Value.Partition,entry.Value.TableId,entry.Key))
+            .OrderBy(entry=>entry.Partition).ThenBy(entry=>entry.TableId).ToArray();
+        if(!matches.Select(entry=>new JoinStorageTableId(entry.Partition,entry.TableId)).SequenceEqual(tables)){return null;}
+        return matches;
     }
 
     public ValueTask ReclaimTransactionHistoryAsync(CancellationToken cancellationToken=default){if(this.Options.GatewayVersionedBinding is not null){throw new InvalidOperationException("Use the common Gateway history owner.");}this.EnsureSharedReady();return this.sharedCoordinator!.ReclaimHistoryAsync(cancellationToken);}

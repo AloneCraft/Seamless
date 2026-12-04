@@ -7,19 +7,19 @@ namespace Seamless.Database.Query;
 public sealed partial class SqlQueryEngine{
     private readonly ISqlCatalog catalog;
     private readonly int cacheCapacity;
-    internal IntegerMembershipStrategy? MembershipComparison{get;init;}
-    private readonly IntegerMembershipProfile? membershipProfile;
+    internal 整数存在判定戦略? 存在判定の方式比較{get;init;}
+    private readonly 整数存在判定校正? 存在判定校正;
     internal bool DiagnoseGroupBy{get;init;}
-    internal SqlGroupByProfile? GroupByProfile{get;init;}
-    internal Action<IntegerMembershipStrategy.Observation>? ObserveMembershipDecision{get;init;}
+    internal 整数グループ集計校正? 整数グループ集計の校正{get;init;}
+    internal Action<整数存在判定戦略.方式の観測結果>? 存在判定の判断を記録する{get;init;}
     private readonly object gate=new();
-    private readonly Dictionary<CacheKey,SqlQueryPlan>cache=[];
-    private readonly Queue<CacheKey>cacheOrder=new();
+    private readonly Dictionary<CacheKey,(SqlQueryPlan Plan,LinkedListNode<CacheKey> Order)>cache=[];
+    private readonly LinkedList<CacheKey>cacheOrder=new();
     private sealed record CacheKey(long Generation,string Database,string Sql,string Parameters,string Mode="ScriptDom");
     public SqlQueryEngine(ISqlCatalog catalog,int cacheCapacity=128){ArgumentNullException.ThrowIfNull(catalog);ArgumentOutOfRangeException.ThrowIfNegative(cacheCapacity);this.catalog=catalog;this.cacheCapacity=cacheCapacity;}
     /// <summary>実測済みのSQL整数リストの校正値を読み込む。各実行で適格な入力と予算を確認する。</summary>
     public SqlQueryEngine(ISqlCatalog catalog,Stream calibrationData,string comparisonId,int cacheCapacity=128):this(catalog,cacheCapacity){
-        this.membershipProfile=IntegerMembershipProfile.Read(calibrationData,comparisonId);
+        this.存在判定校正=整数存在判定校正.保存済みの校正を読む(calibrationData,comparisonId);
     }
     public SqlQueryPlan Prepare(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null)
         =>this.Prepare(sql,database,parameters,compileProjection:false);
@@ -39,10 +39,7 @@ public sealed partial class SqlQueryEngine{
         var key=new CacheKey(this.catalog.Generation,database,sql,string.Join(";",parameters.Select(x=>x.Name+":"+x.Type+":"+x.IsNullable+":"+x.IsColumnValue)),
             specializeProjection?"ExecCSharpProjection":compileProjection?"CSharpProjection":"ScriptDom");
         if(parameters.Any(x=>!x.Name.StartsWith("@",StringComparison.Ordinal))||parameters.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=parameters.Count){throw new SqlQueryException("Invalid or duplicate SQL parameter name.",137);}
-        if(this.catalog.CanCachePlans){
-            SqlQueryPlan?cached;lock(this.gate){this.cache.TryGetValue(key,out cached);}
-            if(cached is not null){if(cached.IsCurrent){return cached;}lock(this.gate){this.cache.Clear();this.cacheOrder.Clear();}}
-        }
+        if(this.TryGetCachedPlan(key) is{} cached){return cached;}
         var snapshot=new SqlCatalogSnapshot(this.catalog,database,key.Generation);
         observe?.Invoke("Parse",null);
         var statement=Parse(sql);
@@ -56,16 +53,49 @@ public sealed partial class SqlQueryEngine{
                 return codeCache.GetOrCompile(codeKey,source);
             };
         }
-        var binder=new QueryBinder(snapshot,database,parameters,specializeProjection:specializeProjection,compileProjectionCode:compileCode){
-            MembershipComparison=this.MembershipComparison,MembershipProfile=this.membershipProfile,ObserveMembershipDecision=this.ObserveMembershipDecision,
-            DiagnoseGroupBy=this.DiagnoseGroupBy,GroupByProfile=this.GroupByProfile
+        var バインダー=new QueryBinder(snapshot,database,parameters,specializeProjection:specializeProjection,compileProjectionCode:compileCode){
+            存在判定の方式比較=this.存在判定の方式比較,整数存在判定の校正=this.存在判定校正,存在判定の判断を記録する=this.存在判定の判断を記録する,
+            DiagnoseGroupBy=this.DiagnoseGroupBy,整数グループ集計の校正=this.整数グループ集計の校正
         };
-        var bound=binder.BindStatement(statement,compileProjection,observe);
+        var 上限=バインダー.BindStatement(statement,compileProjection,observe);
         if(snapshot.Generation!=key.Generation){throw new SqlQueryException("Catalog generation changed while preparing the SQL statement.",3961);}
-        var plan=new SqlQueryPlan(bound,parameters.ToArray(),snapshot,key.Generation){GroupByNodes=binder.GroupByNodes?.ToArray()??[]};
-        if(this.cacheCapacity>0&&this.catalog.CanCachePlans){lock(this.gate){if(!this.cache.ContainsKey(key)){while(this.cache.Count>=this.cacheCapacity){this.cache.Remove(this.cacheOrder.Dequeue());}this.cache.Add(key,plan);this.cacheOrder.Enqueue(key);}}}
-        return plan;
+        var 計画=new SqlQueryPlan(上限,parameters.ToArray(),snapshot,key.Generation){GroupByNodes=バインダー.GroupByNodes?.ToArray()??[]};
+        this.CachePlan(key,計画);
+        return 計画;
     }
+    private SqlQueryPlan? TryGetCachedPlan(CacheKey key){
+        if(!this.catalog.CanCachePlans){return null;}
+        SqlQueryPlan cached;
+        lock(this.gate){
+            if(!this.cache.TryGetValue(key,out var entry)){return null;}
+            cached=entry.Plan;
+        }
+        if(cached.IsCurrent){return cached;}
+        lock(this.gate){
+            // 世代の照合中に別の準備処理がこのキーを更新することがある。
+            if(this.cache.TryGetValue(key,out var entry)&&ReferenceEquals(entry.Plan,cached)){
+                this.RemoveCachedPlan(entry.Order);
+            }
+        }
+        return null;
+    }
+
+    private void CachePlan(CacheKey key,SqlQueryPlan plan){
+        if(this.cacheCapacity==0||!this.catalog.CanCachePlans){return;}
+        lock(this.gate){
+            if(this.cache.ContainsKey(key)){return;}
+            while(this.cache.Count>=this.cacheCapacity){
+                this.RemoveCachedPlan(this.cacheOrder.First!);
+            }
+            this.cache.Add(key,(plan,this.cacheOrder.AddLast(key)));
+        }
+    }
+
+    private void RemoveCachedPlan(LinkedListNode<CacheKey> order){
+        this.cache.Remove(order.Value);
+        this.cacheOrder.Remove(order);
+    }
+
     internal static TSqlStatement Parse(string sql){
         var parser=new TSql170Parser(true);
         var fragment=ScriptDomQuerySyntax.Parse(parser,sql,out var errors);
@@ -123,10 +153,10 @@ internal sealed record BindingColumn(SqlColumn Column,string? Qualifier){
     internal Action? MarkRead{get;init;}
 }
 internal sealed record BoundSource(IReadOnlyList<BindingColumn>Columns,Func<QueryExecution,object?[]?,IEnumerable<object?[]>>Rows){
-    internal Func<IntegerMembershipProfile,bool>? MatchesMembershipStore{get;init;}
-    internal Func<DatabaseCalibrationPreference?>? ReadCalibrationPreference{get;init;}
+    internal Func<整数存在判定校正,bool>? 存在判定のストア条件と一致するか{get;init;}
+    internal Func<DB校正設定?>? DB校正設定を読む{get;init;}
     internal Func<long?>? ReadKnownRowCount{get;init;}
-    internal SqlGroupByStore? GroupByStore{get;init;}
+    internal 整数グループ集計ストア条件? グループ集計のストア条件{get;init;}
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
     internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
 }

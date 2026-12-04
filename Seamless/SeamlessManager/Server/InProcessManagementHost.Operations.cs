@@ -84,9 +84,9 @@ public sealed partial class InProcessManagementHost{
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerSettings(user),cancellationToken).AsTask();
     public Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.ReadCalibrationSettings(user,databaseId),cancellationToken).AsTask();
+        this.InvokeAsync((service,user)=>service.校正設定を読む(user,databaseId),cancellationToken).AsTask();
     public Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.SaveCalibrationSettings(user,edit),cancellationToken).AsTask();
+        this.InvokeAsync((service,user)=>service.校正設定を保存する(user,edit),cancellationToken).AsTask();
     public Task<DatabaseBackupOverview> DatabaseBackupsAsync(string definitionId,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.DatabaseBackups(user,definitionId),cancellationToken).AsTask();
     public Task<DatabaseBackupScheduling> SaveDatabaseBackupScheduleAsync(DatabaseBackupSchedulingEdit edit,CancellationToken cancellationToken=default)=>

@@ -117,8 +117,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             }
             if(request is null){throw new EndOfStreamException();}
             if(request.Operation is "execute" or "executeObject" or "executeReadOnlySql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
-                var activity=this.managementService?.QueryActivity??this.authorization?.Catalog?.Transactions.QueryActivity;
-                queryActivity=activity?.BeginQuery();
+                var activity=this.managementService?.前景クエリの活動状態??this.authorization?.Catalog?.Transactions.前景クエリの活動状態;
+                queryActivity=activity?.前景クエリを始める();
             }
             LocalOwnerIdentity? owner=null;
             if(this.localOwner is not null&&stream is NamedPipeServerStream pipe){this.localOwner.Verify(pipe);owner=this.localOwner;}
@@ -290,8 +290,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "users"=>this.service.Users(user,Cursor(request.Payload)),
                 "serverSettings"=>this.service.ServerSettings(user),
                 "databaseBackupRecoveryKey"=>this.service.ExportDatabaseBackupRecoveryKey(user),
-                "readDatabaseCalibrationSettings"=>this.service.ReadCalibrationSettings(user,ManagementJson.Read<string>(request.Payload)),
-                "saveDatabaseCalibrationSettings"=>this.service.SaveCalibrationSettings(user,ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload)),
+                "readDatabaseCalibrationSettings"=>this.service.校正設定を読む(user,ManagementJson.Read<string>(request.Payload)),
+                "saveDatabaseCalibrationSettings"=>this.service.校正設定を保存する(user,ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload)),
                 "databaseBackups"=>this.service.DatabaseBackups(user,ManagementJson.Read<string>(request.Payload)),
                 "saveDatabaseBackupSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=false}),
                 "saveDatabaseRehearsalSchedule"=>this.service.SaveDatabaseBackupSchedule(user,ManagementJson.Read<DatabaseBackupSchedulingEdit>(request.Payload) with{Rehearsal=true}),

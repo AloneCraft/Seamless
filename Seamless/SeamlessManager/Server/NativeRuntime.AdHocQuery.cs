@@ -14,7 +14,7 @@ namespace Seamless.Management.Server;
 internal sealed partial class NativeRuntime{
     internal async Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,string id,Action authorize,
         Func<(Definition Definition,CompiledSource Artifact)?> captureDraft,CancellationToken cancellation){
-        using var queryActivity=this.store.QueryActivity.BeginQuery();
+        using var queryActivity=this.store.前景クエリの活動状態.前景クエリを始める();
         if(string.IsNullOrWhiteSpace(request.Code)||request.Code.Length>64*1024){
             throw new ManagementException("InvalidRequest","64 Ki文字以内のC#クエリを入力してください。");
         }

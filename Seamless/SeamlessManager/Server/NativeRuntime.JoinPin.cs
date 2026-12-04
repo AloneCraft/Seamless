@@ -17,8 +17,8 @@ internal sealed partial class NativeRuntime{
             _=>throw new InvalidDataException("保存された結合方式が不正です。")
         },StringComparer.Ordinal);
 
-    private static void PublishJoinPins(DatabaseContainer database,JoinRoutePin[] pins){
-        if(pins.Length!=0){database.ExecutionResources.Budget.PublishJoinPins(database.GetType().Assembly,CompileJoinPins(pins));}
+    private static void 結合方式の固定指定を反映する(DatabaseContainer database,JoinRoutePin[] pins){
+        if(pins.Length!=0){database.ExecutionResources.Budget.結合方式の固定指定を公開する(database.GetType().Assembly,CompileJoinPins(pins));}
     }
 
     private JoinRoutePin? ChangeJoinPin(DefinitionVersion version,string objectId,JoinBenchmarkSelection selection,string site,
@@ -55,7 +55,7 @@ internal sealed partial class NativeRuntime{
             }
             this.store.Put(JoinPinsKind,JoinPinsKey(version),updated);
         });
-        database.ExecutionResources.Budget.PublishJoinPins(database.GetType().Assembly,configuration);
+        database.ExecutionResources.Budget.結合方式の固定指定を公開する(database.GetType().Assembly,configuration);
         return next;
     }
 }

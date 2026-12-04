@@ -108,7 +108,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
                     }
                     var target="Seamless_TriggerEdit_"+Guid.NewGuid().ToString("N");
                     try{
-                        await SqlServerTestStorage.RestoreFileAsync(master,target,directory,sqlFile,original.DefaultCollation);
+                        await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,sqlFile,original.DefaultCollation);
                         var targetSettings=new SqlConnectionStringBuilder(settings.ConnectionString){InitialCatalog=target};
                         await using var sql=new SqlConnection(targetSettings.ConnectionString);
                         await sql.OpenAsync();

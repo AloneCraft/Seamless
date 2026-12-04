@@ -103,10 +103,10 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         }
         if(this.Catalog is{} settingsCatalog){
             if(request.Operation=="readDatabaseCalibrationSettings"){
-                return settingsCatalog.ReadCalibrationSettings(ManagementJson.Read<string>(request.Payload),operation);
+                return settingsCatalog.校正設定を読む(ManagementJson.Read<string>(request.Payload),operation);
             }
             if(request.Operation=="saveDatabaseCalibrationSettings"){
-                return settingsCatalog.SaveCalibrationSettings(ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload),operation);
+                return settingsCatalog.校正設定を保存する(ManagementJson.Read<DatabaseCalibrationSettingsEdit>(request.Payload),operation);
             }
         }
         if(request.Operation=="gatewaySetSqlHistoryReader"&&this.Catalog is{} historyCatalog){

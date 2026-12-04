@@ -72,7 +72,7 @@ public sealed class HttpServer:IDisposable{
     public void Dispose()=>this.StopAsync().GetAwaiter().GetResult();
     private async Task ServeAsync(HttpContext context){
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(this.cts!.Token,context.RequestAborted);
-        using var activity=HttpEndpoints.IsQueryRequest(context.Request.Path.Value,context.Request.Method)?this.sqlEngine.Databases.GatewayTransactions?.QueryActivity.BeginQuery():null;
+        using var activity=HttpEndpoints.IsQueryRequest(context.Request.Path.Value,context.Request.Method)?this.sqlEngine.Databases.GatewayTransactions?.前景クエリの活動状態.前景クエリを始める():null;
         var headers=context.Response.Headers;
         headers.AccessControlAllowOrigin=HttpEndpoints.CorsOrigin;
         headers.AccessControlAllowMethods=HttpEndpoints.CorsMethods;

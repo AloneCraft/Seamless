@@ -189,6 +189,8 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     public ValueTask<TransactionScope> BeginAsync(CancellationToken cancellationToken=default)=>this.BeginCore(false,cancellationToken);
     public ValueTask<TransactionScope> BeginReadOnlyAsync(CancellationToken cancellationToken=default)=>this.BeginCore(true,cancellationToken);
     internal bool SupportsTableAdmission=>this.versioned is null&&this.preparedJournal is null&&this.Concurrency==TransactionConcurrencyMode.Exclusive;
+    private long dataRevision;
+    internal long DataRevision=>Volatile.Read(ref this.dataRevision);
     internal ValueTask<TransactionScope> BeginPlannedAsync(bool readOnly,IReadOnlyDictionary<ITransactionParticipant,bool> access,CancellationToken cancellationToken){
         if(!this.SupportsTableAdmission){throw new NotSupportedException("Table admission is not available for this transaction profile.");}
         return this.BeginCore(readOnly,cancellationToken,access);
@@ -404,8 +406,9 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
                 lsn=receipt.Lsn;await receipt.Durable.ConfigureAwait(false);durable=true;
             }
             installationStarted=true;
-            if(entries.Count!=0){this.DatabaseBudget?.InvalidateJoinCalibrations();}
+            if(entries.Count!=0){this.DatabaseBudget?.すべての結合校正を失効させる();}
             foreach(var change in changes){ApplyCommitted(change,lsn);}
+            if(entries.Count!=0){Interlocked.Increment(ref this.dataRevision);}
             // 対象表の書き込み枠を返す前に、移動に必要な最後の更新を公開する。
             foreach(var copy in this.storeCopies){copy.Record(lsn,entries);}
             this.AppliedLsn=Math.Max(this.AppliedLsn,lsn);this.failure.ThrowIfFailed();
@@ -635,15 +638,15 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
     }
 }
 public sealed partial class TransactionScope:IAsyncDisposable{
-    internal global::Seamless.Execution.ImportedJoinComparisonMode? ImportedJoinPin(string site,global::System.Reflection.Assembly queryAssembly)=>
-        this.state.JoinPins is {} pins&&ReferenceEquals(pins.PublishedAssembly,queryAssembly)&&pins.Modes.TryGetValue(site,out var mode)?mode:null;
-    internal global::Seamless.Execution.ImportedJoinCostCalibration? ImportedJoinCalibration(string site,global::System.Reflection.Assembly assembly)=>
-        this.state.JoinCalibrations is{} calibrations&&ReferenceEquals(calibrations.Assembly,assembly)&&calibrations.Profiles.TryGetValue(site,out var value)?value:null;
-    internal long ImportedJoinStoreRevision=>this.state.Marker.StoreRevision;
+    internal global::Seamless.Execution.ImportedJoinComparisonMode? 取り込み結合の固定方式を取得する(string 演算箇所,global::System.Reflection.Assembly クエリのアセンブリ)=>
+        this.state.結合方式の固定指定 is {} 固定指定一覧&&ReferenceEquals(固定指定一覧.公開アセンブリ,クエリのアセンブリ)&&固定指定一覧.箇所別の方式.TryGetValue(演算箇所,out var 方式)?方式:null;
+    internal global::Seamless.Execution.取り込み結合費用校正? 取り込み結合校正を取得する(string 演算箇所,global::System.Reflection.Assembly 対象アセンブリ)=>
+        this.state.公開済み結合校正 is{} 校正一覧&&ReferenceEquals(校正一覧.公開アセンブリ,対象アセンブリ)&&校正一覧.箇所別の校正値.TryGetValue(演算箇所,out var 校正)?校正:null;
+    internal long 取り込み結合のストア世代=>this.state.Marker.StoreRevision;
     internal global::Seamless.Execution.ResourceBudget? QueryMemoryBudget=>this.state.Owner.DatabaseBudget;
-    internal long ImportedJoinMemoryLimit=>this.QueryMemoryBudget?.MemoryLimitBytes??0;
-    internal (long? Revision,double DelayPercent) ImportedJoinCalibrationPolicy=>
-        this.state.JoinCalibrationPolicy??=(this.QueryMemoryBudget?.ReadJoinCalibrationPolicy?.Invoke()??(null,0d));
+    internal long 取り込み結合のメモリ上限=>this.QueryMemoryBudget?.MemoryLimitBytes??0;
+    internal (long? 設定版,double 許容遅延率) 取り込み結合の校正設定=>
+        this.state.結合校正設定??=(this.QueryMemoryBudget?.結合校正設定を読む?.Invoke()??(null,0d));
     private readonly State state;
     private readonly TransactionScope? parent;
     private readonly global::Seamless.Execution.ResourceReservation? metadata;
@@ -837,15 +840,15 @@ public sealed partial class TransactionScope:IAsyncDisposable{
     }
     private sealed class State{
         internal State(TransactionCoordinator owner,TransactionCoordinator.Marker marker,TransactionContext context){
-            this.Owner=owner;this.Marker=marker;this.Context=context;this.JoinPins=owner.DatabaseBudget?.JoinPins;this.JoinCalibrations=owner.DatabaseBudget?.JoinCalibrations;
+            this.Owner=owner;this.Marker=marker;this.Context=context;this.結合方式の固定指定=owner.DatabaseBudget?.結合方式の固定指定;this.公開済み結合校正=owner.DatabaseBudget?.公開済み結合校正;
         }
         public TransactionCoordinator Owner{get;}
         public TransactionCoordinator.Marker Marker{get;}
         public Guid Id=>this.Context.Id;
         public TransactionContext Context{get;}
-        internal global::Seamless.Execution.ResourceBudget.JoinPinSnapshot? JoinPins{get;}
-        internal global::Seamless.Execution.ResourceBudget.JoinCalibrationSnapshot? JoinCalibrations{get;}
-        internal (long? Revision,double DelayPercent)? JoinCalibrationPolicy;
+        internal global::Seamless.Execution.ResourceBudget.結合方式の固定指定のスナップショット? 結合方式の固定指定{get;}
+        internal global::Seamless.Execution.ResourceBudget.結合校正のスナップショット? 公開済み結合校正{get;}
+        internal (long? 設定版,double 許容遅延率)? 結合校正設定;
         public Dictionary<ITransactionParticipant,ITransactionChanges> Changes{get;}=[];
         public List<ITransactionChanges> Extra{get;}=[];
         public List<Savepoint> Savepoints{get;}=[];

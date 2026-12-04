@@ -30,7 +30,7 @@ internal sealed partial class NativeRuntime{
     }
 
     internal async Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,string admittedId,CancellationToken cancellation,Action? authorize=null){
-        using var queryActivity=this.store.QueryActivity.BeginQuery();
+        using var queryActivity=this.store.前景クエリの活動状態.前景クエリを始める();
         if(string.IsNullOrWhiteSpace(request.Database)||string.IsNullOrWhiteSpace(request.ObjectId)||request.Arguments is null||request.Limit is <1 or >MaximumRowBatch){
             throw new ManagementException("InvalidRequest","DB、問い合わせ、引数、1〜1000行の表示上限を指定してください。");
         }
@@ -104,7 +104,7 @@ internal sealed partial class NativeRuntime{
             var instance=this.Open(version);
             var database=instance.Database;
             if(request.ReadOnlySql is{} sql){
-                return this.ExecuteReadOnlySql(request,sql,version,database,authorize,cancellation);
+                return this.読み取り専用SQLを実行する(request,sql,version,database,authorize,cancellation);
             }
             var catalogItem=NativeCatalog.Read(database.GetType(),version).SingleOrDefault(item=>item.Details.Object.Id==request.ObjectId);
             var descriptor=catalogItem?.Details;
@@ -197,14 +197,14 @@ internal sealed partial class NativeRuntime{
     private (JoinBenchmarkRecord? Benchmark,JoinRoutePin? Pin) ExecuteJoinBenchmark(DatabaseQuery query,DatabaseContainer database,DefinitionVersion version,
         ExecutionPlanDocument[] plans,JoinBenchmarkSelection selection,Action? authorize,CancellationToken cancellation){
         var selected=DatabaseDesigner.SelectQueryPlans(version.Definition,query.Name,plans);
-        var target=PublishedCalibrationTarget.DiscoverJoins(version,query.Name,plans,selected.Plans)
+        var target=公開校正対象.結合を見つける(version,query.Name,plans,selected.Plans)
             .SingleOrDefault(item=>item.PlanKey==selection.PlanKey&&item.NodeId==selection.NodeId);
         if(query.Kind!=global::Seamless.Database.System.DatabaseObjectKind.View||target is null){
             throw new ManagementException("Unsupported","この公開ビューで比較できる結合ノードを特定できません。");
         }
         var site=target.Site;
-        var dedicated=selection.DevelopmentComparison&&target.SupportsCostCalibration;
-        var key=target.ComparisonStorageKey();
+        var dedicated=selection.DevelopmentComparison&&target.費用校正を使用できるか;
+        var key=target.比較の保存キーを取得する();
         if(dedicated){key+=":dedicated";}
         var pins=this.ReadJoinPins(version);
         var pin=pins.SingleOrDefault(item=>item.Site==site);
@@ -227,14 +227,14 @@ internal sealed partial class NativeRuntime{
         var started=DateTimeOffset.UtcNow;
         DatabaseJoinBenchmarkResult result;
         try{
-            if(dedicated&&target.SupportsReservedHashInt32){
-                result=DatabaseJoinBenchmark.CompareReservedHashInt32(query,database,site,Encode,target.SupportsResidentModel,cancellation);
-            }else if(dedicated&&target.SupportsResidentModel){
-                result=DatabaseJoinBenchmark.CompareResidentModel(query,database,site,Encode,cancellation);
-            }else if(dedicated&&target.SupportsReservedHash){
-                result=DatabaseJoinBenchmark.CompareReservedHash(query,database,site,Encode,cancellation);
+            if(dedicated&&target.整数の予約付きハッシュを使えるか){
+                result=DatabaseJoinBenchmark.整数の予約付きハッシュを比較する(query,database,site,Encode,target.常駐モデルを使えるか,cancellation);
+            }else if(dedicated&&target.常駐モデルを使えるか){
+                result=DatabaseJoinBenchmark.常駐結合モデルを比較する(query,database,site,Encode,cancellation);
+            }else if(dedicated&&target.予約付きハッシュを使えるか){
+                result=DatabaseJoinBenchmark.予約付きハッシュを比較する(query,database,site,Encode,cancellation);
             }else{
-                result=dedicated?DatabaseJoinBenchmark.CompareDedicatedCalibration(query,database,site,Encode,cancellation)
+                result=dedicated?DatabaseJoinBenchmark.専用校正を比較する(query,database,site,Encode,cancellation)
                     :DatabaseJoinBenchmark.Run(query,database,site,Encode,cancellation);
             }
         }catch(InvalidDataException){
@@ -246,13 +246,13 @@ internal sealed partial class NativeRuntime{
         }
         cancellation.ThrowIfCancellationRequested();
         if(result.Trials.Any(trial=>trial.OperatorId!=target.OperatorId)
-            ||result.DedicatedCalibration?.Trials.Any(trial=>trial.OperatorId!=target.OperatorId)==true
-            ||result.StorageObservations?.Any(trial=>trial.OperatorId!=target.OperatorId)==true
-            ||result.LookupStageObservations?.Any(trial=>trial.OperatorId!=target.OperatorId)==true){
+            ||result.専用校正の計測結果?.Trials.Any(trial=>trial.OperatorId!=target.OperatorId)==true
+            ||result.ストレージの観測記録?.Any(trial=>trial.演算ID!=target.OperatorId)==true
+            ||result.探索段階の観測記録?.Any(trial=>trial.OperatorId!=target.OperatorId)==true){
             throw new ManagementException("Unavailable","比較試行で使われた結合の演算IDが公開計画と一致しません。");
         }
         JoinBenchmarkCalibration? calibration=null;
-        if(result.DedicatedCalibration is{} training){
+        if(result.専用校正の計測結果 is{} training){
             var profile=training.Profile;
             global::Seamless.Execution.OptimizationDecisionValue[] values=[];
             string? selectedRoute=null;
@@ -272,10 +272,10 @@ internal sealed partial class NativeRuntime{
         var record=new JoinBenchmarkRecord(Guid.NewGuid(),version.Definition.Id,query.Name,version.Version,version.ArtifactHash,
             selection.PlanKey,selection.NodeId,site,started,new(result.Rows,result.Trials.Select(Trial).ToArray()){
                 DedicatedCalibration=calibration,
-                ResidentKernel=result.ResidentKernel,
-                LookupStageObservations=result.LookupStageObservations,
-                StorageObservations=result.StorageObservations?.Select(item=>new JoinBenchmarkStorageObservation(item.ExecutionId,
-                    item.Mode.ToString(),item.Route.ToString(),item.OperatorId,item.Reads)).ToArray()
+                ResidentKernel=result.常駐結合の基礎計測結果,
+                LookupStageObservations=result.探索段階の観測記録,
+                StorageObservations=result.ストレージの観測記録?.Select(item=>new JoinBenchmarkStorageObservation(item.実行ID,
+                    item.比較方式.ToString(),item.実経路.ToString(),item.演算ID,item.読取の観測結果)).ToArray()
             }){
             OperatorId=target.OperatorId
         };

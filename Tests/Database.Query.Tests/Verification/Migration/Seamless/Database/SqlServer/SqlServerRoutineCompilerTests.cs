@@ -135,7 +135,7 @@ public sealed class SqlServerRoutineCompilerTests{
                 await global::Seamless.Database.SqlServer.SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,
                     global::Seamless.Database.Transfer.SeamlessCatalogReader.Read(type),file);
                 Assert.Contains(" decimal(18,2) = ",await File.ReadAllTextAsync(file),StringComparison.Ordinal);
-                await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,targetDirectory,file,original.DefaultCollation);
+                await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,targetDirectory,file,original.DefaultCollation);
                 settings.InitialCatalog=target;
                 await using var restored=new Microsoft.Data.SqlClient.SqlConnection(settings.ConnectionString);
                 await restored.OpenAsync();

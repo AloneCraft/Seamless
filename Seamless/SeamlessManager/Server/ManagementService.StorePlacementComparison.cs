@@ -34,13 +34,19 @@ public sealed partial class ManagementService{
                 lock(this.store.Gate){target=this.ResolveStoreComparison(user,request,token);}
                 var started=DateTimeOffset.UtcNow;
                 DatabaseStorePlacementResult result;
-                try{result=this.runtime.CompareStorePlacement(target.Active,request.Table,target.SourceWorkRoot,target.CandidateWorkRoot,token);}
+                try{result=this.runtime.CompareStorePlacement(target.Active,request.Table,target.SourceWorkRoot,target.CandidateWorkRoot,token,request.CaptureReadDiagnostics);}
                 catch(NotSupportedException){throw new ManagementException("Unsupported","この表の保存方式は配置比較に対応していません。");}
                 catch(ResourceLimitException){throw new ManagementException("ResourceLimit","比較用ストアのメモリまたはディスクの割当上限に達しました。");}
                 catch(InvalidOperationException error){throw new ManagementException("StoreComparison",error.Message);}
                 var comparison=new PhysicalStorePlacementComparison(Guid.NewGuid(),started,DateTimeOffset.UtcNow,
                     target.SourceVolume,request.CandidateVolume,result.ReadPosition,result.Rows,
-                    result.Trials.Select(trial=>new PhysicalStorePlacementTrial(trial.Candidate,trial.Iteration,trial.ReadMilliseconds)).ToArray());
+                    result.Trials.Select(trial=>new PhysicalStorePlacementTrial(trial.Candidate,trial.Iteration,trial.ReadMilliseconds){
+                        ProcessCpuMilliseconds=trial.ProcessCpuMilliseconds,
+                        ThreadAllocatedBytes=trial.ThreadAllocatedBytes,
+                        PeakReservedMemoryBytes=trial.PeakReservedMemoryBytes,
+                    }).ToArray()){
+                        ReadDiagnostics=result.ReadDiagnostics is{} reads?new(reads.Source,reads.Candidate):null
+                    };
                 lock(this.store.Gate){
                     var current=this.ResolveStoreComparison(user,request,token);
                     if(current.Key!=target.Key){throw new ManagementException("Conflict","比較中に公開成果物または配置が変わりました。");}
@@ -84,7 +90,7 @@ public sealed partial class ManagementService{
             active.Definition.Id,active.Version,active.ArtifactHash,active.StoragePath,request.Table,Source=source,
             sourceIdentity,request.CandidateIdentity,observation.Fingerprint
         })));
-        return new(active,key,sourceVolume.Root,sourceRoot.Root,candidateRoot.Root);
+        return new(active,request.CaptureReadDiagnostics?key+":read-diagnostics":key,sourceVolume.Root,sourceRoot.Root,candidateRoot.Root);
 
         (string Root,string[] Disks) WorkRoot(PhysicalVolume volume){
             var area=observation.Paths.SingleOrDefault(path=>path.VolumeOnly&&SamePath(path.Path,volume.Root));

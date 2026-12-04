@@ -14,8 +14,9 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         Action<StoreTransferPhase> report,global::System.Threading.CancellationToken cancellationToken)=>
         this.database.MoveStoreAsync(this,workDirectory,destinationDirectory,report,cancellationToken);
     Task IOnlineStoreTable.WaitForRetiredStores()=>this.WaitForRetiredStores();
-    DatabaseStorePlacementResult IOnlineStoreTable.CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellationToken)=>
-        this.database.CompareStorePlacement(this,baselineWorkRoot,candidateWorkRoot,cancellationToken);
+    DatabaseStorePlacementResult IOnlineStoreTable.CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,
+        CancellationToken cancellationToken,bool captureReadDiagnostics)=>
+        this.database.CompareStorePlacement(this,baselineWorkRoot,candidateWorkRoot,cancellationToken,captureReadDiagnostics);
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>? legacyRows;
     private RetiredStore? retiredStores;
     private readonly object retirementGate=new();
@@ -38,12 +39,13 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     private readonly object openGate=new();
     private volatile bool opening;
     internal bool IsStorageOpen=>this.legacyRows is not null;
-    bool Query.IKnownSnapshotRowCount.MatchesMembershipStore(Query.IntegerMembershipProfile profile){
-        var options=this.database.Options;
-        if(options.StorageMode!=DatabaseStorageMode.Memory||this.retiredStores is not null||!this.database.HasPlainReadSnapshot){return false;}
-        return options.TableStorage.TryGetValue(this.Name,out var sizing)
-            ?profile.PageBytes==sizing.PageSize&&profile.SegmentBytes==sizing.SegmentSize&&profile.StoreMemoryBytes==sizing.MemorySize
-            :profile.PageBytes==options.PageSize&&profile.SegmentBytes==options.SegmentSize&&profile.StoreMemoryBytes==options.MemorySize;
+    bool Query.IKnownSnapshotRowCount.存在判定のストア条件と一致するか(Query.整数存在判定校正 校正){
+        var 構成=this.database.Options;
+        if(構成.StorageMode!=DatabaseStorageMode.Memory||this.retiredStores is not null||!this.database.HasPlainReadSnapshot)
+            return false;
+        return 構成.TableStorage.TryGetValue(this.Name,out var 領域設定)
+            ?校正.PageBytes==領域設定.PageSize&&校正.SegmentBytes==領域設定.SegmentSize&&校正.StoreMemoryBytes==領域設定.MemorySize
+            :校正.PageBytes==構成.PageSize&&校正.SegmentBytes==構成.SegmentSize&&校正.StoreMemoryBytes==構成.MemorySize;
     }
     long? Query.IKnownSnapshotRowCount.ReadKnownRowCount()=>
         this.database.HasPlainReadSnapshot&&this.IsStorageOpen&&this.rows is global::Seamless.Execution.IQueryStorageSource source
@@ -510,7 +512,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     // rows は、この読取に固定されたストア世代を参照する。件数不明時に再集計はしない。
     internal long? TryGetKnownRowCount()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
         &&source.TryGetKnownRowCount(out var count)?count:null;
-    internal (long Rows,ulong Residency)? TryGetJoinWorkload()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
+    internal (long Rows,ulong Residency)? 結合の入力条件を取得する()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
         &&source.TryGetJoinStorageWorkload(out var count,out var residency)?(count,(ulong)residency):null;
     internal IEnumerable<KeyValuePair<TKey,TRecord>> DirectRows=>this.rows;
     internal TKey DirectKey(TRecord record)=>this.keySelector(record);

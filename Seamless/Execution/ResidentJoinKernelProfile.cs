@@ -18,68 +18,70 @@ public sealed record ResidentJoinKernelProfile(Guid ComparisonId,string RuntimeI
         public ReservedInt32HashCosts? ReservedInt32Hash{get;init;}
     }
 
-    internal ResidentJoinDecision Decide(ImportedJoinCalibrationInput? input,bool? nullLiftedKey,bool supportsInt32Hash=false){
-        if(input is not{} shape||shape.OuterRows<=0||shape.InnerRows<=0){
-            return NoEstimate("SnapshotWorkloadUnavailable");
+    internal ResidentJoinDecision 方式を選択する(取り込み結合校正入力? 校正入力,bool? NULL許容キーか,bool 整数ハッシュを使用できるか=false){
+        if(校正入力 is not{} 入力形状||入力形状.OuterRows<=0||入力形状.InnerRows<=0){
+            return 推定不能の判断を作る("SnapshotWorkloadUnavailable");
         }
-        if(shape.OuterResidency!=(ulong)QueryStorageResidency.Resident||shape.InnerResidency!=(ulong)QueryStorageResidency.Resident){
-            return NoEstimate("NonResidentInput");
+        if(入力形状.OuterResidency!=(ulong)QueryStorageResidency.Resident||入力形状.InnerResidency!=(ulong)QueryStorageResidency.Resident){
+            return 推定不能の判断を作る("NonResidentInput");
         }
-        if(this.RuntimeIdentity!=ProfileEvidence.Current.LibraryVersion||shape.LogicalProcessors!=this.LogicalProcessors){
-            return NoEstimate("KernelConditionsMismatch");
+        if(this.RuntimeIdentity!=ProfileEvidence.Current.LibraryVersion||入力形状.LogicalProcessors!=this.LogicalProcessors){
+            return 推定不能の判断を作る("KernelConditionsMismatch");
         }
-        if(nullLiftedKey is not bool lifted){return NoEstimate("JoinKeyShapeUnavailable");}
-        var lower=this.Anchors.LastOrDefault(anchor=>anchor.InnerRows<=shape.InnerRows);
-        var upper=this.Anchors.FirstOrDefault(anchor=>anchor.InnerRows>=shape.InnerRows);
-        if(lower is null||upper is null){return NoEstimate("InnerRowsOutsideMeasuredRange");}
-        var fraction=lower.InnerRows==upper.InnerRows?0:(double)(shape.InnerRows-lower.InnerRows)/(upper.InnerRows-lower.InnerRows);
-        double Between(double a,double b)=>a+(b-a)*fraction;
-        var ordinaryLower=Ordinary(lower);
-        var ordinaryUpper=Ordinary(upper);
-        if(ordinaryLower is null||ordinaryUpper is null){
-            return NoEstimate("OrdinaryHashBasisUnavailable");
+        if(NULL許容キーか is not bool NULLを許すか)
+            return 推定不能の判断を作る("JoinKeyShapeUnavailable");
+        var 下限=this.Anchors.LastOrDefault(代表点=>代表点.InnerRows<=入力形状.InnerRows);
+        var 上限=this.Anchors.FirstOrDefault(代表点=>代表点.InnerRows>=入力形状.InnerRows);
+        if(下限 is null||上限 is null)
+            return 推定不能の判断を作る("InnerRowsOutsideMeasuredRange");
+        var 補間率=下限.InnerRows==上限.InnerRows?0:(double)(入力形状.InnerRows-下限.InnerRows)/(上限.InnerRows-下限.InnerRows);
+        double 補間する(double 下限での単価,double 上限での単価)=>下限での単価+(上限での単価-下限での単価)*補間率;
+        var 通常ハッシュの下側標本=通常ハッシュの単価を取得する(下限);
+        var 通常ハッシュの上側標本=通常ハッシュの単価を取得する(上限);
+        if(通常ハッシュの下側標本 is null||通常ハッシュの上側標本 is null){
+            return 推定不能の判断を作る("OrdinaryHashBasisUnavailable");
         }
-        var ordinaryBuild=Between(ordinaryLower.BuildNanoseconds,ordinaryUpper.BuildNanoseconds);
-        var ordinaryHit=(ordinaryBuild+shape.OuterRows*Between(ordinaryLower.HitNanoseconds,ordinaryUpper.HitNanoseconds))/1e6;
-        var ordinaryMiss=(ordinaryBuild+shape.OuterRows*Between(ordinaryLower.MissNanoseconds,ordinaryUpper.MissNanoseconds))/1e6;
-        var build=Between(lower.BuildNanoseconds,upper.BuildNanoseconds);
-        var hashHit=(build+shape.OuterRows*Between(lower.HashHitNanoseconds,upper.HashHitNanoseconds))/1e6;
-        var hashMiss=(build+shape.OuterRows*Between(lower.HashMissNanoseconds,upper.HashMissNanoseconds))/1e6;
-        var pointHit=shape.OuterRows*Between(lower.PointHitNanoseconds,upper.PointHitNanoseconds)/1e6;
-        var pointMiss=shape.OuterRows*Between(lower.PointMissNanoseconds,upper.PointMissNanoseconds)/1e6;
-        double? int32Hit=null,int32Miss=null;
-        if(supportsInt32Hash){
-            if(lower.ReservedInt32Hash is not{} int32Lower||upper.ReservedInt32Hash is not{} int32Upper
-                ||!Valid(int32Lower.BuildNanoseconds)||!Valid(int32Lower.HitNanoseconds)||!Valid(int32Lower.MissNanoseconds)
-                ||!Valid(int32Upper.BuildNanoseconds)||!Valid(int32Upper.HitNanoseconds)||!Valid(int32Upper.MissNanoseconds)){
-                return NoEstimate("Int32HashBasisUnavailable");
+        var 通常ハッシュ構築時間=補間する(通常ハッシュの下側標本.BuildNanoseconds,通常ハッシュの上側標本.BuildNanoseconds);
+        var 通常ハッシュの命中時間=(通常ハッシュ構築時間+入力形状.OuterRows*補間する(通常ハッシュの下側標本.HitNanoseconds,通常ハッシュの上側標本.HitNanoseconds))/1e6;
+        var 通常ハッシュの非命中時間=(通常ハッシュ構築時間+入力形状.OuterRows*補間する(通常ハッシュの下側標本.MissNanoseconds,通常ハッシュの上側標本.MissNanoseconds))/1e6;
+        var 構築時間=補間する(下限.BuildNanoseconds,上限.BuildNanoseconds);
+        var ハッシュの命中時間=(構築時間+入力形状.OuterRows*補間する(下限.HashHitNanoseconds,上限.HashHitNanoseconds))/1e6;
+        var ハッシュの非命中時間=(構築時間+入力形状.OuterRows*補間する(下限.HashMissNanoseconds,上限.HashMissNanoseconds))/1e6;
+        var 主キー探索の命中時間=入力形状.OuterRows*補間する(下限.PointHitNanoseconds,上限.PointHitNanoseconds)/1e6;
+        var 主キー探索の非命中時間=入力形状.OuterRows*補間する(下限.PointMissNanoseconds,上限.PointMissNanoseconds)/1e6;
+        double? 整数ハッシュの命中時間=null,整数ハッシュの非命中時間=null;
+        if(整数ハッシュを使用できるか){
+            if(下限.ReservedInt32Hash is not{} 整数ハッシュの下側標本||上限.ReservedInt32Hash is not{} 整数ハッシュの上側標本
+                ||!有効な単価か(整数ハッシュの下側標本.BuildNanoseconds)||!有効な単価か(整数ハッシュの下側標本.HitNanoseconds)||!有効な単価か(整数ハッシュの下側標本.MissNanoseconds)
+                ||!有効な単価か(整数ハッシュの上側標本.BuildNanoseconds)||!有効な単価か(整数ハッシュの上側標本.HitNanoseconds)||!有効な単価か(整数ハッシュの上側標本.MissNanoseconds)){
+                return 推定不能の判断を作る("Int32HashBasisUnavailable");
             }
-            var int32Build=Between(int32Lower.BuildNanoseconds,int32Upper.BuildNanoseconds);
-            int32Hit=(int32Build+shape.OuterRows*Between(int32Lower.HitNanoseconds,int32Upper.HitNanoseconds))/1e6;
-            int32Miss=(int32Build+shape.OuterRows*Between(int32Lower.MissNanoseconds,int32Upper.MissNanoseconds))/1e6;
+            var 整数ハッシュの構築時間=補間する(整数ハッシュの下側標本.BuildNanoseconds,整数ハッシュの上側標本.BuildNanoseconds);
+            整数ハッシュの命中時間=(整数ハッシュの構築時間+入力形状.OuterRows*補間する(整数ハッシュの下側標本.HitNanoseconds,整数ハッシュの上側標本.HitNanoseconds))/1e6;
+            整数ハッシュの非命中時間=(整数ハッシュの構築時間+入力形状.OuterRows*補間する(整数ハッシュの下側標本.MissNanoseconds,整数ハッシュの上側標本.MissNanoseconds))/1e6;
         }
-        var selection=Winner(ordinaryHit,hashHit,pointHit,int32Hit??double.PositiveInfinity);
-        if(selection!=Winner(ordinaryMiss,hashMiss,pointMiss,int32Miss??double.PositiveInfinity)){selection=null;}
-        return new(this.ComparisonId,selection is null?"HitScenariosDisagree":"EstimatedSelection",selection,
-            shape.OuterRows,shape.InnerRows,hashHit,hashMiss,pointHit,pointMiss){
-            NullLiftedKey=lifted,OrdinaryHashHitMilliseconds=ordinaryHit,OrdinaryHashMissMilliseconds=ordinaryMiss,
-            SupportsInt32Hash=supportsInt32Hash,ReservedInt32HashHitMilliseconds=int32Hit,ReservedInt32HashMissMilliseconds=int32Miss
+        var 方式選択=最速の方式を選ぶ(通常ハッシュの命中時間,ハッシュの命中時間,主キー探索の命中時間,整数ハッシュの命中時間??double.PositiveInfinity);
+        if(方式選択!=最速の方式を選ぶ(通常ハッシュの非命中時間,ハッシュの非命中時間,主キー探索の非命中時間,整数ハッシュの非命中時間??double.PositiveInfinity)){方式選択=null;}
+        return new(this.ComparisonId,方式選択 is null?"HitScenariosDisagree":"EstimatedSelection",方式選択,
+            入力形状.OuterRows,入力形状.InnerRows,ハッシュの命中時間,ハッシュの非命中時間,主キー探索の命中時間,主キー探索の非命中時間){
+            NullLiftedKey=NULLを許すか,OrdinaryHashHitMilliseconds=通常ハッシュの命中時間,OrdinaryHashMissMilliseconds=通常ハッシュの非命中時間,
+            SupportsInt32Hash=整数ハッシュを使用できるか,ReservedInt32HashHitMilliseconds=整数ハッシュの命中時間,ReservedInt32HashMissMilliseconds=整数ハッシュの非命中時間
         };
 
-        ResidentJoinDecision NoEstimate(string status)=>new(this.ComparisonId,status,null,input?.OuterRows,input?.InnerRows,null,null,null,null){
-            NullLiftedKey=nullLiftedKey,SupportsInt32Hash=supportsInt32Hash
+        ResidentJoinDecision 推定不能の判断を作る(string 推定できない理由)=>new(this.ComparisonId,推定できない理由,null,校正入力?.OuterRows,校正入力?.InnerRows,null,null,null,null){
+            NullLiftedKey=NULL許容キーか,SupportsInt32Hash=整数ハッシュを使用できるか
         };
-        OrdinaryHashCosts? Ordinary(Anchor anchor){
-            var costs=lifted?anchor.NullLiftedOrdinaryHash:anchor.OrdinaryHash;
-            if(costs is not null&&Valid(costs.BuildNanoseconds)&&Valid(costs.HitNanoseconds)&&Valid(costs.MissNanoseconds)){return costs;}
+        OrdinaryHashCosts? 通常ハッシュの単価を取得する(Anchor 代表計測値){
+            var 費用一覧=NULLを許すか?代表計測値.NullLiftedOrdinaryHash:代表計測値.OrdinaryHash;
+            if(費用一覧 is not null&&有効な単価か(費用一覧.BuildNanoseconds)&&有効な単価か(費用一覧.HitNanoseconds)&&有効な単価か(費用一覧.MissNanoseconds)){return 費用一覧;}
             return null;
         }
-        static bool Valid(double value)=>value>0&&double.IsFinite(value);
-        static string? Winner(double ordinary,double reserved,double primary,double int32){
-            if(ordinary<reserved&&ordinary<primary&&ordinary<int32){return "Hash";}
-            if(reserved<ordinary&&reserved<primary&&reserved<int32){return "ReservedHash";}
-            if(primary<ordinary&&primary<reserved&&primary<int32){return "PrimaryKey";}
-            if(int32<ordinary&&int32<reserved&&int32<primary){return "ReservedHashInt32";}
+        static bool 有効な単価か(double 値)=>値>0&&double.IsFinite(値);
+        static string? 最速の方式を選ぶ(double 通常ハッシュ時間,double 予約付きハッシュ時間,double 主キー探索時間,double 整数ハッシュ時間){
+            if(通常ハッシュ時間<予約付きハッシュ時間&&通常ハッシュ時間<主キー探索時間&&通常ハッシュ時間<整数ハッシュ時間){return "Hash";}
+            if(予約付きハッシュ時間<通常ハッシュ時間&&予約付きハッシュ時間<主キー探索時間&&予約付きハッシュ時間<整数ハッシュ時間){return "ReservedHash";}
+            if(主キー探索時間<通常ハッシュ時間&&主キー探索時間<予約付きハッシュ時間&&主キー探索時間<整数ハッシュ時間){return "PrimaryKey";}
+            if(整数ハッシュ時間<通常ハッシュ時間&&整数ハッシュ時間<予約付きハッシュ時間&&整数ハッシュ時間<主キー探索時間){return "ReservedHashInt32";}
             return null;
         }
     }

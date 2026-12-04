@@ -207,10 +207,10 @@ public sealed class DatabaseContainerGeneratorTests {
                     }])!;
                 var catalog=global::Seamless.Database.Transfer.SeamlessCatalogReader.Read(type);
                 var exported=await global::Seamless.Database.SqlServer.SqlServerDatabaseExporter.ExportAsync(database,catalog,
-                    new(master.ConnectionString,name){DataDirectory=directory});
+                    new(settings.ConnectionString,name){DataDirectory=directory});
                 Assert.Empty(exported.Issues);
                 await global::Seamless.Tests.SqlServerTestStorage.VerifyFilesAsync(master,name,directory);
-                var target=new global::Microsoft.Data.SqlClient.SqlConnectionStringBuilder(master.ConnectionString){InitialCatalog=name};
+                var target=new global::Microsoft.Data.SqlClient.SqlConnectionStringBuilder(settings.ConnectionString){InitialCatalog=name};
                 await using(var sql=new global::Microsoft.Data.SqlClient.SqlConnection(target.ConnectionString)){
                     await sql.OpenAsync();
                     Assert.Equal(disabled?0:2,await AuditCount(sql,"INSERT dbo.Items VALUES(1,10),(2,20);"));

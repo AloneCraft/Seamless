@@ -129,8 +129,8 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     internal QueryResult ExecuteSqlSource(string tableName,SessionContext session)=>this.ExecuteSelect(tableName,null,null,session,true);
     internal long? ReadKnownRowCount(string tableName)=>this.tables.TryGetValue(tableName,out var binding)
         &&binding.StoredObject(this.database) is IKnownSnapshotRowCount table?table.ReadKnownRowCount():null;
-    internal bool MatchesMembershipStore(string tableName,IntegerMembershipProfile profile)=>this.tables.TryGetValue(tableName,out var binding)
-        &&binding.StoredObject(this.database) is IKnownSnapshotRowCount table&&table.MatchesMembershipStore(profile);
+    internal bool 存在判定のストア条件と一致するか(string 表名,整数存在判定校正 校正)=>this.tables.TryGetValue(表名,out var 対応する表)
+        &&対応する表.StoredObject(this.database) is IKnownSnapshotRowCount 表&&表.存在判定のストア条件と一致するか(校正);
 
     private QueryResult ExecuteSelect(string tableName,IReadOnlyList<string>? columnNames,Func<object,bool>? predicate,SessionContext session,bool hideUnsupported){
         using var lookup=this.GatewayTransactions?.AcquireRead(session,this);

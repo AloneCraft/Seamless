@@ -11,62 +11,62 @@ namespace Seamless.Database.Gateway.Tests;
 public sealed class IntegerMembershipStoragePolicyTests(ITestOutputHelper output){
     [Fact,Trait("Category","Integration")]
     public async Task SavedDatabasePreferenceIsReportedWhenDurableTableDoesNotMatchMemoryCalibration(){
-        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")
+        var データ=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")
             ??throw new InvalidOperationException("Missing isolated data root.");
-        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")
+        var キャッシュ=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")
             ??throw new InvalidOperationException("Missing isolated cache root.");
-        var root=Path.Combine(data,"membership-policy-"+Guid.NewGuid().ToString("N"));
-        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
-        var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536};
-        const string database="membershipOwner";
-        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
-        var table=new TableCatalog("Items",[new(0,"Id",integer,false),new(1,"Value",integer,false)],
+        var ルート=Path.Combine(データ,"membership-policy-"+Guid.NewGuid().ToString("N"));
+        var コンパイラ=GeneratedAssemblyBuilderTests.Compiler(データ,キャッシュ);
+        var 構成=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536};
+        const string データベース="membershipOwner";
+        var 整数列=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var 表=new TableCatalog("Items",[new(0,"Id",整数列,false),new(1,"Value",整数列,false)],
             new("PK_Items",[new("Id",false)]));
-        var catalog=new DatabaseCatalog(database,[new SchemaCatalog("dbo",[table])],"Japanese_CI_AS");
-        int databaseId;
-        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[catalog])){
-            var published=Assert.Single(host.Transactions.PublishedCatalog());
-            databaseId=published.Id;
-            Assert.Equal(DatabaseStorageMode.Storage,published.Adapter.Database.Options.StorageMode);
-            using var session=new SessionContext(1,database);
-            var gateway=new SqlExecutionEngine(host.Databases);
-            _=gateway.Execute("INSERT INTO dbo.Items(Id, Value) VALUES (1, 1), (2, 4)",session).Rows.ToArray();
-            var plan=Prepare(host.Databases);
-            host.Transactions.SaveCalibrationSettings(databaseId,new("db:"+databaseId,0,0),CancellationToken.None);
-            Verify(plan,1,0);
-            host.Transactions.SaveCalibrationSettings(databaseId,new("db:"+databaseId,1,2.5),CancellationToken.None);
-            Verify(plan,2,2.5);
+        var カタログ=new DatabaseCatalog(データベース,[new SchemaCatalog("dbo",[表])],"Japanese_CI_AS");
+        int DB識別子;
+        using(var ホスト=await GatewayDatabaseHost.OpenAsync(ルート,コンパイラ,構成,[カタログ])){
+            var 公開済みの値=Assert.Single(ホスト.Transactions.PublishedCatalog());
+            DB識別子=公開済みの値.Id;
+            Assert.Equal(DatabaseStorageMode.Storage,公開済みの値.Adapter.Database.Options.StorageMode);
+            using var セッション=new SessionContext(1,データベース);
+            var ゲートウェイ=new SqlExecutionEngine(ホスト.Databases);
+            _=ゲートウェイ.Execute("INSERT INTO dbo.Items(Id, Value) VALUES (1, 1), (2, 4)",セッション).Rows.ToArray();
+            var 計画=Prepare(ホスト.Databases);
+            ホスト.Transactions.校正設定を保存する(DB識別子,new("db:"+DB識別子,0,0),CancellationToken.None);
+            Verify(計画,1,0);
+            ホスト.Transactions.校正設定を保存する(DB識別子,new("db:"+DB識別子,1,2.5),CancellationToken.None);
+            Verify(計画,2,2.5);
         }
-        using var recovered=await GatewayDatabaseHost.OpenAsync(root,compiler,options);
-        Assert.Equal(databaseId,Assert.Single(recovered.Transactions.PublishedCatalog()).Id);
-        Verify(Prepare(recovered.Databases),2,2.5);
+        using var 復旧後の状態=await GatewayDatabaseHost.OpenAsync(ルート,コンパイラ,構成);
+        Assert.Equal(DB識別子,Assert.Single(復旧後の状態.Transactions.PublishedCatalog()).Id);
+        Verify(Prepare(復旧後の状態.Databases),2,2.5);
 
-        SqlQueryPlan Prepare(DatabaseRegistry registry){
-            using var profileData=new MemoryStream();
-            var profile=new IntegerMembershipProfile("memory-fixture",typeof(SqlQueryEngine).Module.ModuleVersionId,
+        SqlQueryPlan Prepare(DatabaseRegistry 登録簿){
+            using var 校正データ=new MemoryStream();
+            var 校正=new 整数存在判定校正("memory-fixture",typeof(SqlQueryEngine).Module.ModuleVersionId,
                 Environment.Version.ToString(),Environment.OSVersion.VersionString,Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER"),
-                IntegerMembershipProfile.ReadAffinity(),2,2,1<<20,1,1.025,1){
-                PageBytes=options.PageSize,SegmentBytes=options.SegmentSize,StoreMemoryBytes=options.MemorySize
+                整数存在判定校正.プロセッサ親和性を読む(),2,2,1<<20,1,1.025,1){
+                PageBytes=構成.PageSize,SegmentBytes=構成.SegmentSize,StoreMemoryBytes=構成.MemorySize
             };
-            profile.Write(profileData);
-            profileData.Position=0;
-            return new SqlQueryEngine(registry,profileData,profile.ComparisonId).Prepare(
-                "SELECT Id, Value FROM dbo.Items WHERE Value IN (1,2)",database);
+            校正.校正値を書き出す(校正データ);
+            校正データ.Position=0;
+            return new SqlQueryEngine(登録簿,校正データ,校正.ComparisonId).Prepare(
+                "SELECT Id, Value FROM dbo.Items WHERE Value IN (1,2)",データベース);
         }
 
-        void Verify(SqlQueryPlan plan,long revision,double percent){
-            using var profiler=QueryProfiler.Begin();
-            var scope=new ExecutionOptions{ParentBudget=new ResourceBudget(1<<20,0),MaximumQueryWorkers=1};
-            Assert.Equal(new object?[]{1,1},Assert.Single(plan.Execute(options:scope).Rows));
-            var snapshot=Assert.IsType<OptimizationDecisionSnapshot>(profiler.Complete().OptimizationDecisions);
-            var decision=Assert.Single(snapshot.Decisions,item=>item.Kind=="IntegerMembership");
-            Assert.Equal("SqlPredicate",decision.ActualRoute);
-            Assert.Equal("StoreShapeMismatch",decision.Reason);
-            Assert.Equal(revision,decision.CalibrationPolicyRevision);
-            Assert.Contains(new OptimizationDecisionValue("MaximumLowMemoryDelayPercent",percent,"%","Configured"),decision.Calibration!);
-            Assert.DoesNotContain(decision.Calibration!,value=>value.Name=="LinearRelativeToHashPercent");
-            Assert.Contains(new OptimizationDecisionCandidate("Hash","Excluded","StoreShapeMismatch"),decision.Candidates);
-            output.WriteLine(JsonSerializer.Serialize(snapshot));
+        void Verify(SqlQueryPlan 観測した計画,long 更新版,double 遅延率){
+            using var 実行プロファイラー=QueryProfiler.Begin();
+            var 読取スコープ=new ExecutionOptions{ParentBudget=new ResourceBudget(1<<20,0),MaximumQueryWorkers=1};
+            Assert.Equal(new object?[]{1,1},Assert.Single(観測した計画.Execute(options:読取スコープ).Rows));
+            var スナップショット=Assert.IsType<OptimizationDecisionSnapshot>(実行プロファイラー.Complete().OptimizationDecisions);
+            var 判断=Assert.Single(スナップショット.Decisions,項目=>項目.Kind=="IntegerMembership");
+            Assert.Equal("SqlPredicate",判断.ActualRoute);
+            Assert.Equal("StoreShapeMismatch",判断.Reason);
+            Assert.Equal(更新版,判断.CalibrationPolicyRevision);
+            Assert.Contains(new OptimizationDecisionValue("MaximumLowMemoryDelayPercent",遅延率,"%","Configured"),判断.Calibration!);
+            Assert.DoesNotContain(判断.Calibration!,値=>値.Name=="LinearRelativeToHashPercent");
+            Assert.Contains(new OptimizationDecisionCandidate("Hash","Excluded","StoreShapeMismatch"),判断.Candidates);
+            output.WriteLine(JsonSerializer.Serialize(スナップショット));
         }
     }
 }

@@ -35,7 +35,8 @@
     private DatabaseCalibrationSettings? 設定;
 
     private static string 有効値(DatabaseCalibrationSettings 設定){
-        if(設定.MaximumLowMemoryDelayPercent is{} 値){return 表示文言.取得("DB 設定 {0:G}%",値);}
+        if(設定.MaximumLowMemoryDelayPercent is{} 許容遅延率)
+            return 表示文言.取得("DB 設定 {0:G}%",許容遅延率);
         return 表示文言.取得("既定値 0%");
     }
 
@@ -65,7 +66,8 @@
     }
 
     private async Task 処理Async(Func<Task> 処理){
-        if(this.処理中か){return;}
+        if(this.処理中か)
+            return;
         this.処理中か=true;
         this.エラー=null;
         this.案内=null;

@@ -293,7 +293,7 @@ public sealed partial class NativeQueryServer:IDisposable{
                             reservation?.Dispose();reservation=null;
                         }else if(request is NativeQueryRequest query&&!ReferenceEquals(query,DiscoverConnectionPolicy)){
                             lock(requestGate){request=new QueuedRequest(query,checked(++receivedSequence));}
-                            activity=this.databases.GatewayTransactions?.QueryActivity.BeginQuery();
+                            activity=this.databases.GatewayTransactions?.前景クエリの活動状態.前景クエリを始める();
                         }
                         await input.Writer.WriteAsync((request,reservation,activity),lifetime.Token).ConfigureAwait(false);
                         reservation=null;

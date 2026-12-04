@@ -25,7 +25,7 @@ public static partial class DatabaseOptimizationCatalog{
     }
 
     private static ReuseReview[] ReadReuseReviews(){
-        using var reader=OpenLedger();
+        using var reader=校正台帳を開く();
         while(reader.ReadLine() is{} line&&line!="### 校正候補の横断レビュー登録"){}
         while(reader.ReadLine() is{} line&&line!="```tsv"){
             if(line.StartsWith('#')){throw new InvalidDataException("横断レビューの登録表がありません。");}
@@ -40,7 +40,7 @@ public static partial class DatabaseOptimizationCatalog{
                 !Regex.IsMatch(cells[10],@"\[[^\]]+\]\([^)]+\)")){
                 throw new InvalidDataException("横断レビューの登録が不正です。"+line);
             }
-            var candidates=ReviewLinks(cells[2],CandidateId);
+            var candidates=ReviewLinks(cells[2],候補IDの形式);
             var strategies=cells[3].StartsWith("— ",StringComparison.Ordinal)&&cells[3].Length>2
                 ?[]:ReviewLinks(cells[3],new(@"^D[0-9]{2}$",RegexOptions.CultureInvariant));
             result.Add(new(cells[0],candidates,strategies));

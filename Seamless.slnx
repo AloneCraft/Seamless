@@ -92,6 +92,10 @@
     <Project Path="Benchmark/Shared/UI/UI.shproj" />
     <File Path="Benchmark/Shared/UI/UI.projitems" />
   </Folder>
+  <Folder Name="/Specifications/">
+    <Project Path="Document/benchmarks/adventureworks/ViewComparison.csproj" />
+    <Project Path="Document/benchmarks/linq/LinqComparison.csproj" />
+  </Folder>
   <Folder Name="/Samples/">
     <Project Path="Samples/Sample.NetShop.Core/Sample.NetShop.Core.csproj" />
     <Project Path="Samples/Sample.NetShop/Sample.NetShop.csproj" />

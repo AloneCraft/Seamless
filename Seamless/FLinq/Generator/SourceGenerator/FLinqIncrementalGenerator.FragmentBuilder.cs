@@ -17,8 +17,14 @@ public sealed partial class FLinqIncrementalGenerator {
         &&invocation.ArgumentList.Arguments[0].NameColon?.Name.Identifier.ValueText=="count";
 
     internal sealed partial class GenerationPipeline {
-    private bool CompareImportedPrimaryKeyJoin=>this.state.Target.ImportedStandaloneView
+    private bool CompareImportedPrimaryKeyJoin=>(this.state.Target.ImportedStandaloneView||this.state.校正判定型 is not null)
         &&(this.state.Configuration.Optimizations&LinqOptimizations.Rewrite)!=0;
+
+    private 取り込み表の主キー探索の証明? ProveStandaloneJoinPrimaryKey(InvocationExpressionSyntax invocation,SemanticModel model){
+        var proof=取り込み表の主キー探索を証明する(invocation,model);
+        if(proof is not null&&this.state.校正判定型 is{} selector){return proof with{校正判定型=selector};}
+        return proof;
+    }
 
     // 呼び出し式から対応する Fragment を選び、再生成に必要な静的補助コードも回収する。
     /// <summary>
@@ -146,7 +152,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 this.state.Configuration,
                 this.state.Trace,
                 this.state.Target.CounterInstrumentation,
-                this.CompareImportedPrimaryKeyJoin?call=>ProveImportedJoinPrimaryKey(call,semanticModel):null),
+                this.CompareImportedPrimaryKeyJoin?call=>this.ProveStandaloneJoinPrimaryKey(call,semanticModel):null),
             unsafeAccessorCollector,
             recordStageExpression,
             captureNamedTerminal:this.state.Target.StandaloneView is not null,
@@ -517,7 +523,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         if(fragment is Join join&&this.CompareImportedPrimaryKeyJoin){
-            join.UseImportedPrimaryKey(ProveImportedJoinPrimaryKey(invocation,semanticModel));
+            join.取り込み表の主キー探索を使う(this.ProveStandaloneJoinPrimaryKey(invocation,semanticModel));
         }
         if(fragment is SelectManyBase selectMany){
             selectMany.InnerWhere=context.SelectManyInnerWhere;

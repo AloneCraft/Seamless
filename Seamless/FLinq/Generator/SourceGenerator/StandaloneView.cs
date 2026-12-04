@@ -7,7 +7,9 @@ namespace Seamless.FLinq.Generator;
 
 public sealed partial class FLinqIncrementalGenerator{
     // DB 生成器の名前付き入口だけに接続し、利用者のメンバーと一般の傍受には手を加えない。
-    private static string? BuildStandaloneView(MethodDeclarationSyntax declaration,SemanticModel model,CancellationToken cancellation){
+    private static string? BuildStandaloneView(MethodDeclarationSyntax declaration,SemanticModel model,CancellationToken cancellation,
+        out 単独クエリ校正ソース? 校正ソース){
+        校正ソース=null;
         if(!declaration.Identifier.ValueText.StartsWith("ReadQuery",StringComparison.Ordinal)||
             declaration.ExpressionBody?.Expression is not {} readExpression||
             model.GetDeclaredSymbol(declaration,cancellation) is not{Parameters.Length:>0} method){return null;}
@@ -36,145 +38,176 @@ public sealed partial class FLinqIncrementalGenerator{
         var parameters=method.Parameters.Select(item=>new InterceptParameterSpec(item.Name,item.Type.ToDisplayString(完全修飾形式))).ToArray();
         var target=new Linq傍受対象型(method.Name,entryName,"",method,method,invocation,helper,model,
             parameters,configuration,analysis,isLocalMethodInterception:true){StandaloneView=query,ImportedStandaloneView=importedView};
-        if(!AnonymousTupleRegistry.IsSafeTarget(target,out _)){return null;}
-        var state=new GenerationState(target);
-        var fragments=new LinqFragmentBuilder(new GenerationPipeline(state));
-        if(!fragments.TryBuild(target,out var helpers,out var body,state.EmittedUnsafeAccessors)||state.GeneratedFragments.Count==0){return null;}
+        if(!AnonymousTupleRegistry.IsSafeTarget(target,out _))
+            return null;
+        var 校正対象=単独クエリ校正対象を取得する(method,model.Compilation);
+        var 状態=new GenerationState(target){校正判定型=校正対象?.判定型};
+        var 断片一覧=new LinqFragmentBuilder(new GenerationPipeline(状態));
+        if(!断片一覧.TryBuild(target,out var 補助処理一覧,out var 本体,状態.EmittedUnsafeAccessors)||状態.GeneratedFragments.Count==0)
+            return null;
         // 生成した補助処理も含め、未展開の例外を含む入口は公開ビューに取り付けない。
-        const string unsupported="global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(";
-        if(body.IndexOf(unsupported,StringComparison.Ordinal)>=0||helpers.IndexOf(unsupported,StringComparison.Ordinal)>=0){return null;}
+        const string 未対応項目="global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(";
+        if(本体.IndexOf(未対応項目,StringComparison.Ordinal)>=0||補助処理一覧.IndexOf(未対応項目,StringComparison.Ordinal)>=0)
+            return null;
         if(importedView){
             if((configuration.Optimizations&LinqOptimizations.Rewrite)!=0
-                &&TryUseStandalonePrimaryKey(query,parameter,model.Compilation,body,cancellation,out var lookupBody)){
-                body=lookupBody;
+                &&単独クエリの主キー探索を書き出す(query,parameter,model.Compilation,本体,cancellation,out var 探索処理の本体)){
+                本体=探索処理の本体;
                 RecordPhysicalChoice("CanonicalPrimaryKeyLookup","Scan one base table with a filter binding all integral primary-key components",
                     "Use the existing primary key lookup in a canonical read-only snapshot; otherwise evaluate the original filter");
             }
-            if(configuration.Hoist&&TryReuseStandaloneSnapshotAverage(helpers,model.Compilation,(CSharpParseOptions)declaration.SyntaxTree.Options,
-                cancellation,out var optimizedHelpers)){
-                helpers=optimizedHelpers;
+            if(configuration.Hoist&&TryReuseStandaloneSnapshotAverage(補助処理一覧,model.Compilation,(CSharpParseOptions)declaration.SyntaxTree.Options,
+                cancellation,out var 最適化した補助処理)){
+                補助処理一覧=最適化した補助処理;
                 RecordPhysicalChoice("ReadOnlySnapshotAverage","AVG evaluated at each predicate evaluation",
                     "AVG evaluated on first demand per enumerator in a read-only snapshot");
             }
         }
         cancellation.ThrowIfCancellationRequested();
-        var markedBody=body;
-        body=QueryProbeMarkers.Strip(body);
+        var 印を付けた本体=本体;
+        本体=QueryProbeMarkers.Strip(本体);
         // 取り込んだ生成入口のオフセットは利用者ファイルの位置ではない。
-        state.PlanOrigins.Clear();
-        var attributes=new StringBuilder();
-        var plans=new List<ExecutionPlanDraft>();
-        ExecutionPlanWriter.Append(attributes,target,state,body,markedBody,helpers,plans,out var profileBinding);
-        if(plans.Count==0){return null;}
-        var builder=new StringBuilder("#nullable enable annotations\n#nullable disable warnings\nusing global::System.Linq;\nusing global::Seamless.Linq;\n");
-        var ns=helper.ContainingNamespace.IsGlobalNamespace?"":helper.ContainingNamespace.ToDisplayString(完全修飾形式).Replace("global::","");
-        if(ns.Length>0){builder.AppendLine("namespace "+ns+"{");}
+        状態.PlanOrigins.Clear();
+        var 属性一覧=new StringBuilder();
+        var 計画一覧=new List<ExecutionPlanDraft>();
+        ExecutionPlanWriter.Append(属性一覧,target,状態,本体,印を付けた本体,補助処理一覧,計画一覧,out var 校正までの参照);
+        if(計画一覧.Count==0)
+            return null;
+        var 解析オプション=(CSharpParseOptions)declaration.SyntaxTree.Options;
+        var 判定ソース=校正対象?.校正ソースを生成する(計画一覧[0].Document,解析オプション,cancellation);
+        var 構築器=new StringBuilder("#nullable enable annotations\n#nullable disable warnings\nusing global::System.Linq;\nusing global::Seamless.Linq;\n");
+        var 名前空間=helper.ContainingNamespace.IsGlobalNamespace?"":helper.ContainingNamespace.ToDisplayString(完全修飾形式).Replace("global::","");
+        if(名前空間.Length>0){構築器.AppendLine("namespace "+名前空間+"{");}
         var implementation=helper.Name+"_"+method.Name;
-        builder.AppendLine($"internal static partial class {helper.Name}{{");
+        構築器.AppendLine($"internal static partial class {helper.Name}{{");
         var readArguments=string.Join(",",method.Parameters.Select(item=>item.Name));
         if(isFunction){
-            builder.AppendLine($"    static partial void Optimize{entryName}({target.InterceptorParameterList},ref object? result,ref bool optimized){{result={implementation}.Read({readArguments});optimized=true;}}");
+            構築器.AppendLine($"    static partial void Optimize{entryName}({target.InterceptorParameterList},ref object? result,ref bool optimized){{result={implementation}.Read({readArguments});optimized=true;}}");
         }else{
-            builder.AppendLine($"    static partial void Optimize{entryName}({reader} reader,ref {target.ReturnTypeName}? rows)=>rows={implementation}.Read(reader);");
+            構築器.AppendLine($"    static partial void Optimize{entryName}({reader} reader,ref {target.ReturnTypeName}? rows)=>rows={implementation}.Read(reader);");
         }
         if(helper.GetMembers("Capture"+entryName).Length!=0){
-            builder.AppendLine($"    static partial void Capture{entryName}(ref string? source)=>source={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(body,true)};");
+            構築器.AppendLine($"    static partial void Capture{entryName}(ref string? source)=>source={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(本体,true)};");
         }
-        builder.AppendLine("}");
-        builder.AppendLine($"file static partial class {implementation}{{");
-        builder.AppendLine(QueryProbeMarkers.Strip(helpers));
-        builder.Append(attributes);
-        builder.AppendLine($"    internal static {target.ReturnTypeName} Read({target.InterceptorParameterList}){{");
-        builder.AppendLine(body);
-        builder.AppendLine("    }");
-        builder.AppendLine("}");
-        if(ns.Length>0){builder.AppendLine("}");}
-        var source=builder.ToString();
+        if(判定ソース is not null&&helper.GetMembers("校正箇所を取得する"+entryName).Length!=0){
+            var 校正箇所一覧=計画一覧[0].Document.Nodes.Where(node=>
+                node.Properties.TryGetValue("OptimizationDecision.Selector",out var selector)&&selector==校正対象!.判定型&&
+                ((node.Properties.TryGetValue("OptimizationDecision.TypedCompositeCalibration",out var typed)&&typed=="ReadSnapshot")||
+                    (node.Properties.TryGetValue("OptimizationDecision.Calibration",out var general)&&general=="ReadSnapshot"))&&
+                node.Properties.ContainsKey("OptimizationDecision.OperatorId")&&node.Properties.ContainsKey("OptimizationDecision.Site"))
+                .Select(node=>(Id:int.Parse(node.Properties["OptimizationDecision.OperatorId"],global::System.Globalization.CultureInfo.InvariantCulture),
+                    Site:node.Properties["OptimizationDecision.Site"]))
+                .GroupBy(static node=>node.Id).Where(static group=>group.Count()==1).Select(static group=>group.Single())
+                .OrderBy(static node=>node.Id).Select(static node=>$"({node.Id},{Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(node.Site,true)})")
+                .ToArray();
+            if(校正箇所一覧.Length!=0){
+                構築器.AppendLine($"    static partial void 校正箇所を取得する{entryName}(ref (int OperatorId,string Site)[] 校正箇所)=>校正箇所=[{string.Join(",",校正箇所一覧)}];");
+            }
+        }
+        構築器.AppendLine("}");
+        構築器.AppendLine($"file static partial class {implementation}{{");
+        構築器.AppendLine(QueryProbeMarkers.Strip(補助処理一覧));
+        構築器.Append(属性一覧);
+        構築器.AppendLine($"    internal static {target.ReturnTypeName} Read({target.InterceptorParameterList}){{");
+        構築器.AppendLine(本体);
+        構築器.AppendLine("    }");
+        構築器.AppendLine("}");
+        if(名前空間.Length>0){構築器.AppendLine("}");}
+        var source=構築器.ToString();
         bool Compiles(string code){
-            var tree=CSharpSyntaxTree.ParseText(code,(CSharpParseOptions)declaration.SyntaxTree.Options,
+            var tree=CSharpSyntaxTree.ParseText(code,解析オプション,
                 path:declaration.SyntaxTree.FilePath+"."+method.Name+".FLinq.g.cs",cancellationToken:cancellation);
-            return !model.Compilation.AddSyntaxTrees(tree).GetSemanticModel(tree).GetDiagnostics(cancellationToken:cancellation)
+            var compilation=model.Compilation.AddSyntaxTrees(tree);
+            if(判定ソース is not null){compilation=compilation.AddSyntaxTrees(判定ソース);}
+            return !compilation.GetSemanticModel(tree).GetDiagnostics(cancellationToken:cancellation)
                 .Any(item=>item.Severity==DiagnosticSeverity.Error);
         }
-        if(!Compiles(source)){return null;}
-        var bindFinal=helper.GetMembers("BindMeasureFinal"+entryName).Length!=0;
-        var measuredScan=bindFinal?InstrumentStageScan(target,markedBody,plans[0].Document):null;
+        if(!Compiles(source))
+            return null;
+        if(判定ソース is not null){
+            var diagnosticModel=model.Compilation.AddSyntaxTrees(判定ソース).GetSemanticModel(判定ソース);
+            if(diagnosticModel.GetDiagnostics(cancellationToken:cancellation).Any(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error))
+                return null;
+            校正ソース=new(校正対象!.ソース名,校正対象.判定型,判定ソース.GetText(cancellation));
+        }
+        var 最終の結合処理=helper.GetMembers("BindMeasureFinal"+entryName).Length!=0;
+        var measuredScan=最終の結合処理?InstrumentStageScan(target,印を付けた本体,計画一覧[0].Document):null;
         var boundWhere=false;
-        if(bindFinal&&QueryProfileSource.InstrumentFinalStage(target,state,profileBinding,measuredScan??markedBody,helpers) is{} measuredWhere){
+        if(最終の結合処理&&QueryProfileSource.InstrumentFinalStage(target,状態,校正までの参照,measuredScan??印を付けた本体,補助処理一覧) is{} measuredWhere){
             var arguments=string.Concat(method.Parameters.Skip(1).Select((parameter,index)=>
                 $",({parameter.Type.ToDisplayString(完全修飾形式)})arguments[{index}]!"));
             var profiledContainer=implementation+"_MeasuredWhere";
             var binding=$"\ninternal static partial class {helper.Name}{{\n    static partial void BindMeasureFinal{entryName}({reader} reader,ref global::System.Func<object?[],object?>? execute)=>execute=arguments=>{profiledContainer}.Read(reader{arguments});\n}}\n"
                 +$"file static class {profiledContainer}{{\n{measuredWhere.Helpers}\n    internal static {target.ReturnTypeName} Read({target.InterceptorParameterList}){{\n{measuredWhere.Body}\n    }}\n}}\n";
-            var measuredSource=source+(ns.Length==0?binding:$"namespace {ns}{{{binding}}}\n");
+            var measuredSource=source+(名前空間.Length==0?binding:$"namespace {名前空間}{{{binding}}}\n");
             if(Compiles(measuredSource)){
                 source=measuredSource;
-                plans[0]=plans[0] with{ProfiledMethodName="Read",ProfiledContainerName=profiledContainer};
+                計画一覧[0]=計画一覧[0] with{ProfiledMethodName="Read",ProfiledContainerName=profiledContainer};
                 boundWhere=true;
             }
         }
-        var measuredCount=bindFinal&&!boundWhere
-            ?QueryProfileSource.InstrumentFinalCount(target,profileBinding,measuredScan??markedBody):null;
+        var measuredCount=最終の結合処理&&!boundWhere
+            ?QueryProfileSource.InstrumentFinalCount(target,校正までの参照,measuredScan??印を付けた本体):null;
         var boundMeasured=false;
         if(!boundWhere&&(measuredCount??measuredScan) is{} measuredBody){
             var arguments=string.Concat(method.Parameters.Skip(1).Select((parameter,index)=>
                 $",({parameter.Type.ToDisplayString(完全修飾形式)})arguments[{index}]!"));
             var binding=$"\ninternal static partial class {helper.Name}{{\n    static partial void BindMeasureFinal{entryName}({reader} reader,ref global::System.Func<object?[],object?>? execute)=>execute=arguments=>{implementation}.ReadMeasured(reader{arguments});\n}}\n"
                 +$"file static partial class {implementation}{{\n    internal static {target.ReturnTypeName} ReadMeasured({target.InterceptorParameterList}){{\n{QueryProbeMarkers.Strip(measuredBody)}\n    }}\n}}\n";
-            var measuredSource=source+(ns.Length==0?binding:$"namespace {ns}{{{binding}}}\n");
+            var measuredSource=source+(名前空間.Length==0?binding:$"namespace {名前空間}{{{binding}}}\n");
             if(Compiles(measuredSource)){
                 source=measuredSource;
                 boundMeasured=true;
-                if(measuredCount is not null){plans[0]=plans[0] with{ProfiledMethodName="ReadMeasured",ProfiledContainerName=implementation};}
+                if(measuredCount is not null){計画一覧[0]=計画一覧[0] with{ProfiledMethodName="ReadMeasured",ProfiledContainerName=implementation};}
             }
         }
         var profileCode=new StringBuilder();
-        if(!boundMeasured&&!boundWhere&&isFunction&&bindFinal&&
-            QueryProfileSource.Write(profileCode,target,state,body,markedBody,"",profileBinding,out var profiledName,helpers)){
+        if(!boundMeasured&&!boundWhere&&isFunction&&最終の結合処理&&
+            QueryProfileSource.Write(profileCode,target,状態,本体,印を付けた本体,"",校正までの参照,out var profiledName,補助処理一覧)){
             var arguments=string.Concat(method.Parameters.Skip(1).Select((item,index)=>
                 $",({item.Type.ToDisplayString(完全修飾形式)})arguments[{index}]!"));
             var profiledContainer=implementation+"_Measured";
             var binding=$"\ninternal static partial class {helper.Name}{{\n    static partial void BindMeasureFinal{entryName}({reader} reader,ref global::System.Func<object?[],object?>? execute)=>execute=arguments=>{profiledContainer}.{target.MethodName}(reader{arguments});\n}}\nfile static class {profiledContainer}{{\n{profileCode}}}\n";
-            var profiledSource=source+(ns.Length==0?binding:$"namespace {ns}{{{binding}}}\n");
+            var profiledSource=source+(名前空間.Length==0?binding:$"namespace {名前空間}{{{binding}}}\n");
             if(Compiles(profiledSource)){
                 source=profiledSource;
-                plans[0]=plans[0] with{ProfiledMethodName=profiledName,ProfiledContainerName=profiledContainer};
+                計画一覧[0]=計画一覧[0] with{ProfiledMethodName=profiledName,ProfiledContainerName=profiledContainer};
             }
         }
-        var logical=BuildStandaloneStageExpression(model,declaration,helper,target,state,entryName,reader,ns,isFunction,"Logical",
-            state.LogicalStageExpression,state.LogicalStageMethods,cancellation);
-        var pipeline=BuildStandaloneStageExpression(model,declaration,helper,target,state,entryName,reader,ns,isFunction,"Pipeline",
-            state.PipelineStageExpression,null,cancellation);
+        var logical=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,isFunction,"Logical",
+            状態.LogicalStageExpression,状態.LogicalStageMethods,cancellation);
+        var pipeline=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,isFunction,"Pipeline",
+            状態.PipelineStageExpression,null,cancellation);
         var stageProfiles=new Dictionary<string,ExecutionPlanDocument>(StringComparer.Ordinal);
-        var measuredOriginal=BuildMeasured("Original","Original",state.OriginalStageExpression,state.OriginalStageSelectTypes);
-        var measuredLogical=BuildMeasured("Logical","AfterLogicalOptimization",logical.Length==0?null:state.LogicalStageExpression,state.LogicalStageSelectTypes);
-        var measuredPipeline=BuildMeasured("Pipeline","AfterPipelineOptimization",pipeline.Length==0?null:state.PipelineStageExpression);
+        var measuredOriginal=BuildMeasured("Original","Original",状態.OriginalStageExpression,状態.OriginalStageSelectTypes);
+        var measuredLogical=BuildMeasured("Logical","AfterLogicalOptimization",logical.Length==0?null:状態.LogicalStageExpression,状態.LogicalStageSelectTypes);
+        var measuredPipeline=BuildMeasured("Pipeline","AfterPipelineOptimization",pipeline.Length==0?null:状態.PipelineStageExpression);
         var stageTrace=string.Empty;
         if(helper.GetMembers("CaptureStages"+entryName).Length!=0){
-            var trace=state.Trace!.CreateDocument();
+            var trace=状態.Trace!.CreateDocument();
             // 計測の識別子とコード位置は、段階の入口へ実際に出力した式から採番する。
             var original=stageProfiles.ContainsKey("Original")
-                ?$"return {state.OriginalStageExpression};"
+                ?$"return {状態.OriginalStageExpression};"
                 :(query.AssociatedSymbol??query).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellation).ToString();
-            var logicalCode=logical.Length==0?null:$"return {state.LogicalStageExpression};";
-            var pipelineCode=pipeline.Length==0?null:$"return {state.PipelineStageExpression};";
-            var plan=plans[0].Document;
+            var logicalCode=logical.Length==0?null:$"return {状態.LogicalStageExpression};";
+            var pipelineCode=pipeline.Length==0?null:$"return {状態.PipelineStageExpression};";
+            var plan=計画一覧[0].Document;
             var profiles=stageProfiles.Count==0?null:stageProfiles;
-            var json=SerializeStageTrace(trace,original,logicalCode,pipelineCode,body,plan,stageProfiles:profiles);
-            plans[0]=plans[0] with{StageTrace=new(trace,original,logicalCode,pipelineCode,body,plan,json,profiles)};
+            var json=SerializeStageTrace(trace,original,logicalCode,pipelineCode,本体,plan,stageProfiles:profiles);
+            計画一覧[0]=計画一覧[0] with{StageTrace=new(trace,original,logicalCode,pipelineCode,本体,plan,json,profiles)};
             var traceBuilder=new StringBuilder();
-            if(ns.Length>0){traceBuilder.AppendLine($"namespace {ns}{{");}
+            if(名前空間.Length>0){traceBuilder.AppendLine($"namespace {名前空間}{{");}
             traceBuilder.AppendLine($"internal static partial class {helper.Name}{{");
             traceBuilder.AppendLine($"    static partial void CaptureStages{entryName}(ref string? trace)=>trace={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(json,true)};");
             traceBuilder.AppendLine("}");
-            if(ns.Length>0){traceBuilder.AppendLine("}");}
+            if(名前空間.Length>0){traceBuilder.AppendLine("}");}
             stageTrace=traceBuilder.ToString();
         }
 
-        return GeneratedControlFlowCapture.Complete(source+logical+pipeline+stageTrace+measuredOriginal+measuredLogical+measuredPipeline,[target],plans.ToArray());
+        return GeneratedControlFlowCapture.Complete(source+logical+pipeline+stageTrace+measuredOriginal+measuredLogical+measuredPipeline,[target],計画一覧.ToArray(),判定ソース);
 
         void RecordPhysicalChoice(string rule,string before,string after){
-            if(state.Trace is not{} trace){return;}
+            if(状態.Trace is not{} trace){return;}
             var run=trace.BeginRun(OptimizationLayer.Pipeline);
             trace.RecordPipeline(run,"StandaloneView",rule,1,1,1,0,before,after);
             trace.EndRun(run,OptimizationLayer.Pipeline,1,OptimizationTermination.FixedPoint);
@@ -183,12 +216,12 @@ public sealed partial class FLinqIncrementalGenerator{
         string BuildMeasured(string stage,string stageKey,string? expression,IReadOnlyDictionary<string,string>? selectTypes=null){
             if(expression is null){return string.Empty;}
             var method="Measure"+stage;
-            if(InstrumentStageOperators(target,plans[0].Document,stageKey,expression,finishWithStage:true,normalized:stage=="Pipeline",selectTypes:selectTypes) is {} filter){
-                var measured=BuildStandaloneStageExpression(model,declaration,helper,target,state,entryName,reader,ns,true,method,
+            if(InstrumentStageOperators(target,計画一覧[0].Document,stageKey,expression,finishWithStage:true,normalized:stage=="Pipeline",selectTypes:selectTypes) is {} filter){
+                var measured=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,true,method,
                     filter.Body,null,cancellation,bodyIsStatements:true,resultProbe:filter.ResultProbe);
                 if(measured.Length>0){stageProfiles.Add(stageKey,filter.Plan);return measured;}
             }
-            return BuildStandaloneStageExpression(model,declaration,helper,target,state,entryName,reader,ns,true,method,
+            return BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,true,method,
                 InstrumentStageJoin(expression,normalized:stage=="Pipeline"),null,cancellation);
         }
     }

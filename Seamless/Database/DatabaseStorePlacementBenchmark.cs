@@ -8,13 +8,19 @@ using ExecutionStore=Seamless.Execution.Store;
 
 namespace Seamless.Database;
 
-internal sealed record DatabaseStorePlacementTrial(bool Candidate,int Iteration,double ReadMilliseconds);
-internal sealed record DatabaseStorePlacementResult(long ReadPosition,long Rows,DatabaseStorePlacementTrial[] Trials);
+internal sealed record DatabaseStorePlacementTrial(bool Candidate,int Iteration,double ReadMilliseconds){
+    internal double? ProcessCpuMilliseconds{get;init;}
+    internal long? ThreadAllocatedBytes{get;init;}
+    internal long? PeakReservedMemoryBytes{get;init;}
+}
+internal sealed record DatabaseStorePlacementResult(long ReadPosition,long Rows,DatabaseStorePlacementTrial[] Trials){
+    internal (QueryStorageReadSummary Source,QueryStorageReadSummary Candidate)? ReadDiagnostics{get;init;}
+}
 
 public abstract partial class DatabaseContainer{
     // 比較用ストアの親フォルダーは呼出元が許可済みの作業領域から選ぶ。
     internal DatabaseStorePlacementResult CompareStorePlacement<TKey,TRecord>(StoredTable<TKey,TRecord> table,
-        string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellation)
+        string baselineWorkRoot,string candidateWorkRoot,CancellationToken cancellation,bool captureReadDiagnostics=false)
         where TKey:struct where TRecord:struct{
         ArgumentNullException.ThrowIfNull(table);
         ArgumentException.ThrowIfNullOrWhiteSpace(baselineWorkRoot);
@@ -69,19 +75,47 @@ public abstract partial class DatabaseContainer{
         using var right=this.CreateCurrentDictionary(candidateRead);
         const int steadyTrials=6;
         var trials=new List<DatabaseStorePlacementTrial>(2*(steadyTrials+1));
+        using var process=captureReadDiagnostics&&(OperatingSystem.IsWindows()||OperatingSystem.IsLinux())?Process.GetCurrentProcess():null;
         byte[]? expected=null;
         for(var iteration=0;iteration<=steadyTrials;iteration++){
             if(iteration%2==0){
-                Read(left,false,iteration);
-                Read(right,true,iteration);
+                trials.Add(Measure(false,iteration,left,baseline.Budget));
+                trials.Add(Measure(true,iteration,right,candidate.Budget));
             }else{
-                Read(right,true,iteration);
-                Read(left,false,iteration);
+                trials.Add(Measure(true,iteration,right,candidate.Budget));
+                trials.Add(Measure(false,iteration,left,baseline.Budget));
             }
         }
-        return new(position,copied,trials.ToArray());
+        return new(position,copied,trials.ToArray()){
+            ReadDiagnostics=captureReadDiagnostics?(Capture(left),Capture(right)):null
+        };
 
-        void Read(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,bool isCandidate,int iteration){
+        DatabaseStorePlacementTrial Measure(bool isCandidate,int iteration,
+            global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,ResourceBudget budget){
+            if(!captureReadDiagnostics){return new(isCandidate,iteration,Read(rows));}
+
+            budget.ResetPeakMemory();
+            process?.Refresh();
+            var cpuBefore=process?.TotalProcessorTime;
+            var allocationBefore=GC.GetAllocatedBytesForCurrentThread();
+            var readMilliseconds=Read(rows);
+            var threadAllocatedBytes=GC.GetAllocatedBytesForCurrentThread()-allocationBefore;
+            process?.Refresh();
+            var cpuAfter=process?.TotalProcessorTime;
+            return new(isCandidate,iteration,readMilliseconds){
+                ProcessCpuMilliseconds=(cpuAfter-cpuBefore)?.TotalMilliseconds,
+                ThreadAllocatedBytes=threadAllocatedBytes,
+                PeakReservedMemoryBytes=budget.PeakMemoryBytes,
+            };
+        }
+
+        QueryStorageReadSummary Capture(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows){
+            using var probe=QueryStorageReadProbe.Begin();
+            _=Read(rows);
+            return probe.Snapshot();
+        }
+
+        double Read(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows){
             cancellation.ThrowIfCancellationRequested();
             if(rows is not IndexedStoreSnapshotSource<TKey,TRecord> indexed){
                 throw new NotSupportedException("The comparison store does not support indexed scans.");
@@ -116,7 +150,7 @@ public abstract partial class DatabaseContainer{
                 throw new InvalidDataException("The placement scans differ in key, row value, count, or index scan order.");
             }
             expected??=digest;
-            trials.Add(new(isCandidate,iteration,elapsed.TotalMilliseconds));
+            return elapsed.TotalMilliseconds;
         }
     }
 }

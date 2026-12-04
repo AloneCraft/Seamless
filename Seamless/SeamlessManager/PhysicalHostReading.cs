@@ -22,10 +22,27 @@ public sealed record PhysicalStoreLocation(string DatabaseId,string DatabaseName
 public sealed record PhysicalStoreCopy(string DestinationVolume,bool Transferring);
 public sealed record PhysicalStoreMoveRequest(Guid Id,string DatabaseId,string Table,string SourcePath,string DestinationVolume,string DestinationIdentity);
 public sealed record PhysicalStorePlacementRequest(string DatabaseId,string Table,long PublishedVersion,string SourcePath,
-    string CandidateVolume,string CandidateIdentity,string PlacementFingerprint,bool Run=false);
-public sealed record PhysicalStorePlacementTrial(bool Candidate,int Iteration,double ReadMilliseconds);
+    string CandidateVolume,string CandidateIdentity,string PlacementFingerprint,bool Run=false){
+    /// <summary>比較試行の資源使用量と、定常計測後の各候補のデバイス読取を記録する。</summary>
+    public bool CaptureReadDiagnostics{get;init;}
+}
+public sealed record PhysicalStorePlacementTrial(bool Candidate,int Iteration,double ReadMilliseconds){
+    /// <summary>読取と全行照合を含む区間のサーバープロセスCPU時間。単位はms。</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? ProcessCpuMilliseconds{get;init;}
+    /// <summary>同区間の実行スレッドの累積割り当て。単位はB。</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? ThreadAllocatedBytes{get;init;}
+    /// <summary>同区間の比較専用ストアの予約メモリのピーク。単位はB。</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore(Condition=global::System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? PeakReservedMemoryBytes{get;init;}
+}
 public sealed record PhysicalStorePlacementComparison(Guid Id,DateTimeOffset Started,DateTimeOffset Finished,
-    string SourceVolume,string CandidateVolume,long ReadPosition,long Rows,PhysicalStorePlacementTrial[] Trials);
+    string SourceVolume,string CandidateVolume,long ReadPosition,long Rows,PhysicalStorePlacementTrial[] Trials){
+    public PhysicalStorePlacementReadDiagnostics? ReadDiagnostics{get;init;}
+}
+public sealed record PhysicalStorePlacementReadDiagnostics(global::Seamless.Execution.QueryStorageReadSummary Source,
+    global::Seamless.Execution.QueryStorageReadSummary Candidate);
 public sealed record PhysicalStorePlacementResponse(PhysicalStorePlacementComparison? Comparison);
 public sealed record PhysicalStoreMoveStatus(Guid Id,string DatabaseId,string Table,string SourcePath,string DestinationVolume,
     string State,string? DestinationPath=null,string? Error=null){

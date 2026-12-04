@@ -132,8 +132,8 @@ public sealed class ImportedTriggerSqlServerComparisonTests(ITestOutputHelper ou
         await File.WriteAllTextAsync(sqlFile,string.Concat(oracleBatches.Select(sql=>sql+"\nGO\n")));
         Exception? comparisonFailure=null;
         try{
-            await SqlServerTestStorage.RestoreFileAsync(master,oracleName,directory,sqlFile,source.DefaultCollation);
-            await SqlServerTestStorage.RestoreFileAsync(master,restoredName,directory,restoredFile,source.DefaultCollation);
+            await SqlServerTestStorage.RestoreFileAsync(master,masterConnection,oracleName,directory,sqlFile,source.DefaultCollation);
+            await SqlServerTestStorage.RestoreFileAsync(master,masterConnection,restoredName,directory,restoredFile,source.DefaultCollation);
             settings.InitialCatalog=oracleName;
             await using var oracle=new SqlConnection(settings.ConnectionString);
             await oracle.OpenAsync();

@@ -593,15 +593,17 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"
                 &&invocation.Expression is MemberAccessExpressionSyntax extensionMemberAccess) {
                 var extensionDefinition=method.ReducedFrom??method;
-                if(IsWindowProjection(extensionDefinition)){
+                if(IsWindowProjection(extensionDefinition)
+                    ||extensionDefinition is {Name:"LeftJoinPairs"}
+                    &&extensionDefinition.ContainingType.ToDisplayString()=="Seamless.Linq.Set"){
                     // 公開演算を列挙の起点として生成する。名前付き実引数は記述順に評価する。
                     var receiver=RenderExpressionForGeneratedMethod(extensionMemberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
                     var arguments=invocation.ArgumentList.Arguments.Select(argument=>
                         argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
-                    var windowTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
+                    var explicitTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
                     var declaringType=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式);
                     text=ReplaceExpressionFragment(text,invocationText,
-                        $"{declaringType}.SelectWindow{windowTypeArguments}({receiver}, {string.Join(", ",arguments)})");
+                        $"{declaringType}.{extensionDefinition.Name}{explicitTypeArguments}({receiver}, {string.Join(", ",arguments)})");
                     foreach(var desc in invocation.DescendantNodes().OfType<InvocationExpressionSyntax>()) processedInvocations.Add(desc);
                     continue;
                 }

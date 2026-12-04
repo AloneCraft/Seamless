@@ -13,6 +13,7 @@ internal sealed class DB最適化画面:ContentView{
     private readonly Picker 候補=new(){Title="最適化候補を選択",AutomationId="DB最適化.候補"};
     private readonly Label 説明=new(){LineBreakMode=LineBreakMode.WordWrap,AutomationId="DB最適化.説明"};
     private readonly Label 採否=new(){LineBreakMode=LineBreakMode.WordWrap};
+    private readonly Label 工程と再開地点=new(){LineBreakMode=LineBreakMode.WordWrap,AutomationId="DB最適化.到達工程"};
     private readonly Label 証跡=new(){LineBreakMode=LineBreakMode.WordWrap};
     private readonly Label 用語説明=new(){LineBreakMode=LineBreakMode.WordWrap,AutomationId="DB最適化.用語説明"};
 
@@ -180,6 +181,7 @@ internal sealed class DB最適化画面:ContentView{
                     new Label{Text="最適化の証明と比較",FontAttributes=FontAttributes.Bold},証明ケース,説明,再現元,実測,再実行,比較結果,this.FLinq証明,
                     検索,this.候補, this.説明,
                     new Label{Text="採否と適用範囲",FontAttributes=FontAttributes.Bold},this.採否,
+                    this.工程と再開地点,
                     new Label{Text="専門用語集",FontAttributes=FontAttributes.Bold},用語,this.用語説明,
                     new Label{Text="判断根拠と証跡",FontAttributes=FontAttributes.Bold},this.証跡,
                 },
@@ -237,5 +239,27 @@ internal sealed class DB最適化画面:ContentView{
         this.説明.Text=選択 is null?"該当する候補がありません。":選択.Description??"この候補の平易な説明は未登録です。";
         this.採否.Text=選択?.Decision;
         this.証跡.Text=選択?.Evidence;
+        this.工程と再開地点.IsVisible=選択 is not null;
+        if(選択 is null){
+            this.工程と再開地点.Text=null;
+        }else if(選択.Progress.Count==0){
+            this.工程と再開地点.Text="到達工程と再開地点　未取得";
+        }else{
+            this.工程と再開地点.Text=string.Join("\n\n",選択.Progress.Select(工程を整形));
+        }
+    }
+
+    private static string 工程を整形(KeyValuePair<string,DatabaseCalibrationProgress> 工程){
+        (string ID,string 表示名)[] 表示順=[("definition","定義"),("comparator","比較器"),("measurement","計測"),
+            ("profile","校正データ生成"),("product","製品接続"),("runtime","実経路確認"),("regression","回帰")];
+        var 状態一覧=表示順.Select(項目=>項目.表示名+"　"+(工程.Value.Stages[項目.ID].Status switch{
+            DatabaseCalibrationStageStatus.Verified=>"確認",
+            DatabaseCalibrationStageStatus.Partial=>"一部",
+            DatabaseCalibrationStageStatus.Incomplete=>"未完了",
+            DatabaseCalibrationStageStatus.NotApplicable=>"適用外",
+            _=>throw new InvalidDataException("到達工程の状態が不明です。"),
+        }));
+        return $"到達工程　{工程.Key}\n{string.Join("　",状態一覧)}\n\n最後に確認した事実\n{工程.Value.LastObservation}\n"+
+            $"\n次の一手\n{工程.Value.NextAction}\n\n必要な入力または待ち条件\n{工程.Value.Prerequisite}";
     }
 }

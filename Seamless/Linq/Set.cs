@@ -292,18 +292,22 @@ public static partial class Set {
     private sealed class ImportedLeftJoinSet<TOuter,TInner,TKey,TValue>(
         [UnorderedEnumerable]SeamlessSet.ISet<TOuter> outer,SeamlessSet.ISet<TInner> inner,Func<TOuter,TValue?> outerKey,
         Func<TInner,TValue?> innerKey,Func<TValue,TKey> makeKey,string site)
-        :ComputedSet<(TOuter,TInner?)>,IImportedJoinWorkload
+        :ComputedSet<(TOuter,TInner?)>,取り込み結合の校正入力元
         where TInner:struct where TKey:notnull where TValue:struct{
         private readonly ReadOnlyTransactionCollection<TKey,TInner>? table=inner as ReadOnlyTransactionCollection<TKey,TInner>;
         private static readonly System.Reflection.Assembly queryAssembly=typeof(TInner).Assembly;
 
-        TransactionScope? IImportedJoinWorkload.Scope=>(this.table as IImportedJoinWorkload)?.Scope;
+        TransactionScope? 取り込み結合の校正入力元.読取スコープ=>(this.table as 取り込み結合の校正入力元)?.読取スコープ;
 
-        (long Rows,ulong Residency)? IImportedJoinWorkload.TryGetJoinWorkload(){
+        bool 取り込み結合の校正入力元.結合のストアを集める(HashSet<JoinStorageTableId> 表一覧)=>
+            this.table is 取り込み結合の校正入力元 right&&outer is 取り込み結合の校正入力元 left&&ReferenceEquals(left.読取スコープ,right.読取スコープ)
+            &&left.結合のストアを集める(表一覧)&&right.結合のストアを集める(表一覧);
+
+        (long Rows,ulong Residency)? 取り込み結合の校正入力元.結合の入力条件を取得する(){
             if(this.table is not{SupportsCanonicalPrimaryKeyLookup:true} eligible
-                ||outer is not IImportedJoinWorkload left||!ReferenceEquals(left.Scope,((IImportedJoinWorkload)eligible).Scope)
-                ||left.TryGetJoinWorkload() is not{} workload
-                ||((IImportedJoinWorkload)eligible).TryGetJoinWorkload() is not{} right
+                ||outer is not 取り込み結合の校正入力元 left||!ReferenceEquals(left.読取スコープ,((取り込み結合の校正入力元)eligible).読取スコープ)
+                ||left.結合の入力条件を取得する() is not{} workload
+                ||((取り込み結合の校正入力元)eligible).結合の入力条件を取得する() is not{} right
                 ||workload.Residency>(ulong.MaxValue>>2)){return null;}
             // 右キーが一意なら左の件数を維持する。メモリ条件は各入力の順序を含めて照合する。
             return (workload.Rows,(workload.Residency<<2)|right.Residency);

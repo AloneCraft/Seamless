@@ -29,8 +29,8 @@ internal static partial class PipelineBuilder {
             throw Unsupported($"method '{methodName}' could not be built as a Fragment-backed Chain IR stage.");
         }
         if(comparisonSource is not null&&nextSource is Join join){
-            join.MeasureStageInputs=true;
-            join.MeasureStageLookupRoutes=semanticModel.Compilation.GetTypeByMetadataName("Seamless.Linq.JoinStageMeasurement+GeneratedCounter")
+            join.段階の入出力を計測するか=true;
+            join.段階の探索経路を計測するか=semanticModel.Compilation.GetTypeByMetadataName("Seamless.Linq.JoinStageMeasurement+GeneratedCounter")
                 ?.GetMembers("RecordLookupRoute").Length>0;
         }
         sourceStaticMethods=services.JoinStaticMethods(sourceStaticMethods,nextStaticMethods);
@@ -295,7 +295,7 @@ internal static partial class PipelineBuilder {
             nextSource=new GroupJoin(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
         } else {
             var join=new Join(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
-            join.UseImportedPrimaryKey(services.ProveImportedJoinPrimaryKey(invocation));
+            join.取り込み表の主キー探索を使う(services.取り込み表の主キー探索を証明する(invocation));
             nextSource=join;
         }
         currentElementType=nextSource.ElementType;

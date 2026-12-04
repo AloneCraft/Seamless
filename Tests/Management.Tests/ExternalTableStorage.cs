@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -10,7 +11,8 @@ using RpcServer=Seamless.Management.Server.ManagementServer;
 namespace Management.Tests;
 
 public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputHelper output){
-    internal static async Task<int> ComparePlacementsAcrossVolumesAsync(string work,string candidateVolume){
+    internal static async Task<int> ComparePlacementsAcrossVolumesAsync(string work,string candidateVolume,int moveRows=0,bool requireDeviceReads=false){
+        ArgumentOutOfRangeException.ThrowIfNegative(moveRows);
         work=Path.GetFullPath(work);
         var sourceVolume=Path.GetPathRoot(work)!;
         if(Path.Exists(work)||candidateVolume!=Path.GetPathRoot(candidateVolume)||string.Equals(sourceVolume,candidateVolume,StringComparison.OrdinalIgnoreCase)){
@@ -22,6 +24,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
         Assert.NotNull(right);
         Assert.Empty(left.Intersect(right,StringComparer.Ordinal));
         var previous=Environment.GetEnvironmentVariable("SEAMLESS_PLACEMENT_VOLUMES");
+        var rowCount=moveRows==0?3:moveRows;
         Environment.SetEnvironmentVariable("SEAMLESS_PLACEMENT_VOLUMES",sourceVolume+";"+candidateVolume);
         try{
             await ManagementTransport.WithServerCertificate(async certificate=>{
@@ -34,9 +37,23 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     await using var server=new RpcServer(service,certificate,new(System.Net.IPAddress.Loopback,0));
                     var admin=User(service);
                     service.ChangeUser(admin,new("viewer","ViewerPassword-123",[new("Native",ManagementPermission.View)]));
-                    NativeWorkflow.Publish(service,admin,NativeWorkflow.Database());
+                    var definition=NativeWorkflow.Database();
+                    if(requireDeviceReads){
+                        var schema=Assert.Single(definition.Source.Files);
+                        const string valueColumn="public partial int Value{get;}";
+                        Assert.Contains(valueColumn,schema.Text);
+                        var text=schema.Text.Replace(valueColumn,valueColumn+"public partial string Payload{get;}",StringComparison.Ordinal);
+                        definition=definition with{Source=definition.Source with{Files=[schema with{Text=text}]}};
+                    }
+                    NativeWorkflow.Publish(service,admin,definition);
                     var version=service.GetDefinition(admin,"db");
-                    await service.CommitRowsAsync(admin,new("Native",version.Version,Guid.NewGuid(),[Insert("Rows",1,10),Insert("Rows",2,20),Insert("Rows",3,30)]));
+                    foreach(var chunk in Enumerable.Range(1,rowCount).Chunk(requireDeviceReads?16:256)){
+                        var inserted=await service.CommitRowsAsync(admin,new("Native",version.Version,Guid.NewGuid(),
+                            chunk.Select(id=>requireDeviceReads
+                                ?new TableRowChange("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=id,Value=id*10,Payload=PlacementPayload(id)}))
+                                :Insert("Rows",id,id*10)).ToArray()));
+                        Assert.Equal(chunk.Length,inserted.ChangedRows);
+                    }
                     server.Start();
                     using var client=new ManagementClient("localhost",server.Port,certificate);
                     await client.LoginAsync("admin","TestPassword-123");
@@ -47,7 +64,9 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     Assert.Equal(sourceVolume,source.Volume);
                     var target=Assert.Single(observed.Volumes,item=>item.Root==candidateVolume);
                     Assert.True(target.PlacementAllowed);
-                    request=new(source.DatabaseId,"Rows",version.Version,source.Path,candidateVolume,target.PlacementIdentity!,observed.PlacementFingerprint!);
+                    request=new(source.DatabaseId,"Rows",version.Version,source.Path,candidateVolume,target.PlacementIdentity!,observed.PlacementFingerprint!){
+                        CaptureReadDiagnostics=moveRows!=0
+                    };
                     Assert.Null(await client.StorePlacementComparisonAsync(request));
                     Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>client.StorePlacementComparisonAsync(
                         request with{PublishedVersion=version.Version+1,Run=true}))).Code);
@@ -55,11 +74,37 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>client.StorePlacementComparisonAsync(request))).Code);
                     await client.LoginAsync("admin","TestPassword-123");
                     compared=Assert.IsType<PhysicalStorePlacementComparison>(await client.StorePlacementComparisonAsync(request with{Run=true}));
-                    Assert.Equal(3,compared.Rows);
+                    Assert.Equal(rowCount,compared.Rows);
                     Assert.Equal(14,compared.Trials.Length);
                     Assert.Equal(sourceVolume,compared.SourceVolume);
                     Assert.Equal(candidateVolume,compared.CandidateVolume);
-                    Assert.Equal(3,(await service.ReadRowsAsync(admin,new("Native","Rows"))).Rows.Length);
+                    if(moveRows==0){
+                        Assert.Null(compared.ReadDiagnostics);
+                        Assert.All(compared.Trials,trial=>{
+                            Assert.Null(trial.ProcessCpuMilliseconds);
+                            Assert.Null(trial.ThreadAllocatedBytes);
+                            Assert.Null(trial.PeakReservedMemoryBytes);
+                        });
+                    }
+                    else{
+                        var reads=Assert.IsType<PhysicalStorePlacementReadDiagnostics>(compared.ReadDiagnostics);
+                        CheckReads(reads.Source);
+                        CheckReads(reads.Candidate);
+                        Assert.All(compared.Trials,trial=>{
+                            Assert.True(Assert.IsType<long>(trial.ThreadAllocatedBytes)>0);
+                            Assert.True(Assert.IsType<long>(trial.PeakReservedMemoryBytes)>0);
+                            if(OperatingSystem.IsWindows()||OperatingSystem.IsLinux()){
+                                var cpu=Assert.IsType<double>(trial.ProcessCpuMilliseconds);
+                                Assert.True(double.IsFinite(cpu)&&cpu>=0);
+                            }else{Assert.Null(trial.ProcessCpuMilliseconds);}
+                        });
+                        if(requireDeviceReads){
+                            CheckDeviceReads(reads.Source,left);
+                            CheckDeviceReads(reads.Candidate,right);
+                            Console.WriteLine($"placement-read-diagnostics comparison={compared.Id:D} source-requests={reads.Source.Groups.Sum(group=>group.Requests)} source-bytes={reads.Source.Groups.Sum(group=>group.CompletedBytes)} candidate-requests={reads.Candidate.Groups.Sum(group=>group.Requests)} candidate-bytes={reads.Candidate.Groups.Sum(group=>group.CompletedBytes)}");
+                        }
+                        Assert.Null(await client.StorePlacementComparisonAsync(request with{CaptureReadDiagnostics=false}));
+                    }
                     var generation=Path.Combine(root,version.StoragePath);
                     var layout=TableStorage.Read(generation)!;
                     Assert.Equal(source.Path,TableStorage.OpenDirectories(generation,layout.Id)!["Rows"]);
@@ -73,11 +118,91 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     var reopened=Assert.IsType<PhysicalStorePlacementComparison>(await client.StorePlacementComparisonAsync(request));
                     Assert.Equal(compared.Id,reopened.Id);
                     Assert.Equal(compared.Trials,reopened.Trials);
-                    Console.WriteLine(JsonSerializer.Serialize(reopened,ManagementJson.Options));
+                    Assert.Equal(JsonSerializer.Serialize(compared.ReadDiagnostics,ManagementJson.Options),
+                        JsonSerializer.Serialize(reopened.ReadDiagnostics,ManagementJson.Options));
+                    using var beforeTimeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                    var before=await ReadAll(client,request.PublishedVersion,requireDeviceReads,beforeTimeout.Token);
+                    var expected=Enumerable.Range(1,rowCount).Select(id=>(Id:id,Value:id*10)).ToArray();
+                    Assert.Equal(expected,before);
+                    if(moveRows==0){
+                        Console.WriteLine(JsonSerializer.Serialize(reopened,ManagementJson.Options));
+                        return;
+                    }
+                    var moveRequest=new PhysicalStoreMoveRequest(Guid.NewGuid(),request.DatabaseId,request.Table,
+                        request.SourcePath,request.CandidateVolume,request.CandidateIdentity);
+                    using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                    var started=Stopwatch.GetTimestamp();
+                    Assert.Equal("Pending",(await client.StartStoreMoveAsync(moveRequest,timeout.Token)).State);
+                    PhysicalStoreMoveStatus moved;
+                    while(true){
+                        moved=Assert.Single(await client.ReadStoreMovesAsync(timeout.Token),item=>item.Id==moveRequest.Id);
+                        if(moved.State is "Succeeded" or "Failed"){break;}
+                        await Task.Delay(25,timeout.Token);
+                    }
+                    var confirmedMilliseconds=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    Assert.True(moved.State=="Succeeded",moved.Error);
+                    Assert.Equal(request.PublishedVersion,moved.PublishedVersion);
+                    var measurement=Assert.IsType<PhysicalStoreMoveMeasurement>(moved.Measurement);
+                    Assert.Equal(rowCount,measurement.InitialRows);
+                    Assert.Equal(0,measurement.WalChanges);
+                    while(true){
+                        var reclaim=store.Read<JsonElement>("retiredStoreReclaim",moved.Id.ToString("N"));
+                        if(reclaim.ValueKind==JsonValueKind.Object&&reclaim.GetProperty("completed").GetBoolean()){break;}
+                        await Task.Delay(25,timeout.Token);
+                    }
+                    var reclaimedMilliseconds=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    Assert.False(Directory.Exists(request.SourcePath));
+                    Assert.Equal(candidateVolume,Path.GetPathRoot(moved.DestinationPath));
+                    using var afterTimeout=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                    var after=await ReadAll(client,request.PublishedVersion,requireDeviceReads,afterTimeout.Token);
+                    Assert.Equal(expected,after);
+                    var resultSha256=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        JsonSerializer.SerializeToUtf8Bytes(after.Select(row=>new{row.Id,row.Value}))));
+                    Console.WriteLine(JsonSerializer.Serialize(new{Comparison=reopened,Move=moved,ConfirmedMilliseconds=confirmedMilliseconds,
+                        ReclaimedMilliseconds=reclaimedMilliseconds,ResultSha256=resultSha256,Rows=after.Length},ManagementJson.Options));
                 }
             });
             return 0;
         }finally{Environment.SetEnvironmentVariable("SEAMLESS_PLACEMENT_VOLUMES",previous);}
+
+        static void CheckReads(global::Seamless.Execution.QueryStorageReadSummary reads){
+            Assert.NotNull(reads.RuntimeIdentity);
+            Assert.Equal(0,reads.Pending);
+            Assert.All(reads.Groups,group=>{
+                Assert.Equal(group.Requests,group.Completed);
+                Assert.Equal(0,group.Failed);
+                Assert.Equal(group.Completed*group.RequestBytes,group.CompletedBytes);
+                Assert.True(double.IsFinite(group.CompletionMilliseconds)&&group.CompletionMilliseconds>=0);
+            });
+        }
+
+        static void CheckDeviceReads(global::Seamless.Execution.QueryStorageReadSummary reads,IReadOnlySet<string> physicalDevices){
+            Assert.NotEmpty(reads.Groups);
+            Assert.All(reads.Groups,group=>{
+                Assert.True(group.CompletedBytes>0);
+                Assert.True(physicalDevices.SetEquals(Assert.IsType<string[]>(group.PhysicalDeviceIds)));
+            });
+        }
+
+        static string PlacementPayload(int id)=>new((char)('a'+id%26),32*1024);
+
+        static async Task<(int Id,int Value)[]> ReadAll(ManagementClient client,long version,bool verifyPayload,CancellationToken cancellation){
+            var rows=new List<(int Id,int Value)>();
+            TableRowCursor? cursor=null;
+            do{
+                // 継続ページで既読行を再照合するため、幅広い行も4 MiBの応答枠に収まる範囲でまとめて読む。
+                var page=await client.ReadRowsAsync(new("Native","Rows",verifyPayload?120:256,version){Cursor=cursor},cancellation);
+                Assert.Equal(version,page.Version);
+                foreach(var row in page.Rows){
+                    var id=row.Values.GetProperty("id").GetInt32();
+                    if(verifyPayload){Assert.Equal(PlacementPayload(id),row.Values.GetProperty("payload").GetString());}
+                    rows.Add((id,row.Values.GetProperty("value").GetInt32()));
+                }
+                cursor=page.NextCursor;
+                Assert.Equal(page.HasMore,cursor is not null);
+            }while(cursor is not null);
+            return rows.OrderBy(row=>row.Id).ToArray();
+        }
     }
 
     internal static async Task<int> BrowserStoreMoveAsync(string work,string volume,string node,string edge,string script,string stage){
@@ -743,6 +868,15 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     db.Rows.Insert(new(1,10));
                     transaction.Commit();
                 }
+                var assembly=db.GetType().Assembly;
+                var budget=db.ExecutionResources.Budget;
+                long previousRevision;
+                using(db.BeginReadSession()){previousRevision=db.ReadStoreRevision;}
+                var profile=new global::Seamless.Execution.取り込み結合費用校正(
+                    new(1,1,0,0,previousRevision,Environment.ProcessorCount,budget.MemoryLimitBytes),1,2,"old",DateTimeOffset.UtcNow);
+                budget.結合校正を公開する(assembly,"affected",profile with{StorageScope=ImmutableHashSet.Create("Rows")});
+                budget.結合校正を公開する(assembly,"unrelated",profile with{ComparisonId="keep",StorageScope=ImmutableHashSet.Create("OtherRows")});
+                budget.結合校正を公開する(assembly,"unknown",profile);
                 using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 var stage=global::Seamless.Execution.Store.Open(Path.Combine(root,"staging"),
                     options:new(){ComponentDirectories=new Dictionary<string,string>{{"Rows",destination}}});
@@ -761,6 +895,9 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                         if(planned){
                             await using var read=await db.BeginRowsReader(deadline.Token);
                             await Observe(()=>db.GetTransactionCollection<int,CopyRow>(read,db.Rows)[1]);
+                            Assert.Equal(previousRevision,read.取り込み結合校正を取得する("affected",assembly)?.Input.StoreRevision);
+                            Assert.Equal(previousRevision,read.取り込み結合校正を取得する("unrelated",assembly)?.Input.StoreRevision);
+                            Assert.Equal(previousRevision,read.取り込み結合校正を取得する("unknown",assembly)?.Input.StoreRevision);
                         }else{
                             using var read=db.BeginReadSession(deadline.Token);
                             await Observe(()=>db.Rows[1]);
@@ -778,10 +915,18 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                         await reading.Task.WaitAsync(deadline.Token);
                         while(!(installed=await transfer.TryInstallAsync(deadline.Token))){}
                         Assert.False(db.Rows.WaitForRetiredStores().IsCompleted);
+                        var current=Assert.IsType<global::Seamless.Execution.ResourceBudget.結合校正のスナップショット>(budget.公開済み結合校正);
+                        var retained=Assert.Single(current.箇所別の校正値);
+                        Assert.Equal("unrelated",retained.Key);
+                        Assert.Equal("keep",retained.Value.ComparisonId);
+                        Assert.Equal(previousRevision+1,retained.Value.Input.StoreRevision);
                         if(planned){
                             newReader=Task.Run(async()=>{
                                 await using var read=await db.BeginRowsReader(deadline.Token);
                                 DatabaseAssertions.NotSame(originalRows,db.Rows.DirectRows);
+                                Assert.Null(read.取り込み結合校正を取得する("affected",assembly));
+                                Assert.Null(read.取り込み結合校正を取得する("unknown",assembly));
+                                Assert.Equal(retained.Value,read.取り込み結合校正を取得する("unrelated",assembly));
                                 newReaderEntered.SetResult();
                                 await releaseNewReader.Task.WaitAsync(deadline.Token);
                                 Assert.Equal(new CopyRow(1,10),db.GetTransactionCollection<int,CopyRow>(read,db.Rows)[1]);
@@ -845,47 +990,6 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
             });
             Assert.Equal(new CopyRow(1,20),restored.Rows[1]);
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
-    }
-
-    [Fact]
-    public void StorePlacementComparisonUsesTheSameCommittedRowsAndKeepsTheOriginalStore(){
-        var root=Path.Combine(Path.GetTempPath(),"placement-comparison-"+Guid.NewGuid().ToString("N"));
-        var original=Directory.CreateDirectory(Path.Combine(root,"original")).FullName;
-        var baseline=Path.Combine(root,"baseline");
-        var candidate=Path.Combine(root,"candidate");
-        var options=global::Seamless.Database.DatabaseContainerOptions.OnStorage(Path.Combine(root,"db")) with{
-            SharedStoreOptions=new(){ComponentDirectories=new Dictionary<string,string>{{"Rows",original}}},
-            RecordSerialization=global::Seamless.Database.DatabaseRecordSerialization.CanonicalV1,
-            IndexSize=64,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20
-        };
-        try{
-            using var db=new CopyDatabase(options){DiscardOnDispose=true};
-            using(var transaction=db.BeginTransaction()){
-                db.Rows.Insert(new(1,10));
-                db.Rows.Insert(new(2,20));
-                db.Rows.Insert(new(3,30));
-                transaction.Commit();
-            }
-            using(var transaction=db.BeginTransaction()){
-                db.Rows[1]=new(1,11);
-                db.Rows.Delete(2);
-                db.Other.Insert(new(99,99));
-                transaction.Commit();
-            }
-            var result=db.CompareStorePlacement(db.Rows,baseline,candidate,default);
-            Assert.True(result.ReadPosition>0);
-            Assert.Equal(2,result.Rows);
-            Assert.Equal(14,result.Trials.Length);
-            Assert.Equal(Enumerable.Range(0,7),result.Trials.Where(trial=>!trial.Candidate).Select(trial=>trial.Iteration));
-            Assert.Equal(Enumerable.Range(0,7),result.Trials.Where(trial=>trial.Candidate).Select(trial=>trial.Iteration));
-            Assert.All(result.Trials,trial=>Assert.True(double.IsFinite(trial.ReadMilliseconds)&&trial.ReadMilliseconds>=0));
-            Assert.Empty(Directory.EnumerateFileSystemEntries(baseline));
-            Assert.Empty(Directory.EnumerateFileSystemEntries(candidate));
-            Assert.Equal(new CopyRow(1,11),db.Rows[1]);
-            Assert.False(db.Rows.ContainsKey(2));
-            Assert.Equal(new CopyRow(3,30),db.Rows[3]);
-            Assert.Equal(new CopyRow(99,99),db.Other[99]);
-        }finally{Directory.Delete(root,true);}
     }
 
     [Theory]
@@ -960,8 +1064,8 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
     }
 
-    private readonly record struct CopyRow(int Id,int Value);
-    private sealed class CopyDatabase(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options){
+    internal readonly record struct CopyRow(int Id,int Value);
+    internal sealed class CopyDatabase(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options){
         internal ValueTask<global::Seamless.Transactions.TransactionScope> BeginRowsReader(CancellationToken cancellationToken)=>
             this.BeginPlannedTransactionScopeAsync(["Rows"],[],cancellationToken);
         internal ValueTask<global::Seamless.Transactions.TransactionScope> BeginLoadScope(string table,bool write,CancellationToken cancellationToken)=>

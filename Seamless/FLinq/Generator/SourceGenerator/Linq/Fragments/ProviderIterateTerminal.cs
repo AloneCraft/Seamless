@@ -138,7 +138,7 @@ internal abstract class ProviderNativeExecutionBase(
     public override string GetEnumeratorStruct => string.Empty;
     public override string GetTryGetNextBody => string.Empty;
 
-    internal bool MeasureJoinBuild{get;set;}
+    internal bool 結合構築を計測するか{get;set;}
     internal string? JoinScanReceiverMarker{get;set;}
 
     public string GetDirectExecutionStatement(string actualVariableName,string actualTypeName)=>
@@ -159,7 +159,7 @@ internal abstract class ProviderNativeExecutionBase(
         }
         builder.AppendLine("// [状態] この呼出し専用のstrategyを作る。別クエリ/workerと可変状態を共有しない。");
         builder.AppendLine($"var {stateName}=new {this.StateTypeName}({this.ClosureArgumentList()});");
-        if(this.MeasureJoinBuild&&joinCounter is not null){builder.AppendLine($"{stateName}.__StageJoin={joinCounter};");}
+        if(this.結合構築を計測するか&&joinCounter is not null){builder.AppendLine($"{stateName}.__結合の計測器={joinCounter};");}
         if(this.IsLookupBuild){builder.AppendLine($"{stateName}.{this.GroupBuilderField}={actualVariableName};");}
         if(terminalKind==ProviderIterateTerminalKind.Consume){builder.AppendLine($"{stateName}.__FLinqConsumer={actualVariableName};");}
         if(this.UsesBudgetedResult){
@@ -300,7 +300,7 @@ internal abstract class ProviderNativeExecutionBase(
         builder.AppendLine("    public bool Found;");
         builder.AppendLine($"    public {pipeline.ElementType} Value;");
         if(this.IsLookupBuild){builder.AppendLine($"    public global::Seamless.Linq.PartitionedLookupBuilder<{terminalFunc1!.ReturnTypeName},{this.GroupElementType}>? {this.GroupBuilderField};");}
-        if(this.MeasureJoinBuild){builder.AppendLine("    public global::Seamless.Linq.JoinStageMeasurement.GeneratedCounter? __StageJoin;");}
+        if(this.結合構築を計測するか){builder.AppendLine("    public global::Seamless.Linq.JoinStageMeasurement.GeneratedCounter? __結合の計測器;");}
         if(terminalKind==ProviderIterateTerminalKind.Consume){builder.AppendLine($"    public global::System.Func<{pipeline.ElementType},bool>? __FLinqConsumer;");}
         if(terminalKind==ProviderIterateTerminalKind.JoinBuild){builder.AppendLine("    private static bool IsNullJoinKey<TKey>(TKey key)=>key is null;");}
         if(this.UsesBudgetedResult){
@@ -427,7 +427,7 @@ internal abstract class ProviderNativeExecutionBase(
             }
         }
         if(this.IsLookupBuild){
-            if(this.MeasureJoinBuild){builder.AppendLine($"    state.__StageJoin?.Right({currentName});");}
+            if(this.結合構築を計測するか){builder.AppendLine($"    state.__結合の計測器?.Right({currentName});");}
             builder.AppendLine($"    {terminalFunc1!.ReturnTypeName} groupKey=default!;");
             GeneratedCodeWriter.AppendIndented(builder,this.FuncAssignStatic(terminalFunc1,"GroupBy","groupKey",new[]{currentName}),"    ");
             if(terminalKind==ProviderIterateTerminalKind.JoinBuild){builder.AppendLine("    if(IsNullJoinKey(groupKey)){return true;}");}

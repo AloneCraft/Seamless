@@ -114,7 +114,7 @@ public sealed class PublishedViewExport{
             var artifactRoot=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??Path.GetTempPath();
             var script=Path.Combine(artifactRoot,name+".sql");
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),script);
-            await SqlServerTestStorage.RestoreFileAsync(master,name,directory,script);
+            await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,name,directory,script);
             settings.InitialCatalog=name;
             await using var target=new SqlConnection(settings.ConnectionString);
             await target.OpenAsync();
@@ -149,7 +149,7 @@ public sealed class PublishedViewExport{
                 GO
 
                 """);
-            await SqlServerTestStorage.RestoreFileAsync(master,sourceName,directory,script);
+            await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,sourceName,directory,script);
             settings.InitialCatalog=sourceName;
             var catalog=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
             var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,
@@ -158,7 +158,7 @@ public sealed class PublishedViewExport{
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.ExportAsync(database,SeamlessCatalogReader.Read(type),
-                new(master.ConnectionString,targetName){DataDirectory=directory});
+                new(settings.ConnectionString,targetName){DataDirectory=directory});
             await SqlServerTestStorage.VerifyFilesAsync(master,targetName,directory);
             settings.InitialCatalog=targetName;
             await using var target=new SqlConnection(settings.ConnectionString);

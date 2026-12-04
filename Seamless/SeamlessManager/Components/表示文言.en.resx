@@ -3086,4 +3086,16 @@
   <data name="割り当ての中央値 (B)" xml:space="preserve"><value>Median allocations (B)</value></data>
   <data name="この比較のCPU時間とピークメモリは未取得です。" xml:space="preserve"><value>CPU time and peak memory were not collected for this comparison.</value></data>
   <data name="DBの開発用校正比較は開発起動で利用できます。方式の固定は比較画面から変更できません。" xml:space="preserve"><value>Launch in IDE mode to use database calibration comparison. This comparison cannot change strategy pins.</value></data>
+  <data name="型付き主キー探索" xml:space="preserve"><value>Typed primary-key lookup</value></data>
+  <data name="型付き予約付きハッシュ結合" xml:space="preserve"><value>Typed hash join with memory reservation</value></data>
+  <data name="表の保存方式が校正データの適用条件と一致しません。" xml:space="preserve"><value>The table's storage type does not match the calibration conditions.</value></data>
+  <data name="最速の固定方式に対し、DB 設定の許容遅延率を超えています。" xml:space="preserve"><value>This strategy is slower than the fastest fixed strategy by more than the database's configured allowance.</value></data>
+  <data name="計測した作業領域から、省メモリ効果を確認できませんでした。" xml:space="preserve"><value>The measured workspace showed no confirmed memory savings.</value></data>
+  <data name="同じ条件で計測済みの候補です。" xml:space="preserve"><value>This candidate was measured under the same conditions.</value></data>
+  <data name="校正値に基づき、ハッシュ結合を実行しました。" xml:space="preserve"><value>A hash join ran based on the calibration results.</value></data>
+  <data name="校正値に基づき、型付き主キー探索を実行しました。" xml:space="preserve"><value>A typed primary-key lookup ran based on the calibration results.</value></data>
+  <data name="校正値に基づき、型付き予約付きハッシュ結合を実行しました。" xml:space="preserve"><value>A typed hash join with memory reservation ran based on the calibration results.</value></data>
+  <data name="ハッシュ結合の作業メモリを予約できなかったため、型付き主キー探索を実行しました。" xml:space="preserve"><value>A typed primary-key lookup ran because the hash join could not reserve workspace memory.</value></data>
+  <data name="ハッシュ結合に必要な作業領域を使用できなかったため、型付き主キー探索を実行しました。" xml:space="preserve"><value>A typed primary-key lookup ran because the hash join's workspace was unavailable.</value></data>
+  <data name="読取条件が校正の適用範囲から外れたため、通常のハッシュ結合を実行しました。" xml:space="preserve"><value>A standard hash join ran because the read conditions were outside the calibration's scope.</value></data>
 </root>

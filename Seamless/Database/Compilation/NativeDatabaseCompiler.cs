@@ -418,7 +418,7 @@ public sealed class NativeDatabaseCompiler{
         return new(snapshot.Fingerprint,bytes,diagnostics);
     }
 
-    private static CSharpCompilation BuildCompilation(NativeCompilationSnapshot snapshot,CancellationToken cancellationToken,out ImmutableArray<Diagnostic>generatorDiagnostics){
+    internal static CSharpCompilation BuildCompilation(NativeCompilationSnapshot snapshot,CancellationToken cancellationToken,out ImmutableArray<Diagnostic>generatorDiagnostics){
         ArgumentNullException.ThrowIfNull(snapshot);
         var parse=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:snapshot.Defines);
         var trees=snapshot.Sources.Select(s=>CSharpSyntaxTree.ParseText(s.Content,parse,s.Path,cancellationToken:cancellationToken)).ToArray();

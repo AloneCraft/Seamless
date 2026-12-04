@@ -224,7 +224,10 @@
       "name": "▶ LinqComparison",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Document/benchmarks/linq/LinqComparison.csproj"
+      "projectPath": "${workspaceFolder}/Document/benchmarks/linq/LinqComparison.csproj",
+      "presentation": {
+        "order": 19
+      }
     },
     {
       "name": "▶ Sample.NetShop",
@@ -232,7 +235,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Samples/Sample.NetShop/Sample.NetShop.csproj",
       "presentation": {
-        "order": 19
+        "order": 20
       }
     },
     {
@@ -241,7 +244,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Samples/Sample.VirtualDb/Sample.VirtualDb.csproj",
       "presentation": {
-        "order": 20
+        "order": 21
       }
     },
     {
@@ -250,14 +253,17 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/TestSeamless/TestSeamless.csproj",
       "presentation": {
-        "order": 21
+        "order": 22
       }
     },
     {
       "name": "▶ ViewComparison",
       "type": "dotnet",
       "request": "launch",
-      "projectPath": "${workspaceFolder}/Document/benchmarks/adventureworks/ViewComparison.csproj"
+      "projectPath": "${workspaceFolder}/Document/benchmarks/adventureworks/ViewComparison.csproj",
+      "presentation": {
+        "order": 23
+      }
     },
     {
       "name": "▶ Worker",
@@ -265,7 +271,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Benchmark/Worker/Worker.csproj",
       "presentation": {
-        "order": 22
+        "order": 24
       }
     },
     {
@@ -364,7 +370,7 @@
       "preLaunchTask": "build-seamless-test-client",
       "stopAll": true,
       "presentation": {
-        "order": 23
+        "order": 25
       }
     },
     {
@@ -372,7 +378,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ0ms・帯域制限なし"],
       "stopAll": true,
       "presentation": {
-        "order": 24
+        "order": 26
       }
     },
     {
@@ -380,7 +386,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ0ms・1Mbps"],
       "stopAll": true,
       "presentation": {
-        "order": 25
+        "order": 27
       }
     },
     {
@@ -388,7 +394,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ50ms・帯域制限なし"],
       "stopAll": true,
       "presentation": {
-        "order": 26
+        "order": 28
       }
     },
     {
@@ -396,7 +402,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ50ms・1Mbps"],
       "stopAll": true,
       "presentation": {
-        "order": 27
+        "order": 29
       }
     },
     {
@@ -404,7 +410,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ150ms・帯域制限なし"],
       "stopAll": true,
       "presentation": {
-        "order": 28
+        "order": 30
       }
     },
     {
@@ -412,7 +418,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ150ms・1Mbps"],
       "stopAll": true,
       "presentation": {
-        "order": 29
+        "order": 31
       }
     },
     {
@@ -420,7 +426,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ300ms・帯域制限なし"],
       "stopAll": true,
       "presentation": {
-        "order": 30
+        "order": 32
       }
     },
     {
@@ -428,7 +434,7 @@
       "configurations": ["Seamless 開発サーバー(中継用)", "▶ 中継 遅れ300ms・1Mbps"],
       "stopAll": true,
       "presentation": {
-        "order": 31
+        "order": 33
       }
     }
   ]

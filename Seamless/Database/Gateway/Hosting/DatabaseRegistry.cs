@@ -15,7 +15,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     public GatewayTransactionManager? GatewayTransactions{get;}
     /// <summary>SQL でスキーマを書かない名前の探し方と、作るときの置き場。既定は SQL Server と同じ(dbo→根、作るのは dbo)。</summary>
     public SqlSchemaResolution SchemaResolution{get;init;}=SqlSchemaResolution.SqlServer;
-    internal bool IncludeGroupByStore{get;init;}
+    internal bool グループ集計のストア条件を取得するか{get;init;}
     public long Generation{get;}
     public string DefaultDatabaseName{get;private set;}="master";
     public IReadOnlyCollection<DatabaseRegistration> Databases=>this.databases.Values;
@@ -101,7 +101,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         }
         var view=FindView(registration,name);
         if(view is not null){return BindView(registration,view);}
-        return FindPhysicalTable(registration,name);
+        return 実ストアの表を探す(registration,name);
     }
 
     internal SqlTable? FindAuthorizedMetadataTable(SqlObjectName name,Func<DatabaseRegistration,TableMetadata,bool> visibleTable,
@@ -133,7 +133,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         if(FindView(registration,name) is{} view){
             var table=BindView(registration,view);demandView(registration.Adapter,table.Name);return table;
         }
-        return FindPhysicalTable(registration,name,demand);
+        return 実ストアの表を探す(registration,name,demand);
     }
 
     private static SqlTable? FindTemporaryTable(SqlObjectName name){
@@ -208,40 +208,43 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     }
     private static DatabaseRoutineDefinition? FindRegisteredRoutine(DatabaseRegistration registration,SqlObjectName name)=>registration.Routines.FirstOrDefault(routine=>string.Equals(routine.Schema,name.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(routine.Name,name.Name,StringComparison.OrdinalIgnoreCase));
 
-    private SqlTable? FindPhysicalTable(DatabaseRegistration registration,SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata>? demand=null){
-        var identifier=new TableMetadata(name.Schema,name.Name,[]).IdentifierKey;
-        var table=registration.Adapter.FindTable(registration.Adapter is InProcessDatabaseAdapter?identifier:name.Schema+"."+name.Name);
-        if(table is null){return null;}
-        demand?.Invoke(registration.Name,registration.Adapter,table);
-        var columns=table.Columns.Select(c=>new SqlColumn(c.Name,new SqlType(c.SqlTypeName,c.ClrType,c.MaximumLength,c.Precision,c.Scale,c.Collation),c.IsNullable,name,c.Ordinal){IsSqlUnsupported=c.IsSqlUnsupported}).ToArray();
-        var inProcess=registration.Adapter as InProcessDatabaseAdapter;
-        return new(new(registration.Name,table.SchemaName,table.TableName),columns,Read){
-            FindEqualityIndex=FindEqualityIndex,
-            ReadKnownRowCount=inProcess is null?null:()=>inProcess.ReadKnownRowCount(table.IdentifierKey),
-            MatchesMembershipStore=inProcess is null?null:profile=>inProcess.MatchesMembershipStore(table.IdentifierKey,profile),
-            ReadCalibrationPreference=inProcess is null?null:()=>inProcess.Database.CalibrationPreference,
-            GroupByStore=this.IncludeGroupByStore?GroupByStore():null
+    private SqlTable? 実ストアの表を探す(DatabaseRegistration 公開登録,SqlObjectName 名前,Action<string,IDatabaseAdapter,TableMetadata>? 要求資源=null){
+        var 識別名=new TableMetadata(名前.Schema,名前.Name,[]).IdentifierKey;
+        var 表=公開登録.Adapter.FindTable(公開登録.Adapter is InProcessDatabaseAdapter?識別名:名前.Schema+"."+名前.Name);
+        if(表 is null)
+            return null;
+        要求資源?.Invoke(公開登録.Name,公開登録.Adapter,表);
+        var 列一覧=表.Columns.Select(候補の項目=>new SqlColumn(候補の項目.Name,new SqlType(候補の項目.SqlTypeName,候補の項目.ClrType,候補の項目.MaximumLength,候補の項目.Precision,候補の項目.Scale,候補の項目.Collation),候補の項目.IsNullable,名前,候補の項目.Ordinal){IsSqlUnsupported=候補の項目.IsSqlUnsupported}).ToArray();
+        var インプロセス接続=公開登録.Adapter as InProcessDatabaseAdapter;
+        return new(new(公開登録.Name,表.SchemaName,表.TableName),列一覧,Read){
+            FindEqualityIndex=等値索引を探す,
+            ReadKnownRowCount=インプロセス接続 is null?null:()=>インプロセス接続.ReadKnownRowCount(表.IdentifierKey),
+            存在判定のストア条件と一致するか=インプロセス接続 is null?null:校正=>インプロセス接続.存在判定のストア条件と一致するか(表.IdentifierKey,校正),
+            DB校正設定を読む=インプロセス接続 is null?null:()=>インプロセス接続.Database.実行時の校正設定,
+            グループ集計のストア条件=this.グループ集計のストア条件を取得するか?グループ集計のストア条件を取得する():null
         };
-        SqlGroupByStore? GroupByStore(){
-            if(inProcess?.Database.Options is not {GatewayProfile:null,StorageMode:DatabaseStorageMode.Storage} options){return null;}
-            return options.TableStorage.TryGetValue(table.IdentifierKey,out var store)
-                ?new("Storage",store.IndexSize,store.PageSize,store.SegmentSize,store.MemorySize)
-                :new("Storage",options.IndexSize,options.PageSize,options.SegmentSize,options.MemorySize);
+        整数グループ集計ストア条件? グループ集計のストア条件を取得する(){
+            if(インプロセス接続?.Database.Options is not{GatewayProfile:null,StorageMode:DatabaseStorageMode.Storage} 構成)
+                return null;
+            return 構成.TableStorage.TryGetValue(表.IdentifierKey,out var ストア)
+                ?new("Storage",ストア.IndexSize,ストア.PageSize,ストア.SegmentSize,ストア.MemorySize)
+                :new("Storage",構成.IndexSize,構成.PageSize,構成.SegmentSize,構成.MemorySize);
         }
-        SqlEqualityIndex? FindEqualityIndex(int ordinal){
-            if(columns.Any(column=>column.IsSqlUnsupported)){return null;}
-            var index=(registration.Adapter as InProcessDatabaseAdapter)?.FindEqualityIndex(table.IdentifierKey,ordinal);
-            return index is null?null:index with{Read=(value,token)=>ReadCore(token,(session,cancellation)=>index.Read(value,cancellation))};
+        SqlEqualityIndex? 等値索引を探す(int 列番号){
+            if(列一覧.Any(列=>列.IsSqlUnsupported))
+                return null;
+            var 位置=(公開登録.Adapter as InProcessDatabaseAdapter)?.FindEqualityIndex(表.IdentifierKey,列番号);
+            return 位置 is null?null:位置 with{Read=(値,トークン)=>ReadCore(トークン,(セッション,取消)=>位置.Read(値,取消))};
         }
         IEnumerable<object?[]> Read(CancellationToken cancellation){
-            return ReadCore(cancellation,(session,_)=>registration.Adapter is InProcessDatabaseAdapter adapter
-                ?adapter.ExecuteSqlSource(table.IdentifierKey,session).Rows:registration.Adapter.ExecuteSelect(table.FullName,null,null,session).Rows);
+            return ReadCore(cancellation,(session,_)=>公開登録.Adapter is InProcessDatabaseAdapter adapter
+                ?adapter.ExecuteSqlSource(表.IdentifierKey,session).Rows:公開登録.Adapter.ExecuteSelect(表.FullName,null,null,session).Rows);
         }
         IEnumerable<object?[]> ReadCore(CancellationToken cancellation,Func<SessionContext,CancellationToken,IEnumerable<object?[]>> rows){
             SessionContext? ownedSession=null;var session=sqlSession.Value;
-            if(session is null){ownedSession=new(0,registration.Name){CancellationToken=cancellation};session=ownedSession;}
+            if(session is null){ownedSession=new(0,公開登録.Name){CancellationToken=cancellation};session=ownedSession;}
             using var owned=ownedSession;
-            using var read=ReadSqlDatabase(registration.Adapter,session);
+            using var read=ReadSqlDatabase(公開登録.Adapter,session);
             foreach(var row in rows(session,cancellation)){cancellation.ThrowIfCancellationRequested();yield return row;}
         }
     }

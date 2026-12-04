@@ -21,17 +21,18 @@ public abstract partial class DatabaseContainer:IDisposable {
     private readonly global::System.Threading.AsyncLocal<DatabaseReadSessionState?> ambientReadSession=new();
     private readonly global::System.Threading.AsyncLocal<int> ambientWriteDepth=new();
     private readonly global::Seamless.Execution.ExecutionScope executionResources;
-    private DatabaseCalibrationPreference? calibrationPreference;
-    internal Func<DatabaseCalibrationPreference?>? CalibrationPreferenceReader{private get;set;}
-    internal DatabaseCalibrationPreference? CalibrationPreference{
-        get=>this.CalibrationPreferenceReader?.Invoke()??Volatile.Read(ref this.calibrationPreference);
-        set=>Volatile.Write(ref this.calibrationPreference,value);
+    private DB校正設定? 保持した校正設定;
+    internal Func<DB校正設定?>? DB校正設定の読取処理{private get;set;}
+    internal DB校正設定? 実行時の校正設定{
+        get=>this.DB校正設定の読取処理?.Invoke()??Volatile.Read(ref this.保持した校正設定);
+        set=>Volatile.Write(ref this.保持した校正設定,value);
     }
     private volatile bool faulted;
     private          bool                                                      disposed;
     public           DatabaseContainerOptions                                  Options { get; }
     protected DatabaseContainer(DatabaseContainerOptions? options=null) {
         this.Options=ValidateOptions(options??DatabaseContainerOptions.InMemory);
+        this.生成クエリの校正制御=new(this);
         var temporaryDirectory=this.Options.TemporaryDirectory;
         if(string.IsNullOrWhiteSpace(temporaryDirectory)) {
             if(this.Options.StorageMode==DatabaseStorageMode.Storage) {
@@ -54,9 +55,9 @@ public abstract partial class DatabaseContainer:IDisposable {
             AdaptiveNumaCountPlacement=this.Options.CompareNumaScans?null:numa,
             NumaCountObservationInterval=this.Options.NumaCountObservationInterval,
         });
-        this.executionResources.Budget.ReadJoinCalibrationPolicy=()=>{
-            var preference=this.CalibrationPreference;
-            return (preference?.Revision,preference?.MaximumLowMemoryDelayPercent??0);
+        this.executionResources.Budget.結合校正設定を読む=()=>{
+            var 校正設定=this.実行時の校正設定;
+            return (校正設定?.設定版,校正設定?.許容遅延率??0);
         };
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){
             this.executionResources.Codecs.UseRecordGraphSerialization(this.executionResources.Budget,this.executionResources.CancellationToken);
@@ -151,14 +152,20 @@ public abstract partial class DatabaseContainer:IDisposable {
         this.EnsureGatewayRecovered();
         var state=this.ambientReadSession.Value;
         if(state is null) {
+            var foreground=this.前景処理を開始する();
             IDisposable? lease=null;
-            if(this.ambientTransaction.Value is null&&this.ambientWriteDepth.Value==0&&this.gatewayVersionedExecution.Value is null){
-                if(this.Options.GatewayProfile is null){this.EnsureSharedReady();lease=this.sharedCoordinator!.EnterRead(cancellationToken);}
-                else{lease=this.concurrencyGate.EnterRead(cancellationToken);}
+            try{
+                if(this.ambientTransaction.Value is null&&this.ambientWriteDepth.Value==0&&this.gatewayVersionedExecution.Value is null){
+                    if(this.Options.GatewayProfile is null){this.EnsureSharedReady();lease=this.sharedCoordinator!.EnterRead(cancellationToken);}
+                    else{lease=this.concurrencyGate.EnterRead(cancellationToken);}
+                }
+                var revision=this.sharedCoordinator?.CurrentStoreRevision??long.MaxValue;
+                state=new(lease,revision==long.MaxValue?global::System.Threading.Volatile.Read(ref this.storeRevision):revision){CalibrationForeground=foreground};
+                this.ambientReadSession.Value=state;
+            }catch{
+                try{lease?.Dispose();}finally{foreground?.Dispose();}
+                throw;
             }
-            var revision=this.sharedCoordinator?.CurrentStoreRevision??long.MaxValue;
-            state=new(lease,revision==long.MaxValue?global::System.Threading.Volatile.Read(ref this.storeRevision):revision);
-            this.ambientReadSession.Value=state;
         }
         state.Depth++;
         return new(this,state);
@@ -171,7 +178,7 @@ public abstract partial class DatabaseContainer:IDisposable {
         state.Depth--;
         if(state.Depth!=0){return;}
         this.ambientReadSession.Value=null;
-        state.Lease?.Dispose();
+        try{state.Lease?.Dispose();}finally{state.CalibrationForeground?.Dispose();}
     }
 
     internal long ReadStoreRevision=>this.ambientReadSession.Value is{Depth:>0} state?state.StoreRevision:
@@ -246,7 +253,7 @@ public abstract partial class DatabaseContainer:IDisposable {
     internal TResult WithWriteGate<TResult>(Func<TResult> action) {
         this.ValidateOverlayWrite(true);
         if(this.ambientTransaction.Value is not null||this.ambientWriteDepth.Value>0) {
-            this.executionResources.Budget.InvalidateJoinCalibrations();
+            this.executionResources.Budget.すべての結合校正を失効させる();
             return action();
         }
         this.EnsureAvailable();
@@ -507,6 +514,10 @@ public abstract partial class DatabaseContainer:IDisposable {
     public void Dispose() {
         if(this.disposed){return;}
         if(this.unpublishedSnapshot is not null){throw new InvalidOperationException("Dispose the unpublished snapshot builder before disposing its database.");}
+        if(this.ambientTransaction.Value is not null||this.ambientReadSession.Value is not null||this.sharedCoordinator?.HasCurrentTransaction==true){
+            throw new InvalidOperationException("Finish active transactions/read sessions before disposing the database.");
+        }
+        this.生成クエリの校正制御.Dispose();
         this.DisposeShared();
     }
 }

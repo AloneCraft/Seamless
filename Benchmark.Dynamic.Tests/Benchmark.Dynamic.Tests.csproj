@@ -32,6 +32,7 @@
   <ItemGroup Condition="'$(CoreOnly)'=='true'">
     <Compile Remove="**/*.cs" />
     <Compile Include="Core*.cs" />
+    <Compile Include="MembershipCalibrationBenchmarkTests.cs;MembershipCalibrationVerdictTests.cs" />
     <Compile Include="Migration/**/*.cs;MigrationGlobalUsings.cs;RegressionSuiteTests.cs;ArchitectureContract.cs" />
     <Compile Include="DynamicFallbackCaptureTests.cs" />
     <Compile Include="DynamicFixedDefectTests.cs" />

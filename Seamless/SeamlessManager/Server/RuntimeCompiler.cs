@@ -52,7 +52,14 @@ public sealed class RuntimeCompiler{
         files.AddRange(output.SyntaxTrees.Except(prepared.Compilation.SyntaxTrees).Select(static tree=>new GeneratedSourceFile("FLinq",GeneratedPath(tree),tree.GetText().ToString())));
         return files.ToArray();
     }
-    private static string GeneratedPath(SyntaxTree tree)=>tree.FilePath.Replace('\\','/').Split('/').Last();
+    private static string GeneratedPath(SyntaxTree tree)=>GeneratedHintPath(tree.FilePath);
+
+    // Roslyn と SDK が先頭に付けるアセンブリ名・生成器名を除き、生成器が指定した相対パスを保持する。
+    internal static string GeneratedHintPath(string path){
+        var parts=path.Replace('\\','/').Split('/');
+        if(parts.Length<=2){return parts[^1];}
+        return string.Join("/",parts,2,parts.Length-2);
+    }
     internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source){
         var prepared=this.Prepare(source,null,null);
         if(prepared.Policy.Length>0){throw new ManagementException("Validation",prepared.Policy[0].Message);}

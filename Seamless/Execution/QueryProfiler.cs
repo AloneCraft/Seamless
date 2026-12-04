@@ -102,16 +102,17 @@ public sealed class QueryProfiler:IDisposable{
     public void Report(QueryProfileDiagnostic diagnostic){lock(this.gate){if(this.closed==0){this.diagnostics.Add(diagnostic);}}}
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route)=>RecordImportedJoinDecision(site,route,null);
+    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route)=>取り込み結合の判断を記録する(site,route,null);
 
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
-    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route,int operatorId)=>RecordImportedJoinDecision(site,route,null,operatorId);
+    public static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route,int operatorId)=>取り込み結合の判断を記録する(site,route,null,operatorId);
 
-    internal static void RecordImportedJoinDecision(string site,ImportedJoinLookupRoute route,ImportedJoinCostCalibration? calibration,int? operatorId=null,
-        (long? Revision,double DelayPercent)? policy=null){
-        route=ImportedJoinComparison.Observe(site,route,operatorId);
-        if(Current is not{} profiler||string.IsNullOrEmpty(site)||site.Length>128){return;}
-        var actual=route switch{
+    internal static void 取り込み結合の判断を記録する(string 演算箇所,ImportedJoinLookupRoute 経路,取り込み結合費用校正? 校正,int? 演算ID=null,
+        (long? 設定版,double 許容遅延率)? 方針=null){
+        経路=ImportedJoinComparison.実行した経路を記録する(演算箇所,経路,演算ID);
+        if(Current is not{} 実行プロファイラー||string.IsNullOrEmpty(演算箇所)||演算箇所.Length>128)
+            return;
+        var 実際の結果=経路 switch{
             ImportedJoinLookupRoute.PrimaryKey or ImportedJoinLookupRoute.PrimaryKeyPinned or ImportedJoinLookupRoute.PrimaryKeyCalibrated
                 or ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
                 or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable
@@ -124,125 +125,127 @@ public sealed class QueryProfiler:IDisposable{
                 or ImportedJoinLookupRoute.PrimaryKeyTypedHashWorkspaceUnavailable=>"PrimaryKeyTyped",
             _=>"Hash"
         };
-        if(ImportedJoinComparison.ReadResidentDecision(site) is{} resident){
-            profiler.RecordDecision(DescribeResidentJoin(site,operatorId,route,actual,resident));
+        if(ImportedJoinComparison.常駐結合の判断を読む(演算箇所) is{} 常駐状態){
+            実行プロファイラー.RecordDecision(常駐結合の判断を組み立てる(演算箇所,演算ID,経路,実際の結果,常駐状態));
             return;
         }
-        var primary=actual is "PrimaryKey" or "EmptyRight";
-        var rejectedReservation=route is ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
+        var 主キー探索の時間=実際の結果 is "PrimaryKey" or "EmptyRight";
+        var 拒否された予約=経路 is ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
             or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable;
-        var reservedChoice=route switch{
+        var 予約付きハッシュの選択=経路 switch{
             ImportedJoinLookupRoute.HashReserved or ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable=>"ReservedHash",
             ImportedJoinLookupRoute.HashReservedInt32 or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable=>"ReservedHashInt32",
             _=>null
         };
-        var reason=route.ToString();
-        var decision=new OptimizationDecision("JoinLookup",site,actual,reason,[
-            new(reservedChoice??"Hash",rejectedReservation?"Excluded":primary?"Available":"Selected",
-                primary&&!rejectedReservation?"EligibleButPointLookupSelected":reason),
-            new("PrimaryKey",primary?"Selected":"Excluded",reason)
+        var 理由=経路.ToString();
+        var 判断=new OptimizationDecision("JoinLookup",演算箇所,実際の結果,理由,[
+            new(予約付きハッシュの選択??"Hash",拒否された予約?"Excluded":主キー探索の時間?"Available":"Selected",
+                主キー探索の時間&&!拒否された予約?"EligibleButPointLookupSelected":理由),
+            new("PrimaryKey",主キー探索の時間?"Selected":"Excluded",理由)
         ]){
-            OperatorId=operatorId,
-            CalibrationId=calibration?.ComparisonId,
-            CalibrationMeasuredAt=calibration?.MeasuredAt,
-            Calibration=calibration is null?null:[
-                new("OuterRows",calibration.Input.OuterRows,"rows","SameReadSnapshot"),
-                new("InnerRows",calibration.Input.InnerRows,"rows","SameReadSnapshot"),
-                new("OuterPartiallyResidentInputs",ResidencyCount(calibration.Input.OuterResidency,QueryStorageResidency.PartiallyResident),"tables","SameReadSnapshot"),
-                new("InnerPartiallyResidentInputs",ResidencyCount(calibration.Input.InnerResidency,QueryStorageResidency.PartiallyResident),"tables","SameReadSnapshot"),
-                new("OuterResidentInputs",ResidencyCount(calibration.Input.OuterResidency,QueryStorageResidency.Resident),"tables","SameReadSnapshot"),
-                new("InnerResidentInputs",ResidencyCount(calibration.Input.InnerResidency,QueryStorageResidency.Resident),"tables","SameReadSnapshot"),
-                new("OuterEvictedInputs",ResidencyCount(calibration.Input.OuterResidency,QueryStorageResidency.Evicted),"tables","SameReadSnapshot"),
-                new("InnerEvictedInputs",ResidencyCount(calibration.Input.InnerResidency,QueryStorageResidency.Evicted),"tables","SameReadSnapshot"),
-                new("LogicalProcessors",calibration.Input.LogicalProcessors,"workers","ExecutionEnvironment"),
-                new("MemoryLimit",calibration.Input.MemoryLimitBytes,"bytes","ExecutionBudget"),
-                new("Hash",calibration.HashMilliseconds,"ms","FixedMeasuredMedian"),
-                new(calibration.TypedComposite is null?"PrimaryKey":"PrimaryKeyTyped",calibration.PrimaryKeyMilliseconds,"ms","FixedMeasuredMedian")
+            OperatorId=演算ID,
+            CalibrationId=校正?.ComparisonId,
+            CalibrationMeasuredAt=校正?.MeasuredAt,
+            Calibration=校正 is null?null:[
+                new("OuterRows",校正.Input.OuterRows,"rows","SameReadSnapshot"),
+                new("InnerRows",校正.Input.InnerRows,"rows","SameReadSnapshot"),
+                new("OuterPartiallyResidentInputs",ResidencyCount(校正.Input.OuterResidency,QueryStorageResidency.PartiallyResident),"tables","SameReadSnapshot"),
+                new("InnerPartiallyResidentInputs",ResidencyCount(校正.Input.InnerResidency,QueryStorageResidency.PartiallyResident),"tables","SameReadSnapshot"),
+                new("OuterResidentInputs",ResidencyCount(校正.Input.OuterResidency,QueryStorageResidency.Resident),"tables","SameReadSnapshot"),
+                new("InnerResidentInputs",ResidencyCount(校正.Input.InnerResidency,QueryStorageResidency.Resident),"tables","SameReadSnapshot"),
+                new("OuterEvictedInputs",ResidencyCount(校正.Input.OuterResidency,QueryStorageResidency.Evicted),"tables","SameReadSnapshot"),
+                new("InnerEvictedInputs",ResidencyCount(校正.Input.InnerResidency,QueryStorageResidency.Evicted),"tables","SameReadSnapshot"),
+                new("LogicalProcessors",校正.Input.LogicalProcessors,"workers","ExecutionEnvironment"),
+                new("MemoryLimit",校正.Input.MemoryLimitBytes,"bytes","ExecutionBudget"),
+                new("Hash",校正.HashMilliseconds,"ms","FixedMeasuredMedian"),
+                new(校正.TypedComposite is null?"PrimaryKey":"PrimaryKeyTyped",校正.PrimaryKeyMilliseconds,"ms","FixedMeasuredMedian")
             ],
-            SelectedRoute=reservedChoice??actual,
-            ComparedRoutes=calibration is null?null:["Hash","PrimaryKey"]
+            SelectedRoute=予約付きハッシュの選択??実際の結果,
+            ComparedRoutes=校正 is null?null:["Hash","PrimaryKey"]
         };
-        if(calibration?.TypedComposite is{} typed){
-            var denied=route is ImportedJoinLookupRoute.PrimaryKeyTypedHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyTypedHashWorkspaceUnavailable;
-            var selected=denied?"ReservedHashTyped":actual;
-            var candidates=new[]{"Hash","ReservedHashTyped","PrimaryKeyTyped"};
-            var fastest=Math.Min(calibration.HashMilliseconds,Math.Min(calibration.PrimaryKeyMilliseconds,typed.ReservedMilliseconds));
-            decision=decision with{
-                Candidates=candidates.Select(DescribeCandidate).ToArray(),
-                SelectedRoute=selected,
-                ComparedRoutes=candidates,
-                CalibrationPolicyRevision=policy?.Revision,
+        if(校正?.TypedComposite is{} 型付きの結果){
+            var 拒否されたか=経路 is ImportedJoinLookupRoute.PrimaryKeyTypedHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyTypedHashWorkspaceUnavailable;
+            var 選んだ方式=拒否されたか?"ReservedHashTyped":実際の結果;
+            var 候補一覧=new[]{"Hash","ReservedHashTyped","PrimaryKeyTyped"};
+            var 最速時間=Math.Min(校正.HashMilliseconds,Math.Min(校正.PrimaryKeyMilliseconds,型付きの結果.ReservedMilliseconds));
+            判断=判断 with{
+                Candidates=候補一覧.Select(候補の判断を組み立てる).ToArray(),
+                SelectedRoute=選んだ方式,
+                ComparedRoutes=候補一覧,
+                CalibrationPolicyRevision=方針?.設定版,
                 Calibration=[
-                    ..decision.Calibration!,
-                    new("StoreRevision",calibration.Input.StoreRevision,"revision","SameReadSnapshot"),
-                    new("ReservedHashTyped",typed.ReservedMilliseconds,"ms","FixedMeasuredMedian"),
-                    new("ReservedHashBytes",typed.ReservedBytes,"bytes","ExecutionBudget"),
-                    new("HashLookupPayloadBytes",typed.HashLookupPayloadBytes,"bytes","LookupArrayPayloadAtBuildCompletion"),
-                    ..(policy is{} value?new OptimizationDecisionValue[]{new("MaximumLowMemoryDelayPercent",value.DelayPercent,"%","DatabaseSetting")}:[])
+                    ..判断.Calibration!,
+                    new("StoreRevision",校正.Input.StoreRevision,"revision","SameReadSnapshot"),
+                    new("ReservedHashTyped",型付きの結果.ReservedMilliseconds,"ms","FixedMeasuredMedian"),
+                    new("ReservedHashBytes",型付きの結果.ReservedBytes,"bytes","ExecutionBudget"),
+                    new("HashLookupPayloadBytes",型付きの結果.HashLookupPayloadBytes,"bytes","LookupArrayPayloadAtBuildCompletion"),
+                    ..(方針 is{} 値?new OptimizationDecisionValue[]{new("MaximumLowMemoryDelayPercent",値.許容遅延率,"%","DatabaseSetting")}:[])
                 ]
             };
 
-            OptimizationDecisionCandidate DescribeCandidate(string candidate){
-                if(candidate==actual){return new(candidate,"Selected",reason);}
-                if(candidate==selected||route==ImportedJoinLookupRoute.HashCalibrationMismatch){return new(candidate,"Excluded",reason);}
-                var measured=candidate switch{
-                    "ReservedHashTyped"=>typed.ReservedMilliseconds,
-                    "PrimaryKeyTyped"=>calibration.PrimaryKeyMilliseconds,
-                    _=>calibration.HashMilliseconds
+            OptimizationDecisionCandidate 候補の判断を組み立てる(string 候補){
+                if(候補==実際の結果)
+                    return new(候補,"Selected",理由);
+                if(候補==選んだ方式||経路==ImportedJoinLookupRoute.HashCalibrationMismatch)
+                    return new(候補,"Excluded",理由);
+                var 計測済み=候補 switch{
+                    "ReservedHashTyped"=>型付きの結果.ReservedMilliseconds,
+                    "PrimaryKeyTyped"=>校正.PrimaryKeyMilliseconds,
+                    _=>校正.HashMilliseconds
                 };
-                if(policy is{} applied&&ImportedJoinComparison.DelayPercent(measured,fastest)>applied.DelayPercent){
-                    return new(candidate,"Excluded","ExceedsDelayTolerance");
+                if(方針 is{} 適用した設定&&ImportedJoinComparison.相対遅延率を求める(計測済み,最速時間)>適用した設定.許容遅延率){
+                    return new(候補,"Excluded","ExceedsDelayTolerance");
                 }
-                if(candidate=="ReservedHashTyped"&&typed.ReservedMilliseconds>=calibration.HashMilliseconds&&typed.ReservedBytes>=typed.HashLookupPayloadBytes){
-                    return new(candidate,"Excluded","WorkspaceSavingNotProven");
+                if(候補=="ReservedHashTyped"&&型付きの結果.ReservedMilliseconds>=校正.HashMilliseconds&&型付きの結果.ReservedBytes>=型付きの結果.HashLookupPayloadBytes){
+                    return new(候補,"Excluded","WorkspaceSavingNotProven");
                 }
-                return new(candidate,"Available","MeasuredAlternative");
+                return new(候補,"Available","MeasuredAlternative");
             }
         }
-        profiler.RecordDecision(decision);
+        実行プロファイラー.RecordDecision(判断);
     }
 
-    private static OptimizationDecision DescribeResidentJoin(string site,int? operatorId,ImportedJoinLookupRoute route,
-        string actual,ResidentJoinDecision resident){
-        var values=new List<OptimizationDecisionValue>(10);
-        Add("OuterRows",resident.OuterRows,"rows","SameReadSnapshot");
-        Add("InnerRows",resident.InnerRows,"rows","SameReadSnapshot");
-        Add("OrdinaryHashAllHit",resident.OrdinaryHashHitMilliseconds,"ms","Estimated");
-        Add("OrdinaryHashAllMiss",resident.OrdinaryHashMissMilliseconds,"ms","Estimated");
-        Add("ReservedHashAllHit",resident.HashHitMilliseconds,"ms","Estimated");
-        Add("ReservedHashAllMiss",resident.HashMissMilliseconds,"ms","Estimated");
-        Add("ReservedInt32HashAllHit",resident.ReservedInt32HashHitMilliseconds,"ms","Estimated");
-        Add("ReservedInt32HashAllMiss",resident.ReservedInt32HashMissMilliseconds,"ms","Estimated");
-        Add("PrimaryKeyAllHit",resident.PrimaryKeyHitMilliseconds,"ms","Estimated");
-        Add("PrimaryKeyAllMiss",resident.PrimaryKeyMissMilliseconds,"ms","Estimated");
-        var reason=route.ToString();
-        if(route==ImportedJoinLookupRoute.HashResidentModelUnavailable){reason=resident.Status;}
-        OptimizationDecisionCandidate[] candidates=[
-            Candidate("Hash",resident.OrdinaryHashHitMilliseconds),
-            Candidate("ReservedHash",resident.HashHitMilliseconds),
-            Candidate("PrimaryKey",resident.PrimaryKeyHitMilliseconds)
+    private static OptimizationDecision 常駐結合の判断を組み立てる(string 演算箇所,int? 演算ID,ImportedJoinLookupRoute 経路,
+        string 実測値,ResidentJoinDecision 常駐するか){
+        var 値一覧=new List<OptimizationDecisionValue>(10);
+        Add("OuterRows",常駐するか.OuterRows,"rows","SameReadSnapshot");
+        Add("InnerRows",常駐するか.InnerRows,"rows","SameReadSnapshot");
+        Add("OrdinaryHashAllHit",常駐するか.OrdinaryHashHitMilliseconds,"ms","Estimated");
+        Add("OrdinaryHashAllMiss",常駐するか.OrdinaryHashMissMilliseconds,"ms","Estimated");
+        Add("ReservedHashAllHit",常駐するか.HashHitMilliseconds,"ms","Estimated");
+        Add("ReservedHashAllMiss",常駐するか.HashMissMilliseconds,"ms","Estimated");
+        Add("ReservedInt32HashAllHit",常駐するか.ReservedInt32HashHitMilliseconds,"ms","Estimated");
+        Add("ReservedInt32HashAllMiss",常駐するか.ReservedInt32HashMissMilliseconds,"ms","Estimated");
+        Add("PrimaryKeyAllHit",常駐するか.PrimaryKeyHitMilliseconds,"ms","Estimated");
+        Add("PrimaryKeyAllMiss",常駐するか.PrimaryKeyMissMilliseconds,"ms","Estimated");
+        var 理由=経路.ToString();
+        if(経路==ImportedJoinLookupRoute.HashResidentModelUnavailable){理由=常駐するか.Status;}
+        OptimizationDecisionCandidate[] 候補一覧=[
+            Candidate("Hash",常駐するか.OrdinaryHashHitMilliseconds),
+            Candidate("ReservedHash",常駐するか.HashHitMilliseconds),
+            Candidate("PrimaryKey",常駐するか.PrimaryKeyHitMilliseconds)
         ];
-        if(resident.SupportsInt32Hash==true){candidates=[..candidates,Candidate("ReservedHashInt32",resident.ReservedInt32HashHitMilliseconds)];}
-        return new("JoinLookup",site,actual,reason,candidates){
-            OperatorId=operatorId,
-            CalibrationId=resident.ComparisonId.ToString("D"),
-            SelectedRoute=resident.SelectedRoute,
-            Calibration=values.ToArray()
+        if(常駐するか.SupportsInt32Hash==true){候補一覧=[..候補一覧,Candidate("ReservedHashInt32",常駐するか.ReservedInt32HashHitMilliseconds)];}
+        return new("JoinLookup",演算箇所,実測値,理由,候補一覧){
+            OperatorId=演算ID,
+            CalibrationId=常駐するか.ComparisonId.ToString("D"),
+            SelectedRoute=常駐するか.SelectedRoute,
+            Calibration=値一覧.ToArray()
         };
 
         void Add(string name,double? value,string unit,string evidence){
-            if(value is{} available){values.Add(new(name,available,unit,evidence));}
+            if(value is{} available){値一覧.Add(new(name,available,unit,evidence));}
         }
         OptimizationDecisionCandidate Candidate(string candidate,double? estimated){
-            if(estimated is null){return new(candidate,"Excluded",resident.Status);}
-            if(candidate==resident.SelectedRoute){
-                if(route is ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
+            if(estimated is null){return new(candidate,"Excluded",常駐するか.Status);}
+            if(candidate==常駐するか.SelectedRoute){
+                if(経路 is ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
                     or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable){
-                    return new(candidate,"Excluded",reason);
+                    return new(candidate,"Excluded",理由);
                 }
-                return new(candidate,"Selected",resident.Status);
+                return new(candidate,"Selected",常駐するか.Status);
             }
-            return new(candidate,"Available",resident.Status);
+            return new(candidate,"Available",常駐するか.Status);
         }
     }
 

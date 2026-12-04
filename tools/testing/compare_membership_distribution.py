@@ -8,6 +8,8 @@ import random
 from pathlib import Path
 from statistics import median
 
+from export_calibration_evidence import sql_diagnostics
+
 
 ROUTES = ("SqlPredicate", "Linear", "Hash", "Automatic")
 RIGHT = {"duplicate": [3, 3], "distinct_collision": [3, 1], "distinct_no_collision": [3, 2]}
@@ -73,9 +75,11 @@ def summarize(request_path, raw_path, target):
     expected_profile_hash = hashlib.sha256(base64.b64decode(request["profileBytes"], validate=True)).hexdigest()
     require(expected_profile_hash == request["profileSha256"].lower(), "入力の校正値の指紋が不一致です。")
     rows = [json.loads(line) for line in raw_path.read_text(encoding="utf-8-sig").splitlines()]
-    headers = [entry for entry in rows if entry["recordType"] == "comparison"]
+    diagnostics = sql_diagnostics(rows)
+    measured_rows = [entry for entry in rows if entry["recordType"] != "diagnostic"]
+    headers = [entry for entry in measured_rows if entry["recordType"] == "comparison"]
     require(len(headers) == len(request["inputs"]) == 18, "比較件数の不一致")
-    require(len({row["runId"] for row in rows}) == 1 and len(rows) == 18 * 29, "実行IDまたは試行件数の不一致")
+    require(len({row["runId"] for row in rows}) == 1 and len(measured_rows) == 18 * 29, "実行IDまたは試行件数の不一致")
     require(len({entry["trialId"] for entry in rows if entry["recordType"] == "trial"}) == 18 * 28,
             "試行IDの重複")
     details = []
@@ -137,6 +141,8 @@ def summarize(request_path, raw_path, target):
                 } for route in ROUTES
             },
         })
+        if header["comparisonId"] in diagnostics:
+            details[-1]["diagnostics"] = diagnostics[header["comparisonId"]]
         conditions = blocks.setdefault(block, {})
         require((right_shape, hits) not in conditions, "配置内の比較条件が重複しました。")
         conditions[right_shape, hits] = (case["outerValues"], details[-1]["pairedMedianMilliseconds"]["HashMinusLinear"])

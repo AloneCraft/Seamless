@@ -55,9 +55,9 @@ public static class SqlProjection{
     private static ResourceReservation? ReserveKeys(object outer,object inner,out int count,out string reason){
         count=0;
         reason="UnknownInnerRows";
-        if(outer is not IImportedJoinWorkload left||inner is not IImportedJoinWorkload right
-            ||left.Scope is not{} scope||!ReferenceEquals(scope,right.Scope)||scope.QueryMemoryBudget is not{} budget
-            ||right.TryGetJoinWorkload() is not{Rows:>=0} workload||workload.Rows>Array.MaxLength){
+        if(outer is not 取り込み結合の校正入力元 left||inner is not 取り込み結合の校正入力元 right
+            ||left.読取スコープ is not{} scope||!ReferenceEquals(scope,right.読取スコープ)||scope.QueryMemoryBudget is not{} budget
+            ||right.結合の入力条件を取得する() is not{Rows:>=0} workload||workload.Rows>Array.MaxLength){
             return null;
         }
         count=(int)workload.Rows;

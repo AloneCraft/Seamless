@@ -48,6 +48,32 @@ public sealed partial class SqlQueryEngine{
         catalog.BackRevision=2;catalog.Value=2;catalog.AllowCache=true;
         Assert.Same(second,engine.Prepare(sql,"front"));Assert.Equal(3961,Assert.Throws<SqlQueryException>(()=>uncommitted.Execute()).Number);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreparingAnObsoletePlanKeepsTheUnrelatedPlanInTheCache(bool basic){
+        var catalog=new ForeignGenerationCatalog();
+        var engine=new Seamless.Database.Query.SqlQueryEngine(catalog,cacheCapacity:2);
+        SqlQueryPlan Prepare(string sql,string database)=>basic
+            ?engine.PrepareBasic(sql,database,SqlDialect.SqlServer)
+            :engine.Prepare(sql,database);
+
+        var obsolete=Prepare("SELECT Id FROM dbo.V","front");
+        var unrelated=Prepare("SELECT Id FROM dbo.Items","stable");
+        catalog.BackRevision++;
+        catalog.Value=2;
+        Assert.Equal(3961,Assert.Throws<SqlQueryException>(()=>obsolete.Execute()).Number);
+
+        var current=Prepare("SELECT Id FROM dbo.V","front");
+        Assert.NotSame(obsolete,current);
+        Assert.Equal(new object?[]{2},Assert.Single(current.Execute().Rows));
+        Assert.Same(unrelated,Prepare("SELECT Id FROM dbo.Items","stable"));
+        Assert.Equal(new object?[]{9},Assert.Single(unrelated.Execute().Rows));
+
+        _=Prepare("SELECT Id+1 FROM dbo.Items","stable");
+        Assert.Same(current,Prepare("SELECT Id FROM dbo.V","front"));
+        Assert.NotSame(unrelated,Prepare("SELECT Id FROM dbo.Items","stable"));
+    }
     private sealed class ForeignGenerationCatalog:ISqlCatalog{
         internal long BackRevision=1;internal int Value=1;internal bool AllowCache=true;
         public long Generation=>0;
@@ -56,6 +82,7 @@ public sealed partial class SqlQueryEngine{
         public SqlTable?FindTable(SqlObjectName name){
             if(name==new SqlObjectName("front","dbo","V")){return new(name,[new("Id",SqlType.Int,false,name)],ViewDefinition:"SELECT Id FROM [back].dbo.Items");}
             if(name==new SqlObjectName("back","dbo","Items")){return new(name,[new("Id",SqlType.Int,false,name)],_=>new object?[][]{[this.Value]});}
+            if(name==new SqlObjectName("stable","dbo","Items")){return new(name,[new("Id",SqlType.Int,false,name)],_=>new object?[][]{[9]});}
             return null;
         }
     }

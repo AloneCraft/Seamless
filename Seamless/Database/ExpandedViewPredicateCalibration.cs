@@ -15,153 +15,164 @@ public sealed record ExpandedViewPredicateCalibrationResult(long Rows,bool Publi
 
 /// <summary>Measures and selects the two equivalent plans generated for an imported view predicate.</summary>
 public static class ExpandedViewPredicateCalibration{
-    private sealed record Condition(long StoreRevision,int LogicalProcessors,long MemoryLimitBytes);
-    private sealed record Profile(Condition Input,string Id,DateTimeOffset MeasuredAt,double AfterViewMilliseconds,double BeforeJoinMilliseconds);
-    private sealed class Profiles{
-        internal ImmutableDictionary<string,Profile> Items=ImmutableDictionary<string,Profile>.Empty.WithComparers(StringComparer.Ordinal);
+    private sealed record 校正条件(long ストア世代,int 論理CPU数,long メモリ上限);
+    private sealed record 校正結果(校正条件 入力条件,string 比較ID,DateTimeOffset 計測時刻,double ビュー適用後の時間,double 結合前の時間);
+    private sealed class 校正結果一覧{
+        internal ImmutableDictionary<string,校正結果> 演算ごとの校正=ImmutableDictionary<string,校正結果>.Empty.WithComparers(StringComparer.Ordinal);
     }
-    private sealed class Trial(DatabaseContainer database,string site,bool beforeJoin){
-        internal readonly DatabaseContainer Database=database;
-        internal readonly string Site=site;
-        internal readonly bool BeforeJoin=beforeJoin;
-        internal Condition? Input;
-        internal bool? ActualBeforeJoin;
+    private sealed class 比較試行(DatabaseContainer DB,string 対象箇所,bool 先に評価するか){
+        internal readonly DatabaseContainer 対象DB=DB;
+        internal readonly string 演算箇所=対象箇所;
+        internal readonly bool 結合前に評価するか=先に評価するか;
+        internal 校正条件? 入力条件;
+        internal bool? 実際に結合前に評価したか;
     }
-    private static readonly ConditionalWeakTable<DatabaseContainer,Profiles> profiles=new();
-    private static readonly AsyncLocal<Trial?> trial=new();
+    private static readonly ConditionalWeakTable<DatabaseContainer,校正結果一覧> DB別の校正結果=new();
+    private static readonly AsyncLocal<比較試行?> 実行中の比較試行=new();
 
-    private static Condition? GetCondition(DatabaseContainer database,TransactionScope scope)=>
-        scope.IsReadOnly&&ReferenceEquals(scope.QueryMemoryBudget,database.ExecutionResources.Budget)
-        &&scope.ImportedJoinStoreRevision!=long.MaxValue&&scope.ImportedJoinMemoryLimit>0
-        ?new(scope.ImportedJoinStoreRevision,Environment.ProcessorCount,scope.ImportedJoinMemoryLimit):null;
+    private static 校正条件? 校正条件を取得する(DatabaseContainer 対象DB,TransactionScope 読取スコープ)=>
+        読取スコープ.IsReadOnly&&ReferenceEquals(読取スコープ.QueryMemoryBudget,対象DB.ExecutionResources.Budget)
+        &&読取スコープ.取り込み結合のストア世代!=long.MaxValue&&読取スコープ.取り込み結合のメモリ上限>0
+        ?new(読取スコープ.取り込み結合のストア世代,Environment.ProcessorCount,読取スコープ.取り込み結合のメモリ上限):null;
 
     /// <summary>生成された読み取り入口で、校正と同じ条件にある場合にだけ結合前の評価を選ぶ。</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static bool Choose(DatabaseContainer database,TransactionScope scope,string site){
-        var sample=trial.Value;
-        Profile? profile=null;
-        string reason;
-        bool beforeJoin=false;
-        if(sample is not null&&ReferenceEquals(sample.Database,database)&&sample.Site==site){
-            var input=GetCondition(database,scope);
-            beforeJoin=input is not null&&sample.BeforeJoin&&SqlServer.Functions.SqlTemporal.DefaultDateTimeValid;
-            sample.Input=input;
-            sample.ActualBeforeJoin=beforeJoin;
-            reason=beforeJoin?"FixedEarlyPredicate":sample.BeforeJoin?"EarlyPredicateIneligible":"FixedLatePredicate";
-        }else if(!profiles.TryGetValue(database,out var stored)||!Volatile.Read(ref stored.Items).TryGetValue(site,out profile)){
-            reason="NoMatchingPredicateCalibration";
-        }else if(GetCondition(database,scope)!=profile.Input){
-            reason="PredicateCalibrationInputChanged";
+        var 比較試行=実行中の比較試行.Value;
+        校正結果? 校正=null;
+        string 理由;
+        bool 結合前に処理するか=false;
+        if(比較試行 is not null&&ReferenceEquals(比較試行.対象DB,database)&&比較試行.演算箇所==site){
+            var 校正入力=校正条件を取得する(database,scope);
+            結合前に処理するか=校正入力 is not null&&比較試行.結合前に評価するか&&SqlServer.Functions.SqlTemporal.DefaultDateTimeValid;
+            比較試行.入力条件=校正入力;
+            比較試行.実際に結合前に評価したか=結合前に処理するか;
+            理由=結合前に処理するか?"FixedEarlyPredicate":比較試行.結合前に評価するか?"EarlyPredicateIneligible":"FixedLatePredicate";
+        }else if(!DB別の校正結果.TryGetValue(database,out var 保存済み一覧)||!Volatile.Read(ref 保存済み一覧.演算ごとの校正).TryGetValue(site,out 校正)){
+            理由="NoMatchingPredicateCalibration";
+        }else if(校正条件を取得する(database,scope)!=校正.入力条件){
+            理由="PredicateCalibrationInputChanged";
         }else if(!SqlServer.Functions.SqlTemporal.DefaultDateTimeValid){
-            reason="DefaultDateTimeNotValidated";
+            理由="DefaultDateTimeNotValidated";
         }else{
-            beforeJoin=true;
-            reason="MeasuredEarlyPredicate";
+            結合前に処理するか=true;
+            理由="MeasuredEarlyPredicate";
         }
-        if(QueryProfiler.Current is {} profiler){
-            var actual=beforeJoin?"BeforeJoin":"AfterView";
-            profiler.RecordDecision(new("ExpandedViewPredicate",site,actual,reason,[
-                new("BeforeJoin",beforeJoin?"Selected":"Excluded",reason),
-                new("AfterView",beforeJoin?"Available":"Selected",reason)
+        if(QueryProfiler.Current is{} 実行プロファイラー){
+            var 実際の結果=結合前に処理するか?"BeforeJoin":"AfterView";
+            実行プロファイラー.RecordDecision(new("ExpandedViewPredicate",site,実際の結果,理由,[
+                new("BeforeJoin",結合前に処理するか?"Selected":"Excluded",理由),
+                new("AfterView",結合前に処理するか?"Available":"Selected",理由)
             ]){
-                SelectedRoute=actual,CalibrationId=profile?.Id,CalibrationMeasuredAt=profile?.MeasuredAt,
-                ComparedRoutes=profile is null?null:["AfterView","BeforeJoin"],
-                Calibration=profile is null?null:[
-                    new("AfterView",profile.AfterViewMilliseconds,"ms","FixedMeasuredMedian"),
-                    new("BeforeJoin",profile.BeforeJoinMilliseconds,"ms","FixedMeasuredMedian"),
-                    new("LogicalProcessors",profile.Input.LogicalProcessors,"workers","ExecutionEnvironment"),
-                    new("MemoryLimit",profile.Input.MemoryLimitBytes,"bytes","ExecutionBudget")
+                SelectedRoute=実際の結果,CalibrationId=校正?.比較ID,CalibrationMeasuredAt=校正?.計測時刻,
+                ComparedRoutes=校正 is null?null:["AfterView","BeforeJoin"],
+                Calibration=校正 is null?null:[
+                    new("AfterView",校正.ビュー適用後の時間,"ms","FixedMeasuredMedian"),
+                    new("BeforeJoin",校正.結合前の時間,"ms","FixedMeasuredMedian"),
+                    new("LogicalProcessors",校正.入力条件.論理CPU数,"workers","ExecutionEnvironment"),
+                    new("MemoryLimit",校正.入力条件.メモリ上限,"bytes","ExecutionBudget")
                 ]
             });
         }
-        return beforeJoin;
+        return 結合前に処理するか;
     }
 
     /// <summary>同じ公開ビューとスナップショットで比較し、両順・両ブロックで短縮した場合に登録する。</summary>
     public static ExpandedViewPredicateCalibrationResult Calibrate(DatabaseQuery query,DatabaseContainer database,
-        Func<object?,ReadOnlyMemory<byte>> encodeRow,CancellationToken cancellation=default){
-        ArgumentNullException.ThrowIfNull(query);
-        ArgumentNullException.ThrowIfNull(database);
-        ArgumentNullException.ThrowIfNull(encodeRow);
-        if(query.Kind!=global::Seamless.Database.System.DatabaseObjectKind.View||query.OpenStageSession is not {} open){
+        Func<object?,ReadOnlyMemory<byte>> encodeRow,CancellationToken cancellation=default)=>
+        Calibrate(query,database,encodeRow,null,cancellation);
+
+    internal static ExpandedViewPredicateCalibrationResult Calibrate(DatabaseQuery クエリ,DatabaseContainer database,
+        Func<object?,ReadOnlyMemory<byte>> 行を符号化する,Func<bool,int,int,double>? 固定試行時間,CancellationToken 取消トークン=default){
+        var 対象DB=database;
+        ArgumentNullException.ThrowIfNull(クエリ,"query");
+        ArgumentNullException.ThrowIfNull(対象DB,"database");
+        ArgumentNullException.ThrowIfNull(行を符号化する,"encodeRow");
+        if(クエリ.Kind!=global::Seamless.Database.System.DatabaseObjectKind.View||クエリ.OpenStageSession is not{} 読取を開く){
             throw new NotSupportedException("This query does not provide a comparable published view.");
         }
-        if(trial.Value is not null||QueryProfiler.Current is not null
-            ||database.Options.GatewayProfile is not null||database.Options.TransactionHistory is not null||database.Options.PreparedTransactionWal){
+        if(実行中の比較試行.Value is not null||QueryProfiler.Current is not null
+            ||対象DB.Options.GatewayProfile is not null||対象DB.Options.TransactionHistory is not null||対象DB.Options.PreparedTransactionWal){
             throw new NotSupportedException("Calibration requires an unprofiled current-value read snapshot.");
         }
 
         _=SqlServer.Functions.SqlSession.Default;
-        using var session=open(database,cancellation);
-        Condition? measured=null;
-        (long Rows,byte[] Digest)? expected=null;
-        List<ExpandedViewPredicateTrial> trials=[];
-        for(var block=0;block<2;block++){
-            for(var iteration=0;iteration<=8;iteration++){
-                var first=(block+iteration)%2!=0;
-                Run(first,block,iteration);
-                Run(!first,block,iteration);
+        using var セッション=読取を開く(対象DB,取消トークン);
+        校正条件? 計測条件=null;
+        (long Rows,byte[] Digest)? 期待結果=null;
+        List<ExpandedViewPredicateTrial> 試行一覧=[];
+        for(var ブロック=0;ブロック<2;ブロック++){
+            for(var 反復番号=0;反復番号<=8;反復番号++){
+                var 先頭=(ブロック+反復番号)%2!=0;
+                試行を実行する(先頭,ブロック,反復番号);
+                試行を実行する(!先頭,ブロック,反復番号);
             }
         }
 
-        var steady=trials.Where(item=>item.Iteration!=0).ToArray();
-        var earlier=Median(steady.Where(item=>item.BeforeJoin).Select(item=>item.Milliseconds));
-        var later=Median(steady.Where(item=>!item.BeforeJoin).Select(item=>item.Milliseconds));
-        var wins=earlier<later&&steady.GroupBy(row=>row.Block).All(block=>
-            block.GroupBy(row=>row.Iteration).GroupBy(pair=>pair.First().BeforeJoin).All(order=>
-                Median(order.Select(pair=>pair.Single(row=>row.BeforeJoin).Milliseconds-pair.Single(row=>!row.BeforeJoin).Milliseconds))<0));
-        if(wins&&measured is {} condition){
-            var store=profiles.GetValue(database,static _=>new());
-            var profile=new Profile(condition,trials[0].ExecutionId.ToString("D"),DateTimeOffset.UtcNow,later,earlier);
-            ImmutableInterlocked.AddOrUpdate(ref store.Items,query.Name,profile,(_,_)=>profile);
-        }
-        else if(measured is {} tested&&profiles.TryGetValue(database,out var stored)){
-            while(true){
-                var prior=Volatile.Read(ref stored.Items);
-                if(!prior.TryGetValue(query.Name,out var profile)||profile.Input!=tested){break;}
-                if(ReferenceEquals(Interlocked.CompareExchange(ref stored.Items,prior.Remove(query.Name),prior),prior)){break;}
-            }
-        }
-        return new(expected!.Value.Rows,wins,trials.ToArray());
+        var 結合前評価が速いか=校正を反映する(対象DB,クエリ.Name,計測条件,試行一覧);
+        return new(期待結果!.Value.Rows,結合前評価が速いか,試行一覧.ToArray());
 
-        void Run(bool early,int block,int iteration){
-            cancellation.ThrowIfCancellationRequested();
-            var sample=new Trial(database,query.Name,early);
-            trial.Value=sample;
+        void 試行を実行する(bool 結合前に評価するか,int ブロック番号,int 反復番号){
+            取消トークン.ThrowIfCancellationRequested();
+            var 比較試行=new 比較試行(対象DB,クエリ.Name,結合前に評価するか);
+            実行中の比較試行.Value=比較試行;
             try{
-                using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                Span<byte> length=stackalloc byte[sizeof(int)];
-                long rows=0,verificationTicks=0;
-                var started=Stopwatch.GetTimestamp();
-                if(session.ExecuteFinal([]) is not IEnumerable result){throw new InvalidOperationException("The view did not return rows.");}
-                foreach(var row in SqlServer.Functions.SqlProjection.ReadSqlRows(result)){
-                    cancellation.ThrowIfCancellationRequested();
-                    var verificationStarted=Stopwatch.GetTimestamp();
-                    var bytes=encodeRow(row).Span;
-                    BinaryPrimitives.WriteInt32LittleEndian(length,bytes.Length);
-                    digest.AppendData(length);
-                    digest.AppendData(bytes);
-                    verificationTicks+=Stopwatch.GetTimestamp()-verificationStarted;
-                    rows++;
+                using var ハッシュ値=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                Span<byte> 長さ=stackalloc byte[sizeof(int)];
+                long 結果行数=0,結果照合の経過時間=0;
+                var 開始時刻=Stopwatch.GetTimestamp();
+                if(セッション.ExecuteFinal([]) is not IEnumerable 結果){throw new InvalidOperationException("The view did not return rows.");}
+                foreach(var 行 in SqlServer.Functions.SqlProjection.ReadSqlRows(結果)){
+                    取消トークン.ThrowIfCancellationRequested();
+                    var 結果照合開始時刻=Stopwatch.GetTimestamp();
+                    var バイト数=行を符号化する(行).Span;
+                    BinaryPrimitives.WriteInt32LittleEndian(長さ,バイト数.Length);
+                    ハッシュ値.AppendData(長さ);
+                    ハッシュ値.AppendData(バイト数);
+                    結果照合の経過時間+=Stopwatch.GetTimestamp()-結果照合開始時刻;
+                    結果行数++;
                 }
-                var elapsed=Stopwatch.GetTimestamp()-started-verificationTicks;
-                if(sample.Input is not {} input||sample.ActualBeforeJoin!=early){
+                var 経過時間=Stopwatch.GetTimestamp()-開始時刻-結果照合の経過時間;
+                if(比較試行.入力条件 is not{} 校正入力||比較試行.実際に結合前に評価したか!=結合前に評価するか){
                     throw new NotSupportedException("The requested expanded view predicate branch was not reached.");
                 }
-                if(measured is {} previous&&previous!=input){throw new InvalidOperationException("Predicate calibration input changed.");}
-                measured=input;
-                var hash=digest.GetHashAndReset();
-                if(expected is {} prior&&(prior.Rows!=rows||!prior.Digest.AsSpan().SequenceEqual(hash))){
+                if(計測条件 is{} 直前の値&&直前の値!=校正入力){throw new InvalidOperationException("Predicate calibration input changed.");}
+                計測条件=校正入力;
+                var ハッシュ=ハッシュ値.GetHashAndReset();
+                if(期待結果 is{} 以前の値&&(以前の値.Rows!=結果行数||!以前の値.Digest.AsSpan().SequenceEqual(ハッシュ))){
                     throw new InvalidDataException("The expanded view predicate changed the values, occurrences or order.");
                 }
-                expected??=(rows,hash);
-                trials.Add(new(Guid.NewGuid(),early,block,iteration,Stopwatch.GetElapsedTime(0,elapsed).TotalMilliseconds));
-            }finally{trial.Value=null;}
+                期待結果??=(結果行数,ハッシュ);
+                試行一覧.Add(new(Guid.NewGuid(),結合前に評価するか,ブロック番号,反復番号,
+                    固定試行時間?.Invoke(結合前に評価するか,ブロック番号,反復番号)??Stopwatch.GetElapsedTime(0,経過時間).TotalMilliseconds));
+            }finally{実行中の比較試行.Value=null;}
         }
     }
 
-    private static double Median(IEnumerable<double> samples){
-        var sorted=samples.Order().ToArray();
-        return (sorted[(sorted.Length-1)/2]+sorted[sorted.Length/2])/2;
+    private static bool 校正を反映する(DatabaseContainer 対象DB,string 演算箇所,校正条件? 計測条件,List<ExpandedViewPredicateTrial> 試行一覧){
+        var 定常試行=試行一覧.Where(項目=>項目.Iteration!=0).ToArray();
+        var 結合前の時間=中央値を取得する(定常試行.Where(項目=>項目.BeforeJoin).Select(項目=>項目.Milliseconds));
+        var ビュー適用後の時間=中央値を取得する(定常試行.Where(項目=>!項目.BeforeJoin).Select(項目=>項目.Milliseconds));
+        var 結合前評価が速いか=結合前の時間<ビュー適用後の時間&&定常試行.GroupBy(行=>行.Block).All(ブロック=>
+            ブロック.GroupBy(行=>行.Iteration).GroupBy(試行の組=>試行の組.First().BeforeJoin).All(順序=>
+                中央値を取得する(順序.Select(試行の組=>試行の組.Single(行=>行.BeforeJoin).Milliseconds-試行の組.Single(行=>!行.BeforeJoin).Milliseconds))<0));
+        if(結合前評価が速いか&&計測条件 is{} 条件){
+            var ストア=DB別の校正結果.GetValue(対象DB,static _=>new());
+            var 校正=new 校正結果(条件,試行一覧[0].ExecutionId.ToString("D"),DateTimeOffset.UtcNow,ビュー適用後の時間,結合前の時間);
+            ImmutableInterlocked.AddOrUpdate(ref ストア.演算ごとの校正,演算箇所,校正,(_,_)=>校正);
+        }
+        else if(計測条件 is{} 検証済みの条件&&DB別の校正結果.TryGetValue(対象DB,out var 保存済み一覧)){
+            while(true){
+                var 以前の値=Volatile.Read(ref 保存済み一覧.演算ごとの校正);
+                if(!以前の値.TryGetValue(演算箇所,out var 校正)||校正.入力条件!=検証済みの条件){break;}
+                if(ReferenceEquals(Interlocked.CompareExchange(ref 保存済み一覧.演算ごとの校正,以前の値.Remove(演算箇所),以前の値),以前の値)){break;}
+            }
+        }
+        return 結合前評価が速いか;
+    }
+
+    private static double 中央値を取得する(IEnumerable<double> 標本一覧){
+        var 整列済み=標本一覧.Order().ToArray();
+        return (整列済み[(整列済み.Length-1)/2]+整列済み[整列済み.Length/2])/2;
     }
 }

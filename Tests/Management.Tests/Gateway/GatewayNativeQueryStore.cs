@@ -40,7 +40,7 @@ public sealed class GatewayNativeQueryStore{
         await host.Transactions.InstallPrebuiltNativeQueryAsync(Artifact(root,host));
         using var gateway=new GatewayServer(host.Databases,new(){TdsPort=0,HttpPort=0,NativePort=0});
         gateway.Start();
-        var queryActivity=host.Transactions.QueryActivity;
+        var queryActivity=host.Transactions.前景クエリの活動状態;
 
         await CheckInterruption(async()=>{
             using var sql=new SqlConnection($"Data Source=127.0.0.1,{gateway.TdsPort};Initial Catalog=fixture;User Id=sa;Password=dummy;Encrypt=False;TrustServerCertificate=True;Connect Timeout=5;");
@@ -58,28 +58,28 @@ public sealed class GatewayNativeQueryStore{
         });
         await CheckInterruption(()=>Check(gateway.NativePort,host));
         await gateway.StopAsync();
-        await using var next=Assert.IsType<ForegroundQueryActivity.CalibrationLease>(queryActivity.TryStartCalibration());
-        Assert.False(next.Token.IsCancellationRequested);
+        await using var next=Assert.IsType<前景クエリの活動.校正リース>(queryActivity.校正を開始できるか());
+        Assert.False(next.中断トークン.IsCancellationRequested);
 
         async Task CheckInterruption(Func<Task> execute){
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var candidate=queryActivity.TryStartCalibration();
+            var candidate=queryActivity.校正を開始できるか();
             while(candidate is null){
                 await Task.Delay(1,deadline.Token);
-                candidate=queryActivity.TryStartCalibration();
+                candidate=queryActivity.校正を開始できるか();
             }
             await using var trial=candidate;
             using var releaseCleanup=new ManualResetEventSlim();
             var enteredCleanup=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var callback=trial.Token.Register(()=>{
+            using var callback=trial.中断トークン.Register(()=>{
                 enteredCleanup.TrySetResult();
                 releaseCleanup.Wait();
             });
             try{
                 await execute().WaitAsync(deadline.Token);
-                Assert.True(trial.Token.IsCancellationRequested);
+                Assert.True(trial.中断トークン.IsCancellationRequested);
                 await enteredCleanup.Task.WaitAsync(deadline.Token);
-                Assert.Null(queryActivity.TryStartCalibration());
+                Assert.Null(queryActivity.校正を開始できるか());
             }finally{releaseCleanup.Set();}
         }
     }

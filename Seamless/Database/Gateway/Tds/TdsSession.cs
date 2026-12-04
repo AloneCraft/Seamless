@@ -337,7 +337,7 @@ public sealed partial class TdsSession{
                     IDisposable? activity=null;
                     try{
                         if(next.Value.PacketType is TdsConstants.PacketTypeSqlBatch or TdsConstants.PacketTypeTransactionManager or 0x03){
-                            activity=this.sqlEngine.Databases.GatewayTransactions?.QueryActivity.BeginQuery();
+                            activity=this.sqlEngine.Databases.GatewayTransactions?.前景クエリの活動状態.前景クエリを始める();
                         }
                         await channel.Writer.WriteAsync((next.Value,reservation,activity),stopped.Token);
                         reservation=null;

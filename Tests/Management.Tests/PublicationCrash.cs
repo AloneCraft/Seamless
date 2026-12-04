@@ -54,6 +54,13 @@ public static class CrashProbe{
         if(args is ["--store-placement-comparison",var comparisonRoot,var comparisonVolume]){
             return ExternalTableStorage.ComparePlacementsAcrossVolumesAsync(comparisonRoot,comparisonVolume).GetAwaiter().GetResult();
         }
+        if(args is ["--store-placement-comparison-and-move",var placementMoveRoot,var placementMoveVolume,var placementRows]){
+            return ExternalTableStorage.ComparePlacementsAcrossVolumesAsync(placementMoveRoot,placementMoveVolume,
+                int.Parse(placementRows,System.Globalization.CultureInfo.InvariantCulture)).GetAwaiter().GetResult();
+        }
+        if(args is ["--store-placement-comparison-device-reads",var deviceReadRoot,var deviceReadVolume]){
+            return ExternalTableStorage.ComparePlacementsAcrossVolumesAsync(deviceReadRoot,deviceReadVolume,moveRows:1024,requireDeviceReads:true).GetAwaiter().GetResult();
+        }
         if(args is ["--online-store-move-crash",var moveRoot,var moveId,var moveStage,var moveMarker]){
             return ExternalTableStorage.StopDuringOnlineMoveAsync(moveRoot,Guid.Parse(moveId),moveStage,moveMarker).GetAwaiter().GetResult();
         }
@@ -89,7 +96,7 @@ public static class CrashProbe{
         }
         if(args.Length!=4||args[0]!="--publication-probe"){return 2;}var root=args[1];var phase=args[2];var marker=args[3];
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
-        service.PublicationCheckpoint=(current,id)=>{if(current!=phase){return;}using var process=Process.GetCurrentProcess();var temporary=marker+".tmp";File.WriteAllText(temporary,JsonSerializer.Serialize(new{Id=id,Pid=process.Id,Created=process.StartTime.ToUniversalTime(),Phase=current,OwnerHandleFlags=RecoveryLockDiagnostic.OwnerHandleFlags(store),HasCalibrationReservation=store.ReadPublishedCalibrationReservation("db") is not null}));File.Move(temporary,marker);Thread.Sleep(Timeout.Infinite);};
+        service.PublicationCheckpoint=(current,id)=>{if(current!=phase){return;}using var process=Process.GetCurrentProcess();var temporary=marker+".tmp";File.WriteAllText(temporary,JsonSerializer.Serialize(new{Id=id,Pid=process.Id,Created=process.StartTime.ToUniversalTime(),Phase=current,OwnerHandleFlags=RecoveryLockDiagnostic.OwnerHandleFlags(store),HasCalibrationReservation=store.公開校正の予約を読む("db") is not null}));File.Move(temporary,marker);Thread.Sleep(Timeout.Infinite);};
         NativeWorkflow.Publish(service,user,NativeWorkflow.Database());return 0;
     }
 }
@@ -123,9 +130,9 @@ public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output
         else{Assert.Equal(OperationState.OutcomeUnknown,operation.State);Assert.Throws<ManagementException>(()=>service.GetDefinition(user,"db"));Assert.DoesNotContain(service.History(user).Items,item=>item.Action=="Applied");}
         if(committed){
             var active=service.GetDefinition(user,"db");
-            Assert.Equal(new PublishedCalibrationReservation(1,"db",active.Version,active.ArtifactHash),store.ReadPublishedCalibrationReservation("db"));
+            Assert.Equal(new 公開校正予約(1,"db",active.Version,active.ArtifactHash),store.公開校正の予約を読む("db"));
         }else{
-            Assert.Null(store.ReadPublishedCalibrationReservation("db"));
+            Assert.Null(store.公開校正の予約を読む("db"));
         }
     }
     internal static async Task<int> RunRecoveryProbeAsync(int repetitions){
@@ -148,6 +155,6 @@ public sealed class PublicationCrash(Xunit.Abstractions.ITestOutputHelper output
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");using var service=new Seamless.Management.Server.ManagementService(store);var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
         var draft=service.SaveDraft(user,new(NativeWorkflow.Database(),0,0));var preview=service.Preview(user,new("db",draft.Revision));service.PublicationCheckpoint=(phase,id)=>{if(phase=="Prepared"){service.Cancel(user,id);}};
         var result=service.Apply(user,new("db",draft.Revision,preview.Token,Guid.NewGuid()));Assert.Equal(OperationState.Cancelled,result.State);Assert.Throws<ManagementException>(()=>service.GetDefinition(user,"db"));
-        Assert.Null(store.ReadPublishedCalibrationReservation("db"));
+        Assert.Null(store.公開校正の予約を読む("db"));
     }
 }

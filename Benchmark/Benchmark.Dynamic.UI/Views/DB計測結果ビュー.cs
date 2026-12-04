@@ -85,6 +85,13 @@ internal sealed class DB計測結果ビュー:VerticalStackLayout{
                 }
                 if(試行.OutputRows is{} 件数){行.Add($"取得行数  {件数:N0}");}
             }
+            if(校正.Diagnostics.Count==0){行.Add("実行診断  未取得");}
+            foreach(var 診断 in 校正.Diagnostics){
+                行.Add($"実行診断  シード {診断.Seed}  試行方式 {診断.Route}  述語位置 {診断.PredicateOffset?.ToString()??"未取得"}");
+                行.Add($"選択方式 {診断.SelectedRoute??"未取得"}  実行方式 {診断.ActualRoute??"未取得"}  理由 {診断.Reason??"未取得"}");
+                行.Add($"クエリ実行ID {診断.ExecutionId?.ToString()??"未取得"}  校正ID {診断.CalibrationId??"未取得"}");
+                行.Add($"シード別比較ID {診断.ComparisonId??"未取得"}");
+            }
             if(校正.ReplayOf is{} 元実行){行.Add($"再現元の実行ID  {元実行}");}
             行.Add($"実行ID  {校正.RunId??"未取得"}\n校正元比較ID  {校正.ComparisonId}\n生ログ  {校正.SourceLog??"未取得"}\nSHA-256  {校正.SourceSha256??"未取得"}");
             this.詳細.Text=string.Join("\n",行);

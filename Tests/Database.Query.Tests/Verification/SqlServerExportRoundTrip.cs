@@ -66,7 +66,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using var original=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             var exported=SeamlessCatalogReader.Read(type);
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(original,exported,file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,exported.Catalog.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,exported.Catalog.DefaultCollation);
 
             settings.InitialCatalog=target;
             var restored=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
@@ -601,7 +601,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 Assert.Single(rebound.Schemas,schema=>schema.Name=="dbo").Tables,item=>item.Name=="Items").CheckConstraints).Definition);
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,original,file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.Catalog.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.Catalog.DefaultCollation);
             settings.InitialCatalog=target;
             await using var sql=new SqlConnection(settings.ConnectionString);
             await sql.OpenAsync();
@@ -745,7 +745,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 .Columns.Single(static column=>column.Name=="Score").DefaultDefinition);
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,catalog,file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,catalog.Catalog.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,catalog.Catalog.DefaultCollation);
             settings.InitialCatalog=target;
             await using var sql=new SqlConnection(settings.ConnectionString);
             await sql.OpenAsync();
@@ -929,8 +929,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var tablePosition=sql.IndexOf("CREATE TABLE [dbo].[Items]",StringComparison.Ordinal);
             var functionPosition=sql.IndexOf("CREATE FUNCTION [dbo].[LookupItem]",StringComparison.Ordinal);
             Assert.True(tablePosition>=0&&functionPosition>tablePosition,sql);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,scripted,directory,file);
-            await SqlServerDatabaseExporter.ExportAsync(database,catalog,new(master.ConnectionString,target){DataDirectory=directory});
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,scripted,directory,file);
+            await SqlServerDatabaseExporter.ExportAsync(database,catalog,new(settings.ConnectionString,target){DataDirectory=directory});
             foreach(var name in new[]{target,scripted}){
                 await global::Seamless.Tests.SqlServerTestStorage.VerifyFilesAsync(master,name,directory);
                 settings.InitialCatalog=name;
@@ -1024,7 +1024,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 _=GeneratedDatabaseLoader.Load(database,generated.Tables,source);
             }
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -1113,7 +1113,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             using(var group=new SqlCommand($"ALTER DATABASE [{target}] ADD FILEGROUP [USERDATA];",master)){_=await group.ExecuteNonQueryAsync();}
             var escaped=extraFile.Replace("'","''",StringComparison.Ordinal);
             using(var physical=new SqlCommand($"ALTER DATABASE [{target}] ADD FILE (NAME=N'{target}_userdata',FILENAME=N'{escaped}',SIZE=8MB,FILEGROWTH=8MB) TO FILEGROUP [USERDATA];",master)){
@@ -2373,7 +2373,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 GO
 
                 """);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -2852,7 +2852,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -2943,7 +2943,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             using(var group=new SqlCommand($"ALTER DATABASE [{target}] ADD FILEGROUP [USERDATA];",master)){_=await group.ExecuteNonQueryAsync();}
             var escaped=extraFile.Replace("'","''",StringComparison.Ordinal);
             using(var physical=new SqlCommand($"ALTER DATABASE [{target}] ADD FILE (NAME=N'{target}_userdata',FILENAME=N'{escaped}',SIZE=8MB,FILEGROWTH=8MB) TO FILEGROUP [USERDATA];",master)){
@@ -3032,7 +3032,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation,dataStem);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation,dataStem);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3112,7 +3112,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3177,7 +3177,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3241,7 +3241,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3394,7 +3394,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3480,7 +3480,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3583,7 +3583,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var rows=new SqlServerImportSource(source,generated.Tables)){_=GeneratedDatabaseLoader.Load(database,generated.Tables,rows);}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3683,7 +3683,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3775,7 +3775,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             Assert.Contains("CURSOR FAST_FORWARD READ_ONLY",sql,StringComparison.Ordinal);
             Assert.Contains("FOR SYSTEM_TIME AS OF",sql,StringComparison.Ordinal);
             Assert.Contains("COALESCE((SELECT MIN",sql,StringComparison.Ordinal);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,catalog.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,catalog.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3882,7 +3882,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -3977,7 +3977,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
             Assert.Contains(" UNION ALL ",await File.ReadAllTextAsync(file),StringComparison.Ordinal);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -4105,7 +4105,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
             Assert.Contains("FOR SYSTEM_TIME AS OF @Cutoff",await File.ReadAllTextAsync(file),StringComparison.OrdinalIgnoreCase);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,fixture.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,fixture.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -4178,7 +4178,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var script=await File.ReadAllTextAsync(file);
             Assert.Contains("WITH EXECUTE AS OWNER AS BEGIN SET NOCOUNT ON; SET XACT_ABORT ON;",script,StringComparison.Ordinal);
             Assert.Contains("RETURN 0;",script,StringComparison.Ordinal);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -4327,7 +4327,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 GO
 
                 """);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,sourceName,directory,file);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,sourceName,directory,file);
             settings.InitialCatalog=sourceName;
             var sourceSettings=settings.ConnectionString;
             var source=await new SqlServerCatalogReader(sourceSettings).ReadForTransferAsync();
@@ -4343,7 +4343,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
             using var rows=new SqlServerImportSource(sourceSettings,generated.Tables,consistentRead:true);
             _=GeneratedDatabaseLoader.Load(database,generated.Tables,rows);
-            _=await SqlServerDatabaseExporter.ExportAsync(database,published,new(master.ConnectionString,targetName){DataDirectory=directory});
+            _=await SqlServerDatabaseExporter.ExportAsync(database,published,new(settings.ConnectionString,targetName){DataDirectory=directory});
             await global::Seamless.Tests.SqlServerTestStorage.VerifyFilesAsync(master,targetName,directory);
             settings.InitialCatalog=targetName;
             var target=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
@@ -5097,7 +5097,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
@@ -5167,7 +5167,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var sql=await File.ReadAllTextAsync(file);
             Assert.Contains("SUM(",sql);
             Assert.DoesNotContain("COALESCE(SUM(",sql);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
@@ -5242,7 +5242,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var declaration=sql.IndexOf("CREATE FUNCTION [dbo].[ufnLeadingZeros]",StringComparison.Ordinal);
             var createTable=sql.IndexOf("CREATE TABLE [Sales].[Customer]",StringComparison.Ordinal);
             Assert.True(declaration>=0&&createTable>declaration);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
@@ -5370,8 +5370,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             settings.InitialCatalog=oracle;
             await using var baseline=new SqlConnection(settings.ConnectionString);
             await baseline.OpenAsync();
@@ -5482,8 +5482,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             settings.InitialCatalog=oracle;
             await using var baseline=new SqlConnection(settings.ConnectionString);
             await baseline.OpenAsync();
@@ -5611,8 +5611,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             settings.InitialCatalog=oracle;
             await using var baseline=new SqlConnection(settings.ConnectionString);
             await baseline.OpenAsync();
@@ -5706,8 +5706,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             settings.InitialCatalog=oracle;
             await using var baseline=new SqlConnection(settings.ConnectionString);
             await baseline.OpenAsync();
@@ -5806,8 +5806,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             settings.InitialCatalog=oracle;
             await using var baseline=new SqlConnection(settings.ConnectionString);
             await baseline.OpenAsync();
@@ -5908,8 +5908,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             var baselineSettings=new SqlConnectionStringBuilder(settings.ConnectionString){InitialCatalog=oracle};
             await using var baseline=new SqlConnection(baselineSettings.ConnectionString);
             await baseline.OpenAsync();
@@ -6010,8 +6010,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
             Assert.Contains("@ErrorLogID int = 0 OUTPUT",await File.ReadAllTextAsync(file),StringComparison.Ordinal);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,oracle,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,oracle,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             settings.InitialCatalog=oracle;
@@ -6118,7 +6118,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
             Assert.Equal(5,(await File.ReadAllTextAsync(file)).Split("OPTION (MAXRECURSION 25)",StringSplitOptions.None).Length);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
@@ -6213,7 +6213,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 throw;
             }
             Assert.Contains("SET NOCOUNT ON; PRINT",await File.ReadAllTextAsync(file),StringComparison.Ordinal);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
@@ -6491,7 +6491,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,collation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,collation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
@@ -6592,7 +6592,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
             if(expectedSql is not null){Assert.Contains(expectedSql,await File.ReadAllTextAsync(file),StringComparison.Ordinal);}
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             var restored=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
             var restoredView=Assert.Single(Assert.Single(restored.Schemas,item=>item.Name==viewSchemaName).Views);
@@ -6669,7 +6669,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             Assert.Contains("CONVERT(nvarchar(1000),",sql,StringComparison.Ordinal);
             var statements=plan.Script.Schemas.Concat(plan.Script.Tables).Append(sql);
             await File.WriteAllLinesAsync(file,statements.SelectMany(static statement=>new[]{statement,"GO"}));
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             var restored=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
             var restoredView=Assert.Single(Assert.Single(restored.Schemas,static schema=>schema.Name=="Website").Views);
@@ -6821,7 +6821,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 work,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal))])!;
             using(var snapshot=database.BeginUnpublishedSnapshot()){snapshot.Complete();}
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file,original.DefaultCollation);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -6937,7 +6937,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 "INSERT dbo.Items VALUES (1),(2); CREATE USER PolicyProbe WITHOUT LOGIN; GRANT SELECT, UPDATE ON dbo.Items TO PolicyProbe;","GO",
                 "CREATE FUNCTION dbo.CanRead(@Id int) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS Allowed WHERE @Id=1;","GO",
                 Assert.Single(script.SecurityPolicies),"GO"]);
-            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,target,directory,file);
+            await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file);
             settings.InitialCatalog=target;
             await using var restored=new SqlConnection(settings.ConnectionString);
             await restored.OpenAsync();
@@ -7210,7 +7210,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                     ?await SqlServerDatabaseExporter.ExportAsync(database,seamless,new(connectionString,targetName){DataDirectory=targetDirectory})
                     :new SqlServerExportResult(targetName,new Dictionary<string,long>(),[],null);
                 if(restoreFile is not null){
-                    await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,targetName,targetDirectory,restoreFile,sourceCatalog.DefaultCollation);
+                    await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,connectionString,targetName,targetDirectory,restoreFile,sourceCatalog.DefaultCollation);
                 }
                 await global::Seamless.Tests.SqlServerTestStorage.VerifyFilesAsync(master,targetName,targetDirectory);
                 var target=new SqlConnectionStringBuilder(connectionString){InitialCatalog=targetName,ColumnEncryptionSetting=SqlConnectionColumnEncryptionSetting.Disabled}.ConnectionString;

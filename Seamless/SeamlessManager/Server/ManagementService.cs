@@ -13,7 +13,7 @@ public sealed partial class ManagementService:IDisposable{
         TemporaryDirectory=Path.Combine(this.store.Root,"temporary","ipc")
     });
     private readonly ManagementStore store;
-    internal global::Seamless.Database.Gateway.Hosting.ForegroundQueryActivity QueryActivity=>this.store.QueryActivity;
+    internal global::Seamless.Database.Gateway.Hosting.前景クエリの活動 前景クエリの活動状態=>this.store.前景クエリの活動状態;
     private readonly NativeRuntime runtime;
     private readonly ConcurrentDictionary<string,ManagementSession> sessions=new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,(int Failures,DateTimeOffset Until)> failures=new(StringComparer.Ordinal);

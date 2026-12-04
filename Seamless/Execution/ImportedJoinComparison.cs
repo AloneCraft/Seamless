@@ -8,250 +8,261 @@ using Seamless.Transactions;
 
 namespace Seamless.Execution;
 
-internal readonly record struct ImportedJoinCalibrationInput(long OuterRows,long InnerRows,ulong OuterResidency,ulong InnerResidency,
-    long StoreRevision,int LogicalProcessors,long MemoryLimitBytes);
-internal sealed record ImportedJoinCostCalibration(ImportedJoinCalibrationInput Input,double HashMilliseconds,double PrimaryKeyMilliseconds,string ComparisonId,
-    DateTimeOffset MeasuredAt){
-    public TypedCompositeJoinCalibration? TypedComposite{get;init;}
-    public long? VerifiedPreferenceRevision{get;init;}
-}
-internal sealed record TypedCompositeJoinCalibration(double ReservedMilliseconds,long ReservedBytes,long HashLookupPayloadBytes);
-internal sealed record ScopedImportedJoinCalibration(ImportedJoinCostCalibration Profile,TransactionScope Scope,Assembly Assembly);
-
-
 [EditorBrowsable(EditorBrowsableState.Never)]
 public enum ImportedJoinComparisonMode{Automatic,Hash,PrimaryKey,DedicatedCalibration,ReservedHash,ResidentModel,ReservedHashInt32}
 
 /// <summary>一度の公開クエリの比較実行にだけ適用する、取り込み結合一箇所の方式指定。</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public sealed class ImportedJoinComparison:IDisposable{
-    private const string PointSwitch="Seamless.FLinq.CompareImportedJoinPrimaryKey";
-    private static readonly AsyncLocal<ImportedJoinComparison?> current=new();
-    private readonly string site;
-    private readonly ImportedJoinComparisonMode mode;
-    private readonly bool measureCalibrationInput;
-    private readonly ScopedImportedJoinCalibration? dedicatedCalibration;
-    private readonly ResidentJoinKernelProfile? residentKernelProfile;
-    private readonly bool measureLookupBuild;
-    private readonly bool useTypedCompositeProbe;
-    private long lookupBuildStarted,lookupBuildBeforeBytes;
-    private (long Ticks,long ThreadAllocatedBytes,int Builds) lookupBuild;
-    private long? lookupArrayPayloadBytes;
-    private int observed=-1,disposed;
-    private int observedOperatorId=int.MinValue;
+    private const string 主キー探索の切替名="Seamless.FLinq.CompareImportedJoinPrimaryKey";
+    private static readonly AsyncLocal<ImportedJoinComparison?> 現在の比較=new();
+    private readonly string 比較対象の演算箇所;
+    private readonly ImportedJoinComparisonMode 比較方式;
+    private readonly bool 校正入力を記録するか;
+    private readonly 読取スコープ付き結合校正? 専用校正;
+    private readonly ResidentJoinKernelProfile? 常駐結合の基礎校正;
+    private readonly bool 探索表構築を計測するか;
+    private readonly bool 型付き複合キー探索を使うか;
+    private readonly bool ストレージ入力を記録するか;
+    private bool ストレージ入力を記録したか;
+    private long 探索表構築の開始時刻,探索表構築前の割り当てバイト数;
+    private (long Ticks,long ThreadAllocatedBytes,int Builds) 探索表構築の計測値;
+    private long? 探索表配列のバイト数;
+    private int 観測済みの経路=-1,破棄状態;
+    private int 観測済みの演算ID=int.MinValue;
 
-    private ImportedJoinComparison(string site,ImportedJoinComparisonMode mode,bool measureCalibrationInput,
-        ScopedImportedJoinCalibration? dedicatedCalibration,ResidentJoinKernelProfile? residentKernelProfile,bool measureLookupBuild,bool useTypedCompositeProbe){
-        this.site=site;
-        this.mode=mode;
-        this.measureCalibrationInput=measureCalibrationInput;
-        this.dedicatedCalibration=dedicatedCalibration;
-        this.residentKernelProfile=residentKernelProfile;
-        this.measureLookupBuild=measureLookupBuild;
-        this.useTypedCompositeProbe=useTypedCompositeProbe;
+    private ImportedJoinComparison(string 比較対象の演算箇所,ImportedJoinComparisonMode 比較方式,bool 校正入力を取得するか,
+        読取スコープ付き結合校正? 専用校正値,ResidentJoinKernelProfile? 常駐結合の基礎校正,bool 探索表構築を計測するか,bool 型付き複合キー探索を使うか,
+        bool ストレージ入力を記録するか){
+        this.比較対象の演算箇所=比較対象の演算箇所;
+        this.比較方式=比較方式;
+        this.校正入力を記録するか=校正入力を取得するか;
+        this.専用校正=専用校正値;
+        this.常駐結合の基礎校正=常駐結合の基礎校正;
+        this.探索表構築を計測するか=探索表構築を計測するか;
+        this.型付き複合キー探索を使うか=型付き複合キー探索を使うか;
+        this.ストレージ入力を記録するか=ストレージ入力を記録するか;
     }
 
-    public static ImportedJoinComparison Begin(string site,ImportedJoinComparisonMode mode)=>Begin(site,mode,false);
-    internal static ImportedJoinComparison Begin(string site,ImportedJoinComparisonMode mode,bool measureCalibrationInput,
-        ScopedImportedJoinCalibration? dedicatedCalibration=null,ResidentJoinKernelProfile? residentKernelProfile=null,bool measureLookupBuild=false,
-        bool useTypedCompositeProbe=false){
-        ArgumentException.ThrowIfNullOrWhiteSpace(site);
-        if(site.Length>128){throw new ArgumentOutOfRangeException(nameof(site));}
-        if(!Enum.IsDefined(mode)||(mode==ImportedJoinComparisonMode.DedicatedCalibration)!=(dedicatedCalibration is not null)
-            ||(mode==ImportedJoinComparisonMode.ResidentModel)!=(residentKernelProfile is not null)){
-            throw new ArgumentOutOfRangeException(nameof(mode));
+    public static ImportedJoinComparison Begin(string site,ImportedJoinComparisonMode mode)=>比較計測を開始する(site,mode,false);
+    internal static ImportedJoinComparison 比較計測を開始する(string 演算箇所,ImportedJoinComparisonMode 比較する方式,bool 校正入力を計測するか,
+        読取スコープ付き結合校正? 専用校正値=null,ResidentJoinKernelProfile? 常駐結合の校正=null,bool 探索表構築を計測するか=false,
+        bool 型付き複合キー探索を使うか=false,bool ストレージ入力を記録するか=false){
+        ArgumentException.ThrowIfNullOrWhiteSpace(演算箇所,"site");
+        if(演算箇所.Length>128){throw new ArgumentOutOfRangeException("site");}
+        if(!Enum.IsDefined(比較する方式)||(比較する方式==ImportedJoinComparisonMode.DedicatedCalibration)!=(専用校正値 is not null)
+            ||(比較する方式==ImportedJoinComparisonMode.ResidentModel)!=(常駐結合の校正 is not null)){
+            throw new ArgumentOutOfRangeException("mode");
         }
-        if(current.Value is {} held&&Volatile.Read(ref held.disposed)==0){throw new InvalidOperationException("A join comparison is already active in this execution.");}
-        var comparison=new ImportedJoinComparison(site,mode,measureCalibrationInput,dedicatedCalibration,residentKernelProfile,measureLookupBuild,useTypedCompositeProbe);
-        current.Value=comparison;
-        return comparison;
+        if(現在の比較.Value is{} 実行中の比較&&Volatile.Read(ref 実行中の比較.破棄状態)==0){throw new InvalidOperationException("A join comparison is already active in this execution.");}
+        var 対象の比較=new ImportedJoinComparison(演算箇所,比較する方式,校正入力を計測するか,専用校正値,常駐結合の校正,探索表構築を計測するか,
+            型付き複合キー探索を使うか,ストレージ入力を記録するか);
+        現在の比較.Value=対象の比較;
+        return 対象の比較;
     }
 
     public ImportedJoinLookupRoute? ActualRoute{
         get{
-            var route=Volatile.Read(ref this.observed);
-            return route<0?null:(ImportedJoinLookupRoute)route;
+            var 経路=Volatile.Read(ref this.観測済みの経路);
+            return 経路<0?null:(ImportedJoinLookupRoute)経路;
         }
     }
-    internal int? ActualOperatorId{
+    internal int? 実行した演算ID{
         get{
-            var id=Volatile.Read(ref this.observedOperatorId);
-            return id<0?null:id;
+            var 識別子=Volatile.Read(ref this.観測済みの演算ID);
+            return 識別子<0?null:識別子;
         }
     }
 
     public static bool IsPrimaryKeyEnabled(string site){
-        var comparison=ForSite(site);
-        if(comparison?.mode==ImportedJoinComparisonMode.PrimaryKey){return true;}
-        if(comparison?.mode==ImportedJoinComparisonMode.Hash){return false;}
-        return AppContext.TryGetSwitch(PointSwitch,out var enabled)&&enabled;
+        var 対象の比較=演算箇所の比較を取得する(site);
+        if(対象の比較?.比較方式==ImportedJoinComparisonMode.PrimaryKey){return true;}
+        if(対象の比較?.比較方式==ImportedJoinComparisonMode.Hash){return false;}
+        return AppContext.TryGetSwitch(主キー探索の切替名,out var 有効か)&&有効か;
     }
 
-    internal ImportedJoinCalibrationInput? CalibrationInput{get;private set;}
-    internal TransactionScope? CalibrationScope{get;private set;}
-    internal Assembly? CalibrationAssembly{get;private set;}
-    internal long? ReservedHashBytes{get;private set;}
-    internal ResidentJoinDecision? ResidentDecision{get;private set;}
-    internal (long Ticks,long ThreadAllocatedBytes,int Builds) LookupBuild=>this.lookupBuildStarted==0?this.lookupBuild:default;
-    internal long? LookupArrayPayloadBytes=>this.lookupBuildStarted==0?this.lookupArrayPayloadBytes:null;
-    internal bool UsedTypedCompositeProbe{get;private set;}
-    internal bool TypedCompositeProbeAvailable{get;private set;}
+    internal 取り込み結合校正入力? 校正入力{get;private set;}
+    internal (JoinStorageTableId[]? Outer,JoinStorageTableId[]? Inner) 入力側のストア一覧{get;private set;}
+    internal TransactionScope? 校正の読取スコープ{get;private set;}
+    internal Assembly? 校正対象アセンブリ{get;private set;}
+    internal long? 予約付きハッシュの予約バイト数{get;private set;}
+    internal ResidentJoinDecision? 常駐結合の判断{get;private set;}
+    internal (long Ticks,long ThreadAllocatedBytes,int Builds) 探索表構築の観測=>this.探索表構築の開始時刻==0?this.探索表構築の計測値:default;
+    internal long? 探索表配列の実体バイト数=>this.探索表構築の開始時刻==0?this.探索表配列のバイト数:null;
+    internal bool 型付き複合キー探索を使ったか{get;private set;}
+    internal bool 型付き複合キー探索を使えたか{get;private set;}
     /// <summary>生成された結合が、明示的な比較指定に限り型付き探索キーを使う。</summary>
     public static bool TrySelectTypedCompositeProbe(string site){
-        if(ForSite(site) is not{} comparison){return false;}
-        comparison.TypedCompositeProbeAvailable=true;
-        comparison.UsedTypedCompositeProbe=comparison.useTypedCompositeProbe;
-        return comparison.UsedTypedCompositeProbe;
+        if(演算箇所の比較を取得する(site) is not{} 対象の比較){return false;}
+        対象の比較.型付き複合キー探索を使えたか=true;
+        対象の比較.型付き複合キー探索を使ったか=対象の比較.型付き複合キー探索を使うか;
+        return 対象の比較.型付き複合キー探索を使ったか;
     }
-    public static bool IsReservedHashRequested(string site)=>ForSite(site)?.mode==ImportedJoinComparisonMode.ReservedHash;
-    public static bool IsReservedInt32HashRequested(string site)=>ForSite(site)?.mode==ImportedJoinComparisonMode.ReservedHashInt32;
-    public static bool IsResidentModelRequested(string site)=>ForSite(site)?.mode==ImportedJoinComparisonMode.ResidentModel;
-    internal static void RecordReservedHashBytes(string site,long bytes){
-        if(ForSite(site) is{mode:ImportedJoinComparisonMode.ReservedHash or ImportedJoinComparisonMode.ResidentModel or ImportedJoinComparisonMode.ReservedHashInt32} comparison){
-            comparison.ReservedHashBytes=bytes;
+    public static bool IsReservedHashRequested(string site)=>演算箇所の比較を取得する(site)?.比較方式==ImportedJoinComparisonMode.ReservedHash;
+    public static bool IsReservedInt32HashRequested(string site)=>演算箇所の比較を取得する(site)?.比較方式==ImportedJoinComparisonMode.ReservedHashInt32;
+    public static bool IsResidentModelRequested(string site)=>演算箇所の比較を取得する(site)?.比較方式==ImportedJoinComparisonMode.ResidentModel;
+    internal static void 予約付きハッシュのバイト数を記録する(string 演算箇所,long バイト数){
+        if(演算箇所の比較を取得する(演算箇所) is{比較方式:ImportedJoinComparisonMode.ReservedHash or ImportedJoinComparisonMode.ResidentModel or ImportedJoinComparisonMode.ReservedHashInt32} 対象の比較){
+            対象の比較.予約付きハッシュの予約バイト数=バイト数;
         }
     }
-    internal static ResidentJoinDecision ChooseResident(string site,ImportedJoinCalibrationInput? input,bool? nullLiftedKey,bool supportsInt32Hash){
-        if(ForSite(site) is not{residentKernelProfile:{} profile} comparison){
+    internal static ResidentJoinDecision 常駐結合方式を選択する(string 演算箇所,取り込み結合校正入力? 校正入力,bool? NULL許容キーか,bool 整数ハッシュを使用できるか){
+        if(演算箇所の比較を取得する(演算箇所) is not{常駐結合の基礎校正:{} 校正} 比較){
             throw new InvalidOperationException("A resident kernel profile was not attached to the comparison.");
         }
-        return comparison.ResidentDecision=profile.Decide(input,nullLiftedKey,supportsInt32Hash);
+        return 比較.常駐結合の判断=校正.方式を選択する(校正入力,NULL許容キーか,整数ハッシュを使用できるか);
     }
-    internal static ResidentJoinDecision? ReadResidentDecision(string site)=>ForSite(site)?.ResidentDecision;
-    internal static bool ShouldReadCalibrationInput(string site)=>ForSite(site)?.measureCalibrationInput==true;
-    internal static void ObserveCalibrationInput(string site,ImportedJoinCalibrationInput? input,TransactionScope scope,Assembly assembly){
-        if(ForSite(site) is{measureCalibrationInput:true} comparison){
-            comparison.CalibrationInput=input;
-            comparison.CalibrationScope=scope;
-            comparison.CalibrationAssembly=assembly;
+    internal static ResidentJoinDecision? 常駐結合の判断を読む(string 演算箇所)=>演算箇所の比較を取得する(演算箇所)?.常駐結合の判断;
+    internal static bool 校正入力を取得するか(string 演算箇所)=>演算箇所の比較を取得する(演算箇所)?.校正入力を記録するか==true;
+    internal static void 校正入力を記録する(string 演算箇所,取り込み結合校正入力? 校正入力,TransactionScope 読取スコープ,Assembly 対象アセンブリ,
+        in StrategySelectionInput 入力条件){
+        if(演算箇所の比較を取得する(演算箇所) is not{} 比較){return;}
+        if(比較.校正入力を記録するか){
+            比較.校正入力=校正入力;
+            比較.校正の読取スコープ=読取スコープ;
+            比較.校正対象アセンブリ=対象アセンブリ;
         }
+        if(比較.ストレージ入力を記録するか){比較.ストレージ入力を記録する(入力条件.校正対象ストアを取得する(読取スコープ));}
     }
 
-    internal static ImportedJoinCostCalibration? DedicatedCalibration(string site,TransactionScope scope,Assembly assembly)=>
-        ForSite(site)?.dedicatedCalibration is{} calibration&&ReferenceEquals(calibration.Scope,scope)
-            &&ReferenceEquals(calibration.Assembly,assembly)?calibration.Profile:null;
+    private void ストレージ入力を記録する((JoinStorageTableId[]? Outer,JoinStorageTableId[]? Inner) 入力一覧){
+        if(!this.ストレージ入力を記録したか){
+            this.入力側のストア一覧=入力一覧;
+            this.ストレージ入力を記録したか=true;
+            return;
+        }
+        var (外側入力,内側入力)=this.入力側のストア一覧;
+        if(!外側入力.AsSpan().SequenceEqual(入力一覧.Outer)){外側入力=null;}
+        if(!内側入力.AsSpan().SequenceEqual(入力一覧.Inner)){内側入力=null;}
+        this.入力側のストア一覧=(外側入力,内側入力);
+    }
+
+    internal static 取り込み結合費用校正? 専用校正を取得する(string 演算箇所,TransactionScope 読取スコープ,Assembly 対象アセンブリ)=>
+        演算箇所の比較を取得する(演算箇所)?.専用校正 is{} 校正&&ReferenceEquals(校正.読取スコープ,読取スコープ)
+            &&ReferenceEquals(校正.公開アセンブリ,対象アセンブリ)?校正.校正値:null;
 
     public static ImportedJoinLookupRoute SelectRoute(string site,ImportedJoinComparisonMode? pin,bool eligible)=>
-        SelectRoute(site,pin,eligible,null,null);
+        方式を選択する(null,new(site,pin,eligible));
 
-    internal static ImportedJoinLookupRoute SelectRoute(string site,ImportedJoinComparisonMode? pin,bool eligible,
-        ImportedJoinCostCalibration? calibration,ImportedJoinCalibrationInput? input,bool typedCompositeEligible=false,double delayPercent=0,
-        long? preferenceRevision=null){
-        var comparison=ForSite(site);
-        if(comparison?.mode==ImportedJoinComparisonMode.Hash){return ImportedJoinLookupRoute.HashSwitchDisabled;}
-        if(comparison?.mode!=ImportedJoinComparisonMode.PrimaryKey){
-            if(pin==ImportedJoinComparisonMode.Hash){return ImportedJoinLookupRoute.HashPinned;}
-            if(pin==ImportedJoinComparisonMode.PrimaryKey){
-                return eligible?ImportedJoinLookupRoute.PrimaryKeyPinned:ImportedJoinLookupRoute.HashPinIneligible;
+    internal static ImportedJoinLookupRoute 方式を選択する(取り込み結合費用校正? 校正,
+        in 取り込み結合の方式選択入力 選択入力){
+        var 主キー探索が可能か=選択入力.主キー探索が可能か;
+        var 比較=演算箇所の比較を取得する(選択入力.演算箇所);
+        if(比較?.比較方式==ImportedJoinComparisonMode.Hash)
+            return ImportedJoinLookupRoute.HashSwitchDisabled;
+        if(比較?.比較方式!=ImportedJoinComparisonMode.PrimaryKey){
+            if(選択入力.固定方式==ImportedJoinComparisonMode.Hash)
+                return ImportedJoinLookupRoute.HashPinned;
+            if(選択入力.固定方式==ImportedJoinComparisonMode.PrimaryKey){
+                return 主キー探索が可能か?ImportedJoinLookupRoute.PrimaryKeyPinned:ImportedJoinLookupRoute.HashPinIneligible;
             }
         }
-        if(comparison?.mode!=ImportedJoinComparisonMode.PrimaryKey&&calibration is not null){
-            if(!eligible||input is null||input.Value!=calibration.Input||
-                calibration.VerifiedPreferenceRevision is{} verified&&verified!=(preferenceRevision??0)){
+        if(比較?.比較方式!=ImportedJoinComparisonMode.PrimaryKey&&校正 is not null){
+            if(!主キー探索が可能か||選択入力.校正入力!=校正.Input||
+                校正.VerifiedPreferenceRevision is{} 検証済み設定版&&検証済み設定版!=(選択入力.設定版??0)){
                 return ImportedJoinLookupRoute.HashCalibrationMismatch;
             }
-            if(calibration.TypedComposite is{} typed){
-                if(!typedCompositeEligible||!IsMeasuredTime(calibration.HashMilliseconds)||!IsMeasuredTime(calibration.PrimaryKeyMilliseconds)||
-                    !IsMeasuredTime(typed.ReservedMilliseconds)||typed.ReservedBytes<=0||typed.HashLookupPayloadBytes<=0){
+            if(校正.TypedComposite is{} 複合キー校正){
+                if(!選択入力.型付き複合キーを使用できるか||!予約付きハッシュ戦略.校正を使用できるか(校正,複合キー校正)){
                     return ImportedJoinLookupRoute.HashCalibrationMismatch;
                 }
-                if(comparison is null||comparison.mode is ImportedJoinComparisonMode.Automatic or ImportedJoinComparisonMode.DedicatedCalibration){
-                    var fastest=Math.Min(typed.ReservedMilliseconds,Math.Min(calibration.HashMilliseconds,calibration.PrimaryKeyMilliseconds));
-                    if(DelayPercent(calibration.PrimaryKeyMilliseconds,fastest)<=delayPercent){return ImportedJoinLookupRoute.PrimaryKeyTypedCalibrated;}
-                    if(typed.ReservedMilliseconds==fastest&&typed.ReservedMilliseconds<calibration.HashMilliseconds||
-                        typed.ReservedBytes<typed.HashLookupPayloadBytes&&DelayPercent(typed.ReservedMilliseconds,fastest)<=delayPercent){
-                        return ImportedJoinLookupRoute.HashReservedTypedCalibrated;
-                    }
-                    return ImportedJoinLookupRoute.HashCalibrated;
+                if(比較 is null||比較.比較方式 is ImportedJoinComparisonMode.Automatic or ImportedJoinComparisonMode.DedicatedCalibration){
+                    return 予約付きハッシュ戦略.方式を選択する(校正,複合キー校正,選択入力.許容遅延率);
                 }
             }
-            if(calibration.PrimaryKeyMilliseconds<calibration.HashMilliseconds){return ImportedJoinLookupRoute.PrimaryKeyCalibrated;}
+            if(校正.PrimaryKeyMilliseconds<校正.HashMilliseconds)
+                return 校正.HashPeakBudgetMemoryBytes<校正.PrimaryKeyPeakBudgetMemoryBytes&&
+                    相対遅延率を求める(校正.HashMilliseconds,校正.PrimaryKeyMilliseconds)<=選択入力.許容遅延率
+                        ?ImportedJoinLookupRoute.HashCalibrated:ImportedJoinLookupRoute.PrimaryKeyCalibrated;
+            if(校正.PrimaryKeyPeakBudgetMemoryBytes<校正.HashPeakBudgetMemoryBytes&&
+                相対遅延率を求める(校正.PrimaryKeyMilliseconds,校正.HashMilliseconds)<=選択入力.許容遅延率)
+                return ImportedJoinLookupRoute.PrimaryKeyCalibrated;
             return ImportedJoinLookupRoute.HashCalibrated;
         }
-        if(!IsPrimaryKeyEnabled(site)){return ImportedJoinLookupRoute.HashSwitchDisabled;}
-        return eligible?ImportedJoinLookupRoute.PrimaryKey:ImportedJoinLookupRoute.HashReadOnlyCanonicalUnavailable;
+        if(!IsPrimaryKeyEnabled(選択入力.演算箇所))
+            return ImportedJoinLookupRoute.HashSwitchDisabled;
+        return 主キー探索が可能か?ImportedJoinLookupRoute.PrimaryKey:ImportedJoinLookupRoute.HashReadOnlyCanonicalUnavailable;
     }
 
-    private static bool IsMeasuredTime(double value)=>double.IsFinite(value)&&value>0;
-    internal static double DelayPercent(double value,double fastest)=>(value/fastest-1)*100;
+    internal static double 相対遅延率を求める(double 比較対象時間,double 最速時間)=>(比較対象時間/最速時間-1)*100;
 
-    internal static ImportedJoinLookupRoute Observe(string site,ImportedJoinLookupRoute route,int? operatorId){
-        var comparison=ForSite(site);
-        if(comparison is null){return route;}
-        if(comparison.mode==ImportedJoinComparisonMode.ResidentModel&&comparison.ResidentDecision is null){
+    internal static ImportedJoinLookupRoute 実行した経路を記録する(string 演算箇所,ImportedJoinLookupRoute 経路,int? 演算ID){
+        var 対象の比較=演算箇所の比較を取得する(演算箇所);
+        if(対象の比較 is null){return 経路;}
+        if(対象の比較.比較方式==ImportedJoinComparisonMode.ResidentModel&&対象の比較.常駐結合の判断 is null){
             throw new InvalidOperationException("The selected join did not reach the resident cost model.");
         }
-        if(comparison.mode==ImportedJoinComparisonMode.ReservedHash&&route is not(ImportedJoinLookupRoute.HashReserved
+        if(対象の比較.比較方式==ImportedJoinComparisonMode.ReservedHash&&経路 is not(ImportedJoinLookupRoute.HashReserved
             or ImportedJoinLookupRoute.PrimaryKeyHashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyHashWorkspaceUnavailable
             or ImportedJoinLookupRoute.EmptyRight)){
             throw new InvalidOperationException("The selected join did not support the reserved hash comparison.");
         }
-        if(comparison.mode==ImportedJoinComparisonMode.ReservedHashInt32&&route is not(ImportedJoinLookupRoute.HashReservedInt32
+        if(対象の比較.比較方式==ImportedJoinComparisonMode.ReservedHashInt32&&経路 is not(ImportedJoinLookupRoute.HashReservedInt32
             or ImportedJoinLookupRoute.PrimaryKeyInt32HashReservationDenied or ImportedJoinLookupRoute.PrimaryKeyInt32HashWorkspaceUnavailable
             or ImportedJoinLookupRoute.EmptyRight)){
             throw new InvalidOperationException("The selected join did not support the reserved Int32 hash comparison.");
         }
-        if(comparison.mode==ImportedJoinComparisonMode.PrimaryKey&&route is not(ImportedJoinLookupRoute.PrimaryKey or ImportedJoinLookupRoute.EmptyRight)){
+        if(対象の比較.比較方式==ImportedJoinComparisonMode.PrimaryKey&&経路 is not(ImportedJoinLookupRoute.PrimaryKey or ImportedJoinLookupRoute.EmptyRight)){
             throw new InvalidOperationException("The selected join is not eligible for primary-key lookup in this read session.");
         }
-        if(comparison.mode==ImportedJoinComparisonMode.Hash){
-            if(route!=ImportedJoinLookupRoute.HashSwitchDisabled){throw new InvalidOperationException("The selected join did not use its hash lookup.");}
-            route=ImportedJoinLookupRoute.HashComparison;
+        if(対象の比較.比較方式==ImportedJoinComparisonMode.Hash){
+            if(経路!=ImportedJoinLookupRoute.HashSwitchDisabled){throw new InvalidOperationException("The selected join did not use its hash lookup.");}
+            経路=ImportedJoinLookupRoute.HashComparison;
         }
-        var prior=Interlocked.CompareExchange(ref comparison.observed,(int)route,-1);
-        if(prior!=-1&&prior!=(int)route){throw new InvalidOperationException("The selected join used different routes in the same execution.");}
-        var id=operatorId.GetValueOrDefault(-1);
-        var priorId=Interlocked.CompareExchange(ref comparison.observedOperatorId,id,int.MinValue);
-        if(priorId!=int.MinValue&&priorId!=id){throw new InvalidOperationException("The selected join used different operator identities in the same execution.");}
-        if(comparison.measureLookupBuild&&route is ImportedJoinLookupRoute.HashComparison or ImportedJoinLookupRoute.HashReserved or ImportedJoinLookupRoute.HashReservedInt32){
-            if(comparison.lookupBuildStarted==0){
-                comparison.lookupBuildBeforeBytes=GC.GetAllocatedBytesForCurrentThread();
-                comparison.lookupBuildStarted=Stopwatch.GetTimestamp();
+        var 以前の値=Interlocked.CompareExchange(ref 対象の比較.観測済みの経路,(int)経路,-1);
+        if(以前の値!=-1&&以前の値!=(int)経路){throw new InvalidOperationException("The selected join used different routes in the same execution.");}
+        var 識別子=演算ID.GetValueOrDefault(-1);
+        var 前回の識別子=Interlocked.CompareExchange(ref 対象の比較.観測済みの演算ID,識別子,int.MinValue);
+        if(前回の識別子!=int.MinValue&&前回の識別子!=識別子){throw new InvalidOperationException("The selected join used different operator identities in the same execution.");}
+        if(対象の比較.探索表構築を計測するか&&経路 is ImportedJoinLookupRoute.HashComparison or ImportedJoinLookupRoute.HashReserved or ImportedJoinLookupRoute.HashReservedInt32){
+            if(対象の比較.探索表構築の開始時刻==0){
+                対象の比較.探索表構築前の割り当てバイト数=GC.GetAllocatedBytesForCurrentThread();
+                対象の比較.探索表構築の開始時刻=Stopwatch.GetTimestamp();
             }else{
                 // 旧生成コードなどで完了点がない場合は、間隔を推定せず診断だけ欠測にする。
-                comparison.lookupBuildStarted=-1;
+                対象の比較.探索表構築の開始時刻=-1;
             }
         }
-        return route;
+        return 経路;
     }
 
     /// <summary>生成コードの対象演算で探索表の構築を終えた時点を、明示的な診断試行に記録する。</summary>
-    public static void RecordLookupBuildComplete(string site)=>CompleteLookupBuild(site);
+    public static void RecordLookupBuildComplete(string site)=>探索表構築の計測を終える(site);
 
     /// <summary>構築完了に加え、従来の探索表が保持する配列の要素領域を明示的な診断試行に記録する。</summary>
     public static void RecordLookupBuildComplete<TKey,TElement>(string site,in ContiguousLookupBuilder<TKey,TElement> lookup){
-        if(CompleteLookupBuild(site) is{} comparison){
-            comparison.RecordArrayPayloadBytes(lookup.PreparedArrayPayloadBytes);
+        if(探索表構築の計測を終える(site) is{} 対象の比較){
+            対象の比較.配列の使用量を記録する(lookup.PreparedArrayPayloadBytes);
         }
     }
 
     /// <summary>構築完了に加え、予約付き探索表が保持する配列の要素領域を明示的な診断試行に記録する。</summary>
     public static void RecordLookupBuildComplete<TKey,TElement>(string site,ReservedPrimaryKeyLookup<TKey,TElement> lookup)where TKey:notnull{
-        if(CompleteLookupBuild(site) is{} comparison){
-            comparison.RecordArrayPayloadBytes(lookup.ArrayPayloadBytes);
+        if(探索表構築の計測を終える(site) is{} 対象の比較){
+            対象の比較.配列の使用量を記録する(lookup.ArrayPayloadBytes);
         }
     }
 
-    private void RecordArrayPayloadBytes(long bytes){
-        this.lookupArrayPayloadBytes=Math.Max(this.lookupArrayPayloadBytes.GetValueOrDefault(),bytes);
+    private void 配列の使用量を記録する(long バイト数){
+        this.探索表配列のバイト数=Math.Max(this.探索表配列のバイト数.GetValueOrDefault(),バイト数);
     }
 
-    private static ImportedJoinComparison? CompleteLookupBuild(string site){
-        if(ForSite(site) is not{measureLookupBuild:true,lookupBuildStarted:>0} comparison){return null;}
-        var duration=Stopwatch.GetTimestamp()-comparison.lookupBuildStarted;
-        var allocated=GC.GetAllocatedBytesForCurrentThread()-comparison.lookupBuildBeforeBytes;
-        var previous=comparison.lookupBuild;
-        comparison.lookupBuild=(previous.Ticks+duration,previous.ThreadAllocatedBytes+allocated,previous.Builds+1);
-        comparison.lookupBuildStarted=0;
-        return comparison;
+    private static ImportedJoinComparison? 探索表構築の計測を終える(string 演算箇所){
+        if(演算箇所の比較を取得する(演算箇所) is not{探索表構築を計測するか:true,探索表構築の開始時刻:>0} 対象の比較){return null;}
+        var 所要時間=Stopwatch.GetTimestamp()-対象の比較.探索表構築の開始時刻;
+        var 割り当て量=GC.GetAllocatedBytesForCurrentThread()-対象の比較.探索表構築前の割り当てバイト数;
+        var 直前の値=対象の比較.探索表構築の計測値;
+        対象の比較.探索表構築の計測値=(直前の値.Ticks+所要時間,直前の値.ThreadAllocatedBytes+割り当て量,直前の値.Builds+1);
+        対象の比較.探索表構築の開始時刻=0;
+        return 対象の比較;
     }
 
-    private static ImportedJoinComparison? ForSite(string site){
-        var comparison=current.Value;
-        return comparison is not null&&Volatile.Read(ref comparison.disposed)==0&&comparison.site==site?comparison:null;
+    private static ImportedJoinComparison? 演算箇所の比較を取得する(string 演算箇所){
+        var 対象の比較=現在の比較.Value;
+        return 対象の比較 is not null&&Volatile.Read(ref 対象の比較.破棄状態)==0&&対象の比較.比較対象の演算箇所==演算箇所?対象の比較:null;
     }
 
     public void Dispose(){
-        if(Interlocked.Exchange(ref this.disposed,1)==0&&ReferenceEquals(current.Value,this)){current.Value=null;}
+        if(Interlocked.Exchange(ref this.破棄状態,1)==0&&ReferenceEquals(現在の比較.Value,this)){現在の比較.Value=null;}
     }
 }

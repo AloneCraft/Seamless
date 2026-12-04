@@ -8,6 +8,7 @@ import math
 import sys
 from pathlib import Path
 from statistics import median
+from uuid import UUID
 
 
 def check(condition, description):
@@ -126,12 +127,70 @@ def numa_count(raw, run_id):
     return profiles
 
 
+def sql_diagnostics(rows):
+    """Verify untimed route diagnostics and keep them separate from timing data."""
+    if not any(row["recordType"] == "diagnostic" for row in rows):
+        return {}
+    comparisons, trials, diagnostics = {}, {}, {}
+    trial_ids, diagnostic_ids = set(), set()
+    for row in rows:
+        key = row["comparisonId"]
+        kind = row["recordType"]
+        if kind == "comparison":
+            check(key not in comparisons, "診断付きSQL比較IDの重複")
+            comparisons[key] = row
+            trials[key] = {}
+            diagnostics[key] = {}
+        elif kind == "trial":
+            check(key in trials and not diagnostics[key], "SQL診断より後に計時試行があります")
+            trial_ids.add(UUID(row["trialId"]))
+            trials[key].setdefault(row["route"], []).append(row)
+        elif kind == "diagnostic":
+            check(key in comparisons, "定義のないSQL診断")
+            header = comparisons[key]
+            route = row["route"]
+            expected = {"SqlPredicate", "Linear", "Hash"}
+            if header.get("trainingComparisonId") is not None:
+                expected.add("Automatic")
+            check(set(trials[key]) == expected and all(len(arm) == 7 for arm in trials[key].values())
+                  and route in expected and route not in diagnostics[key], "SQL診断には完了済みの各方式の試行が必要")
+            check(all(row[field] == header[field] for field in ("runId", "codeVersion", "seed", "candidateId", "strategy", "schemaVersion"))
+                  and row["decisionSchemaVersion"] == 1 and row["droppedDecisions"] == 0
+                  and not any(field in row for field in ("trialId", "iteration", "elapsedMilliseconds")),
+                  "SQL診断の比較条件、版または計時区分が不一致")
+            execution_id = UUID(row["executionId"])
+            check(execution_id.int != 0 and execution_id not in diagnostic_ids, "SQL診断の実行IDが重複または未設定")
+            diagnostic_ids.add(execution_id)
+            decision = row["decision"]
+            offset = row["predicateOffset"]
+            check(type(offset) is int and 0 <= offset < len(header["sql"])
+                  and decision["Kind"] == "IntegerMembership" and decision["Site"] == str(offset),
+                  "SQL診断の演算位置が不一致")
+            check(row["outputRows"] == header["expectedRows"] and all(
+                decision["ActualRoute"] == sample["actual"]["Executed"]
+                and decision["SelectedRoute"] == sample["actual"]["Selected"]
+                and decision["CalibrationId"] == sample["actual"]["CalibrationId"]
+                and decision["Reason"] == sample["actual"]["Reason"] for sample in trials[key][route]),
+                "SQL診断の結果件数、校正IDまたは実経路が計時試行と不一致")
+            diagnostics[key][route] = row
+        else:
+            raise ValueError("SQL診断付きログの記録種別が不明")
+    check(not diagnostic_ids & trial_ids, "SQL診断の実行IDと計時試行IDが重複")
+    for key, routes in diagnostics.items():
+        check(routes.keys() == trials[key].keys() and len({row["predicateOffset"] for row in routes.values()}) == 1,
+              "比較内の全方式のSQL診断または同じ演算位置が必要")
+    return diagnostics
+
+
 def sql_membership(raw, training_seed, replay=None):
     comparisons = {}
     trial_ids = set()
     routes = ("Linear", "Hash", "SqlPredicate")
-    for line in raw.splitlines():
-        row = json.loads(line)
+    rows = [json.loads(line) for line in raw.splitlines()]
+    diagnostics = sql_diagnostics(rows)
+    for row in rows:
+        if row["recordType"] == "diagnostic":
+            continue
         key = row["comparisonId"]
         check(row["schemaVersion"] == 1 and row["candidateId"] == "11"
               and row["strategy"] == "IntegerMembership", "SQL比較の種別が不一致")
@@ -179,6 +238,8 @@ def sql_membership(raw, training_seed, replay=None):
             "pairedHashMinusLinear": distribution([h - l for h, l in zip(times["Hash"], times["Linear"], strict=True)]),
             "outputRows": header["expectedRows"],
         }
+        if key in diagnostics:
+            seeds[header["seed"]]["diagnostics"] = diagnostics[key]
         fields = ("elapsedMilliseconds", "processCpuMilliseconds", "allocatedBytes", "peakBudgetBytes", "processLifetimePeakWorkingSetBytes")
         seeds[header["seed"]]["initialMeasurements"] = {
             route: {field: trials[0].get(field) for field in fields} for route,trials in samples.items()
@@ -265,11 +326,12 @@ def sql_replay(report, raw, attempt, comparison_id):
         if header["recordType"] == "comparison" and header["comparisonId"] in validations:
             inputs.append({key: header[key] for key in ("comparisonId", "seed", "outerValues", "innerValues", "expectedRows")})
     check(len(inputs) == 2 and len({row["seed"] for row in inputs}) == 2, "元の検証入力を復元できません")
+    training = profile.get("reusedTraining") or seeds[profile["trainingSeed"]]
     return {"schemaVersion": 1, "candidateId": "11", "strategy": "IntegerMembership", "kind": "SqlMembershipReplay",
             "sourceRunId": report["runId"], "sourceSha256": report["sourceSha256"], "codeVersion": report["codeVersion"],
             "environment": report["environment"], "trainingComparisonId": comparison_id, "conditions": profile["conditions"],
             "profileSha256": fingerprint, "profileBytes": base64.b64encode(payload).decode("ascii"),
-            "training": profile.get("reusedTraining") or seeds[profile["trainingSeed"]], "trainingSeed": profile["trainingSeed"],
+            "training": {key: value for key, value in training.items() if key != "diagnostics"}, "trainingSeed": profile["trainingSeed"],
             "trainingSourceRunId": profile.get("trainingSourceRunId") or report["runId"],
             "selectedRoute": profile["selectedRoute"], "inputs": inputs}
 

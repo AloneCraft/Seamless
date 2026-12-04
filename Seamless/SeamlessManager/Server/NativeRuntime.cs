@@ -322,9 +322,10 @@ internal sealed partial class NativeRuntime:IDisposable{
             try{
                 instance=new DatabaseInstance(version.Definition,path,this.ReadArtifact(version),this.store.QueryPlacement);
                 instance.Open();
-                instance.Database.CalibrationPreferenceReader=()=>this.store.ReadCalibrationPreference(id);
-                PublishJoinPins(instance.Database,this.ReadJoinPins(version));
-                this.RestorePublishedJoinCalibrations(version,instance.Database);
+                instance.Database.DB校正設定の読取処理=()=>this.store.DB校正設定を読む(id);
+                instance.Database.管理側の校正モードを設定する(this.公開時の自動校正を使うか(id));
+                結合方式の固定指定を反映する(instance.Database,this.ReadJoinPins(version));
+                this.公開結合校正を復元する(version,instance.Database);
                 instance.JoinPinVersion=version.Version;
                 this.AuditOriginOpened(version,instance);
                 this.databaseReadErrors.TryRemove(id,out _);
@@ -674,7 +675,7 @@ internal sealed partial class NativeRuntime:IDisposable{
     }
     internal IEnumerable<ExecutionRow> Execute(Definition definition,ExecuteRequest request,UserAccount user,CancellationToken cancellationToken,Action? beforeCompletion=null)=>this.ExecuteCore(definition,request,user,cancellationToken,beforeCompletion,null);
     private IEnumerable<ExecutionRow> ExecuteCore(Definition definition,ExecuteRequest request,UserAccount user,CancellationToken cancellationToken,Action? beforeCompletion,FunctionExecutionCapture? capture){
-        using var queryActivity=this.store.QueryActivity.BeginQuery();
+        using var queryActivity=this.store.前景クエリの活動状態.前景クエリを始める();
         var started=DateTimeOffset.UtcNow;
         if(definition.Kind!=DefinitionKind.Query||request.MaximumRows is <1 or >10000){throw new ManagementException("Validation","問い合わせと1〜10000行の上限を指定してください。");}
         DatabaseInstance? temporary=null;DefinitionVersion version;var gateKey="";var databaseName=this.store.CurrentDatabase(definition);
@@ -713,6 +714,6 @@ internal sealed partial class NativeRuntime:IDisposable{
         }finally{execution?.End();context?.Unload();loaded?.Dispose();temporary?.Dispose();gate.Release();}
         if(completedRead is{} sample){this.ReadCompleted?.Invoke(sample);}
     }
-    public void Dispose(){this.publishedJoinCalibrationWorker?.Dispose();this.StopStoreMoves();this.StopAuditDelivery();foreach(var item in this.databases.Values){item.Dispose();}this.databases.Clear();}
+    public void Dispose(){this.公開結合校正の実行担当?.Dispose();this.StopStoreMoves();this.StopAuditDelivery();foreach(var item in this.databases.Values){item.Dispose();}this.databases.Clear();}
     private static object Materialize(JsonElement value,Type type)=>RuntimeValueJson.Deserialize(value,type)??throw new ManagementException("Validation","行の値を構築できません。");
 }

@@ -24,6 +24,7 @@ internal sealed class GenerationState(FLinqIncrementalGenerator.Linq傍受対象
     // 利用者のメソッドに現れる識別子だけ(割り当てた名前・テンプレートの予約名を含まない)。GeneratedNameRenamer が付け替えの対象から外すために使う。
     public HashSet<string> UserIdentifiers { get; } = new(StringComparer.Ordinal);
     public List<Fragment> GeneratedFragments { get; } = new();
+    internal string? 校正判定型{get;init;}
     public Dictionary<Fragment,string> ProfileResultVariables{get;}=new();
     public Dictionary<string,string> ProfileBodyRenames{get;}=new(StringComparer.Ordinal);
 public Dictionary<Fragment, ExecutionPlanOrigin> PlanOrigins { get; } = new();
