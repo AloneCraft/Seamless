@@ -26,6 +26,10 @@
 
 候補台帳と標準試行の既存の対応を `calibration_coverage.py <採否台帳> <view-plan-comparison-results> <coverage.json>` で集計する。専用の基準・追加試行をスプレッドシートへ渡すには、`calibration_sheet_data.py <output.json> --baseline <summary.json> --experiment <方式ごとのview集計.json>` を使う。入力ファイルは同じオプションを複数指定できる。
 
+Windowsの作業ツリーからWSLで直接起動する比較用シェルにはLF改行が必要。専用DBの復元前に `python -B tools/testing/view-plan-comparison/test_shell_checkout.py` で、Gitのチェックアウト設定と手元のファイルの改行を確認できる。
+
+復元ヘッダーの回帰テストは、復元DLLのコンパイル応答ファイルと同じ参照を使う。テスト用のコピーで `-main:RestoreRegressionSourceTests` と `RestoreRegressionSourceTests.cs` を加え、`-out:` をテストDLLに変更してコンパイルする。固定試験版のruntimeconfigを指定した `dotnet exec` で実行できる。テストはSQL Serverへ接続せず、バックアップ種別と位置の整数型、DB名、種別、位置、バックアップセット数を検証する。
+
 専用WSL `SeamlessFactSql20261130`、専用SQL Server `127.0.0.1,15468` と凍結Releaseを使う。対象の正本は `bin/native-query-matrix-flinq-v1/sql2025-matrix-v1/acceptance-integrated-v2/accepted-versus-baseline.csv`。標準14 DBのうち、ビューを持つ13 DBが145ビューを提供する。WideWorldImportersDWは基表のみ。
 
 ## 再現

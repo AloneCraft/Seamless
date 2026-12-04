@@ -1,4 +1,5 @@
 using System;
+using System.Data.Common;
 using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Data.SqlClient;
@@ -61,11 +62,7 @@ internal static class RestoreRegressionSource
         command.CommandText = $"RESTORE HEADERONLY FROM DISK={backupLiteral};";
         await using (var header = await command.ExecuteReaderAsync())
         {
-            if (!await header.ReadAsync()
-                || header.GetString(header.GetOrdinal("DatabaseName")) != database
-                || header.GetInt16(header.GetOrdinal("BackupType")) != 1
-                || header.GetInt16(header.GetOrdinal("Position")) != 1
-                || await header.ReadAsync())
+            if (!await IsExpectedBackupAsync(header, database))
             {
                 throw new InvalidDataException("Expected one full backup set for the required regression source.");
             }
@@ -78,4 +75,18 @@ internal static class RestoreRegressionSource
             .RestoreBackupAsync(database, backup);
         Console.WriteLine($"Restored regression source {database} from a verified full backup.");
     }
+
+    internal static async Task<bool> IsExpectedBackupAsync(DbDataReader header, string database) =>
+        await header.ReadAsync()
+        && header.GetString(header.GetOrdinal("DatabaseName")) == database
+        && IsOne(header.GetValue(header.GetOrdinal("BackupType")))
+        && IsOne(header.GetValue(header.GetOrdinal("Position")))
+        && !await header.ReadAsync();
+
+    private static bool IsOne(object value) => value switch
+    {
+        byte number => number == 1,
+        short number => number == 1,
+        _ => false,
+    };
 }
