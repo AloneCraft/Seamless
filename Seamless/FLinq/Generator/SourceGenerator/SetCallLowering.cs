@@ -55,6 +55,12 @@ internal static class SetCallLowering{
 
     private static ITypeSymbol ElementType(IMethodSymbol method)=>IsTableCall(method)?method.ContainingType.TypeArguments[method.ContainingType.TypeArguments.Length-1]:method.TypeArguments[0];
 
+    private static bool PreservesLeftJoinPairs(InvocationExpressionSyntax invocation,SemanticModel model)=>
+        invocation.Expression is (SimpleNameSyntax{Identifier.ValueText:"LeftJoinPairs"} or
+            MemberAccessExpressionSyntax{Name.Identifier.ValueText:"LeftJoinPairs"})
+        &&model.GetSymbolInfo(invocation).Symbol is IMethodSymbol method
+        &&(method.ReducedFrom??method).ContainingType.ToDisplayString()==SetTypeName;
+
     internal static bool IsSqlProjection(IMethodSymbol method)=>
         method.Name=="ProjectRows"&&method.ContainingType.ToDisplayString()==SqlProjectionTypeName;
 
@@ -72,7 +78,7 @@ internal static class SetCallLowering{
 
     // 結果を LINQ の演算(System.Linq・Seamless.Linq.Enumerable・Set)が受け取るか。受け取らない Set の呼び出しは ISet のまま残す。
     private static bool IsLowerableSetCall(InvocationExpressionSyntax invocation,SemanticModel model){
-        if(!IsSetCall(invocation,model,out var method)||method.Name=="SelectWindow"){return false;}
+        if(!IsSetCall(invocation,model,out var method)||method.Name is "SelectWindow" or "LeftJoinPairs"){return false;}
         SyntaxNode current=invocation;
         while(current.Parent is ParenthesizedExpressionSyntax parenthesized){current=parenthesized;}
         if(current.Parent is MemberAccessExpressionSyntax access&&access.Expression==current
@@ -112,6 +118,8 @@ internal static class SetCallLowering{
 
     private sealed class Rewriter(SemanticModel model):CSharpSyntaxRewriter{
         public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node){
+            // 左外部結合は両入力を ISet のまま受け渡し、既存の実装で右入力から列挙する。後段の演算から IEnumerable に下げる。
+            if(PreservesLeftJoinPairs(node,model)){return node;}
             var visited=(InvocationExpressionSyntax)base.VisitInvocationExpression(node)!;
             if(!visited.HasAnnotations(PlanSourceLocation.AnnotationKind)){visited=visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));}
             if(IsNestedSqlProjection(node,model)&&model.GetSymbolInfo(node).Symbol is IMethodSymbol projection){

@@ -1,6 +1,7 @@
 using global::System.Text.Json;
 using global::System.Text.Json.Nodes;
 using global::System.Diagnostics;
+using global::Benchmark.Dynamic.Core;
 
 namespace Test.System.Linq.Intercept.Optimization;
 
@@ -9,46 +10,65 @@ public sealed class IndependentExpansionPair{
     [InlineData(456)]
     [InlineData(789)]
     public void CountAndProjectionHaveIndependentExecutionEvidence(int seed){
-        var (input,expected)=CreateInput(seed);
+        var (input,_)=CreateInput(seed);
+        var original=CreateComparison(seed,input);
+        var recorded=JsonSerializer.SerializeToNode(original)!;
+        var comparison=recorded.Deserialize<OptimizationComparisonCase<int[]>>()!;
+        var expected=CreateExpected(comparison.Input);
         GeneratedInterceptorAssert.ContainsMethod<IndependentExpansionPair>(nameof(CountGenerated));
         GeneratedInterceptorAssert.ContainsMethod<IndependentExpansionPair>(nameof(ProjectGenerated));
         GeneratedInterceptorAssert.ContainsMethod<IndependentExpansionPair>(nameof(RunGeneratorDefault));
 
-        var variants=new[]{
-            (Name:"Baseline",CountExpanded:false,ProjectionExpanded:false),
-            (Name:"CountOnly",CountExpanded:true,ProjectionExpanded:false),
-            (Name:"ProjectionOnly",CountExpanded:false,ProjectionExpanded:true),
-            (Name:"Both",CountExpanded:true,ProjectionExpanded:true)
-        };
+        var observations=OptimizationComparisonRunner.Run(comparison,(Count:comparison.Input.Length,Rows:expected),
+            static (expectedRows,actual)=>expectedRows.Count==actual.Count&&expectedRows.Rows.SequenceEqual(actual.Rows),Execute);
         var checks=new JsonArray();
-        foreach(var variant in variants){
-            RecordCheck(variant.Name,variant.CountExpanded,variant.ProjectionExpanded,()=>{
-                var count=variant.CountExpanded?CountGenerated(input):CountOrdinary(input);
-                var rows=variant.ProjectionExpanded?ProjectGenerated(input,count):ProjectOrdinary(input,count);
-                return (count,rows);
+        foreach(var observation in observations){
+            Assert.True(observation.ResultsMatch);
+            Assert.True(observation.RoutesMatch);
+            var count=observation.Routes[0];
+            var projection=observation.Routes[1];
+            var name=observation.Condition switch{
+                OptimizationComparisonCondition.AOnly=>"CountOnly",
+                OptimizationComparisonCondition.BOnly=>"ProjectionOnly",
+                OptimizationComparisonCondition.Automatic=>"GeneratorDefault",
+                _=>observation.Condition.ToString(),
+            };
+            checks.Add(new JsonObject{
+                ["Name"]=name,["ExecutionId"]=observation.ExecutionId,["Count"]=comparison.Input.Length,["Rows"]=expected.Length,
+                ["CountRoute"]=count.Executed,["ProjectionRoute"]=projection.Executed,
+                ["CountCalls"]=count.ObservationCount,["ProjectionCalls"]=projection.ObservationCount
             });
         }
-        RecordCheck("GeneratorDefault",true,true,()=>RunGeneratorDefault(input));
-        global::Benchmark.Dynamic.Core.RegressionEvidence.Record(new JsonObject{
+        RegressionEvidence.Record(new JsonObject{
             ["SchemaVersion"]=1,["Kind"]="IndependentFLinqExpansionPair",["Seed"]=seed,
-            ["Input"]=JsonSerializer.SerializeToNode(input),["ExpectedRows"]=JsonSerializer.SerializeToNode(expected),["Checks"]=checks
+            ["Input"]=JsonSerializer.SerializeToNode(comparison.Input),["ExpectedRows"]=JsonSerializer.SerializeToNode(expected),["Checks"]=checks,
+            ["Comparison"]=recorded,["ComparisonChecks"]=JsonSerializer.SerializeToNode(observations),
         }.ToJsonString());
 
-        void RecordCheck(string name,bool countExpanded,bool projectionExpanded,Func<(int Count,int[] Rows)> run){
+        static OptimizationComparisonExecution<(int Count,int[] Rows)> Execute(int[] values,OptimizationComparisonCondition condition,
+            Guid executionId,CancellationToken cancellationToken){
+            cancellationToken.ThrowIfCancellationRequested();
             using var execution=LinqCounterScope.Start();
-            var (count,rows)=run();
-            Assert.Equal(input.Length,count);
-            Assert.Equal(expected,rows);
+            var countExpanded=condition is OptimizationComparisonCondition.AOnly or OptimizationComparisonCondition.Both or OptimizationComparisonCondition.Automatic;
+            var projectionExpanded=condition is OptimizationComparisonCondition.BOnly or OptimizationComparisonCondition.Both or OptimizationComparisonCondition.Automatic;
+            (int Count,int[] Rows) result;
+            if(condition==OptimizationComparisonCondition.Automatic){
+                result=RunGeneratorDefault(values);
+            }else{
+                var count=countExpanded?CountGenerated(values):CountOrdinary(values);
+                var rows=projectionExpanded?ProjectGenerated(values,count):ProjectOrdinary(values,count);
+                result=(count,rows);
+            }
             var countCalls=execution.Counter.TryGetNonEnumeratedCount;
             var projectionCalls=execution.Counter.LogicalSelect;
             Assert.Equal(countExpanded?1L:0L,countCalls);
-            Assert.Equal(projectionExpanded?input.LongLength:0L,projectionCalls);
-            checks.Add(new JsonObject{
-                ["Name"]=name,["ExecutionId"]=Guid.NewGuid(),["Count"]=count,["Rows"]=rows.Length,
-                ["CountRoute"]=countCalls==0?"System.Linq":"Generated",
-                ["ProjectionRoute"]=projectionCalls==0?"System.Linq":"Generated",
-                ["CountCalls"]=countCalls,["ProjectionCalls"]=projectionCalls
-            });
+            Assert.Equal(projectionExpanded?values.LongLength:0L,projectionCalls);
+            return new(executionId,result,[
+                new("count",countExpanded?"Generated":"System.Linq",countCalls==0?"System.Linq":"Generated",
+                    "TryGetNonEnumeratedCount counter and generated interceptor",ObservationCount:countCalls),
+                new("projection",projectionExpanded?"Generated":"System.Linq",projectionCalls==0?"System.Linq":"Generated",
+                    "Select counter and generated interceptor",ObservationCount:projectionCalls),
+            ]);
         }
     }
 
@@ -57,6 +77,7 @@ public sealed class IndependentExpansionPair{
     [InlineData(789)]
     public void CompareCountAndProjectionPerformance(int seed){
         var (input,expected)=CreateInput(seed);
+        var comparison=CreateComparison(seed,input);
         var modes=new (string Name,Func<(int Count,int[] Rows)> Execute)[]{
             ("Baseline",()=>{
                 var count=CountOrdinary(input);
@@ -86,7 +107,7 @@ public sealed class IndependentExpansionPair{
         var allocatedBytes=new double[modes.Length,steadyRounds];
         using var process=Process.GetCurrentProcess();
         for(var mode=0;mode<modes.Length;mode++){
-            Measure(mode,-1,mode,1);
+            Measure((int)comparison.ConditionAt(-1,mode),-1,mode,1);
         }
 
         // 全方式で同じ反復数。短い計時がプロセス CPU の分解能を下回る影響を抑える。
@@ -104,8 +125,7 @@ public sealed class IndependentExpansionPair{
         }
         for(var round=0;round<steadyRounds;round++){
             for(var position=0;position<modes.Length;position++){
-                var order=round%2==0?position:modes.Length-1-position;
-                var mode=(round/2+order)%modes.Length;
+                var mode=(int)comparison.ConditionAt(round,position);
                 Measure(mode,round,position,repetitions);
             }
         }
@@ -129,6 +149,7 @@ public sealed class IndependentExpansionPair{
             ["CodeVersion"]=Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(global::System.Text.Encoding.UTF8.GetBytes(generated))),
             ["Runtime"]=Environment.Version.ToString(),["ProcessorAffinity"]=process.ProcessorAffinity.ToInt64(),
             ["Input"]=JsonSerializer.SerializeToNode(input),["ExpectedRows"]=JsonSerializer.SerializeToNode(expected),
+            ["Comparison"]=JsonSerializer.SerializeToNode(comparison),
             ["Summary"]=summary,["Samples"]=samples,
             ["InteractionMedianMillisecondsPerOperation"]=Median(interaction),
             ["InteractionMinimumMillisecondsPerOperation"]=interaction[0],["InteractionMaximumMillisecondsPerOperation"]=interaction[^1]
@@ -171,15 +192,26 @@ public sealed class IndependentExpansionPair{
         }
     }
 
+    private static OptimizationComparisonCase<int[]> CreateComparison(int seed,int[] input)=>
+        OptimizationComparisonCase<int[]>.Create("flinq-count-projection","flinq-count-projection-input-v1",Seed256.FromUInt64((uint)seed),input,
+            new("count",OptimizationComparisonSiteKind.FLinq,"System.Linq","Generated"),
+            new("projection",OptimizationComparisonSiteKind.FLinq,"System.Linq","Generated"));
+
     private static (int[] Input,int[] Expected) CreateInput(int seed){
         var random=new Random(seed);
         var input=new int[64];
-        var expected=new int[input.Length];
         for(var index=0;index<input.Length;index++){
             input[index]=random.Next(-20,21);
+        }
+        return (input,CreateExpected(input));
+    }
+
+    private static int[] CreateExpected(int[] input){
+        var expected=new int[input.Length];
+        for(var index=0;index<input.Length;index++){
             expected[index]=input[index]*input.Length;
         }
-        return (input,expected);
+        return expected;
     }
 
     private static (int Count,int[] Rows) Consume(Func<(int Count,int[] Rows)> execute,int operations){

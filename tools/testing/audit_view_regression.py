@@ -14,7 +14,7 @@ COMPARISON = re.compile(
 )
 
 
-def audit(reference, run, attempt):
+def audit(reference, run, attempt, product_manifest=None):
     with reference.open(encoding="utf-8-sig", newline="") as source:
         expected = {}
         for row in csv.DictReader(source):
@@ -36,16 +36,27 @@ def audit(reference, run, attempt):
     problems = []
     runner = (attempt / "stdout.log").read_text(encoding="utf-8-sig")
     groups = set(re.findall(r"^0::/[^\r\n]+/([^/\r\n]+)/native$", runner, re.MULTILINE))
+    manifest_hash = None
     if receipt:
-        passed = re.findall(r"^view-multiset passed database=([^\r\n]+)$", runner, re.MULTILINE)
-        if sorted(passed) != db_names or len(groups) != 1:
-            problems.append("実行元の14 DB終了記録または専用cgroupを確認できません")
+        if len(groups) != 1:
+            problems.append("実行元の専用cgroupを確認できません")
+        if product_manifest is not None:
+            manifest_hash = hashlib.sha256(product_manifest.read_bytes()).hexdigest()
+            copied = run / "product.sha256"
+            if not copied.is_file() or hashlib.sha256(copied.read_bytes()).hexdigest() != manifest_hash:
+                problems.append("準備時と実行時の固定製品一覧が一致しません")
+        else:
+            passed = re.findall(r"^view-multiset passed database=([^\r\n]+)$", runner, re.MULTILINE)
+            if sorted(passed) != db_names:
+                problems.append("実行元の14 DB終了記録を確認できません")
     for path in sorted(run.glob("*/native-query-performance-*/measurements.txt")):
         db = path.parent.parent.name
         if receipt and len(groups) == 1:
-            driver = (path.parent.parent / "driver.stdout.log").read_text(encoding="utf-8-sig").splitlines()
+            driver_path = path.parent.parent / ("driver.log" if product_manifest is not None else "driver.stdout.log")
             expected_tail = "/" + next(iter(groups)) + "/run/" + path.relative_to(run).as_posix()
-            if not any(line.endswith(expected_tail) for line in driver):
+            if not driver_path.is_file() or not any(
+                line.endswith(expected_tail) for line in driver_path.read_text(encoding="utf-8-sig").splitlines()
+            ):
                 problems.append(f"実行元とドライバーの測定ログが一致しません {db} {path.name}")
         lines = path.read_text(encoding="utf-8-sig").splitlines()
         if not lines or not lines[0].endswith(" database name=" + db):
@@ -79,7 +90,7 @@ def audit(reference, run, attempt):
     return {"runId": start["id"], "affinity": start.get("affinity"), "observedAt": datetime.now(timezone.utc).isoformat(),
             "terminalOutcome": receipt["Outcome"] if receipt else None, "complete": complete,
             "reference": str(reference.resolve()), "referenceSha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
-            "runDirectory": str(run.resolve()), "summary": summary, "problems": problems,
+            "runDirectory": str(run.resolve()), "productManifestSha256": manifest_hash, "summary": summary, "problems": problems,
             "comparisons": list(observed.values())}
 
 
@@ -87,8 +98,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("reference", "run", "attempt", "output"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--product-manifest", type=Path)
     args = parser.parse_args()
-    report = audit(args.reference, args.run, args.attempt)
+    report = audit(args.reference, args.run, args.attempt, args.product_manifest)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print({kind: (row["exact"], row["expected"]) for kind, row in report["summary"].items()},
           "terminal=", report["terminalOutcome"], "problems=", len(report["problems"]))

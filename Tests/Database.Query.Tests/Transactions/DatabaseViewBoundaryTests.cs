@@ -81,6 +81,96 @@ public sealed partial class DatabaseTransactionExpansionTests{
 
 
     [Fact]
+    public async Task NamedLeftJoinPairsGeneratesItsConsumerAndKeepsArgumentAndEnumerationOrder(){
+        const string source="""
+            using System;using System.Collections;using System.Collections.Generic;using System.Linq;using System.Reflection;
+            using System.Text.Json;using System.Threading.Tasks;
+            using Seamless.Database;using Seamless.Database.SqlServer.Functions;using Seamless.Linq;
+            namespace LeftJoinPairsBoundary;
+            internal static partial class DatabaseGenerator;
+            public readonly record struct Input(int Id,int? Code,int Value);
+            public readonly record struct Result(int LeftId,int? Value);
+            public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
+                public Table<int,Input> Outer=>this.Table<int,Input>(static row=>row.Id);
+                public Table<int,Input> Inner=>this.Table<int,Input>(static row=>row.Id);
+            }
+            public static class Views{
+                public static readonly List<string> KeyCalls=[];
+                public static readonly List<string> ArgumentCalls=[];
+                public static global::Seamless.Collections.ISet<Input> Receiver(global::Seamless.Collections.ISet<Input> rows){
+                    ArgumentCalls.Add("receiver");
+                    return rows;
+                }
+                public static Func<Input,int?> Selector(string side){
+                    ArgumentCalls.Add(side+"-key");
+                    return row=>Key(row,side);
+                }
+                public static int? Key(Input row,string side){
+                    KeyCalls.Add(side);
+                    if(row.Code is int code){return Math.Abs(code);}
+                    return null;
+                }
+                extension(Database.IReader q){
+                    [ImportedDatabaseView("dbo","LeftPairs")]
+                    public global::Seamless.Collections.ISet<Result> LeftPairs=>SqlProjection.ProjectRows(
+                        Receiver(q.Outer).LeftJoinPairs<Input,Input,int?>(q.Inner,innerKeySelector:Selector("right"),
+                            outerKeySelector:Selector("left"))
+                            .Where(static row=>row.Item1.Id>0),
+                        static row=>new Result(row.Item1.Id,row.Item2.HasValue?row.Item2.Value.Value:null));
+                }
+            }
+            public static class Entry{
+                public static async Task<string> Run(){
+                    using var db=new Database(DatabaseContainerOptions.InMemory with {
+                        IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
+                        TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!
+                    });
+                    _=db.Outer;_=db.Inner;
+                    await using(var write=await db.BeginTransactionAsync()){
+                        write.Inner.Insert(new(1,7,11));
+                        write.Inner.Insert(new(2,-7,11));
+                        write.Inner.Insert(new(3,null,99));
+                        await write.CommitAsync();
+                    }
+                    var query=db.Queries.Single(item=>item.Name=="LeftPairs");
+                    var optimized=(string?)typeof(DatabaseQuery).GetProperty("OptimizedCSharp",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(query);
+                    var read=typeof(SqlProjection).GetMethod("ReadSqlRows",BindingFlags.Static|BindingFlags.NonPublic)!;
+
+                    using(var empty=query.Execute(db)){
+                        if(Views.KeyCalls.Count!=0)throw new InvalidOperationException("The join evaluated before enumeration.");
+                        var emptyRows=(IEnumerable)read.Invoke(null,[empty.Value])!;
+                        if(emptyRows.Cast<Result>().Any())throw new InvalidOperationException("An empty left input produced rows.");
+                    }
+                    var emptyCalls=Views.KeyCalls.ToArray();
+                    Views.KeyCalls.Clear();
+                    Views.ArgumentCalls.Clear();
+
+                    await using(var write=await db.BeginTransactionAsync()){
+                        write.Outer.Insert(new(1,-7,0));
+                        write.Outer.Insert(new(2,null,0));
+                        write.Outer.Insert(new(3,8,0));
+                        await write.CommitAsync();
+                    }
+                    using var execution=query.Execute(db);
+                    var rows=(IEnumerable)read.Invoke(null,[execution.Value])!;
+                    var values=rows.Cast<Result>().OrderBy(row=>row.LeftId).Select(row=>new int?[]{row.LeftId,row.Value}).ToArray();
+                    return JsonSerializer.Serialize(new{optimized,emptyCalls,calls=Views.KeyCalls,arguments=Views.ArgumentCalls,values});
+                }
+            }
+            """;
+        var evidence=Environment.GetEnvironmentVariable("SEAMLESS_COUNT_JOIN_EVIDENCE");
+        var(result,_)=await RunBoundarySourceAsync(source,"LeftJoinPairsBoundary",
+            evidence is null?null:Path.Combine(evidence,"left-pairs-boundary-generated.cs"));
+        using var document=JsonDocument.Parse(result);
+        var root=document.RootElement;
+        Assert.Contains("global::Seamless.Linq.Set.LeftJoinPairs",root.GetProperty("optimized").GetString(),StringComparison.Ordinal);
+        Assert.Equal(new[]{"receiver","right-key","left-key"},root.GetProperty("arguments").EnumerateArray().Select(static value=>value.GetString()));
+        Assert.Equal(new[]{"right","right","right"},root.GetProperty("emptyCalls").EnumerateArray().Select(static value=>value.GetString()));
+        Assert.Equal(new[]{"right","right","right","left","left","left"},root.GetProperty("calls").EnumerateArray().Select(static value=>value.GetString()));
+        Assert.Equal("[[1,11],[1,11],[2,null],[3,null]]",root.GetProperty("values").GetRawText());
+    }
+
+    [Fact]
     public async Task SnapshotBoundViewKeepsItsSetBoundaryWhileDirectRowsUseThePrimaryKeyIndex(){
         const string source="""
             using System;using System.Linq;using System.Threading.Tasks;using System.Text.Json;using Seamless.Database;using Seamless.FLinq;using Seamless.Transactions;using Seamless.Linq;
@@ -220,7 +310,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
         Assert.Contains("person.Database.Employee.Job",code,StringComparison.Ordinal);
     }
 
-    private static async Task<(string Result,string[] Generated)> RunBoundarySourceAsync(string source,string name,string? generatedEvidencePath=null){
+    private static async Task<(string Result,string[] Generated)> RunBoundarySourceAsync(string source,string name,string? generatedEvidencePath=null,object?[]? entryArguments=null){
         var(output,generated)=Generate(source,name,generatedEvidencePath:generatedEvidencePath);
         using var image=new MemoryStream();
         var emitted=output.Emit(image);
@@ -231,7 +321,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
         try{
             var assembly=context.LoadFromStream(image);
             var run=assembly.GetType(name+".Entry",throwOnError:true)!.GetMethod("Run",BindingFlags.Public|BindingFlags.Static)!;
-            var value=run.Invoke(null,null)!;
+            var value=run.Invoke(null,entryArguments)!;
             string result;
             if(value is Task<string> pending){result=await pending;}
             else{result=Assert.IsType<string>(value);}

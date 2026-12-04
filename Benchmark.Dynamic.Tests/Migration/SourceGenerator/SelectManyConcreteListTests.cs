@@ -58,7 +58,7 @@ public sealed class SelectManyConcreteListTests {
         var actual = ExecutableGeneration.Run(compilation,"Sample.Probe",probe => (string)probe.GetMethod("Run")!.Invoke(null,null)!);
         Assert.Equal("1,1,2,3,3,4|1,2,3,4|90,91,90,91",actual);
         // 遅延入口の列挙子フィールドと、消費融合で使う具体型の foreach の両方を確認する。
-        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(generated,@"List<(?:int|global::System.Int32)>\.Enumerator"));
-        Assert.True(System.Text.RegularExpressions.Regex.IsMatch(generated,@"foreach\s*\([^\r\n]+in\s*\(global::System.Collections.Generic.List<(?:int|global::System.Int32)>\)"));
+        Assert.Matches(@"List<(?:int|global::System.Int32)>\.Enumerator",generated);
+        Assert.Matches(@"foreach\s*\([^\r\n]+in\s*\(global::System.Collections.Generic.List<(?:int|global::System.Int32)>\)",generated);
     }
 }
