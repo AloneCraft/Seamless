@@ -4,13 +4,13 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("Person","CountryRegion","[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_CountryRegion_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_CountryRegion_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_CountryRegion_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_CountryRegion_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct CountryRegion {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("CountryRegionCode",3,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(3,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string CountryRegionCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Name",50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

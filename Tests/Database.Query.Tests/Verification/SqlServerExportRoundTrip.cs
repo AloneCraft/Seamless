@@ -38,12 +38,11 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             new System.Collections.Generic.HashSet<(string,string)>{("dbo","Archive")},
             new System.Collections.Generic.HashSet<(string,string)>{("dbo","Items"),("dbo","Archive")});
         var ns=authored.TypeNamespace;
+        // 副索引は取り込みの生成器が行型の列に [Index] で書くので、表のプロパティには付けない。
         authored=authored with{Files=[..authored.Files,new("Relations.cs",$$"""
             namespace {{ns}}.Schemas;
             public sealed partial class dbo{
-                [global::Seamless.Database.Index("IX_Items_Label","Label",UseColumnCollation=true)]
                 public partial global::Seamless.Database.Relation<global::{{ns}}.Keys.dbo.Items,global::{{ns}}.Tables.dbo.Items> Items{get;set;}
-                [global::Seamless.Database.Index("IX_Archive_Label","Label",UseColumnCollation=true)]
                 public partial global::Seamless.Database.Relation<global::{{ns}}.Tables.dbo.Archive> Archive{get;set;}
             }
             """)]};
@@ -170,9 +169,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             public readonly record struct City(int CityID,int StateProvinceID);
             public readonly record struct StateProvince(int StateProvinceID,string SalesTerritory);
             public sealed class Example(DatabaseContainerOptions options):DatabaseContainer(options){
-                public ApplicationSchema Application=>new(this);
+                public Application Application=>new(this);
             }
-            public sealed class ApplicationSchema(DatabaseContainer db):DatabaseSchema(db,"Application"){
+            public sealed partial class Application(DatabaseContainer db):DatabaseSchema(db){
                 public Table<City> Cities=>this.Table<City>();
                 public Table<StateProvince> StateProvinces=>this.Table<StateProvince>();
                 public IEnumerable<string?> Territory(int cityId)=>new int[]{0}.Select(_=>SqlSubquery.Scalar<string?>(
@@ -863,8 +862,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
             Assert.NotNull(assembly.GetType("CombinedImport.Tables.dbo.Items"));
-            Assert.Empty(Assert.Single(assembly.GetCustomAttributes(typeof(ImportedDatabaseViewAttribute),false).Cast<ImportedDatabaseViewAttribute>()).Definition);
-            var routines=assembly.GetCustomAttributes(typeof(ImportedDatabaseRoutineAttribute),false).Cast<ImportedDatabaseRoutineAttribute>()
+            var sources=assembly.GetCustomAttributes(typeof(ImportedDatabaseSourceAttribute),false).Cast<ImportedDatabaseSourceAttribute>().ToArray();
+            Assert.Empty(Assert.Single(sources,static source=>source.Kind==ImportedDatabaseSourceKind.View).Definition);
+            var routines=sources.Where(static source=>source.Kind==ImportedDatabaseSourceKind.Routine)
                 .ToDictionary(attribute=>attribute.Name,attribute=>attribute.Definition);
             Assert.Empty(routines["Seven"]);
             Assert.Empty(routines["Status"]);
@@ -881,14 +881,14 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             namespace ScalarDependency.Functions {
                 internal static class Lookups {
                     extension(global::ScalarDependency.ScalarDependency.IdboReader q){
-                        [global::Seamless.Database.ImportedDatabaseRoutine("dbo","LookupItem",ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@id"},ReturnSqlType="int")]
+                        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@id"},ReturnSqlType="int")]
                         public int? LookupItem(int id)=>global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(
                             global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(q.Items,row=>row.Id==id),row=>(int?)row.Id));
-                        [global::Seamless.Database.ImportedDatabaseRoutine("dbo","Price",ParameterTypes=new string[]{"numeric(19,3)"},ParameterNames=new string[]{"@amount"},ReturnSqlType="decimal(18,2)")]
+                        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{"numeric(19,3)"},ParameterNames=new string[]{"@amount"},ReturnSqlType="decimal(18,2)")]
                         public decimal? Price(decimal? amount)=>amount;
-                        [global::Seamless.Database.ImportedDatabaseRoutine("dbo","PricingDay",ParameterTypes=new string[]{"date"},ParameterNames=new string[]{"@day"},ReturnSqlType="date")]
+                        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{"date"},ParameterNames=new string[]{"@day"},ReturnSqlType="date")]
                         public global::System.DateOnly? PricingDay(global::System.DateOnly? day)=>day;
-                        [global::Seamless.Database.ImportedDatabaseRoutine("dbo","LookupWithAssignments",ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@id"},ReturnSqlType="int")]
+                        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@id"},ReturnSqlType="int")]
                         public int? LookupWithAssignments(int id){
                             int? first=null;
                             int? second=6;

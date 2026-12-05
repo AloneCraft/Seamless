@@ -86,7 +86,7 @@ public sealed class ManagedTableCompoundAssignments{
         definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true)],[]));
         const string metadata=""""
             namespace ImportMode.Tables{
-                [global::Seamless.Database.ImportedDatabaseObject("dbo","Items","""[{"Kind":"Trigger","Definition":{"Name":"AfterUpdate"}}]""")]
+                [global::Seamless.Database.ImportedDatabaseObject("""[{"Kind":"Trigger","Definition":{"Name":"AfterUpdate"}}]""")]
                 public partial struct Items{}
             }
             """";
@@ -106,7 +106,7 @@ public sealed class ManagedTableCompoundAssignments{
         const string identity="""{"Kind":"Identity","Name":"Id","IdentitySeed":31,"IdentityIncrement":7}""";
         const string defaultValue="""{"Kind":"Default","Name":"Value","DefaultDefinition":"(42)"}""";
         var file=Assert.Single(definition.Source.Files);
-        var declaration="\nnamespace IdentityMode.Tables{[global::Seamless.Database.ImportedDatabaseObject(\"dbo\",\"Items\",\"\"\"["+
+        var declaration="\nnamespace IdentityMode.Tables{[global::Seamless.Database.ImportedDatabaseObject(\"\"\"["+
             identity+","+defaultValue+"]\"\"\")]public partial struct Items{}}";
         definition=definition with{Source=definition.Source with{Files=[file with{Text=file.Text+declaration}]}};
         var compiler=new Seamless.Management.Server.RuntimeCompiler();
@@ -312,8 +312,9 @@ public sealed partial class DatabaseDesigner{
         Assert.Contains(" t0{get=>this.Table<",normalized);
         Assert.Contains(" t1{get=>this.Table<",normalized);
         Assert.Contains("(row=>row.Key);}\n        public global::Seamless.Database.Table<global::Aa.Keys.t1",normalized);
-        Assert.Contains("        public global::Aa.Schema_Catalog Catalog=>new(this);\n    }",normalized);
-        Assert.Contains("\n        public global::Seamless.Database.Table<global::Aa.Keys.Catalog_Items",normalized);
+        Assert.Contains("        public global::Aa.Schemas.Catalog Catalog=>new(this);\n    }",normalized);
+        // スキーマ型は DB の名前空間の内側の namespace Schemas に置くので、表のプロパティは1段深い。
+        Assert.Contains("\n            public global::Seamless.Database.Table<global::Aa.Keys.Catalog_Items",normalized);
         Assert.Equal(normalized.ReplaceLineEndings(newline),stored);
     }
 

@@ -4,17 +4,17 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("Production","ProductSubcategory","[{\"Kind\":\"Identity\",\"Name\":\"ProductSubcategoryID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":37},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_ProductSubcategory_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductSubcategory_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ProductSubcategory_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ProductSubcategory_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductSubcategory_ProductCategory_ProductCategoryID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"ProductCategory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ProductSubcategoryID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":37},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_ProductSubcategory_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductSubcategory_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ProductSubcategory_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ProductSubcategory_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductSubcategory_ProductCategory_ProductCategoryID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"ProductCategory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct ProductSubcategory {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("ProductSubcategoryID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductSubcategoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ProductCategoryID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductCategoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Name",50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("rowguid",16,"uniqueidentifier",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

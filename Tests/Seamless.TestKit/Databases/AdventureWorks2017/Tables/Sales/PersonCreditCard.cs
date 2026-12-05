@@ -4,14 +4,14 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("Sales","PersonCreditCard","[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_PersonCreditCard_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_PersonCreditCard_CreditCard_CreditCardID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"CreditCard\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_PersonCreditCard_Person_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_PersonCreditCard_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_PersonCreditCard_CreditCard_CreditCardID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"CreditCard\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_PersonCreditCard_Person_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct PersonCreditCard {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("BusinessEntityID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("CreditCardID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int CreditCardID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

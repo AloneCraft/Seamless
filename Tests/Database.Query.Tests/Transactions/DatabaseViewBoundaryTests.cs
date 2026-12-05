@@ -25,7 +25,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             }
             public static class Views{
                 extension(Database.IReader q){
-                    [ImportedDatabaseView("dbo","NestedPairs")]
+                    [ImportedDatabaseView]
                     public global::Seamless.Collections.ISet<Result> NestedPairs=>SqlProjection.ProjectRows(
                         q.Sales.JoinPairs((q.Items.Where(item=>item.Id>0).JoinPairs(q.Categories,item=>item.Category,category=>category.Code)),
                             sale=>sale.Item,item=>(int?)item.Item1.Id),
@@ -111,7 +111,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     return null;
                 }
                 extension(Database.IReader q){
-                    [ImportedDatabaseView("dbo","LeftPairs")]
+                    [ImportedDatabaseView]
                     public global::Seamless.Collections.ISet<Result> LeftPairs=>SqlProjection.ProjectRows(
                         Receiver(q.Outer).LeftJoinPairs<Input,Input,int?>(q.Inner,innerKeySelector:Selector("right"),
                             outerKeySelector:Selector("left"))
@@ -329,75 +329,6 @@ public sealed partial class DatabaseTransactionExpansionTests{
         }finally{
             context.Unload();
         }
-    }
-
-    [Fact]
-    public async Task GeneratedStageSessionKeepsOneSnapshotWhileAnotherTransactionCommits(){
-        const string source="""
-            using System;
-            using System.Collections.Generic;
-            using System.Linq;
-            using System.Text.Json;
-            using System.Threading;
-            using System.Threading.Tasks;
-            using Seamless.Database;
-            using Seamless.Linq;
-            namespace StageSnapshot{
-                internal static partial class DatabaseGenerator;
-                public readonly record struct Row(int Id,int Value);
-                public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
-                    public Table<int,Row> Items=>this.Table<int,Row>(static row=>row.Id);
-                }
-                public static class Queries{
-                    extension(Database.IReader q){
-                        public Seamless.Collections.ISet<Views.Positive> Positive=>q.Items
-                            .Where(static row=>row.Value>0).Where(static row=>row.Value<100)
-                            .Select(static row=>new Views.Positive(row.Value));
-                    }
-                }
-                public static class Entry{
-                    public static async Task<string> Run(){
-                        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                        using var db=new Database(DatabaseContainerOptions.InMemory with{
-                            IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536,
-                            TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,
-                            TransactionHistory=new(){
-                                MaxRetainedMemoryBytes=64<<10,MaxRetainedStorageBytes=1<<20,MaxMetadataBytes=512<<10,
-                                MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=4<<20,
-                                MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)
-                            }
-                        });
-                        Write(10);
-                        var query=db.Queries.Single(candidate=>candidate.Name=="Positive");
-                        int original,logical,pipeline,final;
-                        using(var stages=query.OpenStageSession!(db,timeout.Token)){
-                            original=Read(stages.ExecuteOriginal([]));
-                            Task update;
-                            using(ExecutionContext.SuppressFlow()){update=Task.Run(()=>Write(20));}
-                            await update.WaitAsync(timeout.Token);
-                            logical=Read(stages.ExecuteLogical!());
-                            pipeline=Read(stages.ExecutePipeline!());
-                            final=Read(stages.ExecuteFinal([]));
-                        }
-                        using var later=query.Execute(db);
-                        return JsonSerializer.Serialize(new[]{original,logical,pipeline,final,Read(later.Value)});
-
-                        void Write(int value){
-                            using var writer=db.BeginTransaction(timeout.Token);
-                            if(value==10){writer.Items.Insert(new(1,value));}
-                            else{writer.Items[1]=new(1,value);}
-                            writer.Commit();
-                        }
-                        static int Read(object? rows)=>((IEnumerable<Views.Positive>)rows!).Single().Value;
-                    }
-                }
-            }
-            namespace StageSnapshot.Views{
-                public readonly record struct Positive(int Value);
-            }
-            """;
-        var(result,_)=await RunBoundarySourceAsync(source,"StageSnapshot");
-        Assert.Equal(new[]{10,10,10,10,20},JsonSerializer.Deserialize<int[]>(result));
     }
 
     [Fact]

@@ -9,7 +9,7 @@ public sealed partial class DatabaseDesigner{
         Assert.Contains("v1",Seamless.Management.DatabaseDesigner.Schemas(definition));
         var removed=Seamless.Management.DatabaseDesigner.RemoveSchema(definition,"v1");
         Assert.DoesNotContain("v1",Seamless.Management.DatabaseDesigner.Schemas(removed));
-        Assert.DoesNotContain(removed.Source.Files,file=>file.Path.Contains("Schema_v1",StringComparison.Ordinal)||file.Text.Contains("Schema_v1",StringComparison.Ordinal));
+        Assert.DoesNotContain(removed.Source.Files,file=>file.Path.Contains("Schemas/v1",StringComparison.Ordinal)||file.Text.Contains("class v1",StringComparison.Ordinal));
         // 消した後も同じ名前で作り直せる(残りが無い)。
         Assert.Contains("v1",Seamless.Management.DatabaseDesigner.Schemas(Seamless.Management.DatabaseDesigner.AddSchema(removed,"v1")));
     }

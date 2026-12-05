@@ -77,7 +77,7 @@ public sealed class TableSelectionTests{
         var draft=Designer.Apply(live,Designer.Read(live,"Sales.Customers") with{Name="Clients"});
         draft=Designer.Apply(draft,Designer.Read(draft,"Sales.Orders") with{ForeignKeys=[]});
         draft=Add(draft,"Notes","Sales");
-        var schema=live.Source.Files.Single(file=>file.Path=="Schemas/Schema_Sales.cs");
+        var schema=live.Source.Files.Single(file=>file.Path=="Schemas/Sales.cs");
         live=live with{Source=live.Source with{Files=live.Source.Files.Select(file=>{
             if(file.Path==schema.Path){return file with{Text=file.Text+"\n// Keep this published comment\n"};}
             return file;
@@ -109,7 +109,7 @@ public sealed class TableSelectionTests{
         var live=Add(Designer.Empty("selection","Example"),"Customers","Sales");
         live=Add(live,"Orders","Sales") with{Migration=null};
         var shared=live.Source.Files.Select(file=>{
-            if(file.Path=="Schemas/Schema_Sales.cs"){
+            if(file.Path=="Schemas/Sales.cs"){
                 return file with{Text=file.Text.Replace("Keys.Sales_Orders","Keys.Sales_Customers").Replace("Tables.Sales_Orders","Tables.Sales_Customers")};
             }
             return file;

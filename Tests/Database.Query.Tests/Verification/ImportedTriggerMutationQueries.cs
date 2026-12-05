@@ -111,12 +111,12 @@ public sealed class ImportedTriggerMutationQueries{
             using global::Seamless.Database;
             namespace NativeCatch.Procedures;
             public static class PublishedErrors{
-                [ImportedDatabaseRoutine("dbo","ReportFailure")]
+                [ImportedDatabaseRoutine]
                 public static int ReportFailure(global::NativeCatch.NativeCatch.IdboReader reader,ISqlProcedureControl output){
                     output.Print(output.Error!.Procedure+":"+output.Error.Number);
                     return 0;
                 }
-                [ImportedDatabaseRoutine("dbo","StoreFailure",OutputParameterDefault=7)]
+                [ImportedDatabaseRoutine(OutputParameterDefault=7)]
                 public static int StoreFailure(global::NativeCatch.NativeCatch.IdboTransaction writer,ISqlProcedureWriteControl output,ref int? status){
                     if(status!=7){throw new InvalidOperationException("Wrong argument default.");}
                     output.Insert("dbo","ErrorLog",["ErrorNumber","ErrorLine"],[output.Error!.Number,output.Error.Line]);
@@ -280,7 +280,7 @@ public sealed class ImportedTriggerMutationQueries{
         const string routineSource="""
             namespace TriggerBridge.Functions;
             public static class TestDates{
-                [global::Seamless.Database.ImportedDatabaseRoutine("dbo","ReadBound",ReturnSqlType="datetime",ParameterTypes=new string[]{})]
+                [global::Seamless.Database.ImportedDatabaseRoutine(ReturnSqlType="datetime",ParameterTypes=new string[]{})]
                 public static global::System.DateTime ReadBound(global::TriggerBridge.TriggerBridge.IdboReader reader)=>new(2020,1,2);
             }
             """;

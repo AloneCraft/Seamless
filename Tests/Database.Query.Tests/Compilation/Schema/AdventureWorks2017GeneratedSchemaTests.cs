@@ -23,9 +23,15 @@ public sealed class AdventureWorks2017GeneratedSchemaTests {
         Assert.Equal(
             typeof(global::Seamless.Database.Table<global::AdventureWorks2017.Keys.Sales.vIndividualCustomer,global::AdventureWorks2017.Tables.Sales.vIndividualCustomer>),
             salesType.GetProperty("vIndividualCustomer",BindingFlags.Instance|BindingFlags.Public)!.PropertyType);
-        // 取込の実名は、行の型から生成されたプロパティへ写る。
-        var imported=salesType.GetProperty("Customer",BindingFlags.Instance|BindingFlags.Public)!.GetCustomAttribute<global::Seamless.Database.ImportedDatabaseObjectAttribute>();
-        Assert.Equal(("Sales","Customer"),(imported?.Schema,imported?.Name));
+        // 取込の元の形は、行の型から生成されたプロパティへ写る。SQL の名前はスキーマ型・表の識別子で、違うときだけ SqlName を持つ。
+        var customer=salesType.GetProperty("Customer",BindingFlags.Instance|BindingFlags.Public)!;
+        Assert.NotNull(customer.GetCustomAttribute<global::Seamless.Database.ImportedDatabaseObjectAttribute>());
+        Assert.Equal(("Sales","Customer"),(global::Seamless.Database.DatabaseNames.Of(salesType),global::Seamless.Database.DatabaseNames.TableOf(customer)));
+        // 表の名前がスキーマ型と重なる Person.Person は、行の型の名前を変えて SqlName で元の名前を持つ。
+        var person=typeof(global::AdventureWorks2017.Schemas.Person).GetProperties(BindingFlags.Instance|BindingFlags.Public)
+            .Single(static property=>property.PropertyType.GenericTypeArguments.LastOrDefault()?.Name.StartsWith("Person_",StringComparison.Ordinal)==true);
+        Assert.NotEqual("Person",person.Name);
+        Assert.Equal("Person",global::Seamless.Database.DatabaseNames.TableOf(person));
     }
 
     [Fact,Trait("Category","Unit")]

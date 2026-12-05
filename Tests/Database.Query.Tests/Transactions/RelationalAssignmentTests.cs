@@ -31,26 +31,32 @@ public sealed partial class WarehouseConstraintDatabase(DatabaseContainerOptions
     private static bool WarehouseCapacity(IReader rows)=>rows.Reservations.Count(static row=>row.Name=="east")<=1;
 }
 
-[MemoryPackable]public readonly partial record struct RelationLink(int Key,int ParentKey):IRecord<int>;
+[MemoryPackable]public readonly partial record struct RelationLink(int Key,[property:ForeignKey<RelationParent>(Name="FK_Link_Parent")]int ParentKey):IRecord<int>;
 [MemoryPackable]public readonly partial record struct RelationParentKey(int Key);
+// 外部キーの参照先は行型で決まるので、親の表には専用の行型を使う。主キーの列に [Key] を付ける。
+[MemoryPackable]public readonly partial record struct RelationParent([property:Key]int Key,string Name,bool Active);
 public sealed partial class RelationBatchDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
-    public Relation<RelationParentKey,Item> Parents{
-        get=>this.Relation<RelationParentKey,Item>(static row=>new(row.Key));
+    public Relation<RelationParentKey,RelationParent> Parents{
+        get=>this.Relation<RelationParentKey,RelationParent>(static row=>new(row.Key));
         set=>AssignRelation(this.Parents,value);
     }
-    [ForeignKey("FK_Link_Parent","Parents",new[]{"ParentKey"},new[]{"Key"})]
     public partial Relation<int,RelationLink> Links{get;set;}
     public partial Relation<Tag> Notes{get;set;}
 
-    internal (Relation<RelationParentKey,Item> Parents,Relation<int,RelationLink> Links,Relation<Tag> Notes) In(TransactionScope scope)=>
+    internal (Relation<RelationParentKey,RelationParent> Parents,Relation<int,RelationLink> Links,Relation<Tag> Notes) In(TransactionScope scope)=>
         (this.GetRelationCollection(scope,this.Parents),this.GetRelationCollection(scope,this.Links),this.GetRelationCollection(scope,this.Notes));
 }
 
 public sealed partial class ScopedRelationDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
-    public ScopedRelationSchema Sales=>new(this,"Sales");
-    public ScopedRelationSchema Archive=>new(this,"Archive");
+    public Sales Sales=>new(this);
+    public Archive Archive=>new(this);
 }
-public sealed class ScopedRelationSchema(DatabaseContainer database,string name):DatabaseSchema(database,name){
+// スキーマ名は型名から決まるので、同じ形の表を持つスキーマもスキーマごとに型を分ける。
+public sealed partial class Sales(DatabaseContainer database):DatabaseSchema(database){
+    public Relation<int,Item> Items{get=>this.Relation<int,Item>(static row=>row.Key);set=>AssignRelation(this.Items,value);}
+    public Relation<Tag> Notes{get=>this.Relation<Tag>();set=>AssignRelation(this.Notes,value);}
+}
+public sealed partial class Archive(DatabaseContainer database):DatabaseSchema(database){
     public Relation<int,Item> Items{get=>this.Relation<int,Item>(static row=>row.Key);set=>AssignRelation(this.Items,value);}
     public Relation<Tag> Notes{get=>this.Relation<Tag>();set=>AssignRelation(this.Notes,value);}
 }
@@ -102,11 +108,11 @@ public sealed class RelationTypeTests{
     [Fact]
     public async Task AssignRelationsOnProcedureReceiverRequiresReadAndWriteRights(){
         using var database=new RelationBatchDatabase(DatabaseContainerOptions.InMemory);
-        database.Parents=[new Item(1,"old",true)];
+        database.Parents=[new RelationParent(1,"old",true)];
         await using var scope=await database.BeginTransactionScopeAsync();
         var original=database.In(scope);
         database.ApplyRelationAssignments(scope,batch=>
-            batch.Prepare(database.Parents,[new Item(1,"old",true),new Item(2,"prior",true)]));
+            batch.Prepare(database.Parents,[new RelationParent(1,"old",true),new RelationParent(2,"prior",true)]));
         var demands=new List<(string,bool)>();
         var allowRead=false;
         var allowWrite=true;
@@ -142,7 +148,7 @@ public sealed class RelationTypeTests{
     [global::Seamless.FLinq.LinqIntercept(true)]
     public void AssignFromProcedure(RelationBatchDatabase.ITransaction transaction){
         transaction.AssignRelations(r=>new{
-            Parents=r.Parents.Union(new[]{new Item(3,"proposed",true)}),
+            Parents=r.Parents.Union(new[]{new RelationParent(3,"proposed",true)}),
             Links=r.Parents.Select(static row=>new RelationLink(row.Key,row.Key))
         });
     }
@@ -150,13 +156,13 @@ public sealed class RelationTypeTests{
     [Fact]
     public async Task AssignRelationsFromGeneratedCallsUsesOneSnapshot(){
         using var database=new RelationBatchDatabase(DatabaseContainerOptions.InMemory);
-        database.Parents=[new Item(1,"old",true)];
+        database.Parents=[new RelationParent(1,"old",true)];
         this.AssignFromDatabase(database);
         Assert.Equal(2,database.Parents.Count);
         Assert.Equal(new RelationLink(1,1),DatabaseAssertions.Single(database.Links));
 
         await using(var transaction=await database.BeginTransactionAsync()){
-            transaction.Parents=transaction.Parents.Union([new Item(3,"prior",true)]);
+            transaction.Parents=transaction.Parents.Union([new RelationParent(3,"prior",true)]);
             this.AssignFromTransaction(transaction);
             Assert.Equal(new[]{1,2,3},transaction.Links.Select(static row=>row.Key).Order());
             this.ClearLinks(transaction);
@@ -171,11 +177,11 @@ public sealed class RelationTypeTests{
     [Fact]
     public async Task AssignRelationsRollsBackWhenLaterRightHandSideThrowsDuringEnumeration(){
         using var database=new RelationBatchDatabase(DatabaseContainerOptions.InMemory);
-        database.Parents=[new Item(1,"old",true)];
+        database.Parents=[new RelationParent(1,"old",true)];
         database.Links=[new RelationLink(1,1)];
 
         await using(var transaction=await database.BeginTransactionAsync()){
-            transaction.Parents=transaction.Parents.Union([new Item(2,"prior",true)]);
+            transaction.Parents=transaction.Parents.Union([new RelationParent(2,"prior",true)]);
             var failure=new InvalidOperationException("right-hand side");
             Assert.Same(failure,DatabaseAssertions.Throws<InvalidOperationException>(()=>this.AssignWithFailingLinks(transaction,FailingLinks())));
 
@@ -197,7 +203,7 @@ public sealed class RelationTypeTests{
     [global::Seamless.FLinq.LinqIntercept(true)]
     private void AssignWithFailingLinks(RelationBatchDatabase.TypedTransaction transaction,IEnumerable<RelationLink> links){
         transaction.AssignRelations(r=>new{
-            Parents=r.Parents.Union(new[]{new Item(3,"uncommitted",true)}),
+            Parents=r.Parents.Union(new[]{new RelationParent(3,"uncommitted",true)}),
             Links=links
         });
     }
@@ -206,7 +212,7 @@ public sealed class RelationTypeTests{
     [global::Seamless.FLinq.LinqIntercept(true)]
     public void AssignFromDatabase(RelationBatchDatabase database){
         database.AssignRelations(r=>new{
-            Parents=r.Parents.Union(new[]{new Item(2,"new",true)}),
+            Parents=r.Parents.Union(new[]{new RelationParent(2,"new",true)}),
             Links=r.Parents.Where(static row=>row.Active).Select(static row=>new RelationLink(row.Key,row.Key))
         });
     }
@@ -226,9 +232,9 @@ public sealed class RelationTypeTests{
     [Fact]
     public async Task PreparedRelationsReadTheOldRowsAndRollBackTogether(){
         using var database=new RelationBatchDatabase(DatabaseContainerOptions.InMemory);
-        database.Parents=[new Item(1,"old",true)];
+        database.Parents=[new RelationParent(1,"old",true)];
         database.ApplyRelationAssignments(null,batch=>{
-            batch.Prepare(database.Parents,[new Item(1,"updated",false),new Item(2,"new",true)]);
+            batch.Prepare(database.Parents,[new RelationParent(1,"updated",false),new RelationParent(2,"new",true)]);
             batch.Prepare(database.Links,database.Parents.Where(static row=>row.Active).Select(static row=>new RelationLink(row.Key,row.Key)));
         });
         Assert.Equal(new RelationLink(1,1),DatabaseAssertions.Single(database.Links));
@@ -241,7 +247,7 @@ public sealed class RelationTypeTests{
         SetNotes(new Tag("prior"));
 
         DatabaseAssertions.Throws<ForeignKeyViolationException>(()=>database.ApplyRelationAssignments(scope,batch=>{
-            batch.Prepare(database.Parents,[new Item(3,"orphan",false)]);
+            batch.Prepare(database.Parents,[new RelationParent(3,"orphan",false)]);
             batch.Prepare(database.Links,[new RelationLink(20,99)]);
         }));
         Assert.Equal("updated",rows.Parents[new(1)].Name);
@@ -251,7 +257,7 @@ public sealed class RelationTypeTests{
 
         database.ApplyRelationAssignments(scope,batch=>{
             batch.Prepare(database.Links,[new RelationLink(30,3)]);
-            batch.Prepare(database.Parents,[new Item(3,"kept",true)]);
+            batch.Prepare(database.Parents,[new RelationParent(3,"kept",true)]);
         });
         Assert.Equal(new RelationLink(30,3),DatabaseAssertions.Single(rows.Links));
         Assert.Equal(new Tag("prior"),DatabaseAssertions.Single(rows.Notes));
@@ -261,7 +267,7 @@ public sealed class RelationTypeTests{
         Assert.Equal(new Tag("before"),DatabaseAssertions.Single(rows.Notes));
         database.ApplyRelationAssignments(scope,batch=>{
             batch.Prepare(database.Links,[new RelationLink(40,4)]);
-            batch.Prepare(database.Parents,[new Item(4,"committed",true)]);
+            batch.Prepare(database.Parents,[new RelationParent(4,"committed",true)]);
         });
         await scope.CommitAsync();
         Assert.Equal(new RelationLink(40,4),DatabaseAssertions.Single(database.Links));

@@ -71,11 +71,17 @@ public sealed partial class MixedSchemaSql{
     private sealed class MixedDb(DatabaseContainerOptions options):DatabaseContainer(options){
         public Table<Key,Row> Rows=>this.Table<Key,Row>(row=>new(row.Id));
         public Relation<Key,Row> RelationRows=>this.Relation<Key,Row>(row=>new(row.Id));
-        public Named dbo=>new(this,"dbo");public Named dbo0=>new(this,"dbo0");public Named dbo1=>new(this,"dbo1");
+        public Dbo dbo=>new(this);public dbo0 dbo0=>new(this);public dbo1 dbo1=>new(this);
         // 手書きのコンテナは生成器が取引の表の一覧を作らないので、取引の前に全部の表を作っておく。
         protected override void EnsureTransactionSchema(){_=this.Rows;_=this.RelationRows;_=this.dbo.Rows;_=this.dbo.OnlyDbo;_=this.dbo0.Rows;_=this.dbo0.OnlyDbo;_=this.dbo1.Rows;_=this.dbo1.OnlyDbo;}
     }
-    private sealed class Named(DatabaseContainer database,string name):DatabaseSchema(database,name){
+    // スキーマ名は型名から決まるので、同じ形の表を持つスキーマも型を分け、表は基底に置く。
+    // 型名を小文字だけにすると CS8981 になるので、SQL の名前(dbo)は SqlName で持つ。
+    [SqlName("dbo")]
+    private sealed class Dbo(DatabaseContainer database):Named(database);
+    private sealed class dbo0(DatabaseContainer database):Named(database);
+    private sealed class dbo1(DatabaseContainer database):Named(database);
+    private abstract class Named(DatabaseContainer database):DatabaseSchema(database){
         public Table<Key,Row> Rows=>this.Table<Key,Row>(row=>new(row.Id));
         public Table<Key,Row> OnlyDbo=>this.Table<Key,Row>(row=>new(row.Id));
     }

@@ -1,0 +1,99 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+namespace Seamless.Database;
+
+/// <summary>行型に宣言した外部キー1本(実行時)。列は参照先のキーの順に並ぶ。</summary>
+internal sealed record DatabaseForeignKey(string? Name,Type Referenced,PropertyInfo[] Columns,PropertyInfo[] ReferencedColumns);
+
+/// <summary>行型に宣言した副索引1つ(実行時)。</summary>
+internal sealed record DatabaseIndex(string? Name,PropertyInfo Column,bool UseColumnCollation);
+
+/// <summary>
+/// 識別子と <see cref="SqlNameAttribute"/> から SQL の名前を決め、行型の <see cref="ForeignKeyAttribute{TReferenced}"/>・<see cref="IndexAttribute"/> を読む(実行時)。
+/// リフレクションを使うので、DDL・目録・制約の組み立てなどのメタ情報の処理だけで使い、速さが必要な経路では使わない。
+/// 属性は型ではなく完全名で読む(公開版の DB を別の読み込み先に読んだときも、同じ規則で読めるようにする)。
+/// 生成器・コンパイラ側の同じ規則は Shared.Database.Generation.DatabaseSqlNames。
+/// </summary>
+internal static class DatabaseNames{
+    private static readonly ConcurrentDictionary<MemberInfo,string> 名前=new();
+    /// <summary>SQL の名前。<see cref="SqlNameAttribute"/> があればその名前、無ければ識別子。</summary>
+    public static string Of(MemberInfo member)=>名前.GetOrAdd(member,static item=>Data(item,"Seamless.Database.SqlNameAttribute").FirstOrDefault()
+        ?.ConstructorArguments[0].Value as string??item.Name);
+    /// <summary>表のスキーマ名。スキーマ型の中の表ならスキーマ型の名前、Container の直下なら空。</summary>
+    public static string SchemaOf(DatabaseTableDeclaration table)=>table.Access.Length>1?Of(table.Access[^2].PropertyType):"";
+    /// <summary>
+    /// 表の名前。表のプロパティの <see cref="SqlNameAttribute"/>、無ければ行型の <see cref="SqlNameAttribute"/>、無ければプロパティ名。
+    /// (生成器が作る表のプロパティは行型の SqlName を写す。手で書いた partial の表のプロパティには写らないので行型も見る。)
+    /// </summary>
+    public static string TableOf(DatabaseTableDeclaration table)=>TableOf(table.Property);
+    /// <inheritdoc cref="TableOf(DatabaseTableDeclaration)"/>
+    public static string TableOf(PropertyInfo table)=>Explicit(table)
+        ??(table.PropertyType.IsGenericType?Explicit(table.PropertyType.GenericTypeArguments[^1]):null)??table.Name;
+    private static string? Explicit(MemberInfo member)=>Data(member,"Seamless.Database.SqlNameAttribute").FirstOrDefault()?.ConstructorArguments[0].Value as string;
+    private static readonly ConcurrentDictionary<(Type Database,Type Row),(string Schema,string Name)?> 表の名前=new();
+    /// <summary>DB の型の中で、行型を持つ表の SQL の名前(Container の直下は dbo)。表が無いか2つ以上あれば null。トリガー・切り捨てなどのメタ情報の処理で使う。</summary>
+    public static (string Schema,string Name)? SqlTableOf(Type database,Type row)=>表の名前.GetOrAdd((database,row),static key=>{
+        var tables=DatabaseTableDeclaration.ReadStoredCollections(key.Database).Where(table=>table.Property.PropertyType.GenericTypeArguments[^1]==key.Row).ToArray();
+        if(tables.Length!=1){return null;}
+        var schema=SchemaOf(tables[0]);
+        return (schema.Length==0?"dbo":schema,TableOf(tables[0]));
+    });
+    /// <summary>
+    /// 拡張の受け手(生成した I&lt;スキーマ&gt;Reader・I&lt;スキーマ&gt;Transaction)が表すスキーマの SQL の名前。
+    /// Container の直下の IReader・ITransaction は dbo。受け手の型でなければ null。
+    /// </summary>
+    public static string? ReceiverSchema(Type receiver){
+        if(receiver.DeclaringType is not{} container){return null;}
+        string? schema=null;
+        foreach(var suffix in new[]{"Reader","Transaction"}){
+            if(receiver.Name.Length>suffix.Length&&receiver.Name[0]=='I'&&receiver.Name.EndsWith(suffix,StringComparison.Ordinal)){
+                schema=receiver.Name[1..^suffix.Length];
+                break;
+            }
+        }
+        if(schema is null){return null;}
+        if(schema.Length==0){return "dbo";}
+        var type=container.GetProperty(schema,BindingFlags.Public|BindingFlags.Instance)?.PropertyType
+            ??container.Assembly.GetType(container.Namespace+".Schemas."+schema);
+        return type is null?schema:Of(type);
+    }
+    /// <summary>名前を明示していない外部キーの制約名。</summary>
+    public static string ForeignKeyName(string child,string referenced,IEnumerable<string> columns)=>"FK_"+child+"_"+referenced+"_"+string.Join("_",columns);
+    /// <summary>名前を明示していない索引の名前。</summary>
+    public static string IndexName(string table,string column)=>"IX_"+table+"_"+column;
+    /// <summary><see cref="KeyAttribute"/> を付けた列。書いた順。</summary>
+    public static PropertyInfo[] KeyColumns(Type row)=>Columns(row).Where(static property=>Data(property,"Seamless.Database.KeyAttribute").Any()).ToArray();
+    /// <summary>行型の <see cref="IndexAttribute"/>。</summary>
+    public static DatabaseIndex[] Indexes(Type row)=>Columns(row).SelectMany(static column=>Data(column,"Seamless.Database.IndexAttribute")
+        .Select(index=>new DatabaseIndex(Named<string>(index,"Name"),column,Named<bool>(index,"UseColumnCollation")))).ToArray();
+    /// <summary>行型の外部キー。束ねられない宣言は <see cref="InvalidOperationException"/>(生成器が SDB015 で先に止める)。</summary>
+    public static DatabaseForeignKey[] ForeignKeys(Type row){
+        var result=new List<DatabaseForeignKey>();
+        var entries=Columns(row).SelectMany(static column=>column.GetCustomAttributesData()
+            .Where(static data=>data.AttributeType is{IsGenericType:true} type&&type.GetGenericTypeDefinition().FullName=="Seamless.Database.ForeignKeyAttribute`1")
+            .Select(data=>(Column:column,Referenced:data.AttributeType.GetGenericArguments()[0],
+                Target:data.ConstructorArguments.Count==0?null:data.ConstructorArguments[0].Value as string,Name:Named<string>(data,"Name")))).ToArray();
+        foreach(var byReferenced in entries.GroupBy(static entry=>entry.Referenced)){
+            var keys=KeyColumns(byReferenced.Key);
+            if(keys.Length==0){throw new InvalidOperationException("The referenced row has no [Key]: "+byReferenced.Key.FullName);}
+            var groups=byReferenced.Where(static entry=>entry.Name is not null).GroupBy(static entry=>entry.Name,StringComparer.Ordinal)
+                .Select(static group=>(group.Key,Items:group.Select(static entry=>(entry.Column,entry.Target)).ToArray())).ToList();
+            var unnamed=byReferenced.Where(static entry=>entry.Name is null).Select(static entry=>(entry.Column,entry.Target)).ToArray();
+            if(keys.Length==1){groups.AddRange(unnamed.Select(static item=>((string?)null,new[]{item})));}
+            else if(unnamed.Length>0){groups.Add((null,unnamed));}
+            foreach(var (name,items) in groups){
+                var targets=items.Select(item=>item.Target is null&&keys.Length==1?keys[0]:keys.FirstOrDefault(key=>key.Name==item.Target)).ToArray();
+                if(items.Length!=keys.Length||targets.Any(static target=>target is null)||targets.Distinct().Count()!=targets.Length){
+                    throw new InvalidOperationException("The foreign key columns do not match the referenced key: "+row.FullName+"."+items[0].Column.Name);
+                }
+                var order=keys.Select(key=>Array.IndexOf(targets,key)).ToArray();
+                result.Add(new(name,byReferenced.Key,order.Select(index=>items[index].Column).ToArray(),keys));
+            }
+        }
+        return result.ToArray();
+    }
+    private static IEnumerable<CustomAttributeData> Data(MemberInfo member,string fullName)=>member.GetCustomAttributesData().Where(data=>data.AttributeType.FullName==fullName);
+    private static T? Named<T>(CustomAttributeData data,string name)=>data.NamedArguments.FirstOrDefault(argument=>argument.MemberName==name).TypedValue.Value is T value?value:default;
+    private static IEnumerable<PropertyInfo> Columns(Type row)=>row.GetProperties(BindingFlags.Public|BindingFlags.Instance)
+        .Where(static property=>property.GetIndexParameters().Length==0).OrderBy(static property=>property.MetadataToken);
+}

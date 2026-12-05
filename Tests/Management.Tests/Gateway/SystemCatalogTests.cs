@@ -1,4 +1,5 @@
 using MemoryPack;
+using Seamless.Database.Gateway.Tests.手書きのDB;
 using Sample.NetShop.Core;
 using Sample.NetShop.Core.Shop;
 using Seamless.Database.Rdbms;
@@ -11,11 +12,7 @@ namespace Seamless.Database.Gateway.Tests;
 
 internal enum NativeColumnStatus{Ready}
 [MemoryPackable]internal readonly partial record struct MixedMetadataRow(int ObjectId,NativeColumnStatus Status,
-    [property:ImportedDatabaseColumn("note text")]string? Message,int Score);
-internal sealed class MixedMetadataDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
-    public Table<RuntimeTypedKey,MixedMetadataRow> Mixed=>this.Table<RuntimeTypedKey,MixedMetadataRow>(static row=>new(row.ObjectId));
-    protected override void EnsureTransactionSchema(){_=this.Mixed;}
-}
+    [property:SqlName("note text")]string? Message,int Score);
 
 public sealed class SystemCatalogTests{
     [Fact,Trait("Category","Integration")]

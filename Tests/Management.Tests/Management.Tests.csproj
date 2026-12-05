@@ -63,6 +63,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../SqlServerTestStorage.cs" Link="SqlServerTestStorage.cs" />
+    <!-- Tests/Database のうち、SQL の経路(Gateway の部品を使う)の試験はここでビルドする。 -->
+    <Compile Include="../Database/SQLの経路/**/*.cs" LinkBase="Database/SQLの経路" />
     <Compile Include="../Database.Query.Tests/DatabaseAssertions.cs" Link="DatabaseAssertions.cs" />
     <Compile Include="../Database.Query.Tests/CompiledFixtureCall.cs" Link="CompiledFixtureCall.cs" />
     <Compile Include="../../TestSeamless/ProcessMetrics.cs" Link="ProcessMetrics.cs" />

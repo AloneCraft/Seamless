@@ -13,7 +13,7 @@ public sealed class ObjectDefinitionEditing{
     [Fact]public void ColumnDesignUsesTheGatewayTypeMappingAndKeepsTheSourceName(){
         var definition=Declared();
         var file=definition.Source.Files[0];
-        var source=file.Text.Replace("string Title","[property:Seamless.Database.ImportedDatabaseColumn(\"source title\")]string Title,ColumnTag Tag,byte[] Data,int? Number",StringComparison.Ordinal)
+        var source=file.Text.Replace("string Title","[property:Seamless.Database.SqlName(\"source title\"),Seamless.Database.ImportedDatabaseColumn]string Title,ColumnTag Tag,byte[] Data,int? Number",StringComparison.Ordinal)
             .Replace("public record struct Other","public enum ColumnTag{One} public record struct Other",StringComparison.Ordinal);
         var design=Designer.ReadObjectDefinition(definition with{Source=definition.Source with{Files=[file with{Text=source}]}},Target());
         Assert.Equal("source title",Assert.Single(design.Columns,column=>column.Name=="Title").SqlName);
@@ -32,13 +32,15 @@ public sealed class ObjectDefinitionEditing{
         var nullableKey=columns.Select(column=>column.Name=="Id"?column with{Type="int?",PrimaryKey=true}:column).ToArray();
         Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.ApplyObjectStructure(definition,baseline,nullableKey,[],baseline.ReturnType)).Code);
     }
-    [Fact]public void DatabaseAndNestedSchemaUseTheClassOfTheSelectedOwner(){
-        var definition=Designer.Apply(Designer.Empty("db","DB"),new("Items","Sales.Archive",[new("Id","int",true)],[]));
+    [Fact]public void DatabaseAndSchemaUseTheClassOfTheSelectedOwner(){
+        // スキーマは1段だけ。入れ子のスキーマは受け付けない。
+        Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.Apply(Designer.Empty("db","DB"),new("Items","Sales.Archive",[new("Id","int",true)],[]))).Code);
+        var definition=Designer.Apply(Designer.Empty("db","DB"),new("Items","Sales",[new("Id","int",true)],[]));
         var database=Assert.Single(Designer.ReadStructureClassParts(definition,null));
         Assert.Equal("Database.cs",database.Path);
         Assert.Contains("class ManagedDb",database.Text);
-        var schema=Assert.Single(Designer.ReadStructureClassParts(definition,"Sales.Archive"));
-        Assert.Contains("class Schema_Sales_Archive",schema.Text);
+        var schema=Assert.Single(Designer.ReadStructureClassParts(definition,"Sales"));
+        Assert.Contains("class Sales(",schema.Text);
         Assert.Contains("Items",schema.Text);
         Assert.DoesNotContain("class ManagedDb",schema.Text);
     }

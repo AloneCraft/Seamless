@@ -4,14 +4,14 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("Sales","SalesOrderHeaderSalesReason","[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SalesOrderHeaderSalesReason_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesOrderHeaderSalesReason_SalesOrderHeader_SalesOrderID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesOrderHeader\",\"Columns\":[{}],\"DeleteAction\":\"CASCADE\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesOrderHeaderSalesReason_SalesReason_SalesReasonID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesReason\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SalesOrderHeaderSalesReason_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesOrderHeaderSalesReason_SalesOrderHeader_SalesOrderID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesOrderHeader\",\"Columns\":[{}],\"DeleteAction\":\"CASCADE\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesOrderHeaderSalesReason_SalesReason_SalesReasonID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesReason\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct SalesOrderHeaderSalesReason {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("SalesOrderID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int SalesOrderID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("SalesReasonID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int SalesReasonID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

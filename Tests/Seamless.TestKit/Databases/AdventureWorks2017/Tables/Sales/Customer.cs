@@ -4,22 +4,22 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("Sales","Customer","[{\"Kind\":\"Identity\",\"Name\":\"CustomerID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":30118},{\"Kind\":\"Computed\",\"Name\":\"AccountNumber\",\"ComputedDefinition\":\"(isnull(\\u0027AW\\u0027\\u002B[dbo].[ufnLeadingZeros]([CustomerID]),\\u0027\\u0027))\",\"IsComputedPersisted\":false},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Customer_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Customer_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Customer_AccountNumber\",\"Columns\":[{\"Name\":\"AccountNumber\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Customer_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_Person_PersonID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_SalesTerritory_TerritoryID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesTerritory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_Store_StoreID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"Store\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"CustomerID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":30118},{\"Kind\":\"Computed\",\"Name\":\"AccountNumber\",\"ComputedDefinition\":\"(isnull(\\u0027AW\\u0027\\u002B[dbo].[ufnLeadingZeros]([CustomerID]),\\u0027\\u0027))\",\"IsComputedPersisted\":false},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Customer_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Customer_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Customer_AccountNumber\",\"Columns\":[{\"Name\":\"AccountNumber\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Customer_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_Person_PersonID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_SalesTerritory_TerritoryID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesTerritory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_Store_StoreID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"Store\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct Customer {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("CustomerID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int CustomerID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("PersonID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? PersonID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("StoreID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? StoreID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("TerritoryID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? TerritoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("AccountNumber",10,"varchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(10,"varchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     [global::Seamless.Database.ComputedColumn(4)]
     public partial string AccountNumber { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("rowguid",16,"uniqueidentifier",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

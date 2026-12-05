@@ -34,8 +34,9 @@ internal static class SqlServerImportedAfterTriggers{
         private static readonly ImportedDatabaseObjectAttribute? origin=typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>();
 
         internal static Action<IReadOnlyList<TRow>,IReadOnlyList<TRow>,global::System.Data.StatementType>? Connect(DatabaseContainer database,TransactionScope? scope,DatabaseTransactionState? legacy=null,StatementType? eventFilter=null){
-            if(origin is not{} source||!SqlServerImportedInsertTriggers.For<TRow>.HasTrigger){return null;}
+            if(origin is null||!SqlServerImportedInsertTriggers.For<TRow>.HasTrigger){return null;}
             if(database.Options.GatewayProfile is not null){return null;}
+            if(DatabaseNames.SqlTableOf(database.GetType(),typeof(TRow)) is not{} source){return null;}
             var metadata=databases.GetValue(database.GetType(),static type=>new(type));
             if(!metadata.Events.TryGetValue((source.Schema,source.Name),out var events)){return null;}
             if(eventFilter is{} kind&&!events.Contains(ToTriggerAction(kind,0,0))){return null;}
@@ -253,7 +254,8 @@ internal static class SqlServerImportedAfterTriggers{
                         {ReturnSqlType:{} name,ParameterTypes:[]} attribute){continue;}
                     var runtime=Nullable.GetUnderlyingType(method.ReturnType)??method.ReturnType;
                     if(name.Equals("datetime",StringComparison.OrdinalIgnoreCase)&&runtime==typeof(DateTime)){
-                        this.scalars.Add((attribute.Schema,attribute.Name),(method,new("datetime",runtime)));
+                        // [名前] スキーマは受け手(第1引数)の読み取り口、名前はメソッド名(違うときは SqlName)。
+                        this.scalars.Add((DatabaseNames.ReceiverSchema(method.GetParameters()[0].ParameterType)??"dbo",DatabaseNames.Of(method)),(method,new("datetime",runtime)));
                     }
                 }
             }
@@ -264,7 +266,7 @@ internal static class SqlServerImportedAfterTriggers{
                     if(parameters.Length<2||parameters[0].ParameterType.DeclaringType!=type
                         ||(parameters[1].ParameterType!=typeof(ISqlProcedureControl)&&parameters[1].ParameterType!=typeof(ISqlProcedureWriteControl))){continue;}
                     if(method.GetCustomAttribute<ImportedDatabaseRoutineAttribute>() is {ReturnSqlType:null} attribute){
-                        this.errorProcedures.Add((attribute.Schema,attribute.Name),method);
+                        this.errorProcedures.Add((DatabaseNames.ReceiverSchema(parameters[0].ParameterType)??"dbo",DatabaseNames.Of(method)),method);
                     }
                 }
             }

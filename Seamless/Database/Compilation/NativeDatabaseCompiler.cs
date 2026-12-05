@@ -1,3 +1,4 @@
+using Shared.Database.Generation;
 using Microsoft.CodeAnalysis.Text;
 using Seamless.Database.Rdbms;
 using System.Collections.Immutable;
@@ -79,8 +80,8 @@ public sealed class NativeDatabaseCompiler{
             foreach(var property in extension.GetMembers().OfType<IPropertySymbol>()){
                 if(property is not{IsStatic:false,DeclaredAccessibility:Accessibility.Public,Type:INamedTypeSymbol{Name:"ISet",Arity:1} result}
                     ||result.ContainingNamespace.ToDisplayString()!="Seamless.Collections"){continue;}
-                var imported=property.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseViewAttribute");
-                viewSymbols[property.OriginalDefinition]=(imported?.ConstructorArguments[0].Value as string??Schema(owner),imported?.ConstructorArguments[1].Value as string??property.Name);
+                // [名前] ビューの名前はプロパティ名(違うときは SqlName)、スキーマは受け手の読み取り口。
+                viewSymbols[property.OriginalDefinition]=(Schema(owner),DatabaseSqlNames.Of(property));
             }
         }
         var viewDependencies=viewSymbols.Select(view=>ReadViewDependencies(view.Key,view.Value)).ToArray();
@@ -92,9 +93,10 @@ public sealed class NativeDatabaseCompiler{
             var ordinal=root.DescendantNodes().OfType<PropertyDeclarationSyntax>().TakeWhile(node=>node.Span!=property.Span).Count();
             var attributes=PublishedSqlObjects.AssemblyAttributes(root).Select((node,index)=>(node.Span,index)).ToDictionary(item=>item.Span,item=>item.index);
             var matchingAttributes=compilation.Assembly.GetAttributes().Where(attribute=>
-                attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseViewAttribute"
-                &&attribute.ConstructorArguments[0].Value as string==identity.Schema
-                &&attribute.ConstructorArguments[1].Value as string==identity.Name
+                attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseSourceAttribute"
+                &&attribute.ConstructorArguments[0].Value is 0
+                &&attribute.ConstructorArguments[1].Value as string==identity.Schema
+                &&attribute.ConstructorArguments[2].Value as string==identity.Name
                 &&attribute.ApplicationSyntaxReference?.SyntaxTree==reference.SyntaxTree)
                 .Select(attribute=>attributes[attribute.ApplicationSyntaxReference!.Span]).ToArray();
             return new(ordinal,PublishedSqlObjects.ViewSignature(property),matchingAttributes);
@@ -157,16 +159,14 @@ public sealed class NativeDatabaseCompiler{
             if(extension.ExtensionParameter?.Type is not INamedTypeSymbol receiver||!readers.TryGetValue(receiver,out var owner)){continue;}
             foreach(var member in extension.GetMembers().Where(m=>!m.IsStatic&&m.DeclaredAccessibility==Accessibility.Public)){
                 var syntax=member.DeclaringSyntaxReferences.Where(r=>sourcePaths.Contains(r.SyntaxTree.FilePath)).Select(r=>r.GetSyntax(cancellationToken)).FirstOrDefault();
-                var origin=member.GetAttributes().FirstOrDefault(a=>a.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseViewAttribute");
-                var schema=origin?.ConstructorArguments[0].Value as string??Schema(owner);
-                var name=origin?.ConstructorArguments[1].Value as string??member.Name;
+                // [名前] スキーマは受け手の読み取り口、名前はメンバー名(違うときは SqlName)。
+                var schema=Schema(owner);
+                var name=DatabaseSqlNames.Of(member);
                 var routine=member.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseRoutineAttribute");
                 ExpressionSyntax body;ImmutableArray<NativeParameter> parameters=[];
                 try{
                     if(member is IMethodSymbol scalar&&syntax is MethodDeclarationSyntax scalarSyntax
                         &&routine?.NamedArguments.FirstOrDefault(argument=>argument.Key=="ReturnSqlType").Value.Value is string returnSqlType){
-                        schema=(string)routine.ConstructorArguments[0].Value!;
-                        name=(string)routine.ConstructorArguments[1].Value!;
                         parameters=FunctionParameters(scalar,scalarSyntax,routine,schema,owner);
                         if(SqlServer.SqlServerDiagramObjectFlags.IsDiagramFunction(schema,name)&&parameters.Length==0&&returnSqlType=="int"
                             &&binding.ReadDiagramObjectFlags(scalarSyntax) is{} diagramFlags){
@@ -184,8 +184,6 @@ public sealed class NativeDatabaseCompiler{
                     }
                     if(member is IMethodSymbol inline&&syntax is MethodDeclarationSyntax inlineSyntax
                         &&routine?.NamedArguments.FirstOrDefault(argument=>argument.Key=="IsInlineTableFunction").Value.Value is true){
-                        schema=(string)routine.ConstructorArguments[0].Value!;
-                        name=(string)routine.ConstructorArguments[1].Value!;
                         parameters=FunctionParameters(inline,inlineSyntax,routine,schema,owner);
                         var functionQuery=binding.InlineTableFunctionQuery(inlineSyntax,inline);
                         var schemaBound=routine.NamedArguments.FirstOrDefault(argument=>argument.Key=="IsSchemaBound").Value.Value is true;
@@ -197,8 +195,6 @@ public sealed class NativeDatabaseCompiler{
                     }
                     var tableTypes=routine?.NamedArguments.FirstOrDefault(argument=>argument.Key=="ReturnTableTypes").Value.Values??default;
                     if(member is IMethodSymbol tableFunction&&syntax is MethodDeclarationSyntax tableSyntax&&!tableTypes.IsDefault&&routine is not null){
-                        schema=(string)routine.ConstructorArguments[0].Value!;
-                        name=(string)routine.ConstructorArguments[1].Value!;
                         parameters=FunctionParameters(tableFunction,tableSyntax,routine,schema,owner);
                         var function=binding.TableFunctionBody(tableSyntax,tableFunction,tableTypes);
                         queries.Add(new(name,schema,parameters,new NativeQuery(null,[]),Location(tableSyntax.GetLocation())!){TableFunction=function});
@@ -222,8 +218,9 @@ public sealed class NativeDatabaseCompiler{
                     ||method.ContainingNamespace.ToDisplayString()!=root.ContainingNamespace.ToDisplayString()+".Procedures"){continue;}
                 var imported=method.GetAttributes().FirstOrDefault(a=>a.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseRoutineAttribute");
                 if(imported is null&&!method.GetAttributes().Any(a=>a.AttributeClass?.ToDisplayString()=="Seamless.Database.ProcedureAttribute")){continue;}
-                var schema=imported?.ConstructorArguments[0].Value as string??"dbo";
-                var name=imported?.ConstructorArguments[1].Value as string??method.Name;
+                // [名前] 手続きのスキーマは受け手の読み取り口・書き込み口(下で決める)、名前はメソッド名(違うときは SqlName)。
+                var schema="dbo";
+                var name=DatabaseSqlNames.Of(method);
                 try{
                     var writeControl=imported is not null&&method.ReturnType.SpecialType==SpecialType.System_Int32
                         &&method.Parameters is [_,{RefKind:RefKind.None} control,_]&&control.Type.ToDisplayString()=="Seamless.Database.ISqlProcedureWriteControl";
@@ -236,9 +233,7 @@ public sealed class NativeDatabaseCompiler{
                         owner=readers.GetValueOrDefault(readInterface);
                     }
                     if(owner is null){throw new Unsupported("NATIVE_SQL_PROCEDURE","手続きの読み取り口または書き込み口を解決できません。",declaration);}
-                    var expectedSchema=Schema(owner);
-                    if(imported is null){schema=expectedSchema;}
-                    else if(!string.Equals(schema,expectedSchema,StringComparison.Ordinal)){throw new Unsupported("NATIVE_SQL_PROCEDURE","手続きの SQL スキーマと読み取り口が一致しません。",declaration);}
+                    schema=Schema(owner);
                     var options=imported?.NamedArguments.FirstOrDefault(item=>item.Key=="ProcedureOptions").Value.Value is int flags
                         ?(SqlServerProcedureOptions)flags:SqlServerProcedureOptions.None;
                     if(writeControl){
@@ -376,15 +371,15 @@ public sealed class NativeDatabaseCompiler{
                 }catch(Unsupported error){binding.Report(schema+"."+name,error);}
             }
         }
+        // [名前] 取り込んだビュー・関数・手続きの名前は、C# の宣言が無いものも含めてアセンブリの ImportedDatabaseSource に残っている。
         foreach(var attribute in root.ContainingAssembly.GetAttributes()){
-            var kind=attribute.AttributeClass?.ToDisplayString();
-            if(kind is not ("Seamless.Database.ImportedDatabaseViewAttribute" or "Seamless.Database.ImportedDatabaseRoutineAttribute")){continue;}
-            var schema=(string)attribute.ConstructorArguments[0].Value!;
-            var name=(string)attribute.ConstructorArguments[1].Value!;
-            var isView=kind=="Seamless.Database.ImportedDatabaseViewAttribute";
+            if(attribute.AttributeClass?.ToDisplayString()!="Seamless.Database.ImportedDatabaseSourceAttribute"){continue;}
+            var isView=attribute.ConstructorArguments[0].Value is 0;
+            var schema=(string)attribute.ConstructorArguments[1].Value!;
+            var name=(string)attribute.ConstructorArguments[2].Value!;
             if(queries.Any(q=>(isView?q.IsView:q.IsProcedure||q.IsInlineTableFunction||q.TableFunction is not null)&&q.Schema==schema&&q.Name==name)
                 ||!isView&&scalarFunctions.Any(function=>function.Schema==schema&&function.Name==name)){continue;}
-            var reason=kind=="Seamless.Database.ImportedDatabaseViewAttribute"?"C# ビューの本体を SQL に変換できません。":"関数・手続きの型と本体を SQL に変換できません。";
+            var reason=isView?"C# ビューの本体を SQL に変換できません。":"関数・手続きの型と本体を SQL に変換できません。";
             diagnostics.Add(new("NATIVE_SQL_OBJECT",reason,NativeDiagnosticSeverity.Unsupported,schema+"."+name,attribute.ApplicationSyntaxReference is{} reference?Location(reference.GetSyntax(cancellationToken).GetLocation()):null));
         }
         return new(new NativeDatabaseDefinition(root.Name,snapshot.Fingerprint,binding.Tables.ToImmutableArray(),queries.ToImmutable()){
@@ -447,10 +442,10 @@ public sealed class NativeDatabaseCompiler{
     private static bool Derives(INamedTypeSymbol type,string name){for(var current=type;current is not null;current=current.BaseType){if(current.ToDisplayString()==name){return true;}}return false;}
     private static string TypeName(ITypeSymbol type){if(type is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){type=n.TypeArguments[0];}return type.ToDisplayString(new SymbolDisplayFormat(typeQualificationStyle:SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces));}
     private static bool IsNullable(ITypeSymbol type,NullableAnnotation annotation)=>annotation==NullableAnnotation.Annotated||(type is INamedTypeSymbol n&&n.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T);
+    // [名前] スキーマ型ならその名前(違うときは SqlName)、Container の直下は dbo。
     private static string Schema(INamedTypeSymbol type){
-        foreach(var syntax in type.DeclaringSyntaxReferences.Select(r=>r.GetSyntax())){
-            var baseType=syntax.DescendantNodes().OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault();
-            if(baseType?.ArgumentList.Arguments.LastOrDefault()?.Expression is LiteralExpressionSyntax literal&&literal.IsKind(SyntaxKind.StringLiteralExpression)){return literal.Token.ValueText;}
+        for(var current=type.BaseType;current is not null;current=current.BaseType){
+            if(current.ToDisplayString()=="Seamless.Database.DatabaseSchema"){return DatabaseSqlNames.Of(type);}
         }
         return "dbo";
     }
@@ -717,11 +712,11 @@ public sealed class NativeDatabaseCompiler{
                 var capacity=TextCapacity(type);
                 var imported=m.GetAttributes().FirstOrDefault(a=>a.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute");
                 if(imported?.NamedArguments.Any(a=>a.Key=="IsSynthetic"&&a.Value.Value is true)==true){return null;}
-                var name=imported?.ConstructorArguments[0].Value as string??m.Name;
+                var name=DatabaseSqlNames.Of(m);
                 this.columns[m]=name;
                 int?logicalLength=null;
-                if((capacity is not null||type.SpecialType==SpecialType.System_String)&&imported?.ConstructorArguments[1].Value is int maximum&&maximum>0){logicalLength=maximum;}
-                return new NativeColumn(name,TypeName(type),IsNullable(type,nullable),capacity){MemberName=m.Name,LogicalMaximumLength=logicalLength,SourceSqlTypeName=imported?.ConstructorArguments[2].Value as string,SourceCollation=imported?.ConstructorArguments[3].Value as string};
+                if((capacity is not null||type.SpecialType==SpecialType.System_String)&&imported?.ConstructorArguments[0].Value is int maximum&&maximum>0){logicalLength=maximum;}
+                return new NativeColumn(name,TypeName(type),IsNullable(type,nullable),capacity){MemberName=m.Name,LogicalMaximumLength=logicalLength,SourceSqlTypeName=imported?.ConstructorArguments[1].Value as string,SourceCollation=imported?.ConstructorArguments[2].Value as string};
             }).OfType<NativeColumn>().ToImmutableArray();
             if(columns.Length==0){throw new Unsupported("NATIVE_TABLE_COLUMNS","The table record has no public columns.",property.DeclaringSyntaxReferences[0].GetSyntax());}
             var keys=ImmutableArray.CreateBuilder<string>();
@@ -753,8 +748,9 @@ public sealed class NativeDatabaseCompiler{
                 if(keys.Count==0&&!synthetic){throw new Unsupported("NATIVE_PRIMARY_KEY","The key selector cannot be reduced to record columns.",lambda);}
             }
             var origin=property.GetAttributes().FirstOrDefault(a=>a.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
-            this.tables.Add(property,new(origin?.ConstructorArguments[0].Value as string??Schema(property.ContainingType),origin?.ConstructorArguments[1].Value as string??property.Name,property.ToDisplayString(),columns,keys.Distinct(StringComparer.Ordinal).ToImmutableArray()){
-                SourceFeatures=origin?.ConstructorArguments.ElementAtOrDefault(2).Value as string,
+            // [名前] 表の名前は表のプロパティ(行型の SqlName を写したもの)、スキーマはスキーマ型の名前。
+            this.tables.Add(property,new(Schema(property.ContainingType),DatabaseSqlNames.TableName(property),property.ToDisplayString(),columns,keys.Distinct(StringComparer.Ordinal).ToImmutableArray()){
+                SourceFeatures=origin?.ConstructorArguments.ElementAtOrDefault(0).Value as string,
             });
             this.tablesByPath[path]=this.tables[property];
         }
@@ -1050,7 +1046,7 @@ public sealed class NativeDatabaseCompiler{
                     &&this.Symbol(get) is IMethodSymbol lookup&&lookup.Name=="Get"&&SymbolEqualityComparer.Default.Equals(lookup.ContainingType,method.ContainingType)
                     &&this.Model(collation.Expression).GetConstantValue(collation.Expression,cancellationToken).Value is string name){
                     var value=this.Expression(argument.Expression);
-                    if(column?.ConstructorArguments[3].Value as string==name
+                    if(column?.ConstructorArguments[2].Value as string==name
                         ||name==defaultCollation&&UsesOnlyDefaultColumnCollation(argument.Expression,name)){return value;}
                     if(value is NativeColumnExpression){return new NativeSqlOperator("GroupCollation",[value,new NativeConstantExpression(name)]);}
                 }
@@ -1062,7 +1058,7 @@ public sealed class NativeDatabaseCompiler{
                 var textMembers=input.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>()
                     .Select(member=>this.Symbol(member)).OfType<IPropertySymbol>().Where(static property=>property.Type.SpecialType==SpecialType.System_String).ToArray();
                 return textMembers.Length!=0&&textMembers.All(property=>property.GetAttributes().Any(attribute=>
-                    attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute"&&attribute.ConstructorArguments[3].Value as string==name));
+                    attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute"&&attribute.ConstructorArguments[2].Value as string==name));
             }
         }
 
@@ -1473,8 +1469,8 @@ public sealed class NativeDatabaseCompiler{
                     var member=constructor.ContainingType.GetMembers().OfType<IPropertySymbol>()
                         .FirstOrDefault(property=>property.Name.Equals(parameter.Name,StringComparison.OrdinalIgnoreCase));
                     var metadata=member?.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute");
-                    var sqlType=metadata?.ConstructorArguments[2].Value as string;
-                    var sqlLength=metadata?.ConstructorArguments[1].Value as int?;
+                    var sqlType=metadata?.ConstructorArguments[1].Value as string;
+                    var sqlLength=metadata?.ConstructorArguments[0].Value as int?;
                     var sqlPrecision=metadata?.NamedArguments.FirstOrDefault(static pair=>pair.Key=="Precision").Value.Value as int?;
                     var sqlScale=metadata?.NamedArguments.FirstOrDefault(static pair=>pair.Key=="Scale").Value.Value as int?;
                     var source=argument.Expression;
@@ -1896,7 +1892,8 @@ public sealed class NativeDatabaseCompiler{
             if(method.ContainingType.IsExtension&&method.GetAttributes().FirstOrDefault(attribute=>
                 attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseRoutineAttribute") is{} routine
                 &&routine.NamedArguments.FirstOrDefault(argument=>argument.Key=="ReturnSqlType").Value.Value is string
-                &&routine.ConstructorArguments[0].Value is string schema&&routine.ConstructorArguments[1].Value is string routineName){
+                &&method.ContainingType.ExtensionParameter?.Type is{} receiver&&DatabaseSqlNames.ReceiverSchema(receiver) is string schema
+                &&DatabaseSqlNames.Of(method) is var routineName){
                 return new NativeScalarCall(schema,routineName,args.Select(argument=>this.Expression(argument.Expression)).ToImmutableArray());
             }
             switch(owner){
@@ -1995,7 +1992,7 @@ public sealed class NativeDatabaseCompiler{
                     &&(method.Parameters[0].Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).TrimEnd('?')=="global::Seamless.Database.SqlServer.Functions.SqlXmlNode"
                         ||this.Symbol(args[0].Expression) is IPropertySymbol xmlColumn
                         &&xmlColumn.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute"
-                            &&attribute.ConstructorArguments[2].Value is "xml"))
+                            &&attribute.ConstructorArguments[1].Value is "xml"))
                     &&this.Model(args[1].Expression).GetConstantValue(args[1].Expression,cancellationToken).Value is string xquery:
                     var xmlType=method.Name switch{
                         "IntegerValue" when args.Count==2=>"int",
@@ -2220,9 +2217,7 @@ public sealed class NativeDatabaseCompiler{
             return new NativeScalarQuery(query with{Stages=query.Stages.Add(new NativeAggregate("SqlAvg",operand))});
         }
 
-        private string ColumnName(ISymbol symbol)=>this.columns.GetValueOrDefault(symbol)
-            ??symbol.GetAttributes().FirstOrDefault(a=>a.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")?.ConstructorArguments[0].Value as string
-            ??symbol.Name;
+        private string ColumnName(ISymbol symbol)=>this.columns.GetValueOrDefault(symbol)??DatabaseSqlNames.Of(symbol);
 
         private NativeExpression? BindSqlComparison(InvocationExpressionSyntax call){
             const string owner="Seamless.Database.SqlServer.Functions.SqlCompare";

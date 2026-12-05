@@ -4,13 +4,13 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("Production","Illustration","[{\"Kind\":\"Identity\",\"Name\":\"IllustrationID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":7},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Illustration_ModifiedDate\"}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"IllustrationID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":7},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Illustration_ModifiedDate\"}]")]
 public partial struct Illustration {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("IllustrationID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int IllustrationID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Diagram",-1,"xml",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(-1,"xml",null,IsSynthetic=false)]
     public partial string? Diagram { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

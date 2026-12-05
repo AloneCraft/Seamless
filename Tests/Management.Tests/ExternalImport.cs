@@ -459,7 +459,7 @@ public sealed class ExternalImport{
         public ImportSchema HumanResources=>throw new NotSupportedException();
         public ImportSchema Sales=>throw new NotSupportedException();
     }
-    private sealed class ImportSchema(DatabaseContainer database):DatabaseSchema(database,"fixture"){
+    private sealed class ImportSchema(DatabaseContainer database):DatabaseSchema(database){
         public Table<int,int> Items=>throw new NotSupportedException();
         public global::Seamless.Database.Set<int> Staged=>throw new NotSupportedException();
     }

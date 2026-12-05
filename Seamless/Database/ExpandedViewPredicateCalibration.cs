@@ -156,19 +156,37 @@ public static class ExpandedViewPredicateCalibration{
         var 結合前評価が速いか=結合前の時間<ビュー適用後の時間&&定常試行.GroupBy(行=>行.Block).All(ブロック=>
             ブロック.GroupBy(行=>行.Iteration).GroupBy(試行の組=>試行の組.First().BeforeJoin).All(順序=>
                 中央値を取得する(順序.Select(試行の組=>試行の組.Single(行=>行.BeforeJoin).Milliseconds-試行の組.Single(行=>!行.BeforeJoin).Milliseconds))<0));
-        if(結合前評価が速いか&&計測条件 is{} 条件){
-            var ストア=DB別の校正結果.GetValue(対象DB,static _=>new());
-            var 校正=new 校正結果(条件,試行一覧[0].ExecutionId.ToString("D"),DateTimeOffset.UtcNow,ビュー適用後の時間,結合前の時間);
-            ImmutableInterlocked.AddOrUpdate(ref ストア.演算ごとの校正,演算箇所,校正,(_,_)=>校正);
-        }
-        else if(計測条件 is{} 検証済みの条件&&DB別の校正結果.TryGetValue(対象DB,out var 保存済み一覧)){
-            while(true){
-                var 以前の値=Volatile.Read(ref 保存済み一覧.演算ごとの校正);
-                if(!以前の値.TryGetValue(演算箇所,out var 校正)||校正.入力条件!=検証済みの条件){break;}
-                if(ReferenceEquals(Interlocked.CompareExchange(ref 保存済み一覧.演算ごとの校正,以前の値.Remove(演算箇所),以前の値),以前の値)){break;}
-            }
+        if(計測条件 is{} 条件){
+            登録を更新する(対象DB,演算箇所,条件,結合前評価が速いか?new 校正結果(条件,試行一覧[0].ExecutionId.ToString("D"),DateTimeOffset.UtcNow,ビュー適用後の時間,結合前の時間):null);
         }
         return 結合前評価が速いか;
+    }
+
+    /// <summary>
+    /// 計測を経ずに固定の校正値を登録する(試験用)。計測と同じ規則で、結合前の時間がビュー適用後より短いときだけ登録し、そうでなければ同じ条件の登録を消す。
+    /// 入力条件(データの版・メモリ上限)は呼び出し側が与える。CPU 数は実行環境の値を使う。
+    /// </summary>
+    internal static bool 固定の校正値を登録する(DatabaseContainer 対象DB,string 演算箇所,long ストア世代,long メモリ上限,
+        double ビュー適用後の時間,double 結合前の時間,string 比較ID,DateTimeOffset 計測時刻){
+        var 条件=new 校正条件(ストア世代,Environment.ProcessorCount,メモリ上限);
+        var 結合前評価が速いか=結合前の時間<ビュー適用後の時間;
+        登録を更新する(対象DB,演算箇所,条件,結合前評価が速いか?new 校正結果(条件,比較ID,計測時刻,ビュー適用後の時間,結合前の時間):null);
+        return 結合前評価が速いか;
+    }
+
+    // 校正値があれば登録し、無ければ同じ入力条件の登録を消す。
+    private static void 登録を更新する(DatabaseContainer 対象DB,string 演算箇所,校正条件 条件,校正結果? 校正){
+        if(校正 is not null){
+            var ストア=DB別の校正結果.GetValue(対象DB,static _=>new());
+            ImmutableInterlocked.AddOrUpdate(ref ストア.演算ごとの校正,演算箇所,校正,(_,_)=>校正);
+            return;
+        }
+        if(!DB別の校正結果.TryGetValue(対象DB,out var 保存済み一覧)){return;}
+        while(true){
+            var 以前の値=Volatile.Read(ref 保存済み一覧.演算ごとの校正);
+            if(!以前の値.TryGetValue(演算箇所,out var 保存済み)||保存済み.入力条件!=条件){break;}
+            if(ReferenceEquals(Interlocked.CompareExchange(ref 保存済み一覧.演算ごとの校正,以前の値.Remove(演算箇所),以前の値),以前の値)){break;}
+        }
     }
 
     private static double 中央値を取得する(IEnumerable<double> 標本一覧){

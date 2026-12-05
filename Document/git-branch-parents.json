@@ -94,6 +94,11 @@
       "parent": "main",
       "forkPoint": "79d384f627036ad79f15e9f780d91876fc202178",
       "purpose": "公開システムビューの下書き一覧を現行ファイルから読む"
+    },
+    "identifier-names": {
+      "parent": "main",
+      "forkPoint": "192f72c8d193e4bf96e68e0aee0836b05c0974e0",
+      "purpose": "名前を識別子から決め、SQL名が違うときだけ SqlName 属性で持つ。スキーマ型・表・Relation・ビュー・関数の入口を自動宣言する（設計 Document/refactoring-designs/20261205-識別子から決まる名前と入口の自動宣言.md）"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

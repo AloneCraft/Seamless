@@ -66,7 +66,11 @@ public sealed class DatabaseTransferAdapter{
                 if(property.GetIndexParameters().Length!=0){continue;}
                 var origin=property.GetCustomAttribute<global::Seamless.Database.ImportedDatabaseObjectAttribute>();
                 var matches=property.Name==table.Name&&candidate.GetType().FullName+"."+property.Name==table.PropertyName;
-                if(origin is not null){matches=origin.Schema==table.Schema&&origin.Name==table.Name;}
+                // 取り込んだ表は SQL の名前(スキーマ型と表のプロパティの名前。違うときは SqlName。Container の直下は dbo)で結ぶ。
+                if(origin is not null){
+                    var schemaName=candidate is global::Seamless.Database.DatabaseSchema?global::Seamless.Database.DatabaseNames.Of(candidate.GetType()):"dbo";
+                    matches=schemaName==table.Schema&&global::Seamless.Database.DatabaseNames.TableOf(property)==table.Name;
+                }
                 if(matches){if(source is not null){throw new InvalidOperationException("Ambiguous native table binding.");}source=property.GetValue(candidate);}
             }
         }

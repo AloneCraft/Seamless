@@ -32,7 +32,7 @@ public sealed partial class FLinqIncrementalGenerator{
         var lifted=joinType is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T};
         var valueType=lifted?((INamedTypeSymbol)joinType).TypeArguments[0]:joinType;
         var inner=意味モデル.GetOperation(body);
-        INamedTypeSymbol key;
+        string key;
         IPropertySymbol? singleColumn=null;
         取り込み表の結合キー成分[]? keyParts=null;
         if(値を保つ型変換を除く(inner) is IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access&&
@@ -40,7 +40,7 @@ public sealed partial class FLinqIncrementalGenerator{
             // Nullable への持ち上げは等値性を保つ。整数幅が違う場合は復元に範囲検査が必要になる。
             singleColumn=access.Property;
             if(整数型の幅を取得する(valueType)==0||!SymbolEqualityComparer.Default.Equals(valueType,singleColumn.Type)||
-                !取り込み表のキーを証明する(row,new(StringComparer.Ordinal){{singleColumn.Name,(singleColumn,0)}},意味モデル.Compilation,default,out key,out _)){
+                !取り込み表のキーを証明する(row,new(StringComparer.Ordinal){{singleColumn.Name,(singleColumn,0)}},意味モデル.Compilation,default,out key,out _,out _)){
                 return null;
             }
         }else if(joinType.SpecialType!=SpecialType.System_Object||
@@ -72,7 +72,7 @@ public sealed partial class FLinqIncrementalGenerator{
             &&方式比較?.GetMembers("IsReservedInt32HashRequested").Length is >0&&collection.GetMembers("TryReserveImportedInt32Hash").Length!=0){
             整数キー列=singleColumn.Name;
         }
-        return new(collection.Construct(key,row).ToDisplayString(完全修飾形式),key.ToDisplayString(完全修飾形式),lifted,
+        return new(主キー探索の集合型名(collection,key,row),key,lifted,
             collection.GetMembers("HasRowsForPrimaryKeyLookup").Length!=0,判断の起点,
             方式比較?.GetMembers("IsPrimaryKeyEnabled").Length is >0,
             方式比較?.GetMembers("SelectRoute").Length is >0&&collection.GetMembers("ImportedJoinPin")
@@ -89,7 +89,7 @@ public sealed partial class FLinqIncrementalGenerator{
     }
 
     private static bool 複合結合の主キー探索を証明する(INamedTypeSymbol 行の型,IParameterSymbol 行の仮引数,IOperation? 内側入力,SemanticModel 意味モデル,
-        ExpressionSyntax 外側のキー選択子,out INamedTypeSymbol キー,out 取り込み表の結合キー成分[]? キー成分){
+        ExpressionSyntax 外側のキー選択子,out string キー,out 取り込み表の結合キー成分[]? キー成分){
         キー=null!;
         キー成分=null;
         if(!行の型.IsUnmanagedType||
@@ -121,7 +121,7 @@ public sealed partial class FLinqIncrementalGenerator{
                 probeColumns[index]=probeAccess.Property;
             }
         }
-        if(!取り込み表のキーを証明する(行の型,bindings,意味モデル.Compilation,default,out キー,out var members)||!キー.IsUnmanagedType){
+        if(!取り込み表のキーを証明する(行の型,bindings,意味モデル.Compilation,default,out キー,out var キーが非管理型か,out var members)||!キーが非管理型か){
             return false;
         }
         // 条件式の列順から、生成された主キーコンストラクターの宣言順に戻す。
@@ -177,7 +177,7 @@ public sealed partial class FLinqIncrementalGenerator{
             tableMember.ContainingType.ContainingType?.GetTypeMembers("__IReadOnlyQueryReader").FirstOrDefault() is not{} snapshotReader||
             model.GetDeclaredSymbol(lambda.Parameter,取消トークン) is not IParameterSymbol rowParameter||
             !単独クエリのキー候補を読み取る(model.GetOperation(predicate,取消トークン),rowParameter,取消トークン,out var alternatives)||
-            !取り込み表のキーを証明する(row,alternatives[0],コンパイル,取消トークン,out var key,out var members)){
+            !取り込み表のキーを証明する(row,alternatives[0],コンパイル,取消トークン,out var keyType,out _,out var members)){
             return false;
         }
         var lookupType=コンパイル.GetTypeByMetadataName("Seamless.Transactions.Collections.ReadOnlyTransactionCollection`2");
@@ -210,9 +210,8 @@ public sealed partial class FLinqIncrementalGenerator{
         if(tableReads.Length!=1){return false;}
         var original=generated.ReplaceNode(tableReads[0],SyntaxFactory.IdentifierName("__primaryKeyRows").WithTriviaFrom(tableReads[0]));
         var lookup=call.ReplaceNode(input,SyntaxFactory.ParseExpression("__LookupPrimaryKey(__keyedRows)"));
-        var keyType=key.ToDisplayString(完全修飾形式);
         var rowType=row.ToDisplayString(完全修飾形式);
-        var collection=lookupType.Construct(key,row).ToDisplayString(完全修飾形式);
+        var collection=主キー探索の集合型名(lookupType,keyType,row);
         var constructors=new HashSet<string>(StringComparer.Ordinal);
         var lookups=new StringBuilder();
         foreach(var alternative in alternatives){
@@ -287,7 +286,71 @@ public sealed partial class FLinqIncrementalGenerator{
         }
     }
 
+    // 主キーで引く読み取り集合の型名。キーの型は DB の生成器があとで作ることがあるので、名前の文字列で組み立てる。
+    private static string 主キー探索の集合型名(INamedTypeSymbol 集合の型,string キーの型名,INamedTypeSymbol 行の型)=>
+        "global::"+集合の型.ContainingNamespace.ToDisplayString()+"."+集合の型.Name+"<"+キーの型名+", "+行の型.ToDisplayString(完全修飾形式)+">";
+
     private static bool 取り込み表のキーを証明する(INamedTypeSymbol 行の型,Dictionary<string,(IPropertySymbol Column,long Value)> 列の束縛,
+        Compilation コンパイル,CancellationToken 取消トークン,out string キーの型名,out bool キーが非管理型か,out string[] メンバー一覧){
+        if(宣言した表のキーを証明する(行の型,列の束縛,コンパイル,out キーの型名,out キーが非管理型か,out メンバー一覧)){return true;}
+        キーの型名=null!;
+        キーが非管理型か=false;
+        if(!生成済みのキーを証明する(行の型,列の束縛,コンパイル,取消トークン,out var キー,out メンバー一覧)){return false;}
+        キーの型名=キー.ToDisplayString(完全修飾形式);
+        キーが非管理型か=キー.IsUnmanagedType;
+        return true;
+    }
+
+    // [主キー/宣言の形] <根>.Tables(または Relations)[.<スキーマ>] の partial struct に [Key] を付けた表。
+    // キーの型 <根>.Keys[.<スキーマ>].@<行型名> とその構築子(引数は [Key] を書いた順)は DB の生成器が作る。
+    // 生成物に頼らず宣言から同じ形を決める。取り込み用の属性(ImportedDatabaseColumn)が無くても主キー探索を使える。
+    private static bool 宣言した表のキーを証明する(INamedTypeSymbol 行の型,Dictionary<string,(IPropertySymbol Column,long Value)> 列の束縛,
+        Compilation コンパイル,out string キーの型名,out bool キーが非管理型か,out string[] メンバー一覧){
+        キーの型名=null!;
+        キーが非管理型か=false;
+        メンバー一覧=[];
+        if(!宣言した表の根を探す(行の型,コンパイル,out var root,out var schema)){return false;}
+        var keys=行の型.GetMembers().OfType<IPropertySymbol>().Where(static property=>!property.IsStatic&&
+            property.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")).ToArray();
+        if(keys.Length==0||keys.Length!=列の束縛.Count||keys.Any(key=>!key.IsPartialDefinition||
+            key.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ComputedColumnAttribute")||
+            !列の束縛.TryGetValue(key.Name,out var binding)||!SymbolEqualityComparer.Default.Equals(binding.Column,key))){
+            return false;
+        }
+        キーの型名="global::"+(root.Length==0?"":root+".")+"Keys"+schema+".@"+行の型.Name;
+        キーが非管理型か=keys.All(static key=>key.Type.IsUnmanagedType);
+        メンバー一覧=keys.Select(static key=>key.Name).ToArray();
+        return true;
+    }
+
+    // 行型が <根>.Tables(または Relations)[.<スキーマ>] の partial struct で、<根> に DatabaseGenerator の目印があれば、その根とスキーマの道筋を返す。
+    private static bool 宣言した表の根を探す(INamedTypeSymbol 行の型,Compilation コンパイル,out string 根,out string スキーマ){
+        根=string.Empty;
+        スキーマ=string.Empty;
+        if(行の型.TypeKind!=TypeKind.Struct||行の型.ContainingType is not null||行の型.Arity!=0||
+            !行の型.DeclaringSyntaxReferences.Any(static reference=>reference.GetSyntax() is StructDeclarationSyntax declaration&&
+                declaration.Modifiers.Any(static modifier=>modifier.IsKind(SyntaxKind.PartialKeyword)))){
+            return false;
+        }
+        var parts=(行の型.ContainingNamespace.IsGlobalNamespace?"":行の型.ContainingNamespace.ToDisplayString()).Split('.');
+        for(var index=0;index<parts.Length;index++){
+            if(parts[index] is not("Tables" or "Relations")){continue;}
+            var candidate=string.Join(".",parts.Take(index));
+            if(コンパイル.GetTypeByMetadataName((candidate.Length==0?"":candidate+".")+"DatabaseGenerator") is null){continue;}
+            根=candidate;
+            スキーマ=string.Concat(parts.Skip(index+1).Select(static part=>"."+part));
+            return true;
+        }
+        return false;
+    }
+
+    // [列/宣言の形] 宣言した表の partial のデータ列。読み出しは DB の生成器が作る保存領域の読み出しだけなので、保存された列として扱う。
+    // 生成された実装が見えるかどうかは、この生成器が DB の生成器の出力を含めて解析しているかで変わるので、どちらでも認める。
+    private static bool 宣言した表の保存列か(IPropertySymbol 列,Compilation コンパイル)=>
+        !列.IsStatic&&(列.IsPartialDefinition||列.PartialDefinitionPart is not null)&&列.ContainingType is{} 行の型&&宣言した表の根を探す(行の型,コンパイル,out _,out _)&&
+        !列.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ComputedColumnAttribute");
+
+    private static bool 生成済みのキーを証明する(INamedTypeSymbol 行の型,Dictionary<string,(IPropertySymbol Column,long Value)> 列の束縛,
         Compilation コンパイル,CancellationToken 取消トークン,out INamedTypeSymbol キー,out string[] メンバー一覧){
         キー=null!;
         メンバー一覧=[];

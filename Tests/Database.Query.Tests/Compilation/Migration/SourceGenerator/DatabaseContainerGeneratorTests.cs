@@ -713,10 +713,10 @@ public sealed class DatabaseContainerGeneratorTests {
                 }
             }
             namespace Sample.Schemas {
-                public sealed class sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"sales") {
+                public sealed class sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
                     public global::Seamless.Database.Table<int> Product=>this.Table<int>();
                 }
-                public sealed class inventory(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"inventory") {
+                public sealed class inventory(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
                     public global::Seamless.Database.Table<int> Product=>this.Table<int>();
                 }
             }
@@ -728,6 +728,129 @@ public sealed class DatabaseContainerGeneratorTests {
         Assert.Contains("""new("inventory.Product")""",generated,StringComparison.Ordinal);
         Assert.Contains("ImportTableRow(this.sales.Product,row)",generated,StringComparison.Ordinal);
         Assert.DoesNotContain(result.Diagnostics,static diagnostic=>diagnostic.Id=="SDB001");
+    }
+
+    // スキーマ名は型名から決まる。<root>.Schemas に書いたスキーマ型は、Container に同名のプロパティを自動で宣言する。
+    [Fact,Trait("Category","Unit")]
+    public void SchemaTypeInSchemasNamespaceIsDeclaredOnTheContainer() {
+        const string source = """
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer;
+                public static class Probe{
+                    public static string Run(Catalog catalog)=>catalog.sales.Name;
+                }
+            }
+            namespace Sample.Schemas {
+                public sealed class sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
+                    public global::Seamless.Database.Table<int> Product=>this.Table<int>();
+                }
+            }
+            """;
+        var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",source)]);
+        GeneratorDriver driver=GeneratorTestHelpers.CreateDatabaseDriver();
+        driver=driver.RunGeneratorsAndUpdateCompilation(compilation,out var outputCompilation,out var diagnostics);
+        var generated=driver.GetRunResult().Results.SelectMany(static result=>result.GeneratedSources)
+            .Single(static generated=>generated.HintName.Contains("Catalog.Container.g.cs",StringComparison.Ordinal)).SourceText.ToString();
+
+        Assert.Contains("""new("sales.Product")""",generated,StringComparison.Ordinal);
+        Assert.DoesNotContain(diagnostics,static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
+        Assert.DoesNotContain(outputCompilation.GetDiagnostics(),static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void SchemaPropertyNameMustMatchSchemaTypeName() {
+        const string source = """
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer {
+                    public Schemas.sales Sales=>new(this);
+                }
+            }
+            namespace Sample.Schemas {
+                public sealed class sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
+                    public global::Seamless.Database.Table<int> Product=>this.Table<int>();
+                }
+            }
+            """;
+
+        var result=Run(source);
+        Assert.Contains(result.Diagnostics,static diagnostic=>diagnostic.Id=="SDB012"&&diagnostic.Severity==DiagnosticSeverity.Error);
+    }
+
+    // スキーマは1段だけ。スキーマの中のスキーマは誤りにする。
+    [Fact,Trait("Category","Unit")]
+    public void MissingPartialIsReportedWhenGeneratedMembersAreNeeded() {
+        // 入口は partial のメンバーとして足す。Container と、ビューを持つスキーマ型に partial が無ければ誤りにする。
+        const string container = """
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed class Catalog:global::Seamless.Database.DatabaseContainer;
+            }
+            """;
+        Assert.Contains(Run(container).Diagnostics,static diagnostic=>diagnostic.Id=="SDB014"&&diagnostic.Severity==DiagnosticSeverity.Error);
+        const string schema = """
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer;
+                public readonly record struct Summary(int Id);
+                public static class CatalogQueries{
+                    extension(Catalog.IsalesReader q){public global::Seamless.Collections.ISet<Summary> Summary=>throw new global::System.NotImplementedException();}
+                }
+            }
+            namespace Sample.Schemas {
+                public sealed class sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database);
+            }
+            """;
+        Assert.Contains(Run(schema).Diagnostics,static diagnostic=>diagnostic.Id=="SDB014"&&diagnostic.Severity==DiagnosticSeverity.Error);
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void NestedSchemaIsRejected() {
+        const string source = """
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer {
+                    public Schemas.sales sales=>new(this);
+                }
+            }
+            namespace Sample.Schemas {
+                public sealed class sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
+                    public archive archive=>new(this.Database);
+                }
+                public sealed class archive(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database);
+            }
+            """;
+
+        var result=Run(source);
+        Assert.Contains(result.Diagnostics,static diagnostic=>diagnostic.Id=="SDB013"&&diagnostic.Severity==DiagnosticSeverity.Error);
+    }
+
+    // Tables.<スキーマ> にだけ定義があるときは、生成器が <root>.Schemas.<スキーマ> にスキーマ型を作る。
+    [Fact,Trait("Category","Unit")]
+    public void SchemaFromTablesNamespaceIsGeneratedInSchemasNamespace() {
+        const string source = """
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer;
+                public static class Probe{
+                    public static global::Sample.Schemas.dbo Run(Catalog catalog)=>catalog.dbo;
+                }
+            }
+            namespace Sample.Tables.dbo {
+                public partial struct Item {
+                    [global::Seamless.Database.Key] public partial int Id { get; }
+                    public partial int Value { get; }
+                }
+            }
+            """;
+        var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",source)]);
+        GeneratorDriver driver=GeneratorTestHelpers.CreateDatabaseDriver();
+        driver=driver.RunGeneratorsAndUpdateCompilation(compilation,out var outputCompilation,out var diagnostics);
+
+        Assert.DoesNotContain(diagnostics,static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
+        Assert.DoesNotContain(outputCompilation.GetDiagnostics(),static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
+        Assert.NotNull(outputCompilation.GetTypeByMetadataName("Sample.Schemas.dbo"));
     }
 
     [Fact,Trait("Category","Unit")]
@@ -965,6 +1088,58 @@ public sealed class DatabaseContainerGeneratorTests {
                 Assert.Empty(Assert.IsAssignableFrom<global::System.Collections.IEnumerable>(result.Value).Cast<object>());
             }
         }finally{context.Unload();}
+    }
+
+    // 外部キーは子の行型の列に [ForeignKey<参照先>] で書く。参照先のキーが複数列なら指す列を nameof で書き、2組以上は Name= で分ける。
+    [Fact,Trait("Category","Unit")]
+    public void ForeignKeyColumnsMustMatchTheReferencedKey() {
+        static string Source(string columns)=>$$$"""
+            namespace Sample {
+                internal static class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer;
+            }
+            namespace Sample.Tables {
+                public partial struct Line{[global::Seamless.Database.Key] public partial int Order{get;}[global::Seamless.Database.Key] public partial int No{get;}}
+                public partial struct Shipment{
+                    [global::Seamless.Database.Key] public partial int Id{get;}
+                    {{{columns}}}
+                }
+            }
+            """;
+        string[] Errors(string columns)=>Run(Source(columns)).Diagnostics.Where(static diagnostic=>diagnostic.Id=="SDB015")
+            .Select(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error?diagnostic.GetMessage():"not an error").ToArray();
+        // 複数列のキーを指すのに、指す列を書いていない(書いた順では対応させない)。
+        Assert.Contains(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>] public partial int Order{get;}
+            [global::Seamless.Database.ForeignKey<Line>] public partial int No{get;}
+            """),static message=>message.Contains("nameof",StringComparison.Ordinal));
+        // 同じ参照先を2組で指すのに、Name= で組を分けていない。
+        Assert.Contains(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))] public partial int Order{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No))] public partial int No{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))] public partial int ReturnOrder{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No))] public partial int ReturnNo{get;}
+            """),static message=>message.Contains("Name=",StringComparison.Ordinal));
+        // 指す列を書き、2組目に Name= を付ければ通る。列の並びは参照先のキーの順でなくてよい。
+        Assert.Empty(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No))] public partial int No{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))] public partial int Order{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order),Name="FK_Return")] public partial int ReturnOrder{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No),Name="FK_Return")] public partial int ReturnNo{get;}
+            """));
+    }
+
+    // 名前を文字列で持つ古い形の属性は、互換を持たずにコンパイルエラーにする。
+    [Theory,Trait("Category","Unit")]
+    [InlineData("""public struct Row{[global::Seamless.Database.ImportedDatabaseColumn("Id")] public int Id{get;init;}}""")]
+    [InlineData("""[global::Seamless.Database.ImportedDatabaseObject("dbo","Items")] public struct Row;""")]
+    [InlineData("""public static class Views{[global::Seamless.Database.ImportedDatabaseView("dbo","Items")] public static int Items=>0;}""")]
+    [InlineData("""public static class Routines{[global::Seamless.Database.ImportedDatabaseRoutine("dbo","Run")] public static int Run()=>0;}""")]
+    [InlineData("""public struct Row{[global::Seamless.Database.ForeignKey("FK","Parents",new[]{"ParentId"},new[]{"Id"})] public int ParentId{get;init;}}""")]
+    [InlineData("""public struct Row{[global::Seamless.Database.Index("IX_Row_Id","Id")] public int Id{get;init;}}""")]
+    public void OldNameArgumentFormsDoNotCompile(string declaration) {
+        var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs","namespace Sample{"+declaration+"}")]);
+        Assert.Contains(compilation.GetDiagnostics(),static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);
     }
 
     private static Compilation Compile(string source){

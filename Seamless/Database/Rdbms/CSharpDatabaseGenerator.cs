@@ -165,9 +165,9 @@ public static partial class CSharpDatabaseGenerator {
         }
         // C# へ変換できなかったオブジェクトも名前を残し、書き出し時に欠落を検出する。
         IEnumerable<string> definitions=views is null?[]:catalog.Schemas.SelectMany(static schema=>schema.Views
-                .Select(view=>$"[assembly: global::Seamless.Database.ImportedDatabaseView({Literal(schema.Name)},{Literal(view.Name)})]"))
+                .Select(view=>$"[assembly: global::Seamless.Database.ImportedDatabaseSource(global::Seamless.Database.ImportedDatabaseSourceKind.View,{Literal(schema.Name)},{Literal(view.Name)})]"))
                 .Concat(catalog.Schemas.SelectMany(static schema=>schema.Routines
-                .Select(routine=>$"[assembly: global::Seamless.Database.ImportedDatabaseRoutine({Literal(schema.Name)},{Literal(routine.Name)})]")));
+                .Select(routine=>$"[assembly: global::Seamless.Database.ImportedDatabaseSource(global::Seamless.Database.ImportedDatabaseSourceKind.Routine,{Literal(schema.Name)},{Literal(routine.Name)})]")));
         // XML スキーマは書き込み時の検証にも使うため、ビューの翻訳オプションとは独立に保持する。
         static string Verbatim(string text)=>"@\""+text.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
         var sourceDefinitions=definitions.Concat(catalog.XmlSchemaCollections.Select(collection=>
@@ -403,20 +403,9 @@ public static partial class CSharpDatabaseGenerator {
         builder.AppendLine($"namespace {typeNamespace}.Schemas {{");
         foreach(var schema in schemas) {
             // [スキーマ/表] 表(とビューの写し)のプロパティは DB の生成器がこのクラスへ足すので partial にする。
-            builder.AppendLine($"    public sealed partial class {schema.Name}(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,\"{Escape(schema.Source.Name)}\") {{");
-            foreach(var table in schema.Tables.Where(static table=>table.Source.SecondaryIndexes.Count>0)){
-                var source=(schema.Source.Name,table.Source.Name);
-                if(fullRowTables?.Contains(source)==true||relations?.Contains(source)==true){continue;}
-                var row=$"global::{typeNamespace}.Tables.{schema.Name}.{table.Name}";
-                var key=$"global::{typeNamespace}.Keys.{schema.Name}.{table.Name}";
-                builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseObject({Literal(schema.Source.Name)},{Literal(table.Source.Name)})]");
-                foreach(var index in table.Source.SecondaryIndexes.OrderBy(static index=>index.Name,StringComparer.Ordinal)){
-                    var column=table.Columns.Single(column=>column.Source.Name==index.Column);
-                    var collation=column.Source.Type.Kind==DatabaseTypeKind.String?",UseColumnCollation=true":"";
-                    builder.AppendLine($"        [global::Seamless.Database.IndexAttribute({Literal(index.Name)},nameof({row}.{column.Name}){collation})]");
-                }
-                builder.AppendLine($"        public partial global::Seamless.Database.Table<{key},{row}> {table.Name}{{get;}}");
-            }
+            // [スキーマ/名前] スキーマ名は型名から決まる。SQL の名前が識別子と違うときだけ SqlName で持つ。
+            if(schema.Source.Name!=schema.Name.TrimStart('@')){builder.AppendLine($"    [global::Seamless.Database.SqlName(\"{Escape(schema.Source.Name)}\")]");}
+            builder.AppendLine($"    public sealed partial class {schema.Name}(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {{");
             if(executableViews){
                 foreach(var view in schema.Views) {
                     builder.AppendLine($"        public global::System.Collections.Generic.IEnumerable<global::{typeNamespace}.Views.{schema.Name}.{view.Name}> {view.Name}=>global::Seamless.Database.Rdbms.GeneratedSqlViewReader.Read<global::{typeNamespace}.Views.{schema.Name}.{view.Name}>(((global::{typeNamespace}.{databaseName})database).SqlViewRows,\"{Escape("["+schema.Source.Name.Replace("]","]]")+"].["+view.Source.Name.Replace("]","]]")+"]")}\");");
@@ -479,8 +468,8 @@ public static partial class CSharpDatabaseGenerator {
 
     private static string CreateTableSource(string databaseName,SchemaName schema,TableName table,bool editableDefaults,
         IReadOnlyDictionary<string,string> checks,IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,AuthoredSqlTrigger> authoredTriggers)=>
-        CreateDeclaredTableSource(databaseName,schema,table.Name,table.Columns,table.Source.PrimaryKey is null?[]:TableKeyColumns(table),
-            $"[global::Seamless.Database.ImportedDatabaseObject({Literal(schema.Source.Name)},{Literal(table.Source.Name)},{Literal(PreservedTableFeatures(table.Source,editableDefaults,checks,triggers,authoredTriggers))})]",true);
+        CreateDeclaredTableSource(databaseName,schema,table.Name,table.Source.Name,table.Columns,table.Source.PrimaryKey is null?[]:TableKeyColumns(table),
+            $"[global::Seamless.Database.ImportedDatabaseObject({Literal(PreservedTableFeatures(table.Source,editableDefaults,checks,triggers,authoredTriggers))})]",true,table.Source.SecondaryIndexes);
 
     private static string? CreateAuthoredTriggerSource(DatabaseCatalog catalog,string databaseName,SchemaName schema,TableName table,
         IReadOnlyDictionary<string,string> insertRules,Dictionary<string,AuthoredSqlTrigger> bindings,
@@ -756,16 +745,27 @@ public static partial class CSharpDatabaseGenerator {
 
     // ビューの写し。キーはビューの一意キー(無ければすべての列)。
     private static string CreateTableSource(string databaseName,SchemaName schema,ViewName view)=>
-        CreateDeclaredTableSource(databaseName,schema,view.Name,view.Columns,view.Source.UniqueKey is null?[]:ViewKeyColumns(view),null,false);
+        CreateDeclaredTableSource(databaseName,schema,view.Name,view.Source.Name,view.Columns,view.Source.UniqueKey is null?[]:ViewKeyColumns(view),null,false,[]);
 
-    private static string CreateDeclaredTableSource(string databaseName,SchemaName schema,string name,IReadOnlyList<ColumnName> columns,IReadOnlyList<ColumnName> keys,string? objectAttribute,bool importedColumns){
+    private static string CreateDeclaredTableSource(string databaseName,SchemaName schema,string name,string sqlName,IReadOnlyList<ColumnName> columns,IReadOnlyList<ColumnName> keys,string? objectAttribute,bool importedColumns,
+        IReadOnlyList<SecondaryIndexCatalog> indexes){
         var builder=Header();
         builder.AppendLine($"namespace {databaseName}.Tables.{schema.Name};");
         builder.AppendLine();
+        // [名前] 表・列の SQL の名前は識別子。識別子と違うときだけ SqlName で持つ。
+        if(SqlNameAttribute(name,sqlName) is{Length:>0} tableName){builder.AppendLine(tableName);}
         if(objectAttribute is not null){builder.AppendLine(objectAttribute);}
         builder.AppendLine($"public partial struct {name} {{");
         foreach(var column in columns) {
             if(keys.Contains(column)){builder.AppendLine("    [global::Seamless.Database.Key]");}
+            if(SqlNameAttribute(column.Name,column.Source.Name) is{Length:>0} columnName){builder.AppendLine("    "+columnName);}
+            // [索引/宣言] 副索引は列に [Index] で書く。名前が自動の名前(IX_表_列)と違うときだけ Name= で残す。
+            foreach(var index in indexes.Where(index=>index.Column==column.Source.Name).OrderBy(static index=>index.Name,StringComparer.Ordinal)){
+                var arguments=new List<string>();
+                if(index.Name!="IX_"+sqlName+"_"+column.Source.Name){arguments.Add("Name="+Literal(index.Name));}
+                if(column.Source.Type.Kind==DatabaseTypeKind.String){arguments.Add("UseColumnCollation=true");}
+                builder.AppendLine("    [global::Seamless.Database.Index"+(arguments.Count==0?"":"("+string.Join(",",arguments)+")")+"]");
+            }
             if(importedColumns){
                 // 書き出しで元の型(decimal(p,s)・datetime2(n) など)に戻せるよう、精度と小数部の桁も残す。
                 var precision=column.Source.Type.Precision is{} p?$",Precision={p}":"";
@@ -773,7 +773,7 @@ public static partial class CSharpDatabaseGenerator {
                 // 型付きの xml の列は、従う XML スキーマコレクションも残す(書き出しで同じ型の列に戻す)。
                 var xml=column.Source.Type.XmlSchemaCollectionName is{} collection
                     ?$",XmlSchemaCollectionSchema={Literal(column.Source.Type.XmlSchemaCollectionSchema)},XmlSchemaCollectionName={Literal(collection)},IsXmlDocument={column.Source.Type.IsXmlDocument.ToString().ToLowerInvariant()}":"";
-                builder.AppendLine($"    [global::Seamless.Database.ImportedDatabaseColumn({Literal(column.Source.Name)},{column.Source.Type.MaximumLength??-1},{Literal(column.Source.Type.SqlTypeName)},{Literal(column.Source.Type.Collation)},IsSynthetic={column.Source.IsSynthetic.ToString().ToLowerInvariant()}{precision}{scale}{xml})]");
+                builder.AppendLine($"    [global::Seamless.Database.ImportedDatabaseColumn({column.Source.Type.MaximumLength??-1},{Literal(column.Source.Type.SqlTypeName)},{Literal(column.Source.Type.Collation)},IsSynthetic={column.Source.IsSynthetic.ToString().ToLowerInvariant()}{precision}{scale}{xml})]");
             }
             if(column.Source.ComputedDefinition is not null){builder.AppendLine($"    [global::Seamless.Database.ComputedColumn({column.Source.Ordinal})]");}
             builder.AppendLine($"    public partial {TypeName(column.Source.Type)} {column.Name} {{ get; }}");
@@ -798,10 +798,9 @@ public static partial class CSharpDatabaseGenerator {
             var attribute="";
             if(preserveSqlNames){
                 var type=column.Source.Type;
+                if(FileName(column.Name)!=column.Source.Name){attribute=$"[property:global::Seamless.Database.SqlName({Literal(column.Source.Name)})] ";}
                 if(type.SqlTypeName=="numeric"&&type.Precision is{} precision&&type.Scale is{} scale){
-                    attribute=$"[property:global::Seamless.Database.ImportedDatabaseColumn({Literal(column.Source.Name)},-1,\"numeric\",Precision={precision},Scale={scale})] ";
-                }else if(FileName(column.Name)!=column.Source.Name){
-                    attribute=$"[property:global::Seamless.Database.ImportedDatabaseColumn({Literal(column.Source.Name)})] ";
+                    attribute+=$"[property:global::Seamless.Database.ImportedDatabaseColumn(-1,\"numeric\",Precision={precision},Scale={scale})] ";
                 }
             }
             return $"{attribute}{TypeName(column.Source.Type)} {column.Name}";
@@ -813,6 +812,8 @@ public static partial class CSharpDatabaseGenerator {
     }
 
     private static void AppendRoutineSource(StringBuilder builder,string databaseName,RoutineName routine) {
+        // [名前] 関数・手続きの名前はメソッド名、スキーマは受け手(I<スキーマ>Reader)。SQL の名前が違うときだけ SqlName で持つ。
+        if(SqlNameAttribute(routine.Name,routine.Source.Name) is{Length:>0} sqlName){builder.AppendLine("        "+sqlName);}
         var parameterNames=RoutineParameterNames(routine.Source,hasReceiver:routine.ReaderBody is not null);
         var parameters=string.Join(",",routine.Source.Parameters.OrderBy(static value=>value.Ordinal)
             .Select(parameter=>$"{(parameter.IsOutput?"out ":string.Empty)}{TypeName(parameter.Type)} {parameterNames[parameter.Name]}"));
@@ -829,14 +830,14 @@ public static partial class CSharpDatabaseGenerator {
                     var types=string.Join(",",ordered.Select(static parameter=>Literal(SqlServerSchemaScript.TypeText(parameter.Type))));
                     var names=string.Join(",",ordered.Select(static parameter=>Literal(parameter.Name)));
                     var native=routine.NativeTableFunction?",IsNativeTableFunction=true":"";
-                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine({Literal(routine.Source.SchemaName)},{Literal(routine.Source.Name)},ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},IsInlineTableFunction=true,IsSchemaBound={(schemaBinding?"true":"false")}{native})]");
+                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},IsInlineTableFunction=true,IsSchemaBound={(schemaBinding?"true":"false")}{native})]");
                 }
                 if(routine.ReaderBody is not null&&routine.HasMultiStatementTableBody){
                     var ordered=routine.Source.Parameters.OrderBy(static value=>value.Ordinal).ToArray();
                     var types=string.Join(",",ordered.Select(static parameter=>Literal(SqlServerSchemaScript.TypeText(parameter.Type))));
                     var names=string.Join(",",ordered.Select(static parameter=>Literal(parameter.Name)));
                     var columns=string.Join(",",routine.Columns.Select(static column=>Literal(SqlServerSchemaScript.TypeText(column.Source.Type))));
-                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine({Literal(routine.Source.SchemaName)},{Literal(routine.Source.Name)},ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnTableTypes=new string[]{{{columns}}})]");
+                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnTableTypes=new string[]{{{columns}}})]");
                 }
                 AppendFunctionMethod(builder,
                     $"        public {tableReturnType}<global::{databaseName}.{RoutineRowQualifier(routine)}.{routine.TypeName}> {routine.Name}({parameters})",
@@ -851,7 +852,7 @@ public static partial class CSharpDatabaseGenerator {
                     var scalarSchemaBinding=routine.Source.IsSchemaBound?",IsSchemaBound=true":"";
                     var nativeLanguage=SqlServerRoutineCompiler.NativeSnapshotLanguage(routine.Source) is{} language
                         ?",NativeSnapshotLanguage="+Literal(language):"";
-                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine({Literal(routine.Source.SchemaName)},{Literal(routine.Source.Name)},ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnSqlType={Literal(SqlServerSchemaScript.TypeText(sqlReturn))}{scalarSchemaBinding}{nativeLanguage})]");
+                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnSqlType={Literal(SqlServerSchemaScript.TypeText(sqlReturn))}{scalarSchemaBinding}{nativeLanguage})]");
                 }
                 var scalarType=routine.Source.ReturnType is null
                     ?"object?"
@@ -1234,6 +1235,8 @@ public static partial class CSharpDatabaseGenerator {
     private static string Escape(string value)=>value.Replace("\\","\\\\",StringComparison.Ordinal).Replace("\"","\\\"",StringComparison.Ordinal);
     private static string Literal(string?value){if(value is null){return "null";}return $"\"{Escape(value)}\"";}
     private static string FileName(string identifier)=>identifier.TrimStart('@');
+    /// <summary>識別子と SQL の名前が違うときだけの [SqlName]。同じなら空。</summary>
+    internal static string SqlNameAttribute(string identifier,string sqlName)=>FileName(identifier)==sqlName?"":$"[global::Seamless.Database.SqlName({Literal(sqlName)})]";
     internal static IReadOnlyDictionary<string,string> RoutineParameterNames(RoutineCatalog routine,bool hasReceiver=false){
         var names=new CSharpIdentifierScope();
         if(hasReceiver||routine.Kind!=RoutineKind.StoredProcedure){names.Reserve("q");}

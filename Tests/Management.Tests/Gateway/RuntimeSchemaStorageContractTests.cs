@@ -1,5 +1,6 @@
 using MemoryPack;
 using Seamless.Database;
+using Seamless.Database.Gateway.Tests.手書きのDB;
 
 namespace Seamless.Database.Gateway.Tests;
 
@@ -8,12 +9,6 @@ namespace Seamless.Database.Gateway.Tests;
 [MemoryPackable]public partial record struct RuntimeDataKey(int ObjectId,int RowId);
 [MemoryPackable]public partial record struct RuntimeDataRecord(RuntimeDataKey Key,byte[] Payload);
 
-/// <summary>論理カタログと可変行を、同一の既存 SharedV2 取引へ事前登録する試験専用のコンテナ。</summary>
-internal sealed class RuntimeSchemaFixture(DatabaseContainerOptions options):DatabaseContainer(options){
-    public Table<RuntimeSchemaKey,RuntimeSchemaRecord> Catalog=>this.Table<RuntimeSchemaKey,RuntimeSchemaRecord>(static item=>item.Key,"runtime.catalog");
-    public Table<RuntimeDataKey,RuntimeDataRecord> Rows=>this.Table<RuntimeDataKey,RuntimeDataRecord>(static item=>item.Key,"runtime.rows");
-    protected override void EnsureTransactionSchema(){_=this.Catalog;_=this.Rows;}
-}
 
 [MemoryPackable]public partial record struct RuntimeTypedKey(int ObjectId);
 [MemoryPackable]public partial record struct RuntimeTypedRecord(int ObjectId,string Name,int Version);
@@ -39,8 +34,8 @@ internal abstract class RuntimePreRegisteredContainer:DatabaseContainer{
 internal sealed partial class RuntimeGeneratedFixture:RuntimePreRegisteredContainer{
     public RuntimeGeneratedFixture(DatabaseContainerOptions options):base(options){this.RootReady=true;}
     public bool RootReady{get;}
-    private RuntimeTypedDbo? dboSchema;
-    public RuntimeTypedDbo dbo=>this.dboSchema??=new(this);
+    private dbo? dboSchema;
+    public dbo dbo=>this.dboSchema??=new(this);
 }
 
 internal sealed class RuntimeGeneratedImport(RuntimeTypedRecord record):IDatabaseImportSource{

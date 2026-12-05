@@ -1175,8 +1175,8 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
 
     private static Definition WithSchema(Definition original){
         var source=original.Source.Files[0];
-        var text=source.Text.Replace("public Table<Keys.Row,Tables.Row> Rows","public SalesSchema Sales=>new(this);public Table<Keys.Row,Tables.Row> Rows",StringComparison.Ordinal)
-            .Replace("namespace Tables{","public sealed class SalesSchema(DatabaseContainer db):DatabaseSchema(db,\"Sales\"){public Table<Keys.Row,Tables.Row> Orders=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));}\nnamespace Tables{",StringComparison.Ordinal);
+        var text=source.Text.Replace("public Table<Keys.Row,Tables.Row> Rows","public Sales Sales=>new(this);public Table<Keys.Row,Tables.Row> Rows",StringComparison.Ordinal)
+            .Replace("namespace Tables{","public sealed partial class Sales(DatabaseContainer db):DatabaseSchema(db){public Table<Keys.Row,Tables.Row> Orders=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));}\nnamespace Tables{",StringComparison.Ordinal);
         return original with{Source=original.Source with{Revision="2",Files=[source with{Text=text}]}};
     }
 

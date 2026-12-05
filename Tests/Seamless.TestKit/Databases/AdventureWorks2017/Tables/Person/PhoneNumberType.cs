@@ -4,13 +4,13 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("Person","PhoneNumberType","[{\"Kind\":\"Identity\",\"Name\":\"PhoneNumberTypeID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":3},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_PhoneNumberType_ModifiedDate\"}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"PhoneNumberTypeID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":3},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_PhoneNumberType_ModifiedDate\"}]")]
 public partial struct PhoneNumberType {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("PhoneNumberTypeID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int PhoneNumberTypeID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Name",50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

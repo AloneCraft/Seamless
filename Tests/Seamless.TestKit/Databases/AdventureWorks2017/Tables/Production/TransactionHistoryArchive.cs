@@ -4,25 +4,25 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("Production","TransactionHistoryArchive","[{\"Kind\":\"Default\",\"Name\":\"ReferenceOrderLineID\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_TransactionHistoryArchive_ReferenceOrderLineID\"},{\"Kind\":\"Default\",\"Name\":\"TransactionDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_TransactionHistoryArchive_TransactionDate\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_TransactionHistoryArchive_ModifiedDate\"},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_TransactionHistoryArchive_TransactionType\",\"Definition\":\"(upper([TransactionType])=\\u0027P\\u0027 OR upper([TransactionType])=\\u0027S\\u0027 OR upper([TransactionType])=\\u0027W\\u0027)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"TransactionType\"}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ReferenceOrderLineID\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_TransactionHistoryArchive_ReferenceOrderLineID\"},{\"Kind\":\"Default\",\"Name\":\"TransactionDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_TransactionHistoryArchive_TransactionDate\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_TransactionHistoryArchive_ModifiedDate\"},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_TransactionHistoryArchive_TransactionType\",\"Definition\":\"(upper([TransactionType])=\\u0027P\\u0027 OR upper([TransactionType])=\\u0027S\\u0027 OR upper([TransactionType])=\\u0027W\\u0027)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"TransactionType\"}}]")]
 public partial struct TransactionHistoryArchive {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("TransactionID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int TransactionID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ProductID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ReferenceOrderID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ReferenceOrderID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ReferenceOrderLineID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ReferenceOrderLineID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("TransactionDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime TransactionDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("TransactionType",1,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(1,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string TransactionType { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Quantity",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int Quantity { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ActualCost",8,"money",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal ActualCost { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

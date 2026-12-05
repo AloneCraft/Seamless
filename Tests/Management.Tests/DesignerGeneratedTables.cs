@@ -35,8 +35,8 @@ public sealed partial class DatabaseDesigner{
     [Fact]public void SchemaSourceDisplaysTheAuthoredDeclarationWhenTablesAreGenerated(){
         var definition=GeneratedTables();
         var source=Assert.Single(Seamless.Management.DatabaseDesigner.ReadStructureClassParts(definition,"Sales"));
-        Assert.Equal("Schemas/Schema_Sales.cs",source.Path);
-        Assert.Contains("class Schema_Sales",source.Text);
+        Assert.Equal("Schemas/Sales.cs",source.Path);
+        Assert.Contains("class Sales(",source.Text);
     }
 
     [Fact]public void EditingAGeneratedTableChangesOnlyItsRowType(){
@@ -53,20 +53,26 @@ public sealed partial class DatabaseDesigner{
         Assert.Equal(["Id","Total","Note"],read.Columns.Select(column=>column.Name).ToArray());
     }
 
-    [Fact]public void RenamingMovingOrRelatingAGeneratedTableIsRejectedExplicitly(){
+    [Fact]public void RenamingOrMovingAGeneratedTableIsRejectedExplicitly(){
         var definition=GeneratedTables();
         var order=Seamless.Management.DatabaseDesigner.Read(definition,"Sales.Order");
         Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>Seamless.Management.DatabaseDesigner.Apply(definition,order with{Name="Order2"})).Code);
         Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>Seamless.Management.DatabaseDesigner.Apply(definition,order with{Schema=""})).Code);
+        // 外部キーは行型の列に書くので、行型だけで宣言した表にも付けられる。
         var relation=new ForeignKeyDesign("FK_Order_Item","Item",["Id"],["Id"]);
-        Assert.Equal("Unsupported",Assert.Throws<ManagementException>(()=>Seamless.Management.DatabaseDesigner.Apply(definition,order with{ForeignKeys=[relation]})).Code);
+        var related=Seamless.Management.DatabaseDesigner.Apply(definition,order with{ForeignKeys=[relation]});
+        Assert.Equal("FK_Order_Item",Assert.Single(Seamless.Management.DatabaseDesigner.Read(related,"Sales.Order").ForeignKeys).Name);
     }
 
-    [Fact]public void RelationshipEditorCanAddForeignKeyToGeneratedTableWithoutChangingTheRowSource(){
+    [Fact]public void RelationshipEditorWritesTheForeignKeyOnTheGeneratedRowColumn(){
         var definition=GeneratedTables();
         var relation=new ForeignKeyDesign("FK_Order_Item","Item",["Id"],["Id"]);
         var edited=Seamless.Management.DatabaseDesigner.ApplyRelationships(definition,"Sales.Order",[relation]);
-        Assert.Equal(definition.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs"),edited.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs"));
+        // 外部キーは子の行型の列に書く。名前が自動の名前(FK_Order_Item_Id)と違うので Name= を残す。ほかのファイルは変えない。
+        Assert.Contains("[global::Seamless.Database.ForeignKey<global::UserCode.Tables.Item>(Name=\"FK_Order_Item\")]",edited.Source.Files.Single(file=>file.Path=="Tables/Sales/Order.cs").Text,StringComparison.Ordinal);
+        foreach(var file in edited.Source.Files.Where(file=>file.Path!="Tables/Sales/Order.cs")){
+            Assert.Equal(definition.Source.Files.Single(original=>original.Path==file.Path).Text,file.Text);
+        }
         var read=Assert.Single(Seamless.Management.DatabaseDesigner.ReadTables(edited,out _).Single(table=>table.Path=="Sales.Order").ForeignKeys);
         Assert.Equal(("FK_Order_Item","Item"),(read.Name,read.ReferencedTable));
         Assert.Equal(["Id"],read.Columns);
@@ -114,12 +120,12 @@ public sealed partial class DatabaseDesigner{
         var definition=GeneratedTables();
         const string features="""[{"Kind":"ForeignKey","Definition":{"Name":"FK_SQL","ReferencedSchema":"dbo","ReferencedTable":"Items SQL","Columns":[{"Column":"Item ID","ReferencedColumn":"ID SQL"}]}}]""";
         var files=definition.Source.Files.Select(file=>file.Path switch{
-            "Tables/Item.cs"=>file with{Text=file.Text.Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject(\"dbo\",\"Items SQL\")] public partial struct")
-                .Replace("public partial int Id","[global::Seamless.Database.ImportedDatabaseColumn(\"ID SQL\",-1,\"int\",null)] public partial int Id")},
-            "Tables/Sales/Order.cs"=>file with{Text=file.Text.Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject(\"Sales\",\"Orders SQL\","+Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(features,true)+")] public partial struct")
-                .Replace("public partial int Id","[global::Seamless.Database.ImportedDatabaseColumn(\"Item ID\",-1,\"int\",null)] public partial int Id")},
-            "Schemas/Schema_Sales.cs"=>file with{Text=file.Text.Insert(file.Text.LastIndexOf('}'),"""
-                [global::Seamless.Database.ImportedDatabaseObject("Sales","Orders SQL")]
+            "Tables/Item.cs"=>file with{Text=file.Text.Replace("public partial struct","[global::Seamless.Database.SqlName(\"Items SQL\"),global::Seamless.Database.ImportedDatabaseObject] public partial struct")
+                .Replace("public partial int Id","[global::Seamless.Database.SqlName(\"ID SQL\"),global::Seamless.Database.ImportedDatabaseColumn(-1,\"int\",null)] public partial int Id")},
+            "Tables/Sales/Order.cs"=>file with{Text=file.Text.Replace("public partial struct","[global::Seamless.Database.SqlName(\"Orders SQL\"),global::Seamless.Database.ImportedDatabaseObject("+Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(features,true)+")] public partial struct")
+                .Replace("public partial int Id","[global::Seamless.Database.SqlName(\"Item ID\"),global::Seamless.Database.ImportedDatabaseColumn(-1,\"int\",null)] public partial int Id")},
+            "Schemas/Sales.cs"=>file with{Text=file.Text.Insert(file.Text.LastIndexOf('}'),"""
+                [global::Seamless.Database.SqlName("Orders SQL"),global::Seamless.Database.ImportedDatabaseObject]
                 public global::Seamless.Database.Table<global::UserCode.Keys.Sales.Order,global::UserCode.Tables.Sales.Order> Order=>throw null!;
                 """)},
             _=>file
@@ -144,8 +150,8 @@ public sealed partial class DatabaseDesigner{
         var definition=GeneratedTables();
         const string features="""[{"Kind":"PrimaryKey","Definition":{"Columns":[{"Name":"Name SQL"},{"Name":"Id"}]}}]""";
         var files=definition.Source.Files.Select(file=>file.Path=="Tables/Item.cs"?file with{Text=file.Text
-            .Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject(\"dbo\",\"Item\","+Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(features,true)+")] public partial struct")
-            .Replace("public partial string Name","[global::Seamless.Database.Key,global::Seamless.Database.ImportedDatabaseColumn(\"Name SQL\")] public partial string Name")}:file).ToArray();
+            .Replace("public partial struct","[global::Seamless.Database.ImportedDatabaseObject("+Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(features,true)+")] public partial struct")
+            .Replace("public partial string Name","[global::Seamless.Database.Key,global::Seamless.Database.SqlName(\"Name SQL\")] public partial string Name")}:file).ToArray();
         var table=Seamless.Management.DatabaseDesigner.ReadTables(definition with{Source=definition.Source with{Files=files}},out _).Single(item=>item.Path=="Item");
         Assert.Equal(["Id","Name"],table.Columns.Select(column=>column.Name).ToArray());
         Assert.Equal(["Name","Id"],table.ImportedKeyOrder);

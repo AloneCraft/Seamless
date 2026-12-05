@@ -46,7 +46,7 @@ internal static class SqlServerImportedTableChecks{
             using var document=JsonDocument.Parse(features);
             var properties=typeof(TRow).GetProperties(BindingFlags.Public|BindingFlags.Instance)
                 .Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
-                .ToDictionary(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()!.Name,StringComparer.Ordinal);
+                .ToDictionary(static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
             var checks=new List<(string,bool,Func<TRow,bool?>)>();
             foreach(var feature in document.RootElement.EnumerateArray()){
                 if(feature.GetProperty("Kind").GetString()!="CheckExpression"||feature.GetProperty("IsDisabled").GetBoolean()){continue;}

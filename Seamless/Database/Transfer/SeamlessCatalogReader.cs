@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using Seamless.Database.Rdbms;
@@ -34,11 +35,8 @@ public sealed record SeamlessCatalog(DatabaseCatalog Catalog,IReadOnlyList<Expor
 public static class SeamlessCatalogReader{
     private const string ObjectAttribute="Seamless.Database.ImportedDatabaseObjectAttribute";
     private const string ColumnAttribute="Seamless.Database.ImportedDatabaseColumnAttribute";
-    private const string ViewAttribute="Seamless.Database.ImportedDatabaseViewAttribute";
-    private const string RoutineAttribute="Seamless.Database.ImportedDatabaseRoutineAttribute";
+    private const string SourceAttribute="Seamless.Database.ImportedDatabaseSourceAttribute";
     private const string XmlSchemaCollectionAttribute="Seamless.Database.ImportedDatabaseXmlSchemaCollectionAttribute";
-    private const string ForeignKeyAttributeName="Seamless.Database.ForeignKeyAttribute";
-    private const string IndexAttributeName="Seamless.Database.IndexAttribute";
 
     /// <summary>コンテナの型から目録を読む。</summary>
     public static SeamlessCatalog Read(Type containerType){
@@ -53,10 +51,9 @@ public static class SeamlessCatalogReader{
             var arguments=declaration.Property.PropertyType.GetGenericArguments();
             var rowType=arguments[^1];
             var origin=rowType.GetCustomAttributesData().SingleOrDefault(static data=>data.AttributeType.FullName==ObjectAttribute);
-            var (schema,name)=origin is not null
-                ?((string)origin.ConstructorArguments[0].Value!,(string)origin.ConstructorArguments[1].Value!)
-                :SchemaAndName(declaration.Path,issues);
-            var features=origin?.ConstructorArguments.ElementAtOrDefault(2).Value as string;
+            // [名前] スキーマはスキーマ型、表は表のプロパティ(行型の SqlName を写したもの)の名前。Container の直下の表は dbo。
+            var (schema,name)=SchemaAndName(declaration);
+            var features=origin?.ConstructorArguments.ElementAtOrDefault(0).Value as string;
             var blocked=false;
             var columns=new List<ColumnCatalog>();
             var exportColumns=new List<ExportColumn>();
@@ -74,7 +71,7 @@ public static class SeamlessCatalogReader{
                 var property=rowType.GetProperty(propertyName,BindingFlags.Public|BindingFlags.Instance)??throw new InvalidDataException($"行の型 {rowType.FullName} に列 {propertyName} がありません。");
                 var imported=property.GetCustomAttributesData().SingleOrDefault(static data=>data.AttributeType.FullName==ColumnAttribute);
                 if(imported is not null&&Named<bool>(imported,"IsSynthetic")){continue;}
-                var columnName=imported is null?propertyName:(string)imported.ConstructorArguments[0].Value!;
+                var columnName=DatabaseNames.Of(property);
                 var nullable=Nullable.GetUnderlyingType(property.PropertyType) is not null||!property.PropertyType.IsValueType&&nullability.Create(property).ReadState!=NullabilityState.NotNull;
                 var type=imported is not null?ImportedType(imported,property.PropertyType,nullable):NativeType(property.PropertyType,nullable);
                 if(type is null){
@@ -106,7 +103,7 @@ public static class SeamlessCatalogReader{
                 :null;
             var primaryKey=PrimaryKey(featureList)??declaredKey;
             var table=new TableCatalog(name,columns,primaryKey,UniqueKeys(featureList),ForeignKeys(featureList),Checks(featureList),Triggers(featureList,containerType,schema,name)){
-                SecondaryIndexes=ReadSecondaryIndexes(declaration.Property,columns,exportColumns),
+                SecondaryIndexes=ReadSecondaryIndexes(rowType,name,columns,exportColumns),
                 TemporalPeriod=Kind(featureList,"TemporalPeriod").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlTemporalPeriod>()).SingleOrDefault(),
                 AdditionalIndexes=Kind(featureList,"AdditionalIndexes").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlAdditionalIndex[]>()).SingleOrDefault(),
                 MemoryOptimized=Kind(featureList,"MemoryOptimized").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlMemoryOptimizedTable>()).SingleOrDefault(),
@@ -116,16 +113,15 @@ public static class SeamlessCatalogReader{
             byPath[declaration.Path]=(schema,name,exportColumns);
             pending.Add((declaration,schema,name,exportColumns));
         }
-        // C# で書いた外部キー([ForeignKey] を表のプロパティに付ける)を、相手の表の SQL の名前に直す。
+        // C# で書いた外部キー(行型の列の [ForeignKey<参照先>])を、相手の表の SQL の名前に直す。
         var native=new Dictionary<(string Schema,string Name),List<ForeignKeyCatalog>>();
         foreach(var (declaration,schema,name,columns) in pending){
-            foreach(var data in declaration.Property.GetCustomAttributesData().Where(static data=>data.AttributeType.FullName==ForeignKeyAttributeName)){
-                var fkName=(string)data.ConstructorArguments[0].Value!;
-                var referenced=(string)data.ConstructorArguments[1].Value!;
-                var childColumns=Strings(data.ConstructorArguments[2]);
-                var parentColumns=Strings(data.ConstructorArguments[3]);
-                if(!byPath.TryGetValue(referenced,out var parent)){throw new InvalidDataException($"外部キー {fkName} の相手の表 {referenced} がありません。");}
-                var pairs=childColumns.Zip(parentColumns,(child,parentColumn)=>(columns.Single(column=>column.PropertyName==child).Name,parent.Columns.Single(column=>column.PropertyName==parentColumn).Name)).ToArray();
+            foreach(var key in DatabaseNames.ForeignKeys(declaration.Property.PropertyType.GetGenericArguments()[^1])){
+                var parents=pending.Where(item=>item.Declaration.Property.PropertyType.GetGenericArguments()[^1]==key.Referenced).ToArray();
+                if(parents.Length!=1){throw new InvalidDataException($"表 {schema}.{name} の外部キーの相手の表 {key.Referenced.FullName} が{(parents.Length==0?"ありません":"複数あります")}。");}
+                var parent=parents[0];
+                var pairs=key.Columns.Zip(key.ReferencedColumns,(child,parentColumn)=>(columns.Single(column=>column.PropertyName==child.Name).Name,parent.Columns.Single(column=>column.PropertyName==parentColumn.Name).Name)).ToArray();
+                var fkName=key.Name??DatabaseNames.ForeignKeyName(name,parent.Name,pairs.Select(static pair=>pair.Item1));
                 if(!native.TryGetValue((schema,name),out var list)){list=[];native.Add((schema,name),list);}
                 list.Add(new(fkName,parent.Schema,parent.Name,pairs,"NO_ACTION","NO_ACTION"));
             }
@@ -137,12 +133,14 @@ public static class SeamlessCatalogReader{
                 AdditionalIndexes=item.Table.AdditionalIndexes,MemoryOptimized=item.Table.MemoryOptimized
             };
         }).ToArray())).ToArray();
-        ExportSourceDefinition[] Definitions(string attribute)=>containerType.Assembly.GetCustomAttributesData().Where(data=>data.AttributeType.FullName==attribute)
-            .Select(data=>new ExportSourceDefinition((string)data.ConstructorArguments[0].Value!,(string)data.ConstructorArguments[1].Value!,
-                attribute==XmlSchemaCollectionAttribute?(string)data.ConstructorArguments[2].Value!:"")).ToArray();
-        var views=Definitions(ViewAttribute);
-        var routines=Definitions(RoutineAttribute);
-        var collections=Definitions(XmlSchemaCollectionAttribute).Select(static item=>new XmlSchemaCollectionCatalog(item.Schema,item.Name,item.Definition)).ToArray();
+        // [名前] 取り込んだビュー・関数・手続きは、C# の宣言が無いものも含めて、アセンブリの ImportedDatabaseSource に名前が残っている。
+        ExportSourceDefinition[] Sources(ImportedDatabaseSourceKind kind)=>containerType.Assembly.GetCustomAttributesData()
+            .Where(data=>data.AttributeType.FullName==SourceAttribute&&Convert.ToInt32(data.ConstructorArguments[0].Value,CultureInfo.InvariantCulture)==(int)kind)
+            .Select(static data=>new ExportSourceDefinition((string)data.ConstructorArguments[1].Value!,(string)data.ConstructorArguments[2].Value!,"")).ToArray();
+        var views=Sources(ImportedDatabaseSourceKind.View);
+        var routines=Sources(ImportedDatabaseSourceKind.Routine);
+        var collections=containerType.Assembly.GetCustomAttributesData().Where(static data=>data.AttributeType.FullName==XmlSchemaCollectionAttribute)
+            .Select(static data=>new XmlSchemaCollectionCatalog((string)data.ConstructorArguments[0].Value!,(string)data.ConstructorArguments[1].Value!,(string)data.ConstructorArguments[2].Value!)).ToArray();
         var objectSchemas=views.Concat(routines).Select(static item=>item.Schema).Concat(collections.Select(static item=>item.Schema))
             .Except(schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Order(StringComparer.Ordinal);
         schemas=[..schemas,..objectSchemas.Select(static name=>new SchemaCatalog(name,[]))];
@@ -194,34 +192,29 @@ public static class SeamlessCatalogReader{
         return new(catalog,exports,views,issues){Routines=routines,FullRowTables=fullRowTables};
     }
 
-    private static SecondaryIndexCatalog[] ReadSecondaryIndexes(PropertyInfo table,IReadOnlyList<ColumnCatalog> columns,IReadOnlyList<ExportColumn> mapped){
+    private static SecondaryIndexCatalog[] ReadSecondaryIndexes(Type row,string table,IReadOnlyList<ColumnCatalog> columns,IReadOnlyList<ExportColumn> mapped){
         var result=new List<SecondaryIndexCatalog>();
         var names=new HashSet<string>(StringComparer.Ordinal);
-        foreach(var attribute in table.GetCustomAttributesData().Where(static data=>data.AttributeType.FullName==IndexAttributeName)){
-            var name=(string)attribute.ConstructorArguments[0].Value!;
-            var member=(string)attribute.ConstructorArguments[1].Value!;
-            var sqlName=mapped.SingleOrDefault(column=>column.PropertyName==member)?.Name;
+        // [索引/宣言] 行型の列に付けた [Index]。名前を書かなければ IX_表_列。
+        foreach(var index in DatabaseNames.Indexes(row)){
+            var sqlName=mapped.SingleOrDefault(column=>column.PropertyName==index.Column.Name)?.Name;
             var column=columns.SingleOrDefault(column=>column.Name==sqlName);
+            var name=index.Name??(sqlName is null?null:DatabaseNames.IndexName(table,sqlName));
             if(string.IsNullOrWhiteSpace(name)||!names.Add(name)||column is null){
-                throw new InvalidDataException($"表 {table.Name} の副索引 {name} の名前または列 {member} が無効です。");
+                throw new InvalidDataException($"表 {table} の副索引 {name} の名前または列 {index.Column.Name} が無効です。");
             }
-            if(Named<bool>(attribute,"UseColumnCollation")!=(column.Type.Kind==DatabaseTypeKind.String)){
-                throw new InvalidDataException($"表 {table.Name} の副索引 {name} は、文字列列の場合に UseColumnCollation = true を指定してください。");
+            if(index.UseColumnCollation!=(column.Type.Kind==DatabaseTypeKind.String)){
+                throw new InvalidDataException($"表 {table} の副索引 {name} は、文字列列の場合に UseColumnCollation = true を指定してください。");
             }
             result.Add(new(name,column.Name));
         }
         return result.ToArray();
     }
 
-    // C# で書いた表は、コンテナからたどる名前の最後が表、その前がスキーマ。スキーマの無い表は dbo。
-    private static (string Schema,string Name) SchemaAndName(string path,List<CompatibilityIssue> issues){
-        var parts=path.Split('.');
-        if(parts.Length==1){return ("dbo",parts[0]);}
-        if(parts.Length==2){return (parts[0],parts[1]);}
-        var schema=string.Join("_",parts[..^1]);
-        issues.Add(new(CompatibilityObjectKind.Table,schema,parts[^1],null,"NESTED_SCHEMA",
-            $"入れ子のスキーマ {string.Join(".",parts[..^1])} は SQL Server に無いので、スキーマ名を {schema} にする。",[]));
-        return (schema,parts[^1]);
+    // C# で書いた表は、スキーマ型の中ならそのスキーマ、Container の直下なら dbo。スキーマは1段だけ(SDB013)。
+    private static (string Schema,string Name) SchemaAndName(DatabaseTableDeclaration declaration){
+        var schema=DatabaseNames.SchemaOf(declaration);
+        return (schema.Length==0?"dbo":schema,DatabaseNames.TableOf(declaration));
     }
 
     private static T Named<T>(CustomAttributeData data,string name){
@@ -229,13 +222,12 @@ public static class SeamlessCatalogReader{
         return default!;
     }
 
-    private static string[] Strings(CustomAttributeTypedArgument argument)=>((IReadOnlyCollection<CustomAttributeTypedArgument>)argument.Value!).Select(static item=>(string)item.Value!).ToArray();
 
     // 取り込んだ列は、元の SQL Server の型名・長さ・照合順序・精度・小数部の桁から戻す。
     private static DatabaseType ImportedType(CustomAttributeData imported,Type clrType,bool nullable){
-        var maximumLength=(int)imported.ConstructorArguments[1].Value!;
-        var sqlTypeName=(string?)imported.ConstructorArguments[2].Value;
-        var collation=(string?)imported.ConstructorArguments[3].Value;
+        var maximumLength=(int)imported.ConstructorArguments[0].Value!;
+        var sqlTypeName=(string?)imported.ConstructorArguments[1].Value;
+        var collation=(string?)imported.ConstructorArguments[2].Value;
         // 精度と小数部の桁は、残してあるときだけ名前付きの引数にある(無ければ -1 のまま)。
         byte? precision=imported.NamedArguments.Any(static argument=>argument.MemberName=="Precision")?(byte)Named<int>(imported,"Precision"):null;
         byte? scale=imported.NamedArguments.Any(static argument=>argument.MemberName=="Scale")?(byte)Named<int>(imported,"Scale"):null;

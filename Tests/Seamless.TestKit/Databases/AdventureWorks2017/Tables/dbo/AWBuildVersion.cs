@@ -4,15 +4,16 @@
 
 namespace AdventureWorks2017.Tables.dbo;
 
-[global::Seamless.Database.ImportedDatabaseObject("dbo","AWBuildVersion","[{\"Kind\":\"Identity\",\"Name\":\"SystemInformationID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":1},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_AWBuildVersion_ModifiedDate\"}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"SystemInformationID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":1},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_AWBuildVersion_ModifiedDate\"}]")]
 public partial struct AWBuildVersion {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("SystemInformationID",1,"tinyint",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte SystemInformationID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Database Version",25,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.SqlName("Database Version")]
+    [global::Seamless.Database.ImportedDatabaseColumn(25,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string Database_Version { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("VersionDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime VersionDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

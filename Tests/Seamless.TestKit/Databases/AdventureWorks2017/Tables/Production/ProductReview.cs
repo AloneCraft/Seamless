@@ -4,23 +4,23 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("Production","ProductReview","[{\"Kind\":\"Identity\",\"Name\":\"ProductReviewID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":4},{\"Kind\":\"Default\",\"Name\":\"ReviewDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductReview_ReviewDate\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductReview_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductReview_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductReview_Rating\",\"Definition\":\"([Rating]\\u003E=(1) AND [Rating]\\u003C=(5))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Rating\"}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ProductReviewID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":4},{\"Kind\":\"Default\",\"Name\":\"ReviewDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductReview_ReviewDate\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductReview_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductReview_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductReview_Rating\",\"Definition\":\"([Rating]\\u003E=(1) AND [Rating]\\u003C=(5))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Rating\"}}]")]
 public partial struct ProductReview {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("ProductReviewID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductReviewID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ProductID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ReviewerName",50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string ReviewerName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ReviewDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ReviewDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("EmailAddress",50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string EmailAddress { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Rating",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int Rating { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("Comments",3850,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(3850,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string? Comments { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

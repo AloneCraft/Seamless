@@ -56,7 +56,7 @@ internal static class SqlServerImportedXmlChecks{
                         }
                         Validate(xml,set.Value,column.IsXmlDocument);
                     }catch(Exception error)when(error is XmlException or XmlSchemaException){
-                        throw new SqlQueryException($"{tableName}.{column.Name}: XML スキーマ {schema}.{collection} による検証に失敗しました。{error.Message}");
+                        throw new SqlQueryException($"{tableName}.{DatabaseNames.Of(property)}: XML スキーマ {schema}.{collection} による検証に失敗しました。{error.Message}");
                     }
                 }
                 checks?.Invoke(row);

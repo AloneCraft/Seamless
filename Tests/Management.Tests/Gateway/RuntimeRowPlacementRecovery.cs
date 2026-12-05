@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using Seamless.Database;
 using Seamless.Database.Query;
+using Seamless.Database.Gateway.Tests.手書きのDB;
 
 namespace Seamless.Database.Gateway.Tests;
 

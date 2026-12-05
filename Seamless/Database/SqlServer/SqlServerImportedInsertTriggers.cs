@@ -118,31 +118,32 @@ internal static class SqlServerImportedInsertTriggers{
         }
 
         private static Action<DatabaseContainer,RowChanges<TRow>>[] Bind(Type database){
+            if(DatabaseNames.SqlTableOf(database,typeof(TRow)) is not{} self){return [];}
             var catalog=SeamlessCatalogReader.Read(database).Catalog;
-            var source=catalog.Schemas.SingleOrDefault(schema=>schema.Name==Source!.Schema)?.Tables.SingleOrDefault(table=>table.Name==Source!.Name);
+            var source=catalog.Schemas.SingleOrDefault(schema=>schema.Name==self.Schema)?.Tables.SingleOrDefault(table=>table.Name==self.Name);
             if(source is null){return [];}
             var declarations=DatabaseTableDeclaration.Read(database);
             var result=new List<Action<DatabaseContainer,RowChanges<TRow>>>();
             foreach(var trigger in source.Triggers){
-                if(trigger.UsesPublishedTriggerRule||BindProjection(catalog,Source!.Schema,source,trigger) is not{} projection){continue;}
-                var target=declarations.Single(declaration=>RowType(declaration).GetCustomAttribute<ImportedDatabaseObjectAttribute>() is{} origin
-                    &&origin.Schema==projection.Schema&&origin.Name==projection.Table);
+                if(trigger.UsesPublishedTriggerRule||BindProjection(catalog,self.Schema,source,trigger) is not{} projection){continue;}
+                var target=declarations.Single(declaration=>RowType(declaration).GetCustomAttribute<ImportedDatabaseObjectAttribute>() is not null
+                    &&DatabaseNames.SqlTableOf(database,RowType(declaration))==(projection.Schema,projection.Table));
                 var types=target.Property.PropertyType.GetGenericArguments();
                 var builder=typeof(For<TRow>).GetMethod(nameof(Create),BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(types);
                 var useGatewayStatement=SqlServerImportedAfterTriggers.CanBind(catalog,trigger);
-                result.Add((Action<DatabaseContainer,RowChanges<TRow>>)builder.Invoke(null,[projection,target,useGatewayStatement])!);
+                result.Add((Action<DatabaseContainer,RowChanges<TRow>>)builder.Invoke(null,[projection,target,useGatewayStatement,self])!);
             }
             return result.ToArray();
         }
 
         private static Type RowType(DatabaseTableDeclaration declaration)=>declaration.Property.PropertyType.GetGenericArguments()[^1];
 
-        private static Action<DatabaseContainer,RowChanges<TRow>> Create<TKey,TTarget>(Projection projection,DatabaseTableDeclaration target,bool useGatewayStatement)
+        private static Action<DatabaseContainer,RowChanges<TRow>> Create<TKey,TTarget>(Projection projection,DatabaseTableDeclaration target,bool useGatewayStatement,(string Schema,string Name) self)
             where TKey:struct where TTarget:struct{
             var source=typeof(TRow).GetProperties().Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
-                .ToDictionary(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()!.Name,StringComparer.Ordinal);
+                .ToDictionary(static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
             var destinations=typeof(TTarget).GetProperties().Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
-                .ToDictionary(static property=>property.Name,static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()!.Name,StringComparer.Ordinal);
+                .ToDictionary(static property=>property.Name,static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
             var inputs=projection.TargetColumns.Select((column,index)=>(column,Property:source[projection.SourceColumns[index]]))
                 .ToDictionary(static item=>item.column,static item=>item.Property,StringComparer.Ordinal);
             var key=Constructor(typeof(TKey));
@@ -151,7 +152,7 @@ internal static class SqlServerImportedInsertTriggers{
             var rowFields=row.GetCustomAttribute<GeneratedRecordConstructorAttribute>()!.Members.Skip(1).Select(member=>inputs[destinations[member]]).ToArray();
             var filter=projection.Filter is{} predicate?SqlServerImportedTableChecks.For<TRow>.Bind(predicate,source):null;
             return (database,changes)=>{
-                if(useGatewayStatement&&SqlServerImportedAfterTriggers.CollectsInsertProjection(database,Source!.Schema,Source.Name)){return;}
+                if(useGatewayStatement&&SqlServerImportedAfterTriggers.CollectsInsertProjection(database,self.Schema,self.Name)){return;}
                 var rows=changes.Inserted.Where(item=>filter is null||filter(item)==true).Select(item=>{
                     var keyValue=key.Invoke(keyFields.Select(field=>field.GetValue(item)).ToArray());
                     return (TTarget)row.Invoke([keyValue,..rowFields.Select(field=>field.GetValue(item))]);

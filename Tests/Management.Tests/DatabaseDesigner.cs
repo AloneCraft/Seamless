@@ -94,7 +94,7 @@ public sealed partial class DatabaseDesigner{
     [Fact]public void MovingTableAndRenamingRelationshipPreservesSourceMeaning(){
         var original=NativeWorkflow.Database();var design=Seamless.Management.DatabaseDesigner.Read(original,"Rows");var moved=Seamless.Management.DatabaseDesigner.Apply(original,design with{Schema="Sales",Name="Entries"});
         Assert.Equal("Sales.Entries",Assert.Single(Seamless.Management.DatabaseDesigner.Tables(moved)));Assert.Equal("Rows",Assert.Single(moved.Migration!.Tables).Source);Assert.DoesNotContain(new RuntimeCompiler().Compile(moved.Source).Result.Diagnostics,item=>item.Severity=="Error");
-        var related=new Definition("relations","Relations",DefinitionKind.Database,"Relations.Db","",new("1",[new("relations.cs",NativeRelations.Source)],[]));var next=Seamless.Management.DatabaseDesigner.Apply(related,Seamless.Management.DatabaseDesigner.Read(related,"As") with{Name="Renamed"});
+        var related=new Definition("relations","Relations",DefinitionKind.Database,"Relations.Db","",new("1",[new("relations.cs",NativeRelations.HandWrittenSource)],[]));var next=Seamless.Management.DatabaseDesigner.Apply(related,Seamless.Management.DatabaseDesigner.Read(related,"As") with{Name="Renamed"});
         Assert.Equal("Renamed",Assert.Single(Seamless.Management.DatabaseDesigner.Read(next,"Bs").ForeignKeys).ReferencedTable);Assert.DoesNotContain(new RuntimeCompiler().Compile(next.Source).Result.Diagnostics,item=>item.Severity=="Error");
     }
     [Fact]public void SharedRecordTypesAreNotSilentlyChanged(){

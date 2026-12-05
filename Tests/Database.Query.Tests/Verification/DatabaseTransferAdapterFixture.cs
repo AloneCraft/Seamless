@@ -8,6 +8,6 @@ internal static partial class DatabaseGenerator;
 public readonly record struct Row(int Id);
 
 public sealed partial class Fixture():DatabaseContainer(DatabaseContainerOptions.InMemory){
-    [ImportedDatabaseObject("dbo","Items")]
+    [ImportedDatabaseObject]
     public Table<Row,Row>Items=>this.Table<Row,Row>(row=>row);
 }
