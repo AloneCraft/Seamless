@@ -314,6 +314,7 @@ public sealed partial class FLinqIncrementalGenerator{
     }
 
     private static bool IsStoredImportedColumn(IPropertySymbol property,Compilation compilation,CancellationToken cancellation){
+        if(宣言した表の保存列か(property,compilation)){return true;}
         if(property.ContainingType.TypeKind!=TypeKind.Struct
             ||!property.GetAttributes().Any(static attribute=>
                 attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")

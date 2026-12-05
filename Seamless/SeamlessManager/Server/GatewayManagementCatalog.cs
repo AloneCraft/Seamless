@@ -141,8 +141,8 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
         var view=db.Adapter.GetViews().Single(item=>item.Schema==descriptor.Schema&&item.Name==descriptor.Name);
         var imported=db.Schema.Definition.Schemas.SingleOrDefault(schema=>schema.Name==view.Schema)?.Views
             .SingleOrDefault(item=>item.Name==view.Name&&!item.CreatedBySchemaPublisher)?.Definition;
-        imported??=db.DatabaseType.Assembly.GetCustomAttributes<ImportedDatabaseViewAttribute>()
-            .FirstOrDefault(item=>item.Schema==view.Schema&&item.Name==view.Name&&!string.IsNullOrWhiteSpace(item.Definition))?.Definition;
+        imported??=db.DatabaseType.Assembly.GetCustomAttributes<ImportedDatabaseSourceAttribute>()
+            .FirstOrDefault(item=>item.Kind==ImportedDatabaseSourceKind.View&&item.Schema==view.Schema&&item.Name==view.Name&&!string.IsNullOrWhiteSpace(item.Definition))?.Definition;
         if(view.NativeQuery?.OriginalCSharp is null&&view.NativeQuery?.OptimizedCSharp is null&&imported is null){return details;}
         return details with{ViewSource=new(view.NativeQuery?.OriginalCSharp,view.NativeQuery?.OptimizedCSharp,imported)};
     }

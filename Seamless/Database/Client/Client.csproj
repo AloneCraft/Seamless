@@ -17,6 +17,8 @@
     <Compile Include="../../Security/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../Authentication/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="../../SeamlessManager/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;../../SeamlessManager/Server/**;../../SeamlessManager/Components/**;../../SeamlessManager/ManagerProgram.cs" />
+    <!-- 設計器が DB の生成器と同じ規則で SQL の名前と外部キー・索引を読む(Database の内部は Client から見えないので写しを取り込む)。 -->
+    <Compile Include="../../../Shared/Database.Generation/DatabaseSqlNames.cs" Link="Shared/DatabaseSqlNames.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MemoryPack" Version="1.*" />

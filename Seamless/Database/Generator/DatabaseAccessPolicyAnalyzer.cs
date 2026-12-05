@@ -126,7 +126,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Join" or "GroupJoin","inner") or
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Union" or "Intersect" or "Except","second") or
             ("Seamless.Linq.Set","Union" or "Intersect" or "Except","first" or "second") or
-            ("Seamless.Linq.Set","Join" or "JoinPairs" or "LeftJoinPairs" or "GroupJoin","outer" or "inner") or
+            ("Seamless.Linq.Set","Join" or "JoinPairs" or "LeftJoinPairs" or "LeftJoinPairsWithPrimaryKey" or "GroupJoin","outer" or "inner") or
             ("Seamless.Linq.Set","Where" or "Select" or "SelectMany" or "GroupBy","source");
     }
 

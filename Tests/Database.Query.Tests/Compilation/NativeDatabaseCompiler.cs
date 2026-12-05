@@ -33,7 +33,7 @@ public sealed class NativeDatabaseCompiler{
         Assert.NotEqual(snapshot.Fingerprint,changed.Fingerprint);
         {
             var unrelated="""
-                public sealed class Unrelated(Seamless.Database.DatabaseContainer database):Seamless.Database.DatabaseSchema(database,"other"){
+                public sealed class other(Seamless.Database.DatabaseContainer database):Seamless.Database.DatabaseSchema(database){
                     public Seamless.Database.Table<Key,Item>Other=>this.Table<Key,Item>(row=>new Key(row.Id));
                 }
                 """;

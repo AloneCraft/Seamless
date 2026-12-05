@@ -167,8 +167,9 @@ public sealed class SqlServerRoutineCompilerTests{
         var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(ImportedLeadingZerosMatchesSqlServer),isCollectible:true);
         try{
             var assembly=global::Database.Verification.Tests.TranslatedViewImport.Compile(context,generated);
-            var original=Assert.Single(assembly.GetCustomAttributes(typeof(global::Seamless.Database.ImportedDatabaseRoutineAttribute),false)
-                .Cast<global::Seamless.Database.ImportedDatabaseRoutineAttribute>(),static attribute=>attribute.Schema=="dbo"&&attribute.Name=="ufnLeadingZeros");
+            var original=Assert.Single(assembly.GetCustomAttributes(typeof(global::Seamless.Database.ImportedDatabaseSourceAttribute),false)
+                .Cast<global::Seamless.Database.ImportedDatabaseSourceAttribute>(),static attribute=>attribute.Kind==global::Seamless.Database.ImportedDatabaseSourceKind.Routine
+                    &&attribute.Schema=="dbo"&&attribute.Name=="ufnLeadingZeros");
             Assert.Empty(original.Definition);
             var method=assembly.GetType(binding.DeclaringTypeName,true)!.GetMethod(binding.MethodName)!;
             await using var connection=new Microsoft.Data.SqlClient.SqlConnection(connectionString);

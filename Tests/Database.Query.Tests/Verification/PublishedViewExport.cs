@@ -13,8 +13,8 @@ public sealed class PublishedViewExport{
     private const string Source="""
         using Seamless.Database;
         using Seamless.Linq;
-        [assembly:ImportedDatabaseView("dbo","Filtered","CREATE VIEW dbo.Filtered AS SELECT 999 AS Id")]
-        [assembly:ImportedDatabaseRoutine("dbo","Imported Items","CREATE PROCEDURE dbo.[Imported Items] AS SELECT 999 AS Id")]
+        [assembly:ImportedDatabaseSource(ImportedDatabaseSourceKind.View,"dbo","Filtered","CREATE VIEW dbo.Filtered AS SELECT 999 AS Id")]
+        [assembly:ImportedDatabaseSource(ImportedDatabaseSourceKind.Routine,"dbo","Imported Items","CREATE PROCEDURE dbo.[Imported Items] AS SELECT 999 AS Id")]
         namespace Shop{
             internal static partial class DatabaseGenerator;
             public readonly record struct Item(int Id);
@@ -48,7 +48,7 @@ public sealed class PublishedViewExport{
                         global::System.Linq.Enumerable.Select(
                             global::System.Linq.Enumerable.Where(q.Items,row=>row.Id>=minimum),row=>new Views.AllIds(row.Id)),
                         row=>row.Id));
-                [ImportedDatabaseRoutine("dbo","Imported Items",ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@minimum"})]
+                [SqlName("Imported Items"),ImportedDatabaseRoutine(ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@minimum"})]
                 public static ResultSet ImportedItems(this Catalog.IReader q,int minimum=8)=>
                     new ResultSet([ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],
                         q.Items.Where(row=>row.Id>=minimum).Select(row=>new object?[]{row.Id}))

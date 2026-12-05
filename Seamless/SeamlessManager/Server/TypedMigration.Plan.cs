@@ -75,10 +75,10 @@ internal static partial class TypedMigration{
     }
     internal static string[] Describe(Type? before,Type after,MigrationDefinition? migration=null)=>Plan(before,after,migration).Changes;
     private static string NullError(DatabaseTableDeclaration table,PropertyInfo property){
-        var imported=table.Property.GetCustomAttribute<ImportedDatabaseObjectAttribute>();
-        var tableName=table.Path;
-        if(imported is not null){tableName=imported.Schema.Length==0?imported.Name:imported.Schema+"."+imported.Name;}
-        var columnName=property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()?.Name??property.Name;
+        // [名前] SQL の名前(スキーマ型・表のプロパティ・列の識別子。違うときは SqlName)で知らせる。
+        var schema=DatabaseNames.SchemaOf(table);
+        var tableName=schema.Length==0?DatabaseNames.TableOf(table):schema+"."+DatabaseNames.TableOf(table);
+        var columnName=DatabaseNames.Of(property);
         return SymbolDisplay.FormatLiteral("NULL が残っているため公開できません: "+tableName+"."+columnName,true);
     }
     private static string NullCheck(string message)=>" ?? throw new global::System.InvalidOperationException("+message+")";

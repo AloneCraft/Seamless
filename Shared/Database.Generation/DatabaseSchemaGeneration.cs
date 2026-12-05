@@ -84,12 +84,16 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
         foreach(var target in targets.OrderBy(static target=>target.Symbol.ToDisplayString(),StringComparer.Ordinal)){
             var symbol=target.Symbol;
             var recordNamespace=NamespaceName(symbol.ContainingNamespace);
+            // 行の型は <根>.Tables(表)か <根>.Relations(Relation)に宣言する。どちらもキーの型は <根>.Keys に作る。
+            string? tableNamespace=null;
             var root=roots.FirstOrDefault(candidate=>{
-                var prefix=candidate.Length==0?"Tables":candidate+".Tables";
-                return recordNamespace==prefix||recordNamespace.StartsWith(prefix+".",StringComparison.Ordinal);
+                foreach(var kind in new[]{"Tables","Relations"}){
+                    var prefix=candidate.Length==0?kind:candidate+"."+kind;
+                    if(recordNamespace==prefix||recordNamespace.StartsWith(prefix+".",StringComparison.Ordinal)){tableNamespace=prefix;return true;}
+                }
+                return false;
             });
-            if(root is null){continue;}
-            var tableNamespace=root.Length==0?"Tables":root+".Tables";
+            if(root is null||tableNamespace is null){continue;}
             var keyNamespace=(root.Length==0?"Keys":root+".Keys")+recordNamespace.Substring(tableNamespace.Length);
             var properties=symbol.GetMembers().OfType<IPropertySymbol>()
                 .Where(static property=>!property.IsStatic&&!property.IsImplicitlyDeclared&&!IsCalculatedGetter(property)).ToImmutableArray();

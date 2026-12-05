@@ -4,18 +4,19 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("Person","EmailAddress","[{\"Kind\":\"Identity\",\"Name\":\"EmailAddressID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":19972},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_EmailAddress_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_EmailAddress_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_EmailAddress_Person_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"EmailAddressID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":19972},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_EmailAddress_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_EmailAddress_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_EmailAddress_Person_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct EmailAddress {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("BusinessEntityID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("EmailAddressID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int EmailAddressID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("EmailAddress",50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.SqlName("EmailAddress")]
+    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
     public partial string? EmailAddress_58675888 { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("rowguid",16,"uniqueidentifier",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

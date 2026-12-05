@@ -2,17 +2,10 @@ using Seamless.Collections.Tsavorite;
 using Tsavorite.core;
 namespace Seamless.Database;
 
-/// <summary>
-/// 取り込んだ関数・手続きの識別子。旧アセンブリでは原文も格納されている。
-/// </summary>
-[AttributeUsage(AttributeTargets.Assembly|AttributeTargets.Method,AllowMultiple=true)]
-public sealed class ImportedDatabaseRoutineAttribute(string schema,string name,string definition=""):Attribute{
-    /// <summary>元の DB のスキーマ名。</summary>
-    public string Schema{get;}=schema;
-    /// <summary>元の DB の関数・手続きの名前。</summary>
-    public string Name{get;}=name;
-    /// <summary>元の定義(CREATE FUNCTION・CREATE PROCEDURE の文)。</summary>
-    public string Definition{get;}=definition;
+/// <summary>取り込んだ関数・手続きから作ったメソッドに付ける、元の形(引数の SQL 型など)。</summary>
+/// <remarks>名前は持たない。名前はメソッド名、スキーマは拡張の受け手の型で決まり、SQL の名前が違うときだけ <see cref="SqlNameAttribute"/> で持つ。</remarks>
+[AttributeUsage(AttributeTargets.Method,AllowMultiple=false)]
+public sealed class ImportedDatabaseRoutineAttribute:Attribute{
     /// <summary>取り込み時に CLR 型へ縮約された SQL Server の引数型。公開メソッドの引数順。</summary>
     public string[]? ParameterTypes{get;init;}
     /// <summary>元の SQL の引数名。公開メソッドの引数順。</summary>

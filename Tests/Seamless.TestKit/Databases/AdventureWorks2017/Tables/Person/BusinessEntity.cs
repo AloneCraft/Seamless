@@ -4,13 +4,13 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("Person","BusinessEntity","[{\"Kind\":\"Identity\",\"Name\":\"BusinessEntityID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":20777},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_BusinessEntity_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_BusinessEntity_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_BusinessEntity_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
+[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"BusinessEntityID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":20777},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_BusinessEntity_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_BusinessEntity_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_BusinessEntity_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct BusinessEntity {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn("BusinessEntityID",4,"int",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("rowguid",16,"uniqueidentifier",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn("ModifiedDate",8,"datetime",null,IsSynthetic=false)]
+    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
 }

@@ -62,7 +62,9 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 columns.Add(new(columnName,unique,type,CSharpEmitter.OutputType(type)));
             }
             var rowSource=$"public readonly record struct {typeName}({string.Join(",",columns.Select(static column=>
-                $"[property:global::Seamless.Database.ImportedDatabaseColumn({CSharpNames.String(column.Name)},{column.Type.Length??-1},{CSharpNames.String(column.Type.Name)},{(column.Type.Collation is{} collation?CSharpNames.String(collation):"null")},Precision={column.Type.Precision??-1},Scale={column.Type.Scale??-1})]{column.CSharpType} {column.CSharpName}"))});";
+                // [名前] 列の SQL の名前は識別子。違うときだけ SqlName で持つ。
+                (column.CSharpName.TrimStart('@')==column.Name?"":$"[property:global::Seamless.Database.SqlName({CSharpNames.String(column.Name)})]")+
+                $"[property:global::Seamless.Database.ImportedDatabaseColumn({column.Type.Length??-1},{CSharpNames.String(column.Type.Name)},{(column.Type.Collation is{} collation?CSharpNames.String(collation):"null")},Precision={column.Type.Precision??-1},Scale={column.Type.Scale??-1})]{column.CSharpType} {column.CSharpName}"))});";
             var original=bound;
             var requiresDefaultDateTime=false;
             var fixedComparison=AppContext.TryGetSwitch(ExpandViewPredicateSwitch,out var compare)&&compare;
@@ -82,7 +84,9 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                     :$"{this.catalog.ContainerType}.__ChooseExpandedPredicate(q.Database,{site})";
                 expression=$"({choice}?({expression}):({unchanged}))";
             }
-            var member=$"[global::Seamless.Database.ImportedDatabaseView({CSharpNames.String(schema)},{CSharpNames.String(name)})]\npublic global::Seamless.Collections.ISet<{rowType}> {typeName}=>{expression};";
+            // [名前] ビューの名前はプロパティ名、スキーマは受け手(I<スキーマ>Reader)。SQL の名前が違うときだけ SqlName で持つ。
+            var sqlName=typeName.TrimStart('@')==name?"":$"[global::Seamless.Database.SqlName({CSharpNames.String(name)})]";
+            var member=$"{sqlName}[global::Seamless.Database.ImportedDatabaseView]\npublic global::Seamless.Collections.ISet<{rowType}> {typeName}=>{expression};";
             return new(schema,name,rowType,rowSource,member,columns,diagnostics);
         }catch(TranslationUnsupportedException error){
             diagnostics.Add(error.Diagnostic);

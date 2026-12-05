@@ -27,13 +27,10 @@
 
 ## 自己参照と循環参照
 
-ネイティブの関係は表のプロパティに宣言する。参照先は同じDB内の主キーで、スキーマ配下は`Sales.Customers`のようなC#上の表の経路を使う。複合キーでは対応する列をすべて指定する。行の型は`Tables`に宣言し、主キーの列に`[Key]`を付ける。キーの型`Keys.<名前>`はDBの生成器が作る。
+ネイティブの関係は、子の行型の列に`[ForeignKey<親の行型>]`で宣言する。参照先は同じDB内の親の行型の主キー（`[Key]`の列）で、親の表は行型で決まる。親のキーが複数列なら、指す列を`[ForeignKey<親>(nameof(親.列))]`と書く。同じ親を2組以上で指すときは`Name=`で組を分ける。制約名を書かなければ`FK_子_親_列`になる。行の型は`Tables`に宣言し、主キーの列に`[Key]`を付ける。キーの型`Keys.<名前>`と表の入口`db.<名前>`はDBの生成器が作る。
 
 ```csharp
-[ForeignKey("FK_Node_Parent","Nodes",new[]{"ParentId"},new[]{"Id"})]
-public Table<Keys.Node,Tables.Node> Nodes=>this.Table<Keys.Node,Tables.Node>(row=>row.Key);
-
-namespace Tables{public partial struct Node{[Key] public partial int Id{get;}public partial int? ParentId{get;}}}
+namespace Tables{public partial struct Node{[Key] public partial int Id{get;}[ForeignKey<Node>(Name="FK_Node_Parent")] public partial int? ParentId{get;}}}
 ```
 
 外部キーは行ごとに確定しない。同じ取引に含まれる全変更の最終状態で検査する。例えば次の相互参照は、一つの取引にまとめれば登録できる。

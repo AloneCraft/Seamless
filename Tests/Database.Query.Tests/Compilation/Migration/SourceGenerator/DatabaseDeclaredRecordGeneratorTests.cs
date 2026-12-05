@@ -266,7 +266,7 @@ public sealed class DatabaseDeclaredRecordGeneratorTests{
         // 表の無いスキーマ(dbo0)にも入口のインターフェースを作るので、そこへビューを書ける。
         var members="";var schemaView="";
         if(explicitSchema){
-            members="public ExistingSchema dbo0=>new(this);";
+            members="public dbo0 dbo0=>new(this);";
             schemaView="extension(Catalog.Idbo0Reader q){public global::Seamless.Collections.ISet<Views.dbo0.Summary> Summary=>throw new global::System.NotImplementedException();}";
         }
         var source=$$"""
@@ -275,14 +275,14 @@ public sealed class DatabaseDeclaredRecordGeneratorTests{
                 public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer{
                     {{members}}
                 }
-                public sealed partial class ExistingSchema(Catalog database):global::Seamless.Database.DatabaseSchema(database,"dbo0");
+                public sealed partial class dbo0(Catalog database):global::Seamless.Database.DatabaseSchema(database);
                 public static class CatalogQueries{
                     extension(Catalog.IReader q){public global::Seamless.Collections.ISet<Views.Summary> Summary=>throw new global::System.NotImplementedException();}
                     {{schemaView}}
                 }
                 public static class Probe{
-                    public static bool Run()=>typeof(Catalog).GetProperty("Summary") is null
-                        &&typeof(Catalog).GetNestedType("IReader") is not null
+                    // ビューの入口は Container に自動で宣言される(Summary)。読み取り口は従来どおり。
+                    public static bool Run()=>typeof(Catalog).GetNestedType("IReader") is not null
                         &&(typeof(Catalog).GetNestedType("Idbo0Reader") is not null)=={{(explicitSchema?"true":"false")}};
                 }
             }

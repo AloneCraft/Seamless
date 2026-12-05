@@ -2,10 +2,10 @@ using Seamless.Collections.Tsavorite;
 using Tsavorite.core;
 namespace Seamless.Database;
 
-/// <summary>取り込みとSQL出力の対応情報。手書きのネイティブ定義には必須としない。</summary>
+/// <summary>取り込みとSQL出力の対応情報(元の型)。手書きのネイティブ定義には必須としない。</summary>
+/// <remarks>列の名前は持たない。SQL の列名は識別子(メンバー名)で、違うときだけ <see cref="SqlNameAttribute"/> で持つ。</remarks>
 [AttributeUsage(AttributeTargets.Property|AttributeTargets.Field,AllowMultiple=false)]
-public sealed class ImportedDatabaseColumnAttribute(string name,int maximumLength=-1,string?sqlTypeName=null,string?collation=null):Attribute{
-    public string Name{get;}=name;
+public sealed class ImportedDatabaseColumnAttribute(int maximumLength=-1,string?sqlTypeName=null,string?collation=null):Attribute{
     public int MaximumLength{get;}=maximumLength;
     public string?SqlTypeName{get;}=sqlTypeName;
     public string?Collation{get;}=collation;

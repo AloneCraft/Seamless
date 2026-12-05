@@ -1,5 +1,7 @@
 - name: 性能とハードウェア適合 (Performance)
   items:
+    - name: 最適化の候補（状態別）
+      href: 最適化/README.md
     - name: トップページの比較を再現する
       href: トップページの比較を再現する.md
     - name: 先行の構造体LINQを超えた理由

@@ -1,3 +1,4 @@
+using Shared.Database.Generation;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -282,12 +283,13 @@ public static partial class DatabaseDesigner{
             var type=TypeName(property.Type);if(syntax is PropertyDeclarationSyntax declaration){type=declaration.Type.ToString();}else if(syntax is ParameterSyntax parameter&&parameter.Type is{} parameterType){type=parameterType.ToString();}
             var primary=false;if(table){primary=keyNames?.Contains(property.Name)??(attributed.Count==0||attributed.Contains(property.Name));}
             var imported=property.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute");
-            var sqlName=imported?.ConstructorArguments.FirstOrDefault().Value as string;
+            // [名前] 取り込んだ列の SQL の名前は識別子(違うときは SqlName)。
+            var sqlName=imported is null?null:DatabaseSqlNames.Of(property);
             var nullable=property.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T
                 ||property.Type.IsReferenceType&&property.NullableAnnotation!=NullableAnnotation.NotAnnotated;
             var effective=property.Type;
             if(effective is INamedTypeSymbol named&&named.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){effective=named.TypeArguments[0];}
-            var declaredSqlType=imported?.ConstructorArguments.ElementAtOrDefault(2).Value as string;
+            var declaredSqlType=imported?.ConstructorArguments.ElementAtOrDefault(1).Value as string;
             var unsupported=effective.TypeKind!=TypeKind.Error&&string.IsNullOrWhiteSpace(declaredSqlType)
                 &&global::Seamless.Database.Client.NativeColumnSqlTypes.Find(effective.ToDisplayString(SqlMappingTypeFormat)) is null;
             return new ColumnDesign(property.Name,type,primary,property.Name){SqlName=sqlName,AllowsNull=nullable,HasNoSqlMapping=unsupported};

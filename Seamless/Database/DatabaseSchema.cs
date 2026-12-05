@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Reflection;
 using Seamless.Collections.Tsavorite;
 using Tsavorite.core;
 namespace Seamless.Database;
@@ -5,15 +7,19 @@ namespace Seamless.Database;
 public abstract class DatabaseSchema {
     private readonly DatabaseContainer database;
 
-    protected DatabaseSchema(DatabaseContainer database,string name) {
+    protected DatabaseSchema(DatabaseContainer database) {
         ArgumentNullException.ThrowIfNull(database);
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         this.database=database;
-        this.Name=name;
+        this.Name=NameOf(this.GetType());
     }
 
+    /// <summary>スキーマの名前。<see cref="SqlNameAttribute"/> があればその名前、無ければ型名。スキーマは1段だけ。</summary>
     public string Name { get; }
-    protected DatabaseContainer Database=>this.database;
+
+    // 型ごとに一度だけ名前を読む(DatabaseNames が覚える)。2回目からはリフレクションを使わない。
+    internal static string NameOf(Type schemaType)=>DatabaseNames.Of(schemaType);
+    /// <summary>このスキーマを持つ DB。自動で宣言したビュー・関数の入口がスキーマから DB をたどるために公開する。</summary>
+    public DatabaseContainer Database=>this.database;
 
     protected StoredTable<TRecord> Table<TRecord>([CallerMemberName] string name="")
         where TRecord:notnull=>

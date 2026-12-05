@@ -404,7 +404,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             var path=string.Join(".",member.Path.Select(p=>p.Name));
             var source=bindings?.FirstOrDefault(b=>b.ObjectName==path);
             var schema=source?.SourceSchema??member.Schema;
-            var name=source?.SourceTable??prop.Name;
+            var name=source?.SourceTable??DatabaseNames.TableOf(prop);
             if(checks.TryGetValue(path,out var declarations)&&
                 recordType.GetCustomAttribute<ImportedDatabaseObjectAttribute>()?.SourceFeatures is{} features){
                 using var document=JsonDocument.Parse(features);
@@ -434,7 +434,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 var mapped=bound?.Type.ResultSqlTypeName??bound?.Type.SqlTypeName;
                 if(mapped is null&&nativeType is not null){mapped=imported?.SqlTypeName??nativeType;}
                 var nullable=bound?.Type.IsNullable??DatabaseDefinitionSchema.AllowsNull(rp.PropertyType,nullability.Create(rp).ReadState);
-                var columnName=bound?.SourceName??imported?.Name??rp.Name;
+                var columnName=bound?.SourceName??DatabaseNames.Of(rp);
                 var length=bound?.Type.ResultMaximumLength??bound?.Type.MaximumLength;
                 if(length is null&&imported is {MaximumLength:>0}){length=imported.MaximumLength;}
                 var primary=sourceTable is not null?sourceTable.PrimaryKey?.Columns.Any(c=>string.Equals(c.Name,columnName,StringComparison.OrdinalIgnoreCase))==true:keyType?.GetProperty(rp.Name) is not null;

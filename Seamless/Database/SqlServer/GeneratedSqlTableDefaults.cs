@@ -49,8 +49,8 @@ public static class GeneratedSqlTableDefaults<TRow>{
         var defaults=new Dictionary<string,(SqlServerConstraintExpression,ImportedDatabaseColumnAttribute?)>(StringComparer.Ordinal);
         if(typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>()?.SourceFeatures is not{} features){return defaults;}
         var columns=typeof(TRow).GetProperties(BindingFlags.Public|BindingFlags.Instance)
-            .Select(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>())
-            .OfType<ImportedDatabaseColumnAttribute>().ToDictionary(static column=>column.Name,StringComparer.Ordinal);
+            .Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
+            .ToDictionary(static property=>DatabaseNames.Of(property),static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>(),StringComparer.Ordinal);
         using var document=JsonDocument.Parse(features);
         foreach(var item in document.RootElement.EnumerateArray()){
             if(item.GetProperty("Kind").GetString()=="DefaultExpression"&&item.GetProperty("Expression").Deserialize<SqlServerConstraintExpression>() is{} expression){

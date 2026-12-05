@@ -175,16 +175,9 @@ public sealed class CSharpCodeCompletion{
             PropertyDeclarationSyntax{AttributeLists.Count:>0} or MethodDeclarationSyntax{AttributeLists.Count:>0} or ParameterSyntax{AttributeLists.Count:>0}=>true,
             _=>false
         })){return null;}
-        foreach(var attribute in symbol.GetAttributes()){
-            if(attribute.AttributeClass?.ContainingNamespace.ToDisplayString()!="Seamless.Database"){continue;}
-            var index=attribute.AttributeClass.Name switch{
-                "ImportedDatabaseColumnAttribute"=>0,
-                "ImportedDatabaseObjectAttribute" or "ImportedDatabaseViewAttribute" or "ImportedDatabaseRoutineAttribute"=>1,
-                _=>-1
-            };
-            if(index>=0&&attribute.ConstructorArguments.Length>index){return attribute.ConstructorArguments[index].Value as string;}
-        }
-        return null;
+        // [名前] SQL の名前が識別子と違うときだけ SqlName を付ける。
+        return symbol.GetAttributes().FirstOrDefault(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.SqlNameAttribute")
+            ?.ConstructorArguments.FirstOrDefault().Value as string;
     }
 
     private static ITypeSymbol? ProjectionSourceRow(IParameterSymbol parameter,SemanticModel model,CancellationToken cancellation){

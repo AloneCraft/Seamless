@@ -151,7 +151,7 @@ public static partial class DatabaseDesigner{
 
     internal static Definition ApplyQuery(Definition definition,QueryDesign design,bool formatBody)=>ApplyQuery(definition,design,formatBody,null);
     internal static Definition ApplyQuery(Definition definition,QueryDesign design,bool formatBody,Func<string,string>? starterBody){
-        ObjectName(design.Name);foreach(var part in design.Schema.Split('.',StringSplitOptions.RemoveEmptyEntries)){ObjectName(part);}
+        ObjectName(design.Name);SchemaName(design.Schema);
         if(!Enum.IsDefined(design.Kind)||SyntaxFactory.ParseStatement("{\n"+design.Body+"\n}").ContainsDiagnostics){throw new ManagementException("Validation","処理本体のC#構文を確認してください。");}
         // [本体] FLinq は本体が式1つ(return 文1つ)のビュー・関数だけを呼び出し側へ展開し、展開できなければコンパイルエラー(FLINQ007)にする。
         // 入力の時点で同じ形を求める。新しく作るときの仮の本体(throw 文1つ)は書き換える前の形として認める。

@@ -34,6 +34,21 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         "SDB011","DB 制約の宣言を確認してください","DB 制約 '{0}' は、DB の partial クラスに同名の制約を重複させず、IReader を一つ受け取る static bool メソッドとして宣言してください。",
         "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
 
+    private static readonly DiagnosticDescriptor SchemaPropertyName=new(
+        "SDB012","スキーマのプロパティ名を型名とそろえてください","スキーマのプロパティ '{0}' の名前を、型名 '{1}' と同じにしてください。スキーマ名は型名(違うときは SqlName 属性)から決まります。",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+
+    private static readonly DiagnosticDescriptor NestedSchema=new(
+        "SDB013","スキーマは1段だけです","スキーマ '{0}' の中にスキーマ '{1}' は置けません。スキーマは型名で名前が決まり、Container の外の Schemas 名前空間に置くため、入れ子にできません(SQL Server のスキーマにも入れ子はありません)。",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+
+    private static readonly DiagnosticDescriptor PartialRequired=new(
+        "SDB014","partial を付けてください","'{0}' に partial を付けてください。DB の生成器がこの型に表・スキーマ・ビュー・関数の入口を足します。",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+    private static readonly DiagnosticDescriptor ForeignKeyMismatch=new(
+        "SDB015","外部キーの列を参照先のキーとそろえてください","{0}",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+
     private static bool IsDatabaseConstraint(IMethodSymbol method)=>method.GetAttributes().Any(static attribute=>
         attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.DatabaseConstraintAttribute");
 
@@ -97,13 +112,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             StringComparer.Ordinal);
         var declaredRoots = uniqueTypes
             .Select(static target => NamespaceName(target.Symbol.ContainingNamespace))
-            .Where(static name => name.Contains("Tables") || name.Contains("Views") || name.Contains("Work"))
+            .Where(static name => name.Contains("Tables") || name.Contains("Relations") || name.Contains("Views") || name.Contains("Work"))
             .Select(static name => {
-                foreach (var kind in new[] { ".Tables", ".Views", ".Work" }) {
+                foreach (var kind in new[] { ".Tables", ".Relations", ".Views", ".Work" }) {
                     var idx = name.IndexOf(kind, StringComparison.Ordinal);
                     if (idx >= 0) return name.Substring(0, idx);
                 }
-                foreach (var kind in new[] { "Tables", "Views", "Work" }) {
+                foreach (var kind in new[] { "Tables", "Relations", "Views", "Work" }) {
                     if (name == kind || name.StartsWith(kind + ".", StringComparison.Ordinal)) return string.Empty;
                 }
                 return name;
@@ -111,6 +126,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             .Distinct(StringComparer.Ordinal);
         foreach(var root in declaredRoots){markerNamespaces.Add(root);}
         var ruleTables=new List<(INamedTypeSymbol Database,ObjectDeclaration Table)>();
+        // [宣言/partial] DB の生成器がメンバーを足すので、DatabaseContainer の派生は partial でなければならない。黙って無視しない。
+        foreach(var target in uniqueTypes.Where(target=>!target.IsPartial&&target.Symbol.TypeKind==TypeKind.Class&&!target.Symbol.IsAbstract
+            &&target.Symbol.ContainingType is null&&DerivesFrom(target.Symbol,ContainerBaseFullName)
+            &&markerNamespaces.Contains(NamespaceName(target.Symbol.ContainingNamespace)))){
+            context.ReportDiagnostic(Diagnostic.Create(PartialRequired,target.Symbol.Locations.FirstOrDefault()??Location.None,target.Symbol.Name));
+        }
         var containers=uniqueTypes.Where(IsContainer).ToArray();
         foreach(var target in containers
             .OrderBy(static target => target.Symbol.ToDisplayString(),StringComparer.Ordinal)) {
@@ -119,19 +140,30 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 continue;
             }
 
-            var declarations = CollectObjects(target.Symbol);
+            // [スキーマ/自動宣言] <root>.Schemas に書いたスキーマ型は、Container に同名のプロパティを自動で宣言する。
+            // 生成したプロパティはこの回の解析では見えないので、同名のプロパティがあるものとして扱う。
+            var autoSchemas=AutoSchemas(target.Symbol,uniqueTypes);
+            var hasErrors=ReportSchemaPropertyNames(context,target.Symbol,autoSchemas);
+            var declarations = CollectObjects(target.Symbol,autoSchemas);
             // [宣言/手書きの表] Tables の型を手書きの表のプロパティ(Table<Keys.X,Tables.X>)で使っていれば、その型の表のプロパティは作らない。
             // 手書きのプロパティは、1つの行の型を複数の表で共有するときや、外部キーの属性を付けるときに使う。
             var handWritten=new HashSet<string>(declarations.Where(static item=>item.ImportKind=="Table").Select(static item=>item.RecordTypeName),StringComparer.Ordinal);
             var declaredObjects = CollectDeclaredObjects(uniqueTypes, namespaceName).Where(item=>!handWritten.Contains(item.RecordTypeName)).ToImmutableArray();
             var tableObjects=declarations.Concat(declaredObjects).Where(static item=>item.ImportKind is "Table" or "MaterializedView").ToArray();
-            var schemaMarkers=SchemaMarkers(target.Symbol);
+            var schemaMarkers=SchemaMarkers(target.Symbol,autoSchemas);
             var namespaceReader=containers.Count(candidate=>SymbolEqualityComparer.Default.Equals(candidate.Symbol.ContainingNamespace,target.Symbol.ContainingNamespace))==1;
             var queries=CollectQueries(target.Symbol,receivers,[..tableObjects,..schemaMarkers],namespaceReader);
             var combined = declarations.Concat(declaredObjects).Concat(queries).ToImmutableArray();
-            var hasErrors = ReportDiagnostics(context,combined);
+            hasErrors|=ReportDiagnostics(context,combined);
+            // [外部キー/宣言] 参照先のキーとそろわない [ForeignKey<参照先>] は SDB015(複数列のキーは nameof で指す列を書き、2組以上は Name= で分ける)。
+            foreach(var row in combined.Select(static item=>item.RowSymbol).OfType<INamedTypeSymbol>().Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)){
+                foreach(var (column,message) in DatabaseSqlNames.ForeignKeys(row).Errors){
+                    context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,column.Locations.FirstOrDefault()??Location.None,message));hasErrors=true;
+                }
+            }
             var schemaNames=combined.Where(static item=>item.Name.Contains('.')).Select(static item=>item.Name.Substring(0,item.Name.IndexOf('.')))
                 .Concat(target.Symbol.GetMembers().OfType<IPropertySymbol>().Where(static property=>property.Type is INamedTypeSymbol type&&IsSchema(type)).Select(static property=>property.Name))
+                .Concat(autoSchemas.Select(static schema=>schema.Name))
                 .Distinct(StringComparer.Ordinal).ToArray();
             foreach(var item in combined.Where(item=>schemaNames.Contains(item.Name,StringComparer.Ordinal))){
                 context.ReportDiagnostic(Diagnostic.Create(DuplicateName,item.Location,item.Name));hasErrors=true;
@@ -146,8 +178,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 // 名前 Database は上の [入口/Database] でルート・スキーマとも報告済み。
                 var reserved=false;
                 if(!item.Name.Contains('.')){
-                    reserved=name is "EnsureTablesCreated" or "ImportTables" or "ImportTablesAsync" or "__ImportTablesInTransaction"
-                        ||schemaNames.Any(schema=>schema+"Schema"==name);
+                    reserved=name is "EnsureTablesCreated" or "ImportTables" or "ImportTablesAsync" or "__ImportTablesInTransaction";
                     for(var type=target.Symbol.BaseType;type is not null;type=type.BaseType){
                         reserved|=type.GetMembers(name).Any(static member=>member.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected or Accessibility.ProtectedOrInternal);
                     }
@@ -173,11 +204,18 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 context.ReportDiagnostic(Diagnostic.Create(InvalidDatabaseConstraint,constraint.Locations.FirstOrDefault(),constraint.Name));
                 hasErrors=true;
             }
+            var schemaTypes=SchemaTypeNames(target.Symbol,autoSchemas,declaredObjects);
+            var needsMembers=new HashSet<string>(queries.Select(static query=>query.Query!.SchemaPrefix)
+                .Concat(declaredObjects.Where(static item=>item.Name.Contains('.')).Select(static item=>item.Name.Split('.')[0]+".")),StringComparer.Ordinal);
+            foreach(var pair in schemaTypes.Where(pair=>needsMembers.Contains(pair.Key)&&pair.Value.Symbol is{} symbol&&!IsPartialType(symbol))){
+                context.ReportDiagnostic(Diagnostic.Create(PartialRequired,pair.Value.Symbol!.Locations.FirstOrDefault()??Location.None,pair.Value.Symbol.Name));
+                hasErrors=true;
+            }
             if(hasErrors){continue;}
-            var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader,constraints);
+            var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader,constraints,autoSchemas);
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
             if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
-                context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader),Encoding.UTF8));
+                context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes),Encoding.UTF8));
             }
         }
         ValidateTableRules(context,uniqueTypes,ruleTables);
@@ -341,7 +379,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private static void ValidateImportedRelationFeatures(SourceProductionContext context,ObjectDeclaration table){
         var origin=table.RowSymbol!.GetAttributes().FirstOrDefault(static attribute=>
             attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
-        if(origin is null||origin.ConstructorArguments.Length<3||origin.ConstructorArguments[2].Value is not string features){return;}
+        if(origin is null||origin.ConstructorArguments.Length<1||origin.ConstructorArguments[0].Value is not string features){return;}
         try{
             using var document=global::System.Text.Json.JsonDocument.Parse(features);
             if(document.RootElement.ValueKind!=global::System.Text.Json.JsonValueKind.Array){
@@ -674,19 +712,58 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private const string RootAccessName="Database";
 
     // コンテナにプロパティで宣言したスキーマ(DatabaseSchema の派生)の目印。表が無くても入口のインターフェースを作るために、表と同じ並びへ混ぜる。
-    private static ObjectDeclaration[] SchemaMarkers(INamedTypeSymbol container){
+    private static ObjectDeclaration[] SchemaMarkers(INamedTypeSymbol container,INamedTypeSymbol[] autoSchemas){
         var markers=new List<ObjectDeclaration>();var visited=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         Walk(container,"");
+        foreach(var schema in autoSchemas){Add(schema,schema.Name);}
         return markers.ToArray();
         void Walk(INamedTypeSymbol owner,string prefix){
             if(!visited.Add(owner)){return;}
             foreach(var property in owner.GetMembers().OfType<IPropertySymbol>().Where(static property=>!property.IsStatic&&property.Type is INamedTypeSymbol type&&IsSchema(type))){
-                var path=prefix+property.Name;
-                markers.Add(new(SchemaMarkerKind,path+".*",string.Empty,null,Location.None,null));
-                Walk((INamedTypeSymbol)property.Type,path+".");
+                Add((INamedTypeSymbol)property.Type,prefix+property.Name);
             }
             visited.Remove(owner);
         }
+        void Add(INamedTypeSymbol schema,string path){
+            markers.Add(new(SchemaMarkerKind,path+".*",string.Empty,null,Location.None,null));
+            Walk(schema,path+".");
+        }
+    }
+
+    // <root>.Schemas に利用者が書いたスキーマ型のうち、Container のプロパティでまだ使っていないもの。
+    private static INamedTypeSymbol[] AutoSchemas(INamedTypeSymbol container,TypeTarget[] types){
+        var root=NamespaceName(container.ContainingNamespace);
+        var schemaNamespace=root.Length==0?"Schemas":root+".Schemas";
+        var used=new HashSet<INamedTypeSymbol>(container.GetMembers().OfType<IPropertySymbol>().Select(static property=>property.Type).OfType<INamedTypeSymbol>(),SymbolEqualityComparer.Default);
+        return types.Select(static type=>type.Symbol)
+            .Where(symbol=>symbol.TypeKind==TypeKind.Class&&symbol.ContainingType is null&&!symbol.IsAbstract&&IsSchema(symbol)
+                &&NamespaceName(symbol.ContainingNamespace)==schemaNamespace&&!used.Contains(symbol))
+            .OrderBy(static symbol=>symbol.Name,StringComparer.Ordinal).ToArray();
+    }
+
+    // [スキーマ/名前] スキーマ名は型名から決まるので、入口のプロパティ名は型名と同じでなければならない。スキーマは1段だけ。
+    private static bool ReportSchemaPropertyNames(SourceProductionContext context,INamedTypeSymbol container,INamedTypeSymbol[] autoSchemas){
+        var hasErrors=false;
+        foreach(var property in SchemaProperties(container)){
+            var schema=(INamedTypeSymbol)property.Type;
+            if(property.Name!=schema.Name){
+                context.ReportDiagnostic(Diagnostic.Create(SchemaPropertyName,property.Locations.FirstOrDefault()??Location.None,property.Name,schema.Name));
+                hasErrors=true;
+            }
+            hasErrors|=ReportNested(schema);
+        }
+        foreach(var schema in autoSchemas){hasErrors|=ReportNested(schema);}
+        return hasErrors;
+        bool ReportNested(INamedTypeSymbol schema){
+            var nested=false;
+            foreach(var inner in SchemaProperties(schema)){
+                context.ReportDiagnostic(Diagnostic.Create(NestedSchema,inner.Locations.FirstOrDefault()??Location.None,schema.Name,inner.Name));
+                nested=true;
+            }
+            return nested;
+        }
+        static IEnumerable<IPropertySymbol> SchemaProperties(INamedTypeSymbol owner)=>owner.GetMembers().OfType<IPropertySymbol>()
+            .Where(static property=>!property.IsStatic&&property.Type is INamedTypeSymbol type&&IsSchema(type));
     }
 
     // ビュー・関数を拡張メンバーから集める。ビューは ISet<行> を返すプロパティ、テーブル関数は ISet<行> を返すメソッド、スカラー関数はそれ以外の値を返すメソッド。
@@ -726,10 +803,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     }
 
     // 名前で呼ぶ入口(Manager・Gateway 用)。拡張メンバーはその名前空間の中から普通に呼ぶので、拡張の静的クラスの名前空間ごとに補助クラスを作る。
-    private static string BuildQueriesSource(INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,bool namespaceReader){
+    private static string BuildQueriesSource(INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,bool namespaceReader,IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes){
         var builder=new StringBuilder();
         builder.AppendLine("// <auto-generated/>");
         builder.AppendLine("#nullable enable");
+        // スキーマの型は SQL の名前(dbo など小文字だけのこともある)なので、CS8981 を出さない。
+        builder.AppendLine("#pragma warning disable CS8981");
         builder.AppendLine("using global::System.Linq;");
         builder.AppendLine("using global::Seamless.Linq;");
         var containerType=container.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
@@ -740,6 +819,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             .ToDictionary(static 比較するグループ=>比較するグループ.Key,static 比較するグループ=>比較するグループ.Count(),StringComparer.OrdinalIgnoreCase);
         var 補助処理="__"+string.Concat(container.ToDisplayString().Select(static 候補の項目=>char.IsLetterOrDigit(候補の項目)?候補の項目:'_'))+"_Queries";
         var 項目一覧=new List<string>();var 位置=0;
+        var 自動入口=new List<(QueryMember Query,string Kind,string RecordType,string Execute)>();
         var 校正ビュー一覧=new List<(string[] Path,int Index)>();
         foreach(var グループ in queries.GroupBy(static 比較するクエリ=>比較するクエリ.Query!.Namespace,StringComparer.Ordinal)){
             if(グループ.Key.Length>0){builder.AppendLine($"namespace {グループ.Key}{{");}
@@ -852,6 +932,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 }
                 var 引数一覧=string.Join(",",情報.Parameters.Select(static 比較する引数=>$"new({Literal(比較する引数.Name)},typeof({比較する引数.RuntimeType}))"));
                 項目一覧.Add($"new({Literal(クエリ.Name)},global::Seamless.Database.System.DatabaseObjectKind.{クエリ.Kind},typeof({クエリ.RecordTypeName}),[{引数一覧}],{名前空間}{補助処理}.{メソッド}{SQL読取器}){{OpenStageSession={名前空間}{補助処理}.Stages{メソッド},BindProjectedStages={名前空間}{補助処理}.ProjectedStages{メソッド}{校正登録}}}");
+                if(クエリ.Kind is "View" or "TableFunction" or "ScalarFunction"){自動入口.Add((情報,クエリ.Kind,クエリ.RecordTypeName,$"{名前空間}{補助処理}.{メソッド}"));}
             }
             builder.AppendLine("}");
             if(グループ.Key.Length>0){builder.AppendLine("}");}
@@ -899,7 +980,71 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         }
         builder.AppendLine("}");
         if(コンテナーの名前空間.Length>0){builder.AppendLine("}");}
+        AppendQueryEntries(builder,container,自動入口,schemaTypes);
         return builder.ToString();
+    }
+
+    // [入口/自動宣言] ビュー・関数を、Container(スキーマに属するものはそのスキーマ)のメンバーとして自動で宣言する。
+    // 表と同じく、読むたびに暗黙の読み取りの中で生成済みの公開クエリ(通常の実行経路)を実行する。
+    // 拡張メンバーにすると、別の名前空間・別のプロジェクトから使うときに using が要るので、partial の型のメンバーにする(書き忘れは SDB014)。
+    private static void AppendQueryEntries(StringBuilder builder,INamedTypeSymbol container,List<(QueryMember Query,string Kind,string RecordType,string Execute)> entries,
+        IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes){
+        var containerEntry=(Namespace:NamespaceName(container.ContainingNamespace),Name:container.Name,Symbol:(INamedTypeSymbol?)container);
+        foreach(var group in entries.Where(entry=>entry.Query.SchemaPrefix.Length==0||schemaTypes.ContainsKey(entry.Query.SchemaPrefix))
+            .GroupBy(static entry=>entry.Query.SchemaPrefix,StringComparer.Ordinal)){
+            var owner=group.Key.Length==0?containerEntry:schemaTypes[group.Key];
+            var database=group.Key.Length==0?"this":"this.Database";
+            var chain=new List<string>();
+            for(var outer=owner.Symbol?.ContainingType;outer is not null;outer=outer.ContainingType){chain.Insert(0,outer.Name);}
+            chain.Add(owner.Name);
+            if(owner.Namespace.Length>0){builder.AppendLine($"namespace {owner.Namespace}{{");}
+            foreach(var name in chain){builder.AppendLine($"partial class {Identifier(name)}{{");}
+            foreach(var (query,kind,recordType,execute) in group){
+                var name=Identifier(query.Member);
+                var parameters=string.Join(",",query.Parameters.Select(static parameter=>$"{parameter.CastType} {Identifier(parameter.Name)}"));
+                var arguments="["+string.Join(",",query.Parameters.Select(static parameter=>Identifier(parameter.Name)))+"]";
+                var set=$"global::Seamless.Collections.ISet<{recordType}>";
+                if(kind=="View"){
+                    builder.AppendLine($"    public {set} {name}=>new global::Seamless.Database.GeneratedQuerySet<{recordType}>({database},{execute},[]);");
+                }else if(kind=="TableFunction"){
+                    builder.AppendLine($"    public {set} {name}({parameters})=>new global::Seamless.Database.GeneratedQuerySet<{recordType}>({database},{execute},{arguments});");
+                }else{
+                    builder.AppendLine($"    public {query.CSharpReturnType} {name}({parameters})=>global::Seamless.Database.GeneratedQueryEntry.Scalar<{query.CSharpReturnType}>({database},{execute},{arguments});");
+                }
+            }
+            foreach(var _ in chain){builder.AppendLine("}");}
+            if(owner.Namespace.Length>0){builder.AppendLine("}");}
+        }
+    }
+
+    // スキーマの入口の型(道筋 "dbo." → 名前空間・型名・利用者が書いた型)。手書きのプロパティ・Schemas に書いた型・生成するスキーマ型を集める。
+    private static Dictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> SchemaTypeNames(INamedTypeSymbol container,INamedTypeSymbol[] autoSchemas,ImmutableArray<ObjectDeclaration> declaredObjects){
+        var names=new Dictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)>(StringComparer.Ordinal);var visited=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+        Walk(container,"");
+        foreach(var schema in autoSchemas){Add(schema,schema.Name+".");}
+        var root=NamespaceName(container.ContainingNamespace);
+        foreach(var schema in declaredObjects.Where(static item=>item.Name.Contains('.')).Select(static item=>item.Name.Split('.')[0]).Distinct(StringComparer.Ordinal)){
+            if(!names.ContainsKey(schema+".")){names[schema+"."]=(root.Length==0?"Schemas":root+".Schemas",schema,null);}
+        }
+        return names;
+        void Walk(INamedTypeSymbol owner,string prefix){
+            if(!visited.Add(owner)){return;}
+            foreach(var property in owner.GetMembers().OfType<IPropertySymbol>().Where(static property=>!property.IsStatic&&property.Type is INamedTypeSymbol type&&IsSchema(type))){
+                Add((INamedTypeSymbol)property.Type,prefix+property.Name+".");
+            }
+            visited.Remove(owner);
+        }
+        void Add(INamedTypeSymbol schema,string path){
+            names[path]=(NamespaceName(schema.ContainingNamespace),schema.Name,schema);
+            Walk(schema,path);
+        }
+    }
+
+    private static bool IsPartialType(INamedTypeSymbol symbol)=>symbol.DeclaringSyntaxReferences.Any(static reference=>
+        reference.GetSyntax() is TypeDeclarationSyntax declaration&&declaration.Modifiers.Any(SyntaxKind.PartialKeyword));
+    private static bool DerivesFrom(INamedTypeSymbol symbol,string baseName){
+        for(var baseType=symbol.BaseType;baseType is not null;baseType=baseType.BaseType){if(baseType.ToDisplayString()==baseName){return true;}}
+        return false;
     }
 
     private static bool HasCalibrationEntry(INamedTypeSymbol container){
@@ -922,9 +1067,10 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         return false;
     }
 
-    private static ImmutableArray<ObjectDeclaration> CollectObjects(INamedTypeSymbol symbol) {
+    private static ImmutableArray<ObjectDeclaration> CollectObjects(INamedTypeSymbol symbol,INamedTypeSymbol[]? autoSchemas=null) {
         var builder = ImmutableArray.CreateBuilder<ObjectDeclaration>();
         CollectObjects(symbol,string.Empty,builder,new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default));
+        foreach(var schema in autoSchemas??[]){CollectObjects(schema,schema.Name,builder,new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default));}
         return builder
             .OrderBy(static declaration => declaration.Name,StringComparer.Ordinal)
             .ThenBy(static declaration => declaration.Kind,StringComparer.Ordinal)
@@ -936,6 +1082,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         var tablePrefix = root.Length == 0 ? "Tables" : root + ".Tables";
         // Views・Functions 名前空間の型はビュー・関数の結果の行型で、ビュー・関数そのものは IReader への拡張メンバー(CollectQueries)。
         var workPrefix = root.Length == 0 ? "Work" : root + ".Work";
+        // [宣言/Relation] <root>.Relations(スキーマ別は <root>.Relations.<スキーマ>)の行型は Relation として宣言する。
+        var relationPrefix = root.Length == 0 ? "Relations" : root + ".Relations";
 
         foreach(var target in targets.Where(static t => t.Symbol.TypeKind == TypeKind.Struct && t.Symbol.ContainingType is null)){
             var symbol = target.Symbol;
@@ -943,8 +1091,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             string? kind = null;
             string? schema = null;
             string? keyNs = null;
+            var relation=false;
 
-            if(ns == tablePrefix || ns.StartsWith(tablePrefix + ".", StringComparison.Ordinal)){
+            if(ns == relationPrefix || ns.StartsWith(relationPrefix + ".", StringComparison.Ordinal)){
+                kind = "Table";relation=true;
+                schema = ns == relationPrefix ? "" : ns.Substring(relationPrefix.Length + 1);
+                keyNs = (root.Length == 0 ? "Keys" : root + ".Keys") + (schema.Length == 0 ? "" : "." + schema);
+            } else if(ns == tablePrefix || ns.StartsWith(tablePrefix + ".", StringComparison.Ordinal)){
                 kind = "Table";
                 schema = ns == tablePrefix ? "" : ns.Substring(tablePrefix.Length + 1);
                 keyNs = (root.Length == 0 ? "Keys" : root + ".Keys") + (schema.Length == 0 ? "" : "." + schema);
@@ -958,14 +1111,14 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 var name = string.IsNullOrEmpty(schema) ? symbol.Name : $"{schema}.{symbol.Name}";
                 var recordTypeName = "global::" + symbol.ToDisplayString();
                 var keyTypeName = "global::" + keyNs + ".@" + symbol.Name;
-                builder.Add(new ObjectDeclaration(kind, name, recordTypeName, "Table", symbol.Locations.FirstOrDefault() ?? Location.None, keyTypeName){PropertyAttributes=CopiedAttributes(symbol),RowSymbol=symbol});
+                builder.Add(new ObjectDeclaration(kind, name, recordTypeName, "Table", symbol.Locations.FirstOrDefault() ?? Location.None, keyTypeName){PropertyAttributes=CopiedAttributes(symbol),RowSymbol=symbol,DeclaredRelation=relation});
             }
         }
         return builder.ToImmutable();
     }
 
-    // [宣言/属性] 行の型に付けた属性のうち、読む側がコンテナ(スキーマ)の表のプロパティから読むもの(取込の実名)を、生成するプロパティへ写す。
-    private static readonly string[] CopiedAttributeNames=["Seamless.Database.ImportedDatabaseObjectAttribute"];
+    // [宣言/属性] 行の型に付けた属性のうち、読む側がコンテナ(スキーマ)の表のプロパティから読むもの(取込の元の形と SQL の名前)を、生成するプロパティへ写す。
+    private static readonly string[] CopiedAttributeNames=["Seamless.Database.ImportedDatabaseObjectAttribute","Seamless.Database.SqlNameAttribute"];
     private static string CopiedAttributes(INamedTypeSymbol symbol){
         var builder=new StringBuilder();
         foreach(var attribute in symbol.GetAttributes()){
@@ -1090,10 +1243,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         return hasErrors;
     }
 
-    private static string BuildSource(INamedTypeSymbol symbol,ImmutableArray<ObjectDeclaration> declarations,ImmutableArray<ObjectDeclaration> declaredObjects,ObjectDeclaration[] schemaMarkers,bool namespaceReader,IMethodSymbol[] constraints) {
+    private static string BuildSource(INamedTypeSymbol symbol,ImmutableArray<ObjectDeclaration> declarations,ImmutableArray<ObjectDeclaration> declaredObjects,ObjectDeclaration[] schemaMarkers,bool namespaceReader,IMethodSymbol[] constraints,INamedTypeSymbol[] autoSchemas) {
         var builder = new StringBuilder();
         builder.AppendLine("// <auto-generated/>");
         builder.AppendLine("#nullable enable");
+        // スキーマの型は SQL の名前(dbo など小文字だけのこともある)なので、CS8981 を出さない。
+        builder.AppendLine("#pragma warning disable CS8981");
         var namespaceName = NamespaceName(symbol.ContainingNamespace);
         var indent = string.Empty;
         if(namespaceName.Length>0) {
@@ -1102,23 +1257,31 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         }
 
         var className = Identifier(symbol.Name);
+        var containerType=symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        var schemaNamespace=namespaceName.Length==0?"Schemas":namespaceName+".Schemas";
+        // [スキーマ/置き場所] スキーマ型は Container の外の <root>.Schemas に置く。同じクラスに同名の入れ子の型とプロパティは置けない(CS0102)。
+        var generatedSchemas=new StringBuilder();
         builder.AppendLine($"{indent}partial class {className} {{");
+        foreach(var schema in autoSchemas){
+            builder.AppendLine($"{indent}    public {schema.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)} {Identifier(schema.Name)}=>new(this);");
+        }
         foreach(var group in declaredObjects.Where(static d => d.Name.Contains('.')).GroupBy(static d => d.Name.Split('.')[0], StringComparer.Ordinal)) {
             var schemaName = group.Key;
-            if(symbol.GetMembers(schemaName).OfType<IPropertySymbol>().Any(static property=>property.Type is INamedTypeSymbol type&&IsSchema(type))){continue;}
-            var schemaClass = Identifier(schemaName) + "Schema";
-            builder.AppendLine($"{indent}    public sealed class {schemaClass}({className} database):global::Seamless.Database.DatabaseSchema(database,{Literal(schemaName)}) {{");
-            builder.AppendLine($"{indent}        public new {className} Database => ({className})base.Database;");
+            if(symbol.GetMembers(schemaName).OfType<IPropertySymbol>().Any(static property=>property.Type is INamedTypeSymbol type&&IsSchema(type))
+                ||autoSchemas.Any(schema=>schema.Name==schemaName)){continue;}
+            var schemaClass = Identifier(schemaName);
+            generatedSchemas.AppendLine($"    public sealed partial class {schemaClass}(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database){{");
+            generatedSchemas.AppendLine($"        public new {containerType} Database=>({containerType})base.Database;");
             foreach(var item in group) {
                 var propName = Identifier(item.Name.Substring(schemaName.Length + 1));
-                builder.AppendLine($"{indent}        {item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName}, {item.RecordTypeName}> {propName} => this.Table<{item.KeyTypeName}, {item.RecordTypeName}>(static row=>row.Key);");
+                generatedSchemas.AppendLine("        "+DeclaredTableProperty(item,propName));
             }
-            builder.AppendLine($"{indent}    }}");
-            builder.AppendLine($"{indent}    public {schemaClass} {Identifier(schemaName)} => new(this);");
+            generatedSchemas.AppendLine("    }");
+            builder.AppendLine($"{indent}    public global::{schemaNamespace}.{schemaClass} {schemaClass}=>new(this);");
         }
         foreach(var item in declaredObjects.Where(static d => !d.Name.Contains('.'))) {
             var propName = Identifier(item.Name);
-            builder.AppendLine($"{indent}    {item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName}, {item.RecordTypeName}> {propName} => this.Table<{item.KeyTypeName}, {item.RecordTypeName}>(static row=>row.Key);");
+            builder.AppendLine($"{indent}    "+DeclaredTableProperty(item,propName));
         }
         builder.AppendLine($"{indent}    private static readonly global::Seamless.Database.System.SystemTable<global::Seamless.Database.System.Keys.DatabaseObject,global::Seamless.Database.System.Records.DatabaseObject> GeneratedDatabaseObjects=");
         builder.AppendLine($"{indent}        CreateSystemTable<global::Seamless.Database.System.Keys.DatabaseObject,global::Seamless.Database.System.Records.DatabaseObject>(");
@@ -1195,17 +1358,24 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         if(namespaceName.Length>0) {
             builder.AppendLine("}");
         }
+        if(generatedSchemas.Length>0){
+            builder.AppendLine($"namespace {schemaNamespace}{{");
+            builder.Append(generatedSchemas);
+            builder.AppendLine("}");
+        }
         foreach(var group in declaredObjects.Where(static item=>item.Name.Contains('.')).GroupBy(static item=>item.Name.Split('.')[0],StringComparer.Ordinal)){
-            if(symbol.GetMembers(group.Key).OfType<IPropertySymbol>().SingleOrDefault()?.Type is not INamedTypeSymbol schema||!IsSchema(schema)){continue;}
-            var schemaNamespace=NamespaceName(schema.ContainingNamespace);
-            if(schemaNamespace.Length>0){builder.AppendLine($"namespace {schemaNamespace}{{");}
+            var schema=symbol.GetMembers(group.Key).OfType<IPropertySymbol>().SingleOrDefault()?.Type as INamedTypeSymbol
+                ??autoSchemas.FirstOrDefault(candidate=>candidate.Name==group.Key);
+            if(schema is null||!IsSchema(schema)){continue;}
+            var ownerNamespace=NamespaceName(schema.ContainingNamespace);
+            if(ownerNamespace.Length>0){builder.AppendLine($"namespace {ownerNamespace}{{");}
             builder.AppendLine($"partial class {Identifier(schema.Name)}{{");
             foreach(var item in group){
                 var propertyName=Identifier(item.Name.Substring(group.Key.Length+1));
-                builder.AppendLine($"{item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName},{item.RecordTypeName}> {propertyName}=>this.Table<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key);");
+                builder.AppendLine(DeclaredTableProperty(item,propertyName));
             }
             builder.AppendLine("}");
-            if(schemaNamespace.Length>0){builder.AppendLine("}");}
+            if(ownerNamespace.Length>0){builder.AppendLine("}");}
         }
         AppendPartialTableImplementations(builder,declarations);
         return builder.ToString();
@@ -1219,20 +1389,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0||
             database.ContainingNamespace.GetNamespaceMembers().Any(item=>item.Name==extensionClass)){extensionClass+="_";}
         foreach(var child in tables.Values.OrderBy(table=>table.Name,StringComparer.Ordinal)){
-            if(child.SourceProperty is null||child.RowSymbol is null){continue;}
-            foreach(var attribute in child.SourceProperty.GetAttributes()){
-                var args=attribute.ConstructorArguments;
-                if(attribute.AttributeClass?.ToDisplayString()!="Seamless.Database.ForeignKeyAttribute"||
-                    args.Length!=4||args[0].Value is not string name||args[1].Value is not string target){continue;}
-                var from=args[2];var to=args[3];
-                if(
-                    from.Kind!=TypedConstantKind.Array||to.Kind!=TypedConstantKind.Array||from.IsNull||to.IsNull||
-                    from.Values.Length==0||from.Values.Length!=to.Values.Length||
-                    !tables.TryGetValue(target,out var parent)||parent.RowSymbol is null){continue;}
-                var columns=from.Values.Zip(to.Values,(left,right)=>(
-                    Child:left.Value is string c?FindColumn(child.RowSymbol,c):null,
-                    Parent:right.Value is string p?FindColumn(parent.RowSymbol,p):null)).ToArray();
-                if(columns.Any(column=>column.Child is null||column.Parent is null)){continue;}
+            if(child.RowSymbol is not INamedTypeSymbol childRow){continue;}
+            // [外部キー/宣言] 行型の列に付けた [ForeignKey<参照先>] から読む。列は参照先のキーの順に並ぶ(束ねられない宣言は SDB015)。
+            foreach(var key in DatabaseSqlNames.ForeignKeys(childRow).Keys){
+                var parent=tables.Values.FirstOrDefault(table=>SymbolEqualityComparer.Default.Equals(table.RowSymbol,key.Referenced));
+                if(parent?.RowSymbol is null){continue;}
+                var name=key.Name??DatabaseSqlNames.ForeignKeyName(DatabaseSqlNames.Of(childRow),DatabaseSqlNames.Of(key.Referenced),key.Columns.Select(DatabaseSqlNames.Of));
+                var columns=key.Columns.Zip(key.ReferencedColumns,static (left,right)=>(Child:(IPropertySymbol?)left,Parent:(IPropertySymbol?)right)).ToArray();
                 var baseName=SyntaxFacts.IsValidIdentifier(name)||SyntaxFacts.GetKeywordKind(name)!=SyntaxKind.None
                     ?name:"FK_"+string.Concat(Encoding.UTF8.GetBytes(name).Select(value=>value.ToString("X2",global::System.Globalization.CultureInfo.InvariantCulture)));
                 var same=parent.RecordTypeName==child.RecordTypeName;
@@ -1256,8 +1419,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 foreach(var assignment in childValues){methods.AppendLine($"{indent}        {assignment}");}
                 if(nullChecks.Length>0){methods.AppendLine($"{indent}        if({string.Join(" || ",nullChecks)}){{{missing}}}");}
                 methods.AppendLine($"{indent}        var parents=q.{MemberAccess(parent.Name)};");
-                if(parent.KeyTypeName is{} keyType&&KeyOrder(parent,columns.Select(column=>column.Parent!.Name).ToArray()) is{} order){
-                    var keyValues=order.Select(index=>"key"+index+(columns[index].Child!.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T?".Value":""));
+                // 列は参照先のキー([Key] を書いた順。生成するキーの型の引数の順)に並んでいる。
+                if(parent.KeyTypeName is{} keyType){
+                    var keyValues=Enumerable.Range(0,columns.Length).Select(index=>"key"+index+(columns[index].Child!.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T?".Value":""));
                     methods.AppendLine($"{indent}        if(parents is global::Seamless.Transactions.Collections.ReadOnlyTransactionCollection<{keyType},{parent.RecordTypeName}> keyed){{");
                     methods.AppendLine($"{indent}            if(keyed.TryGetValue(new {keyType}({string.Join(",",keyValues)}),out var found)){{return found;}}");
                     methods.AppendLine($"{indent}            {missing}");
@@ -1277,20 +1441,6 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             var candidate=name;
             for(var number=2;!used.Add((candidate,receiver));number++){candidate=name+"_"+number.ToString(global::System.Globalization.CultureInfo.InvariantCulture);}
             return candidate;
-        }
-        static IPropertySymbol? FindColumn(ITypeSymbol row,string name)=>row.GetMembers(name).OfType<IPropertySymbol>().FirstOrDefault();
-        static int[]? KeyOrder(ObjectDeclaration parent,string[] columns){
-            if(parent.SourceProperty?.Type is not INamedTypeSymbol table||table.TypeArguments.Length!=2||
-                table.TypeArguments[0] is not INamedTypeSymbol key){return null;}
-            var names=key.InstanceConstructors.Where(method=>method.DeclaredAccessibility==Accessibility.Public&&method.Parameters.Length==columns.Length)
-                .Select(method=>method.Parameters.Select(parameter=>parameter.Name).ToArray())
-                .Where(members=>members.All(member=>columns.Contains(member,StringComparer.OrdinalIgnoreCase))).Take(2).ToArray();
-            if(names.Length==1){return names[0].Select(member=>Array.FindIndex(columns,column=>column.Equals(member,StringComparison.OrdinalIgnoreCase))).ToArray();}
-            if(key.TypeKind!=TypeKind.Error){return null;}
-            var members=parent.RowSymbol!.GetMembers().OfType<IPropertySymbol>().Where(property=>property.GetAttributes().Any(attribute=>
-                attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")).Select(property=>property.Name).ToArray();
-            return members.Length==columns.Length&&members.All(member=>columns.Contains(member,StringComparer.Ordinal))
-                ?members.Select(member=>Array.IndexOf(columns,member)).ToArray():null;
         }
     }
 
@@ -1326,8 +1476,16 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         }
     }
 
-    private static bool IsRelation(ObjectDeclaration table)=>table.SourceProperty?.Type is INamedTypeSymbol named
+    private static bool IsRelation(ObjectDeclaration table)=>table.DeclaredRelation||table.SourceProperty?.Type is INamedTypeSymbol named
         &&named.OriginalDefinition.Name=="Relation"&&named.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace;
+
+    // 自動で宣言する表・Relation のプロパティ。Relation は関係代入を受けるので set も作る。
+    private static string DeclaredTableProperty(ObjectDeclaration item,string name){
+        if(IsRelation(item)){
+            return $"{item.PropertyAttributes}public global::Seamless.Database.Relation<{item.KeyTypeName},{item.RecordTypeName}> {name}{{get=>this.Relation<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key);set=>AssignRelation(this.{name},value);}}";
+        }
+        return $"{item.PropertyAttributes}public global::Seamless.Database.Table<{item.KeyTypeName},{item.RecordTypeName}> {name}=>this.Table<{item.KeyTypeName},{item.RecordTypeName}>(static row=>row.Key);";
+    }
 
     private static string TransactionTableType(ObjectDeclaration table){
         if(!IsRelation(table)){return $"global::Seamless.Database.Table<{table.KeyTypeName??table.RecordTypeName},{table.RecordTypeName}>";}
@@ -1382,6 +1540,8 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         public QueryMember? Query{get;private init;}
         public IPropertySymbol? PartialProperty{get;init;}
         public IPropertySymbol? SourceProperty{get;init;}
+        /// <summary>&lt;root&gt;.Relations に宣言した行型から自動で宣言する Relation。</summary>
+        public bool DeclaredRelation{get;init;}
         public ITypeSymbol? RowSymbol{get;init;}
         public ObjectDeclaration WithQuery(QueryMember query)=>new(this.Kind,this.Name,this.RecordTypeName,this.ImportKind,this.Location,this.KeyTypeName){Query=query,PropertyAttributes=this.PropertyAttributes,PartialProperty=this.PartialProperty};
     }

@@ -19,7 +19,9 @@ internal static class NativeCatalog{
     internal static IEnumerable<Item> Read(Type type,DefinitionVersion? version){
         CSharpCompilation? source=null;
         if(version is not null){source=CSharpCompilation.Create("CatalogSource",version.Definition.Source.Files.Select(file=>CSharpSyntaxTree.ParseText(file.Text,path:file.Path)),SourceEditor.PlatformReferences());}
-        var items=Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version).Concat(Queries(type,source,version));
+        var tables=DatabaseTableDeclaration.ReadStoredCollections(type).GroupBy(static table=>table.Property.PropertyType.GetGenericArguments()[^1])
+            .Where(static group=>group.Count()==1).ToDictionary(static group=>group.Key,static group=>group.Single());
+        var items=Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version,tables).Concat(Queries(type,source,version));
         if(version is null){return items;}
         var files=version.Definition.Source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
         return items.OrderBy(item=>item.Details.Source.Path is{} path?files.GetValueOrDefault(path,int.MaxValue):int.MaxValue)
@@ -69,7 +71,7 @@ internal static class NativeCatalog{
             }
         }
     }
-    private static IEnumerable<Item> Walk(Type type,string path,string schema,HashSet<Type> ancestors,INamedTypeSymbol? symbol,DefinitionVersion? version){
+    private static IEnumerable<Item> Walk(Type type,string path,string schema,HashSet<Type> ancestors,INamedTypeSymbol? symbol,DefinitionVersion? version,IReadOnlyDictionary<Type,DatabaseTableDeclaration> tables){
         if(!ancestors.Add(type)){yield break;}
         try{
             foreach(var member in type.GetMembers(BindingFlags.Public|BindingFlags.Instance|BindingFlags.NonPublic).OrderBy(member=>member.Name,StringComparer.Ordinal)){
@@ -79,7 +81,7 @@ internal static class NativeCatalog{
                 if(value is null){continue;}
                 var id=path+member.Name;var memberSymbol=symbol?.GetMembers(member.Name).FirstOrDefault();
                 if(typeof(DatabaseSchema).IsAssignableFrom(value)){
-                    foreach(var nested in Walk(value,id+".",id,ancestors,(memberSymbol as IPropertySymbol)?.Type as INamedTypeSymbol,version)){yield return nested;}continue;
+                    foreach(var nested in Walk(value,id+".",id,ancestors,(memberSymbol as IPropertySymbol)?.Type as INamedTypeSymbol,version,tables)){yield return nested;}continue;
                 }
                 if(!value.IsGenericType){continue;}var generic=value.GetGenericTypeDefinition();string? kind=null;
                 var usesRelation=generic==typeof(Relation<,>)||generic==typeof(Relation<>);
@@ -90,8 +92,8 @@ internal static class NativeCatalog{
                 // 取引を通さない表(db.X)。行の一覧と編集はできるが、衝突は値の比較だけで見つける。
                 else if(generic==typeof(Set<,>)||generic==typeof(Set<>)){kind="Set";}
                 if(kind is null){continue;}
-                var imported=member.GetCustomAttributesData().FirstOrDefault(attribute=>attribute.AttributeType.FullName==typeof(ImportedDatabaseObjectAttribute).FullName);
-                var actualSchema=imported?.ConstructorArguments[0].Value as string??schema;var name=imported?.ConstructorArguments[1].Value as string??member.Name;
+                // [名前] スキーマはスキーマ型、表は表のプロパティ(行型の SqlName を写したもの)の SQL の名前。
+                var actualSchema=path.Length==0?schema:DatabaseNames.Of(type);var name=member is PropertyInfo table?DatabaseNames.TableOf(table):DatabaseNames.Of(member);
                 var arguments=value.GetGenericArguments();var record=arguments[^1];var key=arguments.Length==2?arguments[0]:null;
                 var location=memberSymbol?.Locations.FirstOrDefault(item=>item.IsInSource);
                 if(location is null&&kind=="Table"&&record.FullName is{} recordName){
@@ -99,7 +101,10 @@ internal static class NativeCatalog{
                 }
                 var source=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
                 var descriptor=new CatalogObject(id,name,actualSchema,kind,Display(record),key is null?null:Display(key));
-                var relations=member.GetCustomAttributesData().Where(attribute=>attribute.AttributeType.FullName==typeof(ForeignKeyAttribute).FullName).Select(attribute=>{var args=attribute.ConstructorArguments;return new ForeignKeyDesign((string)args[0].Value!,(string)args[1].Value!,((IEnumerable<CustomAttributeTypedArgument>)args[2].Value!).Select(item=>(string)item.Value!).ToArray(),((IEnumerable<CustomAttributeTypedArgument>)args[3].Value!).Select(item=>(string)item.Value!).ToArray());}).ToArray();
+                // [外部キー/宣言] 行型の列に付けた [ForeignKey<参照先>]。設計器が書き換えるので、相手の表は C# の経路、列は C# のメンバー名で持つ。
+                var relations=kind=="Table"?DatabaseNames.ForeignKeys(record).Where(relation=>tables.ContainsKey(relation.Referenced)).Select(relation=>new ForeignKeyDesign(
+                    relation.Name??DatabaseNames.ForeignKeyName(name,DatabaseNames.TableOf(tables[relation.Referenced]),relation.Columns.Select(DatabaseNames.Of)),
+                    tables[relation.Referenced].Path,relation.Columns.Select(static column=>column.Name).ToArray(),relation.ReferencedColumns.Select(static column=>column.Name).ToArray())).ToArray():[];
                 yield return new(new(descriptor,kind is "ScalarFunction" or "StoredProcedure"?[]:Fields(record),key is null?[]:Fields(key),parameters.Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind is "TableFunction" or "ScalarFunction" or "StoredProcedure"?Display(record):null,source,relations){
                     UsesRelation=kind=="Table"?usesRelation:null
                 });

@@ -806,9 +806,15 @@ public abstract partial class DatabaseContainer{
         if(this.Options.GatewayProfile is not null){throw new NotSupportedException("The Gateway has no transactional truncate route for this table.");}
         this.CheckTruncateReferences(tableName);
         if(Attribute.GetCustomAttribute(typeof(TRow),typeof(ImportedDatabaseObjectAttribute)) is not ImportedDatabaseObjectAttribute origin){return;}
+        // [名前] 識別列の鍵は SQL の名前(スキーマ型・表のプロパティの名前)で作る。行型から表の宣言を引く(切り捨てだけで使う)。
+        var declaration=DatabaseTableDeclaration.Read(this.GetType()).FirstOrDefault(static table=>table.Property.PropertyType.GenericTypeArguments[^1]==typeof(TRow));
+        if(declaration is null){return;}
+        var schema=DatabaseNames.SchemaOf(declaration);
+        if(schema.Length==0){schema="dbo";}
+        var table=DatabaseNames.TableOf(declaration);
         foreach(var column in ImportedIdentityColumns(origin)){
             scope??=this.ambientTransaction.Value?.SharedScope??throw new InvalidOperationException("Truncate requires a write transaction.");
-            var key=IdentityKey(origin.Schema,origin.Name,column);
+            var key=IdentityKey(schema,table,column);
             this.IdentityResets(scope).SetStorageRow(key,new(key,scope.Id,null));
         }
     }

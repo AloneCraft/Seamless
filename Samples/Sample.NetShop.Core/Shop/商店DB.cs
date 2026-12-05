@@ -27,15 +27,8 @@ public sealed partial class 商店DB(DatabaseContainerOptions オプション):D
     public partial Table<Keys.商品,Tables.商品> 商品{get;}
     public partial Table<Keys.顧客,Tables.顧客> 顧客{get;}
 
-    // ---- リレーションシップ(外部キー) ----
-    // 子の表のプロパティに [ForeignKey(制約名,親の表,子の列,親の主キーの列)] を付ける。
-    // 取引の Commit 時に最終状態で検査し、親の行が無ければ ForeignKeyViolationException で全部取り消す。
-    // そのため、同じ取引の中なら明細を先に書いて注文を後に書いてもよい。
-    [ForeignKey("注文の顧客","顧客",new[]{"顧客ID"},new[]{"顧客ID"})]
-    public partial Table<Keys.注文,Tables.注文> 注文{get;}
-    [ForeignKey("明細の注文","注文",new[]{"注文ID"},new[]{"注文ID"})]
-    [ForeignKey("明細の商品","商品",new[]{"商品ID"},new[]{"商品ID"})]
-    public partial Table<Keys.注文明細,Tables.注文明細> 注文明細{get;}
+    // 注文・注文明細の表は、行型(Tables.注文・Tables.注文明細)から生成器が自動で宣言する。
+    // 外部キーは行型の列に [ForeignKey<親の行型>] で書く(商店スキーマ.cs)。
 
     // ---- ビュー・関数: 商店DBの問い合わせ(IReader への拡張メンバー)に書く ----
 

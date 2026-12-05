@@ -85,7 +85,6 @@ public sealed partial class GeneratedAssemblyBuilder{
         var keyedRelationType=compilation.GetTypeByMetadataName("Seamless.Database.Relation`2");
         var fullRows=new HashSet<(string,string)>();
         var relations=new HashSet<(string,string)>();
-        var indexes=new Dictionary<PropertyDeclarationSyntax,AttributeListSyntax>();
         foreach(var syntax in root.DescendantNodes().OfType<PropertyDeclarationSyntax>()){
             cancellation.ThrowIfCancellationRequested();
             if(model.GetDeclaredSymbol(syntax,cancellation) is not IPropertySymbol{Type:INamedTypeSymbol type} property||
@@ -108,37 +107,11 @@ public sealed partial class GeneratedAssemblyBuilder{
                 fullRows.Add((binding.SourceSchema,binding.SourceTable));
             }
             if(fullRowRelation||keyedRelation){relations.Add((binding.SourceSchema,binding.SourceTable));}
-            if(table.SecondaryIndexes.Count==0){continue;}
-            var declared=property.GetAttributes().Where(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.IndexAttribute")
-                .Select(static attribute=>attribute.ConstructorArguments.FirstOrDefault().Value as string).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var missing=table.SecondaryIndexes.Where(index=>!declared.Contains(index.Name)).Select(index=>{
-                var column=binding.Columns.Single(column=>column.SourceName==index.Column);
-                var arguments=new List<AttributeArgumentSyntax>{StringArgument(index.Name),StringArgument(column.PropertyName)};
-                if(column.Type.Kind==DatabaseTypeKind.String){
-                    arguments.Add(SyntaxFactory.AttributeArgument(SyntaxFactory.LiteralExpression(SyntaxKind.TrueLiteralExpression))
-                        .WithNameEquals(SyntaxFactory.NameEquals("UseColumnCollation")));
-                }
-                return SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.IndexAttribute"),
-                    SyntaxFactory.AttributeArgumentList(SyntaxFactory.SeparatedList(arguments)));
-            }).ToArray();
-            if(missing.Length!=0){indexes.Add(syntax,SyntaxFactory.AttributeList(SyntaxFactory.SeparatedList(missing)));}
         }
+        // [索引/宣言] 副索引は取り込みの生成器が行型の列に [Index] で書くので、作者の表のプロパティには足さない。
         var procedureRoot=PrepareRelationProcedureBodies(root,model,generated.TypeNamespace+".Procedures",cancellation);
-        if(indexes.Count!=0){
-            compiledSource=AddIndexes(root).ToFullString();
-        }
-        procedureSource=procedureRoot is null?null:AddIndexes(procedureRoot).ToFullString();
+        procedureSource=procedureRoot?.ToFullString();
         return (fullRows,relations);
-
-        SyntaxNode AddIndexes(SyntaxNode sourceRoot){
-            if(indexes.Count==0){return sourceRoot;}
-            var targets=sourceRoot.DescendantNodes().OfType<PropertyDeclarationSyntax>()
-                .Zip(root.DescendantNodes().OfType<PropertyDeclarationSyntax>())
-                .Where(pair=>indexes.ContainsKey(pair.Second)).ToDictionary(pair=>pair.First,pair=>indexes[pair.Second]);
-            return sourceRoot.ReplaceNodes(targets.Keys,(original,rewritten)=>rewritten.AddAttributeLists(targets[original]));
-        }
-        static AttributeArgumentSyntax StringArgument(string value)=>SyntaxFactory.AttributeArgument(
-            SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(value)));
     }
     internal GatewaySchemaCatalog RemoveAuthoredTables(GatewaySchemaCatalog previous,GatewaySchemaCatalog next,CancellationToken cancellation){
         if(previous.AuthorSource is not{} source){return next;}

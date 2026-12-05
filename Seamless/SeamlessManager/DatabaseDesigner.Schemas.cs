@@ -25,7 +25,7 @@ public static partial class DatabaseDesigner{
         }
     }
     public static Definition AddSchema(Definition definition,string name){
-        ObjectName(name);
+        SchemaName(name);
         var owner=Container(Compilation(definition),definition);
         if(owner.GetMembers(name).Length>0||Schemas(definition).Contains(name,StringComparer.Ordinal)||Objects(definition).Any(item=>item.Schema.Length==0&&item.Name==name)){
             throw new ManagementException("Conflict","同じ名前のスキーマまたはオブジェクトがあります: "+name);
@@ -58,7 +58,7 @@ public static partial class DatabaseDesigner{
                 if(SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol?.OriginalDefinition,type)){throw new ManagementException("Unsupported","スキーマの型をほかの宣言から使っています。C#で編集してください: "+schema);}
             }
         }
-        // 型の宣言だけのファイル(Schemas/Schema_<名前>.cs など)はファイルごと消し、ほかの宣言と同じファイルなら宣言だけを消す。
+        // 型の宣言だけのファイル(Schemas/<名前>.cs など)はファイルごと消し、ほかの宣言と同じファイルなら宣言だけを消す。
         var removedFiles=new HashSet<string>(StringComparer.Ordinal);
         var edits=new List<(string Path,int Start,int Length)>{(propertySyntax.SyntaxTree.FilePath,propertySyntax.FullSpan.Start,propertySyntax.FullSpan.Length)};
         foreach(var syntax in typeSyntaxes){

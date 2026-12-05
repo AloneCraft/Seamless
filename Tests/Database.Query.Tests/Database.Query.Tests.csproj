@@ -48,7 +48,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../SqlServerTestStorage.cs" Link="SqlServerTestStorage.cs" />
-    <Compile Include="../Database/校正を利用して動的ディスパッチ.cs" Link="Database/校正を利用して動的ディスパッチ.cs" />
+    <!-- Tests/Database は、手書きの C# の DB をビルド時の生成器に通して型付きで確かめる試験。テーマ別のフォルダに置く。 -->
+    <Compile Include="../Database/**/*.cs" Exclude="../Database/SQLの経路/**" LinkBase="Database" />
     <EmbeddedResource Include="../../TestSeamless/Preparation/Resolve-TestSqlDirectory.sql" LogicalName="Seamless.Tests.Resolve-TestSqlDirectory.sql" />
   </ItemGroup>
 </Project>

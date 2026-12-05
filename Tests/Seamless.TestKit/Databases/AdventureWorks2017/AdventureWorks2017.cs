@@ -27,20 +27,20 @@ public sealed partial class AdventureWorks2017:global::Seamless.Database.Databas
 }
 
 namespace AdventureWorks2017.Schemas {
-    public sealed partial class HumanResources(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"HumanResources") {
+    public sealed partial class HumanResources(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
         public global::Seamless.Database.StoredProcedure<object?> uspUpdateEmployeeHireInfo(int? BusinessEntityID,string? JobTitle,global::System.DateTime? HireDate,global::System.DateTime? RateChangeDate,decimal? Rate,byte? PayFrequency,global::Seamless.Database.SqlServer.Types.Bit? CurrentFlag)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'HumanResources.uspUpdateEmployeeHireInfo' requires relational-algebra execution."));
         public global::Seamless.Database.StoredProcedure<object?> uspUpdateEmployeeLogin(int? BusinessEntityID,byte[]? OrganizationNode,string? LoginID,string? JobTitle,global::System.DateTime? HireDate,global::Seamless.Database.SqlServer.Types.Bit? CurrentFlag)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'HumanResources.uspUpdateEmployeeLogin' requires relational-algebra execution."));
         public global::Seamless.Database.StoredProcedure<object?> uspUpdateEmployeePersonalInfo(int? BusinessEntityID,string? NationalIDNumber,global::System.DateTime? BirthDate,string? MaritalStatus,string? Gender)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'HumanResources.uspUpdateEmployeePersonalInfo' requires relational-algebra execution."));
     }
-    public sealed partial class Person(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"Person") {
+    public sealed partial class Person(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
     }
-    public sealed partial class Production(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"Production") {
+    public sealed partial class Production(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
     }
-    public sealed partial class Purchasing(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"Purchasing") {
+    public sealed partial class Purchasing(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
     }
-    public sealed partial class Sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"Sales") {
+    public sealed partial class Sales(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
     }
-    public sealed partial class dbo(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database,"dbo") {
+    public sealed partial class dbo(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {
         public global::Seamless.Database.StoredProcedure<object?> uspGetBillOfMaterials(int? StartProductID,global::System.DateTime? CheckDate)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'dbo.uspGetBillOfMaterials' requires relational-algebra execution."));
         public global::Seamless.Database.StoredProcedure<object?> uspGetEmployeeManagers(int? BusinessEntityID)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'dbo.uspGetEmployeeManagers' requires relational-algebra execution."));
         public global::Seamless.Database.StoredProcedure<object?> uspGetManagerEmployees(int? BusinessEntityID)=>this.StoredProcedure<object?>(()=>throw new global::System.NotSupportedException("Imported SQL Server stored procedure 'dbo.uspGetManagerEmployees' requires relational-algebra execution."));

@@ -246,7 +246,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         var database=published.DatabaseType;
         var source=$$"""
             using Seamless.Linq;
-            [assembly:Seamless.Database.ImportedDatabaseView("dbo","Filtered","CREATE VIEW dbo.Filtered AS SELECT 999 AS Id")]
+            [assembly:Seamless.Database.ImportedDatabaseSource(Seamless.Database.ImportedDatabaseSourceKind.View,"dbo","Filtered","CREATE VIEW dbo.Filtered AS SELECT 999 AS Id")]
             namespace {{database.Namespace}}.Views.dbo{
                 public readonly record struct Filtered(int Id);
                 public readonly record struct AllIds(int Id);

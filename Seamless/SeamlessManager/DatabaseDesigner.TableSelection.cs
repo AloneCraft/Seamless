@@ -1,3 +1,4 @@
+using Shared.Database.Generation;
 using Microsoft.CodeAnalysis;
 
 namespace Seamless.Management;
@@ -94,20 +95,18 @@ public static partial class DatabaseDesigner{
 
     private static Dictionary<string,RelationTable> RelationTables(Definition definition){
         var container=Container(Compilation(definition),definition);
-        return TableProperties(container).ToDictionary(item=>item.Key,item=>{
+        var tables=TableProperties(container);
+        return tables.ToDictionary(item=>item.Key,item=>{
             var types=RowTypes(item.Value);
-            var attributes=item.Value.GetAttributes().Where(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ForeignKeyAttribute");
-            var invalid=false;
+            // [外部キー/宣言] 子の行型の列に付けた [ForeignKey<参照先>]。束ねられない宣言や、DB に無い参照先は無効とする。
+            var (declared,errors)=DatabaseSqlNames.ForeignKeys(types[1]);
+            var invalid=errors.Length>0;
             var relations=new List<ForeignKeyDesign>();
-            foreach(var attribute in attributes){
-                var args=attribute.ConstructorArguments;
-                if(args.Length!=4||args[0].Value is not string name||args[1].Value is not string target||
-                    args[2].Kind!=TypedConstantKind.Array||args[2].IsNull||args[3].Kind!=TypedConstantKind.Array||args[3].IsNull||
-                    args[2].Values.Any(value=>value.Value is not string)||args[3].Values.Any(value=>value.Value is not string)){
-                    invalid=true;
-                    continue;
-                }
-                relations.Add(new(name,target,args[2].Values.Select(value=>(string)value.Value!).ToArray(),args[3].Values.Select(value=>(string)value.Value!).ToArray()));
+            foreach(var relation in declared){
+                var target=tables.FirstOrDefault(table=>SymbolEqualityComparer.Default.Equals(RowTypes(table.Value)[1],relation.Referenced));
+                if(target.Key is null){invalid=true;continue;}
+                relations.Add(new(relation.Name??DatabaseSqlNames.ForeignKeyName(DatabaseSqlNames.TableName(item.Value),DatabaseSqlNames.TableName(target.Value),relation.Columns.Select(DatabaseSqlNames.Of)),
+                    target.Key,relation.Columns.Select(static column=>column.Name).ToArray(),relation.ReferencedColumns.Select(static column=>column.Name).ToArray()));
             }
             // 主キーの列は行の型の [Key] から読む(キーの型は DB の生成器が作るので、設計器からは見えない)。
             var keyColumns=KeyColumns(types[1]).ToHashSet(StringComparer.Ordinal);

@@ -1,13 +1,11 @@
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Query;
+using Seamless.Database.Gateway.Tests.手書きのDB;
 using Seamless.Database.Rdbms;
 
 namespace Seamless.Database.Gateway.Tests{
 
-internal sealed class Legacy:DatabaseContainer{
-    public const string GeneratedSchemaFingerprint="fingerprint";
-}
 public sealed class ComparisonRuntimeProfileTests{
     [Fact]
     public void LegacyManifestRejectsRuntimeTypeAndKeepsFallback(){

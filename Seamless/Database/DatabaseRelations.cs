@@ -47,26 +47,29 @@ public abstract partial class DatabaseContainer{
     public static void ValidateRelationDeclarations(Type databaseType){_ = BuildRelationValidators(databaseType);}
     private static RelationValidator[] BuildRelationValidators(Type databaseType){
         var tables=DatabaseTableDeclaration.Read(databaseType);var result=new List<RelationValidator>();var names=new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-        foreach(var child in tables){foreach(var relation in child.Property.GetCustomAttributes<ForeignKeyAttribute>()){
-            if(string.IsNullOrWhiteSpace(relation.Name)){throw new InvalidOperationException("A foreign key name is required.");}
-            if(!names.Add(relation.Name)){throw new InvalidOperationException("Duplicate foreign key: "+relation.Name);}
-            var parent=tables.SingleOrDefault(table=>table.Path==relation.ReferencedTable)??throw new InvalidOperationException("Referenced table not found: "+relation.ReferencedTable);
+        // [外部キー/宣言] 子の行型の列に付けた [ForeignKey<参照先>] から読む。参照先の表は、行型が参照先の型である表。
+        foreach(var child in tables){foreach(var relation in DatabaseNames.ForeignKeys(child.Property.PropertyType.GenericTypeArguments[^1])){
+            var parents=tables.Where(table=>table.Property.PropertyType.GenericTypeArguments[^1]==relation.Referenced).ToArray();
+            if(parents.Length!=1){throw new InvalidOperationException((parents.Length==0?"Referenced table not found: ":"Referenced table is ambiguous: ")+relation.Referenced.FullName);}
+            var parent=parents[0];
+            var name=relation.Name??DatabaseNames.ForeignKeyName(DatabaseNames.TableOf(child),DatabaseNames.TableOf(parent),relation.Columns.Select(DatabaseNames.Of));
+            if(!names.Add(name)){throw new InvalidOperationException("Duplicate foreign key: "+name);}
             var childTypes=child.Property.PropertyType.GenericTypeArguments;var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
-            if(childTypes.Length!=2||parentTypes.Length!=2){throw new NotSupportedException("Foreign keys require keyed tables: "+relation.Name);}
+            if(childTypes.Length!=2||parentTypes.Length!=2){throw new NotSupportedException("Foreign keys require keyed tables: "+name);}
             var method=typeof(DatabaseContainer).GetMethod(nameof(CreateRelationValidator),BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(childTypes[0],childTypes[1],parentTypes[0],parentTypes[1]);
-            try{result.Add((RelationValidator)method.Invoke(null,[child,parent,relation])!);}catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
+            try{result.Add((RelationValidator)method.Invoke(null,[child,parent,name,relation.Columns.Select(static column=>column.Name).ToArray(),relation.ReferencedColumns.Select(static column=>column.Name).ToArray()])!);}catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
         }}return result.ToArray();
     }
-    private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,ForeignKeyAttribute relation)
+    private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string relationName,string[] relationColumns,string[] referencedColumns)
         where TChildKey:struct where TChild:struct where TParentKey:struct where TParent:struct{
         var keyFields=typeof(TParentKey).GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(field=>field.GetIndexParameters().Length==0).ToArray();
-        if(relation.Columns.Length==0||relation.Columns.Length!=relation.ReferencedColumns.Length||relation.Columns.Distinct().Count()!=relation.Columns.Length||relation.ReferencedColumns.Length!=keyFields.Length||relation.ReferencedColumns.Distinct().Count()!=keyFields.Length||!keyFields.All(field=>relation.ReferencedColumns.Contains(field.Name,StringComparer.Ordinal))){throw new InvalidOperationException("Foreign key must reference the complete primary key: "+relation.Name);}
-        var fields=relation.Columns.Select(name=>typeof(TChild).GetProperty(name)??throw new InvalidOperationException("Foreign key column not found: "+name)).ToArray();
+        if(relationColumns.Length==0||relationColumns.Length!=referencedColumns.Length||relationColumns.Distinct().Count()!=relationColumns.Length||referencedColumns.Length!=keyFields.Length||referencedColumns.Distinct().Count()!=keyFields.Length||!keyFields.All(field=>referencedColumns.Contains(field.Name,StringComparer.Ordinal))){throw new InvalidOperationException("Foreign key must reference the complete primary key: "+relationName);}
+        var fields=relationColumns.Select(name=>typeof(TChild).GetProperty(name)??throw new InvalidOperationException("Foreign key column not found: "+name)).ToArray();
         // 通常のビルドで生成したキーのコンストラクターは引数名が value0… なので、列名は生成器が付ける GeneratedRecordConstructorAttribute から読む。
         static IReadOnlyList<string> Members(ConstructorInfo item)=>item.GetCustomAttribute<GeneratedRecordConstructorAttribute>()?.Members??(IReadOnlyList<string>)item.GetParameters().Select(parameter=>parameter.Name??"").ToArray();
         var constructor=typeof(TParentKey).GetConstructors().SingleOrDefault(item=>item.GetParameters().Length==keyFields.Length&&Members(item).All(member=>keyFields.Any(field=>field.Name.Equals(member,StringComparison.OrdinalIgnoreCase))))??throw new NotSupportedException("Primary key constructor not found: "+parent.Path);
-        var positions=Members(constructor).Select(member=>Array.FindIndex(relation.ReferencedColumns,name=>name.Equals(member,StringComparison.OrdinalIgnoreCase))).ToArray();
-        foreach(var field in keyFields){var index=Array.IndexOf(relation.ReferencedColumns,field.Name);if((Nullable.GetUnderlyingType(fields[index].PropertyType)??fields[index].PropertyType)!=field.PropertyType){throw new InvalidOperationException("Foreign key types differ: "+relation.Name);}}
+        var positions=Members(constructor).Select(member=>Array.FindIndex(referencedColumns,name=>name.Equals(member,StringComparison.OrdinalIgnoreCase))).ToArray();
+        foreach(var field in keyFields){var index=Array.IndexOf(referencedColumns,field.Name);if((Nullable.GetUnderlyingType(fields[index].PropertyType)??fields[index].PropertyType)!=field.PropertyType){throw new InvalidOperationException("Foreign key types differ: "+relationName);}}
         TParentKey? Reference(TChild row){
             var values=new object?[positions.Length];
             for(var i=0;i<values.Length;i++){
@@ -75,8 +78,8 @@ public abstract partial class DatabaseContainer{
             }
             return (TParentKey)constructor.Invoke(values);
         }
-        ForeignKeyViolationException Violation()=>new(relation.Name,"Foreign key '"+relation.Name+"' has no referenced row: "+child.Path+" -> "+parent.Path);
-        return new(relation.Name,child.Path,parent.Path,(database,scope,legacy,scans)=>{
+        ForeignKeyViolationException Violation()=>new(relationName,"Foreign key '"+relationName+"' has no referenced row: "+child.Path+" -> "+parent.Path);
+        return new(relationName,child.Path,parent.Path,(database,scope,legacy,scans)=>{
             var childTable=(StoredTable<TChildKey,TChild>)child.GetTable(database);var parentTable=(StoredTable<TParentKey,TParent>)parent.GetTable(database);
             var childCollection=scope is null?null:database.GetTransactionCollection(scope,childTable);
             var parentCollection=scope is null?null:database.GetTransactionCollection(scope,parentTable);

@@ -1,6 +1,7 @@
 using SqlConnection=Microsoft.Data.SqlClient.SqlConnection;
 using System.Data.Common;
 using MySqlConnector;
+using Seamless.Database.Gateway.Tests.手書きのDB;
 using Npgsql;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
@@ -9,16 +10,16 @@ using Seamless.Database.Query;
 
 namespace Seamless.Database.Gateway.Tests;
 
-internal sealed class RuntimeSqlCatalogFixture(DatabaseContainerOptions options,string identity="test-schema-v1"):RuntimeSqlDatabaseContainer(options,identity){
-    protected override void EnsureTransactionSchema(){}
-}
 internal sealed partial class RuntimeSqlGeneratedRoot:RuntimeSqlDatabaseContainer{
     public RuntimeSqlGeneratedRoot(DatabaseContainerOptions options):base(options,"generated-root-v1"){this.EnsureTablesCreated();}
-    private RuntimeTypedDbo? dboSchema;
+    private dbo? dboSchema;
     // [名前] SQL Server と同じく、試験の表は dbo スキーマに置く。基底の構築中に表を作ることがあるので、初めて使う時に作る。
-    public RuntimeTypedDbo dbo=>this.dboSchema??=new(this);
+    public dbo dbo=>this.dboSchema??=new(this);
 }
-internal sealed class RuntimeTypedDbo(DatabaseContainer database):DatabaseSchema(database,"dbo"){
+// スキーマ名は型名で決まり、プロパティ名も型名とそろえる(SDB012)ので、SQL Server と同じ dbo を型名にする。小文字だけの型名の警告だけを止める。
+#pragma warning disable CS8981
+internal sealed partial class dbo(DatabaseContainer database):DatabaseSchema(database){
+#pragma warning restore CS8981
     public Table<RuntimeTypedKey,RuntimeTypedRecord> TypedOrders=>this.Table<RuntimeTypedKey,RuntimeTypedRecord>(static value=>new(value.ObjectId));
 }
 

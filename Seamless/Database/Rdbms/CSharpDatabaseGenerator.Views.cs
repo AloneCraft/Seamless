@@ -369,8 +369,10 @@ public static partial class CSharpDatabaseGenerator{
                     var originalNames=string.Join(",",ordered.Select(p=>Literal(p.Name)));
                     var settings=options==SqlServerProcedureOptions.None?string.Empty:$",ProcedureOptions=(global::Seamless.Database.SqlServerProcedureOptions){(int)options}";
                     var outputSetting=outputDefault is{} number?",OutputParameterDefault="+number.ToString(global::System.Globalization.CultureInfo.InvariantCulture):"";
-                    source.AppendLine($"[global::Seamless.Database.ImportedDatabaseRoutine({Literal(schema.Source.Name)},{Literal(routine.Source.Name)},ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{originalNames}}}{settings}{outputSetting})]");
+                    source.AppendLine($"[global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{originalNames}}}{settings}{outputSetting})]");
                 }
+                // [名前] 手続きの名前はメソッド名、スキーマは受け手(I<スキーマ>Reader・Transaction)。SQL の名前が違うときだけ SqlName で持つ。
+                if(SqlNameAttribute(routine.Name,routine.Source.Name) is{Length:>0} procedureName){source.AppendLine(procedureName);}
                 source.AppendLine(method);
                 result.Add((schema.Source.Name,routine.Source.Name),new(catalog.Name,schema.Source.Name,routine.Source.Name,
                     RoutineKind.StoredProcedure,$"{typeNamespace}.Procedures.{className}",FileName(routine.Name),path,method,false){

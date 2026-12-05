@@ -99,12 +99,13 @@ public sealed class ManagerSchemaTransitions{
             var removed=0;
             var files=definition.Source.Files.Select(file=>{
                 var syntax=CSharpSyntaxTree.ParseText(file.Text).GetRoot();
+                // 取込の元の形は名前を持たないので、表は付けた行型の名前(Items)で見分ける。
                 var attribute=syntax.DescendantNodes().OfType<AttributeSyntax>().SingleOrDefault(item=>
                     item.Name.ToString()=="global::Seamless.Database.ImportedDatabaseObject"&&
-                    item.ArgumentList?.Arguments is{Count:3} arguments&&arguments[0].Expression is LiteralExpressionSyntax schemaName&&schemaName.Token.ValueText=="dbo"&&
-                    arguments[1].Expression is LiteralExpressionSyntax tableName&&tableName.Token.ValueText=="Items");
+                    item.ArgumentList?.Arguments is{Count:1} arguments&&arguments[0].Expression is LiteralExpressionSyntax&&
+                    item.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText=="Items");
                 if(attribute is null){return file;}
-                var metadata=(LiteralExpressionSyntax)attribute.ArgumentList!.Arguments[2].Expression;
+                var metadata=(LiteralExpressionSyntax)attribute.ArgumentList!.Arguments[0].Expression;
                 var features=JsonNode.Parse(metadata.Token.ValueText)!.AsArray();
                 var identity=Assert.Single(features,item=>item?["Kind"]?.GetValue<string>()=="Identity");
                 Assert.Equal(31,identity!["IdentitySeed"]!.GetValue<int>());

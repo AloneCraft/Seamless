@@ -17,10 +17,8 @@ public sealed class DatabaseDefinitionSchema{
             var columns=new List<DatabaseColumnDefinition>();
             foreach(var declaration in DatabaseTableDeclaration.ReadStoredCollections(this.database.GetType())){
                 var rowType=declaration.Property.PropertyType.GetGenericArguments()[^1];
-                var imported=declaration.Property.GetCustomAttribute<ImportedDatabaseObjectAttribute>()
-                    ??rowType.GetCustomAttribute<ImportedDatabaseObjectAttribute>();
-                var (schema,name)=SplitName(declaration.Path);
-                AddColumns(columns,imported?.Schema??schema,imported?.Name??name,rowType);
+                // [名前] スキーマはスキーマ型、表は表のプロパティ(行型の SqlName を写したもの)の名前。
+                AddColumns(columns,DatabaseNames.SchemaOf(declaration),DatabaseNames.TableOf(declaration),rowType);
             }
             if(this.database is RuntimeSqlDatabaseContainer runtime){
                 var nullability=new NullabilityInfoContext();
@@ -83,7 +81,7 @@ public sealed class DatabaseDefinitionSchema{
                 state=nullability.Create(field).ReadState;
             }
             var nullable=AllowsNull(clrType,state);
-            yield return (new(schema,name,imported?.Name??member.Name,member.Name,++ordinal,clrType,nullable),member);
+            yield return (new(schema,name,DatabaseNames.Of(member),member.Name,++ordinal,clrType,nullable),member);
         }
     }
 

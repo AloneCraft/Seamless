@@ -10,7 +10,10 @@ namespace Test.Database.Compilation;
 public sealed class TableOperationTests {
     private readonly record struct ItemKey(int Id);
     private readonly record struct ItemRecord(ItemKey Key, int Value, string Name);
-    private readonly record struct LinkedRow(ItemKey Key, int ParentId);
+    // 外部キーは子の行型の列に付け、参照先は行型で決まるので、表ごとに行型を分ける。
+    private readonly record struct ParentRow([property: Key] int Id);
+    private readonly record struct ChildRow([property: Key] int Id, [property: ForeignKey<ParentRow>(Name = "FK_Child_Parent")] int ParentId);
+    private readonly record struct SelfRow([property: Key] int Id, [property: ForeignKey<SelfRow>(Name = "FK_OnlySelf")] int ParentId);
     private readonly record struct PayloadRow(int Key, byte[] Payload);
 
     private sealed class PayloadDatabase() : DatabaseContainer(DatabaseContainerOptions.InMemory with {
@@ -65,11 +68,9 @@ public sealed class TableOperationTests {
     private sealed class ForeignKeyDatabase() : DatabaseContainer(DatabaseContainerOptions.InMemory with {
         RecordSerialization = DatabaseRecordSerialization.RecordGraphV1
     }) {
-        public Table<ItemKey, LinkedRow> Parent => this.Table<ItemKey, LinkedRow>(static row => row.Key);
-        [ForeignKey("FK_Child_Parent", nameof(Parent), new[] { nameof(LinkedRow.ParentId) }, new[] { nameof(ItemKey.Id) })]
-        public Table<ItemKey, LinkedRow> Child => this.Table<ItemKey, LinkedRow>(static row => row.Key);
-        [ForeignKey("FK_OnlySelf", nameof(OnlySelf), new[] { nameof(LinkedRow.ParentId) }, new[] { nameof(ItemKey.Id) })]
-        public Table<ItemKey, LinkedRow> OnlySelf => this.Table<ItemKey, LinkedRow>(static row => row.Key);
+        public Table<ItemKey, ParentRow> Parent => this.Table<ItemKey, ParentRow>(static row => new(row.Id));
+        public Table<ItemKey, ChildRow> Child => this.Table<ItemKey, ChildRow>(static row => new(row.Id));
+        public Table<ItemKey, SelfRow> OnlySelf => this.Table<ItemKey, SelfRow>(static row => new(row.Id));
         protected override void EnsureTransactionSchema() { _ = this.Parent; _ = this.Child; _ = this.OnlySelf; }
     }
 
@@ -1052,14 +1053,14 @@ public sealed class TableOperationTests {
     [Fact]
     public void Truncate_RejectsAnEmptyReferencingTableAndAllowsSelfReference() {
         using var db = new ForeignKeyDatabase();
-        var row = new LinkedRow(new(1), 1);
+        var row = new ParentRow(1);
         db.Parent.Insert(row);
         DatabaseAssertions.Empty(db.Child);
         var error = DatabaseAssertions.Throws<ForeignKeyViolationException>(() => db.Parent.Truncate());
         Assert.Equal("FK_Child_Parent", error.Constraint);
         Assert.Equal(row, DatabaseAssertions.Single(db.Parent));
 
-        db.OnlySelf.Insert(row);
+        db.OnlySelf.Insert(new SelfRow(1, 1));
         db.OnlySelf.Truncate();
         DatabaseAssertions.Empty(db.OnlySelf);
     }
