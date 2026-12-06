@@ -75,8 +75,10 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
     public void Initialize(IncrementalGeneratorInitializationContext context) {
         var generationEnabled=context.AnalyzerConfigOptionsProvider.Select(static(options,_)=>
             !options.GlobalOptions.TryGetValue("build_property.SeamlessFLinqGeneration",out var enabled)||!string.Equals(enabled,"false",StringComparison.OrdinalIgnoreCase));
-        var analysisCompilation=context.CompilationProvider.Select(static (compilation,cancellationToken)=>
-            global::Shared.Database.Generation.DatabaseAnalysisCompilation.Create(compilation,cancellationToken));
+        // `.rel`(関係代数言語)は DB の生成器が C# のビュー・関数へ訳す。解析用のコンパイルにも渡し、訳した本体を取り込めるようにする。
+        var relationalTexts=context.AdditionalTextsProvider.Where(static text=>global::Shared.Database.Generation.DatabaseContainerGeneration.IsRelationalFile(text.Path)).Collect();
+        var analysisCompilation=context.CompilationProvider.Combine(relationalTexts).Select(static (input,cancellationToken)=>
+            global::Shared.Database.Generation.DatabaseAnalysisCompilation.Create(input.Left,input.Right,cancellationToken));
         RegisterNativeApi(context,analysisCompilation);
         var declaredJoinKeys=context.SyntaxProvider.CreateSyntaxProvider(
             static(node,_)=>node is InvocationExpressionSyntax{Parent:ArrowExpressionClauseSyntax{Parent:PropertyDeclarationSyntax}},

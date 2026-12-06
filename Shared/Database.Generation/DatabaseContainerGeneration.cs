@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Shared.Database.Generation;
 
-internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
+internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator {
     private const string DatabaseNamespace = "Seamless.Database";
     private const string ContainerBaseFullName = "Seamless.Database.DatabaseContainer";
     private const string SchemaBaseFullName = "Seamless.Database.DatabaseSchema";
@@ -68,8 +68,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 "After" or "AfterInsert" or "AfterUpdate" or "AfterDelete"}},
             static (syntaxContext,_)=>ReadTriggerCall(syntaxContext))
             .Where(static call=>call is not null).Select(static (call,_)=>call!);
-        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()),static (productionContext,input)=>
-            Generate(productionContext,input.Left,input.Right));
+        // [関係代数言語] `.rel` の追加ファイル。無ければ空なので、今の生成物は変わらない。
+        var relational=context.AdditionalTextsProvider.Where(static text=>IsRelationalFile(text.Path))
+            .Select(static (text,cancellationToken)=>new RelationalText(text.Path,text.GetText(cancellationToken)?.ToString()??"")).Collect();
+        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational).Combine(context.CompilationProvider),static (productionContext,input)=>
+            Generate(productionContext,input.Left.Left.Left,input.Left.Left.Right,input.Left.Right,input.Right));
     }
 
     private static TypeTarget? CreateTypeTarget(GeneratorSyntaxContext context) {
@@ -98,8 +101,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         return builder.ToImmutable();
     }
 
-    private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls) {
+    private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls,
+        ImmutableArray<RelationalText> relationalTexts,Compilation compilation) {
         if(targets.IsDefaultOrEmpty) {
+            foreach(var text in relationalTexts){
+                ReportRelational(context,new RelationalDiagnostic("REL0002","`.rel` が、DB の型と同じ名前のフォルダの下にない(言語仕様6.8)",new RelationalSpan(0,0,1,1),text.Path),text.Text);
+            }
             return;
         }
 
@@ -136,6 +143,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             context.ReportDiagnostic(Diagnostic.Create(PartialRequired,target.Symbol.Locations.FirstOrDefault()??Location.None,target.Symbol.Name));
         }
         var containers=uniqueTypes.Where(IsContainer).ToArray();
+        var relationalFiles=new Dictionary<INamedTypeSymbol,List<RelationalFile>>(SymbolEqualityComparer.Default);
+        if(!relationalTexts.IsDefaultOrEmpty){
+            var databases=containers.Where(target=>markerNamespaces.Contains(NamespaceName(target.Symbol.ContainingNamespace))).Select(static target=>target.Symbol).ToArray();
+            relationalFiles=AssignRelationalFiles(context,relationalTexts,databases);
+        }
         foreach(var target in containers
             .OrderBy(static target => target.Symbol.ToDisplayString(),StringComparer.Ordinal)) {
             var namespaceName = NamespaceName(target.Symbol.ContainingNamespace);
@@ -220,6 +232,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
             if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
                 context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes),Encoding.UTF8));
+            }
+            if(relationalFiles.TryGetValue(target.Symbol,out var files)){
+                GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries);
             }
         }
         ValidateTableRules(context,uniqueTypes,ruleTables);
