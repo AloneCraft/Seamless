@@ -33,7 +33,6 @@
     <PackageReference Include="MemoryPack" Version="1.*" />
   </ItemGroup>
   <ItemGroup>
-    <None Update="Execution/Profiles/measured.json" TargetPath="Seamless.Execution.Profiles/measured.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="true" PackagePath="contentFiles/any/any/Seamless.Execution.Profiles/measured.json" PackageCopyToOutput="true" PackageFlatten="false" />
     <EmbeddedResource Include="Execution/Profiles/measured.json" LogicalName="Seamless.Execution.Profiles.measured.json" />
     <EmbeddedResource Include="Execution/LegacyAssemblyTypes.json" LogicalName="Seamless.Execution.LegacyAssemblyTypes.json" />
     <EmbeddedResource Include="Execution/LegacyAssemblyNames.json" LogicalName="Seamless.Execution.LegacyAssemblyNames.json" />

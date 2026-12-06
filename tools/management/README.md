@@ -21,6 +21,8 @@ Windows/Linuxのサーバーと同じプロセス内のKestrelが、共通のRaz
 
 `Publish.ps1`はWindows／Linuxサーバーのframework-dependent ZIPを作成する。このZIPには.NETランタイムを別途導入する。
 
+ストレージの既定測定プロファイルは `Runtime.dll` に収録する。発行先と `Seamless` NuGet パッケージには `Seamless.Execution.Profiles/measured.json` を別ファイルとして含めない。独自カタログを使う場合は、アプリケーションのベースディレクトリに `Seamless.Execution.Profiles/measured.json` を明示的に配置する。カタログは初回参照時に読み込まれ、配置したファイルが埋め込み版に優先する。プロファイルの適用条件と測定証拠の照合は引き続き行う。
+
 Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の入口で発行する。配布先の`distribution`には`SeamlessManager.exe`が1個入り、SDK、ソースパッケージ、管理画面の資産、自己完結ランタイムはEXEへ収録される。起動時にこれらを展開し、DBと設定は指定した保存先へ作成する。対象は.NET 10である。
 
 ```powershell
