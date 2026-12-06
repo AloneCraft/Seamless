@@ -18,5 +18,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalLexer.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalSyntax.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalParser.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalType.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalCatalog.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalPlan.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalBinder.cs" />
   </ItemGroup>
 </Project>

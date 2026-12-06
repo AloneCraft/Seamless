@@ -251,7 +251,7 @@ namespace Sample.NetShop.Core.Shop.Extensions{
 | 段階 | 内容 | 終わりの条件 |
 | --- | --- | --- |
 | 1 | 字句・構文と構文木、構文エラーの診断 | 言語仕様の例がすべて読め、誤りの位置が合う。**済み（2026年12月6日、`rel-dsl` の枝）**：`Shared/Database.Generation/Relational/` の `RelationalLexer`・`RelationalParser`・構文木。言語仕様・見本・手直し用の見本の `rel` の例がすべて診断なしで読め、構文の誤りは番号・行・列つきで出る。試験は `Tests/Database.Query.Tests/Compilation/Relational/`（2件合格） |
-| 2 | 束縛・型検査・論理プラン | 名前・型の誤りが `REL` の診断になる |
+| 2 | 束縛・型検査・論理プラン | 名前・型の誤りが `REL` の診断になる。**済み（2026年12月6日、`rel-dsl` の枝）**：`RelationalBinder` が、DB の目録（`RelationalCatalog`。Roslyn からの作り方は段階3）と1つの DB の `.rel` 全部を受け取り、論理プラン（`RelationalPlan.cs`）と REL0101〜0106・0201〜0204・0301〜0306・0401 を出す。見本の例がすべて見本どおりの見出しになり、誤りの見本は見本どおりの番号になる。試験 `RelationalBinder`（合格）。REL0002（フォルダから DB が決まらない）は Roslyn の情報が要るので段階3 |
 | 3 | **縦に1本通す**：`where`・`project` だけで C# を出し、生成器につなぎ、実際の DB から結果を取る | `.rel` のビューを C# から呼び、手書きの LINQ と同じ結果になる。FLinq が展開している |
 | 4 | 残りの演算（`rename`・`extend`・`remove`・`join`・`matching`・`not matching`・集合演算・`divide`・`group`）と関数（引数）。再帰（`rec` → `Set.Recursive`。[言語仕様](言語仕様.md#10-再帰) の10章） | 演算ごとに、手書きの LINQ と同じ結果になる。商は除数が空の場合を含める |
 | 5 | 論理最適化の規則 | 最適化あり・なしで結果が同じ。生成される C# の形が狙いどおり |

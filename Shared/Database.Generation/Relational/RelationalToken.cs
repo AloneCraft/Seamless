@@ -9,8 +9,8 @@ internal readonly record struct RelationalSpan(int Start,int End,int Line,int Co
     public RelationalSpan To(RelationalSpan last)=>new(this.Start,last.End,this.Line,this.Column);
 }
 
-/// <summary>`.rel` の診断1つ。番号は言語仕様8章の REL の番号。</summary>
-internal sealed record RelationalDiagnostic(string Id,string Message,RelationalSpan Span);
+/// <summary>`.rel` の診断1つ。番号は言語仕様8章の REL の番号。<see cref="Path"/> は束縛の診断でだけ入る(構文の診断は呼ぶ側がファイルを知っている)。</summary>
+internal sealed record RelationalDiagnostic(string Id,string Message,RelationalSpan Span,string? Path=null);
 
 internal enum RelationalTokenKind{
     EndOfFile,
