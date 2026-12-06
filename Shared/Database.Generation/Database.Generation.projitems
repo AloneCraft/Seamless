@@ -14,5 +14,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseGenerationHelpers.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseAnalysisCompilation.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseSqlNames.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalToken.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalLexer.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalSyntax.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalParser.cs" />
   </ItemGroup>
 </Project>
