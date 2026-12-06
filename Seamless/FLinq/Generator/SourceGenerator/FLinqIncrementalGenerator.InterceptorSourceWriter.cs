@@ -219,11 +219,22 @@ public sealed partial class FLinqIncrementalGenerator {
                         }
                         continue;
                     }
+                    // ビュー・関数を読むメソッドの本体を組み立てられなかった。取り込みに成功していても、実行時の例外の本体にせずコンパイルエラーにする(設計 I9)。
+                    var unsupportedNames=GenerationPipeline.未対応Enumerableメソッド一覧取得(target);
+                    var buildFailure=string.Empty;
+                    if(unsupportedNames.Count>0){
+                        buildFailure="対応していない演算があります: "+string.Join(", ",unsupportedNames)+"。";
+                    }else if(state.FailureReason is{Length:>0} failureReason){
+                        buildFailure="理由: "+failureReason+"。";
+                    }
+                    if(ビュー関数を読むメソッドの失敗を報告する(target,"メソッドの本体を組み立てられません。"+buildFailure,diagnostics)){
+                        continue;
+                    }
                     インターセプターXmlコメント追加(builder,target);
                     builder.AppendLine("    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
                     builder.AppendLine($"    {target.InterceptsLocationAttributeText}");
                     builder.AppendLine($"    public static {target.ReturnTypeName} {target.MethodName}{target.MethodTypeParameterList}({target.InterceptorParameterList}){target.TypeParameterConstraintClause} {{");
-                    if(GenerationPipeline.未対応Enumerableメソッド一覧取得(target) is { Count:>0 } unsupportedMethods) {
+                    if(unsupportedNames is { Count:>0 } unsupportedMethods) {
                         var loc1 = target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
                         diagnostics.Add(Diagnostic.Create(展開失敗警告Descriptor,loc1,target.Method.Name));
                         インデント付き追記(builder,RenderUnsupportedLocalMethodBody(unsupportedMethods),"        ");
@@ -241,6 +252,12 @@ public sealed partial class FLinqIncrementalGenerator {
                     continue;
                 }
                 if(emittedMethodNames.Contains(target.MethodName)) {
+                    continue;
+                }
+                // 生成器の中の例外でも、ビュー・関数を読むメソッドなら実行時の例外の本体にせずコンパイルエラーにする(設計 I9)。
+                if(target.IsLocalMethodInterception
+                    &&ビュー関数を読むメソッドの失敗を報告する(target,"メソッドの本体の生成中にエラーが発生しました: "+ex.GetType().Name+" "+ex.Message,diagnostics)){
+                    emittedMethodNames.Add(target.MethodName);
                     continue;
                 }
 
@@ -362,6 +379,24 @@ public sealed partial class FLinqIncrementalGenerator {
             .Replace("<","&lt;",StringComparison.Ordinal)
             .Replace(">","&gt;",StringComparison.Ordinal);
     private const string 例外の式の呼び出し="global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(";
+
+    /// <summary>
+    /// 傍受するメソッドがビュー・関数(DB の入口への拡張メンバー)を読んでいれば、組み立ての失敗を FLINQ007 として報告して true を返す。
+    /// 呼び出し側は差し替えを出さない(元の呼び出しのまま組み立ては止まる)。読んでいなければ何もせず false(従来どおり FLINQ002)。
+    /// </summary>
+    private static bool ビュー関数を読むメソッドの失敗を報告する(Linq傍受対象型 target,string reason,List<Diagnostic> diagnostics) {
+        if(target.Method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not MethodDeclarationSyntax declaration) {
+            return false;
+        }
+        var model = target.SemanticModel.Compilation.GetSemanticModel(declaration.SyntaxTree);
+        if(!MemberBodyInlining.TryFindDatabaseQueryMember(declaration,model,out var member,out var site)) {
+            return false;
+        }
+        var callerLocation = target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
+        diagnostics.Add(Diagnostic.Create(ビュー関数展開失敗Descriptor,callerLocation,(IEnumerable<Location>)new[]{site.GetLocation()},
+            target.Method.Name,NormalizeExpressionText(site.ToString()),member.ToDisplayString(),reason));
+        return true;
+    }
 
     /// <summary>
     /// 最後に出力する本体に残った「書き写せない式」のうち、ビュー・関数(IReader への拡張メンバー)の本体から取り込んだものを FLINQ007 にする。

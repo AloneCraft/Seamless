@@ -63,6 +63,25 @@ internal static class MemberBodyInlining{
         return false;
     }
 
+    /// <summary>
+    /// メソッドの本体がビュー・関数(DB の入口への拡張メンバー)を読んでいれば、最初の1つとその場所を返す。
+    /// 本体を組み立てられなかったときに、実行時の例外の本体にせずコンパイルエラー(FLINQ007)にするかを決めるのに使う(設計 I9)。
+    /// 取り込めるかどうか(本体が式1つか、など)は問わない。
+    /// </summary>
+    internal static bool TryFindDatabaseQueryMember(SyntaxNode body,SemanticModel model,out ISymbol member,out SyntaxNode site){
+        foreach(var node in body.DescendantNodesAndSelf()){
+            if(node is not (InvocationExpressionSyntax or MemberAccessExpressionSyntax or IdentifierNameSyntax)){continue;}
+            if(model.GetSymbolInfo(node).Symbol is{} symbol&&IsDatabaseQueryMember(symbol)){
+                member=symbol;
+                site=node;
+                return true;
+            }
+        }
+        member=null!;
+        site=null!;
+        return false;
+    }
+
     private readonly record struct Candidate(SyntaxNode Node,ISymbol Member,ExpressionSyntax Body,SemanticModel BodyModel,IParameterSymbol? ReceiverParameter,ExpressionSyntax? Receiver);
 
     private static Candidate? FindCandidate(MethodDeclarationSyntax method,SemanticModel model,HashSet<string> rejected,out string site){

@@ -76,9 +76,33 @@ internal static class SetCallLowering{
             &&consumer.Parent is InvocationExpressionSyntax call&&IsLowerableSetCall(call,model);
     }
 
+    /// <summary>
+    /// Set の呼び出しを System.Linq へ下げず、生成コードでも Set の公開メソッドの呼び出しとして残すか(2026-12-06 利用者の決定 A')。
+    /// 結果が ISet 型の引数として渡される(例: Set.Recursive の基底・入力)とき、その連鎖の前の段も含めて残す。
+    /// System.Linq へ下げると IEnumerable になり、ISet を受け取る引数へ渡せないため。基底・入力は列挙ごとに1回しか読まないので、
+    /// FLinq の最適化を受けなくても速さはほとんど変わらない。ラムダの中は残さない(行ごとに集合を計算し直すことになるので、FLINQ007 のまま)。
+    /// </summary>
+    internal static bool IsKeptAsSetCall(InvocationExpressionSyntax invocation,SemanticModel model){
+        if(!IsSetCall(invocation,model,out var method)||IsTableCall(method)){return false;}
+        if(invocation.Ancestors().Any(static ancestor=>ancestor is AnonymousFunctionExpressionSyntax)){return false;}
+        SyntaxNode current=invocation;
+        while(current.Parent is ParenthesizedExpressionSyntax parenthesized){current=parenthesized;}
+        // SQL の射影(ProjectRows)は IEnumerable を受け取る形もあり、下の IsLowerableSetCall の決まりで下げて結び付け直すので、残さない。
+        if(current.Parent is ArgumentSyntax argument
+            &&model.GetOperation(argument) is Microsoft.CodeAnalysis.Operations.IArgumentOperation{Parameter:{Type:INamedTypeSymbol{TypeArguments.Length:1} parameterType,ContainingSymbol:IMethodSymbol callee}}
+            &&parameterType.OriginalDefinition.ToDisplayString()=="Seamless.Collections.ISet<T>"
+            &&!IsSqlProjection(callee)){
+            return true;
+        }
+        // 連鎖の前の段: 受け取る側の Set の呼び出しを残すなら、こちらも残す。
+        return current.Parent is MemberAccessExpressionSyntax access&&access.Expression==current
+            &&access.Parent is InvocationExpressionSyntax consumer&&IsKeptAsSetCall(consumer,model);
+    }
+
     // 結果を LINQ の演算(System.Linq・Seamless.Linq.Enumerable・Set)が受け取るか。受け取らない Set の呼び出しは ISet のまま残す。
     private static bool IsLowerableSetCall(InvocationExpressionSyntax invocation,SemanticModel model){
         if(!IsSetCall(invocation,model,out var method)||method.Name is "SelectWindow" or "LeftJoinPairs"){return false;}
+        if(IsKeptAsSetCall(invocation,model)){return false;}
         SyntaxNode current=invocation;
         while(current.Parent is ParenthesizedExpressionSyntax parenthesized){current=parenthesized;}
         if(current.Parent is MemberAccessExpressionSyntax access&&access.Expression==current

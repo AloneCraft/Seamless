@@ -593,9 +593,11 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"
                 &&invocation.Expression is MemberAccessExpressionSyntax extensionMemberAccess) {
                 var extensionDefinition=method.ReducedFrom??method;
+                // ISet 型の引数として渡す Set の呼び出し(SetCallLowering.IsKeptAsSetCall)も、Set の公開メソッドの呼び出しとして書く(2026-12-06 利用者の決定 A')。
                 if(IsWindowProjection(extensionDefinition)
                     ||extensionDefinition is {Name:"LeftJoinPairs"}
-                    &&extensionDefinition.ContainingType.ToDisplayString()=="Seamless.Linq.Set"){
+                    &&extensionDefinition.ContainingType.ToDisplayString()=="Seamless.Linq.Set"
+                    ||SetCallLowering.IsKeptAsSetCall(invocation,semanticModel)){
                     // 公開演算を列挙の起点として生成する。名前付き実引数は記述順に評価する。
                     var receiver=RenderExpressionForGeneratedMethod(extensionMemberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
                     var arguments=invocation.ArgumentList.Arguments.Select(argument=>

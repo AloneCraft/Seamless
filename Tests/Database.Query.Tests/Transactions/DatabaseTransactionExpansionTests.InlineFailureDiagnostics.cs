@@ -81,6 +81,26 @@ public sealed partial class DatabaseTransactionExpansionTests{
         }
     }
 
+    // ビュー・関数を読むメソッドで、取り込みの後に本体を組み立てられないとき(並列の指示 Parallel を置けない位置に置くなど)も、
+    // 実行時の例外の本体にせず FLINQ007 にして差し替えない(設計 I9。2026-12-06 利用者の決定)。
+    // 同じ形でもビュー・関数を読まないメソッドは FLINQ002(UnsupportedParallelHintsProduceExpansionWarnings)。
+    [Fact]
+    public void MethodReadingViewThatCannotBeBuiltIsCompileError(){
+        var source=InlineFailureSource(false,"q.Items.Select(static i=>new Row(i.Key,i.Value))")
+            .Replace("r.Probe.AsEnumerable().ToArray();","r.Probe.AsEnumerable().Where(static x=>x.Key>0).Parallel(2).ToArray();",StringComparison.Ordinal);
+        Assert.Contains(".Parallel(2)",source,StringComparison.Ordinal);
+        var(diagnostics,generated)=this.GenerateAllowingErrors(source,"ViewMethodBodyFailure");
+        var report=string.Join(Environment.NewLine,diagnostics.Select(static item=>item.ToString()));
+        var errors=diagnostics.Where(static item=>item.Id=="FLINQ007").ToArray();
+        Assert.True(errors.Length>0,"FLINQ007 がありません。"+Environment.NewLine+report);
+        Assert.All(errors,error=>{
+            Assert.Equal(DiagnosticSeverity.Error,error.Severity);
+            Assert.Equal("ViewMethodBodyFailure.cs",error.Location.SourceTree!.FilePath);
+        });
+        Assert.DoesNotContain(diagnostics,static item=>item.Id=="FLINQ002");
+        Assert.DoesNotContain(generated,static text=>text.Contains("UnsupportedLinqExpansion(",StringComparison.Ordinal));
+    }
+
     // 比較: 入れ子でない形は展開でき、診断も例外の式も出ない。
     [Theory]
     [InlineData(false)]
