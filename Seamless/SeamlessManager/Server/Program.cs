@@ -255,7 +255,7 @@ public static partial class Program{
     }
     internal static FileStream LockOffline(string root){
         ManagementStore.RequireStorage(root);
-        try{return new FileStream(Path.Combine(root,"management.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}catch(IOException error){throw new IOException("管理領域を排他取得できません。対象サーバーを停止してから実行してください。",error);}
+        return ManagementStore.OpenExclusiveLock(root);
     }
     public static void ResetPassword(string root,string user,string backup,string password){
         ManagementStore.ValidateAccountName(user);if(password.Length<12){throw new ManagementException("Validation","パスワードは12文字以上にしてください。");}

@@ -65,6 +65,16 @@ public sealed partial class ManagementStore:IDisposable{
     internal static bool IsBuildWorkEntry(string name)=>name.Equals("Temp",StringComparison.OrdinalIgnoreCase)||
         name.Equals("Temp.link",StringComparison.OrdinalIgnoreCase)||
         OperatingSystem.IsWindows()&&name.Equals("Temp.lnk",StringComparison.OrdinalIgnoreCase);
+    // 管理領域の錠を排他で開く。別のサーバーや開発用の配置処理(Deploy-DevelopmentServer.ps1)がつかんでいるときは、
+    // 英語のままの例外ではなく、何を止めればよいかを日本語で伝える。錠の場所は引用符で囲んで残す(診断が文から拾う)。
+    internal static FileStream OpenExclusiveLock(string root){
+        var path=Path.Combine(root,"management.lock");
+        try{return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+        catch(IOException error)when(error is not DirectoryNotFoundException and not PathTooLongException){
+            // 型は IOException のまま、元の HResult(共有違反 0x80070020 など)を引き継いで呼び出し側の判定を変えない。
+            throw new IOException($"管理領域を排他取得できません('{path}')。同じ管理領域を使う別のサーバーか、開発用サーバーの配置処理が動いています。終了してから実行してください。",error.HResult);
+        }
+    }
     public ManagementStore(string root):this(root,false){}
     internal ManagementStore(string root,FileStream exclusiveOwner):this(root,false,exclusiveOwner){}
     internal ManagementStore(string root,FileStream exclusiveOwner,bool leaveOwnerOpen):this(root,false,exclusiveOwner){this.leaveOwnerOpen=leaveOwnerOpen;}
@@ -72,7 +82,7 @@ public sealed partial class ManagementStore:IDisposable{
         this.Root=Path.GetFullPath(root);
         this.BuildWorkRoot=ResolveBuildWorkRoot(this.Root);
         if(!initializing&&!Directory.Exists(this.Root)){RequireStorage(this.Root);}
-        this.owner=exclusiveOwner??new FileStream(Path.Combine(this.Root,"management.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        this.owner=exclusiveOwner??OpenExclusiveLock(this.Root);
         ManagementDatabase? opened=null;
         try{
             if(initializing){

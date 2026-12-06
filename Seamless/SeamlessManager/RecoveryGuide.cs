@@ -50,7 +50,7 @@ public static class RecoveryGuide{
                     tool+" reset-password --root "+root+" --user <利用者名> --backup \"<空の新しいフォルダー>\"",context.Root),
                 new RecoveryStep("サーバーを起動し直し、新しいパスワードでログインします。")}),
             RecoveryScenario.ServerWontStart=>("サーバーが起動できない",new[]{
-                new RecoveryStep("エラー文を確かめます。「排他取得できません」なら、同じ管理領域を使う別のサーバーが動いています。それを止めてから起動し直します。"),
+                new RecoveryStep("エラー文を確かめます。「排他取得できません」なら、同じ管理領域を使う別のサーバーか、開発用サーバーの配置処理が動いています。それが終わるか止めてから起動し直します。"),
                 new RecoveryStep("「管理ヘッダーがありません」「バックアップから復旧してください」など、管理領域が壊れているときは「バックアップから戻す」の手順へ進みます。",tool+" recovery-guide --scenario restore --root "+root+" --backup "+backup),
                 new RecoveryStep("管理領域のフォルダーを開いて、system フォルダーがあるか確かめます。",null,context.Root)}),
             RecoveryScenario.InterruptedMigration=>("移行が途中で止まった",Migration(context,stop,tool,root)),

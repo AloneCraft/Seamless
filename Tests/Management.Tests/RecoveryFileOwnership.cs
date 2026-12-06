@@ -17,7 +17,7 @@ public sealed class RecoveryFileOwnership{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
             while(!File.Exists(marker)){Assert.False(child.HasExited,"ロック保持プロセスが準備前に終了しました。");await Task.Delay(10,timeout.Token);}
             var ready=JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(marker,timeout.Token));Assert.Equal(child.Id,ready.GetProperty("Pid").GetInt32());Assert.Equal(created,ready.GetProperty("Created").GetDateTime());
-            var failure=Assert.Throws<IOException>(()=>new ManagementStore(root));Assert.Equal(unchecked((int)0x80070020),failure.HResult);
+            var failure=Assert.Throws<IOException>(()=>new ManagementStore(root));Assert.Equal(unchecked((int)0x80070020),failure.HResult);Assert.Contains("排他取得できません",failure.Message);
             var owners=RecoveryLockDiagnostic.Owners(path);Assert.Contains(owners,owner=>owner.Pid==child.Id&&owner.Created==created);
             await File.WriteAllTextAsync(root+".owner-proof.json",JsonSerializer.Serialize(new{Path=path,ChildPid=child.Id,ChildCreated=created,Owners=owners}),timeout.Token);
             child.Kill(entireProcessTree:true);Assert.True(child.WaitForExit(15000));
