@@ -212,6 +212,8 @@ public abstract partial class DatabaseContainer{
         internal IReadOnlySet<string> Targets=>this.targets;
 
         public void Prepare<TKey,TRecord>(Relation<TKey,TRecord> relation,IEnumerable<TRecord> rows) where TKey:struct where TRecord:struct{
+            // Relation に入る値をそろえ、NULL・NaN を拒む(RelationValues)。
+            rows=RelationValues<TRecord>.AdmitAll(rows);
             var stored=(StoredTable<TKey,TRecord>)relation.Backing;
             if(this.gateway){
                 this.DemandNewTarget(stored.Name);
@@ -226,6 +228,8 @@ public abstract partial class DatabaseContainer{
         }
 
         public void Prepare<TRecord>(Relation<TRecord> relation,IEnumerable<TRecord> rows) where TRecord:notnull{
+            // Relation に入る値をそろえ、NULL・NaN を拒む(RelationValues)。
+            rows=RelationValues<TRecord>.AdmitAll(rows);
             var stored=(StoredTable<TRecord>)relation.Backing;
             if(this.gateway){
                 this.DemandNewTarget(stored.Name);

@@ -350,10 +350,10 @@ public abstract partial class DatabaseContainer:IDisposable {
         SqlServer.SqlServerImportedInsertTriggers.For<TRecord>.HasTrigger;
 
     protected static void AssignRelation<TKey,TRecord>(Relation<TKey,TRecord> target,Relation<TKey,TRecord> value) where TKey:notnull=>
-        target.Backing.Assign(value.Backing);
+        target.Backing.Assign(RelationAdmission.Admit(value.Backing));
 
     protected static void ImportRelationRow<TKey,TRecord>(Relation<TKey,TRecord> target,TRecord row) where TKey:notnull=>
-        target.Backing.Insert(row);
+        target.Backing.Insert(RelationValues<TRecord>.Admit(row));
 
     internal StoredTable<TKey,TRecord> GetTable<TKey,TRecord>(
         Func<TRecord,TKey> keySelector,

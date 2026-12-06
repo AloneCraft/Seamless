@@ -1129,6 +1129,53 @@ public sealed class DatabaseContainerGeneratorTests {
             """));
     }
 
+    // Relation の列は NULL を持たず、型は参照を含まない型か string だけ(Document/関係代数言語/RelationとManagerの設計.md の3・3b)。Table は今までどおり。
+    [Fact,Trait("Category","Unit")]
+    public void RelationColumnsRejectNullableAndReferenceTypes() {
+        static string Source(string row,string collection)=>$$$"""
+            namespace Sample {
+                internal static partial class DatabaseGenerator;
+                public struct Inner{public int Value;}
+                public struct InnerNullable{public int? Value;}
+                public struct InnerText{public string Text;}
+                public readonly record struct Row({{{row}}});
+                public sealed partial class Catalog(global::Seamless.Database.DatabaseContainerOptions options):global::Seamless.Database.DatabaseContainer(options){
+                    public partial global::Seamless.Database.{{{collection}}}<Row> Rows{get;{{{(collection=="Relation"?"set;":"")}}}}
+                }
+            }
+            """;
+        string[] Errors(string row,string collection="Relation")=>Run(Source(row,collection)).Diagnostics.Where(static diagnostic=>diagnostic.Id=="SDB016")
+            .Select(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error?diagnostic.GetMessage():"not an error").ToArray();
+        Assert.Empty(Errors("int Id,string Name,double Price,decimal Amount,global::System.DateTime At,global::System.Guid Key,Inner Part"));
+        Assert.Contains(Errors("int Id,int? Count"),static message=>message.Contains("'Count'",StringComparison.Ordinal)&&message.Contains("NULL",StringComparison.Ordinal));
+        Assert.Contains(Errors("int Id,string? Name"),static message=>message.Contains("'Name'",StringComparison.Ordinal)&&message.Contains("NULL",StringComparison.Ordinal));
+        Assert.Contains(Errors("int Id,InnerNullable Part"),static message=>message.Contains("'Part'",StringComparison.Ordinal)&&message.Contains("int?",StringComparison.Ordinal));
+        Assert.Contains(Errors("int Id,byte[] Data"),static message=>message.Contains("'Data'",StringComparison.Ordinal)&&message.Contains("blittable",StringComparison.Ordinal));
+        Assert.Contains(Errors("int Id,InnerText Part"),static message=>message.Contains("'Part'",StringComparison.Ordinal)&&message.Contains("blittable",StringComparison.Ordinal));
+        Assert.Contains(Errors("int Id,object Value"),static message=>message.Contains("'Value'",StringComparison.Ordinal));
+        // NULL 注釈が無効な場所の string は、NULL でないと言い切れない。
+        Assert.Contains(Errors("""
+            int Id,
+            #nullable disable
+            string Name
+            #nullable restore
+            """),static message=>message.Contains("#nullable enable",StringComparison.Ordinal));
+        // Table には制限が無い。
+        Assert.Empty(Errors("int Id,int? Count,string? Name,byte[] Data","Table"));
+        // Manager が作る形(Relations 名前空間の partial の列)も、宣言した列の型で見る。
+        var generated=Run("""
+            namespace Sample {
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer;
+            }
+            namespace Sample.Relations {
+                public partial struct Row{[global::Seamless.Database.Key] public partial int Id{get;}public partial string Name{get;}public partial string? Note{get;}}
+            }
+            """).Diagnostics.Where(static diagnostic=>diagnostic.Id=="SDB016").Select(static diagnostic=>diagnostic.GetMessage()).ToArray();
+        Assert.Contains(generated,static message=>message.Contains("'Note'",StringComparison.Ordinal));
+        Assert.DoesNotContain(generated,static message=>message.Contains("'Name'",StringComparison.Ordinal)||message.Contains("'Id'",StringComparison.Ordinal));
+    }
+
     // 名前を文字列で持つ古い形の属性は、互換を持たずにコンパイルエラーにする。
     [Theory,Trait("Category","Unit")]
     [InlineData("""public struct Row{[global::Seamless.Database.ImportedDatabaseColumn("Id")] public int Id{get;init;}}""")]

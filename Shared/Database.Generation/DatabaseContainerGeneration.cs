@@ -48,6 +48,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private static readonly DiagnosticDescriptor ForeignKeyMismatch=new(
         "SDB015","外部キーの列を参照先のキーとそろえてください","{0}",
         "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+    private static readonly DiagnosticDescriptor InvalidRelationColumn=new(
+        "SDB016","Relation の列の型を確かめてください","{0}",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
 
     private static bool IsDatabaseConstraint(IMethodSymbol method)=>method.GetAttributes().Any(static attribute=>
         attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.DatabaseConstraintAttribute");
@@ -190,6 +193,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             }
             foreach(var table in tableObjects.Where(static item=>item.Kind=="Table"&&item.RowSymbol is not null)){
                 ruleTables.Add((target.Symbol,table));
+                if(IsRelation(table)){ValidateRelationColumns(context,table);}
 #if !NETSTANDARD2_0
                 if(IsRelation(table)){ValidateImportedRelationFeatures(context,table);}
 #endif
@@ -370,6 +374,46 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             }
             bridge.AppendLine("}");
             context.AddSource(database.ToDisplayString()+".TableTriggers.g.cs",SourceText.From(bridge.ToString(),Encoding.UTF8));
+        }
+    }
+
+    // [Relation/列の型] Relation の列は NULL を持たず、型は参照を含まない型(blittable)か string だけ(Document/関係代数言語/RelationとManagerの設計.md の3・3b)。
+    // 列は行型のインスタンスのプロパティ(DatabaseSqlNames と同じ数え方)。partial の列は生成器が裏の格納を作るので、宣言の型で見る。
+    private static void ValidateRelationColumns(SourceProductionContext context,ObjectDeclaration table){
+        if(table.RowSymbol is not INamedTypeSymbol row){return;}
+        foreach(var column in row.GetMembers().OfType<IPropertySymbol>().Where(static property=>!property.IsStatic&&!property.IsIndexer&&property.PartialDefinitionPart is null)){
+            var location=column.Locations.FirstOrDefault(static location=>location.IsInSource)??table.Location;
+            var type=column.Type;
+            var typeName=type.ToDisplayString();
+            if(type.SpecialType==SpecialType.System_String){
+                if(column.NullableAnnotation==NullableAnnotation.Annotated){
+                    Report(location,$"Relation '{table.Name}' の列 '{column.Name}' は NULL を許す型 '{typeName}' です。Relation の列は NULL を持てません。'?' を外してください。");
+                }else if(column.NullableAnnotation==NullableAnnotation.None){
+                    Report(location,$"Relation '{table.Name}' の列 '{column.Name}' は NULL 注釈が無効な場所で宣言されています。Relation の列は NULL を持てないので、#nullable enable の中で宣言してください。");
+                }
+                continue;
+            }
+            if(!type.IsUnmanagedType){
+                Report(location,$"Relation '{table.Name}' の列 '{column.Name}' の型 '{typeName}' は使えません。Relation の列は参照を含まない型(blittable)か string だけです。");
+                continue;
+            }
+            if(FindNullable(type,0) is{} nullable){
+                var inner="";
+                if(!SymbolEqualityComparer.Default.Equals(nullable,type)){inner=$"(中の '{nullable.ToDisplayString()}')";}
+                Report(location,$"Relation '{table.Name}' の列 '{column.Name}' は NULL を許す型 '{typeName}'{inner}です。Relation の列は NULL を持てません。");
+            }
+        }
+
+        void Report(Location location,string message)=>context.ReportDiagnostic(Diagnostic.Create(InvalidRelationColumn,location,message));
+
+        // 参照を含まない構造体の中に Nullable<T> があれば返す。
+        static ITypeSymbol? FindNullable(ITypeSymbol type,int depth){
+            if(type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){return type;}
+            if(depth>=16||type.TypeKind!=TypeKind.Struct||type.SpecialType!=SpecialType.None){return null;}
+            foreach(var inner in type.GetMembers().OfType<IFieldSymbol>().Where(static field=>!field.IsStatic&&!field.IsConst)){
+                if(FindNullable(inner.Type,depth+1) is{} found){return found;}
+            }
+            return null;
         }
     }
 

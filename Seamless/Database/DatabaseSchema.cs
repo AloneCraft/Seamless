@@ -38,7 +38,7 @@ public abstract class DatabaseSchema {
         where TKey:struct where TRecord:struct=>this.database.GetRelation(keySelector,$"{this.Name}.{name}");
 
     protected static void AssignRelation<TKey,TRecord>(Relation<TKey,TRecord> target,Relation<TKey,TRecord> value) where TKey:notnull=>
-        target.Backing.Assign(value.Backing);
+        target.Backing.Assign(RelationAdmission.Admit(value.Backing));
 
     protected MaterializedView<TKey,TRecord> MaterializedView<TKey,TRecord>(
         Func<TRecord,TKey> keySelector,
