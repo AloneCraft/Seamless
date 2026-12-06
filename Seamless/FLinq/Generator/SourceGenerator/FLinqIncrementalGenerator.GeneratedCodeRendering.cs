@@ -491,7 +491,7 @@ public sealed partial class FLinqIncrementalGenerator {
     ///   <item><description><b>呼び出し式</b>: <c>nameof(…)</c> は評価済み文字列リテラルに変換。
     ///     非拡張メソッドは <see cref="TryRenderOrdinaryMethodInvocationExpression"/> でインライン化または UnsafeAccessor 化。
     ///     非 System.Linq 拡張メソッドは <see cref="TryRenderExtensionMethodInvocationExpression"/> でインライン化。
-    ///     失敗した場合は <see cref="RenderInlineFailureInvocationExpression"/> で例外式に置換。</description></item>
+    ///     失敗した場合は <see cref="RenderInlineFailureInvocationExpression"/> で例外式に置換し、置き換えを記録する(書き出すときに診断にする)。</description></item>
     ///   <item><description><b>識別子</b>: 非 public 静的フィールドはコンスタントなら値展開し、それ以外は UnsafeAccessor 経由の参照に変換する。</description></item>
     ///   <item><description><b>メンバーアクセス（メソッドグループ）</b>: 非 public メソッドへのデリゲート参照を UnsafeAccessor ラムダに変換する。</description></item>
     ///   <item><description><b>オブジェクト生成</b>: 型名を完全修飾名に置換して生成 namespace での参照エラーを防ぐ。</description></item>
@@ -520,7 +520,7 @@ public sealed partial class FLinqIncrementalGenerator {
         // 仕様メモ:
         // - 拡張メソッド呼び出し（ReducedFrom != null, Enumerable以外）は本文を式へインライン化する。
         // - 普通メソッド呼び出し（非拡張）はインライン化しない。生成コードから呼べない非 public は UnsafeAccessor で元呼び出しを維持する。
-        // - インライン化対象を元呼び出しへ黙って戻す経路は作らず、未対応は生成コード上の例外式にする。
+        // - インライン化対象を元呼び出しへ黙って戻す経路は作らず、未対応は生成コード上の例外式にする。例外式は必ずコンパイル時の診断を伴う(ExpressionInlineFailures)。
         // 最適化: DescendantNodesAndSelf() を 1 回だけ実行し、すべてのノード種別を一括収集する。
         var allNodes = expression.DescendantNodesAndSelf().ToList();
         var allInvocations = new List<InvocationExpressionSyntax>(allNodes.Count);
@@ -587,7 +587,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     continue;
                 }
 
-                text=ReplaceExpressionFragment(text,invocationText,RenderInlineFailureInvocationExpression(method));
+                text=ReplaceExpressionFragment(text,invocationText,RenderInlineFailureInvocationExpression(method,invocation));
                 foreach(var desc in invocation.DescendantNodes().OfType<InvocationExpressionSyntax>()) processedInvocations.Add(desc);
             } else if(method.ReducedFrom is not null
                 &&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"
@@ -620,7 +620,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 } else if(TryRenderExtensionMethodInvocationExpression(method,invocation,extensionMemberAccess,semanticModel,containingType,unsafeAccessorCollector,replacementMap,out var inlineExtensionText)) {
                     text=ReplaceExpressionFragment(text,invocationText,inlineExtensionText);
                 } else {
-                    text=ReplaceExpressionFragment(text,invocationText,RenderInlineFailureInvocationExpression(method));
+                    text=ReplaceExpressionFragment(text,invocationText,RenderInlineFailureInvocationExpression(method,invocation));
                 }
                 foreach(var desc in invocation.DescendantNodes().OfType<InvocationExpressionSyntax>()) processedInvocations.Add(desc);
             }
@@ -1330,9 +1330,12 @@ public sealed partial class FLinqIncrementalGenerator {
     /// ローカルヘルパーメソッドをインライン化できなかった場合の代替式を生成する。
     /// 静かなフォールバックを作らず、実行時に即例外を投げるラムダ式を返す。
     /// <c>void</c> メソッドは <c>Action</c>、戻り値あり は <c>Func&lt;TResult&gt;</c> のキャストで即呼び出しする。
+    /// 置き換えは <see cref="ExpressionInlineFailures"/> に記録し、傍受メソッドを書き出すときにコンパイル時の診断にする
+    /// (ビュー・関数の中なら FLINQ007 のエラーにして差し替えない。それ以外は FLINQ002 の警告)。
     /// </summary>
-    private static string RenderInlineFailureInvocationExpression(IMethodSymbol method) {
-        var message = EscapeStringLiteral($"Local helper method '{method.Name}' could not be inlined. Forwarding is disabled.");
+    private static string RenderInlineFailureInvocationExpression(IMethodSymbol method,InvocationExpressionSyntax invocation) {
+        var marker = ExpressionInlineFailures.Add(method,invocation);
+        var message = EscapeStringLiteral($"Local helper method '{method.Name}' could not be inlined. Forwarding is disabled.{marker}");
         return method.ReturnsVoid
             ? $"((global::System.Action)(()=>throw global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(\"{method.Name}\",\"{message}\")))()"
             : $"((global::System.Func<{method.ReturnType.ToDisplayString(完全修飾形式)}>)(()=>throw global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(\"{method.Name}\",\"{message}\")))()";

@@ -127,6 +127,7 @@ public sealed partial class FLinqIncrementalGenerator {
     /// <list type="number">
     ///   <item><description><see cref="型スタック取得"/> でネスト型の階層スタックを取得し、外側から順に <c>internal static class</c> を開く。</description></item>
     ///   <item><description>各ターゲットについて <see cref="ローカル傍受メソッド本体構築"/> を試みる。成功すれば <c>[InterceptsLocation]</c> 付きメソッドを出力する。</description></item>
+    ///   <item><description>成功しても、本体にラムダの中の書き写せない式(例外の式)が残れば診断を出す。ビュー・関数の本体から取り込んだものは FLINQ007 にして差し替えを出さず、それ以外は FLINQ002 の警告にする。</description></item>
     ///   <item><description>本体構築に失敗した場合は Fragment 未対応か展開不能かを判別し、いずれも例外 throw を生成して FLINQ002 警告を発行する（静かなフォールバックは作らない）。</description></item>
     ///   <item><description>例外が発生した場合も同様に例外 throw コードを生成し、同一メソッドへの二重出力は <c>emittedMethodNames</c> で抑制する。</description></item>
     ///   <item><description>UnsafeAccessor 宣言はクラス直下に出力し、型スタックを逆順に閉じる。</description></item>
@@ -156,6 +157,8 @@ public sealed partial class FLinqIncrementalGenerator {
             state.EmittedUnsafeAccessors.UnionWith(emittedUnsafeAccessors);
             var pipeline=new GenerationPipeline(state);
             var fragmentBuilder=new LinqFragmentBuilder(pipeline);
+            // [書き写せない式] ラムダの中の呼び出しを例外の式に置き換えた箇所を、この傍受メソッドの生成の間だけ記録する。
+            var 書き写せない式=ExpressionInlineFailures.Begin();
             try {
                 if(target.IsLocalMethodInterception) {
                     var ローカル静的メソッド群 = string.Empty;
@@ -173,6 +176,11 @@ public sealed partial class FLinqIncrementalGenerator {
                         ローカル本体=QueryProbeMarkers.Strip(ローカル本体);
                         var 目印付き補助処理=ローカル静的メソッド群;
                         ローカル静的メソッド群=QueryProbeMarkers.Strip(ローカル静的メソッド群);
+                        // ビュー・関数の中で書き写せなかった呼び出しは、実行時へ回さずコンパイルエラーにする(差し替えも出さない。設計 I9)。
+                        if(ビュー関数の書き写せない式を報告する(target,書き写せない式,ローカル静的メソッド群+"\n"+ローカル本体,diagnostics)){
+                            continue;
+                        }
+                        var 書き出し開始=builder.Length;
                         if(!string.IsNullOrWhiteSpace(ローカル静的メソッド群)) {
                             インデント付き追記(builder,ローカル静的メソッド群,"    ");
                         }
@@ -187,6 +195,7 @@ public sealed partial class FLinqIncrementalGenerator {
                         }
                         if(QueryProfileSource.Write(builder,target,state,ローカル本体,目印付き本体,planAttributes.ToString(),profileBinding,out var profileName)){
                             planDrafts[planDrafts.Count-1]=planDrafts[planDrafts.Count-1] with{ProfiledMethodName=profileName};
+                            書き出した例外の式を警告する(builder,書き出し開始,target,diagnostics);
                             continue;
                         }
                         builder.Append(planAttributes);
@@ -198,6 +207,7 @@ public sealed partial class FLinqIncrementalGenerator {
                         インデント付き追記(builder,ローカル本体,"        ");
                         builder.AppendLine("    }");
                         builder.AppendLine();
+                        書き出した例外の式を警告する(builder,書き出し開始,target,diagnostics);
                         continue;
                     }
 
@@ -250,6 +260,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 builder.AppendLine("    }");
                 builder.AppendLine();
             }finally{
+                書き写せない式.End();
                 emittedUnsafeAccessors.UnionWith(state.EmittedUnsafeAccessors);
                 if(state.Trace?.CreateDocument() is { } traceDocument){
                     traceDocuments.Add(traceDocument);
@@ -350,6 +361,86 @@ public sealed partial class FLinqIncrementalGenerator {
             .Replace("&","&amp;",StringComparison.Ordinal)
             .Replace("<","&lt;",StringComparison.Ordinal)
             .Replace(">","&gt;",StringComparison.Ordinal);
+    private const string 例外の式の呼び出し="global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(";
+
+    /// <summary>
+    /// 最後に出力する本体に残った「書き写せない式」のうち、ビュー・関数(IReader への拡張メンバー)の本体から取り込んだものを FLINQ007 にする。
+    /// 1つでも報告したら true を返す(呼び出し側は差し替えを出さない)。
+    /// <br/>ビューの本体から取り込んだ呼び出しには、元のソースの位置の注釈(<see cref="PlanSourceLocation"/>)が付いている。
+    /// その位置から元のソースの宣言をたどり、ビュー・関数かどうかを決める。注釈が無いものは呼び出し側のメソッドの式として扱う(FLINQ002)。
+    /// </summary>
+    private static bool ビュー関数の書き写せない式を報告する(Linq傍受対象型 target,ExpressionInlineFailures recorder,string generated,List<Diagnostic> diagnostics) {
+        var reported = false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var callerLocation = target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
+        foreach(var failure in recorder.Records) {
+            if(generated.IndexOf(failure.Marker,StringComparison.Ordinal)<0) {
+                continue;
+            }
+            if(!TryFindDatabaseQueryBody(failure.Node,target.SemanticModel.Compilation,out var member,out var site)) {
+                continue;
+            }
+            var siteText = NormalizeExpressionText(site.ToString());
+            if(!seen.Add(member.ToDisplayString()+"|"+site.SyntaxTree.FilePath+"|"+site.SpanStart)) {
+                continue;
+            }
+            diagnostics.Add(Diagnostic.Create(ビュー関数展開失敗Descriptor,callerLocation,(IEnumerable<Location>)new[]{site.GetLocation()},
+                target.Method.Name,siteText,member.ToDisplayString(),
+                $"ラムダの中の呼び出し '{failure.MethodName}' を生成コードへ書き写せません。実行時に別の動きへ切り替えません。"));
+            reported=true;
+        }
+        return reported;
+    }
+
+    /// <summary>
+    /// 書き写せなかった呼び出しが、ビュー・関数の本体から取り込んだものなら、そのメンバーと元のソースの式を返す。
+    /// 呼び出し自身か、いちばん近い祖先の位置の注釈を使う。
+    /// </summary>
+    private static bool TryFindDatabaseQueryBody(SyntaxNode node,Compilation compilation,out ISymbol member,out SyntaxNode site) {
+        member=null!;
+        site=null!;
+        foreach(var current in node.AncestorsAndSelf()) {
+            if(!current.HasAnnotations(PlanSourceLocation.AnnotationKind)) {
+                continue;
+            }
+            foreach(var location in PlanSourceLocation.Read(current)) {
+                var tree = compilation.SyntaxTrees.FirstOrDefault(item=>string.Equals(item.FilePath,location.Path,StringComparison.Ordinal));
+                if(tree is null) {
+                    continue;
+                }
+                var root = tree.GetRoot();
+                var span = new Microsoft.CodeAnalysis.Text.TextSpan(location.Start,location.Length);
+                if(span.End>root.FullSpan.End) {
+                    continue;
+                }
+                var original = root.FindNode(span,getInnermostNodeForTie:true);
+                var declaration = original.AncestorsAndSelf().FirstOrDefault(static item=>item is PropertyDeclarationSyntax or MethodDeclarationSyntax);
+                if(declaration is null
+                    ||compilation.GetSemanticModel(tree).GetDeclaredSymbol(declaration) is not { } declared
+                    ||!MemberBodyInlining.IsDatabaseQueryMember(declared)) {
+                    return false;
+                }
+                member=declared;
+                site=original;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// この傍受メソッドとして書き出した部分に例外の式が残っていれば、FLINQ002 の警告を1つ出す。
+    /// ラムダの中の書き写しの失敗に限らず、終端の書き出し(PipelineTerminal の未対応の終端)なども含めて、例外の式を出すなら必ず診断を伴わせる。
+    /// </summary>
+    private static void 書き出した例外の式を警告する(StringBuilder builder,int start,Linq傍受対象型 target,List<Diagnostic> diagnostics) {
+        if(builder.ToString(start,builder.Length-start).IndexOf(例外の式の呼び出し,StringComparison.Ordinal)<0) {
+            return;
+        }
+        var location = target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
+        diagnostics.Add(Diagnostic.Create(展開失敗警告Descriptor,location,target.Method.Name));
+    }
+
     private static string RenderUnsupportedLocalMethodBody(IReadOnlyList<string> unsupportedMethods) {
         // Fragment クラスが存在しない Enumerable メソッドは、元実装へ黙って戻さず例外にする。
         // これにより「intercept 対象だったが未対応だった」ことを生成コードと実行時の両方で確認できる。

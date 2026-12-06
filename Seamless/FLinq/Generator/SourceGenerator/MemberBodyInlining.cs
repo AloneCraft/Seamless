@@ -177,7 +177,7 @@ internal static class MemberBodyInlining{
         FLinqIncrementalGenerator.TryGetLinqRewriteOverride(member.GetAttributes(),out var expand)&&!expand;
 
     /// <summary>DB の生成器が作る入口(IReader など)への拡張メンバー、つまりビュー・関数か。取り込めなければコンパイルエラーにする。</summary>
-    private static bool IsDatabaseQueryMember(ISymbol member)=>
+    internal static bool IsDatabaseQueryMember(ISymbol member)=>
         member.ContainingType is {IsExtension:true,ExtensionParameter.Type:INamedTypeSymbol{TypeKind:TypeKind.Interface} reader}
         &&IsDatabaseReaderInterface(reader);
 

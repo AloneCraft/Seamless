@@ -59,6 +59,8 @@ public sealed partial class FLinqIncrementalGenerator {
     // - Silent forwarding/fallback to System.Linq is forbidden for [LinqIntercept(true)] targets.
     // - When expansion is impossible, emit this warning and generate a runtime exception through
     //   GeneratedCodeHelpers.UnsupportedLinqExpansion.
+    // 例外の式を出すなら必ずこの警告(ビュー・関数の中なら FLINQ007)を伴わせる。メソッド全体を展開できない場合だけでなく、
+    // ラムダの中の呼び出しを書き写せない場合や、書き出した本体に例外の式が残る場合も含む(ExpressionInlineFailures)。
     private static readonly DiagnosticDescriptor 展開失敗警告Descriptor = new(
         id: "FLINQ002",
         title: "LINQ インターセプト展開失敗",
@@ -76,6 +78,7 @@ public sealed partial class FLinqIncrementalGenerator {
         isEnabledByDefault: true,
         description: "対象メソッドは yield return または await などの非インライン構文を含むため、FLinq のインラインゼロアロケーション最適化から除外され、素の System.Linq にフォールバックしました.");
     // ビュー・関数(DB の IReader への拡張メンバー)を呼び出し側へ取り込めなかったときのエラー。展開せずに実行時へ回すことはしない(設計 I9)。
+    // 本体を取り込めない場合と、取り込んだ本体のラムダの中の呼び出しを生成コードへ書き写せない場合の両方で出し、差し替えは出さない。
     private static readonly DiagnosticDescriptor ビュー関数展開失敗Descriptor = new(
         id: "FLINQ007",
         title: "ビュー・関数を呼び出し側へ展開できません",

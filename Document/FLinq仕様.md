@@ -32,6 +32,12 @@
 
 公開 `System.Linq.Enumerable` API 名は Registry の Coverage 一覧と照合します。実装対象外は `OperatorCoverageKind.Excluded` で明示します。重複 Key、Priority 競合、Factory 型、Coverage、ProviderNative プロファイルの整合性は Generator 初期化時に検証し、不整合時は `FLINQ006` を報告します。
 
+展開できない式を、元の `System.Linq` 呼び出しへ黙って戻すことはしません。生成コードを「呼ぶと例外を投げる式」(`GeneratedCodeHelpers.UnsupportedLinqExpansion`)にするときは、必ずコンパイル時の診断を出します。
+
+- ビュー・関数(DB の `IReader` などへの拡張メンバー)を呼び出し側へ展開できないときは `FLINQ007`(エラー)です。差し替えを出さず、実行時の回避もしません。本体を取り込めない場合に加え、取り込んだ本体のラムダの中の呼び出し(`Where` の条件・`Select` の射影・キーや結果を作る式など)を生成コードへ書き写せない場合も含みます。主な位置は呼び出し側のメソッド、追加の位置はビューの本体の中の式です。
+- それ以外の `[LinqIntercept(true)]` のメソッドで展開できないときは `FLINQ002`(警告)です。生成コードは例外の式になり、実行すると `InvalidOperationException` を投げます。メソッド全体を展開できない場合に加え、ラムダの中の呼び出しを書き写せない場合や、書き出した本体に例外の式が残る場合も含みます。
+- ラムダの中の書き写しは試して捨てることがあるため、置き換えた箇所は記録だけしておき(`ExpressionInlineFailures`)、最後に書き出す本体に残ったものだけを報告します。
+
 ## 配布互換性
 
 Generator アセンブリは `netstandard2.0`、Roslyn 依存は `Microsoft.CodeAnalysis.CSharp` と `Microsoft.CodeAnalysis.Analyzers` の 5.6.0 です。生成コードのランタイムは `Seamless.Linq` の `net10.0` を前提とします。FLinq NuGet は同じバージョンの `Seamless.Linq` パッケージに依存し、`Seamless.Linq.dll` を同梱しません。
