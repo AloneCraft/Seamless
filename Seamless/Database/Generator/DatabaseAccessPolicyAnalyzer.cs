@@ -127,7 +127,9 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Union" or "Intersect" or "Except","second") or
             ("Seamless.Linq.Set","Union" or "Intersect" or "Except","first" or "second") or
             ("Seamless.Linq.Set","Join" or "JoinPairs" or "LeftJoinPairs" or "LeftJoinPairsWithPrimaryKey" or "GroupJoin","outer" or "inner") or
-            ("Seamless.Linq.Set","Where" or "Select" or "SelectMany" or "GroupBy","source");
+            ("Seamless.Linq.Set","Where" or "Select" or "SelectMany" or "GroupBy","source") or
+            // 再帰は基底・変わらない入力・1回分の式を、同じ問い合わせの中で繰り返し読む(読み取りの範囲の外へは渡さない)。
+            ("Seamless.Linq.Set","Recursive","seed" or "input" or "step");
     }
 
     private static void AnalyzeBlock(SyntaxNodeAnalysisContext context){

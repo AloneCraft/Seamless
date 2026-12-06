@@ -150,6 +150,20 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
         Assert.All(diagnostics,diagnostic=>Assert.Equal("SDB010",diagnostic.Id));
     }
 
+    // 再帰の部品は、基底・変わらない入力・1回分の式を同じ問い合わせの中で読むだけなので、DB の集合を渡してよい。
+    [Fact,Trait("Category","Unit")]
+    public async Task RecursiveAcceptsReaderSetsAndStepCapturingTheReader(){
+        var diagnostics=await Analyze("""
+            public static void UseRecursive(Shop.IReader reader){
+                _=global::Seamless.Linq.Set.Recursive(reader.Items,reader.Other,
+                    static (delta,input)=>global::System.Linq.Enumerable.Join(delta,input,a=>a.Key,b=>b.Key,(a,b)=>a));
+                _=global::Seamless.Linq.Set.Recursive(reader.Items,
+                    delta=>global::System.Linq.Enumerable.Join(delta,reader.Other,a=>a.Key,b=>b.Key,(a,b)=>a));
+            }
+            """);
+        Assert.Empty(diagnostics);
+    }
+
     private static async Task<Diagnostic[]> Analyze(string methods){
         var source=$$"""
             using System;
