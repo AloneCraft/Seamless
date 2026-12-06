@@ -111,30 +111,47 @@ function Test-DeployedFiles($files) {
     return $serverFound
 }
 
+function Open-ManagementLocks {
+    Assert-NotLink $work
+    $initPath = Join-Path $work '.management-initialize.lock'
+    Assert-NotLink $initPath
+    $lockPath = Join-Path $work 'management.lock'
+    Assert-NotLink $lockPath
+    $locks = [pscustomobject]@{ Initialization = $null; Owner = $null }
+    try { $locks.Initialization = [IO.File]::Open($initPath, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { throw 'work の管理領域を初期化しています。終了後に F5 を実行してください。' }
+    if ([IO.File]::Exists($lockPath)) {
+        try { $locks.Owner = [IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None') }
+        catch [IO.IOException] {
+            $locks.Initialization.Dispose()
+            throw 'work の Server を停止してから F5 を実行してください。'
+        }
+    }
+    return $locks
+}
+
+function Close-ManagementLocks($locks) {
+    if ($null -eq $locks) { return }
+    if ($null -ne $locks.Owner) { $locks.Owner.Dispose() }
+    if ($null -ne $locks.Initialization) { $locks.Initialization.Dispose() }
+}
+
 Assert-NotLink $work
 Assert-NotLink $intermediate
 [void][IO.Directory]::CreateDirectory($work)
 [void][IO.Directory]::CreateDirectory($intermediate)
 $deployment = $null
-$initialization = $null
-$owner = $null
+$locks = $null
 try {
     $deploymentPath = Join-Path $intermediate '.development-server-deploy.lock'
     Assert-NotLink $deploymentPath
     try { $deployment = [IO.File]::Open($deploymentPath, 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { throw '別の Server 発行処理が進行中です。終了後に F5 を実行してください。' }
 
-    Assert-NotLink $work
-    $initPath = Join-Path $work '.management-initialize.lock'
-    Assert-NotLink $initPath
-    try { $initialization = [IO.File]::Open($initPath, 'OpenOrCreate', 'ReadWrite', 'None') }
-    catch [IO.IOException] { throw 'work の管理領域を初期化しています。終了後に F5 を実行してください。' }
-    $lockPath = Join-Path $work 'management.lock'
-    Assert-NotLink $lockPath
-    if ([IO.File]::Exists($lockPath)) {
-        try { $owner = [IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None') }
-        catch [IO.IOException] { throw 'work の Server を停止してから F5 を実行してください。' }
-    }
+    # 管理領域の錠は、work へファイルを置く間だけ持つ。指紋の計算と発行(合わせて数分以上)の間も持つと、
+    # その間に起動した Server が錠を取れずに終わる。ここでは Server が動いていないかを早めに確かめるだけで、すぐ放す。
+    $probe = Open-ManagementLocks
+    Close-ManagementLocks $probe
 
     Write-StartupTiming 'deploy-locks'
     Assert-NotLink $stamp
@@ -175,6 +192,8 @@ try {
             throw "発行ファイルの配置先にフォルダーがあります。 $relative"
         }
     }
+    # 発行の間に Server が起動されていれば、ここで止まる(動いている Server のファイルは書き換えない)。
+    $locks = Open-ManagementLocks
     $updated = 0
     $placementHash = [Security.Cryptography.SHA256]::Create()
     try {
@@ -190,6 +209,9 @@ try {
             $updated++
         }
     } finally { $placementHash.Dispose() }
+    # 置き終えたら錠を放す。この後の指紋の再計算と記録は work の発行ファイルを書き換えない。
+    Close-ManagementLocks $locks
+    $locks = $null
     Write-StartupTiming 'deploy-files'
     $fingerprintUnchanged = $fingerprint -and $fingerprint -ceq (Get-PublishInputFingerprint)
     Write-StartupTiming 'confirm-input-fingerprint'
@@ -206,8 +228,7 @@ try {
     }
     Write-Host "Server を配置しました。更新 $updated / $($files.Count) ファイル。 $work"
 } finally {
-    if ($null -ne $owner) { $owner.Dispose() }
-    if ($null -ne $initialization) { $initialization.Dispose() }
+    Close-ManagementLocks $locks
     if ($null -ne $deployment) { $deployment.Dispose() }
     $resolvedStaging = [IO.Path]::GetFullPath($staging)
     $objPrefix = [IO.Path]::GetFullPath($intermediate) + [IO.Path]::DirectorySeparatorChar
