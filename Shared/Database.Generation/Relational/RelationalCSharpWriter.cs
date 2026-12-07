@@ -175,6 +175,8 @@ internal sealed class RelationalCSharpWriter{
             this.AppendRowType(declaration,type.Name,type.Heading,type.Intermediate);
         }
         var builder=this.MembersOf(declaration.Schema);
+        // 目録が出どころ(.rel)を見分ける目印(RelationalDefinitionAttribute)。
+        builder.Append("        [global::Seamless.Database.RelationalDefinition]\n");
         builder.Append("#line ").Append(declaration.Span.Line.ToString(CultureInfo.InvariantCulture)).Append(" \"").Append(declaration.Path).Append("\"\n");
         builder.Append("        public ").Append(SetType).Append('<').Append(stage.Type).Append("> ").Append(Identifier(declaration.Name));
         if(declaration.IsFunction){

@@ -9,17 +9,20 @@ public sealed class オブジェクト表示順序{
         "SystemProperty"=>"SystemView",
         _=>種類
     };
-    /// <summary>ツリーの分類。Relation の表は「テーブル」ではなく「リレーション」に分ける。</summary>
+    /// <summary>
+    /// ツリーの分類。Relation の表は「テーブル」ではなく「リレーション」に、.rel から訳したビュー・関数は C# のビュー・関数とは別の分類に分ける。
+    /// </summary>
     public static string 分類(CatalogObject 項目){
-        if(項目.Kind=="Table"&&項目.UsesRelation){return "Relation";}
-        return 分類(項目.Kind);
+        var 種類=分類(項目.Kind);
+        if(!項目.UsesRelation){return 種類;}
+        return 種類 switch{"Table"=>"Relation","View"=>"RelationView","Function"=>"RelationFunction",_=>種類};
     }
     /// <summary>ツリーの上の段(言語)。C# で書く物と、関係代数言語(仮)の物に分ける。システムビューはどちらでもない。</summary>
     public const string CSharp言語="CSharp";
     public const string 関係代数言語="Relational";
     public static string? 言語(string 分類)=>分類 switch{
         "Table" or "Set" or "View" or "Function" or "Property"=>CSharp言語,
-        "Relation"=>関係代数言語,
+        "Relation" or "RelationView" or "RelationFunction"=>関係代数言語,
         _=>null
     };
     public CatalogObject[] 適用(IEnumerable<CatalogObject> 項目,string 所属,string 種類){

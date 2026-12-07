@@ -89,7 +89,8 @@
     private string 案内クラス{get{if(this.未対応案内か){return "ツリー列未対応";}return "ツリー列診断";}}
     // 固定の見出しの並び：テーブル・(取引を通さない表)・ビュー・関数。スキーマの見出しは DB の木が最後に置く。
     private static readonly string[] 追加分類=["Table","View","Function","Property","Relation"];
-    private static readonly string[] 分類の並び=["Table","Set","View","Function","Property","Relation","SystemView"];
+    // .rel のビュー・関数(RelationView・RelationFunction)の追加は、Manager で .rel を書けるようにするとき(段階9)に足す。
+    private static readonly string[] 分類の並び=["Table","Set","View","Function","Property","Relation","RelationView","RelationFunction","SystemView"];
     private static readonly string?[] 言語の並び=[オブジェクト表示順序.CSharp言語,オブジェクト表示順序.関係代数言語,null];
     private bool 追加できる分類か(string 分類)=>this.編集可能か&&this.対象操作 is not null&&追加分類.Contains(分類,StringComparer.Ordinal);
     // 編集できる場合は、まだ1件もない分類も「＋…を追加」の置き場所として表示する。
@@ -176,12 +177,12 @@
     private bool? 表展開状態(CatalogObject 項目)=>項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"?this.展開状態.テーブル展開中か(項目.Id):null;
     public async Task 列追加を開始Async(string ID){var 分類名="Table";if(this.オブジェクト.FirstOrDefault(項目=>項目.Id==ID) is{} 表){分類名=分類(表);}this.展開状態.分類を開閉(this.所属,分類名,true);this.展開状態.テーブルを開閉(ID,true);if(this.列画面.TryGetValue(ID,out var 画面)){await 画面.追加開始Async();}await this.InvokeAsync(this.StateHasChanged);}
     private static string 分類(CatalogObject 項目)=>オブジェクト表示順序.分類(項目);
-    private static string 表示名(string 種類)=>種類 switch{"Table"=>"テーブル","Relation"=>"リレーション","Set"=>"取引を通さない表","View"=>"ビュー","Function"=>"関数","Property"=>"プロパティ","SystemView"=>"システムビュー",_=>"その他"};
+    private static string 表示名(string 種類)=>種類 switch{"Table"=>"テーブル","Relation"=>"リレーション","RelationView"=>"ビュー","RelationFunction"=>"関数","Set"=>"取引を通さない表","View"=>"ビュー","Function"=>"関数","Property"=>"プロパティ","SystemView"=>"システムビュー",_=>"その他"};
     private static string 追加文言(string 種類)=>種類 switch{"Table"=>"テーブルを追加","Relation"=>"リレーションを追加","View"=>"ビューを追加","Property"=>"プロパティを追加",_=>"関数を追加"};
     // 上の段の名前。言語の正式な名前が決まったら、ここだけを差し替える。
     private static string 言語名(string 言語)=>言語 switch{オブジェクト表示順序.関係代数言語=>"関係代数言語(仮)",_=>"C#"};
     private static string 新しい名前の説明(string 種類)=>種類 switch{"View"=>"新しいビュー名","Property"=>"新しいプロパティ名",_=>"新しい関数名"};
-    private static string アイコン(string 種類)=>種類 switch{"Table" or "Set" or "Relation"=>"テーブル","View" or "SystemView"=>"ビュー","Property"=>"型",_=>"関数"};
+    private static string アイコン(string 種類)=>種類 switch{"Table" or "Set" or "Relation"=>"テーブル","View" or "SystemView" or "RelationView"=>"ビュー","Property"=>"型",_=>"関数"};
     private static string 項目ID(CatalogObject 項目){if(項目.Kind=="Table"){return "table:"+項目.Id;}if(項目.Kind=="Set"){return "set:"+項目.Id;}return "query:"+項目.Id;}
     // 分類1つ分(見出し・項目・削除済み・追加行)。言語の見出しの下と、上の段(システムビュー)の両方で使う。
     private void 分類を描く(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder __builder,IGrouping<string,CatalogObject> 組){

@@ -29,7 +29,10 @@ public sealed record CatalogRequest(string DatabaseId,string VersionToken="",lon
 public sealed record CatalogPage<T>(T[] Items,long NextCursor,bool HasMore,string VersionToken);
 public sealed record CatalogSchema(string Name);
 public sealed record CatalogObject(string Id,string Name,string Schema,string Kind,string RecordType,string? KeyType=null){
-    /// <summary>表(Kind が Table)で、宣言が Relation(集合代入)かを表す。左のツリーは「関係代数言語(仮)」の「リレーション」に分ける。</summary>
+    /// <summary>
+    /// 関係の世界の物かを表す。表(Kind が Table)では宣言が Relation(集合代入)か、ビュー・関数では関係代数言語(.rel)から訳した物か(目印 RelationalDefinitionAttribute)。
+    /// 左のツリーは「関係代数言語(仮)」の「リレーション」「ビュー」「関数」に分ける。
+    /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool UsesRelation{get;init;}
 }

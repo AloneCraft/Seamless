@@ -159,6 +159,34 @@ public sealed partial class RelationalCSharpWriter{
         Assert.DoesNotContain(generated,static text=>text.Contains("関係問い合わせ",StringComparison.Ordinal));
     }
 
+    // 訳した拡張メンバーには目印 RelationalDefinitionAttribute が付き、組み立てた DLL から読める(目録が出どころを見分ける。Manager 設計の6・段階8)。
+    // 拡張メソッドの目印は実装の静的メソッドに、拡張プロパティの目印は拡張ブロックの印の型(入れ子の型)のプロパティに残る。
+    [Fact]
+    public void TranslatedMembersCarryTheRelationalDefinitionMarker(){
+        var(_,_,output)=Generate(Source,"RelMarkerCase",[("C:/proj/RelShop/商店DB/在庫.rel",Views)]);
+        using var image=new MemoryStream();
+        var emitted=output.Emit(image);
+        Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
+        image.Position=0;
+        var load=new AssemblyLoadContext("relational-marker-"+Guid.NewGuid(),isCollectible:true);
+        load.Resolving+=static (_,name)=>AssemblyLoadContext.Default.LoadFromAssemblyName(name);
+        try{
+            var assembly=load.LoadFromStream(image);
+            var marker=typeof(global::Seamless.Database.RelationalDefinitionAttribute);
+            const System.Reflection.BindingFlags all=System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.DeclaredOnly;
+            var statics=assembly.GetTypes().Where(static type=>type is{IsAbstract:true,IsSealed:true,IsNested:false}).ToArray();
+            var methods=statics.SelectMany(type=>type.GetMethods(all)).Where(method=>method.IsDefined(marker,false)).Select(static method=>method.Name).Order(StringComparer.Ordinal).ToArray();
+            var properties=statics.SelectMany(type=>type.GetNestedTypes(all)).SelectMany(type=>type.GetProperties(all)).Where(property=>property.IsDefined(marker,false))
+                .Select(static property=>property.Name).Distinct().Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(["単価以上"],methods);
+            Assert.Equal(["値引き後","在庫切れの名前","在庫切れ商品"],properties);
+            // 手書きの C# のメンバーには付かない。
+            Assert.DoesNotContain(assembly.GetTypes().SelectMany(type=>type.GetMethods(all)),method=>method.DeclaringType!.Name=="Entry"&&method.IsDefined(marker,false));
+        }finally{
+            load.Unload();
+        }
+    }
+
     private static string[] Run(Compilation output,string type="RelShop.Entry"){
         using var image=new MemoryStream();
         var emitted=output.Emit(image);
