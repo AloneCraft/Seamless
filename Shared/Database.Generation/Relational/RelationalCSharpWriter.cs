@@ -21,7 +21,7 @@ internal sealed record RelationalCSharpOutput(string Source,ImmutableArray<Relat
 /// 本体は式1つにし、FLinq が呼び出し側へ取り込めるようにする。Relation・ビュー・関数を表す式は、必ず集合の演算の引数として渡す(言語仕様7.4)。
 /// <c>project</c>・<c>rename</c> は列の取り出し方を書き換えるだけにし、元の行を持ち回る。実際に <c>Select</c> で行型を作るのは、
 /// <c>group</c>・集合演算・<c>divide</c> の前と、定義の結果だけ(言語仕様7.4)。
-/// 再帰(<c>rec</c>)はまだ訳さない(REL0901)。
+/// 再帰(<c>rec</c>)は Set.Recursive に訳す。再帰項が2つ以上の物を読む形はまだ訳さない(REL0901)。
 /// </summary>
 internal sealed class RelationalCSharpWriter{
     private const string SetType="global::Seamless.Collections.ISet";
@@ -103,8 +103,68 @@ internal sealed class RelationalCSharpWriter{
                 return this.FindUnsupported(set.Left)??this.FindUnsupported(set.Right);
             case RelationalDividePlan divide:
                 return this.FindUnsupported(divide.Left)??this.FindUnsupported(divide.Right);
+            case RelationalRecursiveReferencePlan:
+                return null;
+            case RelationalRecursivePlan recursive:{
+                var inner=this.FindUnsupported(recursive.Base)??this.FindUnsupported(recursive.Step);
+                if(inner is not null){
+                    return inner;
+                }
+                // Set.Recursive に渡せる変わらない入力は1つ。再帰項の中で DB を直接読むと、ラムダの中の集合の式になる(言語仕様7.4・10.3)。
+                if(StepSources(recursive.Step).Select(SourceKey).Distinct().Count()>1){
+                    return ("`rec` の再帰項が2つ以上の Relation・定義を読む形は、まだ C# に訳せない(Set.Recursive に渡せる変わらない入力は1つ)",recursive.Span);
+                }
+                return null;
+            }
             default:
-                return ("`rec` はまだ C# に訳せない",plan.Span);
+                return ("`"+plan.GetType().Name+"` はまだ C# に訳せない",plan.Span);
+        }
+    }
+
+    // 再帰項が読む物(Relation・定義の呼び出し)。自分の名前(差分)は含まない。
+    private static IEnumerable<RelationalPlan> StepSources(RelationalPlan plan){
+        switch(plan){
+            case RelationalScanPlan:
+            case RelationalCallPlan:
+                return [plan];
+            case RelationalFilterPlan filter:
+                return StepSources(filter.Input);
+            case RelationalProjectPlan project:
+                return StepSources(project.Input);
+            case RelationalRenamePlan rename:
+                return StepSources(rename.Input);
+            case RelationalGroupPlan group:
+                return StepSources(group.Input);
+            case RelationalJoinPlan join:
+                return StepSources(join.Left).Concat(StepSources(join.Right));
+            case RelationalSetPlan set:
+                return StepSources(set.Left).Concat(StepSources(set.Right));
+            case RelationalDividePlan divide:
+                return StepSources(divide.Left).Concat(StepSources(divide.Right));
+            case RelationalRecursivePlan recursive:
+                return StepSources(recursive.Base).Concat(StepSources(recursive.Step));
+            default:
+                return [];
+        }
+    }
+
+    // 引数は書いた位置を含めず、値で比べる(再帰の定義は引数を持てないので、引数はリテラルだけ)。
+    private static string ArgumentKey(RelationalBoundExpression argument){
+        if(argument is RelationalBoundLiteral literal){
+            return literal.Type.Name+":"+Literal(literal);
+        }
+        return argument.GetType().Name;
+    }
+
+    // 同じ物を2回読むときは同じ入力にする。定義の呼び出しは引数(リテラル)まで同じときだけ同じ物。
+    private static string SourceKey(RelationalPlan plan){
+        switch(plan){
+            case RelationalScanPlan scan:
+                return "R:"+scan.Relation.QualifiedName;
+            case RelationalCallPlan call:
+                return "C:"+RelationalCatalog.Qualify(call.Schema,call.Name)+"("+string.Join(",",call.Arguments.Select(ArgumentKey))+")";
+            default:
+                throw new InvalidOperationException("読む物ではない: "+plan.GetType().Name);
         }
     }
 
@@ -150,6 +210,10 @@ internal sealed class RelationalCSharpWriter{
 
     /// <param name="hint">この節の結果に行型を作るときに使う名前(定義の結果になる節だけ)。null なら途中の行型を作る。</param>
     private Stage Build(RelationalPlan plan,Context context,string? hint){
+        // 再帰項の中で、変わらない入力として渡した物は、入力の変数で読む。
+        if(context.Recursion is{InputKey:{} key}&&plan is RelationalScanPlan or RelationalCallPlan&&SourceKey(plan)==key){
+            return Stage.Of(context.Names.Input,this.SourceType(plan),plan.Heading);
+        }
         switch(plan){
             case RelationalScanPlan scan:
                 return Stage.Of(this.Access(context,scan.Relation.Schema,scan.Relation.Name),this.target.RowTypeOf(scan.Relation),scan.Heading);
@@ -177,9 +241,55 @@ internal sealed class RelationalCSharpWriter{
                 return this.BuildDivide(divide,context,hint);
             case RelationalGroupPlan group:
                 return this.BuildGroup(group,context,hint);
+            case RelationalRecursiveReferencePlan reference:
+                return Stage.Of(context.Names.Delta,context.Recursion!.Type,reference.Heading);
+            case RelationalRecursivePlan recursive:
+                return this.BuildRecursive(recursive,context,hint);
             default:
                 throw new InvalidOperationException("訳せない演算: "+plan.GetType().Name);
         }
+    }
+
+    private string SourceType(RelationalPlan plan){
+        if(plan is RelationalScanPlan scan){
+            return this.target.RowTypeOf(scan.Relation);
+        }
+        var call=(RelationalCallPlan)plan;
+        return this.ResultType(this.declarations[RelationalCatalog.Qualify(call.Schema,call.Name)]);
+    }
+
+    // 再帰は Set.Recursive(基底, [変わらない入力,] (差分[, 入力]) => 再帰項, [上限])(言語仕様10.3)。
+    // 基底と再帰項は、どちらも定義の行型に詰め直す。再帰項の中の自分の名前は、前の回で増えた行(差分)。
+    private Stage BuildRecursive(RelationalRecursivePlan recursive,Context context,string? hint){
+        var type=this.TypeFor(context,hint,recursive.Heading);
+        var seed=this.Materialize(this.Build(recursive.Base,context,null),context,type,recursive.Heading,hint is null);
+        var sources=StepSources(recursive.Step).GroupBy(SourceKey).Select(static group=>group.First()).ToList();
+        string? input=null;
+        var outer=context.Recursion;
+        if(sources.Count==1){
+            input=this.Build(sources[0],context,null).Code;
+            context.Recursion=new RecursionScope(type,SourceKey(sources[0]));
+        }else{
+            context.Recursion=new RecursionScope(type,null);
+        }
+        Stage step;
+        try{
+            step=this.Materialize(this.Build(recursive.Step,context,null),context,type,recursive.Heading,hint is null);
+        }finally{
+            context.Recursion=outer;
+        }
+        var delta=context.Names.Delta;
+        var arguments=seed.Code+",\n                ";
+        var head="static "+delta+"=>";
+        if(input is not null){
+            arguments+=input+",\n                ";
+            head="static ("+delta+","+context.Names.Input+")=>";
+        }
+        var code="global::Seamless.Linq.Set.Recursive("+arguments+head+step.Code;
+        if(recursive.Limit is int limit){
+            code+=","+limit.ToString(CultureInfo.InvariantCulture);
+        }
+        return Stage.Of(code+")",type,recursive.Heading);
     }
 
     private Stage BuildCall(RelationalCallPlan call,Context context){
@@ -702,6 +812,10 @@ internal sealed class RelationalCSharpWriter{
             this.Key=Pick("キー",taken);
             taken.Add(this.Key);
             this.Group=Pick("グループ",taken);
+            taken.Add(this.Group);
+            this.Delta=Pick("差分",taken);
+            taken.Add(this.Delta);
+            this.Input=Pick("入力",taken);
         }
 
         public string Reader{get;}
@@ -713,6 +827,10 @@ internal sealed class RelationalCSharpWriter{
         public string Key{get;}
 
         public string Group{get;}
+
+        public string Delta{get;}
+
+        public string Input{get;}
 
         public static string Pick(string name,HashSet<string>taken){
             var result=name;
@@ -728,5 +846,9 @@ internal sealed class RelationalCSharpWriter{
         public Names Names{get;}=names;
         public int Counter{get;set;}
         public List<(string Name,RelationalHeading Heading,bool Intermediate)>RowTypes{get;}=[];
+        // 再帰項を組み立てている間だけ持つ。差分の行型と、変わらない入力として渡した物の印。
+        public RecursionScope? Recursion{get;set;}
     }
+
+    private sealed record RecursionScope(string Type,string? InputKey);
 }

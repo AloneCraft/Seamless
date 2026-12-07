@@ -95,7 +95,7 @@ public sealed partial class RelationalCSharpWriter{
         }
     }
 
-    // まだ訳せない演算(rec)は REL0901、フォルダから DB が決まらなければ REL0002、構文の誤りは REL0001。どれも `.rel` の行を指す。
+    // まだ訳せない形(再帰項が2つの物を読む rec)は REL0901、フォルダから DB が決まらなければ REL0002、構文の誤りは REL0001。どれも `.rel` の行を指す。
     [Fact]
     public void RelationalErrorsPointIntoTheRelFile(){
         const string unsupported="""
@@ -107,7 +107,8 @@ public sealed partial class RelationalCSharpWriter{
                 商品
                 union
                     全部
-                    where 在庫数 > 0
+                    matching 在庫切れ商品
+                    matching 商品
             """;
         var(diagnostics,generated,_)=Generate(Source.Replace("[LinqIntercept(true)]public Views.","//",StringComparison.Ordinal),"RelErrorCase",[
             ("C:/proj/RelShop/商店DB/a.rel",unsupported),

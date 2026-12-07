@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 namespace Test.Seamless.Database.Relational;
 
 // 連携設計の段階4：見本(Document/関係代数言語/見本.md)のデータと定義をそのまま訳して動かし、見本に手で計算して書いた答えと比べる。
-// 演算ごとに1つ以上：選択・射影・関数・列を足す/除く・自然結合・グループ集約・改名・条件つきの結合・半結合・反結合・和・共通部分・差・商(除数が空を含む)・キーなしの集約(空の入力を含む)。
+// 演算ごとに1つ以上：選択・射影・関数・列を足す/除く・自然結合・グループ集約・改名・条件つきの結合・半結合・反結合・和・共通部分・差・商(除数が空を含む)・キーなしの集約(空の入力を含む)・再帰。
 public sealed partial class RelationalCSharpWriter{
     private const string SampleSource="""
         using System;using System.Collections.Generic;using System.Linq;using Seamless.Collections;using Seamless.Database;using Seamless.FLinq;using Seamless.Linq;
@@ -27,12 +27,15 @@ public sealed partial class RelationalCSharpWriter{
           [LinqIntercept(true)]public Views.大口明細の集計[] V14(商店DB.Reader r)=>r.大口明細の集計.AsEnumerable().ToArray();
           [LinqIntercept(true)]public Views.明細の件数[] V15(商店DB.Reader r)=>r.明細の件数.AsEnumerable().ToArray();
           [LinqIntercept(true)]public Views.商品の種類[] V16(商店DB.Reader r)=>r.商品の種類.AsEnumerable().ToArray();
+          [LinqIntercept(true)]public Views.含まれる部品[] V17(商店DB.Reader r)=>r.含まれる部品.AsEnumerable().ToArray();
           public static string[] Run(){
            using var db=new 商店DB(DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20});
            db.商品=[new(new(1),"りんご",100,5),new(new(2),"みかん",80,0),new(new(3),"ぶどう",300,2)];
            db.顧客=[new(new(1),"佐藤","東京"),new(new(2),"鈴木","大阪"),new(new(3),"田中","東京")];
            db.注文=[new(new(10),1),new(new(11),1),new(new(12),2)];
            db.注文明細=[new(new(10,1),1,2,200),new(new(10,2),2,1,80),new(new(10,3),3,1,300),new(new(11,1),1,1,100),new(new(12,1),1,3,300)];
+           // 全列がキーの Relation は、キーの型(全部の列)を1つ受け取って作る。
+           db.部品構成=[new(new("車","車体")),new(new("車","エンジン")),new(new("エンジン","ピストン")),new(new("ピストン","リング"))];
            using var r=db.BeginRead();
            var entry=new Entry();
            return [
@@ -52,6 +55,7 @@ public sealed partial class RelationalCSharpWriter{
             "大口明細の集計="+Text(entry.V14(r).Select(static x=>$"{x.件数} {x.合計}")),
             "明細の件数="+Text(entry.V15(r).Select(static x=>$"{x.件数}")),
             "商品の種類="+Text(entry.V16(r).Select(static x=>$"{x.件数}")),
+            "含まれる部品="+Text(entry.V17(r).Select(static x=>$"{x.親部品} {x.子部品}")),
            ];
           }
           private static string Text(IEnumerable<string> items)=>string.Join(";",items.OrderBy(static x=>x,StringComparer.Ordinal));
@@ -62,10 +66,12 @@ public sealed partial class RelationalCSharpWriter{
          public partial struct 顧客{[Key] public partial int 顧客ID{get;}public partial string 名前{get;}public partial string 地域{get;}}
          public partial struct 注文{[Key] public partial int 注文ID{get;}public partial int 顧客ID{get;}}
          public partial struct 注文明細{[Key] public partial int 注文ID{get;}[Key] public partial int 行番号{get;}public partial int 商品ID{get;}public partial int 数量{get;}public partial long 小計{get;}}
+         // [Key] が無いので全列がキー(見本の「全列がキー」の Relation)。
+         public partial struct 部品構成{public partial string 親部品{get;}public partial string 子部品{get;}}
         }
         """;
 
-    // 見本の1〜10章の定義(書き方は見本のまま)。ファイルを2つに分け、別のファイルの定義を名前で使う。
+    // 見本の1〜11章の定義(書き方は見本のまま)。ファイルを2つに分け、別のファイルの定義を名前で使う。
     private const string SampleViews1="""
         在庫切れ商品 =
             商品
@@ -146,6 +152,15 @@ public sealed partial class RelationalCSharpWriter{
             project 商品ID
             group
                 件数 = count()
+
+        rec 含まれる部品 =
+            部品構成
+            union
+                含まれる部品
+                join
+                    部品構成
+                    rename 親部品 -> 子部品, 子部品 -> 孫部品
+                project 親部品, 子部品 = 孫部品
         """;
 
     // 見本に手で計算して書いた答え(行は並べ替えて ; でつなぐ)。
@@ -166,6 +181,7 @@ public sealed partial class RelationalCSharpWriter{
         "大口明細の集計=",
         "明細の件数=5",
         "商品の種類=3",
+        "含まれる部品=エンジン ピストン;エンジン リング;ピストン リング;車 エンジン;車 ピストン;車 リング;車 車体",
     ];
 
     [Fact]
@@ -178,9 +194,9 @@ public sealed partial class RelationalCSharpWriter{
             File.WriteAllText(Path.Combine(root,"relational-stage4.g.cs"),string.Join(Environment.NewLine,generated));
         }
         Assert.DoesNotContain(diagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
-        // 16の呼び出しがどれも差し替えられている(展開されずに元の Set の実装で動く空振りを防ぐ)。
+        // 17の呼び出しがどれも差し替えられている(展開されずに元の Set の実装で動く空振りを防ぐ)。
         var interceptions=string.Join(Environment.NewLine,generated).Split("InterceptsLocationAttribute(1,").Length-1;
-        Assert.True(interceptions>=16,$"差し替え {interceptions} 件"+Environment.NewLine+string.Join(Environment.NewLine,diagnostics.Where(static item=>item.Severity>=DiagnosticSeverity.Warning).Select(static item=>item.ToString())));
+        Assert.True(interceptions>=17,$"差し替え {interceptions} 件"+Environment.NewLine+string.Join(Environment.NewLine,diagnostics.Where(static item=>item.Severity>=DiagnosticSeverity.Warning).Select(static item=>item.ToString())));
         Assert.Equal(SampleAnswers,Run(output,"RelSample.Entry"));
     }
 }
