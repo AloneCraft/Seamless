@@ -2,6 +2,7 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="SeamlessLinqAnalysis" />
     <CompilerVisibleProperty Include="SeamlessFLinqGeneration" />
+    <CompilerVisibleProperty Include="SeamlessRelationalOptimization" />
   </ItemGroup>
   <Target Name="IncludeSeamlessSourcePackageFeed" BeforeTargets="AssignTargetPaths" Condition="'$(OutputType)'=='Exe' And '$(SeamlessSourcePackageFeed)'!=''">
     <Error Condition="!Exists('$(SeamlessSourcePackageFeed)/source-packages.json')" Text="SeamlessSourcePackageFeed must contain a verified SDK feed manifest." />

@@ -599,13 +599,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     &&extensionDefinition.ContainingType.ToDisplayString()=="Seamless.Linq.Set"
                     ||SetCallLowering.IsKeptAsSetCall(invocation,semanticModel)){
                     // 公開演算を列挙の起点として生成する。名前付き実引数は記述順に評価する。
-                    var receiver=RenderExpressionForGeneratedMethod(extensionMemberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
-                    var arguments=invocation.ArgumentList.Arguments.Select(argument=>
-                        argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
-                    var explicitTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
-                    var declaringType=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式);
-                    text=ReplaceExpressionFragment(text,invocationText,
-                        $"{declaringType}.{extensionDefinition.Name}{explicitTypeArguments}({receiver}, {string.Join(", ",arguments)})");
+                    text=ReplaceExpressionFragment(text,invocationText,RenderPublicExtensionCall(method,extensionDefinition,invocation,extensionMemberAccess,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
                     foreach(var desc in invocation.DescendantNodes().OfType<InvocationExpressionSyntax>()) processedInvocations.Add(desc);
                     continue;
                 }
@@ -621,6 +615,13 @@ public sealed partial class FLinqIncrementalGenerator {
                     text=ReplaceExpressionFragment(text,invocationText,routeCall);
                 } else if(TryRenderExtensionMethodInvocationExpression(method,invocation,extensionMemberAccess,semanticModel,containingType,unsafeAccessorCollector,replacementMap,out var inlineExtensionText)) {
                     text=ReplaceExpressionFragment(text,invocationText,inlineExtensionText);
+                } else if(extensionDefinition.ContainingType.ToDisplayString()=="Seamless.Linq.Set"
+                    &&!invocation.Ancestors().Any(static ancestor=>ancestor is AnonymousFunctionExpressionSyntax)) {
+                    // 列挙の起点として丸ごと評価する集合の式(集合演算の右側の JoinPairs(…).Select(…) の JoinPairs など、
+                    // 組み立ての部品が無い Set の演算)。Set の演算の本体は内部の型を作るので取り込めない。
+                    // ラムダの外なら、ビューを名前で渡したときと同じく Set の公開メソッドの呼び出しとして書く(関係代数言語の段階4、2026-12-07)。
+                    // ラムダの中の集合の式は今までどおり書き写せない式にする(FLINQ007・FLINQ002)。
+                    text=ReplaceExpressionFragment(text,invocationText,RenderPublicExtensionCall(method,extensionDefinition,invocation,extensionMemberAccess,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
                 } else {
                     text=ReplaceExpressionFragment(text,invocationText,RenderInlineFailureInvocationExpression(method,invocation));
                 }
@@ -1335,6 +1336,17 @@ public sealed partial class FLinqIncrementalGenerator {
     /// 置き換えは <see cref="ExpressionInlineFailures"/> に記録し、傍受メソッドを書き出すときにコンパイル時の診断にする
     /// (ビュー・関数の中なら FLINQ007 のエラーにして差し替えない。それ以外は FLINQ002 の警告)。
     /// </summary>
+    /// <summary>拡張メソッドの呼び出しを、宣言した型の静的メソッドの呼び出し(<c>Set.JoinPairs(受け手, 引数…)</c>)として書く。名前付き実引数は記述順に評価する。</summary>
+    private static string RenderPublicExtensionCall(IMethodSymbol method,IMethodSymbol extensionDefinition,InvocationExpressionSyntax invocation,MemberAccessExpressionSyntax extensionMemberAccess,
+        SemanticModel semanticModel,INamedTypeSymbol containingType,List<string>? unsafeAccessorCollector,IReadOnlyDictionary<string,string>? replacementMap) {
+        var receiver=RenderExpressionForGeneratedMethod(extensionMemberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
+        var arguments=invocation.ArgumentList.Arguments.Select(argument=>
+            argument.NameColon?.ToString()+RenderArgumentForGeneratedMethod(argument,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
+        var explicitTypeArguments=InvocationHasExplicitTypeArguments(invocation)?RenderTypeArgumentList(method):string.Empty;
+        var declaringType=extensionDefinition.ContainingType.ToDisplayString(完全修飾形式);
+        return $"{declaringType}.{extensionDefinition.Name}{explicitTypeArguments}({receiver}, {string.Join(", ",arguments)})";
+    }
+
     private static string RenderInlineFailureInvocationExpression(IMethodSymbol method,InvocationExpressionSyntax invocation) {
         var marker = ExpressionInlineFailures.Add(method,invocation);
         var message = EscapeStringLiteral($"Local helper method '{method.Name}' could not be inlined. Forwarding is disabled.{marker}");

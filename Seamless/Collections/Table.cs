@@ -63,6 +63,7 @@ public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
 
     internal TableExpression<TKey,TRecord>? Expression=>this.expression;
     internal TableExpression<TKey,TRecord> AsExpression()=>this.expression??new TableExpression<TKey,TRecord>.Source(this);
+    internal static Table<TKey,TRecord> FromExpression(TableExpression<TKey,TRecord> expression)=>new(expression);
 
     /// <summary>表ではなく式か。式には書き込めない。</summary>
     [EditorBrowsable(EditorBrowsableState.Never)]

@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseContainerGeneration.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)DatabaseContainerGeneration.Relational.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseSchemaGeneration.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseSchemaGeneration.Layout.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseNativeClientGeneration.cs" />
@@ -14,5 +15,15 @@
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseGenerationHelpers.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseAnalysisCompilation.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseSqlNames.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalToken.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalLexer.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalSyntax.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalParser.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalType.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalCatalog.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalPlan.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalBinder.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalCSharpWriter.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalOptimizer.cs" />
   </ItemGroup>
 </Project>

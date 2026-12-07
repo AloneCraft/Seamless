@@ -134,7 +134,7 @@ namespace Sample.NetShop.Core.Shop.Views{
     public readonly record struct 在庫切れ商品(int 商品ID,string 名前,int 在庫数);
     public readonly record struct 商品別売上(int 商品ID,string 名前,int 数量計,long 売上);
 }
-namespace Sample.NetShop.Core.Shop.Extensions{
+namespace Sample.NetShop.Core.Shop{
     public static partial class 商店DBの関係問い合わせ{
         extension(global::Sample.NetShop.Core.Shop.商店DB.IReader 読み){
 #line (3,1)-(4,58) "商店.rel"
@@ -161,7 +161,7 @@ namespace Sample.NetShop.Core.Shop.Extensions{
 - 集合の演算は拡張メソッドの書き方で出す。FLinq が展開するのはこの書き方だけだからである（「現状の観察」）。ファイルの `using` は `Seamless.Linq` だけにし、`System.Linq` の同じ名前の演算と取り違えないようにする。
 - 本体は式1つにする。FLinq が取り込める形だからである。
 - 行型は `readonly record struct`（値型）。行を作ってもヒープを確保しない。
-- 行型と拡張メンバーの置き場所は、[DB定義の名前空間と拡張宣言](../refactoring-designs/20261201-DB定義の名前空間と拡張宣言.md) の規則（`Views.<スキーマ>`・`Functions.<スキーマ>`・`Extensions.<スキーマ>`）に合わせる。
+- 行型の置き場所は、[DB定義の名前空間と拡張宣言](../refactoring-designs/20261201-DB定義の名前空間と拡張宣言.md) の規則（`Views.<スキーマ>`・`Functions.<スキーマ>`）に合わせる。拡張メンバーは、DB の名前空間の静的クラス `<DB名>の関係問い合わせ` にまとめ、スキーマごとに拡張ブロック（受け手は `<DB>.I<スキーマ>Reader`）を分ける（段階3で実装）。名前空間 `Extensions` にしないのは、外部キーの拡張を生成器が同じ名前空間に `Extensions` という名前のクラスとして作るので、名前がぶつかるため。
 - 1つの表の行をそのまま通すだけの問い合わせ（上の `顧客の注文`）は、表の行型を返す。行を写し直さない。
 - 集約の中の列挙は `System.Linq.Enumerable` を呼ぶ。`ISet` の `Select` は重複を除くので、値だけを先に取り出すと合計が変わるためである（T-SQL 翻訳器と同じ理由）。
 - `#line` で `.rel` の位置を埋める。生成した C# の中で起きたコンパイルエラーも `.rel` の行を指す。
@@ -181,9 +181,9 @@ namespace Sample.NetShop.Core.Shop.Extensions{
 結び方：
 
 1. DB の生成器が `AdditionalTextsProvider` から、拡張子 `.rel` のファイルを受け取る。
-2. ファイルごとに `database` の宣言を読み、どの DB の型に属するかを決める。
+2. ファイルのフォルダから、どの DB の型に属するかを決める（[言語仕様](言語仕様.md#68-定義ファイルフォルダ) の6.8。DB の型と同じ名前のフォルダの下、その下のフォルダがスキーマ）。決まらなければ REL0002。
 3. 表と列は、その DB の型と行型のシンボルから得る（生成器がすでに持っている表の一覧を使う）。
-4. 訳した C# を出力に足す。あわせて、その C# を解析用に足したコンパイルの上で、**今のビュー・関数の収集（`CollectQueries`）をそのまま使う**。これで目録・`db.Queries`・名前で呼ぶ入口に、手書きと同じ形で載る。
+4. 訳した C# を出力に足す（`<DB>.Relational.g.cs`）。あわせて、その C# を解析用に足したコンパイルの上で、**今のビュー・関数の収集（`CollectQueries`）をそのまま使う**。これで目録・`db.Queries`・名前で呼ぶ入口に、手書きと同じ形で載る。**段階3では未実装**：訳した定義は C# から呼べ、FLinq が取り込むが、目録・`db.Queries` にはまだ載らない。
 5. FLinq は、解析用のコンパイルで同じ生成を走らせるので、`.rel` から来たビュー・関数の本体を見て、呼び出し側へ取り込める。
 
 共有プロジェクトは `Seamless.Database.Generator`・`Seamless.FLinq.Generator`・`Database` の3つに取り込まれている。FLinq の生成器は `netstandard2.0` なので、`Relational/` のコードはその範囲で書く。
@@ -198,7 +198,7 @@ namespace Sample.NetShop.Core.Shop.Extensions{
 </ItemGroup>
 ```
 
-- どの DB に属するかはファイルの中の `database` 宣言で決まるので、項目ごとの設定は要らない。
+- どの DB に属するかはファイルのフォルダで決まるので、項目ごとの設定は要らない。
 - `dotnet build`、Visual Studio、VS Code（C# Dev Kit）のどれでも、同じ生成器が同じ診断を出す。
 - Visual Studio では、ファイルのプロパティのビルド アクションが「C# アナライザー追加ファイル」になる。
 
@@ -250,11 +250,11 @@ namespace Sample.NetShop.Core.Shop.Extensions{
 
 | 段階 | 内容 | 終わりの条件 |
 | --- | --- | --- |
-| 1 | 字句・構文と構文木、構文エラーの診断 | 言語仕様の例がすべて読め、誤りの位置が合う |
-| 2 | 束縛・型検査・論理プラン | 名前・型の誤りが `REL` の診断になる |
-| 3 | **縦に1本通す**：`where`・`project` だけで C# を出し、生成器につなぎ、実際の DB から結果を取る | `.rel` のビューを C# から呼び、手書きの LINQ と同じ結果になる。FLinq が展開している |
-| 4 | 残りの演算（`rename`・`extend`・`remove`・`join`・`matching`・`not matching`・集合演算・`divide`・`group`）と関数（引数）。再帰（`rec` → `Set.Recursive`。[言語仕様](言語仕様.md#10-再帰) の10章） | 演算ごとに、手書きの LINQ と同じ結果になる。商は除数が空の場合を含める |
-| 5 | 論理最適化の規則 | 最適化あり・なしで結果が同じ。生成される C# の形が狙いどおり |
+| 1 | 字句・構文と構文木、構文エラーの診断 | 言語仕様の例がすべて読め、誤りの位置が合う。**済み（2026年12月6日、`rel-dsl` の枝）**：`Shared/Database.Generation/Relational/` の `RelationalLexer`・`RelationalParser`・構文木。言語仕様・見本・手直し用の見本の `rel` の例がすべて診断なしで読め、構文の誤りは番号・行・列つきで出る。試験は `Tests/Database.Query.Tests/Compilation/Relational/`（2件合格） |
+| 2 | 束縛・型検査・論理プラン | 名前・型の誤りが `REL` の診断になる。**済み（2026年12月6日、`rel-dsl` の枝）**：`RelationalBinder` が、DB の目録（`RelationalCatalog`。Roslyn からの作り方は段階3）と1つの DB の `.rel` 全部を受け取り、論理プラン（`RelationalPlan.cs`）と REL0101〜0106・0201〜0204・0301〜0306・0401 を出す。見本の例がすべて見本どおりの見出しになり、誤りの見本は見本どおりの番号になる。試験 `RelationalBinder`（合格）。REL0002（フォルダから DB が決まらない）は Roslyn の情報が要るので段階3 |
+| 3 | **縦に1本通す**：`where`・`project` だけで C# を出し、生成器につなぎ、実際の DB から結果を取る | `.rel` のビューを C# から呼び、手書きの LINQ と同じ結果になる。FLinq が展開している。**済み（2026年12月7日、`rel-dsl` の枝）**：`RelationalCSharpWriter`（論理プラン → C#）と `DatabaseContainerGeneration.Relational.cs`（追加ファイルの `.rel` をフォルダで DB に割り当て、Roslyn のシンボルから目録を作り、診断を `.rel` の位置で出す）。FLinq の解析用のコンパイルにも `.rel` を渡す。訳すのは Relation をそのまま読む・`where`・`project`・ほかの定義の呼び出し。ほかの演算は REL0901。試験 `RelationalCSharpWriter`（ビュー・関数・計算した列・別の定義を読む射影の4つが手書きと一致し、差し替え先にビューの条件が取り込まれている。誤りの位置。`.rel` が無いときは何も足さない）。残り：目録・`db.Queries` への登録（結び方の4）、スキーマのフォルダの定義の試験 |
+| 4 | 残りの演算（`rename`・`extend`・`remove`・`join`・`matching`・`not matching`・集合演算・`divide`・`group`）と関数（引数）。再帰（`rec` → `Set.Recursive`。[言語仕様](言語仕様.md#10-再帰) の10章） | 演算ごとに、手書きの LINQ と同じ結果になる。商は除数が空の場合を含める。**済み（2026年12月7日、`rel-dsl` の枝）**：見本の1〜11章の17の定義（再帰を含む）を見本のデータで動かし、見本に手で書いた答えと一致（試験 `RelationalCSharpWriter.Samples`）。17の呼び出しはどれも FLinq が展開する。再帰は `Set.Recursive(基底, 変わらない入力, (差分, 入力) => 再帰項, 上限)` に訳す（言語仕様10.3）。再帰項が2つ以上の違う物を読む形は REL0901。途中で FLinq の不具合を2つ直した：(1) 診断の位置が解析用のコンパイルの中の構文木を指すと、Roslyn に拒まれて生成器全体が止まっていた（`ReportableDiagnostics` で `#line` の元の位置に直す）。(2) 集合演算の右側を丸ごと評価するとき、組み立ての部品の無い `Set` の演算（`JoinPairs`）の本体を取り込もうとして FLINQ007 になっていた（ラムダの外なら `Set` の公開メソッドの呼び出しとして書く。試験 `SetOperandWithJoinPairsIsExpanded`）。定義の名前と同じ名前の列は REL0104（2026年12月7日、利用者の決定） |
+| 5 | 論理最適化の規則 | 最適化あり・なしで結果が同じ。生成される C# の形が狙いどおり。**済み（2026年12月7日、`rel-dsl` の枝）**：`RelationalOptimizer`（束縛と書き出しの間）が、条件の分解・選択の押し下げ・結合キーの取り出し・射影と改名の合成を行う（細部は [言語仕様](言語仕様.md) の4.2の末尾）。試験 `RelationalCSharpWriter.Optimization`：規則ごとの10の定義が最適化あり・なしの両方で手計算の答えと一致し、公開する型が同じで、生成した C# で条件が結合・グループ・集合演算・商の下へ移り、例外になりうる条件は結合の後に残る。見本の17の定義と AdventureWorks の7つの定義も、最適化を止めて同じ答え。最適化は MSBuild のプロパティ `SeamlessRelationalOptimization=false` で止まる |
 | 6 | エディター用の定義と手順書 | VS Code と Visual Studio で色が付き、エラーの行へ飛べる |
 
 進める順（2026年12月6日、利用者の決定）：段階1・2 → 6b（Relation の NULL の禁止）→ 段階3〜6 → 7〜9（Manager）。6b と 7〜9 は [RelationとManagerの設計](RelationとManagerの設計.md#段階) に書く。

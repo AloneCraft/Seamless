@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Shared.Database.Generation;
 
-internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
+internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator {
     private const string DatabaseNamespace = "Seamless.Database";
     private const string ContainerBaseFullName = "Seamless.Database.DatabaseContainer";
     private const string SchemaBaseFullName = "Seamless.Database.DatabaseSchema";
@@ -48,6 +48,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
     private static readonly DiagnosticDescriptor ForeignKeyMismatch=new(
         "SDB015","外部キーの列を参照先のキーとそろえてください","{0}",
         "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+    private static readonly DiagnosticDescriptor InvalidRelationColumn=new(
+        "SDB016","Relation の列の型を確かめてください","{0}",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
 
     private static bool IsDatabaseConstraint(IMethodSymbol method)=>method.GetAttributes().Any(static attribute=>
         attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.DatabaseConstraintAttribute");
@@ -65,8 +68,13 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
                 "After" or "AfterInsert" or "AfterUpdate" or "AfterDelete"}},
             static (syntaxContext,_)=>ReadTriggerCall(syntaxContext))
             .Where(static call=>call is not null).Select(static (call,_)=>call!);
-        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()),static (productionContext,input)=>
-            Generate(productionContext,input.Left,input.Right));
+        // [関係代数言語] `.rel` の追加ファイル。無ければ空なので、今の生成物は変わらない。
+        var relational=context.AdditionalTextsProvider.Where(static text=>IsRelationalFile(text.Path))
+            .Select(static (text,cancellationToken)=>new RelationalText(text.Path,text.GetText(cancellationToken)?.ToString()??"")).Collect();
+        // 論理最適化(言語仕様7.3)は既定で行う。MSBuild のプロパティ SeamlessRelationalOptimization を false にすると止まる(結果は変わらない)。
+        var optimize=context.AnalyzerConfigOptionsProvider.Select(static (provider,_)=>RelationalOptimizationEnabled(provider.GlobalOptions));
+        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational.Combine(optimize)).Combine(context.CompilationProvider),static (productionContext,input)=>
+            Generate(productionContext,input.Left.Left.Left,input.Left.Left.Right,input.Left.Right.Left,input.Left.Right.Right,input.Right));
     }
 
     private static TypeTarget? CreateTypeTarget(GeneratorSyntaxContext context) {
@@ -95,8 +103,12 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
         return builder.ToImmutable();
     }
 
-    private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls) {
+    private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls,
+        ImmutableArray<RelationalText> relationalTexts,bool relationalOptimization,Compilation compilation) {
         if(targets.IsDefaultOrEmpty) {
+            foreach(var text in relationalTexts){
+                ReportRelational(context,new RelationalDiagnostic("REL0002","`.rel` が、DB の型と同じ名前のフォルダの下にない(言語仕様6.8)",new RelationalSpan(0,0,1,1),text.Path),text.Text);
+            }
             return;
         }
 
@@ -133,6 +145,11 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             context.ReportDiagnostic(Diagnostic.Create(PartialRequired,target.Symbol.Locations.FirstOrDefault()??Location.None,target.Symbol.Name));
         }
         var containers=uniqueTypes.Where(IsContainer).ToArray();
+        var relationalFiles=new Dictionary<INamedTypeSymbol,List<RelationalFile>>(SymbolEqualityComparer.Default);
+        if(!relationalTexts.IsDefaultOrEmpty){
+            var databases=containers.Where(target=>markerNamespaces.Contains(NamespaceName(target.Symbol.ContainingNamespace))).Select(static target=>target.Symbol).ToArray();
+            relationalFiles=AssignRelationalFiles(context,relationalTexts,databases);
+        }
         foreach(var target in containers
             .OrderBy(static target => target.Symbol.ToDisplayString(),StringComparer.Ordinal)) {
             var namespaceName = NamespaceName(target.Symbol.ContainingNamespace);
@@ -190,6 +207,7 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             }
             foreach(var table in tableObjects.Where(static item=>item.Kind=="Table"&&item.RowSymbol is not null)){
                 ruleTables.Add((target.Symbol,table));
+                if(IsRelation(table)){ValidateRelationColumns(context,table);}
 #if !NETSTANDARD2_0
                 if(IsRelation(table)){ValidateImportedRelationFeatures(context,table);}
 #endif
@@ -216,6 +234,9 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
             if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
                 context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes),Encoding.UTF8));
+            }
+            if(relationalFiles.TryGetValue(target.Symbol,out var files)){
+                GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,relationalOptimization);
             }
         }
         ValidateTableRules(context,uniqueTypes,ruleTables);
@@ -370,6 +391,46 @@ internal sealed class DatabaseContainerGeneration:IIncrementalGenerator {
             }
             bridge.AppendLine("}");
             context.AddSource(database.ToDisplayString()+".TableTriggers.g.cs",SourceText.From(bridge.ToString(),Encoding.UTF8));
+        }
+    }
+
+    // [Relation/列の型] Relation の列は NULL を持たず、型は参照を含まない型(blittable)か string だけ(Document/関係代数言語/RelationとManagerの設計.md の3・3b)。
+    // 列は行型のインスタンスのプロパティ(DatabaseSqlNames と同じ数え方)。partial の列は生成器が裏の格納を作るので、宣言の型で見る。
+    private static void ValidateRelationColumns(SourceProductionContext context,ObjectDeclaration table){
+        if(table.RowSymbol is not INamedTypeSymbol row){return;}
+        foreach(var column in row.GetMembers().OfType<IPropertySymbol>().Where(static property=>!property.IsStatic&&!property.IsIndexer&&property.PartialDefinitionPart is null)){
+            var location=column.Locations.FirstOrDefault(static location=>location.IsInSource)??table.Location;
+            var type=column.Type;
+            var typeName=type.ToDisplayString();
+            if(type.SpecialType==SpecialType.System_String){
+                if(column.NullableAnnotation==NullableAnnotation.Annotated){
+                    Report(location,$"Relation '{table.Name}' の列 '{column.Name}' は NULL を許す型 '{typeName}' です。Relation の列は NULL を持てません。'?' を外してください。");
+                }else if(column.NullableAnnotation==NullableAnnotation.None){
+                    Report(location,$"Relation '{table.Name}' の列 '{column.Name}' は NULL 注釈が無効な場所で宣言されています。Relation の列は NULL を持てないので、#nullable enable の中で宣言してください。");
+                }
+                continue;
+            }
+            if(!type.IsUnmanagedType){
+                Report(location,$"Relation '{table.Name}' の列 '{column.Name}' の型 '{typeName}' は使えません。Relation の列は参照を含まない型(blittable)か string だけです。");
+                continue;
+            }
+            if(FindNullable(type,0) is{} nullable){
+                var inner="";
+                if(!SymbolEqualityComparer.Default.Equals(nullable,type)){inner=$"(中の '{nullable.ToDisplayString()}')";}
+                Report(location,$"Relation '{table.Name}' の列 '{column.Name}' は NULL を許す型 '{typeName}'{inner}です。Relation の列は NULL を持てません。");
+            }
+        }
+
+        void Report(Location location,string message)=>context.ReportDiagnostic(Diagnostic.Create(InvalidRelationColumn,location,message));
+
+        // 参照を含まない構造体の中に Nullable<T> があれば返す。
+        static ITypeSymbol? FindNullable(ITypeSymbol type,int depth){
+            if(type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){return type;}
+            if(depth>=16||type.TypeKind!=TypeKind.Struct||type.SpecialType!=SpecialType.None){return null;}
+            foreach(var inner in type.GetMembers().OfType<IFieldSymbol>().Where(static field=>!field.IsStatic&&!field.IsConst)){
+                if(FindNullable(inner.Type,depth+1) is{} found){return found;}
+            }
+            return null;
         }
     }
 

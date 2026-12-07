@@ -19,8 +19,9 @@ public class Relation<TKey,TRecord>:IEnumerable<TRecord>,IRelationStorage where 
     object IRelationStorage.BackingTable=>this.Backing;
     public int Count=>this.Backing.Count;
     public long LongCount=>this.Backing.LongCount;
-    public bool Contains(TRecord row)=>this.Backing.Contains(row);
-    public TRecord this[TKey key]=>this.Backing[key];
+    // 中身はそろえた値で持つ(RelationValues)。引く値もそろえてから引く。NULL・NaN を含む行は無い。
+    public bool Contains(TRecord row)=>RelationValues<TRecord>.TryAdmit(row,out var admitted)&&this.Backing.Contains(admitted);
+    public TRecord this[TKey key]=>this.Backing[RelationValues<TKey>.TryAdmit(key,out var admitted)?admitted:key];
     public Relation<TKey,TRecord> Where(Func<TRecord,bool> predicate)=>new(this.Backing.Where(predicate));
     public Relation<TKey,TRecord> Union(IEnumerable<TRecord> rows)=>new(this.Backing.Union(rows));
     public Relation<TKey,TRecord> Except(IEnumerable<TRecord> rows)=>new(this.Backing.Except(rows));
