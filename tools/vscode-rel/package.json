@@ -1,0 +1,43 @@
+{
+  "name": "seamless-rel",
+  "displayName": "Seamless 関係代数言語(.rel)",
+  "description": "Seamless の関係代数言語(.rel)の色分けと、括弧・コメントの設定。誤りの表示はビルド(DB の生成器)の診断が出す。",
+  "version": "0.1.0",
+  "publisher": "seamless-local",
+  "private": true,
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "seamless-rel",
+        "aliases": [
+          "関係代数言語",
+          "Seamless rel"
+        ],
+        "extensions": [
+          ".rel"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "seamless-rel",
+        "scopeName": "source.seamless-rel",
+        "path": "./syntaxes/rel.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[seamless-rel]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4,
+        "editor.detectIndentation": false
+      }
+    }
+  }
+}

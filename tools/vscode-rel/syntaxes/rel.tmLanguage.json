@@ -1,0 +1,137 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Seamless 関係代数言語",
+  "scopeName": "source.seamless-rel",
+  "fileTypes": [
+    "rel"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#definition"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#aggregates"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#parameters"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#identifiers"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.seamless-rel",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.seamless-rel",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "definition": {
+      "match": "^(?:(rec)(?:(\\()([0-9]+)(\\)))?\\s+)?([\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}]*)(?=\\s*[(=])",
+      "captures": {
+        "1": {
+          "name": "keyword.control.seamless-rel"
+        },
+        "2": {
+          "name": "punctuation.parenthesis.seamless-rel"
+        },
+        "3": {
+          "name": "constant.numeric.seamless-rel"
+        },
+        "4": {
+          "name": "punctuation.parenthesis.seamless-rel"
+        },
+        "5": {
+          "name": "entity.name.function.seamless-rel"
+        }
+      }
+    },
+    "strings": {
+      "name": "string.quoted.double.seamless-rel",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.seamless-rel",
+          "match": "\\\\[\"\\\\nt]"
+        },
+        {
+          "name": "invalid.illegal.escape.seamless-rel",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "keywords": {
+      "name": "keyword.control.seamless-rel",
+      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?:rec|where|project|rename|extend|remove|join|on|matching|not|union|intersect|except|divide|group)(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])"
+    },
+    "constants": {
+      "name": "constant.language.seamless-rel",
+      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?:true|false|null)(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])"
+    },
+    "aggregates": {
+      "name": "support.function.aggregate.seamless-rel",
+      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?:count|sum|min|max|avg)(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?=\\s*\\()"
+    },
+    "types": {
+      "name": "storage.type.seamless-rel",
+      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?:bool|int|long|decimal|double|string)(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])"
+    },
+    "parameters": {
+      "name": "variable.parameter.seamless-rel",
+      "match": "@[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}]*"
+    },
+    "numbers": {
+      "name": "constant.numeric.seamless-rel",
+      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])[0-9]+(?:\\.[0-9]+)?[mMlL]?(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])"
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.pipe.seamless-rel",
+          "match": "\\|>"
+        },
+        {
+          "name": "keyword.operator.arrow.seamless-rel",
+          "match": "->"
+        },
+        {
+          "name": "keyword.operator.seamless-rel",
+          "match": "==|!=|<=|>=|&&|\\|\\||[<>=!+\\-*/%]"
+        }
+      ]
+    },
+    "identifiers": {
+      "name": "variable.other.seamless-rel",
+      "match": "[\\p{L}\\p{Nl}_][\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}]*"
+    }
+  }
+}

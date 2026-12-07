@@ -14,7 +14,8 @@ namespace Seamless.FLinq.Generator;
 /// 中に LINQ の呼び出しかほかの取り込み対象があるもの。仮想・総称・ref/out・params・async は対象外。[LinqIntercept(false)] を付けたものも対象外。</description></item>
 /// <item><description>受け手と引数は、定数・this・書き換えられない変数や引数・readonly のフィールドのときだけ、そのまま差し込む(評価の回数と順序が変わらない)。
 /// DB の生成器が作る入口のスキーマのプロパティと Database(副作用がない)を、そうした受け手からたどった式(r.Person など)も差し込む。</description></item>
-/// <item><description>1か所ずつ取り込んで型を付け直し、エラーが出る・呼び出し先が変わる(using の違いなど)ときは取り込まない。</description></item>
+/// <item><description>1か所ずつ取り込んで型を付け直し、エラーが出る・呼び出し先が変わるときは取り込まない。呼び出し先が変わる原因が呼び出し側に無い using なら、
+/// 本体のファイルの using を付け直し用の写しにだけ足して試し直す(呼び出し側が自分で書いた呼び出しの呼び出し先が変わらないときだけ取り込む)。</description></item>
 /// <item><description>取り込めなかったのがビュー・関数(DB の IReader への拡張メンバー)なら、理由を <see cref="Failure"/> に残す(呼び出し側でコンパイルエラーにする)。</description></item>
 /// </list>
 /// </summary>
@@ -22,6 +23,8 @@ internal static class MemberBodyInlining{
     internal sealed record Failure(string Member,string Site,string Reason);
 
     private const string BindingAnnotationKind="SeamlessInlineBinding";
+    // 本体の using を足して付け直すときに、呼び出し側が自分で書いた呼び出しへ付ける目印(今の呼び出し先)。
+    private const string CallerBindingAnnotationKind="SeamlessInlineCallerBinding";
     private const int MaximumInlines=64;
     private const string SystemEnumerableTypeName="System.Linq.Enumerable";
     private const string SeamlessEnumerableTypeName="Seamless.Linq.Enumerable";
@@ -42,7 +45,7 @@ internal static class MemberBodyInlining{
             }
             var key=candidate.Value.Member.ToDisplayString()+"|"+site;
             if(!TryBuildReplacement(candidate.Value,inlinedModel,inlined,out var replacement,out var reason,traceHoists)
-                ||!TryRebind(inlined,inlinedModel,candidate.Value.Node,replacement,out var nextMethod,out var nextModel,out reason)){
+                ||!TryRebind(inlined,inlinedModel,candidate.Value.Node,replacement,candidate.Value.Body,candidate.Value.BodyModel,out var nextMethod,out var nextModel,out reason)){
                 rejected.Add(key);
                 if(IsDatabaseQueryMember(candidate.Value.Member)){failures.Add(new(candidate.Value.Member.ToDisplayString(),site,reason));}
                 continue;
@@ -458,13 +461,85 @@ internal static class MemberBodyInlining{
                 : SyntaxFactory.ParenthesizedExpression(expression);
     }
 
+    /// <summary>
+    /// 取り込んだ本体を呼び出し側のメソッドに置いて型を付け直す。本体の拡張メソッドの呼び出し(.Where など)は呼び出し側の using で結び付くので、
+    /// 呼び出し先が変わるときは、本体のファイルの using のうち呼び出し側に無いものを、付け直し用の写しにだけ足して試し直す
+    /// (2026-12-07 利用者の決定。呼び出し側に using Seamless.Linq が無くても、関係代数言語や手書きのビューを取り込めるようにする)。
+    /// 足した using で呼び出し側が自分で書いた呼び出しの呼び出し先が変わるときは、取り込まない。利用者のソースは変えない。
+    /// </summary>
     private static bool TryRebind(MethodDeclarationSyntax method,SemanticModel model,SyntaxNode site,ExpressionSyntax replacement,
+        ExpressionSyntax body,SemanticModel bodyModel,out MethodDeclarationSyntax rebound,out SemanticModel reboundModel,out string reason){
+        if(TryRebindCore(method,model,site,replacement,[],out rebound,out reboundModel,out reason)){return true;}
+        var imports=MissingImports(method,model,body,bodyModel);
+        if(imports.Count==0){return false;}
+        return TryRebindCore(method,model,site,replacement,imports,out rebound,out reboundModel,out reason);
+    }
+
+    // 本体のファイル(とそれを囲む名前空間)の using した名前空間のうち、呼び出し側に無いもの。global:: から書いた using にする。
+    private static List<UsingDirectiveSyntax> MissingImports(MethodDeclarationSyntax method,SemanticModel model,ExpressionSyntax body,SemanticModel bodyModel){
+        var present=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var directive in EnclosingUsings(method)){
+            if(ImportedNamespace(directive,model) is {} name){present.Add(name);}
+        }
+        var result=new List<UsingDirectiveSyntax>();
+        foreach(var directive in EnclosingUsings(body)){
+            if(ImportedNamespace(directive,bodyModel) is {} name&&present.Add(name)){
+                result.Add(SyntaxFactory.UsingDirective(SyntaxFactory.ParseName(name)).NormalizeWhitespace().WithTrailingTrivia(SyntaxFactory.ElasticCarriageReturnLineFeed));
+            }
+        }
+        return result;
+    }
+
+    private static IEnumerable<UsingDirectiveSyntax> EnclosingUsings(SyntaxNode node){
+        foreach(var ancestor in node.Ancestors()){
+            switch(ancestor){
+                case BaseNamespaceDeclarationSyntax declaration:
+                    foreach(var directive in declaration.Usings){yield return directive;}
+                    break;
+                case CompilationUnitSyntax unit:
+                    foreach(var directive in unit.Usings){yield return directive;}
+                    break;
+            }
+        }
+    }
+
+    // 名前空間の using(別名・static でないもの)の名前空間の完全な名前。
+    private static string? ImportedNamespace(UsingDirectiveSyntax directive,SemanticModel model){
+        if(directive.Alias is not null||!directive.StaticKeyword.IsKind(SyntaxKind.None)||directive.NamespaceOrType is not {} name){return null;}
+        if(model.GetSymbolInfo(name).Symbol is INamespaceSymbol{IsGlobalNamespace:false} imported){
+            return imported.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+        }
+        return null;
+    }
+
+    // 呼び出しの呼び出し先(拡張メソッドは元の静的メソッド)の識別子。結び付き先が変わっていないかを比べるのに使う。
+    private static string? BindingId(SemanticModel model,SyntaxNode node){
+        if(model.GetSymbolInfo(node).Symbol is IMethodSymbol bound){
+            return (bound.ReducedFrom??bound).OriginalDefinition.GetDocumentationCommentId();
+        }
+        return null;
+    }
+
+    private static bool TryRebindCore(MethodDeclarationSyntax method,SemanticModel model,SyntaxNode site,ExpressionSyntax replacement,List<UsingDirectiveSyntax> imports,
         out MethodDeclarationSyntax rebound,out SemanticModel reboundModel,out string reason){
         rebound=method;reboundModel=model;reason=string.Empty;
         var annotation=new SyntaxAnnotation("SeamlessMemberInline");
-        var replaced=method.ReplaceNode(site,replacement).WithAdditionalAnnotations(annotation);
+        MethodDeclarationSyntax replaced;
+        if(imports.Count==0){
+            replaced=method.ReplaceNode(site,replacement);
+        }else{
+            // using を足すと、呼び出し側が自分で書いた呼び出しの結び付き先も変わりうる。今の呼び出し先を目印に付けて、後で確かめる。
+            var own=method.DescendantNodes().OfType<InvocationExpressionSyntax>().Where(node=>!node.AncestorsAndSelf().Contains(site)).ToList();
+            var targets=new List<SyntaxNode>(own){site};
+            replaced=method.ReplaceNodes(targets,(original,rewritten)=>{
+                if(original==site){return replacement;}
+                return rewritten.WithAdditionalAnnotations(new SyntaxAnnotation(CallerBindingAnnotationKind,BindingId(model,original)));
+            });
+        }
+        replaced=replaced.WithAdditionalAnnotations(annotation);
         var root=method.SyntaxTree.GetRoot();
         var newRoot=root.ReplaceNode(method,replaced);
+        if(imports.Count>0&&newRoot is CompilationUnitSyntax unit){newRoot=unit.AddUsings(imports.ToArray());}
         var newTree=method.SyntaxTree.WithRootAndOptions(newRoot,method.SyntaxTree.Options);
         var compilation=model.Compilation.ReplaceSyntaxTree(method.SyntaxTree,newTree);
         var newModel=compilation.GetSemanticModel(newTree);
@@ -487,6 +562,13 @@ internal static class MemberBodyInlining{
             var actual=newModel.GetSymbolInfo(node).Symbol is IMethodSymbol bound?(bound.ReducedFrom??bound).OriginalDefinition.GetDocumentationCommentId():null;
             if(actual!=expected){
                 reason=$"取り込むと '{Normalize(node.ToString())}' の呼び出し先が変わります(呼び出し側に足りない using がないか確かめてください)。";
+                return false;
+            }
+        }
+        foreach(var node in annotated.GetAnnotatedNodes(CallerBindingAnnotationKind)){
+            var expected=node.GetAnnotations(CallerBindingAnnotationKind).First().Data;
+            if(BindingId(newModel,node)!=expected){
+                reason=$"取り込むには本体のファイルの using が要りますが、それを足すと呼び出し側の '{Normalize(node.ToString())}' の呼び出し先が変わります。";
                 return false;
             }
         }
