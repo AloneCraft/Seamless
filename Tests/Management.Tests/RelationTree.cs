@@ -50,6 +50,50 @@ public sealed class RelationTree{
         state.分類を開閉("",ツリー展開状態.スキーマ分類,true);
         Assert.False(state.分類展開中か("",ツリー展開状態.言語の見出し(オブジェクト表示順序.CSharp言語)));
     }
+    // 公開済みの目録は、目印 RelationalDefinitionAttribute の付いたビュー・関数を関係の世界の物として印を付け、ツリーは「関係代数言語(仮)」の「ビュー」「関数」に分ける(段階8)。
+    // 目印は .rel を訳した生成器が付ける(Database.Query.Tests の TranslatedMembersCarryTheRelationalDefinitionMarker)。ここでは手で付けて、目録の読み方だけを確かめる。
+    [Fact]public async Task PublishedCatalogSortsMarkedViewsAndFunctionsUnderTheRelationalHeading(){
+        var definition=Designer.Empty("marked","Marked");
+        definition=Designer.Apply(definition,new("Items","",[new("Id","int",true),new("Value","decimal",false)],[]));
+        foreach(var name in new[]{"Plain","MarkedView"}){
+            definition=Designer.ApplyQuery(definition,new(name,"",DatabaseQueryKind.View,[new("Id","int",false)],[],"","return q.Items.Where(row=>row.Value>0).Select(row=>new "+name+"(row.Id));"));
+        }
+        definition=Designer.ApplyQuery(definition,new("MarkedFind","",DatabaseQueryKind.TableFunction,[new("Id","int",false)],[new("minimum","decimal")],"ISet<MarkedFindRow>","return q.Items.Where(row=>row.Value>=minimum).Select(row=>new MarkedFindRow(row.Id));"));
+        definition=definition with{Source=definition.Source with{Files=definition.Source.Files.Select(file=>file with{Text=Mark(Mark(file.Text,"@MarkedView"),"@MarkedFind")}).ToArray()}};
+        Assert.Equal(2,definition.Source.Files.Sum(file=>System.Text.RegularExpressions.Regex.Count(file.Text,"RelationalDefinition")));
+        using var compiled=new Seamless.Management.Server.RuntimeCompiler().Compile(definition.Source);
+        Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
+        var context=new Seamless.Management.Server.ManagedLoadContext();
+        try{
+            using var image=new MemoryStream(compiled.AssemblyBytes);
+            var type=context.LoadFromStream(image).GetType(definition.EntryType,throwOnError:true)!;
+            var objects=Seamless.Management.Server.NativeCatalog.Read(type,null).Select(item=>item.Details.Object).ToArray();
+            Assert.False(Assert.Single(objects,item=>item.Name=="Plain").UsesRelation);
+            Assert.False(Assert.Single(objects,item=>item.Name=="Items").UsesRelation);
+            var view=Assert.Single(objects,item=>item.Name=="MarkedView");
+            var function=Assert.Single(objects,item=>item.Name=="MarkedFind");
+            Assert.Equal(("View",true,"RelationView"),(view.Kind,view.UsesRelation,オブジェクト表示順序.分類(view)));
+            Assert.Equal(("TableFunction",true,"RelationFunction"),(function.Kind,function.UsesRelation,オブジェクト表示順序.分類(function)));
+            Assert.Equal("View",オブジェクト表示順序.分類(Assert.Single(objects,item=>item.Name=="Plain")));
+            var html=await Render(objects);
+            var relational=html.IndexOf("data-対象-id=\"language:Relational:\"",StringComparison.Ordinal);
+            Assert.True(relational>=0);
+            var csharp=html[..relational];var rel=html[relational..];
+            Assert.Contains("Plain",csharp);Assert.DoesNotContain("MarkedView",csharp);Assert.DoesNotContain("MarkedFind",csharp);
+            Assert.Contains("data-対象-id=\"group:RelationView:\"",rel);Assert.Contains("data-対象-id=\"group:RelationFunction:\"",rel);
+            Assert.Contains("MarkedView",rel);Assert.Contains("MarkedFind",rel);Assert.DoesNotContain(">Plain<",rel);
+        }finally{context.Unload();}
+
+        // ビュー・関数の宣言の行(名前を含み、ISet を返す public の行)の前に目印を入れる。同じ名前の行の型の宣言には入れない。
+        static string Mark(string text,string name){
+            var lines=text.Split('\n').ToList();
+            var index=lines.FindIndex(line=>line.Contains(name,StringComparison.Ordinal)&&line.Contains("ISet<",StringComparison.Ordinal)&&line.TrimStart().StartsWith("public ",StringComparison.Ordinal));
+            if(index<0){return text;}
+            var indent=lines[index][..(lines[index].Length-lines[index].TrimStart().Length)];
+            lines.Insert(index,indent+"[global::Seamless.Database.RelationalDefinition]");
+            return string.Join('\n',lines);
+        }
+    }
     private static async Task<string> Render(CatalogObject[] objects){
         using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());

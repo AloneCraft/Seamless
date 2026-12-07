@@ -105,6 +105,11 @@
       "forkPoint": "96198fbf36afb152b8c3f08b482d7afa29460e85",
       "purpose": "関係代数言語(.rel)の解析器と生成器(2026-12-06 段階1から)"
     },
+    "manager-rel-catalog": {
+      "parent": "main",
+      "forkPoint": "c238db279125f8fdbfef2876c361b20a67993f7f",
+      "purpose": "Manager 設計の段階8のうち、.rel から訳したビュー・関数の印の属性と、公開済みの目録・ツリーの分類(2026-12-08)"
+    },
     "manager-rel-tree": {
       "parent": "main",
       "forkPoint": "18d2e8ee3178781ae41fac62e0c20f2808c46882",

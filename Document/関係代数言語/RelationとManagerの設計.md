@@ -197,7 +197,11 @@
 
 Relation ビュー・Relation 関数は、C# に訳した後は普通のビュー・関数と同じ形になる。ツリーで分類を分けるには、出どころが `.rel` であることを目録に残す必要がある。
 
-**案**：生成器が、訳した拡張メンバーに印の属性を付ける。目録は種類（`View`・`TableFunction`）を変えず、Relation の `UsesRelation` と同じやり方で「関係の世界の物」という印を足す。属性の名前は実装のときに決める。
+生成器が、訳した拡張メンバーに印の属性を付ける。目録は種類（`View`・`TableFunction`）を変えず、Relation の `UsesRelation` と同じやり方で「関係の世界の物」という印を足す。
+
+- 2026年12月8日に実装（段階8）。属性は `Seamless.Database.RelationalDefinitionAttribute`（名前は持たない目印。AI が名前を決めた。言語の仮の名前を型名に入れないため、「関係の定義」の意味の名前にした）。
+- 組み立てた DLL では、拡張メソッドの目印は実装の静的メソッドに、拡張プロパティの目印は拡張ブロックの印の型（入れ子の型）のプロパティに残る（試験 `TranslatedMembersCarryTheRelationalDefinitionMarker` で確かめた事実）。公開済みの目録（`NativeCatalog`）は両方を見て `CatalogObject.UsesRelation` を立てる。
+- ツリーは、印のあるビューを分類 `RelationView`、関数を `RelationFunction` として「関係代数言語(仮)」の下に「ビュー」「関数」の名前で出す。
 
 - 公開済みの DLL からも読めるので、Gateway に接続した Manager でも分類できる。
 - SQL からは、今の C# のビューと同じく、名前で `SELECT` できるビューとして見える（そのための追加の作りは要らない）。
@@ -266,7 +270,7 @@ DB
 | 6b | Relation の NULL の禁止（宣言の診断、代入時の値の検査）、列の型を blittable と `string` に限る宣言の診断（3b）、代入時の値をそろえる処理と NaN の拒否（3） | NULL 許容の列、`byte[]`・クラスの列を持つ Relation がビルドエラーになる。注釈を無視した `null` と NaN の代入が取り消される。`0.0` と `-0.0`、`1.0m` と `1.00m` のように C# で等しい値が、メモリでも保存でも同じ1行になる。既存の試験が通る。**済み（2026年12月6日、`rel-dsl` の枝）**：生成器の `SDB016`、実行時の `RelationValues`（`Seamless/Collections/RelationValues.cs`）。試験 `RelationValueTests`・`DatabaseContainerGeneratorTests.RelationColumnsRejectNullableAndReferenceTypes`。Manager の画面（NULL 許容を選べなくする、型の候補から `byte[]` を外す）は段階7で行った。そろえ方の表は3を参照 |
 | 6c | Relation を SQL から読み書きでき、NULL は入れられないことを確かめる（3c。2026年12月7日に「SQL から外す」から変えた） | SQL から Relation が見えて読み書きでき、列は `NOT NULL`、NULL を入れると 515。**済み（2026年12月7日、`rel-dsl` の枝）**：今の作りで成り立っていたので、コードは変えず、試験 `RelationSqlValues` を足した。SQL で Relation を読み書きしていた試験（`SqlTransactionSemantics`）はそのまま使える |
 | 7 | Manager のツリーの2段化（「C#」「関係代数言語(仮)」）と、「リレーションを追加」 | 画面から Relation を作り、下書き・検証・適用まで通る。既存のテーブル・ビュー・関数が「C#」の下に出る。**済み（2026年12月7日、`manager-rel-tree` の枝）**：目録の項目 `CatalogObject` に印 `UsesRelation` を足し、ツリーは印のある表を分類「リレーション」に分ける（`オブジェクト表示順序.分類`）。上の段の見出しは `所属オブジェクト一覧` が作る。作成画面から書き込み方式の選択を外した。見つけて直した不具合：下書きの一覧（`DatabaseDesigner.Objects`）が Relation のプロパティを読み飛ばし、行の型の名前で DB 直下に出していた（スキーマ `dbo` の `Inner` が `dbo_Inner` になる）。試験 `RelationTree`・`CreationDrafts` |
-| 8 | 目録の印と、「関係代数言語(仮)」の下のビュー・関数の表示 | エディターで書いた `.rel` の定義が、適用後にツリーの正しい分類に出る |
+| 8 | 目録の印と、「関係代数言語(仮)」の下のビュー・関数の表示 | エディターで書いた `.rel` の定義が、適用後にツリーの正しい分類に出る。**一部済み（2026年12月8日、`manager-rel-catalog` の枝）**：印の属性・公開済みの目録・ツリーの分類（6）。試験は、`.rel` を訳した DLL に印が残ること（`TranslatedMembersCarryTheRelationalDefinitionMarker`）と、印のある DLL を目録に読ませてツリーに分けること（`RelationTree.PublishedCatalogSortsMarkedViewsAndFunctionsUnderTheRelationalHeading`）。**残りは段階9へ（利用者の判断、同日）**：今の下書きは `.cs` しか受け付けず（`SourceEditor.Validate`）、組み立て（`DraftSdkBuilder`）も `.rel` を渡さず、下書きのツリー（`DatabaseDesigner.Objects`）は生成器を通さないので、画面で `.rel` を適用してツリーに出すところは、`.rel` を下書きに入れる段階9で確かめる。下書きのツリーで `.rel` の定義を見せる作りと、C# の設計器の名前の変更・コピー・削除から外す作りも段階9で行う |
 | 9 | Manager での `.rel` の追加・編集・診断の表示・ソース同期。今の経路は `.cs` しか扱わないので（[言語仕様](検討の経緯と試し.md#抜けの点検2026年12月6日) の K11）、下書きの保存・ソース同期・定義の書き出しと取り込み・サーバーでの組み立て（追加ファイルとして渡す）・公開世代への `.rel` の保存も含める | 画面から Relation ビューを作り、誤りが行番号つきで出て、直して適用できる。再起動・書き出し・取り込みの後も `.rel` が残る |
 
 ## 未決事項

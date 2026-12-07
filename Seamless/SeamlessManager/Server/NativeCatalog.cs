@@ -66,7 +66,12 @@ internal static class NativeCatalog{
                     .SelectMany(extension=>extension.GetMembers(memberName)).FirstOrDefault(member=>member is IPropertySymbol==property);
                 var location=memberSymbol?.Locations.FirstOrDefault(item=>item.IsInSource);
                 var catalogSource=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
-                var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null);
+                // [関係代数言語] .rel から訳したビュー・関数の目印。メソッドは実装の静的メソッドに、プロパティは印の型のプロパティに残る。
+                var relational=method.IsDefined(typeof(RelationalDefinitionAttribute),false);
+                if(property){
+                    relational=type.GetNestedTypes(BindingFlags.Public|BindingFlags.NonPublic).Any(nested=>nested.GetProperty(memberName,BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static|BindingFlags.DeclaredOnly)?.IsDefined(typeof(RelationalDefinitionAttribute),false)==true);
+                }
+                var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null){UsesRelation=relational};
                 yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method);
             }
         }
