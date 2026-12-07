@@ -20,7 +20,12 @@ public sealed class ツリー展開状態{
         if(展開か){this.開いたスキーマ.Add(名前);this.開いた分類.Add(("",スキーマ分類));}else{this.開いたスキーマ.Remove(名前);}
     }
     public bool 分類展開中か(string 所属,string 種類)=>this.開いた分類.Contains((所属,種類));
+    /// <summary>上の段(言語)の見出しの分類の名前。開閉は分類と同じ表で持つ。</summary>
+    public static string 言語の見出し(string 言語)=>"Language:"+言語;
     public void 分類を開閉(string 所属,string 種類,bool 展開か){
-        if(展開か){this.開いた分類.Add((所属,種類));}else{this.開いた分類.Remove((所属,種類));}
+        if(!展開か){this.開いた分類.Remove((所属,種類));return;}
+        this.開いた分類.Add((所属,種類));
+        // 分類を開くときは、親の言語の見出しも開いて見えるようにする。
+        if(オブジェクト表示順序.言語(種類) is{} 言語){this.開いた分類.Add((所属,言語の見出し(言語)));}
     }
 }

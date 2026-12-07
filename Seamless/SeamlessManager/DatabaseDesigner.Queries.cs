@@ -58,9 +58,10 @@ public static partial class DatabaseDesigner{
                     if(IsSchemaType(type)){Walk(type,path+".",path);continue;}
                     if(type.ContainingNamespace.ToDisplayString()!="Seamless.Database"){continue;}
                     // 取引を通さない表(db.X、Set<T>)は一覧と行のデータだけ。構造の編集は C# で行う。
-                    var kind=type.Name switch{"Table"=>"Table","MaterializedView"=>"View","Set"=>"Set",_=>null};
+                    // Relation は表(Kind は Table)として数え、印 UsesRelation で分ける(公開済みの目録と同じ)。
+                    var kind=type.Name switch{"Table" or "Relation"=>"Table","MaterializedView"=>"View","Set"=>"Set",_=>null};
                     if(kind is null||type.TypeArguments.Length==0){continue;}
-                    objects.Add(path,new(path,member.Name,schema,kind,TypeName(type.TypeArguments[^1])));
+                    objects.Add(path,new(path,member.Name,schema,kind,TypeName(type.TypeArguments[^1])){UsesRelation=type.Name=="Relation"});
                     var declared=member is IPropertySymbol table&&IsGeneratedTable(table)?type.TypeArguments[^1]:member;
                     var location=declared.Locations.FirstOrDefault(value=>value.IsInSource);
                     Remember(path,location?.SourceTree?.FilePath,location?.SourceSpan.Start??0);

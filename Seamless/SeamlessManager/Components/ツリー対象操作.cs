@@ -11,6 +11,8 @@ public sealed class ツリー対象操作{
     /// <summary>所属(DB直下は空文字)・分類(Table/View/Function)・名前を受け取り、下書きへ追加する。</summary>
     public required Func<string,string,string,Task<ツリー操作結果>> 作成{get;init;}
     internal Func<string,Task<ツリー操作結果>>? 表作成開始{get;init;}
+    /// <summary>「リレーションを追加」。表の作成画面を、書き込み方式を Relation に固定して開く。</summary>
+    internal Func<string,Task<ツリー操作結果>>? リレーション作成開始{get;init;}
     public required Func<string,Task<ツリー操作結果>> スキーマ作成{get;init;}
     public required Func<CatalogObject,string,Task<ツリー操作結果>> 名前変更{get;init;}
     internal Func<ObjectDefinitionDesign,string,string,Task<ツリー操作結果>>? 名前と型を変更{get;init;}

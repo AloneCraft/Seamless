@@ -2760,4 +2760,11 @@
   <data name="作業メモリの予約量" xml:space="preserve"><value>作業メモリの予約量</value></data>
   <data name="以前の実測から算出" xml:space="preserve"><value>以前の実測から算出</value></data>
   <data name="今回の観測" xml:space="preserve"><value>今回の観測</value></data>
+  <data name="リレーション" xml:space="preserve"><value>リレーション</value></data>
+  <data name="リレーションを追加" xml:space="preserve"><value>リレーションを追加</value></data>
+  <data name="C#" xml:space="preserve"><value>C#</value></data>
+  <data name="関係代数言語(仮)" xml:space="preserve"><value>関係代数言語(仮)</value></data>
+  <data name="リレーションの下書き" xml:space="preserve"><value>リレーションの下書き</value></data>
+  <data name="リレーション名" xml:space="preserve"><value>リレーション名</value></data>
+  <data name="リレーションの列 {0} の型 {1} は使えません。リレーションの列は NULL を持たず(? を付けない)、配列にできません。" xml:space="preserve"><value>リレーションの列 {0} の型 {1} は使えません。リレーションの列は NULL を持たず(? を付けない)、配列にできません。</value></data>
 </root>

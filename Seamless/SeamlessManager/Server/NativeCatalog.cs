@@ -100,7 +100,7 @@ internal static class NativeCatalog{
                     location=symbol?.ContainingAssembly.GetTypeByMetadataName(recordName)?.Locations.FirstOrDefault(item=>item.IsInSource);
                 }
                 var source=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
-                var descriptor=new CatalogObject(id,name,actualSchema,kind,Display(record),key is null?null:Display(key));
+                var descriptor=new CatalogObject(id,name,actualSchema,kind,Display(record),key is null?null:Display(key)){UsesRelation=kind=="Table"&&usesRelation};
                 // [外部キー/宣言] 行型の列に付けた [ForeignKey<参照先>]。設計器が書き換えるので、相手の表は C# の経路、列は C# のメンバー名で持つ。
                 var relations=kind=="Table"?DatabaseNames.ForeignKeys(record).Where(relation=>tables.ContainsKey(relation.Referenced)).Select(relation=>new ForeignKeyDesign(
                     relation.Name??DatabaseNames.ForeignKeyName(name,DatabaseNames.TableOf(tables[relation.Referenced]),relation.Columns.Select(DatabaseNames.Of)),

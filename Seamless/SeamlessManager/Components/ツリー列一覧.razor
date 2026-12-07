@@ -96,7 +96,7 @@
             <span class="ツリー列ドラッグ" aria-hidden="true">@if(元の列 is null){<span class="新規入力印">＊</span>}else{<操作アイコン 種類="ドラッグ"/>}</span>
             <div class="ツリー列行 ツリー列編集行">
                 <input @ref="名前入力" data-column-name-input aria-label="@表示文言.取得(引数か?"引数名":"列名")" disabled="@(!編集可能か||編集操作停止中か||保存中か)" @bind="列名" @bind:event="oninput" @onkeydown="列入力キー時Async"/>
-                <span class="ツリー列型入力" @onkeydown="列入力キー時Async"><型入力 @ref="型入力欄" ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="型候補" 値変更時="型変更"/></span>
+                <span class="ツリー列型入力" @onkeydown="列入力キー時Async"><型入力 @ref="型入力欄" ラベル="@(引数か?"引数の型":"列の型")" 値="@列型" 候補="列の型候補" 値変更時="型変更"/></span>
                 @if(テーブルか){
                     <列主キー切替 値="@主キーか" 値変更時="主キー変更" 無効か="@(!編集可能か||編集操作停止中か||保存中か)"/>
                     <label><input type="checkbox" data-column-nullable checked="@NULL許容か" disabled="@(!編集可能か||編集操作停止中か||保存中か||主キーか)" @onchange="NULL許容変更"/>@表示文言.取得("NULL許容")</label>
@@ -260,9 +260,13 @@
         this.列型=DatabaseDesigner.SetColumnNullability(this.列型,this.NULL許容か);
     }
     private Task 確定Async()=>this.反映Async(false);
+    // リレーションの列は、NULL を許す型と配列を候補に出さない(Table との切り替えは上の書き込み方式で行う)。
+    private bool リレーションの列か=>!this.引数か&&this.表方式=="Relation";
+    private IEnumerable<string> 列の型候補{get{if(this.リレーションの列か){return リレーション列の型.候補(this.型候補);}return this.型候補;}}
     private async Task 反映Async(bool 削除か){
         if(this.編集基準 is not{} 基準||!this.編集可能か||this.編集操作停止中か||this.保存中か){return;}
         if(!削除か&&string.IsNullOrWhiteSpace(this.列名)){await this.取消Async();return;}
+        if(!削除か&&this.リレーションの列か&&!リレーション列の型.使えるか(this.列型)){this.案内=リレーション列の型.使えない案内(this.列名,this.列型);return;}
         this.保存中か=true;
         await Task.Yield();
         try{
