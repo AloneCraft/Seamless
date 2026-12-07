@@ -104,6 +104,11 @@
       "parent": "main",
       "forkPoint": "96198fbf36afb152b8c3f08b482d7afa29460e85",
       "purpose": "関係代数言語(.rel)の解析器と生成器(2026-12-06 段階1から)"
+    },
+    "manager-rel-tree": {
+      "parent": "main",
+      "forkPoint": "18d2e8ee3178781ae41fac62e0c20f2808c46882",
+      "purpose": "Manager のツリーの2段化(C#・関係代数言語(仮))とリレーションを追加(RelationとManagerの設計の段階7、2026-12-07)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

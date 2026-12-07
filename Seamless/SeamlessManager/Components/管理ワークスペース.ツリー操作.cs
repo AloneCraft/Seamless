@@ -27,6 +27,11 @@ public partial class 管理ワークスペース{
                     this.表作成開始時(文書,所属);
                     return Task.FromResult(ツリー操作結果.成功);
                 },
+                リレーション作成開始=所属=>{
+                    if(this.編集できる文書(DBID,out var 拒否) is not{} 文書){return Task.FromResult(拒否!);}
+                    this.表作成開始時(文書,所属,リレーションか:true);
+                    return Task.FromResult(ツリー操作結果.成功);
+                },
                 スキーマ作成=名前=>this.ツリースキーマ作成Async(DBID,名前),
                 名前変更=(項目,名前)=>this.ツリー名前変更Async(DBID,項目,名前),
                 名前と型を変更=(基準,名前,型)=>this.ツリー名前変更Async(DBID,基準.Object,名前,型,型編集基準:基準),

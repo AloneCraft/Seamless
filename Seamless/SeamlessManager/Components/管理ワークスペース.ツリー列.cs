@@ -5,8 +5,7 @@ public partial class 管理ワークスペース{
     private void 左の構造を開く(string DBID,CatalogObject 対象){
         var 状態=this.DBツリー状態(DBID);状態.展開中か=true;
         if(対象.Schema.Length>0){状態.スキーマを開閉(対象.Schema,true);}
-        var 分類=対象.Kind is "ScalarFunction" or "TableFunction"?"Function":対象.Kind;
-        状態.分類を開閉(対象.Schema,分類,true);状態.テーブルを開閉(対象.Id,true);
+        状態.分類を開閉(対象.Schema,オブジェクト表示順序.分類(対象),true);状態.テーブルを開閉(対象.Id,true);
     }
     private void ツリーの入力を確認(文書状態 文書){
         if(文書.定義.Kind==DefinitionKind.Database&&(this.DB名前変更ID==文書.DB.Id||this.DBツリー画面.GetValueOrDefault(文書.DB.Id)?.未保存か is true)){

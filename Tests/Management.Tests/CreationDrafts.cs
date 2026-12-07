@@ -12,18 +12,33 @@ public sealed class CreationDrafts{
     [Fact]public async Task ATableCreationReturnsToItsOriginalSchemaAndOnlyReflectionChangesTheDraft(){
         await using var workspace=Workspace();var first=Get<Dictionary<string,Document>>(workspace,"文書一覧")["db:first"];var second=Get<Dictionary<string,Document>>(workspace,"文書一覧")["db:second"];var original=first.定義;
         var operations=(ツリー対象操作)Invoke(workspace,"ツリー操作","db:first")!;
-        Assert.Null((await operations.表作成開始!("dbo0")).案内);Assert.Equal("Table",Get<string>(workspace,"表入力方式"));
-        Set(workspace,"表入力方式","Relation");Set(workspace,"表名","PendingTable");var columns=Get<IList>(workspace,"入力列");columns[0]!.GetType().GetProperty("名前")!.SetValue(columns[0],"KeyId");columns[0]!.GetType().GetProperty("型")!.SetValue(columns[0],"long");
+        Assert.Null((await operations.リレーション作成開始!("dbo0")).案内);Assert.Equal("Relation",Get<string>(workspace,"表入力方式"));
+        Set(workspace,"表名","PendingTable");var columns=Get<IList>(workspace,"入力列");columns[0]!.GetType().GetProperty("名前")!.SetValue(columns[0],"KeyId");columns[0]!.GetType().GetProperty("型")!.SetValue(columns[0],"long");
         var location=Get<string>(workspace,"選択作業文書ID");var session=Get<object>(workspace,"新規作成入力");Assert.True(Property<bool>(workspace,"作成入力表示中か"));
         Invoke(workspace,"表データ表示時","dbo0.Items");Assert.False(Property<bool>(workspace,"作成入力表示中か"));
         Invoke(workspace,"文書を選ぶ","db:second");Assert.False(Property<bool>(workspace,"作成入力表示中か"));Assert.Same(session,Get<object>(workspace,"新規作成入力"));
-        var busy=Assert.IsType<ManagementException>(Assert.Throws<TargetInvocationException>(()=>Invoke(workspace,"表作成開始時",second,"")).InnerException);Assert.Equal("Busy",busy.Code);
+        var busy=Assert.IsType<ManagementException>(Assert.Throws<TargetInvocationException>(()=>Invoke(workspace,"表作成開始時",second,"",true)).InnerException);Assert.Equal("Busy",busy.Code);
         Assert.Same(original,first.定義);Assert.DoesNotContain(second.オブジェクト,item=>item.Name=="PendingTable");
         Invoke(workspace,"作業文書を選ぶ",location);Assert.True(Property<bool>(workspace,"作成入力表示中か"));Assert.Equal("PendingTable",Get<string>(workspace,"表名"));Assert.Equal("dbo0",Get<string>(workspace,"スキーマ名"));
-        Invoke(workspace,"表作成開始時",first,"dbo0");Assert.Same(session,Get<object>(workspace,"新規作成入力"));Assert.Equal("PendingTable",Get<string>(workspace,"表名"));
+        Invoke(workspace,"表作成開始時",first,"dbo0",true);Assert.Same(session,Get<object>(workspace,"新規作成入力"));Assert.Equal("PendingTable",Get<string>(workspace,"表名"));
         await (Task)Invoke(workspace,"表を下書きに追加時Async",first)!;Assert.Null(Get<object?>(workspace,"新規作成入力"));Assert.False(Get<bool>(workspace,"表入力中か"));
         var table=Designer.Read(first.定義,"dbo0.PendingTable");Assert.True(table.UsesRelation);Assert.Equal("KeyId",table.Columns[0].Name);Assert.Equal("long",table.Columns[0].Type);Assert.Contains(first.オブジェクト,item=>item.Id=="dbo0.Items");
         Assert.DoesNotContain(second.オブジェクト,item=>item.Name=="PendingTable");
+        Assert.True(Assert.Single(first.オブジェクト,item=>item.Id=="dbo0.PendingTable").UsesRelation);
+    }
+    // 「テーブルを追加」は Table だけを作る。「リレーションを追加」は Relation だけを作り、NULL を許す型の列は下書きへ入れない。
+    [Fact]public async Task TableCreationMakesOnlyTablesAndRelationCreationRejectsNullableColumns(){
+        await using var workspace=Workspace();var first=Get<Dictionary<string,Document>>(workspace,"文書一覧")["db:first"];
+        var operations=(ツリー対象操作)Invoke(workspace,"ツリー操作","db:first")!;
+        Assert.Null((await operations.表作成開始!("dbo0")).案内);Assert.Equal("Table",Get<string>(workspace,"表入力方式"));
+        Set(workspace,"表名","PlainTable");await (Task)Invoke(workspace,"表を下書きに追加時Async",first)!;
+        Assert.False(Designer.Read(first.定義,"dbo0.PlainTable").UsesRelation);Assert.False(Assert.Single(first.オブジェクト,item=>item.Id=="dbo0.PlainTable").UsesRelation);
+        Assert.Null((await operations.リレーション作成開始!("dbo0")).案内);Assert.Equal("Relation",Get<string>(workspace,"表入力方式"));
+        Set(workspace,"表名","Pending");var columns=Get<IList>(workspace,"入力列");var type=columns[1]!.GetType().GetProperty("型")!;type.SetValue(columns[1],"string?");
+        var before=first.定義;await (Task)Invoke(workspace,"表を下書きに追加時Async",first)!;
+        Assert.Same(before,first.定義);Assert.Contains("string?",Get<string>(workspace,"案内"));Assert.True(Get<bool>(workspace,"表入力中か"));
+        type.SetValue(columns[1],"string");await (Task)Invoke(workspace,"表を下書きに追加時Async",first)!;
+        var relation=Assert.Single(first.オブジェクト,item=>item.Id=="dbo0.Pending");Assert.True(relation.UsesRelation);Assert.Equal("Relation",オブジェクト表示順序.分類(relation));
     }
     [Theory][InlineData(DatabaseQueryKind.View)][InlineData(DatabaseQueryKind.ScalarFunction)]
     public async Task QueryCreationPreservesItsBodyAcrossTargetsAndCancellationCannotBeUndoneByAnOldCallback(DatabaseQueryKind kind){

@@ -443,17 +443,13 @@
                 }
                     @if(作成入力表示中か&&問い合わせ入力 is{} 問い合わせ){var 作成ID=新規作成入力?.ID;<問い合わせ設計 @key="作成ID" 定義="問い合わせ" 型候補="型候補" 入力変更時="値=>問い合わせ入力変更時(作成ID,値)" 確定時="問い合わせを下書きに追加時Async" 取消時="作成入力を取消す"/>}
                     @if(作成入力表示中か&&表入力中か){
-                        <div class="表入力カード"><h3>@(表示文言.取得("テーブルの下書き"))</h3><div class="名前入力列"><label>@(表示文言.取得("テーブル名"))<input aria-label="@表示文言.取得("テーブル名")" @bind="表名" @bind:event="oninput"/></label></div>
-                            <label>@表示文言.取得("C# での書き込み方式")
-                                <select @bind="表入力方式" disabled="@操作中か">
-                                    <option value="Table">@表示文言.取得("行操作（Table）")</option>
-                                    <option value="Relation">@表示文言.取得("関係代入（Relation）")</option>
-                                </select>
-                            </label>
+                        var リレーション入力か=表入力方式=="Relation";var 表の呼び名="テーブル";var 列の型候補=型候補;
+                        if(リレーション入力か){表の呼び名="リレーション";列の型候補=リレーション列の型.候補(型候補);}
+                        <div class="表入力カード"><h3>@(表示文言.取得(表の呼び名+"の下書き"))</h3><div class="名前入力列"><label>@(表示文言.取得(表の呼び名+"名"))<input aria-label="@表示文言.取得(表の呼び名+"名")" @bind="表名" @bind:event="oninput"/></label></div>
                             <編集グリッド 名前="テーブルの列">
                                 <見出し><th class="行操作列"></th><th>@(表示文言.取得("列名"))</th><th>@(表示文言.取得("C#型"))</th><th class="選択列">@(表示文言.取得("主キー"))</th></見出し>
                                 <行>
-                                @foreach(var 列 in 入力列){<tr @key="列"><td class="行操作列"><行操作 名前="@表示文言.取得("{0}列",列.名前)" 前へ追加時="()=>入力列.Insert(入力列.IndexOf(列),new())" 後へ追加時="()=>入力列.Insert(入力列.IndexOf(列)+1,new())" 削除時="()=>入力列.Remove(列)"/></td><td><input aria-label="@表示文言.取得("列名")" @bind="列.名前" @bind:event="oninput"/></td><td><型入力 値="@列.型" 候補="型候補" 値変更時="型=>列.型=型"/></td><td><input type="checkbox" aria-label="@表示文言.取得("主キー")" @bind="列.主キーか"/></td></tr>}
+                                @foreach(var 列 in 入力列){<tr @key="列"><td class="行操作列"><行操作 名前="@表示文言.取得("{0}列",列.名前)" 前へ追加時="()=>入力列.Insert(入力列.IndexOf(列),new())" 後へ追加時="()=>入力列.Insert(入力列.IndexOf(列)+1,new())" 削除時="()=>入力列.Remove(列)"/></td><td><input aria-label="@表示文言.取得("列名")" @bind="列.名前" @bind:event="oninput"/></td><td><型入力 値="@列.型" 候補="列の型候補" 値変更時="型=>列.型=型"/></td><td><input type="checkbox" aria-label="@表示文言.取得("主キー")" @bind="列.主キーか"/></td></tr>}
                                 </行>
                             </編集グリッド>
                             <div class="表入力操作"><button class="テキストボタン" data-ui-sound="edit" @onclick="()=>入力列.Add(new())"><操作アイコン 種類="列を追加"/>@(表示文言.取得("列を追加"))</button><span></span><button class="控えめボタン" data-ui-sound="cancel" @onclick="作成入力を取消す"><操作アイコン 種類="取消"/>@(表示文言.取得("取消"))</button><button class="主要ボタン" data-ui-sound="edit" @onclick="()=>表を下書きに追加時Async(文書)"><操作アイコン 種類="下書きに反映"/>@(表示文言.取得("下書きに反映"))</button></div>

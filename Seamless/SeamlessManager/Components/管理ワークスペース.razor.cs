@@ -138,6 +138,7 @@ public partial class 管理ワークスペース{
             new("表の外部キー","外部キーをC#で追加",対象=>対象.種類 is "表追加" or "表",対象=>this.作成できるか(対象),対象=>this.対象表示を開くAsync(対象.表!,"C#"),["foreign","relation","参照"],アイコン:"ソース"),
             new("スキーマ作成","スキーマ",対象=>追加項目か(対象,"Schema")&&対象.スキーマ.Length==0,対象=>this.作成できるか(対象),対象=>{this.スキーマ作成開始時(対象);return Task.CompletedTask;},["schema","作成"],アイコン:"スキーマ"),
             new("テーブル作成","テーブル",対象=>追加項目か(対象,"Table"),対象=>this.作成できるか(対象),対象=>{this.表作成開始時(this.文書一覧[対象.ID],対象.スキーマ);return Task.CompletedTask;},["table","作成"],アイコン:"テーブル"),
+            new("リレーション作成","リレーション",対象=>追加項目か(対象,"Relation"),対象=>this.作成できるか(対象),対象=>{this.表作成開始時(this.文書一覧[対象.ID],対象.スキーマ,リレーションか:true);return Task.CompletedTask;},["relation","作成"],アイコン:"テーブル"),
             new("ビュー作成","ビュー",対象=>追加項目か(対象,"View"),対象=>this.作成できるか(対象),対象=>{this.問い合わせ作成開始時(対象,DatabaseQueryKind.View);return Task.CompletedTask;},["view","作成"],アイコン:"ビュー"),
             new("関数作成","関数",対象=>追加項目か(対象,"Function"),対象=>this.作成できるか(対象),対象=>{this.問い合わせ作成開始時(対象,DatabaseQueryKind.ScalarFunction);return Task.CompletedTask;},["function","値","行","作成"],アイコン:"関数"),
             new("その他の定義","C#でその他の定義を追加",対象=>追加項目か(対象,"Other"),対象=>this.作成できるか(対象),対象=>{this.文書を選ぶ(対象.ID);this.プロジェクト対象定義ID=null;this.ソリューション参照か=false;this.プロジェクト表示か=true;return Task.CompletedTask;},["stored","procedure","作業辞書","定義"],グループ:"その他",アイコン:"ソース"),
@@ -783,7 +784,10 @@ public partial class 管理ワークスペース{
         this.DB保存先指定中か=true;this.保存先フォーカス待ちか=true;this.プロジェクト表示か=false;
     }
     private void 表データ表示時(string 表){if(this.選択DBID is{} ID&&this.公開情報表示か(ID)){var 公開項目=this.公開DB一覧[ID].オブジェクト.FirstOrDefault(項目=>項目.Kind is "Table" or "Set"&&項目.Id==表);if(公開項目 is not null){this.公開対象を開く(ID,公開項目);}return;}this.ツリー所属選択中か=false;this.選択表名=表;this.実行問い合わせ=null;this.計画対象=null;this.計画対象名=null;this.表示=表示種別.データ;if(this.現在文書?.オブジェクト.FirstOrDefault(項目=>項目.Id==表&&項目.Kind is "Table" or "Set") is{} 項目){this.対象を文書で開く(項目);}}
-    private void 表作成開始時(文書状態 文書,string? 所属=null){var スキーマ=所属??this.選択スキーマ名;this.作成入力を閉じる();if(!this.作成場所を開く(文書.DB.Id,スキーマ,"Table")){return;}this.表示=表示種別.構造;this.編集前の表=null;this.表入力方式="Table";this.表名="NewTable";this.スキーマ名=スキーマ;this.選択スキーマ名=this.スキーマ名;this.入力列.Clear();this.入力列.Add(new(){名前="Id",主キーか=true});this.入力列.Add(new(){名前="Name",型="string"});this.表入力中か=true;}
+    // 「テーブルを追加」は Table だけを、「リレーションを追加」は Relation だけを作る。作成画面では書き込み方式を選ばない(作った後の切り替えは構造のツリーで行う)。
+    private void 表作成開始時(文書状態 文書,string? 所属=null,bool リレーションか=false){
+        var 方式="Table";var 初めの名前="NewTable";if(リレーションか){方式="Relation";初めの名前="NewRelation";}
+        var スキーマ=所属??this.選択スキーマ名;this.作成入力を閉じる();if(!this.作成場所を開く(文書.DB.Id,スキーマ,方式)){return;}this.表示=表示種別.構造;this.編集前の表=null;this.表入力方式=方式;this.表名=初めの名前;this.スキーマ名=スキーマ;this.選択スキーマ名=this.スキーマ名;this.入力列.Clear();this.入力列.Add(new(){名前="Id",主キーか=true});this.入力列.Add(new(){名前="Name",型="string"});this.表入力中か=true;}
     private void 表編集開始時(文書状態 文書,string 表){
         if(!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)||文書.未確定操作 is not null){this.案内=表示文言.取得("現在このテーブルを編集できません。");return;}
         try{
@@ -798,6 +802,9 @@ public partial class 管理ワークスペース{
     private Task 表を下書きに追加時Async(文書状態 文書){
         if(this.操作中か){return Task.CompletedTask;}
         if(!this.作成先が一致するか(文書)||文書.未確定操作 is not null||!this.権限があるか(文書.DB.Name,ManagementPermission.Edit)){this.案内=表示文言.取得("現在このテーブルを編集できません。");return Task.CompletedTask;}
+        if(this.表入力方式=="Relation"&&this.入力列.FirstOrDefault(列=>!リレーション列の型.使えるか(列.型)) is{} 使えない列){
+            this.エラーか=true;this.案内=リレーション列の型.使えない案内(使えない列.名前,使えない列.型);return Task.CompletedTask;
+        }
         return this.処理Async(async()=>{
             var 設計=new TableDesign(this.表名,this.スキーマ名,this.入力列.Select(列=>new ColumnDesign(列.名前,列.型,列.主キーか,列.元の名前,列.式)).ToArray(),this.編集前の表?.ForeignKeys??[],this.編集前の表?.OriginalPath){UsesRelation=this.表入力方式=="Relation"};
             var 結果=await this.下書きを更新Async(文書,定義=>DatabaseDesigner.Apply(定義,設計),名前を検査:設計.OriginalPath is null);
@@ -805,7 +812,7 @@ public partial class 管理ワークスペース{
             if(結果.案内 is{} 案内){this.エラーか=true;this.案内=案内;return;}
             this.新規作成入力=null;this.表入力中か=false;this.案内=表示文言.取得("テーブルを下書きへ反映しました。稼働DBへ未適用です。");
             var 項目=文書.オブジェクト.Single(項目=>項目.Kind=="Table"&&項目.Id==設計.Path);
-            var 木=this.DBツリー状態(文書.DB.Id);木.分類を開閉(設計.Schema,"Table",true);木.テーブルを開閉(項目.Id,true);
+            var 木=this.DBツリー状態(文書.DB.Id);木.分類を開閉(設計.Schema,オブジェクト表示順序.分類(項目),true);木.テーブルを開閉(項目.Id,true);
             this.対象を文書で開く(項目,"構造");
         });
     }

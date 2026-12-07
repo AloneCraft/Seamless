@@ -3120,4 +3120,11 @@
   <data name="依存する問い合わせを作り直す" xml:space="preserve"><value>Rebuilding dependent queries</value></data>
   <data name="開き直して確認" xml:space="preserve"><value>Reopening to verify</value></data>
   <data name="公開を確定する" xml:space="preserve"><value>Committing the publication</value></data>
+  <data name="リレーション" xml:space="preserve"><value>Relation</value></data>
+  <data name="リレーションを追加" xml:space="preserve"><value>Add relation</value></data>
+  <data name="C#" xml:space="preserve"><value>C#</value></data>
+  <data name="関係代数言語(仮)" xml:space="preserve"><value>Relational algebra language (tentative)</value></data>
+  <data name="リレーションの下書き" xml:space="preserve"><value>Relation draft</value></data>
+  <data name="リレーション名" xml:space="preserve"><value>Relation name</value></data>
+  <data name="リレーションの列 {0} の型 {1} は使えません。リレーションの列は NULL を持たず(? を付けない)、配列にできません。" xml:space="preserve"><value>Column {0} of a relation cannot use type {1}. Relation columns cannot hold NULL (no '?') and cannot be arrays.</value></data>
 </root>
