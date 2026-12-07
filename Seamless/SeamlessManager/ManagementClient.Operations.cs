@@ -83,6 +83,8 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<OperationInfo>("apply","",request,cancellationToken);
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>
         this.CallAsync<OperationInfo>("operation","",id,cancellationToken);
+    public async Task<OperationProgress?> ReadOperationProgressAsync(Guid id,CancellationToken cancellationToken=default)=>
+        (await this.CallAsync<OperationProgressResponse>("operationProgress","",id,cancellationToken).ConfigureAwait(false)).Progress;
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<CatalogPage<FunctionSummary>>("functions","",request,cancellationToken);
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.CallAsync<FunctionDetails>("functionDetails","",target,cancellationToken);
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default)=>this.CallAsync<ObjectExecutionResult>("executeFunction","",request.Freeze(),cancellationToken);

@@ -56,6 +56,8 @@ public interface IManagementOperations{
         Task.FromException<bool>(new ManagementException("Unsupported","この接続は未公開DBの下書き破棄に対応していません。"));
     Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default);
     Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default);
+    /// <summary>実行中の適用の進み具合。他の操作の順番待ちをせずに答える。対応しない接続や、実行中でない操作は null。</summary>
+    Task<OperationProgress?> ReadOperationProgressAsync(Guid id,CancellationToken cancellationToken=default)=>Task.FromResult<OperationProgress?>(null);
     Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default);
     Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<AdHocQueryResult>(new ManagementException("Unsupported","この接続はC#クエリに対応していません。"));

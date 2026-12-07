@@ -88,6 +88,7 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.DiscardUnpublishedDatabaseAsync(key,cancellationToken));
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ApplyAsync(request,cancellationToken));
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetOperationAsync(id,cancellationToken));
+    public Task<OperationProgress?> ReadOperationProgressAsync(Guid id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.ReadOperationProgressAsync(id,cancellationToken));
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.FunctionsAsync(request,cancellationToken));
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.operations.GetFunctionDetailsAsync(target,cancellationToken));
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeAsync(()=>this.operations.ExecuteFunctionAsync(frozen,cancellationToken));}

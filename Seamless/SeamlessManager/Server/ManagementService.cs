@@ -18,6 +18,7 @@ public sealed partial class ManagementService:IDisposable{
     private readonly ConcurrentDictionary<string,ManagementSession> sessions=new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,(int Failures,DateTimeOffset Until)> failures=new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid,CancellationTokenSource> running=new();
+    private readonly OperationProgressBoard progress=new();
     private readonly PasswordHasher<UserAccount> hasher=new();
     private bool disposed;
     internal CancellationToken PreviewStopping{get;set;}
@@ -343,6 +344,8 @@ public sealed partial class ManagementService:IDisposable{
         if(table is not null){payload=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new ApplyTableRequest(request,table),ManagementJson.Options);}
         var intent=Convert.ToHexString(SHA256.HashData(payload));
         if(this.ExistingApply(user,request.OperationId,intent) is{} existing){return existing;}
+        using var progressScope=this.progress.Begin(request.OperationId,user.Name);
+        var checking=OperationProgressBoard.Step("下書きと変更影響を確認");
         if(request.Snapshot is{} snapshot){this.SaveConfirmedSnapshot(user,request,snapshot);}
         var draft=this.GetDraft(user,request.Id,request.DraftRevision);Require(user,this.store.CurrentDatabase(draft.Definition),ManagementPermission.Apply);
         var baseline=this.store.Read<DefinitionVersion>("active",request.Id);
@@ -366,6 +369,7 @@ public sealed partial class ManagementService:IDisposable{
             bundleHash=confirmed.Build.BundleHash;
         }
         var preview=this.PreviewPublication(user,draft,baseline,candidate,table,bundleHash);if(!preview.CanApply||preview.Token!=request.PreviewToken){throw new ManagementException("Conflict","変更影響を再確認してください。");}
+        checking.Dispose();
         if(preview.RequiresBackup&&!request.ConfirmDataLoss){throw new ManagementException("BackupRequired","データ削除の明示確認が必要です。");}
         string? backup=null;if(preview.RequiresBackup&&!request.SkipDatabaseBackup){backup=Path.Combine(this.store.Root,"backups",request.OperationId.ToString("N"));}
         var operation=new OperationInfo(request.OperationId,user.Name,this.store.CurrentDatabase(draft.Definition),request.Id,OperationState.Running,null,null,DateTimeOffset.UtcNow,intent,backup);
@@ -475,6 +479,8 @@ public sealed partial class ManagementService:IDisposable{
         }
         if(operation.State==OperationState.Running&&!this.running.ContainsKey(id)){operation=operation with{State=OperationState.OutcomeUnknown,Error="再起動前の操作です。公開済みの版と履歴を確認してください。"};this.store.Write(()=>this.store.Put("operation",id.ToString("N"),operation));}return operation;
     }
+    /// <summary>実行中の適用の進み具合。管理DBを読まない(store.Gate の順番待ちをしない)ので、適用の最中でも答えられる。</summary>
+    public OperationProgress? ReadOperationProgress(UserAccount user,Guid id)=>this.progress.Read(id,user.Name);
     public void Cancel(UserAccount user,Guid id){var operation=this.GetOperation(user,id);Require(user,operation.Database,ManagementPermission.Apply);if(this.running.TryGetValue(id,out var source)){source.Cancel();}}
     public ValidationDatabase CreateValidation(UserAccount user,string databaseDefinitionId){var definition=this.Published(databaseDefinitionId);Require(user,definition.Database,ManagementPermission.View);Require(user,definition.Database,ManagementPermission.Validate);return this.runtime.CreateValidation(definition,user.Name);}
     public ValidationDatabase CreateValidationDraft(UserAccount user,DraftKey key){using var use=this.SourceBuilds.Use();var draft=this.GetDraft(user,key.Id,key.Revision);Require(user,this.store.CurrentDatabase(draft.Definition),ManagementPermission.Validate);using var compiled=this.ReadDraftBuild(user,draft,key);var validation=this.runtime.CreateValidation(draft,user.Name,compiled);this.RecordValidation(user,draft.Definition,key.Revision,validation.Id,true,null,validation.BundleHash);return validation;}

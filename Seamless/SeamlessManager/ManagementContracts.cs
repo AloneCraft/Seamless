@@ -111,6 +111,47 @@ public sealed record ApplyRequest(string Id,long DraftRevision,string PreviewTok
 public sealed record TableChangePreview(ChangePreview Preview,TableSelection[] Tables);
 public sealed record ApplyTableRequest(ApplyRequest Apply,string Table);
 public sealed record OperationInfo(Guid Id,string Owner,string Database,string DefinitionId,OperationState State,string? Error,long? PublishedVersion,DateTimeOffset StartedAt,string IntentHash="",string? BackupPath=null);
+/// <summary>長い操作の1つの工程。TotalUnits は途中で増えてよい(0 は総量が未確定)。UnitName は bytes / files など。</summary>
+public sealed record OperationProgressStep(string Name,bool Heavy,long DoneUnits,long TotalUnits,string? UnitName,DateTimeOffset? StartedAt,DateTimeOffset? FinishedAt);
+/// <summary>実行中の操作の進み具合。At はサーバーが記録を読んだ時刻で、画面は自分の時計と比べずに At との差だけを使う。</summary>
+public sealed record OperationProgress(Guid OperationId,DateTimeOffset StartedAt,DateTimeOffset At,OperationProgressStep[] Steps){
+    [System.Text.Json.Serialization.JsonIgnore]public int DoneSteps=>this.Steps.Count(step=>step.FinishedAt is not null);
+    [System.Text.Json.Serialization.JsonIgnore]public OperationProgressStep? Current=>this.Steps.LastOrDefault(step=>step.StartedAt is not null&&step.FinishedAt is null);
+    /// <summary>これから行う重い工程(まだ始めていないもの)。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]public OperationProgressStep[] PendingHeavySteps=>this.Steps.Where(step=>step.Heavy&&step.StartedAt is null).ToArray();
+    /// <summary>残り時間の見込み。実行中の工程の速さ、同じ単位の工程の速さ、済んだ工程の長さから出す。出せないときは null。</summary>
+    public TimeSpan? EstimateRemaining(){
+        double remaining=0;
+        var rates=new Dictionary<string,double>(StringComparer.Ordinal);
+        foreach(var step in this.Steps){
+            if(step.StartedAt is not{} started||step.UnitName is null||step.DoneUnits<=0){continue;}
+            var seconds=((step.FinishedAt??this.At)-started).TotalSeconds;
+            if(seconds>=0.5){rates[step.UnitName]=step.DoneUnits/seconds;}
+        }
+        var finished=this.Steps.Where(step=>step.FinishedAt is not null&&step.StartedAt is not null).Select(step=>(step.Heavy,Seconds:(step.FinishedAt!.Value-step.StartedAt!.Value).TotalSeconds)).ToArray();
+        double? average=null;
+        if(finished.Length>0){
+            var basis=finished.Any(item=>item.Heavy)?finished.Where(item=>item.Heavy):finished;
+            average=basis.Average(item=>item.Seconds);
+        }
+        foreach(var step in this.Steps){
+            if(step.FinishedAt is not null){continue;}
+            if(step.StartedAt is{} started){
+                if(step.TotalUnits<=0||step.DoneUnits<=0||step.UnitName is null||!rates.TryGetValue(step.UnitName,out var rate)||rate<=0){return null;}
+                remaining+=Math.Max(0,step.TotalUnits-step.DoneUnits)/rate;
+            }else if(step.TotalUnits>0&&step.UnitName is not null&&rates.TryGetValue(step.UnitName,out var pendingRate)&&pendingRate>0){
+                remaining+=step.TotalUnits/pendingRate;
+            }else if(average is{} seconds){
+                remaining+=seconds;
+            }else{
+                return null;
+            }
+        }
+        return TimeSpan.FromSeconds(remaining);
+    }
+}
+/// <summary>進み具合の通信用の包み(実行中でないときは Progress が null)。</summary>
+public sealed record OperationProgressResponse(OperationProgress? Progress);
 public sealed record HistoryEntry(long Sequence,string User,string Database,string Action,string DefinitionId,long Version,DateTimeOffset At){
     public string? DatabaseDefinitionId{get;init;}
 }

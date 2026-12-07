@@ -21,6 +21,7 @@ $directories=@(
     "shared/Microsoft.AspNetCore.App/$runtimeVersion",
     "packs/Microsoft.NETCore.App.Ref/$runtimeVersion",
     "packs/Microsoft.AspNetCore.App.Ref/$runtimeVersion",
+    "packs/Microsoft.WindowsDesktop.App.Ref/$runtimeVersion",
     "packs/Microsoft.NETCore.App.Host.win-x64/$runtimeVersion",
     'packs/NETStandard.Library.Ref/2.1.0'
 )

@@ -85,6 +85,11 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.DiscardUnpublishedDatabase(this.owner,key),cancellationToken);
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Apply(this.owner,request),cancellationToken);
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetOperation(this.owner,id),cancellationToken);
+    // 実行枠が埋まっていても進み具合は読めるよう、枠を取らずに記録係を直接読む。
+    public Task<OperationProgress?> ReadOperationProgressAsync(Guid id,CancellationToken cancellationToken=default){
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(this.service.ReadOperationProgress(this.owner,id));
+    }
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Functions(this.owner,request),cancellationToken);
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetFunctionDetails(this.owner,target),cancellationToken);
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeTaskAsync(()=>this.service.ExecuteFunctionAsync(this.owner,frozen,cancellationToken),cancellationToken,isQuery:true);}

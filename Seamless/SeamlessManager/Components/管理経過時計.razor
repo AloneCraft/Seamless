@@ -1,4 +1,4 @@
-<manager-stopwatch class="管理経過時計" hidden data-clock-key="@操作キー" data-clock-sequence="@受付番号"
+<manager-stopwatch class="管理経過時計" hidden data-clock-key="@操作キー" data-clock-anchor="@(接続先??操作キー)" data-clock-sequence="@受付番号"
                    data-clock-state="@状態" data-clock-label="@案内" data-clock-target="@対象" data-clock-offset="@経過ミリ秒">
     <svg class="管理経過時計の文字盤" viewBox="0 0 64 64" width="64" height="64" aria-hidden="true">
         <circle cx="32" cy="32" r="29" class="管理経過時計の枠"/>
@@ -14,9 +14,48 @@
         <span class="管理経過時計の案内" role="status"><strong data-clock-label-text></strong><small data-clock-target-text></small></span>
         <time aria-label="@表示文言.取得("経過時間")" data-clock-time>00:00</time>
     </div>
+    @if(進捗 is{Steps.Length:>0} 値){
+        var 現在=値.Current;
+        var 残り=値.EstimateRemaining();
+        var 重い工程=値.PendingHeavySteps;
+        <div class="管理経過時計の進み" role="status" data-clock-progress>
+            <div class="管理経過時計の進み見出し">
+                <span data-clock-progress-count>@表示文言.取得("{0} / {1} 工程",値.DoneSteps,値.Steps.Length)</span>
+                <span data-clock-progress-remaining>@(残り is{} 残り時間?表示文言.取得("残り 約 {0}",時間(残り時間)):表示文言.取得("残りを見積もり中"))</span>
+            </div>
+            <progress class="管理経過時計の進み棒" max="@値.Steps.Length" value="@値.DoneSteps" aria-label="@表示文言.取得("工程の進み具合")"></progress>
+            @if(現在 is{} 工程){
+                <div class="管理経過時計の現在工程" data-clock-progress-current>
+                    <span>@表示文言.取得(工程.Name)@if(工程.Heavy){<em>@表示文言.取得("重い")</em>}</span>
+                    @if(量(工程) is{Length:>0} 量表示){<span>@量表示</span>}
+                </div>
+            }
+            @if(重い工程.Length>0){
+                <small class="管理経過時計の重い工程" data-clock-progress-heavy>@表示文言.取得("これから重い工程"): @string.Join(" · ",重い工程.Select(工程=>表示文言.取得(工程.Name)+(量(工程) is{Length:>0} 量表示?" "+量表示:"")))</small>
+            }
+        </div>
+    }
 </manager-stopwatch>
 @code{
+    [Parameter]public OperationProgress? 進捗{get;set;}
+    private static string 時間(TimeSpan 長さ){
+        var 秒=(long)Math.Ceiling(Math.Max(0,長さ.TotalSeconds));
+        return 秒>=3600?$"{秒/3600}:{秒/60%60:00}:{秒%60:00}":$"{秒/60:00}:{秒%60:00}";
+    }
+    private static string 量(OperationProgressStep 工程){
+        if(工程.UnitName is null||工程.TotalUnits<=0&&工程.DoneUnits<=0){return "";}
+        string 表記(long 値)=>工程.UnitName=="bytes"?バイト(値):値.ToString("N0",System.Globalization.CultureInfo.CurrentCulture)+" "+表示文言.取得(工程.UnitName=="files"?"ファイル":工程.UnitName);
+        if(工程.StartedAt is null){return 表記(工程.TotalUnits);}
+        return 工程.TotalUnits>0?表示文言.取得("{0} / {1}",表記(工程.DoneUnits),表記(工程.TotalUnits)):表記(工程.DoneUnits);
+    }
+    private static string バイト(long 値){
+        string[] 単位=["B","KB","MB","GB","TB"];
+        var 数=(double)値;var 番=0;
+        while(数>=1024&&番<単位.Length-1){数/=1024;番++;}
+        return 数.ToString(番==0?"N0":"N1",System.Globalization.CultureInfo.CurrentCulture)+" "+単位[番];
+    }
     [Parameter]public string? 操作キー{get;set;}
+    [Parameter]public string? 接続先{get;set;}
     [Parameter]public long 受付番号{get;set;}
     [Parameter]public string 状態{get;set;}="idle";
     [Parameter]public string? 案内{get;set;}

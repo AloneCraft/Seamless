@@ -120,9 +120,9 @@
 <CascadingValue Value="作業時計" IsFixed="true">
 <div @ref="根" class="管理ワークスペース" data-manager-clock-scope data-interactive-ready="@操作受付中か.ToString().ToLowerInvariant()" aria-busy="@((!操作受付中か).ToString().ToLowerInvariant())" inert="@(!操作受付中か)" data-未保管="@未保管の作業があるか.ToString().ToLowerInvariant()" data-manager-operation-revision="@操作受付番号">
     <div class="処理通知">
-        <管理経過時計 操作キー="@作業時計.キー" 受付番号="作業時計.受付番号" 状態="@作業時計.状態" 案内="@作業時計.案内" 対象="@作業時計.対象" 経過ミリ秒="作業時計.経過ミリ秒"/>
+        <管理経過時計 操作キー="@作業時計.キー" 受付番号="作業時計.受付番号" 状態="@作業時計.状態" 案内="@作業時計.案内" 対象="@作業時計.対象" 経過ミリ秒="作業時計.経過ミリ秒" 進捗="作業時計.進捗"/>
         @if(表示中の検証時計 is{} 検証時計){
-            <管理経過時計 操作キー="validate" 受付番号="検証時計.受付番号" 状態="background" 案内="@表示文言.取得("下書きを検証中")" 対象="@現在文書?.DB.Name" 経過ミリ秒="@(Environment.TickCount64-検証時計.計時開始)"/>
+            <管理経過時計 操作キー="validate" 接続先="@(現在文書 is{} 接続文書?"apply:"+接続文書.定義.Id:null)" 受付番号="検証時計.受付番号" 状態="background" 案内="@表示文言.取得("下書きを検証中")" 対象="@現在文書?.DB.Name" 経過ミリ秒="@(Environment.TickCount64-検証時計.計時開始)"/>
         }
         <span class="処理表示" role="status" data-manager-wait-client hidden><span data-manager-wait-text></span></span>
         <span class="処理表示" role="status" data-manager-wait-server hidden="@(処理の案内 is null)">@処理の案内</span>

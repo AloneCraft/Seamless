@@ -1432,8 +1432,75 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
 
 // ブラウザーで計時する。サーバーの再描画は工程と受付結果だけを伝える。
 if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwatch')) {
+    // 表示中の時計と、その作業を始めたボタンを、コードエラーの吹き出しと同じ曲線でつなぐ。
+    const 時計の接続線 = (() => {
+        const 名前空間 = 'http://www.w3.org/2000/svg';
+        let 図;
+        let 予約 = 0;
+        const 監視 = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => 予約を入れる());
+        const 監視中 = new Set();
+        function 予約を入れる() {
+            if (!予約) 予約 = requestAnimationFrame(描画);
+        }
+        function 見えるか(要素) {
+            const 枠 = 要素.getBoundingClientRect();
+            return 枠.width > 0 && 枠.height > 0 && 枠.bottom > 0 && 枠.top < innerHeight && 枠.right > 0 && 枠.left < innerWidth;
+        }
+        function 追加(要素, 種類, 属性) {
+            const 図形 = document.createElementNS(名前空間, 種類);
+            for (const [名前, 値] of Object.entries(属性)) 図形.setAttribute(名前, 値);
+            要素.push(図形);
+        }
+        function 描画() {
+            予約 = 0;
+            const 図形 = [];
+            const 今回 = new Set();
+            for (const 時計 of document.querySelectorAll('manager-stopwatch:not([hidden])')) {
+                const 接続先 = 時計.dataset.clockAnchor;
+                if (!接続先) continue;
+                const 範囲 = 時計.closest('[data-manager-clock-scope]') ?? document;
+                const ボタン = [...範囲.querySelectorAll('button[data-manager-clock-action]')]
+                    .find(候補 => 候補.dataset.managerClockAction === 接続先 && 見えるか(候補));
+                if (!ボタン) continue;
+                今回.add(時計); 今回.add(ボタン);
+                const 時 = 時計.getBoundingClientRect();
+                const 押 = ボタン.getBoundingClientRect();
+                let 経路;
+                if (押.top >= 時.bottom) {
+                    const 始点 = 時.left + 時.width / 2, 終点 = 押.left + 押.width / 2, 中間 = (時.bottom + 押.top) / 2;
+                    経路 = `M${始点} ${時.bottom} C${始点} ${中間} ${終点} ${中間} ${終点} ${押.top}`;
+                } else if (押.bottom <= 時.top) {
+                    const 始点 = 時.left + 時.width / 2, 終点 = 押.left + 押.width / 2, 中間 = (時.top + 押.bottom) / 2;
+                    経路 = `M${始点} ${時.top} C${始点} ${中間} ${終点} ${中間} ${終点} ${押.bottom}`;
+                } else if (押.right <= 時.left || 押.left >= 時.right) {
+                    const 左か = 押.right <= 時.left;
+                    const 始点 = 左か ? 時.left : 時.right, 終点 = 左か ? 押.right : 押.left, 中間 = (始点 + 終点) / 2;
+                    const 始縦 = 時.top + 時.height / 2, 終縦 = 押.top + 押.height / 2;
+                    経路 = `M${始点} ${始縦} C${中間} ${始縦} ${中間} ${終縦} ${終点} ${終縦}`;
+                } else {
+                    continue;
+                }
+                追加(図形, 'path', { d: 経路 });
+                追加(図形, 'rect', { x: 押.left - 3, y: 押.top - 3, width: 押.width + 6, height: 押.height + 6, rx: 8 });
+            }
+            for (const 要素 of 今回) if (!監視中.has(要素)) { 監視?.observe(要素); 監視中.add(要素); }
+            for (const 要素 of 監視中) if (!今回.has(要素)) { 監視?.unobserve(要素); 監視中.delete(要素); }
+            if (!図形.length && !図) return;
+            if (!図) {
+                図 = document.createElementNS(名前空間, 'svg');
+                図.classList.add('管理経過時計の接続');
+                図.setAttribute('aria-hidden', 'true');
+                document.body.append(図);
+            }
+            図.replaceChildren(...図形);
+        }
+        addEventListener('resize', 予約を入れる);
+        document.addEventListener('scroll', 予約を入れる, true);
+        return { 予約: 予約を入れる };
+    })();
+
     class 管理経過時計 extends HTMLElement {
-        static observedAttributes = ['data-clock-key','data-clock-sequence','data-clock-state','data-clock-label','data-clock-target','data-clock-offset'];
+        static observedAttributes = ['data-clock-key','data-clock-anchor','data-clock-sequence','data-clock-state','data-clock-label','data-clock-target','data-clock-offset'];
         #受付;
         #操作;
         #開始;
@@ -1447,6 +1514,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
         disconnectedCallback() {
             if (this.#フレーム !== undefined) cancelAnimationFrame(this.#フレーム);
             this.#フレーム = undefined;
+            時計の接続線.予約();
         }
 
         attributeChangedCallback() { this.#更新する(); }
@@ -1471,6 +1539,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             queueMicrotask(() => {
                 this.#更新待ち = false;
                 if (this.isConnected) this.#描画する();
+                時計の接続線.予約();
             });
         }
 

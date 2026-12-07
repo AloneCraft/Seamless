@@ -3098,4 +3098,26 @@
   <data name="ハッシュ結合の作業メモリを予約できなかったため、型付き主キー探索を実行しました。" xml:space="preserve"><value>A typed primary-key lookup ran because the hash join could not reserve workspace memory.</value></data>
   <data name="ハッシュ結合に必要な作業領域を使用できなかったため、型付き主キー探索を実行しました。" xml:space="preserve"><value>A typed primary-key lookup ran because the hash join's workspace was unavailable.</value></data>
   <data name="読取条件が校正の適用範囲から外れたため、通常のハッシュ結合を実行しました。" xml:space="preserve"><value>A standard hash join ran because the read conditions were outside the calibration's scope.</value></data>
+  <data name="{0} / {1} 工程" xml:space="preserve"><value>{0} / {1} steps</value></data>
+  <data name="残り 約 {0}" xml:space="preserve"><value>About {0} left</value></data>
+  <data name="残りを見積もり中" xml:space="preserve"><value>Estimating time left…</value></data>
+  <data name="重い" xml:space="preserve"><value>Heavy</value></data>
+  <data name="工程の進み具合" xml:space="preserve"><value>Step progress</value></data>
+  <data name="これから重い工程" xml:space="preserve"><value>Heavy steps ahead</value></data>
+  <data name="下書きと変更影響を確認" xml:space="preserve"><value>Checking the draft and its impact</value></data>
+  <data name="他の操作の終了を待つ" xml:space="preserve"><value>Waiting for other operations to finish</value></data>
+  <data name="削除対象を調べる" xml:space="preserve"><value>Checking what will be deleted</value></data>
+  <data name="バックアップを作る" xml:space="preserve"><value>Creating the backup</value></data>
+  <data name="監査ログを送り切る" xml:space="preserve"><value>Flushing the audit log</value></data>
+  <data name="DBを閉じる" xml:space="preserve"><value>Closing the database</value></data>
+  <data name="世代フォルダーを退避する" xml:space="preserve"><value>Moving the generation folders aside</value></data>
+  <data name="管理DBを更新する" xml:space="preserve"><value>Updating the management database</value></data>
+  <data name="世代フォルダーを削除する" xml:space="preserve"><value>Deleting the generation folders</value></data>
+  <data name="ビルド" xml:space="preserve"><value>Building</value></data>
+  <data name="新しい版を保存" xml:space="preserve"><value>Saving the new version</value></data>
+  <data name="行を新しい版へ写す" xml:space="preserve"><value>Copying rows to the new version</value></data>
+  <data name="制約と公開時イベントを検証" xml:space="preserve"><value>Validating constraints and the publish event</value></data>
+  <data name="依存する問い合わせを作り直す" xml:space="preserve"><value>Rebuilding dependent queries</value></data>
+  <data name="開き直して確認" xml:space="preserve"><value>Reopening to verify</value></data>
+  <data name="公開を確定する" xml:space="preserve"><value>Committing the publication</value></data>
 </root>

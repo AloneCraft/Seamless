@@ -30,7 +30,7 @@ Windows x64のSDK同梱Managerは、検証済みSDKを用意してから次の�
 ./tools/management/Publish-Manager.ps1 -BundledSdkDirectory F:/Seamless/manager-sdk -WorkRoot F:/Seamless/manager-publish -Configuration Release
 ```
 
-SDK一式はファイルごとのSHAを検査する。Managerをビルドした確定出力から専用パッケージを作成し、同じ出力をNoBuildで発行する。発行後もDLLの指紋を照合し、工程間で入力が変化した場合は失敗する。
+SDK一式はファイルごとのSHAを検査する。`New-BundledDotNetSdk.ps1` は、手書き C# DB のコンパイルに使う `Microsoft.WindowsDesktop.App.Ref` も、同じ SDK が指定する .NET ランタイム版で収録する。Managerをビルドした確定出力から専用パッケージを作成し、同じ出力をNoBuildで発行する。発行後もDLLの指紋を照合し、工程間で入力が変化した場合は失敗する。
 
 `Invoke-Checks.ps1`の通常実行はリポジトリ内の`bin/obj`をビルド先、`Work/Management`をログ・一時ファイル・キャッシュの保存先とする。稼働DBから分離する試験DBと試験用キャッシュは、実行ごとに新しい`F:/Seamless`配下へ作成する。成果物自体の隔離も必要な場合だけ`-WorkRoot F:/Seamless/<実行名>`を指定する。既存のNuGetキャッシュをコピーせず参照するには`-PackageFallbackRoot <キャッシュの絶対パス>`を指定でき、書込先は選択した作業領域のままとする。
 

@@ -361,14 +361,30 @@ internal sealed partial class NativeRuntime:IDisposable{
             category+" / "+DateTimeOffset.UtcNow.ToString("O")+" / "+target+" / "+detail);
     }
     internal void Publish(Definition definition,CancellationToken cancellationToken,Action<PreparedPublication> commit,string? backupPath=null,Guid? enableAuditGeneration=null,Action<string,long>? migrationCheckpoint=null,CompiledSource? selected=null,Action<DatabaseInstance,CancellationToken>? fill=null,Action<DatabaseInstance,CancellationToken>? verifyReopened=null,ConfirmedQueryBuild[]? confirmedQueries=null,string? placementDatabase=null,Dictionary<string,DatabaseTableStorageOptions>? tableSizing=null,bool publishedEvent=false){
-        var databaseId=definition.Id;if(definition.Kind==DefinitionKind.Query){databaseId=this.DatabaseDefinition(this.store.CurrentDatabase(definition)).Definition.Id;}var gate=this.Gate("db:"+databaseId);gate.Wait(cancellationToken);
+        var databaseId=definition.Id;if(definition.Kind==DefinitionKind.Query){databaseId=this.DatabaseDefinition(this.store.CurrentDatabase(definition)).Definition.Id;}var gate=this.Gate("db:"+databaseId);
+        using(OperationProgressBoard.Step("他の操作の終了を待つ")){gate.Wait(cancellationToken);}
         try{
             if(definition.Kind==DefinitionKind.Database){this.RequireNoStoreMove(databaseId);}
             if(selected is not null&&(selected.ImportedBuild is null||selected.ImportedBuild.Build.DefinitionHash!=definition.Hash()||selected.Result.SourceHash!=definition.Source.Hash())){throw new ManagementException("Conflict","適用定義と選択済み成果物が一致しません。");}
             var old=this.store.Read<DefinitionVersion>("active",definition.Id);if(old is not null){this.store.RequirePlacement(old);}CompiledSource compiled;
-            if(enableAuditGeneration is{} auditGeneration){if(selected is not null||definition.Kind!=DefinitionKind.Database||old is null||old.Definition.Hash()!=definition.Hash()){throw new ManagementException("Conflict","監査導入は現在のDB定義をそのまま使用してください。");}compiled=this.compiler.CompileForGeneration(definition.Source,auditGeneration);}else{compiled=selected?.Retain()??this.Compile(definition,cancellationToken);}
+            if(definition.Kind==DefinitionKind.Database){
+                // 画面に見せる工程の予定。わかった時点で足していくので、分母は途中で増えてもよい。
+                if(selected is null&&enableAuditGeneration is null){OperationProgressBoard.Plan("ビルド",heavy:true);}
+                if(backupPath is not null&&old is not null&&fill is null){OperationProgressBoard.Plan("バックアップを作る",heavy:true);}
+                OperationProgressBoard.Plan("新しい版を保存");
+                if(old is not null&&fill is null){OperationProgressBoard.Plan("行を新しい版へ写す",heavy:true);}
+                OperationProgressBoard.Plan("制約と公開時イベントを検証",heavy:true);
+                OperationProgressBoard.Plan("依存する問い合わせを作り直す");
+                OperationProgressBoard.Plan("開き直して確認");
+                OperationProgressBoard.Plan("公開を確定する");
+            }
+            if(enableAuditGeneration is{} auditGeneration){if(selected is not null||definition.Kind!=DefinitionKind.Database||old is null||old.Definition.Hash()!=definition.Hash()){throw new ManagementException("Conflict","監査導入は現在のDB定義をそのまま使用してください。");}compiled=this.compiler.CompileForGeneration(definition.Source,auditGeneration);}
+            else if(selected is not null){compiled=selected.Retain();}
+            else{using(OperationProgressBoard.Step("ビルド",heavy:true)){compiled=this.Compile(definition,cancellationToken);}}
             using var owned=compiled;cancellationToken.ThrowIfCancellationRequested();
-            if(backupPath is not null&&old is not null&&fill is null){this.BackupGeneration(old,backupPath,cancellationToken);}
+            if(backupPath is not null&&old is not null&&fill is null){
+                using(OperationProgressBoard.Step("バックアップを作る",heavy:true,total:this.MeasureGeneration(old),unit:"bytes")){this.BackupGeneration(old,backupPath,cancellationToken);}
+            }
             if(definition.Kind==DefinitionKind.Query){var db=this.DatabaseDefinition(this.store.CurrentDatabase(definition));var prepared=this.Save(definition,compiled,old?.Version??0,db.ArtifactHash);commit(new(prepared,[]));return;}
             var auditWrites=true;
             var useDatabaseIdForAssembly=fill is not null;
@@ -383,12 +399,15 @@ internal sealed partial class NativeRuntime:IDisposable{
             var placements=compiled.AssemblyBytes.Length==0?null:this.PlanTableStorage(old,definition,compiled,placementDatabase);
             var entry=placementDatabase??this.store.CurrentDatabase(definition);
             if(!ManagementPlacement.IsEntryName(entry)){throw new ManagementException("Validation","公開先に使えないDB名です。"+entry);}
+            var saving=OperationProgressBoard.Step("新しい版を保存");
             var candidate=this.Save(definition,compiled,old?.Version??0,auditWrites:auditWrites,placements:placements,publicationEntry:entry,tableSizing:tableSizing,useDatabaseIdForAssembly:useDatabaseIdForAssembly);
+            saving.Dispose();
             var workingPath=candidate.PendingPath??candidate.StoragePath;
             List<string>? allocated=fill is not null&&candidate.PendingPath is not null?[]:null;
             bool committing=false;
             var instance=new DatabaseInstance(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());
             try{
+                var copying=old is not null&&fill is null?OperationProgressBoard.Step("行を新しい版へ写す",heavy:true):null;
                 if(old is not null){ManagementPlacement.InheritData(this.Full(old.StoragePath),this.Full(workingPath),allocated);}
                 // 外部DBの取り込み(fill)は、古い世代から写さずに、取り込み元の行で新しい世代を作る(置き換えるときの古い世代はバックアップに残す)。
                 instance.Open();
@@ -400,8 +419,12 @@ internal sealed partial class NativeRuntime:IDisposable{
                     CopyDirectSets(source.Database,instance.Database,cancellationToken);
                     CopyRuntimeSql(source.Database,instance.Database,cancellationToken);
                 }
-                if(publishedEvent){RunPublishedEvent(instance,old?.Version??0,cancellationToken);}
-                instance.Database.ValidatePublishedDatabaseConstraints(cancellationToken);
+                copying?.Dispose();
+                using(OperationProgressBoard.Step("制約と公開時イベントを検証",heavy:true)){
+                    if(publishedEvent){RunPublishedEvent(instance,old?.Version??0,cancellationToken);}
+                    instance.Database.ValidatePublishedDatabaseConstraints(cancellationToken);
+                }
+                var rebuilding=OperationProgressBoard.Step("依存する問い合わせを作り直す");
                 var rebuilt=new List<PreparedDefinition>();long cursor=0;
                 do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);
                     foreach(var query in page.Items){
@@ -413,15 +436,18 @@ internal sealed partial class NativeRuntime:IDisposable{
                     }
                     cursor=page.NextCursor;if(!page.HasMore){break;}
                 }while(true);
+                rebuilding.Dispose();
+                var reopening=OperationProgressBoard.Step("開き直して確認");
                 instance.Dispose();instance=new(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());instance.Open();cancellationToken.ThrowIfCancellationRequested();
                 verifyReopened?.Invoke(instance,cancellationToken);
                 ManagementPlacement.SealData(this.Full(workingPath));
                 candidate=candidate with{AuditOrigin=this.CreateAuditOrigin(candidate,instance)};
+                reopening.Dispose();
                 if(candidate.PendingPath is not null){instance.Dispose();instance=null!;}
                 if(fill is not null&&backupPath is not null&&old is not null){this.BackupGeneration(old,backupPath,cancellationToken);}
                 cancellationToken.ThrowIfCancellationRequested();
                 committing=true;
-                try{commit(new(candidate,rebuilt.ToArray()));}
+                try{using(OperationProgressBoard.Step("公開を確定する")){commit(new(candidate,rebuilt.ToArray()));}}
                 catch(OperationCanceledException)when(allocated is not null){
                     lock(this.store.Gate){
                         committing=this.store.Read<GenerationPromotion>("generationPromotion",definition.Id)?.PendingPath==candidate.PendingPath
@@ -605,12 +631,31 @@ internal sealed partial class NativeRuntime:IDisposable{
                 if((attributes&FileAttributes.ReparsePoint)!=0){throw new IOException("バックアップ対象に未対応のリンクがあります。"+entry);}
                 var target=System.IO.Path.Combine(to,name);
                 if((attributes&FileAttributes.Directory)!=0){Directory.CreateDirectory(target);CopyDirectory(actual,target,area.Length==0?name:area+"/"+name);}
-                else{File.Copy(actual,target,false);}
+                else{File.Copy(actual,target,false);OperationProgressBoard.Add(new FileInfo(target).Length);}
             }
         }
         SourceWorkspace.CheckLinks(source);
         CopyDirectory(source,destination,"");
         if(bundleTables){TableStorage.Bundle(source,destination,cancellation);}
+    }
+    /// <summary>バックアップで複製するバイト数の見込み(進み具合の総量用)。複製と同じく data・store-v2・wal-v2 のリンクだけを辿り、数えられない所は無視する。</summary>
+    internal long MeasureGeneration(DefinitionVersion version){
+        long bytes=0;
+        void Walk(string from,string area){
+            try{
+                foreach(var entry in Directory.EnumerateFileSystemEntries(from)){
+                    var name=System.IO.Path.GetFileName(entry);
+                    var allowed=area==""&&name=="data"||area=="data"&&name is "store-v2" or "wal-v2";
+                    var actual=allowed?ManagementPlacement.DirectoryPath(entry):entry;
+                    var attributes=File.GetAttributes(actual);
+                    if((attributes&FileAttributes.Directory)!=0){
+                        if((attributes&FileAttributes.ReparsePoint)==0){Walk(actual,area.Length==0?name:area+"/"+name);}
+                    }else{bytes+=new FileInfo(actual).Length;}
+                }
+            }catch(Exception error) when(error is IOException or UnauthorizedAccessException or ManagementException){}
+        }
+        Walk(this.Full(version.StoragePath),"");
+        return bytes;
     }
     internal void ValidateSnapshot(Definition definition,CompiledSource compiled){
         var directory=System.IO.Path.Combine(this.store.BuildWorkRoot,"source-builds",".validation-"+Guid.NewGuid().ToString("N"));

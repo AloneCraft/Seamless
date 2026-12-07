@@ -57,6 +57,11 @@ public sealed partial class InProcessManagementHost{
     public OperationInfo GetOperation(Guid id)=>this.Invoke((service,user)=>service.GetOperation(user,id));
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.GetOperation(user,id),cancellationToken).AsTask();
+    // 適用中は専用スレッドが塞がるので、進み具合だけはスレッドに並ばず記録係を直接読む。
+    public Task<OperationProgress?> ReadOperationProgressAsync(Guid id,CancellationToken cancellationToken=default){
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(this.service?.ReadOperationProgress(this.owner,id));
+    }
     public Task<CatalogPage<FunctionSummary>> FunctionsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Functions(user,request),cancellationToken).AsTask();
     public Task<FunctionDetails> GetFunctionDetailsAsync(FunctionTarget target,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.GetFunctionDetails(user,target),cancellationToken).AsTask();
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeAsync((service,user)=>service.ExecuteFunctionAsync(user,frozen,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();}

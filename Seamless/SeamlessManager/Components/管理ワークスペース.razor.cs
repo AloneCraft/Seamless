@@ -667,6 +667,8 @@ public partial class 管理ワークスペース{
             BundleHash=確認.BundleHash,Snapshot=検証.検証キー?.Snapshot,SkipDatabaseBackup=バックアップを省くか
         };
         文書.未確定操作=要求;
+        using var 進捗取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        _=this.適用の進捗を追うAsync(要求.OperationId,進捗取消.Token);
         try{
             var 結果=await this.管理操作.ApplyAsync(要求,this.寿命.Token);
             if(結果.State!=OperationState.Succeeded){
@@ -690,8 +692,22 @@ public partial class 管理ワークスペース{
             if(!await this.最新下書きと照合Async(文書)){throw;}
             this.案内=文書.競合した下書き is null?表示文言.取得("最新の下書きを再検証します。"):"";
             this.操作音を通知("error");
+        }finally{
+            進捗取消.Cancel();
         }
     },"下書きを確認中","apply:"+文書.定義.Id,文書.DB.Name);
+
+    // 適用の最中は適用の呼び出しが返らないので、進み具合だけ別の呼び出しで 0.5 秒ごとに読む。
+    // 読めなくても(未対応の接続など)適用そのものには影響させない。
+    private async Task 適用の進捗を追うAsync(Guid 操作ID,CancellationToken 取消){
+        using var 周期=new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try{
+            do{
+                try{this.作業時計.進捗を設定(await this.管理操作.ReadOperationProgressAsync(操作ID,取消));}
+                catch(Exception 例外)when(例外 is not OperationCanceledException){}
+            }while(await 周期.WaitForNextTickAsync(取消));
+        }catch(OperationCanceledException){}
+    }
     private (Guid ID,string 案内)? 操作IDコピー結果;
 
     private async Task 操作IDをコピーAsync(Guid ID){

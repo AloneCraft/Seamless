@@ -767,6 +767,9 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 
 .管理経過時計{display:flex;align-items:center;gap:12px;min-width:0;padding:7px 12px;border:1px solid #d3e3db;border-radius:8px;background:#f4faf7;color:#254b40}
 .管理経過時計[hidden]{display:none}
+.管理経過時計の接続{position:fixed;inset:0;width:100vw;height:100vh;z-index:57;pointer-events:none}
+.管理経過時計の接続 path{fill:none;stroke:#64877d;stroke-width:1.25}
+.管理経過時計の接続 rect{fill:none;stroke:#64877d;stroke-width:1.5;stroke-dasharray:3 3}
 .処理通知:has(> .管理経過時計:not([hidden])) .処理表示{display:none}
 .管理経過時計の文字盤{flex:none}
 .管理経過時計の枠{fill:#fff;stroke:#64877d;stroke-width:1.5}
@@ -777,6 +780,13 @@ button.テキストボタン.ツリー追加行:hover{color:#405b49}
 .管理経過時計の情報,.管理経過時計の案内{display:grid;min-width:0}
 .管理経過時計 .管理経過時計の案内 small{overflow-wrap:anywhere;color:#4f6a61}
 .管理経過時計 time{font-size:20px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.2}
+.管理経過時計{flex-wrap:wrap}
+.管理経過時計の進み{flex:1 0 100%;display:grid;gap:4px;min-width:0;padding-top:7px;border-top:1px solid #d3e3db;font-size:12px;color:#34584c}
+.管理経過時計の進み見出し{display:flex;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}
+.管理経過時計の進み棒{width:100%;height:6px;accent-color:#527066}
+.管理経過時計の現在工程{display:flex;justify-content:space-between;gap:12px;font-weight:600;overflow-wrap:anywhere}
+.管理経過時計の現在工程 em{margin-inline-start:6px;padding:0 6px;border-radius:9px;background:#f3e1d9;color:#8d3b2a;font-size:10px;font-style:normal;font-weight:600}
+.管理経過時計の重い工程{color:#6a5a44;overflow-wrap:anywhere}
 .外部DB操作 .管理経過時計{flex:0 1 auto}
 .管理ワークスペース:has(.管理経過時計[data-clock-lock]) [data-manager-clock-action]:not(:disabled){opacity:.55;cursor:default}
 .処理通知:has(> .管理経過時計:not([hidden])){inset-block-start:3.5rem;inset-block-end:auto}

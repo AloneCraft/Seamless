@@ -199,6 +199,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             if(request.Operation=="localIdentity"){if(localUser is null&&owner is null){throw new ManagementException("Unsupported","この接続はローカルIPCではありません。");}await this.Send(stream,request.Id,"result",new UserInfo(user.Name,user.Grants,user.Disabled));return;}
             // 満杯の実行枠を待たず、処理中の操作を取り消せる制御経路を維持する。
             if(request.Operation=="cancel"){await this.Send(stream,request.Id,"result",this.Cancel(user,request.Payload),operationToken);return;}
+            // 適用中の進み具合。実行枠を待たず、管理DBも読まないので、適用の最中でもすぐ答えられる。
+            if(request.Operation=="operationProgress"){await this.Send(stream,request.Id,"result",new OperationProgressResponse(this.service.ReadOperationProgress(user,ManagementJson.Read<Guid>(request.Payload))),operationToken);return;}
             if(request.Operation=="savePhysicalPlacementMeasurements"){
                 if(this.execution is{} placementAdmission){executionLease=await placementAdmission.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
                 var placementResult=this.service.SavePhysicalPlacementMeasurements(Authenticate(),
