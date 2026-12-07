@@ -3,6 +3,7 @@
   <ItemGroup>
     <CompilerVisibleProperty Include="SeamlessLinqAnalysis" />
     <CompilerVisibleProperty Include="SeamlessFLinqGeneration" />
+    <CompilerVisibleProperty Include="SeamlessRelationalOptimization" />
   </ItemGroup>
   <PropertyGroup>
     <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>

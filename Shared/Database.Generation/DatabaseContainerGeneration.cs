@@ -71,8 +71,10 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         // [関係代数言語] `.rel` の追加ファイル。無ければ空なので、今の生成物は変わらない。
         var relational=context.AdditionalTextsProvider.Where(static text=>IsRelationalFile(text.Path))
             .Select(static (text,cancellationToken)=>new RelationalText(text.Path,text.GetText(cancellationToken)?.ToString()??"")).Collect();
-        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational).Combine(context.CompilationProvider),static (productionContext,input)=>
-            Generate(productionContext,input.Left.Left.Left,input.Left.Left.Right,input.Left.Right,input.Right));
+        // 論理最適化(言語仕様7.3)は既定で行う。MSBuild のプロパティ SeamlessRelationalOptimization を false にすると止まる(結果は変わらない)。
+        var optimize=context.AnalyzerConfigOptionsProvider.Select(static (provider,_)=>RelationalOptimizationEnabled(provider.GlobalOptions));
+        context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational.Combine(optimize)).Combine(context.CompilationProvider),static (productionContext,input)=>
+            Generate(productionContext,input.Left.Left.Left,input.Left.Left.Right,input.Left.Right.Left,input.Left.Right.Right,input.Right));
     }
 
     private static TypeTarget? CreateTypeTarget(GeneratorSyntaxContext context) {
@@ -102,7 +104,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     }
 
     private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls,
-        ImmutableArray<RelationalText> relationalTexts,Compilation compilation) {
+        ImmutableArray<RelationalText> relationalTexts,bool relationalOptimization,Compilation compilation) {
         if(targets.IsDefaultOrEmpty) {
             foreach(var text in relationalTexts){
                 ReportRelational(context,new RelationalDiagnostic("REL0002","`.rel` が、DB の型と同じ名前のフォルダの下にない(言語仕様6.8)",new RelationalSpan(0,0,1,1),text.Path),text.Text);
@@ -234,7 +236,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes),Encoding.UTF8));
             }
             if(relationalFiles.TryGetValue(target.Symbol,out var files)){
-                GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries);
+                GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,relationalOptimization);
             }
         }
         ValidateTableRules(context,uniqueTypes,ruleTables);

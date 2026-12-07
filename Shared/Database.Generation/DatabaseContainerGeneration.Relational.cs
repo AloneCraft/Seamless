@@ -15,6 +15,12 @@ internal sealed partial class DatabaseContainerGeneration{
 
     internal static bool IsRelationalFile(string path)=>path.EndsWith(".rel",StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>論理最適化を止める MSBuild のプロパティ(<c>false</c> で止まる)。</summary>
+    internal const string RelationalOptimizationProperty="build_property.SeamlessRelationalOptimization";
+
+    internal static bool RelationalOptimizationEnabled(global::Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions options)=>
+        !(options.TryGetValue(RelationalOptimizationProperty,out var value)&&string.Equals(value?.Trim(),"false",StringComparison.OrdinalIgnoreCase));
+
     // フォルダの名前から DB を決める。いちばん近い(深い)フォルダで決め、同じ名前の DB の型が2つあれば決めない(REL0002)。
     private static Dictionary<INamedTypeSymbol,List<RelationalFile>>AssignRelationalFiles(SourceProductionContext context,ImmutableArray<RelationalText>texts,IReadOnlyList<INamedTypeSymbol>databases){
         var result=new Dictionary<INamedTypeSymbol,List<RelationalFile>>(SymbolEqualityComparer.Default);
@@ -50,7 +56,7 @@ internal sealed partial class DatabaseContainerGeneration{
 
     // 1つの DB の `.rel` を全部まとめて訳す。誤りは `.rel` の位置で出す。
     private static void GenerateRelational(SourceProductionContext context,Compilation compilation,INamedTypeSymbol database,
-        IReadOnlyList<RelationalFile> files,IEnumerable<ObjectDeclaration> tables,IEnumerable<ObjectDeclaration> queries){
+        IReadOnlyList<RelationalFile> files,IEnumerable<ObjectDeclaration> tables,IEnumerable<ObjectDeclaration> queries,bool optimize){
         var objects=new List<RelationalCatalogObject>();
         var rowTypes=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var table in tables){
@@ -89,7 +95,9 @@ internal sealed partial class DatabaseContainerGeneration{
         while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0){extensionClass+="_";}
         var target=new RelationalCSharpTarget(NamespaceName(database.ContainingNamespace),database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),extensionClass,
             relation=>rowTypes[relation.QualifiedName]);
-        var output=RelationalCSharpWriter.Write(target,bound.Declarations);
+        var declarations=bound.Declarations;
+        if(optimize){declarations=RelationalOptimizer.Optimize(declarations);}
+        var output=RelationalCSharpWriter.Write(target,declarations);
         foreach(var diagnostic in output.Diagnostics){
             ReportRelational(context,diagnostic,texts[diagnostic.Path!]);
         }

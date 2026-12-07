@@ -220,7 +220,8 @@ internal sealed class RelationalCSharpWriter{
             case RelationalCallPlan call:
                 return this.BuildCall(call,context);
             case RelationalFilterPlan filter:{
-                var input=this.Build(filter.Input,context,null);
+                // 絞り込みは行型を変えないので、結果の行型の名前を下へ渡す(group・集合演算の後の where が、途中の行型 `名前_1` を返さないように)。
+                var input=this.Build(filter.Input,context,hint);
                 var condition=this.Expression(filter.Condition,input.Columns,context);
                 return input with{Code=input.Code+"\n                .Where("+this.Lambda(context,condition)+")"};
             }
@@ -339,7 +340,8 @@ internal sealed class RelationalCSharpWriter{
                     }
                     leftKeys.Add(Cast(left.Columns[l.Index],l.Type,equal.OperandType));
                     rightKeys.Add(Cast(right.Columns[r.Index-count],r.Type,equal.OperandType));
-                }else{
+                }else if(conjunct is not RelationalBoundLiteral{Value:true}){
+                    // `on true`(総当たり)と、最適化で条件を全部片側へ移した結合の true は、絞り込みにしない。
                     rest.Add(conjunct);
                 }
             }

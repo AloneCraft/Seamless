@@ -24,5 +24,6 @@
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalPlan.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalBinder.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalCSharpWriter.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalOptimizer.cs" />
   </ItemGroup>
 </Project>

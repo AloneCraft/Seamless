@@ -219,17 +219,20 @@ public sealed partial class RelationalCSharpWriter{
             """),
     ];
 
-    [Fact,Trait("Category","Integration")]
-    public void AdventureWorksSalesPersonViewsMatchSqlServer(){
+    // 論理最適化(言語仕様7.3)のあり・なしの両方で比べる。
+    [Theory,Trait("Category","Integration")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AdventureWorksSalesPersonViewsMatchSqlServer(bool optimize){
         var connection=Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")??throw new InvalidOperationException("SQL Server test connection is required.");
         var builder=new SqlConnectionStringBuilder(connection){InitialCatalog="AdventureWorks2022"};
-        var(diagnostics,generated,output)=Generate(AwSource,"AwRelCase",[("C:/proj/AwRel/AW関係DB/販売員.rel",AwSimilar),("C:/proj/AwRel/AW関係DB/代わりの書き方.rel",AwAlternatives)]);
+        var(diagnostics,generated,output)=Generate(AwSource,"AwRelCase",[("C:/proj/AwRel/AW関係DB/販売員.rel",AwSimilar),("C:/proj/AwRel/AW関係DB/代わりの書き方.rel",AwAlternatives)],optimize:optimize);
         var report=string.Join(Environment.NewLine,diagnostics.Select(static item=>item.ToString()));
         // 7つの呼び出しがどれも差し替えられている(展開されずに元の Set の実装で動く空振りを防ぐ)。
         var interceptions=string.Join(Environment.NewLine,generated).Split("InterceptsLocationAttribute(1,").Length-1;
         Assert.True(interceptions>=7,$"差し替え {interceptions} 件"+Environment.NewLine+report);
         if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT") is{Length:>0} root){
-            File.WriteAllText(Path.Combine(root,"relational-adventureworks.g.cs"),string.Join(Environment.NewLine,generated));
+            File.WriteAllText(Path.Combine(root,$"relational-adventureworks-{optimize}.g.cs"),string.Join(Environment.NewLine,generated));
         }
         using var sql=new SqlConnection(builder.ConnectionString);
         sql.Open();
