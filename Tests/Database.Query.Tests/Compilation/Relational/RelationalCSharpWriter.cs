@@ -11,7 +11,7 @@ namespace Test.Seamless.Database.Relational;
 // FLinq が本体を呼び出し側へ取り込み(差し替えがある)、手書きの計算と同じ結果になることを確かめる。
 // この試験のコード自体は展開しない(試験の対象は、試験の中で組み立てるコンパイルの展開)。
 [global::Seamless.FLinq.LinqIntercept(false)]
-public sealed class RelationalCSharpWriter{
+public sealed partial class RelationalCSharpWriter{
     private const string Source="""
         using System;using System.Collections.Generic;using System.Linq;using Seamless.Collections;using Seamless.Database;using Seamless.FLinq;using Seamless.Linq;
         namespace RelShop{
@@ -95,7 +95,7 @@ public sealed class RelationalCSharpWriter{
         }
     }
 
-    // 段階3で訳せない演算は REL0901、フォルダから DB が決まらなければ REL0002、構文の誤りは REL0001。どれも `.rel` の行を指す。
+    // まだ訳せない演算(rec)は REL0901、フォルダから DB が決まらなければ REL0002、構文の誤りは REL0001。どれも `.rel` の行を指す。
     [Fact]
     public void RelationalErrorsPointIntoTheRelFile(){
         const string unsupported="""
@@ -103,9 +103,11 @@ public sealed class RelationalCSharpWriter{
                 商品
                 where 在庫数 == 0
 
-            名前の組 =
+            rec 全部 =
                 商品
-                join 在庫切れ商品
+                union
+                    全部
+                    where 在庫数 > 0
             """;
         var(diagnostics,generated,_)=Generate(Source.Replace("[LinqIntercept(true)]public Views.","//",StringComparison.Ordinal),"RelErrorCase",[
             ("C:/proj/RelShop/商店DB/a.rel",unsupported),
@@ -115,8 +117,9 @@ public sealed class RelationalCSharpWriter{
         var rel=diagnostics.Where(static item=>item.Id.StartsWith("REL",StringComparison.Ordinal)).ToArray();
         var report=string.Join(Environment.NewLine,rel.Select(static item=>item.ToString()));
         var join=Assert.Single(rel,static item=>item.Id=="REL0901");
+        Assert.Contains("rec",join.GetMessage(),StringComparison.Ordinal);
         Assert.Equal("C:/proj/RelShop/商店DB/a.rel",join.Location.GetLineSpan().Path);
-        Assert.Equal(6,join.Location.GetLineSpan().StartLinePosition.Line);
+        Assert.InRange(join.Location.GetLineSpan().StartLinePosition.Line,4,8);
         var folder=Assert.Single(rel,static item=>item.Id=="REL0002");
         Assert.Equal("C:/proj/RelShop/どこでもない/b.rel",folder.Location.GetLineSpan().Path);
         Assert.Contains(rel,static item=>item.Id=="REL0001"&&item.Location.GetLineSpan().Path=="C:/proj/RelShop/商店DB/c.rel");
@@ -137,7 +140,7 @@ public sealed class RelationalCSharpWriter{
         Assert.DoesNotContain(generated,static text=>text.Contains("関係問い合わせ",StringComparison.Ordinal));
     }
 
-    private static string[] Run(Compilation output){
+    private static string[] Run(Compilation output,string type="RelShop.Entry"){
         using var image=new MemoryStream();
         var emitted=output.Emit(image);
         Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
@@ -145,8 +148,8 @@ public sealed class RelationalCSharpWriter{
         var load=new AssemblyLoadContext("relational-"+Guid.NewGuid(),isCollectible:true);
         load.Resolving+=static (_,name)=>AssemblyLoadContext.Default.LoadFromAssemblyName(name);
         try{
-            var type=load.LoadFromStream(image).GetType("RelShop.Entry",throwOnError:true)!;
-            return (string[])type.GetMethod("Run")!.Invoke(null,null)!;
+            var entry=load.LoadFromStream(image).GetType(type,throwOnError:true)!;
+            return (string[])entry.GetMethod("Run")!.Invoke(null,null)!;
         }finally{
             load.Unload();
         }

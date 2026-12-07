@@ -18,11 +18,16 @@ internal sealed record RelationalCSharpOutput(string Source,ImmutableArray<Relat
 /// <summary>
 /// 論理プランを C# のビュー・関数(読み取り入口への拡張メンバー)に訳す(言語仕様7章、連携設計の2)。
 /// 集合の演算は拡張メソッドの書き方(<c>読み.商品.Where(…)</c>)で出す。FLinq が展開するのはこの書き方だけである。
-/// 本体は式1つにし、FLinq が呼び出し側へ取り込めるようにする。
-/// 段階3では、Relation をそのまま読む・<c>where</c>・<c>project</c>・ほかの定義の呼び出しだけを訳す。ほかの演算は REL0901。
+/// 本体は式1つにし、FLinq が呼び出し側へ取り込めるようにする。Relation・ビュー・関数を表す式は、必ず集合の演算の引数として渡す(言語仕様7.4)。
+/// <c>project</c>・<c>rename</c> は列の取り出し方を書き換えるだけにし、元の行を持ち回る。実際に <c>Select</c> で行型を作るのは、
+/// <c>group</c>・集合演算・<c>divide</c> の前と、定義の結果だけ(言語仕様7.4)。
+/// 再帰(<c>rec</c>)はまだ訳さない(REL0901)。
 /// </summary>
 internal sealed class RelationalCSharpWriter{
     private const string SetType="global::Seamless.Collections.ISet";
+    private const string Enumerable="global::System.Linq.Enumerable";
+    // 列の取り出し方の中で、行の変数の位置を表す印。書き出すときに変数の名前に置き換える。
+    private const string Row="\u0001";
     private static readonly HashSet<string>Keywords=new(StringComparer.Ordinal){
         "abstract","as","base","bool","break","byte","case","catch","char","checked","class","const","continue","decimal","default","delegate","do","double","else",
         "enum","event","explicit","extern","false","finally","fixed","float","for","foreach","goto","if","implicit","in","int","interface","internal","is","lock","long",
@@ -34,6 +39,7 @@ internal sealed class RelationalCSharpWriter{
     private readonly RelationalCSharpTarget target;
     private readonly Dictionary<string,RelationalBoundDeclaration>declarations=new(StringComparer.Ordinal);
     private readonly Dictionary<string,bool>emittable=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string>resultTypes=new(StringComparer.Ordinal);
     private readonly List<RelationalDiagnostic>diagnostics=[];
     // 行型を置く名前空間(DB の名前空間からの相対)ごとの宣言。
     private readonly SortedDictionary<string,StringBuilder>rowTypes=new(StringComparer.Ordinal);
@@ -78,110 +84,324 @@ internal sealed class RelationalCSharpWriter{
         switch(plan){
             case RelationalScanPlan:
                 return null;
-            case RelationalFilterPlan filter:
-                return this.FindUnsupported(filter.Input);
-            case RelationalProjectPlan project:
-                return this.FindUnsupported(project.Input);
             case RelationalCallPlan call:
                 if(!this.declarations.TryGetValue(RelationalCatalog.Qualify(call.Schema,call.Name),out var callee)||!this.IsEmittable(callee)){
                     return ("使っている定義 `"+RelationalCatalog.Qualify(call.Schema,call.Name)+"` を C# に訳せないので、この定義も訳せない",call.Span);
                 }
                 return null;
-            default:
-                return ("`"+OperationName(plan)+"` はまだ C# に訳せない(連携設計の段階4で作る)",plan.Span);
-        }
-    }
-
-    private static string OperationName(RelationalPlan plan){
-        switch(plan){
-            case RelationalRenamePlan:
-                return "rename";
-            case RelationalJoinPlan:
-                return "join";
+            case RelationalFilterPlan filter:
+                return this.FindUnsupported(filter.Input);
+            case RelationalProjectPlan project:
+                return this.FindUnsupported(project.Input);
+            case RelationalRenamePlan rename:
+                return this.FindUnsupported(rename.Input);
+            case RelationalGroupPlan group:
+                return this.FindUnsupported(group.Input);
+            case RelationalJoinPlan join:
+                return this.FindUnsupported(join.Left)??this.FindUnsupported(join.Right);
             case RelationalSetPlan set:
-                return set.Operator.ToString().ToLowerInvariant();
-            case RelationalDividePlan:
-                return "divide";
-            case RelationalGroupPlan:
-                return "group";
-            case RelationalRecursivePlan:
-            case RelationalRecursiveReferencePlan:
-                return "rec";
+                return this.FindUnsupported(set.Left)??this.FindUnsupported(set.Right);
+            case RelationalDividePlan divide:
+                return this.FindUnsupported(divide.Left)??this.FindUnsupported(divide.Right);
             default:
-                return plan.GetType().Name;
+                return ("`rec` はまだ C# に訳せない",plan.Span);
         }
     }
 
     private void WriteDeclaration(RelationalBoundDeclaration declaration){
-        var names=new Names(declaration,this.ReaderName(declaration.Schema??""));
-        var context=new Context(declaration,names,this.TopProject(declaration.Plan));
-        var body=this.Emit(declaration.Plan,context);
+        var context=this.NewContext(declaration);
+        var stage=this.Result(declaration,context);
+        foreach(var type in context.RowTypes){
+            this.AppendRowType(declaration,type.Name,type.Heading,type.Intermediate);
+        }
         var builder=this.MembersOf(declaration.Schema);
-        var result=SetType+"<"+this.ElementType(declaration.Plan,context)+">";
         builder.Append("#line ").Append(declaration.Span.Line.ToString(CultureInfo.InvariantCulture)).Append(" \"").Append(declaration.Path).Append("\"\n");
-        builder.Append("        public ").Append(result).Append(' ').Append(Identifier(declaration.Name));
+        builder.Append("        public ").Append(SetType).Append('<').Append(stage.Type).Append("> ").Append(Identifier(declaration.Name));
         if(declaration.IsFunction){
             builder.Append('(');
             builder.Append(string.Join(",",declaration.Parameters.Select(parameter=>parameter.Type.Name+" "+Identifier(parameter.Name))));
             builder.Append(')');
         }
-        builder.Append("=>\n            ").Append(body).Append(";\n");
+        builder.Append("=>\n            ").Append(stage.Code).Append(";\n");
         builder.Append("#line default\n");
         this.memberCount++;
     }
 
-    // where を飛ばして最初に出会う project。その行型が定義の結果の行型になる。
-    private RelationalProjectPlan? TopProject(RelationalPlan plan){
-        var current=plan;
-        while(current is RelationalFilterPlan filter){
-            current=filter.Input;
+    private Context NewContext(RelationalBoundDeclaration declaration)=>new(declaration,new Names(declaration,this.ReaderName(declaration.Schema??"")));
+
+    // 定義の結果。行をそのまま通すだけなら元の行型、それ以外は定義の名前の行型を作る。
+    private Stage Result(RelationalBoundDeclaration declaration,Context context){
+        var finalType=this.RowTypeName(declaration,"");
+        var stage=this.Build(declaration.Plan,context,finalType);
+        if(stage.Identity&&stage.Exact){
+            return stage;
         }
-        return current as RelationalProjectPlan;
+        return this.Materialize(stage,context,finalType,declaration.Plan.Heading,false);
     }
 
+    // 呼ばれる定義の結果の型。呼ぶ側の書き出しには使わず、型だけを求める。
     private string ResultType(RelationalBoundDeclaration declaration){
-        var context=new Context(declaration,new Names(declaration,this.ReaderName(declaration.Schema??"")),this.TopProject(declaration.Plan));
-        return this.ElementType(declaration.Plan,context);
+        if(!this.resultTypes.TryGetValue(declaration.QualifiedName,out var type)){
+            type=this.Result(declaration,this.NewContext(declaration)).Type;
+            this.resultTypes.Add(declaration.QualifiedName,type);
+        }
+        return type;
     }
 
-    private string ElementType(RelationalPlan plan,Context context){
+    /// <param name="hint">この節の結果に行型を作るときに使う名前(定義の結果になる節だけ)。null なら途中の行型を作る。</param>
+    private Stage Build(RelationalPlan plan,Context context,string? hint){
         switch(plan){
             case RelationalScanPlan scan:
-                return this.target.RowTypeOf(scan.Relation);
-            case RelationalFilterPlan filter:
-                return this.ElementType(filter.Input,context);
+                return Stage.Of(this.Access(context,scan.Relation.Schema,scan.Relation.Name),this.target.RowTypeOf(scan.Relation),scan.Heading);
             case RelationalCallPlan call:
-                return this.ResultType(this.declarations[RelationalCatalog.Qualify(call.Schema,call.Name)]);
-            case RelationalProjectPlan project:
-                return this.RowTypeName(context.Declaration,this.ProjectSuffix(project,context));
+                return this.BuildCall(call,context);
+            case RelationalFilterPlan filter:{
+                var input=this.Build(filter.Input,context,null);
+                var condition=this.Expression(filter.Condition,input.Columns,context);
+                return input with{Code=input.Code+"\n                .Where("+this.Lambda(context,condition)+")"};
+            }
+            case RelationalProjectPlan project:{
+                var input=this.Build(project.Input,context,null);
+                var columns=project.Columns.Select(column=>this.Expression(column.Expression,input.Columns,context)).ToImmutableArray();
+                return input with{Columns=columns,Heading=project.Heading,Exact=false,Identity=false};
+            }
+            case RelationalRenamePlan rename:{
+                var input=this.Build(rename.Input,context,null);
+                return input with{Heading=rename.Heading,Identity=false};
+            }
+            case RelationalJoinPlan join:
+                return this.BuildJoin(join,context);
+            case RelationalSetPlan set:
+                return this.BuildSet(set,context,hint);
+            case RelationalDividePlan divide:
+                return this.BuildDivide(divide,context,hint);
+            case RelationalGroupPlan group:
+                return this.BuildGroup(group,context,hint);
             default:
                 throw new InvalidOperationException("訳せない演算: "+plan.GetType().Name);
         }
     }
 
-    // 定義の結果になる project は定義の名前の行型。途中の project は「名前_番号」の行型にする。
-    private string ProjectSuffix(RelationalProjectPlan project,Context context){
-        if(ReferenceEquals(project,context.TopProject)){
-            return "";
+    private Stage BuildCall(RelationalCallPlan call,Context context){
+        var access=this.Access(context,call.Schema,call.Name);
+        var callee=this.declarations[RelationalCatalog.Qualify(call.Schema,call.Name)];
+        var type=this.ResultType(callee);
+        if(!callee.IsFunction){
+            return Stage.Of(access,type,call.Heading);
         }
-        if(!context.Intermediate.TryGetValue(project,out var number)){
-            number=context.Intermediate.Count+1;
-            context.Intermediate.Add(project,number);
-        }
-        return "_"+number.ToString(CultureInfo.InvariantCulture);
+        // 関数の引数はリテラルと引数だけ(束縛の決まり)なので、行の変数は使わない。
+        var arguments=call.Arguments.Select(argument=>this.Expression(argument,ImmutableArray<Expr>.Empty,context).Text);
+        return Stage.Of(access+"("+string.Join(",",arguments)+")",type,call.Heading);
     }
 
+    // 結合は JoinPairs(キーで引く結合)。キーの無い結合は定数のキーにする。結果は左右の行の組。
+    private Stage BuildJoin(RelationalJoinPlan join,Context context){
+        var left=this.Build(join.Left,context,null);
+        var right=this.Build(join.Right,context,null);
+        var lifted=new List<Expr>();
+        foreach(var column in left.Columns){
+            lifted.Add(column.Lift(".Item1"));
+        }
+        var leftKeys=new List<Expr>();
+        var rightKeys=new List<Expr>();
+        var rest=new List<RelationalBoundExpression>();
+        if(join.Condition is null){
+            // 自然結合：右の列のうち左に無いものを後ろに足す。
+            for(var i=left.Heading.Columns.Length;i<join.Heading.Columns.Length;i++){
+                lifted.Add(right.Columns[right.Heading.IndexOf(join.Heading.Columns[i].Name)].Lift(".Item2"));
+            }
+            foreach(var (l,r) in join.NaturalKeys){
+                leftKeys.Add(left.Columns[l]);
+                rightKeys.Add(right.Columns[r]);
+            }
+        }else{
+            foreach(var column in right.Columns){
+                lifted.Add(column.Lift(".Item2"));
+            }
+            // 条件の中の「左の列 == 右の列」を結合のキーにし、残りは結合の後の条件にする(言語仕様7.3の結合キーの取り出し)。
+            var count=left.Heading.Columns.Length;
+            foreach(var conjunct in Conjuncts(join.Condition)){
+                if(conjunct is RelationalBoundBinary{Operator:RelationalBinaryOperator.Equal,Left:RelationalBoundColumn a,Right:RelationalBoundColumn b} equal
+                    &&(a.Index<count)!=(b.Index<count)&&equal.OperandType.Category!=RelationalTypeCategory.Other){
+                    var (l,r)=(a,b);
+                    if(a.Index>=count){
+                        (l,r)=(b,a);
+                    }
+                    leftKeys.Add(Cast(left.Columns[l.Index],l.Type,equal.OperandType));
+                    rightKeys.Add(Cast(right.Columns[r.Index-count],r.Type,equal.OperandType));
+                }else{
+                    rest.Add(conjunct);
+                }
+            }
+        }
+        var code=left.Code+"\n                .JoinPairs("+right.Code+","+this.Lambda(context,Tuple(leftKeys))+","+this.Lambda(context,Tuple(rightKeys))+")";
+        var stage=new Stage(code,"("+left.Type+","+right.Type+")",lifted.ToImmutableArray(),join.Heading,left.Exact&&right.Exact,false);
+        foreach(var conjunct in rest){
+            var condition=this.Expression(conjunct,stage.Columns,context);
+            stage=stage with{Code=stage.Code+"\n                .Where("+this.Lambda(context,condition)+")"};
+        }
+        return stage;
+    }
+
+    private static IEnumerable<RelationalBoundExpression> Conjuncts(RelationalBoundExpression expression){
+        if(expression is RelationalBoundBinary{Operator:RelationalBinaryOperator.And} and){
+            return Conjuncts(and.Left).Concat(Conjuncts(and.Right));
+        }
+        return [expression];
+    }
+
+    private static Expr Cast(Expr value,RelationalType from,RelationalType to){
+        if(from==to){
+            return value;
+        }
+        return new Expr("(("+to.Name+")"+value.Text+")",value.Parameters);
+    }
+
+    // キーが無ければ定数、1つならその値、2つ以上なら組。
+    private static Expr Tuple(List<Expr> keys){
+        if(keys.Count==0){
+            return new Expr("0",false);
+        }
+        if(keys.Count==1){
+            return keys[0];
+        }
+        return new Expr("("+string.Join(",",keys.Select(key=>key.Text))+")",keys.Any(key=>key.Parameters));
+    }
+
+    // 和・共通部分・差は、左右を同じ行型にそろえてから行う。どちらも元の行型のままで並びも同じなら、そろえない。
+    private Stage BuildSet(RelationalSetPlan set,Context context,string? hint){
+        var left=this.Build(set.Left,context,null);
+        var right=this.Build(set.Right,context,null);
+        var ordered=set.RightOrder.Select((index,position)=>index==position).All(same=>same);
+        if(!(left.Identity&&left.Exact&&right.Identity&&right.Exact&&ordered&&left.Type==right.Type)){
+            var type=this.TypeFor(context,hint,set.Heading);
+            left=this.Materialize(left,context,type,set.Heading,hint is null);
+            var reordered=right with{Columns=set.RightOrder.Select(index=>right.Columns[index]).ToImmutableArray(),Heading=set.Heading,Identity=false};
+            right=this.Materialize(reordered,context,type,set.Heading,hint is null);
+        }
+        var name=set.Operator.ToString();
+        return left with{Code=left.Code+"\n                ."+name+"("+right.Code+")"};
+    }
+
+    // 商は定義どおり π_A(L) − π_A((π_A(L) × R) − L)(言語仕様7.4)。L は左を左の見出しの行型にしたもの。
+    private Stage BuildDivide(RelationalDividePlan divide,Context context,string? hint){
+        var left=this.Build(divide.Left,context,null);
+        var right=this.Build(divide.Right,context,null);
+        var leftType=this.TypeFor(context,null,divide.Left.Heading);
+        var whole=this.Materialize(left,context,leftType,divide.Left.Heading,true);
+        var answerType=this.TypeFor(context,hint,divide.Heading);
+        var answer=divide.Heading.Columns.Select(column=>whole.Columns[divide.Left.Heading.IndexOf(column.Name)]).ToImmutableArray();
+        var narrowed=whole with{Columns=answer,Heading=divide.Heading,Identity=false,Exact=false};
+        var candidates=this.Materialize(narrowed,context,answerType,divide.Heading,hint is null);
+        // 答えの候補と右の総当たりを、左の行型で作る。答えの列は候補から、右の列は右から。
+        var pair=context.Names.Pair;
+        var arguments=divide.Left.Heading.Columns.Select(column=>{
+            var index=divide.Heading.IndexOf(column.Name);
+            if(index>=0){
+                return candidates.Columns[index].Lift(".Item1");
+            }
+            return right.Columns[right.Heading.IndexOf(column.Name)].Lift(".Item2");
+        }).ToList();
+        var product=candidates.Code+"\n                .JoinPairs("+right.Code+",static "+context.Names.Row+"=>0,static "+context.Names.Row+"=>0)"
+            +"\n                .Select("+this.LambdaHead(context,pair,arguments.Any(argument=>argument.Parameters))+"new "+leftType+"("+string.Join(",",arguments.Select(argument=>argument.Render(pair)))+"))";
+        var missing=product+"\n                .Except("+whole.Code+")";
+        // 欠けている組(左の行型)から答えの列を取り出す。取り出し方は whole と同じ(どちらも左の行型)。
+        var missingAnswers=this.Materialize(new Stage(missing,leftType,answer,divide.Heading,false,false),context,answerType,divide.Heading,false);
+        return candidates with{Code=candidates.Code+"\n                .Except("+missingAnswers.Code+")"};
+    }
+
+    // グループ集約は GroupBy。集約の中の列挙は System.Linq.Enumerable(ISet の Select は重複を除くので、値だけを取り出すと合計が変わる)。
+    private Stage BuildGroup(RelationalGroupPlan group,Context context,string? hint){
+        var input=this.Build(group.Input,context,null);
+        if(!input.Exact){
+            // 重複のある途中の行のまま数えると、集約の答えが変わる。
+            input=this.Materialize(input,context,this.TypeFor(context,null,group.Input.Heading),group.Input.Heading,true);
+        }
+        var type=this.TypeFor(context,hint,group.Heading);
+        var keys=group.Keys.Select(index=>input.Columns[index]).ToList();
+        var keyName=context.Names.Key;
+        var groupName=context.Names.Group;
+        var arguments=new List<string>();
+        var parameters=false;
+        for(var i=0;i<keys.Count;i++){
+            if(keys.Count==1){
+                arguments.Add(keyName);
+            }else{
+                arguments.Add(keyName+".Item"+(i+1).ToString(CultureInfo.InvariantCulture));
+            }
+        }
+        foreach(var aggregate in group.Aggregates){
+            if(aggregate.Function==RelationalAggregateFunction.Count){
+                arguments.Add(Enumerable+".LongCount("+groupName+")");
+                continue;
+            }
+            var value=this.Expression(aggregate.Argument!,input.Columns,context);
+            parameters|=value.Parameters;
+            arguments.Add(Enumerable+"."+AggregateMethod(aggregate.Function)+"("+groupName+","+this.Lambda(context,value)+")");
+        }
+        if(hint is null){
+            context.RowTypes.Add((LocalName(type),group.Heading,true));
+        }else{
+            context.RowTypes.Add((LocalName(type),group.Heading,false));
+        }
+        var head="static ";
+        if(parameters){
+            head="";
+        }
+        var code=input.Code+"\n                .GroupBy("+this.Lambda(context,Tuple(keys))+","+head+"("+keyName+","+groupName+")=>new "+type+"("+string.Join(",",arguments)+"))";
+        return Stage.Of(code,type,group.Heading);
+    }
+
+    private static string AggregateMethod(RelationalAggregateFunction function){
+        switch(function){
+            case RelationalAggregateFunction.Sum:
+                return "Sum";
+            case RelationalAggregateFunction.Min:
+                return "Min";
+            case RelationalAggregateFunction.Max:
+                return "Max";
+            case RelationalAggregateFunction.Avg:
+                return "Average";
+            default:
+                throw new InvalidOperationException("集約: "+function);
+        }
+    }
+
+    // 途中の行を、行型を作る Select で集合にする(重複が消える)。行型は列の名前で読めるようになる。
+    private Stage Materialize(Stage stage,Context context,string type,RelationalHeading heading,bool intermediate){
+        if(stage.Identity&&stage.Exact&&stage.Type==type){
+            return stage;
+        }
+        if(!context.RowTypes.Any(item=>item.Name==LocalName(type))){
+            context.RowTypes.Add((LocalName(type),heading,intermediate));
+        }
+        var row=context.Names.Row;
+        var parameters=stage.Columns.Any(column=>column.Parameters);
+        var code=stage.Code+"\n                .Select("+this.LambdaHead(context,row,parameters)+"new "+type+"("+string.Join(",",stage.Columns.Select(column=>column.Render(row)))+"))";
+        return Stage.Of(code,type,heading);
+    }
+
+    // 行型の名前。定義の結果になる節は hint、途中は「定義名_番号」。
+    private string TypeFor(Context context,string? hint,RelationalHeading heading){
+        if(hint is not null){
+            return hint;
+        }
+        context.Counter++;
+        return this.RowTypeName(context.Declaration,"_"+context.Counter.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static string LocalName(string type)=>type.Substring(type.LastIndexOf('.')+1);
+
     private string RowTypeName(RelationalBoundDeclaration declaration,string suffix){
-        var space=this.RowNamespace(declaration);
         var prefix="global::";
         if(this.target.Namespace.Length>0){
             prefix+=this.target.Namespace+".";
         }
-        return prefix+space+"."+Identifier(declaration.Name+suffix);
+        return prefix+RowNamespace(declaration)+"."+Identifier(declaration.Name+suffix);
     }
 
     // 行型の名前空間(DB の名前空間からの相対)。ビューは Views、関数は Functions、スキーマがあればその下。
-    private string RowNamespace(RelationalBoundDeclaration declaration){
+    private static string RowNamespace(RelationalBoundDeclaration declaration){
         var space="Views";
         if(declaration.IsFunction){
             space="Functions";
@@ -192,8 +412,8 @@ internal sealed class RelationalCSharpWriter{
         return space;
     }
 
-    private void DeclareRowType(RelationalBoundDeclaration declaration,string suffix,RelationalHeading heading,bool intermediate){
-        var space=this.RowNamespace(declaration);
+    private void AppendRowType(RelationalBoundDeclaration declaration,string name,RelationalHeading heading,bool intermediate){
+        var space=RowNamespace(declaration);
         if(!this.rowTypes.TryGetValue(space,out var builder)){
             builder=new StringBuilder();
             this.rowTypes.Add(space,builder);
@@ -201,51 +421,17 @@ internal sealed class RelationalCSharpWriter{
         if(intermediate){
             builder.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n");
         }
-        builder.Append("    public readonly record struct ").Append(Identifier(declaration.Name+suffix)).Append('(');
+        builder.Append("    public readonly record struct ").Append(name).Append('(');
         builder.Append(string.Join(",",heading.Columns.Select(column=>column.Type.Name+" "+Identifier(column.Name))));
         builder.Append(");\n");
     }
 
-    private string Emit(RelationalPlan plan,Context context){
-        switch(plan){
-            case RelationalScanPlan scan:
-                return this.Access(context,scan.Relation.Schema,scan.Relation.Name);
-            case RelationalCallPlan call:{
-                var access=this.Access(context,call.Schema,call.Name);
-                var callee=this.declarations[RelationalCatalog.Qualify(call.Schema,call.Name)];
-                if(!callee.IsFunction){
-                    return access;
-                }
-                return access+"("+string.Join(",",call.Arguments.Select(argument=>this.Expression(argument,context,null)))+")";
-            }
-            case RelationalFilterPlan filter:{
-                var input=this.Emit(filter.Input,context);
-                return input+"\n                .Where("+this.Lambda(context,filter.Condition)+")";
-            }
-            case RelationalProjectPlan project:{
-                var input=this.Emit(project.Input,context);
-                var suffix=this.ProjectSuffix(project,context);
-                this.DeclareRowType(context.Declaration,suffix,project.Heading,suffix.Length>0);
-                var type=this.RowTypeName(context.Declaration,suffix);
-                var usage=new Usage();
-                var arguments=string.Join(",",project.Columns.Select(column=>this.Expression(column.Expression,context,usage)));
-                return input+"\n                .Select("+LambdaHead(usage,context)+"new "+type+"("+arguments+"))";
-            }
-            default:
-                throw new InvalidOperationException("訳せない演算: "+plan.GetType().Name);
-        }
-    }
-
-    private string Lambda(Context context,RelationalBoundExpression body){
-        var usage=new Usage();
-        var text=this.Expression(body,context,usage);
-        return LambdaHead(usage,context)+text;
-    }
+    private string Lambda(Context context,Expr body)=>this.LambdaHead(context,context.Names.Row,body.Parameters)+body.Render(context.Names.Row);
 
     // 引数を使わないラムダは static にして、捕捉を作らない。
-    private static string LambdaHead(Usage usage,Context context){
-        var head=context.Names.Row+"=>";
-        if(!usage.Parameters){
+    private string LambdaHead(Context context,string variable,bool parameters){
+        var head=variable+"=>";
+        if(!parameters){
             head="static "+head;
         }
         return head;
@@ -269,64 +455,62 @@ internal sealed class RelationalCSharpWriter{
         return path+"."+Identifier(name);
     }
 
-    private string Expression(RelationalBoundExpression expression,Context context,Usage? usage){
+    private Expr Expression(RelationalBoundExpression expression,ImmutableArray<Expr> columns,Context context){
         switch(expression){
             case RelationalBoundColumn column:
-                return context.Names.Row+"."+Identifier(column.Name);
+                return columns[column.Index];
             case RelationalBoundParameter parameter:
-                if(usage is not null){
-                    usage.Parameters=true;
-                }
-                return Identifier(parameter.Name);
+                return new Expr(Identifier(parameter.Name),true);
             case RelationalBoundLiteral literal:
-                return Literal(literal);
+                return new Expr(Literal(literal),false);
             case RelationalBoundUnary unary:{
-                var operand=this.Expression(unary.Operand,context,usage);
+                var operand=this.Expression(unary.Operand,columns,context);
                 if(unary.Operator==RelationalUnaryOperator.Not){
-                    return "!("+operand+")";
+                    return operand.Wrap("!(",")");
                 }
                 if(IsInteger(unary.Type)){
-                    return "checked(-("+operand+"))";
+                    return operand.Wrap("checked(-(","))");
                 }
-                return "-("+operand+")";
+                return operand.Wrap("-(",")");
             }
             case RelationalBoundBinary binary:
-                return this.Binary(binary,context,usage);
+                return this.Binary(binary,columns,context);
             default:
                 throw new InvalidOperationException("訳せない式: "+expression.GetType().Name);
         }
     }
 
-    private string Binary(RelationalBoundBinary binary,Context context,Usage? usage){
-        var left=this.Expression(binary.Left,context,usage);
-        var right=this.Expression(binary.Right,context,usage);
+    private Expr Binary(RelationalBoundBinary binary,ImmutableArray<Expr> columns,Context context){
+        var left=this.Expression(binary.Left,columns,context);
+        var right=this.Expression(binary.Right,columns,context);
+        var parameters=left.Parameters||right.Parameters;
         switch(binary.Operator){
             case RelationalBinaryOperator.Or:
-                return "("+left+"||"+right+")";
+                return new Expr("("+left.Text+"||"+right.Text+")",parameters);
             case RelationalBinaryOperator.And:
-                return "("+left+"&&"+right+")";
+                return new Expr("("+left.Text+"&&"+right.Text+")",parameters);
             case RelationalBinaryOperator.Equal:
             case RelationalBinaryOperator.NotEqual:{
-                var text="("+left+Symbol(binary.Operator)+right+")";
+                var text="("+left.Text+Symbol(binary.Operator)+right.Text+")";
                 // 演算子を持つとは限らない型(列挙型以外の構造体など)は、既定の等しさで比べる。
                 if(binary.OperandType.Category==RelationalTypeCategory.Other){
-                    text="global::System.Collections.Generic.EqualityComparer<"+binary.OperandType.Name+">.Default.Equals("+left+","+right+")";
+                    text="global::System.Collections.Generic.EqualityComparer<"+binary.OperandType.Name+">.Default.Equals("+left.Text+","+right.Text+")";
                     if(binary.Operator==RelationalBinaryOperator.NotEqual){
                         text="!"+text;
                     }
                 }
-                return text;
+                return new Expr(text,parameters);
             }
             case RelationalBinaryOperator.Add:
             case RelationalBinaryOperator.Subtract:
             case RelationalBinaryOperator.Multiply:
                 // 整数のあふれは例外にする(言語仕様6.6)。decimal はもともと例外になる。
                 if(IsInteger(binary.Type)){
-                    return "checked("+left+Symbol(binary.Operator)+right+")";
+                    return new Expr("checked("+left.Text+Symbol(binary.Operator)+right.Text+")",parameters);
                 }
-                return "("+left+Symbol(binary.Operator)+right+")";
+                return new Expr("("+left.Text+Symbol(binary.Operator)+right.Text+")",parameters);
             default:
-                return "("+left+Symbol(binary.Operator)+right+")";
+                return new Expr("("+left.Text+Symbol(binary.Operator)+right.Text+")",parameters);
         }
     }
 
@@ -481,7 +665,28 @@ internal sealed class RelationalCSharpWriter{
         return Names.Pick("読み",taken);
     }
 
-    /// <summary>定義の中で使う変数の名前(読み取り入口、行)。読み取り入口は拡張ブロックの受け手の名前。行は引数と受け手の名前に重ならないようにする。</summary>
+    /// <summary>C# の式の断片。<see cref="Parameters"/> は定義の引数を使うか(使うラムダは static にできない)。<see cref="Text"/> の中の行の変数は印 <see cref="Row"/>。</summary>
+    private readonly record struct Expr(string Text,bool Parameters){
+        public string Render(string variable)=>this.Text.Replace(Row,variable);
+
+        // 組の片方(Item1・Item2)から取り出す形にする。
+        public Expr Lift(string item)=>new(this.Text.Replace(Row,Row+item),this.Parameters);
+
+        public Expr Wrap(string before,string after)=>new(before+this.Text+after,this.Parameters);
+    }
+
+    /// <summary>
+    /// 途中の結果。<see cref="Code"/> は <c>ISet&lt;Type&gt;</c> の C# の式、<see cref="Columns"/> は見出しの列ごとの取り出し方。
+    /// <see cref="Exact"/> は要素と見出しの行が1対1(重複が無い)か。<see cref="Identity"/> は要素の型のメンバーが見出しの列そのものか。
+    /// </summary>
+    private sealed record Stage(string Code,string Type,ImmutableArray<Expr>Columns,RelationalHeading Heading,bool Exact,bool Identity){
+        public static Stage Of(string code,string type,RelationalHeading heading){
+            var columns=heading.Columns.Select(column=>new Expr(Row+"."+Identifier(column.Name),false)).ToImmutableArray();
+            return new Stage(code,type,columns,heading,true,true);
+        }
+    }
+
+    /// <summary>定義の中で使う変数の名前。読み取り入口は拡張ブロックの受け手の名前。ほかは引数と受け手の名前に重ならないようにする。</summary>
     private sealed class Names{
         public Names(RelationalBoundDeclaration declaration,string reader){
             var taken=new HashSet<string>(StringComparer.Ordinal);
@@ -491,11 +696,23 @@ internal sealed class RelationalCSharpWriter{
             this.Reader=reader;
             taken.Add(this.Reader);
             this.Row=Pick("行",taken);
+            taken.Add(this.Row);
+            this.Pair=Pick("組",taken);
+            taken.Add(this.Pair);
+            this.Key=Pick("キー",taken);
+            taken.Add(this.Key);
+            this.Group=Pick("グループ",taken);
         }
 
         public string Reader{get;}
 
         public string Row{get;}
+
+        public string Pair{get;}
+
+        public string Key{get;}
+
+        public string Group{get;}
 
         public static string Pick(string name,HashSet<string>taken){
             var result=name;
@@ -506,20 +723,10 @@ internal sealed class RelationalCSharpWriter{
         }
     }
 
-    private sealed class Context(RelationalBoundDeclaration declaration,Names names,RelationalProjectPlan? topProject){
+    private sealed class Context(RelationalBoundDeclaration declaration,Names names){
         public RelationalBoundDeclaration Declaration{get;}=declaration;
         public Names Names{get;}=names;
-        public RelationalProjectPlan? TopProject{get;}=topProject;
-        public Dictionary<RelationalProjectPlan,int>Intermediate{get;}=new(ReferenceComparer.Instance);
-    }
-
-    private sealed class Usage{
-        public bool Parameters{get;set;}
-    }
-
-    private sealed class ReferenceComparer:IEqualityComparer<RelationalProjectPlan>{
-        public static readonly ReferenceComparer Instance=new();
-        public bool Equals(RelationalProjectPlan? x,RelationalProjectPlan? y)=>ReferenceEquals(x,y);
-        public int GetHashCode(RelationalProjectPlan obj)=>System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj);
+        public int Counter{get;set;}
+        public List<(string Name,RelationalHeading Heading,bool Intermediate)>RowTypes{get;}=[];
     }
 }

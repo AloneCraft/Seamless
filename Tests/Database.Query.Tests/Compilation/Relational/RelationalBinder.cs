@@ -59,7 +59,7 @@ public sealed class RelationalBinder{
                         商品
                         rename 商品ID -> 品番, 名前 -> 商品名
                     project 注文ID, 行番号, 商品名, 金額 = 単価 * 数量
-                在庫金額 =
+                在庫金額一覧 =
                     商品
                     extend 在庫金額 = 単価 * 在庫数
                     remove 単価
@@ -87,7 +87,7 @@ public sealed class RelationalBinder{
                 "注文のある顧客 → 顧客ID: int, 名前: string, 地域: string",
                 "注文の無い顧客 → 顧客ID: int, 名前: string, 地域: string",
                 "明細と商品名 → 注文ID: int, 行番号: int, 商品名: string, 金額: int",
-                "在庫金額 → 商品ID: int, 名前: string, 在庫数: int, 在庫金額: int",
+                "在庫金額一覧 → 商品ID: int, 名前: string, 在庫数: int, 在庫金額: int",
                 "全商品を買った顧客 → 顧客ID: int",
                 "含まれる部品 → 親部品: string, 子部品: string",
                 ],result.Declarations.Select(Describe));
@@ -159,6 +159,10 @@ public sealed class RelationalBinder{
             Assert.Equal(["REL0306"],Ids(BindText("a = 注文 |> remove 注文ID, 顧客ID")));
             Assert.Equal(["REL0102"],Ids(BindText("a =\n    商品\n    group 個数\n        n = count()\n")));
             Assert.Equal(["REL0104"],Ids(BindText("a =\n    商品\n    group 名前\n        名前 = count()\n")));
+            // 定義の名前と同じ名前の列(C# の行型に同じ名前のメンバーを置けない)。表の列をそのまま通すときも同じ。
+            Assert.Equal(["REL0104"],Ids(BindText("在庫金額 = 商品 |> extend 在庫金額 = 単価 * 在庫数")));
+            Assert.Equal(["REL0104"],Ids(BindText("名前 = 商品 |> where 在庫数 > 0")));
+            Assert.Empty(BindText("在庫金額一覧 = 商品 |> extend 在庫金額 = 単価 * 在庫数").Diagnostics);
         }
         {
             //改名は同時に行う(名前の入れ替えができる)
@@ -201,23 +205,23 @@ public sealed class RelationalBinder{
         {
             //関数と引数
             var result=BindText("""
-                f(x: long, y: System.Guid) = 値 |> where l > @x && g == @y
-                g(z: int, y: System.Guid) = f(@z, @y)
+                fn(x: long, y: System.Guid) = 値 |> where l > @x && g == @y
+                gn(z: int, y: System.Guid) = fn(@z, @y)
                 """);
             Assert.Empty(result.Diagnostics);
             var call=Assert.IsType<RelationalCallPlan>(result.Declarations[1].Plan);
-            Assert.Equal("f",call.Name);
+            Assert.Equal("fn",call.Name);
             Assert.Equal([I,Guid],call.Arguments.Select(argument=>argument.Type));
-            Assert.Equal(["REL0204"],Ids(BindText("f(x: int) = 値 |> where i == @x\ng = f(1L)")));
-            Assert.Equal(["REL0204"],Ids(BindText("f(x: int) = 値 |> where i == @x\ng = f")));
-            Assert.Equal(["REL0204"],Ids(BindText("f(x: int) = 値 |> where i == @x\ng = f(1, 2)")));
-            Assert.Equal(["REL0204"],Ids(BindText("v = 値\ng = v(1)")));
-            Assert.Equal(["REL0102"],Ids(BindText("f(x: int) = 値 |> where i == @x\ng = 値 |> join f(i)")));
-            Assert.Equal(["REL0103"],Ids(BindText("f(x: int) = 値 |> where i == @y")));
+            Assert.Equal(["REL0204"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = fn(1L)")));
+            Assert.Equal(["REL0204"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = fn")));
+            Assert.Equal(["REL0204"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = fn(1, 2)")));
+            Assert.Equal(["REL0204"],Ids(BindText("v = 値\ngn = v(1)")));
+            Assert.Equal(["REL0102"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = 値 |> join fn(i)")));
+            Assert.Equal(["REL0103"],Ids(BindText("fn(x: int) = 値 |> where i == @y")));
             Assert.Equal(["REL0103"],Ids(BindText("v = 値 |> where i == @x")));
-            Assert.Equal(["REL0104"],Ids(BindText("f(x: int, x: int) = 値")));
-            Assert.Equal(["REL0105"],Ids(BindText("f(x: Money) = 値")));
-            Assert.Equal(["REL0001"],Ids(BindText("f() = 値")));
+            Assert.Equal(["REL0104"],Ids(BindText("fn(x: int, x: int) = 値")));
+            Assert.Equal(["REL0105"],Ids(BindText("fn(x: Money) = 値")));
+            Assert.Equal(["REL0001"],Ids(BindText("fn() = 値")));
         }
         {
             //名前の重なり(言語仕様6.8)。ファイルをまたいで調べる。多重定義も許さない

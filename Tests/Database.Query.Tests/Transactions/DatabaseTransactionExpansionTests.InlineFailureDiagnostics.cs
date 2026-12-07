@@ -101,6 +101,22 @@ public sealed partial class DatabaseTransactionExpansionTests{
         Assert.DoesNotContain(generated,static text=>text.Contains("UnsupportedLinqExpansion(",StringComparison.Ordinal));
     }
 
+    // 集合演算の右側(丸ごと1つの集合として評価する式)に、組み立ての部品の無い Set の演算(JoinPairs)を書く形。
+    // Set の演算の本体は取り込めないので、ラムダの外なら Set の公開メソッドの呼び出しとして書く(関係代数言語の段階4、2026-12-07)。
+    // 直す前は JoinPairs を書き写せずに FLINQ007 になっていた。
+    [Theory]
+    [InlineData(false,"q.Items.Select(static i=>new Row(i.Key,i.Value)).Except(q.Items.JoinPairs(q.Others,static i=>i.Key,static o=>o.ItemId).Select(static p=>new Row(p.Item1.Key,p.Item1.Value)))")]
+    [InlineData(true,"q.Items.Select(static i=>new Row(i.Key,i.Value)).Except(q.Items.JoinPairs(q.Others,static i=>i.Key,static o=>o.ItemId).Select(static p=>new Row(p.Item1.Key,p.Item1.Value)))")]
+    [InlineData(true,"q.Items.Select(static i=>new Row(i.Key,i.Value)).Union(q.Items.JoinPairs(q.Others,static i=>i.Key,static o=>o.ItemId).Select(static p=>new Row(p.Item2.Key,p.Item1.Value)))")]
+    public void SetOperandWithJoinPairsIsExpanded(bool relation,string body){
+        var source=InlineFailureSource(relation,body);
+        var(diagnostics,generated)=this.GenerateAllowingErrors(source,"SetOperandJoinPairsCase"+relation+body.Length);
+        var report=string.Join(Environment.NewLine,diagnostics.Select(static item=>item.ToString()));
+        Assert.False(diagnostics.Any(static item=>item.Id is "FLINQ007" or "FLINQ002"),report);
+        Assert.DoesNotContain(generated,static text=>text.Contains("UnsupportedLinqExpansion(",StringComparison.Ordinal));
+        Assert.Contains(generated,static text=>text.Contains("InterceptsLocationAttribute(",StringComparison.Ordinal)&&text.Contains("global::Seamless.Linq.Set.JoinPairs(",StringComparison.Ordinal));
+    }
+
     // 比較: 入れ子でない形は展開でき、診断も例外の式も出ない。
     [Theory]
     [InlineData(false)]

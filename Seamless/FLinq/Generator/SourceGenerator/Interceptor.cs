@@ -118,8 +118,10 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             productionContext.AddSource("InterceptsLocationAttribute.g.cs",SourceText.From("#if !SEAMLESS_FLINQ_GENERATION_DISABLED\n"+InterceptsLocationAttributeSource+"\n#endif",Encoding.UTF8));
             productionContext.AddSource("LinqRewriteAttributes.g.cs",SourceText.From("#if !SEAMLESS_FLINQ_GENERATION_DISABLED\n"+LinqRewriteAttributesSource+"\n#endif",Encoding.UTF8));
         });
-        context.RegisterSourceOutput(discoveryDiagnostics,static (productionContext,diagnostic) =>
-            productionContext.ReportDiagnostic(diagnostic));
+        // 診断の位置が解析用のコンパイルにしか無い構文木を指すときは、報告できる位置に直す(ReportableDiagnostics)。
+        var treePaths=context.CompilationProvider.Select(static (compilation,_)=>CompilationTreePaths.Of(compilation));
+        context.RegisterSourceOutput(discoveryDiagnostics.Combine(treePaths),static (productionContext,input) =>
+            productionContext.ReportDiagnostic(ReportableDiagnostics.Adjust(input.Left,input.Right)));
         var relationBatches=context.SyntaxProvider.CreateSyntaxProvider(
             static(node,_)=>node is SimpleNameSyntax{Identifier.ValueText:"AssignRelations"},
             static(syntax,_) => (SimpleNameSyntax)syntax.Node).Combine(analysisCompilation);
@@ -199,7 +201,8 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 .GroupBy(static t => t.SourcePath,StringComparer.Ordinal)
                 .Select(static g => new PerFileInterceptGroup(g.Key,g.ToImmutableArray())));
 
-        context.RegisterSourceOutput(perFileGroups,static (productionContext,group) => {
+        context.RegisterSourceOutput(perFileGroups.Combine(treePaths),static (productionContext,input) => {
+            var (group,trees)=input;
             var renderResult = GeneratedSourceRenderer.Render(new GeneratedSourceRenderModel(group.Targets));
             var source = renderResult.Source;
             var traceDocuments = renderResult.TraceDocuments;
@@ -214,7 +217,7 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 productionContext.AddSource(traceHintName,SourceText.From(OptimizationTraceCollector.RenderSource(traceDocuments),Encoding.UTF8));
             }
             foreach(var diagnostic in renderResult.Diagnostics) {
-                productionContext.ReportDiagnostic(diagnostic);
+                productionContext.ReportDiagnostic(ReportableDiagnostics.Adjust(diagnostic,trees));
             }
         });
     }

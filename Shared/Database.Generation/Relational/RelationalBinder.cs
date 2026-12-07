@@ -101,6 +101,11 @@ internal sealed class RelationalBinder{
             }else{
                 plan=this.BindPipeline(syntax.Body,scope);
             }
+            // 定義の名前は C# の行型の名前になり、列はそのメンバーになる。C# は型と同じ名前のメンバーを持てない(CS0542)ので、
+            // 定義と同じ名前の列は止める(2026-12-07 利用者の決定。黙って行型の名前を変えない)。
+            if(plan.Heading.IndexOf(definition.Name)>=0){
+                throw this.Error(scope,syntax.Name.Span,"REL0104","列 `"+definition.Name+"` が定義の名前と重なっている(C# の行型に同じ名前のメンバーを置けない)。定義か列の名前を変える");
+            }
             definition.Result=new RelationalBoundDeclaration(definition.File.Path,definition.Schema,definition.Name,syntax.HasParameterList,definition.Parameters,plan,syntax.Span);
             definition.State=DefinitionState.Bound;
         }catch(BindError error){
