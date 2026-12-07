@@ -95,6 +95,24 @@ public sealed partial class RelationalCSharpWriter{
         }
     }
 
+    // 呼び出し側のファイルに `using Seamless.Linq;` が無くても、ビューの本体は本体のファイルの using で結び付いて取り込まれる。
+    // 直す前は、本体の .Where が呼び出し側では Enumerable.Where に結び付き、FLINQ007(呼び出し先が変わる)になっていた(2026-12-07、本当の組み立てで発見)。
+    [Fact]
+    public void ViewsExpandWithoutSeamlessLinqUsingInTheCaller(){
+        var source=Source.Replace("using Seamless.Linq;","",StringComparison.Ordinal);
+        Assert.DoesNotContain("Seamless.Linq",source,StringComparison.Ordinal);
+        var(diagnostics,generated,output)=Generate(source,"RelShopNoUsingCase",[("C:/proj/RelShop/商店DB/在庫.rel",Views)],allowErrors:true);
+        var report=string.Join(Environment.NewLine,diagnostics.Where(static item=>item.Severity==DiagnosticSeverity.Error).Select(static item=>item.ToString()));
+        Assert.True(report.Length==0,report);
+        var interceptions=string.Join(Environment.NewLine,generated).Split("InterceptsLocationAttribute(1,").Length-1;
+        Assert.True(interceptions>=4,$"差し替え {interceptions} 件");
+        Assert.Contains(generated,static text=>!text.Contains("商店DBの関係問い合わせ",StringComparison.Ordinal)&&text.Contains("(行.在庫数==0)",StringComparison.Ordinal));
+        foreach(var result in Run(output)){
+            var pair=result.Split('|');
+            Assert.Equal(pair[1],pair[0]);
+        }
+    }
+
     // まだ訳せない形(再帰項が2つの物を読む rec)は REL0901、フォルダから DB が決まらなければ REL0002、構文の誤りは REL0001。どれも `.rel` の行を指す。
     [Fact]
     public void RelationalErrorsPointIntoTheRelFile(){
