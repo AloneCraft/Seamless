@@ -27,8 +27,9 @@ public sealed partial class GeneratedAssemblyBuilder{
     }
     public Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,CancellationToken cancellationToken=default)=>this.BuildAsync(catalog,null,cancellationToken);
     internal async Task<GeneratedAssemblyArtifact> BuildAsync(DatabaseCatalog catalog,string? authorSource,CancellationToken cancellationToken,
-        IReadOnlyList<RetiredAuthoredTable>? retiredTables=null){
+        IReadOnlyList<RetiredAuthoredTable>? retiredTables=null,Action<string>? importPhase=null){
         ArgumentNullException.ThrowIfNull(catalog);cancellationToken.ThrowIfCancellationRequested();
+        importPhase?.Invoke("PreparingBuild");
         var generated=CSharpDatabaseGenerator.Generate(catalog,true,true,false,true);
         var compiledSource=authorSource;
         string? procedureSource=null;
@@ -65,9 +66,11 @@ public sealed partial class GeneratedAssemblyBuilder{
             new XElement("WriteLinesToFile",new XAttribute("File",definesFile),new XAttribute("Lines","$(DefineConstants)"),new XAttribute("Overwrite","true")));
         var project=Path.Combine(root,"Generation.csproj");new XDocument(new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),properties,references,captureDefines)).Save(project);
         new XDocument(new XElement("configuration",new XElement("packageSources",new XElement("clear")))).Save(Path.Combine(root,"NuGet.Config"));
+        importPhase?.Invoke("Building");
         await this.CompileProjectAsync(root,cache,project,cancellationToken).ConfigureAwait(false);
+        importPhase?.Invoke("InspectingBuild");
         var assembly=Path.Combine(root,"assembly",assemblyName+".dll");string hash;using(var input=File.OpenRead(assembly)){hash=Convert.ToHexString(SHA256.HashData(input));}
-        var typeName=generated.TypeNamespace+"."+generated.DatabaseName;
+        var typeName=generated.TypeFullName;
         var manifest=Path.Combine(root,"assembly.json");
         await using(var file=new FileStream(manifest,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){
             await JsonSerializer.SerializeAsync(file,new Manifest(1,id,Path.GetRelativePath(root,assembly),hash,typeName,generated.SchemaFingerprint),cancellationToken:cancellationToken).ConfigureAwait(false);file.Flush(true);

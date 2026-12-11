@@ -80,6 +80,8 @@
             @if(this.即時計測の無効理由 is{} reason){<small data-immediate-disabled-reason>今すぐ計測 · @reason</small>}
         </div>
         <p role="status" data-cache-probe-status>@(this.即時計測中?"代表コアを即時計測":"低負荷時にキャッシュ計測") · @(this.キャッシュ計測状態?.済み??0) / @(this.キャッシュ計測状態?.合計??0) 枠 · @this.キャッシュ状態</p>
+        <管理計測進捗 キー="cache-probe" 案内="@this.キャッシュ状態" 単位="枠" 済み="@(this.キャッシュ計測状態?.済み??0)"
+                      合計="@(this.キャッシュ計測状態?.合計??0)" 実行中="@(this.組を計測中&&this.計測キャッシュ is not null)"/>
         <p>累計量は単独試験の目標です。試験容量が目標より大きい場合は試験容量を目標とします。時間上限に達した場合は実際のアクセス量を表示します。</p>
         @if(this.キャッシュ計測状態 is {} cacheState){
             <details>
@@ -100,6 +102,8 @@
             </details>
         }
         <p role="status">コア間 · @this.自動結果.Count / @this.計測待ち.Length 組 · @this.自動状態</p>
+        <管理計測進捗 キー="core-probe" 案内="@this.自動状態" 単位="組" 済み="@this.自動結果.Count"
+                      合計="@this.計測待ち.Length" 実行中="@(this.組を計測中&&this.計測キャッシュ is null&&this.干渉取消 is null)"/>
         @if(this.許可CPU.Length>=4){
             <div class="コア計測操作" aria-label="通信干渉の探索">
                 <label>送信 CPU <select @bind="this.干渉起点"><option value="">選択</option>@foreach(var cpu in this.許可CPU){<option value="@cpu">@cpu</option>}</select></label>
@@ -133,6 +137,8 @@
                         @onclick="ペア動作確認Async">@(this.動作確認済み>0&&this.動作確認済み<this.動作確認合計?"2 ペア同時試験を再開":"2 ペア同時試験を開始")</button>
                 <button type="button" class="控えめボタン" disabled="@(!this.動作確認中)" @onclick="動作確認停止">動作確認を停止</button>
                 <span role="status" data-pair-smoke-status>@Math.Min(this.許可CPU.Length,28) 論理 CPU · @this.動作確認済み.ToString("N0") / @this.動作確認合計.ToString("N0") 通り · @this.動作確認状態</span>
+                <管理計測進捗 キー="pair-probe" 案内="@this.動作確認状態" 単位="通り" 済み="@this.動作確認済み"
+                              合計="@this.動作確認合計" 実行中="@this.動作確認中"/>
             </div>
         }
         <p class="推定状況">リング／メッシュ @this.バス候補() · 内部区間 未計測</p>

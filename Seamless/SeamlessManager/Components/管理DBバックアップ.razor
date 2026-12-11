@@ -124,16 +124,20 @@
         this.失敗=null;
         this.案内="バックアップしています。";
         using var 取消=CancellationTokenSource.CreateLinkedTokenSource(終了);
+        using var 照会終了=CancellationTokenSource.CreateLinkedTokenSource(終了);
         this.作成取消=取消;
+        var 照会=this.作成進捗を追うAsync(ID,照会終了.Token);
         try{
             var 結果=await this.管理操作.CreateDatabaseBackupAsync(new(this.定義ID,ID),取消.Token);
             if(結果.State==OperationState.Running){結果=await this.バックアップ結果を待つAsync(結果.Id,終了);}
             this.案内=状態(結果.State);
+            this.共通時計?.終了時(結果.State,this.案内);
         }catch(OperationCanceledException)when(!終了.IsCancellationRequested&&取消.IsCancellationRequested){
             this.共通時計?.段階を変更("running","バックアップの取消を確認中");
             try{
                 var 結果=await this.バックアップ結果を待つAsync(ID,終了);
                 this.案内=状態(結果.State);
+                this.共通時計?.終了時(結果.State,this.案内);
             }catch(Exception エラー)when(!終了.IsCancellationRequested){
                 this.失敗="バックアップの結果を確認できません。履歴を更新してください。 "+エラー.Message;
             }catch(OperationCanceledException)when(終了.IsCancellationRequested){}
@@ -141,10 +145,25 @@
         catch(Exception エラー){
             this.案内=null;
             this.失敗=エラー.Message;
+            this.共通時計?.終了時(OperationState.Failed,this.失敗);
         }finally{
+            照会終了.Cancel();
+            await 照会;
             this.作成取消=null;
         }
         await this.読込Async();
+    }
+
+    private async Task 作成進捗を追うAsync(Guid ID,CancellationToken 取消){
+        if(this.共通時計 is null){return;}
+        using var 間隔=new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try{
+            while(await 間隔.WaitForNextTickAsync(取消)){
+                var 値=await this.管理操作.ReadOperationProgressAsync(ID,取消);
+                if(!取消.IsCancellationRequested&&値?.OperationId==ID){this.共通時計.進捗を設定(値);}
+            }
+        }catch(OperationCanceledException) when(取消.IsCancellationRequested){}
+        catch(Exception error) when(error is IOException or ManagementException or TimeoutException){}
     }
 
     private async Task<DatabaseBackupStatus> バックアップ結果を待つAsync(Guid ID,CancellationToken 終了){

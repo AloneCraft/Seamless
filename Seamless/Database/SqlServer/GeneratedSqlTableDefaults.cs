@@ -12,7 +12,7 @@ namespace Seamless.Database.SqlServer;
 /// <summary>取り込んだ表の生成済み追加入口が、公開済みの型付き既定値を省略列に適用する。</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class GeneratedSqlTableDefaults<TRow>{
-    private static readonly IReadOnlyDictionary<string,(SqlServerConstraintExpression Expression,ImportedDatabaseColumnAttribute? Column)> Defaults=ReadDefaults();
+    private static readonly IReadOnlyDictionary<string,(SqlServerConstraintExpression Expression,SqlColumnDefinition? Column)> Defaults=ReadDefaults();
 
     public static T Read<T>(string column){
         if(!Defaults.TryGetValue(column,out var rule)){
@@ -45,12 +45,11 @@ public static class GeneratedSqlTableDefaults<TRow>{
         throw new InvalidOperationException($"{typeof(TRow).Name}.{column} の SQL 既定値は C# の挿入では実行できません。");
     }
 
-    private static IReadOnlyDictionary<string,(SqlServerConstraintExpression,ImportedDatabaseColumnAttribute?)> ReadDefaults(){
-        var defaults=new Dictionary<string,(SqlServerConstraintExpression,ImportedDatabaseColumnAttribute?)>(StringComparer.Ordinal);
-        if(typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>()?.SourceFeatures is not{} features){return defaults;}
-        var columns=typeof(TRow).GetProperties(BindingFlags.Public|BindingFlags.Instance)
-            .Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
-            .ToDictionary(static property=>DatabaseNames.Of(property),static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>(),StringComparer.Ordinal);
+    private static IReadOnlyDictionary<string,(SqlServerConstraintExpression,SqlColumnDefinition?)> ReadDefaults(){
+        var defaults=new Dictionary<string,(SqlServerConstraintExpression,SqlColumnDefinition?)>(StringComparer.Ordinal);
+        if(SqlTableDeclarations.Read(typeof(TRow)) is not{} features){return defaults;}
+        var columns=DatabaseDefinitionSchema.ReadRowColumns("","",typeof(TRow)).Select(item=>item.Member).OfType<PropertyInfo>()
+            .ToDictionary(static property=>DatabaseNames.Of(property),static property=>SqlColumnDeclarations.Read(property),StringComparer.Ordinal);
         using var document=JsonDocument.Parse(features);
         foreach(var item in document.RootElement.EnumerateArray()){
             if(item.GetProperty("Kind").GetString()=="DefaultExpression"&&item.GetProperty("Expression").Deserialize<SqlServerConstraintExpression>() is{} expression){

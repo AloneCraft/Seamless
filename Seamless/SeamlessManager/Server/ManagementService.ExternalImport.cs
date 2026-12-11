@@ -10,7 +10,7 @@ public sealed partial class ManagementService{
     /// <paramref name="replace"/> のときは同じ DB の既存の定義を丸ごと置き換え、古い世代をバックアップに残す(外部DBの取り込みの決定7)。
     /// 失敗したら公開しない(古い世代はそのまま動く)。下書きも、公開した定義と同じものに置き直す。
     /// </summary>
-    internal OperationInfo ApplyExternalImport(UserAccount user,Definition candidate,Guid operationId,bool replace,Dictionary<string,DatabaseTableStorageOptions> sizing,Action<DatabaseInstance,CancellationToken> fill,CancellationToken cancellationToken=default,long? expectedVersion=null){
+    internal OperationInfo ApplyExternalImport(UserAccount user,Definition candidate,Guid operationId,bool replace,Dictionary<string,DatabaseTableStorageOptions> sizing,Action<DatabaseInstance,CancellationToken> fill,CancellationToken cancellationToken=default,long? expectedVersion=null,Action<string>? phase=null){
         using var use=this.SourceBuilds.Use();
         ArgumentNullException.ThrowIfNull(fill);
         candidate=candidate.Freeze();ValidateDefinition(candidate);
@@ -55,7 +55,7 @@ public sealed partial class ManagementService{
                     });
                     this.store.FinishPublishedDraft(new Draft(candidate,user.Name,checked((previousDraft?.Revision??0)+1),version.Version,version.CreatedAt),local:IsManagedSourceOwner(user));
                 }
-            },backup,fill:fill,tableSizing:sizing,publishedEvent:true);
+            },backup,fill:fill,tableSizing:sizing,publishedEvent:true,importPhase:phase);
         }catch(Exception error){
             var durable=this.store.Read<OperationInfo>("operation",operationId.ToString("N"));
             if(durable?.State==OperationState.Succeeded){operation=durable;}
@@ -65,6 +65,19 @@ public sealed partial class ManagementService{
             if(operation.State==OperationState.Succeeded){this.ReleaseSourceBuilds(candidate.Id,active?.Version??0);}
         }
         return operation;
+    }
+
+    internal Draft SaveExternalImportDraft(UserAccount user,Definition definition){
+        lock(this.store.Gate){
+            var actor=this.CurrentActor(user);
+            Require(actor,definition.Database,ManagementPermission.Edit);
+            if(this.store.DraftHeaders().Any(draft=>draft.Definition.Kind==DefinitionKind.Database&&draft.BaseVersion==0&&
+                ManagementStore.Normalize(draft.Owner)==ManagementStore.Normalize(actor.Name)&&
+                string.Equals(draft.Definition.Database,definition.Database,StringComparison.OrdinalIgnoreCase))){
+                throw new ManagementException("Conflict","同じ名前の下書きがあります。別の取り込み先 DB 名を指定してください。");
+            }
+            return this.SaveDraft(actor,new(definition,0,0,0){DatabaseChange=new(null)});
+        }
     }
 
     /// <summary>公開中の DB 定義(DB 名で探す)。無ければ null。取り込みの置き換えで、既存の定義の ID を引き継ぐのに使う。</summary>

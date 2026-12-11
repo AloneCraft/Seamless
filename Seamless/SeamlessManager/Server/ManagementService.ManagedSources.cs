@@ -22,6 +22,9 @@ public sealed partial class ManagementService{
             var definition=draft?.Definition??active?.Definition??throw new ManagementException("NotFound","DBの定義がありません。");
             Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Edit);
             if(draft?.DatabaseChange is{Delete:true}){throw new ManagementException("Conflict","削除予定のDBはソースを開けません。");}
+            if(draft?.DatabaseChange?.RelationalSource is not null){
+                throw new ManagementException("Unsupported","変換した下書きの定義は Manager で開いてください。");
+            }
             if(definition.Kind!=DefinitionKind.Database||definition.Source.Files.Length!=1&&!ManagedDatabaseFiles.HasLayout(definition)){
                 throw new ManagementException("Unsupported","管理ソースを開くには、DBのC#定義の先頭が DB名.cs で、ほかが追加ファイルである必要があります。");
             }

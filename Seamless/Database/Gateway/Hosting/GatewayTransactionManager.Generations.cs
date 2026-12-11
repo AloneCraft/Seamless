@@ -140,7 +140,7 @@ public sealed partial class GatewayTransactionManager{
                 view.Columns){OwnerName=view.OwnerName};
         })).ToArray();
         var methods=artifact.Generated.Routines.ToDictionary(static binding=>(binding.SourceSchemaName,binding.SourceName));
-        var routines=definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>{
+        var routines=adapter.IncludeRelationalRoutines(definition.Schemas.SelectMany(item=>item.Routines.Select(routine=>{
             var binding=methods.GetValueOrDefault((item.Name,routine.Name));
             var entry=new DatabaseRoutineDefinition(item.Name,routine.Name,routine.Definition,routine,routine.Definition is null?binding:null);
             if(SqlServer.SqlServerKeyedUpdateProcedure.ReadGateway(routine) is{} keyedUpdate){
@@ -156,7 +156,7 @@ public sealed partial class GatewayTransactionManager{
                 entry=entry with{TableReader=ComparisonHost.BindImportedTable(adapter.Database.GetType(),binding,routine)};
             }
             return entry;
-        })).Concat(adapter.AuthorProcedures).ToArray();
+        })).Concat(adapter.AuthorProcedures).ToArray());
         var viewIds=(schema.ViewIdentities??[]).ToDictionary(view=>(view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()));
         var registeredViews=adapter.IncludeNativeViews(name,views,schema.ViewSelects,schema.ViewDependencies)
             .Select(view=>view with{StableObjectId=viewIds.GetValueOrDefault((view.Schema.ToUpperInvariant(),view.Name.ToUpperInvariant()))?.Id}).ToArray();

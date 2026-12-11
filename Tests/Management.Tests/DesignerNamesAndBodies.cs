@@ -12,15 +12,15 @@ public sealed class ManagedTableCompoundAssignments{
         const string probe="""
             namespace CompoundDb{
                 public static class Probe{
-                    public static void Update(Database db,Tables.Items[] rows){
+                    public static void Update(DatabaseContainer db,Tables.Items[] rows){
                         db.Items = db.Items.Union(rows);
                     }
-                    public static void Update(Database.TypedTransaction tx,Tables.Items[] rows){
+                    public static void Update(DatabaseContainer.TypedTransaction tx,Tables.Items[] rows){
                         tx.Items += rows;
                         tx.Items -= rows;
                         tx.Items &= rows;
                     }
-                    public static void Update(Database.ITransaction tx,Tables.Items[] rows){
+                    public static void Update(DatabaseContainer.ITransaction tx,Tables.Items[] rows){
                         tx.Items = tx.Items.Union(rows);
                     }
                 }
@@ -57,7 +57,7 @@ public sealed class ManagedTableCompoundAssignments{
             namespace WriteModes.TableRules{
                 internal static partial class Items{
                     private static class AfterInsert{
-                        public static void Record(Database db,global::Seamless.Database.RowChanges<Tables.Items> changes){}
+                        public static void Record(DatabaseContainer db,global::Seamless.Database.RowChanges<Tables.Items> changes){}
                     }
                 }
             }
@@ -86,8 +86,9 @@ public sealed class ManagedTableCompoundAssignments{
         definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true)],[]));
         const string metadata=""""
             namespace ImportMode.Tables{
-                [global::Seamless.Database.ImportedDatabaseObject("""[{"Kind":"Trigger","Definition":{"Name":"AfterUpdate"}}]""")]
-                public partial struct Items{}
+                public partial struct Items{
+                    internal static readonly object?[] __SqlTableRules=new object?[]{new{Kind="Trigger",Definition=new{Name="AfterUpdate"}}};
+                }
             }
             """";
         var file=Assert.Single(definition.Source.Files);
@@ -103,11 +104,11 @@ public sealed class ManagedTableCompoundAssignments{
     public void ImportedIdentityIsPreservedUntilExplicitlyRemovedFromTheRelationDraft(){
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("identitymode","IdentityMode");
         definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items","",[new("Id","int",true),new("Value","int",false)],[]));
-        const string identity="""{"Kind":"Identity","Name":"Id","IdentitySeed":31,"IdentityIncrement":7}""";
-        const string defaultValue="""{"Kind":"Default","Name":"Value","DefaultDefinition":"(42)"}""";
+        const string identity="""new{Kind="Identity",Name="Id",IdentitySeed=31,IdentityIncrement=7}""";
+        const string defaultValue="""new{Kind="Default",Name="Value",DefaultDefinition="(42)"}""";
         var file=Assert.Single(definition.Source.Files);
-        var declaration="\nnamespace IdentityMode.Tables{[global::Seamless.Database.ImportedDatabaseObject(\"\"\"["+
-            identity+","+defaultValue+"]\"\"\")]public partial struct Items{}}";
+        var declaration="\nnamespace IdentityMode.Tables{public partial struct Items{internal static readonly object?[] __SqlTableRules=new object?[]{"+
+            identity+","+defaultValue+"};}}";
         definition=definition with{Source=definition.Source with{Files=[file with{Text=file.Text+declaration}]}};
         var compiler=new Seamless.Management.Server.RuntimeCompiler();
 
@@ -148,12 +149,12 @@ public sealed partial class DatabaseDesigner{
             definition=Seamless.Management.DatabaseDesigner.ApplyQuery(definition,new("Find","",DatabaseQueryKind.ScalarFunction,[],[],"int","return 1;"));
             var file=Assert.Single(definition.Source.Files);
             Assert.Equal(name+".cs",file.Path);
-            Assert.Equal(name+".Database",definition.EntryType);
+            Assert.Equal(name+".DatabaseContainer",definition.EntryType);
             Assert.Contains("Catalog.Items",Seamless.Management.DatabaseDesigner.Tables(definition));
             var withProcedureReceiver=file with{Text=file.Text+$$"""
                 namespace {{name}}.Procedures{
                     public static class UpdateProcedures{
-                        extension(global::{{name}}.Database.ITransaction transaction){
+                        extension(global::{{name}}.DatabaseContainer.ITransaction transaction){
                             public void InsertItem(global::{{name}}.Tables.Catalog_Items row){
                                 transaction.Catalog.Database.Catalog.Items.Insert(row);
                             }
@@ -199,7 +200,7 @@ public sealed partial class DatabaseDesigner{
         var previewScope=Assert.IsType<NamespaceDeclarationSyntax>(Assert.Single(SyntaxFactory.ParseCompilationUnit(preview).Members));
         Assert.Equal("Preview",previewScope.Name.ToString());
         var databaseClass=Assert.Single(previewScope.Members.OfType<ClassDeclarationSyntax>());
-        Assert.Equal("Database",databaseClass.Identifier.ValueText);
+        Assert.Equal("DatabaseContainer",databaseClass.Identifier.ValueText);
         Assert.Equal("Rows",Assert.Single(databaseClass.Members.OfType<PropertyDeclarationSyntax>()).Identifier.ValueText);
         var selectedTables=Assert.Single(previewScope.Members.OfType<NamespaceDeclarationSyntax>());
         Assert.Equal("Tables",selectedTables.Name.ToString());
@@ -223,7 +224,7 @@ public sealed partial class DatabaseDesigner{
             #nullable enable
             #pragma warning disable CS8981
             namespace Legacy {
-            public sealed partial class Legacy {
+            public sealed partial class DatabaseContainer {
             public const string GeneratedSchemaFingerprint="test";
             }
             }
@@ -232,13 +233,13 @@ public sealed partial class DatabaseDesigner{
             #nullable enable
             #pragma warning disable CS8981
             namespace Legacy;
-            public sealed partial class Legacy {
+            public sealed partial class DatabaseContainer {
             public int Compute()=>23;
             }
             """;
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("legacy-preview","Legacy");
         definition=definition with{
-            EntryType="Legacy.Legacy",
+            EntryType="Legacy.DatabaseContainer",
             Source=definition.Source with{Files=[new("Legacy.cs",root),new("Queries/Compute.cs",query)]}
         };
         var displayed=Assert.Single(Seamless.Management.Server.ExternalTransferService.ReadDatabaseSourceForDisplay(definition));
@@ -250,6 +251,7 @@ public sealed partial class DatabaseDesigner{
             new(definition,1,"owner",DateTimeOffset.UnixEpoch),null);
         var consolidated=Seamless.Management.Server.ExternalTransferService.PrepareImportedDefinition(definition);
         var single=Assert.Single(consolidated.Source.Files);
+        Assert.False(Seamless.Management.Server.ManagementStore.IsPlainDatabase(consolidated));
         document.下書き定義を変更(consolidated with{Source=consolidated.Source with{
             Files=[single with{Text=single.Text.Replace("Compute()=>23","Compute()=>24",StringComparison.Ordinal)}]
         }});
@@ -266,7 +268,7 @@ public sealed partial class DatabaseDesigner{
         const string original="""
             namespace Aa{
             // Keep this comment
-            public sealed partial class Database{
+            public sealed partial class DatabaseContainer{
             public string Sample=>"  a  b  ";
 
             public int t0=>0;
@@ -279,7 +281,7 @@ public sealed partial class DatabaseDesigner{
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("format","Aa");
         definition=definition with{Source=definition.Source with{Files=[new("Aa.cs",original)]}};
         var preview=Assert.Single(Seamless.Management.DatabaseDesigner.ReadStructureClassParts(definition,null)).Text;
-        Assert.Contains("\n    public sealed partial class Database{",preview);
+        Assert.Contains("\n    public sealed partial class DatabaseContainer{",preview);
         Assert.Contains("\n        public int t0=>0;\n        public int t1=>1;",preview);
         Assert.Contains("""public string Sample=>"  a  b  ";""",preview);
         Assert.Contains("// Keep this comment",preview);

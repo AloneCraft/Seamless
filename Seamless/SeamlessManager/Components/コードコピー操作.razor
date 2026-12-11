@@ -1,0 +1,9 @@
+<div class="コードコピー操作">
+    <button type="button" class="控えめボタン コードコピーボタン" data-コードコピー="@(比較側 is null?string.Empty:null)"
+            data-比較コードコピー="@比較側" data-コピー成功="@表示文言.取得("コピーしました。")" data-コピー失敗="@表示文言.取得("コピーできませんでした。")"
+            title="@表示文言.取得(説明)" aria-label="@表示文言.取得(説明)"><操作アイコン 種類="コピー"/></button>
+</div>
+@code{
+    [Parameter]public string? 比較側{get;set;}
+    [Parameter]public string 説明{get;set;}="コピー";
+}

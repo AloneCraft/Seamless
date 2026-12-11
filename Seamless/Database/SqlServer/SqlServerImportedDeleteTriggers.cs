@@ -84,9 +84,9 @@ internal static class SqlServerImportedDeleteTriggers{
     };
 
     internal static class For<TRow>{
-        private static readonly ImportedDatabaseObjectAttribute? Source=typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>();
+        private static readonly bool HasTableRules=SqlTableDeclarations.IsDeclared(typeof(TRow));
 
-        internal static Rejection? Resolve(Type database)=>Source is not null&&SqlServerImportedInsertTriggers.For<TRow>.HasTrigger
+        internal static Rejection? Resolve(Type database)=>HasTableRules&&SqlServerImportedInsertTriggers.For<TRow>.HasTrigger
             &&DatabaseNames.SqlTableOf(database,typeof(TRow)) is{} table?Bindings.GetValue(database,Read).GetValueOrDefault(table):null;
     }
 

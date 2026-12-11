@@ -25,10 +25,10 @@ public sealed class CSharpDatabaseGenerator{
         var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog,
             new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
         Assert.Contains(generated.Files,file=>file.Content.Contains("IsInlineTableFunction=true",StringComparison.Ordinal));
-        Assert.Contains(generated.Files,file=>file.Content.Contains("ReturnTableTypes=new string[]",StringComparison.Ordinal));
+        Assert.Contains(generated.Files,file=>file.Content.Contains("ReturnColumns=[new(global::Seamless.Database.SqlColumnStorage.Int)]",StringComparison.Ordinal));
         var snapshot=NativeCompilationSnapshot.Create("imported-table-functions",
             generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
-        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeNamespace+"."+generated.DatabaseName);
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
         Assert.Empty(analysis.Diagnostics);
         var inlineQuery=Assert.Single(analysis.Database.Queries,query=>query.Name=="InlineProbe");
         Assert.True(inlineQuery.IsInlineTableFunction);
@@ -53,7 +53,7 @@ public sealed class CSharpDatabaseGenerator{
         ],new PrimaryKeyCatalog("named_key",[new("Id",descending)],indexType))])]);
         var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.GenerateNative(catalog);
         var snapshot=NativeCompilationSnapshot.Create("key-export",generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)),[typeof(DatabaseCatalog).Assembly.Location]);
-        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeNamespace+"."+generated.DatabaseName);
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
         Assert.Empty(analysis.Diagnostics);
         var exported=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
         Assert.Empty(exported.Diagnostics);
@@ -69,7 +69,7 @@ public sealed class CSharpDatabaseGenerator{
         var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.GenerateNative(catalog);
         Assert.Contains(generated.Files,f=>f.Content.Contains("FixedText<global::Seamless.Collections.TextBuffer32>",StringComparison.Ordinal));
         var snapshot=NativeCompilationSnapshot.Create("generated-v1",generated.Files.Select(f=>new NativeSourceFile(f.RelativePath,f.Content)),[typeof(DatabaseCatalog).Assembly.Location]);
-        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeNamespace+"."+generated.DatabaseName);
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
         Assert.Empty(analysis.Diagnostics.Where(d=>d.Severity==NativeDiagnosticSeverity.CompilationError));
         var table=Assert.Single(analysis.Database.Tables);
         Assert.Equal("sales",table.Schema);
@@ -90,7 +90,7 @@ public sealed class CSharpDatabaseGenerator{
             var unsupported=new DatabaseCatalog("DefaultShop",[new SchemaCatalog("sales",[new TableCatalog(source.Name,columns,source.PrimaryKey)])]);
             var imported=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.GenerateNative(unsupported);
             var code=NativeCompilationSnapshot.Create("preserve-features",imported.Files.Select(f=>new NativeSourceFile(f.RelativePath,f.Content)),[typeof(DatabaseCatalog).Assembly.Location]);
-            var definition=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(code,imported.TypeNamespace+"."+imported.DatabaseName);
+            var definition=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(code,imported.TypeFullName);
             Assert.Empty(definition.Diagnostics);
             Assert.Contains("Default",Assert.Single(definition.Database.Tables).SourceFeatures);
             var export=new VendorSqlGenerator().Generate(definition.Database,SqlVendor.SqlServer);

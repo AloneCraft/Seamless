@@ -123,7 +123,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
         if(ns=="System.Linq"||ns.StartsWith("System.Collections",StringComparison.Ordinal)||ns.StartsWith("System.Numerics",StringComparison.Ordinal)||ns.StartsWith("System.Globalization",StringComparison.Ordinal)||ns.StartsWith("System.Text",StringComparison.Ordinal)||ns.StartsWith("System.Buffers",StringComparison.Ordinal)){return true;}
         if(ns=="System.Threading"&&type.Name=="CancellationToken"){return true;}
         if(ns=="System.Diagnostics"&&type.Name=="Stopwatch"){return true;}
-        if(ns=="System.Runtime.CompilerServices"&&type.Name is "MethodImplAttribute" or "MethodImplOptions" or "CallerMemberNameAttribute" or "CallerArgumentExpressionAttribute"){return true;}
+        if(ns=="System.Runtime.CompilerServices"&&type.Name is "MethodImplAttribute" or "MethodImplOptions" or "CallerMemberNameAttribute" or "CallerArgumentExpressionAttribute" or "InlineArrayAttribute"){return true;}
         return false;
     }
 }

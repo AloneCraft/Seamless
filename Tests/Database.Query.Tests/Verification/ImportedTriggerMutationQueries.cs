@@ -54,7 +54,7 @@ public sealed class ImportedTriggerMutationQueries{
             using global::Seamless.Database;
             public static class ComputedProbe{
                 public static int[] Run(){
-                    using var db=new ComputedTrigger.ComputedTrigger(DatabaseContainerOptions.InMemory);
+                    using var db=new ComputedTrigger.DatabaseContainer(DatabaseContainerOptions.InMemory);
                     db.dbo.Totals.Insert(new(new(1),0,0,0));
                     db.dbo.Lines.InsertRange([new(new(1),2,10,-1,0),new(new(2),3,5,-1,0)]);
                     var inserted=db.dbo.Totals.Single();
@@ -109,22 +109,28 @@ public sealed class ImportedTriggerMutationQueries{
             using global::System.Collections.Generic;
             using global::System.Threading.Tasks;
             using global::Seamless.Database;
-            namespace NativeCatch.Procedures;
+            namespace NativeCatch{
+                public sealed partial class DatabaseContainer{
+                    internal static readonly SqlRoutineSignature[] RoutineRules=[
+                        new("dbo","ReportFailure",[],[]),
+                        new("dbo","StoreFailure",[new(SqlColumnStorage.Int)],["@status"]){OutputParameterDefault=7}
+                    ];
+                }
+            }
+            namespace NativeCatch.Procedures{
             public static class PublishedErrors{
-                [ImportedDatabaseRoutine]
-                public static int ReportFailure(global::NativeCatch.NativeCatch.IdboReader reader,ISqlProcedureControl output){
+                public static int ReportFailure(global::NativeCatch.DatabaseContainer.IdboReader reader,ISqlProcedureControl output){
                     output.Print(output.Error!.Procedure+":"+output.Error.Number);
                     return 0;
                 }
-                [ImportedDatabaseRoutine(OutputParameterDefault=7)]
-                public static int StoreFailure(global::NativeCatch.NativeCatch.IdboTransaction writer,ISqlProcedureWriteControl output,ref int? status){
+                public static int StoreFailure(global::NativeCatch.DatabaseContainer.IdboTransaction writer,ISqlProcedureWriteControl output,ref int? status){
                     if(status!=7){throw new InvalidOperationException("Wrong argument default.");}
                     output.Insert("dbo","ErrorLog",["ErrorNumber","ErrorLine"],[output.Error!.Number,output.Error.Line]);
                     status=(int?)output.LastIdentity;
                     return 0;
                 }
                 public static async Task<int[]> Run(bool explicitTransaction){
-                    using var db=new global::NativeCatch.NativeCatch(DatabaseContainerOptions.InMemory);
+                    using var db=new global::NativeCatch.DatabaseContainer(DatabaseContainerOptions.InMemory);
                     db.dbo.Orders.Insert(new(new(1)));
                     TableCheckException? failure=null;
                     if(explicitTransaction){
@@ -142,6 +148,7 @@ public sealed class ImportedTriggerMutationQueries{
                     var log=db.dbo.ErrorLog.Single();
                     return [db.dbo.Orders.Single().Id,db.dbo.Pending.Single().Id,db.dbo.History.Single().Id,log.ErrorNumber,Math.Sign(log.ErrorLine)];
                 }
+            }
             }
             """;
         var context=new AssemblyLoadContext(nameof(DirectTriggerReportsFailureAndRecordsItAfterRollback),isCollectible:true);
@@ -184,7 +191,7 @@ public sealed class ImportedTriggerMutationQueries{
             using global::Seamless.Database;
             public static class IdentityProbe{
                 public static int[] Memory(){
-                    using var db=new NativeIdentity.NativeIdentity(DatabaseContainerOptions.InMemory);
+                    using var db=new NativeIdentity.DatabaseContainer(DatabaseContainerOptions.InMemory);
                     db.dbo.Orders.Insert(new(new(1)));
                     return db.dbo.History.Select(r=>r.Id).ToArray();
                 }
@@ -204,7 +211,7 @@ public sealed class ImportedTriggerMutationQueries{
                     db.dbo.Orders.InsertRange([new(new(3)),new(new(4))]);
                     return db.dbo.History.Select(r=>r.Id).Order().ToArray();
                 }
-                private static NativeIdentity.NativeIdentity Open(string root)=>new(DatabaseContainerOptions.OnStorage(root) with{
+                private static NativeIdentity.DatabaseContainer Open(string root)=>new(DatabaseContainerOptions.OnStorage(root) with{
                     IndexSize=16,PageSize=4096,SegmentSize=65536,MemorySize=65536
                 });
             }
@@ -278,17 +285,24 @@ public sealed class ImportedTriggerMutationQueries{
         var generated=CSharpDatabaseGenerator.Generate(new DatabaseCatalog("TriggerBridge",[
             new("dbo",[Table("Orders",orderTrigger),Table("Totals",totalsTrigger,disabledTrigger),Table("Audit")])]));
         const string routineSource="""
-            namespace TriggerBridge.Functions;
+            namespace TriggerBridge{
+                public sealed partial class TriggerBridge{
+                    internal static readonly global::Seamless.Database.SqlRoutineSignature[] RoutineRules=[
+                        new("dbo","ReadBound",[],[]){ReturnValue=new(global::Seamless.Database.SqlColumnStorage.DateTime)}
+                    ];
+                }
+            }
+            namespace TriggerBridge.Functions{
             public static class TestDates{
-                [global::Seamless.Database.ImportedDatabaseRoutine(ReturnSqlType="datetime",ParameterTypes=new string[]{})]
                 public static global::System.DateTime ReadBound(global::TriggerBridge.TriggerBridge.IdboReader reader)=>new(2020,1,2);
+            }
             }
             """;
         generated=generated with{Files=[..generated.Files,new("TestDates.cs",routineSource)]};
         var load=new AssemblyLoadContext(nameof(AfterPlanReadsAndUpdatesGeneratedTablesInTheCallerTransaction),isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(load,generated);
-            var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
+            var type=assembly.GetType(generated.TypeFullName,true)!;
             using var db=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             var catalog=SeamlessCatalogReader.Read(type);
             var declarations=DatabaseTableDeclaration.Read(type).ToDictionary(static table=>table.Path,StringComparer.Ordinal);

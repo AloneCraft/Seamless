@@ -65,7 +65,7 @@ internal sealed record NativeViewDependencies(string Schema,string Name,IReadOnl
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal NativeViewColumnReference[]? Columns{get;init;}
 }
-internal sealed record NativeViewDeclaration(int PropertyOrdinal,string Sha256,int[] AssemblyAttributeOrdinals);
+internal sealed record NativeViewDeclaration(int PropertyOrdinal,string Sha256);
 public sealed record NativeAnalysisResult(NativeDatabaseDefinition Database,ImmutableArray<NativeDiagnostic>Diagnostics){
     internal IReadOnlyList<Compilation.PublishedTableRule> TableRules{get;init;}=[];
     internal IReadOnlyList<NativeViewDependencies> ViewDependencies{get;init;}=[];

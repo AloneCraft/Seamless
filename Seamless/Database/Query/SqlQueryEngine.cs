@@ -158,6 +158,7 @@ internal sealed record BoundSource(IReadOnlyList<BindingColumn>Columns,Func<Quer
     internal Func<long?>? ReadKnownRowCount{get;init;}
     internal 整数グループ集計ストア条件? グループ集計のストア条件{get;init;}
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
+    internal IReadOnlyList<SqlCompositeEqualityIndex> CompositeEqualityIndexes{get;init;}=[];
     internal Func<QueryExecution,object?[]?,bool>? HasRows{get;init;}
 }
 internal sealed record EvalFrame(object?[]Row,object?[]?Outer,QueryExecution Execution,object?[]?Aggregates=null);

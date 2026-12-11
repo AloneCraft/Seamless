@@ -296,7 +296,8 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         var expression=new SqlServerConstraintExpression(kind,left,right);
         var collation=SqlServerImportedTableChecks.ComparisonCollation(expression,columnName=>{
             var column=table.Columns.First(item=>item.Name==columnName);
-            return SqlServerImportedTableChecks.ReadTextCollation(column.SourceSqlTypeName,column.SourceCollation);
+            // TextOperand は行の string だけを受け付ける。標準の SQL 型は C# の型から nvarchar として復元する。
+            return SqlServerImportedTableChecks.ReadTextCollation(column.SourceSqlTypeName??"nvarchar",column.SourceCollation);
         });
         if(!string.Equals(collation?.Name,name,StringComparison.OrdinalIgnoreCase)){return null;}
         return expression;

@@ -48,6 +48,8 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             }
             var names=new CSharpNameScope();
             names.Reserve(typeName);
+            names.Reserve(SqlColumnDeclarations.Field);
+            names.Reserve("__TranslatedSqlView");
             var columns=new List<ViewColumn>();
             for(var index=0;index<items.Count;index++){
                 var columnName=columnNames?[index]??items[index].Name;
@@ -61,10 +63,20 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 }
                 columns.Add(new(columnName,unique,type,CSharpEmitter.OutputType(type)));
             }
+            var declarations=new StringBuilder();
+            foreach(var column in columns){
+                if(column.Type.Name is "smallint" or "tinyint" or "int" or "bigint" or "uniqueidentifier" or "hierarchyid" or "geometry" or "geography"){continue;}
+                SqlColumnDeclarations.Append(declarations,column.CSharpName,new(column.Type.Length??-1,column.Type.Name){
+                    Precision=column.Type.Precision??-1,Scale=column.Type.Scale??-1
+                },"    ");
+            }
             var rowSource=$"public readonly record struct {typeName}({string.Join(",",columns.Select(static column=>
                 // [名前] 列の SQL の名前は識別子。違うときだけ SqlName で持つ。
                 (column.CSharpName.TrimStart('@')==column.Name?"":$"[property:global::Seamless.Database.SqlName({CSharpNames.String(column.Name)})]")+
-                $"[property:global::Seamless.Database.ImportedDatabaseColumn({column.Type.Length??-1},{CSharpNames.String(column.Type.Name)},{(column.Type.Collation is{} collation?CSharpNames.String(collation):"null")},Precision={column.Type.Precision??-1},Scale={column.Type.Scale??-1})]{column.CSharpType} {column.CSharpName}"))});";
+                (column.Type.Collation is{} collation&&SqlTypeRules.IsString(column.Type)
+                    ?$"[property:global::Seamless.Database.Collation({CSharpNames.String(collation)})]":"")+
+                $"{column.CSharpType} {column.CSharpName}"))}){{\ninternal const bool __TranslatedSqlView=true;\n"+
+                (declarations.Length==0?"":$"internal static readonly global::Seamless.Database.TableColumnRule[] {SqlColumnDeclarations.Field}=[\n{declarations}];\n")+"}";
             var original=bound;
             var requiresDefaultDateTime=false;
             var fixedComparison=AppContext.TryGetSwitch(ExpandViewPredicateSwitch,out var compare)&&compare;
@@ -86,7 +98,7 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             }
             // [名前] ビューの名前はプロパティ名、スキーマは受け手(I<スキーマ>Reader)。SQL の名前が違うときだけ SqlName で持つ。
             var sqlName=typeName.TrimStart('@')==name?"":$"[global::Seamless.Database.SqlName({CSharpNames.String(name)})]";
-            var member=$"{sqlName}[global::Seamless.Database.ImportedDatabaseView]\npublic global::Seamless.Collections.ISet<{rowType}> {typeName}=>{expression};";
+            var member=$"{sqlName}public global::Seamless.Collections.ISet<{rowType}> {typeName}=>{expression};";
             return new(schema,name,rowType,rowSource,member,columns,diagnostics);
         }catch(TranslationUnsupportedException error){
             diagnostics.Add(error.Diagnostic);

@@ -4,16 +4,19 @@
 
 namespace AdventureWorks2017.Tables.dbo;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"SystemInformationID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":1},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_AWBuildVersion_ModifiedDate\"}]")]
 public partial struct AWBuildVersion {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte SystemInformationID { get; }
     [global::Seamless.Database.SqlName("Database Version")]
-    [global::Seamless.Database.ImportedDatabaseColumn(25,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Database_Version { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime VersionDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Database_Version)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=25},
+        new(nameof(@VersionDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="SystemInformationID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=1}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_AWBuildVersion_ModifiedDate"}};
 }

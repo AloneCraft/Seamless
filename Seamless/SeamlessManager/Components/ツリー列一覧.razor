@@ -29,7 +29,10 @@
             }else{
                 <div class="ツリー列外枠" data-列名="@列.Name" data-移動先="@(移動先==列.Name?"true":"false")" @ondragover="()=>移動先=列.Name" @ondragover:preventDefault="true" @ondrop="()=>列を移動(列.Name)" @ondrop:preventDefault="true">
                     <span class="ツリー列ドラッグ" draggable="@((編集基準 is null&&!保存中か).ToString().ToLowerInvariant())" title="@表示文言.取得("ドラッグして表示順を変更")" aria-label="@表示文言.取得("ドラッグして表示順を変更")" @ondragstart="()=>移動元=列.Name" @ondragend="移動取消"><操作アイコン 種類="ドラッグ"/></span>
-                    <div class="ツリー列行" role="group" tabindex="@(列を編集できるか?0:-1)" aria-label="@列.Name" aria-keyshortcuts="@(列を編集できるか?"Enter F2":null)" title="@表示文言.取得(編集文言)" @ondblclick="()=>編集開始(列)" @onkeydown="引数=>列表示キー時Async(引数,列)" @onkeydown:stopPropagation="true">
+                    <div class="ツリー列行" role="group" tabindex="@(列を編集できるか||列選択時.HasDelegate?0:-1)" aria-label="@列.Name"
+                         aria-current="@(列選択中か?.Invoke(対象,列.Name,引数か)==true?"true":null)" aria-keyshortcuts="@(列を編集できるか?"Enter F2":"Enter")"
+                         title="@表示文言.取得(編集文言)" @onclick="()=>列を選ぶAsync(列)" @ondblclick="()=>編集開始(列)"
+                         @onkeydown="引数=>列表示キー時Async(引数,列)" @onkeydown:stopPropagation="true">
                         @if(差分か){
                             <span class="下書き二段">@列表示(旧!,"下書き変更前")@列表示(列,"下書き変更後")</span>
                         }else{@列表示(列,"",列)}
@@ -130,6 +133,8 @@
     [Parameter]public IEnumerable<string> 型候補{get;set;}=[];
     [Parameter]public Func<ツリー列編集要求,Task<ObjectDefinitionEdit>>? 確定時{get;set;}
     [Parameter]public EventCallback 未保存変更時{get;set;}
+    [Parameter]public EventCallback<(CatalogObject 対象,string 名前,bool 引数か)> 列選択時{get;set;}
+    [Parameter]public Func<CatalogObject,string,bool,bool>? 列選択中か{get;set;}
     public bool 未保存か=>this.編集基準 is not null;
     private Definition? 読取定義;
     private string? 表方式;
@@ -242,7 +247,12 @@
         this.列型="int";this.列式="";this.主キーか=false;this.NULL許容か=false;this.案内=null;await this.未保存変更時.InvokeAsync();await this.InvokeAsync(this.StateHasChanged);
     }
     private bool 列を編集できるか=>this.構造を編集できるか&&this.編集可能か&&!this.編集操作停止中か&&!this.保存中か&&this.編集基準 is null;
-    private Task 列表示キー時Async(KeyboardEventArgs 引数,ColumnDesign 列)=>引数.Key is "Enter" or "F2"?this.編集開始(列):Task.CompletedTask;
+    private Task 列を選ぶAsync(ColumnDesign 列)=>this.列選択時.InvokeAsync((this.対象,列.Name,this.引数か));
+    private Task 列表示キー時Async(KeyboardEventArgs 引数,ColumnDesign 列)=>引数.Key switch{
+        "Enter" when this.列選択時.HasDelegate=>this.列を選ぶAsync(列),
+        "Enter" or "F2"=>this.編集開始(列),
+        _=>Task.CompletedTask
+    };
     private Task 編集開始(ColumnDesign 列)=>this.列編集を開始Async(列,型へ:false);
     private async Task 列編集を開始Async(ColumnDesign 列,bool 型へ){if(!this.列を編集できるか){return;}this.編集基準=this.基準;this.元の列=列;this.列名=列.Name;this.列型=列.Type;this.列式=列.Expression??"";this.主キーか=列.PrimaryKey;this.NULL許容か=!列.PrimaryKey&&列.AllowsNull;this.案内=null;this.型へフォーカスか=型へ;this.列へフォーカスか=true;await this.未保存変更時.InvokeAsync();}
     private void 型変更(string 型){

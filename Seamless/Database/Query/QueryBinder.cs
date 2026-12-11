@@ -368,7 +368,7 @@ internal sealed partial class QueryBinder{
                 }
                 var read=definition.Rows??throw new SqlQueryException("No row source for "+name);
                 return new(definition.Columns.Select(x=>new BindingColumn(x with{Source=name,IsComputedFloatingPoint=false},alias)).ToArray(),(execution,_)=>Read(execution)){
-                    FindEqualityIndex=definition.FindEqualityIndex,ReadKnownRowCount=definition.ReadKnownRowCount,
+                    FindEqualityIndex=definition.FindEqualityIndex,CompositeEqualityIndexes=definition.CompositeEqualityIndexes,ReadKnownRowCount=definition.ReadKnownRowCount,
                     存在判定のストア条件と一致するか=definition.存在判定のストア条件と一致するか,DB校正設定を読む=definition.DB校正設定を読む,グループ集計のストア条件=definition.グループ集計のストア条件
                 };
                 IEnumerable<object?[]>Read(QueryExecution execution){foreach(var row in read(execution.Scope.CancellationToken)){execution.Scope.ThrowIfUnavailable();if(row.Length!=definition.Columns.Count){throw new SqlQueryException("Row column count differs from metadata: "+name);}yield return row;}}

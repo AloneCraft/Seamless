@@ -126,5 +126,17 @@ public interface ISqlProcedureWriter:ISqlProcedureOutput{
     void Insert(string schema,string table,string[] columns,object?[] values);
 }
 
-/// <summary>取り込んだ書き込み手続きの挿入とエラー処理に使う。</summary>
-public interface ISqlProcedureWriteControl:ISqlProcedureWriter,ISqlProcedureControl;
+/// <summary>取り込んだ書き込み手続きの行操作とエラー処理に使う。</summary>
+public interface ISqlProcedureWriteControl:ISqlProcedureWriter,ISqlProcedureControl,IProcedureOutput{
+    /// <summary>条件に一致する行を一つの文で削除する。</summary>
+    int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate);
+
+    /// <summary>条件に一致する行の列を一つの文で更新する。列名には C# のプロパティ名を指定する。</summary>
+    int UpdateWhere<TRow,TValue>(string schema,string table,string property,Func<TRow,bool> predicate,Func<TRow,TValue> value);
+
+    /// <summary>SQL の ROLLBACK TRANSACTION として現在の取引全体を取り消す。</summary>
+    void RollbackTransaction();
+
+    /// <summary>ANSI_WARNINGS OFF の代入変換。算術エラー時は ARITHABORT に従う。</summary>
+    T? AssignWithAnsiWarningsOff<T>(Func<T?> convert,int errorNumber,int errorState,int statementLine) where T:struct;
+}

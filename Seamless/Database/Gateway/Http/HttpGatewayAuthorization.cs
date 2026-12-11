@@ -247,8 +247,6 @@ public sealed class HttpGatewayAuthorization{
         return this.FindDatabase(operation.Snapshot,database) is{} db&&this.PublishedDatabaseResource?.Invoke(adapter)==db.Id&&operation.Snapshot.Evaluate(db.Id,
             SecurityPermission.Discover|SecurityPermission.ManagePermissions).Allowed;
     }
-    internal bool CanExportDatabaseSecurity(AuthorizationLease operation,string database,IDatabaseAdapter adapter)
-        =>this.IsSelectedDatabaseOwner(operation,database,adapter)||this.CanManageDatabasePermissions(operation,database,adapter);
     internal bool CanReadDatabaseSource(AuthorizationLease operation,string database){
         operation.ThrowIfCancellationRequested();
         if(this.FindDatabase(operation.Snapshot,database) is null){return this.CanManageOwnedDatabaseSource(operation,database);}

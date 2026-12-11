@@ -4,27 +4,31 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"TerritoryID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":10},{\"Kind\":\"Default\",\"Name\":\"SalesYTD\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesTerritory_SalesYTD\"},{\"Kind\":\"Default\",\"Name\":\"SalesLastYear\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesTerritory_SalesLastYear\"},{\"Kind\":\"Default\",\"Name\":\"CostYTD\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesTerritory_CostYTD\"},{\"Kind\":\"Default\",\"Name\":\"CostLastYear\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesTerritory_CostLastYear\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_SalesTerritory_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SalesTerritory_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_SalesTerritory_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_SalesTerritory_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesTerritory_CountryRegion_CountryRegionCode\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"CountryRegion\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesTerritory_CostLastYear\",\"Definition\":\"([CostLastYear]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"CostLastYear\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesTerritory_CostYTD\",\"Definition\":\"([CostYTD]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"CostYTD\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesTerritory_SalesLastYear\",\"Definition\":\"([SalesLastYear]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"SalesLastYear\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesTerritory_SalesYTD\",\"Definition\":\"([SalesYTD]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"SalesYTD\"}}]")]
 public partial struct SalesTerritory {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int TerritoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string CountryRegionCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Group { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal SalesYTD { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal SalesLastYear { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal CostYTD { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal CostLastYear { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@CountryRegionCode)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=3},
+        new(nameof(@Group)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@SalesYTD)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@SalesLastYear)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@CostYTD)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@CostLastYear)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="TerritoryID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=10}, new {@Kind="Default", @Name="SalesYTD", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesTerritory_SalesYTD"}, new {@Kind="Default", @Name="SalesLastYear", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesTerritory_SalesLastYear"}, new {@Kind="Default", @Name="CostYTD", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesTerritory_CostYTD"}, new {@Kind="Default", @Name="CostLastYear", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesTerritory_CostLastYear"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_SalesTerritory_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_SalesTerritory_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_SalesTerritory_Name", @Columns=new object?[]{new {@Name="Name", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_SalesTerritory_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_SalesTerritory_CountryRegion_CountryRegionCode", @ReferencedSchema="Person", @ReferencedTable="CountryRegion", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesTerritory_CostLastYear", @Definition="([CostLastYear]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="CostLastYear"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesTerritory_CostYTD", @Definition="([CostYTD]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="CostYTD"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesTerritory_SalesLastYear", @Definition="([SalesLastYear]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="SalesLastYear"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesTerritory_SalesYTD", @Definition="([SalesYTD]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="SalesYTD"}}};
 }

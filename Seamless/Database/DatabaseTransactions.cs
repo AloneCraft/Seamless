@@ -54,8 +54,8 @@ public abstract partial class DatabaseContainer{
         return new(new(hash.AsSpan(0,16)),new(hash.AsSpan(16,16)));
     }
 
-    private static IEnumerable<string> ImportedIdentityColumns(ImportedDatabaseObjectAttribute origin){
-        if(origin.SourceFeatures is not{} features){yield break;}
+    private static IEnumerable<string> ImportedIdentityColumns(string? features){
+        if(features is null){yield break;}
         using var document=global::System.Text.Json.JsonDocument.Parse(features);
         foreach(var feature in document.RootElement.EnumerateArray()){
             if(feature.GetProperty("Kind").ValueEquals("Identity")){yield return feature.GetProperty("Name").GetString()!;}
@@ -65,8 +65,7 @@ public abstract partial class DatabaseContainer{
     private void EnsureImportedIdentityResets(){
         if(this.Options.GatewayProfile is not null||this.importedIdentityResets is not null){return;}
         if(!DatabaseTableDeclaration.Read(this.GetType()).Any(table=>
-            Attribute.GetCustomAttribute(table.Property.PropertyType.GenericTypeArguments[^1],typeof(ImportedDatabaseObjectAttribute))
-                is ImportedDatabaseObjectAttribute origin&&ImportedIdentityColumns(origin).Any())){return;}
+            ImportedIdentityColumns(SqlTableDeclarations.Read(table.Property.PropertyType.GenericTypeArguments[^1])).Any())){return;}
         this.importedIdentityResets=this.GetTable<ImportedIdentityKey,ImportedIdentityReset>(static row=>row.Key,ImportedIdentityResetsTable);
     }
 
@@ -98,36 +97,18 @@ public abstract partial class DatabaseContainer{
                 if(reset is{} generation){identityNames=[..identityNames,generation.Epoch.ToString("N")];}
                 var identity=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(identityNames);
                 path=Path.Combine(directory,Convert.ToHexString(SHA256.HashData(identity))+".json");
-                try{
-                    using var input=File.OpenRead(path);
-                    if(input.Length>256){throw new InvalidDataException("The imported IDENTITY reservation is invalid.");}
-                    var stored=global::System.Text.Json.JsonSerializer.Deserialize<ImportedIdentityReservation>(input);
-                    if(stored is null||stored.WalId!=this.sharedCheckpoint.WalId){
-                        throw new InvalidDataException("The imported IDENTITY reservation does not belong to this database.");
-                    }
-                    last=stored.Last;
-                }catch(FileNotFoundException){ }
+                last=this.ReadImportedIdentityValue(path);
             }else if(this.importedIdentities.TryGetValue(key,out var value)){
                 last=value;
             }
             if(reset is{} committed){last??=committed.Last;}
             else if(last is null){
-                last=column.InitialIdentityValue;
+                last=path is null?column.InitialIdentityValue:this.ReadImportedIdentityValue(path+".initial")??column.InitialIdentityValue;
                 if(readExistingBoundary() is{} existing&&(last is null||(column.IdentityIncrement>0?existing>last:existing<last))){last=existing;}
             }
             var (next,converted)=Next(last);
             if(path is null){this.importedIdentities[key]=next;}
-            else{
-                // SQL Server と同じく採番を行の取引から独立させ、取消でも割り当て済みの値を戻さない。
-                var pending=path+"."+Guid.NewGuid().ToString("N")+".pending";
-                try{
-                    using(var stream=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){
-                        global::System.Text.Json.JsonSerializer.Serialize(stream,new ImportedIdentityReservation(this.sharedCheckpoint.WalId,next));
-                        stream.Flush(flushToDisk:true);
-                    }
-                    File.Move(pending,path,overwrite:true);
-                }finally{File.Delete(pending);}
-            }
+            else{this.WriteImportedIdentityValue(path,next);}
             return converted;
         }
 
@@ -137,6 +118,40 @@ public abstract partial class DatabaseContainer{
             catch(OverflowException){throw new Query.SqlQueryException("Arithmetic overflow generating an IDENTITY value.",8115);}
             return(next,Query.SqlScalarConversion.Assign(next,Query.DatabaseSqlType.ToSqlType(column.Type))!);
         }
+    }
+
+    internal void SetImportedIdentityInitialValue(string schema,string table,string column,decimal last){
+        if(this.Options.StorageMode!=DatabaseStorageMode.Storage){throw new InvalidOperationException("取り込んだ採番状態にはストレージが必要です。");}
+        lock(this.importedIdentityGate){
+            var directory=Path.Combine(this.ResolveStorageRoot(),"imported-identities-v1");
+            Directory.CreateDirectory(directory);
+            var key=global::System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]{schema,table,column});
+            this.WriteImportedIdentityValue(Path.Combine(directory,Convert.ToHexString(SHA256.HashData(key))+".json.initial"),last);
+        }
+    }
+
+    private decimal? ReadImportedIdentityValue(string path){
+        try{
+            using var input=File.OpenRead(path);
+            if(input.Length>256){throw new InvalidDataException("The imported IDENTITY reservation is invalid.");}
+            var stored=global::System.Text.Json.JsonSerializer.Deserialize<ImportedIdentityReservation>(input);
+            if(stored is null||stored.WalId!=this.sharedCheckpoint.WalId){
+                throw new InvalidDataException("The imported IDENTITY reservation does not belong to this database.");
+            }
+            return stored.Last;
+        }catch(FileNotFoundException){return null;}
+    }
+
+    private void WriteImportedIdentityValue(string path,decimal last){
+        // 採番を行の取引から独立させ、取消でも割り当て済みの値を戻さない。
+        var pending=path+"."+Guid.NewGuid().ToString("N")+".pending";
+        try{
+            using(var stream=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough)){
+                global::System.Text.Json.JsonSerializer.Serialize(stream,new ImportedIdentityReservation(this.sharedCheckpoint.WalId,last));
+                stream.Flush(flushToDisk:true);
+            }
+            File.Move(pending,path,overwrite:true);
+        }finally{File.Delete(pending);}
     }
 
     private sealed record ImportedIdentityReservation(Guid WalId,decimal Last);
@@ -685,7 +700,7 @@ public abstract partial class DatabaseContainer{
 
     private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> CreateCurrentDictionary<TKey,TRecord>(DictionaryStore<TKey,TRecord> data){
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){return data.Create<global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>();}
-        if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<global::Seamless.Execution.Codecs.CanonicalSerializer<TKey>,global::Seamless.Execution.Codecs.CanonicalSerializer<TRecord>>();}
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>();}
         return data.Create();
     }
     public TransactionCollection<TKey,TRecord> GetTransactionCollection<TKey,TRecord>(TransactionScope scope,StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct{
@@ -805,7 +820,7 @@ public abstract partial class DatabaseContainer{
     internal void PrepareNativeTruncate<TRow>(string tableName,TransactionScope? scope=null){
         if(this.Options.GatewayProfile is not null){throw new NotSupportedException("The Gateway has no transactional truncate route for this table.");}
         this.CheckTruncateReferences(tableName);
-        if(Attribute.GetCustomAttribute(typeof(TRow),typeof(ImportedDatabaseObjectAttribute)) is not ImportedDatabaseObjectAttribute origin){return;}
+        if(SqlTableDeclarations.Read(typeof(TRow)) is not{} origin){return;}
         // [名前] 識別列の鍵は SQL の名前(スキーマ型・表のプロパティの名前)で作る。行型から表の宣言を引く(切り捨てだけで使う)。
         var declaration=DatabaseTableDeclaration.Read(this.GetType()).FirstOrDefault(static table=>table.Property.PropertyType.GenericTypeArguments[^1]==typeof(TRow));
         if(declaration is null){return;}
@@ -906,7 +921,7 @@ public abstract partial class DatabaseContainer{
         var data=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,new TsavoriteTuning{IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize});
         global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Create(){
             if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){return data.Create<global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>();}
-            if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<global::Seamless.Execution.Codecs.CanonicalSerializer<TKey>,global::Seamless.Execution.Codecs.CanonicalSerializer<TRecord>>();}
+            if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>();}
             return data.Create();
         }
         var view=new MaterializedView<TKey,TRecord>(this,Create(),keySelector,new SharedEmptyLease(),name,Create);

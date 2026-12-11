@@ -18,7 +18,7 @@ internal static class NativeCatalog{
     }
     internal static IEnumerable<Item> Read(Type type,DefinitionVersion? version){
         CSharpCompilation? source=null;
-        if(version is not null){source=CSharpCompilation.Create("CatalogSource",version.Definition.Source.Files.Select(file=>CSharpSyntaxTree.ParseText(file.Text,path:file.Path)),SourceEditor.PlatformReferences());}
+        if(version is not null){source=CSharpCompilation.Create("CatalogSource",version.Definition.Source.Files.Where(SourceEditor.IsCSharp).Select(file=>CSharpSyntaxTree.ParseText(file.Text,path:file.Path)),SourceEditor.PlatformReferences());}
         var tables=DatabaseTableDeclaration.ReadStoredCollections(type).GroupBy(static table=>table.Property.PropertyType.GetGenericArguments()[^1])
             .Where(static group=>group.Count()==1).ToDictionary(static group=>group.Key,static group=>group.Single());
         var items=Walk(type,"","",new HashSet<Type>(),source?.GetTypeByMetadataName(type.FullName!),version,tables).Concat(Queries(type,source,version));

@@ -13,12 +13,11 @@ public sealed class PublishedViewExport{
     private const string Source="""
         using Seamless.Database;
         using Seamless.Linq;
-        [assembly:ImportedDatabaseSource(ImportedDatabaseSourceKind.View,"dbo","Filtered","CREATE VIEW dbo.Filtered AS SELECT 999 AS Id")]
-        [assembly:ImportedDatabaseSource(ImportedDatabaseSourceKind.Routine,"dbo","Imported Items","CREATE PROCEDURE dbo.[Imported Items] AS SELECT 999 AS Id")]
         namespace Shop{
             internal static partial class DatabaseGenerator;
             public readonly record struct Item(int Id);
             public sealed partial class Catalog(DatabaseContainerOptions options):DatabaseContainer(options){
+                internal static readonly SqlRoutineSignature[] RoutineRules=[new("dbo","Imported Items",[new(SqlColumnStorage.Int)],["@minimum"])];
                 public Table<int,Item> Items=>this.Table<int,Item>(row=>row.Id);
             }
             public static class Queries{
@@ -48,7 +47,7 @@ public sealed class PublishedViewExport{
                         global::System.Linq.Enumerable.Select(
                             global::System.Linq.Enumerable.Where(q.Items,row=>row.Id>=minimum),row=>new Views.AllIds(row.Id)),
                         row=>row.Id));
-                [SqlName("Imported Items"),ImportedDatabaseRoutine(ParameterTypes=new string[]{"int"},ParameterNames=new string[]{"@minimum"})]
+                [SqlName("Imported Items")]
                 public static ResultSet ImportedItems(this Catalog.IReader q,int minimum=8)=>
                     new ResultSet([ResultColumn.FromSql<int>("Id",false,"int",null,null,null,null)],
                         q.Items.Where(row=>row.Id>=minimum).Select(row=>new object?[]{row.Id}))
@@ -63,6 +62,24 @@ public sealed class PublishedViewExport{
         Assert.True(artifact.Diagnostics.IsEmpty,string.Join("\n",artifact.Diagnostics));
         using var bytes=new MemoryStream(artifact.AssemblyBytes.ToArray());
         return context.LoadFromStream(bytes).GetType("Shop.Catalog",true)!;
+    }
+
+    [Fact]
+    public void TextColumnWidthComesFromItsBufferCapacity(){
+        var context=new AssemblyLoadContext(nameof(TextColumnWidthComesFromItsBufferCapacity),true);
+        try{
+            var source=Source.Replace("public readonly record struct Item(int Id);","""
+                [global::System.Runtime.CompilerServices.InlineArray(7)]
+                public struct CodeBuffer:global::Seamless.Collections.IFixedTextBuffer{
+                    private char element;
+                    public static int Capacity=>7;
+                }
+                public readonly record struct Item(int Id,global::Seamless.Collections.FixedText<CodeBuffer> Code=default);
+                """,StringComparison.Ordinal);
+            var database=Compile(context,source);
+            var plan=SqlServerDatabaseExporter.Prepare(SeamlessCatalogReader.Read(database),new("","test"),database);
+            Assert.Contains("[Code] nvarchar(7)",Assert.Single(plan.Script.Tables));
+        }finally{context.Unload();}
     }
 
     [Theory]
@@ -137,39 +154,71 @@ public sealed class PublishedViewExport{
         var directory=await SqlServerTestStorage.ResolveAsync(master);
         var sourceName="Seamless_Geography_Source_"+Guid.NewGuid().ToString("N");
         var targetName="Seamless_Geography_Target_"+Guid.NewGuid().ToString("N");
+        var restoredName="Seamless_Geography_Restore_"+Guid.NewGuid().ToString("N");
         var script=Path.GetTempFileName();
+        var restoreScript=script+".sql";
         var context=new AssemblyLoadContext(nameof(ImportedGeographyAndXmlProjectionsRestoreWithoutDistinct),true);
         try{
             await File.WriteAllTextAsync(script,"""
-                CREATE TABLE dbo.Places(Id int NOT NULL PRIMARY KEY, Location geography NULL, ContactInfo xml NULL);
+                CREATE TABLE dbo.Places(Id int NOT NULL PRIMARY KEY, Location geography NULL);
+                CREATE TABLE dbo.Documents(Id int NOT NULL PRIMARY KEY, Code nvarchar(7) NOT NULL UNIQUE, ContactInfo xml NULL);
                 GO
                 CREATE VIEW dbo.Locations AS SELECT Location FROM dbo.Places;
                 GO
-                CREATE VIEW dbo.ContactDocuments AS SELECT ContactInfo FROM dbo.Places;
+                CREATE VIEW dbo.ContactDocuments AS SELECT ContactInfo FROM dbo.Documents;
+                GO
+                DECLARE @point geography=geography::Point(35,139,4326);
+                INSERT dbo.Places(Id,Location) VALUES (1,@point),(2,@point),(3,NULL),(4,NULL);
+                INSERT dbo.Documents(Id,Code,ContactInfo) VALUES (1,N'P1',N'<Contact/>'),(2,N'P2',N'<Contact/>'),(3,N'P3',NULL),(4,N'P4',NULL);
                 GO
 
                 """);
             await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,sourceName,directory,script);
+            await using(var snapshot=new SqlCommand($"ALTER DATABASE {SqlServerSchemaScript.Quote(sourceName)} SET ALLOW_SNAPSHOT_ISOLATION ON;",master)){
+                await snapshot.ExecuteNonQueryAsync();
+            }
             settings.InitialCatalog=sourceName;
             var catalog=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
             var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,
                 new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
             var assembly=TranslatedViewImport.Compile(context,generated);
-            var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
-            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
-            await SqlServerDatabaseExporter.ExportAsync(database,SeamlessCatalogReader.Read(type),
+            var type=assembly.GetType(generated.TypeFullName,true)!;
+            var options=DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
+            using(var source=new SqlServerImportSource(settings.ConnectionString,generated.Tables)){
+                var loaded=GeneratedDatabaseLoader.Load(database,generated.Tables,source);
+                Assert.Equal(4L,loaded["dbo.Documents"]);
+                Assert.Equal(4L,loaded["dbo.Places"]);
+            }
+            var definition=SeamlessCatalogReader.Read(type);
+            await SqlServerDatabaseExporter.ExportAsync(database,definition,
                 new(settings.ConnectionString,targetName){DataDirectory=directory});
             await SqlServerTestStorage.VerifyFilesAsync(master,targetName,directory);
-            settings.InitialCatalog=targetName;
+            await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,definition,restoreScript);
+            await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,restoredName,directory,restoreScript);
+            await VerifyRows(targetName);
+            await VerifyRows(restoredName);
+        }finally{
+            context.Unload();
+            File.Delete(script);
+            File.Delete(restoreScript);
+            try{await SqlServerTestStorage.DropAsync(master,restoredName,directory);}
+            finally{
+                try{await SqlServerTestStorage.DropAsync(master,targetName,directory);}
+                finally{await SqlServerTestStorage.DropAsync(master,sourceName,directory);}
+            }
+        }
+
+        async Task VerifyRows(string databaseName){
+            settings.InitialCatalog=databaseName;
             await using var target=new SqlConnection(settings.ConnectionString);
             await target.OpenAsync();
             await using var command=target.CreateCommand();
             command.CommandText="""
-                DECLARE @point geography=geography::Point(35,139,4326);
-                INSERT dbo.Places(Id,Location,ContactInfo) VALUES (1,@point,N'<Contact/>'),(2,@point,N'<Contact/>'),(3,NULL,NULL),(4,NULL,NULL);
                 SELECT Location.STSrid,Location.Lat,Location.Long FROM dbo.Locations ORDER BY Location.STSrid;
                 SELECT c.system_type_id FROM sys.columns AS c WHERE c.object_id=OBJECT_ID(N'dbo.ContactDocuments') AND c.name=N'ContactInfo';
                 SELECT ContactInfo.value('local-name((/*)[1])','nvarchar(40)') FROM dbo.ContactDocuments;
+                SELECT max_length FROM sys.columns WHERE object_id=OBJECT_ID(N'dbo.Documents') AND name=N'Code';
                 """;
             await using var rows=await command.ExecuteReaderAsync();
             for(var i=0;i<2;i++){
@@ -195,11 +244,9 @@ public sealed class PublishedViewExport{
             }
             Assert.Equal(2,nullDocuments);
             Assert.Equal(2,contactDocuments);
-        }finally{
-            context.Unload();
-            File.Delete(script);
-            try{await SqlServerTestStorage.DropAsync(master,targetName,directory);}
-            finally{await SqlServerTestStorage.DropAsync(master,sourceName,directory);}
+            Assert.True(await rows.NextResultAsync());
+            Assert.True(await rows.ReadAsync());
+            Assert.Equal((short)14,rows.GetInt16(0));
         }
     }
 }

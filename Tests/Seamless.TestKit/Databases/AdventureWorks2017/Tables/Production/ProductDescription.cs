@@ -4,15 +4,17 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ProductDescriptionID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":2010},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_ProductDescription_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductDescription_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ProductDescription_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct ProductDescription {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductDescriptionID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(400,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Description { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Description)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=400},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ProductDescriptionID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=2010}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_ProductDescription_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductDescription_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_ProductDescription_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}};
 }

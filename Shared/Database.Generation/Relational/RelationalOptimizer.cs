@@ -218,6 +218,9 @@ internal static class RelationalOptimizer{
                 Collect(binary.Left,result);
                 Collect(binary.Right,result);
                 break;
+            case RelationalBoundScalarCall call:
+                foreach(var argument in call.Arguments){Collect(argument,result);}
+                break;
         }
     }
 
@@ -230,6 +233,8 @@ internal static class RelationalOptimizer{
                 return unary with{Operand=Remap(unary.Operand,map)};
             case RelationalBoundBinary binary:
                 return binary with{Left=Remap(binary.Left,map),Right=Remap(binary.Right,map)};
+            case RelationalBoundScalarCall call:
+                return call with{Arguments=call.Arguments.Select(argument=>Remap(argument,map)).ToImmutableArray()};
             default:
                 return expression;
         }
@@ -238,6 +243,8 @@ internal static class RelationalOptimizer{
     /// <summary>例外になりうる式か。整数と decimal の算術はあふれ(言語仕様6.6)、割り算・余りは 0 で割ると例外になる。double は例外にならない。</summary>
     internal static bool MayThrow(RelationalBoundExpression expression){
         switch(expression){
+            case RelationalBoundScalarCall:
+                return true;
             case RelationalBoundUnary unary:
                 if(unary.Operator==RelationalUnaryOperator.Negate&&unary.Type.IsNumeric&&unary.Type.NumericRank<=2){
                     return true;

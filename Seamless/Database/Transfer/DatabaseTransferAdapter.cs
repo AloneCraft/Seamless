@@ -64,12 +64,12 @@ public sealed class DatabaseTransferAdapter{
         foreach(var candidate in candidates){
             foreach(var property in candidate.GetType().GetProperties(BindingFlags.Public|BindingFlags.Instance)){
                 if(property.GetIndexParameters().Length!=0){continue;}
-                var origin=property.GetCustomAttribute<global::Seamless.Database.ImportedDatabaseObjectAttribute>();
                 var matches=property.Name==table.Name&&candidate.GetType().FullName+"."+property.Name==table.PropertyName;
-                // 取り込んだ表は SQL の名前(スキーマ型と表のプロパティの名前。違うときは SqlName。Container の直下は dbo)で結ぶ。
-                if(origin is not null){
+                // C# の表はスキーマ・表の宣言名で結ぶ。SqlName があれば SQL 上の名前が優先される。
+                if(property.PropertyType.IsGenericType&&property.PropertyType.GetGenericTypeDefinition() is{} tableType
+                    &&(tableType==typeof(Table<,>)||tableType==typeof(Table<>)||tableType==typeof(Relation<,>)||tableType==typeof(Relation<>))){
                     var schemaName=candidate is global::Seamless.Database.DatabaseSchema?global::Seamless.Database.DatabaseNames.Of(candidate.GetType()):"dbo";
-                    matches=schemaName==table.Schema&&global::Seamless.Database.DatabaseNames.TableOf(property)==table.Name;
+                    matches|=schemaName==table.Schema&&global::Seamless.Database.DatabaseNames.TableOf(property)==table.Name;
                 }
                 if(matches){if(source is not null){throw new InvalidOperationException("Ambiguous native table binding.");}source=property.GetValue(candidate);}
             }

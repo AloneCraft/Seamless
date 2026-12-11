@@ -4,13 +4,14 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"BusinessEntityID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":20777},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_BusinessEntity_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_BusinessEntity_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_BusinessEntity_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct BusinessEntity {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="BusinessEntityID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=20777}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_BusinessEntity_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_BusinessEntity_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_BusinessEntity_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}};
 }

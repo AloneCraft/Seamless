@@ -33,8 +33,9 @@ public sealed partial class FLinqIncrementalGenerator{
         var parameter=method.Parameters[0];
         var reader=parameter.Type.ToDisplayString(完全修飾形式);
         var configuration=LinqConfigurationResolver.Resolve(query,model.Compilation) with{EmitOptimizationTrace=true};
-        var importedView=!isFunction&&query.AssociatedSymbol?.GetAttributes().Any(static attribute=>
-            attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseViewAttribute")==true;
+        var importedView=!isFunction&&query.ReturnType is INamedTypeSymbol { TypeArguments.Length:1 } result
+            &&result.TypeArguments[0] is INamedTypeSymbol row
+            &&row.GetMembers("__TranslatedSqlView").OfType<IFieldSymbol>().Any(static field=>field.IsConst&&field.ConstantValue is true);
         var parameters=method.Parameters.Select(item=>new InterceptParameterSpec(item.Name,item.Type.ToDisplayString(完全修飾形式))).ToArray();
         var target=new Linq傍受対象型(method.Name,entryName,"",method,method,invocation,helper,model,
             parameters,configuration,analysis,isLocalMethodInterception:true){StandaloneView=query,ImportedStandaloneView=importedView};
@@ -316,8 +317,6 @@ public sealed partial class FLinqIncrementalGenerator{
     private static bool IsStoredImportedColumn(IPropertySymbol property,Compilation compilation,CancellationToken cancellation){
         if(宣言した表の保存列か(property,compilation)){return true;}
         if(property.ContainingType.TypeKind!=TypeKind.Struct
-            ||!property.GetAttributes().Any(static attribute=>
-                attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")
             ||property.GetAttributes().Any(static attribute=>
                 attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ComputedColumnAttribute")){
             return false;

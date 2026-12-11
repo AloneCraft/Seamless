@@ -4,19 +4,18 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_BusinessEntityAddress_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_BusinessEntityAddress_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_BusinessEntityAddress_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_BusinessEntityAddress_AddressType_AddressTypeID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"AddressType\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_BusinessEntityAddress_Address_AddressID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Address\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_BusinessEntityAddress_BusinessEntity_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"BusinessEntity\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct BusinessEntityAddress {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int AddressID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int AddressTypeID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_BusinessEntityAddress_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_BusinessEntityAddress_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_BusinessEntityAddress_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_BusinessEntityAddress_AddressType_AddressTypeID", @ReferencedSchema="Person", @ReferencedTable="AddressType", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_BusinessEntityAddress_Address_AddressID", @ReferencedSchema="Person", @ReferencedTable="Address", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_BusinessEntityAddress_BusinessEntity_BusinessEntityID", @ReferencedSchema="Person", @ReferencedTable="BusinessEntity", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

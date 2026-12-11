@@ -3,6 +3,31 @@ import test from "node:test";
 import {
     候補の編集,名前の一致,対の入力,削除の入力,改行の入力,編集キー,描画値の判定
 } from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
+import {コードをコピー} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/code-operations.js";
+
+test("依存宣言を取得する場合もクリック時にクリップボード書き込みを開始する",async()=>{
+    let 解決;
+    const 取得=new Promise(resolve=>{解決=resolve;});
+    let 書き込み開始=false,コピー結果;
+    const 通知={textContent:""};
+    class ClipboardItem{
+        constructor(items){this.items=items;}
+    }
+    const 枠={querySelector:()=>通知};
+    const ボタン={parentElement:枠,dataset:{コピー成功:"ok",コピー失敗:"failed"},ownerDocument:{defaultView:{
+        ClipboardItem,Blob,navigator:{clipboard:{async write([項目]){
+            書き込み開始=true;
+            コピー結果=await (await 項目.items["text/plain"]).text();
+        }}}
+    }}};
+    const 処理=コードをコピー(ボタン,()=>取得);
+    assert.equal(書き込み開始,true);
+    assert.equal(通知.textContent,"");
+    解決("namespace Schema { }");
+    await 処理;
+    assert.equal(コピー結果,"namespace Schema { }");
+    assert.equal(通知.textContent,"ok");
+});
 
 function 結果(本文,変更) {
     if (!変更) return null;

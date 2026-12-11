@@ -2,14 +2,22 @@ using Microsoft.CodeAnalysis.Text;
 namespace Shared.Database.Generation;
 
 // [関係代数言語] `.rel`(追加ファイル)を読み、DB ごとに Relation ビュー・Relation 関数の C# を足す(Document/関係代数言語/CSharpとDBの連携設計.md)。
-// どの DB に属するかはフォルダで決まる(言語仕様6.8)：DB の型と同じ名前のフォルダの下に置き、その下のフォルダがスキーマ。
+// DB とスキーマは `.rel` の database・schema で決まる(言語仕様6.8)。
 // 訳した C# は手書きのビュー・関数と同じ形(読み取り入口への拡張メンバー)なので、FLinq が呼び出し側へ取り込む。
 internal sealed partial class DatabaseContainerGeneration{
     /// <summary>追加ファイルの `.rel` 1つ。</summary>
-    internal sealed record RelationalText(string Path,string Text);
+    internal sealed record RelationalText(string Path,string Text,string? ChecksumDirective=null);
 
-    /// <summary>DB に割り当てた `.rel` 1つ。<see cref="Schema"/> はフォルダで決まるスキーマ(無ければ null)。</summary>
-    private sealed record RelationalFile(string Path,string Text,string? Schema);
+    private sealed record RelationalFile(string Path,string Text,global::Shared.Database.Generation.RelationalFile Syntax,bool HasParseErrors,string? ChecksumDirective);
+
+    private static RelationalText ReadRelationalText(AdditionalText file,global::System.Threading.CancellationToken cancellationToken){
+        var text=file.GetText(cancellationToken);
+        if(text is null){return new(file.Path,"");}
+        // Portable PDB に追加ファイルの原本を結び付ける。Manager はこの値を実ファイルのバイトと照合する。
+        var algorithm=text.ChecksumAlgorithm==SourceHashAlgorithm.Sha256?"8829d00f-11b8-4213-878b-770e8597ac16":"ff1816ec-aa5e-4d10-87f7-6f4963833460";
+        var checksum=BitConverter.ToString(text.GetChecksum().ToArray()).Replace("-","");
+        return new(file.Path,text.ToString(),"#pragma checksum \""+file.Path+"\" \"{"+algorithm+"}\" \""+checksum+"\"\n");
+    }
 
     private static readonly Dictionary<string,DiagnosticDescriptor>RelationalDescriptors=new(StringComparer.Ordinal);
 
@@ -21,42 +29,47 @@ internal sealed partial class DatabaseContainerGeneration{
     internal static bool RelationalOptimizationEnabled(global::Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions options)=>
         !(options.TryGetValue(RelationalOptimizationProperty,out var value)&&string.Equals(value?.Trim(),"false",StringComparison.OrdinalIgnoreCase));
 
-    // フォルダの名前から DB を決める。いちばん近い(深い)フォルダで決め、同じ名前の DB の型が2つあれば決めない(REL0002)。
     private static Dictionary<INamedTypeSymbol,List<RelationalFile>>AssignRelationalFiles(SourceProductionContext context,ImmutableArray<RelationalText>texts,IReadOnlyList<INamedTypeSymbol>databases){
         var result=new Dictionary<INamedTypeSymbol,List<RelationalFile>>(SymbolEqualityComparer.Default);
         foreach(var text in texts.OrderBy(static text=>text.Path,StringComparer.Ordinal)){
-            var folders=text.Path.Split('/','\\');
-            INamedTypeSymbol? owner=null;
-            string? schema=null;
-            string? problem="`.rel` が、DB の型と同じ名前のフォルダの下にない(言語仕様6.8)";
-            for(var index=folders.Length-2;index>=0;index--){
-                var matches=databases.Where(database=>string.Equals(database.Name,folders[index],StringComparison.Ordinal)).ToArray();
-                if(matches.Length==0){continue;}
-                if(matches.Length>1){
-                    problem="フォルダ `"+folders[index]+"` と同じ名前の DB の型が2つ以上ある: "+string.Join("、",matches.Select(static match=>match.ToDisplayString()));
-                    break;
-                }
-                owner=matches[0];
-                problem=null;
-                if(index+1<folders.Length-1){schema=string.Join(".",folders.Skip(index+1).Take(folders.Length-index-2));}
-                break;
+            var parsed=RelationalParser.Parse(text.Text);
+            foreach(var diagnostic in parsed.Diagnostics){
+                ReportRelational(context,diagnostic with{Path=text.Path},text.Text);
             }
-            if(problem is not null){
-                ReportRelational(context,new RelationalDiagnostic("REL0002",problem,new RelationalSpan(0,0,1,1),text.Path),text.Text);
+            var name=parsed.File.Database;
+            IReadOnlyList<INamedTypeSymbol> matches=databases;
+            if(name is not null){
+                matches=databases.Where(database=>name.Parts.Length==1?database.Name==name.Text:database.ToDisplayString()==name.Text).ToArray();
+            }
+            if(matches.Count!=1){
+                if(!parsed.Diagnostics.IsEmpty){continue;}
+                var problem="DB を1つに決められない。`database` でプロジェクトにある DB 型を指定する";
+                if(name is not null){problem="`database "+name.Text+"` に一致する DB 型を1つに決められない";}
+                ReportRelational(context,new RelationalDiagnostic("REL0002",problem,name?.Span??new RelationalSpan(0,0,1,1),text.Path),text.Text);
                 continue;
             }
-            if(!result.TryGetValue(owner!,out var files)){
+            var owner=matches[0];
+            if(!result.TryGetValue(owner,out var files)){
                 files=[];
-                result.Add(owner!,files);
+                result.Add(owner,files);
             }
-            files.Add(new RelationalFile(text.Path,text.Text,schema));
+            files.Add(new RelationalFile(text.Path,text.Text,parsed.File,!parsed.Diagnostics.IsEmpty,text.ChecksumDirective));
+        }
+        foreach(var pair in result.Where(pair=>pair.Value.Count>1).ToArray()){
+            var paths=string.Join("、",pair.Value.Select(file=>file.Path));
+            foreach(var file in pair.Value){
+                ReportRelational(context,new RelationalDiagnostic("REL0002","DB `"+pair.Key.Name+"` の `.rel` は1ファイルにまとめる: "+paths,
+                    file.Syntax.Database?.Span??new RelationalSpan(0,0,1,1),file.Path),file.Text);
+            }
+            result.Remove(pair.Key);
         }
         return result;
     }
 
-    // 1つの DB の `.rel` を全部まとめて訳す。誤りは `.rel` の位置で出す。
-    private static void GenerateRelational(SourceProductionContext context,Compilation compilation,INamedTypeSymbol database,
+    // 1つの DB の `.rel` を訳す。誤りは `.rel` の位置で出す。
+    private static string? GenerateRelational(SourceProductionContext context,Compilation compilation,INamedTypeSymbol database,
         IReadOnlyList<RelationalFile> files,IEnumerable<ObjectDeclaration> tables,IEnumerable<ObjectDeclaration> queries,bool optimize){
+        if(files.Any(file=>file.HasParseErrors)){return null;}
         var objects=new List<RelationalCatalogObject>();
         var rowTypes=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var table in tables){
@@ -77,16 +90,7 @@ internal sealed partial class DatabaseContainerGeneration{
         }
         var catalog=new RelationalCatalog(objects.ToImmutableArray(),written=>ResolveRelationalType(compilation,written));
         var texts=files.ToDictionary(static file=>file.Path,static file=>file.Text,StringComparer.Ordinal);
-        var sources=new List<RelationalSourceFile>();
-        var parseFailed=false;
-        foreach(var file in files){
-            var parsed=RelationalParser.Parse(file.Text);
-            foreach(var diagnostic in parsed.Diagnostics){
-                ReportRelational(context,diagnostic with{Path=file.Path},file.Text);
-                parseFailed=true;
-            }
-            sources.Add(new RelationalSourceFile(file.Path,file.Schema,parsed.File));
-        }
+        var sources=files.Select(file=>new RelationalSourceFile(file.Path,null,file.Syntax));
         var bound=RelationalBinder.Bind(catalog,sources);
         foreach(var diagnostic in bound.Diagnostics){
             ReportRelational(context,diagnostic,texts[diagnostic.Path!]);
@@ -94,16 +98,18 @@ internal sealed partial class DatabaseContainerGeneration{
         var extensionClass=database.Name+"の関係問い合わせ";
         while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0){extensionClass+="_";}
         var target=new RelationalCSharpTarget(NamespaceName(database.ContainingNamespace),database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),extensionClass,
-            relation=>rowTypes[relation.QualifiedName]);
+            relation=>rowTypes[relation.QualifiedName],RegisterQueries:true);
         var declarations=bound.Declarations;
         if(optimize){declarations=RelationalOptimizer.Optimize(declarations);}
         var output=RelationalCSharpWriter.Write(target,declarations);
         foreach(var diagnostic in output.Diagnostics){
             ReportRelational(context,diagnostic,texts[diagnostic.Path!]);
         }
-        // 構文の誤りがあれば、読めた定義だけを訳すと名前の欠けた生成物になるので、何も足さない。
-        if(parseFailed||output.MemberCount==0){return;}
-        context.AddSource(database.ToDisplayString()+".Relational.g.cs",SourceText.From(output.Source,Encoding.UTF8));
+        if(output.MemberCount==0){return null;}
+        context.AddSource(database.ToDisplayString()+".Relational.g.cs",SourceText.From(files[0].ChecksumDirective+output.Source,Encoding.UTF8));
+        var ns=NamespaceName(database.ContainingNamespace);
+        if(ns.Length>0){ns+=".";}
+        return "global::"+ns+Identifier(extensionClass)+".__RelationalQueries()";
     }
 
     private static (string? Schema,string Name) SplitObjectName(string name){

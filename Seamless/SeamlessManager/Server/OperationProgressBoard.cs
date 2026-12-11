@@ -72,6 +72,7 @@ internal sealed class OperationProgressBoard{
         internal readonly string Name=name;
         internal bool Heavy=heavy;
         internal long Done,Total;
+        internal bool TotalIsKnown;
         internal string? Unit;
         internal DateTimeOffset? Started,Finished;
     }
@@ -82,6 +83,8 @@ internal sealed class OperationProgressBoard{
         private readonly List<MutableStep> steps=[];
         private readonly List<MutableStep> running=[];
         private readonly DateTimeOffset started=DateTimeOffset.UtcNow;
+        private readonly long timestamp=System.Diagnostics.Stopwatch.GetTimestamp();
+        private DateTimeOffset Now()=>this.started+System.Diagnostics.Stopwatch.GetElapsedTime(this.timestamp);
 
         internal void Plan(string name,bool heavy){
             lock(this.gate){if(this.steps.All(step=>step.Name!=name)){this.steps.Add(new(name,heavy));}}
@@ -98,8 +101,9 @@ internal sealed class OperationProgressBoard{
                 if(!this.steps.Contains(step)){this.steps.Add(step);}
                 step.Heavy|=heavy;
                 step.Total=Math.Max(0,total);
+                step.TotalIsKnown=total>0;
                 step.Unit=unit;
-                step.Started=DateTimeOffset.UtcNow;
+                step.Started=this.Now();
                 this.running.Add(step);
             }
             return new StepScope(this,step);
@@ -108,7 +112,7 @@ internal sealed class OperationProgressBoard{
         internal void Finish(MutableStep step){
             lock(this.gate){
                 if(step.Finished is not null){return;}
-                step.Finished=DateTimeOffset.UtcNow;
+                step.Finished=this.Now();
                 this.running.Remove(step);
             }
         }
@@ -127,14 +131,17 @@ internal sealed class OperationProgressBoard{
                 if(this.running.Count==0){return;}
                 var step=this.running[^1];
                 step.Total=Math.Max(total,step.Done);
+                step.TotalIsKnown=total>0;
                 if(unit is not null){step.Unit=unit;}
             }
         }
 
         internal OperationProgress Snapshot(Guid operationId){
             lock(this.gate){
-                return new(operationId,this.started,DateTimeOffset.UtcNow,
-                    this.steps.Select(step=>new OperationProgressStep(step.Name,step.Heavy,step.Done,step.Total,step.Unit,step.Started,step.Finished)).ToArray());
+                return new(operationId,this.started,this.Now(),
+                    this.steps.Select(step=>new OperationProgressStep(step.Name,step.Heavy,step.Done,step.Total,step.Unit,step.Started,step.Finished){
+                        TotalIsKnown=step.TotalIsKnown
+                    }).ToArray());
             }
         }
     }

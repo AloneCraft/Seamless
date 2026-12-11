@@ -33,6 +33,87 @@ public sealed class ExternalImport{
     public Task AdventureWorksManagerImportBuildsUnderSdkPolicies()=>ManagerImportBuildsUnderSdkPolicies("AdventureWorks2016");
 
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task AdventureWorksImportSavesSchemaAsUnpublishedDraft(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,
+            "adventureworks-preview-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        using var projects=new SourceProjectService();
+        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials());
+        var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
+        var request=new ExternalImportPreviewRequest(new("SqlServer",Connection!),"AdventureWorks2016","AdventureWorksPreviewOnly",[]);
+        var preview=await transfer.PreviewAsync(owner,request,CancellationToken.None);
+        Assert.Contains(preview.Tables,table=>table.Schema=="Production"&&table.Name=="WorkOrder");
+        Assert.DoesNotContain(preview.Issues,issue=>issue.Schema=="Production"&&issue.Name=="WorkOrder"&&issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
+        Assert.DoesNotContain(preview.Issues,issue=>issue.Schema=="Sales"&&issue.Name=="Customer"&&issue.Column=="AccountNumber"
+            &&issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
+        Assert.DoesNotContain(preview.Issues,issue=>issue.Schema=="Sales"&&issue.Name=="SalesOrderHeader"&&issue.Column=="SalesOrderNumber"
+            &&issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
+        var status=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
+        Assert.True(status.State=="Succeeded",status.Error);
+        var report=Assert.IsType<ExternalImportReport>(status.Report);
+        Assert.Equal(0,report.Version);
+        Assert.Null(service.FindDatabaseDefinition(owner,request.TargetDatabase));
+        var draft=service.GetDraft(owner,report.DefinitionId);
+        Assert.Equal(draft.Revision,report.DraftRevision);
+        Assert.Single(service.UnpublishedDatabases(owner).Items,item=>item.Definition.Id==report.DefinitionId);
+        var file=Assert.Single(draft.Definition.Source.Files);
+        var text=file.Text;
+        Assert.DoesNotContain("#error SQL の計算式を変換できません (Customer.AccountNumber)",text);
+        Assert.Contains("__ImportedScalar_ufnLeadingZeros(this.CustomerID)",text);
+        Assert.DoesNotContain("#error SQL の計算式を変換できません (SalesOrderHeader.SalesOrderNumber)",text);
+        Assert.Contains("IntegerToUnicodeString(this.SalesOrderID,23)",text);
+        Assert.Contains("\nnamespace AdventureWorks2016{\n",text);
+        Assert.Contains("\n    public sealed partial class DatabaseContainer{\n",text);
+        var syntax=Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseCompilationUnit(text);
+        var rootNamespace=Assert.IsType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(Assert.Single(syntax.Members));
+        var tables=rootNamespace.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>().Single(item=>item.Name.ToString()=="Tables");
+        var sales=tables.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>().Single(item=>item.Name.ToString()=="Sales");
+        var lines=Microsoft.CodeAnalysis.Text.SourceText.From(text).Lines;
+        Assert.Equal(4,lines.GetLinePosition(tables.SpanStart).Character);
+        Assert.Equal(8,lines.GetLinePosition(sales.SpanStart).Character);
+        var schema=Assert.Single(Seamless.Management.DatabaseDesigner.ReadStructureClassParts(draft.Definition,"HumanResources"));
+        Assert.Contains("global::AdventureWorks2016.Schemas.HumanResources HumanResources{get;}",schema.Text);
+        Assert.Contains("namespace Schemas{",schema.Text);
+        Assert.Contains("class HumanResources(",schema.Text);
+        Assert.Contains("@Department=>this.Table",schema.Text);
+        Assert.DoesNotContain("namespace Tables{",schema.Text);
+        var schemaNames=new[]{"HumanResources","Person","Production","Purchasing","Sales","dbo"};
+        var group=Seamless.Management.DatabaseDesigner.ReadSchemaGroupSourceParts(draft.Definition,schemaNames);
+        Assert.Empty(group.Missing);
+        var groupSource=Assert.Single(group.Parts).Text;
+        foreach(var name in schemaNames){
+            Assert.Contains($"global::AdventureWorks2016.Schemas.{name} {name}{{get;}}",groupSource);
+            Assert.Contains($"class {name}(",groupSource);
+        }
+        Assert.Contains("@Department=>this.Table",groupSource);
+        Assert.StartsWith("#nullable enable\n#pragma warning disable CS8981",groupSource);
+        Assert.DoesNotContain("namespace Tables{",groupSource);
+        Assert.DoesNotContain("GeneratedSchemaFingerprint",groupSource);
+        var relationships=Assert.Single(Seamless.Management.DatabaseDesigner.ReadRelationshipSourceParts(draft.Definition,null));
+        Assert.Contains("struct Employee",relationships.Text);
+        Assert.Contains("struct PurchaseOrderHeader",relationships.Text);
+        var employeeRelationship=Assert.Single(Seamless.Management.DatabaseDesigner.ReadRelationshipSourceParts(draft.Definition,"HumanResources.Employee"));
+        Assert.Contains("struct Employee",employeeRelationship.Text);
+        Assert.Contains("ForeignKey<",employeeRelationship.Text);
+        Assert.DoesNotContain("struct PurchaseOrderHeader",employeeRelationship.Text);
+        Assert.All(syntax.GetDiagnostics(),diagnostic=>Assert.Equal("CS1029",diagnostic.Id));
+        Assert.Same(draft.Definition,ExternalTransferService.PrepareImportedDefinition(draft.Definition));
+        var irregular=text.Replace("\n    namespace Tables{", "\nnamespace Tables{",StringComparison.Ordinal);
+        Assert.NotEqual(text,irregular);
+        var pastDraft=draft.Definition with{Source=draft.Definition.Source with{Files=[file with{Text=irregular}]}};
+        Assert.Equal(text,Assert.Single(ExternalTransferService.PrepareImportedDefinition(pastDraft).Source.Files).Text);
+        Assert.Contains("InlineArray(",text);
+        var position=text.IndexOf(" OrganizationLevel=>",StringComparison.Ordinal);
+        Assert.True(position>=0);
+        var editorCompiler=new Seamless.Management.Server.RuntimeCompiler();
+        Assert.NotNull(new CSharpCodeCompletion().Hover(draft.Definition.Source,file.Path,position+1,editorCompiler.CompileSchemaForCodeAssistance));
+        var duplicate=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
+        Assert.Equal("Failed",duplicate.State);
+        Assert.Equal(draft.Revision,service.GetDraft(owner,report.DefinitionId).Revision);
+    }
+
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
     public Task NorthwindManagerImportBuildsUnderSdkPolicies()=>ManagerImportBuildsUnderSdkPolicies("Northwind");
 
     private static async Task ManagerImportBuildsUnderSdkPolicies(string database){
@@ -43,7 +124,7 @@ public sealed class ExternalImport{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"import-policy-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         var source=new SourceSnapshot("import-policy",output.Files.Select(file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]);
-        var definition=new Definition("import-policy",database,DefinitionKind.Database,$"{output.TypeNamespace}.{output.DatabaseName}","",source);
+        var definition=new Definition("import-policy",database,DefinitionKind.Database,output.TypeFullName,"",source);
         using var build=new DraftSdkBuilder(store.SdkBuildWorkRoot,store.SourceBuilds,store.UsesDefaultBuildWorkRoot).Build(definition);
         var errors=build.Result.Diagnostics.Where(item=>item.Severity=="Error").Select(item=>{
             var text=source.Files.FirstOrDefault(file=>file.Path==item.Path)?.Text;
@@ -54,6 +135,25 @@ public sealed class ExternalImport{
             return $"{item.Code} {item.Path} ({item.Start}): {item.Message}\n{excerpt}";
         }).ToArray();
         Assert.True(build.AssemblyBytes.Length>0&&errors.Length==0,string.Join("\n",errors));
+        if(database=="AdventureWorks2016"){
+            var context=new ManagedLoadContext(imported:build.ImportedBuild);
+            try{
+                using var image=new MemoryStream(build.AssemblyBytes,false);
+                var type=context.LoadFromStream(image).GetType(output.TypeFullName,throwOnError:true)!;
+                var published=Seamless.Database.Transfer.SeamlessCatalogReader.Read(type).Catalog;
+                var originalTriggers=catalog.ImportedSqlDatabaseTriggers??[];
+                Assert.Contains(originalTriggers,trigger=>trigger.Program is not null);
+                Assert.Equal(originalTriggers.Select(TriggerDefinition),(published.ImportedSqlDatabaseTriggers??[]).Select(TriggerDefinition));
+                var sales=published.Schemas.Single(schema=>schema.Name=="Sales");
+                var customers=sales.Tables.Single(table=>table.Name=="Customer");
+                var orders=sales.Tables.Single(table=>table.Name=="SalesOrderHeader");
+                Assert.Equal("ISNULL(('AW'+[dbo].[ufnLeadingZeros]([CustomerID])),'')",customers.Columns.Single(column=>column.Name=="AccountNumber").ComputedDefinition);
+                Assert.Equal("ISNULL((N'SO'+CONVERT(nvarchar(23),[SalesOrderID])),N'*** ERROR ***')",orders.Columns.Single(column=>column.Name=="SalesOrderNumber").ComputedDefinition);
+
+                static (string Name,bool Disabled,bool AnsiNulls,bool QuotedIdentifier,string? Sql) TriggerDefinition(SqlDatabaseTrigger trigger)=>
+                    (trigger.Name,trigger.IsDisabled,trigger.UsesAnsiNulls,trigger.UsesQuotedIdentifier,trigger.Program?.ToDatabaseSql(trigger.Name));
+            }finally{context.Unload();}
+        }
     }
 
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
@@ -473,6 +573,52 @@ public sealed class ExternalImport{
     private static string? Connection=>Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION");
 
     [Fact]
+    public void ImportedViewGroupsAndProjectsScalarFunctionsWithoutCapturingTheDatabase(){
+        const string databaseName="ScalarFunctionView";
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var optionalInteger=integer with{IsNullable=true};
+        var date=new DatabaseType(DatabaseTypeKind.DateTime,true,SqlTypeName:"datetime");
+        var table=new TableCatalog("Input",[new(0,"Id",integer,false),new(1,"Days",optionalInteger,false)],new("PK_Input",[new("Id",false)]));
+        var offset=new RoutineCatalog("dbo","DayOffset",RoutineKind.ScalarFunction,optionalInteger,[new(1,"@Days",optionalInteger,false)],[],
+            "CREATE FUNCTION dbo.DayOffset(@Days int) RETURNS int AS BEGIN RETURN @Days; END;",false,0,1);
+        Assert.True(Seamless.Database.SqlServer.SqlServerRoutineCompiler.TryCompile(offset,out var implementation,out var reason),reason);
+        offset=offset with{Implementation=implementation};
+        var buildDate=new RoutineCatalog("dbo","BuildDate",RoutineKind.ScalarFunction,date,[new(1,"@Days",optionalInteger,false)],[],
+            "CREATE FUNCTION dbo.BuildDate(@Days int) RETURNS datetime AS BEGIN RETURN DATEADD(day,dbo.DayOffset(@Days),CONVERT(datetime,'20250101',112)); END;",false,0,1);
+        var readDays=new RoutineCatalog("dbo","ReadDays",RoutineKind.ScalarFunction,optionalInteger,[new(1,"@Id",integer,false)],[],
+            "CREATE FUNCTION dbo.ReadDays(@Id int) RETURNS int AS BEGIN DECLARE @Days int; SELECT @Days=Days FROM dbo.Input WHERE Id=@Id; RETURN @Days; END;",false,0,1);
+        var view=new ViewCatalog("Grouped",[new(0,"Due",date,false),new(1,"Total",integer,false)],null,
+            "CREATE VIEW dbo.Grouped AS SELECT dbo.BuildDate(Days) AS Due,COUNT(*) AS Total FROM dbo.Input GROUP BY dbo.BuildDate(Days);");
+        var catalog=new DatabaseCatalog(databaseName,[new("dbo",[table],[view],[offset,buildDate,readDays])],"SQL_Latin1_General_CP1_CI_AS");
+        var translated=new ViewImportOptions(new Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true};
+        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog,translated));
+        Assert.Equal("Grouped",Assert.Single(generated.Views).SourceName);
+        var tableReader=Assert.Single(generated.Routines,routine=>routine.SourceName=="ReadDays");
+        Assert.False(tableReader.IsStub);
+        Assert.Contains("q.Database.dbo.Input",tableReader.CSharpSource);
+        var file=Assert.Single(generated.Files);
+        using var compiled=new RuntimeCompiler().Compile(new("scalar-group-view",[new(file.RelativePath,file.Content)],[]));
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join("\n",compiled.Result.Diagnostics.Select(diagnostic=>$"{diagnostic.Code}: {diagnostic.Message}")));
+        var context=new ManagedLoadContext();
+        try{
+            using var image=new MemoryStream(compiled.AssemblyBytes);
+            var type=context.LoadFromStream(image).GetType(databaseName+".DatabaseContainer",throwOnError:true)!;
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
+            var adapter=new InProcessDatabaseAdapter(database);
+            var engine=new SqlExecutionEngine(adapter);
+            using var session=new SessionContext(1,databaseName);
+            engine.Execute("INSERT INTO dbo.Input (Id,Days) VALUES (1,2),(2,2),(3,NULL)",session);
+            using(var result=database.Queries.Single(query=>query.Name=="dbo.Grouped").Execute(database)){
+                var rows=Assert.IsAssignableFrom<System.Collections.IEnumerable>(result.Value).Cast<object>().Select(row=>
+                    ((DateTime?)row.GetType().GetProperty("Due")!.GetValue(row),(int)row.GetType().GetProperty("Total")!.GetValue(row)!)).ToArray();
+                Assert.Equal(new (DateTime?,int)[]{(null,1),(new DateTime(2025,1,3),2)},rows.OrderBy(row=>row.Item1));
+            }
+            using var read=database.Queries.Single(query=>query.Name=="dbo.ReadDays").Execute(database,1);
+            Assert.Equal(2,read.Value);
+        }finally{context.Unload();}
+    }
+
+    [Fact]
     public void ImportedProcedureCanReadATranslatedViewInAnotherSchema(){
         const string database="ProcedureViews";
         var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
@@ -525,6 +671,8 @@ public sealed class ExternalImport{
         using var gateway=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),compiler,options,[definition]);
         var adapter=Assert.IsType<InProcessDatabaseAdapter>(gateway.Databases.Resolve(database).Adapter);
         var loadedType=adapter.Database.GetType();
+        Assert.Equal("DatabaseContainer",loadedType.Name);
+        Assert.Equal(database,adapter.DatabaseName);
         var declaringType=loadedType.Assembly.GetType(loadedType.Namespace+".Extensions.dbo",throwOnError:true)!;
         var engine=new SqlExecutionEngine(gateway.Databases);
         using var session=new SessionContext(1,database);
@@ -1535,7 +1683,7 @@ public sealed class ExternalImport{
         var source=Environment.GetEnvironmentVariable("SEAMLESS_EXTERNAL_IMPORT_DATABASE")??"Northwind";
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"external-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
-        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false){UseSdkBuilds=true};
         using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var progress=new System.Collections.Concurrent.ConcurrentQueue<ExternalTransferStatus>();
@@ -1552,6 +1700,12 @@ public sealed class ExternalImport{
         Assert.True(first.State=="Succeeded",first.Error);
         var report=first.Report!;
         var updates=progress.Where(status=>status.OperationId==first.OperationId).ToArray();
+        var timeline=Assert.IsType<OperationProgress>(first.Timeline);
+        Assert.Equal(first.OperationId,timeline.OperationId);
+        Assert.Contains(timeline.Steps,step=>step.Name=="PreparingBuild");
+        Assert.Contains(timeline.Steps,step=>step.Name=="Building"&&step.UnitName=="inputs"&&step.TotalUnits>0);
+        Assert.Contains(timeline.Steps,step=>step.Name=="Loading");
+        Assert.All(timeline.Steps,step=>Assert.True(step.FinishedAt>=step.StartedAt));
         Assert.Equal(report.Tables.Length,updates.Count(status=>status.Phase=="Sizing"&&status.Table is not null));
         var definitions=preview.Tables.Length+preview.Views.Length+preview.Routines.Length+preview.Issues.Length;
         Assert.Contains(updates,status=>status.Phase=="Building"&&status.WorkCompleted==1+definitions+report.Tables.Length);
@@ -1603,6 +1757,69 @@ public sealed class ExternalImport{
         Assert.Equal(report.DefinitionId,replaced.Report!.DefinitionId);
         Assert.Equal(report.Version+1,replaced.Report.Version);
         Assert.True(Directory.Exists(replaced.Report.Backup),replaced.Report.Backup);
+    }
+
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task ImportsAdventureWorksDw2025SchemaAndData(){
+        const string source="AdventureWorksDW2025";
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"dw2025-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false){UseSdkBuilds=true};
+        using var projects=new SourceProjectService();
+        var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
+        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials());
+        var connection=new ExternalConnectionRequest("SqlServer",Connection!);
+
+        async Task<ExternalImportReport> Import(string target,bool schemaOnly){
+            var request=new ExternalImportPreviewRequest(connection,source,target,[]);
+            var preview=await transfer.PreviewAsync(user,request,CancellationToken.None);
+            var status=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=schemaOnly});
+            Assert.True(status.State=="Succeeded",status.Error);
+            var report=Assert.IsType<ExternalImportReport>(status.Report);
+            Assert.Equal(31,report.Tables.Length);
+            Assert.Equal(5,report.Views.Length);
+            Assert.All(report.Views,view=>Assert.Equal("Translated",view.State));
+            Assert.Equal(3,report.Routines.Length);
+            Assert.All(report.Routines,routine=>Assert.True(routine.HasExecutableCSharp,routine.Name));
+            var databaseId=service.Databases(user).Items.Single(item=>item.Name==target).Id;
+            Assert.Equal(31,service.Objects(user,new(databaseId,Kind:"Table",IncludeSystemObjects:false)).Items.Length);
+            Assert.Equal(5,service.Objects(user,new(databaseId,Kind:"View",IncludeSystemObjects:false)).Items.Length);
+            Assert.Equal(3,service.Functions(user,new(databaseId,IncludeSystemObjects:false)).Items.Length);
+            return report;
+        }
+
+        var empty=await Import("Dw2025Schema",true);
+        Assert.All(empty.Tables,table=>Assert.Equal(0,table.Rows));
+        var full=await Import("Dw2025Data",false);
+        await using var serverConnection=new SqlConnection(new SqlConnectionStringBuilder(Connection){InitialCatalog=source}.ConnectionString);
+        await serverConnection.OpenAsync();
+        foreach(var table in full.Tables){
+            await using var count=new SqlCommand($"SELECT COUNT_BIG(*) FROM [{table.Schema.Replace("]","]]")}].[{table.Name.Replace("]","]]")}]",serverConnection);
+            Assert.Equal(Assert.IsType<long>(await count.ExecuteScalarAsync()),table.Rows);
+        }
+
+        var id=service.Databases(user).Items.Single(item=>item.Name==full.Database).Id;
+        var view=Assert.Single(service.Objects(user,new(id,Schema:"dbo",Kind:"View",NameFilter:"vTimeSeries")).Items);
+        var actual=await service.ExecuteObjectAsync(user,new(full.Database,view.Id,[],Limit:1000,ExpectedVersion:full.Version));
+        Assert.False(actual.HasMore);
+        await using var command=new SqlCommand("SELECT * FROM dbo.vTimeSeries;",serverConnection);
+        await using var reader=await command.ExecuteReaderAsync();
+        var columns=Enumerable.Range(0,reader.FieldCount).Select(index=>(Name:reader.GetName(index),Type:reader.GetFieldType(index))).ToArray();
+        Assert.Equal(columns.Select(column=>column.Name),actual.Columns.Select(column=>column.Name),StringComparer.OrdinalIgnoreCase);
+        var expected=new List<string>();
+        while(await reader.ReadAsync()){
+            expected.Add(Row(Enumerable.Range(0,reader.FieldCount).Select(index=>reader.IsDBNull(index)?null:reader.GetValue(index))));
+        }
+        var rows=actual.Rows.Select(row=>{
+            var cells=row.EnumerateObject().ToDictionary(cell=>cell.Name,cell=>cell.Value,StringComparer.OrdinalIgnoreCase);
+            return Row(columns.Select(column=>cells[column.Name].ValueKind==System.Text.Json.JsonValueKind.Null?null:
+                System.Text.Json.JsonSerializer.Deserialize(cells[column.Name],column.Type)));
+        });
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected.Order(StringComparer.Ordinal),rows.Order(StringComparer.Ordinal));
+
+        static string Row(IEnumerable<object?> cells)=>System.Text.Json.JsonSerializer.Serialize(cells.Select(cell=>cell is decimal number
+            ?number.ToString("G29",System.Globalization.CultureInfo.InvariantCulture):cell));
     }
 
     private static async Task CompareAdventureWorksPrices(Seamless.Management.Server.ManagementService service,UserAccount user,ExternalImportReport report){

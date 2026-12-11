@@ -62,9 +62,12 @@ public abstract partial class DatabaseContainer:IDisposable {
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){
             this.executionResources.Codecs.UseRecordGraphSerialization(this.executionResources.Budget,this.executionResources.CancellationToken);
         }
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){
+            SqlServer.Functions.SqlServerUdtBinary.RegisterCodecs(this.executionResources.Codecs,this.GetType());
+        }
     }
-    /// <summary>実際のコンテナ型名。</summary>
-    public string DatabaseName=>this.GetType().Name;
+    /// <summary>DB の名前。名前を統一したコンテナでは所属する名前空間から取得する。</summary>
+    public string DatabaseName=>DatabaseNames.ContainerOf(this.GetType());
     /// <summary>DBが共有管理する実行時資源の現在値とピーク値。ディスクには永続ストアも含む。</summary>
     public DatabaseResourceUsage ResourceUsage=>new(
         this.executionResources.Budget.MemoryLimitBytes,

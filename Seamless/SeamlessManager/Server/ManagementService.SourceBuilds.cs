@@ -69,7 +69,7 @@ public sealed partial class ManagementService{
             if(draft.DatabaseChange is not{Delete:true}){
                 var source=draft.Definition.Source;
                 var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
-                var diagnostics=source.Files.SelectMany(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path).GetDiagnostics())
+                var diagnostics=source.Files.Where(SourceEditor.IsCSharp).SelectMany(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path).GetDiagnostics())
                     .Where(item=>item.Severity==DiagnosticSeverity.Error).Select(SourceEditor.ToDiagnostic).ToArray();
                 if(diagnostics.Length>0){return new("",key.Id,draft.Revision,active?.Version??0,[],[],false,diagnostics);}
             }

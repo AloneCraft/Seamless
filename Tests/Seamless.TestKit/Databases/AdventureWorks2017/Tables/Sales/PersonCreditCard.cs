@@ -4,14 +4,15 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_PersonCreditCard_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_PersonCreditCard_CreditCard_CreditCardID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"CreditCard\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_PersonCreditCard_Person_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct PersonCreditCard {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int CreditCardID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_PersonCreditCard_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_PersonCreditCard_CreditCard_CreditCardID", @ReferencedSchema="Sales", @ReferencedTable="CreditCard", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_PersonCreditCard_Person_BusinessEntityID", @ReferencedSchema="Person", @ReferencedTable="Person", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

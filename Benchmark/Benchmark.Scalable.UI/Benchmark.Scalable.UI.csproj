@@ -24,6 +24,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../../Shared/UI.Core/ProgressTimeline.cs" Link="Shared/UI.Core/ProgressTimeline.cs" />
+    <Compile Include="../../Shared/UI.Widgets/ProgressTimelineView.cs" Link="Shared/UI.Widgets/ProgressTimelineView.cs" />
     <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.20" />
     <ProjectReference Include="../Benchmark.Scalable.Core/Benchmark.Scalable.Core.csproj" />
   </ItemGroup>

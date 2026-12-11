@@ -3,9 +3,9 @@
 @using Microsoft.Data.SqlClient
 @using Seamless.Management.Server
 
-<div class="外部DB取り込み" data-manager-clock-scope role="dialog" aria-modal="true" aria-label="@表示文言.取得("外部DBから取り込む")" tabindex="-1" @onkeydown="キー押下時Async">
+<div class="外部DB取り込み" data-manager-clock-scope role="dialog" aria-modal="true" aria-label="@表示文言.取得("外部DBからインポート")" tabindex="-1" @onkeydown="キー押下時Async">
     <header class="生成コード見出し">
-        <strong>@表示文言.取得("外部DBから取り込む")</strong>
+        <strong>@表示文言.取得("外部DBからインポート")</strong>
         <button type="button" class="省略ボタン" title="@表示文言.取得("閉じる")" aria-label="@表示文言.取得("閉じる")" disabled="@(処理中か||実行中か)" data-ui-sound="close" @onclick="閉じるAsync"><操作アイコン 種類="閉じる"/></button>
     </header>
     <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
@@ -94,7 +94,10 @@
                         <label class="設定チェック"><input type="checkbox" aria-label="@表示文言.取得("置き換える")" disabled="@実行中か" @bind="置き換えるか"/>@表示文言.取得("丸ごと置き換える（取り込んで件数を確かめてから入れ替え、古いものはバックアップに残す）")</label>
                     }
                 }
-                <details><summary>@表示文言.取得("SQL Server と同じ動きにならない所 {0} 件",結果.Issues.Length)</summary>
+                @if(未変換の計算列があるか){
+                    <p class="未対応通知">@表示文言.取得("C# に変換できない計算列があるため、公開できません。") @if(!Gatewayへ公開か){<span>@表示文言.取得("新しい DB 名で下書きに取り込み、計算列を編集できます。")</span>}</p>
+                }
+                <details open="@未変換の計算列があるか"><summary>@表示文言.取得("SQL Server と同じ動きにならない所 {0} 件",結果.Issues.Length)</summary>
                     @if(結果.Issues.Length==0){<p class="小案内">@表示文言.取得("ありません。")</p>}
                     <ul class="外部DB差の一覧">
                     @foreach(var 差 in 結果.Issues){
@@ -135,11 +138,11 @@
                         <p>@表示文言.取得("無効にした外部キー")</p>
                         <ul>@foreach(var 外部キー in 報告.DisabledForeignKeys){<li>@外部キー.Schema.@外部キー.Table · @外部キー.Name · @外部キー.Rows.ToString("N0") 行</li>}</ul>
                     }
-                    <p>@表示文言.取得("DB「{0}」を版 {1} として公開しました。",報告.Database,報告.Version)</p>
+                    <p>@結果文言(報告)</p>
                     @if(報告.Backup is not null){<p>@表示文言.取得("古い世代のバックアップ：{0}",報告.Backup)</p>}
                     @if(報告.ProjectPath is not null){<p>@表示文言.取得("DB のソースのプロジェクト：{0}",報告.ProjectPath)</p>}
-                    else if(!Gatewayへ公開か){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB の操作メニューから「専用C#プロジェクトとして保存」を選んでください。")</p>}
-                    <details><summary>@表示文言.取得("表ごとの行数（{0} 個）",報告.Tables.Length)</summary><ul>@foreach(var 表 in 報告.Tables){<li>@表.Schema.@表.Name：@表.Rows.ToString("N0")</li>}</ul></details>
+                    else if(!Gatewayへ公開か&&報告.DraftRevision is null){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB の操作メニューから「専用C#プロジェクトとして保存」を選んでください。")</p>}
+                    @if(報告.DraftRevision is null){<details><summary>@表示文言.取得("表ごとの行数（{0} 個）",報告.Tables.Length)</summary><ul>@foreach(var 表 in 報告.Tables){<li>@表.Schema.@表.Name：@表.Rows.ToString("N0")</li>}</ul></details>}
                     @ルーチン一覧(報告.Routines)
                     @if(!Gatewayへ公開か&&報告.Routines.Any(項目=>項目.HasSqlDefinition)){
                         <p class="小案内">@表示文言.取得("取り込んだストアドプロシージャと関数の元のSQLは、DBのC#定義のファイル先頭で確認できます。")</p>
@@ -150,22 +153,20 @@
         }
     </div>
     <footer class="外部DB操作" data-時計だけ="@((下見 is null).ToString().ToLowerInvariant())">
-        <管理経過時計 操作キー="@時計キー" 受付番号="時計番号" 状態="@時計状態" 案内="@時計案内" 対象="@時計対象"/>
+        <管理経過時計 操作キー="@時計キー" 受付番号="時計番号" 状態="@時計状態" 案内="@時計案内" 対象="@時計対象" 進捗="@時計進捗" 経過ミリ秒="@時計経過" 成功後に閉じるか="true"/>
         @if(下見 is not null){
             @if(状態?.Report is{} 公開報告){
                 <div class="外部DB進捗">
-                    <span role="status">@表示文言.取得("DB「{0}」を版 {1} として公開しました。",公開報告.Database,公開報告.Version)</span>
-                    @進捗棒(状態?.WorkCompleted,状態?.WorkTotal,false)
+                    <span role="status">@結果文言(公開報告)</span>
                 </div>
-                <button type="button" class="主要ボタン" data-ui-sound="close" @onclick="()=>完了時.InvokeAsync(公開報告)"><操作アイコン 種類="DB"/>@表示文言.取得("取り込んだ DB を開く")</button>
+                <button type="button" class="主要ボタン" data-ui-sound="close" @onclick="()=>完了時.InvokeAsync(公開報告)"><操作アイコン 種類="DB"/>@表示文言.取得(公開報告.DraftRevision is null?"取り込んだ DB を開く":"下書きを開く")</button>
             }else{
                 @if(実行中か&&状態 is{} 進捗){
                     var 行数 = 進捗.ProcessedRows;
                     var 分母 = (進捗.Phase is "Loading" or "LoadingInterruptible")&&進捗.TotalRows>0?進捗.TotalRows:(long?)null;
                     <div class="外部DB進捗">
                         @if(進捗.Table is not null){<span>@進捗.Table</span>}
-                        @進捗棒(進捗.WorkCompleted,進捗.WorkTotal??予定作業数,!進捗照会に失敗したか&&進捗.Phase is not ("Paused" or "ForeignKeyViolations"),進捗.WorkTotal is null)
-                        <small>@表示文言.取得("定義の確認 · 表 {0}、ビュー {1}、ルーチン {2}、互換性の差 {3}",下見.Tables.Length,下見.Views.Length,下見.Routines.Length,下見.Issues.Length)</small>
+                        <small>@表示文言.取得("取り込み対象 · 表 {0}、ビュー {1}、ルーチン {2}、互換性の差 {3}",下見.Tables.Length,下見.Views.Length,下見.Routines.Length,下見.Issues.Length)</small>
                         @if(行数 is{} 処理行数&&進捗.Phase is ("Capturing" or "Loading" or "LoadingInterruptible")){
                             <small>@(分母 is{} 合計?表示文言.取得("{0} / {1} 行",処理行数.ToString("N0"),合計.ToString("N0")):表示文言.取得("{0} 行を読み込み済み",処理行数.ToString("N0")))</small>
                         }
@@ -177,10 +178,9 @@
                 }else if(処理案内 is not null&&!実行中か){
                     <div class="外部DB進捗">
                         <span role="status">@処理案内</span>
-                        @進捗棒(時計キー=="import"?0:null,時計キー=="import"?予定作業数:null,true,true)
                     </div>
                 }else if(実行中か&&状態 is{} 進行状況){
-                    @if(行も取り込むか&&進行状況.Phase is ("Reading" or "Capturing" or "SizingInterruptible" or "BuildingInterruptible" or "LoadingInterruptible")){
+                    @if(行も取り込むか&&進行状況.Phase is ("Reading" or "Capturing" or "SizingInterruptible" or "WaitingToBuildInterruptible" or "PreparingBuildInterruptible" or "BuildingInterruptible" or "InspectingBuildInterruptible" or "PreparingStorageInterruptible" or "LoadingInterruptible")){
                         <button type="button" class="控えめボタン" disabled="@破棄要求中か" data-ui-sound="pending" @onclick="()=>判断Async(ImportDecision.Pause)">@表示文言.取得("取り込みを中断…")</button>
                     }
                     @if(進行状況.Phase is "Paused" or "ForeignKeyViolations"){
@@ -214,6 +214,9 @@
                     <button type="button" class="控えめボタン 取り込み取消ボタン" disabled="@処理中か" data-ui-sound="cancel" @onclick="閉じるAsync">
                         <操作アイコン 種類="取消"/>@表示文言.取得("キャンセル")
                     </button>
+                    @if(!Gatewayへ公開か){
+                        <button type="button" class="控えめボタン" disabled="@(!下書きにできるか)" data-ui-sound="pending" @onclick="()=>取り込みAsync(true,true)">@表示文言.取得("下書きとして取り込む")</button>
+                    }
                     <button type="button" class="控えめボタン" disabled="@(!取り込めるか)" data-ui-sound="pending" data-manager-clock-action="import" data-manager-clock-label="@表示文言.取得("取り込みを開始しています")" data-manager-clock-target="@取り込み先" @onclick="()=>取り込みAsync(true)">@表示文言.取得("スキーマだけ取り込む")</button>
                     <button type="button" class="主要ボタン" disabled="@(!取り込めるか)" data-ui-sound="pending" data-manager-clock-action="import" data-manager-clock-label="@表示文言.取得("取り込みを開始しています")" data-manager-clock-target="@取り込み先" @onclick="()=>取り込みAsync(false)"><操作アイコン 種類="適用"/>@表示文言.取得("データも取り込む")</button>
                 }
@@ -223,21 +226,6 @@
 </div>
 
 @code{
-    private static RenderFragment 進捗棒(int? 完了数,int? 総数,bool 未確定時も表示,bool 見込みか=false){
-        var 割合=完了数.HasValue&&総数 is >0?Math.Clamp(完了数.Value/(double)総数.Value,0d,1d):(double?)null;
-        var パーセント=割合.HasValue?(int)Math.Clamp(100L*完了数!.Value/総数!.Value,0,100):(int?)null;
-        var ゲージ幅=割合?.ToString("0.######",global::System.Globalization.CultureInfo.InvariantCulture);
-        var 作業数=パーセント.HasValue?表示文言.取得(見込みか?"{0} / {1} 作業（予定）":"{0} / {1} 作業 · {2}%",完了数!.Value.ToString("N0"),総数!.Value.ToString("N0"),パーセント.Value):null;
-        return @<text>
-            @if(割合.HasValue||未確定時も表示){
-                <div class="取り込み進捗棒" role="progressbar" aria-label="@表示文言.取得("取り込み全体の進捗")"
-                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="@パーセント" aria-valuetext="@作業数"
-                     data-indeterminate="@(!割合.HasValue?"true":null)" style="@(ゲージ幅 is null?null:$"--取り込み割合:{ゲージ幅}")"><span></span></div>
-                @if(作業数 is not null){<small>@作業数</small>}
-            }
-        </text>;
-    }
-
     private static RenderFragment ルーチン一覧(ExternalRoutineSummary[] 一覧)=>@<details>
         <summary>@表示文言.取得("ストアドプロシージャと関数（{0} 個）",一覧.Length)</summary>
         <ul>
@@ -277,7 +265,13 @@
     private bool 実行中か=>this.状態?.State=="Running";
     private bool 取消可能か=>this.状態 is{State:"Running",Phase:not ("Publishing" or "WritingProject")};
     private bool 写しが下見と違うか=>this.下見の要求 is{} 要求&&!要求.SnapshotViews.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(this.写し);
-    private bool 取り込めるか=>this.下見 is{} 結果&&!this.処理中か&&!this.実行中か&&this.状態?.Report is null&&!this.写しが下見と違うか&&(!結果.TargetExists||!this.Gatewayへ公開か&&this.置き換えるか);
+    private bool 未変換の計算列があるか=>this.下見?.Issues.Any(差=>差.Code=="COMPUTED_GETTER_NOT_TRANSLATED")==true;
+    private bool 下見から進めるか=>this.下見 is not null&&!this.処理中か&&!this.実行中か&&this.状態?.Report is null&&!this.写しが下見と違うか;
+    private bool 下書きにできるか=>this.下見から進めるか&&!this.Gatewayへ公開か&&this.下見 is{TargetExists:false};
+    private bool 取り込めるか=>this.下見から進めるか&&!this.未変換の計算列があるか&&this.下見 is{} 結果&&(!結果.TargetExists||!this.Gatewayへ公開か&&this.置き換えるか);
+    private static string 結果文言(ExternalImportReport 報告)=>報告.DraftRevision is{} 版
+        ?表示文言.取得("DB「{0}」の定義を下書き r{1} として保存しました。",報告.Database,版)
+        :表示文言.取得("DB「{0}」を版 {1} として公開しました。",報告.Database,報告.Version);
     private bool 接続できるか=>!string.IsNullOrWhiteSpace(this.サーバー名)&&(this.Windows認証か||!string.IsNullOrWhiteSpace(this.ユーザー名));
     private bool 証明書名を使うか=>this.暗号化=="Strict"||this.暗号化=="Mandatory"&&!this.証明書を信頼するか;
     private string? 接続文字列の表示{
@@ -395,14 +389,14 @@
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
         catch(Exception 例外){this.破棄要求中か=false;this.案内=例外.Message;this.エラーか=true;}
     }
-    private Task 取り込みAsync(bool スキーマのみ)=>this.処理Async("取り込みを開始しています",async()=>{
+    private Task 取り込みAsync(bool スキーマのみ,bool 下書きのみ=false)=>this.処理Async("取り込みを開始しています",async()=>{
         if(this.実行中か||this.下見 is not{} 結果||this.下見の要求 is not{} 要求){return;}
         this.状態=null;
         this.破棄要求中か=false;
         this.行も取り込むか=!スキーマのみ;
         var ID=Guid.NewGuid();
         try{
-            this.状態=await this.操作.StartExternalImportAsync(new(要求,結果.Token,null,this.置き換えるか,ID){SchemaOnly=スキーマのみ,AllowPartialImport=!スキーマのみ},this.寿命.Token);
+            this.状態=await this.操作.StartExternalImportAsync(new(要求,結果.Token,null,!下書きのみ&&this.置き換えるか,ID){SchemaOnly=スキーマのみ,DraftOnly=下書きのみ,AllowPartialImport=!スキーマのみ},this.寿命.Token);
         }catch(Exception 例外)when(例外 is IOException or System.Net.Sockets.SocketException or TimeoutException){
             this.状態=new(ID,"Running","Reading",null,0,0,null,null){WorkCompleted=0};
             this.進捗照会に失敗したか=true;
@@ -439,27 +433,35 @@
         if(進み.State is not ("Succeeded" or "Cancelled")){throw new ManagementException("ImportFailed",進み.Error??進み.State);}
     }
 
-    private static string 段階名(string 段階)=>段階 switch{
+    internal static string 段階名(string 段階)=>段階 switch{
         "Capturing"=>表示文言.取得("取り込む行を読み込んでいます"),
         "Paused"=>表示文言.取得("読み込みを中断しました"),
         "Validating"=>表示文言.取得("外部キーの整合性を確認しています"),
         "ForeignKeyViolations"=>表示文言.取得("参照先が見つからない外部キーがあります"),
         "Reading"=>表示文言.取得("元の DB を読んでいます"),
         "Generating"=>表示文言.取得("定義を確認し C# を生成しています"),
-        "Sizing" or "SizingInterruptible"=>表示文言.取得("表の保存領域を計測しています"),
-        "Building" or "BuildingInterruptible"=>表示文言.取得("C# をビルドしています"),
-        "Loading" or "LoadingInterruptible"=>表示文言.取得("行を入れています"),
+        "Sizing"=>表示文言.取得("表の保存領域を計測しています"),
+        "SizingInterruptible"=>表示文言.取得("取り込む行の保存領域を計測しています"),
+        "WaitingToBuild" or "WaitingToBuildInterruptible"=>表示文言.取得("DB のビルド開始を待っています"),
+        "PreparingBuild" or "PreparingBuildInterruptible"=>表示文言.取得("C# ビルド用のプロジェクトを準備しています"),
+        "InspectingBuild" or "InspectingBuildInterruptible"=>表示文言.取得("C# ビルドの成果物を確認しています"),
+        "Building" or "BuildingInterruptible"=>表示文言.取得("DB 定義の C# をコンパイルしています"),
+        "PreparingStorage" or "PreparingStorageInterruptible"=>表示文言.取得("新しい版の保存領域を準備しています"),
+        "Loading"=>表示文言.取得("取り込み先の表に行を保存しています"),
+        "LoadingInterruptible"=>表示文言.取得("読み込んだ行を取り込み先の表に保存しています"),
         "Verifying"=>表示文言.取得("取り込んだ件数を確認しています"),
+        "ValidatingPublication"=>表示文言.取得("公開前に DB の制約を確認しています"),
+        "RebuildingQueries"=>表示文言.取得("依存する問い合わせを再ビルドしています"),
+        "Reopening"=>表示文言.取得("新しい DB を開き直して確認しています"),
+        "BackingUp"=>表示文言.取得("置き換え前の DB をバックアップしています"),
         "Publishing"=>表示文言.取得("データベースを公開しています"),
-        "WritingProject"=>表示文言.取得("プロジェクトを書いています"),
+        "WritingProject"=>表示文言.取得("専用 C# プロジェクトを保存しています"),
         "Done"=>表示文言.取得("終わりました"),
         _=>段階,
     };
 
-    private int? 予定作業数=>this.下見 is{} 見積もり
-        ?ExternalTransferService.PlannedImportWork(見積もり.Tables.Length+見積もり.Views.Length+見積もり.Routines.Length+見積もり.Issues.Length,
-            見積もり.Tables.Length,!this.行も取り込むか,this.行も取り込むか,false)
-        :null;
+    private OperationProgress? 時計進捗=>this.状態?.Timeline;
+    private long 時計経過=>this.時計進捗 is{} 値?(long)(値.At-値.StartedAt).TotalMilliseconds:0;
     private long 時計番号;
     private string? 時計キー;
     private string? 時計対象;
@@ -468,6 +470,7 @@
             if(this.進捗照会に失敗したか){return "unknown";}
             if(this.状態 is{State:"Running",Phase:"Paused" or "ForeignKeyViolations"}&&!this.破棄要求中か){return "paused";}
             if(this.処理中か||this.実行中か){return "running";}
+            if(this.時計キー=="import"&&this.状態 is{} 終了状態){return 終了状態.State.ToLowerInvariant();}
             return "idle";
         }
     }
@@ -477,6 +480,9 @@
             if(this.破棄要求中か){return 表示文言.取得("取り込みをキャンセルしています…");}
             if(this.状態 is{State:"Running",Phase:"Paused" or "ForeignKeyViolations"}){return 表示文言.取得("確認待ち");}
             if(this.状態 is{State:"Running"} 進み){return 段階名(進み.Phase);}
+            if(this.時計キー=="import"&&this.状態?.State=="Succeeded"){return 表示文言.取得("取り込みが完了しました");}
+            if(this.時計キー=="import"&&this.状態?.State=="Cancelled"){return 表示文言.取得("取り込みをキャンセルしました");}
+            if(this.時計キー=="import"&&this.状態?.State=="Failed"){return this.状態.Error;}
             return this.処理案内;
         }
     }

@@ -7,6 +7,23 @@ using Parser=Shared.Database.Generation.RelationalParser;
 namespace Test.Seamless.Database.Relational;
 
 public sealed class RelationalParser{
+    [Fact]
+    public void DatabaseAndSchemaScopesFollowIndentation(){
+        var result=Parser.Parse("""
+            database Retail.StoreDb
+                schema Sales
+                    decimal 税込価格(decimal 価格) = 価格 * 1.10m
+                    価格表 = 商品
+                schema Archive
+                    値引き = Sales.価格表
+                全商品 = 商品
+            """);
+        Assert.Empty(result.Diagnostics);
+        Assert.Equal("Retail.StoreDb",result.File.Database?.Text);
+        Assert.Equal(["Sales","Sales","Archive",null],result.File.Declarations.Select(item=>item.Schema?.Text));
+        Assert.Equal(["税込価格","価格表","値引き","全商品"],result.File.Declarations.Select(item=>item.Name.Text));
+    }
+
     [Fact,Trait("Category","Unit")]public void Parse(){
         {
             //言語仕様2章の例がすべて読め、字下げの塊が段と右側の式になる
@@ -131,7 +148,7 @@ public sealed class RelationalParser{
             Assert.Equal(("REL0001",1,23),Error("a = b |> where x == y == z\n"));
             Assert.Equal(("REL0001",1,22),Error("a = b |> where x < y < z\n"));
             Assert.Equal(("REL0001",1,18),Error("a = b |> where x = 1\n"));
-            Assert.Equal(("REL0901",1,16),Error("a = b |> where len(x) > 1\n"));
+            Assert.Empty(Parser.Parse("a = b |> where len(x) > 1\n").Diagnostics);
             Assert.Equal(("REL0001",2,5),Error("a = b\n    where x > 0\n"));
             Assert.Equal(("REL0001",1,5),Error("rec(0) a = b\n"));
             Assert.Equal(("REL0001",4,13),Error("a =\n    b\n    group\n        n = total(x)\n"));

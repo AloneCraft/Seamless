@@ -102,6 +102,8 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
 internal sealed partial class NativeRuntime:IDisposable{
     private readonly ManagementStore store;
     private readonly RuntimeCompiler compiler=new();
+    internal (RelationalConversionDraft Tables,Definition Definition,RelationalQueryConversion[] Queries) ConvertDatabaseRelations(Definition source,string targetId,string targetName)=>
+        this.compiler.ConvertDatabaseRelations(source,targetId,targetName);
     private readonly ConcurrentDictionary<string,DatabaseInstance> databases=new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,(long Version,string Artifact,string Path,string Error)> databaseReadErrors=new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,SemaphoreSlim> gates=new(StringComparer.Ordinal);
@@ -119,10 +121,12 @@ internal sealed partial class NativeRuntime:IDisposable{
     // [段階7] 設定されていれば、DB 定義の下書きは SDK でビルドする(内蔵のコンパイルを使わない)。製品の入口(ManagementApplicationHost)で有効にする。
     internal DraftSdkBuilder? SdkBuilder{get;set;}
     internal CompiledSource Compile(Definition definition)=>this.Compile(definition,default);
-    private CompiledSource Compile(Definition definition,CancellationToken cancellationToken){
+    private CompiledSource Compile(Definition definition,CancellationToken cancellationToken,Action<string>? importPhase=null){
         cancellationToken.ThrowIfCancellationRequested();
         if(definition.Kind==DefinitionKind.Database){
-            return this.SdkBuilder?.Build(definition,cancellationToken)??this.compiler.Compile(definition.Source);
+            if(this.SdkBuilder is{} builder){return builder.Build(definition,cancellationToken,importPhase:importPhase);}
+            importPhase?.Invoke("Building");
+            return this.compiler.Compile(definition.Source);
         }
         var version=this.DatabaseDefinition(this.store.CurrentDatabase(definition));using var database=this.ReadArtifact(version);
         return this.CompileQuery(definition,database.AssemblyBytes,cancellationToken);
@@ -360,8 +364,9 @@ internal sealed partial class NativeRuntime:IDisposable{
         this.databaseReadErrors[version.Definition.Id]=(version.Version,version.ArtifactHash,version.StoragePath,
             category+" / "+DateTimeOffset.UtcNow.ToString("O")+" / "+target+" / "+detail);
     }
-    internal void Publish(Definition definition,CancellationToken cancellationToken,Action<PreparedPublication> commit,string? backupPath=null,Guid? enableAuditGeneration=null,Action<string,long>? migrationCheckpoint=null,CompiledSource? selected=null,Action<DatabaseInstance,CancellationToken>? fill=null,Action<DatabaseInstance,CancellationToken>? verifyReopened=null,ConfirmedQueryBuild[]? confirmedQueries=null,string? placementDatabase=null,Dictionary<string,DatabaseTableStorageOptions>? tableSizing=null,bool publishedEvent=false){
+    internal void Publish(Definition definition,CancellationToken cancellationToken,Action<PreparedPublication> commit,string? backupPath=null,Guid? enableAuditGeneration=null,Action<string,long>? migrationCheckpoint=null,CompiledSource? selected=null,Action<DatabaseInstance,CancellationToken>? fill=null,Action<DatabaseInstance,CancellationToken>? verifyReopened=null,ConfirmedQueryBuild[]? confirmedQueries=null,string? placementDatabase=null,Dictionary<string,DatabaseTableStorageOptions>? tableSizing=null,bool publishedEvent=false,Action<string>? importPhase=null){
         var databaseId=definition.Id;if(definition.Kind==DefinitionKind.Query){databaseId=this.DatabaseDefinition(this.store.CurrentDatabase(definition)).Definition.Id;}var gate=this.Gate("db:"+databaseId);
+        importPhase?.Invoke("WaitingToBuild");
         using(OperationProgressBoard.Step("他の操作の終了を待つ")){gate.Wait(cancellationToken);}
         try{
             if(definition.Kind==DefinitionKind.Database){this.RequireNoStoreMove(databaseId);}
@@ -380,7 +385,10 @@ internal sealed partial class NativeRuntime:IDisposable{
             }
             if(enableAuditGeneration is{} auditGeneration){if(selected is not null||definition.Kind!=DefinitionKind.Database||old is null||old.Definition.Hash()!=definition.Hash()){throw new ManagementException("Conflict","監査導入は現在のDB定義をそのまま使用してください。");}compiled=this.compiler.CompileForGeneration(definition.Source,auditGeneration);}
             else if(selected is not null){compiled=selected.Retain();}
-            else{using(OperationProgressBoard.Step("ビルド",heavy:true)){compiled=this.Compile(definition,cancellationToken);}}
+            else{
+                using(OperationProgressBoard.Step("ビルド",heavy:true)){compiled=this.Compile(definition,cancellationToken,importPhase);}
+            }
+            importPhase?.Invoke("PreparingStorage");
             using var owned=compiled;cancellationToken.ThrowIfCancellationRequested();
             if(backupPath is not null&&old is not null&&fill is null){
                 using(OperationProgressBoard.Step("バックアップを作る",heavy:true,total:this.MeasureGeneration(old),unit:"bytes")){this.BackupGeneration(old,backupPath,cancellationToken);}
@@ -420,10 +428,12 @@ internal sealed partial class NativeRuntime:IDisposable{
                     CopyRuntimeSql(source.Database,instance.Database,cancellationToken);
                 }
                 copying?.Dispose();
+                importPhase?.Invoke("ValidatingPublication");
                 using(OperationProgressBoard.Step("制約と公開時イベントを検証",heavy:true)){
                     if(publishedEvent){RunPublishedEvent(instance,old?.Version??0,cancellationToken);}
                     instance.Database.ValidatePublishedDatabaseConstraints(cancellationToken);
                 }
+                importPhase?.Invoke("RebuildingQueries");
                 var rebuilding=OperationProgressBoard.Step("依存する問い合わせを作り直す");
                 var rebuilt=new List<PreparedDefinition>();long cursor=0;
                 do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);
@@ -437,6 +447,7 @@ internal sealed partial class NativeRuntime:IDisposable{
                     cursor=page.NextCursor;if(!page.HasMore){break;}
                 }while(true);
                 rebuilding.Dispose();
+                importPhase?.Invoke("Reopening");
                 var reopening=OperationProgressBoard.Step("開き直して確認");
                 instance.Dispose();instance=new(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());instance.Open();cancellationToken.ThrowIfCancellationRequested();
                 verifyReopened?.Invoke(instance,cancellationToken);
@@ -444,7 +455,11 @@ internal sealed partial class NativeRuntime:IDisposable{
                 candidate=candidate with{AuditOrigin=this.CreateAuditOrigin(candidate,instance)};
                 reopening.Dispose();
                 if(candidate.PendingPath is not null){instance.Dispose();instance=null!;}
-                if(fill is not null&&backupPath is not null&&old is not null){this.BackupGeneration(old,backupPath,cancellationToken);}
+                if(fill is not null&&backupPath is not null&&old is not null){
+                    importPhase?.Invoke("BackingUp");
+                    this.BackupGeneration(old,backupPath,cancellationToken);
+                }
+                importPhase?.Invoke("Publishing");
                 cancellationToken.ThrowIfCancellationRequested();
                 committing=true;
                 try{using(OperationProgressBoard.Step("公開を確定する")){commit(new(candidate,rebuilt.ToArray()));}}

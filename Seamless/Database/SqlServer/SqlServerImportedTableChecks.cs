@@ -42,10 +42,9 @@ internal static class SqlServerImportedTableChecks{
         }
 
         private static (string,bool,Func<TRow,bool?>)[] Read(){
-            if(typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>()?.SourceFeatures is not{} features){return [];}
+            if(SqlTableDeclarations.Read(typeof(TRow)) is not{} features){return [];}
             using var document=JsonDocument.Parse(features);
-            var properties=typeof(TRow).GetProperties(BindingFlags.Public|BindingFlags.Instance)
-                .Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
+            var properties=DatabaseDefinitionSchema.ReadRowColumns("","",typeof(TRow)).Select(item=>item.Member).OfType<PropertyInfo>()
                 .ToDictionary(static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
             var checks=new List<(string,bool,Func<TRow,bool?>)>();
             foreach(var feature in document.RootElement.EnumerateArray()){
@@ -68,10 +67,10 @@ internal static class SqlServerImportedTableChecks{
         }
 
         private static SqlCollation? TextCollation(PropertyInfo? property){
-            if(property?.PropertyType==typeof(string)&&property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is{} column){
-                return ReadTextCollation(column.SqlTypeName,column.Collation);
-            }
-            return null;
+            if(property?.PropertyType!=typeof(string)){return null;}
+            var column=SqlColumnDeclarations.Read(property);
+            var collation=property.GetCustomAttribute<CollationAttribute>()?.Name??column?.Collation;
+            return ReadTextCollation(column?.SqlTypeName??"nvarchar",collation);
         }
 
         internal static Func<TRow,bool?> Bind(SqlServerConstraintExpression expression,IReadOnlyDictionary<string,PropertyInfo> properties){

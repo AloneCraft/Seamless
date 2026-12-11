@@ -2633,6 +2633,9 @@
   <data name="データベースのC#ソース（読み取り専用）" xml:space="preserve"><value>Database C# source (read-only)</value></data>
   <data name="スキーマのクラス定義（読み取り専用）" xml:space="preserve"><value>Schema class definition (read-only)</value></data>
   <data name="表示できるC#ソースがありません。" xml:space="preserve"><value>No C# source is available.</value></data>
+  <data name="DB 直下に{0}はありません。名前付きスキーマの定義は、左のスキーマ配下で確認できます。" xml:space="preserve"><value>No objects in the {0} category at the database root. Use the schema tree to view definitions in named schemas.</value></data>
+  <data name="スキーマ「{0}」に{1}はありません。" xml:space="preserve"><value>No objects in the {1} category in schema {0}.</value></data>
+  <data name="表示できる C# 宣言がありません。{0}" xml:space="preserve"><value>No C# declarations could be displayed for {0}.</value></data>
   <data name="バックアップの保存先" xml:space="preserve"><value>Backup location on the server</value></data>
   <data name="保存先をコピー" xml:space="preserve"><value>Copy location</value></data>
   <data name="最近の変更適用時のバックアップ" xml:space="preserve"><value>Recent backups from applied changes</value></data>
@@ -2881,6 +2884,20 @@
   <data name="下書きに反映しています…" xml:space="preserve"><value>Updating the draft…</value></data>
   <data name="実行しています…" xml:space="preserve"><value>Running…</value></data>
   <data name="表の保存領域を計測しています" xml:space="preserve"><value>Measuring table storage</value></data>
+  <data name="取り込み対象 · 表 {0}、ビュー {1}、ルーチン {2}、互換性の差 {3}" xml:space="preserve"><value>Import scope · {0} tables, {1} views, {2} routines, {3} compatibility differences</value></data>
+  <data name="取り込む行の保存領域を計測しています" xml:space="preserve"><value>Measuring storage for the rows to import</value></data>
+  <data name="DB のビルド開始を待っています" xml:space="preserve"><value>Waiting to build the database</value></data>
+  <data name="C# ビルド用のプロジェクトを準備しています" xml:space="preserve"><value>Preparing the C# build project</value></data>
+  <data name="C# ビルドの成果物を確認しています" xml:space="preserve"><value>Checking the C# build outputs</value></data>
+  <data name="DB 定義の C# をコンパイルしています" xml:space="preserve"><value>Compiling the C# database definition</value></data>
+  <data name="新しい版の保存領域を準備しています" xml:space="preserve"><value>Preparing storage for the new version</value></data>
+  <data name="取り込み先の表に行を保存しています" xml:space="preserve"><value>Saving rows to the destination tables</value></data>
+  <data name="読み込んだ行を取り込み先の表に保存しています" xml:space="preserve"><value>Saving captured rows to the destination tables</value></data>
+  <data name="公開前に DB の制約を確認しています" xml:space="preserve"><value>Checking database constraints before publishing</value></data>
+  <data name="依存する問い合わせを再ビルドしています" xml:space="preserve"><value>Rebuilding dependent queries</value></data>
+  <data name="新しい DB を開き直して確認しています" xml:space="preserve"><value>Reopening and checking the new database</value></data>
+  <data name="置き換え前の DB をバックアップしています" xml:space="preserve"><value>Backing up the database being replaced</value></data>
+  <data name="専用 C# プロジェクトを保存しています" xml:space="preserve"><value>Saving the standalone C# project</value></data>
   <data name="取り込み全体の進捗" xml:space="preserve"><value>Overall import progress</value></data>
   <data name="{0} / {1} 件 · {2}%" xml:space="preserve"><value>{0} / {1} tasks · {2}%</value></data>
   <data name="行の変更を保存しています…" xml:space="preserve"><value>Saving row changes…</value></data>
@@ -3127,4 +3144,43 @@
   <data name="リレーションの下書き" xml:space="preserve"><value>Relation draft</value></data>
   <data name="リレーション名" xml:space="preserve"><value>Relation name</value></data>
   <data name="リレーションの列 {0} の型 {1} は使えません。リレーションの列は NULL を持たず(? を付けない)、配列にできません。" xml:space="preserve"><value>Column {0} of a relation cannot use type {1}. Relation columns cannot hold NULL (no '?') and cannot be arrays.</value></data>
+  <data name="外部DBからインポート" xml:space="preserve"><value>Import from an external database</value></data>
+  <data name="校正比較" xml:space="preserve"><value>Calibration comparison</value></data>
+  <data name="エクスポート" xml:space="preserve"><value>Export</value></data>
+  <data name="エクスポート先" xml:space="preserve"><value>Export destination</value></data>
+  <data name="出力方法" xml:space="preserve"><value>Export method</value></data>
+  <data name="外部DBにエクスポート" xml:space="preserve"><value>Export to an external database</value></data>
+  <data name="ファイルにエクスポート" xml:space="preserve"><value>Export to a file</value></data>
+  <data name="出力先の新規DB名" xml:space="preserve"><value>New destination database name</value></data>
+  <data name="出力する内容" xml:space="preserve"><value>Export contents</value></data>
+  <data name="スキーマのみ" xml:space="preserve"><value>Schema only</value></data>
+  <data name="スキーマ＋データ" xml:space="preserve"><value>Schema and data</value></data>
+  <data name="エクスポート内容を確認" xml:space="preserve"><value>Preview export</value></data>
+  <data name="出力する表 {0} 件" xml:space="preserve"><value>{0} tables to export</value></data>
+  <data name="出力する表" xml:space="preserve"><value>Tables to export</value></data>
+  <data name="表示された対象外の項目を確認しました。" xml:space="preserve"><value>I reviewed the omitted objects.</value></data>
+  <data name="エクスポートを実行" xml:space="preserve"><value>Run export</value></data>
+  <data name="エクスポートを処理しています…" xml:space="preserve"><value>Working on the export…</value></data>
+  <data name="エクスポートが完了しました。" xml:space="preserve"><value>Export completed.</value></data>
+  <data name="復元用 SQL をダウンロード" xml:space="preserve"><value>Download SQL restore script</value></data>
+  <data name="生成コードを閉じる" xml:space="preserve"><value>Close generated code</value></data>
+  <data name="コピーしました。" xml:space="preserve"><value>Copied.</value></data>
+  <data name="コピーできませんでした。" xml:space="preserve"><value>Unable to copy.</value></data>
+  <data name="推定残り時間" xml:space="preserve"><value>Estimated time remaining</value></data>
+  <data name="工程一覧（{0}）" xml:space="preserve"><value>Stages ({0})</value></data>
+  <data name="進捗通知を閉じる" xml:space="preserve"><value>Dismiss progress notification</value></data>
+  <data name="処理量確定率" xml:space="preserve"><value>Work size confirmed</value></data>
+  <data name="処理進捗率" xml:space="preserve"><value>Progress</value></data>
+  <data name="実測済み" xml:space="preserve"><value>Elapsed</value></data>
+  <data name="実測総時間" xml:space="preserve"><value>Actual total time</value></data>
+  <data name="推定総時間" xml:space="preserve"><value>Estimated total time</value></data>
+  <data name="未確定" xml:space="preserve"><value>Unknown</value></data>
+  <data name="コンパイル対象 {0} ファイル" xml:space="preserve"><value>{0} compiler input files</value></data>
+  <data name="書き出しの準備" xml:space="preserve"><value>Prepare export</value></data>
+  <data name="外部 DB への出力" xml:space="preserve"><value>Export to external database</value></data>
+  <data name="SQL ファイルへの出力" xml:space="preserve"><value>Write SQL file</value></data>
+  <data name="書き出し結果の確定" xml:space="preserve"><value>Finalize export</value></data>
+  <data name="書き出し状況を確認できません" xml:space="preserve"><value>Unable to read export progress</value></data>
+  <data name="取り込みが完了しました" xml:space="preserve"><value>Import complete</value></data>
+  <data name="取り込みをキャンセルしました" xml:space="preserve"><value>Import canceled</value></data>
 </root>

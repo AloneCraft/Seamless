@@ -12,6 +12,7 @@ public static partial class DatabaseDesigner{
         foreach(var item in SourceStructure.Read(definition.Source).Objects.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&item.Schema.Length>0)){
             names.Add(item.Schema);
         }
+        names.UnionWith(RelationalSourceObjects(definition).Select(item=>item.Schema).Where(schema=>schema.Length>0));
         return names.Order(StringComparer.Ordinal).ToArray();
 
         void Walk(INamedTypeSymbol owner,string prefix){

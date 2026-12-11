@@ -44,6 +44,7 @@ public sealed partial class ManagementService{
             if(active is not null||change.Delete||change.NewName is not null){throw new ManagementException("Conflict","このDBはすでに公開されています。");}
             ValidateDatabaseName(definition.Database);
             if(this.store.FindDatabase(definition.Database) is not null){throw new ManagementException("Conflict","同じ名前のDBがあります。");}
+            if(change.RelationalSource is{} source){this.ReadRelationalSource(user,source);}
             return;
         }
         if(active is null||active.Database!=change.ExpectedName||(!change.Delete&&change.NewName is null)){

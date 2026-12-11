@@ -1,5 +1,5 @@
 <div class="対象行" data-対象-id="@ID" data-選択中="@選択中か.ToString().ToLowerInvariant()" data-メニュー中="@メニュー表示中か.ToString().ToLowerInvariant()"
-     data-db-order-row="@DB表示順ID" data-db-order-enabled="@表示順ドラッグ可能か.ToString().ToLowerInvariant()" data-object-order-group="@オブジェクト表示順グループ" data-object-order-enabled="@オブジェクト表示順可能か.ToString().ToLowerInvariant()" tabindex="0" role="group" aria-label="@名前" aria-keyshortcuts="@(名前変更時.HasDelegate?"F2":null)" @onclick="行選択時Async" @ondblclick="ダブルクリック時Async" @onkeydown="キー押下時Async" @oncontextmenu="右クリック時Async" @oncontextmenu:preventDefault="true">
+     data-db-order-row="@DB表示順ID" data-db-order-enabled="@表示順ドラッグ可能か.ToString().ToLowerInvariant()" data-object-order-group="@オブジェクト表示順グループ" data-object-order-enabled="@オブジェクト表示順可能か.ToString().ToLowerInvariant()" tabindex="0" role="group" aria-label="@名前" aria-keyshortcuts="@(名前変更時.HasDelegate?"F2":null)" @onclick="行選択時Async" @ondblclick="ダブルクリック時Async" @onkeydown="キー押下時Async" @oncontextmenu="右クリック時Async" @oncontextmenu:preventDefault="メニューを表示するか">
     <span class="操作帯">
         @if(追加ボタンを表示するか&&(追加時.HasDelegate||追加メニュー要求時.HasDelegate)){
             <button type="button" @ref="追加ハンドル" class="操作ハンドル" title="@表示文言.取得(追加の説明)" aria-label="@表示文言.取得(追加の説明)" aria-haspopup="@追加メニュー種別" disabled="@(!追加可能か)" data-ui-sound="open" @onclick="追加押下時Async" @onclick:stopPropagation="true"><操作アイコン 種類="追加"/></button>
@@ -10,13 +10,14 @@
                 data-ui-sound="open" @onclick="ハンドル押下時Async" @onclick:stopPropagation="true"><操作アイコン 種類="@メニューアイコン"/></button>
         }
     </span>
-    <div class="対象内容">
+    <div class="対象内容" data-db-order-handle="@行のDB表示順ID" data-object-order-handle="@行のオブジェクト表示順ID" draggable="@行ドラッグ属性">
         @if(展開中か is{} 展開){
             <button type="button" class="枝の開閉" aria-label="@表示文言.取得("{0}の表示を切り替え",名前)" aria-expanded="@展開.ToString().ToLowerInvariant()" title="@表示文言.取得("展開・折り畳み · 左右矢印キー")" data-ui-sound="@(展開?"close":"open")" @onclick="()=>展開変更時.InvokeAsync(!展開)" @onclick:stopPropagation="true" @onkeydown="枝キー押下時Async" @onkeydown:stopPropagation="true">@開閉記号</button>
         }
         @ChildContent
         @if(未適用か){
-            <span class="ツリー未適用" role="img" aria-label="@表示文言.取得("未適用の変更")" title="@表示文言.取得("下書きの定義 · 稼働DBへ未適用")"><操作アイコン 種類="未適用"/></span>
+            var 説明=表示文言.取得("下書きの定義 · 稼働DBへ未適用");
+            <span class="ツリー未適用" role="img" aria-label="@説明" title="@説明"><操作アイコン 種類="未適用"/></span>
         }
     </div>
     @if(行操作 is not null){<span class="行右操作" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">@行操作</span>}
@@ -65,6 +66,9 @@
     private string? DB表示順ID{get{if(this.DB表示順対象か){return this.ID;}return null;}}
     private string? オブジェクト表示順ID{get{if(this.オブジェクト表示順グループ is not null){return this.ID;}return null;}}
     private string? オブジェクトドラッグ属性{get{if(this.オブジェクト表示順グループ is null){return null;}return this.オブジェクト表示順可能か.ToString().ToLowerInvariant();}}
+    private string? 行のDB表示順ID=>!this.メニューを表示するか&&this.表示順ドラッグ可能か?this.DB表示順ID:null;
+    private string? 行のオブジェクト表示順ID=>!this.メニューを表示するか&&this.オブジェクト表示順可能か?this.オブジェクト表示順ID:null;
+    private string? 行ドラッグ属性=>this.行のDB表示順ID is not null||this.行のオブジェクト表示順ID is not null?"true":null;
     private string メニューアイコン{get{if(this.ドラッグ可能か){return "ドラッグ";}return "その他";}}
     private string 操作の説明{get{if(this.オブジェクト表示順可能か){return 表示文言.取得("ドラッグで同じ分類の表示順を変更 · この画面内のみ、未保存");}if(this.表示順ドラッグ可能か){return 表示文言.取得("ドラッグでDBの表示順を変更、クリックまたはShift+F10で操作");}if(this.ドラッグ可能か){return 表示文言.取得("ドラッグで移動、クリックまたはShift+F10で操作");}return 表示文言.取得("操作メニュー · Shift+F10");}}
     private Task メニューを要求Async(対象操作要求 要求){if(!this.メニューを表示するか){return Task.CompletedTask;}if(this.メニュー要求時.HasDelegate){return this.メニュー要求時.InvokeAsync(要求);}return this.追加メニュー要求時.InvokeAsync(要求);}

@@ -49,11 +49,11 @@ internal sealed class RelationalBinder{
             foreach(var declaration in file.File.Declarations){
                 var parts=declaration.Name.Parts;
                 var name=parts[parts.Length-1].Name;
-                var schema=file.Schema;
+                var schema=declaration.Schema?.Text??file.Schema;
                 if(parts.Length>1){
                     var written=string.Join(".",parts.Take(parts.Length-1).Select(part=>part.Name));
-                    if(!string.Equals(written,file.Schema??"",StringComparison.Ordinal)){
-                        this.Report(file.Path,declaration.Name.Span,"REL0001","定義の名前に書いたスキーマ `"+written+"` が、フォルダで決まるスキーマ `"+(file.Schema??"(無し)")+"` と違う");
+                    if(!string.Equals(written,schema??"",StringComparison.Ordinal)){
+                        this.Report(file.Path,declaration.Name.Span,"REL0001","定義の名前に書いたスキーマ `"+written+"` が、所属するスキーマ `"+(schema??"(無し)")+"` と違う");
                         continue;
                     }
                 }
@@ -81,7 +81,7 @@ internal sealed class RelationalBinder{
         try{
             var syntax=definition.Syntax;
             var scope=new Scope(definition);
-            if(syntax.HasParameterList&&syntax.Parameters.Length==0){
+            if(syntax.Body.Source is not RelationalScalarBody&&syntax.HasParameterList&&syntax.Parameters.Length==0){
                 throw this.Error(scope,syntax.Name.Span,"REL0001","引数の無い定義は `()` を付けずに書く(ビューになる)");
             }
             var parameters=ImmutableArray.CreateBuilder<RelationalBoundParameterDeclaration>();
@@ -96,7 +96,14 @@ internal sealed class RelationalBinder{
             }
             definition.Parameters=parameters.ToImmutable();
             RelationalPlan plan;
-            if(syntax.IsRecursive){
+            if(syntax.Body.Source is RelationalScalarBody scalar){
+                var type=this.ResolveParameterType(scope,scalar.ReturnType);
+                var value=this.BindExpression(scalar.Expression,new RelationalHeading([]),scope);
+                if(!IsAssignable(value.Type,type)){
+                    throw this.Error(scope,value.Span,"REL0201","スカラー演算子の戻り値は `"+type+"`(式は `"+value.Type+"`)");
+                }
+                plan=new RelationalScalarPlan(type,value,scalar.Span);
+            }else if(syntax.IsRecursive){
                 plan=this.BindRecursive(scope);
             }else{
                 plan=this.BindPipeline(syntax.Body,scope);
@@ -328,6 +335,9 @@ internal sealed class RelationalBinder{
             throw new BindError(null);
         }
         var result=target.Result!;
+        if(result.Plan is RelationalScalarPlan){
+            throw this.Error(scope,reference.Span,"REL0106","`"+target.QualifiedName+"` はスカラー演算子なので、関係として読めない");
+        }
         if(!result.IsFunction){
             if(reference.HasArgumentList){
                 throw this.Error(scope,reference.Span,"REL0204","ビュー `"+target.QualifiedName+"` に引数は渡せない");
@@ -481,7 +491,7 @@ internal sealed class RelationalBinder{
     private RelationalPlan BindJoin(RelationalPlan left,RelationalJoin join,Scope scope){
         var right=this.BindPipeline(join.Right,scope);
         if(join.Condition is null){
-            return this.NaturalJoin(left,right,join.Span,scope,"自然結合");
+            return this.NaturalJoin(left,right,join.Span,join.OperatorSpan,scope,"自然結合");
         }
         var columns=ImmutableArray.CreateBuilder<RelationalColumn>();
         columns.AddRange(left.Heading.Columns);
@@ -497,9 +507,10 @@ internal sealed class RelationalBinder{
         return new RelationalJoinPlan(left,right,ImmutableArray<(int,int)>.Empty,condition,heading,join.Span);
     }
 
-    private RelationalJoinPlan NaturalJoin(RelationalPlan left,RelationalPlan right,RelationalSpan span,Scope scope,string operation){
+    private RelationalJoinPlan NaturalJoin(RelationalPlan left,RelationalPlan right,RelationalSpan span,RelationalSpan operatorSpan,Scope scope,string operation){
         var keys=ImmutableArray.CreateBuilder<(int,int)>();
         var columns=ImmutableArray.CreateBuilder<RelationalColumn>();
+        var mismatches=new List<string>();
         columns.AddRange(left.Heading.Columns);
         for(var r=0;r<right.Heading.Columns.Length;r++){
             var column=right.Heading.Columns[r];
@@ -510,12 +521,16 @@ internal sealed class RelationalBinder{
             }
             var leftType=left.Heading.Columns[l].Type;
             if(leftType!=column.Type){
-                throw this.Error(scope,span,"REL0301",operation+"で、同じ名前の列 `"+column.Name+"` の型が違う(左 `"+leftType+"`、右 `"+column.Type+"`)");
+                mismatches.Add($"`{column.Name}`（左 `{leftType}`、右 `{column.Type}`）");
             }
             keys.Add((l,r));
         }
         if(keys.Count==0){
-            throw this.Error(scope,span,"REL0301",operation+"で、左右に同じ名前の列が無い(総当たりにするときは `join 関係 on true`)");
+            throw this.Error(scope,operatorSpan,"REL0301",operation+"できません。左右に同名の列がありません。");
+        }
+        if(mismatches.Count>0){
+            var names=string.Join("、",keys.Select(key=>"`"+left.Heading.Columns[key.Item1].Name+"`"));
+            throw this.Error(scope,operatorSpan,"REL0301",operation+"できません。キー候補 "+names+"。型が異なる列 "+string.Join("、",mismatches)+"。");
         }
         return new RelationalJoinPlan(left,right,keys.ToImmutable(),null,new RelationalHeading(columns.ToImmutable()),span);
     }
@@ -526,7 +541,7 @@ internal sealed class RelationalBinder{
         if(matching.IsNegated){
             operation="反結合";
         }
-        var joined=this.NaturalJoin(left,right,matching.Span,scope,operation);
+        var joined=this.NaturalJoin(left,right,matching.Span,matching.OperatorSpan,scope,operation);
         var projections=ImmutableArray.CreateBuilder<RelationalProjection>();
         for(var i=0;i<left.Heading.Columns.Length;i++){
             var column=left.Heading.Columns[i];
@@ -627,6 +642,9 @@ internal sealed class RelationalBinder{
             case RelationalLiteral literal:
                 return BindLiteral(literal);
             case RelationalColumnReference column:
+                if(scope.Owner.Syntax.Body.Source is RelationalScalarBody&&scope.Parameters.TryGetValue(column.Name,out var scalarParameter)){
+                    return new RelationalBoundParameter(column.Name,scalarParameter.Type,column.Span);
+                }
                 return this.BindColumn(column.Name,column.Span,heading,scope);
             case RelationalParameterReference parameter:
                 if(!scope.Parameters.TryGetValue(parameter.Name,out var declaration)){
@@ -637,9 +655,44 @@ internal sealed class RelationalBinder{
                 return this.BindUnary(unary,heading,scope);
             case RelationalBinary binary:
                 return this.BindBinary(binary,heading,scope);
+            case RelationalScalarCall call:
+                return this.BindScalarCall(call,heading,scope);
             default:
                 throw new InvalidOperationException();
         }
+    }
+
+    private RelationalBoundExpression BindScalarCall(RelationalScalarCall call,RelationalHeading heading,Scope scope){
+        var definition=this.ResolveDefinition(call.Name,scope.Owner.Schema);
+        if(definition is null&&call.Name.Text=="System.DateTime"){
+            if(call.Arguments.Length!=3||call.Arguments[0] is not RelationalLiteral{Value:int year}||
+                call.Arguments[1] is not RelationalLiteral{Value:int month}||call.Arguments[2] is not RelationalLiteral{Value:int day}||
+                year is <1 or >9999||month is <1 or >12||day<1||day>DateTime.DaysInMonth(year,month)){
+                throw this.Error(scope,call.Span,"REL0204","System.DateTime には有効な年・月・日の整数リテラルを指定する");
+            }
+            return new RelationalBoundLiteral(new DateTime(year,month,day),RelationalType.Ordered("global::System.DateTime"),call.Span);
+        }
+        if(definition is null||definition.Syntax.Body.Source is not RelationalScalarBody){
+            throw this.Error(scope,call.Name.Span,"REL0106","`"+call.Name.Text+"` は `.rel` で定義したスカラー演算子ではない");
+        }
+        if(definition.State==DefinitionState.Binding){
+            throw this.Error(scope,call.Name.Span,"REL0304","スカラー演算子の呼び出しが循環している: `"+definition.QualifiedName+"`");
+        }
+        this.BindDefinition(definition);
+        if(definition.Result is not{Plan:RelationalScalarPlan scalar} bound){throw new BindError(null);}
+        if(call.Arguments.Length!=bound.Parameters.Length){
+            throw this.Error(scope,call.Span,"REL0204","スカラー演算子 `"+call.Name.Text+"` の引数は"+bound.Parameters.Length+"個");
+        }
+        var arguments=ImmutableArray.CreateBuilder<RelationalBoundExpression>();
+        for(var index=0;index<bound.Parameters.Length;index++){
+            var argument=this.BindExpression(call.Arguments[index],heading,scope);
+            var parameter=bound.Parameters[index];
+            if(!IsAssignable(argument.Type,parameter.Type)){
+                throw this.Error(scope,argument.Span,"REL0204","引数 `"+parameter.Name+"` は `"+parameter.Type+"` (式は `"+argument.Type+"`)");
+            }
+            arguments.Add(argument);
+        }
+        return new RelationalBoundScalarCall(definition.Schema,definition.Name,arguments.ToImmutable(),scalar.ReturnType,call.Span);
     }
 
     private static RelationalBoundExpression BindLiteral(RelationalLiteral literal){

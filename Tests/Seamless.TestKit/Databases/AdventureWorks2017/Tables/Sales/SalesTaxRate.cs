@@ -4,21 +4,21 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"SalesTaxRateID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":31},{\"Kind\":\"Default\",\"Name\":\"TaxRate\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesTaxRate_TaxRate\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_SalesTaxRate_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SalesTaxRate_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_SalesTaxRate_StateProvinceID_TaxType\",\"Columns\":[{\"Name\":\"StateProvinceID\",\"IsDescending\":false},{\"Name\":\"TaxType\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_SalesTaxRate_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesTaxRate_StateProvince_StateProvinceID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"StateProvince\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesTaxRate_TaxType\",\"Definition\":\"([TaxType]\\u003E=(1) AND [TaxType]\\u003C=(3))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"TaxType\"}}]")]
 public partial struct SalesTaxRate {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int SalesTaxRateID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int StateProvinceID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte TaxType { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"smallmoney",null,IsSynthetic=false)]
     public partial decimal TaxRate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@TaxRate)){Storage=global::Seamless.Database.SqlColumnStorage.SmallMoney,Length=4},
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="SalesTaxRateID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=31}, new {@Kind="Default", @Name="TaxRate", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesTaxRate_TaxRate"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_SalesTaxRate_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_SalesTaxRate_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_SalesTaxRate_StateProvinceID_TaxType", @Columns=new object?[]{new {@Name="StateProvinceID", @IsDescending=false}, new {@Name="TaxType", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_SalesTaxRate_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_SalesTaxRate_StateProvince_StateProvinceID", @ReferencedSchema="Person", @ReferencedTable="StateProvince", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesTaxRate_TaxType", @Definition="([TaxType]>=(1) AND [TaxType]<=(3))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="TaxType"}}};
 }

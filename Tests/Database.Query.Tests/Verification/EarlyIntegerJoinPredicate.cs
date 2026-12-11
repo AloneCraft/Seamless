@@ -146,11 +146,19 @@ public sealed class EarlyIntegerJoinPredicate{
             Assert.Contains(生成結果.Files,ファイル=>ファイル.Content.Contains(".LeftJoinPairsWithPrimaryKey(",StringComparison.Ordinal));
             Assert.Contains(生成結果.Files,ファイル=>ファイル.Content.Contains(".ProjectCorrelatedIntegerCount(",StringComparison.Ordinal));
             var 入力元=生成結果.Files.Select(ファイル=>new NativeSourceFile(ファイル.RelativePath,ファイル.Content));
-            var 公開成果物=new NativeDatabaseCompiler().Emit(NativeCompilationSnapshot.Create("left-join-calibration",入力元));
+            var スナップショット=NativeCompilationSnapshot.Create("left-join-calibration",入力元);
+            var コンパイラー=new NativeDatabaseCompiler();
+            var 解析=コンパイラー.Analyze(スナップショット,生成結果.TypeFullName);
+            foreach(var 名前 in new[]{"Matches","RightMatches","DuplicatePayloads"}){
+                var ビュー=Assert.Single(解析.Database.Queries,項目=>項目.Name==名前);
+                var 書き出し=new VendorSqlGenerator().Generate(解析.Database with{Queries=[ビュー]},SqlVendor.SqlServer);
+                Assert.Contains("LEFT JOIN",Assert.Single(書き出し.Queries).Sql);
+            }
+            var 公開成果物=コンパイラー.Emit(スナップショット);
             Assert.True(!公開成果物.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,公開成果物.Diagnostics));
             using var アセンブリイメージ=new MemoryStream(公開成果物.AssemblyBytes.ToArray());
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             using var データベース=(DatabaseContainer)Activator.CreateInstance(型,[DatabaseContainerOptions.InMemory with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1
             }])!;

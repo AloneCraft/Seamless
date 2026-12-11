@@ -14,6 +14,154 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class SqlTransactionSemantics{
+    [Theory,Trait("Category","Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportedDeliveryExecMutatesMatchingRowsAndRollsBackOnArithmeticError(bool versioned){
+        const string database="DeliveryExecution";
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated test root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated test cache root.");
+        var root=Path.Combine(data,"delivery-exec-"+Guid.NewGuid().ToString("N"));
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var tiny=new DatabaseType(DatabaseTypeKind.Byte,false,SqlTypeName:"tinyint");
+        var money=new DatabaseType(DatabaseTypeKind.Decimal,true,Precision:19,Scale:4,SqlTypeName:"money");
+        var smallMoney=money with{Precision=10,SqlTypeName="smallmoney"};
+        var dateTime=new DatabaseType(DatabaseTypeKind.DateTime,true,SqlTypeName:"datetime");
+        var timestamp=dateTime with{Scale=0,SqlTypeName="datetime2"};
+        var definition=global::Seamless.Database.SqlServer.SqlServerTransactionalProcedure.Delivery().ToSql("dbo","delivery",[
+            new("d_w_id","System.Int32",true){SqlServerName="@d_w_id",SqlServerType="int"},
+            new("d_o_carrier_id","System.Int32",true){SqlServerName="@d_o_carrier_id",SqlServerType="int"},
+            new("timestamp","System.DateTime",true){SqlServerName="@timestamp",SqlServerType="datetime2(0)"}
+        ]);
+        var routine=new RoutineCatalog("dbo","delivery",RoutineKind.StoredProcedure,null,[
+            new(1,"@d_w_id",integer with{IsNullable=true},false),new(2,"@d_o_carrier_id",integer with{IsNullable=true},false),new(3,"@timestamp",timestamp,false)
+        ],[],definition,true,1,0);
+        var catalog=new DatabaseCatalog(database,[new("dbo",[
+            Table("new_order",[("no_o_id",integer),("no_d_id",tiny),("no_w_id",integer)],"no_o_id","no_d_id","no_w_id"),
+            Table("orders",[("o_id",integer),("o_d_id",tiny),("o_w_id",integer),("o_c_id",integer),
+                ("o_carrier_id",tiny with{IsNullable=true}),("o_tag",integer)]),
+            Table("order_line",[("ol_o_id",integer),("ol_d_id",tiny),("ol_w_id",integer),("ol_number",tiny),
+                ("ol_delivery_d",dateTime),("ol_amount",smallMoney)]),
+            Table("customer",[("c_id",integer),("c_d_id",tiny),("c_w_id",integer),("c_balance",money)],"c_id","c_d_id","c_w_id")
+        ],routines:[routine])],"SQL_Latin1_General_CP1_CI_AS");
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=128<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=global::Seamless.Transactions.TransactionConcurrencyMode.Exclusive};}
+        using var host=await GatewayDatabaseHost.OpenAsync(root,GeneratedAssemblyBuilderTests.Compiler(data,cache),options,[catalog]);
+        var binding=Assert.Single(host.Databases.Resolve(database).Routines,item=>item.Name=="delivery");
+        Assert.NotNull(binding.Author);
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(930,database);
+        Execute(engine,session,"""
+            INSERT dbo.customer VALUES(7,1,1,100),(7,2,1,200);
+            INSERT dbo.new_order VALUES(11,1,1),(10,1,1);
+            INSERT dbo.orders VALUES(10,1,1,7,NULL,1),(10,1,1,7,NULL,2),(11,1,1,7,NULL,3);
+            INSERT dbo.order_line VALUES(10,1,1,1,NULL,1.5),(10,1,1,2,NULL,1.5),(11,1,1,1,NULL,3);
+            """);
+        await global::Management.Tests.ManagementTransport.WithServerCertificate(async certificate=>{
+            await using var issuer=await global::Management.Tests.OidcDevelopmentIssuer.StartAsync();
+            using var verifier=new OidcTokenVerifier(issuer.Settings);
+            var subject=new SecuritySubjectId(issuer.Id,"delivery-writer");
+            var adapter=host.Databases.Resolve(database).Adapter;
+            var serverId=Guid.NewGuid();
+            var databaseId=Guid.NewGuid();
+            var schemaId=Guid.NewGuid();
+            var procedureId=Guid.NewGuid();
+            var roleId=Guid.NewGuid();
+            var tables=adapter.GetTables().ToDictionary(table=>table.StableObjectId!.Value,table=>(table.TableName,Id:Guid.NewGuid()));
+            using var authorization=new AuthorizationManager(new(1,[
+                new(serverId,null,SecurityResourceKind.Server,"gateway"),new(databaseId,serverId,SecurityResourceKind.Database,database),
+                new(schemaId,databaseId,SecurityResourceKind.Schema,"dbo"),new(procedureId,schemaId,SecurityResourceKind.Procedure,"delivery"),
+                ..tables.Values.Select(table=>new SecurityResource(table.Id,schemaId,SecurityResourceKind.Table,table.TableName))
+            ],[new(roleId,"writer",[new(databaseId,SecurityPermission.Discover),new(procedureId,SecurityPermission.Execute),
+                ..tables.Values.Select(table=>new PermissionRule(table.Id,SecurityPermission.Read|SecurityPermission.Update|SecurityPermission.Delete))
+            ])],[new(subject,SecurityPrincipalKind.User,roleId)]));
+            var access=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
+                using var login=authorization.CreateSession(identity);
+                return ValueTask.FromResult<AuthorizationLease?>(login.BeginOperation(cancellation));
+            },id=>id==database?databaseId:null,
+                (target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var table)?table.Id:null,
+                (target,kind,schema,name)=>ReferenceEquals(target,adapter)&&kind==SecurityResourceKind.Procedure&&schema=="dbo"&&name=="delivery"?procedureId:null);
+            using var tds=TdsServer.CreateAuthenticated(0,engine,certificate,access,
+                (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(authorization.CreateSession(identity)));
+            tds.Start();
+            var pin=Path.Combine(root,"delivery-tds.cer");
+            await File.WriteAllBytesAsync(pin,certificate.Export(X509ContentType.Cert));
+            var settings=new SqlClient.SqlConnectionStringBuilder{DataSource="127.0.0.1,"+tds.Port,InitialCatalog=database,
+                Encrypt=SqlClient.SqlConnectionEncryptOption.Strict,Pooling=false,ConnectTimeout=5,ConnectRetryCount=0};
+            settings["Server Certificate"]=pin;
+            await using var connection=new SqlClient.SqlConnection(settings.ConnectionString){
+                AccessToken=issuer.CreateToken(global::Management.Tests.OidcDevelopmentIssuer.Audience,subject.Value,scope:"seamless.database")
+            };
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+            await connection.OpenAsync(timeout.Token);
+            var messages=new List<string>();
+            connection.InfoMessage+=(_,args)=>messages.Add(args.Message);
+            await Run("SET ARITHABORT ON;");
+            var row=await Invoke(5,"@d_w_id");
+            Assert.Equal(new object?[]{1,5,new DateTime(2026,12,12,3,4,5)},row);
+            Assert.Equal(10,messages.Count(message=>message.StartsWith("D: ",StringComparison.Ordinal)));
+            Assert.Equal(0,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.new_order WHERE no_o_id=10"));
+            Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.new_order WHERE no_o_id=11"));
+            Assert.Equal(2,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.orders WHERE o_id=10 AND o_carrier_id=5"));
+            Assert.Equal(2,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.order_line WHERE ol_o_id=10 AND ol_delivery_d IS NOT NULL"));
+            Assert.Equal(104m,Balance(1));
+            Assert.Equal(204m,Balance(2));
+
+            var implicitFailure=await Invoke(256,"ErrorNumber");
+            Assert.Equal(new object?[]{220,16,2,"dbo.delivery",34},implicitFailure[..5]);
+            Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.new_order WHERE no_o_id=11"));
+
+            await Run("BEGIN TRANSACTION;");
+            await Run("UPDATE dbo.customer SET c_balance=900 WHERE c_d_id=2;");
+            var failure=await Invoke(256,"ErrorNumber",hasTransactionError:true);
+            Assert.Equal(new object?[]{220,16,2,"dbo.delivery",34},failure[..5]);
+            using(var count=new SqlClient.SqlCommand("SELECT @@TRANCOUNT",connection)){
+                Assert.Equal(0,await count.ExecuteScalarAsync(timeout.Token));
+            }
+            Assert.Equal(204m,Balance(2));
+            Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.new_order WHERE no_o_id=11"));
+            Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.order_line WHERE ol_o_id=11 AND ol_delivery_d IS NULL"));
+
+            messages.Clear();
+            await Run("SET ARITHABORT OFF;");
+            var withWarnings=await Invoke(256,"@d_w_id");
+            Assert.Contains("Arithmetic overflow occurred.",messages);
+            Assert.Equal(256,withWarnings[1]);
+            Assert.Equal(0,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.new_order"));
+            Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.orders WHERE o_id=11 AND o_carrier_id IS NULL"));
+            Assert.Equal(107m,Balance(1));
+
+            async Task Run(string sql){
+                using var command=new SqlClient.SqlCommand(sql,connection);
+                await command.ExecuteNonQueryAsync(timeout.Token);
+            }
+            async Task<object?[]> Invoke(int carrier,string firstColumn,bool hasTransactionError=false){
+                using var command=new SqlClient.SqlCommand($"EXEC dbo.delivery @d_w_id=1,@d_o_carrier_id={carrier},@timestamp='2026-12-12T03:04:05';",connection);
+                await using var reader=await command.ExecuteReaderAsync(timeout.Token);
+                Assert.Equal(firstColumn,reader.GetName(0));
+                Assert.True(await reader.ReadAsync(timeout.Token));
+                var result=new object[reader.FieldCount];
+                reader.GetValues(result);
+                if(hasTransactionError){
+                    var error=await Assert.ThrowsAsync<SqlClient.SqlException>(Drain);
+                    Assert.Equal(266,error.Number);
+                    Assert.Equal((byte)2,error.State);
+                }else{await Drain();}
+                return result;
+
+                async Task Drain(){
+                    Assert.False(await reader.ReadAsync(timeout.Token));
+                    Assert.False(await reader.NextResultAsync(timeout.Token));
+                }
+            }
+        },includeLoopbackAddress:true);
+
+        decimal Balance(int district)=>Assert.IsType<decimal>(Assert.Single(engine.Execute($"SELECT c_balance FROM dbo.customer WHERE c_d_id={district}",session).Rows)[0]);
+        static TableCatalog Table(string name,(string Name,DatabaseType Type)[] columns,params string[] keys)=>new(name,
+            columns.Select((column,index)=>new ColumnCatalog(index,column.Name,column.Type,false)).ToArray(),
+            keys.Length==0?null:new("PK_"+name,keys.Select(key=>new KeyColumnCatalog(key,false)).ToArray()));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -34,7 +182,7 @@ public sealed class SqlTransactionSemantics{
             using Seamless.Database;
             using System.Linq;
             namespace {{initial.Generated.TypeNamespace}}{
-                public sealed partial class {{initial.Generated.DatabaseName}}{
+                public sealed partial class {{GeneratedDatabase.ContainerClassName}}{
                     [DatabaseConstraint]
                     private static bool StockMatchesMovements(IReader rows)=>
                         rows.dbo.Stock.Sum(row=>(long)row.Quantity)==rows.dbo.Movements.Sum(row=>(long)row.Quantity);
@@ -97,7 +245,7 @@ public sealed class SqlTransactionSemantics{
                 }
                 namespace {{ns}}.Procedures{
                     public static class Routines{
-                        extension({{initial.Generated.DatabaseName}}.IdboTransaction db){
+                        extension({{GeneratedDatabase.ContainerClassName}}.IdboTransaction db){
                             [Procedure,global::Seamless.FLinq.LinqIntercept(true)]
                             public void KeepPositive(bool apply){
                                 if(apply){
@@ -1445,6 +1593,16 @@ public sealed class SqlTransactionSemantics{
             namespace SqlTriggerFixture {
                 internal static partial class DatabaseGenerator;
                 public readonly record struct FullRow(int Id,int Amount);
+                public static class Writes{
+                    public static int Update(ISqlProcedureWriteControl output,bool fail){
+                        var evaluated=0;
+                        return output.UpdateWhere("",nameof(Db.FullRows),nameof(FullRow.Amount),(FullRow row)=>row.Id==1,row=>{
+                            if(fail&&++evaluated==2){throw new global::Seamless.Database.Query.SqlQueryException("test statement failure",220);}
+                            return row.Amount+100;
+                        });
+                    }
+                    public static int Delete(ISqlProcedureWriteControl output)=>output.DeleteWhere("",nameof(Db.FullRows),(FullRow row)=>row.Id==1);
+                }
                 public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options){
                     public Table<Keys.Items,Tables.Items> Items=>this.Table<Keys.Items,Tables.Items>(static row=>row.Key)
                         .After(TriggerEvent.Insert|TriggerEvent.Update|TriggerEvent.Delete,Audit);
@@ -1507,6 +1665,29 @@ public sealed class SqlTransactionSemantics{
             Assert.Equal(2627,fullRowCollision.Number);
             Assert.Equal(new[]{20,30},engine.Execute("SELECT Amount FROM FullRows ORDER BY Amount;",session).Rows
                 .Select(static row=>(int)row[0]!).ToArray());
+
+            var target=registry.Resolve("fixture");
+            var writes=type.Assembly.GetType("SqlTriggerFixture.Writes",throwOnError:true)!;
+            using var storage=new global::Seamless.Execution.ExecutionScope();
+            using var output=new AuthorProcedureOutput(storage,default,session,"fixture",false,null,null,null,
+                mutation=>engine.ExecuteProcedureMutation(target,session,mutation));
+            Execute(engine,session,"BEGIN TRANSACTION;");
+            Assert.Equal(2,RunMutation("Update",[output,false]));
+            Assert.Equal(new[]{120,130},ReadAmounts());
+
+            Assert.Equal(220,Assert.Throws<SqlQueryException>(()=>RunMutation("Update",[output,true])).Number);
+            Assert.Equal(new[]{120,130},ReadAmounts());
+            Assert.Equal(2,RunMutation("Delete",[output]));
+            Assert.Empty(ReadAmounts());
+            Execute(engine,session,"ROLLBACK TRANSACTION;");
+            Assert.Equal(new[]{20,30},ReadAmounts());
+
+            int[] ReadAmounts()=>engine.Execute("SELECT Amount FROM FullRows ORDER BY Amount;",session).Rows
+                .Select(static row=>(int)row[0]!).ToArray();
+            int RunMutation(string method,object?[] arguments)=>session.Run(()=>{
+                using var context=DatabaseRegistry.EnterSqlSession(session);
+                return (int)CompiledFixtureCall.Bind(writes.GetMethod(method)!,wrapTargetExceptions:false).Invoke(null,arguments)!;
+            });
         }finally{context.Unload();}
     }
 
@@ -1614,6 +1795,27 @@ public sealed class SqlTransactionSemantics{
         var results=engine.ExecuteBatch("BEGIN TRY INSERT dbo.t(id,n) VALUES(2,2),(1,3); END TRY BEGIN CATCH SELECT XACT_STATE() AS state; BEGIN TRY COMMIT TRANSACTION; END TRY BEGIN CATCH SELECT ERROR_NUMBER() AS error; END CATCH; ROLLBACK TRANSACTION; END CATCH",session);
         Assert.Equal(2,results.Count(static result=>result.Columns.Count>0));Assert.Equal((short)-1,Assert.Single(results[0].Rows)[0]);Assert.Equal(3930,Assert.Single(results[1].Rows)[0]);Assert.False(session.IsInTransaction);
         Execute(engine,session,"BEGIN TRANSACTION");Assert.ThrowsAny<Exception>(()=>Execute(engine,session,"INSERT dbo.t(id,n) VALUES(2,2),(1,3)"));Assert.False(session.IsInTransaction);Assert.Equal(1,Scalar(engine,session,"SELECT COUNT(*) FROM dbo.t"));
+    }
+
+    [Fact]
+    public void ArithmeticAbortIsRetainedByTheSqlSessionAndClearedOnReset(){
+        using var database=Database();
+        var engine=new SqlExecutionEngine(new InProcessDatabaseAdapter(database));
+        using var session=new SessionContext(8,database.DatabaseName);
+        using var other=new SessionContext(9,database.DatabaseName);
+
+        Execute(engine,session,"SET ARITHABORT ON");
+        Assert.True(session.ArithAbort);
+        Assert.False(other.ArithAbort);
+        Assert.False(session.XactAbort);
+        Execute(engine,session,"SET ARITHABORT OFF");
+        Assert.False(session.ArithAbort);
+        Execute(engine,session,"SET XACT_ABORT, ARITHABORT ON");
+        Assert.True(session.ArithAbort);
+        Assert.True(session.XactAbort);
+        session.Reset();
+        Assert.False(session.ArithAbort);
+        Assert.False(session.XactAbort);
     }
 
     [Fact]

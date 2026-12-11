@@ -1,12 +1,7 @@
 <section class="文書領域 対象文書 @(状態.表示=="C#"?"コード文書":null)" aria-label="@状態.名前" data-文書対象="@状態.名前">
     @if(!一括データ表示か){
-    <nav class="表示切替" aria-label="@表示文言.取得("文書の表示")">
-        @foreach(var 項目 in 状態.表示項目){
-            var 統合タブ=this.計画と編集を統合か&&項目=="実行計画";
-            var 選択中=状態.表示==項目||統合タブ&&状態.表示=="C#";
-            <button role="tab" aria-selected="@選択中.ToString().ToLowerInvariant()" data-選択中="@選択中.ToString().ToLowerInvariant()" data-navigation-csharp="@(項目=="C#"||統合タブ?"true":null)" data-ui-sound="change" @onclick="()=>表示変更時Async(項目)"><操作アイコン 種類="@表示アイコン(項目)"/>@表示文言.取得(統合タブ?"C#・実行計画":項目)</button>
-        }
-    </nav>
+        <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 項目="タブ項目()" 選択ID="@選択タブ" 接頭辞="@状態.ID"
+                 操作音="change" 選択変更時="表示変更時Async"/>
     }
     @if(this.計画と編集を統合か&&!this.一括データ表示か&&this.状態.表示 is "実行計画" or "C#"){
         <div class="計画編集操作">
@@ -18,7 +13,7 @@
         </div>
     }
     @if(状態.データを開いたか){
-        <div hidden="@(!一括データ表示か&&状態.表示!="データ")">
+        <div @attributes="@(タブ欄("データ"))" hidden="@(!一括データ表示か&&状態.表示!="データ")">
         @if(this.下書きデータか){
             @if(this.下書き実行可能か&&this.計画の検証キー is{} 下書き&&this.読取ビュー is{} 定義){
                 <関数データ DB名="@DB名" 定義ID="@状態.定義ID" 対象="状態.対象!" ビュー="定義" 公開版="公開版" 下書き="下書き"
@@ -42,7 +37,7 @@
         </div>
     }
     @if(this.最適化を開いたか){
-        <div hidden="@(状態.表示!="最適化")">
+        <div @attributes="@(タブ欄("最適化"))" hidden="@(状態.表示!="最適化")">
             @if(this.下書きありか&&this.公開計画要求() is not null){
                 <label>@表示文言.取得("表示する版")
                     <select @bind="this.最適化で選んだ版">
@@ -62,10 +57,14 @@
         </div>
     }
     @if(状態.編集部品を開いたか){
-        <div hidden="@(一括データ表示か||状態.表示 is not ("構造" or "C#"))"><対象定義エディター @ref="エディター" 定義="定義" 公開定義="公開定義" 公開対象="公開対象" 比較本文変更時="比較本文変更時" 検証診断="検証診断" 公開版="公開版" 対象="状態.対象!" 確認診断="@(状態.CSharp診断 is{} 診断&&ReferenceEquals(診断.定義,定義)?(診断.部分ID,診断.診断):null)" 表示モード="@編集表示" 表示モード変更時="編集表示変更時" 定義変更時="定義変更時" 未保存変更時="未保存時" 型候補="型候補" 編集可能か="編集可能か"/></div>
+        @if(状態.表示=="C#"&&!一括データ表示か){@ビルド用操作}
+        <div @attributes="@(タブ欄(状態.表示=="構造"?"構造":"C#"))" class="@(状態.表示=="C#"&&生成欄 is not null?"DB定義コード DB定義コード二段":null)" hidden="@(一括データ表示か||状態.表示 is not ("構造" or "C#"))">
+            <div class="@(状態.表示=="C#"?"DB定義コード上段":null)"><対象定義エディター @ref="エディター" ビルド用公開DB="ビルド用公開DB" 定義="定義" 公開定義="公開定義" 公開対象="公開対象" 比較本文変更時="比較本文変更時" 検証診断="検証診断" 公開版="公開版" 対象="状態.対象!" 確認診断="@(状態.CSharp診断 is{} 診断&&ReferenceEquals(診断.定義,定義)?(診断.部分ID,診断.診断):null)" 表示モード="@編集表示" 表示モード変更時="編集表示変更時" 定義変更時="定義変更時" 未保存変更時="未保存時" 型候補="型候補" 編集可能か="編集可能か"/></div>
+            @if(状態.表示=="C#"&&!一括データ表示か){@生成欄}
+        </div>
     }
     @if(状態.計画を開いたか){
-        <div hidden="@(状態.表示!="実行計画")">
+        <div @attributes="@(タブ欄("実行計画"))" hidden="@(状態.表示!="実行計画")">
             @if(公開計画を表示か||計画要求 is null){
                 @if(計画の案内 is{} 案内){<p role="status">@表示文言.取得(案内)</p>}
                 <検証診断ポップアップ 診断="検証診断"/>
@@ -78,18 +77,31 @@
         </div>
     }
     @if(状態.履歴を開いたか){
-        <div hidden="@(一括データ表示か||状態.表示 is not ("実行履歴" or "アクセス履歴"))">
+        <div @attributes="@(タブ欄(状態.対象?.Kind=="Table"?"アクセス履歴":"実行履歴"))" hidden="@(一括データ表示か||状態.表示 is not ("実行履歴" or "アクセス履歴"))">
         @if(状態.対象?.Kind!="Table"){<実績履歴 DB定義ID="@状態.定義ID" 対象ID="@実行対象ID" 実績選択時="実績選択時Async"/>}
         <オブジェクト履歴 DB名="@DB名" 対象ID="@実行対象ID" テーブルか="@(状態.対象?.Kind=="Table")"/>
         </div>
     }
 </section>
 @code{
+    private string 選択タブ=>this.計画と編集を統合か&&this.状態.表示=="C#"?"実行計画":this.状態.表示;
+    private 表示タブ列.項目情報[] タブ項目()=>this.状態.表示項目.Select(項目=>{
+        var 統合=this.計画と編集を統合か&&項目=="実行計画";
+        return new 表示タブ列.項目情報(項目,表示文言.取得(統合?"C#・実行計画":項目),表示アイコン(項目),CSharpへ移動か:項目=="C#"||統合);
+    }).ToArray();
+    private Dictionary<string,object>? タブ欄(string 表示)=>this.一括データ表示か||this.状態.表示!=表示?null:new(){
+        ["id"]=表示タブ列.欄ID(this.状態.ID,this.選択タブ)!,
+        ["role"]="tabpanel",
+        ["aria-label"]=表示文言.取得(this.計画と編集を統合か&&this.選択タブ=="実行計画"?"C#・実行計画":this.選択タブ)
+    };
+    [Parameter]public RenderFragment? 生成欄{get;set;}
+    [Parameter]public RenderFragment? ビルド用操作{get;set;}
     [Parameter,EditorRequired]public 対象文書状態 状態{get;set;}=default!;
     [Parameter,EditorRequired]public Definition 定義{get;set;}=default!;
     [Parameter]public DiagnosticInfo[] 検証診断{get;set;}=[];
     [Parameter]public string DB名{get;set;}="";
     [Parameter]public Definition? 公開定義{get;set;}
+    [Parameter]public Definition? ビルド用公開DB{get;set;}
     [Parameter]public CatalogObject? 公開対象{get;set;}
     [Parameter]public Func<(Definition 元,Definition 更新),bool>? 比較本文変更時{get;set;}
     [Parameter]public long 公開版{get;set;}

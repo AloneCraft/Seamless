@@ -11,7 +11,7 @@ public sealed class SqlDefinitionConverter{
         Assert.Empty(converted.Diagnostics);
         Assert.NotNull(converted.CSharp);
         var snapshot=NativeCompilationSnapshot.Create("sql-import",converted.CSharp.Files.Select(f=>new NativeSourceFile(f.RelativePath,f.Content)),[typeof(DatabaseCatalog).Assembly.Location]);
-        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,converted.CSharp.TypeNamespace+"."+converted.CSharp.DatabaseName);
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,converted.CSharp.TypeFullName);
         Assert.Empty(analysis.Diagnostics.Where(d=>d.Severity==NativeDiagnosticSeverity.CompilationError));
         var table=Assert.Single(analysis.Database.Tables);
         Assert.Equal("Items",table.Name);

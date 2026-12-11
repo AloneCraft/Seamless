@@ -4,25 +4,24 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"TransactionID\",\"IdentitySeed\":100000,\"IdentityIncrement\":1,\"InitialIdentityValue\":213442},{\"Kind\":\"Default\",\"Name\":\"ReferenceOrderLineID\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_TransactionHistory_ReferenceOrderLineID\"},{\"Kind\":\"Default\",\"Name\":\"TransactionDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_TransactionHistory_TransactionDate\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_TransactionHistory_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_TransactionHistory_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_TransactionHistory_TransactionType\",\"Definition\":\"(upper([TransactionType])=\\u0027P\\u0027 OR upper([TransactionType])=\\u0027S\\u0027 OR upper([TransactionType])=\\u0027W\\u0027)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"TransactionType\"}}]")]
 public partial struct TransactionHistory {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int TransactionID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ReferenceOrderID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ReferenceOrderLineID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime TransactionDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string TransactionType { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int Quantity { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal ActualCost { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@TransactionDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@TransactionType)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=1},
+        new(nameof(@ActualCost)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="TransactionID", @IdentitySeed=100000, @IdentityIncrement=1, @InitialIdentityValue=213442}, new {@Kind="Default", @Name="ReferenceOrderLineID", @DefaultDefinition="((0))", @DefaultConstraintName="DF_TransactionHistory_ReferenceOrderLineID"}, new {@Kind="Default", @Name="TransactionDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_TransactionHistory_TransactionDate"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_TransactionHistory_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_TransactionHistory_Product_ProductID", @ReferencedSchema="Production", @ReferencedTable="Product", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_TransactionHistory_TransactionType", @Definition="(upper([TransactionType])='P' OR upper([TransactionType])='S' OR upper([TransactionType])='W')", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="TransactionType"}}};
 }

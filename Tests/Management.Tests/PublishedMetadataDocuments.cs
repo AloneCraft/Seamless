@@ -7,16 +7,81 @@ using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Components;
+using Seamless.Management.Server;
 
 namespace Management.Tests;
 
 public sealed class PublishedMetadataDocuments{
+    private static ServiceProvider RenderServices(IManagementOperations operations)=>new ServiceCollection()
+        .AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>()
+        .AddSingleton<IManagerBrowserSessions>(_=>new LocalBrowserSessions(Guid.NewGuid()))
+        .AddSingleton(provider=>new ManagerStageReplaySession(new(null),provider.GetRequiredService<IManagerBrowserSessions>(),()=>Task.FromResult<string?>(null)))
+        .BuildServiceProvider();
+
+    private static async Task OpenCatalogAsync(WorkspaceStartup.TestWorkspace workspace){
+        await workspace.ReadCatalogAsync();
+        var database=new CatalogDatabase("db:db","Native","db",1,MetadataOperations.Hash,false);
+        await (Task)typeof(管理ワークスペース).GetMethod("DB文書を読み込むAsync",BindingFlags.Instance|BindingFlags.NonPublic)!
+            .Invoke(workspace,[database])!;
+        workspace.Refresh();
+    }
+    [Theory]
+    [InlineData("最適化前","Original body")]
+    [InlineData("最適化後","Generated body")]
+    [InlineData("取り込み元SQL","SELECT 42")]
+    public async Task SelectedPublishedCodeUsesTheReadonlyEditor(string selection,string text){
+        var operations=DispatchProxy.Create<IManagementOperations,MetadataOperations>();
+        var calls=(MetadataOperations)operations;
+        calls.ViewSource=new("Original body","Generated body","SELECT 42");
+        var database=new CatalogDatabase("db:db","Native","db",1,MetadataOperations.Hash,false);
+        var document=new 対象文書状態(database.Id,database.DefinitionId,MetadataOperations.View){公開表示=selection};
+        using var services=RenderServices(operations);
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var output=await renderer.RenderComponentAsync<公開対象文書>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                [nameof(公開対象文書.DB)]=database,
+                [nameof(公開対象文書.状態)]=document,
+                [nameof(公開対象文書.表示中か)]=true,
+                [nameof(公開対象文書.カタログ版)]="v1"
+            }));
+            var html=WebUtility.HtmlDecode(output.ToHtmlString());
+            var panel=表示タブ列.欄ID(document.ID,selection);
+            Assert.Contains($"aria-selected=\"true\" aria-controls=\"{panel}\"",html);
+            Assert.Contains($"role=\"tabpanel\" id=\"{panel}\"",html);
+            Assert.Contains("data-コードコピー=",html);
+            Assert.Contains("readonly",html);
+            Assert.Contains(text,html);
+            Assert.Equal(0,calls.SourceCalls);
+        });
+    }
+    [Fact]public async Task SharedTabsExposeTheSelectedViewInBothStates(){
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            foreach(var selection in new[]{"source","graph","missing","disabled"}){
+                var rendered=await renderer.RenderComponentAsync<表示タブ列>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                    [nameof(表示タブ列.ラベル)]="リレーションシップの表示",
+                    [nameof(表示タブ列.項目)]=new 表示タブ列.項目情報[]{new("source","C#"),new("graph","グラフ"),new("disabled","無効",無効か:true)},
+                    [nameof(表示タブ列.接頭辞)]="relationship",
+                    [nameof(表示タブ列.選択ID)]=selection
+                }));
+                var sourceSelected=selection!="graph";
+                var html=rendered.ToHtmlString();
+                Assert.Contains("role=\"tablist\"",html);
+                Assert.Contains($"aria-selected=\"{(sourceSelected?"true":"false")}\" aria-controls=\"relationship-source\"",html);
+                Assert.Contains($"aria-selected=\"{(sourceSelected?"false":"true")}\" aria-controls=\"relationship-graph\"",html);
+                Assert.Contains("aria-controls=\"relationship-disabled\" tabindex=\"-1\" disabled",html);
+            }
+        });
+    }
+
     [Fact]public async Task RootCatalogSchemaDoesNotCreateAnEmptySchemaBranchOrDuplicateRootObjects(){
         var operations=DispatchProxy.Create<IManagementOperations,MetadataOperations>();
-        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        using var provider=RenderServices(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             WorkspaceStartup.TestWorkspace? workspace=null;
             await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("viewer",[new("Native",ManagementPermission.View)],false)}}));
+            await OpenCatalogAsync(workspace!);
             var documents=(Dictionary<string,公開DB表示状態>)typeof(管理ワークスペース).GetField("公開DB一覧",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(workspace)!;
             var document=documents["db:db"];Assert.Equal("dbo0",Assert.Single(document.スキーマ));
             var tree=await renderer.RenderComponentAsync<DBオブジェクトツリー>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"スキーマ",document.スキーマ},{"オブジェクト",document.オブジェクト}}));
@@ -25,10 +90,11 @@ public sealed class PublishedMetadataDocuments{
     }
     [Fact]public async Task ViewerUsesOnlyPublishedMetadataAndReaderReusesTheReadonlyGrid(){
         var operations=DispatchProxy.Create<IManagementOperations,MetadataOperations>();var calls=(MetadataOperations)operations;
-        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        using var provider=RenderServices(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             WorkspaceStartup.TestWorkspace? workspace=null;
             var rendered=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("viewer",[new("Native",ManagementPermission.View)],false)}}));
+            await OpenCatalogAsync(workspace!);
             var overview=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.DoesNotContain("<h1>Native</h1>",overview);Assert.DoesNotContain("<h1>データベース</h1>",overview);Assert.Contains("role=\"navigation\" aria-label=\"データベース\"",overview);
             typeof(管理ワークスペース).GetMethod("公開対象を開く",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,["db:db",MetadataOperations.Table]);workspace!.Refresh();
             var html=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.Contains("公開メタデータ・読取専用",html);Assert.Contains("ReadRows",html);Assert.DoesNotContain("対象のC#",html);Assert.DoesNotContain("role=\"tab\" aria-selected=\"false\"",html);Assert.Equal(0,calls.Reads);Assert.Equal(0,calls.SourceCalls);
@@ -41,8 +107,13 @@ public sealed class PublishedMetadataDocuments{
             typeof(管理ワークスペース).GetProperty("利用者")!.SetValue(workspace,new UserInfo("viewer",[new("Native",ManagementPermission.View|ManagementPermission.ReadRows)],false));workspace.Refresh();
             html=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.Equal(1,calls.Reads);Assert.Contains("class=\"データ表\"",html);Assert.Contains("readonly",html);Assert.DoesNotContain("行を追加</",html);Assert.Equal(0,calls.SourceCalls);
             var saved=((ブラウザー保存文書[] 文書,int? 選択))typeof(管理ワークスペース).GetMethod("保存文書を取得",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,null)!;var document=Assert.Single(saved.文書,item=>item.Kind=="Table");Assert.True(document.PublishedOnly);Assert.Empty(document.DefinitionHash);
-            typeof(管理ワークスペース).GetMethod("公開対象を開く",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,["db:db",MetadataOperations.View]);workspace.Refresh();html=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.Contains("ビューと関数の実行にはExecute権限が必要です。",html);
-            typeof(管理ワークスペース).GetProperty("利用者")!.SetValue(workspace,new UserInfo("viewer",[new("Native",ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute)],false));workspace.Refresh();html=WebUtility.HtmlDecode(rendered.ToHtmlString());Assert.Contains("問い合わせの実行",html);Assert.DoesNotContain("実行時の計測",html);Assert.DoesNotContain("対象のC#",html);Assert.Equal(0,calls.SourceCalls);
+            typeof(管理ワークスペース).GetMethod("公開対象を開く",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,["db:db",MetadataOperations.View]);
+            workspace.Refresh();
+            html=WebUtility.HtmlDecode(rendered.ToHtmlString());
+            Assert.Contains("問い合わせの実行",html);
+            Assert.DoesNotContain("実行時の計測",html);
+            Assert.DoesNotContain("対象のC#",html);
+            Assert.Equal(0,calls.SourceCalls);
         });
     }
     [Fact]public void PublishedReferencesRequireFormatFiveAndNeverUseASyntheticSourceHash(){
@@ -56,7 +127,7 @@ public sealed class PublishedMetadataDocuments{
         var operations=DispatchProxy.Create<IManagementOperations,MetadataOperations>();
         var calls=(MetadataOperations)operations;
         if(hasSource){calls.ViewSource=new("Original body","Generated body","SELECT 42");}
-        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        using var provider=RenderServices(operations);
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             WorkspaceStartup.TestWorkspace? workspace=null;
@@ -64,6 +135,7 @@ public sealed class PublishedMetadataDocuments{
                 ["Capture"]=(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value),
                 ["利用者"]=new UserInfo("viewer",[new("Native",ManagementPermission.View)],false)
             }));
+            await OpenCatalogAsync(workspace!);
             typeof(管理ワークスペース).GetMethod("公開対象を開く",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(workspace,["db:db",MetadataOperations.View]);
             workspace!.Refresh();
             var html=WebUtility.HtmlDecode(rendered.ToHtmlString());

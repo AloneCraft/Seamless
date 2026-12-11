@@ -4,25 +4,26 @@
 
 namespace AdventureWorks2017.Tables.dbo;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ErrorLogID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":null},{\"Kind\":\"Default\",\"Name\":\"ErrorTime\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ErrorLog_ErrorTime\"}]")]
 public partial struct ErrorLog {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ErrorLogID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ErrorTime { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(128,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string UserName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ErrorNumber { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? ErrorSeverity { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? ErrorState { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(126,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? ErrorProcedure { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? ErrorLine { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4000,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string ErrorMessage { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ErrorTime)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@UserName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=128},
+        new(nameof(@ErrorProcedure)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=126},
+        new(nameof(@ErrorMessage)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=4000},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ErrorLogID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=(object?)null}, new {@Kind="Default", @Name="ErrorTime", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ErrorLog_ErrorTime"}};
 }

@@ -13,11 +13,21 @@ namespace Seamless.Database.SqlServer.Functions;
 /// 記号(ハイフンなど)を含む文字列の大小が本物と違うことがある(等しいかどうかは変わらない)。
 /// </remarks>
 public sealed class SqlCollation{
+    private sealed class CollatedComparer(SqlCollation collation):StringComparer{
+        public override int Compare(string? left,string? right){
+            if(left is null){return right is null?0:-1;}
+            if(right is null){return 1;}
+            return collation.Compare(left.TrimEnd(' '),right.TrimEnd(' '));
+        }
+        public override bool Equals(string? left,string? right)=>this.Compare(left,right)==0;
+        public override int GetHashCode(string value)=>StringComparer.Ordinal.GetHashCode(collation.GroupKey(value)!);
+    }
     private static readonly ConcurrentDictionary<string,SqlCollation> cache=new(StringComparer.OrdinalIgnoreCase);
     private readonly CompareInfo compareInfo;
     private readonly CultureInfo culture;
     private SqlCollation(string name){
         this.Name=name;
+        this.Comparer=new CollatedComparer(this);
         var upper=name.ToUpperInvariant();
         string cultureName;
         if(upper.StartsWith("JAPANESE",StringComparison.Ordinal)){
@@ -52,6 +62,8 @@ public sealed class SqlCollation{
     }
     /// <summary>照合順序の名前。</summary>
     public string Name{get;}
+    /// <summary>C# クエリの比較・結合・グループ化・並べ替えに使う比較器。</summary>
+    public StringComparer Comparer{get;}
     /// <summary>varchar・char・text の文字コード。</summary>
     public int CodePage{get;}
     /// <summary>_BIN・_BIN2 のとき true。比較は UTF-16 の符号単位の順になる。</summary>

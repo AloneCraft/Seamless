@@ -1,7 +1,11 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 
 namespace Seamless.Database.Transfer;
 
@@ -28,19 +32,14 @@ public sealed record SeamlessCatalog(DatabaseCatalog Catalog,IReadOnlyList<Expor
 
 /// <summary>
 /// 生成した DB のコンテナの型から、表・列・型・キー・制約を読み、書き出し用の目録(<see cref="DatabaseCatalog"/>)にする。
-/// 取り込んだ表は、取り込みの生成器が残した元の型(<see cref="ImportedDatabaseColumnAttribute"/>)と制約(<see cref="ImportedDatabaseObjectAttribute"/>)から元の形に戻す。
-/// C# で書いた表は、C# の型を SQL Server の型へ対応させる。同じにならない所は回避策つきで Issues に入れる。
-/// 生成した DB は別の読み込み領域で読むことがあるので、属性は完全な名前で見分ける。
+/// C# の型と列・表に宣言した SQL の設定を読む。対応できない定義は回避策つきで Issues に入れる。
 /// </summary>
 public static class SeamlessCatalogReader{
-    private const string ObjectAttribute="Seamless.Database.ImportedDatabaseObjectAttribute";
-    private const string ColumnAttribute="Seamless.Database.ImportedDatabaseColumnAttribute";
-    private const string SourceAttribute="Seamless.Database.ImportedDatabaseSourceAttribute";
-    private const string XmlSchemaCollectionAttribute="Seamless.Database.ImportedDatabaseXmlSchemaCollectionAttribute";
 
     /// <summary>コンテナの型から目録を読む。</summary>
     public static SeamlessCatalog Read(Type containerType){
         ArgumentNullException.ThrowIfNull(containerType);
+        Dictionary<(string Type,string Property),ExpressionSyntax>? formulas=null;
         var declarations=DatabaseTableDeclaration.Read(containerType);
         var issues=new List<CompatibilityIssue>();
         var tables=new List<(string Schema,TableCatalog Table)>();
@@ -50,30 +49,25 @@ public static class SeamlessCatalogReader{
         foreach(var declaration in declarations){
             var arguments=declaration.Property.PropertyType.GetGenericArguments();
             var rowType=arguments[^1];
-            var origin=rowType.GetCustomAttributesData().SingleOrDefault(static data=>data.AttributeType.FullName==ObjectAttribute);
+            var origin=SqlTableDeclarations.IsDeclared(rowType);
             // [名前] スキーマはスキーマ型、表は表のプロパティ(行型の SqlName を写したもの)の名前。Container の直下の表は dbo。
             var (schema,name)=SchemaAndName(declaration);
-            var features=origin?.ConstructorArguments.ElementAtOrDefault(0).Value as string;
+            var features=SqlTableDeclarations.Read(rowType);
             var blocked=false;
             var columns=new List<ColumnCatalog>();
             var exportColumns=new List<ExportColumn>();
             var shape=GeneratedRecordShape.TryCreate(rowType);
-            // 取り込んだ表は、取り込みの印(ImportedDatabaseColumn)の付いたプロパティを宣言の順(= 元の列の順)に読む。
-            // 計算列は行のコンストラクターで受け取らないので、行の型の形(shape)の列には入らない。
-            var importedNames=rowType.GetProperties(BindingFlags.Public|BindingFlags.Instance)
-                .Where(static property=>property.GetCustomAttributesData().Any(static data=>data.AttributeType.FullName==ColumnAttribute))
-                .OrderBy(static property=>property.MetadataToken).Select(static property=>property.Name).ToArray();
-            var names=origin is not null&&importedNames.Length>0?importedNames
-                :shape?.Columns.ToArray()??rowType.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(static property=>property.GetIndexParameters().Length==0).Select(static property=>property.Name).ToArray();
+            var properties=DatabaseDefinitionSchema.ReadRowColumns(schema,name,rowType)
+                .Select(item=>item.Member).OfType<PropertyInfo>().ToArray();
+            var stored=shape?.Columns.ToHashSet(StringComparer.Ordinal);
             var nullability=new NullabilityInfoContext();
             var ordinal=0;
-            foreach(var propertyName in names){
-                var property=rowType.GetProperty(propertyName,BindingFlags.Public|BindingFlags.Instance)??throw new InvalidDataException($"行の型 {rowType.FullName} に列 {propertyName} がありません。");
-                var imported=property.GetCustomAttributesData().SingleOrDefault(static data=>data.AttributeType.FullName==ColumnAttribute);
-                if(imported is not null&&Named<bool>(imported,"IsSynthetic")){continue;}
+            foreach(var property in properties){
+                var declared=SqlColumnDeclarations.Read(property);
+                if(declared?.IsSynthetic==true){continue;}
                 var columnName=DatabaseNames.Of(property);
                 var nullable=Nullable.GetUnderlyingType(property.PropertyType) is not null||!property.PropertyType.IsValueType&&nullability.Create(property).ReadState!=NullabilityState.NotNull;
-                var type=imported is not null?ImportedType(imported,property.PropertyType,nullable):NativeType(property.PropertyType,nullable);
+                var type=declared is not null?DeclaredType(declared,property.PropertyType,nullable):NativeType(property.PropertyType,nullable);
                 if(type is null){
                     blocked=true;
                     issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_TYPE",
@@ -81,14 +75,23 @@ public static class SeamlessCatalogReader{
                         [new("ExcludeTable","この表を書き出しから外す。"),new("ChangeType","列の型を、SQL Server に対応する型(数値・文字列・日時・バイト列など)に変える。")]));
                     continue;
                 }
-                if(imported is null&&type.Kind==DatabaseTypeKind.Decimal){
-                    // C# の decimal は値ごとに桁と小数部の桁が変わる。SQL Server の decimal(p,s) は列で固定なので、黙って決めない。
-                    issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"DECIMAL_SCALE",
-                        "C# の decimal は値ごとに小数部の桁が変わるが、SQL Server の decimal は列ごとに桁(p,s)が固定。既定の decimal(38,10) では、小数部が10桁を超える値は丸められ、整数部が28桁を超える値は書き出せない。",
-                        [new("AcceptDefault","decimal(38,10) で書き出す。"),new("DeclarePrecision","列に [ImportedDatabaseColumn(…,Precision=p,Scale=s)] を付けて桁を決める。")]));
+                if(type.Kind==DatabaseTypeKind.String&&property.GetCustomAttribute<CollationAttribute>() is{} columnCollation){
+                    type=type with{Collation=columnCollation.Name};
                 }
-                columns.Add(new(ordinal++,columnName,type,false));
-                exportColumns.Add(new(propertyName,columnName));
+                var calculated=stored is not null&&!stored.Contains(property.Name)&&property.SetMethod is null;
+                var computed=calculated&&(formulas??=ReadFormulas(PublishedSqlObjects.ReadSource(containerType)))
+                    .TryGetValue((rowType.FullName!,property.Name),out var formula)
+                    ?TranslateFormula(formula,properties,stored!,containerType):null;
+                if(calculated&&computed is null){
+                    blocked=true;
+                    issues.Add(new(CompatibilityObjectKind.Column,schema,name,columnName,"UNSUPPORTED_COMPUTED_GETTER",
+                        $"計算プロパティ '{columnName}' の getter を SQL Server の式に変換できません。",
+                        [new("ExcludeTable","この表を書き出しから外す。")]));
+                }
+                columns.Add(new(ordinal++,columnName,type,false,ComputedDefinition:computed?.ToSql()){
+                    ComputedExpression=computed,IsComputedPersisted=computed is not null&&declared?.IsComputedPersisted==true
+                });
+                exportColumns.Add(new(property.Name,columnName));
             }
             var featureList=ParseFeatures(features);
             columns=ApplyColumnFeatures(columns,featureList);
@@ -97,15 +100,18 @@ public static class SeamlessCatalogReader{
             // 主キーを制約に残す前の生成物では、[Key] の付いた列(全部の列ではないとき)を主キーとみなす。
             // C# で書いた表は [Key] の列を主キーにする。
             var keyColumns=shape is{IsKeyed:true}?shape.KeyColumns.ToArray():[];
-            var declaredKey=keyColumns.Length>0&&(origin is null||keyColumns.Length<shape!.Columns.Count())
+            var declaredKey=keyColumns.Length>0&&(!origin||DatabaseNames.KeyColumns(rowType).Length>0)
                 &&keyColumns.All(column=>exportColumns.Any(item=>item.PropertyName==column))
                 ?new PrimaryKeyCatalog("PK_"+name,keyColumns.Select(column=>new KeyColumnCatalog(exportColumns.Single(item=>item.PropertyName==column).Name,false)).ToArray())
                 :null;
             var primaryKey=PrimaryKey(featureList)??declaredKey;
+            var retainedIndexes=Kind(featureList,"AdditionalIndexes").Select(static feature=>feature.GetProperty("Definition")
+                .Deserialize<SqlAdditionalIndex[]>()).SingleOrDefault()??[];
+            var (secondaryIndexes,additionalIndexes)=ReadSecondaryIndexes(rowType,name,columns,exportColumns,retainedIndexes);
             var table=new TableCatalog(name,columns,primaryKey,UniqueKeys(featureList),ForeignKeys(featureList),Checks(featureList),Triggers(featureList,containerType,schema,name)){
-                SecondaryIndexes=ReadSecondaryIndexes(rowType,name,columns,exportColumns),
+                SecondaryIndexes=secondaryIndexes,
                 TemporalPeriod=Kind(featureList,"TemporalPeriod").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlTemporalPeriod>()).SingleOrDefault(),
-                AdditionalIndexes=Kind(featureList,"AdditionalIndexes").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlAdditionalIndex[]>()).SingleOrDefault(),
+                AdditionalIndexes=additionalIndexes,
                 MemoryOptimized=Kind(featureList,"MemoryOptimized").Select(static feature=>feature.GetProperty("Definition").Deserialize<SqlMemoryOptimizedTable>()).SingleOrDefault(),
             };
             tables.Add((schema,table));
@@ -113,18 +119,33 @@ public static class SeamlessCatalogReader{
             byPath[declaration.Path]=(schema,name,exportColumns);
             pending.Add((declaration,schema,name,exportColumns));
         }
-        // C# で書いた外部キー(行型の列の [ForeignKey<参照先>])を、相手の表の SQL の名前に直す。
+        // C# の行型への参照を、同じデータベース内の表と列の SQL 名に直す。
         var native=new Dictionary<(string Schema,string Name),List<ForeignKeyCatalog>>();
         foreach(var (declaration,schema,name,columns) in pending){
-            foreach(var key in DatabaseNames.ForeignKeys(declaration.Property.PropertyType.GetGenericArguments()[^1])){
-                var parents=pending.Where(item=>item.Declaration.Property.PropertyType.GetGenericArguments()[^1]==key.Referenced).ToArray();
-                if(parents.Length!=1){throw new InvalidDataException($"表 {schema}.{name} の外部キーの相手の表 {key.Referenced.FullName} が{(parents.Length==0?"ありません":"複数あります")}。");}
-                var parent=parents[0];
-                var pairs=key.Columns.Zip(key.ReferencedColumns,(child,parentColumn)=>(columns.Single(column=>column.PropertyName==child.Name).Name,parent.Columns.Single(column=>column.PropertyName==parentColumn.Name).Name)).ToArray();
-                var fkName=key.Name??DatabaseNames.ForeignKeyName(name,parent.Name,pairs.Select(static pair=>pair.Item1));
-                if(!native.TryGetValue((schema,name),out var list)){list=[];native.Add((schema,name),list);}
-                list.Add(new(fkName,parent.Schema,parent.Name,pairs,"NO_ACTION","NO_ACTION"));
+            var row=declaration.Property.PropertyType.GetGenericArguments()[^1];
+            foreach(var key in DatabaseNames.ForeignKeys(row)){
+                Add(key.Referenced,key.Name,key.Columns.Zip(key.ReferencedColumns,(child,parent)=>(child.Name,parent.Name)));
             }
+            foreach(var key in SqlTableDeclarations.ForeignKeys(row)){
+                Add(key.ReferencedRow,key.Name,key.Columns.Select(pair=>(pair.Column,pair.ReferencedColumn)),key);
+            }
+
+            void Add(Type referenced,string? constraintName,IEnumerable<(string Child,string Parent)> pairs,TableForeignKey? options=null){
+                var parents=pending.Where(item=>item.Declaration.Property.PropertyType.GetGenericArguments()[^1]==referenced).ToArray();
+                if(parents.Length!=1){throw new InvalidDataException($"表 {schema}.{name} の外部キーの参照先 {referenced.FullName} を一意に決められません。");}
+                var parent=parents[0];
+                var sqlPairs=pairs.Select(pair=>(Column:ColumnName(columns,pair.Child),ReferencedColumn:ColumnName(parent.Columns,pair.Parent))).ToArray();
+                var fkName=constraintName??DatabaseNames.ForeignKeyName(name,parent.Name,sqlPairs.Select(static pair=>pair.Column));
+                if(!native.TryGetValue((schema,name),out var list)){list=[];native.Add((schema,name),list);}
+                list.Add(new(fkName,parent.Schema,parent.Name,sqlPairs,TableForeignKey.ActionName(options?.Delete??ForeignKeyAction.NoAction),
+                    TableForeignKey.ActionName(options?.Update??ForeignKeyAction.NoAction)){
+                    IsSystemNamed=options?.IsSystemNamed??false,IsDisabled=options?.IsDisabled??false,IsNotTrusted=options?.IsNotTrusted??false
+                });
+            }
+
+            string ColumnName(IReadOnlyList<ExportColumn> candidates,string property)=>
+                candidates.SingleOrDefault(column=>column.PropertyName==property)?.Name
+                ??throw new InvalidDataException($"表 {schema}.{name} の外部キーが参照する列 {property} を書き出せません。");
         }
         var schemas=tables.GroupBy(static item=>item.Schema,StringComparer.Ordinal).Select(group=>new SchemaCatalog(group.Key,group.Select(item=>{
             if(!native.TryGetValue((group.Key,item.Table.Name),out var foreignKeys)){return item.Table;}
@@ -133,38 +154,32 @@ public static class SeamlessCatalogReader{
                 AdditionalIndexes=item.Table.AdditionalIndexes,MemoryOptimized=item.Table.MemoryOptimized
             };
         }).ToArray())).ToArray();
-        // [名前] 取り込んだビュー・関数・手続きは、C# の宣言が無いものも含めて、アセンブリの ImportedDatabaseSource に名前が残っている。
-        ExportSourceDefinition[] Sources(ImportedDatabaseSourceKind kind)=>containerType.Assembly.GetCustomAttributesData()
-            .Where(data=>data.AttributeType.FullName==SourceAttribute&&Convert.ToInt32(data.ConstructorArguments[0].Value,CultureInfo.InvariantCulture)==(int)kind)
-            .Select(static data=>new ExportSourceDefinition((string)data.ConstructorArguments[1].Value!,(string)data.ConstructorArguments[2].Value!,"")).ToArray();
-        var views=Sources(ImportedDatabaseSourceKind.View);
-        var routines=Sources(ImportedDatabaseSourceKind.Routine);
-        var collections=containerType.Assembly.GetCustomAttributesData().Where(static data=>data.AttributeType.FullName==XmlSchemaCollectionAttribute)
-            .Select(static data=>new XmlSchemaCollectionCatalog((string)data.ConstructorArguments[0].Value!,(string)data.ConstructorArguments[1].Value!,(string)data.ConstructorArguments[2].Value!)).ToArray();
-        var objectSchemas=views.Concat(routines).Select(static item=>item.Schema).Concat(collections.Select(static item=>item.Schema))
+        var collections=SqlRestoreDeclarations.ReadXmlCollections(containerType.Assembly);
+        var objectSchemas=collections.Select(static item=>item.Schema)
             .Except(schemas.Select(static schema=>schema.Name),StringComparer.Ordinal).Order(StringComparer.Ordinal);
         schemas=[..schemas,..objectSchemas.Select(static name=>new SchemaCatalog(name,[]))];
-        var collation=containerType.GetField("ImportedDefaultCollation",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
+        var collation=containerType.GetField("SqlDefaultCollation",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
         var defaultCollation=collation is{IsLiteral:true}?collation.GetRawConstantValue() as string:null;
-        var aliasMetadata=containerType.GetField("ImportedSqlAliasMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var aliases=aliasMetadata is{IsLiteral:true}&&aliasMetadata.GetRawConstantValue() is string aliasJson?JsonSerializer.Deserialize<SqlAliasCatalog>(aliasJson):null;
-        var sequenceMetadata=containerType.GetField("ImportedSqlSequenceMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var sequences=sequenceMetadata is{IsLiteral:true}&&sequenceMetadata.GetRawConstantValue() is string sequenceJson?JsonSerializer.Deserialize<SqlSequenceDefinition[]>(sequenceJson):null;
-        var policyMetadata=containerType.GetField("ImportedSqlSecurityPolicyMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var policies=policyMetadata is{IsLiteral:true}&&policyMetadata.GetRawConstantValue() is string policyJson?JsonSerializer.Deserialize<SqlSecurityPolicy[]>(policyJson):null;
-        var securityMetadata=containerType.GetField("ImportedSqlDatabaseSecurityMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var security=securityMetadata is{IsLiteral:true}&&securityMetadata.GetRawConstantValue() is string securityJson?JsonSerializer.Deserialize<SqlDatabaseSecurity>(securityJson):null;
-        var memoryMetadata=containerType.GetField("ImportedSqlMemoryOptions",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var memoryOptions=memoryMetadata is{IsLiteral:true}&&memoryMetadata.GetRawConstantValue() is string memoryJson?JsonSerializer.Deserialize<SqlMemoryOptimizedDatabase>(memoryJson):null;
-        var triggerMetadata=containerType.GetField("ImportedSqlDatabaseTriggerMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var databaseTriggers=triggerMetadata is{IsLiteral:true}&&triggerMetadata.GetRawConstantValue() is string triggerJson?JsonSerializer.Deserialize<SqlDatabaseTrigger[]>(triggerJson):null;
-        var encryptionMetadata=containerType.GetField("ImportedSqlColumnEncryptionMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var encryption=encryptionMetadata is{IsLiteral:true}&&encryptionMetadata.GetRawConstantValue() is string encryptionJson?JsonSerializer.Deserialize<SqlColumnEncryptionCatalog>(encryptionJson):null;
-        var fullTextMetadata=containerType.GetField("ImportedSqlFullTextMetadata",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly);
-        var fullText=fullTextMetadata is{IsLiteral:true}&&fullTextMetadata.GetRawConstantValue() is string fullTextJson?JsonSerializer.Deserialize<SqlFullTextCatalog>(fullTextJson):null;
-        var catalog=new DatabaseCatalog(containerType.Name,schemas,defaultCollation){
+        var aliases=containerType.GetField("SqlAliases",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlAliasCatalog;
+        var sequences=containerType.GetField("SqlSequences",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlSequenceDefinition[];
+        var policies=containerType.GetField("SqlSecurityPolicies",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlSecurityPolicy[];
+        var security=containerType.GetField("SqlDatabaseSecurity",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlDatabaseSecurity;
+        var memoryOptions=containerType.GetField("SqlMemoryOptions",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlMemoryOptimizedDatabase;
+        var triggers=containerType.GetField("SqlDatabaseTriggers",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlDatabaseTriggerDefinition[];
+        var encryption=containerType.GetField("SqlColumnEncryption",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlColumnEncryptionCatalog;
+        var fullText=containerType.GetField("SqlFullText",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+            ?.GetValue(null) as SqlFullTextCatalog;
+        var catalog=new DatabaseCatalog(DatabaseNames.ContainerOf(containerType),schemas,defaultCollation){
             XmlSchemaCollections=collections,ImportedSqlAliases=aliases,ImportedSqlSequences=sequences,
-            ImportedSqlSecurityPolicies=policies,ImportedSqlDatabaseSecurity=security,ImportedSqlMemoryOptions=memoryOptions,ImportedSqlDatabaseTriggers=databaseTriggers,
+            ImportedSqlSecurityPolicies=policies,ImportedSqlDatabaseSecurity=security,ImportedSqlMemoryOptions=memoryOptions,
+            ImportedSqlDatabaseTriggers=triggers?.Select(static trigger=>trigger.ToCatalog()).ToArray(),
             ImportedSqlColumnEncryption=encryption,ImportedSqlFullText=fullText
         };
         var fullRowTables=pending.Where(static item=>item.Declaration.Property.PropertyType.GetGenericTypeDefinition()==typeof(Table<>))
@@ -189,26 +204,247 @@ public static class SeamlessCatalogReader{
                 }
             }
         }
-        return new(catalog,exports,views,issues){Routines=routines,FullRowTables=fullRowTables};
+        return new(catalog,exports,[],issues){FullRowTables=fullRowTables};
     }
 
-    private static SecondaryIndexCatalog[] ReadSecondaryIndexes(Type row,string table,IReadOnlyList<ColumnCatalog> columns,IReadOnlyList<ExportColumn> mapped){
+    private static Dictionary<(string Type,string Property),ExpressionSyntax> ReadFormulas(PublishedSqlObjects? source){
+        var formulas=new Dictionary<(string Type,string Property),ExpressionSyntax>();
+        if(source is null){return formulas;}
+        var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines);
+        foreach(var file in source.Files){
+            var root=CSharpSyntaxTree.ParseText(file.Content,options,file.Path).GetRoot();
+            foreach(var property in root.DescendantNodes().OfType<PropertyDeclarationSyntax>()){
+                if(property.Parent is not TypeDeclarationSyntax type||type.Parent is TypeDeclarationSyntax
+                    ||type is not (StructDeclarationSyntax or RecordDeclarationSyntax)
+                    ||!property.Modifiers.Any(SyntaxKind.PublicKeyword)||property.Modifiers.Any(SyntaxKind.StaticKeyword)){continue;}
+                var getter=property.AccessorList?.Accessors is [var accessor]&&accessor.IsKind(SyntaxKind.GetAccessorDeclaration)
+                    ?accessor:null;
+                var expression=property.ExpressionBody?.Expression??getter?.ExpressionBody?.Expression
+                    ??(getter?.Body?.Statements is [ReturnStatementSyntax { Expression:{} result }]?result:null);
+                if(expression is null){continue;}
+                var namespaces=type.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse();
+                var name=string.Join(".",namespaces.Select(item=>string.Join(".",item.Name.DescendantTokens()
+                    .Where(token=>token.IsKind(SyntaxKind.IdentifierToken)).Select(token=>token.ValueText))).Append(type.Identifier.ValueText));
+                formulas[(name,property.Identifier.ValueText)]=expression;
+            }
+        }
+        return formulas;
+    }
+
+    private static SqlServerConstraintExpression? TranslateFormula(ExpressionSyntax syntax,PropertyInfo[] properties,IReadOnlySet<string> stored,Type containerType){
+        switch(syntax){
+            case ParenthesizedExpressionSyntax parentheses:
+                return Translate(parentheses.Expression);
+            case CheckedExpressionSyntax checkedExpression when checkedExpression.IsKind(SyntaxKind.CheckedExpression):
+                return Translate(checkedExpression.Expression);
+            case IdentifierNameSyntax identifier:
+                return Column(identifier.Identifier.ValueText);
+            case MemberAccessExpressionSyntax { Expression:ThisExpressionSyntax,Name:IdentifierNameSyntax member }:
+                return Column(member.Identifier.ValueText);
+            case LiteralExpressionSyntax literal when literal.Token.Value is int integer:
+                return new(SqlConstraintOperation.Int32,Integer:integer);
+            case LiteralExpressionSyntax literal when literal.Token.Value is decimal number&&number>=0:
+                return new(SqlConstraintOperation.Number,Literal:number.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
+            case InvocationExpressionSyntax call when JsonFormula(call) is{} json:
+                return json;
+            case InvocationExpressionSyntax call when Equivalent(call.Expression,"global::Seamless.Database.SqlServer.Functions.ConversionFunctions.TryIsoDateTime2")
+                && call.ArgumentList.Arguments is [{Expression:InvocationExpressionSyntax inputJson},{Expression:LiteralExpressionSyntax{Token.Value:int scale}}]
+                && scale is >=0 and <=7&&JsonFormula(inputJson) is {Operation:SqlConstraintOperation.JsonValue} value:
+                return new(SqlConstraintOperation.TryConvertDateTime2,value,new(SqlConstraintOperation.Int32,Integer:126),Integer:scale);
+            case InvocationExpressionSyntax call when Equivalent(call.Expression,"global::Seamless.Database.SqlServer.Functions.StringFunctions.Concat"):
+                if(call.ArgumentList.Arguments.Count is <2 or >254){return null;}
+                var arguments=new List<SqlServerConstraintExpression>();
+                foreach(var argument in call.ArgumentList.Arguments){
+                    if(argument.Expression is LiteralExpressionSyntax{Token.Value:string literal}){
+                        arguments.Add(new(SqlConstraintOperation.String,Literal:literal,Unicode:true));
+                    }else if(TextProperty(argument.Expression) is{} property){
+                        arguments.Add(new(SqlConstraintOperation.Column,Column:DatabaseNames.Of(property)));
+                    }else{return null;}
+                }
+                return new(SqlConstraintOperation.Concat,Arguments:arguments.ToArray());
+            case ConditionalExpressionSyntax
+                {Condition:IsPatternExpressionSyntax{Expression:{} probe,Pattern:ConstantPatternSyntax{Expression:LiteralExpressionSyntax nil}},
+                    WhenTrue:{} whenNull,WhenFalse:{} whenPresent}
+                when nil.IsKind(SyntaxKind.NullLiteralExpression)&&StoredProperty(probe) is{} column
+                    &&Equivalent(whenNull,"global::Seamless.Database.SqlServer.Types.Bit.Zero")
+                    &&Equivalent(whenPresent,"global::Seamless.Database.SqlServer.Types.Bit.One"):
+                return new(SqlConstraintOperation.Conditional,
+                    new(SqlConstraintOperation.IsNull,Left:new(SqlConstraintOperation.Column,Column:DatabaseNames.Of(column))),
+                    new(SqlConstraintOperation.ConvertBit,Left:new(SqlConstraintOperation.Int32,Integer:0)),
+                    Alternative:new(SqlConstraintOperation.ConvertBit,Left:new(SqlConstraintOperation.Int32,Integer:1)));
+            case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.CoalesceExpression)
+                &&binary.Left is CastExpressionSyntax{Type:NullableTypeSyntax{ElementType:PredefinedTypeSyntax numeric}} input
+                &&binary.Right is CastExpressionSyntax{Type:PredefinedTypeSyntax fallbackType} fallback
+                &&numeric.Keyword.IsKind(fallbackType.Keyword.Kind())
+                &&numeric.Keyword.Kind() is SyntaxKind.ByteKeyword or SyntaxKind.ShortKeyword or SyntaxKind.IntKeyword or SyntaxKind.LongKeyword or SyntaxKind.DecimalKeyword:
+                return Translate(input.Expression) is{} nullable
+                    &&Translate(fallback.Expression) is{} replacement&&replacement.TryExactDecimal(out _)
+                    ?new(SqlConstraintOperation.ReplaceNull,nullable,replacement):null;
+            case BinaryExpressionSyntax binary:
+                if(binary.IsKind(SyntaxKind.CoalesceExpression)&&TextFormula(binary) is{} text){return text;}
+                var operation=binary.Kind() switch{
+                    SyntaxKind.AddExpression=>SqlConstraintOperation.Add,
+                    SyntaxKind.SubtractExpression=>SqlConstraintOperation.Subtract,
+                    SyntaxKind.MultiplyExpression=>SqlConstraintOperation.Multiply,
+                    _=>(SqlConstraintOperation?)null
+                };
+                return operation is{} supported&&Translate(binary.Left) is{} left
+                    &&Translate(binary.Right) is{} right?new(supported,left,right):null;
+            default:
+                return HierarchyLevel(syntax);
+        }
+
+        SqlServerConstraintExpression? Translate(ExpressionSyntax expression)=>TranslateFormula(expression,properties,stored,containerType);
+        static bool Equivalent(ExpressionSyntax expression,string source)=>SyntaxFactory.AreEquivalent(expression,SyntaxFactory.ParseExpression(source));
+
+        SqlServerConstraintExpression? JsonFormula(InvocationExpressionSyntax call){
+            const string functions="global::Seamless.Database.SqlServer.Functions.JsonFunctions.";
+            if(call.ArgumentList.Arguments is not [{Expression:{} input},{Expression:LiteralExpressionSyntax{Token.Value:string property}}]
+                ||TextProperty(input) is not{} column
+                ||!SqlServerConstraintExpression.TryJsonPropertyPath("$."+property,out _)){return null;}
+            var operation=Equivalent(call.Expression,functions+"ValueProperty")?SqlConstraintOperation.JsonValue
+                :Equivalent(call.Expression,functions+"QueryProperty")?SqlConstraintOperation.JsonQuery:(SqlConstraintOperation?)null;
+            return operation is{} kind?new(kind,Arguments:[
+                new(SqlConstraintOperation.Column,Column:DatabaseNames.Of(column)),
+                new(SqlConstraintOperation.String,Literal:"$."+property,Unicode:true)
+            ]):null;
+        }
+
+        PropertyInfo? StoredProperty(ExpressionSyntax expression){
+            var name=expression switch{
+                IdentifierNameSyntax identifier=>identifier.Identifier.ValueText,
+                MemberAccessExpressionSyntax{Expression:ThisExpressionSyntax,Name:IdentifierNameSyntax identifier}=>identifier.Identifier.ValueText,
+                _=>null
+            };
+            return name is not null&&stored.Contains(name)?properties.SingleOrDefault(property=>property.Name==name):null;
+        }
+
+        PropertyInfo? TextProperty(ExpressionSyntax expression){
+            if(StoredProperty(expression) is {PropertyType:{} type} text&&type==typeof(string)){return text;}
+            var target=expression switch{
+                InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:{} input,Name.Identifier.ValueText:"ToString"},
+                    ArgumentList.Arguments.Count:0}=>input,
+                ConditionalAccessExpressionSyntax{Expression:{} input,WhenNotNull:InvocationExpressionSyntax{
+                    Expression:MemberBindingExpressionSyntax{Name.Identifier.ValueText:"ToString"},ArgumentList.Arguments.Count:0}}=>input,
+                _=>null
+            };
+            if(target is null||StoredProperty(target) is not{} property){return null;}
+            var nullable=Nullable.GetUnderlyingType(property.PropertyType);
+            var valueType=nullable??property.PropertyType;
+            return (nullable is not null)==(expression is ConditionalAccessExpressionSyntax)
+                &&valueType.IsGenericType&&valueType.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)?property:null;
+        }
+
+        SqlServerConstraintExpression? TextFormula(BinaryExpressionSyntax expression){
+            const string functions="global::Seamless.Database.SqlServer.Functions.";
+            if(expression.Right is not LiteralExpressionSyntax{Token.Value:string fallback}
+                ||expression.Left is not InvocationExpressionSyntax{ArgumentList.Arguments:[var first,var second]} concat
+                ||!SyntaxFactory.AreEquivalent(concat.Expression,SyntaxFactory.ParseExpression(functions+"SqlArithmetic.Concat"))
+                ||first.Expression is not LiteralExpressionSyntax{Token.Value:string prefix}
+                ||second.Expression is not InvocationExpressionSyntax conversion){return null;}
+            var unicode=SyntaxFactory.AreEquivalent(conversion.Expression,SyntaxFactory.ParseExpression(functions+"ConversionFunctions.IntegerToUnicodeString"));
+            SqlServerConstraintExpression operand;
+            int width;
+            if(unicode&&conversion.ArgumentList.Arguments is [var input,{Expression:LiteralExpressionSyntax{Token.Value:int length}}]
+                &&length is >=1 and <=4000&&Translate(input.Expression) is{Operation:SqlConstraintOperation.Column,Column:{} name} column
+                &&properties.Any(property=>DatabaseNames.Of(property)==name&&Type.GetTypeCode(Nullable.GetUnderlyingType(property.PropertyType)??property.PropertyType)
+                    is TypeCode.Byte or TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64)){
+                width=length;
+                operand=new(SqlConstraintOperation.ConvertNVarChar,Left:column,Integer:width);
+            }else if(!unicode&&prefix.All(char.IsAscii)&&fallback.All(char.IsAscii)&&BindAnsiScalar(conversion) is{} scalar){
+                (operand,width)=scalar;
+            }else{return null;}
+            if(prefix.Length+width>(unicode?4000:8000)||fallback.Length>prefix.Length+width){return null;}
+            return new(SqlConstraintOperation.ReplaceNull,
+                new(SqlConstraintOperation.Add,new(SqlConstraintOperation.String,Literal:prefix,Unicode:unicode),operand),
+                new(SqlConstraintOperation.String,Literal:fallback,Unicode:unicode));
+        }
+
+        (SqlServerConstraintExpression Operand,int Width)? BindAnsiScalar(InvocationExpressionSyntax call){
+            if(call.Expression is not MemberAccessExpressionSyntax{Expression:{} owner,Name:IdentifierNameSyntax helper}
+                ||call.ArgumentList.Arguments is not [var argument]||Translate(argument.Expression) is not
+                    {Operation:SqlConstraintOperation.Column,Column:{} columnName} column){return null;}
+            const string helperPrefix="__ImportedScalar_";
+            var ownerName=owner.ToString().Replace("@","",StringComparison.Ordinal);
+            var helperName=helper.Identifier.ValueText;
+            if(!ownerName.StartsWith("global::"+containerType.Namespace+".Extensions.",StringComparison.Ordinal)
+                ||!helperName.StartsWith(helperPrefix,StringComparison.Ordinal)
+                ||containerType.Assembly.GetType(ownerName[8..]) is not{} extensions){return null;}
+            var rowProperty=properties.Single(property=>DatabaseNames.Of(property)==columnName);
+            var inputType=Nullable.GetUnderlyingType(rowProperty.PropertyType)??rowProperty.PropertyType;
+            var candidates=extensions.GetMethods(BindingFlags.Public|BindingFlags.Static).Where(method=>method.ReturnType==typeof(string)
+                &&method.GetParameters() is [var receiver,var parameter]&&ReceiverSchema(receiver.ParameterType) is not null
+                &&(Nullable.GetUnderlyingType(parameter.ParameterType)??parameter.ParameterType)==inputType
+                &&(helperName==helperPrefix+method.Name||helperName.StartsWith(helperPrefix+method.Name+"_",StringComparison.Ordinal))).Take(2).ToArray();
+            if(candidates is not [var function]||ReceiverSchema(function.GetParameters()[0].ParameterType) is not{} schema){return null;}
+            var name=DatabaseNames.Of(function);
+            return SqlRoutineSignatures.Find(containerType,schema,name)?.ReturnValue is {Storage:SqlColumnStorage.VarChar,Length:>0 and var width}
+                ?(new(SqlConstraintOperation.ScalarFunction,FunctionSchema:schema,FunctionName:name,Arguments:[column]),width):null;
+
+            string? ReceiverSchema(Type receiver)=>containerType.GetNestedType(receiver.Name) is{} reader&&receiver.IsAssignableFrom(reader)
+                ?DatabaseNames.ReceiverSchema(reader):null;
+        }
+
+        SqlServerConstraintExpression? Column(string name){
+            var property=properties.SingleOrDefault(item=>item.Name==name);
+            if(property is null||!stored.Contains(name)){return null;}
+            var type=Nullable.GetUnderlyingType(property.PropertyType)??property.PropertyType;
+            return Type.GetTypeCode(type) is TypeCode.Byte or TypeCode.Int16 or TypeCode.Int32 or TypeCode.Int64 or TypeCode.Decimal
+                ?new(SqlConstraintOperation.Column,Column:DatabaseNames.Of(property)):null;
+        }
+
+        SqlServerConstraintExpression? HierarchyLevel(ExpressionSyntax expression){
+            foreach(var property in properties){
+                if(!stored.Contains(property.Name)||(Nullable.GetUnderlyingType(property.PropertyType)??property.PropertyType)
+                    !=typeof(Microsoft.SqlServer.Types.SqlHierarchyId)){continue;}
+                var source="global::Seamless.Database.SqlServer.Functions.SqlHierarchyFunctions.GetLevel(this."+CSharpIdentifier.Normalize(property.Name)+")";
+                if(SyntaxFactory.AreEquivalent(SyntaxFactory.ParseExpression(source),expression)){
+                    return new(SqlConstraintOperation.HierarchyLevel,Column:DatabaseNames.Of(property));
+                }
+            }
+            return null;
+        }
+    }
+
+    private static (SecondaryIndexCatalog[],SqlAdditionalIndex[]?) ReadSecondaryIndexes(Type row,string table,
+        IReadOnlyList<ColumnCatalog> columns,IReadOnlyList<ExportColumn> mapped,SqlAdditionalIndex[] retained){
         var result=new List<SecondaryIndexCatalog>();
-        var names=new HashSet<string>(StringComparer.Ordinal);
+        var additional=retained.ToDictionary(static index=>index.Name,StringComparer.Ordinal);
+        var declarations=new List<(string Name,KeyColumnCatalog Key,int Order,bool IsUnique)>();
         // [索引/宣言] 行型の列に付けた [Index]。名前を書かなければ IX_表_列。
         foreach(var index in DatabaseNames.Indexes(row)){
             var sqlName=mapped.SingleOrDefault(column=>column.PropertyName==index.Column.Name)?.Name;
             var column=columns.SingleOrDefault(column=>column.Name==sqlName);
             var name=index.Name??(sqlName is null?null:DatabaseNames.IndexName(table,sqlName));
-            if(string.IsNullOrWhiteSpace(name)||!names.Add(name)||column is null){
+            if(string.IsNullOrWhiteSpace(name)||column is null||index.Order<0){
                 throw new InvalidDataException($"表 {table} の副索引 {name} の名前または列 {index.Column.Name} が無効です。");
             }
             if(index.UseColumnCollation!=(column.Type.Kind==DatabaseTypeKind.String)){
                 throw new InvalidDataException($"表 {table} の副索引 {name} は、文字列列の場合に UseColumnCollation = true を指定してください。");
             }
-            result.Add(new(name,column.Name));
+            declarations.Add((name,new(column.Name,index.IsDescending),index.Order,index.IsUnique));
         }
-        return result.ToArray();
+        foreach(var group in declarations.GroupBy(static index=>index.Name,StringComparer.Ordinal)){
+            var parts=group.OrderBy(static index=>index.Order).ToArray();
+            var first=parts[0];
+            if(!parts.Select(static item=>item.Order).SequenceEqual(Enumerable.Range(0,parts.Length))
+                ||parts.Select(static item=>item.Key.Name).Distinct(StringComparer.Ordinal).Count()!=parts.Length
+                ||parts.Any(item=>item.IsUnique!=first.IsUnique)){
+                throw new InvalidDataException($"表 {table} の副索引 {group.Key} は、重複しない列と 0 から連続する位置、統一した一意性を指定してください。");
+            }
+            var keys=parts.Select(static item=>item.Key).ToArray();
+            var simple=parts.Length==1&&!first.IsUnique&&!first.Key.IsDescending;
+            if(simple){result.Add(new(group.Key,first.Key.Name));}
+            if(additional.TryGetValue(group.Key,out var original)){
+                if(original.Definition is not {Kind:SqlAdditionalIndexKind.Clustered or SqlAdditionalIndexKind.Nonclustered} originalDefinition){
+                    throw new InvalidDataException($"表 {table} の副索引 {group.Key} は既存の索引と衝突しています。");
+                }
+                additional[group.Key]=original with{Name=group.Key,Definition=originalDefinition with{Keys=keys,IsUnique=first.IsUnique}};
+            }else if(!simple){
+                additional.Add(group.Key,new(group.Key,null,new(SqlAdditionalIndexKind.Nonclustered,first.IsUnique,keys,[],new(0,false,false,true,true))));
+            }
+        }
+        return (result.ToArray(),additional.Count==0?null:additional.Values.ToArray());
     }
 
     // C# で書いた表は、スキーマ型の中ならそのスキーマ、Container の直下なら dbo。スキーマは1段だけ(SDB013)。
@@ -217,26 +453,17 @@ public static class SeamlessCatalogReader{
         return (schema.Length==0?"dbo":schema,DatabaseNames.TableOf(declaration));
     }
 
-    private static T Named<T>(CustomAttributeData data,string name){
-        foreach(var argument in data.NamedArguments){if(argument.MemberName==name){return (T)argument.TypedValue.Value!;}}
-        return default!;
-    }
 
-
-    // 取り込んだ列は、元の SQL Server の型名・長さ・照合順序・精度・小数部の桁から戻す。
-    private static DatabaseType ImportedType(CustomAttributeData imported,Type clrType,bool nullable){
-        var maximumLength=(int)imported.ConstructorArguments[0].Value!;
-        var sqlTypeName=(string?)imported.ConstructorArguments[1].Value;
-        var collation=(string?)imported.ConstructorArguments[2].Value;
-        // 精度と小数部の桁は、残してあるときだけ名前付きの引数にある(無ければ -1 のまま)。
-        byte? precision=imported.NamedArguments.Any(static argument=>argument.MemberName=="Precision")?(byte)Named<int>(imported,"Precision"):null;
-        byte? scale=imported.NamedArguments.Any(static argument=>argument.MemberName=="Scale")?(byte)Named<int>(imported,"Scale"):null;
-        var kind=NativeType(clrType,nullable)?.Kind??DatabaseTypeKind.Binary;
-        // 型付きの xml の列は、従う XML スキーマコレクションと、文書か断片かも戻す。
-        return new(kind,nullable,maximumLength<0?null:maximumLength,precision,scale,null,sqlTypeName,collation){
-            XmlSchemaCollectionSchema=Named<string?>(imported,"XmlSchemaCollectionSchema"),
-            XmlSchemaCollectionName=Named<string?>(imported,"XmlSchemaCollectionName"),
-            IsXmlDocument=Named<bool>(imported,"IsXmlDocument"),
+    private static DatabaseType DeclaredType(SqlColumnDefinition column,Type clrType,bool nullable){
+        var native=NativeType(clrType,nullable);
+        return new(native?.Kind??DatabaseTypeKind.Binary,nullable,
+            column.MaximumLength<0?null:column.MaximumLength,
+            column.Precision<0?null:checked((byte)column.Precision),
+            column.Scale<0?null:checked((byte)column.Scale),
+            native?.RuntimeType,column.SqlTypeName??(native?.SqlTypeName=="money"&&column.Precision>=0?"decimal":native?.SqlTypeName),column.Collation){
+            XmlSchemaCollectionSchema=column.XmlSchemaCollectionSchema,
+            XmlSchemaCollectionName=column.XmlSchemaCollectionName,
+            IsXmlDocument=column.IsXmlDocument
         };
     }
 
@@ -244,12 +471,14 @@ public static class SeamlessCatalogReader{
     private static DatabaseType? NativeType(Type type,bool nullable){
         type=Nullable.GetUnderlyingType(type)??type;
         if(type.IsEnum){type=Enum.GetUnderlyingType(type);}
+        if(type==typeof(SqlXmlValue)){return new(DatabaseTypeKind.Xml,nullable,RuntimeType:type,SqlTypeName:"xml");}
         if(type.FullName=="Seamless.Database.SqlServer.Types.Bit"){return new(DatabaseTypeKind.Byte,nullable,SqlTypeName:"bit");}
-        if(type.IsGenericType&&type.GetGenericTypeDefinition().FullName=="Seamless.Collections.FixedText`1"){
-            // 固定容量の文字列。容量は TextBuffer<N> の N。
-            var buffer=type.GetGenericArguments()[0].Name;
-            var digits=new string(buffer.Where(char.IsDigit).ToArray());
-            return new(DatabaseTypeKind.String,nullable,int.Parse(digits,global::System.Globalization.CultureInfo.InvariantCulture),SqlTypeName:"nvarchar");
+        if(SqlServer.Functions.SqlServerUdtBinary.SqlName(type) is{} name){
+            return new(DatabaseTypeKind.Binary,nullable,name=="hierarchyid"?892:null,SqlTypeName:name,RuntimeType:type);
+        }
+        if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){
+            var capacity=(int)type.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;
+            return new(DatabaseTypeKind.String,nullable,capacity,SqlTypeName:"nvarchar");
         }
         return Type.GetTypeCode(type) switch{
             TypeCode.Boolean=>new(DatabaseTypeKind.Boolean,nullable,SqlTypeName:"bit"),
@@ -263,7 +492,7 @@ public static class SeamlessCatalogReader{
             TypeCode.UInt64=>new(DatabaseTypeKind.Decimal,nullable,Precision:20,Scale:0,SqlTypeName:"decimal"),
             TypeCode.Single=>new(DatabaseTypeKind.Single,nullable,SqlTypeName:"real"),
             TypeCode.Double=>new(DatabaseTypeKind.Double,nullable,SqlTypeName:"float"),
-            TypeCode.Decimal=>new(DatabaseTypeKind.Decimal,nullable,Precision:38,Scale:10,SqlTypeName:"decimal"),
+            TypeCode.Decimal=>new(DatabaseTypeKind.Decimal,nullable,8,Precision:19,Scale:4,SqlTypeName:"money"),
             TypeCode.String=>new(DatabaseTypeKind.String,nullable,SqlTypeName:"nvarchar"),
             TypeCode.Char=>new(DatabaseTypeKind.String,nullable,1,SqlTypeName:"nchar"),
             TypeCode.DateTime=>new(DatabaseTypeKind.DateTime,nullable,Scale:7,SqlTypeName:"datetime2"),
@@ -304,7 +533,8 @@ public static class SeamlessCatalogReader{
                         };
                         break;
                     case "Default":
-                        result=result with{DefaultDefinition=String(feature,"DefaultDefinition"),DefaultConstraintName=String(feature,"DefaultConstraintName")};
+                        result=result with{DefaultDefinition=String(feature,"DefaultDefinition"),DefaultConstraintName=String(feature,"DefaultConstraintName"),
+                            IsDefaultSystemNamed=Boolean(feature,"IsDefaultSystemNamed"),UsesPublishedDefaultRule=Boolean(feature,"UsesPublishedDefaultRule")};
                         break;
                     case "DefaultExpression":
                         var expression=ReadConstraintExpression(feature);
@@ -354,10 +584,11 @@ public static class SeamlessCatalogReader{
 
     private static IReadOnlyList<CheckConstraintCatalog> Checks(IReadOnlyList<JsonElement> features)=>
         Kind(features,"Check").Select(static feature=>ReadCheck(feature.GetProperty("Definition"),null))
+            .Concat(Kind(features,"AuthoredCheck").Select(static feature=>ReadCheck(feature,null)))
             .Concat(Kind(features,"CheckExpression").Select(static feature=>ReadCheck(feature,ReadConstraintExpression(feature)))).ToArray();
 
     private static CheckConstraintCatalog ReadCheck(JsonElement definition,SqlServer.SqlServerConstraintExpression? expression)=>
-        new(String(definition,"Name")!,expression?.ToSql()??String(definition,"Definition")!,Boolean(definition,"IsDisabled")){
+        new(String(definition,"Name")!,expression?.ToSql()??String(definition,"Definition")??string.Empty,Boolean(definition,"IsDisabled")){
             IsSystemNamed=Boolean(definition,"IsSystemNamed"),ParentColumn=String(definition,"ParentColumn"),
             IsNotTrusted=Boolean(definition,"IsNotTrusted"),Expression=expression,UsesPublishedCheckRule=Boolean(definition,"UsesPublishedCheckRule")
         };

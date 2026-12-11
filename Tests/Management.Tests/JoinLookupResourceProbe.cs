@@ -77,7 +77,7 @@ internal static class JoinLookupResourceProbe{
         var context=new AssemblyLoadContext(nameof(JoinLookupResourceProbe),true);
         try{
             var assembly=context.LoadFromStream(image);
-            var type=assembly.GetType(definition.TypeNamespace+"."+definition.DatabaseName,true)!;
+            var type=assembly.GetType(definition.TypeFullName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1
             }])!;

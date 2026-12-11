@@ -13,7 +13,7 @@ public sealed class ObjectDefinitionEditing{
     [Fact]public void ColumnDesignUsesTheGatewayTypeMappingAndKeepsTheSourceName(){
         var definition=Declared();
         var file=definition.Source.Files[0];
-        var source=file.Text.Replace("string Title","[property:Seamless.Database.SqlName(\"source title\"),Seamless.Database.ImportedDatabaseColumn]string Title,ColumnTag Tag,byte[] Data,int? Number",StringComparison.Ordinal)
+        var source=file.Text.Replace("string Title","[property:Seamless.Database.SqlName(\"source title\")]string Title,ColumnTag Tag,byte[] Data,int? Number",StringComparison.Ordinal)
             .Replace("public record struct Other","public enum ColumnTag{One} public record struct Other",StringComparison.Ordinal);
         var design=Designer.ReadObjectDefinition(definition with{Source=definition.Source with{Files=[file with{Text=source}]}},Target());
         Assert.Equal("source title",Assert.Single(design.Columns,column=>column.Name=="Title").SqlName);
@@ -38,11 +38,15 @@ public sealed class ObjectDefinitionEditing{
         var definition=Designer.Apply(Designer.Empty("db","DB"),new("Items","Sales",[new("Id","int",true)],[]));
         var database=Assert.Single(Designer.ReadStructureClassParts(definition,null));
         Assert.Equal("Database.cs",database.Path);
-        Assert.Contains("class ManagedDb",database.Text);
-        var schema=Assert.Single(Designer.ReadStructureClassParts(definition,"Sales"));
+        Assert.Contains("class DatabaseContainer",database.Text);
+        var selection=Designer.ReadStructureClassParts(definition,"Sales");
+        var entry=Assert.Single(selection,part=>part.Path==database.Path);
+        Assert.Contains("global::DB.Schemas.Sales Sales",entry.Text);
+        var schema=Assert.Single(selection,part=>part.Path=="Schemas/Sales.cs");
         Assert.Contains("class Sales(",schema.Text);
+        Assert.Contains("namespace DB.Schemas",schema.Text);
         Assert.Contains("Items",schema.Text);
-        Assert.DoesNotContain("class ManagedDb",schema.Text);
+        Assert.DoesNotContain("class DatabaseContainer",schema.Text);
     }
     [Fact]public void RecordStructureEditsPreserveUsingNamespacesCommentsMethodsAndOtherObjects(){
         var definition=Declared();var target=Target();
@@ -178,14 +182,15 @@ public sealed class ObjectDefinitionEditing{
             var html=System.Net.WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.Contains("比較エディター",html);
             Assert.DoesNotContain("extension(",editor!.Code);
-            Assert.Equal("                return n;",editor.Code);
+            var expected=original.ReplaceLineEndings("\n").Split('\n').Single(line=>line.Trim()=="return n;");
+            Assert.Equal(expected,editor.Code);
             Assert.Empty(updates);
             Assert.Equal(legacy,definition.Source.Files.Single(file=>file.Path==path).Text);
             var frame=Designer.ReadQueryEditingFrame(definition.Source,originalPart,Designer.FormatObjectPart(definition.Source,originalPart))!;
             await editor.Change("return n;} public int Extra(){return n;");
             Assert.False(await editor.同期Async());
             Assert.Empty(updates);
-            var replacement="                return n+1;";
+            var replacement=expected.Replace("return n;","return n+1;",StringComparison.Ordinal);
             await editor.Change(replacement);
             Assert.True(await editor.同期Async());
             var edited=Assert.Single(updates).Source.Files.Single(file=>file.Path==path).Text;

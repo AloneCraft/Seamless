@@ -4,16 +4,17 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"Primary\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_ProductProductPhoto_Primary\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductProductPhoto_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductProductPhoto_ProductPhoto_ProductPhotoID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"ProductPhoto\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductProductPhoto_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct ProductProductPhoto {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductPhotoID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"bit",null,IsSynthetic=false)]
     public partial global::Seamless.Database.SqlServer.Types.Bit Primary { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Primary)){Storage=global::Seamless.Database.SqlColumnStorage.Bit,Length=1},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="Primary", @DefaultDefinition="((0))", @DefaultConstraintName="DF_ProductProductPhoto_Primary"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductProductPhoto_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductProductPhoto_ProductPhoto_ProductPhotoID", @ReferencedSchema="Production", @ReferencedTable="ProductPhoto", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductProductPhoto_Product_ProductID", @ReferencedSchema="Production", @ReferencedTable="Product", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

@@ -27,7 +27,9 @@ public static partial class CSharpDatabaseGenerator{
             var originalHeader=text.StartsWith(header,StringComparison.Ordinal)?header:header.ReplaceLineEndings("\r\n");
             if(text.StartsWith(originalHeader,StringComparison.Ordinal)){text=text[originalHeader.Length..].TrimStart('\r','\n');}
             var unit=SyntaxFactory.ParseCompilationUnit(text);
-            if(unit.ContainsDiagnostics||unit.ContainsDirectives||unit.Externs.Count!=0||
+            // 下見に列単位の未対応理由を返し、生成 C# を直接ビルドした場合も同じ列で停止する。
+            var directives=unit.DescendantTrivia(descendIntoTrivia:true).Select(trivia=>trivia.GetStructure()).OfType<DirectiveTriviaSyntax>().ToArray();
+            if(HasUnexpectedGeneratedSyntaxDiagnostics(unit)||directives.Any(directive=>!IsUnsupportedFormula(directive))||unit.Externs.Count!=0||
                 unit.Usings.Any(usingDirective=>usingDirective.GlobalKeyword.RawKind!=0)||
                 unit.Members.Any(member=>member is not BaseNamespaceDeclarationSyntax)){
                 throw new InvalidOperationException("取り込みのC#を1ファイルにまとめられません: "+file.RelativePath);
@@ -44,6 +46,17 @@ public static partial class CSharpDatabaseGenerator{
             .WithAttributeLists(SyntaxFactory.List(attributes))
             .WithMembers(MergeImportedNamespaces(namespaces));
         return FormatGeneratedSource(header+merged.ToFullString());
+    }
+
+    private static bool IsUnsupportedFormula(DirectiveTriviaSyntax directive)=>directive is ErrorDirectiveTriviaSyntax&&
+        directive.ToString().StartsWith("#error SQL の計算式を変換できません (",StringComparison.Ordinal);
+
+    private static bool HasUnexpectedGeneratedSyntaxDiagnostics(CompilationUnitSyntax unit){
+        if(!unit.ContainsDiagnostics){return false;}
+        var unsupportedFormulas=unit.DescendantTrivia(descendIntoTrivia:true).Select(trivia=>trivia.GetStructure())
+            .OfType<ErrorDirectiveTriviaSyntax>().Where(IsUnsupportedFormula).ToArray();
+        return unit.GetDiagnostics().Any(diagnostic=>diagnostic.Id!="CS1029"||
+            !unsupportedFormulas.Any(directive=>directive.FullSpan.Contains(diagnostic.Location.SourceSpan)));
     }
 
     private static SyntaxList<MemberDeclarationSyntax> MergeImportedNamespaces(IEnumerable<NamespaceDeclarationSyntax> namespaces){
@@ -97,9 +110,11 @@ public static partial class CSharpDatabaseGenerator{
         }
     }
 
-    private static string FormatGeneratedSource(string text){
+    internal static string FormatGeneratedSource(string text,bool allowIncomplete=false){
         var original=SyntaxFactory.ParseCompilationUnit(text);
-        if(original.ContainsDiagnostics){return text;}
+        var unexpected=HasUnexpectedGeneratedSyntaxDiagnostics(original);
+        if(unexpected&&(!allowIncomplete||original.DescendantTrivia(descendIntoTrivia:true)
+            .Any(trivia=>trivia.IsKind(SyntaxKind.SkippedTokensTrivia)))){return text;}
         var normalized=original.NormalizeWhitespace(indentation:"    ",eol:"\n");
         var source=SourceText.From(normalized.ToFullString());
         var changes=new List<TextChange>();
@@ -142,7 +157,8 @@ public static partial class CSharpDatabaseGenerator{
                 var span=TextSpan.FromBounds(previous.Span.End,token.SpanStart);
                 var gap=source.ToString(span);
                 if(gap.All(char.IsWhiteSpace)){
-                    if(token.IsKind(SyntaxKind.OpenBraceToken)&&!previous.IsKind(SyntaxKind.SemicolonToken)&&token.Parent is BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or ExtensionBlockDeclarationSyntax or BlockSyntax or AccessorListSyntax||
+                    if(token.IsKind(SyntaxKind.OpenBraceToken)&&!previous.IsKind(SyntaxKind.SemicolonToken)&&token.Parent is BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or ExtensionBlockDeclarationSyntax or BlockSyntax or AccessorListSyntax or InitializerExpressionSyntax or AnonymousObjectCreationExpressionSyntax||
+                        IsInitializerSeparator(previous,token)||
                         previous.IsKind(SyntaxKind.CloseBraceToken)&&token.Kind() is SyntaxKind.ElseKeyword or SyntaxKind.CatchKeyword or SyntaxKind.FinallyKeyword){
                         changes.Add(new(span,""));
                     }else if(gap.Contains('\n')){
@@ -156,10 +172,23 @@ public static partial class CSharpDatabaseGenerator{
             previous=token;
         }
         var formatted=source.WithChanges(changes).ToString().TrimEnd()+'\n';
-        return SyntaxFactory.AreEquivalent(original,SyntaxFactory.ParseCompilationUnit(formatted))?formatted:text;
+        var parsed=SyntaxFactory.ParseCompilationUnit(formatted);
+        if(!SyntaxFactory.AreEquivalent(original,parsed)){return text;}
+        if(unexpected&&!original.GetDiagnostics().Select(diagnostic=>diagnostic.Id)
+            .SequenceEqual(parsed.GetDiagnostics().Select(diagnostic=>diagnostic.Id))){return text;}
+        return formatted;
 
         static bool TriggerBlock(InvocationExpressionSyntax call)=>call.ArgumentList.Arguments.Count>1
             &&call.Expression is IdentifierNameSyntax{Identifier.ValueText:"Block" or "If" or "Update" or "SelectInto"};
+
+        static bool EndsInitializer(SyntaxToken token)=>token.IsKind(SyntaxKind.CloseBraceToken)
+            &&token.Parent is InitializerExpressionSyntax or AnonymousObjectCreationExpressionSyntax;
+
+        static bool IsInitializerSeparator(SyntaxToken previous,SyntaxToken token){
+            if(token.IsKind(SyntaxKind.CommaToken)){return EndsInitializer(previous);}
+            return previous.IsKind(SyntaxKind.CommaToken)&&token.IsKind(SyntaxKind.NewKeyword)
+                &&EndsInitializer(previous.GetPreviousToken());
+        }
     }
 
     private static bool CanJoinGeneratedTokens(SyntaxToken left,SyntaxToken right){

@@ -1,0 +1,35 @@
+@if(タブ列を表示するか){
+<nav class="表示切替" role="tablist" aria-label="@ラベル">
+    @foreach(var タブ in 項目){
+        <表示タブ @key="タブ.ID" ラベル="@タブ.ラベル" アイコン="@タブ.アイコン" 無効か="タブ.無効か" 操作音="@操作音"
+                  選択中か="@(タブ.ID==現在)" 対応欄="@欄ID(接頭辞,タブ.ID)" CSharpへ移動か="タブ.CSharpへ移動か"
+                  選択時="()=>選択変更時.InvokeAsync(タブ.ID)"/>
+    }
+</nav>
+}
+@if(表示欄 is not null&&現在 is{} 現在ID){
+    @foreach(var タブ in 項目.Where(タブ=>タブ.ID==現在ID||保持する欄.Contains(タブ.ID))){
+        <div @key="タブ.ID" id="@欄ID(接頭辞,タブ.ID)" role="@(タブ列を表示するか?"tabpanel":null)" aria-label="@タブ.ラベル" hidden="@(タブ.ID!=現在ID)">
+            @表示欄(タブ.ID)
+        </div>
+    }
+}
+
+@code{
+    [Parameter,EditorRequired]public string ラベル{get;set;}="";
+    [Parameter]public 項目情報[] 項目{get;set;}=[];
+    [Parameter]public string 選択ID{get;set;}="";
+    [Parameter]public string? 接頭辞{get;set;}
+    [Parameter]public string? 操作音{get;set;}
+    [Parameter]public EventCallback<string> 選択変更時{get;set;}
+    [Parameter]public RenderFragment<string>? 表示欄{get;set;}
+    [Parameter]public bool タブ列を表示するか{get;set;}=true;
+    [Parameter]public string[] 保持する欄{get;set;}=[];
+    private string? 現在=>選択を解決(this.項目.Where(タブ=>!タブ.無効か).Select(タブ=>タブ.ID),this.選択ID);
+    internal static T? 選択を解決<T>(IEnumerable<T> 許可,T 候補){
+        var 一覧=許可.ToArray();
+        return 一覧.Contains(候補)?候補:一覧.FirstOrDefault();
+    }
+    internal static string? 欄ID(string? 接頭辞,string ID)=>接頭辞 is null?null:接頭辞+"-"+Uri.EscapeDataString(ID);
+    public sealed record 項目情報(string ID,string ラベル,string? アイコン=null,bool 無効か=false,bool CSharpへ移動か=false);
+}

@@ -4,7 +4,12 @@ using System.Threading.Channels;
 namespace Seamless.Management.Server;
 
 /// <summary>組み込み試作で管理領域と管理操作を、同じプロセスの専用DB実行スレッドで所有する。</summary>
-public sealed partial class InProcessManagementHost:IDisposable,IManagementOperations,IManagedDatabaseSourceOperations{
+public sealed partial class InProcessManagementHost:IDisposable,IManagementOperations,IManagedDatabaseSourceOperations,IRelationalConversionOperations{
+    bool IRelationalConversionOperations.CanConvertRelations=>true;
+    Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.PreviewRelations(user,id,version,name),cancellationToken).AsTask();
+    Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.SaveRelations(user,preview),cancellationToken).AsTask();
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
     Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.OpenManagedDatabaseSource(user,id),cancellationToken).AsTask();
@@ -48,7 +53,7 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
     public ServerInfo Info=>this.Invoke(static(service,_)=>OwnerInfo(service.Info));
     public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(static(service,_)=>OwnerInfo(service.Info),cancellationToken).AsTask();
-    private static ServerInfo OwnerInfo(ServerInfo info)=>info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerSolutionDraftsV1"]};
+    private static ServerInfo OwnerInfo(ServerInfo info)=>info with{Capabilities=[..info.Capabilities,"OwnerExternalExportV1","OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerSolutionDraftsV1"]};
     public CatalogPage<CatalogDatabase> Databases(long cursor=0,string versionToken="")=>this.Invoke((service,user)=>service.Databases(user,cursor,versionToken));
     public Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.Databases(user,cursor,versionToken),cancellationToken).AsTask();

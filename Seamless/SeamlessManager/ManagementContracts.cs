@@ -58,7 +58,11 @@ public sealed record PublishedDefinitionInfo(DefinitionHeader Definition,long Ve
 public sealed record DatabaseDraftChange(string? ExpectedName,string? NewName=null,bool Delete=false){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? NameBeforeDeletion{get;init;}
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal RelationalSourceVersion? RelationalSource{get;init;}
 }
+internal sealed record RelationalSourceVersion(string Id,long Version);
 // Managerの左ツリーで下書きの変更前と変更後を対応付ける。公開定義や成果物には含めない。
 public enum QueryDraftRenamePart{Query,Parameter,ResultColumn}
 public sealed record QueryDraftRename(string Query,string Before,string After,QueryDraftRenamePart Part);
@@ -112,7 +116,10 @@ public sealed record TableChangePreview(ChangePreview Preview,TableSelection[] T
 public sealed record ApplyTableRequest(ApplyRequest Apply,string Table);
 public sealed record OperationInfo(Guid Id,string Owner,string Database,string DefinitionId,OperationState State,string? Error,long? PublishedVersion,DateTimeOffset StartedAt,string IntentHash="",string? BackupPath=null);
 /// <summary>長い操作の1つの工程。TotalUnits は途中で増えてよい(0 は総量が未確定)。UnitName は bytes / files など。</summary>
-public sealed record OperationProgressStep(string Name,bool Heavy,long DoneUnits,long TotalUnits,string? UnitName,DateTimeOffset? StartedAt,DateTimeOffset? FinishedAt);
+public sealed record OperationProgressStep(string Name,bool Heavy,long DoneUnits,long TotalUnits,string? UnitName,DateTimeOffset? StartedAt,DateTimeOffset? FinishedAt){
+    /// <summary>工程が総量を報告したか。計数だけの工程は明示的に false とする。</summary>
+    public bool? TotalIsKnown{get;init;}
+}
 /// <summary>実行中の操作の進み具合。At はサーバーが記録を読んだ時刻で、画面は自分の時計と比べずに At との差だけを使う。</summary>
 public sealed record OperationProgress(Guid OperationId,DateTimeOffset StartedAt,DateTimeOffset At,OperationProgressStep[] Steps){
     [System.Text.Json.Serialization.JsonIgnore]public int DoneSteps=>this.Steps.Count(step=>step.FinishedAt is not null);

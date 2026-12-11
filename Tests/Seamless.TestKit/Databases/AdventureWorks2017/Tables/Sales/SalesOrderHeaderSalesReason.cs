@@ -4,14 +4,15 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SalesOrderHeaderSalesReason_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesOrderHeaderSalesReason_SalesOrderHeader_SalesOrderID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesOrderHeader\",\"Columns\":[{}],\"DeleteAction\":\"CASCADE\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesOrderHeaderSalesReason_SalesReason_SalesReasonID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesReason\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct SalesOrderHeaderSalesReason {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int SalesOrderID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int SalesReasonID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_SalesOrderHeaderSalesReason_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_SalesOrderHeaderSalesReason_SalesOrderHeader_SalesOrderID", @ReferencedSchema="Sales", @ReferencedTable="SalesOrderHeader", @Columns=new object?[]{new object()}, @DeleteAction="CASCADE", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_SalesOrderHeaderSalesReason_SalesReason_SalesReasonID", @ReferencedSchema="Sales", @ReferencedTable="SalesReason", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

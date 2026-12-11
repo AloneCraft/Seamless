@@ -4,13 +4,16 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ScrapReasonID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":16},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ScrapReason_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ScrapReason_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct ScrapReason {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short ScrapReasonID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ScrapReasonID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=16}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ScrapReason_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_ScrapReason_Name", @Columns=new object?[]{new {@Name="Name", @IsDescending=false}}, @IsSystemNamed=false}}};
 }

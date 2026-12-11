@@ -11,6 +11,7 @@
     "editor.formatOnSave": true
   },
   "dotnet.defaultSolution": "Seamless.slnx",
+  "debug.hideSlowPreLaunchWarning": true,
   "omnisharp.dotNetCliPaths": ["C:\\Program Files\\dotnet"],
   "dotnet.unitTests.runSettingsPath": "test.runsettings",
   "dotnet.testWindow.enableNextTest": true,

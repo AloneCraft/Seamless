@@ -15,7 +15,7 @@ public partial class 管理ワークスペース{
         var ファイル=await ((IManagedDatabaseSourceOperations)this.管理操作).OpenManagedDatabaseSourceAsync(文書.定義.Id,this.寿命.Token);
         this.管理ソース監視を開始(文書.DB.Id);
         this.案内="VS Codeで開きました · "+ファイル;
-    });
+    },"DB の C# ソースを開いています",時計対象:文書.DB.Name);
 
     private void 管理ソース監視を開始(string ID){
         this.開いた管理ソース.Add(ID);
@@ -37,7 +37,7 @@ public partial class 管理ワークスペース{
             文書.公開完了(version.Version);
             this.案内=表示文言.取得("ソース編集を終了しました。公開版と同じ下書きを片付けました。");
         }
-    });
+    },"DB の C# ソース編集を終了中",時計対象:文書.DB.Name);
 
     private async Task<bool> 管理ソースの下書きを読むAsync(文書状態 文書){
         if(文書.未保管か||文書.未確定操作 is not null||文書.DB変更 is{Delete:true}||

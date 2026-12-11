@@ -4,7 +4,9 @@ namespace Shared.Database.Generation;
 // `.rel` の構文木(言語仕様4.2)。どの節も元の `.rel` 上の位置を持つ。名前と型はまだ決めていない(束縛は段階2)。
 
 /// <summary>1つの `.rel` ファイル。</summary>
-internal sealed record RelationalFile(ImmutableArray<RelationalDeclaration>Declarations);
+internal sealed record RelationalFile(ImmutableArray<RelationalDeclaration>Declarations){
+    public RelationalName? Database{get;init;}
+}
 
 /// <summary>構文の解析の結果。誤りがあっても読めた定義は <see cref="File"/> に入る。</summary>
 internal sealed record RelationalParseResult(RelationalFile File,ImmutableArray<RelationalDiagnostic>Diagnostics);
@@ -28,7 +30,9 @@ internal sealed record RelationalDeclaration(
     bool HasParameterList,
     ImmutableArray<RelationalParameter>Parameters,
     RelationalPipeline Body,
-    RelationalSpan Span);
+    RelationalSpan Span){
+    public RelationalName? Schema{get;init;}
+}
 
 /// <summary>関数の引数 <c>名前: 型</c>。</summary>
 internal sealed record RelationalParameter(RelationalIdentifier Name,RelationalName Type,RelationalSpan Span);
@@ -44,6 +48,11 @@ internal sealed record RelationalReference(RelationalName Name,bool HasArgumentL
 
 /// <summary>丸括弧で囲んだ1行の式。</summary>
 internal sealed record RelationalParenthesized(RelationalPipeline Inner,RelationalSpan Span):RelationalSource(Span);
+
+/// <summary>戻り値の型を宣言したスカラー演算子の本体。</summary>
+internal sealed record RelationalScalarBody(RelationalName ReturnType,RelationalExpression Expression,RelationalSpan Span):RelationalSource(Span);
+
+internal sealed record RelationalScalarCall(RelationalName Name,ImmutableArray<RelationalExpression>Arguments,RelationalSpan Span):RelationalExpression(Span);
 
 /// <summary>段1つ。</summary>
 internal abstract record RelationalStep(RelationalSpan Span);
@@ -71,10 +80,14 @@ internal sealed record RelationalAssignment(RelationalIdentifier Name,Relational
 internal sealed record RelationalRemove(ImmutableArray<RelationalIdentifier>Names,RelationalSpan Span):RelationalStep(Span);
 
 /// <summary><c>join 右</c>(自然結合)と <c>join 右 on 条件</c>(条件つき結合)。</summary>
-internal sealed record RelationalJoin(RelationalPipeline Right,RelationalExpression? Condition,RelationalSpan Span):RelationalStep(Span);
+internal sealed record RelationalJoin(RelationalPipeline Right,RelationalExpression? Condition,RelationalSpan Span):RelationalStep(Span){
+    internal RelationalSpan OperatorSpan{get;init;}=Span;
+}
 
 /// <summary><c>matching 右</c> と <c>not matching 右</c>。</summary>
-internal sealed record RelationalMatching(RelationalPipeline Right,bool IsNegated,RelationalSpan Span):RelationalStep(Span);
+internal sealed record RelationalMatching(RelationalPipeline Right,bool IsNegated,RelationalSpan Span):RelationalStep(Span){
+    internal RelationalSpan OperatorSpan{get;init;}=Span;
+}
 
 internal enum RelationalSetOperator{
     Union,

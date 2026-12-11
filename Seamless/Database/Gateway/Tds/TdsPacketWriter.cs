@@ -108,6 +108,7 @@ public sealed partial class TdsPacketWriter{
             var result=results[index];long count=0;
             _=result.Columns;if(observe is not null){await observe(cancellationToken);}
             if(result.Information is{}information){WriteInformation(token,information);}
+            if(result.StatementError is{} error){WriteError(token,error.Message,error.Number,(byte)(error.ProcedureState??1),error.Line);}
             if(result.Columns.Count>0){
                 WriteMetadata(token,result.Columns);
                 await this.WriteFragmentAsync(TdsConstants.PacketTypeTabularResult,token.ToArray(),false,transportCancellation);token.SetLength(0);
@@ -127,6 +128,7 @@ public sealed partial class TdsPacketWriter{
                 }
             }else{count=result.RowsAffected;}
             ushort status=0;if(result.Information is null){status=TdsConstants.DoneCount;}if(index+1<results.Count){status|=TdsConstants.DoneMore;}
+            if(result.StatementError is not null){status=TdsConstants.DoneError;}
             if(rpc||moreStatements){status|=TdsConstants.DoneMore;}
             ushort command=result.StatementKind switch{
                 SqlCommandKind.Select=>TdsConstants.SelectCommand,

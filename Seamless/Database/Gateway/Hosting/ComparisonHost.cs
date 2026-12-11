@@ -183,7 +183,7 @@ public sealed class ComparisonHost:IDisposable{
     }
     private static SqlParameter[] RoutineParameters(RoutineCatalog routine)=>routine.Parameters.OrderBy(parameter=>parameter.Ordinal)
         .Select(parameter=>new SqlParameter(parameter.Name,ToSqlType(parameter.Type),parameter.Type.IsNullable)).ToArray();
-    private static (Type Receiver,Func<object?,IReadOnlyList<object?>,object?> Invoke) CompileReaderInvocation(MethodInfo method){
+    internal static (Type Receiver,Func<object?,IReadOnlyList<object?>,object?> Invoke) CompileReaderInvocation(MethodInfo method){
         var receiver=Expression.Parameter(typeof(object),"receiver");
         var arguments=Expression.Parameter(typeof(IReadOnlyList<object?>),"arguments");
         var indexer=typeof(IReadOnlyList<object?>).GetProperty("Item")??throw new InvalidOperationException("Argument indexer is unavailable.");

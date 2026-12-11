@@ -63,7 +63,7 @@ public sealed partial class ManagementService{
 
     private static (string Entry,SourceFile File,ClassDeclarationSyntax Declaration)[] SolutionEntries(SourceSnapshot source){
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
-        return source.Files.SelectMany(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path).GetRoot().DescendantNodes()
+        return source.Files.Where(SourceEditor.IsCSharp).SelectMany(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path).GetRoot().DescendantNodes()
             .OfType<ClassDeclarationSyntax>().Where(item=>item.Parent is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax&&item.BaseList?.Types.Any(type=>
                 type.Type.ToString().Replace("global::","",StringComparison.Ordinal).Split('.').Last()=="DatabaseContainer")==true)
             .Select(item=>(string.Join(".",item.Ancestors().OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns=>ns.Name.ToString().Replace("@","",StringComparison.Ordinal)).Append(item.Identifier.ValueText)),file,item))).ToArray();

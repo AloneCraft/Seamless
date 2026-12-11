@@ -71,11 +71,30 @@ public sealed partial class RelationalCSharpWriter{
         """;
 
     [Fact]
+    public void ScalarOperatorsReturnValuesAndCanBeUsedInRelations(){
+        var source=Source.Replace("return results.ToArray();","""
+            results.Add(r.税込価格(100m).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            results.Add(r.価格表.Single(static item=>item.商品ID==1).金額.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return results.ToArray();
+            """,StringComparison.Ordinal);
+        var additional="""
+            decimal 税込価格(decimal 価格) = 金額計算(価格, 1.10m)
+            decimal 金額計算(decimal 価格, decimal 倍率) = 価格 * 倍率
+            価格表 = 商品 |> project 商品ID, 金額 = 税込価格(単価)
+            """;
+        var(diagnostics,_,output)=Generate(source,"RelScalarCase",[("C:/proj/移動先/在庫.rel",Views+"\n"+additional)]);
+        Assert.DoesNotContain(diagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
+        var results=Run(output);
+        Assert.Equal("110.00",results[4]);
+        Assert.Equal("132.00",results[5]);
+    }
+
+    [Fact]
     public void RelationalViewsAreExpandedAndMatchHandWrittenResults(){
         var(diagnostics,generated,output)=Generate(Source,"RelShopCase",[("C:/proj/RelShop/商店DB/在庫.rel",Views)]);
         var report=string.Join(Environment.NewLine,diagnostics.Select(static item=>item.ToString()));
         Assert.DoesNotContain(diagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
-        var relational=Assert.Single(generated,static text=>text.Contains("商店DBの関係問い合わせ",StringComparison.Ordinal));
+        var relational=Assert.Single(generated,static text=>text.Contains("public static partial class 商店DBの関係問い合わせ",StringComparison.Ordinal));
         Assert.Contains("#line 2 \"C:/proj/RelShop/商店DB/在庫.rel\"",relational,StringComparison.Ordinal);
         // 4つの呼び出しが差し替えられている(展開されずに元の Set の実装で動く空振りを防ぐ)。
         var interceptions=string.Join(Environment.NewLine,generated).Split("InterceptsLocationAttribute(1,").Length-1;
@@ -113,7 +132,7 @@ public sealed partial class RelationalCSharpWriter{
         }
     }
 
-    // まだ訳せない形(再帰項が2つの物を読む rec)は REL0901、フォルダから DB が決まらなければ REL0002、構文の誤りは REL0001。どれも `.rel` の行を指す。
+    // 未対応の再帰、見つからない DB 名、構文エラーをそれぞれ `.rel` の位置で知らせる。
     [Fact]
     public void RelationalErrorsPointIntoTheRelFile(){
         const string unsupported="""
@@ -128,25 +147,38 @@ public sealed partial class RelationalCSharpWriter{
                     matching 在庫切れ商品
                     matching 商品
             """;
-        var(diagnostics,generated,_)=Generate(Source.Replace("[LinqIntercept(true)]public Views.","//",StringComparison.Ordinal),"RelErrorCase",[
-            ("C:/proj/RelShop/商店DB/a.rel",unsupported),
-            ("C:/proj/RelShop/どこでもない/b.rel","x = 商品"),
-            ("C:/proj/RelShop/商店DB/c.rel","y =\n    商品\n    where (在庫数 == 0\n"),
-        ],allowErrors:true);
-        var rel=diagnostics.Where(static item=>item.Id.StartsWith("REL",StringComparison.Ordinal)).ToArray();
+        var source=Source.Replace("[LinqIntercept(true)]public Views.","//",StringComparison.Ordinal);
+        var(binding,_,_)=Generate(source,"RelBindingError",[("C:/proj/a.rel",unsupported)],allowErrors:true);
+        var(target,_,_)=Generate(source,"RelTargetError",[("C:/proj/b.rel","database Unknown\n    x = 商品")],allowErrors:true);
+        var(syntax,generated,_)=Generate(source,"RelSyntaxError",[("C:/proj/c.rel","y = 商品\n\nz =\n    商品\n    where (在庫数 == 0\n")],allowErrors:true);
+        var rel=binding.Concat(target).Concat(syntax).Where(static item=>item.Id.StartsWith("REL",StringComparison.Ordinal)).ToArray();
         var report=string.Join(Environment.NewLine,rel.Select(static item=>item.ToString()));
         var join=Assert.Single(rel,static item=>item.Id=="REL0901");
         Assert.Contains("rec",join.GetMessage(),StringComparison.Ordinal);
-        Assert.Equal("C:/proj/RelShop/商店DB/a.rel",join.Location.GetLineSpan().Path);
+        Assert.Equal("C:/proj/a.rel",join.Location.GetLineSpan().Path);
         Assert.InRange(join.Location.GetLineSpan().StartLinePosition.Line,4,8);
-        var folder=Assert.Single(rel,static item=>item.Id=="REL0002");
-        Assert.Equal("C:/proj/RelShop/どこでもない/b.rel",folder.Location.GetLineSpan().Path);
-        Assert.Contains(rel,static item=>item.Id=="REL0001"&&item.Location.GetLineSpan().Path=="C:/proj/RelShop/商店DB/c.rel");
+        var database=Assert.Single(rel,static item=>item.Id=="REL0002");
+        Assert.Equal("C:/proj/b.rel",database.Location.GetLineSpan().Path);
+        Assert.Contains(rel,static item=>item.Id=="REL0001"&&item.Location.GetLineSpan().Path=="C:/proj/c.rel");
         Assert.All(rel,static item=>Assert.Equal(DiagnosticSeverity.Error,item.Severity));
         // 構文の誤りがある DB には、訳した C# を足さない。
         Assert.DoesNotContain(generated,static text=>text.Contains("商店DBの関係問い合わせ",StringComparison.Ordinal));
         // 閉じない括弧は REL0001 が2つ出る(括弧と、足りない `)`)。番号の種類だけを確かめる。
         Assert.True(rel.Select(static item=>item.Id).Distinct().Order(StringComparer.Ordinal).SequenceEqual(["REL0001","REL0002","REL0901"]),report);
+    }
+
+    [Theory]
+    [InlineData("b = 商品")]
+    [InlineData("b = 商品\n    where (在庫数 == 0\n")]
+    public void OneDatabaseCannotHaveTwoRelFiles(string second){
+        var(diagnostics,generated,_)=Generate(Source,"RelDuplicateFiles",[
+            ("C:/proj/a.rel","database RelShop.商店DB\n    a = 商品"),
+            ("C:/other/b.rel",second),
+        ],allowErrors:true);
+        var duplicate=diagnostics.Where(item=>item.Id=="REL0002").ToArray();
+        Assert.Equal(2,duplicate.Length);
+        Assert.All(duplicate,item=>Assert.Contains("1ファイル",item.GetMessage(),StringComparison.Ordinal));
+        Assert.DoesNotContain(generated,static text=>text.Contains("商店DBの関係問い合わせ",StringComparison.Ordinal));
     }
 
     // `.rel` が無ければ、DB の生成器の出力に関係代数言語の物は無い(連携設計 R6)。
@@ -163,7 +195,7 @@ public sealed partial class RelationalCSharpWriter{
     // 拡張メソッドの目印は実装の静的メソッドに、拡張プロパティの目印は拡張ブロックの印の型(入れ子の型)のプロパティに残る。
     [Fact]
     public void TranslatedMembersCarryTheRelationalDefinitionMarker(){
-        var(_,_,output)=Generate(Source,"RelMarkerCase",[("C:/proj/RelShop/商店DB/在庫.rel",Views)]);
+        var(_,_,output)=Generate(Source,"RelMarkerCase",[("C:/proj/RelShop/商店DB/在庫.rel",Views+"\n\nint 増分(int 値) = 値 + 1")]);
         using var image=new MemoryStream();
         var emitted=output.Emit(image);
         Assert.True(emitted.Success,string.Join(Environment.NewLine,emitted.Diagnostics));
@@ -178,7 +210,7 @@ public sealed partial class RelationalCSharpWriter{
             var methods=statics.SelectMany(type=>type.GetMethods(all)).Where(method=>method.IsDefined(marker,false)).Select(static method=>method.Name).Order(StringComparer.Ordinal).ToArray();
             var properties=statics.SelectMany(type=>type.GetNestedTypes(all)).SelectMany(type=>type.GetProperties(all)).Where(property=>property.IsDefined(marker,false))
                 .Select(static property=>property.Name).Distinct().Order(StringComparer.Ordinal).ToArray();
-            Assert.Equal(["単価以上"],methods);
+            Assert.Equal(["単価以上","増分"],methods);
             Assert.Equal(["値引き後","在庫切れの名前","在庫切れ商品"],properties);
             // 手書きの C# のメンバーには付かない。
             Assert.DoesNotContain(assembly.GetTypes().SelectMany(type=>type.GetMethods(all)),method=>method.DeclaringType!.Name=="Entry"&&method.IsDefined(marker,false));

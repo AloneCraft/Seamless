@@ -46,6 +46,7 @@ public sealed partial class TdsSession{
                     }
                 }
                 try{
+                    catalog=SqlServerDatabaseExporter.WithoutSourceAccessRestrictions(catalog);
                     catalog=Compilation.PublishedSqlObjects.BindTableExpressions(adapter.Database.GetType(),catalog);
                     catalog=Compilation.PublishedSqlObjects.BindAuthoredTableRules(adapter.Database.GetType(),catalog,cancellation);
                 }
@@ -53,12 +54,6 @@ public sealed partial class TdsSession{
                 SqlServerSchemaScript script;
                 try{script=SqlServerSchemaScript.Create(catalog);}
                 catch(InvalidDataException error){throw new SqlQueryException(error.Message,40515);}
-                if(catalog.ImportedSqlDatabaseSecurity is not null&&!policy.CanExportDatabaseSecurity(authorization,registration.Name,adapter)){
-                    throw SchemaScriptDenied();
-                }
-                if(script.DatabaseSecurityIssues.FirstOrDefault() is{} securityIssue){
-                    throw new SqlQueryException($"{securityIssue.Name}: {securityIssue.Difference}",40515);
-                }
                 if(catalog.ImportedSqlMemoryOptions is not null){
                     throw new SqlQueryException("メモリ最適化ファイルグループの作成が必要です。SQL Server への直接書き出しを使ってください。",40515);
                 }
@@ -78,8 +73,9 @@ public sealed partial class TdsSession{
                     throw new SqlQueryException($"{dmlTriggerIssue.Schema}.{dmlTriggerIssue.Name}.{dmlTriggerIssue.Column}: {dmlTriggerIssue.Difference}",40515);
                 }
                 var objects=new List<SqlServerDatabaseExporter.SchemaScriptObject>();
+                (global::Seamless.Database.Transfer.ExportSourceDefinition Definition,CompatibilityObjectKind Kind)[] definitions;
                 try{
-                    var definitions=Compilation.PublishedSqlObjects.ReadObjects(adapter.Database.GetType(),catalog,registration.Views.Select(v=>(v.Schema,v.Name)),registration.Routines.Select(r=>(r.Schema,r.Name)),cancellation);
+                    definitions=Compilation.PublishedSqlObjects.ReadObjects(adapter.Database.GetType(),catalog,registration.Views.Select(v=>(v.Schema,v.Name)),registration.Routines.Select(r=>(r.Schema,r.Name)),cancellation).ToArray();
                     foreach(var (definition,kind) in definitions){
                         var resource=kind switch{
                             CompatibilityObjectKind.View=>SecurityResourceKind.View,
@@ -102,9 +98,10 @@ public sealed partial class TdsSession{
                 string[] settings=[SqlServerSchemaScript.IndexSessionOptions];
                 AddPhase("before_data",settings.Concat(script.Schemas).Concat(script.AliasTypes).Concat(script.XmlSchemaCollections).Concat(script.TableTypes)
                     .Concat(script.Sequences).Concat(ordered.Where(item=>item.BeforeData).SelectMany(item=>item.Statements())));
-                AddPhase("after_data",script.TemporalStatements.Concat(ordered.Where(item=>!item.BeforeData).SelectMany(item=>item.Statements()))
-                    .Concat(script.Constraints).Concat(script.FullTextStatements).Concat(script.Triggers).Concat(script.SequenceStates).Concat(script.SecurityPolicies)
-                    .Concat(script.DatabaseSecurityStatements).Concat(script.DatabaseTriggers));
+                AddPhase("after_data",script.Constraints.Concat(script.TemporalStatements).Concat(script.FullTextStatements)
+                    .Concat(ordered.Where(item=>!item.BeforeData).SelectMany(item=>item.Statements()))
+                    .Concat(script.Triggers).Concat(script.SequenceStates).Concat(script.DatabaseTriggers)
+                    .Concat(SqlServerDatabaseExporter.ExportAccessStatements(catalog,definitions)));
                 return result;
 
                 void AddObject(string schema,string name,string? sql,bool beforeData,string? ownershipStatement=null){

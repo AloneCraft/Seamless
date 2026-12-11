@@ -57,13 +57,17 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         lock(cache){
             cancellationToken.ThrowIfCancellationRequested();
             if(cache.Result is not null){return cache.Result;}
-            using var stream=database.Assembly.GetManifestResourceStream(Resource);
-            if(stream is null){return null;}
-            var source=JsonSerializer.Deserialize<PublishedSqlObjects>(stream)??throw new InvalidDataException("公開 C# ソースが空です。");
-            var defines=ReadDefines(database)??source.Defines;
-            var snapshot=NativeCompilationSnapshot.Create(database.Assembly.ManifestModule.ModuleVersionId.ToString(),source.Files,defines:defines,checkOverflow:source.CheckOverflow);
+            if(ReadSource(database) is not{} source){return null;}
+            var snapshot=NativeCompilationSnapshot.Create(database.Assembly.ManifestModule.ModuleVersionId.ToString(),source.Files,defines:source.Defines,checkOverflow:source.CheckOverflow);
             return cache.Result=new NativeDatabaseCompiler().Analyze(snapshot,database.FullName!,cancellationToken);
         }
+    }
+
+    internal static PublishedSqlObjects? ReadSource(Type database){
+        using var stream=database.Assembly.GetManifestResourceStream(Resource);
+        if(stream is null){return null;}
+        var source=JsonSerializer.Deserialize<PublishedSqlObjects>(stream)??throw new InvalidDataException("公開 C# ソースが空です。");
+        return source with{Defines=ReadDefines(database)??source.Defines};
     }
 
     private static string[]? ReadDefines(Type database){
@@ -71,10 +75,6 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         using var reader=stream is null?null:new StreamReader(stream);
         return reader?.ReadToEnd().Split([';','\r','\n',','],StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries);
     }
-
-    internal static IEnumerable<Microsoft.CodeAnalysis.CSharp.Syntax.AttributeSyntax> AssemblyAttributes(SyntaxNode root)=>
-        root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.AttributeListSyntax>()
-            .Where(list=>list.Target?.Identifier.ValueText=="assembly").SelectMany(list=>list.Attributes);
 
     internal static string ViewSignature(Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax property){
         var text=string.Concat(property.DescendantTokens().Select(token=>token.Text.Length+":"+token.Text));
@@ -86,21 +86,13 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         var tree=Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(source,options,cancellationToken:cancellationToken);
         var root=tree.GetRoot(cancellationToken);
         var properties=root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>().ToArray();
-        var attributes=AssemblyAttributes(root).ToArray();
         var removals=new HashSet<SyntaxNode>();
-        var removedAttributes=new HashSet<Microsoft.CodeAnalysis.CSharp.Syntax.AttributeSyntax>();
         foreach(var view in views){
             if(view.Declaration is not{} declaration||declaration.PropertyOrdinal>=properties.Length
-                ||ViewSignature(properties[declaration.PropertyOrdinal])!=declaration.Sha256
-                ||declaration.AssemblyAttributeOrdinals.Any(index=>index>=attributes.Length)){
+                ||ViewSignature(properties[declaration.PropertyOrdinal])!=declaration.Sha256){
                 throw new InvalidDataException("The published C# declaration does not match "+view.Schema+"."+view.Name+".");
             }
             removals.Add(properties[declaration.PropertyOrdinal]);
-            foreach(var index in declaration.AssemblyAttributeOrdinals){removedAttributes.Add(attributes[index]);}
-        }
-        foreach(var group in removedAttributes.GroupBy(attribute=>(Microsoft.CodeAnalysis.CSharp.Syntax.AttributeListSyntax)attribute.Parent!)){
-            if(group.Key.Attributes.All(removedAttributes.Contains)){removals.Add(group.Key);}
-            else{removals.UnionWith(group);}
         }
         return root.RemoveNodes(removals,SyntaxRemoveOptions.KeepExteriorTrivia|SyntaxRemoveOptions.KeepUnbalancedDirectives)!.ToFullString();
     }
@@ -305,7 +297,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
     }
 
     internal static IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> ReadObjects(Type database,DatabaseCatalog catalog,IEnumerable<(string Schema,string Name)> requiredViews,
-        IEnumerable<(string Schema,string Name)> routines,CancellationToken cancellationToken,IReadOnlySet<string>? excludedViews=null){
+        IEnumerable<(string Schema,string Name)> routines,CancellationToken cancellationToken,IReadOnlySet<string>? excludedViews=null,ICollection<string>? previewErrors=null){
         var required=requiredViews.ToHashSet();
         var errors=new List<string>();
         void Missing(string name,string kind)=>errors.Add($"{name} — {kind}を表す C# 定義がありません。");
@@ -326,7 +318,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
                 }
             }
         }
-        var requiredRoutines=routines.ToHashSet();
+        var requiredRoutines=routines.Where(item=>excludedViews?.Contains(item.Schema+"."+item.Name)!=true).ToHashSet();
         var objects=new List<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)>();
         var tables=catalog.Schemas.SelectMany(schema=>schema.Tables.Select(table=>(schema.Name,table.Name))).ToHashSet();
         var analysis=ReadAnalysis(database,cancellationToken);
@@ -346,7 +338,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             void AddScalar(NativeScalarFunction function){
                 cancellationToken.ThrowIfCancellationRequested();
                 var key=(function.Schema,function.Name);
-                if(emitted.Contains(key)){return;}
+                if(emitted.Contains(key)||excludedViews?.Contains(key.Schema+"."+key.Name)==true){return;}
                 if(!visiting.Add(key)){throw new InvalidDataException($"{key.Schema}.{key.Name} — スカラー関数の依存関係が循環しています。");}
                 try{
                     var expressions=function.Statements.SelectMany(StatementExpressions).Append(function.Result).ToArray();
@@ -367,7 +359,7 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
             }
             foreach(var query in analysis.Database.Queries){
                 cancellationToken.ThrowIfCancellationRequested();
-                if(query.IsView&&excludedViews?.Contains(query.Schema+"."+query.Name)==true){continue;}
+                if(excludedViews?.Contains(query.Schema+"."+query.Name)==true){continue;}
                 if(!query.IsView&&!query.IsProcedure&&!query.IsInlineTableFunction&&query.TableFunction is null){
                     errors.Add($"{query.Schema}.{query.Name} — C# メソッドの SQL オブジェクト種別と署名を復元できません。");
                     continue;
@@ -583,7 +575,11 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
         }
         errors.AddRange(required.Select(v=>$"{v.Schema}.{v.Name} — 変換できる公開 C# ビュー定義がありません。"));
         errors.AddRange(requiredRoutines.Select(r=>$"{r.Schema}.{r.Name} — 関数・手続きの署名と本体を C# から SQL Server に変換できません。"));
-        if(errors.Count>0){throw new InvalidDataException("SQL Server への書き出しに失敗しました。\n"+string.Join("\n",errors.Distinct()));}
+        if(errors.Count>0){
+            var distinct=errors.Distinct();
+            if(previewErrors is null){throw new InvalidDataException("SQL Server への書き出しに失敗しました。\n"+string.Join("\n",distinct));}
+            foreach(var message in distinct){previewErrors.Add(message);}
+        }
         return objects;
     }
 

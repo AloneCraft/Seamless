@@ -222,7 +222,7 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
         var types=new List<SqlAliasType>();
         while(await reader.ReadAsync(cancellationToken).ConfigureAwait(false)){
             var baseType=SqlServerTypeMapper.Map(reader.GetString(2),reader.GetBoolean(6),reader.GetInt16(3),reader.GetByte(4),reader.GetByte(5));
-            // 別名型は SQL Server の DDL に戻すために保存する。CLR 型は生成物の JSON に含めない。
+            // 別名型を復元するには SQL の基底型を使う。CLR 型は宣言に必要ない。
             types.Add(new(reader.GetString(0),reader.GetString(1),baseType with{RuntimeType=null}));
         }
         if(types.Count==0){return null;}

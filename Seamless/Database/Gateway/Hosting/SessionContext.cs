@@ -143,6 +143,7 @@ public sealed class SessionContext:IDisposable{
     }
     public int LockTimeoutMilliseconds{get;internal set;}=-1;
     public bool XactAbort{get;internal set;}
+    internal bool ArithAbort{get;set;}
     internal int TryCatchDepth{get;set;}
     internal SqlProcedureError? CaughtProcedureError{get;private set;}
     internal IDisposable EnterProcedureTry(){
@@ -180,7 +181,7 @@ public sealed class SessionContext:IDisposable{
     }
     // 文ごとに実行するバッチの中では、旧来の文字列一致の模擬より共通エンジンを先に使う。
     internal bool PreferQueryEngine{get;set;}
-    public void Reset(){this.ClearTemporaryTables();this.Dispose();this.sqlSessionValues.Clear();this.sqlSessionValueBytes=0;this.LastIdentity=null;this.CurrentIdentityScope=new();this.IdentityInsertTarget=null;this.LastTransactionOperation=10;this.LockTimeoutMilliseconds=-1;this.XactAbort=false;this.TryCatchDepth=0;this.CaughtProcedureError=null;this.ServerInformationCleanupAvailable=false;this.DatabaseOptionRetentionAvailable=false;this.DatabaseAvailabilityAvailable=false;this.DatabaseAvailabilityCleanupOrdinal=0;}
+    public void Reset(){this.ClearTemporaryTables();this.Dispose();this.sqlSessionValues.Clear();this.sqlSessionValueBytes=0;this.LastIdentity=null;this.CurrentIdentityScope=new();this.IdentityInsertTarget=null;this.LastTransactionOperation=10;this.LockTimeoutMilliseconds=-1;this.XactAbort=false;this.ArithAbort=false;this.TryCatchDepth=0;this.CaughtProcedureError=null;this.ServerInformationCleanupAvailable=false;this.DatabaseOptionRetentionAvailable=false;this.DatabaseAvailabilityAvailable=false;this.DatabaseAvailabilityCleanupOrdinal=0;}
     public bool IsInTransaction=>this.currentTransaction is not null;
     public LogicalTransaction? Transaction{get;private set;}
     internal LogicalTransaction? StatementTransaction;

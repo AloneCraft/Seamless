@@ -5,21 +5,45 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace Seamless.Database.SqlServer;
 
 // 取り込み元の本文を保持せず、サポート対象の文・式・識別子・値だけを公開 C# に記録する。
-internal sealed partial record SqlServerTriggerProgram(TriggerActionType[] Events,bool NotForReplication,SqlServerTriggerProgram.Statement[] Body,bool DatabaseLevelEvents=false){
-    internal enum StatementKind{Block,Declare,SelectIntoVariables,If,RaiseError,Rollback,SetNoCount,SetVariable,Print,InsertValues,Return,TryCatch,Execute,InsertFromInserted,Update}
-    internal enum ExpressionKind{Integer,Text,Variable,Column,Compare,And,Or,Not,Between,NotBetween,IsNull,IsNotNull,
+public sealed partial record SqlServerTriggerProgram(TriggerActionType[] Events,bool NotForReplication,SqlServerTriggerProgram.Statement[] Body,bool DatabaseLevelEvents=false){
+    public enum StatementKind{Block,Declare,SelectIntoVariables,If,RaiseError,Rollback,SetNoCount,SetVariable,Print,InsertValues,Return,TryCatch,Execute,InsertFromInserted,Update}
+    public enum ExpressionKind{Integer,Text,Variable,Column,Compare,And,Or,Not,Between,NotBetween,IsNull,IsNotNull,
         Add,Convert,EventData,CurrentUser,GetDate,XmlValue,RowCount,TransactionCount,CountAll,ColumnUpdated,InSubquery,SelectValue,Sum,ScalarFunction,XmlExists}
-    internal enum SpecialType{Xml,SysName,NVarCharMax}
-    internal sealed record Expression(ExpressionKind Kind,string? Name=null,string? Qualifier=null,int Integer=0,bool Unicode=false,
+    public enum SpecialType{Xml,SysName,NVarCharMax}
+    public sealed record Expression(ExpressionKind Kind,string? Name=null,string? Qualifier=null,int Integer=0,bool Unicode=false,
         BooleanComparisonType Comparison=BooleanComparisonType.Equals,Expression[]? Operands=null,SpecialType? Type=null,
         string? Schema=null,Relation? Source=null,bool Distinct=false);
-    internal sealed record Variable(string Name,SqlDataTypeOption Type,SpecialType? Special=null);
-    internal sealed record Assignment(string Name,Expression Value,bool XmlModify=false);
-    internal sealed record Relation(string Name,string? Schema,string? Alias);
-    internal sealed record FromItem(Relation? Table=null,FromItem? Left=null,FromItem? Right=null,Expression? On=null);
-    internal sealed record Statement(StatementKind Kind,Statement[]? Steps=null,Variable[]? Variables=null,
+    public sealed record Variable(string Name,SqlDataTypeOption Type,SpecialType? Special=null);
+    public sealed record Assignment(string Name,Expression Value,bool XmlModify=false);
+    public sealed record Relation(string Name,string? Schema,string? Alias);
+    public sealed record FromItem(Relation? Table=null,FromItem? Left=null,FromItem? Right=null,Expression? On=null);
+    public sealed record Statement(StatementKind Kind,Statement[]? Steps=null,Variable[]? Variables=null,
         Assignment[]? Assignments=null,Relation[]? Relations=null,Expression? Predicate=null,Statement? Then=null,Statement? Else=null,
         Expression[]? Arguments=null,string[]? Columns=null,int? SourceLine=null,FromItem? From=null);
+
+    /// <summary>DB トリガーで使う変数の型を宣言する。</summary>
+    public static Variable Local(string name,SqlColumnStorage storage=SqlColumnStorage.Inferred,SpecialType? special=null)=>
+        new(name,storage switch{
+            SqlColumnStorage.Inferred when special.HasValue=>SqlDataTypeOption.None,
+            SqlColumnStorage.TinyInt=>SqlDataTypeOption.TinyInt,SqlColumnStorage.SmallInt=>SqlDataTypeOption.SmallInt,
+            SqlColumnStorage.Int=>SqlDataTypeOption.Int,SqlColumnStorage.BigInt=>SqlDataTypeOption.BigInt,
+            SqlColumnStorage.Bit=>SqlDataTypeOption.Bit,SqlColumnStorage.DateTime=>SqlDataTypeOption.DateTime,
+            _=>throw Unsupported()
+        },special);
+
+    /// <summary>SQL Server の構文ライブラリを参照せずに DB トリガーの式を宣言する。</summary>
+    public static Expression Value(ExpressionKind kind,string? name=null,string? qualifier=null,int integer=0,bool unicode=false,
+        SqlConstraintOperation comparison=SqlConstraintOperation.Equal,Expression[]? operands=null,SpecialType? type=null,
+        string? schema=null,Relation? source=null,bool distinct=false)=>
+        new(kind,name,qualifier,integer,unicode,comparison switch{
+            SqlConstraintOperation.Equal=>BooleanComparisonType.Equals,
+            SqlConstraintOperation.NotEqual=>BooleanComparisonType.NotEqualToBrackets,
+            SqlConstraintOperation.Less=>BooleanComparisonType.LessThan,
+            SqlConstraintOperation.LessOrEqual=>BooleanComparisonType.LessThanOrEqualTo,
+            SqlConstraintOperation.Greater=>BooleanComparisonType.GreaterThan,
+            SqlConstraintOperation.GreaterOrEqual=>BooleanComparisonType.GreaterThanOrEqualTo,
+            _=>throw Unsupported()
+        },operands,type,schema,source,distinct);
 
     internal static SqlServerTriggerProgram? Parse(string schema,string table,string name,bool insteadOf,string sql){
         using var reader=new StringReader(sql);

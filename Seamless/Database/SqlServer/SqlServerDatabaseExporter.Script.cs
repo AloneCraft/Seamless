@@ -10,9 +10,15 @@ public static partial class SqlServerDatabaseExporter{
     /// <summary>公開した C# の定義と確定済みの行を、SQL Server の空の DB に適用する単一ファイルへ書き出す。</summary>
     public static async Task WriteRestoreScriptAsync(DatabaseContainer database,SeamlessCatalog catalog,string destination,CancellationToken cancellationToken=default){
         ArgumentNullException.ThrowIfNull(database);
+        await WriteRestoreScriptAsync(database,catalog,destination,new("",database.DatabaseName),cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task WriteRestoreScriptAsync(DatabaseContainer database,SeamlessCatalog catalog,string destination,SqlServerExportOptions options,CancellationToken cancellationToken,
+        IProgress<GeneratedTableLoadProgress>? progress=null,Action? finalizing=null){
+        ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
-        var plan=Prepare(catalog,new("",database.GetType().Name),database.GetType(),cancellationToken);
+        var plan=Prepare(catalog,options,database.GetType(),cancellationToken);
         var ordered=OrderExportObjects(plan,cancellationToken);
         if(plan.Target.ImportedSqlColumnEncryption is not null||plan.Target.ImportedSqlMemoryOptions is not null){
             throw new InvalidDataException("暗号化列またはメモリ最適化ファイルグループを含む DB は単一ファイルで書き出せません。");
@@ -29,49 +35,53 @@ public static partial class SqlServerDatabaseExporter{
                     .Concat(ordered.Where(static item=>item.BeforeData).SelectMany(static item=>item.Statements()))){
                     await Batch(statement).ConfigureAwait(false);
                 }
-                var begin=database.GetType().GetMethod("BeginRead",[typeof(CancellationToken)])
-                    ??throw new InvalidOperationException("DB に読み取りの入口(BeginRead)がありません。");
-                using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
-                using(var read=(IDisposable)begin.Invoke(database,[cancellationToken])!){
-                    foreach(var table in plan.Tables){
-                        var relation=SqlServerSchemaScript.Quote(table.Schema)+"."+SqlServerSchemaScript.Quote(table.Name);
-                        var tableDefinition=plan.Target.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
-                        var definitions=tableDefinition.Columns.ToDictionary(static column=>column.Name,StringComparer.Ordinal);
-                        var insertColumns=table.Columns.Where(column=>definitions[column.Name] is{ComputedDefinition:null} item
-                            &&item.Type.SqlTypeName is not ("rowversion" or "timestamp")).ToArray();
-                        var identity=insertColumns.Any(column=>definitions[column.Name].IsIdentity);
-                        if(identity){await Batch("SET IDENTITY_INSERT "+relation+" ON;").ConfigureAwait(false);}
-                        using var rows=new RowReader((IEnumerable)Path(read,table.ObjectName),insertColumns,null,relation);
-                        if(insertColumns.Length==0){
-                            while(rows.Read()){await Batch("INSERT INTO "+relation+" DEFAULT VALUES;").ConfigureAwait(false);}
-                        }else{
-                            var names=string.Join(",",insertColumns.Select(column=>SqlServerSchemaScript.Quote(column.Name)));
-                            var header="INSERT INTO "+relation+" ("+names+") VALUES\n";
-                            var statement=new StringBuilder(header);
-                            var rowCount=0;
-                            while(rows.Read()){
-                                cancellationToken.ThrowIfCancellationRequested();
-                                var values=Enumerable.Range(0,insertColumns.Length).Select(index=>ScriptValue(rows.GetValue(index)));
-                                var row="("+string.Join(",",values)+")";
-                                // SQL Server の VALUES 上限より小さくし、LOB を含むバッチのサイズも抑える。
-                                if(rowCount>0&&(rowCount==256||statement.Length+row.Length>1_000_000)){
-                                    await Batch(statement.Append(';').ToString()).ConfigureAwait(false);
-                                    statement.Clear().Append(header);
-                                    rowCount=0;
+                if(!options.SchemaOnly){
+                    var begin=database.GetType().GetMethod("BeginRead",[typeof(CancellationToken)])
+                        ??throw new InvalidOperationException("DB に読み取りの入口(BeginRead)がありません。");
+                    using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
+                    using(var read=(IDisposable)begin.Invoke(database,[cancellationToken])!){
+                        foreach(var table in plan.Tables){
+                            var relation=SqlServerSchemaScript.Quote(table.Schema)+"."+SqlServerSchemaScript.Quote(table.Name);
+                            var tableDefinition=plan.Target.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
+                            var definitions=tableDefinition.Columns.ToDictionary(static column=>column.Name,StringComparer.Ordinal);
+                            var insertColumns=table.Columns.Where(column=>definitions[column.Name] is{ComputedDefinition:null} item
+                                &&item.Type.SqlTypeName is not ("rowversion" or "timestamp")).ToArray();
+                            var identity=insertColumns.Any(column=>definitions[column.Name].IsIdentity);
+                            if(identity){await Batch("SET IDENTITY_INSERT "+relation+" ON;").ConfigureAwait(false);}
+                            using var rows=new RowReader((IEnumerable)Path(read,table.ObjectName),insertColumns,progress,relation);
+                            if(insertColumns.Length==0){
+                                while(rows.Read()){await Batch("INSERT INTO "+relation+" DEFAULT VALUES;").ConfigureAwait(false);}
+                            }else{
+                                var names=string.Join(",",insertColumns.Select(column=>SqlServerSchemaScript.Quote(column.Name)));
+                                var header="INSERT INTO "+relation+" ("+names+") VALUES\n";
+                                var statement=new StringBuilder(header);
+                                var rowCount=0;
+                                while(rows.Read()){
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    var values=Enumerable.Range(0,insertColumns.Length).Select(index=>ScriptValue(rows.GetValue(index)));
+                                    var row="("+string.Join(",",values)+")";
+                                    // SQL Server の VALUES 上限より小さくし、LOB を含むバッチのサイズも抑える。
+                                    if(rowCount>0&&(rowCount==256||statement.Length+row.Length>1_000_000)){
+                                        await Batch(statement.Append(';').ToString()).ConfigureAwait(false);
+                                        statement.Clear().Append(header);
+                                        rowCount=0;
+                                    }
+                                    if(rowCount>0){statement.Append(",\n");}
+                                    statement.Append(row);
+                                    rowCount++;
                                 }
-                                if(rowCount>0){statement.Append(",\n");}
-                                statement.Append(row);
-                                rowCount++;
+                                if(rowCount>0){await Batch(statement.Append(';').ToString()).ConfigureAwait(false);}
                             }
-                            if(rowCount>0){await Batch(statement.Append(';').ToString()).ConfigureAwait(false);}
+                            if(identity){await Batch("SET IDENTITY_INSERT "+relation+" OFF;").ConfigureAwait(false);}
+                            progress?.Report(new(relation,rows.Count,true));
                         }
-                        if(identity){await Batch("SET IDENTITY_INSERT "+relation+" OFF;").ConfigureAwait(false);}
                     }
                 }
-                foreach(var statement in script.Constraints.Concat(script.TemporalStatements)
+                finalizing?.Invoke();
+                foreach(var statement in script.Constraints.Concat(script.TemporalStatements).Concat(script.FullTextStatements)
                     .Concat(ordered.Where(static item=>!item.BeforeData).SelectMany(static item=>item.Statements()))
-                    .Concat(script.FullTextStatements).Concat(script.Triggers).Concat(script.SequenceStates)
-                    .Concat(script.SecurityPolicies).Concat(script.DatabaseSecurityStatements).Concat(script.DatabaseTriggers)){
+                    .Concat(script.Triggers).Concat(script.SequenceStates)
+                    .Concat(script.DatabaseTriggers).Concat(ExportAccessStatements(plan.Target,plan.Objects))){
                     await Batch(statement).ConfigureAwait(false);
                 }
                 await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -103,7 +113,7 @@ public static partial class SqlServerDatabaseExporter{
         byte or short or int or long or decimal=>Convert.ToString(value,CultureInfo.InvariantCulture)!,
         _=>throw new InvalidDataException("単一ファイルでは書き出せない列値の型です。 "+value.GetType().FullName)
     };
-    private static IReadOnlyList<SchemaScriptObject> OrderExportObjects(ExportPlan plan,CancellationToken cancellationToken){
+    internal static IReadOnlyList<SchemaScriptObject> OrderExportObjects(ExportPlan plan,CancellationToken cancellationToken){
         var objects=plan.Objects.Select(static item=>new SchemaScriptObject(
             item.Definition.Schema,item.Definition.Name,item.Definition.Definition,item.Kind==Rdbms.CompatibilityObjectKind.ScalarFunction,item.Definition.OwnershipStatement)).ToList();
         var tableIndex=0;

@@ -20,7 +20,7 @@ public sealed class ComparisonEditorVersioning{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             変更ソース表示? view=null;
             await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",definition.Source},{"編集可能か",editable}
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",definition.Source with{Files=[new(path,NativeRelations.Source+"\n// Published version")]}},{"編集可能か",editable}
             }));
             await body(view!,path);
         });
@@ -54,7 +54,7 @@ public sealed class ComparisonEditorVersioning{
         Assert.Null(await view.QuickFixesV(パス,version-1,0));
         Assert.Null(await view.ClosingV(パス,version-1,0));
         Assert.Null(await view.HoverV(パス,version-1,0,true));
-        Assert.Null(await view.FlowV(パス,version-1,true));
+        Assert.Null(await view.SymbolsV(パス,version-1,0,true));
     });
 
     [Fact]
@@ -98,13 +98,16 @@ public sealed class ComparisonEditorVersioning{
         var objects=Seamless.Management.DatabaseDesigner.Objects(definition);
         var parts=objects.Where(item=>item.Kind=="View").SelectMany(item=>Seamless.Management.DatabaseDesigner.ReadObjectDefinition(definition,item).Parts).ToArray();
         var file=Assert.Single(definition.Source.Files);
+        var published=definition with{Source=definition.Source with{Files=[file with{Text=file.Text.Replace("row.Id>0","row.Id>1",StringComparison.Ordinal)}]}};
+        var publishedParts=Seamless.Management.DatabaseDesigner.Objects(published).Where(item=>item.Kind=="View")
+            .SelectMany(item=>Seamless.Management.DatabaseDesigner.ReadObjectDefinition(published,item).Parts).ToArray();
         await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
             変更ソース表示? view=null;Definition? updated=null;
             await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",definition.Source},{"編集可能か",true},
-                {"対象一覧",objects},{"下書き部分一覧",parts},{"公開部分一覧",parts},
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",published.Source},{"編集可能か",true},
+                {"対象一覧",objects},{"下書き部分一覧",parts},{"公開部分一覧",publishedParts},
                 {"変更時",(Func<(Definition 元,Definition 更新),bool>)(pair=>{updated=pair.更新;return true;})}
             }));
             var (左,右)=表示本文(view!,file.Path);
@@ -112,11 +115,11 @@ public sealed class ComparisonEditorVersioning{
             var version=現在の版(view!);
             var at=右.IndexOf(">0",StringComparison.Ordinal);
             Assert.True(at>=0);
-            Assert.True(await view!.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"1")]));
+            Assert.True(await view!.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2")]));
             Assert.Equal(version+1,現在の版(view!));
             var text=Assert.Single(updated!.Source.Files).Text;
-            Assert.Contains("row.Id>1",text);
-            Assert.Equal(file.Text.Replace("row.Id>0","row.Id>1",StringComparison.Ordinal),text);
+            Assert.Contains("row.Id>2",text);
+            Assert.Equal(file.Text.Replace("row.Id>0","row.Id>2",StringComparison.Ordinal),text);
             // 同じ版でもう一度送ると、もう古い版なので断る。
             Assert.False(await view.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2")]));
             Assert.Equal(version+1,現在の版(view));

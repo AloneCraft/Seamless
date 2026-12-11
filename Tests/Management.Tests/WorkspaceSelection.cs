@@ -1,10 +1,39 @@
 using System.Reflection;
+using Microsoft.JSInterop;
 using Seamless.Management;
 using Seamless.Management.Components;
 
 namespace Management.Tests;
 
 public sealed class WorkspaceSelection{
+    [Fact]public async Task ADelayedSelectionCannotReplaceThePhysicalTopology(){
+        await using var workspace=new 管理ワークスペース();
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=typeof(管理ワークスペース);
+        var browser=new DelayedScroll();
+        type.GetField("モジュール",flags)!.SetValue(workspace,browser);
+        var pending=(Task)type.GetMethod("ツリー分類選択時Async",flags)!.Invoke(workspace,["old","Sales","View"])!;
+        Assert.False(pending.IsCompleted);
+        await (Task)type.GetMethod("物理構成を選ぶ",flags)!.Invoke(workspace,null)!;
+        browser.Continue.SetResult();
+        await pending;
+        Assert.True((bool)type.GetField("物理構成表示",flags)!.GetValue(workspace)!);
+        Assert.Null(type.GetField("選択作業文書ID",flags)!.GetValue(workspace));
+    }
+
+    private sealed class DelayedScroll:IJSObjectReference{
+        private bool started;
+        internal TaskCompletionSource Continue{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async ValueTask<TValue> InvokeAsync<TValue>(string identifier,object?[]? args){
+            if(identifier=="作業スクロールを確保"&&!this.started){
+                this.started=true;
+                await this.Continue.Task;
+            }
+            return default!;
+        }
+        public ValueTask<TValue> InvokeAsync<TValue>(string identifier,CancellationToken cancellationToken,object?[]? args)=>this.InvokeAsync<TValue>(identifier,args);
+        public ValueTask DisposeAsync()=>ValueTask.CompletedTask;
+    }
     [Theory][InlineData(true,true,false)][InlineData(true,false,false)][InlineData(false,true,false)][InlineData(true,true,true)]
     public async Task NewDatabaseInputRequiresDraftSupportAndAReadyDraftListAndWaitsForNameEditing(bool draftSupported,bool draftListReady,bool renaming){
         await using var component=new 管理ワークスペース();

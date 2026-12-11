@@ -76,7 +76,7 @@ public sealed class MenuChangeReview{
                         break;
                     case "EmptyQueryTab":
                         Invoke(workspace,"文書を選ぶ",db.Id);
-                        Invoke(workspace,"DB表示変更時",db.Id,true);
+                        SelectCSharpTab(workspace,db.Id);
                         break;
                 }
                 Invoke(workspace,"表示中の下書きを検証");
@@ -94,7 +94,7 @@ public sealed class MenuChangeReview{
                 if(outcome=="Relationship"){Field(workspace,"選択作業文書ID","relationships:"+db.Id);}
                 else{
                     Get<Dictionary<string,string>>(workspace,"CSharpクエリ本文")[db.Id]="1";
-                    Invoke(workspace,"DB表示変更時",db.Id,true);
+                    SelectCSharpTab(workspace,db.Id);
                 }
                 Invoke(workspace,"表示中の下書きを検証");
                 var scheduled=Get<IDictionary>(workspace,"自動検証一覧");
@@ -222,6 +222,10 @@ public sealed class MenuChangeReview{
     }
 
     private const BindingFlags PrivateInstance=BindingFlags.Instance|BindingFlags.NonPublic;
+    private static void SelectCSharpTab(管理ワークスペース workspace,string databaseId){
+        var tab=typeof(管理ワークスペース).GetNestedType("DBタブ",BindingFlags.NonPublic)!;
+        Invoke(workspace,"DB表示変更時",databaseId,Enum.Parse(tab,"CSharp"));
+    }
     private static object? Invoke(object target,string name,params object?[] args)=>typeof(管理ワークスペース).GetMethod(name,PrivateInstance)!.Invoke(target,args);
     private static T Get<T>(object target,string name)=>(T)typeof(管理ワークスペース).GetField(name,PrivateInstance)!.GetValue(target)!;
     private static void Field(object target,string name,object value)=>typeof(管理ワークスペース).GetField(name,PrivateInstance)!.SetValue(target,value);

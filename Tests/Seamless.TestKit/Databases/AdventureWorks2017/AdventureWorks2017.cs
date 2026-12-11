@@ -6,8 +6,8 @@ namespace AdventureWorks2017 {
 
 internal static class DatabaseGenerator;
 
-public sealed partial class AdventureWorks2017:global::Seamless.Database.DatabaseContainer {
-    public AdventureWorks2017(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options) {
+public sealed partial class DatabaseContainer:global::Seamless.Database.DatabaseContainer {
+    public DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options) {
         this.HumanResources=new(this);
         this.Person=new(this);
         this.Production=new(this);
@@ -56,7 +56,7 @@ namespace AdventureWorks2017.Schemas {
 
 namespace AdventureWorks2017.Functions {
     public static partial class dbo {
-        extension(global::AdventureWorks2017.AdventureWorks2017.IdboReader q) {
+        extension(global::AdventureWorks2017.DatabaseContainer.IdboReader q) {
         public global::System.DateTime? ufnGetAccountingEndDate() {
             throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.ufnGetAccountingEndDate' requires relational-algebra execution.");
         }

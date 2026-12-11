@@ -19,6 +19,11 @@
     <Compile Include="../../SeamlessManager/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;../../SeamlessManager/Server/**;../../SeamlessManager/Components/**;../../SeamlessManager/ManagerProgram.cs" />
     <!-- 設計器が DB の生成器と同じ規則で SQL の名前と外部キー・索引を読む(Database の内部は Client から見えないので写しを取り込む)。 -->
     <Compile Include="../../../Shared/Database.Generation/DatabaseSqlNames.cs" Link="Shared/DatabaseSqlNames.cs" />
+    <!-- DB 改名では生成器と同じ構文解析で .rel の database 名だけを置き換える。 -->
+    <Compile Include="../../../Shared/Database.Generation/Relational/RelationalToken.cs" Link="Shared/Relational/RelationalToken.cs" />
+    <Compile Include="../../../Shared/Database.Generation/Relational/RelationalLexer.cs" Link="Shared/Relational/RelationalLexer.cs" />
+    <Compile Include="../../../Shared/Database.Generation/Relational/RelationalSyntax.cs" Link="Shared/Relational/RelationalSyntax.cs" />
+    <Compile Include="../../../Shared/Database.Generation/Relational/RelationalParser.cs" Link="Shared/Relational/RelationalParser.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MemoryPack" Version="1.*" />
@@ -29,6 +34,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.23.0" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <!-- IdentityModel の間接依存を CVE-2026-128145 修正版に固定する。 -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Duende.IdentityModel.OidcClient" Version="7.1.1" />
   </ItemGroup>
   <ItemGroup>

@@ -42,11 +42,16 @@ public sealed class ExpandedViewPredicateCalibration{
             var 生成結果=CSharpDatabaseGenerator.Generate(カタログ,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
             Assert.Contains(生成結果.Files,ファイル=>ファイル.Content.Contains(".__ChooseExpandedPredicate(q.Database,",StringComparison.Ordinal));
             var 入力元=生成結果.Files.Select(ファイル=>new NativeSourceFile(ファイル.RelativePath,ファイル.Content));
-            var 公開成果物=new NativeDatabaseCompiler().Emit(NativeCompilationSnapshot.Create("predicate-calibration",入力元));
+            var スナップショット=NativeCompilationSnapshot.Create("predicate-calibration",入力元);
+            var コンパイラー=new NativeDatabaseCompiler();
+            var SQL解析=コンパイラー.Analyze(スナップショット,生成結果.TypeFullName);
+            Assert.DoesNotContain(SQL解析.Diagnostics,診断=>診断.ObjectName=="dbo.Consumer"||診断.ObjectName=="Consumer");
+            Assert.Contains(SQL解析.Database.Queries,クエリ=>クエリ.Schema=="dbo"&&クエリ.Name=="Consumer");
+            var 公開成果物=コンパイラー.Emit(スナップショット);
             Assert.True(!公開成果物.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,公開成果物.Diagnostics));
             using var アセンブリイメージ=new MemoryStream(公開成果物.AssemblyBytes.ToArray());
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             using var データベース=OpenDatabase();
             var クエリ=Assert.Single(データベース.Queries,項目=>項目.Name=="dbo.Consumer");
             VerifyRoute("AfterView","NoMatchingPredicateCalibration");

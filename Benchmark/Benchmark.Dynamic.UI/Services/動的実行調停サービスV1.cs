@@ -35,7 +35,11 @@ public sealed record 動的実行進捗(
     int 意味不一致数,
     int 非収束数,
     int 実行例外数,
-    int? 論理CPU=null);
+    int? 論理CPU=null){
+    internal IReadOnlyDictionary<SourceTarget,動的ソース進捗> ソース進捗{get;init;}=new Dictionary<SourceTarget,動的ソース進捗>();
+}
+
+internal sealed record 動的ソース進捗(int 完了,int 合計,long? 開始,long? 終了);
 
 public sealed record 動的実行条件Snapshot(
     int SchemaVersion,
@@ -225,7 +229,7 @@ public sealed class 動的実行調停サービス:I動的実行調停サービ�
                 Queries:予定Query一覧,
                 SourceExecutions:予定実行一覧),
             CancellationToken.None).ConfigureAwait(false);
-        var 共有集計=new パーティション進捗集計(checked(設定.Query数*設定.対象一覧.Count));
+        var 共有集計=new パーティション進捗集計(設定.Query数,設定.対象一覧);
         try{
             var CPU一覧=this.CPU並列実行有効か&&設定.再実行Query一覧 is null
                 ?CPU一覧を計算する(設定.Query数)
@@ -577,8 +581,10 @@ public sealed class 動的実行調停サービス:I動的実行調停サービ�
         return 結果;
     }
 
-    private sealed class パーティション進捗集計(int Total){
+    private sealed class パーティション進捗集計(int QueryCount,IReadOnlyList<SourceTarget> Sources){
         private readonly object ゲート=new();
+        private readonly int Total=checked(QueryCount*Sources.Count);
+        private readonly Dictionary<SourceTarget,動的ソース進捗> ソース=Sources.ToDictionary(target=>target,_=>new 動的ソース進捗(0,QueryCount,null,null));
         private int 完了数;
         private int コンパイル失敗数;
         private int 意味不一致数;
@@ -596,6 +602,10 @@ public sealed class 動的実行調停サービス:I動的実行調停サービ�
             int QueryIndex,SourceTarget 対象,string 段階,WorkerExecutionStatus Status,int? 論理CPU){
             lock(this.ゲート){
                 this.完了数++;
+                var now=System.Diagnostics.Stopwatch.GetTimestamp();
+                var source=this.ソース[対象];
+                var done=source.完了+1;
+                this.ソース[対象]=source with{開始=source.開始??now,完了=done,終了=done==source.合計?now:null};
                 switch(Status){
                     case WorkerExecutionStatus.CompilationFailed:
                     case WorkerExecutionStatus.InvocationTargetMismatch:
@@ -612,15 +622,22 @@ public sealed class 動的実行調停サービス:I動的実行調停サービ�
                         this.実行例外数++;
                         break;
                 }
-                return new(QueryIndex,Total,対象,段階,this.完了数,this.コンパイル失敗数,this.意味不一致数,this.非収束数,this.実行例外数,論理CPU);
+                return this.進捗スナップショット(QueryIndex,対象,段階,論理CPU);
             }
         }
 
         public 動的実行進捗 進捗のみ取得(int QueryIndex,SourceTarget 対象,string 段階,int? 論理CPU){
             lock(this.ゲート){
-                return new(QueryIndex,Total,対象,段階,this.完了数,this.コンパイル失敗数,this.意味不一致数,this.非収束数,this.実行例外数,論理CPU);
+                var source=this.ソース[対象];
+                if(source.開始 is null){this.ソース[対象]=source with{開始=System.Diagnostics.Stopwatch.GetTimestamp()};}
+                return this.進捗スナップショット(QueryIndex,対象,段階,論理CPU);
             }
         }
+
+        private 動的実行進捗 進捗スナップショット(int query,SourceTarget target,string phase,int? cpu)=>
+            new(query,this.Total,target,phase,this.完了数,this.コンパイル失敗数,this.意味不一致数,this.非収束数,this.実行例外数,cpu){
+                ソース進捗=new Dictionary<SourceTarget,動的ソース進捗>(this.ソース)
+            };
     }
 
     public async Task キャンセルAsync(){

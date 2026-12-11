@@ -129,6 +129,9 @@ public sealed partial class ManagementService:IDisposable{
         if(definition.Kind==DefinitionKind.Database&&this.store.List<DefinitionVersion>("active",predicate:item=>item.Definition.Kind==DefinitionKind.Database&&string.Equals(item.Database,this.store.CurrentDatabase(definition),StringComparison.OrdinalIgnoreCase)&&item.Definition.Id!=definition.Id&&this.store.IsPresentDatabase(item)).Items.Length>0){throw new ManagementException("Conflict","このDBには既に別のDB定義があります。");}
         if(request.ClearDatabaseChange&&request.DatabaseChange is not null){throw new ManagementException("InvalidRequest","DBの変更指定が重複しています。");}
         var change=request.ClearDatabaseChange?null:request.DatabaseChange??previous?.DatabaseChange;
+        if(previous?.DatabaseChange?.RelationalSource is{} origin&&change?.RelationalSource!=origin){
+            throw new ManagementException("Conflict","関係代数の変換元を変えるには、公開版から下書きを作り直してください。");
+        }
         this.CheckDatabaseDraft(actor,definition,change,active);
         if(active is not null&&this.store.HasDeletionMarker(active.Database)&&change is not{Delete:true}){
             Require(actor,active.Database,ManagementPermission.Manage);
@@ -207,9 +210,10 @@ public sealed partial class ManagementService:IDisposable{
         var definition=draft.Definition;
         if(this.SdkBuilder is null||definition.Kind!=DefinitionKind.Database||draft.DatabaseChange is {Delete:true}||this.LinkedSolution(definition.Id) is not null){return definition;}
         if(draft.DatabaseChange is null&&(!definition.Id.StartsWith("db-",StringComparison.Ordinal)||!Guid.TryParseExact(definition.Id.AsSpan(3),"N",out _))){return definition;}
-        if(definition.EntryType!="UserCode.ManagedDb"&&!definition.EntryType.EndsWith(".Database",StringComparison.Ordinal)){
+        if(ExternalTransferService.IsImportedDefinition(definition)){
             return ExternalTransferService.PrepareImportedDefinition(definition);
         }
+        if(!definition.EntryType.EndsWith("."+DatabaseDesigner.ContainerClassName,StringComparison.Ordinal)){return definition;}
         var name=draft.DatabaseChange?.NewName??this.store.CurrentDatabase(definition);
         return DatabaseDesigner.PrepareManagedDatabase(definition,name);
     }

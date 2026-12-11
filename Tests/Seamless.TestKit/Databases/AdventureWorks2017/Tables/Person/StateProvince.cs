@@ -4,23 +4,26 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"StateProvinceID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":181},{\"Kind\":\"Default\",\"Name\":\"IsOnlyStateProvinceFlag\",\"DefaultDefinition\":\"((1))\",\"DefaultConstraintName\":\"DF_StateProvince_IsOnlyStateProvinceFlag\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_StateProvince_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_StateProvince_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_StateProvince_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_StateProvince_StateProvinceCode_CountryRegionCode\",\"Columns\":[{\"Name\":\"StateProvinceCode\",\"IsDescending\":false},{\"Name\":\"CountryRegionCode\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_StateProvince_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_StateProvince_CountryRegion_CountryRegionCode\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"CountryRegion\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_StateProvince_SalesTerritory_TerritoryID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesTerritory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct StateProvince {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int StateProvinceID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string StateProvinceCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string CountryRegionCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"bit",null,IsSynthetic=false)]
     public partial global::Seamless.Database.SqlServer.Types.Bit IsOnlyStateProvinceFlag { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int TerritoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@StateProvinceCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@CountryRegionCode)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=3},
+        new(nameof(@IsOnlyStateProvinceFlag)){Storage=global::Seamless.Database.SqlColumnStorage.Bit,Length=1},
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="StateProvinceID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=181}, new {@Kind="Default", @Name="IsOnlyStateProvinceFlag", @DefaultDefinition="((1))", @DefaultConstraintName="DF_StateProvince_IsOnlyStateProvinceFlag"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_StateProvince_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_StateProvince_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_StateProvince_Name", @Columns=new object?[]{new {@Name="Name", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_StateProvince_StateProvinceCode_CountryRegionCode", @Columns=new object?[]{new {@Name="StateProvinceCode", @IsDescending=false}, new {@Name="CountryRegionCode", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_StateProvince_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_StateProvince_CountryRegion_CountryRegionCode", @ReferencedSchema="Person", @ReferencedTable="CountryRegion", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_StateProvince_SalesTerritory_TerritoryID", @ReferencedSchema="Sales", @ReferencedTable="SalesTerritory", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

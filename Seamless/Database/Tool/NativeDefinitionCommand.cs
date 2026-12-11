@@ -100,7 +100,7 @@ internal static class NativeDefinitionCommand{
         var failed=result.Diagnostics.Any(d=>d.Severity==NativeDiagnosticSeverity.CompilationError);
         var partial=result.Diagnostics.Any(d=>d.Severity==NativeDiagnosticSeverity.Unsupported)||result.CSharp is null;
         var status="Converted";if(failed){status="Failed";}else if(partial){status="Partial";}
-        await File.WriteAllTextAsync(Path.Combine(stage,"manifest.json"),JsonSerializer.Serialize(new{Format="SeamlessSqlDefinitionImportV1",Status=status,Vendor=vendor.ToString(),SourceSha256=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql))),TypeName=result.CSharp?.TypeNamespace+"."+result.CSharp?.DatabaseName,Diagnostics=result.Diagnostics.Length},json),cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(stage,"manifest.json"),JsonSerializer.Serialize(new{Format="SeamlessSqlDefinitionImportV1",Status=status,Vendor=vendor.ToString(),SourceSha256=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql))),TypeName=result.CSharp?.TypeFullName,Diagnostics=result.Diagnostics.Length},json),cancellationToken).ConfigureAwait(false);
         Directory.Move(stage,output);Console.WriteLine($"{status}: {output}; diagnostics={result.Diagnostics.Length}");
         if(failed){return 1;}if(partial){return 3;}return 0;
     }

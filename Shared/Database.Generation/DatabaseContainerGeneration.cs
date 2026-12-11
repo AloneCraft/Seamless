@@ -70,7 +70,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             .Where(static call=>call is not null).Select(static (call,_)=>call!);
         // [関係代数言語] `.rel` の追加ファイル。無ければ空なので、今の生成物は変わらない。
         var relational=context.AdditionalTextsProvider.Where(static text=>IsRelationalFile(text.Path))
-            .Select(static (text,cancellationToken)=>new RelationalText(text.Path,text.GetText(cancellationToken)?.ToString()??"")).Collect();
+            .Select(static (text,cancellationToken)=>ReadRelationalText(text,cancellationToken)).Collect();
         // 論理最適化(言語仕様7.3)は既定で行う。MSBuild のプロパティ SeamlessRelationalOptimization を false にすると止まる(結果は変わらない)。
         var optimize=context.AnalyzerConfigOptionsProvider.Select(static (provider,_)=>RelationalOptimizationEnabled(provider.GlobalOptions));
         context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational.Combine(optimize)).Combine(context.CompilationProvider),static (productionContext,input)=>
@@ -107,7 +107,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         ImmutableArray<RelationalText> relationalTexts,bool relationalOptimization,Compilation compilation) {
         if(targets.IsDefaultOrEmpty) {
             foreach(var text in relationalTexts){
-                ReportRelational(context,new RelationalDiagnostic("REL0002","`.rel` が、DB の型と同じ名前のフォルダの下にない(言語仕様6.8)",new RelationalSpan(0,0,1,1),text.Path),text.Text);
+                ReportRelational(context,new RelationalDiagnostic("REL0002","`.rel` の配置先になる DB 型がプロジェクトにない",new RelationalSpan(0,0,1,1),text.Path),text.Text);
             }
             return;
         }
@@ -209,7 +209,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 ruleTables.Add((target.Symbol,table));
                 if(IsRelation(table)){ValidateRelationColumns(context,table);}
 #if !NETSTANDARD2_0
-                if(IsRelation(table)){ValidateImportedRelationFeatures(context,table);}
+                if(IsRelation(table)){ValidateImportedRelationFeatures(context,table,compilation);}
 #endif
             }
 
@@ -232,11 +232,12 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             if(hasErrors){continue;}
             var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader,constraints,autoSchemas);
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
-            if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
-                context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes),Encoding.UTF8));
-            }
+            string? relationalQueries=null;
             if(relationalFiles.TryGetValue(target.Symbol,out var files)){
-                GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,relationalOptimization);
+                relationalQueries=GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,relationalOptimization);
+            }
+            if(queries.Length>0||HasCalibrationEntry(target.Symbol)||relationalQueries is not null){
+                context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes,relationalQueries),Encoding.UTF8));
             }
         }
         ValidateTableRules(context,uniqueTypes,ruleTables);
@@ -437,11 +438,9 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     private sealed record TriggerCall(Location Location,IPropertySymbol? Property,int Events,IMethodSymbol? Handler,bool Enabled,string? Error);
 
 #if !NETSTANDARD2_0
-    private static void ValidateImportedRelationFeatures(SourceProductionContext context,ObjectDeclaration table){
-        var origin=table.RowSymbol!.GetAttributes().FirstOrDefault(static attribute=>
-            attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute");
-        if(origin is null||origin.ConstructorArguments.Length<1||origin.ConstructorArguments[0].Value is not string features){return;}
+    private static void ValidateImportedRelationFeatures(SourceProductionContext context,ObjectDeclaration table,Compilation compilation){
         try{
+            if(DatabaseSqlNames.SqlTableRules(table.RowSymbol!,compilation) is not{} features){return;}
             using var document=global::System.Text.Json.JsonDocument.Parse(features);
             if(document.RootElement.ValueKind!=global::System.Text.Json.JsonValueKind.Array){
                 context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,table.Location,$"Relation '{table.Name}' の取り込み属性が配列ではありません。"));
@@ -465,7 +464,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                         break;
                 }
             }
-        }catch(global::System.Text.Json.JsonException){
+        }catch(Exception error)when(error is global::System.Text.Json.JsonException or FormatException){
             context.ReportDiagnostic(Diagnostic.Create(InvalidTableRule,table.Location,$"Relation '{table.Name}' の取り込み属性が正しい JSON ではありません。"));
         }
     }
@@ -713,11 +712,10 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         if(constructors.Length==1){
             return BuildFactory(constructors[0].Select(static item=>(item.Parameter.Type,item.Name,item.Rule)).ToArray(),null,null);
         }
-        if(constructors.Length!=0||table.KeyTypeName is not{} keyType||
-            !row.GetAttributes().Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseObjectAttribute")){
+        if(constructors.Length!=0||table.KeyTypeName is not{} keyType){
             return null;
         }
-        // 取り込み行のコンストラクターは別のジェネレーターが生成する。
+        // 部分プロパティで宣言した行のコンストラクターは別のジェネレーターが生成する。
         // 入力にある部分プロパティを使い、キーと値の引数を名前で結び付ける。
         var stored=columns.Where(static column=>column.IsPartialDefinition).ToArray();
         if(stored.Length==0||defaults.Any(rule=>!stored.Any(column=>column.Name==rule.Name))){return null;}
@@ -864,7 +862,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     }
 
     // 名前で呼ぶ入口(Manager・Gateway 用)。拡張メンバーはその名前空間の中から普通に呼ぶので、拡張の静的クラスの名前空間ごとに補助クラスを作る。
-    private static string BuildQueriesSource(INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,bool namespaceReader,IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes){
+    private static string BuildQueriesSource(INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,bool namespaceReader,IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes,string? relationalQueries){
         var builder=new StringBuilder();
         builder.AppendLine("// <auto-generated/>");
         builder.AppendLine("#nullable enable");
@@ -1003,6 +1001,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"partial class {Identifier(container.Name)}{{");
         builder.AppendLine("    private static readonly global::Seamless.Database.DatabaseQuery[] GeneratedQueries=[");
         foreach(var 項目記録 in 項目一覧){builder.AppendLine("        "+項目記録+",");}
+        if(relationalQueries is not null){builder.AppendLine("        .."+relationalQueries+",");}
         builder.AppendLine("    ];");
         builder.AppendLine("    public override global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> Queries=>GeneratedQueries;");
         builder.AppendLine("    internal static global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> __ProjectedQueryCatalog()=>GeneratedQueries;");
@@ -1179,7 +1178,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     }
 
     // [宣言/属性] 行の型に付けた属性のうち、読む側がコンテナ(スキーマ)の表のプロパティから読むもの(取込の元の形と SQL の名前)を、生成するプロパティへ写す。
-    private static readonly string[] CopiedAttributeNames=["Seamless.Database.ImportedDatabaseObjectAttribute","Seamless.Database.SqlNameAttribute"];
+    private static readonly string[] CopiedAttributeNames=["Seamless.Database.SqlNameAttribute"];
     private static string CopiedAttributes(INamedTypeSymbol symbol){
         var builder=new StringBuilder();
         foreach(var attribute in symbol.GetAttributes()){

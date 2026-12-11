@@ -4,23 +4,26 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ProductReviewID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":4},{\"Kind\":\"Default\",\"Name\":\"ReviewDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductReview_ReviewDate\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductReview_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductReview_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductReview_Rating\",\"Definition\":\"([Rating]\\u003E=(1) AND [Rating]\\u003C=(5))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Rating\"}}]")]
 public partial struct ProductReview {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductReviewID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string ReviewerName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ReviewDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string EmailAddress { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int Rating { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3850,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Comments { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ReviewerName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ReviewDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@EmailAddress)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@Comments)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=3850},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ProductReviewID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=4}, new {@Kind="Default", @Name="ReviewDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductReview_ReviewDate"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductReview_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductReview_Product_ProductID", @ReferencedSchema="Production", @ReferencedTable="Product", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductReview_Rating", @Definition="([Rating]>=(1) AND [Rating]<=(5))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Rating"}}};
 }

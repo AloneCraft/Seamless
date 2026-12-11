@@ -31,10 +31,10 @@ internal static class SqlServerImportedAfterTriggers{
     }
 
     internal static class For<TRow>{
-        private static readonly ImportedDatabaseObjectAttribute? origin=typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>();
+        private static readonly bool HasTableRules=SqlTableDeclarations.IsDeclared(typeof(TRow));
 
         internal static Action<IReadOnlyList<TRow>,IReadOnlyList<TRow>,global::System.Data.StatementType>? Connect(DatabaseContainer database,TransactionScope? scope,DatabaseTransactionState? legacy=null,StatementType? eventFilter=null){
-            if(origin is null||!SqlServerImportedInsertTriggers.For<TRow>.HasTrigger){return null;}
+            if(!HasTableRules||!SqlServerImportedInsertTriggers.For<TRow>.HasTrigger){return null;}
             if(database.Options.GatewayProfile is not null){return null;}
             if(DatabaseNames.SqlTableOf(database.GetType(),typeof(TRow)) is not{} source){return null;}
             var metadata=databases.GetValue(database.GetType(),static type=>new(type));
@@ -216,7 +216,7 @@ internal static class SqlServerImportedAfterTriggers{
         internal Dictionary<string,DatabaseTableDeclaration> Declarations{get;}
         internal Dictionary<(string Schema,string Name),HashSet<TriggerActionType>> Events{get;}=[];
         private readonly Dictionary<(string Schema,string Name),(MethodInfo Method,SqlType SqlType)> scalars=[];
-        private readonly Dictionary<(string Schema,string Name),MethodInfo> errorProcedures=[];
+        private readonly Dictionary<(string Schema,string Name),(MethodInfo Method,SqlRoutineSignature? Signature)> errorProcedures=[];
         private readonly Dictionary<(string Schema,string Table,string Column),(ColumnCatalog Column,Type Row,Type Field)> columns=[];
         private readonly ConstructorInfo? transaction;
         private readonly MethodInfo? procedureReceiver;
@@ -250,12 +250,16 @@ internal static class SqlServerImportedAfterTriggers{
             var types=type.Assembly.GetTypes();
             foreach(var owner in types.Where(item=>item.Namespace==type.Namespace+".Functions")){
                 foreach(var method in owner.GetMethods(BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly)){
-                    if(method.GetParameters().Length!=1||method.GetCustomAttribute<ImportedDatabaseRoutineAttribute>() is not
-                        {ReturnSqlType:{} name,ParameterTypes:[]} attribute){continue;}
+                    var parameters=method.GetParameters();
+                    if(parameters.Length!=1){continue;}
+                    var receiverSchema=DatabaseNames.ReceiverSchema(parameters[0].ParameterType);
+                    var schema=receiverSchema??"dbo";
+                    var routineName=DatabaseNames.Of(method);
+                    var signature=SqlRoutineSignatures.Find(type,schema,routineName);
                     var runtime=Nullable.GetUnderlyingType(method.ReturnType)??method.ReturnType;
-                    if(name.Equals("datetime",StringComparison.OrdinalIgnoreCase)&&runtime==typeof(DateTime)){
+                    if(runtime==typeof(DateTime)&&(signature is null&&receiverSchema is not null||signature is {ReturnSqlType:"datetime",ParameterTypes:[]})){
                         // [名前] スキーマは受け手(第1引数)の読み取り口、名前はメソッド名(違うときは SqlName)。
-                        this.scalars.Add((DatabaseNames.ReceiverSchema(method.GetParameters()[0].ParameterType)??"dbo",DatabaseNames.Of(method)),(method,new("datetime",runtime)));
+                        this.scalars.Add((schema,routineName),(method,new(signature?.ReturnSqlType??"datetime2",runtime)));
                     }
                 }
             }
@@ -265,8 +269,11 @@ internal static class SqlServerImportedAfterTriggers{
                     var parameters=method.GetParameters();
                     if(parameters.Length<2||parameters[0].ParameterType.DeclaringType!=type
                         ||(parameters[1].ParameterType!=typeof(ISqlProcedureControl)&&parameters[1].ParameterType!=typeof(ISqlProcedureWriteControl))){continue;}
-                    if(method.GetCustomAttribute<ImportedDatabaseRoutineAttribute>() is {ReturnSqlType:null} attribute){
-                        this.errorProcedures.Add((DatabaseNames.ReceiverSchema(parameters[0].ParameterType)??"dbo",DatabaseNames.Of(method)),method);
+                    var schema=DatabaseNames.ReceiverSchema(parameters[0].ParameterType)??"dbo";
+                    var name=DatabaseNames.Of(method);
+                    var signature=SqlRoutineSignatures.Find(type,schema,name);
+                    if(signature is {ReturnSqlType:null}){
+                        this.errorProcedures.Add((schema,name),(method,signature));
                     }
                 }
             }
@@ -343,6 +350,21 @@ internal static class SqlServerImportedAfterTriggers{
             public string CurrentUser=>"dbo";
             public decimal? LastIdentity{get;private set;}
 
+            public void Write<TRow>(ResultSet<TRow> result)=>throw new SqlQueryException("This trigger error procedure cannot return a result set.",40515);
+
+            public void Write(ResultSet result)=>throw new SqlQueryException("This trigger error procedure cannot return a result set.",40515);
+
+            public int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate)=>
+                throw new SqlQueryException("This trigger error procedure cannot delete rows.",40515);
+
+            public int UpdateWhere<TRow,TValue>(string schema,string table,string property,Func<TRow,bool> predicate,Func<TRow,TValue> value)=>
+                throw new SqlQueryException("This trigger error procedure cannot update rows.",40515);
+
+            public void RollbackTransaction()=>throw new SqlQueryException("This trigger error procedure cannot roll back a transaction.",40515);
+
+            public T? AssignWithAnsiWarningsOff<T>(Func<T?> convert,int errorNumber,int errorState,int statementLine) where T:struct=>
+                throw new SqlQueryException("This trigger error procedure cannot change arithmetic behavior.",40515);
+
             public void Print(string? text){
                 if(text is null){return;}
                 const string key="Imported trigger messages";
@@ -359,21 +381,19 @@ internal static class SqlServerImportedAfterTriggers{
             }
 
             public void Execute(string schema,string procedure){
-                if(metadata.procedureReceiver is not{} open||!metadata.errorProcedures.TryGetValue((schema,procedure),out var method)){
+                if(metadata.procedureReceiver is not{} open||!metadata.errorProcedures.TryGetValue((schema,procedure),out var routine)){
                     throw new SqlQueryException($"Published trigger procedure is unavailable: {schema}.{procedure}",2812);
                 }
                 if(this.depth>=32){throw new SqlQueryException("The maximum procedure nesting level was exceeded.",217);}
+                var method=routine.Method;
                 var parameters=method.GetParameters();
                 var arguments=new object?[parameters.Length];
                 Action<string,bool> demand=static (_,_)=>{};
                 for(var index=2;index<parameters.Length;index++){
                     var parameter=parameters[index];
                     if(parameter.HasDefaultValue){arguments[index]=parameter.DefaultValue;}
-                    else if(parameter.GetCustomAttribute<ImportedDatabaseParameterDefaultAttribute>() is{} supplied){arguments[index]=supplied.Value;}
-                    else if(parameter.ParameterType==typeof(int?).MakeByRefType()&&method.CustomAttributes
-                        .Single(attribute=>attribute.AttributeType==typeof(ImportedDatabaseRoutineAttribute)).NamedArguments
-                        .SingleOrDefault(argument=>argument.MemberName==nameof(ImportedDatabaseRoutineAttribute.OutputParameterDefault))
-                        .TypedValue.Value is int output){arguments[index]=output;}
+                    else if(routine.Signature?.ParameterDefaults.SingleOrDefault(item=>item.Ordinal==index-2) is{} declared){arguments[index]=declared.Value;}
+                    else if(parameter.ParameterType==typeof(int?).MakeByRefType()&&routine.Signature?.OutputParameterDefault is int output){arguments[index]=output;}
                     else{throw new SqlQueryException($"Trigger procedure {schema}.{procedure} requires parameter {parameter.Name}.",201);}
                 }
                 arguments[0]=open.Invoke(database,BindingFlags.DoNotWrapExceptions,null,[parameters[0].ParameterType,scope,demand],CultureInfo.InvariantCulture);

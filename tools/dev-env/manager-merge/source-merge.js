@@ -1,3 +1,5 @@
+import {コードの高さを確保, コードをコピー, 全選択キー, コード位置をスクロール, コード欄を表示, コードのホイール操作, コードシンボルを強調} from '../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/code-operations.js';
+import {診断を結ぶ, 診断位置} from '../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/code-diagnostics.js';
 import {Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, Transaction} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, hoverTooltip, keymap, lineNumbers} from "@codemirror/view";
 import {defaultKeymap, history, historyKeymap, isolateHistory} from "@codemirror/commands";
@@ -5,8 +7,7 @@ import {acceptCompletion, autocompletion, closeCompletion, completionStatus, mov
 import {HighlightStyle, StreamLanguage, syntaxHighlighting} from "@codemirror/language";
 import {tags} from "@lezer/highlight";
 import {csharp} from "@codemirror/legacy-modes/mode/clike";
-import {MergeView} from "@codemirror/merge";
-import {データフロー表示, 接続行余白} from "./data-flow.js";
+import {getChunks, MergeView, uncollapseUnchanged} from "@codemirror/merge";
 import {候補の編集,対の入力,削除の入力,改行の入力,編集キー,行全体の選択} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 
 const editable = new Compartment();
@@ -108,13 +109,29 @@ const colors = HighlightStyle.define([
     {tag: tags.number, color: "#784f99"},
     {tag: tags.meta, color: "#865399"}
 ]);
-const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, 接続行余白];
+const シンボル表示を設定 = StateEffect.define();
+const シンボル表示 = StateField.define({
+    create: () => Decoration.none,
+    update(前, 変更) {
+        return 変更.effects.find(効果 => 効果.is(シンボル表示を設定))?.value ??
+            (変更.docChanged ? Decoration.none : 前);
+    },
+    provide: 項目 => EditorView.decorations.from(項目)
+});
+const shared = [StreamLanguage.define(csharp), syntaxHighlighting(colors), editorTheme, シンボル表示];
 const iconTypes = {NamedType: "type", TypeParameter: "type", Field: "property", Local: "variable", Parameter: "variable"};
 const blocked = EditorView.decorations.compute(["doc"], state => {
     const decorations = new RangeSetBuilder();
     for (let line = 1; line <= state.doc.lines; line++) decorations.add(state.doc.line(line).from, state.doc.line(line).from, locked);
     return decorations.finish();
 });
+
+function 折りたたみ範囲(view, position) {
+    const 行 = view.lineBlockAt(position);
+    const 範囲一覧 = Array.isArray(行.type) ? 行.type : [行];
+    return 範囲一覧.find(範囲 => 範囲.widget?.type === 'collapsed-unchanged-code' &&
+        範囲.from <= position && position < 範囲.to);
+}
 
 function 比較スクロールを設定(比較,ホスト){
     const 縦=比較.dom;
@@ -130,22 +147,29 @@ function 比較スクロールを設定(比較,ホスト){
         const 幅=document.createElement("span");
         バー.append(幅);
         下段.append(バー);
-        バー.addEventListener("scroll",()=>{ビュー.scrollDOM.scrollLeft=バー.scrollLeft;},設定);
-        ビュー.scrollDOM.addEventListener("scroll",()=>{バー.scrollLeft=ビュー.scrollDOM.scrollLeft;},設定);
-        return {ビュー,バー,幅};
+        let 反映済み=バー.scrollLeft;
+        const 本文位置を反映=()=>{
+            バー.scrollLeft=ビュー.scrollDOM.scrollLeft;
+            反映済み=バー.scrollLeft;
+        };
+        バー.addEventListener("scroll",()=>{
+            if(バー.scrollLeft!==反映済み)ビュー.scrollDOM.scrollLeft=バー.scrollLeft;
+        },設定);
+        ビュー.scrollDOM.addEventListener("scroll",本文位置を反映,設定);
+        return {ビュー,バー,幅,本文位置を反映};
     });
     let 測定=0;
     const 更新する=()=>{
         if(測定)return;
         測定=requestAnimationFrame(()=>{
             測定=0;
-            for(const {ビュー,バー,幅} of ペイン){
+            for(const {ビュー,バー,幅,本文位置を反映} of ペイン){
                 const 横=ビュー.scrollDOM;
                 const 超過=横.scrollWidth-横.clientWidth;
                 バー.dataset.超過=String(超過>0);
                 バー.tabIndex=超過>0?0:-1;
                 幅.style.width=(バー.clientWidth+超過)+"px";
-                バー.scrollLeft=横.scrollLeft;
+                本文位置を反映();
             }
         });
     };
@@ -157,6 +181,10 @@ function 比較スクロールを設定(比較,ホスト){
         内容.observe(ビュー.contentDOM,{childList:true,subtree:true});
     }
     縦.addEventListener("scroll",更新する,設定);
+    const ホイールを解除=コードのホイール操作(ホスト,イベント=>{
+        const 側=ペイン.find(({ビュー,バー})=>ビュー.dom.contains(イベント.target)||バー.contains(イベント.target));
+        return [側?.ビュー.scrollDOM,縦];
+    });
     更新する();
 
     let ドラッグ;
@@ -195,6 +223,7 @@ function 比較スクロールを設定(比較,ホスト){
         縦.addEventListener(種類,イベント=>{if(ドラッグ?.ID===イベント.pointerId)終了する();},設定);
     }
     return ()=>{
+        ホイールを解除();
         終了する();
         操作.abort();
         寸法.disconnect();
@@ -205,9 +234,37 @@ function 比較スクロールを設定(比較,ホスト){
 }
 
 export function mount(root, host, dotnet) {
-    const データフロー=データフロー表示(root,host,dotnet,()=>版を得る());
     let merge, path, signatureTimer, closingTimer, destroyed = false, active;
-    let leftLine, rightLine, 比較スクロールを解除;
+    const コピー本文 = {a: null, b: null};
+    let ビルド用コピー = false;
+    let leftLine, rightLine, 比較スクロールを解除, 比較元なし;
+    let 参照強調 = [];
+    function シンボルを初期化(view, draft) {
+        const file = path;
+        if (!file.toLowerCase().endsWith('.cs')) return null;
+        return コードシンボルを強調(() => {
+            const 選択 = view.state.selection.main;
+            return !destroyed && view.hasFocus && !view.composing && 選択.empty
+                ? {文書: view.state.doc, 位置: 選択.head} : null;
+        }, async 値 => {
+            const 版 = 版を得る();
+            await editQueue;
+            if (path !== file || active.expected !== 版 || view.state.doc !== 値.文書 || !view.hasFocus || view.state.selection.main.head !== 値.位置) return null;
+            const 結果 = await dotnet.invokeMethodAsync('SymbolsV', file, 版, 値.位置, draft);
+            return active.expected === 版 ? 結果 : null;
+        }, 値 => {
+            const 範囲 = 値?.ranges.filter(({from,to}) => from >= 0 && from < to && to <= view.state.doc.length) ?? [];
+            view.dispatch({effects: シンボル表示を設定.of(Decoration.set(範囲.map(({from,to}) =>
+                Decoration.mark({class: 'コードシンボル ' + (from === 値.active.from ? 'キャレットのシンボル' : '参照先のシンボル')}).range(from,to)),true))});
+        });
+    }
+    function シンボルを更新(update) {
+        if (!update.docChanged && !update.selectionSet && !update.focusChanged) return;
+        queueMicrotask(() => {
+            if (update.view === merge?.a) 参照強調[0]?.更新();
+            if (update.view === merge?.b) 参照強調[1]?.更新();
+        });
+    }
     let editQueue = Promise.resolve();
     // 編集は全文ではなく変更だけを、入力が止まったとき(続けて打つときも1秒以内)・入力欄を離れたとき・問い合わせの直前にまとめて送る。
     // 補完などの問い合わせは、本文の代わりに、サーバーが update で渡した版番号と位置だけを送る。サーバーの版と合わないときは答えない。
@@ -590,42 +647,23 @@ export function mount(root, host, dotnet) {
         frame = 0;
         positionSignature();
         positionFixes();
-        const layer = root.querySelector(".コード診断接続");
-        if (!merge || !layer) return;
-        layer.replaceChildren();
-        const base = layer.getBoundingClientRect();
+        if (!merge) return;
         const clip = merge.b.scrollDOM.getBoundingClientRect();
         const clipParent = root.querySelector(".比較スクロール").getBoundingClientRect();
         const vertical = host.querySelector(".cm-mergeView").getBoundingClientRect();
-        for (const bubble of root.querySelectorAll("[data-diagnostic-start]")) {
-            const start = Number(bubble.dataset.diagnosticStart);
-            const end = Number(bubble.dataset.diagnosticEnd);
-            if (start > merge.b.state.doc.length) continue;
+        const clipBounds = { top: Math.max(clip.top, vertical.top), bottom: Math.min(clip.bottom, vertical.bottom),
+            left: Math.max(clip.left, clipParent.left), right: Math.min(clip.right, clipParent.right) };
+        診断を結ぶ(root, clipBounds, bubble => {
+            const span = 診断位置(bubble, merge.b.state.doc.length);
+            if (!span) return [];
+            const [start, end] = span;
+            if (折りたたみ範囲(merge.b, start)) return [];
             const a = merge.b.coordsAtPos(start, 1);
-            const b = merge.b.coordsAtPos(Math.min(end, merge.b.state.doc.length), -1) ?? a;
-            if (!a || !b || a.bottom < Math.max(clip.top, vertical.top) || a.top > Math.min(clip.bottom, vertical.bottom) ||
-                a.left < Math.max(clip.left, clipParent.left) || a.left > Math.min(clip.right, clipParent.right)) continue;
-            const x = a.left - base.left;
-            const edge = Math.min(clip.right, clipParent.right) - base.left;
-            const sameLine = merge.b.state.doc.lineAt(start).number === merge.b.state.doc.lineAt(Math.min(end, merge.b.state.doc.length)).number;
-            const width = Math.min(edge - x, Math.max(5, sameLine ? b.right - a.left : 5));
-            if (width <= 0) continue;
-            const box = bubble.getBoundingClientRect();
-            const underline = Math.min(a.bottom + 2, a.top + merge.b.defaultLineHeight - 1);
-            const anchor = Math.min(Math.max(a.left, box.left + 9), box.right - 9) - base.left;
-            const below = box.top >= a.bottom;
-            const origin = (below ? box.top : box.bottom) - base.top;
-            const y = (below ? Math.min(underline + 1, clip.bottom, vertical.bottom) : Math.max(a.top - 2, clip.top, vertical.top)) - base.top;
-            const middle = (origin + y) / 2;
-            const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-            path.setAttribute("d", "M " + anchor + " " + origin + " C " + anchor + " " + middle + " " + (x + width / 2) + " " + middle + " " + (x + width / 2) + " " + y);
-            layer.append(path);
-            if (underline < Math.min(clip.bottom, vertical.bottom)) {
-                const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-                for (const [key, value] of Object.entries({x1: x, x2: x + width, y1: underline - base.top, y2: underline - base.top})) line.setAttribute(key, value);
-                layer.append(line);
-            }
-        }
+            if (!a) return [];
+            const sameLine = merge.b.state.doc.lineAt(start).number === merge.b.state.doc.lineAt(end).number;
+            const b = sameLine ? merge.b.coordsAtPos(end, -1) : null;
+            return [{ left: a.left, right: b?.right ?? a.right, top: a.top, bottom: a.bottom }];
+        });
     }
     function scheduleDraw() {
         if (!frame && !destroyed) frame = requestAnimationFrame(drawDiagnostics);
@@ -721,23 +759,121 @@ export function mount(root, host, dotnet) {
         編集を予約();
     }
 
+    const 外枠 = host.closest('.比較ソース');
+    const 操作終了 = new AbortController();
+    let 移動待機;
+    function コードへ移動(view, position, end = position, focus = true) {
+        移動待機?.abort();
+        const 待機 = new AbortController();
+        移動待機 = 待機;
+        const 縦 = merge.dom;
+        const 横 = view.scrollDOM;
+        const block = 折りたたみ範囲(view, position);
+        if (block) {
+            let offset = 0;
+            const draft = view === merge.b;
+            for (const chunk of getChunks(view.state)?.chunks ?? []) {
+                if ((draft ? chunk.fromB : chunk.fromA) > block.from) break;
+                offset = draft ? chunk.toA - chunk.toB : chunk.toB - chunk.toA;
+            }
+            const 相手 = draft ? merge.a : merge.b;
+            const 相手位置 = Math.max(0, Math.min(block.from + offset, 相手.state.doc.length));
+            const 相手行 = 折りたたみ範囲(相手, 相手位置);
+            if (相手行) 相手.dispatch({effects: uncollapseUnchanged.of(相手行.from)});
+            view.dispatch({effects: uncollapseUnchanged.of(block.from)});
+        }
+        if (focus) {
+            view.dispatch({selection: {anchor: position, head: end}});
+            view.focus();
+            コード欄を表示(host);
+        }
+        const 横位置を読む = () => {
+            // CodeMirror は表示領域に近い行だけ DOM に描画する。
+            const 座標 = view.coordsAtPos(position);
+            return 座標 && 横.scrollLeft + 座標.left - 横.getBoundingClientRect().left - 横.clientWidth / 2;
+        };
+        const 横に移動 = () => view.requestMeasure({
+            key: 待機,
+            read: 横位置を読む,
+            write(left) {
+                if (left == null || 待機.signal.aborted) return;
+                コード位置をスクロール(横, {left});
+                待機.abort();
+            }
+        });
+        view.requestMeasure({
+            read() {
+                const 行 = view.lineBlockAt(position);
+                const top = 縦.scrollTop + view.documentTop + 行.top - 縦.getBoundingClientRect().top - (縦.clientHeight - 行.height) / 2;
+                return {top, left: 横位置を読む()};
+            },
+            write({top, left}) {
+                if (待機.signal.aborted) return;
+                if (left == null) {
+                    縦.addEventListener('scroll', 横に移動, {signal: 待機.signal});
+                    縦.addEventListener('scrollend', 横に移動, {once: true, signal: 待機.signal});
+                } else {
+                    コード位置をスクロール(横, {left});
+                    待機.abort();
+                }
+                コード位置をスクロール(縦, {top});
+            }
+        });
+        scheduleDraw();
+    }
+    const revealDiagnostic = (position, end, focus) => コードへ移動(merge.b, position, end, focus);
+    外枠.addEventListener('click', イベント => {
+        const ボタン = イベント.target.closest('[data-比較コードコピー]');
+        if (ボタン && merge) {
+            const 側 = ボタン.dataset.比較コードコピー;
+            const ファイル = path;
+            const 比較 = merge;
+            const 下書き = 側 === 'b';
+            void コードをコピー(ボタン, ビルド用コピー ? async () => {
+                if (下書き) {
+                    編集をまとめて送る();
+                    await editQueue;
+                }
+                if (merge !== 比較 || path !== ファイル || (下書き && active?.rejected)) {
+                    throw new Error('比較中のコードが変わりました。');
+                }
+                return await dotnet.invokeMethodAsync('BuildCopyV', ファイル, 版を得る(), 下書き);
+            } : コピー本文[側] ?? merge[側].state.doc.toString());
+        }
+        const 吹き出し = イベント.target.closest('[data-diagnostic-jump]')?.closest('[data-diagnostic-start]');
+        const 位置 = merge && 吹き出し && 診断位置(吹き出し, merge.b.state.doc.length);
+        if (位置) revealDiagnostic(...位置);
+    }, {signal: 操作終了.signal});
+    host.addEventListener('keydown', イベント => {
+        if (!merge || !全選択キー(イベント)) return;
+        const エディター = [merge.a, merge.b].find(側 => 側.contentDOM.contains(イベント.target));
+        if (!エディター) return;
+        イベント.preventDefault();
+        イベント.stopPropagation();
+        エディター.dispatch({selection: {anchor: 0, head: エディター.state.doc.length}});
+    }, {capture: true, signal: 操作終了.signal});
+    const 高さ更新 = () => {
+        if (!host.getClientRects().length) return;
+        const 二段 = host.closest('.DB定義コード二段');
+        if (二段) 二段.style.setProperty('--DB定義コード高さ', `${コードの高さを確保(二段, 340)}px`);
+        host.style.setProperty('--比較コード高さ', `${コードの高さを確保(host, 120)}px`);
+    };
+    const 寸法監視 = new ResizeObserver(高さ更新);
+    寸法監視.observe(host);
+    window.addEventListener('resize', 高さ更新, {signal: 操作終了.signal});
+
     return {
         async flush() { 編集をまとめて送る(); await editQueue; },
-        goToFlow(position,draft){
-            const view=draft?merge?.b:merge?.a;
-            if(!view||position<0||position>view.state.doc.length)return;
-            view.dispatch({selection:{anchor:position},effects:EditorView.scrollIntoView(position,{y:"center"})});
-            view.focus();
-        },
         goTo(position, showFixes = false) {
             if (!merge || position < 0 || position > merge.b.state.doc.length) return;
-            const view = merge.b;
-            view.dispatch({selection: {anchor: position}, effects: EditorView.scrollIntoView(position, {y: "center"})});
-            view.focus();
-            if (showFixes) requestFixes(view);
+            revealDiagnostic(position);
+            if (showFixes) requestFixes(merge.b);
         },
-        update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true, version) {
+        update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true, version, leftCopy = null, rightCopy = null, buildCopy = false) {
             if (destroyed) return;
+            コピー本文.a = leftCopy;
+            コピー本文.b = rightCopy;
+            ビルド用コピー = buildCopy;
             const leftNumbers = firstLeft?.join(",");
             const rightNumbers = firstRight?.join(",");
             if (!merge || path !== file) {
@@ -747,15 +883,17 @@ export function mount(root, host, dotnet) {
                 signaturePosition = undefined;
                 signatures.hidden = true;
                 clearTimeout(closingTimer);
-                データフロー.切断();
+                for (const 強調 of 参照強調) 強調?.破棄();
+                移動待機?.abort();
                 比較スクロールを解除?.();
                 merge?.destroy();
                 leftLine = leftNumbers;
                 rightLine = rightNumbers;
                 path = file;
+                比較元なし = noBefore;
                 active = {pending: 0, rejected: false, text: after, ranges, version, expected: version, latest: null};
                 scrollToDiagnostic = true;
-                merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({"aria-label": "現在の公開版のC#",tabindex:"0"})]},
+                merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "現在の公開版のC#",tabindex:"0"})]},
                     b: {doc: after, extensions: [...shared, hover(true), rightLines.of(numbered(firstRight)), editableRanges.init(() => ranges), filter, lockOutside, closing,
                         editable.of([EditorState.readOnly.of(!ranges.length), EditorView.editable.of(Boolean(ranges.length))]),
                         history(), keymap.of([
@@ -804,9 +942,10 @@ export function mount(root, host, dotnet) {
                                     label.textContent = option.kind;
                                     return label;
                                 }}]}), commit,
-                        EditorView.updateListener.of(changed), EditorView.contentAttributes.of({"aria-label": "下書きのC#"})]},
-                    highlightChanges: true, gutter: true});
+                        EditorView.updateListener.of(changed), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "下書きのC#",tabindex:"0"})]},
+                    highlightChanges: !noBefore, gutter: true, collapseUnchanged: {margin: 3, minSize: 4}});
                 比較スクロールを解除=比較スクロールを設定(merge,host);
+                参照強調 = [シンボルを初期化(merge.a,false), シンボルを初期化(merge.b,true)];
             } else {
                 replace(merge.a, before);
                 if (active.pending || bundle) {
@@ -833,18 +972,25 @@ export function mount(root, host, dotnet) {
             }
             merge.a.dom.classList.toggle("比較側なし", noBefore);
             merge.b.dom.classList.toggle("比較側なし", noAfter);
+            if (比較元なし !== noBefore) {
+                比較元なし = noBefore;
+                merge.reconfigure({highlightChanges: !noBefore});
+            }
             const first = root.querySelector("[data-diagnostic-start]");
             if (first && focusDiagnostic && scrollToDiagnostic && !merge.b.hasFocus) {
                 scrollToDiagnostic = false;
                 const start = Math.min(Number(first.dataset.diagnosticStart), merge.b.state.doc.length);
-                merge.b.dispatch({effects: EditorView.scrollIntoView(start, {y: "center"})});
+                revealDiagnostic(start, start, false);
             }
-            データフロー.更新(merge,file);
+            for (const 強調 of 参照強調) 強調?.更新();
             scheduleDraw();
         },
         dispose() {
+            操作終了.abort();
+            寸法監視.disconnect();
             destroyed = true;
-            データフロー.破棄();
+            for (const 強調 of 参照強調) 強調?.破棄();
+            移動待機?.abort();
             比較スクロールを解除?.();
             closeFixes();
             fixes.remove();

@@ -4,29 +4,31 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"SpecialOfferID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":16},{\"Kind\":\"Default\",\"Name\":\"DiscountPct\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SpecialOffer_DiscountPct\"},{\"Kind\":\"Default\",\"Name\":\"MinQty\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_SpecialOffer_MinQty\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_SpecialOffer_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SpecialOffer_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_SpecialOffer_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SpecialOffer_DiscountPct\",\"Definition\":\"([DiscountPct]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"DiscountPct\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SpecialOffer_EndDate\",\"Definition\":\"([EndDate]\\u003E=[StartDate])\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":null}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SpecialOffer_MaxQty\",\"Definition\":\"([MaxQty]\\u003E=(0))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"MaxQty\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SpecialOffer_MinQty\",\"Definition\":\"([MinQty]\\u003E=(0))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"MinQty\"}}]")]
 public partial struct SpecialOffer {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int SpecialOfferID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(255,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Description { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"smallmoney",null,IsSynthetic=false)]
     public partial decimal DiscountPct { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Type { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Category { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime StartDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime EndDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int MinQty { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? MaxQty { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Description)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=255},
+        new(nameof(@DiscountPct)){Storage=global::Seamless.Database.SqlColumnStorage.SmallMoney,Length=4},
+        new(nameof(@Type)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@Category)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@StartDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@EndDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="SpecialOfferID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=16}, new {@Kind="Default", @Name="DiscountPct", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SpecialOffer_DiscountPct"}, new {@Kind="Default", @Name="MinQty", @DefaultDefinition="((0))", @DefaultConstraintName="DF_SpecialOffer_MinQty"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_SpecialOffer_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_SpecialOffer_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_SpecialOffer_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_SpecialOffer_DiscountPct", @Definition="([DiscountPct]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="DiscountPct"}}, new {@Kind="Check", @Definition=new {@Name="CK_SpecialOffer_EndDate", @Definition="([EndDate]>=[StartDate])", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn=(object?)null}}, new {@Kind="Check", @Definition=new {@Name="CK_SpecialOffer_MaxQty", @Definition="([MaxQty]>=(0))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="MaxQty"}}, new {@Kind="Check", @Definition=new {@Name="CK_SpecialOffer_MinQty", @Definition="([MinQty]>=(0))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="MinQty"}}};
 }

@@ -25,7 +25,8 @@ internal sealed partial class DraftSdkBuilder{
                     new XElement("ItemGroup",
                         link.Files.Select(file=>new XElement("_SeamlessDiskSource",new XAttribute("Include",EscapeMsbuild(file.FullPath)))),
                         new XElement("Compile",new XAttribute("Remove","@(_SeamlessDiskSource)"),new XAttribute("MatchOnMetadata","FullPath"),new XAttribute("MatchOnMetadataOptions","PathLike")),
-                        files.Select(file=>new XElement("Compile",new XAttribute("Include",EscapeMsbuild(file.FullPath))))),
+                        new XElement("AdditionalFiles",new XAttribute("Remove","@(_SeamlessDiskSource)"),new XAttribute("MatchOnMetadata","FullPath"),new XAttribute("MatchOnMetadataOptions","PathLike")),
+                        files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",EscapeMsbuild(file.FullPath))))),
                     new XElement("WriteLinesToFile",new XAttribute("File",EscapeMsbuild(assemblyLocator)),new XAttribute("Lines","$(TargetPath)"),new XAttribute("Overwrite","true")))));
             var targets=Path.Combine(workspace.Directory,"solution.targets");
             options.Save(targets);

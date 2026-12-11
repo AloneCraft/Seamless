@@ -4,30 +4,28 @@
 
 namespace AdventureWorks2017.Tables.Purchasing;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductVendor_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductVendor_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductVendor_UnitMeasure_UnitMeasureCode\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"UnitMeasure\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductVendor_Vendor_BusinessEntityID\",\"ReferencedSchema\":\"Purchasing\",\"ReferencedTable\":\"Vendor\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductVendor_AverageLeadTime\",\"Definition\":\"([AverageLeadTime]\\u003E=(1))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"AverageLeadTime\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductVendor_LastReceiptCost\",\"Definition\":\"([LastReceiptCost]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"LastReceiptCost\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductVendor_MaxOrderQty\",\"Definition\":\"([MaxOrderQty]\\u003E=(1))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"MaxOrderQty\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductVendor_MinOrderQty\",\"Definition\":\"([MinOrderQty]\\u003E=(1))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"MinOrderQty\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductVendor_OnOrderQty\",\"Definition\":\"([OnOrderQty]\\u003E=(0))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"OnOrderQty\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductVendor_StandardPrice\",\"Definition\":\"([StandardPrice]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"StandardPrice\"}}]")]
 public partial struct ProductVendor {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int AverageLeadTime { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal StandardPrice { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal? LastReceiptCost { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime? LastReceiptDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int MinOrderQty { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int MaxOrderQty { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? OnOrderQty { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string UnitMeasureCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@StandardPrice)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@LastReceiptCost)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@LastReceiptDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@UnitMeasureCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductVendor_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductVendor_Product_ProductID", @ReferencedSchema="Production", @ReferencedTable="Product", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductVendor_UnitMeasure_UnitMeasureCode", @ReferencedSchema="Production", @ReferencedTable="UnitMeasure", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductVendor_Vendor_BusinessEntityID", @ReferencedSchema="Purchasing", @ReferencedTable="Vendor", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductVendor_AverageLeadTime", @Definition="([AverageLeadTime]>=(1))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="AverageLeadTime"}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductVendor_LastReceiptCost", @Definition="([LastReceiptCost]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="LastReceiptCost"}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductVendor_MaxOrderQty", @Definition="([MaxOrderQty]>=(1))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="MaxOrderQty"}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductVendor_MinOrderQty", @Definition="([MinOrderQty]>=(1))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="MinOrderQty"}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductVendor_OnOrderQty", @Definition="([OnOrderQty]>=(0))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="OnOrderQty"}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductVendor_StandardPrice", @Definition="([StandardPrice]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="StandardPrice"}}};
 }

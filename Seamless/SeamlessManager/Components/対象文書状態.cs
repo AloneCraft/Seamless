@@ -8,6 +8,7 @@ public sealed class 対象文書状態{
     public string? スキーマ{get;}
     public FunctionSummary? 関数{get;set;}
     public string 表示{get;set;}="データ";
+    internal string 公開表示{get;set;}="データ";
     public bool 編集中か{get;set;}
     internal (Definition 定義,string 部分ID,DiagnosticInfo[] 診断)? CSharp診断{get;set;}
     public bool データ編集中か{get;set;}
@@ -40,7 +41,8 @@ public sealed class 対象文書状態{
             var 表示=元.表示;
             if(表示=="C#"&&this.計画と編集を統合か&&!元.計画と編集を統合か){return "実行計画";}
             if(表示=="実行計画"&&this.対象?.Kind=="Table"){return "C#";}
-            if(this.表示項目.Contains(表示)||表示=="C#"&&this.計画と編集を統合か){return 表示;}
+            if(表示=="C#"&&this.計画と編集を統合か){return 表示;}
+            return 表示タブ列.選択を解決(this.表示項目,表示)!;
         }
         return this.表示項目[0];
     }

@@ -43,6 +43,15 @@ public partial class 管理ワークスペース{
     }
 
     private string DB表示名(CatalogDatabase DB)=>this.文書一覧.GetValueOrDefault(DB.Id)?.DB変更?.NewName??DB.Name;
+    private string DBの言語名(CatalogDatabase DB){
+        if(DB.IsSystem){return "システムDB";}
+        var 文書=this.文書一覧.GetValueOrDefault(DB.Id);
+        if(DB.HasRelationalSource||文書?.DB変更?.RelationalSource is not null||
+            文書?.定義.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path))==true){
+            return "関係代数";
+        }
+        return "C#";
+    }
     private bool DB名が使えるか(CatalogDatabase? 対象,string 名前)=>
         this.未公開DB一覧使用可能か&&DatabaseDesigner.IsManagedDatabaseName(名前)&&
         !this.DB一覧.Any(DB=>DB.Id!=対象?.Id&&(DB.Name.Equals(名前,StringComparison.OrdinalIgnoreCase)||this.DB表示名(DB).Equals(名前,StringComparison.OrdinalIgnoreCase)));
@@ -53,6 +62,7 @@ public partial class 管理ワークスペース{
             this.案内=表示文言.取得(DatabaseDesigner.IsManagedDatabaseName(名前)?"DB名の重複・使用できない名前・権限を確認してください。":"DB名にはC#の名前空間とファイル名に使える名前を入力してください。");this.エラーか=true;return;
         }
         var 定義=DatabaseDesigner.EmptyManagedDatabase("db-"+Guid.NewGuid().ToString("N"),名前);
+        定義=DatabaseDesigner.Apply(定義,new("Sample","",[new("Id","int",true)],[]));
         var DB=new CatalogDatabase("db:"+定義.Id,名前,定義.Id,0,"",false);
         this.文書一覧.Add(DB.Id,new(DB,null,new(定義,this.利用者!.Name,0,0,DateTimeOffset.UtcNow){DatabaseChange=new(null)},this.寿命.Token));
         this.DB一覧=[..this.DB一覧,DB];this.DB名編集中か=false;
@@ -83,7 +93,7 @@ public partial class 管理ワークスペース{
         }
         文書.プレビュー=null;this.DB名前変更ID=null;
         this.案内=表示文言.取得("DB名の変更を下書きに反映しました。");
-    });
+    },"DB 名の変更を下書きに反映中",時計対象:DB.Name);
 
     private bool DB削除予定か(CatalogDatabase DB)=>this.文書一覧.TryGetValue(DB.Id,out var 文書)
         ?文書.DB変更 is{Delete:true}:DB.DeletionPending;

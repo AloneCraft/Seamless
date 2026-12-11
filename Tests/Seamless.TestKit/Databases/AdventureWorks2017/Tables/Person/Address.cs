@@ -4,25 +4,29 @@
 
 namespace AdventureWorks2017.Tables.Person;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"AddressID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":32521},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Address_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Address_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Address_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"IX_Address_AddressLine1_AddressLine2_City_StateProvinceID_PostalCode\",\"Columns\":[{\"Name\":\"AddressLine1\",\"IsDescending\":false},{\"Name\":\"AddressLine2\",\"IsDescending\":false},{\"Name\":\"City\",\"IsDescending\":false},{\"Name\":\"StateProvinceID\",\"IsDescending\":false},{\"Name\":\"PostalCode\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Address_StateProvince_StateProvinceID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"StateProvince\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct Address {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int AddressID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(60,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string AddressLine1 { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(60,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? AddressLine2 { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(30,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string City { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int StateProvinceID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(15,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string PostalCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"geography",null,IsSynthetic=false)]
     public partial byte[]? SpatialLocation { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@AddressLine1)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=60},
+        new(nameof(@AddressLine2)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=60},
+        new(nameof(@City)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=30},
+        new(nameof(@PostalCode)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=15},
+        new(nameof(@SpatialLocation)){Storage=global::Seamless.Database.SqlColumnStorage.Geography},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="AddressID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=32521}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_Address_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_Address_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Address_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="IX_Address_AddressLine1_AddressLine2_City_StateProvinceID_PostalCode", @Columns=new object?[]{new {@Name="AddressLine1", @IsDescending=false}, new {@Name="AddressLine2", @IsDescending=false}, new {@Name="City", @IsDescending=false}, new {@Name="StateProvinceID", @IsDescending=false}, new {@Name="PostalCode", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Address_StateProvince_StateProvinceID", @ReferencedSchema="Person", @ReferencedTable="StateProvince", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

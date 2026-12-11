@@ -137,14 +137,14 @@ public sealed class SourceProjects{
         Assert.Contains("Seamless",File.ReadAllText(Path.Combine(destination,"Sales.csproj")));
         var project=System.Xml.Linq.XDocument.Load(document.ProjectPath);
         Assert.Equal("true",(string?)project.Root!.Element("PropertyGroup")!.Element("CopyLocalLockFileAssemblies"));
-        Assert.Contains("UserCode",document.Namespaces);
+        Assert.Contains("Sales",document.Namespaces);
         Assert.Equal("net10.0",document.TargetFramework);
         if(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_LOG") is{} log){
             Directory.CreateDirectory(log);
             await File.WriteAllTextAsync(Path.Combine(log,"created-project.workspace.json"),System.Text.Json.JsonSerializer.Serialize(new{project=document.ProjectPath}));
         }
         var baseline=document.Source!;
-        var updated=Replace(baseline,"public sealed partial class ManagedDb","// updated\npublic sealed partial class ManagedDb");
+        var updated=Replace(baseline,"public sealed partial class DatabaseContainer","// updated\npublic sealed partial class DatabaseContainer");
         var synchronized=await service.SynchronizeSourceProjectAsync(new(document.Id,baseline,updated));
         Assert.Contains("// updated",File.ReadAllText(Path.Combine(destination,"Database.cs")));
         var workspace=SourceWorkspace.Open(destination);
@@ -192,7 +192,7 @@ public sealed class SourceProjects{
         var definition=Seamless.Management.DatabaseDesigner.Empty("sales-id","Sales");
         var (workspace,project)=SourceWorkspace.CreatePackageProject(destination,new(definition,1,0),definition.Source,"Sales");
         var baseline=workspace.Current.Definition.Source;
-        var changed=Replace(baseline,"public sealed partial class ManagedDb","// legacy edit\npublic sealed partial class ManagedDb");
+        var changed=Replace(baseline,"public sealed partial class DatabaseContainer","// legacy edit\npublic sealed partial class DatabaseContainer");
         var identity=project;
         if(OperatingSystem.IsWindows()){identity=identity.ToUpperInvariant();}
         var id=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
@@ -203,7 +203,7 @@ public sealed class SourceProjects{
         var legacyFile=Path.Combine(metadata,"workspace.json");
         File.WriteAllText(legacyFile,System.Text.Json.JsonSerializer.Serialize(legacy,ManagementJson.Options));
         if(state=="canonical-edited"){
-            workspace.Synchronize(definition with{Source=Replace(baseline,"ManagedDb","ChangedDb")});
+            workspace.Synchronize(definition with{Source=Replace(baseline,"DatabaseContainer","ChangedDb")});
         }
         var code=Path.Combine(destination,"Database.cs");
         File.WriteAllText(code,changed.Files.Single(file=>file.Path=="Database.cs").Text);

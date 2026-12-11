@@ -22,13 +22,13 @@ public sealed partial class DatabaseDesigner{
         Assert.Equal(12,Seamless.Management.DatabaseDesigner.Objects(definition).Length);
         const string probe="""
             using System.Linq;
-            using UserCode.Extensions;
-            namespace UserCode;
+            using Queries.Extensions;
+            namespace Queries;
             public static class Probe{
                 // 行の投入は試験側の取引で行う(管理サーバーの中の利用者コードは取引を開けない)。
-                public static void Seed(ManagedDb database){database.Items.Insert(new(new(1),10m));database.dbo0.Items.Insert(new(new(1),20m));database.dbo1.Items.Insert(new(new(1),30m));
+                public static void Seed(DatabaseContainer database){database.Items.Insert(new(new(1),10m));database.dbo0.Items.Insert(new(new(1),20m));database.dbo1.Items.Insert(new(new(1),30m));
                 }
-                public static bool Run(ManagedDb.IReader r){
+                public static bool Run(DatabaseContainer.IReader r){
                     return r.ItemList.Single().Value==10m&&r.dbo0.ItemList.Single().Value==20m&&r.dbo1.ItemList.Single().Value==30m
                         &&r.ItemList.Count==1&&r.ItemList.Contains(new(1,10m))
                         &&r.Amount(1)==10m&&r.dbo0.Amount(1)==20m&&r.dbo1.Amount(1)==30m
@@ -43,8 +43,8 @@ public sealed partial class DatabaseDesigner{
         try{
             using var image=new MemoryStream(compiled.AssemblyBytes);
             var assembly=context.LoadFromStream(image);
-            using var database=(Seamless.Database.DatabaseContainer)Activator.CreateInstance(assembly.GetType("UserCode.ManagedDb")!,[Seamless.Database.DatabaseContainerOptions.InMemory with{IndexSize=1024,PageSize=65536,SegmentSize=1048576,MemorySize=1048576}])!;
-            var type=assembly.GetType("UserCode.Probe")!;
+            using var database=(Seamless.Database.DatabaseContainer)Activator.CreateInstance(assembly.GetType("Queries.DatabaseContainer")!,[Seamless.Database.DatabaseContainerOptions.InMemory with{IndexSize=1024,PageSize=65536,SegmentSize=1048576,MemorySize=1048576}])!;
+            var type=assembly.GetType("Queries.Probe")!;
             using(var write=database.BeginTransaction()){CompiledFixtureCall.Invoke(type.GetMethod("Seed")!,null,[database]);write.Commit();}
             using(var reader=(IDisposable)CompiledFixtureCall.Invoke(database.GetType().GetMethod("BeginRead")!,database,[CancellationToken.None])!){
                 Assert.Equal(true,type.GetMethod("Run")!.Invoke(null,[reader]));

@@ -4,15 +4,16 @@
 
 namespace AdventureWorks2017.Tables.HumanResources;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"JobCandidateID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":13},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_JobCandidate_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_JobCandidate_Employee_BusinessEntityID\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Employee\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct JobCandidate {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int JobCandidateID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? BusinessEntityID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"xml",null,IsSynthetic=false)]
     public partial string? Resume { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Resume)){Storage=global::Seamless.Database.SqlColumnStorage.Xml},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="JobCandidateID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=13}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_JobCandidate_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_JobCandidate_Employee_BusinessEntityID", @ReferencedSchema="HumanResources", @ReferencedTable="Employee", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

@@ -10,9 +10,16 @@ internal static class NativeColumnSqlTypes{
     };
     private static readonly Dictionary<string,string> Names=Types.ToDictionary(pair=>pair.Key.FullName!,pair=>pair.Value,StringComparer.Ordinal);
 
-    internal static string? Find(Type type)=>Types.GetValueOrDefault(type);
+    internal static string? Find(Type type)=>UdtName(type.FullName)??Types.GetValueOrDefault(type);
     internal static string? Find(string typeName){
         if(typeName=="Seamless.Database.SqlServer.Types.Bit"){return Find(typeof(bool));}
-        return Names.GetValueOrDefault(typeName);
+        return UdtName(typeName)??Names.GetValueOrDefault(typeName);
     }
+    private static string? UdtName(string? typeName)=>typeName switch{
+        "Microsoft.SqlServer.Types.SqlHierarchyId"=>"hierarchyid",
+        "Microsoft.SqlServer.Types.SqlGeometry"=>"geometry",
+        "Microsoft.SqlServer.Types.SqlGeography"=>"geography",
+        "Seamless.Database.SqlXmlValue"=>"xml",
+        _=>null
+    };
 }

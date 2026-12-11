@@ -6,22 +6,114 @@ using Microsoft.CodeAnalysis.Text;
 namespace Seamless.Management;
 
 public static partial class DatabaseDesigner{
-    internal static ObjectDefinitionPart[] ReadStructureClassParts(Definition definition,string? schema){
+    internal static string ReadTableGroupSource(Definition definition,string schema,bool relation=false){
+        var container=Container(Compilation(definition),definition);
+        var properties=TableProperties(container,includeKeyless:true);
+        var storage=relation?"Relation":"Table";
+        var tables=properties.Where(entry=>{
+            var separator=entry.Key.LastIndexOf('.');
+            var tableSchema=separator<0?"":entry.Key[..separator];
+            return tableSchema==schema&&entry.Value.Type is INamedTypeSymbol named&&named.Name==storage;
+        }).ToArray();
+        if(tables.Length==0){return "";}
+        var blocks=new List<(string Scope,string Code)>();
+        var owner=tables[0].Value.ContainingType;
+        if(!SymbolEqualityComparer.Default.Equals(container,owner)){
+            var schemaProperty=container.GetMembers(schema).OfType<IPropertySymbol>().SingleOrDefault();
+            if(schemaProperty is not null){AddProperties(container,[schemaProperty]);}
+        }
+        AddProperties(owner,tables.Select(entry=>entry.Value));
+        var rowTypes=tables.SelectMany(entry=>((INamedTypeSymbol)entry.Value.Type).TypeArguments)
+            .Distinct(SymbolEqualityComparer.Default).OfType<INamedTypeSymbol>();
+        foreach(var rows in rowTypes.GroupBy(row=>row.ContainingNamespace.ToDisplayString(),StringComparer.Ordinal)){
+            AddBlock(rows.Key,rows.SelectMany(row=>row.DeclaringSyntaxReferences).Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath)
+                .Select(reference=>reference.GetSyntax().ToString()));
+        }
+        return FormatCompactSource(WriteBlocks(blocks));
+
+        void AddProperties(INamedTypeSymbol type,IEnumerable<IPropertySymbol> properties){
+            var members=properties.Select(PropertyForDisplay);
+            var wrapped=Wrap(type,string.Join("\n",members));
+            if(SyntaxFactory.ParseCompilationUnit(wrapped).Members is [NamespaceDeclarationSyntax scope]){
+                AddBlock(scope.Name.ToString(),scope.Members.Select(member=>member.ToFullString()));
+            }else{
+                AddBlock("",[wrapped]);
+            }
+        }
+        void AddBlock(string scope,IEnumerable<string> declarations){
+            var text=string.Join("\n",declarations);
+            if(text.Length==0){return;}
+            blocks.Add((scope,text));
+        }
+    }
+
+    private static string WriteBlocks(IEnumerable<(string Scope,string Code)> blocks){
+        var scopes=blocks.GroupBy(block=>block.Scope.Split('.',2)[0],StringComparer.Ordinal);
+        return string.Join("\n",scopes.Select(scope=>{
+            if(scope.Key.Length==0){return string.Join("\n",scope.Select(block=>block.Code));}
+            var members=WriteBlocks(scope.Select(block=>(block.Scope.Length==scope.Key.Length?"":block.Scope[(scope.Key.Length+1)..],block.Code)));
+            return $"namespace {scope.Key}{{\n{members}\n}}";
+        }));
+    }
+
+    private static string PropertyForDisplay(IPropertySymbol property){
+        var syntax=(property.PartialImplementationPart??property).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+        if(syntax is not PropertyDeclarationSyntax declaration){return "";}
+        if(syntax.SyntaxTree.FilePath!=GeneratedTablesPath){return declaration.ToString();}
+        var table=(INamedTypeSymbol)property.Type;
+        var arguments=string.Join(",",table.TypeArguments.Select(TypeName));
+        return $"public {TypeName(table)} {declaration.Identifier.Text}=>this.Table<{arguments}>(row=>row.Key);";
+    }
+
+    internal static ObjectDefinitionPart[] ReadStructureClassParts(Definition definition,string? schema,Func<SourceSnapshot,CSharpCompilation>? compile=null){
         if(string.IsNullOrEmpty(schema)){
             var file=ReadDatabaseSourceFile(definition);
             if(file is null){return [];}
             return [new(file.Path,"File",file.Path,0,file.Text.Length,FormatCompactSource(file.Text))];
         }
-        var owner=Owner(Container(Compilation(definition),definition),schema);
-        if(!IsSchemaType(owner)){return [];}
-        return owner.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath)
-            .OrderBy(reference=>reference.SyntaxTree.FilePath,StringComparer.Ordinal)
-            .ThenBy(reference=>reference.Span.Start).Select(reference=>{
-                var node=reference.GetSyntax();
-                var part=new ObjectDefinitionPart(reference.SyntaxTree.FilePath+"#"+node.FullSpan.Start,"Class",
-                    reference.SyntaxTree.FilePath,node.FullSpan.Start,node.FullSpan.Length,node.ToFullString());
-                return part with{Text=FormatObjectPart(definition.Source,part)};
-            }).ToArray();
+        var container=Container(Compilation(definition),definition);
+        return ReadSchemaSourceParts(definition,container,[schema],compile).Parts;
+    }
+
+    internal static (ObjectDefinitionPart[] Parts,string[] Missing) ReadSchemaGroupSourceParts(Definition definition,string[] schemas,
+        Func<SourceSnapshot,CSharpCompilation>? compile=null){
+        if(schemas.Length==0){return ([],[]);}
+        var container=Container(Compilation(definition),definition);
+        return ReadSchemaSourceParts(definition,container,schemas,compile);
+    }
+
+    private static (ObjectDefinitionPart[] Parts,string[] Missing) ReadSchemaSourceParts(Definition definition,INamedTypeSymbol container,string[] schemas,
+        Func<SourceSnapshot,CSharpCompilation>? compile){
+        var source=definition.Source;
+        var references=new List<SyntaxReference>();
+        var missing=new List<string>();
+        var addedTables=new Dictionary<(string Path,TextSpan Span),PropertyDeclarationSyntax[]>();
+        var paths=source.Files.Select(file=>file.Path).ToHashSet(StringComparer.Ordinal);
+        foreach(var schema in schemas){
+            var owner=container;
+            IPropertySymbol? property=null;
+            foreach(var segment in schema.Split('.')){
+                property=owner.GetMembers(segment).OfType<IPropertySymbol>().SingleOrDefault();
+                if(property?.Type is not INamedTypeSymbol type||!IsSchemaType(type)){property=null;break;}
+                owner=type;
+            }
+            var properties=property?.DeclaringSyntaxReferences.Where(reference=>paths.Contains(reference.SyntaxTree.FilePath)).ToArray()??[];
+            var classes=owner.DeclaringSyntaxReferences.Where(reference=>paths.Contains(reference.SyntaxTree.FilePath)).ToArray();
+            if(properties.Length==0||classes.Length==0){missing.Add(schema);continue;}
+            references.AddRange(properties);
+            references.AddRange(classes);
+            addedTables.TryAdd((classes[0].SyntaxTree.FilePath,classes[0].Span),owner.GetMembers().OfType<IPropertySymbol>().Where(IsGeneratedTable)
+                .Select(PropertyForDisplay).Select(text=>SyntaxFactory.ParseMemberDeclaration(text)).OfType<PropertyDeclarationSyntax>().ToArray());
+        }
+        if(compile is not null&&references.Count>0){
+            var tablePaths=TableProperties(container,includeKeyless:true).Keys.Where(path=>
+                schemas.Any(schema=>path.StartsWith(schema+".",StringComparison.Ordinal))).ToArray();
+            return (ReadBuildableSourceParts(definition,compile(source),references,tablePaths,includeDatabase:true,completeType:CompleteType),missing.ToArray());
+        }
+        return (ReadSelectedSourceParts(source,ToDisplayParts(references),CompleteType),missing.ToArray());
+
+        TypeDeclarationSyntax CompleteType(SourceFile file,TypeDeclarationSyntax type)=>
+            addedTables.TryGetValue((file.Path,type.Span),out var tables)?type.AddMembers(tables):type;
     }
 
     internal static SourceFile? ReadDatabaseSourceFile(Definition definition){
@@ -40,9 +132,282 @@ public static partial class DatabaseDesigner{
         return matches.FirstOrDefault(candidate=>Path.GetFileNameWithoutExtension(candidate.Path)==typeName)??matches.FirstOrDefault();
     }
 
-    internal static ObjectDefinitionPart[] ReadTableSourceParts(SourceSnapshot source,ObjectDefinitionDesign design){
+    internal static ObjectDefinitionPart[] ReadTableSourceParts(SourceSnapshot source,ObjectDefinitionDesign design)=>ReadSelectedSourceParts(source,design.Parts);
+
+    internal static ObjectDefinitionPart[] ReadTableSourceParts(Definition definition,ObjectDefinitionDesign design,
+        Func<SourceSnapshot,CSharpCompilation> compile){
+        var compilation=compile(definition.Source);
+        var trees=compilation.SyntaxTrees.ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
+        var roots=design.Parts.Where(part=>trees.ContainsKey(part.Path)).Select(part=>{
+            var tree=trees[part.Path];
+            return tree.GetReference(tree.GetRoot().FindNode(new TextSpan(part.Start,part.Length),getInnermostNodeForTie:true));
+        });
+        return ReadBuildableSourceParts(definition,compilation,roots,[design.Object.Id]);
+    }
+
+    internal static ObjectDefinitionPart[] ReadBuildableObjectSourceParts(Definition definition,CatalogObject target,
+        Func<SourceSnapshot,CSharpCompilation> compile){
+        var current=Objects(definition).SingleOrDefault(item=>item.Id==target.Id&&item.Kind==target.Kind)??target;
+        if(current.SourceDeclaration is{} source&&SourceEditor.IsRelationalPath(source.Path)){
+            return ReadRelationalBuildableSourceParts(definition,[current],compile(definition.Source));
+        }
+        var (parts,missing)=ReadObjectGroupSourceParts(definition,[current],compile);
+        if(missing.Length!=0||parts.Length==0||parts.Any(part=>!part.Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))){
+            throw new ManagementException("Unsupported","対象の C# とその依存宣言を取得できません。");
+        }
+        return parts;
+    }
+
+    internal static ObjectDefinitionPart[] ReadRelationalBuildableSourceParts(Definition definition,IReadOnlyList<CatalogObject> targets,
+        CSharpCompilation compilation){
+        var generated=compilation.SyntaxTrees.Where(tree=>tree.FilePath.EndsWith(".Relational.g.cs",StringComparison.Ordinal)).ToArray();
+        var members=generated.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>())
+            .Select(member=>(Member:member,Name:member switch{
+                MethodDeclarationSyntax method=>method.Identifier,
+                PropertyDeclarationSyntax property=>property.Identifier,
+                _=>default
+            })).Where(item=>item.Name.RawKind!=0).ToArray();
+        var roots=new List<SyntaxReference>();
+        foreach(var target in targets){
+            if(target.SourceDeclaration is not{} range
+                ||definition.Source.Files.SingleOrDefault(file=>file.Path==range.Path) is not{} file
+                ||range.Start<0||range.Start>=file.Text.Length){
+                throw new ManagementException("Unsupported","関係代数のソース位置を確認できません。"+target.Name);
+            }
+            var text=SourceText.From(file.Text);
+            var line=text.Lines.GetLineFromPosition(range.Start).LineNumber;
+            var matches=members.Where(item=>{
+                if(item.Name.ValueText!=target.Name){return false;}
+                var location=item.Name.GetLocation().GetMappedLineSpan();
+                return location.HasMappedPath&&location.Path==range.Path&&location.StartLinePosition.Line==line;
+            }).ToArray();
+            if(matches is not [var selected]){
+                throw new ManagementException("Unsupported","関係代数から生成した C# 宣言を取得できません。"+target.Name);
+            }
+            roots.Add(selected.Member.SyntaxTree.GetReference(selected.Member));
+        }
+        // 手書きの依存宣言と同じように、選んだ生成メンバー・行型・式の参照先だけを残す。
+        var projection=definition with{Source=definition.Source with{
+            Files=[..definition.Source.Files,..generated.Select(tree=>new SourceFile(tree.FilePath,tree.GetText().ToString()))]
+        }};
+        var paths=generated.Select(tree=>tree.FilePath).ToHashSet(StringComparer.Ordinal);
+        return ReadBuildableSourceParts(projection,compilation,roots,[],includeDatabase:true).Select(part=>{
+            if(!paths.Contains(part.Path)){return part;}
+            var root=SyntaxFactory.ParseCompilationUnit(part.Text,options:new CSharpParseOptions(LanguageVersion.CSharp14));
+            // コピー先には元の .rel がないので、元ファイルへの行対応と .rel 用の目印を外す。
+            var directives=root.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>trivia.IsKind(SyntaxKind.LineDirectiveTrivia)
+                ||trivia.IsKind(SyntaxKind.PragmaChecksumDirectiveTrivia)||trivia.IsKind(SyntaxKind.NullableDirectiveTrivia));
+            root=root.ReplaceTrivia(directives,static (_,_)=>default);
+            var attributes=root.DescendantNodes().OfType<AttributeListSyntax>().Where(list=>
+                list.Attributes is [var attribute]&&attribute.Name.ToString()=="global::Seamless.Database.RelationalDefinition");
+            root=root.RemoveNodes(attributes,SyntaxRemoveOptions.KeepExteriorTrivia)!;
+            return part with{Text=root.ToFullString()};
+        }).ToArray();
+    }
+
+    internal static (ObjectDefinitionPart[] Parts,string[] Missing) ReadObjectGroupSourceParts(Definition definition,CatalogObject[] targets,
+        Func<SourceSnapshot,CSharpCompilation> compile){
+        if(targets.Length==0){return ([],[]);}
+        var compilation=Compilation(definition);
+        var files=compilation.SyntaxTrees.ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
+        var references=new List<SyntaxReference>();
+        var relationalParts=new List<ObjectDefinitionPart>();
+        var missing=new List<string>();
+        foreach(var target in targets){
+            if(target.SourceDeclaration is{} relational&&SourceEditor.IsRelationalPath(relational.Path)){
+                var file=definition.Source.Files.Single(item=>item.Path==relational.Path);
+                if(relational.Start>=0&&relational.Length>=0&&relational.Start<=file.Text.Length-relational.Length){
+                    relationalParts.Add(new(target.Id,"Declaration",file.Path,relational.Start,relational.Length,file.Text.Substring(relational.Start,relational.Length)));
+                }else{missing.Add(target.Id);}
+                continue;
+            }
+            if(target.SourceDeclaration is{} range&&files.TryGetValue(range.Path,out var tree)
+                &&range.Start>=0&&range.Length>=0&&range.Start<=tree.Length-range.Length){
+                var node=tree.GetRoot().FindNode(new TextSpan(range.Start,range.Length),getInnermostNodeForTie:true);
+                if(node is MemberDeclarationSyntax){
+                    references.Add(tree.GetReference(node));
+                    continue;
+                }
+            }
+            try{
+                var selected=ResolveEditableObject(definition,target,compilation);
+                var declarations=new[]{selected.Member,selected.Row,selected.Key}.OfType<ISymbol>()
+                    .SelectMany(symbol=>symbol.DeclaringSyntaxReferences)
+                    .Where(reference=>reference.SyntaxTree.FilePath!=GeneratedTablesPath).ToArray();
+                if(declarations.Length==0){missing.Add(target.Id);}
+                else{references.AddRange(declarations);}
+            }catch(ManagementException){missing.Add(target.Id);}
+        }
+        var relationalFiles=relationalParts.GroupBy(part=>part.Path,StringComparer.Ordinal).Select(group=>{
+            var file=definition.Source.Files.Single(item=>item.Path==group.Key);
+            var syntax=global::Shared.Database.Generation.RelationalParser.Parse(file.Text).File;
+            var starts=group.Select(part=>part.Start).ToHashSet();
+            var lines=new List<string>();
+            if(syntax.Database is{} database){lines.Add(file.Text[LineStart(file.Text,database.Span.Start)..database.Span.End]);}
+            foreach(var scope in syntax.Declarations.Where(declaration=>starts.Contains(declaration.Span.Start)).GroupBy(declaration=>declaration.Schema?.Span)){
+                if(scope.Key is{} schema){lines.Add(file.Text[LineStart(file.Text,schema.Start)..schema.End]);}
+                lines.AddRange(scope.Select(declaration=>file.Text[LineStart(file.Text,declaration.Span.Start)..declaration.Span.End]));
+            }
+            var text=string.Join("\n",lines)+"\n";
+            return new ObjectDefinitionPart(file.Path,"File",file.Path,0,file.Text.Length,text);
+        });
+        var parts=references.Count>0&&relationalParts.Count==0
+            ?ReadBuildableSourceParts(definition,compile(definition.Source),references,
+                targets.Where(target=>target.Kind is "Table" or "Relation").Select(target=>target.Id).ToArray())
+            :ReadSelectedSourceParts(definition.Source,ToDisplayParts(references));
+        return ([..parts,..relationalFiles],missing.ToArray());
+
+        static int LineStart(string text,int position)=>position==0?0:text.LastIndexOf('\n',position-1)+1;
+    }
+
+    private static ObjectDefinitionPart[] ReadBuildableSourceParts(Definition definition,CSharpCompilation compilation,
+        IEnumerable<SyntaxReference> roots,IReadOnlyList<string> tablePaths,bool includeDatabase=false,
+        Func<SourceFile,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType=null){
+        var selected=roots.ToArray();
+        var selectedPaths=selected.Select(item=>item.SyntaxTree.FilePath).ToHashSet(StringComparer.Ordinal);
+        var parts=ToDisplayParts(ReadSourceDependencies(definition,compilation,selected,tablePaths,includeDatabase||tablePaths.Count>0));
+        return ReadSelectedSourceParts(definition.Source,parts,completeType).OrderBy(part=>!selectedPaths.Contains(part.Path)).ToArray();
+    }
+
+    private static IEnumerable<SyntaxReference> ReadSourceDependencies(Definition definition,CSharpCompilation compilation,
+        IEnumerable<SyntaxReference> roots,IReadOnlyList<string> tablePaths,bool includeDatabase){
+        var paths=definition.Source.Files.Select(file=>file.Path).ToHashSet(StringComparer.Ordinal);
+        var trees=compilation.SyntaxTrees.Where(tree=>paths.Contains(tree.FilePath)).ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
+        var models=new Dictionary<SyntaxTree,SemanticModel>();
+        var seen=new HashSet<(string Path,TextSpan Span)>();
+        var symbols=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var pending=new Queue<SyntaxReference>();
+        var container=compilation.GetTypeByMetadataName(definition.EntryType);
+        foreach(var root in roots){
+            if(trees.TryGetValue(root.SyntaxTree.FilePath,out var tree)){
+                Add(tree.GetReference(tree.GetRoot().FindNode(root.Span,getInnermostNodeForTie:true)));
+            }
+        }
+        if(container is not null&&includeDatabase){
+            AddDatabase();
+            foreach(var path in tablePaths){
+                var owner=container;
+                foreach(var segment in path.Split('.')){
+                    if(owner.GetMembers(segment).OfType<IPropertySymbol>().SingleOrDefault() is not{} property){break;}
+                    Collect(property);
+                    if(property.Type is not INamedTypeSymbol next){break;}
+                    owner=next;
+                }
+            }
+        }
+        while(pending.TryDequeue(out var reference)){
+            yield return reference;
+            var node=reference.GetSyntax();
+            if(!models.TryGetValue(node.SyntaxTree,out var model)){
+                models.Add(node.SyntaxTree,model=compilation.GetSemanticModel(node.SyntaxTree));
+            }
+            foreach(var type in node.Ancestors().OfType<TypeDeclarationSyntax>()){
+                foreach(var header in type.ChildNodes().Where(child=>child is not MemberDeclarationSyntax)){ReadNames(header,model);}
+            }
+            ReadNames(node,model);
+        }
+
+        void Add(SyntaxReference reference){
+            if(paths.Contains(reference.SyntaxTree.FilePath)&&seen.Add((reference.SyntaxTree.FilePath,reference.Span))){pending.Enqueue(reference);}
+        }
+        void ReadNames(SyntaxNode node,SemanticModel model){
+            foreach(var name in node.DescendantNodesAndSelf().OfType<SimpleNameSyntax>()){
+                if(model.GetSymbolInfo(name).Symbol is{} symbol){Collect(symbol);}
+            }
+        }
+        void AddDatabase(){
+            if(container is null){return;}
+            Collect(container);
+            foreach(var marker in container.ContainingNamespace.GetTypeMembers("DatabaseGenerator")){Collect(marker);}
+        }
+        void Collect(ISymbol symbol){
+            if(symbol is INamespaceSymbol||!symbols.Add(symbol)){return;}
+            if(symbol is INamedTypeSymbol type){foreach(var argument in type.TypeArguments){Collect(argument);}}
+            if(symbol is IArrayTypeSymbol array){Collect(array.ElementType);}
+            if(symbol is IFieldSymbol fieldSymbol){Collect(fieldSymbol.Type);}
+            if(symbol is IEventSymbol eventSymbol){Collect(eventSymbol.Type);}
+            if(symbol is IPropertySymbol property){
+                Collect(property.Type);
+                if(property.PartialDefinitionPart is{} definitionPart){Collect(definitionPart);}
+                if(property.PartialImplementationPart is{} implementation){Collect(implementation);}
+            }
+            if(symbol is IMethodSymbol method){
+                if(method.ReducedFrom is{} original){Collect(original);}
+                if(method.PartialDefinitionPart is{} definitionPart){Collect(definitionPart);}
+                if(method.PartialImplementationPart is{} implementation){Collect(implementation);}
+                Collect(method.ReturnType);
+            }
+            if(!SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly,compilation.Assembly)){return;}
+            var declarations=symbol.OriginalDefinition.DeclaringSyntaxReferences;
+            foreach(var declaration in declarations){
+                var syntax=declaration.GetSyntax();
+                var owner=symbol as INamedTypeSymbol??(symbol as IMethodSymbol)?.ContainingType;
+                if(includeDatabase&&owner is not null&&syntax is ClassDeclarationSyntax wrapper&&
+                    (SymbolEqualityComparer.Default.Equals(owner,container)||IsSchemaType(owner))){
+                    // 選択範囲に必要な本体・スキーマの外側宣言と初期化を保つ。
+                    if((wrapper.BaseList??(CSharpSyntaxNode?)wrapper.ParameterList) is{} header){Add(header.SyntaxTree.GetReference(header));}
+                    foreach(var constructor in wrapper.Members.OfType<ConstructorDeclarationSyntax>()){Add(constructor.SyntaxTree.GetReference(constructor));}
+                }
+                else if(syntax is VariableDeclaratorSyntax{Parent.Parent:BaseFieldDeclarationSyntax field}){Add(field.SyntaxTree.GetReference(field));}
+                else if(syntax is ParameterSyntax{Parent.Parent:RecordDeclarationSyntax record}){Add(record.SyntaxTree.GetReference(record));}
+                else if(syntax is MemberDeclarationSyntax){Add(declaration);}
+            }
+            // 生成済みの宣言はコピーせず、同じ型を生成し直すための入力を含める。
+            if(container is not null&&declarations.Any(declaration=>!paths.Contains(declaration.SyntaxTree.FilePath))){
+                AddDatabase();
+            }
+        }
+    }
+
+    internal static (string Path,string Text,int Start,int Length) ReadColumnSource(Definition definition,CatalogObject target,string name,bool parameter){
+        var selected=ResolveEditableObject(definition,target,Compilation(definition));
+        ISymbol? symbol=parameter?(selected.Member as IMethodSymbol)?.Parameters.FirstOrDefault(item=>item.Name==name):
+            selected.Row?.GetMembers(name).OfType<IPropertySymbol>().FirstOrDefault();
+        var node=symbol?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+        if(!parameter&&node is null){
+            node=selected.Row?.DeclaringSyntaxReferences.Select(reference=>reference.GetSyntax()).OfType<RecordDeclarationSyntax>()
+                .SelectMany(record=>record.ParameterList?.Parameters??default).FirstOrDefault(item=>item.Identifier.ValueText==name);
+        }
+        if(node is null){throw new ManagementException("Unsupported","対象の C# 宣言がありません: "+name);}
+        var file=definition.Source.Files.Single(item=>item.Path==node.SyntaxTree.FilePath);
+        return (file.Path,file.Text,node.SpanStart,node.Span.Length);
+    }
+
+    internal static ObjectDefinitionPart[] ReadRelationshipSourceParts(Definition definition,string? tablePath,
+        Func<SourceSnapshot,CSharpCompilation>? compile=null){
+        var tables=ReadRelationshipModel(definition).Tables.Where(table=>table.ForeignKeys.Length>0&&(tablePath is null||table.Path==tablePath)).ToArray();
+        if(tables.Length==0){return [];}
+        var container=Container(Compilation(definition),definition);
+        var paths=definition.Source.Files.Select(file=>file.Path).ToHashSet(StringComparer.Ordinal);
+        var references=tables.SelectMany(table=>{
+            var property=Property(container,table.Path);
+            return property.DeclaringSyntaxReferences.Concat(RowTypes(property).SelectMany(type=>type.DeclaringSyntaxReferences));
+        });
+        var roots=references.Where(reference=>paths.Contains(reference.SyntaxTree.FilePath));
+        return compile is null?ReadSelectedSourceParts(definition.Source,ToDisplayParts(roots)):
+            ReadBuildableSourceParts(definition,compile(definition.Source),roots,
+                tables.SelectMany(table=>table.ForeignKeys.Select(key=>key.ReferencedTable).Prepend(table.Path)).Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    internal static (int Start,int Length)? ReadRelationshipPosition(string source,ForeignKeyDesign relationship){
+        var root=SyntaxFactory.ParseCompilationUnit(source);
+        var name=root.DescendantTokens().FirstOrDefault(token=>token.IsKind(SyntaxKind.StringLiteralToken)&&token.ValueText==relationship.Name);
+        if(name.RawKind!=0){return (name.SpanStart,name.Span.Length);}
+        var column=root.DescendantNodes().OfType<PropertyDeclarationSyntax>().FirstOrDefault(declaration=>
+            relationship.Columns.Contains(declaration.Identifier.ValueText,StringComparer.Ordinal)&&declaration.AttributeLists.Count>0);
+        return column is null?null:(column.SpanStart,column.Span.Length);
+    }
+
+    private static ObjectDefinitionPart[] ToDisplayParts(IEnumerable<SyntaxReference> references)=>
+        references.DistinctBy(reference=>(reference.SyntaxTree.FilePath,reference.Span)).Select(reference=>{
+            var node=reference.GetSyntax();
+            return new ObjectDefinitionPart(reference.SyntaxTree.FilePath+"#"+node.FullSpan.Start,"Class",
+                reference.SyntaxTree.FilePath,node.FullSpan.Start,node.FullSpan.Length,node.ToFullString());
+        }).ToArray();
+
+    private static ObjectDefinitionPart[] ReadSelectedSourceParts(SourceSnapshot source,ObjectDefinitionPart[] parts,Func<SourceFile,TypeDeclarationSyntax,TypeDeclarationSyntax>? completeType=null){
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
-        return design.Parts.GroupBy(part=>part.Path,StringComparer.Ordinal).OrderBy(group=>group.Key,StringComparer.Ordinal)
+        return parts.GroupBy(part=>part.Path,StringComparer.Ordinal).OrderBy(group=>group.Key,StringComparer.Ordinal)
             .Select(group=>{
                 var file=source.Files.Single(item=>item.Path==group.Key);
                 var selected=group.Select(part=>new TextSpan(part.Start,part.Length)).ToHashSet();
@@ -53,7 +418,7 @@ public static partial class DatabaseDesigner{
                 SyntaxList<MemberDeclarationSyntax> KeepMembers(SyntaxList<MemberDeclarationSyntax> members)=>
                     SyntaxFactory.List(members.Select(Keep).OfType<MemberDeclarationSyntax>());
                 MemberDeclarationSyntax? Keep(MemberDeclarationSyntax member){
-                    if(selected.Contains(member.FullSpan)){return member;}
+                    if(selected.Contains(member.FullSpan)){return completeType is not null&&member is TypeDeclarationSyntax selectedType?completeType(file,selectedType):member;}
                     if(!selected.Any(span=>member.FullSpan.Contains(span))){return null;}
                     return member switch{
                         BaseNamespaceDeclarationSyntax scope=>scope.WithMembers(KeepMembers(scope.Members)),
@@ -174,7 +539,9 @@ public static partial class DatabaseDesigner{
 
     internal static string FormatCompactSource(string text){
         var root=SyntaxFactory.ParseCompilationUnit(text);
-        if(root.ContainsDiagnostics||root.ContainsDirectives){return text;}
+        if(root.GetDiagnostics().Any(diagnostic=>diagnostic.Id!="CS1029")||root.DescendantTrivia(descendIntoTrivia:true)
+            .Select(trivia=>trivia.GetStructure()).OfType<DirectiveTriviaSyntax>().Any(directive=>
+                directive is not (NullableDirectiveTriviaSyntax or PragmaWarningDirectiveTriviaSyntax or ErrorDirectiveTriviaSyntax))){return text;}
         var normalized=root.NormalizeWhitespace(eol:"\n");
         var source=SourceText.From(normalized.ToFullString());
         var edits=new List<TextChange>();

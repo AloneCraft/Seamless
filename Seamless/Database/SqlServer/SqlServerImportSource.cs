@@ -290,6 +290,10 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
         if(type.IsInstanceOfType(value)) {
             return value;
         }
+        if(Functions.SqlServerUdtBinary.IsUdt(type)&&value is byte[] bytes){
+            return Functions.SqlServerUdtBinary.FromBinary(type,bytes);
+        }
+        if(type==typeof(SqlXmlValue)&&value is string xml){return new SqlXmlValue(xml);}
         if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)&&value is string text){return Activator.CreateInstance(type,[text])!;}
         if(type==typeof(global::Seamless.Database.SqlServer.Types.Bit)){return new global::Seamless.Database.SqlServer.Types.Bit(Convert.ToInt32(value,global::System.Globalization.CultureInfo.InvariantCulture));}
         if(type==typeof(DateOnly)&&value is DateTime dateTime) {

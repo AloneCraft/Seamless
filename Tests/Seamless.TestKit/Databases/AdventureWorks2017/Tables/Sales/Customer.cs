@@ -4,22 +4,21 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"CustomerID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":30118},{\"Kind\":\"Computed\",\"Name\":\"AccountNumber\",\"ComputedDefinition\":\"(isnull(\\u0027AW\\u0027\\u002B[dbo].[ufnLeadingZeros]([CustomerID]),\\u0027\\u0027))\",\"IsComputedPersisted\":false},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Customer_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Customer_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Customer_AccountNumber\",\"Columns\":[{\"Name\":\"AccountNumber\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Customer_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_Person_PersonID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"Person\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_SalesTerritory_TerritoryID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesTerritory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Customer_Store_StoreID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"Store\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct Customer {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int CustomerID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? PersonID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? StoreID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? TerritoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(10,"varchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     [global::Seamless.Database.ComputedColumn(4)]
     public partial string AccountNumber { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@AccountNumber)){Storage=global::Seamless.Database.SqlColumnStorage.VarChar,Length=10},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="CustomerID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=30118}, new {@Kind="Computed", @Name="AccountNumber", @ComputedDefinition="(isnull('AW'+[dbo].[ufnLeadingZeros]([CustomerID]),''))", @IsComputedPersisted=false}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_Customer_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_Customer_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Customer_AccountNumber", @Columns=new object?[]{new {@Name="AccountNumber", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Customer_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Customer_Person_PersonID", @ReferencedSchema="Person", @ReferencedTable="Person", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Customer_SalesTerritory_TerritoryID", @ReferencedSchema="Sales", @ReferencedTable="SalesTerritory", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Customer_Store_StoreID", @ReferencedSchema="Sales", @ReferencedTable="Store", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

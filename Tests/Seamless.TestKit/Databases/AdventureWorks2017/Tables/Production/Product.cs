@@ -4,57 +4,62 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ProductID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":999},{\"Kind\":\"Default\",\"Name\":\"MakeFlag\",\"DefaultDefinition\":\"((1))\",\"DefaultConstraintName\":\"DF_Product_MakeFlag\"},{\"Kind\":\"Default\",\"Name\":\"FinishedGoodsFlag\",\"DefaultDefinition\":\"((1))\",\"DefaultConstraintName\":\"DF_Product_FinishedGoodsFlag\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Product_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Product_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Product_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Product_ProductNumber\",\"Columns\":[{\"Name\":\"ProductNumber\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Product_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Product_ProductModel_ProductModelID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"ProductModel\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Product_ProductSubcategory_ProductSubcategoryID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"ProductSubcategory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Product_UnitMeasure_SizeUnitMeasureCode\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"UnitMeasure\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Product_UnitMeasure_WeightUnitMeasureCode\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"UnitMeasure\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_Class\",\"Definition\":\"(upper([Class])=\\u0027H\\u0027 OR upper([Class])=\\u0027M\\u0027 OR upper([Class])=\\u0027L\\u0027 OR [Class] IS NULL)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Class\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_DaysToManufacture\",\"Definition\":\"([DaysToManufacture]\\u003E=(0))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"DaysToManufacture\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_ListPrice\",\"Definition\":\"([ListPrice]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ListPrice\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_ProductLine\",\"Definition\":\"(upper([ProductLine])=\\u0027R\\u0027 OR upper([ProductLine])=\\u0027M\\u0027 OR upper([ProductLine])=\\u0027T\\u0027 OR upper([ProductLine])=\\u0027S\\u0027 OR [ProductLine] IS NULL)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ProductLine\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_ReorderPoint\",\"Definition\":\"([ReorderPoint]\\u003E(0))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ReorderPoint\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_SafetyStockLevel\",\"Definition\":\"([SafetyStockLevel]\\u003E(0))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"SafetyStockLevel\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_SellEndDate\",\"Definition\":\"([SellEndDate]\\u003E=[SellStartDate] OR [SellEndDate] IS NULL)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":null}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_StandardCost\",\"Definition\":\"([StandardCost]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"StandardCost\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_Style\",\"Definition\":\"(upper([Style])=\\u0027U\\u0027 OR upper([Style])=\\u0027M\\u0027 OR upper([Style])=\\u0027W\\u0027 OR [Style] IS NULL)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Style\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Product_Weight\",\"Definition\":\"([Weight]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Weight\"}}]")]
 public partial struct Product {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(25,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string ProductNumber { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"bit",null,IsSynthetic=false)]
     public partial global::Seamless.Database.SqlServer.Types.Bit MakeFlag { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"bit",null,IsSynthetic=false)]
     public partial global::Seamless.Database.SqlServer.Types.Bit FinishedGoodsFlag { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(15,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Color { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short SafetyStockLevel { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short ReorderPoint { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal StandardCost { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal ListPrice { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(5,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Size { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? SizeUnitMeasureCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? WeightUnitMeasureCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(5,"decimal",null,IsSynthetic=false)]
     public partial decimal? Weight { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int DaysToManufacture { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? ProductLine { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Class { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Style { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? ProductSubcategoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? ProductModelID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime SellStartDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime? SellEndDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime? DiscontinuedDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ProductNumber)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=25},
+        new(nameof(@MakeFlag)){Storage=global::Seamless.Database.SqlColumnStorage.Bit,Length=1},
+        new(nameof(@FinishedGoodsFlag)){Storage=global::Seamless.Database.SqlColumnStorage.Bit,Length=1},
+        new(nameof(@Color)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=15},
+        new(nameof(@StandardCost)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ListPrice)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@Size)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=5},
+        new(nameof(@SizeUnitMeasureCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@WeightUnitMeasureCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@Weight)){Storage=global::Seamless.Database.SqlColumnStorage.Decimal,Length=5},
+        new(nameof(@ProductLine)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=2},
+        new(nameof(@Class)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=2},
+        new(nameof(@Style)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=2},
+        new(nameof(@SellStartDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@SellEndDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@DiscontinuedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ProductID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=999}, new {@Kind="Default", @Name="MakeFlag", @DefaultDefinition="((1))", @DefaultConstraintName="DF_Product_MakeFlag"}, new {@Kind="Default", @Name="FinishedGoodsFlag", @DefaultDefinition="((1))", @DefaultConstraintName="DF_Product_FinishedGoodsFlag"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_Product_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_Product_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Product_Name", @Columns=new object?[]{new {@Name="Name", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Product_ProductNumber", @Columns=new object?[]{new {@Name="ProductNumber", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Product_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Product_ProductModel_ProductModelID", @ReferencedSchema="Production", @ReferencedTable="ProductModel", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Product_ProductSubcategory_ProductSubcategoryID", @ReferencedSchema="Production", @ReferencedTable="ProductSubcategory", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Product_UnitMeasure_SizeUnitMeasureCode", @ReferencedSchema="Production", @ReferencedTable="UnitMeasure", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Product_UnitMeasure_WeightUnitMeasureCode", @ReferencedSchema="Production", @ReferencedTable="UnitMeasure", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_Class", @Definition="(upper([Class])='H' OR upper([Class])='M' OR upper([Class])='L' OR [Class] IS NULL)", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Class"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_DaysToManufacture", @Definition="([DaysToManufacture]>=(0))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="DaysToManufacture"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_ListPrice", @Definition="([ListPrice]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ListPrice"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_ProductLine", @Definition="(upper([ProductLine])='R' OR upper([ProductLine])='M' OR upper([ProductLine])='T' OR upper([ProductLine])='S' OR [ProductLine] IS NULL)", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ProductLine"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_ReorderPoint", @Definition="([ReorderPoint]>(0))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ReorderPoint"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_SafetyStockLevel", @Definition="([SafetyStockLevel]>(0))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="SafetyStockLevel"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_SellEndDate", @Definition="([SellEndDate]>=[SellStartDate] OR [SellEndDate] IS NULL)", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn=(object?)null}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_StandardCost", @Definition="([StandardCost]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="StandardCost"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_Style", @Definition="(upper([Style])='U' OR upper([Style])='M' OR upper([Style])='W' OR [Style] IS NULL)", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Style"}}, new {@Kind="Check", @Definition=new {@Name="CK_Product_Weight", @Definition="([Weight]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Weight"}}};
 }

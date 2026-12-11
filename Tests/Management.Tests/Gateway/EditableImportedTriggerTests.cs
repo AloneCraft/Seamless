@@ -71,7 +71,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
                 var combinedFile=Assert.Single(combined.Files);
                 await File.WriteAllTextAsync(Path.Combine(directoryName,combinedFile.RelativePath),combinedFile.Content);
                 var snapshot=new SourceSnapshot(edition,combined.Files.Select(file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]);
-                var definition=new Definition("db",fixture.Name,DefinitionKind.Database,combined.TypeNamespace+"."+combined.DatabaseName,"",snapshot);
+                var definition=new Definition("db",fixture.Name,DefinitionKind.Database,combined.TypeFullName,"",snapshot);
                 var draft=service.SaveDraft(account,new(definition,revision,version));
                 var preview=service.Preview(account,new(definition.Id,draft.Revision));
                 Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(diagnostic=>$"{diagnostic.Code} {diagnostic.Message}")));
@@ -85,7 +85,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
                 try{
                     using var image=new MemoryStream(compiled.AssemblyBytes);
                     var assembly=context.LoadFromStream(image);
-                    var type=assembly.GetType(combined.TypeNamespace+"."+combined.DatabaseName,true)!;
+                    var type=assembly.GetType(combined.TypeFullName,true)!;
                     var options=DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
                     using var native=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
                     var catalog=SeamlessCatalogReader.Read(type);

@@ -38,7 +38,7 @@ public sealed class ImportedPrimaryKeyLookupTests{
         try{
             using var image=new MemoryStream(artifact.AssemblyBytes.ToArray());
             var assembly=context.LoadFromStream(image);
-            var type=assembly.GetType($"{generated.TypeNamespace}.{generated.DatabaseName}",throwOnError:true)!;
+            var type=assembly.GetType(generated.TypeFullName,throwOnError:true)!;
             using var canonical=Open(DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1},seed:true);
             VerifyLookupCapability(canonical,expected:true);
             VerifyRowPresence(canonical,expected:true,known:true);

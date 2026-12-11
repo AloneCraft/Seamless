@@ -50,20 +50,20 @@ public sealed class SqlServerRoundtrip{
                 using System.Collections.Generic;
                 using System.Linq;
                 namespace {{generated.TypeNamespace}};
-                public sealed partial class {{generated.DatabaseName}}{
+                public sealed partial class {{GeneratedDatabase.ContainerClassName}}{
                     public IEnumerable<global::{{generated.TypeNamespace}}.Tables.dbo.Items>Find(long minimum)=>this.dbo.Items.Where(row=>row.Amount>=minimum).OrderBy(row=>row.Id).Take(5);
                     public long Total()=>this.dbo.Items.Sum(row=>row.Amount);
                 }
                 """));
             var snapshot=NativeCompilationSnapshot.Create(run,sources,[typeof(DatabaseCatalog).Assembly.Location]);
-            var compiler=new NativeDatabaseCompiler();var analysis=compiler.Analyze(snapshot,generated.TypeNamespace+"."+generated.DatabaseName);
+            var compiler=new NativeDatabaseCompiler();var analysis=compiler.Analyze(snapshot,generated.TypeFullName);
             Assert.Empty(analysis.Diagnostics);
             var artifact=compiler.Emit(snapshot);Assert.Empty(artifact.Diagnostics);Assert.NotEmpty(artifact.AssemblyBytes);
             await File.WriteAllBytesAsync(Path.Combine(root,"native.dll"),artifact.AssemblyBytes.ToArray());
             var context=new AssemblyLoadContext("Roundtrip_"+run,isCollectible:true);
             try{
                 using var bytes=new MemoryStream(artifact.AssemblyBytes.ToArray());var assembly=context.LoadFromStream(bytes);
-                var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
+                var type=assembly.GetType(generated.TypeFullName,true)!;
                 var directory=Path.Combine(root,"native");
                 var importBudget=global::Seamless.Database.Transfer.GeneratedDatabaseLoader.Options(directory,generated.Tables,new Dictionary<string,DatabaseTableStorageOptions>());
                 var options=DatabaseContainerOptions.OnStorage(directory) with{IndexSize=64<<10,PageSize=64<<10,SegmentSize=1<<20,MemorySize=1<<20,ManagedMemoryLimitBytes=importBudget.ManagedMemoryLimitBytes,TransactionMemoryLimit=4<<20,MaximumQueryWorkers=8};

@@ -279,7 +279,8 @@ public sealed partial class SqlExecutionEngine{
             return this.SetIdentityInsert(identityInsert,session,authorized.DemandAlterTable);
         }
         if(statement is PredicateSetStatement predicate){
-            if(predicate.Options==SetOptions.XactAbort&&SqlServerSessionSettings.TryExecute(predicate,session,out var transactionSetting)){return transactionSetting;}
+            if((predicate.Options&~SqlServerSessionSettings.ExecutionOptions)==0&&
+                SqlServerSessionSettings.TryExecute(predicate,session,out var executionSetting)){return executionSetting;}
             // SQL Server が生成する DDL の前置き。保護された接続ではこの設定で解析・実行する。
             const SetOptions enforced=SetOptions.AnsiNulls|SetOptions.QuotedIdentifier|SetOptions.AnsiPadding;
             if(predicate.IsOn&&predicate.Options!=0&&(predicate.Options&~enforced)==0){return QueryResult.Empty;}
@@ -596,6 +597,8 @@ public sealed partial class SqlExecutionEngine{
         var manager=this.registry.GatewayTransactions??throw new SqlQueryException("A published Gateway database is required.",40515);
         var importedWriter=author.IsImported&&definition.HasMutation;
         var owns=!session.IsInTransaction;
+        var initialTransactionCount=session.TransactionCount;
+        var rolledBackByProcedure=false;
         using var foreignKeys=session.BeginForeignKeyChecks(definition.HasMutation?manager.QueryExecutionOptions(session.CancellationToken).ParentBudget:null);
         if(!definition.HasMutation){
             return session.SnapshotTransaction is null?manager.ExecuteReadResults(session,Run,materialized:true):Run();
@@ -609,10 +612,14 @@ public sealed partial class SqlExecutionEngine{
         try{
             var results=Run();
             session.CancellationToken.ThrowIfCancellationRequested();
-            if(owns){
+            if(owns&&session.IsInTransaction){
                 if(author.IsImported&&session.TransactionState<0){registration.Adapter.RollbackTransaction(session);}
                 else{registration.Adapter.CommitTransaction(session);}
-            }else if(!author.IsImported||session.TransactionState>0){session.ReleaseSavepoint(savepoint);}
+            }else if(!owns&&session.IsInTransaction&&(!author.IsImported||session.TransactionState>0)){session.ReleaseSavepoint(savepoint);}
+            if(rolledBackByProcedure&&initialTransactionCount>0){
+                var error=new SqlQueryException($"Transaction count after EXECUTE indicates a mismatching number of BEGIN and COMMIT statements. Previous count = {initialTransactionCount}, current count = {session.TransactionCount}.",266){ProcedureState=2};
+                return [..results,QueryResult.Failed(error)];
+            }
             return results;
         }catch{
             if(owns&&session.IsInTransaction){registration.Adapter.RollbackTransaction(session);}
@@ -628,9 +635,17 @@ public sealed partial class SqlExecutionEngine{
             if(definition.HasMutation&&(!importedWriter||!manager.IsVersioned&&session.TransactionState>0)){
                 manager.EnsureWrite(session,adapter);
             }
-            using var read=manager.AcquireRead(session,adapter);
+            IDisposable? read=manager.AcquireRead(session,adapter);
             // 書き込み手続きの中の各操作が保存点を作れるようにする。接続の実行ゲートは手続き全体を保護する。
-            return definition.HasMutation?Invoke():manager.ExecuteNativeOperation(session,Invoke);
+            try{return definition.HasMutation?Invoke():manager.ExecuteNativeOperation(session,Invoke);}
+            finally{read?.Dispose();}
+
+            void RollbackWithReadReleased(){
+                var lease=read;
+                read=null;
+                lease?.Dispose();
+                Rollback();
+            }
 
             IReadOnlyList<QueryResult> Invoke(){
                 using var receiver=new RoutineReceiverLease(adapter,author.Receiver,session.SnapshotTransaction?.Scope,
@@ -642,7 +657,8 @@ public sealed partial class SqlExecutionEngine{
                 var storage=session.RetainQueryResults(this.QueryOptions(session));
                 using var result=new AuthorProcedureOutput(storage,session.CancellationToken,session,name.Schema+"."+name.Name,importedWriter&&owns,
                     importedWriter?Insert:null,author.IsImported?ExecuteNested:null,
-                    author.IsImported?()=>catalog?.CurrentDatabaseUser(name.Database,adapter)??"dbo":null);
+                    author.IsImported?()=>catalog?.CurrentDatabaseUser(name.Database,adapter)??"dbo":null,
+                    importedWriter?Mutate:null,importedWriter?RollbackWithReadReleased:null);
                 var values=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
                 int InvokeAuthor()=>author.Invoke(receiver.Value,parameters,input,values,result);
                 var status=definition.HasMutation&&!author.IsImported
@@ -672,12 +688,22 @@ public sealed partial class SqlExecutionEngine{
             var key=new TableMetadata(schema,table,[]).IdentifierKey;
             Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demand=catalog is null?null:catalog.DemandMutation;
             _=this.ExecuteMutation(null,"",session,ResolveProcedureDatabase(),null,null,demandMutation:demand,
-                preparedInsert:(adapter,authorize,markExecuting)=>{
+                preparedMutation:(adapter,authorize,markExecuting)=>{
                     var target=adapter.FindTable(key)??throw new SqlQueryException($"Invalid object name '{key}'.",208);
                     authorize?.Invoke(target);
                     markExecuting();
                     return ScriptDomParser.PreparedInsert(target,columns,values);
                 },triggerProcedureCatalog:catalog);
+        }
+
+        int Mutate(ProcedureMutation mutation)=>this.ExecuteProcedureMutation(ResolveProcedureDatabase(),session,mutation,catalog);
+
+        void Rollback(){
+            if(!session.IsInTransaction){throw new SqlQueryException("The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.",3903);}
+            ResolveProcedureDatabase().Adapter.RollbackTransaction(session);
+            rolledBackByProcedure=true;
+            session.LastTransactionOperation=10;
+            session.DiscardForeignKeyChecks();
         }
 
         DatabaseRegistration ResolveProcedureDatabase()=>catalog is null?this.registry.Resolve(name.Database):this.Resolve(session);
@@ -859,15 +885,27 @@ public sealed partial class SqlExecutionEngine{
     internal void ExecuteReferentialUpdate(DatabaseRegistration target,string table,
         IReadOnlyDictionary<string,Func<object,object?>> setters,Func<object,bool> predicate,SessionContext session){
         _=this.ExecuteMutation(new UpdateStatement{UpdateSpecification=new()},"",session,target,null,null,
-            preparedInsert:(_,_,markExecuting)=>{
+            preparedMutation:(_,_,markExecuting)=>{
                 markExecuting();
                 return new ParsedCommand(SqlCommandKind.Update,table,null,null,predicate){UpdateValues=setters};
             },atomicUpdate:true);
     }
 
+    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,HttpAuthorizedSqlCatalog? catalog=null){
+        var kind=mutation.Assignment is null?SqlCommandKind.Delete:SqlCommandKind.Update;
+        return this.ExecuteMutation(null,"",session,target,null,null,demandMutation:catalog is null?null:catalog.DemandMutation,
+            preparedMutation:(adapter,authorize,markExecuting)=>{
+                if(adapter is not InProcessDatabaseAdapter declared){throw new SqlQueryException("A declared table is required.",40515);}
+                var command=declared.BindProcedureMutation(mutation,authorize);
+                markExecuting();
+                return command;
+            },triggerProcedureCatalog:catalog,preparedKind:kind).RowsAffected;
+    }
+
     private QueryResult ExecuteMutation(TSqlStatement? statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null,
-        Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedInsert=null,HttpAuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
-        Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default){
+        Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedMutation=null,HttpAuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
+        Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default,
+        SqlCommandKind? preparedKind=null){
             using var statementClock=session.BeginStatement();
             using var foreignKeys=session.BeginForeignKeyChecks(this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken).ParentBudget);
             var previousConstraintUpdate=session.ConstraintUpdate;
@@ -889,7 +927,7 @@ public sealed partial class SqlExecutionEngine{
             try{
                 requireCurrentProcedure?.Invoke();
                 if(current.Adapter is InProcessDatabaseAdapter gateway){gateway.PrepareGatewayWrite(session);}
-                var kind=statement switch{null or InsertStatement=>SqlCommandKind.Insert,UpdateStatement=>SqlCommandKind.Update,_=>SqlCommandKind.Delete};
+                var kind=preparedKind??(statement switch{null or InsertStatement=>SqlCommandKind.Insert,UpdateStatement=>SqlCommandKind.Update,_=>SqlCommandKind.Delete});
                 Action<TableMetadata>? demand=null;
                 if(demandMutation is not null){
                     demand=table=>demandMutation(current.Name,current.Adapter,table,kind);
@@ -900,7 +938,7 @@ public sealed partial class SqlExecutionEngine{
                 }
                 using var insertSource=statement is InsertStatement{InsertSpecification.InsertSource:SelectInsertSource}
                     ?new ExecutionScope(this.QueryOptions(session)):null;
-                var command=preparedInsert?.Invoke(current.Adapter,demand,()=>executing=true)??ScriptDomParser.Parse(sql,current.Adapter,values,current.Name,
+                var command=preparedMutation?.Invoke(current.Adapter,demand,()=>executing=true)??ScriptDomParser.Parse(sql,current.Adapter,values,current.Name,
                     (expression,table,allowColumn)=>this.CompileDmlScalar(expression,sql,current,table,allowColumn,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
                     (condition,table)=>this.CompileDmlPredicate(condition,sql,current,table,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
                     demand,this.registry.SchemaResolution,insertSource is null?null:ReadInsertSource);executing=true;
@@ -920,7 +958,7 @@ public sealed partial class SqlExecutionEngine{
                     return buffered;
                 }
                 var count=0;IReadOnlyDictionary<string,Func<object,object?>>? pointUpdates=null;
-                if(statement is UpdateStatement){
+                if(kind==SqlCommandKind.Update){
                     pointUpdates=command.UpdateValues;
                     session.ConstraintUpdate=(current.Adapter,command.TableName,pointUpdates);
                 }
@@ -938,7 +976,7 @@ public sealed partial class SqlExecutionEngine{
                 if(atomicUpdate){count=((InProcessDatabaseAdapter)current.Adapter).ExecuteAtomicUpdate(command.TableName,command.UpdateValues,command.Predicate!,session);}
                 else if(current.Adapter is InProcessDatabaseAdapter point&&statement is not null&&this.registry.GatewayTransactions?.IsVersioned==true&&TryIntegerPoint(statement,values,out var keyColumn,out var key)&&point.TryExecutePointMutation(command.TableName,keyColumn,key,pointUpdates,command.Predicate,session,out var changed)){count=changed;}
                 else if(kind==SqlCommandKind.Insert){foreach(var row in command.SelectedInsertRows??command.InsertRows){count=checked(count+current.Adapter.ExecuteInsert(command.TableName,row,session));}}
-                else if(statement is UpdateStatement){count=current.Adapter.ExecuteUpdateExpressions(command.TableName,command.UpdateValues,command.Predicate,session);}
+                else if(kind==SqlCommandKind.Update){count=current.Adapter.ExecuteUpdateExpressions(command.TableName,command.UpdateValues,command.Predicate,session);}
                 else{count=current.Adapter.ExecuteDelete(command.TableName,command.Predicate,session);}
                 if(triggerStatement is not null){
                     using var triggerIdentity=session.EnterIdentityScope(new SessionContext.IdentityScope());

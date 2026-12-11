@@ -4,33 +4,32 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_WorkOrderRouting_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_WorkOrderRouting_Location_LocationID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Location\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_WorkOrderRouting_WorkOrder_WorkOrderID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"WorkOrder\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_WorkOrderRouting_ActualCost\",\"Definition\":\"([ActualCost]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ActualCost\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_WorkOrderRouting_ActualEndDate\",\"Definition\":\"([ActualEndDate]\\u003E=[ActualStartDate] OR [ActualEndDate] IS NULL OR [ActualStartDate] IS NULL)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":null}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_WorkOrderRouting_ActualResourceHrs\",\"Definition\":\"([ActualResourceHrs]\\u003E=(0.0000))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ActualResourceHrs\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_WorkOrderRouting_PlannedCost\",\"Definition\":\"([PlannedCost]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"PlannedCost\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_WorkOrderRouting_ScheduledEndDate\",\"Definition\":\"([ScheduledEndDate]\\u003E=[ScheduledStartDate])\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":null}}]")]
 public partial struct WorkOrderRouting {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int WorkOrderID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short OperationSequence { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short LocationID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ScheduledStartDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ScheduledEndDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime? ActualStartDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime? ActualEndDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(5,"decimal",null,IsSynthetic=false)]
     public partial decimal? ActualResourceHrs { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal PlannedCost { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal? ActualCost { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ScheduledStartDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ScheduledEndDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ActualStartDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ActualEndDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@ActualResourceHrs)){Storage=global::Seamless.Database.SqlColumnStorage.Decimal,Length=5},
+        new(nameof(@PlannedCost)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ActualCost)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_WorkOrderRouting_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_WorkOrderRouting_Location_LocationID", @ReferencedSchema="Production", @ReferencedTable="Location", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_WorkOrderRouting_WorkOrder_WorkOrderID", @ReferencedSchema="Production", @ReferencedTable="WorkOrder", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_WorkOrderRouting_ActualCost", @Definition="([ActualCost]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ActualCost"}}, new {@Kind="Check", @Definition=new {@Name="CK_WorkOrderRouting_ActualEndDate", @Definition="([ActualEndDate]>=[ActualStartDate] OR [ActualEndDate] IS NULL OR [ActualStartDate] IS NULL)", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn=(object?)null}}, new {@Kind="Check", @Definition=new {@Name="CK_WorkOrderRouting_ActualResourceHrs", @Definition="([ActualResourceHrs]>=(0.0000))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ActualResourceHrs"}}, new {@Kind="Check", @Definition=new {@Name="CK_WorkOrderRouting_PlannedCost", @Definition="([PlannedCost]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="PlannedCost"}}, new {@Kind="Check", @Definition=new {@Name="CK_WorkOrderRouting_ScheduledEndDate", @Definition="([ScheduledEndDate]>=[ScheduledStartDate])", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn=(object?)null}}};
 }

@@ -4,19 +4,23 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ProductPhotoID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":181},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductPhoto_ModifiedDate\"}]")]
 public partial struct ProductPhoto {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductPhotoID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"varbinary",null,IsSynthetic=false)]
     public partial byte[]? ThumbNailPhoto { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? ThumbnailPhotoFileName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"varbinary",null,IsSynthetic=false)]
     public partial byte[]? LargePhoto { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? LargePhotoFileName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ThumbNailPhoto)){Storage=global::Seamless.Database.SqlColumnStorage.VarBinary},
+        new(nameof(@ThumbnailPhotoFileName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@LargePhoto)){Storage=global::Seamless.Database.SqlColumnStorage.VarBinary},
+        new(nameof(@LargePhotoFileName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ProductPhotoID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=181}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductPhoto_ModifiedDate"}};
 }

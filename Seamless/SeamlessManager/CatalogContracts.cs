@@ -15,6 +15,9 @@ public sealed record DatabaseCalibrationSettingsEdit(string DatabaseId,long Expe
 }
 
 public sealed record CatalogDatabase(string Id,string Name,string DefinitionId,long Version,string ArtifactHash,bool IsSystem){
+    /// <summary>公開または保管されている定義に関係代数ソースがある DB の表示に使う。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasRelationalSource{get;init;}
     public string? PlacementError{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? HostCompatibilityError{get;init;}
@@ -29,9 +32,10 @@ public sealed record CatalogRequest(string DatabaseId,string VersionToken="",lon
 public sealed record CatalogPage<T>(T[] Items,long NextCursor,bool HasMore,string VersionToken);
 public sealed record CatalogSchema(string Name);
 public sealed record CatalogObject(string Id,string Name,string Schema,string Kind,string RecordType,string? KeyType=null){
+    internal (string Path,int Start,int Length)? SourceDeclaration{get;init;}
     /// <summary>
     /// 関係の世界の物かを表す。表(Kind が Table)では宣言が Relation(集合代入)か、ビュー・関数では関係代数言語(.rel)から訳した物か(目印 RelationalDefinitionAttribute)。
-    /// 左のツリーは「関係代数言語(仮)」の「リレーション」「ビュー」「関数」に分ける。
+    /// 左のツリーでは「リレーション」と「クエリ」の分類に使う。
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool UsesRelation{get;init;}

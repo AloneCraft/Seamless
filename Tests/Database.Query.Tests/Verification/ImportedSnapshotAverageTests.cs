@@ -37,7 +37,7 @@ public sealed class ImportedSnapshotAverageTests{
         try{
             using var image=new MemoryStream(artifact.AssemblyBytes.ToArray());
             var assembly=context.LoadFromStream(image);
-            var type=assembly.GetType($"{generated.TypeNamespace}.{generated.DatabaseName}",throwOnError:true)!;
+            var type=assembly.GetType(generated.TypeFullName,throwOnError:true)!;
             Assert.Contains(assembly.GetTypes().SelectMany(static owner=>owner.GetMethods(BindingFlags.Instance|BindingFlags.NonPublic)),
                 static method=>method.Name=="__ReadSnapshotAverage");
             Verify([],[]);

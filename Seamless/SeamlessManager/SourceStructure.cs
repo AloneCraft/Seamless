@@ -10,7 +10,7 @@ public sealed record SourceStructure(string[] Namespaces,string[] Types,SourceOb
     public static SourceStructure Read(SourceSnapshot source){
         SourceEditor.Validate(source);
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
-        var trees=source.Files.OrderBy(file=>file.Path,StringComparer.Ordinal).Select(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path)).ToArray();
+        var trees=source.Files.Where(SourceEditor.IsCSharp).OrderBy(file=>file.Path,StringComparer.Ordinal).Select(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path)).ToArray();
         var compilation=CSharpCompilation.Create("SourceStructure",trees,options:new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var symbols=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         foreach(var tree in trees){
@@ -26,7 +26,7 @@ public sealed record SourceStructure(string[] Namespaces,string[] Types,SourceOb
         foreach(var symbol in symbols.Where(symbol=>symbol.TypeKind==TypeKind.Struct&&symbol.ContainingType is null&&symbol.Arity==0)){
             var name=Namespace(symbol.ContainingNamespace);
             foreach(var root in roots){
-                foreach(var kind in new[]{"Tables","Views","Work"}){
+                foreach(var kind in new[]{"Tables","Relations","Views","Work"}){
                     var prefix=kind;
                     if(root.Length>0){prefix=root+"."+kind;}
                     if(name!=prefix&&!name.StartsWith(prefix+".",StringComparison.Ordinal)){continue;}

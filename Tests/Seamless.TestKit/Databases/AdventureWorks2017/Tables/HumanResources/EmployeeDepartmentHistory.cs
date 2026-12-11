@@ -4,22 +4,20 @@
 
 namespace AdventureWorks2017.Tables.HumanResources;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_EmployeeDepartmentHistory_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_EmployeeDepartmentHistory_Department_DepartmentID\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Department\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_EmployeeDepartmentHistory_Employee_BusinessEntityID\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Employee\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_EmployeeDepartmentHistory_Shift_ShiftID\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Shift\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_EmployeeDepartmentHistory_EndDate\",\"Definition\":\"([EndDate]\\u003E=[StartDate] OR [EndDate] IS NULL)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":null}}]")]
 public partial struct EmployeeDepartmentHistory {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short DepartmentID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte ShiftID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"date",null,IsSynthetic=false)]
     public partial global::System.DateOnly StartDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"date",null,IsSynthetic=false)]
     public partial global::System.DateOnly? EndDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_EmployeeDepartmentHistory_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_EmployeeDepartmentHistory_Department_DepartmentID", @ReferencedSchema="HumanResources", @ReferencedTable="Department", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_EmployeeDepartmentHistory_Employee_BusinessEntityID", @ReferencedSchema="HumanResources", @ReferencedTable="Employee", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_EmployeeDepartmentHistory_Shift_ShiftID", @ReferencedSchema="HumanResources", @ReferencedTable="Shift", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_EmployeeDepartmentHistory_EndDate", @Definition="([EndDate]>=[StartDate] OR [EndDate] IS NULL)", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn=(object?)null}}};
 }

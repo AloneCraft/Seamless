@@ -29,16 +29,16 @@ internal static class SqlServerImportedXmlChecks{
     }
 
     internal static class For<TRow>{
-        private static readonly (PropertyInfo Property,ImportedDatabaseColumnAttribute Column)[] Columns=typeof(TRow)
+        private static readonly (PropertyInfo Property,SqlColumnDefinition Column)[] Columns=typeof(TRow)
             .GetProperties(BindingFlags.Public|BindingFlags.Instance)
-            .Select(static property=>(Property:property,Column:property.GetCustomAttribute<ImportedDatabaseColumnAttribute>()))
+            .Select(static property=>(Property:property,Column:SqlColumnDeclarations.Read(property)))
             .Where(static entry=>entry.Column?.XmlSchemaCollectionName is not null)
             .Select(static entry=>(entry.Property,entry.Column!)).ToArray();
 
         internal static Action<TRow>? Connect(string tableName,Action<TRow>? checks){
             if(Columns.Length==0){return checks;}
             var schemas=Collections.GetValue(typeof(TRow).Assembly,static assembly=>
-                assembly.GetCustomAttributes<ImportedDatabaseXmlSchemaCollectionAttribute>().ToDictionary(
+                SqlRestoreDeclarations.ReadXmlCollections(assembly).ToDictionary(
                     static collection=>(collection.Schema,collection.Name),
                     static collection=>new Lazy<XmlSchemaSet>(()=>Compile(collection.Definition))));
             return row=>{
@@ -51,9 +51,11 @@ internal static class SqlServerImportedXmlChecks{
                         if(!schemas.TryGetValue((schema,collection),out var set)){
                             throw new XmlSchemaException("取り込んだ XML スキーマコレクションの定義がありません。");
                         }
-                        if(value is not string xml){
-                            throw new XmlSchemaException("XML 列の値を文字列として読み取れません。");
-                        }
+                        var xml=value switch{
+                            SqlXmlValue typed=>typed.ToString(),
+                            string text=>text,
+                            _=>throw new XmlSchemaException("XML 列の値を読み取れません。")
+                        };
                         Validate(xml,set.Value,column.IsXmlDocument);
                     }catch(Exception error)when(error is XmlException or XmlSchemaException){
                         throw new SqlQueryException($"{tableName}.{DatabaseNames.Of(property)}: XML スキーマ {schema}.{collection} による検証に失敗しました。{error.Message}");

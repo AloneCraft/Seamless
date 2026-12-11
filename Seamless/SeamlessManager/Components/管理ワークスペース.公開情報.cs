@@ -51,9 +51,13 @@ public partial class 管理ワークスペース{
         if(!this.公開情報表示か(対象.ID)){return true;}
         return ID is "DB表示上" or "DB表示下" or "DB表示既定" or "開く" or "更新" or "表データ" or "登録関数データ" or "前のタブ" or "次のタブ" or "閉じる" or "ロール" or "設定" or "利用者" or "監査";
     }
-    private void 公開対象を開く(string ID,CatalogObject 項目){
+    private void 公開対象を開く(string ID,CatalogObject 項目)=>this.公開対象を選ぶ(ID,項目,null);
+    private void 公開対象を選ぶ(string ID,CatalogObject 項目,string? 表示){
         var 関数=this.登録関数一覧.GetValueOrDefault(ID,[]).FirstOrDefault(関数=>"registered:"+関数.Target.DefinitionId==項目.Id);
-        var 文書=this.対象文書を取得(ID,項目,関数:関数);文書.表示="データ";this.作業文書を選ぶ(文書.ID);
+        var 文書=this.対象文書を取得(ID,項目,関数:関数);
+        文書.表示="データ";
+        文書.公開表示=表示??"データ";
+        this.作業文書を選ぶ(文書.ID);
     }
     private ブラウザー保存文書? 公開文書参照(対象文書状態 対象){
         var DB=this.公開DB一覧[対象.DBID].DB;if(!this.権限があるか(DB.Name,ManagementPermission.View)){return null;}

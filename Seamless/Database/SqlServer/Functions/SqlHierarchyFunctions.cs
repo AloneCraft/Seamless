@@ -2,9 +2,12 @@ using Microsoft.SqlServer.Types;
 
 namespace Seamless.Database.SqlServer.Functions;
 
-/// <summary>SQL Server の hierarchyid のバイナリー表現を使う組み込みメソッド。</summary>
+/// <summary>SQL Server の hierarchyid に対する組み込みメソッド。</summary>
 public static class SqlHierarchyFunctions{
     internal static short? GetLevel(byte[]? value)=>value is null?null:Read(value).GetLevel().Value;
+
+    /// <summary>SQL Server の階層ノードの深さを返す。</summary>
+    public static short? GetLevel(SqlHierarchyId? value)=>value is{} node&&!node.IsNull?node.GetLevel().Value:null;
 
     /// <summary>階層ノードから指定段数だけ親をたどる。</summary>
     public static byte[]? GetAncestor(byte[]? value,int? levels){
@@ -26,7 +29,7 @@ public static class SqlHierarchyFunctions{
     public static int? Compare(byte[]? left,byte[]? right)=>
         left is null||right is null?null:Read(left).CompareTo(Read(right));
 
-    private static SqlHierarchyId Read(byte[] value){
+    internal static SqlHierarchyId Read(byte[] value){
         using var stream=new MemoryStream(value,writable:false);
         using var reader=new BinaryReader(stream);
         var node=new SqlHierarchyId();

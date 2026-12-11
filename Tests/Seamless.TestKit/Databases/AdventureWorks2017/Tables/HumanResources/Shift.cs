@@ -4,17 +4,20 @@
 
 namespace AdventureWorks2017.Tables.HumanResources;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ShiftID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":3},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Shift_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Shift_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Shift_StartTime_EndTime\",\"Columns\":[{\"Name\":\"StartTime\",\"IsDescending\":false},{\"Name\":\"EndTime\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct Shift {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte ShiftID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(5,"time",null,IsSynthetic=false)]
     public partial global::System.TimeOnly StartTime { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(5,"time",null,IsSynthetic=false)]
     public partial global::System.TimeOnly EndTime { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@StartTime)){Storage=global::Seamless.Database.SqlColumnStorage.Time,Length=5},
+        new(nameof(@EndTime)){Storage=global::Seamless.Database.SqlColumnStorage.Time,Length=5},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ShiftID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=3}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_Shift_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Shift_Name", @Columns=new object?[]{new {@Name="Name", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Shift_StartTime_EndTime", @Columns=new object?[]{new {@Name="StartTime", @IsDescending=false}, new {@Name="EndTime", @IsDescending=false}}, @IsSystemNamed=false}}};
 }

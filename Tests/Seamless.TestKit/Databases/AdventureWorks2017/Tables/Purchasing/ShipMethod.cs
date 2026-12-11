@@ -4,19 +4,21 @@
 
 namespace AdventureWorks2017.Tables.Purchasing;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"ShipMethodID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":5},{\"Kind\":\"Default\",\"Name\":\"ShipBase\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_ShipMethod_ShipBase\"},{\"Kind\":\"Default\",\"Name\":\"ShipRate\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_ShipMethod_ShipRate\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_ShipMethod_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ShipMethod_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ShipMethod_Name\",\"Columns\":[{\"Name\":\"Name\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_ShipMethod_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ShipMethod_ShipBase\",\"Definition\":\"([ShipBase]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ShipBase\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ShipMethod_ShipRate\",\"Definition\":\"([ShipRate]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"ShipRate\"}}]")]
 public partial struct ShipMethod {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ShipMethodID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Name { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal ShipBase { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal ShipRate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Name)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@ShipBase)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ShipRate)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="ShipMethodID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=5}, new {@Kind="Default", @Name="ShipBase", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_ShipMethod_ShipBase"}, new {@Kind="Default", @Name="ShipRate", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_ShipMethod_ShipRate"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_ShipMethod_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ShipMethod_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_ShipMethod_Name", @Columns=new object?[]{new {@Name="Name", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_ShipMethod_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_ShipMethod_ShipBase", @Definition="([ShipBase]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ShipBase"}}, new {@Kind="Check", @Definition=new {@Name="CK_ShipMethod_ShipRate", @Definition="([ShipRate]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="ShipRate"}}};
 }

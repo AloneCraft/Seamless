@@ -45,7 +45,7 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         var previous=this.generatedViewType;
         this.generatedViewType??=rowType;
         try{
-            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>Output(code,columnTypes[index])))})",new Context(),0,preserveDuplicateRows);
+            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>ViewOutput(code,columnTypes[index])))})",new Context(),0,preserveDuplicateRows);
         }finally{this.generatedViewType=previous;}
     }
     internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
@@ -668,6 +668,14 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         if(column.Row.Relation.InternalValues){
             return value;
         }
+        if(column.Column.IsTypedSqlServerValue){
+            return $"{F}.SqlServerUdtBinary.ToBinary({value})";
+        }
+        if(column.Column.IsFixedText){
+            var access=Access(nullable||column.Column.IsNullable);
+            return $"({value}){access}ToString()";
+        }
+        if(column.Column.IsXmlValue){return $"global::Seamless.Database.SqlXmlValue.ToText({value})";}
         return column.Column.Type.Name switch{
             "date"=>$"{F}.SqlTemporal.FromDateOnly({value})",
             "real"=>$"(float?)({value})",
@@ -877,6 +885,10 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
                 return $"({targetClr}){F}.ConversionFunctions.ToInteger((decimal?)({value}),{minimum},{maximum},\"{target.Name}\")";
             }
             if(SqlTypeRules.IsDecimal(source)){
+                if(source.Name is "money" or "smallmoney"){
+                    var small=source.Name=="smallmoney"?"true":"false";
+                    return $"({targetClr}){F}.ConversionFunctions.MoneyToInteger({value},{minimum},{maximum},\"{target.Name}\",{small})";
+                }
                 return $"({targetClr}){F}.ConversionFunctions.ToInteger({value},{minimum},{maximum},\"{target.Name}\")";
             }
             if(source.Name is "float" or "real"){
@@ -1011,7 +1023,16 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
     public static string OutputType(SqlTypeDescriptor type)=>type.Name switch{
         "date"=>"global::System.DateOnly?",
         "real"=>"float?",
+        "hierarchyid"=>"global::Microsoft.SqlServer.Types.SqlHierarchyId?",
+        "geometry"=>"global::Microsoft.SqlServer.Types.SqlGeometry?",
+        "geography"=>"global::Microsoft.SqlServer.Types.SqlGeography?",
         _=>SqlTypeRules.ClrType(type)
+    };
+    private static string ViewOutput(string code,SqlTypeDescriptor type)=>type.Name switch{
+        "hierarchyid"=>$"{F}.SqlServerUdtBinary.Hierarchy({code})",
+        "geometry"=>$"{F}.SqlServerUdtBinary.Geometry({code})",
+        "geography"=>$"{F}.SqlServerUdtBinary.Geography({code})",
+        _=>Output(code,type)
     };
     private static string Output(string code,SqlTypeDescriptor type)=>type.Name switch{
         "date"=>$"{F}.SqlTemporal.ToDateOnly({code})",

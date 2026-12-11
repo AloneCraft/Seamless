@@ -23,6 +23,7 @@ internal sealed partial class NativeRuntime{
         }
         try{
             using var artifacts=new DatabaseBackupSnapshot(0,default);
+            using var pin=OperationProgressBoard.Step("バックアップの保存時点を確定");
             var (registration,point)=this.WithDatabaseIdentity(definitionId,cancellation,()=>{
                 lock(this.store.Gate){
                     var version=this.store.Read<DefinitionVersion>("active",definitionId);
@@ -63,6 +64,7 @@ internal sealed partial class NativeRuntime{
                     return (metadata,snapshot);
                 }
             });
+            pin.Dispose();
             using(point){
                 this.AfterBackupPointPinned?.Invoke();
                 var database=registration.Database;
@@ -71,8 +73,11 @@ internal sealed partial class NativeRuntime{
                 Directory.CreateDirectory(directory);
                 DatabaseBackupManifest? manifest=null;
                 WriteBackupDirectory(Path.Combine(directory,id.ToString("N")),cancellation,staging=>{
-                    artifacts.CopyTo(staging,cancellation);
-                    point.CopyTo(Path.Combine(staging,"database","data"),cancellation);
+                    using(OperationProgressBoard.Step("バックアップのファイルをコピー",heavy:true)){
+                        artifacts.CopyTo(staging,cancellation);
+                        point.CopyTo(Path.Combine(staging,"database","data"),cancellation);
+                    }
+                    using var seal=OperationProgressBoard.Step("バックアップを署名して確定");
                     artifacts.Dispose();
                     point.Dispose();
                     DatabaseBackupArchive.WriteDurably(Path.Combine(staging,"registration.json"),

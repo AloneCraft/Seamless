@@ -234,7 +234,7 @@ public sealed class DatabaseContainerGeneratorTests {
                 var result=output.Emit(recompiled,manifestResources:[importedSources.AsResource()]);
                 Assert.True(result.Success,string.Join(Environment.NewLine,result.Diagnostics));
                 recompiled.Position=0;
-                var importedType=context.LoadFromStream(recompiled).GetType(regenerated.TypeNamespace+"."+regenerated.DatabaseName,throwOnError:true)!;
+                var importedType=context.LoadFromStream(recompiled).GetType(regenerated.TypeFullName,throwOnError:true)!;
                 Verify(global::Seamless.Database.Transfer.SeamlessCatalogReader.Read(importedType).Catalog);
             }finally{
                 context.Unload();

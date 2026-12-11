@@ -16,6 +16,8 @@
   <Folder Name="/Shared/">
     <Project Path="Shared/Database.Generation/Database.Generation.shproj" />
     <File Path="Shared/Database.Generation/Database.Generation.projitems" />
+    <Project Path="Shared/UI.Core/UI.Core.shproj" />
+    <File Path="Shared/UI.Core/UI.Core.projitems" />
   </Folder>
   <Folder Name="/Tools/">
     <Project Path="tools/Seamless.DataGrip/Server/DataGrip.Stage1.Server.csproj" />

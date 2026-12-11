@@ -155,6 +155,7 @@ try {
 
     Write-StartupTiming 'deploy-locks'
     Assert-NotLink $stamp
+    Write-Host '開発サーバーの発行済みファイルとソースを確認しています。'
     $fingerprint = Get-PublishInputFingerprint
     Write-StartupTiming 'input-fingerprint'
     if ($fingerprint -and [IO.File]::Exists($stamp)) {
@@ -171,6 +172,7 @@ try {
         }
     }
     [IO.File]::Delete($stamp)
+    Write-Host '開発サーバーをビルドして発行しています。'
     & dotnet publish (Join-Path $projectDirectory 'Server.csproj') -c Debug -m:1 -p:SeamlessPublishGarnetFromRuntime=true -o $staging
     if ($LASTEXITCODE -ne 0) { throw "Server の発行に失敗しました。終了コード $LASTEXITCODE" }
     Write-StartupTiming 'publish'
@@ -193,6 +195,7 @@ try {
         }
     }
     # 発行の間に Server が起動されていれば、ここで止まる(動いている Server のファイルは書き換えない)。
+    Write-Host '発行済みの開発サーバーを配置しています。'
     $locks = Open-ManagementLocks
     $updated = 0
     $placementHash = [Security.Cryptography.SHA256]::Create()
@@ -213,6 +216,7 @@ try {
     Close-ManagementLocks $locks
     $locks = $null
     Write-StartupTiming 'deploy-files'
+    Write-Host '発行中にソースが変更されていないか確認しています。'
     $fingerprintUnchanged = $fingerprint -and $fingerprint -ceq (Get-PublishInputFingerprint)
     Write-StartupTiming 'confirm-input-fingerprint'
     if ($fingerprintUnchanged) {

@@ -34,8 +34,8 @@ internal static class DatabaseImporter {
             var databaseType=assembly.GetTypes().SingleOrDefault(type=>
                 !type.IsAbstract
                 &&typeof(global::Seamless.Database.DatabaseContainer).IsAssignableFrom(type)
-                &&type.Name==generated.DatabaseName)
-                ??throw new InvalidOperationException($"Generated database container '{generated.DatabaseName}' was not found in '{assemblyPath}'.");
+                &&type.FullName==generated.TypeFullName)
+                ??throw new InvalidOperationException($"Generated database container '{generated.TypeFullName}' was not found in '{assemblyPath}'.");
             var fingerprint=databaseType.GetField(
                 "GeneratedSchemaFingerprint",
                 BindingFlags.Public|BindingFlags.Static)?.GetRawConstantValue() as string;

@@ -23,7 +23,7 @@ internal static class NameChangeBindings{
         (string Old,string New)? renamedRow=renamed is{} paths&&DatabaseDesigner.OwnedQueryResultType(original,before,paths.Old) is{} oldRow&&
             DatabaseDesigner.OwnedQueryResultType(candidate,after,paths.New) is{} newRow?(Identity(oldRow.OriginalDefinition),Identity(newRow.OriginalDefinition)):null;
         var changes=new List<Change>();
-        foreach(var file in original.Source.Files){
+        foreach(var file in original.Source.Files.Where(SourceEditor.IsCSharp)){
             var path=file.Path;
             if(original.Source.Files.Length==1&&candidate.Source.Files.Length==1){path=candidate.Source.Files[0].Path;}
             // DB名を変えると主ファイルの名前だけが変わる。追加ファイルのパスは変わらない。

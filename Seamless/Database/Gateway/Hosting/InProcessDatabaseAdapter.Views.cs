@@ -24,10 +24,13 @@ public sealed partial class InProcessDatabaseAdapter{
                 var type=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool):actual;
                 var nativeName=Client.NativeColumnSqlTypes.Find(type);
                 if(nativeName=="bit"){type=typeof(bool);}
-                var imported=entry.Member.GetCustomAttribute<ImportedDatabaseColumnAttribute>();
+                if(actual==typeof(SqlXmlValue)){type=typeof(string);}
+                if(SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)){type=typeof(byte[]);}
+                var imported=SqlColumnDeclarations.Read(entry.Member);
                 int? length=null;
                 if(imported is{MaximumLength:>0}){length=imported.MaximumLength;}
-                var sqlType=new SqlType(imported?.SqlTypeName??nativeName??"",type,length,Collation:imported?.Collation);
+                var collation=entry.Member.GetCustomAttribute<CollationAttribute>()?.Name??imported?.Collation;
+                var sqlType=new SqlType(imported?.SqlTypeName??nativeName??"",type,length,Collation:collation);
                 var sqlColumn=new SqlColumn(column.ColumnName,sqlType,column.IsNullable,identity,column.OrdinalPosition-1){IsSqlUnsupported=nativeName is null};
                 var getter=entry.Member is PropertyInfo property?new Func<object,object?>(property.GetValue):((FieldInfo)entry.Member).GetValue;
                 return (Column:sqlColumn,Getter:getter);

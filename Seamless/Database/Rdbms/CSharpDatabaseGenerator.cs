@@ -37,28 +37,44 @@ public static partial class CSharpDatabaseGenerator {
         if(preserveSqlRows){databaseName+="_"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(catalog.Name)))[..8];}
         if(runtimeSql){databaseName=FileName(databaseName)+"_RuntimeSqlV1";}
         var typeNamespace=runtimeSql?"Seamless.Generated."+FileName(databaseName):databaseName;
+        if(viewImport is not null){catalog=UseTypedSqlServerColumns(catalog,typeNamespace);}
         var schemas = CreateNames(catalog,databaseName);
         var fingerprint = CreateFingerprint(originalCatalog);
         if(preserveSqlRows||executableViews){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|"+preserveSqlRows+"|"+executableViews)));}
         if(runtimeSql){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|RuntimeSqlV1")));}
         if(collectible){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|CollectibleV1")));}
         // [生成物の形] 行を Tables と [Key] で宣言する形(旧方式の Keys と Records の二重書きは廃止)。前の形の生成物を同じ指紋で使わない。
-        var declarationVersion="|DeclaredTablesV1";
+        var declarationVersion="|DeclaredTablesV6|OrderedPrimaryKeyAndMoneyV1";
+        if(catalog.Schemas.Any(schema=>schema.Tables.Any(static table=>table.TemporalPeriod is not null))){
+            declarationVersion+="|TypedTemporalPeriodV1";
+        }
         if(schemas.Any(schema=>schema.Routines.Any(routine=>routine.Source.Kind!=RoutineKind.StoredProcedure))){
-            declarationVersion+="|NamespaceExtensionsV1";
+            declarationVersion+="|NamespaceExtensionsV1|TypedRoutineRulesV2";
         }
         var editableRules=viewImport is not null;
         var authoredTriggersEnabled=editableRules||collectible&&executableViews;
         if(schemas.SelectMany(static schema=>schema.Tables).Any(static table=>table.Columns.Any(column=>SqlServerImportedDefaults.CanApply(column.Source)))){
             declarationVersion+=editableRules?"|ImportedDefaultRulesV3":"|ImportedDefaultInsertV2";
         }
-        if(editableRules){declarationVersion+="|ImportedCheckRulesV5|ImportedAfterInsertRulesV1";}
+        if(editableRules){declarationVersion+="|ImportedCheckRulesV5|ImportedAfterInsertRulesV1|CalculatedGettersV5|TypedSqlServerValuesV1|TypedTableRulesV5|ProcedureDeclarationsV1";}
         if(authoredTriggersEnabled){declarationVersion+="|ImportedTriggerSourcesV3";}
         if(viewImport is null&&catalog.XmlSchemaCollections.Count>0){declarationVersion+="|ImportedXmlSchemaCollectionsV1";}
         if(schemas.SelectMany(static schema=>schema.Routines).Any(static routine=>routine.Columns.Any(column=>column.Source.Type.SqlTypeName=="numeric"))){
             declarationVersion+="|ImportedNumericResultV1";
         }
-        if(originalCatalog.DefaultCollation is not null){declarationVersion+="|ImportedDefaultCollationV1";}
+        if(originalCatalog.DefaultCollation is not null){declarationVersion+="|SqlDefaultCollation";}
+        if(originalCatalog.ImportedSqlMemoryOptions is not null){declarationVersion+="|SqlMemoryOptions";}
+        if(originalCatalog.ImportedSqlSequences is not null){declarationVersion+="|SqlSequences";}
+        if(originalCatalog.ImportedSqlFullText is not null){declarationVersion+="|SqlFullText";}
+        if(originalCatalog.ImportedSqlAliases is not null){declarationVersion+="|SqlAliases";}
+        if(originalCatalog.ImportedSqlDatabaseTriggers is not null){declarationVersion+="|SqlDatabaseTriggers";}
+        if(originalCatalog.ImportedSqlSecurityPolicies is not null){declarationVersion+="|SqlSecurityPolicies";}
+        if(originalCatalog.ImportedSqlDatabaseSecurity is not null){declarationVersion+="|SqlDatabaseSecurity";}
+        if(originalCatalog.ImportedSqlColumnEncryption is not null){declarationVersion+="|SqlColumnEncryption";}
+        if(originalCatalog.Schemas.SelectMany(static schema=>schema.Tables).Any(static table=>table.AdditionalIndexes?.Any(static index=>
+            index.Definition is{Kind:SqlAdditionalIndexKind.Clustered or SqlAdditionalIndexKind.Nonclustered,Keys.Length:>0})==true)){
+            declarationVersion+="|OrderedIndexDeclarationsV1";
+        }
         if(originalCatalog.Schemas.SelectMany(static schema=>schema.Tables).Any(static table=>table.PrimaryKey is null)){
             declarationVersion+="|SyntheticKeyMetadataV2";
             if(viewImport?.PreserveDuplicateRows==true){declarationVersion+="|PreserveDuplicateRowsV1";}
@@ -75,34 +91,63 @@ public static partial class CSharpDatabaseGenerator {
         }
         fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+declarationVersion)));
         if(viewImport?.Translator is SqlServerViewTranslator||collectible&&executableViews){
-            TranslateReaderRoutines(catalog,schemas,typeNamespace,databaseName);
+            TranslateReaderRoutines(catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName);
+            if(viewImport?.Translator is SqlServerViewTranslator&&catalog.DefaultCollation is{} collation){
+                TranslateStaticScalars(schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
+                var staticBodies=schemas.SelectMany(schema=>schema.Routines.Select(routine=>routine.StaticScalar is{} scalar
+                    ?$"{schema.Name}.{scalar.Name}|{scalar.Body}":null)).OfType<string>().ToArray();
+                if(staticBodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|StaticScalarsV1|"+string.Join("\n",staticBodies))));}
+            }
             var bodies=schemas.SelectMany(schema=>schema.Routines).Where(routine=>routine.ReaderBody is not null)
                 .Select(routine=>routine.Source.SchemaName+"."+routine.Source.Name+"|"+routine.ReaderBody).ToArray();
             if(bodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ReaderScalarV1|"+string.Join("\n",bodies))));}
         }
-        var views=viewImport is null?null:TranslateViews(catalog,schemas,typeNamespace,$"global::{typeNamespace}.{databaseName}",viewImport);
+        var views=viewImport is null?null:TranslateViews(catalog,schemas,typeNamespace,$"global::{typeNamespace}.{GeneratedDatabase.ContainerClassName}",viewImport);
         if(views is not null){
             fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ViewTranslation:"+viewImport!.Translator.Version+":"+string.Join(",",views.Snapshots.Order(StringComparer.OrdinalIgnoreCase)))));
         }
         GeneratedSourceFile? procedureFile=null;
+        var sqlSignatures=new List<string>();
         Dictionary<(string Schema,string Name),GeneratedRoutineBinding> procedures=[];
         if(viewImport?.Translator is SqlServerViewTranslator||collectible&&executableViews){
-            procedures=TranslateProcedures(catalog,schemas,typeNamespace,databaseName,views?.Views??[],out procedureFile);
+            procedures=TranslateProcedures(catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,views?.Views??[],sqlSignatures,out procedureFile);
         }
         if(procedureFile is not null){
             fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|ImportedProceduresV1|"+procedureFile.Content)));
         }
         var routines=new List<GeneratedRoutineBinding>();
+        var compatibility=new List<CompatibilityIssue>();
         var files = new List<GeneratedSourceFile> {
-            new($"{FileName(databaseName)}.cs",CreateDatabaseSource(databaseName,typeNamespace,fingerprint,schemas,executableViews,catalog.Name,routines,runtimeSql,collectible,originalCatalog,procedures,fullRowTables,relations)),
+            new($"{FileName(databaseName)}.cs",CreateDatabaseSource(databaseName,typeNamespace,fingerprint,schemas,executableViews,catalog.Name,routines,runtimeSql,collectible,originalCatalog,procedures,fullRowTables,relations,sqlSignatures)),
         };
         if(procedureFile is not null){files.Add(procedureFile);}
+        var textBuffers=schemas.SelectMany(schema=>schema.Tables).SelectMany(table=>table.Columns).Select(column=>column.Source.Type)
+            .Where(type=>type.TextBufferType is not null).Select(type=>type.MaximumLength!.Value).Distinct().Order().ToArray();
+        if(textBuffers.Length>0){
+            var textSource=Header();
+            textSource.AppendLine($"namespace {typeNamespace}.TextWidths;");
+            foreach(var capacity in textBuffers){
+                textSource.AppendLine($"[global::System.Runtime.CompilerServices.InlineArray({capacity})]");
+                textSource.AppendLine($"public struct TextBuffer{capacity}:global::Seamless.Collections.IFixedTextBuffer{{");
+                textSource.AppendLine("    private char value;");
+                textSource.AppendLine($"    public static int Capacity=>{capacity};");
+                textSource.AppendLine("}");
+            }
+            files.Add(new("TextWidths.cs",textSource.ToString()));
+        }
         // [宣言の形] 表は Tables.<スキーマ> に [Key] 付きで書き、キーの型とコンテナの表のプロパティは DB の生成器が作る。
         // ビューは、訳す指定(ViewImportOptions)があれば C# のビューにし、写しは利用者が選んだものだけ(CSharpDatabaseGenerator.Views.cs)。
         // 指定が無ければ、取り込んだ時点の写しを表として出す(SQL Server へ直接問い合わせる実行用のビューは、行の型だけ Views.<スキーマ> に出す)。
         // 関数・手続きの結果の行は Functions・Procedures に出す。
         foreach(var schema in schemas) {
             foreach(var table in schema.Tables) {
+                var getters=editableRules?ComputedGetters(table,schemas,typeNamespace):null;
+                if(getters is not null){
+                    foreach(var column in table.Columns.Where(column=>column.Source.ComputedDefinition is not null&&!getters.ContainsKey(column))){
+                        compatibility.Add(new(CompatibilityObjectKind.Column,schema.Source.Name,table.Source.Name,column.Source.Name,
+                            "COMPUTED_GETTER_NOT_TRANSLATED","計算式を C# の getter に変換できません。",[]));
+                    }
+                }
                 var checks=editableRules?EditableChecks(table):new Dictionary<string,string>(StringComparer.Ordinal);
                 var triggers=EditableInsertTriggers(catalog,schemas,schema,table,typeNamespace,editableRules);
                 var authoredTriggers=new Dictionary<string,AuthoredSqlTrigger>(StringComparer.Ordinal);
@@ -114,9 +159,9 @@ public static partial class CSharpDatabaseGenerator {
                 }
                 files.Add(new(
                     $"Tables/{FileName(schema.Name)}/{FileName(table.Name)}.cs",
-                    CreateTableSource(typeNamespace,schema,table,editableRules,checks,triggers,authoredTriggers)));
+                    CreateTableSource(typeNamespace,schema,table,editableRules,checks,triggers,authoredTriggers,getters,schemas)));
                 if(checks.Count>0||triggers.Count>0||table.Columns.Any(static column=>SqlServerImportedDefaults.CanApply(column.Source))){
-                    var source=editableRules?CreateEditableRules(typeNamespace,databaseName,schema,table,checks,triggers):CreateImportedDefaultsSource(typeNamespace,schema,table);
+                    var source=editableRules?CreateEditableRules(typeNamespace,GeneratedDatabase.ContainerClassName,schema,table,checks,triggers):CreateImportedDefaultsSource(typeNamespace,schema,table);
                     files.Add(new($"TableRules/{FileName(schema.Name)}/{FileName(table.Name)}.cs",source));
                 }
             }
@@ -156,26 +201,27 @@ public static partial class CSharpDatabaseGenerator {
                     column.Source.Type,column.Source.IsSynthetic)).ToArray(),
                  GeneratedRelationKind.View)))).ToArray();
         if(executableViews){tables=tables.Where(static table=>table.Kind==GeneratedRelationKind.Table).ToArray();}
-        var compatibility=new List<CompatibilityIssue>();
         if(views is not null){
             // 写しにするビューだけが行を取り込む表として残る。
             tables=tables.Where(table=>table.Kind==GeneratedRelationKind.Table||views.IsSnapshot(table.SourceSchema,table.SourceTable)).ToArray();
             if(views.Source is not null){files.Add(views.Source);}
             compatibility.AddRange(views.Issues);
         }
-        // C# へ変換できなかったオブジェクトも名前を残し、書き出し時に欠落を検出する。
-        IEnumerable<string> definitions=views is null?[]:catalog.Schemas.SelectMany(static schema=>schema.Views
-                .Select(view=>$"[assembly: global::Seamless.Database.ImportedDatabaseSource(global::Seamless.Database.ImportedDatabaseSourceKind.View,{Literal(schema.Name)},{Literal(view.Name)})]"))
-                .Concat(catalog.Schemas.SelectMany(static schema=>schema.Routines
-                .Select(routine=>$"[assembly: global::Seamless.Database.ImportedDatabaseSource(global::Seamless.Database.ImportedDatabaseSourceKind.Routine,{Literal(schema.Name)},{Literal(routine.Name)})]")));
-        // XML スキーマは書き込み時の検証にも使うため、ビューの翻訳オプションとは独立に保持する。
-        static string Verbatim(string text)=>"@\""+text.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
-        var sourceDefinitions=definitions.Concat(catalog.XmlSchemaCollections.Select(collection=>
-            $"[assembly: global::Seamless.Database.ImportedDatabaseXmlSchemaCollection({Literal(collection.Schema)},{Literal(collection.Name)},{Verbatim(collection.Definition)})]")).ToArray();
-        if(sourceDefinitions.Length>0){
+        if(catalog.XmlSchemaCollections.Count>0||sqlSignatures.Count>0){
             var builder=Header();
-            foreach(var definition in sourceDefinitions){builder.AppendLine(definition);}
+            builder.AppendLine($"namespace {typeNamespace};");
+            builder.AppendLine($"public sealed partial class {GeneratedDatabase.ContainerClassName}{{");
+            if(catalog.XmlSchemaCollections.Count>0){
+                var definitions=catalog.XmlSchemaCollections.Select(collection=>
+                    $"new({Literal(collection.Schema)},{Literal(collection.Name)},{Literal(collection.Definition)})");
+                builder.AppendLine($"    internal static readonly global::Seamless.Database.Rdbms.XmlSchemaCollectionCatalog[] {SqlRestoreDeclarations.Collections}=[{string.Join(",",definitions)}];");
+            }
+            if(sqlSignatures.Count>0){
+                builder.AppendLine($"    internal static readonly global::Seamless.Database.SqlRoutineSignature[] {SqlRoutineSignatures.Field}=[{string.Join(",",sqlSignatures)}];");
+            }
+            builder.AppendLine("}");
             files.Add(new("Queries/SourceDefinitions.cs",builder.ToString()));
+
         }
         if(views is not null||collectible&&executableViews){
             compatibility.AddRange(RoutineIssues(routines));
@@ -294,9 +340,12 @@ public static partial class CSharpDatabaseGenerator {
     private static IReadOnlyList<SchemaName> CreateNames(DatabaseCatalog catalog,string databaseName) {
         var schemaScope = new CSharpIdentifierScope();
         schemaScope.Reserve(databaseName);
+        schemaScope.Reserve(GeneratedDatabase.ContainerClassName);
         var typeScope = new CSharpIdentifierScope();
+        typeScope.Reserve(SqlColumnDeclarations.Field);
         var reservedSchemas=new CSharpIdentifierScope();
         reservedSchemas.Reserve(databaseName);
+        reservedSchemas.Reserve(GeneratedDatabase.ContainerClassName);
         foreach(var schema in catalog.Schemas.OrderBy(static value=>value.Name,StringComparer.Ordinal)){
             typeScope.Reserve(reservedSchemas.Get(schema.Name));
         }
@@ -305,6 +354,10 @@ public static partial class CSharpDatabaseGenerator {
             var schemaName = schemaScope.Get(schema.Name);
             var relationScope = new CSharpIdentifierScope();
             relationScope.Reserve(schemaName);
+            relationScope.Reserve(SqlColumnDeclarations.Field);
+            if(schema.Tables.Any(static table=>table.TemporalPeriod is not null)){
+                relationScope.Reserve(SqlTableDeclarations.TemporalPeriodName);
+            }
             var tables = new List<TableName>(schema.Tables.Count);
             foreach(var table in schema.Tables.OrderBy(static value=>value.Name,StringComparer.Ordinal)) {
                 var tableName=relationScope.Get(table.Name);
@@ -312,6 +365,7 @@ public static partial class CSharpDatabaseGenerator {
                 var columnScope = new CSharpIdentifierScope();
                 columnScope.Reserve(tableName);
                 ReserveDeclaredMembers(columnScope);
+                if(table.TemporalPeriod is not null){columnScope.Reserve(SqlTableDeclarations.TemporalPeriodName);}
                 var columns = table.Columns
                     .OrderBy(static value=>value.Ordinal)
                     .Select(column=>new ColumnName(column,columnScope.Get(column.Name)))
@@ -353,7 +407,7 @@ public static partial class CSharpDatabaseGenerator {
         string fingerprint,
         IReadOnlyList<SchemaName> schemas,bool executableViews,string sourceDatabaseName,List<GeneratedRoutineBinding> routines,bool runtimeSql,bool collectible,DatabaseCatalog originalCatalog,
         IReadOnlyDictionary<(string Schema,string Name),GeneratedRoutineBinding> importedProcedures,
-        IReadOnlySet<(string Schema,string Table)>? fullRowTables,IReadOnlySet<(string Schema,string Table)>? relations) {
+        IReadOnlySet<(string Schema,string Table)>? fullRowTables,IReadOnlySet<(string Schema,string Table)>? relations,List<string> sqlSignatures) {
         var builder = Header();
         builder.AppendLine($"namespace {typeNamespace} {{");
         builder.AppendLine();
@@ -362,12 +416,12 @@ public static partial class CSharpDatabaseGenerator {
         else{builder.AppendLine("internal static partial class DatabaseGenerator;");}
         builder.AppendLine();
         if(runtimeSql){
-            builder.AppendLine($"public sealed partial class {databaseName}:global::Seamless.Database.Query.RuntimeSqlDatabaseContainer {{");
-            builder.AppendLine($"    public {databaseName}(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options??(global::Seamless.Database.DatabaseContainerOptions.InMemory with{{}}),{Literal(fingerprint)}) {{");
+            builder.AppendLine($"public sealed partial class {GeneratedDatabase.ContainerClassName}:global::Seamless.Database.Query.RuntimeSqlDatabaseContainer {{");
+            builder.AppendLine($"    public {GeneratedDatabase.ContainerClassName}(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options??(global::Seamless.Database.DatabaseContainerOptions.InMemory with{{}}),{Literal(fingerprint)}) {{");
             builder.AppendLine("        try {");
         }else{
-            builder.AppendLine($"public sealed partial class {databaseName}:global::Seamless.Database.DatabaseContainer {{");
-            builder.AppendLine($"    public {databaseName}(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options) {{");
+            builder.AppendLine($"public sealed partial class {GeneratedDatabase.ContainerClassName}:global::Seamless.Database.DatabaseContainer {{");
+            builder.AppendLine($"    public {GeneratedDatabase.ContainerClassName}(global::Seamless.Database.DatabaseContainerOptions? options=null):base(options) {{");
         }
         foreach(var schema in schemas) {
             builder.AppendLine($"        this.{schema.Name}=new(this);");
@@ -382,18 +436,38 @@ public static partial class CSharpDatabaseGenerator {
         builder.AppendLine();
         if(executableViews){builder.AppendLine("    public global::System.Func<string,global::System.Collections.Generic.IEnumerable<object?[]>>? SqlViewRows{get;set;}");}
         builder.AppendLine($"    public const string GeneratedSchemaFingerprint=\"{fingerprint}\";");
-        if(originalCatalog.DefaultCollation is{} defaultCollation){builder.AppendLine($"    internal const string ImportedDefaultCollation={Literal(defaultCollation)};");}
-        if(originalCatalog.ImportedSqlAliases is{} aliases){builder.AppendLine($"    internal const string ImportedSqlAliasMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(aliases))};");}
-        if(originalCatalog.ImportedSqlSequences is{} sequences){builder.AppendLine($"    internal const string ImportedSqlSequenceMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(sequences))};");}
-        if(originalCatalog.ImportedSqlSecurityPolicies is{} policies){builder.AppendLine($"    internal const string ImportedSqlSecurityPolicyMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(policies))};");}
-        if(originalCatalog.ImportedSqlDatabaseSecurity is{} security){builder.AppendLine($"    internal const string ImportedSqlDatabaseSecurityMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(security))};");}
-        if(originalCatalog.ImportedSqlMemoryOptions is{} memoryOptions){builder.AppendLine($"    internal const string ImportedSqlMemoryOptions={Literal(global::System.Text.Json.JsonSerializer.Serialize(memoryOptions))};");}
-        if(originalCatalog.ImportedSqlDatabaseTriggers is{} triggers){
-            var published=triggers.Select(static trigger=>trigger with{Definition=null});
-            builder.AppendLine($"    internal const string ImportedSqlDatabaseTriggerMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(published))};");
+        if(originalCatalog.DefaultCollation is{} defaultCollation){builder.AppendLine($"    internal const string SqlDefaultCollation={Literal(defaultCollation)};");}
+        if(originalCatalog.ImportedSqlAliases is{} aliases){
+            builder.AppendLine($"    internal static readonly global::Seamless.Database.Rdbms.SqlAliasCatalog SqlAliases={AliasDeclaration(aliases)};");
         }
-        if(originalCatalog.ImportedSqlFullText is{} fullText){builder.AppendLine($"    internal const string ImportedSqlFullTextMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(fullText))};");}
-        if(originalCatalog.ImportedSqlColumnEncryption is{} encryption){builder.AppendLine($"    internal const string ImportedSqlColumnEncryptionMetadata={Literal(global::System.Text.Json.JsonSerializer.Serialize(encryption))};");}
+        if(originalCatalog.ImportedSqlSequences is{} sequences){
+            builder.AppendLine("    internal static readonly global::Seamless.Database.Rdbms.SqlSequenceDefinition[] SqlSequences=[");
+            foreach(var sequence in sequences){builder.AppendLine("        "+SequenceDeclaration(sequence)+",");}
+            builder.AppendLine("    ];");
+        }
+        if(originalCatalog.ImportedSqlSecurityPolicies is{} policies){
+            builder.AppendLine("    internal static readonly global::Seamless.Database.Rdbms.SqlSecurityPolicy[] SqlSecurityPolicies=[");
+            foreach(var policy in policies){builder.AppendLine("        "+SecurityPolicyDeclaration(policy)+",");}
+            builder.AppendLine("    ];");
+        }
+        if(originalCatalog.ImportedSqlDatabaseSecurity is{} security){
+            builder.AppendLine($"    internal static readonly global::Seamless.Database.Rdbms.SqlDatabaseSecurity SqlDatabaseSecurity={DatabaseSecurityDeclaration(security)};");
+        }
+        if(originalCatalog.ImportedSqlMemoryOptions is{} memoryOptions){
+            builder.AppendLine($"    internal static readonly global::Seamless.Database.Rdbms.SqlMemoryOptimizedDatabase SqlMemoryOptions=new({Literal(memoryOptions.FileGroup)},{(memoryOptions.ElevateToSnapshot?"true":"false")});");
+        }
+        if(originalCatalog.ImportedSqlDatabaseTriggers is{} triggers){
+            builder.AppendLine("    internal static readonly global::Seamless.Database.Rdbms.SqlDatabaseTriggerDefinition[] SqlDatabaseTriggers=[");
+            foreach(var trigger in triggers){builder.AppendLine("        "+DatabaseTriggerDeclaration(trigger)+",");}
+            builder.AppendLine("    ];");
+        }
+        if(originalCatalog.ImportedSqlFullText is{} fullText){
+            builder.AppendLine("    internal static readonly global::Seamless.Database.Rdbms.SqlFullTextCatalog SqlFullText=");
+            builder.AppendLine(FullTextDeclaration(fullText)+";");
+        }
+        if(originalCatalog.ImportedSqlColumnEncryption is{} encryption){
+            builder.AppendLine($"    internal static readonly global::Seamless.Database.Rdbms.SqlColumnEncryptionCatalog SqlColumnEncryption={ColumnEncryptionDeclaration(encryption)};");
+        }
         foreach(var schema in schemas) {
             builder.AppendLine($"    public global::{typeNamespace}.Schemas.{schema.Name} {schema.Name} {{ get; }}");
         }
@@ -408,7 +482,7 @@ public static partial class CSharpDatabaseGenerator {
             builder.AppendLine($"    public sealed partial class {schema.Name}(global::Seamless.Database.DatabaseContainer database):global::Seamless.Database.DatabaseSchema(database) {{");
             if(executableViews){
                 foreach(var view in schema.Views) {
-                    builder.AppendLine($"        public global::System.Collections.Generic.IEnumerable<global::{typeNamespace}.Views.{schema.Name}.{view.Name}> {view.Name}=>global::Seamless.Database.Rdbms.GeneratedSqlViewReader.Read<global::{typeNamespace}.Views.{schema.Name}.{view.Name}>(((global::{typeNamespace}.{databaseName})database).SqlViewRows,\"{Escape("["+schema.Source.Name.Replace("]","]]")+"].["+view.Source.Name.Replace("]","]]")+"]")}\");");
+                    builder.AppendLine($"        public global::System.Collections.Generic.IEnumerable<global::{typeNamespace}.Views.{schema.Name}.{view.Name}> {view.Name}=>global::Seamless.Database.Rdbms.GeneratedSqlViewReader.Read<global::{typeNamespace}.Views.{schema.Name}.{view.Name}>(((global::{typeNamespace}.{GeneratedDatabase.ContainerClassName})database).SqlViewRows,\"{Escape("["+schema.Source.Name.Replace("]","]]")+"].["+view.Source.Name.Replace("]","]]")+"]")}\");");
                 }
             }
             foreach(var routine in schema.Routines.Where(static routine=>routine.Source.Kind==RoutineKind.StoredProcedure)) {
@@ -417,7 +491,7 @@ public static partial class CSharpDatabaseGenerator {
                     continue;
                 }
                 var start=builder.Length;
-                AppendRoutineSource(builder,typeNamespace,routine);
+                AppendRoutineSource(builder,typeNamespace,routine,sqlSignatures);
                 routines.Add(new(sourceDatabaseName,schema.Source.Name,routine.Source.Name,routine.Source.Kind,
                     $"{FileName(typeNamespace)}.Schemas.{FileName(schema.Name)}",FileName(routine.Name),
                     $"{FileName(databaseName)}.cs",builder.ToString(start,builder.Length-start),!HasRoutineImplementation(routine.Source)){
@@ -440,7 +514,7 @@ public static partial class CSharpDatabaseGenerator {
                 builder.AppendLine($"        extension(global::{typeNamespace}.I{FileName(schema.Name)}Reader q) {{");
                 foreach(var routine in schema.Routines.Where(static routine=>routine.Source.Kind!=RoutineKind.StoredProcedure)){
                     var start=builder.Length;
-                    AppendRoutineSource(builder,typeNamespace,routine);
+                    AppendRoutineSource(builder,typeNamespace,routine,sqlSignatures);
                     routines.Add(new(sourceDatabaseName,schema.Source.Name,routine.Source.Name,routine.Source.Kind,
                         $"{FileName(typeNamespace)}.Extensions.{FileName(schema.Name)}",FileName(routine.Name),
                         $"{FileName(databaseName)}.cs",builder.ToString(start,builder.Length-start),routine.ReaderBody is null&&!HasRoutineImplementation(routine.Source)){
@@ -450,6 +524,13 @@ public static partial class CSharpDatabaseGenerator {
                     });
                 }
                 builder.AppendLine("        }");
+                foreach(var routine in schema.Routines){
+                    if(routine.StaticScalar is not{} scalar){continue;}
+                    var parameters=RoutineParameterNames(routine.Source);
+                    var declaration=string.Join(",",routine.Source.Parameters.OrderBy(static parameter=>parameter.Ordinal)
+                        .Select(parameter=>$"{TypeName(parameter.Type)} {parameters[parameter.Name]}"));
+                    AppendFunctionMethod(builder,$"        internal static {TypeName(routine.Source.ReturnType!)} {scalar.Name}({declaration})",scalar.Body,[]);
+                }
                 builder.AppendLine("    }");
             }
             builder.AppendLine("}");
@@ -459,7 +540,9 @@ public static partial class CSharpDatabaseGenerator {
 
     // 行の型の生成器が作るメンバー。列の名前と重なると宣言のエラー(SDB003)になるので、列の名前を付け替える。
     private static void ReserveDeclaredMembers(CSharpIdentifierScope scope){
-        foreach(var name in new[]{"Key","_Key","_C","_S","C","S","Create","__NormalizeScalars","__ReadColumns","Strategy","Equals","GetHashCode"}){scope.Reserve(name);}
+        foreach(var name in new[]{"Key","_Key","_C","_S","C","S","Create","__NormalizeScalars","__ReadColumns","Strategy","Equals","GetHashCode",SqlTableDeclarations.Name,
+            SqlTableDeclarations.IdentityName,SqlTableDeclarations.ForeignKeyName,SqlTableDeclarations.PrimaryKeyName,SqlTableDeclarations.UniqueKeysName,
+            SqlTableDeclarations.DefaultsName,SqlTableDeclarations.ChecksName,SqlTableDeclarations.AfterTriggersName,SqlColumnDeclarations.Field}){scope.Reserve(name);}
     }
 
     private static string RoutineRowNamespace(RoutineName routine)=>routine.Source.Kind==RoutineKind.StoredProcedure?"Procedures":"Functions";
@@ -467,9 +550,187 @@ public static partial class CSharpDatabaseGenerator {
         ?"Functions."+routine.Schema:RoutineRowNamespace(routine);
 
     private static string CreateTableSource(string databaseName,SchemaName schema,TableName table,bool editableDefaults,
-        IReadOnlyDictionary<string,string> checks,IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,AuthoredSqlTrigger> authoredTriggers)=>
-        CreateDeclaredTableSource(databaseName,schema,table.Name,table.Source.Name,table.Columns,table.Source.PrimaryKey is null?[]:TableKeyColumns(table),
-            $"[global::Seamless.Database.ImportedDatabaseObject({Literal(PreservedTableFeatures(table.Source,editableDefaults,checks,triggers,authoredTriggers))})]",true,table.Source.SecondaryIndexes);
+        IReadOnlyDictionary<string,string> checks,IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,AuthoredSqlTrigger> authoredTriggers,
+        IReadOnlyDictionary<ColumnName,string>? getters,IReadOnlyList<SchemaName> schemas){
+        var declaredForeignKeys=new HashSet<ForeignKeyCatalog>();
+        var foreignKeyDeclarations=new Dictionary<string,List<string>>(StringComparer.Ordinal);
+        if(editableDefaults){
+            foreach(var key in table.Source.ForeignKeys){
+                if(key is not{DeleteAction:"NO_ACTION",UpdateAction:"NO_ACTION",IsDisabled:false,IsNotTrusted:false,IsSystemNamed:false}){continue;}
+                var parentSchema=schemas.SingleOrDefault(item=>item.Source.Name==key.ReferencedSchema);
+                var parent=parentSchema?.Tables.SingleOrDefault(item=>item.Source.Name==key.ReferencedTable);
+                if(parent?.Source.PrimaryKey is not{} primaryKey||parentSchema is null||
+                    !primaryKey.Columns.Select(column=>column.Name).SequenceEqual(key.Columns.Select(pair=>pair.ReferencedColumn))){continue;}
+                var keyColumns=primaryKey.Columns.Select(column=>column.Name).ToHashSet(StringComparer.Ordinal);
+                if(!parent.Columns.Where(column=>keyColumns.Contains(column.Source.Name)).Select(column=>column.Source.Name)
+                    .SequenceEqual(primaryKey.Columns.Select(column=>column.Name))){continue;}
+                var pairs=key.Columns.Select(pair=>(Child:table.Columns.Single(column=>column.Source.Name==pair.Column),
+                    Parent:parent.Columns.Single(column=>column.Source.Name==pair.ReferencedColumn))).ToArray();
+                if(pairs.Any(pair=>pair.Child.Source.IsSynthetic||pair.Parent.Source.IsSynthetic||
+                    pair.Child.Source.Type.Kind is DatabaseTypeKind.String or DatabaseTypeKind.Xml or DatabaseTypeKind.Binary||
+                    TypeName(pair.Child.Source.Type with{IsNullable=false})!=TypeName(pair.Parent.Source.Type with{IsNullable=false}))){continue;}
+                var parentType=$"global::{databaseName}.Tables.{parentSchema.Name}.{parent.Name}";
+                var arguments=new List<string>();
+                var automaticName=DatabaseNames.ForeignKeyName(table.Source.Name,parent.Source.Name,key.Columns.Select(pair=>pair.Column));
+                var needsName=key.Name!=automaticName||pairs.Length>1&&table.Source.ForeignKeys.Count(other=>
+                    other.ReferencedSchema==key.ReferencedSchema&&other.ReferencedTable==key.ReferencedTable)>1;
+                foreach(var (child,referenced) in pairs){
+                    if(!foreignKeyDeclarations.TryGetValue(child.Name,out var attributes)){attributes=[];foreignKeyDeclarations.Add(child.Name,attributes);}
+                    arguments.Clear();
+                    if(pairs.Length>1){arguments.Add($"nameof({parentType}.{referenced.Name})");}
+                    if(needsName){arguments.Add($"Name={Literal(key.Name)}");}
+                    var suffix=arguments.Count==0?string.Empty:$"({string.Join(",",arguments)})";
+                    attributes.Add($"[global::Seamless.Database.ForeignKey<{parentType}>{suffix}]");
+                }
+                declaredForeignKeys.Add(key);
+            }
+        }
+        var features=PreservedTableFeatures(table.Source,editableDefaults,checks,triggers,authoredTriggers,declaredForeignKeys);
+        var otherForeignKeys=editableDefaults?table.Source.ForeignKeys.Where(key=>!declaredForeignKeys.Contains(key)).Select(key=>{
+            var parentSchema=schemas.Single(item=>item.Source.Name==key.ReferencedSchema);
+            return (Key:key,Schema:parentSchema,Table:parentSchema.Tables.Single(item=>item.Source.Name==key.ReferencedTable));
+        }).ToArray():[];
+        var primaryRule=editableDefaults&&table.Source.PrimaryKey is{} primaryKeyRule&&!CanDerivePrimaryKey(table.Source,primaryKeyRule)&&
+            !primaryKeyRule.Columns.Any(part=>table.Columns.Any(column=>column.Source.Name==part.Name&&column.Source.IsSynthetic))?primaryKeyRule:null;
+        if(features is null&&table.Source.TemporalPeriod is null
+            &&(!editableDefaults||table.Source.PrimaryKey is null||table.Columns.Any(column=>column.Source.IsSynthetic))){
+            features="[]";
+        }
+        return CreateDeclaredTableSource(databaseName,schema,table.Name,table.Source.Name,table.Columns,
+            table.Source.PrimaryKey is null?[]:TableKeyColumns(table),features,table.Source,getters,foreignKeyDeclarations,editableDefaults,otherForeignKeys,primaryRule,
+            checks.Keys.ToHashSet(StringComparer.Ordinal),triggers.Keys.Where(name=>!authoredTriggers.ContainsKey(name)).ToHashSet(StringComparer.Ordinal));
+    }
+
+    private static Dictionary<ColumnName,string> ComputedGetters(TableName table,IReadOnlyList<SchemaName> schemas,string typeNamespace){
+        const string functions="global::Seamless.Database.SqlServer.Functions.";
+        var getters=new Dictionary<ColumnName,string>();
+        foreach(var column in table.Columns){
+            if(column.Source.ComputedDefinition is not{} sql
+                ||table.Source.PrimaryKey?.Columns.Any(key=>key.Name==column.Source.Name)==true
+                ||(column.Source.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql)) is not{} formula){continue;}
+            if(IsNumeric(column.Source.Type)&&Render(formula,TypeName(column.Source.Type with{IsNullable=false})) is{} expression){
+                getters.Add(column,$"checked({expression})");
+            }else if(column.Source.Type is {Kind:DatabaseTypeKind.String,RuntimeType:null}&&RenderText(formula) is{} text){
+                getters.Add(column,text);
+            }else if(column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)&&RenderBit(formula) is{} bit){
+                getters.Add(column,bit);
+            }else if(column.Source.Type is {Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime2",IsNullable:true}
+                &&formula is {Operation:SqlConstraintOperation.TryConvertDateTime2,
+                    Left:{Operation:SqlConstraintOperation.JsonValue} json,Right:{Operation:SqlConstraintOperation.Int32,Integer:126},Integer:{} scale}
+                &&RenderJson(json) is{} scalar){
+                getters.Add(column,$"{functions}ConversionFunctions.TryIsoDateTime2({scalar},{scale})");
+            }
+        }
+        return getters;
+
+        static bool IsNumeric(DatabaseType type)=>type.RuntimeType is null&&type.Kind is
+            DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal;
+
+        string? RenderText(SqlServerConstraintExpression expression){
+            if(expression.Operation is SqlConstraintOperation.JsonValue or SqlConstraintOperation.JsonQuery){return RenderJson(expression);}
+            if(expression is {Operation:SqlConstraintOperation.Concat,Arguments:{} arguments}){
+                var values=new List<string>();
+                var combinedWidth=0;
+                var unlimited=false;
+                foreach(var argument in arguments){
+                    if(argument is {Operation:SqlConstraintOperation.String,Unicode:true,Literal:{} literal}){
+                        combinedWidth+=literal.Length;
+                        values.Add(Literal(literal));
+                    }else if(argument is {Operation:SqlConstraintOperation.Column,Column:{} columnName}
+                        &&table.Columns.FirstOrDefault(item=>item.Source.Name==columnName) is
+                            {Source:{ComputedDefinition:null,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar" or "nchar"} type}} textColumn){
+                        unlimited|=type.MaximumLength is null;
+                        combinedWidth+=type.MaximumLength??0;
+                        values.Add(ReadText(textColumn));
+                    }else{return null;}
+                }
+                return unlimited||combinedWidth<=4000?$"{functions}StringFunctions.Concat({string.Join(",",values)})":null;
+            }
+            if(expression is not {Operation:SqlConstraintOperation.ReplaceNull,
+                Left:{Operation:SqlConstraintOperation.Add,Left:{Operation:SqlConstraintOperation.String,Unicode:var unicode,Literal:{} prefix},Right:{} right},
+                Right:{Operation:SqlConstraintOperation.String,Unicode:var fallbackUnicode,Literal:{} fallback}}
+                ||unicode!=fallbackUnicode){return null;}
+            string converted;
+            int width;
+            if(unicode&&right is {Operation:SqlConstraintOperation.ConvertNVarChar,Integer:>=1 and <=4000 and var length,
+                Left:{Operation:SqlConstraintOperation.Column,Column:{} column}}&&IntegerColumn(column) is{} input){
+                width=length;
+                converted=$"{functions}ConversionFunctions.IntegerToUnicodeString(this.{input.Name},{width})";
+            }else if(!unicode&&prefix.All(char.IsAscii)&&fallback.All(char.IsAscii)&&right is {Operation:SqlConstraintOperation.ScalarFunction,
+                FunctionSchema:{} sqlSchema,FunctionName:{} sqlName,Arguments:[{Operation:SqlConstraintOperation.Column,Column:{} argument}]}
+                &&IntegerColumn(argument) is{} scalarInput){
+                var schema=schemas.SingleOrDefault(item=>item.Source.Name==sqlSchema);
+                var routine=schema?.Routines.SingleOrDefault(item=>item.Source.Name==sqlName&&item.StaticScalar is not null);
+                if(schema is null||routine?.StaticScalar is not{} scalar||routine.Source.ReturnType is not
+                    {Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"varchar",MaximumLength:>0 and var resultWidth}
+                    ||routine.Source.Parameters is not [{Type:{} parameter}]||parameter.Kind!=scalarInput.Source.Type.Kind){return null;}
+                width=resultWidth;
+                converted=$"global::{typeNamespace}.Extensions.{schema.Name}.{scalar.Name}(this.{scalarInput.Name})";
+            }else{return null;}
+            if(prefix.Length+width>(unicode?4000:8000)||fallback.Length>prefix.Length+width){return null;}
+            return $"{functions}SqlArithmetic.Concat({Literal(prefix)},{converted})??{Literal(fallback)}";
+
+            ColumnName? IntegerColumn(string name)=>table.Columns.FirstOrDefault(item=>item.Source.Name==name&&item.Source is
+                {ComputedDefinition:null,Type:{RuntimeType:null,Kind:DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64}});
+        }
+
+        string? RenderJson(SqlServerConstraintExpression expression){
+            if(expression.Arguments is not [{Operation:SqlConstraintOperation.Column,Column:{} input},
+                    {Operation:SqlConstraintOperation.String,Unicode:true,Literal:{} path}]
+                ||!SqlServerConstraintExpression.TryJsonPropertyPath(path,out var property)
+                ||table.Columns.FirstOrDefault(item=>item.Source.Name==input) is not
+                    {Source:{ComputedDefinition:null,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null}}} column){return null;}
+            var method=expression.Operation==SqlConstraintOperation.JsonValue?"ValueProperty":"QueryProperty";
+            return $"{functions}JsonFunctions.{method}({ReadText(column)},{Literal(property)})";
+        }
+
+        static string ReadText(ColumnName column){
+            var name="this."+column.Name;
+            return column.Source.Type.TextBufferType is null?name
+                :name+(column.Source.Type.IsNullable?"?.ToString()":".ToString()");
+        }
+
+        string? RenderBit(SqlServerConstraintExpression expression){
+            if(expression is not {Operation:SqlConstraintOperation.Conditional,
+                    Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column,Column:{} name}},
+                    Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},
+                    Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
+                ||table.Columns.FirstOrDefault(item=>item.Source.Name==name) is not
+                    {Source:{ComputedDefinition:null,Type:{IsNullable:true}}} input){return null;}
+            const string bit="global::Seamless.Database.SqlServer.Types.Bit.";
+            return $"this.{input.Name} is null?{bit}Zero:{bit}One";
+        }
+
+        string? Render(SqlServerConstraintExpression expression,string resultType){
+            if(expression is { Operation:SqlConstraintOperation.HierarchyLevel,Column:{} hierarchy }){
+                var input=table.Columns.FirstOrDefault(item=>item.Source.Name==hierarchy);
+                if(input?.Source.Type is not{} type||type.RuntimeType!=typeof(Microsoft.SqlServer.Types.SqlHierarchyId)){return null;}
+                return $"global::Seamless.Database.SqlServer.Functions.SqlHierarchyFunctions.GetLevel(this.{input.Name})";
+            }
+            if(expression is { Operation:SqlConstraintOperation.Column,Column:{} name }){
+                var input=table.Columns.FirstOrDefault(item=>item.Source.Name==name);
+                return input?.Source is { ComputedDefinition:null } source&&IsNumeric(source.Type)?"this."+input.Name:null;
+            }
+            if(expression is { Operation:SqlConstraintOperation.Int32,Integer:{} value }){
+                return value.ToString(CultureInfo.InvariantCulture);
+            }
+            if(expression is {Operation:SqlConstraintOperation.Number}&&expression.TryExactDecimal(out var number)){
+                return number.ToString(CultureInfo.InvariantCulture)+"m";
+            }
+            if(expression is {Operation:SqlConstraintOperation.ReplaceNull,Left:{} nullableInput,Right:{} replacement}&&
+               replacement.TryExactDecimal(out _)&&Render(nullableInput,resultType) is{} nullable&&Render(replacement,resultType) is{} fallback){
+                return $"(({resultType}?)({nullable})??({resultType})({fallback}))";
+            }
+            var symbol=expression.Operation switch{
+                SqlConstraintOperation.Add=>"+",
+                SqlConstraintOperation.Subtract=>"-",
+                SqlConstraintOperation.Multiply=>"*",
+                _=>null
+            };
+            return symbol is not null&&expression.Left is{} left&&expression.Right is{} right
+                &&Render(left,resultType) is{} a&&Render(right,resultType) is{} b?$"({a} {symbol} {b})":null;
+        }
+    }
 
     private static string? CreateAuthoredTriggerSource(DatabaseCatalog catalog,string databaseName,SchemaName schema,TableName table,
         IReadOnlyDictionary<string,string> insertRules,Dictionary<string,AuthoredSqlTrigger> bindings,
@@ -745,42 +1006,233 @@ public static partial class CSharpDatabaseGenerator {
 
     // ビューの写し。キーはビューの一意キー(無ければすべての列)。
     private static string CreateTableSource(string databaseName,SchemaName schema,ViewName view)=>
-        CreateDeclaredTableSource(databaseName,schema,view.Name,view.Source.Name,view.Columns,view.Source.UniqueKey is null?[]:ViewKeyColumns(view),null,false,[]);
+        CreateDeclaredTableSource(databaseName,schema,view.Name,view.Source.Name,view.Columns,view.Source.UniqueKey is null?[]:ViewKeyColumns(view),null,null);
 
-    private static string CreateDeclaredTableSource(string databaseName,SchemaName schema,string name,string sqlName,IReadOnlyList<ColumnName> columns,IReadOnlyList<ColumnName> keys,string? objectAttribute,bool importedColumns,
-        IReadOnlyList<SecondaryIndexCatalog> indexes){
+    private static string CreateDeclaredTableSource(string databaseName,SchemaName schema,string name,string sqlName,IReadOnlyList<ColumnName> columns,IReadOnlyList<ColumnName> keys,string? tableFeatures,
+        TableCatalog? table,IReadOnlyDictionary<ColumnName,string>? getters=null,IReadOnlyDictionary<string,List<string>>? foreignKeys=null,
+        bool typedTableRules=false,IReadOnlyList<(ForeignKeyCatalog Key,SchemaName Schema,TableName Table)>? otherForeignKeys=null,PrimaryKeyCatalog? primaryRule=null,
+        IReadOnlySet<string>? checkMethods=null,IReadOnlySet<string>? triggerMethods=null){
         var builder=Header();
+        var columnDefinitions=new StringBuilder();
+        var keyPositions=keys.Select((column,index)=>(column,index)).ToDictionary(static item=>item.column,static item=>item.index);
+        var indexes=table?.SecondaryIndexes??[];
+        var orderedIndexes=table?.AdditionalIndexes?.Where(static index=>index.Definition is
+            {Kind:SqlAdditionalIndexKind.Clustered or SqlAdditionalIndexKind.Nonclustered,Keys.Length:>0}).ToArray()??[];
         builder.AppendLine($"namespace {databaseName}.Tables.{schema.Name};");
         builder.AppendLine();
         // [名前] 表・列の SQL の名前は識別子。識別子と違うときだけ SqlName で持つ。
         if(SqlNameAttribute(name,sqlName) is{Length:>0} tableName){builder.AppendLine(tableName);}
-        if(objectAttribute is not null){builder.AppendLine(objectAttribute);}
         builder.AppendLine($"public partial struct {name} {{");
         foreach(var column in columns) {
-            if(keys.Contains(column)){builder.AppendLine("    [global::Seamless.Database.Key]");}
+            var isGetter=getters is not null&&column.Source.ComputedDefinition is not null;
+            if(!isGetter&&keyPositions.TryGetValue(column,out var keyPosition)){
+                var argument=keys.Count>1?$"({keyPosition.ToString(CultureInfo.InvariantCulture)})":"";
+                builder.AppendLine($"    [global::Seamless.Database.Key{argument}]");
+            }
+            if(!isGetter&&foreignKeys?.TryGetValue(column.Name,out var references)==true){
+                foreach(var reference in references){builder.AppendLine("    "+reference);}
+            }
             if(SqlNameAttribute(column.Name,column.Source.Name) is{Length:>0} columnName){builder.AppendLine("    "+columnName);}
             // [索引/宣言] 副索引は列に [Index] で書く。名前が自動の名前(IX_表_列)と違うときだけ Name= で残す。
-            foreach(var index in indexes.Where(index=>index.Column==column.Source.Name).OrderBy(static index=>index.Name,StringComparer.Ordinal)){
+            foreach(var index in indexes.Where(index=>index.Column==column.Source.Name&&orderedIndexes.All(extra=>extra.Name!=index.Name))
+                .OrderBy(static index=>index.Name,StringComparer.Ordinal)){
                 var arguments=new List<string>();
                 if(index.Name!="IX_"+sqlName+"_"+column.Source.Name){arguments.Add("Name="+Literal(index.Name));}
                 if(column.Source.Type.Kind==DatabaseTypeKind.String){arguments.Add("UseColumnCollation=true");}
                 builder.AppendLine("    [global::Seamless.Database.Index"+(arguments.Count==0?"":"("+string.Join(",",arguments)+")")+"]");
             }
-            if(importedColumns){
-                // 書き出しで元の型(decimal(p,s)・datetime2(n) など)に戻せるよう、精度と小数部の桁も残す。
-                var precision=column.Source.Type.Precision is{} p?$",Precision={p}":"";
-                var scale=column.Source.Type.Scale is{} s?$",Scale={s}":"";
-                // 型付きの xml の列は、従う XML スキーマコレクションも残す(書き出しで同じ型の列に戻す)。
-                var xml=column.Source.Type.XmlSchemaCollectionName is{} collection
-                    ?$",XmlSchemaCollectionSchema={Literal(column.Source.Type.XmlSchemaCollectionSchema)},XmlSchemaCollectionName={Literal(collection)},IsXmlDocument={column.Source.Type.IsXmlDocument.ToString().ToLowerInvariant()}":"";
-                builder.AppendLine($"    [global::Seamless.Database.ImportedDatabaseColumn({column.Source.Type.MaximumLength??-1},{Literal(column.Source.Type.SqlTypeName)},{Literal(column.Source.Type.Collation)},IsSynthetic={column.Source.IsSynthetic.ToString().ToLowerInvariant()}{precision}{scale}{xml})]");
+            foreach(var index in orderedIndexes.OrderBy(static index=>index.Name,StringComparer.Ordinal)){
+                var definition=index.Definition!;
+                var order=Array.FindIndex(definition.Keys,key=>key.Name==column.Source.Name);
+                if(order<0){continue;}
+                var arguments=new List<string>{order.ToString(CultureInfo.InvariantCulture),"Name="+Literal(index.Name)};
+                if(column.Source.Type.Kind==DatabaseTypeKind.String){arguments.Add("UseColumnCollation=true");}
+                if(definition.IsUnique){arguments.Add("IsUnique=true");}
+                if(definition.Keys[order].IsDescending){arguments.Add("IsDescending=true");}
+                builder.AppendLine($"    [global::Seamless.Database.Index({string.Join(",",arguments)})]");
+            }
+            if(table is not null&&column.Source.Type is { Kind:DatabaseTypeKind.String,Collation:{} collation }){
+                builder.AppendLine($"    [global::Seamless.Database.Collation({Literal(collation)})]");
+            }
+            if(isGetter){
+                if(column.Source.IsComputedPersisted){
+                    SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(){IsComputedPersisted=true},"        ");
+                }
+                if(getters!.TryGetValue(column,out var getter)){
+                    builder.AppendLine($"    public {TypeName(column.Source.Type)} {column.Name} => {getter};");
+                }else{
+                    builder.AppendLine($"#error SQL の計算式を変換できません ({name}.{column.Name})");
+                    builder.AppendLine($"    public {TypeName(column.Source.Type)} {column.Name} => throw new global::System.NotSupportedException();");
+                }
+                continue;
+            }
+            if(table is not null&&!HasNativeSqlType(column.Source)){
+                var type=column.Source.Type;
+                var nativeText=type is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",ResultSqlTypeName:null};
+                var storage=type.RuntimeType==typeof(SqlXmlValue)||nativeText?null:type.SqlTypeName;
+                var definition=new SqlColumnDefinition(type.MaximumLength??-1,storage){
+                    Precision=nativeText?-1:type.Precision??-1,Scale=nativeText?-1:type.Scale??-1,IsSynthetic=column.Source.IsSynthetic,
+                    XmlSchemaCollectionSchema=type.XmlSchemaCollectionSchema,XmlSchemaCollectionName=type.XmlSchemaCollectionName,
+                    IsXmlDocument=type.IsXmlDocument
+                };
+                SqlColumnDeclarations.Append(columnDefinitions,column.Name,definition,"        ");
             }
             if(column.Source.ComputedDefinition is not null){builder.AppendLine($"    [global::Seamless.Database.ComputedColumn({column.Source.Ordinal})]");}
             builder.AppendLine($"    public partial {TypeName(column.Source.Type)} {column.Name} {{ get; }}");
         }
+        AppendSqlColumnDeclarations(builder,columnDefinitions,"    ");
+        if(typedTableRules){
+            var identities=columns.Where(column=>column.Source.IsIdentity).ToArray();
+            if(identities.Length>0){
+                builder.AppendLine($"    internal static readonly global::Seamless.Database.TableIdentity[] {SqlTableDeclarations.IdentityName}=[");
+                foreach(var column in identities){
+                    var fields=new List<string>{$"Column=nameof({column.Name})"};
+                    if(column.Source.IdentitySeed!=1){fields.Add("Seed="+column.Source.IdentitySeed.ToString(CultureInfo.InvariantCulture)+"m");}
+                    if(column.Source.IdentityIncrement!=1){fields.Add("Increment="+column.Source.IdentityIncrement.ToString(CultureInfo.InvariantCulture)+"m");}
+                    if(column.Source.IsIdentityNotForReplication){fields.Add("NotForReplication=true");}
+                    builder.AppendLine($"        new(){{{string.Join(",",fields)}}},");
+                }
+                builder.AppendLine("    ];");
+            }
+            if(table is not null&&table.UniqueKeys.Count>0){
+                var propertyNames=columns.ToDictionary(column=>column.Source.Name,column=>column.Name,StringComparer.Ordinal);
+                builder.AppendLine($"    internal static readonly global::Seamless.Database.TableUniqueKey[] {SqlTableDeclarations.UniqueKeysName}=[");
+                foreach(var key in table.UniqueKeys){
+                    var keyColumns=string.Join(",",key.Columns.Select(column=>$"new(nameof({propertyNames[column.Name]}){(column.IsDescending?",true":"")})"));
+                    var systemName=key.IsSystemNamed?",IsSystemNamed=true":string.Empty;
+                    builder.AppendLine($"        new(){{Name={Literal(key.Name)},Columns=[{keyColumns}]{systemName}}},");
+                }
+                builder.AppendLine("    ];");
+            }
+        }
+        if(otherForeignKeys is{Count:>0}){
+            const string declarations="global::Seamless.Database.";
+            builder.AppendLine($"    internal static readonly {declarations}TableForeignKey[] {SqlTableDeclarations.ForeignKeyName}=[");
+            foreach(var (key,parentSchema,parentTable) in otherForeignKeys){
+                var parentType=$"global::{databaseName}.Tables.{parentSchema.Name}.{parentTable.Name}";
+                var childColumns=columns.ToDictionary(column=>column.Source.Name,column=>column.Name,StringComparer.Ordinal);
+                var parentColumns=parentTable.Columns.ToDictionary(column=>column.Source.Name,column=>column.Name,StringComparer.Ordinal);
+                var pairs=string.Join(",",key.Columns.Select(pair=>$"new(nameof({childColumns[pair.Column]}),nameof({parentType}.{parentColumns[pair.ReferencedColumn]}))"));
+                var fields=new List<string>{$"Name={Literal(key.Name)}",$"Columns=[{pairs}]"};
+                if(key.DeleteAction!="NO_ACTION"){fields.Add($"Delete={declarations}ForeignKeyAction.{Action(key.DeleteAction)}");}
+                if(key.UpdateAction!="NO_ACTION"){fields.Add($"Update={declarations}ForeignKeyAction.{Action(key.UpdateAction)}");}
+                if(key.IsDisabled){fields.Add("IsDisabled=true");}
+                if(key.IsSystemNamed){fields.Add("IsSystemNamed=true");}
+                if(key.IsNotTrusted){fields.Add("IsNotTrusted=true");}
+                builder.AppendLine($"        new {declarations}TableForeignKey<{parentType}>(){{{string.Join(",",fields)}}},");
+            }
+            builder.AppendLine("    ];");
+        }
+        if(primaryRule is not null){
+            const string declarations="global::Seamless.Database.";
+            var propertyNames=columns.ToDictionary(column=>column.Source.Name,column=>column.Name,StringComparer.Ordinal);
+            var fields=new List<string>{$"Name={Literal(primaryRule.Name)}"};
+            if(primaryRule.Columns.Any(static column=>column.IsDescending)){
+                var keyColumns=string.Join(",",primaryRule.Columns.Select(column=>$"new(nameof({propertyNames[column.Name]}){(column.IsDescending?",true":"")})"));
+                fields.Add($"Columns=[{keyColumns}]");
+            }
+            if(primaryRule.IndexType is byte layout){fields.Add($"Layout={declarations}TableKeyLayout.{(TableKeyLayout)layout}");}
+            if(primaryRule.Compression is{} compression){fields.Add($"Compression={declarations}TableKeyCompression.{compression}");}
+            if(primaryRule.IsSystemNamed){fields.Add("IsSystemNamed=true");}
+            builder.AppendLine($"    internal static readonly {declarations}TablePrimaryKey {SqlTableDeclarations.PrimaryKeyName}=new(){{{string.Join(",",fields)}}};");
+        }
+        if(typedTableRules&&table is not null){
+            AppendAuthoredRuleDeclarations(builder,table,columns,checkMethods!,triggerMethods!);
+        }
+        if(table?.TemporalPeriod is{} period){
+            var start=columns.Single(column=>column.Source.Name==period.StartColumn).Name;
+            var end=columns.Single(column=>column.Source.Name==period.EndColumn).Name;
+            var settings=new List<string>();
+            if(period.StartHidden){settings.Add("StartHidden=true");}
+            if(period.EndHidden){settings.Add("EndHidden=true");}
+            if(period.HistorySchema is{} historySchema){settings.Add("HistorySchema="+Literal(historySchema));}
+            if(period.HistoryTable is{} historyTable){settings.Add("HistoryTable="+Literal(historyTable));}
+            if(period.RetentionPeriod is{} retention){settings.Add("RetentionPeriod="+retention.ToString(CultureInfo.InvariantCulture));}
+            if(period.RetentionUnit is{} unit){settings.Add("RetentionUnit="+Literal(unit));}
+            var options=settings.Count==0?"":$"{{{string.Join(",",settings)}}}";
+            builder.AppendLine($"    internal static readonly global::Seamless.Database.TableTemporalPeriod {SqlTableDeclarations.TemporalPeriodName}=new(nameof({start}),nameof({end})){options};");
+        }
+        if(tableFeatures is not null){
+            builder.AppendLine($"    internal static readonly object?[] {SqlTableDeclarations.Name}={TableRuleDeclarations(tableFeatures)};");
+        }
         builder.AppendLine("}");
         return builder.ToString();
+
+        static ForeignKeyAction Action(string name)=>name switch{
+            "CASCADE"=>ForeignKeyAction.Cascade,"SET_DEFAULT"=>ForeignKeyAction.SetDefault,"SET_NULL"=>ForeignKeyAction.SetNull,
+            _=>throw new InvalidDataException($"外部キーの参照動作 {name} を C# に変換できません。")
+        };
     }
+
+    private static void AppendAuthoredRuleDeclarations(StringBuilder builder,TableCatalog table,IReadOnlyList<ColumnName> columns,
+        IReadOnlySet<string> checks,IReadOnlySet<string> triggers){
+        var properties=columns.ToDictionary(column=>column.Source.Name,column=>column.Name,StringComparer.Ordinal);
+        Append(nameof(TableDefaultRule),SqlTableDeclarations.DefaultsName,columns
+            .Where(column=>SqlServerImportedDefaults.CanApply(column.Source))
+            .Select(column=>$"new(nameof({column.Name}){Options(column.Source.DefaultConstraintName,column.Source.IsDefaultSystemNamed,Literal)})"));
+        Append(nameof(TableCheckRule),SqlTableDeclarations.ChecksName,table.CheckConstraints
+            .Where(check=>checks.Contains(check.Name))
+            .Select(check=>$"new({Literal(check.Name)}{Options(check.ParentColumn,check.IsSystemNamed,name=>$"nameof({properties[name]})")})"));
+        Append(nameof(TableAfterTriggerRule),SqlTableDeclarations.AfterTriggersName,table.Triggers
+            .Where(trigger=>triggers.Contains(trigger.Name))
+            .Select(trigger=>$"new({Literal(trigger.Name)}{(trigger.IsDisabled?",true":"")})"));
+
+        void Append(string type,string field,IEnumerable<string> values){
+            var rules=values.ToArray();
+            if(rules.Length==0){return;}
+            builder.AppendLine($"    internal static readonly global::Seamless.Database.{type}[] {field}=[{string.Join(",",rules)}];");
+        }
+        static string Options(string? name,bool systemNamed,Func<string,string> render){
+            if(systemNamed){return ","+(name is null?"null":render(name))+",true";}
+            return name is null?string.Empty:","+render(name);
+        }
+    }
+
+    private static bool HasNativeSqlType(ColumnCatalog column){
+        if(column.IsSynthetic||column.Type is not { ResultSqlTypeName:null } type){return false;}
+        if(type.TextBufferType is not null){return true;}
+        if(type.RuntimeType==typeof(SqlXmlValue)){return type.XmlSchemaCollectionName is null;}
+        if(type.RuntimeType==typeof(global::Seamless.Database.SqlServer.Types.Bit)){return type.SqlTypeName=="bit";}
+        if(type.RuntimeType is{} runtime){return SqlServerUdtBinary.SqlName(runtime)==type.SqlTypeName;}
+        return (type.Kind,type.SqlTypeName) switch{
+            (DatabaseTypeKind.Int16,"smallint") or (DatabaseTypeKind.Int32,"int") or (DatabaseTypeKind.Int64,"bigint")
+                or (DatabaseTypeKind.Byte,"tinyint") or (DatabaseTypeKind.Guid,"uniqueidentifier")
+                or (DatabaseTypeKind.Boolean,"bit") or (DatabaseTypeKind.Date,"date") or (DatabaseTypeKind.Single,"real")
+                or (DatabaseTypeKind.Decimal,"money")=>true,
+            (DatabaseTypeKind.Double,"float")=>type.Precision is null or 53,
+            (DatabaseTypeKind.Time,"time") or (DatabaseTypeKind.DateTime,"datetime2")
+                or (DatabaseTypeKind.DateTimeOffset,"datetimeoffset")=>type.Scale is null or 7,
+            (DatabaseTypeKind.String,"nvarchar")=>type.MaximumLength is null or -1,
+            (DatabaseTypeKind.Binary,"varbinary")=>type.MaximumLength is null or -1,
+            _=>false
+        };
+    }
+
+    // SQL Server のキーは nvarchar(max) にできない。
+    private static bool NeedsBoundedText(string name,TableCatalog table)=>
+        table.PrimaryKey?.Columns.Any(key=>key.Name==name)==true||
+        table.UniqueKeys.Any(index=>index.Columns.Any(key=>key.Name==name))||
+        table.ForeignKeys.Any(index=>index.Columns.Any(key=>key.Column==name))||
+        table.SecondaryIndexes.Any(index=>index.Column==name)||
+        table.MemoryOptimized is not null||
+        table.AdditionalIndexes?.Any(index=>index.Definition is{} definition&&
+            (definition.Kind==SqlAdditionalIndexKind.ClusteredColumnstore||definition.Keys.Any(key=>key.Name==name)))==true;
+
+    private static DatabaseCatalog UseTypedSqlServerColumns(DatabaseCatalog catalog,string typeNamespace)=>catalog with{
+        Schemas=catalog.Schemas.Select(schema=>schema with{
+            Tables=schema.Tables.Select(table=>table with{
+                Columns=table.Columns.Select(column=>{
+                    if(SqlServerUdtBinary.ClrType(column.Type.SqlTypeName) is{} type){return column with{Type=column.Type with{RuntimeType=type}};}
+                    if(column.Type.SqlTypeName=="xml"){return column with{Type=column.Type with{RuntimeType=typeof(SqlXmlValue)}};}
+                    if(column.Type is{Kind:DatabaseTypeKind.String,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} text&&
+                       !column.IsSynthetic&&column.ComputedDefinition is null&&NeedsBoundedText(column.Name,table)){
+                        return column with{Type=text with{TextBufferType=$"global::{typeNamespace}.TextWidths.TextBuffer{text.MaximumLength}"}};
+                    }
+                    return column;
+                }).ToArray()
+            }).ToArray()
+        }).ToArray()
+    };
 
     // SQL Server へ直接問い合わせる実行用のビューの行。列の順に受け取るコンストラクターで作る(GeneratedSqlViewReader)。
     private static string CreateViewRowSource(string databaseName,SchemaName schema,ViewName view)=>
@@ -792,26 +1244,61 @@ public static partial class CSharpDatabaseGenerator {
 
     private static string CreateRowSource(string namespaceName,string name,IReadOnlyList<ColumnName> columns,bool preserveSqlNames=false,string? containingClass=null){
         var builder=Header();
+        var columnDefinitions=new StringBuilder();
         builder.AppendLine($"namespace {namespaceName};");
         builder.AppendLine();
         var parameters=columns.Select(column=>{
             var attribute="";
+            if(column.Source.Type is { Kind:DatabaseTypeKind.String,Collation:{} collation }){
+                attribute=$"[property:global::Seamless.Database.Collation({Literal(collation)})] ";
+            }
             if(preserveSqlNames){
                 var type=column.Source.Type;
-                if(FileName(column.Name)!=column.Source.Name){attribute=$"[property:global::Seamless.Database.SqlName({Literal(column.Source.Name)})] ";}
+                if(FileName(column.Name)!=column.Source.Name){attribute+=$"[property:global::Seamless.Database.SqlName({Literal(column.Source.Name)})] ";}
                 if(type.SqlTypeName=="numeric"&&type.Precision is{} precision&&type.Scale is{} scale){
-                    attribute+=$"[property:global::Seamless.Database.ImportedDatabaseColumn(-1,\"numeric\",Precision={precision},Scale={scale})] ";
+                    SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(SqlTypeName:"numeric"){Precision=precision,Scale=scale},"        ");
                 }
             }
             return $"{attribute}{TypeName(column.Source.Type)} {column.Name}";
         });
         if(containingClass is not null){builder.AppendLine($"public static partial class {containingClass}{{");}
-        builder.AppendLine($"{(containingClass is null?"":"    ")}public readonly record struct {name}({string.Join(",",parameters)});");
+        var indent=containingClass is null?"":"    ";
+        var declaration=$"{indent}public readonly record struct {name}({string.Join(",",parameters)})";
+        if(columnDefinitions.Length==0){builder.AppendLine(declaration+";");}
+        else{
+            builder.AppendLine(declaration+"{");
+            AppendSqlColumnDeclarations(builder,columnDefinitions,indent+"    ");
+            builder.AppendLine(indent+"}");
+        }
         if(containingClass is not null){builder.AppendLine("}");}
         return builder.ToString();
     }
 
-    private static void AppendRoutineSource(StringBuilder builder,string databaseName,RoutineName routine) {
+    private static void AppendSqlColumnDeclarations(StringBuilder builder,StringBuilder fields,string indent){
+        if(fields.Length==0){return;}
+        builder.AppendLine($"{indent}internal static readonly global::Seamless.Database.TableColumnRule[] {SqlColumnDeclarations.Field}=[");
+        builder.Append(fields);
+        builder.AppendLine(indent+"];");
+    }
+
+    private static string SqlSignature(RoutineCatalog routine,string types,string names,string settings)=>
+        $"new({Literal(routine.SchemaName)},{Literal(routine.Name)},[{types}],[{names}])"+(settings.Length==0?"":$"{{{settings}}}");
+
+    private static string RoutineTypeSource(string sqlType){
+        var type=SqlRoutineType.Parse(sqlType);
+        var options=new List<string>();
+        if(type.Length is{} length){options.Add("Length="+length.ToString(CultureInfo.InvariantCulture));}
+        if(type.Precision is{} precision){options.Add("Precision="+precision.ToString(CultureInfo.InvariantCulture));}
+        if(type.Scale is{} scale){options.Add("Scale="+scale.ToString(CultureInfo.InvariantCulture));}
+        if(type.Schema is{} schema){options.Add("Schema="+Literal(schema));}
+        if(type.TypeName is{} name){options.Add("TypeName="+Literal(name));}
+        if(type.IsXmlDocument){options.Add("IsXmlDocument=true");}
+        if(type.IsNotNull){options.Add("IsNotNull=true");}
+        var initializer=options.Count==0?string.Empty:$"{{{string.Join(",",options)}}}";
+        return $"new(global::Seamless.Database.SqlColumnStorage.{type.Storage}){initializer}";
+    }
+
+    private static void AppendRoutineSource(StringBuilder builder,string databaseName,RoutineName routine,List<string> sqlSignatures) {
         // [名前] 関数・手続きの名前はメソッド名、スキーマは受け手(I<スキーマ>Reader)。SQL の名前が違うときだけ SqlName で持つ。
         if(SqlNameAttribute(routine.Name,routine.Source.Name) is{Length:>0} sqlName){builder.AppendLine("        "+sqlName);}
         var parameterNames=RoutineParameterNames(routine.Source,hasReceiver:routine.ReaderBody is not null);
@@ -827,17 +1314,18 @@ public static partial class CSharpDatabaseGenerator {
                 const string tableReturnType="global::Seamless.Collections.ISet";
                 if(routine.ReaderBody is not null&&routine.InlineTableFunctionSchemaBinding is{} schemaBinding){
                     var ordered=routine.Source.Parameters.OrderBy(static value=>value.Ordinal).ToArray();
-                    var types=string.Join(",",ordered.Select(static parameter=>Literal(SqlServerSchemaScript.TypeText(parameter.Type))));
+                    var types=string.Join(",",ordered.Select(static parameter=>RoutineTypeSource(SqlServerSchemaScript.TypeText(parameter.Type))));
                     var names=string.Join(",",ordered.Select(static parameter=>Literal(parameter.Name)));
                     var native=routine.NativeTableFunction?",IsNativeTableFunction=true":"";
-                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},IsInlineTableFunction=true,IsSchemaBound={(schemaBinding?"true":"false")}{native})]");
+                    sqlSignatures.Add(SqlSignature(routine.Source,types,names,
+                        $"IsInlineTableFunction=true,IsSchemaBound={(schemaBinding?"true":"false")}{native}"));
                 }
                 if(routine.ReaderBody is not null&&routine.HasMultiStatementTableBody){
                     var ordered=routine.Source.Parameters.OrderBy(static value=>value.Ordinal).ToArray();
-                    var types=string.Join(",",ordered.Select(static parameter=>Literal(SqlServerSchemaScript.TypeText(parameter.Type))));
+                    var types=string.Join(",",ordered.Select(static parameter=>RoutineTypeSource(SqlServerSchemaScript.TypeText(parameter.Type))));
                     var names=string.Join(",",ordered.Select(static parameter=>Literal(parameter.Name)));
-                    var columns=string.Join(",",routine.Columns.Select(static column=>Literal(SqlServerSchemaScript.TypeText(column.Source.Type))));
-                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnTableTypes=new string[]{{{columns}}})]");
+                    var columns=string.Join(",",routine.Columns.Select(static column=>RoutineTypeSource(SqlServerSchemaScript.TypeText(column.Source.Type))));
+                    sqlSignatures.Add(SqlSignature(routine.Source,types,names,$"ReturnColumns=[{columns}]"));
                 }
                 AppendFunctionMethod(builder,
                     $"        public {tableReturnType}<global::{databaseName}.{RoutineRowQualifier(routine)}.{routine.TypeName}> {routine.Name}({parameters})",
@@ -845,14 +1333,17 @@ public static partial class CSharpDatabaseGenerator {
                     outputParameters);
                 break;
             case RoutineKind.ScalarFunction:
-                if(routine.Source.ReturnType is{} sqlReturn&&routine.Source.Parameters.All(static parameter=>!parameter.IsOutput&&!parameter.IsTableValued)){
+                if(routine.Source.ReturnType is{} sqlReturn&&routine.Source.Parameters.All(static parameter=>!parameter.IsOutput&&!parameter.IsTableValued)
+                    &&(routine.Source.IsSchemaBound||SqlServerRoutineCompiler.NativeSnapshotLanguage(routine.Source) is not null
+                        ||!MatchesInferredScalarSqlType(sqlReturn)||routine.Source.Parameters.Any(parameter=>!MatchesInferredScalarSqlType(parameter.Type)))){
                     var ordered=routine.Source.Parameters.OrderBy(static parameter=>parameter.Ordinal).ToArray();
-                    var types=string.Join(",",ordered.Select(static parameter=>Literal(SqlServerSchemaScript.TypeText(parameter.Type))));
+                    var types=string.Join(",",ordered.Select(static parameter=>RoutineTypeSource(SqlServerSchemaScript.TypeText(parameter.Type))));
                     var names=string.Join(",",ordered.Select(static parameter=>Literal(parameter.Name)));
                     var scalarSchemaBinding=routine.Source.IsSchemaBound?",IsSchemaBound=true":"";
                     var nativeLanguage=SqlServerRoutineCompiler.NativeSnapshotLanguage(routine.Source) is{} language
                         ?",NativeSnapshotLanguage="+Literal(language):"";
-                    builder.AppendLine($"        [global::Seamless.Database.ImportedDatabaseRoutine(ParameterTypes=new string[]{{{types}}},ParameterNames=new string[]{{{names}}},ReturnSqlType={Literal(SqlServerSchemaScript.TypeText(sqlReturn))}{scalarSchemaBinding}{nativeLanguage})]");
+                    sqlSignatures.Add(SqlSignature(routine.Source,types,names,
+                        $"ReturnValue={RoutineTypeSource(SqlServerSchemaScript.TypeText(sqlReturn))}{scalarSchemaBinding}{nativeLanguage}"));
                 }
                 var scalarType=routine.Source.ReturnType is null
                     ?"object?"
@@ -860,6 +1351,11 @@ public static partial class CSharpDatabaseGenerator {
                 var scalarBody=$"throw new global::System.NotSupportedException({Literal($"Imported SQL Server scalar function '{routine.Source.SchemaName}.{routine.Source.Name}' requires relational-algebra execution.")});";
                 if(HasRoutineImplementation(routine.Source)){scalarBody=routine.Source.Implementation!.CSharpBody;}
                 if(routine.ReaderBody is not null){scalarBody=routine.ReaderBody;}
+                if(routine.StaticScalar is{} scalar){
+                    var arguments=string.Join(",",routine.Source.Parameters.OrderBy(static parameter=>parameter.Ordinal)
+                        .Select(parameter=>parameterNames[parameter.Name]));
+                    scalarBody=$"return {scalar.Name}({arguments});";
+                }
                 AppendFunctionMethod(builder,
                     $"        public {scalarType} {routine.Name}({parameters})",
                     scalarBody,
@@ -877,6 +1373,10 @@ public static partial class CSharpDatabaseGenerator {
             default:
                 throw new ArgumentOutOfRangeException();
         }
+
+        static bool MatchesInferredScalarSqlType(DatabaseType type)=>
+            SqlRoutineSignatures.ScalarSqlType(TypeName(type with{IsNullable=false})) is{} inferred
+            &&(type.SqlTypeName is null||string.Equals(inferred,SqlServerSchemaScript.TypeText(type),StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool HasRoutineImplementation(RoutineCatalog routine){
@@ -1233,7 +1733,7 @@ public static partial class CSharpDatabaseGenerator {
 
     private static StringBuilder Header() => new("#nullable enable\n#pragma warning disable CS8981\n");
     private static string Escape(string value)=>value.Replace("\\","\\\\",StringComparison.Ordinal).Replace("\"","\\\"",StringComparison.Ordinal);
-    private static string Literal(string?value){if(value is null){return "null";}return $"\"{Escape(value)}\"";}
+    private static string Literal(string? value)=>value is null?"null":Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(value,true);
     private static string FileName(string identifier)=>identifier.TrimStart('@');
     /// <summary>識別子と SQL の名前が違うときだけの [SqlName]。同じなら空。</summary>
     internal static string SqlNameAttribute(string identifier,string sqlName)=>FileName(identifier)==sqlName?"":$"[global::Seamless.Database.SqlName({Literal(sqlName)})]";
@@ -1247,6 +1747,10 @@ public static partial class CSharpDatabaseGenerator {
         return result;
     }
     private static string TypeName(DatabaseType type) {
+        if(type.TextBufferType is{} buffer){
+            var text=$"global::Seamless.Collections.FixedText<{buffer}>";
+            return type.IsNullable?text+"?":text;
+        }
         var name=type.RuntimeType is null
             ?type.Kind switch {
             DatabaseTypeKind.Boolean=>"bool",
@@ -1274,8 +1778,10 @@ public static partial class CSharpDatabaseGenerator {
     private sealed record ColumnName(ColumnCatalog Source,string Name);
     private sealed record TableName(TableCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns);
     private sealed record ViewName(ViewCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns);
+    private sealed record StaticScalar(string Name,string Body);
     private sealed record RoutineName(RoutineCatalog Source,string Name,string TypeName,IReadOnlyList<ColumnName> Columns,string Schema){
         internal string? ReaderBody{get;set;}
+        internal StaticScalar? StaticScalar{get;set;}
         internal string? ReaderDiagnostic{get;set;}
         internal bool OwnerRestore{get;set;}
         internal bool? InlineTableFunctionSchemaBinding{get;set;}

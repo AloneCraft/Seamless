@@ -10,7 +10,7 @@ public sealed record ComparisonDatabase(string Name,string GeneratedName,string 
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? GeneratedNamespace{get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]public bool RuntimeSqlEnabled{get;init;}
     [JsonIgnore]public string TypeNamespace=>this.GeneratedNamespace??this.GeneratedName;
-    [JsonIgnore]public string TypeFullName=>this.TypeNamespace+"."+this.GeneratedName;
+    [JsonIgnore]public string TypeFullName=>this.TypeNamespace+"."+GeneratedDatabase.ContainerClassName;
 }
 public sealed record ComparisonGeneration(string Id,string ProductVersion,DateTimeOffset CapturedUtc,IReadOnlyList<ComparisonDatabase> Databases,string SchemaAssembly="schema/TestSeamless.Schema.dll",string? ModuleManifest=null,string State="Prepared",string SourceServer="localhost",bool SourceIntegratedSecurity=true){
     public IReadOnlyList<string> SourceDatabaseNames{get;init;}=[];

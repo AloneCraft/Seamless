@@ -3,9 +3,11 @@
 @using System.Globalization
 
 <section class="DB情報 DB校正設定" aria-label="@表示文言.取得("DB 設定")">
+    @if(!this.タブ内か){
     <button type="button" class="控えめボタン" aria-expanded="@this.表示中か.ToString().ToLowerInvariant()" @onclick="表示切替時Async">
         @表示文言.取得("DB 設定")
     </button>
+    }
     @if(this.表示中か){
         @if(this.設定 is{} 現在){
             @if(現在.AutomaticCalibration is{} 自動校正){
@@ -33,6 +35,12 @@
 
 @code{
     [Parameter,EditorRequired]public string DBID{get;set;}="";
+    [Parameter]public bool タブ内か{get;set;}
+    protected override Task OnInitializedAsync(){
+        if(!this.タブ内か){return Task.CompletedTask;}
+        this.表示中か=true;
+        return this.読込時Async();
+    }
     private readonly CancellationTokenSource 寿命=new();
     private bool 表示中か,処理中か,競合か;
     private string 入力="0";

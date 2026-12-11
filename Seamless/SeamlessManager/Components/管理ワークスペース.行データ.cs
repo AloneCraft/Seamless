@@ -7,6 +7,11 @@ public partial class 管理ワークスペース{
         !this.ロール表示か&&!this.設定表示か&&!this.利用者管理表示か&&!this.監査表示か&&!this.プロジェクト表示か;
     private bool テーブル一覧表示か=>this.選択DBID is{} ID&&this.テーブル一覧選択中か(ID);
     private static string リレーションシップID(string ID)=>"relationships:"+ID;
+    private readonly HashSet<string> リレーションシップCSharp表示=new(StringComparer.Ordinal);
+    private void リレーションシップ表示変更(string ID,bool ソースを表示){
+        if(ソースを表示){this.リレーションシップCSharp表示.Add(ID);}
+        else{this.リレーションシップCSharp表示.Remove(ID);}
+    }
     private (string DB,(string 表,string 名前,long 回数) 項目)? ツリー関係選択;
     private void 図の関係選択を反映(string ID,(string 表,string 名前)? 項目){
         if(!this.リレーションシップ選択中か(ID)){return;}
@@ -19,18 +24,16 @@ public partial class 管理ワークスペース{
             this.DBツリーのスキーマを初期表示(ID,状態);
         }
     }
-    private async Task ツリー関係選択Async(string ID,(string 表,string 名前) 項目){
-        if(!this.リレーションシップ選択中か(ID)){await this.リレーションシップを開くAsync(ID);}
-        if(this.リレーションシップ選択中か(ID)){
-            this.ツリー関係選択=(ID,(項目.表,項目.名前,(this.ツリー関係選択?.項目.回数??0)+1));
-        }
-    }
+    private Task ツリー関係選択Async(string ID,(string 表,string 名前) 項目)=>this.リレーションシップを開くAsync(ID,項目);
     private bool リレーションシップ選択中か(string ID)=>this.選択作業文書ID==リレーションシップID(ID)&&
         !this.ロール表示か&&!this.設定表示か&&!this.利用者管理表示か&&!this.監査表示か&&!this.プロジェクト表示か;
-    private Task リレーションシップを開くAsync(string ID)=>this.処理Async(async()=>{
-        await this.DBを開くAsync(ID);
-        if(this.選択DBID==ID&&this.文書一覧.ContainsKey(ID)){this.選択作業文書ID=リレーションシップID(ID);}
-    });
+    private Task リレーションシップを開くAsync(string ID,(string 表,string 名前)? 項目=null)=>this.処理Async(async()=>{
+        var 世代=await this.ノード選択を始めるAsync();
+        if(!this.ノード選択中か(世代)||!this.文書一覧.ContainsKey(ID)){return;}
+        this.文書を選ぶ(ID);
+        this.選択作業文書ID=リレーションシップID(ID);
+        this.図の関係選択を反映(ID,項目);
+    },"リレーションシップの定義を読み込み中");
     private async Task<ツリー操作結果> リレーションシップ変更Async(文書状態 文書,string 表,ForeignKeyDesign[] 参照){
         if(this.編集できる文書(文書.DB.Id,out var 拒否) is null){return 拒否!;}
         if(文書.DB変更 is{Delete:true}){return new(表示文言.取得("このDBは削除予定です。"));}
@@ -75,15 +78,16 @@ public partial class 管理ワークスペース{
         .Where(項目=>項目.Kind is "Table" or "Set"&&文書.公開済みか(項目.Kind,項目.Id));
     private bool 一括表示表か(string ID,string 表)=>this.一括選択表.GetValueOrDefault(ID)==表;
     private Task テーブル一覧を開くAsync(string ID)=>this.処理Async(async()=>{
-        await this.DBを開くAsync(ID);
-        if(this.選択DBID!=ID||!this.文書一覧.TryGetValue(ID,out var 文書)){return;}
+        var 世代=await this.ノード選択を始めるAsync();
+        if(!this.ノード選択中か(世代)||!this.文書一覧.TryGetValue(ID,out var 文書)){return;}
+        this.文書を選ぶ(ID);
         this.選択作業文書ID=テーブル一覧ID(ID);
         var 表一覧=一括編集対象(文書).ToArray();
         var 初期表=表一覧.FirstOrDefault(表=>this.一括表示表か(ID,表.Id))
             ??表一覧.FirstOrDefault(表=>表.Id==this.選択表名)??表一覧.FirstOrDefault();
         if(初期表 is not null){this.一括表示を切り替える(ID,初期表.Id);}
         else{this.一括選択表.Remove(ID);}
-    });
+    },"テーブル一覧を読み込み中");
     private void 一括表示を切り替える(string ID,string? 表名){
         if(!this.テーブル一覧選択中か(ID)||!this.文書一覧.TryGetValue(ID,out var 文書)||
            一括編集対象(文書).FirstOrDefault(表=>表.Id==表名) is not{} 表){return;}
@@ -98,7 +102,7 @@ public partial class 管理ワークスペース{
         var 表一覧=this.行変更表(ID).ToArray();
         if(表一覧.Any(表=>表.行確定中か)){return;}
         foreach(var 表 in 表一覧){await 表.変更取消();}
-    });
+    },"行の変更を取り消しています");
     private Task 行変更を一括保存Async(string ID)=>this.処理Async(async()=>{
         if(!this.テーブル一覧選択中か(ID)||!this.文書一覧.TryGetValue(ID,out var 文書)||
            !this.行変更権限があるか(文書.DB.Name)){return;}
@@ -123,5 +127,5 @@ public partial class 管理ワークスペース{
         }finally{
             foreach(var 表 in 表一覧){表.保存終了();}
         }
-    });
+    },"テーブルの行変更を保存中");
 }

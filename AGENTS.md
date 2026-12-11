@@ -22,6 +22,8 @@ You are a professional assistant. You must conduct all interactions, explanation
 - 指示が曖昧なときは、仕様を決めずに利用者へ確認する。確認を待つ間に進める必要がある部分は、仮の動きを作らず、画面や結果に赤い「未対応」表示を出す（またはコンパイルエラー・例外で明示する）。
 - 処理できない入力に出会ったときに、黙って別の動きへ切り替える回避（フォールバック）を入れない。
 - 新しい公開型・公開メンバーを足すときは、その根拠（利用者の指示・設計書）をコミット本文か設計書に書く。根拠を確認した結果は `Document/refactoring-designs/20261111-機能の棚卸し.md` の棚卸し表と同じ形で残す。
+## リリース前の不変条件
+- 製品をリリースするまで互換性は考慮しない。現行のソースと試験を新仕様に移し、旧仕様専用の公開型と読み取り分岐を削除する。
 ## Database Change Policy
 - When changing local database schema or persisted data such as `Work\UI\runs.db`, apply the database change directly to the target database with an explicit backup.
 - Do not rely on application startup, schema version bumps, automatic deletion, or automatic migration code to perform local DB changes unless the user explicitly requests that approach.

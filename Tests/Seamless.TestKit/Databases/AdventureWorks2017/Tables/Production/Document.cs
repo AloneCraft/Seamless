@@ -4,37 +4,40 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Computed\",\"Name\":\"DocumentLevel\",\"ComputedDefinition\":\"([DocumentNode].[GetLevel]())\",\"IsComputedPersisted\":false},{\"Kind\":\"Default\",\"Name\":\"FolderFlag\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_Document_FolderFlag\"},{\"Kind\":\"Default\",\"Name\":\"ChangeNumber\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_Document_ChangeNumber\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Document_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Document_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Document_DocumentLevel_DocumentNode\",\"Columns\":[{\"Name\":\"DocumentLevel\",\"IsDescending\":false},{\"Name\":\"DocumentNode\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Document_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"UQ__Document__F73921F7C5112C2E\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":true}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Document_Employee_Owner\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Employee\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Document_Status\",\"Definition\":\"([Status]\\u003E=(1) AND [Status]\\u003C=(3))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Status\"}}]")]
 public partial struct Document {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(892,"hierarchyid",null,IsSynthetic=false)]
     public partial byte[] DocumentNode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     [global::Seamless.Database.ComputedColumn(1)]
     public partial short? DocumentLevel { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Title { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int Owner { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"bit",null,IsSynthetic=false)]
     public partial global::Seamless.Database.SqlServer.Types.Bit FolderFlag { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(400,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string FileName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string FileExtension { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(5,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Revision { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ChangeNumber { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte Status { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? DocumentSummary { get; }
     [global::Seamless.Database.SqlName("Document")]
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"varbinary",null,IsSynthetic=false)]
     public partial byte[]? Document_D6BD8C0A { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@DocumentNode)){Storage=global::Seamless.Database.SqlColumnStorage.HierarchyId,Length=892},
+        new(nameof(@Title)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@FolderFlag)){Storage=global::Seamless.Database.SqlColumnStorage.Bit,Length=1},
+        new(nameof(@FileName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=400},
+        new(nameof(@FileExtension)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=8},
+        new(nameof(@Revision)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=5},
+        new(nameof(@DocumentSummary)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar},
+        new(nameof(@Document_D6BD8C0A)){Storage=global::Seamless.Database.SqlColumnStorage.VarBinary},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Computed", @Name="DocumentLevel", @ComputedDefinition="([DocumentNode].[GetLevel]())", @IsComputedPersisted=false}, new {@Kind="Default", @Name="FolderFlag", @DefaultDefinition="((0))", @DefaultConstraintName="DF_Document_FolderFlag"}, new {@Kind="Default", @Name="ChangeNumber", @DefaultDefinition="((0))", @DefaultConstraintName="DF_Document_ChangeNumber"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_Document_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_Document_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Document_DocumentLevel_DocumentNode", @Columns=new object?[]{new {@Name="DocumentLevel", @IsDescending=false}, new {@Name="DocumentNode", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Document_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="UniqueKey", @Definition=new {@Name="UQ__Document__F73921F7C5112C2E", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=true}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Document_Employee_Owner", @ReferencedSchema="HumanResources", @ReferencedTable="Employee", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_Document_Status", @Definition="([Status]>=(1) AND [Status]<=(3))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Status"}}};
 }

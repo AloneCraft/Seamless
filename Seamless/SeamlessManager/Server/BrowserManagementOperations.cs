@@ -1,7 +1,12 @@
 namespace Seamless.Management.Server;
 
 /// <summary>画面の回線が残っていても、新しい管理操作の受付時にセッションを検査する。</summary>
-public sealed partial class BrowserManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations,IGatewaySqlProcedureHistoryOperations{
+public sealed partial class BrowserManagementOperations:IManagementOperations,IManagementSourceOperations,IManagedDatabaseSourceOperations,IGatewaySqlProcedureHistoryOperations,IRelationalConversionOperations{
+    bool IRelationalConversionOperations.CanConvertRelations=>this.operations is IRelationalConversionOperations{CanConvertRelations:true};
+    Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>((IRelationalConversionOperations)this.operations).PreviewRelationsAsync(id,version,name,cancellationToken));
+    Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>((IRelationalConversionOperations)this.operations).SaveRelationsAsync(preview,cancellationToken));
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeTraceAsync(()=>this.operations.ServerHealthAsync(cancellationToken));
     Task<SqlProcedureExecution[]> IGatewaySqlProcedureHistoryOperations.ReadSqlProcedureHistoryAsync(GatewaySqlProcedureHistoryRequest request,CancellationToken cancellationToken)=>

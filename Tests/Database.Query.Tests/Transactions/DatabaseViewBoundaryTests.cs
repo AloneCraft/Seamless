@@ -17,7 +17,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             public readonly record struct Sale(int Id,int? Item);
             public readonly record struct Item(int Id,int? Category);
             public readonly record struct Category(int Id,int? Code,int Price);
-            public readonly record struct Result(int Price);
+            public readonly record struct Result(int Price){internal const bool __TranslatedSqlView=true;}
             public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
                 public Table<int,Sale> Sales=>this.Table<int,Sale>(static row=>row.Id);
                 public Table<int,Item> Items=>this.Table<int,Item>(static row=>row.Id);
@@ -25,7 +25,6 @@ public sealed partial class DatabaseTransactionExpansionTests{
             }
             public static class Views{
                 extension(Database.IReader q){
-                    [ImportedDatabaseView]
                     public global::Seamless.Collections.ISet<Result> NestedPairs=>SqlProjection.ProjectRows(
                         q.Sales.JoinPairs((q.Items.Where(item=>item.Id>0).JoinPairs(q.Categories,item=>item.Category,category=>category.Code)),
                             sale=>sale.Item,item=>(int?)item.Item1.Id),
@@ -89,7 +88,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             namespace LeftJoinPairsBoundary;
             internal static partial class DatabaseGenerator;
             public readonly record struct Input(int Id,int? Code,int Value);
-            public readonly record struct Result(int LeftId,int? Value);
+            public readonly record struct Result(int LeftId,int? Value){internal const bool __TranslatedSqlView=true;}
             public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
                 public Table<int,Input> Outer=>this.Table<int,Input>(static row=>row.Id);
                 public Table<int,Input> Inner=>this.Table<int,Input>(static row=>row.Id);
@@ -111,7 +110,6 @@ public sealed partial class DatabaseTransactionExpansionTests{
                     return null;
                 }
                 extension(Database.IReader q){
-                    [ImportedDatabaseView]
                     public global::Seamless.Collections.ISet<Result> LeftPairs=>SqlProjection.ProjectRows(
                         Receiver(q.Outer).LeftJoinPairs<Input,Input,int?>(q.Inner,innerKeySelector:Selector("right"),
                             outerKeySelector:Selector("left"))

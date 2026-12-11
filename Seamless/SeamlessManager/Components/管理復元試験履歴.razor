@@ -5,6 +5,12 @@
     @foreach(var 記録 in this.履歴){
         <details @key="記録.Id">
             <summary>@復元試験状態(記録) · @時刻(記録.ScheduledAt)</summary>
+            @if(!記録.Skipped&&記録.StartedAt is{} 開始){
+                var 段階=記録.Opened?"DB の読み取りを確認":記録.FilesVerified?"DB を開く":"署名とファイルを確認";
+                var 経過=(記録.CompletedAt??DateTimeOffset.UtcNow)-開始;
+                <管理経過時計 操作キー="@("restore:"+記録.Id)" 状態="@時計状態(記録.State)" 案内="@段階"
+                             対象="@記録.Machine" 経過ミリ秒="@((long)Math.Max(0,経過.TotalMilliseconds))"/>
+            }
             <dl class="対象情報">
                 <dt>開始</dt><dd>@時刻(記録.StartedAt)</dd>
                 <dt>終了</dt><dd>@時刻(記録.CompletedAt)</dd>
@@ -30,6 +36,9 @@
     [Parameter,EditorRequired] public IReadOnlyList<DatabaseBackupRehearsalStatus> 履歴{get;set;}=[];
 
     private static string 時刻(DateTimeOffset? 日時)=>日時?.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss zzz")??"記録なし";
+    private static string 時計状態(OperationState 状態)=>状態 switch{
+        OperationState.Succeeded=>"succeeded",OperationState.Running=>"background",OperationState.Cancelled=>"cancelled",_=>"failed"
+    };
 
     private static string 復元試験状態(DatabaseBackupRehearsalStatus 記録)=>記録.Skipped?"未実行":記録.State switch{
         OperationState.Succeeded=>"合格",

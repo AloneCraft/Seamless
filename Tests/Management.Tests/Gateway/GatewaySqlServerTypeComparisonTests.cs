@@ -165,7 +165,7 @@ public sealed class GatewaySqlServerTypeComparisonTests{
         try{
             using var image=new MemoryStream(compiled.AssemblyBytes);
             var assembly=context.LoadFromStream(image);
-            var dbType=assembly.GetType("StreamingRules.StreamingRules",throwOnError:true)!;
+            var dbType=assembly.GetType("StreamingRules.DatabaseContainer",throwOnError:true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(dbType,[DatabaseContainerOptions.InMemory])!;
             dynamic db=database;
             var itemKey=assembly.GetType("StreamingRules.Keys.dbo.Items",throwOnError:true)!;
@@ -252,12 +252,12 @@ public sealed class GatewaySqlServerTypeComparisonTests{
                 new global::Seamless.Management.SourceFile("UpdateFixture.cs","""
                     namespace StreamingRules;
                     public static class UpdateFixture{
-                        public static long Apply(StreamingRules db,int count)=>db.dbo.Items.UpdateRange(
+                        public static long Apply(DatabaseContainer db,int count)=>db.dbo.Items.UpdateRange(
                             global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Range(1,count),static id=>new Keys.dbo.Items(id)),
                             static row=>new(new(row.Id),row.Score+2));
-                        public static long Insert(StreamingRules db,int count)=>db.dbo.Items.InsertRange(
+                        public static long Insert(DatabaseContainer db,int count)=>db.dbo.Items.InsertRange(
                             global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Range(3001,count),static id=>new Tables.dbo.Items(new(id),id)));
-                        public static long Delete(StreamingRules db,int count)=>db.dbo.Items.DeleteRange(
+                        public static long Delete(DatabaseContainer db,int count)=>db.dbo.Items.DeleteRange(
                             global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Range(3001,count),static id=>new Keys.dbo.Items(id)));
                     }
                     """)).ToArray(),[]);
@@ -267,7 +267,7 @@ public sealed class GatewaySqlServerTypeComparisonTests{
         try{
             using var image=new MemoryStream(compiled.AssemblyBytes);
             var assembly=context.LoadFromStream(image);
-            var dbType=assembly.GetType("StreamingRules.StreamingRules",throwOnError:true)!;
+            var dbType=assembly.GetType("StreamingRules.DatabaseContainer",throwOnError:true)!;
             var operations=assembly.GetType("StreamingRules.UpdateFixture",throwOnError:true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(dbType,[DatabaseContainerOptions.InMemory])!;
             var adapter=new InProcessDatabaseAdapter(database);
@@ -318,7 +318,7 @@ public sealed class GatewaySqlServerTypeComparisonTests{
         try{
             using var image=new MemoryStream(compiled.AssemblyBytes);
             var assembly=context.LoadFromStream(image);
-            var dbType=assembly.GetType("StreamingRules.StreamingRules",throwOnError:true)!;
+            var dbType=assembly.GetType("StreamingRules.DatabaseContainer",throwOnError:true)!;
             var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
             using var database=(DatabaseContainer)Activator.CreateInstance(dbType,
                 [DatabaseContainerOptions.InMemory with{TemporaryDirectory=data}])!;
@@ -390,7 +390,7 @@ public sealed class GatewaySqlServerTypeComparisonTests{
         try{
             using var image=new MemoryStream(compiled.AssemblyBytes);
             var assembly=context.LoadFromStream(image);
-            var dbType=assembly.GetType("NativeReset.NativeReset",throwOnError:true)!;
+            var dbType=assembly.GetType("NativeReset.DatabaseContainer",throwOnError:true)!;
             var orderKey=assembly.GetType("NativeReset.Keys.dbo.Orders",throwOnError:true)!;
             var orderRow=assembly.GetType("NativeReset.Tables.dbo.Orders",throwOnError:true)!;
             var historyRow=assembly.GetType("NativeReset.Tables.dbo.History",throwOnError:true)!;
@@ -424,7 +424,7 @@ public sealed class GatewaySqlServerTypeComparisonTests{
             var oldContext=new global::System.Runtime.Loader.AssemblyLoadContext(null,isCollectible:true);
             try{
                 var oldAssembly=oldContext.LoadFromStream(oldImage);
-                var oldType=oldAssembly.GetType("NativeReset.NativeReset",throwOnError:true)!;
+                var oldType=oldAssembly.GetType("NativeReset.DatabaseContainer",throwOnError:true)!;
                 var oldKey=oldAssembly.GetType("NativeReset.Keys.dbo.History",throwOnError:true)!;
                 var oldRow=oldAssembly.GetType("NativeReset.Tables.dbo.History",throwOnError:true)!;
                 using var oldDatabase=(DatabaseContainer)Activator.CreateInstance(oldType,[options])!;

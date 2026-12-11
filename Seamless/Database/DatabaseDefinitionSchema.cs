@@ -64,11 +64,11 @@ public sealed class DatabaseDefinitionSchema{
         var nullability=new NullabilityInfoContext();
         var ordinal=0;
         var members=rowType.GetMembers(BindingFlags.Public|BindingFlags.Instance)
-            .Where(member=>member is FieldInfo||member is PropertyInfo property&&property.GetMethod is not null&&property.GetIndexParameters().Length==0)
+            .Where(member=>member is FieldInfo||member is PropertyInfo property&&property.GetMethod?.IsPublic==true&&property.GetIndexParameters().Length==0)
             .OrderBy(member=>member.MetadataToken);
         foreach(var member in members){
             if(member is PropertyInfo&&member.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(rowType)){continue;}
-            var imported=member.GetCustomAttribute<ImportedDatabaseColumnAttribute>();
+            var imported=SqlColumnDeclarations.Read(member);
             if(imported?.IsSynthetic==true){continue;}
             Type clrType;
             NullabilityState state;

@@ -10,7 +10,7 @@ public sealed partial class GatewayTransactionManager{
     internal async Task<CatalogPublication> CreateDatabaseAsync(DatabaseCatalog definition,AuthorizationLease authorization,Guid serverResource,
         Func<DatabaseCatalog,GeneratedDatabase,IDatabaseImportSource>? initialDataSource=null,CancellationToken cancellationToken=default,
         Action<GeneratedDatabase,IDatabaseImportSource,IReadOnlyDictionary<string,long>>? verifyInitialData=null,
-        IReadOnlyDictionary<(string Schema,string Table),DatabaseTableStorageOptions>? tableSizing=null){
+        IReadOnlyDictionary<(string Schema,string Table),DatabaseTableStorageOptions>? tableSizing=null,Action<string>? importPhase=null){
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(authorization);
         authorization.Demand(serverResource,SecurityPermission.CreateDatabase);
@@ -21,6 +21,7 @@ public sealed partial class GatewayTransactionManager{
         }
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(authorization.CancellationToken,cancellationToken);
         var token=cancellation.Token;
+        importPhase?.Invoke("WaitingToBuild");
         await this.databaseCreation.WaitAsync(token).ConfigureAwait(false);
         try{
             int id;
@@ -48,7 +49,7 @@ public sealed partial class GatewayTransactionManager{
             try{
                 using var context=DatabaseRegistry.EnterSqlSession(session);
                 this.failureInjection?.Invoke(GatewayCommitPhase.BeforeCandidateBuild,id);
-                using var candidate=await this.generationStore!.BuildAsync(schema,this.Profile(id),owner,token).ConfigureAwait(false);
+                using var candidate=await this.generationStore!.BuildAsync(schema,this.Profile(id),owner,null,token,importPhase).ConfigureAwait(false);
                 unsealedDirectory=candidate.Directory;
                 this.failureInjection?.Invoke(GatewayCommitPhase.CandidateBuilt,id);
                 var source=initialDataSource?.Invoke(definition,candidate.Artifact.Generated);
@@ -72,6 +73,7 @@ public sealed partial class GatewayTransactionManager{
                 lock(this.gate){handle=state.Generations[prepared.Reference.GenerationId];}
                 var registration=this.VersionedRegistration(handle,definition.Name);
                 if(source is not null){
+                    importPhase?.Invoke("ValidatingPublication");
                     var privateRegistry=new DatabaseRegistry();
                     privateRegistry.PublishCreated(registration);
                     using var execution=prepared.Loaded.Database.EnterGatewayVersionedExecution(owner,transaction.Scope!);
@@ -80,6 +82,7 @@ public sealed partial class GatewayTransactionManager{
                         (schemaName,table)=>prepared.Loaded.Adapter.HasNativeIntegerPrimaryKey(schemaName+"."+table));
                 }
                 this.failureInjection?.Invoke(GatewayCommitPhase.GenerationSealed,id);
+                importPhase?.Invoke("Publishing");
                 var epoch=Interlocked.Increment(ref this.nextGenerationEpoch);
                 var change=new GenerationChange(definition.Name,epoch,prepared.Reference);
                 state.WriteDatabase(transaction.Scope!,change);

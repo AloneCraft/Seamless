@@ -16,6 +16,7 @@ import java.util.logging.Logger;
 
 /** DataGrip の JDBC カタログで SQL Server の番号付きルーチンを分類する。 */
 public final class SeamlessSqlServerDriver implements Driver {
+    private static final String SEAMLESS_URL = "jdbc:seamless-sqlserver://";
     private final Driver driver;
 
     public SeamlessSqlServerDriver() throws SQLException {
@@ -28,32 +29,43 @@ public final class SeamlessSqlServerDriver implements Driver {
     }
 
     @Override public Connection connect(String url, Properties properties) throws SQLException {
-        Connection connection = driver.connect(url, properties);
+        boolean compatibilityProfile = url != null && url.regionMatches(true, 0, SEAMLESS_URL, 0, SEAMLESS_URL.length());
+        Connection connection = driver.connect(sqlServerUrl(url), properties);
         if (connection == null) return null;
         return proxy(Connection.class, (wrapper, method, args) -> {
             if (method.getName().equals("getMetaData")) {
-                return metadata(connection.getMetaData(), (Connection) wrapper);
+                return metadata(connection.getMetaData(), (Connection) wrapper, compatibilityProfile);
             }
             return invoke(connection, method, args);
         });
     }
 
-    private static DatabaseMetaData metadata(DatabaseMetaData source, Connection connection) {
+    private static DatabaseMetaData metadata(DatabaseMetaData source, Connection connection, boolean compatibilityProfile) {
         return proxy(DatabaseMetaData.class, (wrapper, method, args) -> {
             String name = method.getName();
             if (name.equals("getConnection")) return connection;
             Object result = invoke(source, method, args);
             return switch (name) {
-                case "getProcedures" -> routines((ResultSet) result, true, true);
-                case "getProcedureColumns" -> routines((ResultSet) result, true, false);
-                case "getFunctions", "getFunctionColumns" -> routines((ResultSet) result, false, false);
+                case "getProcedures" -> routines((ResultSet) result, true, true, compatibilityProfile);
+                case "getProcedureColumns" -> routines((ResultSet) result, true, false, compatibilityProfile);
+                case "getFunctions", "getFunctionColumns" -> routines((ResultSet) result, false, false, compatibilityProfile);
                 default -> result;
             };
         });
     }
 
-    private static ResultSet routines(ResultSet source, boolean procedures, boolean procedureList) {
+    private static ResultSet routines(ResultSet source, boolean procedures, boolean procedureList, boolean compatibilityProfile) {
+        String suffix = procedures ? ";1" : ";0";
         return proxy(ResultSet.class, (wrapper, method, args) -> {
+            // SQL Server の JDBC が分類に用いる番号は、オブジェクトの識別子には含まれない。
+            if (compatibilityProfile && args != null && args.length >= 1 &&
+                    (Integer.valueOf(3).equals(args[0]) || "FUNCTION_NAME".equalsIgnoreCase(String.valueOf(args[0]))
+                            || "PROCEDURE_NAME".equalsIgnoreCase(String.valueOf(args[0]))) &&
+                    (method.getName().equals("getString") || method.getName().equals("getObject"))) {
+                Object value = invoke(source, method, args);
+                if (value instanceof String name && name.endsWith(suffix)) return name.substring(0, name.length() - suffix.length());
+                return value;
+            }
             // DataGrip の JDBC イントロスペクターは列 8 の HAS_RESULT を関数と解釈する。
             // 一覧でのみ、番号 ;1 で判定した SQL 手続きを DataGrip の PROCEDURE 区分へ写す。
             if (procedureList && args != null && args.length >= 1
@@ -75,7 +87,7 @@ public final class SeamlessSqlServerDriver implements Driver {
             while (source.next()) {
                 // PROCEDURE_NAME と FUNCTION_NAME はともに JDBC の第 3 列。
                 String name = source.getString(3);
-                if (name != null && name.endsWith(procedures ? ";1" : ";0")) return true;
+                if (name != null && name.endsWith(suffix)) return true;
             }
             return false;
         });
@@ -93,9 +105,16 @@ public final class SeamlessSqlServerDriver implements Driver {
         return type.cast(Proxy.newProxyInstance(SeamlessSqlServerDriver.class.getClassLoader(), new Class<?>[]{type}, handler));
     }
 
-    @Override public boolean acceptsURL(String url) throws SQLException { return driver.acceptsURL(url); }
+    private static String sqlServerUrl(String url) {
+        if (url != null && url.regionMatches(true, 0, SEAMLESS_URL, 0, SEAMLESS_URL.length())) {
+            return "jdbc:sqlserver://" + url.substring(SEAMLESS_URL.length());
+        }
+        return url;
+    }
+
+    @Override public boolean acceptsURL(String url) throws SQLException { return driver.acceptsURL(sqlServerUrl(url)); }
     @Override public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) throws SQLException {
-        return driver.getPropertyInfo(url, info);
+        return driver.getPropertyInfo(sqlServerUrl(url), info);
     }
     @Override public int getMajorVersion() { return driver.getMajorVersion(); }
     @Override public int getMinorVersion() { return driver.getMinorVersion(); }

@@ -39,7 +39,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         if(SystemCatalogEmulator.IsMetadataSchema(name.Schema)){
             return registry.FindAuthorizedMetadataTable(name,
                 (database,table)=>authorization.CanAccessTable(operation,database.Name,database.Adapter,table,SecurityPermission.Discover),
-                (database,view)=>authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,view.Schema,view.Name),
+                (database,view)=>view.NativeRows is not null||authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,view.Schema,view.Name),
                     SecurityResourceKind.View,SecurityPermission.Discover) is not null,
                 (database,view)=>authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,view.Schema,view.Name),
                     SecurityResourceKind.View,SecurityPermission.Discover|SecurityPermission.ReadSource) is not null,
@@ -52,7 +52,8 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
                     };
                     var permission=SecurityPermission.Discover;
                     if(source){permission|=SecurityPermission.ReadSource;}
-                    return authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,routine.Schema,routine.Name),kind,permission) is not null;
+                    return !source&&routine.IsPublishedReadFunction||
+                        authorization.AccessSqlObject(operation,database.Adapter,new(database.Name,routine.Schema,routine.Name),kind,permission) is not null;
                 },(database,schema)=>authorization.CanDiscoverSchema(operation,database.Name,database.Adapter,schema),
                 (database,table)=>authorization.CanAccessTable(operation,database.Name,database.Adapter,table,SecurityPermission.ReadSource),
                 operation.Snapshot.EnabledRoleNames)
@@ -69,28 +70,30 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         this.DemandDatabase(name.Database);
         IDatabaseAdapter? boundAdapter=null;
         HttpSqlObjectBinding? access=null;
-        var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.ScalarFunction,(adapter,target)=>{
+        var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.ScalarFunction,(adapter,target,routine)=>{
             boundAdapter=adapter;
-            access=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.ScalarFunction,SecurityPermission.Execute)??throw Denied();
-            this.definitions[(target,SqlDefinitionKind.ScalarFunction)]=access.DelegatedReadResources;
+            if(!routine.IsPublishedReadFunction){
+                access=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.ScalarFunction,SecurityPermission.Execute)??throw Denied();
+                this.definitions[(target,SqlDefinitionKind.ScalarFunction)]=access.DelegatedReadResources;
+            }
         })??throw Denied();
         if(entry.Definition.ScalarReader is not{} scalar){return new(entry.Name,entry.Definition.Definition,entry.Definition.Native);}
-        if(boundAdapter is not InProcessDatabaseAdapter native||access is null){throw Denied();}
-        var grants=access.DelegatedReadResources;
-        return new(entry.Name,entry.Definition.Definition,scalar.Bind(args=>this.ExecuteReaderScalar(entry.Name,native,scalar,grants,args)));
+        if(boundAdapter is not InProcessDatabaseAdapter native){throw Denied();}
+        return new(entry.Name,entry.Definition.Definition,scalar.Bind(args=>this.ExecuteReaderScalar(entry.Name,native,scalar,access,args)));
     }
 
     SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){
         this.DemandDatabase(name.Database);
         InProcessDatabaseAdapter? native=null;
         HttpSqlObjectBinding? access=null;
-        var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,target)=>{
+        var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,target,routine)=>{
             native=adapter as InProcessDatabaseAdapter;
-            access=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.TableFunction,SecurityPermission.Read)??throw Denied();
+            if(!routine.IsPublishedReadFunction){
+                access=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.TableFunction,SecurityPermission.Read)??throw Denied();
+            }
         })??throw Denied();
-        if(native is null||access is null){throw Denied();}
+        if(native is null){throw Denied();}
         var reader=entry.Definition.TableReader??throw new SqlQueryException("The table function does not have an executable C# body.",40515);
-        var grants=access.DelegatedReadResources;
         (Func<string> UserName,Func<string?,int?> Role,Func<string> OriginalLogin) identity=(
             ()=>authorization.CurrentDatabaseUser(operation,entry.Name.Database,native),
             role=>authorization.CurrentDatabaseRole(operation,entry.Name.Database,native,role),
@@ -103,14 +106,14 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
             operation.ThrowIfCancellationRequested();
             return (path,write)=>{
                 scope.ThrowIfUnavailable();
-                if(write||!authorization.CanAccessTable(operation,entry.Name.Database,native,native.ProcedureTable(path),SecurityPermission.Read,grants)){
+                if(write||access is not null&&!authorization.CanAccessTable(operation,entry.Name.Database,native,native.ProcedureTable(path),SecurityPermission.Read,access.DelegatedReadResources)){
                     throw Denied();
                 }
             };
         }
     }
 
-    private object? ExecuteReaderScalar(SqlObjectName name,InProcessDatabaseAdapter adapter,NativeScalarReader scalar,IReadOnlyList<Guid> grants,
+    private object? ExecuteReaderScalar(SqlObjectName name,InProcessDatabaseAdapter adapter,NativeScalarReader scalar,HttpSqlObjectBinding? access,
         IReadOnlyList<object?> arguments){
         operation.ThrowIfCancellationRequested();
         var session=DatabaseRegistry.CurrentSqlSession??throw new SqlQueryException("The function requires an active SQL session.",40515);
@@ -119,7 +122,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         return manager.ExecuteNativeOperation(session,()=>{
             using var receiver=new RoutineReceiverLease(adapter,scalar.Receiver,session.SnapshotTransaction?.Scope,(path,write)=>{
                 session.CancellationToken.ThrowIfCancellationRequested();
-                if(write||!authorization.CanAccessTable(operation,name.Database,adapter,adapter.ProcedureTable(path),SecurityPermission.Read,grants)){
+                if(write||access is not null&&!authorization.CanAccessTable(operation,name.Database,adapter,adapter.ProcedureTable(path),SecurityPermission.Read,access.DelegatedReadResources)){
                     throw new SqlQueryException("The identity is not permitted to use this SQL target.",229);
                 }
             });
@@ -136,7 +139,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     internal IDisposable EnterProcedure(SqlObjectName name,out DatabaseRoutineDefinition procedure){
         this.DemandDatabase(name.Database);
         HttpSqlObjectBinding? binding=null;
-        procedure=registry.FindAuthorizedSqlRoutine(name,RoutineKind.StoredProcedure,(adapter,target)=>{
+        procedure=registry.FindAuthorizedSqlRoutine(name,RoutineKind.StoredProcedure,(adapter,target,_)=>{
             binding=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.Procedure,SecurityPermission.Execute)??throw Denied();
         })?.Definition??throw Denied();
         return this.DelegateRead(name.Database,binding!.DelegatedReadResources);
@@ -193,7 +196,8 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         }
     }
 
-    private void DemandView(IDatabaseAdapter adapter,SqlObjectName name){
+    private void DemandView(IDatabaseAdapter adapter,SqlObjectName name,DatabaseViewDefinition view){
+        if(view.NativeRows is not null){return;}
         var binding=authorization.AccessSqlObject(operation,adapter,name,SecurityResourceKind.View,SecurityPermission.Read)??throw Denied();
         this.definitions[(name,SqlDefinitionKind.View)]=binding.DelegatedReadResources;
     }

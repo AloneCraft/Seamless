@@ -5,7 +5,7 @@ namespace Test.Seamless.Database.AdventureWorks2017;
 public sealed class AdventureWorks2017GeneratedSchemaTests {
     [Fact,Trait("Category","Unit")]
     public void GeneratedSchema_ExposesDatabaseAndSchemaRelations() {
-        var databaseType=typeof(global::AdventureWorks2017.AdventureWorks2017);
+        var databaseType=typeof(global::AdventureWorks2017.DatabaseContainer);
 
         Assert.NotNull(databaseType.GetProperty("HumanResources",BindingFlags.Instance|BindingFlags.Public));
         Assert.NotNull(databaseType.GetProperty("Person",BindingFlags.Instance|BindingFlags.Public));
@@ -25,7 +25,7 @@ public sealed class AdventureWorks2017GeneratedSchemaTests {
             salesType.GetProperty("vIndividualCustomer",BindingFlags.Instance|BindingFlags.Public)!.PropertyType);
         // 取込の元の形は、行の型から生成されたプロパティへ写る。SQL の名前はスキーマ型・表の識別子で、違うときだけ SqlName を持つ。
         var customer=salesType.GetProperty("Customer",BindingFlags.Instance|BindingFlags.Public)!;
-        Assert.NotNull(customer.GetCustomAttribute<global::Seamless.Database.ImportedDatabaseObjectAttribute>());
+        Assert.True(global::Seamless.Database.SqlTableDeclarations.IsDeclared(customer.GetMethod!.ReturnType.GetGenericArguments()[^1]));
         Assert.Equal(("Sales","Customer"),(global::Seamless.Database.DatabaseNames.Of(salesType),global::Seamless.Database.DatabaseNames.TableOf(customer)));
         // 表の名前がスキーマ型と重なる Person.Person は、行の型の名前を変えて SqlName で元の名前を持つ。
         var person=typeof(global::AdventureWorks2017.Schemas.Person).GetProperties(BindingFlags.Instance|BindingFlags.Public)
@@ -36,7 +36,7 @@ public sealed class AdventureWorks2017GeneratedSchemaTests {
 
     [Fact,Trait("Category","Unit")]
     public void GeneratedSchema_ContainsExpectedRecordAndKeyTypes() {
-        var types=typeof(global::AdventureWorks2017.AdventureWorks2017).Assembly.GetTypes();
+        var types=typeof(global::AdventureWorks2017.DatabaseContainer).Assembly.GetTypes();
 
         // 表71とビューの写し20。旧方式の Records 名前空間は無い。
         Assert.Equal(91,types.Count(static type=>type.Namespace?.StartsWith("AdventureWorks2017.Tables.",StringComparison.Ordinal)==true&&type.IsValueType&&type.DeclaringType is null));
@@ -54,7 +54,7 @@ public sealed class AdventureWorks2017GeneratedSchemaTests {
 
     [Fact,Trait("Category","Unit")]
     public void GeneratedSchema_CatalogsImportedSqlServerRoutines() {
-        using var database=new global::AdventureWorks2017.AdventureWorks2017();
+        using var database=new global::AdventureWorks2017.DatabaseContainer();
         var catalog=database.DatabaseObjects;
 
         Assert.Equal(

@@ -31,9 +31,9 @@ public sealed class RdbmsSourceGeneratorTests {
             //表の行。キーの列に [Key]。名前は識別子で、SQL の名前が違う列だけ SqlName を付ける。取込の元の形は型に付ける
             var table=Assert.Single(result.Files,static file=>file.RelativePath=="Tables/sales/Product.cs").Content;
             Assert.Contains("namespace TinyStore.Tables.sales;",table,StringComparison.Ordinal);
-            Assert.Contains("[global::Seamless.Database.ImportedDatabaseObject(",table,StringComparison.Ordinal);
+            Assert.Contains("__SqlTableRules",table,StringComparison.Ordinal);
             Assert.DoesNotContain("SqlName(\"Product\")",table,StringComparison.Ordinal);
-            Assert.Matches(@"\[global::Seamless\.Database\.Key\]\s*\[global::Seamless\.Database\.SqlName\(""Product Id""\)\]\s*\[global::Seamless\.Database\.ImportedDatabaseColumn\(",table);
+            Assert.Matches(@"\[global::Seamless\.Database\.Key\]\s*\[global::Seamless\.Database\.SqlName\(""Product Id""\)\]\s*public partial int",table);
         }
         {
             //DB の生成器と一緒にコンパイルすると、スキーマに表のプロパティができ、取込の元の形の属性が写る(名前は持たない)
@@ -41,27 +41,29 @@ public sealed class RdbmsSourceGeneratorTests {
             var schema=output.GetTypeByMetadataName("TinyStore.Schemas.sales")!;
             var property=schema.GetMembers("Product").OfType<IPropertySymbol>().Single();
             Assert.Equal("global::Seamless.Database.Table<global::TinyStore.Keys.sales.Product, global::TinyStore.Tables.sales.Product>",property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-            var imported=property.GetAttributes().Single(static attribute=>attribute.AttributeClass?.Name=="ImportedDatabaseObjectAttribute");
-            Assert.IsType<string>(Assert.Single(imported.ConstructorArguments).Value);
+            var row=Assert.IsAssignableFrom<INamedTypeSymbol>(property.Type).TypeArguments[^1];
+            Assert.Single(row.GetMembers("__SqlTableRules"));
             Assert.DoesNotContain(property.GetAttributes(),static attribute=>attribute.AttributeClass?.Name=="SqlNameAttribute");
         }
     }
 
-    [Fact,Trait("Category","Unit")]
-    public void Generate_ReservesEveryContainingTypeName() {
+    [Theory,Trait("Category","Unit")]
+    [InlineData("Person")]
+    [InlineData("DatabaseContainer")]
+    public void Generate_ReservesEveryContainingTypeName(string name) {
         var catalog=new global::Seamless.Database.Rdbms.DatabaseCatalog(
             "Person",
-            [new("Person",[new("Person",[
-                new(0,"Person",new(global::Seamless.Database.Rdbms.DatabaseTypeKind.Int32,false),false),
-            ],new("PK_Person",[new("Person",false)]))])]);
+            [new(name,[new(name,[
+                new(0,name,new(global::Seamless.Database.Rdbms.DatabaseTypeKind.Int32,false),false),
+            ],new("PK_Person",[new(name,false)]))])]);
 
         var result=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog);
         var database=Assert.Single(result.Files,static file=>file.RelativePath=="Person.cs").Content;
         var record=Assert.Single(result.Files,static file=>file.RelativePath.StartsWith("Tables/",StringComparison.Ordinal)).Content;
 
-        Assert.DoesNotContain("class Person(",database,StringComparison.Ordinal);
-        Assert.DoesNotContain(" int Person { get; }",record,StringComparison.Ordinal);
-        Assert.All(result.Tables,static table=>Assert.NotEqual("Person.Person",table.ObjectName));
+        Assert.DoesNotContain($"class {name}(global::Seamless.Database.DatabaseContainer database)",database,StringComparison.Ordinal);
+        Assert.DoesNotContain($" int {name} {{ get; }}",record,StringComparison.Ordinal);
+        Assert.All(result.Tables,table=>Assert.NotEqual(name+"."+name,table.ObjectName));
         _=Compile(result);
     }
 

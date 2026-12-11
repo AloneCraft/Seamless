@@ -1,0 +1,159 @@
+@using Microsoft.Data.SqlClient
+@using Seamless.Management.Server
+@implements IDisposable
+@inject ManagerExportDownloadSession ダウンロード
+
+<section class="DB情報 DBエクスポート" aria-label="@表示文言.取得("エクスポート")">
+    <fieldset disabled="@処理中か">
+        <legend>@表示文言.取得("エクスポート先")</legend>
+        <label>@表示文言.取得("出力方法")
+            <select @bind="出力先" @bind:after="下見を消す">
+                <option value="@出力方法.外部DB">@表示文言.取得("外部DBにエクスポート")</option>
+                <option value="@出力方法.ファイル">@表示文言.取得("ファイルにエクスポート")</option>
+            </select>
+        </label>
+        @if(this.出力先==出力方法.外部DB){
+            <label>@表示文言.取得("SQL Server") <input @bind="サーバー" @bind:event="oninput" @bind:after="下見を消す"/></label>
+            <label>@表示文言.取得("出力先の新規DB名") <input maxlength="128" @bind="出力DB名" @bind:event="oninput" @bind:after="下見を消す"/></label>
+            <label><input type="checkbox" @bind="Windows認証か" @bind:after="下見を消す"/> @表示文言.取得("Windows 認証")</label>
+            @if(!this.Windows認証か){
+                <label>@表示文言.取得("ユーザー名") <input autocomplete="username" @bind="利用者名" @bind:event="oninput" @bind:after="下見を消す"/></label>
+                <label>@表示文言.取得("パスワード") <input type="password" autocomplete="current-password" @bind="パスワード" @bind:event="oninput" @bind:after="下見を消す"/></label>
+                <label><input type="checkbox" @bind="資格情報を保存するか" @bind:after="下見を消す"/> @表示文言.取得("パスワードを保存する")</label>
+            }
+            <label><input type="checkbox" @bind="サーバー証明書を信頼するか" @bind:after="下見を消す"/> @表示文言.取得("サーバー証明書を信頼する")</label>
+        }
+        <label>@表示文言.取得("出力する内容")
+            <select @bind="内容" @bind:after="下見を消す">
+                <option value="@出力内容.スキーマ">@表示文言.取得("スキーマのみ")</option>
+                <option value="@出力内容.データ付き">@表示文言.取得("スキーマ＋データ")</option>
+            </select>
+        </label>
+        <button type="button" class="控えめボタン" disabled="@(!下見できるか)" @onclick="下見時Async">@表示文言.取得("エクスポート内容を確認")</button>
+    </fieldset>
+    @if(this.下見 is{} 確認){
+        <p>@表示文言.取得("出力する表 {0} 件",確認.Tables.Length)</p>
+        @if(確認.Tables.Length>0){
+            <details><summary>@表示文言.取得("出力する表")</summary><ul>@foreach(var 表 in 確認.Tables){<li>@表</li>}</ul></details>
+        }
+        @if(確認.Notices.Length>0){
+            <ul>@foreach(var 項目 in 確認.Notices){<li><strong>@項目.Object</strong> · @項目.Reason</li>}</ul>
+            @if(確認.CanExport){
+                <label><input type="checkbox" @bind="除外を確認したか" disabled="@処理中か"/> @表示文言.取得("表示された対象外の項目を確認しました。")</label>
+            }
+        }
+        <button type="button" class="主要ボタン" disabled="@(処理中か||!確認.CanExport||確認.Notices.Length>0&&!除外を確認したか)"
+                @onclick="実行時Async">@表示文言.取得("エクスポートを実行")</button>
+    }
+    <管理経過時計 操作キー="export" 受付番号="@時計番号" 状態="@時計状態" 案内="@時計案内" 対象="@DB.Name" 進捗="@時計進捗" 経過ミリ秒="@時計経過"/>
+    @if(this.エラー is{} エラー文){<p role="alert">@エラー文</p>}
+    @if(this.結果 is{} 結果表示){
+        <p role="status">@表示文言.取得("エクスポートが完了しました。")</p>
+        @if(this.ダウンロードURL is{} URL){
+            <a class="控えめボタン" href="@URL" download>@表示文言.取得("復元用 SQL をダウンロード")</a>
+        }
+        @if(結果表示.Rows.Count>0){
+            <ul>@foreach(var (表,件数) in 結果表示.Rows){<li>@表 · @表示文言.取得("{0} 件",件数)</li>}</ul>
+        }
+    }
+</section>
+
+@code{
+    [Parameter,EditorRequired]public CatalogDatabase DB{get;set;}=null!;
+    [Parameter,EditorRequired]public IManagementOperations 操作{get;set;}=null!;
+    private enum 出力方法{外部DB,ファイル}
+    private readonly CancellationTokenSource 寿命=new();
+    private enum 出力内容{スキーマ,データ付き}
+    private 出力方法 出力先;
+    private 出力内容 内容;
+    private string サーバー="localhost",出力DB名="",利用者名="",パスワード="";
+    private bool Windows認証か=true,資格情報を保存するか,サーバー証明書を信頼するか,処理中か,除外を確認したか;
+    private string? エラー,ダウンロードURL;
+    private DatabaseExportRequest? 下見要求;
+    private DatabaseExportPreview? 下見;
+    private DatabaseExportResult? 結果;
+    private long 時計番号;
+    private readonly System.Diagnostics.Stopwatch 時計=new();
+    private long 時計経過=>this.時計.ElapsedMilliseconds;
+    private string 時計状態="idle";
+    private string? 時計案内;
+    private OperationProgress? 時計進捗;
+    private bool 下見できるか=>this.出力先==出力方法.ファイル||
+        (!string.IsNullOrWhiteSpace(this.サーバー)&&!string.IsNullOrWhiteSpace(this.出力DB名)&&(this.Windows認証か||!string.IsNullOrWhiteSpace(this.利用者名)));
+    protected override void OnInitialized()=>this.出力DB名=this.DB.Name;
+
+    private void 下見を消す(){
+        this.下見=null;
+        this.下見要求=null;
+        this.結果=null;
+        this.エラー=null;
+        this.ダウンロードURL=null;
+        this.除外を確認したか=false;
+    }
+
+    private DatabaseExportRequest 要求を作る(){
+        ExternalConnectionRequest? 接続=null;
+        string? 宛先=null;
+        if(this.出力先==出力方法.外部DB){
+            var 設定=new SqlConnectionStringBuilder{DataSource=this.サーバー.Trim(),IntegratedSecurity=this.Windows認証か,
+                TrustServerCertificate=this.サーバー証明書を信頼するか,Encrypt=SqlConnectionEncryptOption.Mandatory};
+            if(!this.Windows認証か){設定.UserID=this.利用者名.Trim();}
+            接続=new("SqlServer",設定.ConnectionString,this.Windows認証か||this.パスワード.Length==0?null:this.パスワード,
+                !this.Windows認証か&&this.資格情報を保存するか);
+            宛先=this.出力DB名.Trim();
+        }
+        return new(this.DB.Name,this.DB.DefinitionId,this.DB.Version,this.DB.ArtifactHash,this.内容==出力内容.データ付き,接続,宛先);
+    }
+
+    private Task 下見時Async()=>this.処理Async(async(操作,取消)=>{
+        this.下見を消す();
+        var 要求=this.要求を作る();
+        this.下見=await 操作.PreviewExportAsync(要求,取消);
+        this.下見要求=要求;
+    });
+
+    private Task 実行時Async()=>this.処理Async(async(操作,取消)=>{
+        if(this.下見 is not{CanExport:true} 確認||this.下見要求 is not{} 要求){return;}
+        if(確認.Notices.Length>0&&!this.除外を確認したか){return;}
+        this.下見を消す();
+        var ID=Guid.NewGuid();
+        var 実行=操作.ExportAsync(要求 with{OperationId=ID},確認.Token,確認.Notices.Length>0,取消);
+        while(!実行.IsCompleted){
+            if(await Task.WhenAny(実行,Task.Delay(500,取消))==実行){break;}
+            if(取消.IsCancellationRequested){break;}
+            try{
+                var 進み=await this.操作.ReadOperationProgressAsync(ID,取消);
+                if(進み?.OperationId==ID){this.時計進捗=進み;this.StateHasChanged();}
+            }catch(Exception error) when(error is IOException or TimeoutException or ManagementException){
+                if(!実行.IsCompleted){this.時計案内=表示文言.取得("書き出し状況を確認できません");this.StateHasChanged();}
+            }
+        }
+        var 結果=await 実行;
+        this.時計進捗=結果.Timeline??this.時計進捗;
+        if(結果.Script is{} 本文){
+            this.ダウンロードURL=await this.ダウンロード.RegisterAsync(要求.Database,本文);
+        }
+        this.結果=結果 with{Script=null};
+    });
+
+    private async Task 処理Async(Func<IManagementExportOperations,CancellationToken,Task> 処理){
+        if(this.処理中か||this.操作 is not IManagementExportOperations 操作){return;}
+        this.処理中か=true;
+        this.エラー=null;
+        this.時計番号++;
+        this.時計.Restart();
+        this.時計進捗=null;
+        this.時計状態="running";
+        this.時計案内=表示文言.取得("エクスポートを処理しています…");
+        var 取消=this.寿命.Token;
+        try{await 処理(操作,取消);this.時計状態="succeeded";this.時計案内=null;}
+        catch(OperationCanceledException)when(取消.IsCancellationRequested){this.時計状態="cancelled";this.時計案内=null;}
+        catch(Exception 例外){this.エラー=例外.Message;this.時計状態="failed";this.時計案内=null;}
+        finally{this.時計.Stop();this.処理中か=false;}
+    }
+
+    public void Dispose(){
+        this.寿命.Cancel();
+        this.寿命.Dispose();
+    }
+}

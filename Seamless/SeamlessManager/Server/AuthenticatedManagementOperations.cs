@@ -1,7 +1,12 @@
 namespace Seamless.Management.Server;
 
 /// <summary>ブラウザー要求ごとに利用者を再検査し、共通サーバーの実行枠で管理処理を行う。</summary>
-internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOperations execution,UserBrowserSessions sessions,Func<Task<string?>> sessionId):IManagementOperations{
+internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOperations execution,UserBrowserSessions sessions,Func<Task<string?>> sessionId):IManagementOperations,IRelationalConversionOperations{
+    bool IRelationalConversionOperations.CanConvertRelations=>true;
+    Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.PreviewRelations(user,id,version,name),cancellationToken);
+    Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.SaveRelations(user,preview),cancellationToken);
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken);
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Schemas(user,request),cancellationToken);

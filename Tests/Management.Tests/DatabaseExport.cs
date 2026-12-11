@@ -1,0 +1,196 @@
+using Microsoft.Data.SqlClient;
+using Seamless.Management;
+using Seamless.Management.Server;
+using Seamless.Tests;
+using Service=Seamless.Management.Server.ManagementService;
+
+namespace Management.Tests;
+
+[Collection("AuditStorage")]
+public sealed class DatabaseExport{
+    private static Definition DatabaseWithComputedColumn(){
+        var original=NativeWorkflow.Database();
+        var source=Assert.Single(original.Source.Files);
+        const string computed="""
+            public partial int Value{get;}
+            public int Amount=>Value*2;
+            public string Label=>global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Concat("SO",
+                global::Seamless.Database.SqlServer.Functions.ConversionFunctions.IntegerToUnicodeString(this.Id,23))??"*** ERROR ***";
+            """;
+        return original with{Source=original.Source with{Files=[source with{
+            Text=source.Text.Replace("public partial int Value{get;}",computed,StringComparison.Ordinal)
+        }]}};
+    }
+    [Fact]
+    public void HandwrittenCollationAppliesToManagedCSharpQueries(){
+        var source=new SourceSnapshot("1",[new("Query.cs","""
+            using System;
+            using System.Linq;
+            using Seamless.Database;
+            namespace Model;
+            public readonly record struct Row([property:Collation("Latin1_General_100_CI_AS")] string Name);
+            public static class Query{
+                public static int[] Run(){
+                    Row[] rows=[new("alice"),new("ALICE"),new("Bob")];
+                    return [
+                        rows.Where(row=>row.Name=="ALICE").Count(),
+                        rows.GroupBy(row=>row.Name).Count(),
+                        rows.Join(new[]{new Row("ALICE")},row=>row.Name,row=>row.Name,(left,right)=>left).Count(),
+                        rows.GroupBy(row=>row.Name,StringComparer.Ordinal).Count(),
+                        StringComparer.Ordinal.Equals(rows.OrderBy(row=>row.Name).First().Name,"alice")?1:0
+                    ];
+                }
+            }
+            """)],[]);
+        using var compiled=new RuntimeCompiler().Compile(source);
+        Assert.NotEmpty(compiled.AssemblyBytes);
+        Assert.Equal([2,2,2,3,1],Assert.IsType<int[]>(compiled.InvokeStatic("Model.Query","Run")));
+    }
+
+    [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task RestoreFilesAndDirectExportsPreserveSchemaAndSelectedRows(){
+        var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
+        await using var master=new SqlConnection(settings.ConnectionString);
+        await master.OpenAsync();
+        var directory=await SqlServerTestStorage.ResolveAsync(master);
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sql-export-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var definition=DatabaseWithComputedColumn();
+        NativeWorkflow.Publish(service,owner,definition);
+        var published=service.GetDefinition(owner,definition.Id);
+        var committed=await service.CommitRowsAsync(owner,new(definition.Database,published.Version,Guid.NewGuid(),[
+            new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=17,Value=45}))]));
+        Assert.Equal(1,committed.ChangedRows);
+        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var dbSource=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null);
+        var password=settings.Password;
+        var noPassword=new SqlConnectionStringBuilder(settings.ConnectionString){Password=""};
+        var connection=new ExternalConnectionRequest("SqlServer",noPassword.ConnectionString,password.Length==0?null:password);
+        foreach(var includeRows in new[]{false,true}){
+            var request=dbSource with{IncludeRows=includeRows,OperationId=Guid.NewGuid()};
+            var direct="Seamless_ManagerExport_"+Guid.NewGuid().ToString("N");
+            var restored="Seamless_ManagerRestore_"+Guid.NewGuid().ToString("N");
+            var path=Path.Combine(root,restored+".sql");
+            try{
+                var expected=includeRows?1L:0L;
+                var external=request with{Connection=connection,Destination=direct,OperationId=Guid.NewGuid()};
+                var directPreview=await transfers.PreviewExportAsync(service,owner,external,default);
+                Assert.True(directPreview.CanExport);
+                // 実機試験の物理ファイルは保護された検証用フォルダーに限定する。
+                var sent=await transfers.ExportAsync(service,owner,external,directPreview.Token,false,default,serverDataDirectory:directory);
+                AssertTimeline(sent,external.OperationId,"外部 DB への出力",expected);
+                await SqlServerTestStorage.VerifyFilesAsync(master,direct,directory);
+                await VerifyAsync(direct,expected);
+                var collision=await transfers.PreviewExportAsync(service,owner,external,default);
+                Assert.False(collision.CanExport);
+                await Assert.ThrowsAsync<ManagementException>(()=>transfers.ExportAsync(service,owner,external,directPreview.Token,false,default));
+                await VerifyAsync(direct,expected);
+
+                var preview=await transfers.PreviewExportAsync(service,owner,request,default);
+                var result=await transfers.ExportAsync(service,owner,request,preview.Token,false,default);
+                AssertTimeline(result,request.OperationId,"SQL ファイルへの出力",expected);
+                await using(var script=Assert.IsType<FileStream>(result.Script))
+                await using(var output=File.Create(path)){
+                    await script.CopyToAsync(output);
+                }
+                await SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,restored,directory,path);
+                await VerifyAsync(restored,expected);
+            }finally{
+                await SqlServerTestStorage.DropAsync(master,direct,directory);
+                await SqlServerTestStorage.DropAsync(master,restored,directory);
+                File.Delete(path);
+            }
+        }
+
+        static void AssertTimeline(DatabaseExportResult result,Guid id,string output,long expectedRows){
+            var timeline=Assert.IsType<OperationProgress>(result.Timeline);
+            Assert.Equal(id,timeline.OperationId);
+            Assert.Equal(["書き出しの準備",output,"書き出し結果の確定"],timeline.Steps.Select(step=>step.Name));
+            Assert.Equal(expectedRows,timeline.Steps[1].DoneUnits);
+            Assert.All(timeline.Steps,step=>Assert.True(step.FinishedAt>=step.StartedAt));
+        }
+
+        async Task VerifyAsync(string database,long rows){
+            var targetSettings=new SqlConnectionStringBuilder(settings.ConnectionString){InitialCatalog=database};
+            await using var target=new SqlConnection(targetSettings.ConnectionString);
+            await target.OpenAsync();
+            await using var query=new SqlCommand("""
+                SELECT COUNT_BIG(*), COALESCE(MAX(Id),0), COALESCE(MAX(Value),0), COALESCE(MAX(Amount),0), COALESCE(MAX(Label),'') FROM dbo.Rows;
+                SELECT COUNT(*) FROM sys.key_constraints WHERE parent_object_id=OBJECT_ID(N'dbo.Rows') AND type=N'PK';
+                """,target);
+            await using var reader=await query.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(rows,reader.GetInt64(0));
+            Assert.Equal(rows==0?0:17,reader.GetInt32(1));
+            Assert.Equal(rows==0?0:45,reader.GetInt32(2));
+            Assert.Equal(rows==0?0:90,reader.GetInt32(3));
+            Assert.Equal(rows==0?"":"SO17",reader.GetString(4));
+            Assert.True(await reader.NextResultAsync());
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(1,reader.GetInt32(0));
+        }
+    }
+
+    [Fact]
+    public async Task RestorableFileUsesPublishedSchemaAndOnlyIncludesRowsWhenRequested(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"export-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var definition=DatabaseWithComputedColumn();
+        NativeWorkflow.Publish(service,owner,definition);
+        var published=service.GetDefinition(owner,definition.Id);
+        await service.CommitRowsAsync(owner,new(definition.Database,published.Version,Guid.NewGuid(),[
+            new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=17,Value=45}))]));
+        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var schema=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null);
+        var data=schema with{IncludeRows=true};
+        var schemaPreview=await transfers.PreviewExportAsync(service,owner,schema,default);
+        var dataPreview=await transfers.PreviewExportAsync(service,owner,data,default);
+        Assert.True(schemaPreview.CanExport,string.Join("\n",schemaPreview.Notices.Select(item=>item.Reason)));
+        Assert.True(schemaPreview.Tables.SequenceEqual(["dbo.Rows"]),string.Join("\n",schemaPreview.Notices.Select(item=>item.Reason)));
+        Assert.NotEqual(schemaPreview.Token,dataPreview.Token);
+        var differentMode=await Assert.ThrowsAsync<ManagementException>(
+            ()=>transfers.ExportAsync(service,owner,data,schemaPreview.Token,false,default));
+        Assert.Equal("Conflict",differentMode.Code);
+
+        var schemaScript=await ScriptAsync(schema,schemaPreview);
+        var dataScript=await ScriptAsync(data,dataPreview);
+        Assert.Contains("CREATE TABLE [dbo].[Rows]",schemaScript);
+        var computedLine=schemaScript.Split('\n').Single(line=>line.Contains("[Amount]",StringComparison.Ordinal));
+        Assert.Contains("[Amount]AS([Value]*(2))",string.Concat(computedLine.Where(character=>!char.IsWhiteSpace(character))),StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("ISNULL((N'SO'+CONVERT(nvarchar(23),[Id])),N'*** ERROR ***')",schemaScript,StringComparison.Ordinal);
+        Assert.DoesNotContain("INSERT INTO",schemaScript);
+        Assert.Contains("INSERT INTO [dbo].[Rows]",dataScript);
+        Assert.Contains("(17,45)",dataScript);
+
+        service.ChangeUser(owner,new("reader","ReaderPassword-123",[new(definition.Database,ManagementPermission.View|ManagementPermission.ReadRows)]));
+        var reader=service.Authenticate(service.Login(new("reader","ReaderPassword-123")).Token);
+        var denied=await Assert.ThrowsAsync<ManagementException>(()=>transfers.PreviewExportAsync(service,reader,schema,default));
+        Assert.Equal("Permission",denied.Code);
+
+        NativeWorkflow.Publish(service,owner,definition with{Source=definition.Source with{Revision="2"}},1,1);
+        await Assert.ThrowsAsync<ManagementException>(()=>transfers.ExportAsync(service,owner,schema,schemaPreview.Token,false,default));
+
+        async Task<string> ScriptAsync(DatabaseExportRequest request,DatabaseExportPreview preview){
+            var result=await transfers.ExportAsync(service,owner,request,preview.Token,false,default);
+            await using var file=Assert.IsType<FileStream>(result.Script);
+            using var reader=new StreamReader(file);
+            return await reader.ReadToEndAsync();
+        }
+    }
+
+    [Fact]
+    public void FileDownloadIsSingleUseAndBoundToTheOwnerSession(){
+        using var downloads=new ManagerExportDownloads();
+        using var source=new MemoryStream([1,2,3]);
+        var ticket=downloads.Add("owner","sample.sql",source);
+        Assert.Null(downloads.Take(ticket,"another-session"));
+        var item=Assert.IsType<(string Name,Stream Stream)>(downloads.Take(ticket,"owner"));
+        Assert.Equal("sample.sql",item.Name);
+        Assert.Same(source,item.Stream);
+        Assert.Null(downloads.Take(ticket,"owner"));
+    }
+}

@@ -1,5 +1,8 @@
 import {入力欄の対,入力欄に適用,行全体の選択,描画値の判定} from './editor-input.js';
 import {色付け} from './csharp-highlight.js';
+import {コードの高さを確保, コード入力操作を初期化, コード位置をスクロール, コード欄を表示, コードのホイール操作, コードシンボルを強調} from './code-operations.js';
+import {診断を結ぶ, 診断位置} from './code-diagnostics.js';
+import {通知の回避位置} from './progress-notice-position.js';
 
 const 操作メニュー所有者 = new WeakMap();
 
@@ -36,6 +39,13 @@ export function 作業スクロールを確保(根) {
     // 読み込み中や短い文書でも、ブラウザーが元のスクロール位置を切り詰めない高さを確保する。
     const 必要高さ = 上端 + スクロール.clientHeight - 本文.getBoundingClientRect().top;
     本文.style.minBlockSize = スクロール.scrollTop > 0 ? Math.max(0, Math.ceil(必要高さ)) + 'px' : '';
+}
+
+export function 作成名を入力する(入力) {
+    if (!入力?.isConnected || !入力.getClientRects().length) return;
+    入力.scrollIntoView({ block: 'center', inline: 'nearest' });
+    入力.focus({ preventScroll: true });
+    入力.select();
 }
 
 export function IME入力を保護(根) {
@@ -1041,6 +1051,113 @@ export function 操作待機表示を初期化(根) {
     return { dispose() { 応答監視.disconnect(); 根.removeEventListener('click',押下); 消す(); } };
 }
 
+export function 処理通知を初期化(根) {
+    const 通知 = 根.querySelector('.作業領域 > .処理通知');
+    if (!通知) return { dispose() {} };
+    const ペイン = 通知.parentElement;
+    const 上部 = ペイン.querySelector(':scope > .上部バー');
+    const 文書 = 通知.ownerDocument;
+    const 窓 = 文書.defaultView;
+    const 終了 = new AbortController();
+    const 設定 = { capture: true, passive: true, signal: 終了.signal };
+    const 余白 = 12;
+    const 動きを減らす = 窓.matchMedia('(prefers-reduced-motion: reduce)');
+    let ポインター, 位置, 接触, 前回時刻, 予約 = 0;
+    const 寸法 = (名前, 値) => {
+        const px = `${値}px`;
+        if (通知.style.getPropertyValue(名前) === px) return false;
+        通知.style.setProperty(名前, px);
+        return true;
+    };
+    const 表示 = (表示位置, 見える) => {
+        const 可視変更 = 通知.hasAttribute('data-通知配置済み') !== 見える;
+        const 左変更 = 表示位置 && 寸法('--通知左', 表示位置.x);
+        const 上変更 = 表示位置 && 寸法('--通知上', 表示位置.y);
+        通知.toggleAttribute('data-通知配置済み', 見える);
+        if (可視変更 || 左変更 || 上変更) 通知.dispatchEvent(new Event('manager-notice-position', { bubbles: true }));
+    };
+    const 配置 = 時刻 => {
+        const ペイン枠 = ペイン.getBoundingClientRect();
+        const 左 = Math.ceil(Math.max(0, ペイン枠.left) + 余白);
+        const 右 = Math.floor(Math.min(文書.documentElement.clientWidth, ペイン枠.left + ペイン.clientWidth) - 余白);
+        const 上 = Math.ceil(Math.max(0, ペイン枠.top, 上部?.getBoundingClientRect().bottom ?? 0) + 余白);
+        const 下 = Math.floor(Math.min(文書.documentElement.clientHeight, ペイン枠.bottom) - 余白);
+        寸法('--通知最大幅', Math.max(0, 右 - 左));
+        寸法('--通知最大高', Math.max(0, 下 - 上));
+        const { width: 幅, height: 高さ } = 通知.getBoundingClientRect();
+        const 枠 = { left: 左, right: 右 - 幅, top: 上, bottom: 下 - 高さ };
+        if (!幅 || !高さ || 枠.left > 枠.right || 枠.top > 枠.bottom) {
+            位置 = 接触 = 前回時刻 = undefined;
+            表示(null, false);
+            return;
+        }
+        const { 次, 接触: 次の接触, 急避難, 経由 } = 通知の回避位置(位置, 接触, ポインター, 枠, 幅, 高さ, 動きを減らす.matches);
+        接触 = 次の接触;
+        if (!次) {
+            前回時刻 = undefined;
+            表示(null, false);
+            return;
+        }
+        const 枠から出た = 位置 && (位置.x < 枠.left || 位置.x > 枠.right || 位置.y < 枠.top || 位置.y > 枠.bottom);
+        if (!位置 || 動きを減らす.matches || 急避難 || 枠から出た) {
+            位置 = 次;
+            前回時刻 = undefined;
+            const 隠して退避 = !動きを減らす.matches && (急避難 || 枠から出た);
+            表示(位置, !隠して退避);
+            if (隠して退避) 更新();
+            return;
+        }
+        const 差x = 次.x - 位置.x, 差y = 次.y - 位置.y;
+        if (Math.hypot(差x, 差y) <= 0.2) {
+            位置 = 次;
+            前回時刻 = undefined;
+            表示(位置, true);
+            if (経由) 更新();
+            return;
+        }
+        if (時刻 !== undefined) {
+            const 経過 = Math.min(32, 時刻 - (前回時刻 ?? 時刻 - 16));
+            const 進み = 1 - Math.exp(-経過 / 27);
+            位置 = { x: 位置.x + 差x * 進み, y: 位置.y + 差y * 進み };
+            前回時刻 = 時刻;
+        }
+        表示(位置, true);
+        更新();
+    };
+    const 更新 = () => {
+        if (予約) return;
+        予約 = 窓.requestAnimationFrame(時刻 => { 予約 = 0; 配置(時刻); });
+    };
+    const 追跡 = イベント => {
+        if (イベント.pointerType !== 'mouse') return;
+        ポインター = { x: イベント.clientX, y: イベント.clientY };
+        配置();
+    };
+    const 離脱 = () => { ポインター = 接触 = undefined; 更新(); };
+    文書.addEventListener('pointermove', 追跡, 設定);
+    文書.addEventListener('pointerdown', 追跡, 設定);
+    文書.addEventListener('pointerout', イベント => {
+        if (イベント.pointerType === 'mouse' && !イベント.relatedTarget) 離脱();
+    }, 設定);
+    文書.addEventListener('scroll', 更新, 設定);
+    窓.addEventListener('resize', 更新, 設定);
+    動きを減らす.addEventListener('change', 更新, 設定);
+    const 箱監視 = new ResizeObserver(更新);
+    箱監視.observe(通知);
+    箱監視.observe(ペイン);
+    if (上部) 箱監視.observe(上部);
+    const 表示監視 = new MutationObserver(更新);
+    表示監視.observe(通知, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+    配置();
+    return { dispose() {
+        終了.abort();
+        箱監視.disconnect();
+        表示監視.disconnect();
+        窓.cancelAnimationFrame(予約);
+        通知.removeAttribute('data-通知配置済み');
+    } };
+}
+
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
     const ツリー = ツリーを初期化(根, IME);
@@ -1048,6 +1165,24 @@ export function 初期化(根, 参照) {
     const DBドラッグ = DB表示順ドラッグを初期化(根, 参照, IME);
     const 移動案内 = 移動先を案内(根);
     const 操作待機 = 操作待機表示を初期化(根);
+    const 通知配置 = 処理通知を初期化(根);
+    const コード操作 = コード入力操作を初期化(根);
+    const タブキー = 引数 => {
+        if (引数.altKey || 引数.ctrlKey || 引数.metaKey || 引数.shiftKey || 引数.isComposing) return;
+        const タブ = 引数.target.closest('[role="tab"]');
+        const 列 = タブ?.closest('[role="tablist"]');
+        if (!列) return;
+        const 候補 = Array.from(列.querySelectorAll('button[role="tab"]:not(:disabled)'));
+        const 現在 = 候補.indexOf(タブ);
+        if (現在 < 0 || !候補.length) return;
+        const 次 = ({ArrowLeft: (現在 + 候補.length - 1) % 候補.length,
+            ArrowRight: (現在 + 1) % 候補.length, Home: 0, End: 候補.length - 1})[引数.key];
+        if (typeof 次 !== 'number') return;
+        引数.preventDefault();
+        候補[次].focus();
+        候補[次].click();
+    };
+    根.addEventListener('keydown', タブキー, {signal: コード操作.signal});
     const キー = (引数) => {
         if (IME.変換中か(引数) || 引数.target.closest('dialog.FLinq履歴ダイアログ[open]')) return;
         if ((引数.ctrlKey || 引数.metaKey) && 引数.key.toLowerCase() === 'k') { 引数.preventDefault(); 参照.invokeMethodAsync('パレットを開くAsync'); }
@@ -1057,23 +1192,49 @@ export function 初期化(根, 参照) {
     const 離脱 = (引数) => { if (根.dataset.未保管 === 'true') { 引数.preventDefault(); 引数.returnValue = ''; } };
     window.addEventListener('beforeunload', 離脱);
     根.addEventListener('keydown', キー);
-    return { dispose() { 操作待機.dispose(); 移動案内.dispose(); DBドラッグ.dispose(); 列フォーカス.dispose(); ツリー.dispose(); IME.dispose(); window.removeEventListener('beforeunload', 離脱); 根.removeEventListener('keydown', キー); } };
+    return { dispose() { コード操作.abort(); 通知配置.dispose(); 操作待機.dispose(); 移動案内.dispose(); DBドラッグ.dispose(); 列フォーカス.dispose(); ツリー.dispose(); IME.dispose(); window.removeEventListener('beforeunload', 離脱); 根.removeEventListener('keydown', キー); } };
 }
 // 運用と開発のサーバーを並べて開いたとき、ブラウザーのタブだけでも見分けられるようにする。
 export function 題名に環境名を出す(名前) {
     const 基本 = 'Seamless Manager';
     document.title = 名前 ? `[${名前}] ${基本}` : 基本;
 }
-export function コード位置へ移動(入力,開始,長さ){
+export function コード位置へ移動(入力,開始,長さ,フォーカス = true){
     if(!入力?.isConnected){return;}
-    入力.focus({preventScroll:true});
+    if(フォーカス) 入力.focus({preventScroll:true});
     入力.setSelectionRange(開始,開始+長さ);
     const 行数=入力.value.slice(0,開始).split('\n').length-1;
     const 行高=parseFloat(getComputedStyle(入力).lineHeight)||20;
-    入力.scrollTop=Math.max(0,行数*行高-行高*2);
-    入力.scrollIntoView({block:'nearest'});
+    コード欄を表示(入力);
+    const コード=入力.closest('[data-コード操作]')?.querySelector('.コード色表示 code');
+    const 位置=コード&&コード上の範囲(コード,開始,開始+長さ)?.getClientRects()[0];
+    const 枠=入力.getBoundingClientRect();
+    const left=位置 && (位置.left<枠.left||位置.right>枠.left+入力.clientWidth)
+        ?入力.scrollLeft+位置.left-枠.left-24:入力.scrollLeft;
+    コード位置をスクロール(入力,{top:Math.max(0,行数*行高-行高*2),left});
 }
 
+function コード上の範囲(コード, 先頭, 末尾) {
+    const 範囲 = コード.ownerDocument.createRange();
+    const 文字 = コード.ownerDocument.createTreeWalker(コード, NodeFilter.SHOW_TEXT);
+    const 長さ = コード.textContent.length;
+    let 累計 = 0;
+    let 開始済み = false;
+    while (文字.nextNode()) {
+        const 節 = 文字.currentNode;
+        const 次 = 累計 + 節.length;
+        if (!開始済み && (先頭 < 次 || 先頭 === 次 && 次 === 長さ)) {
+            範囲.setStart(節, 先頭 - 累計);
+            開始済み = true;
+        }
+        if (開始済み && 末尾 <= 次) {
+            範囲.setEnd(節, 末尾 - 累計);
+            return 範囲;
+        }
+        累計 = 次;
+    }
+    return null;
+}
 export function コード診断を初期化(根) {
     let 描画予約 = 0;
     let 前の入力 = null;
@@ -1093,31 +1254,14 @@ export function コード診断を初期化(根) {
     }
     function 原因範囲(コード, 吹き出し) {
         const 本文 = コード.textContent;
-        let 先頭 = Number(吹き出し.dataset.diagnosticStart);
-        if (!Number.isInteger(先頭) || 先頭 < 0 || 先頭 >= 本文.length) return null;
-        let 末尾 = 先頭 + Number(吹き出し.dataset.diagnosticLength);
+        const 位置 = 診断位置(吹き出し, 本文.length);
+        if (!位置) return null;
+        let [先頭, 末尾] = 位置;
         if (末尾 <= 先頭) {
             // SDKが行と列だけを返す場合は、その位置から識別子の末尾まで囲む。
-            末尾 = 先頭 + (本文.slice(先頭).match(/^[\p{L}\p{N}_@]+/u)?.[0].length ?? 1);
+            末尾 = Math.min(本文.length, 先頭 + (本文.slice(先頭).match(/^[\p{L}\p{N}_@]+/u)?.[0].length ?? 1));
         }
-        const 範囲 = document.createRange();
-        const 文字 = document.createTreeWalker(コード, NodeFilter.SHOW_TEXT);
-        let 累計 = 0;
-        let 開始済み = false;
-        while (文字.nextNode()) {
-            const 節 = 文字.currentNode;
-            const 次 = 累計 + 節.length;
-            if (!開始済み && 先頭 < 次) {
-                範囲.setStart(節, 先頭 - 累計);
-                開始済み = true;
-            }
-            if (開始済み && 末尾 <= 次) {
-                範囲.setEnd(節, 末尾 - 累計);
-                return 範囲;
-            }
-            累計 = 次;
-        }
-        return null;
+        return コード上の範囲(コード, 先頭, 末尾);
     }
     function 原因へ移動(吹き出し) {
         const 入力 = 根.querySelector('textarea');
@@ -1126,61 +1270,26 @@ export function コード診断を初期化(根) {
         if (!入力 || !位置) return;
         const 枠 = 本文の表示範囲(入力);
         const 行高 = parseFloat(getComputedStyle(入力).lineHeight) || 22;
-        if (位置.top < 枠.top || 位置.bottom > 枠.bottom) {
-            入力.scrollTop += 位置.top - 枠.top - 2 * 行高;
-        }
-        if (位置.left < 枠.left || 位置.right > 枠.right) {
-            入力.scrollLeft += 位置.left - 枠.left - 24;
-        }
+        const top = 位置.top < 枠.top || 位置.bottom > 枠.bottom ? 入力.scrollTop + 位置.top - 枠.top - 2 * 行高 : 入力.scrollTop;
+        const left = 位置.left < 枠.left || 位置.right > 枠.right ? 入力.scrollLeft + 位置.left - 枠.left - 24 : 入力.scrollLeft;
+        コード欄を表示(入力);
+        コード位置をスクロール(入力,{top,left});
         更新を予約();
     }
     function 描画() {
         描画予約 = 0;
-        const 接続 = 根.querySelector('.コード診断接続');
         const コード = 根.querySelector('.コード色表示 code');
-        if (!接続 || !コード || !前の入力) return;
-        const 原点 = 接続.getBoundingClientRect();
-        const 枠 = 本文の表示範囲(前の入力);
-        const 要素 = [];
-        function 追加(種類, 属性) {
-            const 図形 = document.createElementNS('http://www.w3.org/2000/svg', 種類);
-            for (const [名前, 値] of Object.entries(属性)) 図形.setAttribute(名前, 値);
-            要素.push(図形);
-        }
-        for (const 吹き出し of 根.querySelectorAll('[data-diagnostic-start]')) {
-            const 範囲 = 原因範囲(コード, 吹き出し);
-            if (!範囲) continue;
-            let 接続済み = false;
-            for (const 文字 of 範囲.getClientRects()) {
-                const 左 = Math.max(文字.left, 枠.left) - 原点.left;
-                const 右 = Math.min(Math.max(文字.right, 文字.left + 5), 枠.right) - 原点.left;
-                if (右 <= 左 || 文字.bottom < 枠.top || 文字.top > 枠.bottom) continue;
-                const 上 = Math.max(文字.top - 2, 枠.top) - 原点.top;
-                if (!接続済み) {
-                    const 吹 = 吹き出し.getBoundingClientRect();
-                    const 始点 = 吹.left + Math.min(吹.width - 16, Math.max(16, 文字.left - 吹.left)) - 原点.left;
-                    const 始点縦 = 吹.bottom - 原点.top;
-                    const 終点 = (左 + 右) / 2;
-                    const 中間 = (始点縦 + 上) / 2;
-                    追加('path', { d: `M${始点} ${始点縦} C${始点} ${中間} ${終点} ${中間} ${終点} ${上}` });
-                    接続済み = true;
-                }
-                if (文字.bottom + 2 < 枠.bottom) {
-                    const 下 = 文字.bottom + 2 - 原点.top;
-                    追加('line', { x1: 左, x2: 右, y1: 下, y2: 下 });
-                }
-            }
-        }
-        接続.replaceChildren(...要素);
+        if (!コード || !前の入力) return;
+        診断を結ぶ(根, 本文の表示範囲(前の入力), 吹き出し => 原因範囲(コード, 吹き出し)?.getClientRects() ?? []);
     }
     const クリック = 引数 => {
-        const 吹き出し = 引数.target.closest('[data-diagnostic-start]');
+        const 吹き出し = 引数.target.closest('[data-diagnostic-jump]')?.closest('[data-diagnostic-start]');
         if (吹き出し) 原因へ移動(吹き出し);
     };
     根.addEventListener('click', クリック);
     根.addEventListener('scroll', 更新を予約, true);
     return {
-        update() {
+        update(初回移動 = false) {
             const 入力 = 根.querySelector('textarea');
             if (入力 !== 前の入力) {
                 if (前の入力) 監視.unobserve(前の入力);
@@ -1188,7 +1297,7 @@ export function コード診断を初期化(根) {
                 if (入力) 監視.observe(入力);
             }
             const 最初 = 根.querySelector('[data-diagnostic-start]');
-            if (最初 && 最初 !== 前の吹き出し) 原因へ移動(最初);
+            if (初回移動 && 最初 && 最初 !== 前の吹き出し) 原因へ移動(最初);
             前の吹き出し = 最初;
             更新を予約();
         },
@@ -1202,12 +1311,15 @@ export function コード診断を初期化(根) {
 }
 
 // 参照: 本文の同期(入力を同期Async)を受け取る .NET 側の参照。色付けと行番号はこの場で行い、本文は入力が止まったときにまとめて送る。
-export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
+export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQL = false, シンボル参照 = null) {
     if (!根?.isConnected || ![入力, 色, 番号].every(要素 => 要素?.isConnected && 根.contains(要素))) return null;
     let 破棄済みか = false;
     let 更新予約 = 0;
     const 行番号の始め = Number(根.dataset.行番号開始 ?? 1);
     let 色付け済み = null;
+    let 色の断片 = [], シンボル = null;
+    let シンボル表示本文 = null, シンボル表示版 = -1;
+    let シンボル入力本文 = null, シンボル入力版 = 0;
     const 色本文 = 色.querySelector('code');
     let 保持値 = 入力.value;
     const 保留入力 = [];
@@ -1284,27 +1396,14 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
     const 寸法を合わせる = () => {
         更新予約 = 0;
         if (破棄済みか) return;
+        const 二段 = 根.closest('.DB定義コード二段');
+        if (二段 && 二段.getClientRects().length) {
+            二段.style.setProperty('--DB定義コード高さ', `${コードの高さを確保(二段, 340)}px`);
+        }
         if (根.classList.contains('DBコード枠') && 入力.getClientRects().length > 0) {
-            const 文書 = 根.closest('.文書領域');
-            const フッター = 根.closest('.作業領域')?.querySelector('.作業フッター');
-            let 下余白 = 0;
-            let フッター高 = 0;
-            if (文書) 下余白 = parseFloat(getComputedStyle(文書).paddingBottom) || 0;
-            if (フッター) フッター高 = フッター.getBoundingClientRect().height;
-            const 入力様式 = getComputedStyle(入力);
-            const 行高 = parseFloat(入力様式.lineHeight);
-            const 入力余白 = parseFloat(入力様式.paddingTop) + parseFloat(入力様式.paddingBottom);
-            // サーバーの行数(1往復遅れる)ではなく、いま入力欄にある行数を使う。
-            const 行数 = 入力.value.split('\n').length;
-            const 本文高 = 行数 * 行高 + 入力余白;
-            const 横バー高 = 入力.offsetHeight - 入力.clientHeight;
             const 固定行高 = Array.from(根.querySelectorAll('.固定コード行'))
                 .reduce((高さ, 行) => 高さ + 行.getBoundingClientRect().height, 0);
-            const 上端 = 根.getBoundingClientRect().top + window.scrollY;
-            // When headers exceed a short viewport, allow the page to scroll to a usable editor.
-            const 表示可能高 = Math.max(行高 * 3 + 入力余白, Math.floor(window.innerHeight - 上端 - 固定行高 - フッター高 - 下余白 - 2));
-            const 内容に合わせるか = 根.dataset.宣言表示 === 'true' || 固定行高 > 0;
-            const 高さ = 内容に合わせるか ? Math.min(本文高 + 横バー高, 表示可能高) : Math.max(120, 表示可能高);
+            const 高さ = Math.max(84, コードの高さを確保(根, 84) - 固定行高 - 2);
             根.style.setProperty('--DBコード高さ', `${高さ}px`);
         }
         根.style.setProperty('--コード番号桁', String(番号.textContent.trim().split('\n').at(-1).length));
@@ -1317,23 +1416,44 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
         if (!破棄済みか && !更新予約) 更新予約 = requestAnimationFrame(寸法を合わせる);
     };
     // 色付けと行番号をこの場で行う。サーバーの返事を待たないので、色が消える間がない。
-    const 色と行番号を更新 = () => {
+    const 色と行番号を更新 = (強調が変わった = false) => {
         const 本文 = 入力.value;
-        if (本文 === 色付け済み) return;
-        色付け済み = 本文;
+        if (本文 !== 色付け済み) {
+            色付け済み = 本文;
+            シンボル = null;
+            色の断片 = SQL ? [{text: 本文}] : 色付け(本文);
+            番号.textContent = Array.from({ length: 本文.split('\n').length }, (_, 番) => 行番号の始め + 番).join('\n');
+        } else if (!強調が変わった) return;
         const 文書 = 色.ownerDocument;
         const 断片 = 文書.createDocumentFragment();
-        for (const { text, style } of 色付け(本文)) {
-            if (style) {
+        const 範囲一覧 = シンボル?.ranges ?? [];
+        let 先頭 = 0, 範囲番号 = 0;
+        for (const {text, style} of 色の断片) {
+            const 末尾 = 先頭 + text.length;
+            const 追加 = (開始, 終了, 範囲) => {
+                if (開始 >= 終了) return;
+                const 内容 = 本文.slice(開始, 終了);
+                if (!style && !範囲) { 断片.append(内容); return; }
                 const 印 = 文書.createElement('span');
-                印.className = style;
-                印.textContent = text;
+                if (style) 印.className = style;
+                if (範囲) 印.classList.add('コードシンボル', 範囲.from === シンボル.active.from ? 'キャレットのシンボル' : '参照先のシンボル');
+                印.textContent = 内容;
                 断片.append(印);
-            } else 断片.append(text);
+            };
+            let 位置 = 先頭;
+            while (範囲番号 < 範囲一覧.length && 範囲一覧[範囲番号].from < 末尾) {
+                const 範囲 = 範囲一覧[範囲番号];
+                追加(位置, 範囲.from);
+                追加(Math.max(位置, 範囲.from), Math.min(末尾, 範囲.to), 範囲);
+                位置 = Math.min(末尾, 範囲.to);
+                if (範囲.to > 末尾) break;
+                範囲番号++;
+            }
+            追加(位置, 末尾);
+            先頭 = 末尾;
         }
         断片.append('\n');
         色本文.replaceChildren(断片);
-        番号.textContent = Array.from({ length: 本文.split('\n').length }, (_, 番) => 行番号の始め + 番).join('\n');
         根.dataset.待機中 = 'false';
     };
     // 本文はキーごとではなく、入力が止まって 250 ミリ秒後(続けて打つときも 1 秒以内)、
@@ -1358,22 +1478,47 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
         clearTimeout(同期の時計);
         同期の時計 = setTimeout(同期を送る, Math.max(0, Math.min(同期の待ち, 同期の最初 + 同期の上限 - 今)));
     };
-    const 変換を始めた = () => { 変換中 = true; };
-    const 変換を終えた = () => { 変換中 = false; 同期を予約(); };
+    const 変換を始めた = () => { 変換中 = true; 参照強調?.更新(); };
+    const 変換を終えた = () => { 変換中 = false; 同期を予約(); 参照強調?.更新(); };
+    const 参照強調 = !SQL && シンボル参照 ? コードシンボルを強調(
+        () => !変換中 && 入力.ownerDocument.activeElement === 入力 && 入力.selectionStart === 入力.selectionEnd
+            ? {文書: 入力.value, 位置: 入力.selectionEnd, 版: 根.dataset.completionScope} : null,
+        async 値 => {
+            if (値.文書 === シンボル表示本文) {
+                return シンボル参照.invokeMethodAsync('CodeSymbols', 値.位置, 0, シンボル表示版, null);
+            }
+            const 初回 = 値.文書 !== シンボル入力本文;
+            if (初回) {
+                シンボル入力本文 = 値.文書;
+                シンボル入力版++;
+            }
+            try {
+                return await シンボル参照.invokeMethodAsync('CodeSymbols', 値.位置, シンボル入力版, -1, 初回 ? 値.文書 : null);
+            } catch (error) {
+                if (シンボル入力本文 === 値.文書) シンボル入力本文 = null;
+                throw error;
+            }
+        },
+        値 => { シンボル = 値; 色と行番号を更新(true); }
+    ) : null;
+    const 選択変更 = () => 参照強調?.更新();
     const 更新 = () => {
         保持値 = 入力.value;
         色と行番号を更新();
         寸法更新を予約();
         スクロール();
+        選択変更();
     };
     const ブラウザー入力 = () => {
         保留入力.push(入力.value);
         更新();
         同期を予約();
     };
-    const 描画値を同期 = (本文, 確認値) => {
+    const 描画値を同期 = (本文, 確認値, 版 = -1) => {
         // 親がまだ本文を受け取り中のとき(本文が null)は、古い本文で書き戻さず、色と行番号だけ更新する。
         if (本文 == null) { 更新(); return; }
+        シンボル表示本文 = 本文.replace(/\r\n?/g, '\n');
+        シンボル表示版 = 版;
         const { 残り, 上書き } = 描画値の判定(保留入力, 本文, 確認値, 入力.value);
         保留入力.splice(0, 保留入力.length, ...残り);
         if (上書き !== null) {
@@ -1400,6 +1545,8 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
     入力.addEventListener('blur', 同期を送る);
     入力.addEventListener('compositionstart', 変換を始めた);
     入力.addEventListener('compositionend', 変換を終えた);
+    for (const 種類 of ['focus', 'blur', 'select', 'selectionchange', 'pointerup', 'keyup']) 入力.addEventListener(種類, 選択変更);
+    const ホイールを解除 = コードのホイール操作(根, () => [入力, 入力]);
     行番号欄.addEventListener('pointerdown', 行を押す);
     行番号欄.addEventListener('pointermove', 行を移動);
     行番号欄.addEventListener('lostpointercapture', 行選択を終了);
@@ -1413,6 +1560,9 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照) {
         return 入力欄に適用(入力,{開始:先頭,終了,挿入:次,アンカー:先頭+次.length});
     }, dispose() {
         破棄済みか = true;
+        参照強調?.破棄();
+        ホイールを解除();
+        for (const 種類 of ['focus', 'blur', 'select', 'selectionchange', 'pointerup', 'keyup']) 入力.removeEventListener(種類, 選択変更);
         clearTimeout(同期の時計);
         if (更新予約) cancelAnimationFrame(更新予約);
         寸法監視.disconnect();
@@ -1456,6 +1606,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             const 図形 = [];
             const 今回 = new Set();
             for (const 時計 of document.querySelectorAll('manager-stopwatch:not([hidden])')) {
+                if (時計.closest('.処理通知:not([data-通知配置済み])')) continue;
                 const 接続先 = 時計.dataset.clockAnchor;
                 if (!接続先) continue;
                 const 範囲 = 時計.closest('[data-manager-clock-scope]') ?? document;
@@ -1496,6 +1647,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
         }
         addEventListener('resize', 予約を入れる);
         document.addEventListener('scroll', 予約を入れる, true);
+        document.addEventListener('manager-notice-position', 予約を入れる);
         return { 予約: 予約を入れる };
     })();
 
@@ -1505,15 +1657,22 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
         #操作;
         #開始;
         #累計 = 0;
-        #フレーム;
+        #タイマー;
+        #通知;
+        #通知タイマー;
         #更新待ち = false;
-        #動きを減らす = matchMedia('(prefers-reduced-motion: reduce)');
 
-        connectedCallback() { this.#更新する(); }
+        connectedCallback() {
+            this.addEventListener('click',this.#通知のクリック);
+            this.addEventListener('toggle',this.#工程一覧の切替,true);
+            this.#更新する();
+        }
 
         disconnectedCallback() {
-            if (this.#フレーム !== undefined) cancelAnimationFrame(this.#フレーム);
-            this.#フレーム = undefined;
+            this.#更新を止める();
+            this.#通知タイマーを止める();
+            this.removeEventListener('click',this.#通知のクリック);
+            this.removeEventListener('toggle',this.#工程一覧の切替,true);
             時計の接続線.予約();
         }
 
@@ -1521,6 +1680,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
 
         受付を待つ(ボタン) {
             if (this.hasAttribute('data-clock-lock')) return false;
+            this.#通知をリセットする();
             this.#受付 = {
                 キー: ボタン.dataset.managerClockAction,
                 番号: this.dataset.clockSequence,
@@ -1548,7 +1708,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             const 現在 = performance.now();
             const 同じ受付 = this.#受付 !== undefined && this.#受付.キー === キー;
             const 応答済み = 同じ受付 && this.#受付.番号 !== 番号;
-            if (this.#受付 && !応答済み && (状態 === 'idle' || 状態 === 'background')) {
+            if (this.#受付 && !応答済み && !['running','paused','unknown'].includes(状態)) {
                 this.#操作 = undefined;
                 this.#開始 = this.#受付.開始;
                 this.#累計 = 0;
@@ -1559,14 +1719,16 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             this.#受付 = undefined;
             this.toggleAttribute('data-clock-lock',状態 === 'running' || 状態 === 'paused' || 状態 === 'unknown');
             if (状態 === 'idle') {
+                this.#通知をリセットする();
                 this.hidden = true;
                 this.#操作 = undefined;
                 this.#開始 = undefined;
                 this.#累計 = 0;
-                this.#針を止める();
+                this.#更新を止める();
                 return;
             }
             const 操作 = キー + ':' + 番号;
+            if (!this.#通知を更新する(操作,状態)) return;
             if (操作 !== this.#操作) {
                 this.#操作 = 操作;
                 this.#累計 = 受付 ? 0 : Number(this.dataset.clockOffset) || 0;
@@ -1581,22 +1743,85 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             this.#表示する(案内,対象);
         }
 
+        #通知を更新する(操作,状態) {
+            const 自動表示 = this.parentElement?.classList.contains('処理通知') && ['succeeded','cancelled','failed'].includes(状態);
+            const 成功した画面内表示 = this.dataset.clockDismissOnSuccess === 'true' && 状態 === 'succeeded';
+            if (!自動表示 && !成功した画面内表示) {
+                this.#通知をリセットする();
+                return true;
+            }
+            if (this.#通知?.操作 !== 操作 || this.#通知.状態 !== 状態) {
+                this.#通知をリセットする();
+                this.#通知 = { 操作, 状態, 閉じた: false };
+                this.setAttribute('data-clock-dismissible','');
+            }
+            if (this.#通知.閉じた) return false;
+            this.#通知タイマーを始める();
+            return true;
+        }
+
+        #通知のクリック = 引数 => {
+            if (引数.target.closest?.('[data-clock-dismiss]')) this.#通知を閉じる();
+        };
+
+        #工程一覧の切替 = 引数 => {
+            if (!引数.target.matches?.('.進捗工程一覧')) return;
+            if (引数.target.open) this.#通知タイマーを止める();
+            else this.#通知タイマーを始める();
+        };
+
+        #通知タイマーを始める() {
+            const 通知 = this.#通知;
+            if (!通知 || 通知.閉じた || 通知.状態 === 'failed' || this.#通知タイマー !== undefined ||
+                this.querySelector('.進捗工程一覧[open]')) return;
+            this.#通知タイマー = setTimeout(() => {
+                this.#通知タイマー = undefined;
+                if (this.#通知 === 通知 && !this.querySelector('.進捗工程一覧[open]')) this.#通知を閉じる();
+            },5000);
+        }
+
+        #通知タイマーを止める() {
+            if (this.#通知タイマー !== undefined) clearTimeout(this.#通知タイマー);
+            this.#通知タイマー = undefined;
+        }
+
+        #通知を閉じる() {
+            if (!this.#通知) return;
+            this.#通知タイマーを止める();
+            this.#通知.閉じた = true;
+            this.hidden = true;
+            時計の接続線.予約();
+        }
+
+        #通知をリセットする() {
+            if (!this.#通知) return;
+            this.#通知タイマーを止める();
+            this.#通知 = undefined;
+            this.removeAttribute('data-clock-dismissible');
+        }
+
         #表示する(案内,対象) {
             const 案内欄 = this.querySelector('[data-clock-label-text]');
             const 対象欄 = this.querySelector('[data-clock-target-text]');
-            if (案内欄.textContent !== (案内 ?? '')) 案内欄.textContent = 案内 ?? '';
-            if (対象欄.textContent !== (対象 ?? '')) 対象欄.textContent = 対象 ?? '';
+            if (案内欄.textContent !== (案内 ?? '')) {
+                案内欄.textContent = 案内 ?? '';
+                案内欄.title = 案内欄.textContent;
+            }
+            if (対象欄.textContent !== (対象 ?? '')) {
+                対象欄.textContent = 対象 ?? '';
+                対象欄.title = 対象欄.textContent;
+            }
             this.hidden = false;
-            this.#針を止める();
-            this.#文字盤を更新する(performance.now());
+            this.#更新を止める();
+            this.#時刻欄を更新する(performance.now());
         }
 
-        #針を止める() {
-            if (this.#フレーム !== undefined) cancelAnimationFrame(this.#フレーム);
-            this.#フレーム = undefined;
+        #更新を止める() {
+            if (this.#タイマー !== undefined) clearTimeout(this.#タイマー);
+            this.#タイマー = undefined;
         }
 
-        #文字盤を更新する(現在) {
+        #時刻欄を更新する(現在) {
             const 経過 = Math.max(0,(this.#累計 + (this.#開始 === undefined ? 0 : 現在 - this.#開始)) / 1000);
             const 秒 = Math.floor(経過);
             const 分 = Math.floor(秒 / 60);
@@ -1608,17 +1833,33 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
                 時刻欄.textContent = 時刻;
                 時刻欄.dateTime = 'PT' + 秒 + 'S';
             }
-            const 針秒 = this.#動きを減らす.matches ? 秒 : 経過;
-            this.querySelector('[data-clock-second]').setAttribute('transform','rotate(' + (針秒 % 60 * 6) + ' 32 32)');
-            this.querySelector('[data-clock-minute]').setAttribute('transform','rotate(' + (針秒 % 3600 / 10) + ' 32 32)');
+            const 合計欄 = this.querySelector('[data-clock-total="actual"]');
+            if (合計欄 && 合計欄.textContent !== 時刻) 合計欄.textContent = 時刻;
             if (this.#開始 !== undefined && this.isConnected) {
-                this.#フレーム = requestAnimationFrame(時点 => this.#文字盤を更新する(時点));
+                const 次の秒まで = Math.max(16, (秒 + 1 - 経過) * 1000);
+                this.#タイマー = setTimeout(() => this.#時刻欄を更新する(performance.now()), 次の秒まで);
             }
         }
     }
 
     customElements.define('manager-stopwatch',管理経過時計);
+    const 工程一覧の外へ移動 = 引数 => {
+        for (const 一覧 of document.querySelectorAll('manager-stopwatch .進捗工程一覧[open]')) {
+            if (!一覧.contains(引数.target)) 一覧.open = false;
+        }
+    };
+    document.addEventListener('focusin',工程一覧の外へ移動,true);
+    document.addEventListener('keydown',引数 => {
+        if (引数.key !== 'Escape') return;
+        const 一覧 = 引数.target.closest?.('manager-stopwatch .進捗工程一覧[open]');
+        if (!一覧) return;
+        一覧.open = false;
+        一覧.querySelector('summary').focus({ preventScroll: true });
+        引数.preventDefault();
+        引数.stopPropagation();
+    },true);
     document.addEventListener('click',引数 => {
+        工程一覧の外へ移動(引数);
         const ボタン = 引数.target.closest?.('button[data-manager-clock-action]:enabled');
         const 時計 = ボタン?.closest('[data-manager-clock-scope]')?.querySelector('manager-stopwatch');
         if (時計 && !時計.受付を待つ(ボタン)) {

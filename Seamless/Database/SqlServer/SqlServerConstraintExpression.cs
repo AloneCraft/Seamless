@@ -4,7 +4,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 namespace Seamless.Database.SqlServer;
 
 // 公開 C# の制約メタデータに入れる式。識別子、値、演算子を分け、任意の SQL 断片を持たせない。
-internal sealed record SqlServerConstraintExpression(SqlConstraintOperation Operation,SqlServerConstraintExpression? Left=null,
+public sealed record SqlServerConstraintExpression(SqlConstraintOperation Operation,SqlServerConstraintExpression? Left=null,
     SqlServerConstraintExpression? Right=null,string? Column=null,int? Integer=null,string? Literal=null,bool Unicode=false,
     string? SequenceSchema=null,string? SequenceName=null,SqlServerConstraintExpression? Alternative=null,SqlServerConstraintExpression[]? Arguments=null,
     string? FunctionSchema=null,string? FunctionName=null){
@@ -146,6 +146,16 @@ internal sealed record SqlServerConstraintExpression(SqlConstraintOperation Oper
             }
             return null;
         }
+    }
+
+    internal static bool TryJsonPropertyPath(string path,out string property){
+        property="";
+        if(!path.StartsWith("$.",StringComparison.Ordinal)||path.Length<3
+            ||!(char.IsAsciiLetter(path[2])||path[2]=='_')){return false;}
+        var name=path[2..];
+        if(!name.All(character=>char.IsAsciiLetterOrDigit(character)||character=='_')){return false;}
+        property=name;
+        return true;
     }
 
     internal string ToSql()=>this.ToSql(SqlServerSchemaScript.Quote);
@@ -291,7 +301,7 @@ internal sealed record SqlServerConstraintExpression(SqlConstraintOperation Oper
     };
 }
 
-internal enum SqlConstraintOperation{
+public enum SqlConstraintOperation{
     Column,Int32,GetDate,Equal,NotEqual,Less,LessOrEqual,Greater,GreaterOrEqual,And,Or,
     String,Number,Null,IsNull,IsNotNull,Like,NotLike,Negate,Upper,NewId,SysDateTime,Replicate,NextSequence,IsJson,Add,Conditional,
     Concat,JsonQuery,JsonValue,ConvertBit,TryConvertDateTime2,Subtract,Multiply,ReplaceNull,DateAddDay,DateAddYear,ConvertNVarChar,HierarchyLevel,ScalarFunction,SysUtcDateTime

@@ -154,8 +154,8 @@ public sealed partial class RelationalCSharpWriter{
         var(offDiagnostics,off,offOutput)=Generate(OptimizationSource,"RelOptOff",rel,optimize:false);
         Assert.DoesNotContain(onDiagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
         Assert.DoesNotContain(offDiagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
-        var onSource=Assert.Single(on,static text=>text.Contains("商店DBの関係問い合わせ",StringComparison.Ordinal));
-        var offSource=Assert.Single(off,static text=>text.Contains("商店DBの関係問い合わせ",StringComparison.Ordinal));
+        var onSource=Assert.Single(on,static text=>text.Contains("public static partial class 商店DBの関係問い合わせ",StringComparison.Ordinal));
+        var offSource=Assert.Single(off,static text=>text.Contains("public static partial class 商店DBの関係問い合わせ",StringComparison.Ordinal));
         if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT") is{Length:>0} root){
             File.WriteAllText(Path.Combine(root,"relational-stage5-on.g.cs"),onSource);
             File.WriteAllText(Path.Combine(root,"relational-stage5-off.g.cs"),offSource);
@@ -193,8 +193,7 @@ public sealed partial class RelationalCSharpWriter{
     [Fact]
     public void SampleDefinitionsMatchWithoutOptimization(){
         var(diagnostics,_,output)=Generate(SampleSource,"RelSampleOff",[
-            ("C:/proj/RelSample/商店DB/商品.rel",SampleViews1),
-            ("C:/proj/RelSample/商店DB/顧客.rel",SampleViews2),
+            ("C:/proj/RelSample/見本.rel",SampleViews1+"\n"+SampleViews2),
         ],optimize:false);
         Assert.DoesNotContain(diagnostics,static item=>item.Severity==DiagnosticSeverity.Error);
         Assert.Equal(SampleAnswers,Run(output,"RelSample.Entry"));

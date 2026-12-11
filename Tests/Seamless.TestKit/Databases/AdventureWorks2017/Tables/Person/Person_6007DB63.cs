@@ -5,33 +5,40 @@
 namespace AdventureWorks2017.Tables.Person;
 
 [global::Seamless.Database.SqlName("Person")]
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"NameStyle\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_Person_NameStyle\"},{\"Kind\":\"Default\",\"Name\":\"EmailPromotion\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_Person_EmailPromotion\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_Person_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_Person_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_Person_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_Person_BusinessEntity_BusinessEntityID\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"BusinessEntity\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Person_EmailPromotion\",\"Definition\":\"([EmailPromotion]\\u003E=(0) AND [EmailPromotion]\\u003C=(2))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"EmailPromotion\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_Person_PersonType\",\"Definition\":\"([PersonType] IS NULL OR (upper([PersonType])=\\u0027GC\\u0027 OR upper([PersonType])=\\u0027SP\\u0027 OR upper([PersonType])=\\u0027EM\\u0027 OR upper([PersonType])=\\u0027IN\\u0027 OR upper([PersonType])=\\u0027VC\\u0027 OR upper([PersonType])=\\u0027SC\\u0027))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"PersonType\"}},{\"Kind\":\"Trigger\",\"Definition\":{\"Name\":\"iuPerson\",\"Definition\":\"\\r\\nCREATE TRIGGER [Person].[iuPerson] ON [Person].[Person] \\r\\nAFTER INSERT, UPDATE NOT FOR REPLICATION AS \\r\\nBEGIN\\r\\n    DECLARE @Count int;\\r\\n\\r\\n    SET @Count = @@ROWCOUNT;\\r\\n    IF @Count = 0 \\r\\n        RETURN;\\r\\n\\r\\n    SET NOCOUNT ON;\\r\\n\\r\\n    IF UPDATE([BusinessEntityID]) OR UPDATE([Demographics]) \\r\\n    BEGIN\\r\\n        UPDATE [Person].[Person] \\r\\n        SET [Person].[Person].[Demographics] = N\\u0027\\u003CIndividualSurvey xmlns=\\u0022http://schemas.microsoft.com/sqlserver/2004/07/adventure-works/IndividualSurvey\\u0022\\u003E \\r\\n            \\u003CTotalPurchaseYTD\\u003E0.00\\u003C/TotalPurchaseYTD\\u003E \\r\\n            \\u003C/IndividualSurvey\\u003E\\u0027 \\r\\n        FROM inserted \\r\\n        WHERE [Person].[Person].[BusinessEntityID] = inserted.[BusinessEntityID] \\r\\n            AND inserted.[Demographics] IS NULL;\\r\\n        \\r\\n        UPDATE [Person].[Person] \\r\\n        SET [Demographics].modify(N\\u0027declare default element namespace \\u0022http://schemas.microsoft.com/sqlserver/2004/07/adventure-works/IndividualSurvey\\u0022; \\r\\n            insert \\u003CTotalPurchaseYTD\\u003E0.00\\u003C/TotalPurchaseYTD\\u003E \\r\\n            as first \\r\\n            into (/IndividualSurvey)[1]\\u0027) \\r\\n        FROM inserted \\r\\n        WHERE [Person].[Person].[BusinessEntityID] = inserted.[BusinessEntityID] \\r\\n            AND inserted.[Demographics] IS NOT NULL \\r\\n            AND inserted.[Demographics].exist(N\\u0027declare default element namespace \\r\\n                \\u0022http://schemas.microsoft.com/sqlserver/2004/07/adventure-works/IndividualSurvey\\u0022; \\r\\n                /IndividualSurvey/TotalPurchaseYTD\\u0027) \\u003C\\u003E 1;\\r\\n    END;\\r\\nEND;\\r\\n\",\"IsInsteadOf\":false,\"IsDisabled\":false}}]")]
+
 public partial struct Person_6007DB63 {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string PersonType { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"bit",null,IsSynthetic=false)]
     public partial global::Seamless.Database.SqlServer.Types.Bit NameStyle { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Title { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string FirstName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? MiddleName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string LastName { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(10,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Suffix { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int EmailPromotion { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"xml",null,IsSynthetic=false)]
     public partial string? AdditionalContactInfo { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"xml",null,IsSynthetic=false)]
     public partial string? Demographics { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@PersonType)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=2},
+        new(nameof(@NameStyle)){Storage=global::Seamless.Database.SqlColumnStorage.Bit,Length=1},
+        new(nameof(@Title)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=8},
+        new(nameof(@FirstName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@MiddleName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@LastName)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@Suffix)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=10},
+        new(nameof(@AdditionalContactInfo)){Storage=global::Seamless.Database.SqlColumnStorage.Xml},
+        new(nameof(@Demographics)){Storage=global::Seamless.Database.SqlColumnStorage.Xml},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="NameStyle", @DefaultDefinition="((0))", @DefaultConstraintName="DF_Person_NameStyle"}, new {@Kind="Default", @Name="EmailPromotion", @DefaultDefinition="((0))", @DefaultConstraintName="DF_Person_EmailPromotion"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_Person_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_Person_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_Person_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_Person_BusinessEntity_BusinessEntityID", @ReferencedSchema="Person", @ReferencedTable="BusinessEntity", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_Person_EmailPromotion", @Definition="([EmailPromotion]>=(0) AND [EmailPromotion]<=(2))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="EmailPromotion"}}, new {@Kind="Check", @Definition=new {@Name="CK_Person_PersonType", @Definition="([PersonType] IS NULL OR (upper([PersonType])='GC' OR upper([PersonType])='SP' OR upper([PersonType])='EM' OR upper([PersonType])='IN' OR upper([PersonType])='VC' OR upper([PersonType])='SC'))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="PersonType"}}, new {@Kind="Trigger", @Definition=new {@Name="iuPerson", @Definition="\r\nCREATE TRIGGER [Person].[iuPerson] ON [Person].[Person] \r\nAFTER INSERT, UPDATE NOT FOR REPLICATION AS \r\nBEGIN\r\n    DECLARE @Count int;\r\n\r\n    SET @Count = @@ROWCOUNT;\r\n    IF @Count = 0 \r\n        RETURN;\r\n\r\n    SET NOCOUNT ON;\r\n\r\n    IF UPDATE([BusinessEntityID]) OR UPDATE([Demographics]) \r\n    BEGIN\r\n        UPDATE [Person].[Person] \r\n        SET [Person].[Person].[Demographics] = N'<IndividualSurvey xmlns=\"http://schemas.microsoft.com/sqlserver/2004/07/adventure-works/IndividualSurvey\"> \r\n            <TotalPurchaseYTD>0.00</TotalPurchaseYTD> \r\n            </IndividualSurvey>' \r\n        FROM inserted \r\n        WHERE [Person].[Person].[BusinessEntityID] = inserted.[BusinessEntityID] \r\n            AND inserted.[Demographics] IS NULL;\r\n        \r\n        UPDATE [Person].[Person] \r\n        SET [Demographics].modify(N'declare default element namespace \"http://schemas.microsoft.com/sqlserver/2004/07/adventure-works/IndividualSurvey\"; \r\n            insert <TotalPurchaseYTD>0.00</TotalPurchaseYTD> \r\n            as first \r\n            into (/IndividualSurvey)[1]') \r\n        FROM inserted \r\n        WHERE [Person].[Person].[BusinessEntityID] = inserted.[BusinessEntityID] \r\n            AND inserted.[Demographics] IS NOT NULL \r\n            AND inserted.[Demographics].exist(N'declare default element namespace \r\n                \"http://schemas.microsoft.com/sqlserver/2004/07/adventure-works/IndividualSurvey\"; \r\n                /IndividualSurvey/TotalPurchaseYTD') <> 1;\r\n    END;\r\nEND;\r\n", @IsInsteadOf=false, @IsDisabled=false}}};
 }

@@ -50,8 +50,12 @@ public sealed partial class ManagementService{
         target.Validate();user=this.CurrentActor(user);
         var database=this.store.Read<DefinitionVersion>("active",target.DatabaseId[3..])??throw new ManagementException("NotFound","稼働DBがありません。");
         if(database.Definition.Kind!=DefinitionKind.Database){throw new ManagementException("InvalidRequest","DB定義ではありません。");}
-        if(execute){Require(user,database.Database,ManagementPermission.Execute);}else if(!Can(user,database.Database,ManagementPermission.View)){Require(user,database.Database,ManagementPermission.Execute);}
-        if(target.Origin==FunctionOrigin.DatabaseMember){if(target.DefinitionId!=database.Definition.Id){throw new ManagementException("InvalidRequest","関数のDB識別が一致しません。");}return(database,database);}
+        if(target.Origin==FunctionOrigin.DatabaseMember){
+            Require(user,database.Database,ManagementPermission.View);
+            if(target.DefinitionId!=database.Definition.Id){throw new ManagementException("InvalidRequest","関数のDB識別が一致しません。");}
+            return(database,database);
+        }
+        if(execute||!Can(user,database.Database,ManagementPermission.View)){Require(user,database.Database,ManagementPermission.Execute);}
         var definition=this.store.Read<DefinitionVersion>("active",target.DefinitionId)??throw new ManagementException("NotFound","公開された登録関数がありません。");
         if(definition.Definition.Kind!=DefinitionKind.Query||!string.Equals(this.store.CurrentDatabase(definition.Definition),database.Database,StringComparison.OrdinalIgnoreCase)){throw new ManagementException("InvalidRequest","登録関数の所属DBが一致しません。");}
         return(database,definition);

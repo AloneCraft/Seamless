@@ -150,7 +150,8 @@ public sealed class VendorSqlGenerator{
         public string Type(string type,int?capacity=null){
             if(capacity is not null){if(this.Server){return "nvarchar("+capacity.Value.ToString(CultureInfo.InvariantCulture)+")";}return "varchar("+capacity.Value.ToString(CultureInfo.InvariantCulture)+") CHARACTER SET utf8mb4 COLLATE utf8mb4_bin";}
             switch(type){
-                case "System.Boolean":return "bit";
+                case "System.Boolean":
+                case "Seamless.Database.SqlServer.Types.Bit":return "bit";
                 case "System.Byte":return this.VendorType("tinyint","tinyint unsigned");
                 case "System.SByte":return this.VendorType("smallint","tinyint");
                 case "System.Int16":return "smallint";

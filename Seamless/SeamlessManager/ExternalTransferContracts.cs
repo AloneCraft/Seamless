@@ -34,10 +34,12 @@ public sealed record ExternalImportPreview(string Token,string SourceDatabase,st
 /// </summary>
 public sealed record ExternalImportRequest(ExternalImportPreviewRequest Preview,string PreviewToken,string? ProjectDirectory,bool ReplaceExisting,Guid OperationId){
     public bool SchemaOnly{get;init;}
+    public bool DraftOnly{get;init;}
     public bool AllowPartialImport{get;init;}
 }
 /// <summary>取り込みの最後の報告。<paramref name="Backup"/> は置き換えたときの古い世代の場所。<paramref name="ProjectPath"/> は書いたプロジェクトの .csproj。</summary>
 public sealed record ExternalImportReport(string Database,string DefinitionId,long Version,ExternalTableSummary[] Tables,ExternalViewSummary[] Views,ExternalCompatibilityIssue[] Issues,string? Backup,string? ProjectPath){
+    public long? DraftRevision{get;init;}
     public ExternalRoutineSummary[] Routines{get;init;}=[];
     public ImportForeignKeyViolation[] DisabledForeignKeys{get;init;}=[];
 }
@@ -46,6 +48,8 @@ public sealed record ExternalImportReport(string Database,string DefinitionId,lo
 /// (Reading・Generating・Building・Loading・Publishing・WritingProject・Done)。<paramref name="Table"/> と <paramref name="Rows"/> は入れている表と、その表の入れた行数。
 /// </summary>
 public sealed record ExternalTransferStatus(Guid OperationId,string State,string Phase,string? Table,long Rows,long TotalRows,string? Error,ExternalImportReport? Report){
+    /// <summary>同じ取り込みで実際に観測した工程の進捗。</summary>
+    public OperationProgress? Timeline{get;init;}
     public ImportForeignKeyViolation[] Violations{get;init;}=[];
     /// <summary>現在の段階で全表を通じて処理した行数。計数できない段階では null。</summary>
     public long? ProcessedRows{get;init;}

@@ -36,7 +36,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("The staged fact migration must run in SQL Server.",40515);
 
     /// <summary>取り込み履歴を開始し、新しいキーを返す SQL Server の手続きを復元する。</summary>
-    public static ResultSet RestoreLineageAllocation(string program,string? tableName,DateTime? cutoff)=>
+    public static ResultSet RestoreLineageAllocation(string table,string resultColumn,string? tableName,DateTime? cutoff)=>
         throw new Query.SqlQueryException("The lineage allocation procedure must run in SQL Server.",40515);
 
     /// <summary>ETL の締め時刻・ファクト・ディメンションの初期行を SQL Server に復元する。</summary>
@@ -52,7 +52,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("The partitioned columnstore configuration must run in SQL Server.",40515);
 
     /// <summary>引数なしの手続き呼び出しを宣言順に SQL Server へ復元する。</summary>
-    public static ResultSet RestoreProcedureSequence(string program)=>
+    public static ResultSet RestoreProcedureSequence((string Schema,string Procedure)[] calls,bool executeStatisticsAsDbo=false)=>
         throw new Query.SqlQueryException("The procedure sequence must run in SQL Server.",40515);
 
     /// <summary>ステージング表のメモリ最適化手続きを SQL Server に復元する。</summary>
@@ -64,7 +64,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("The large sale population procedure must run in SQL Server.",40515);
 
     /// <summary>TPC_C の在庫照会の取引と結果セットを SQL Server に復元する。</summary>
-    public static ResultSet RestoreStockLevel(string program,int? warehouse,int? district,int? threshold)=>
+    public static ResultSet RestoreStockLevel(int historyLength,int? warehouse,int? district,int? threshold)=>
         throw new Query.SqlQueryException("The stock level procedure must run in SQL Server.",40515);
 
     /// <summary>公開 C# に記録した取引手続きの型付き構文を SQL Server へ復元する。</summary>
@@ -76,7 +76,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("Role maintenance must run in SQL Server.",40515);
 
     /// <summary>ポリシーと述語関数を順に外す定義を SQL Server に復元する。</summary>
-    public static ResultSet RestorePolicyRemoval(string program)=>
+    public static ResultSet RestorePolicyRemoval((string Schema,string Name) policy,(string Schema,string Name) function)=>
         throw new Query.SqlQueryException("Policy removal must run in SQL Server.",40515);
 
     /// <summary>公開 C# の述語関数と型付きポリシーから SQL Server の設定手続きを復元する。</summary>
@@ -92,7 +92,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("Full-text configuration must run in SQL Server.",40515);
 
     /// <summary>SQL Server 上のダイアグラム関連オブジェクトを調べる関数を復元する。</summary>
-    public static int RestoreDiagramObjectFlags(string program)=>
+    public static int RestoreDiagramObjectFlags((string Object,int Value)[] flags)=>
         throw new Query.SqlQueryException("Diagram object flags must run in SQL Server.",40515);
 
     /// <summary>取引表の分割関数、分割方式と索引再配置を公開 C# から復元する。</summary>
@@ -116,7 +116,7 @@ public static class SecurityFunctions{
         throw new Query.SqlQueryException("Temporal table deactivation must run in SQL Server.",40515);
 
     /// <summary>データ投入用の手続きと関数を取り外す定義を SQL Server に復元する。</summary>
-    public static ResultSet RestoreSimulationCleanup(string program)=>
+    public static ResultSet RestoreSimulationCleanup(string[] procedures,string function)=>
         throw new Query.SqlQueryException("Data load simulation cleanup must run in SQL Server.",40515);
 
     /// <summary>SQL Server の列ストア索引構成を型付き定義から復元する。</summary>

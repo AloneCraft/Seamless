@@ -94,8 +94,9 @@ public static class SqlServerRoutineCompiler{
             throw new Unsupported("スカラー関数の SQL 定義と目録が一致しません。");
         }
         if(SqlServerDiagramObjectFlags.Read(function) is{} diagram){
-            var program=JsonSerializer.Serialize(JsonSerializer.Serialize(diagram));
-            var body=$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreDiagramObjectFlags({program});";
+            var flags=string.Join(",",diagram.Flags.Select(flag=>
+                $"({Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(flag.Object,true)},{flag.Value.ToString(CultureInfo.InvariantCulture)})"));
+            var body=$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreDiagramObjectFlags([{flags}]);";
             return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(definition))),ScalarExpressionProfile);
         }
         if(function.Options.Any(static option=>option.OptionKind==ScriptDom.FunctionOptionKind.NativeCompilation)){

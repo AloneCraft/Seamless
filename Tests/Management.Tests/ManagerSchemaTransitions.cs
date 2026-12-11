@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -35,7 +34,7 @@ public sealed class ManagerSchemaTransitions{
             new(0,"Id",number,true){IdentitySeed=31,IdentityIncrement=7},new(1,"Amount",number,false)
         ],new("PK_Items",[new("Id",false)]));
         var schema=CSharpDatabaseGenerator.Generate(new DatabaseCatalog(database,[new("dbo",[inputTable,targetTable])]));
-        var original=new Definition("manager-identity-mode",database,DefinitionKind.Database,$"{schema.TypeNamespace}.{schema.DatabaseName}","",
+        var original=new Definition("manager-identity-mode",database,DefinitionKind.Database,schema.TypeFullName,"",
             new("import-fixture",schema.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));
         var initial=service.SaveDraft(owner,new(original,0,0){DatabaseChange=new(null)});
         Publish(Preview(initial.Revision));
@@ -99,21 +98,19 @@ public sealed class ManagerSchemaTransitions{
             var removed=0;
             var files=definition.Source.Files.Select(file=>{
                 var syntax=CSharpSyntaxTree.ParseText(file.Text).GetRoot();
-                // 取込の元の形は名前を持たないので、表は付けた行型の名前(Items)で見分ける。
-                var attribute=syntax.DescendantNodes().OfType<AttributeSyntax>().SingleOrDefault(item=>
-                    item.Name.ToString()=="global::Seamless.Database.ImportedDatabaseObject"&&
-                    item.ArgumentList?.Arguments is{Count:1} arguments&&arguments[0].Expression is LiteralExpressionSyntax&&
+                var fields=syntax.DescendantNodes().OfType<VariableDeclaratorSyntax>().SingleOrDefault(item=>
+                    item.Identifier.ValueText=="__SqlTableRules"&&
                     item.Ancestors().OfType<TypeDeclarationSyntax>().FirstOrDefault()?.Identifier.ValueText=="Items");
-                if(attribute is null){return file;}
-                var metadata=(LiteralExpressionSyntax)attribute.ArgumentList!.Arguments[0].Expression;
-                var features=JsonNode.Parse(metadata.Token.ValueText)!.AsArray();
-                var identity=Assert.Single(features,item=>item?["Kind"]?.GetValue<string>()=="Identity");
-                Assert.Equal(31,identity!["IdentitySeed"]!.GetValue<int>());
-                Assert.Equal(7,identity["IdentityIncrement"]!.GetValue<int>());
-                Assert.True(features.Remove(identity));
+                if(fields?.Initializer?.Value is not ArrayCreationExpressionSyntax {Initializer:{} rules}){return file;}
+                var identity=Assert.Single(rules.Expressions.OfType<AnonymousObjectCreationExpressionSyntax>(),
+                    item=>Field(item,"Kind") is LiteralExpressionSyntax {Token.Value:"Identity"});
+                Assert.Equal(31,Assert.IsType<LiteralExpressionSyntax>(Field(identity,"IdentitySeed")).Token.Value);
+                Assert.Equal(7,Assert.IsType<LiteralExpressionSyntax>(Field(identity,"IdentityIncrement")).Token.Value);
                 removed++;
-                var replacement=SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(features.ToJsonString()));
-                return file with{Text=syntax.ReplaceNode(metadata,replacement).ToFullString()};
+                return file with{Text=syntax.ReplaceNode(rules,rules.WithExpressions(rules.Expressions.Remove(identity))).ToFullString()};
+
+                static ExpressionSyntax? Field(AnonymousObjectCreationExpressionSyntax rule,string name)=>
+                    rule.Initializers.SingleOrDefault(item=>item.NameEquals?.Name.Identifier.ValueText==name)?.Expression;
             }).ToArray();
             Assert.Equal(1,removed);
             return definition with{Source=definition.Source with{Files=files}};

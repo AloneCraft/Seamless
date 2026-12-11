@@ -4,22 +4,21 @@
 
 namespace AdventureWorks2017.Tables.Production;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"Quantity\",\"DefaultDefinition\":\"((0))\",\"DefaultConstraintName\":\"DF_ProductInventory_Quantity\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_ProductInventory_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_ProductInventory_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductInventory_Location_LocationID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Location\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_ProductInventory_Product_ProductID\",\"ReferencedSchema\":\"Production\",\"ReferencedTable\":\"Product\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductInventory_Bin\",\"Definition\":\"([Bin]\\u003E=(0) AND [Bin]\\u003C=(100))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Bin\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_ProductInventory_Shelf\",\"Definition\":\"([Shelf] like \\u0027[A-Za-z]\\u0027 OR [Shelf]=\\u0027N/A\\u0027)\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Shelf\"}}]")]
 public partial struct ProductInventory {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int ProductID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short LocationID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(10,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Shelf { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte Bin { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short Quantity { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@Shelf)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=10},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="Quantity", @DefaultDefinition="((0))", @DefaultConstraintName="DF_ProductInventory_Quantity"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_ProductInventory_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_ProductInventory_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductInventory_Location_LocationID", @ReferencedSchema="Production", @ReferencedTable="Location", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_ProductInventory_Product_ProductID", @ReferencedSchema="Production", @ReferencedTable="Product", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductInventory_Bin", @Definition="([Bin]>=(0) AND [Bin]<=(100))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Bin"}}, new {@Kind="Check", @Definition=new {@Name="CK_ProductInventory_Shelf", @Definition="([Shelf] like '[A-Za-z]' OR [Shelf]='N/A')", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Shelf"}}};
 }

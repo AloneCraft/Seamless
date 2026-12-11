@@ -28,12 +28,13 @@ public sealed partial class GatewayGenerationStore{
     public Task<GatewayGenerationCandidate> BuildAsync(GatewaySchemaCatalog schema,GatewayDatabaseProfile profile,GatewayTransactionOwner owner,CancellationToken cancellationToken=default)=>
         this.BuildAsync(schema,profile,owner,null,cancellationToken);
     internal async Task<GatewayGenerationCandidate> BuildAsync(GatewaySchemaCatalog schema,GatewayDatabaseProfile profile,GatewayTransactionOwner owner,
-        GeneratedAssemblyArtifact? copiedAssembly,CancellationToken cancellationToken){
+        GeneratedAssemblyArtifact? copiedAssembly,CancellationToken cancellationToken,Action<string>? importPhase=null){
         ArgumentNullException.ThrowIfNull(schema);schema.Validate();if(profile.WalId==Guid.Empty||profile.DatabaseId<=0||owner.TransactionId==Guid.Empty){throw new ArgumentException("A WAL, database and owner identity are required.");}
         var encoded=JsonSerializer.SerializeToUtf8Bytes(schema,json);using var memory=this.budget.ReserveMemory(checked(encoded.LongLength*4));var owned=JsonSerializer.Deserialize<GatewaySchemaCatalog>(encoded,json)??throw new InvalidDataException("Missing schema.");owned.Validate();
         var generated=copiedAssembly is null
-            ?await this.builder.BuildAsync(owned.Definition,owned.AuthorSource,cancellationToken,owned.RetiredAuthoredTables).ConfigureAwait(false)
+            ?await this.builder.BuildAsync(owned.Definition,owned.AuthorSource,cancellationToken,owned.RetiredAuthoredTables,importPhase).ConfigureAwait(false)
             :copiedAssembly with{Id=Guid.NewGuid().ToString("N"),Catalog=owned.Definition,AuthorSource=owned.AuthorSource};
+        importPhase?.Invoke("PreparingStorage");
         var generationId=Guid.ParseExact(generated.Id,"N");profile=profile with{GenerationId=generationId};var root=this.Resolve(Path.Combine(profile.DatabaseId.ToString(global::System.Globalization.CultureInfo.InvariantCulture),generated.Id));
         if(Directory.Exists(root)){throw new IOException("The generation directory already exists.");}Directory.CreateDirectory(root);var assembly=Path.Combine(root,"database.dll");CopyFile(generated.AssemblyPath,assembly,cancellationToken);
         var artifact=generated with{AssemblyPath=assembly};LoadedDatabaseGeneration? loaded=null;

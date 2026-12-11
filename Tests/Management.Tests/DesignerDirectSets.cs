@@ -6,7 +6,7 @@ public sealed partial class DatabaseDesigner{
     [Fact]public void DirectSetsAreListedAsSets(){
         var definition=Seamless.Management.DatabaseDesigner.Empty("direct","Direct");
         definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,
-            new("Sets.cs","namespace UserCode{public sealed partial class ManagedDb{public global::Seamless.Database.Set<string> Tags=>this.Set<string>();}}\n")]}};
+            new("Sets.cs","namespace Direct{public sealed partial class DatabaseContainer{public global::Seamless.Database.Set<string> Tags=>this.Set<string>();}}\n")]}};
         var item=Assert.Single(Seamless.Management.DatabaseDesigner.Objects(definition),item=>item.Name=="Tags");
         Assert.Equal("Set",item.Kind);
         Assert.Empty(Seamless.Management.DatabaseDesigner.Tables(definition));

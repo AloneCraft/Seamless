@@ -12,6 +12,39 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed class WorkspaceStartup{
+    [Fact]
+    public async Task ClosingAnImportedDraftShowsTheNamedIndeterminateClockUntilTheCatalogReturns(){
+        var operations=DispatchProxy.Create<IManagementOperations,DelayedCatalog>();
+        var catalog=(DelayedCatalog)(object)operations;
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestWorkspace? component=null;
+            var output=await renderer.RenderComponentAsync<TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestWorkspace>)(value=>component=value)},{"利用者",new UserInfo("owner",[],false)}
+            }));
+            var workspace=typeof(管理ワークスペース);
+            workspace.GetField("操作受付中か",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(component,true);
+            var report=new ExternalImportReport("AdventureWorks2016","draft-id",0,[],[],[],null,null){DraftRevision=1};
+            var pending=(Task)workspace.GetMethod("外部取り込み閉じる時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(component,[report])!;
+            await catalog.Requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try{
+                var html=WebUtility.HtmlDecode(output.ToHtmlString());
+                var clock=Regex.Match(html,"<manager-stopwatch[^>]*data-clock-key=\"workspace\"[^>]*>.*?</manager-stopwatch>",RegexOptions.Singleline).Value;
+                Assert.Contains("DB 一覧に取り込んだ下書きを反映中",clock);
+                Assert.Contains("AdventureWorks2016",clock);
+                Assert.Contains("処理量確定率",clock);
+                Assert.Contains("処理進捗率",clock);
+                Assert.Contains("未確定",clock);
+                Assert.DoesNotContain("aria-valuenow",clock);
+            }finally{
+                catalog.Result.SetResult(new([],0,false,""));
+                await pending;
+            }
+            Assert.DoesNotContain("data-clock-key=\"workspace\"",output.ToHtmlString());
+        });
+    }
+
     [Theory][InlineData("Pending")][InlineData("Ready")][InlineData("Failed")]
     public async Task StartupSuppressesOperationsUntilReadyAndKeepsRecoveryOutsideTheInertRegion(string mode){
         var operations=DispatchProxy.Create<IManagementOperations,EmptyOperations>();
@@ -46,5 +79,14 @@ public sealed class WorkspaceStartup{
             nameof(IManagementOperations.DatabasesAsync)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"")),
             _=>throw new InvalidOperationException(method.Name)
         };
+    }
+    public class DelayedCatalog:EmptyOperations{
+        internal TaskCompletionSource Requested{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<CatalogPage<CatalogDatabase>> Result{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(method!.Name!=nameof(IManagementOperations.DatabasesAsync)){return base.Invoke(method,args);}
+            this.Requested.TrySetResult();
+            return this.Result.Task;
+        }
     }
 }

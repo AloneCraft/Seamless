@@ -5,11 +5,10 @@
     <div class="種類ラベル">SYSTEM</div>
     <追加メニューホスト ID="audit" 名前="@表示文言.取得("監査")" 登録="追加コマンド" 実行時="@(ID=>追加コマンド.実行Async(ID,"audit"))" 追加可能か="@(!読込中か&&追加コマンド.検索("audit","").Any())"><h1>@表示文言.取得("監査")</h1></追加メニューホスト>
     <p class="文書説明">@(表示文言.取得("操作の記録、参照の集計、WALからの転記状況を確認します。"))</p>
-    <div class="監査表示切替" role="group" aria-label="@表示文言.取得("監査の表示")">
-        @foreach(var 種類 in Enum.GetValues<監査種別>()){
-            <button class="テキストボタン" aria-pressed="@((表示種類==種類).ToString().ToLowerInvariant())" data-ui-sound="change" @onclick="()=>表示変更時Async(種類)"><操作アイコン 種類="監査"/>@表示文言.取得(種類.ToString())</button>
-        }
-    </div>
+    <表示タブ列 ラベル="@表示文言.取得("監査の表示")" 接頭辞="audit-view" 選択ID="@表示種類.ToString()" 操作音="change"
+             項目="@(Enum.GetValues<監査種別>().Select(種類=>new 表示タブ列.項目情報(種類.ToString(),表示文言.取得(種類.ToString()),"監査")).ToArray())"
+             選択変更時="種類=>表示変更時Async(Enum.Parse<監査種別>(種類))"/>
+    <div id="@表示タブ列.欄ID("audit-view",表示種類.ToString())" role="tabpanel" aria-label="@表示文言.取得(表示種類.ToString())">
     @if(表示種類!=監査種別.転記状態){
         <form class="監査検索" @onsubmit="検索Async" @onsubmit:preventDefault>
             <label class="監査検索語">@(表示文言.取得("検索"))<input aria-label="@表示文言.取得("監査の検索語")" placeholder="@表示文言.取得("メソッド・対象・結果コード")" @bind="検索語" @bind:event="oninput" disabled="@読込中か"/></label>
@@ -49,4 +48,5 @@
     }
     @if(!読込中か&&表示件数==0&&!エラーか){<p class="グリッド案内">@(表示文言.取得("該当する記録はありません。"))</p>}
     <div class="監査ページ操作"><span class="小案内">@表示文言.取得("1ページ最大100件") @if(走査件数>0){<span>· @表示文言.取得("{0} 件を検索",走査件数)</span>}</span>@if(続きありか){<button class="控えめボタン" disabled="@読込中か" data-ui-sound="pending" @onclick="続き取得Async"><操作アイコン 種類="続きを表示"/>@(表示文言.取得("続きを表示"))</button>}</div>
+    </div>
 </section>

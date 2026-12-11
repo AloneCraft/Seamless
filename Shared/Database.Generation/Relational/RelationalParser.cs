@@ -37,30 +37,66 @@ internal sealed class RelationalParser{
 
     private RelationalFile ParseFile(){
         var declarations=ImmutableArray.CreateBuilder<RelationalDeclaration>();
-        while(this.Current.Kind!=RelationalTokenKind.EndOfFile){
-            var before=this.index;
+        RelationalName? database=null;
+        if(this.IsScope("database")){
             try{
-                if(this.depth!=0||this.Current.Kind==RelationalTokenKind.Indent||this.Current.Kind==RelationalTokenKind.Dedent){
-                    throw new SyntaxError(this.Current,"定義は行の先頭から書く(字下げしない)");
-                }
-                declarations.Add(this.ParseDeclaration());
+                database=this.ParseScopeName();
+                this.ParseDeclarations(declarations,null);
+                this.Expect(RelationalTokenKind.Dedent,"`database` の範囲の終わりが要る");
+                this.Expect(RelationalTokenKind.EndOfFile,"`database` の外には定義を書けない");
             }catch(SyntaxError error){
                 this.diagnostics.Add(new RelationalDiagnostic(error.Id,error.Message,error.Token.Span));
-                this.Recover();
+            }
+        }else{
+            this.ParseDeclarations(declarations,null);
+        }
+        return new RelationalFile(declarations.ToImmutable()){Database=database};
+    }
+
+    private void ParseDeclarations(ImmutableArray<RelationalDeclaration>.Builder declarations,RelationalName? schema){
+        var scopeDepth=this.depth;
+        while(this.Current.Kind!=RelationalTokenKind.EndOfFile&&
+            !(scopeDepth>0&&this.depth==scopeDepth&&this.Current.Kind==RelationalTokenKind.Dedent)){
+            var before=this.index;
+            try{
+                if(this.depth!=scopeDepth||this.Current.Kind==RelationalTokenKind.Indent||this.Current.Kind==RelationalTokenKind.Dedent){
+                    throw new SyntaxError(this.Current,"定義は所属する範囲の先頭と同じ深さに書く");
+                }
+                if(this.IsScope("schema")){
+                    if(schema is not null){throw new SyntaxError(this.Current,"`schema` の中に `schema` を書けない。名前は `Sales.Archive` のように書く");}
+                    var name=this.ParseScopeName();
+                    this.ParseDeclarations(declarations,name);
+                    this.Expect(RelationalTokenKind.Dedent,"`schema` の範囲の終わりが要る");
+                }else{
+                    declarations.Add(this.ParseDeclaration() with{Schema=schema});
+                }
+            }catch(SyntaxError error){
+                this.diagnostics.Add(new RelationalDiagnostic(error.Id,error.Message,error.Token.Span));
+                this.Recover(scopeDepth);
             }
             if(this.index==before){
                 this.Advance();
             }
         }
-        return new RelationalFile(declarations.ToImmutable());
+    }
+
+    private bool IsScope(string name)=>this.Current.Kind==RelationalTokenKind.Identifier&&this.Current.Text==name&&
+        this.Current.Span.Length==name.Length&&this.PeekToken(1).Kind==RelationalTokenKind.Identifier;
+
+    private RelationalName ParseScopeName(){
+        var kind=this.Advance().Text;
+        var name=this.ParseName("`"+kind+"` の名前が要る");
+        this.ExpectNewLine();
+        this.Expect(RelationalTokenKind.Indent,"`"+kind+"` の中身を字下げして書く");
+        return name;
     }
 
     /// <summary>次の定義(字下げ0の行の先頭)まで読み飛ばす。</summary>
-    private void Recover(){
+    private void Recover(int scopeDepth){
         while(this.Current.Kind!=RelationalTokenKind.EndOfFile){
             var atLineStart=this.index==0||this.Previous.Kind==RelationalTokenKind.NewLine||this.Previous.Kind==RelationalTokenKind.Dedent;
             var structural=this.Current.Kind==RelationalTokenKind.NewLine||this.Current.Kind==RelationalTokenKind.Indent||this.Current.Kind==RelationalTokenKind.Dedent;
-            if(this.depth==0&&atLineStart&&!structural){
+            if(this.depth==scopeDepth&&(atLineStart&&!structural||scopeDepth>0&&this.Current.Kind==RelationalTokenKind.Dedent)){
                 return;
             }
             this.Advance();
@@ -83,6 +119,9 @@ internal sealed class RelationalParser{
             }
         }
         var name=this.ParseName("定義の名前が要る");
+        if(!isRecursive&&this.Current.Kind==RelationalTokenKind.Identifier){
+            return this.ParseScalarDeclaration(start,name);
+        }
         var hasParameterList=false;
         var parameters=ImmutableArray.CreateBuilder<RelationalParameter>();
         if(this.Accept(RelationalTokenKind.OpenParen)){
@@ -108,6 +147,27 @@ internal sealed class RelationalParser{
             }
         }
         return new RelationalDeclaration(name,isRecursive,limit,hasParameterList,parameters.ToImmutable(),body,this.SpanFrom(start));
+    }
+
+    private RelationalDeclaration ParseScalarDeclaration(RelationalToken start,RelationalName returnType){
+        var name=this.ParseName("スカラー演算子の名前が要る");
+        this.Expect(RelationalTokenKind.OpenParen,"スカラー演算子の引数は `()` で囲む");
+        var parameters=ImmutableArray.CreateBuilder<RelationalParameter>();
+        if(this.Current.Kind!=RelationalTokenKind.CloseParen){
+            do{
+                var argumentStart=this.Current;
+                var type=this.ParseName("引数の型が要る");
+                var parameter=this.ExpectIdentifier("引数は `型 名前` と書く");
+                parameters.Add(new RelationalParameter(parameter,type,this.SpanFrom(argumentStart)));
+            }while(this.Accept(RelationalTokenKind.Comma));
+        }
+        this.Expect(RelationalTokenKind.CloseParen,"`)` が要る");
+        this.Expect(RelationalTokenKind.Equals,"スカラー演算子の引数の後ろに `=` が要る");
+        var expression=this.ParseExpression();
+        this.ExpectNewLine();
+        var span=this.SpanFrom(start);
+        return new RelationalDeclaration(name,false,null,true,parameters.ToImmutable(),
+            new RelationalPipeline(new RelationalScalarBody(returnType,expression,span),[],span),span);
     }
 
     private RelationalParameter ParseParameter(){
@@ -213,7 +273,7 @@ internal sealed class RelationalParser{
                 if(this.Accept(RelationalTokenKind.On)){
                     condition=this.ParseExpression();
                 }
-                return new RelationalJoin(right,condition,this.SpanFrom(start));
+                return new RelationalJoin(right,condition,this.SpanFrom(start)){OperatorSpan=start.Span};
             }
             case RelationalTokenKind.Matching:
             case RelationalTokenKind.Not:
@@ -221,9 +281,9 @@ internal sealed class RelationalParser{
             case RelationalTokenKind.Intersect:
             case RelationalTokenKind.Except:
             case RelationalTokenKind.Divide:{
-                var kind=this.ParseBinaryStepKeyword();
+                var keyword=this.ParseBinaryStepKeyword();
                 var right=this.ParseSourcePipeline();
-                return this.BinaryStep(kind,right,start);
+                return this.BinaryStep(keyword,right,start);
             }
             case RelationalTokenKind.Group:
                 throw new SyntaxError(this.Current,"`group` は集約を字下げの塊で書く(1行の書き方は無い)");
@@ -265,12 +325,12 @@ internal sealed class RelationalParser{
                     }
                     var right=this.ParseBlockExpression();
                     this.Expect(RelationalTokenKind.Dedent,"塊の終わりが要る");
-                    return new RelationalJoin(right,condition,this.SpanFrom(start));
+                    return new RelationalJoin(right,condition,this.SpanFrom(start)){OperatorSpan=start.Span};
                 }
                 if(this.AcceptBlockStart()){
                     var right=this.ParseBlockExpression();
                     this.Expect(RelationalTokenKind.Dedent,"塊の終わりが要る");
-                    return new RelationalJoin(right,null,this.SpanFrom(start));
+                    return new RelationalJoin(right,null,this.SpanFrom(start)){OperatorSpan=start.Span};
                 }
                 var inlineRight=this.ParseSourcePipeline();
                 RelationalExpression? inlineCondition=null;
@@ -278,7 +338,7 @@ internal sealed class RelationalParser{
                     inlineCondition=this.ParseExpression();
                 }
                 this.ExpectStepLineEnd();
-                return new RelationalJoin(inlineRight,inlineCondition,this.SpanFrom(start));
+                return new RelationalJoin(inlineRight,inlineCondition,this.SpanFrom(start)){OperatorSpan=start.Span};
             }
             case RelationalTokenKind.Matching:
             case RelationalTokenKind.Not:
@@ -286,15 +346,15 @@ internal sealed class RelationalParser{
             case RelationalTokenKind.Intersect:
             case RelationalTokenKind.Except:
             case RelationalTokenKind.Divide:{
-                var kind=this.ParseBinaryStepKeyword();
+                var keyword=this.ParseBinaryStepKeyword();
                 if(this.AcceptBlockStart()){
                     var right=this.ParseBlockExpression();
                     this.Expect(RelationalTokenKind.Dedent,"塊の終わりが要る");
-                    return this.BinaryStep(kind,right,start);
+                    return this.BinaryStep(keyword,right,start);
                 }
                 var inlineRight=this.ParseSourcePipeline();
                 this.ExpectStepLineEnd();
-                return this.BinaryStep(kind,inlineRight,start);
+                return this.BinaryStep(keyword,inlineRight,start);
             }
             case RelationalTokenKind.Group:
                 return this.ParseGroup();
@@ -307,22 +367,22 @@ internal sealed class RelationalParser{
         }
     }
 
-    /// <summary>`matching`・`not matching`・`union`・`intersect`・`except`・`divide` を読み、その種類を返す。</summary>
-    private RelationalTokenKind ParseBinaryStepKeyword(){
+    /// <summary>二項演算子を読み、診断に使う演算子全体の範囲を取得する。</summary>
+    private (RelationalTokenKind Kind,RelationalSpan Span) ParseBinaryStepKeyword(){
         var keyword=this.Advance();
         if(keyword.Kind==RelationalTokenKind.Not){
             this.Expect(RelationalTokenKind.Matching,"`not` の後ろには `matching` を書く");
         }
-        return keyword.Kind;
+        return (keyword.Kind,this.SpanFrom(keyword));
     }
 
-    private RelationalStep BinaryStep(RelationalTokenKind kind,RelationalPipeline right,RelationalToken start){
+    private RelationalStep BinaryStep((RelationalTokenKind Kind,RelationalSpan Span) keyword,RelationalPipeline right,RelationalToken start){
         var span=this.SpanFrom(start);
-        switch(kind){
+        switch(keyword.Kind){
             case RelationalTokenKind.Matching:
-                return new RelationalMatching(right,false,span);
+                return new RelationalMatching(right,false,span){OperatorSpan=keyword.Span};
             case RelationalTokenKind.Not:
-                return new RelationalMatching(right,true,span);
+                return new RelationalMatching(right,true,span){OperatorSpan=keyword.Span};
             case RelationalTokenKind.Union:
                 return new RelationalSetOperation(RelationalSetOperator.Union,right,span);
             case RelationalTokenKind.Intersect:
@@ -574,12 +634,21 @@ internal sealed class RelationalParser{
                 this.Advance();
                 this.diagnostics.Add(new RelationalDiagnostic("REL0205","NULL は扱わない。`null` は書けない",token.Span));
                 return new RelationalLiteral(token.Kind,null,token.Span);
-            case RelationalTokenKind.Identifier:
-                this.Advance();
-                if(this.Current.Kind==RelationalTokenKind.OpenParen){
-                    throw new SyntaxError(token,"式の中の関数の呼び出しは初版で未対応","REL0901");
+            case RelationalTokenKind.Identifier:{
+                var name=this.ParseName("列・引数・スカラー演算子の名前が要る");
+                if(this.Accept(RelationalTokenKind.OpenParen)){
+                    var arguments=ImmutableArray.CreateBuilder<RelationalExpression>();
+                    if(this.Current.Kind!=RelationalTokenKind.CloseParen){
+                        do{
+                            arguments.Add(this.ParseExpression());
+                        }while(this.Accept(RelationalTokenKind.Comma));
+                    }
+                    this.Expect(RelationalTokenKind.CloseParen,"`)` が要る");
+                    return new RelationalScalarCall(name,arguments.ToImmutable(),this.SpanFrom(token));
                 }
+                if(name.Parts.Length!=1){throw new SyntaxError(token,"スカラー演算子の呼び出しには `()` が要る");}
                 return new RelationalColumnReference(token.Text,token.Span);
+            }
             case RelationalTokenKind.Parameter:
                 this.Advance();
                 return new RelationalParameterReference(token.Text,token.Span);

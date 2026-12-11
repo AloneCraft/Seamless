@@ -13,5 +13,7 @@ public sealed record GeneratedDatabase(
     public IReadOnlyList<CompatibilityIssue> Compatibility{get;init;}=[];
     /// <summary>C# のビューへ訳したビュー(ビューを訳す指定で生成したときだけ)。</summary>
     public IReadOnlyList<GeneratedViewBinding> Views{get;init;}=[];
+    public const string ContainerClassName=nameof(global::Seamless.Database.DatabaseContainer);
     public string TypeNamespace=>this.RootNamespace??this.DatabaseName;
+    public string TypeFullName=>this.TypeNamespace+"."+ContainerClassName;
 }

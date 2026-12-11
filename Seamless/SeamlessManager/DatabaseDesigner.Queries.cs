@@ -37,12 +37,19 @@ public static partial class DatabaseDesigner{
         Walk(container,"","");
         foreach(var item in SourceStructure.Read(definition.Source).Objects.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&!handWritten.Contains(item.Type))){
             var path=string.Join(".",new[]{item.Schema,item.Name}.Where(value=>value.Length>0));
-            if(objects.TryAdd(path,new(path,item.Name,item.Schema,"Table",item.Type))){Remember(path,item.File,item.Start);}
+            var entry=new CatalogObject(path,item.Name,item.Schema,"Table",item.Type);
+            if(item.Kind=="Relations"){
+                entry=entry with{UsesRelation=true,SourceDeclaration=(item.File,item.Start,item.Length)};
+            }
+            if(objects.TryAdd(path,entry)){Remember(path,item.File,item.Start);}
         }
         foreach(var query in QueryMembers(compilation,container,Schemas(definition))){
             if(objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)))){
                 Remember(query.Path,query.Syntax.SyntaxTree.FilePath,query.Syntax.SpanStart);
             }
+        }
+        foreach(var query in RelationalSourceObjects(definition)){
+            if(query.SourceDeclaration is{} source&&objects.TryAdd(query.Id,query)){Remember(query.Id,source.Path,source.Start);}
         }
         return objects.Values.OrderBy(item=>positions.GetValueOrDefault(item.Id,(int.MaxValue,int.MaxValue))).ToArray();
 
@@ -70,13 +77,32 @@ public static partial class DatabaseDesigner{
             }finally{ancestors.Remove(owner);}
         }
     }
+
+    private static IEnumerable<CatalogObject> RelationalSourceObjects(Definition definition){
+        foreach(var file in definition.Source.Files.Where(file=>SourceEditor.IsRelationalPath(file.Path))){
+            var syntax=global::Shared.Database.Generation.RelationalParser.Parse(file.Text).File;
+            if(syntax.Database is{} database&&database.Text!=definition.EntryType&&database.Text!=definition.EntryType.Split('.').Last()){continue;}
+            foreach(var declaration in syntax.Declarations){
+                var schema=declaration.Schema?.Text??"";
+                var parts=declaration.Name.Parts;
+                if(parts.Length>1&&string.Join(".",parts.Take(parts.Length-1).Select(part=>part.Name))!=schema){continue;}
+                var name=parts[^1].Name;
+                var kind="View";
+                if(declaration.Body.Source is global::Shared.Database.Generation.RelationalScalarBody){kind="ScalarFunction";}
+                else if(declaration.HasParameterList){kind="TableFunction";}
+                yield return new(QualifyRelation(schema,name),name,schema,kind,""){
+                    UsesRelation=true,SourceDeclaration=(file.Path,declaration.Span.Start,declaration.Span.Length)
+                };
+            }
+        }
+    }
     public static QueryDesign ReadQuery(Definition definition,string path){
         var compilation=Compilation(definition);
         var query=FindQueryMember(compilation,definition,path)??throw new ManagementException("NotFound","問い合わせがありません: "+path);
         var body=QueryBody(query);
         var kind=query.Kind switch{"View"=>DatabaseQueryKind.View,"TableFunction"=>DatabaseQueryKind.TableFunction,"Property"=>DatabaseQueryKind.Property,_=>DatabaseQueryKind.ScalarFunction};
         var columns=Array.Empty<ColumnDesign>();
-        if(kind!=DatabaseQueryKind.ScalarFunction){columns=ReadEditableColumns(query.Result as INamedTypeSymbol,null,false);}
+        if(kind!=DatabaseQueryKind.ScalarFunction){columns=ReadEditableColumns(compilation,query.Result as INamedTypeSymbol,null,false);}
         var parameters=(query.Member as IMethodSymbol)?.Parameters.Select(parameter=>new ParameterDesign(parameter.Name,TypeName(parameter.Type))).ToArray()??[];
         var returnType=kind switch{DatabaseQueryKind.View=>"",DatabaseQueryKind.TableFunction=>SetTypePrefix+TypeName(query.Result)+">",_=>TypeName(query.Result)};
         return new(query.Member.Name,query.Schema,kind,columns,parameters,returnType,body,path);

@@ -187,8 +187,7 @@ public sealed partial class RelationalCSharpWriter{
     [Fact]
     public void SampleDefinitionsMatchTheHandComputedAnswers(){
         var(diagnostics,generated,output)=Generate(SampleSource,"RelSampleCase",[
-            ("C:/proj/RelSample/商店DB/商品.rel",SampleViews1),
-            ("C:/proj/RelSample/商店DB/顧客.rel",SampleViews2),
+            ("C:/proj/RelSample/見本.rel",SampleViews1+"\n"+SampleViews2),
         ]);
         if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT") is{Length:>0} root){
             File.WriteAllText(Path.Combine(root,"relational-stage4.g.cs"),string.Join(Environment.NewLine,generated));

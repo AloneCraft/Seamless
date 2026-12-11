@@ -12,6 +12,18 @@ namespace Management.Tests;
 
 public sealed class CodeCompletionPresentation{
     [Fact]
+    public void SelectedDeclarationKeepsItsUsingScopesForCompilation(){
+        const string source="using Text = System.String;\nnamespace Db{\n    using Number = System.Int32;\n    class Other{}\n    class Selected{\n        public Text Describe(Number value)=>value.ToString();\n    }\n}";
+        const string member="        public Text Describe(Number value)=>value.ToString();\n";
+        var comparison=new 比較ソース範囲(source,[new("method","Member","Db.cs",source.IndexOf(member,StringComparison.Ordinal),member.Length,member)]);
+        var tree=Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(comparison.本文);
+        var compilation=Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("Selected",[tree],Seamless.Management.SourceEditor.PlatformReferences(),
+            new(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+        Assert.DoesNotContain(compilation.GetDiagnostics(),diagnostic=>diagnostic.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        Assert.DoesNotContain("class Other",comparison.本文);
+    }
+
+    [Fact]
     public void NodeComparisonKeepsWrappersAndOriginalLineNumbers(){
         const string source="namespace db1{\r\n    class Unrelated{}\r\n    namespace Views{\r\n        record struct Row(int Id);\r\n    }\r\n    static class Queries{\r\n        extension(string q){\r\n            public int Count(){\r\n                return q.Length;\r\n            }\r\n        }\r\n    }\r\n}";
         const string record="        record struct Row(int Id);\r\n";

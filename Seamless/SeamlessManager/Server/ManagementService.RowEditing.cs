@@ -17,13 +17,17 @@ public sealed partial class ManagementService{
             &&(!this.DevelopmentCalibrationComparison||request.JoinBenchmark.ChangePin is not null)){
             throw new ManagementException("Unsupported","DBの開発用校正比較は開発起動で利用できます。方式の固定は比較画面から変更できません。");
         }
-        var id=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false);
+        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null||request.Calibrate;
+        var permissions=ManagementPermission.View;
+        if(requiresSource||request.TraceOptions is not null||request.ResourceHeatOptions is not null){
+            permissions|=ManagementPermission.ReadRows|ManagementPermission.Execute;
+        }
+        var id=this.AuthorizeRowDatabase(user,request.Database,permissions,false);
         if(request.JoinBenchmark?.ChangePin is not null||request.Calibrate){_=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.Manage,false);}
         if(request.ResourceHeatOptions is not null){this.AuthorizeResourceHeat(user);}
-        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null||request.Calibrate;
         if(requiresSource){this.AuthorizeProfile(user,id);}
         Action authorize=()=>{
-            if(this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute,false)!=id){
+            if(this.AuthorizeRowDatabase(user,request.Database,permissions,false)!=id){
                 throw new ManagementException("CatalogChanged","問い合わせのDB識別が変わりました。");
             }
             if(requiresSource){this.AuthorizeProfile(user,id);}

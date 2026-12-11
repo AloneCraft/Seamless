@@ -27,11 +27,11 @@ public partial class 管理ワークスペース{
         return 文書.状態;
     }
     private string 対象の保存状態(文書状態 文書){if(this.対象文書一覧.Values.Any(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){return "未保管の変更";}return 文書.状態;}
-    private async Task 対象表示を開くAsync(string 名前,string 表示){
-        if(this.現在文書?.オブジェクト.FirstOrDefault(項目=>項目.Id==名前) is not{} 項目){return;}
-        this.対象を文書で開く(項目,表示);
-        if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&表示=="構造"){return;}
-        if(this.現在対象文書 is{} 文書){await this.対象タブを開くAsync(文書,表示);}
+    private Task 対象表示を開くAsync(string ID,string 名前,string 表示){
+        var 対象=this.公開情報表示か(ID)?this.公開ツリー項目(this.公開DB一覧[ID]):
+            this.文書一覧.TryGetValue(ID,out var 文書)?this.ツリーオブジェクト(文書):[];
+        var 項目=対象.FirstOrDefault(値=>値.Id==名前);
+        return 項目 is null?Task.CompletedTask:this.ツリー項目選択時(ID,項目,表示:表示);
     }
     private Task 対象タブを開くAsync(対象文書状態 文書,string 表示){
         if(this.対象画面.TryGetValue(文書.ID,out var 画面)){return 画面.表示変更時Async(表示);}
@@ -39,6 +39,10 @@ public partial class 管理ワークスペース{
     }
     private 対象文書状態? 現在対象文書{get{if(this.選択作業文書ID is{} ID&&this.対象文書一覧.TryGetValue(ID,out var 文書)){return 文書;}return null;}}
     private 文書状態 対象の定義文書(対象文書状態 対象){if(対象.登録関数か){return this.関数定義文書[対象.定義ID];}return this.文書一覧[対象.DBID];}
+    private Definition? クエリのビルド用公開DB(文書状態 文書)=>
+        文書.定義.Kind==DefinitionKind.Query&&this.権限があるか(文書.DB.Name,ManagementPermission.View)
+            &&this.権限があるか(文書.DB.Name,ManagementPermission.Edit)
+            ?this.文書一覧.GetValueOrDefault(文書.DB.Id)?.公開定義:null;
     private 対象文書状態 対象文書を取得(string DBID,CatalogObject? 対象=null,string? スキーマ=null,FunctionSummary? 関数=null){
         var 定義ID=this.文書一覧.GetValueOrDefault(DBID)?.定義.Id;if(this.公開情報表示か(DBID)){定義ID=this.公開DB一覧[DBID].DB.DefinitionId;}if(定義ID is null){throw new ManagementException("NotFound",表示文言.取得("データベースがありません。"));}if(関数?.Target.Origin==FunctionOrigin.RegisteredEntry){定義ID=関数.Target.DefinitionId;}
         var 文書=this.対象文書一覧.Values.FirstOrDefault(文書=>文書.一致するか(DBID,定義ID,対象,スキーマ));

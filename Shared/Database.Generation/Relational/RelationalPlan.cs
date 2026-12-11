@@ -75,6 +75,10 @@ internal sealed record RelationalBoundBinary(
     RelationalType Type,
     RelationalSpan Span):RelationalBoundExpression(Type,Span);
 
+internal sealed record RelationalScalarPlan(RelationalType ReturnType,RelationalBoundExpression Expression,RelationalSpan Span):RelationalPlan(new RelationalHeading([]),Span);
+
+internal sealed record RelationalBoundScalarCall(string? Schema,string Name,ImmutableArray<RelationalBoundExpression>Arguments,RelationalType Type,RelationalSpan Span):RelationalBoundExpression(Type,Span);
+
 /// <summary>束縛した引数。</summary>
 internal sealed record RelationalBoundParameterDeclaration(string Name,RelationalType Type);
 

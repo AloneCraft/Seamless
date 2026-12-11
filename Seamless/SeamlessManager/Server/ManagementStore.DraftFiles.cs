@@ -118,8 +118,8 @@ public sealed partial class ManagementStore{
     private static bool IsLocalDraft(string path)=>Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(path)))!="users";
 
     internal static bool IsPlainDatabase(Definition definition)=>
-        definition.Kind==DefinitionKind.Database&&definition.EntryType.Split('.') is [var name,"Database"]&&
-        DatabaseDesigner.IsManagedDatabaseName(name)&&ManagedDatabaseFiles.HasLayout(definition.Source.Files,name)&&
+        ManagedDatabaseFiles.HasLayout(definition)&&
+        !ExternalTransferService.IsImportedDefinition(definition)&&
         definition.Source.References.Length==0&&(definition.Source.Defines?.Length??0)==0;
 
     private string DeletionPath(string name)=>Path.Combine(this.DraftRoot,name+".delete");
@@ -185,7 +185,7 @@ public sealed partial class ManagementStore{
         var file=basis.Source.Files[0] with{Path=name+".cs",Text=text};
         // 追加ファイル：VS Code で編集する所有者の下書きはフォルダから読む。Manager 上の利用者の下書きは元の版のものを引き継ぐ。
         var extras=IsLocalDraft(path)?ManagedDatabaseFiles.Read(Path.GetDirectoryName(path)!,stem):ManagedDatabaseFiles.Extras(basis);
-        var edited=basis with{EntryType=name+".Database",Source=basis.Source with{Files=[file,..extras]}};
+        var edited=basis with{EntryType=name+"."+DatabaseDesigner.ContainerClassName,Source=basis.Source with{Files=[file,..extras]}};
         var publishedExtras=published is null?[]:ManagedDatabaseFiles.Extras(published.Definition);
         if(previous is null&&published is not null&&(text!=published.Definition.Source.Files[0].Text||!ManagedDatabaseFiles.SameExtras(extras,publishedExtras))){
             edited=edited with{Migration=DatabaseDesigner.RecoverTableMigration(published.Definition,edited)};
@@ -211,7 +211,7 @@ public sealed partial class ManagementStore{
     private static string? DatabaseNamespace(string text){
         var members=CSharpSyntaxTree.ParseText(text,new CSharpParseOptions(LanguageVersion.CSharp14)).GetCompilationUnitRoot().Members;
         var candidates=members.OfType<BaseNamespaceDeclarationSyntax>()
-            .Where(item=>item.Name is IdentifierNameSyntax&&item.Members.OfType<ClassDeclarationSyntax>().Any(type=>type.Identifier.ValueText=="Database"))
+            .Where(item=>item.Name is IdentifierNameSyntax&&item.Members.OfType<ClassDeclarationSyntax>().Any(type=>type.Identifier.ValueText==DatabaseDesigner.ContainerClassName))
             .Select(item=>((IdentifierNameSyntax)item.Name).Identifier.ValueText).Distinct().Take(2).ToArray();
         return candidates is [var name]&&DatabaseDesigner.IsManagedDatabaseName(name)?name:null;
     }
@@ -330,9 +330,9 @@ public sealed partial class ManagementStore{
         previousPath??=existing?.Path;
         if(existing is{} found){local=IsLocalDraft(found.Path);replaceHash??=found.File.SourceHash;}
         var active=this.Read<DefinitionVersion>("active",draft.Definition.Id);
-        if(IsPlainDatabase(draft.Definition)||existing?.File.Plain==true){
+        if(draft.DatabaseChange?.RelationalSource is null&&(IsPlainDatabase(draft.Definition)||existing?.File.Plain==true)){
             if((draft.DatabaseChange?.NewName??draft.DatabaseChange?.NameBeforeDeletion) is{} renamed&&
-                draft.Definition.EntryType!=renamed+".Database"){
+                draft.Definition.EntryType!=renamed+"."+DatabaseDesigner.ContainerClassName){
                 draft=draft with{Definition=DatabaseDesigner.PrepareManagedDatabase(draft.Definition,renamed)};
             }
             return this.SavePlainDraft(draft,active,existing,local,replaceHash,editing);

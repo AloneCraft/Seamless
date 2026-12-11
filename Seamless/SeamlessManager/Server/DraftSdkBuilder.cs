@@ -35,16 +35,25 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
     // 参照の根：DB の部品・Seamless.Linq と、取り込んだ DB が使う SQL Server の組み込み関数と bit の型(使わない DB の成果物には入らない)。
     private static readonly Assembly[] ReferenceRoots=[typeof(DatabaseContainer).Assembly,typeof(global::Seamless.Linq.Enumerable).Assembly,typeof(global::Seamless.Database.SqlServer.Types.Bit).Assembly];
     private readonly Lock gate=new();
+    internal sealed record BuildObservation(long? Completed,long? Total,string Unit);
+    internal static readonly AsyncLocal<Action<BuildObservation>?> ProgressObserver=new();
+    private const string CompileMarker="SeamlessBuild:CoreCompile:";
 
-    internal CompiledSource Build(Definition definition,CancellationToken cancellationToken=default,long draftRevision=0,long baseVersion=0,bool includeGenerated=false){
+    internal CompiledSource Build(Definition definition,CancellationToken cancellationToken=default,long draftRevision=0,long baseVersion=0,bool includeGenerated=false,Action<string>? importPhase=null){
         using var use=artifacts.Use();
         if(definition.Kind!=DefinitionKind.Database){throw new InvalidOperationException("SDK のビルドは DB 定義だけに使います。");}
         SourceEditor.Validate(definition.Source);
         lock(this.gate){
             using var workspace=new BuildWorkspace(this.workspaceRoot);
-            var draft=Prepare(workspace.Directory,definition.Source,cancellationToken);
+            importPhase?.Invoke("PreparingBuild");
+            DraftDirectory draft;
+            using(OperationProgressBoard.Step("ビルド用ソースの準備")){
+                draft=Prepare(workspace.Directory,definition.Source,cancellationToken);
+            }
+            importPhase?.Invoke("Building");
             var failure=Run(workspace,draft.Project,cancellationToken);
             if(failure is not null){return new([],new(definition.Source.Hash(),"",Diagnostics(failure,draft.Directory,definition.Source),[])){GeneratedSources=includeGenerated?ReadGenerated(draft.Directory):[]};}
+            importPhase?.Invoke("InspectingBuild");
             var context=new SourceBuildInspectionContext("server-draft",new(definition,baseVersion,draftRevision),new(draft.Project,draft.Files));
             SourceProjectBuild? inspected=null;
             SourceBuildArtifactInspector.Inspect(context,draft.Assembly,cancellationToken,(build,captured)=>{artifacts.Store(build,captured,cancellationToken);inspected=build;});
@@ -114,7 +123,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
     // 監査の情報は、ビルドしたソースと DB 生成器の生成ファイルを解析して作る(内蔵のコンパイルが DB 生成器の後の状態で作っていたのと同じ材料)。
     private static QueryAuditMetadata QueryAudit(Definition definition,DraftDirectory draft,QueryBinding query,CompiledSource compiled){
         var parse=new Microsoft.CodeAnalysis.CSharp.CSharpParseOptions(Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp14,preprocessorSymbols:definition.Source.Defines??[]);
-        var trees=definition.Source.Files.Select(file=>Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(file.Text,parse,file.Path)).ToList();
+        var trees=definition.Source.Files.Where(SourceEditor.IsCSharp).Select(file=>Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(file.Text,parse,file.Path)).ToList();
         var generated=Path.Combine(draft.Directory,"generated","Seamless.Database.Generator");
         if(Directory.Exists(generated)){
             foreach(var path in Directory.EnumerateFiles(generated,"*.cs",SearchOption.AllDirectories).Order(StringComparer.Ordinal)){
@@ -209,12 +218,17 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
         var project=Path.Combine(directory,name+".csproj");
         Directory.CreateDirectory(directory);SourceWorkspace.CheckLinks(directory);
         var files=new List<SourceProjectFile>();
+        var total=source.Files.Length;
+        OperationProgressBoard.SetTotal(total,"files");
         foreach(var file in source.Files){
+            cancellationToken.ThrowIfCancellationRequested();
             var path=Path.GetFullPath(Path.Combine(directory,file.Path));
             if(!path.StartsWith(Path.GetFullPath(directory)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)){throw new ManagementException("InvalidRequest","ソースの場所が作業用のフォルダーを外れています: "+file.Path);}
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             WriteIfChanged(path,file.Text);
             files.Add(new(file.Path,path));
+            OperationProgressBoard.Add(1);
+            ProgressObserver.Value?.Invoke(new(files.Count,total,"files"));
         }
         string? databasePath=null;
         if(query is not null){
@@ -223,7 +237,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             if(!File.Exists(databasePath)||!File.ReadAllBytes(databasePath).AsSpan().SequenceEqual(query.Database)){File.WriteAllBytes(databasePath,query.Database);}
         }
         if(query is null){
-            var exportSource=new Seamless.Database.Compilation.PublishedSqlObjects(source.Files.Select(f=>new Seamless.Database.Compilation.NativeSourceFile(f.Path,f.Text)).ToArray(),source.Defines??[]);
+            var exportSource=new Seamless.Database.Compilation.PublishedSqlObjects(source.Files.Where(SourceEditor.IsCSharp).Select(f=>new Seamless.Database.Compilation.NativeSourceFile(f.Path,f.Text)).ToArray(),source.Defines??[]);
             WriteIfChanged(Path.Combine(directory,Seamless.Database.Compilation.PublishedSqlObjects.Resource),System.Text.Json.JsonSerializer.Serialize(exportSource));
         }
         WriteIfChanged(project,Project(source,name,references,analyzers,query,databasePath));
@@ -245,7 +259,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
                 new XElement("EmitCompilerGeneratedFiles","true"),new XElement("CompilerGeneratedFilesOutputPath","generated"),
                 new XElement("DefineConstants",string.Join(";",source.Defines??[]))),
             new XElement("ItemGroup",
-                source.Files.Select(file=>new XElement("Compile",new XAttribute("Include",file.Path))),
+                source.Files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",EscapeMsbuild(file.Path)))),
                 query is null?new XElement("EmbeddedResource",new XAttribute("Include",Seamless.Database.Compilation.PublishedSqlObjects.Resource),new XElement("LogicalName",Seamless.Database.Compilation.PublishedSqlObjects.Resource)):null,
                 references.Select(path=>new XElement("Reference",new XAttribute("Include",Path.GetFileNameWithoutExtension(path)),new XElement("HintPath",path),new XElement("Private","true"))),
                 analyzers.Select(path=>new XElement("Analyzer",new XAttribute("Include",path))),
@@ -256,7 +270,10 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             query is null?null:new XElement("PropertyGroup",new XElement("SeamlessQueryEntryType",query.EntryType),new XElement("SeamlessQueryEntryMember",query.EntryMember)),
             // SDK が自動で足す条件定義(TRACE・RELEASE・NET など)を外し、下書きの条件定義だけにする(内蔵のコンパイルと同じ。検査は PDB の定義と下書きの一致を求める)。
             new XElement("Target",new XAttribute("Name","SeamlessDraftDefines"),new XAttribute("BeforeTargets","CoreCompile"),
-                new XElement("PropertyGroup",new XElement("DefineConstants",string.Join(";",source.Defines??[])))));
+                new XElement("PropertyGroup",new XElement("DefineConstants",string.Join(";",source.Defines??[]))),
+                new XElement("Message",new XAttribute("Importance","High"),new XAttribute("Text",CompileMarker+"@(Compile->Count())"))),
+            new XElement("Target",new XAttribute("Name","SeamlessCompileObserved"),new XAttribute("AfterTargets","CoreCompile"),
+                new XElement("Message",new XAttribute("Importance","High"),new XAttribute("Text",CompileMarker+"finished"))));
         return project.ToString();
     }
 
@@ -287,7 +304,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
         }};
         // A mounted work directory can have unrelated MSBuild settings in its parent directories.
-        foreach(var argument in new[]{"build",project,"-nologo","-v:minimal","-m:1","-nodeReuse:false","-p:UseSharedCompilation=false"}
+        foreach(var argument in new[]{"build",project,"-nologo","-v:minimal","-tl:off","-m:1","-nodeReuse:false","-p:UseSharedCompilation=false"}
             .Concat(solutionArguments??["-p:Configuration=Release","-p:ImportDirectoryBuildProps=false","-p:ImportDirectoryBuildTargets=false"])){
             process.StartInfo.ArgumentList.Add(argument);
         }
@@ -296,13 +313,40 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromMinutes(10));
         try{
             workspace.Started(process);
-            var output=process.StandardOutput.ReadToEndAsync(deadline.Token);var error=process.StandardError.ReadToEndAsync(deadline.Token);
+            var output=ReadBuildOutputAsync(process.StandardOutput,deadline.Token);var error=process.StandardError.ReadToEndAsync(deadline.Token);
             process.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
+            var diagnostics=output.GetAwaiter().GetResult()+error.GetAwaiter().GetResult();
             if(process.ExitCode==0){return null;}
-            return output.GetAwaiter().GetResult()+error.GetAwaiter().GetResult();
+            return diagnostics;
         }finally{
             if(!process.HasExited){process.Kill(entireProcessTree:true);process.WaitForExit();}
         }
+    }
+
+    private static async Task<string> ReadBuildOutputAsync(StreamReader stream,CancellationToken cancellationToken){
+        var output=new StringBuilder();
+        IDisposable? compile=null;
+        try{
+            while(await stream.ReadLineAsync(cancellationToken).ConfigureAwait(false) is{} line){
+                var marker=line.AsSpan().Trim();
+                if(marker.StartsWith(CompileMarker,StringComparison.Ordinal)){
+                    var value=marker[CompileMarker.Length..];
+                    if(long.TryParse(value,out var inputs)){
+                        compile?.Dispose();
+                        compile=OperationProgressBoard.Step("C# コンパイル",heavy:true,total:inputs,unit:"inputs");
+                        ProgressObserver.Value?.Invoke(new(null,inputs,"inputs"));
+                        continue;
+                    }
+                    if(value.SequenceEqual("finished")){
+                        compile?.Dispose();
+                        compile=null;
+                        continue;
+                    }
+                }
+                output.AppendLine(line);
+            }
+            return output.ToString();
+        }finally{compile?.Dispose();}
     }
 
     // 位置の無い診断(生成器が Location.None で出すもの)は「CSC : error 番号: 文」の形になる。

@@ -143,6 +143,22 @@
     background:var(--ツリー線色);
     pointer-events:none;
 }
+@media (prefers-reduced-motion:no-preference){
+    @supports (interpolate-size:allow-keywords) and (transition-behavior:allow-discrete){
+        .DB一覧 [data-tree-children]{
+            display:flow-root;
+            block-size:auto;
+            interpolate-size:allow-keywords;
+            overflow:clip;
+            overflow-clip-margin:2px;
+            transition:block-size 180ms ease-out, display 180ms allow-discrete;
+        }
+        .DB一覧 [data-tree-children][hidden]{block-size:0}
+        @starting-style{
+            .DB一覧 [data-tree-children]:not([hidden]){block-size:0}
+        }
+    }
+}
 .DB一覧 .ツリー列一覧{
     padding-inline-start:var(--ツリーアイコン位置);
     padding-block:0;

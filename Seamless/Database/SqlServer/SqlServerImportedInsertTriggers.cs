@@ -97,7 +97,7 @@ internal static class SqlServerImportedInsertTriggers{
     }
 
     internal static class For<TRow>{
-        private static readonly ImportedDatabaseObjectAttribute? Source=typeof(TRow).GetCustomAttribute<ImportedDatabaseObjectAttribute>();
+        private static readonly string? Source=SqlTableDeclarations.Read(typeof(TRow));
         internal static readonly bool HasTrigger=ContainsTrigger();
         private static readonly ConditionalWeakTable<Type,Action<DatabaseContainer,RowChanges<TRow>>[]> Triggers=new();
 
@@ -112,7 +112,7 @@ internal static class SqlServerImportedInsertTriggers{
         }
 
         private static bool ContainsTrigger(){
-            if(Source?.SourceFeatures is not{} features){return false;}
+            if(Source is not{} features){return false;}
             using var document=JsonDocument.Parse(features);
             return document.RootElement.EnumerateArray().Any(static item=>item.GetProperty("Kind").GetString()=="Trigger");
         }
@@ -126,8 +126,8 @@ internal static class SqlServerImportedInsertTriggers{
             var result=new List<Action<DatabaseContainer,RowChanges<TRow>>>();
             foreach(var trigger in source.Triggers){
                 if(trigger.UsesPublishedTriggerRule||BindProjection(catalog,self.Schema,source,trigger) is not{} projection){continue;}
-                var target=declarations.Single(declaration=>RowType(declaration).GetCustomAttribute<ImportedDatabaseObjectAttribute>() is not null
-                    &&DatabaseNames.SqlTableOf(database,RowType(declaration))==(projection.Schema,projection.Table));
+                var target=declarations.Single(declaration=>
+                    DatabaseNames.SqlTableOf(database,RowType(declaration))==(projection.Schema,projection.Table));
                 var types=target.Property.PropertyType.GetGenericArguments();
                 var builder=typeof(For<TRow>).GetMethod(nameof(Create),BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(types);
                 var useGatewayStatement=SqlServerImportedAfterTriggers.CanBind(catalog,trigger);
@@ -140,9 +140,9 @@ internal static class SqlServerImportedInsertTriggers{
 
         private static Action<DatabaseContainer,RowChanges<TRow>> Create<TKey,TTarget>(Projection projection,DatabaseTableDeclaration target,bool useGatewayStatement,(string Schema,string Name) self)
             where TKey:struct where TTarget:struct{
-            var source=typeof(TRow).GetProperties().Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
+            var source=DatabaseDefinitionSchema.ReadRowColumns("","",typeof(TRow)).Select(item=>item.Member).OfType<PropertyInfo>()
                 .ToDictionary(static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
-            var destinations=typeof(TTarget).GetProperties().Where(static property=>property.GetCustomAttribute<ImportedDatabaseColumnAttribute>() is not null)
+            var destinations=DatabaseDefinitionSchema.ReadRowColumns("","",typeof(TTarget)).Select(item=>item.Member).OfType<PropertyInfo>()
                 .ToDictionary(static property=>property.Name,static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
             var inputs=projection.TargetColumns.Select((column,index)=>(column,Property:source[projection.SourceColumns[index]]))
                 .ToDictionary(static item=>item.column,static item=>item.Property,StringComparer.Ordinal);

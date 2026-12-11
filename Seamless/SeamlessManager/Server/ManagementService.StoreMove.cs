@@ -126,6 +126,8 @@ public sealed partial class ManagementService{
         Task? retirement=null;
         long? sourceFileBytes=null;
         var recalibrate=false;
+        using var timeline=this.progress.Begin(request.Id,record.Owner);
+        var stage=OperationProgressBoard.Step("移動を開始");
         try{
             PhysicalStoreMoveStatus result;
             try{
@@ -141,6 +143,8 @@ public sealed partial class ManagementService{
                         var destination=await this.runtime.RunStoreMoveAsync(active,request.Table,status.SourcePath,record.TargetRoot,request.Id,recover,
                             ()=>this.ValidateStoreMoveTarget(status.DestinationVolume,record.TargetRoot,request.DestinationIdentity),ValidateCapacityAndLoadAsync,
                             (path,phase)=>{
+                                stage.Dispose();
+                                stage=OperationProgressBoard.Step(phase.ToString());
                                 if(phase==StoreTransferPhase.Allocated){load.Start(status.SourcePath,path,token);}
                                 var progress=status with{State=phase.ToString(),DestinationPath=path};
                                 lock(this.store.Gate){this.storeMoveProgress[request.Id]=progress;}
@@ -155,6 +159,8 @@ public sealed partial class ManagementService{
                         }
                         break;
                     }catch(ManagementException error) when(error.Code=="StoreMoveDeferred"||recover&&error.Code=="Permission"){
+                        stage.Dispose();
+                        stage=OperationProgressBoard.Step("移動条件の確定を待つ");
                         lock(this.store.Gate){this.storeMoveProgress[request.Id]=status with{State="Waiting",Error=error.Message};}
                         await Task.Delay(TimeSpan.FromSeconds(10),token).ConfigureAwait(false);
                         recover=true;
@@ -166,6 +172,8 @@ public sealed partial class ManagementService{
             }catch(Exception error){
                 result=status with{State="Failed",Error=error.Message};
             }
+            stage.Dispose();
+            stage=OperationProgressBoard.Step("移動結果を確定");
             try{
                 this.StoreMoveCheckpoint?.Invoke(result);
                 var finished=record with{Status=result};
@@ -183,6 +191,7 @@ public sealed partial class ManagementService{
                 System.Diagnostics.Trace.TraceError("Store move {0}: unable to record terminal state: {1}",request.Id,error);
             }
         }finally{
+            stage.Dispose();
             lock(this.store.Gate){this.storeMoveProgress.Remove(request.Id);this.storeMoveWorkers.Remove(request.DatabaseId);}
             if(recalibrate){this.store.公開校正の開始を通知する(request.DatabaseId);}
         }

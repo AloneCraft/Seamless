@@ -34,9 +34,9 @@ public sealed class GeneratedRuntimeProfileTests{
         var binding=Assert.Single(runtime.Routines);Assert.Equal(runtime.TypeNamespace+".Extensions.dbo",binding.DeclaringTypeName);GeneratedRoutineBindingTests.AssertSourceContainsRoutine(root,binding);
         Assert.All(runtime.Files,file=>Assert.DoesNotContain("global::class.",file.Content));
         var oldManifest=new RdbmsApi.ComparisonDatabase(catalog.Name,legacy.DatabaseName,legacy.SchemaFingerprint,false,catalog,legacy.Tables);
-        Assert.Equal(legacy.DatabaseName+"."+legacy.DatabaseName,oldManifest.TypeFullName);Assert.False(oldManifest.RuntimeSqlEnabled);
+        Assert.Equal(legacy.TypeFullName,oldManifest.TypeFullName);Assert.False(oldManifest.RuntimeSqlEnabled);
         var manifest=oldManifest with{GeneratedName=runtime.DatabaseName,GeneratedNamespace=runtime.TypeNamespace,RuntimeSqlEnabled=true};
-        Assert.Equal(runtime.TypeNamespace+"."+runtime.DatabaseName,manifest.TypeFullName);
+        Assert.Equal(runtime.TypeFullName,manifest.TypeFullName);
         var json=global::System.Text.Json.JsonSerializer.Serialize(manifest,RdbmsApi.ComparisonGeneration.JsonOptions);var restored=global::System.Text.Json.JsonSerializer.Deserialize<RdbmsApi.ComparisonDatabase>(json,RdbmsApi.ComparisonGeneration.JsonOptions)!;Assert.Equal(manifest.TypeFullName,restored.TypeFullName);Assert.True(restored.RuntimeSqlEnabled);
     }
 }

@@ -246,7 +246,6 @@ public sealed class GatewayTdsTransactionAuthorization{
         var database=published.DatabaseType;
         var source=$$"""
             using Seamless.Linq;
-            [assembly:Seamless.Database.ImportedDatabaseSource(Seamless.Database.ImportedDatabaseSourceKind.View,"dbo","Filtered","CREATE VIEW dbo.Filtered AS SELECT 999 AS Id")]
             namespace {{database.Namespace}}.Views.dbo{
                 public readonly record struct Filtered(int Id);
                 public readonly record struct AllIds(int Id);
@@ -1861,7 +1860,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 namespace {{typeNamespace}}.Procedures{
                     public readonly record struct Answer(int Value);
                     public static class Routines{
-                        extension({{generated.DatabaseName}}.IReader db){
+                        extension({{GeneratedDatabase.ContainerClassName}}.IReader db){
                             [Procedure]
                             public ProcedureResult<(ResultSet<Answer> Rows, ResultSet More)> FromCSharp(int arg,out int doubled,ref int changed){
                                 doubled=arg*2;
@@ -1875,7 +1874,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                                 return 8;
                             }
                         }
-                        extension({{generated.DatabaseName}}.ITransaction db){
+                        extension({{GeneratedDatabase.ContainerClassName}}.ITransaction db){
                             [Procedure]
                             public void RemoveCSharp(int id){
                                 db.dbo.Orders.Delete(new(id));

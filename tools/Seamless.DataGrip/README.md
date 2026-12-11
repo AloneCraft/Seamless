@@ -96,6 +96,12 @@ jar --create --file $jar -C $classes .
 
 Microsoft JDBC が返す SQL Server の番号付きルーチンを `;1` の手続きと `;0` の関数に分ける。DataGrip の JDBC イントロスペクターは `PROCEDURE_TYPE=2` を関数として描画するため、SeamlessDB の手続き一覧に限り、番号で特定した手続きを DataGrip の手続き区分へ写す。結果セット、`OUTPUT` 引数、終了コードは通常の SQL 実行から受け取れる。このドライバーは DataGrip のカタログ表示用に使用する。
 
+### Database Explorer から直接読む
+
+DataGrip 2026.3（ビルド263）では、`Build-SqlServerPlugin.ps1 -IdeRoot <DataGripのインストール先> -OutputDirectory <新規の出力先>` で互換プラグインを作り、DataGrip の `Plugins` → `Install Plugin from Disk` から `seamless-datagrip-sqlserver.jar` を登録する。SeamlessDB 用 JDBC ドライバーを選んだ接続で、URL の先頭を `jdbc:seamless-sqlserver://` にする。以降のホスト、ポート、`databaseName` と認証・TLS の設定は同じ JDBC 接続設定を使う。[JetBrains のプラグイン登録手順](https://www.jetbrains.com/help/datagrip/managing-plugins.html#install_plugin_from_disk)
+
+互換プラグインは SeamlessDB のデータグリッドで SQL Server の物理行位置 `%%physloc%%` の取得を省く。引数なしのスカラー関数の `Run Function` は、選んだ関数を呼び出す `SELECT` を生成する。
+
 ## SQL Server へ復元する定義を取得する
 
 SeamlessDB を選んだ自動コミットの SQL コンソールで次のコマンドを実行する。選んだ DB 全体の定義参照権限が必要。
@@ -104,7 +110,11 @@ SeamlessDB を選んだ自動コミットの SQL コンソールで次のコマ�
 EXEC sys.sp_seamless_script_schema;
 ```
 
-結果の `ddl` は `GO` 区切りの SQL テキスト。`before_data`、DataGrip で出力した行の INSERT、`after_data` の順で SQL ファイルにまとめ、新しい SQL Server DB へ適用する。`after_data` に外部キーと CHECK の既存行検証状態が含まれる。IDENTITY 列は元の値を返すため `SET IDENTITY_INSERT` を使い、計算列と `rowversion` は INSERT の対象から外す。移行中に元 DB の定義とデータの更新を止める。
+結果の `ddl` は `GO` 区切りの SQL テキスト。スキーマだけを復元するときは、`before_data`、`after_data` の順で SQL ファイルにまとめ、新しい空の SQL Server DB に適用する。`after_data` はキーと制約、全文索引、残りのビューと手続きの順に復元する。外部キーと CHECK の既存行検証状態も保持する。
+
+全文索引を使うには、適用先に索引の版に対応する検索コンポーネントが必要。SQL Server 2025 for Linux の全文検索パッケージには版1のコンポーネントが含まれないため、定義を復元できても版1の索引を検索できない。[Microsoft の全文索引バージョンの説明](https://learn.microsoft.com/en-us/sql/relational-databases/search/full-text-index-version-upgrade?view=sql-server-ver17#keep-using-version-1-components)
+
+行も移行するときは、DataGrip で出力した INSERT を2段階の間に入れる。IDENTITY 列では `SET IDENTITY_INSERT` を使い、計算列と `rowversion` は INSERT の対象から外す。移行中は元 DB の定義とデータの更新を止める。
 
 SQL Server 向けの定義がない C# 計算式や手続きは、対象名付きのエラーになる。2026-11-22 の Northwind では、Microsoft JDBC から定義を取得し、DataGrip が抽出した行と組み合わせて SQL Server へ復元した。DataGrip の画面での定義の保存操作は未確認。
 

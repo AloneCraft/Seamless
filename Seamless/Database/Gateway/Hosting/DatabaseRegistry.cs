@@ -35,11 +35,13 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
             else if(candidate.Database.Options.GatewayProfile is not null){throw new InvalidOperationException("The database requires its owning Gateway transaction manager.");}
         }
         var registeredViews=views;
+        var registeredRoutines=routines;
         if(adapter is InProcessDatabaseAdapter inProcess){
             registeredViews=inProcess.IncludeNativeViews(name,registeredViews);
-            inProcess.SetViews(registeredViews);inProcess.SetRoutines(routines);
+            registeredRoutines=inProcess.IncludeRelationalRoutines(registeredRoutines);
+            inProcess.SetViews(registeredViews);inProcess.SetRoutines(registeredRoutines);
         }
-        var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase){{name,registration with{Views=registeredViews}}};
+        var next=new Dictionary<string,DatabaseRegistration>(this.databases,StringComparer.OrdinalIgnoreCase){{name,registration with{Views=registeredViews,Routines=registeredRoutines}}};
         if(next.Count==1){this.DefaultDatabaseName=name;}Volatile.Write(ref this.databases,next);
         }
     }
@@ -114,7 +116,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         return SystemCatalogEmulator.FindMetadataTable(name,registration,this.SchemaResolution,visibleTable,visibleView,readViewSource,routineAccess,visibleSchema,readTableSource,enabledRoles);
     }
 
-    internal SqlTable? FindAuthorizedTable(SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata> demand,Action<IDatabaseAdapter,SqlObjectName> demandView){
+    internal SqlTable? FindAuthorizedTable(SqlObjectName name,Action<string,IDatabaseAdapter,TableMetadata> demand,Action<IDatabaseAdapter,SqlObjectName,DatabaseViewDefinition> demandView){
         if(name.Name.StartsWith('#')){
             if(sqlSession.Value is{} session&&name.Database.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)
                 &&(name.Schema.Length==0||name.Schema.Equals("dbo",StringComparison.OrdinalIgnoreCase))){
@@ -131,7 +133,7 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         registration=this.GatewayTransactions?.ResolveGeneration(registration)??registration;
         using var read=ReadSqlDatabase(registration.Adapter);
         if(FindView(registration,name) is{} view){
-            var table=BindView(registration,view);demandView(registration.Adapter,table.Name);return table;
+            var table=BindView(registration,view);demandView(registration.Adapter,table.Name,view);return table;
         }
         return 実ストアの表を探す(registration,name,demand);
     }
@@ -146,23 +148,23 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
     private static SqlTable BindView(DatabaseRegistration registration,DatabaseViewDefinition view)=>
         new(new(registration.Name,view.Schema,view.Name),view.Columns,null,view.Definition){NativeViewRows=view.NativeRows};
 
-    internal (SqlObjectName Name,DatabaseRoutineDefinition Definition)? FindAuthorizedSqlRoutine(SqlObjectName name,RoutineKind kind,Action<IDatabaseAdapter,SqlObjectName> demand){
+    internal (SqlObjectName Name,DatabaseRoutineDefinition Definition)? FindAuthorizedSqlRoutine(SqlObjectName name,RoutineKind kind,Action<IDatabaseAdapter,SqlObjectName,DatabaseRoutineDefinition> demand){
         if(name.Schema.Equals("sys",StringComparison.OrdinalIgnoreCase)){return null;}
         this.RejectForeignDatabaseTransaction(name.Database);
         if(!this.databases.TryGetValue(name.Database,out var registration)){return null;}
         registration=this.GatewayTransactions?.ResolveGeneration(registration)??registration;
         using var read=ReadSqlDatabase(registration.Adapter);
         if(FindRegisteredRoutine(registration,name) is not{Catalog:{} catalog,GeneratedMethod:null} routine
-            ||routine.Definition is null&&routine.Author is null||catalog.Kind!=kind
+            ||routine.Definition is null&&routine.Author is null&&routine.ScalarReader is null&&routine.TableReader is null||catalog.Kind!=kind
             ||kind!=RoutineKind.ScalarFunction&&routine.Native is not null
             ||catalog.HasMutation&&kind!=RoutineKind.StoredProcedure&&!(kind==RoutineKind.TableFunction&&routine.TableReader is not null)){return null;}
-        var resolved=new SqlObjectName(registration.Name,routine.Schema,routine.Name);demand(registration.Adapter,resolved);
+        var resolved=new SqlObjectName(registration.Name,routine.Schema,routine.Name);demand(registration.Adapter,resolved,routine);
         return(resolved,routine);
     }
 
     SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){
         InProcessDatabaseAdapter? native=null;
-        var entry=this.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,_)=>native=adapter as InProcessDatabaseAdapter);
+        var entry=this.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,_,_)=>native=adapter as InProcessDatabaseAdapter);
         if(native is null||entry?.Definition.TableReader is not{} table){return null;}
         return table.Bind((args,scope)=>RunTableReader(native,table,args,scope,static (_,write)=>{
             if(write){throw new SqlQueryException("The function database is read only.",229);}
@@ -218,6 +220,10 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         var インプロセス接続=公開登録.Adapter as InProcessDatabaseAdapter;
         return new(new(公開登録.Name,表.SchemaName,表.TableName),列一覧,Read){
             FindEqualityIndex=等値索引を探す,
+            CompositeEqualityIndexes=インプロセス接続 is null||列一覧.Any(static 列=>列.IsSqlUnsupported)?[]:
+                インプロセス接続.FindCompositeEqualityIndexes(表.IdentifierKey).Select(index=>index with{
+                    Read=(値,トークン)=>ReadCore(トークン,(_,取消)=>index.Read(値,取消))
+                }).ToArray(),
             ReadKnownRowCount=インプロセス接続 is null?null:()=>インプロセス接続.ReadKnownRowCount(表.IdentifierKey),
             存在判定のストア条件と一致するか=インプロセス接続 is null?null:校正=>インプロセス接続.存在判定のストア条件と一致するか(表.IdentifierKey,校正),
             DB校正設定を読む=インプロセス接続 is null?null:()=>インプロセス接続.Database.実行時の校正設定,
@@ -379,6 +385,21 @@ public sealed partial class DatabaseRegistry:ISqlCatalog{
         static string Literal(string value)=>"N'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
         var routine=FindRegisteredRoutine(registration,name);
         if(routine is null){return null;}
+        if(routine.ScalarReader is{} scalar&&registration.Adapter is InProcessDatabaseAdapter native){
+            return new(name,routine.Definition,scalar.Bind(arguments=>{
+                var session=CurrentSqlSession??throw new SqlQueryException("The function requires an active SQL session.",40515);
+                using var read=native.AcquireReadSession(session);
+                if(native.GatewayTransactions is{} manager){return manager.ExecuteNativeOperation(session,Read);}
+                return Read();
+
+                object? Read(){
+                    using var receiver=new RoutineReceiverLease(native,scalar.Receiver,session.SnapshotTransaction?.Scope,static (_,write)=>{
+                        if(write){throw new SqlQueryException("The function database is read only.",229);}
+                    });
+                    return scalar.Invoke(receiver.Value,arguments);
+                }
+            }));
+        }
         if(routine.GeneratedMethod is{}method&&routine.Native is null){
             if(method.IsStub){throw new SqlQueryException($"Generated routine '{name.Schema}.{name.Name}' is a stub and cannot execute.",40515);}
             throw new SqlQueryException($"Generated routine '{name.Schema}.{name.Name}' is not bound to a database instance.",40515);
@@ -420,6 +441,8 @@ public sealed record DatabaseRoutineDefinition(string Schema,string Name,string?
     internal SqlServer.SqlServerKeyedUpdateProcedure? KeyedUpdate{get;init;}
     internal NativeScalarReader? ScalarReader{get;init;}
     internal NativeTableReader? TableReader{get;init;}
+    internal bool IsPublishedReadFunction=>this.Catalog is{HasMutation:false,Kind:RoutineKind.ScalarFunction or RoutineKind.TableFunction}
+        &&(this.ScalarReader is not null||this.TableReader is not null);
 }
 
 internal sealed record NativeTableReader(Type Receiver,IReadOnlyList<SqlParameter> Parameters,IReadOnlyList<SqlColumn> Columns,

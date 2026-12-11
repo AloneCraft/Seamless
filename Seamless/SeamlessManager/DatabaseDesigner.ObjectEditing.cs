@@ -30,7 +30,7 @@ public static partial class DatabaseDesigner{
             }
         }
         if(parts.Count==0){throw new ManagementException("Unsupported","対象の編集可能な元宣言がありません。");}
-        var columns=ReadEditableColumns(selected.Row,selected.Key,target.Kind=="Table").Select(column=>column with{Expression=definition.Migration?.Tables.SingleOrDefault(table=>table.Target==target.Id)?.Columns.SingleOrDefault(item=>item.Target==column.Name)?.Expression}).ToArray();
+        var columns=ReadEditableColumns(compilation,selected.Row,selected.Key,target.Kind=="Table").Select(column=>column with{Expression=definition.Migration?.Tables.SingleOrDefault(table=>table.Target==target.Id)?.Columns.SingleOrDefault(item=>item.Target==column.Name)?.Expression}).ToArray();
         var parameters=(selected.Member as IMethodSymbol)?.Parameters.Where(parameter=>!parameter.IsThis&&!InjectedObjectParameter(parameter)).Select(parameter=>new ParameterDesign(parameter.Name,TypeName(parameter.Type))).ToArray()??[];
         var returnType="";
         if(selected.Member is IMethodSymbol method){returnType=TypeName(method.ReturnType);}
@@ -175,6 +175,13 @@ public static partial class DatabaseDesigner{
             var declarations=type.DeclaringSyntaxReferences.Select(reference=>reference.GetSyntax()).OfType<TypeDeclarationSyntax>().OrderBy(syntax=>syntax.SyntaxTree.FilePath,StringComparer.Ordinal).ThenBy(syntax=>syntax.SpanStart).ToArray();
             if(declarations.Length==0){throw new ManagementException("Unsupported","外部の型は構造画面で変更できません。");}
             if(keyAttributes&&desired.All(column=>column.PrimaryKey)&&!declarations.Any(declaration=>declaration.DescendantNodes().OfType<AttributeSyntax>().Any(ObjectKeyAttribute))){keyAttributes=false;}
+            var oldPositions=type.GetMembers().OfType<IPropertySymbol>().Select(property=>(property.Name,Order:property.GetAttributes()
+                .FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")?.ConstructorArguments.FirstOrDefault().Value as int?))
+                .Where(static item=>item.Order is not null)
+                .ToDictionary(static item=>item.Name,static item=>item.Order!.Value,StringComparer.Ordinal);
+            var positions=oldPositions.Count==0?null:desired.Where(static column=>column.PrimaryKey)
+                .OrderBy(column=>oldPositions.GetValueOrDefault(column.OriginalName??column.Name,int.MaxValue))
+                .Select((column,order)=>(column.Name,order)).ToDictionary(static item=>item.Name,static item=>item.order,StringComparer.Ordinal);
             var properties=declarations.SelectMany(declaration=>declaration.Members.OfType<PropertyDeclarationSyntax>()).Where(property=>property.Modifiers.Any(SyntaxKind.PublicKeyword)&&!property.Modifiers.Any(SyntaxKind.StaticKeyword)).ToArray();
             var positional=declarations.OfType<RecordDeclarationSyntax>().SingleOrDefault(record=>record.ParameterList is not null);
             if(positional is not null){
@@ -183,10 +190,10 @@ public static partial class DatabaseDesigner{
                     var old=original.Parameters.SingleOrDefault(parameter=>parameter.Identifier.ValueText==(column.OriginalName??column.Name));
                     var next=SyntaxFactory.Parameter(SyntaxFactory.Identifier(column.Name)).WithType(SyntaxFactory.ParseTypeName(column.Type+" "));
                     if(old is not null){next=old.WithType(SyntaxFactory.ParseTypeName(column.Type).WithTriviaFrom(old.Type!)).WithIdentifier(SyntaxFactory.Identifier(column.Name).WithTriviaFrom(old.Identifier));}
-                    if(keyAttributes&&column.PrimaryKey!=next.AttributeLists.SelectMany(list=>list.Attributes).Any(ObjectKeyAttribute)){
+                    if(NeedsKeyEdit(column,next.AttributeLists)){
                         var leading=next.GetLeadingTrivia();next=next.WithoutLeadingTrivia();
                         var lists=next.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>!ObjectKeyAttribute(attribute))))).Where(list=>list.Attributes.Count>0).ToList();
-                        if(column.PrimaryKey){lists.Add(SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.Key")))).WithTarget(SyntaxFactory.AttributeTargetSpecifier(SyntaxFactory.Token(SyntaxKind.PropertyKeyword))));}
+                        if(column.PrimaryKey){lists.Add(KeyList(column).WithTarget(SyntaxFactory.AttributeTargetSpecifier(SyntaxFactory.Token(SyntaxKind.PropertyKeyword))));}
                         next=next.WithAttributeLists(SyntaxFactory.List(lists)).WithLeadingTrivia(leading);
                     }
                     return next;
@@ -197,9 +204,9 @@ public static partial class DatabaseDesigner{
                 var column=desired.SingleOrDefault(column=>(column.OriginalName??column.Name)==property.Identifier.ValueText);
                 if(column is null){edits.Add((property.SyntaxTree.FilePath,property.FullSpan.Start,property.FullSpan.Length,""));continue;}
                 var next=property.WithType(SyntaxFactory.ParseTypeName(column.Type).WithTriviaFrom(property.Type)).WithIdentifier(SyntaxFactory.Identifier(column.Name).WithTriviaFrom(property.Identifier));
-                if(keyAttributes&&column.PrimaryKey!=next.AttributeLists.SelectMany(list=>list.Attributes).Any(ObjectKeyAttribute)){
+                if(NeedsKeyEdit(column,next.AttributeLists)){
                     var lists=next.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>!ObjectKeyAttribute(attribute))))).Where(list=>list.Attributes.Count>0).ToList();
-                    if(column.PrimaryKey){lists.Add(SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.Key")))));}
+                    if(column.PrimaryKey){lists.Add(KeyList(column));}
                     next=next.WithAttributeLists(SyntaxFactory.List(lists));
                 }
                 edits.Add((property.SyntaxTree.FilePath,property.SpanStart,property.Span.Length,next.WithoutLeadingTrivia().WithoutTrailingTrivia().ToFullString()));
@@ -209,11 +216,24 @@ public static partial class DatabaseDesigner{
             var owner=declarations[0];
             if(owner.CloseBraceToken.IsMissing||!owner.CloseBraceToken.IsKind(SyntaxKind.CloseBraceToken)){throw new ManagementException("Unsupported","この型への列追加はC#で編集してください。");}
             var text=string.Join("\n",added.Select(column=>{
-                var attribute="";if(keyAttributes&&column.PrimaryKey){attribute="[global::Seamless.Database.Key] ";}
+                var attribute="";if(keyAttributes&&column.PrimaryKey){attribute=KeyList(column).ToString()+" ";}
                 var partial="";if(properties.Any(property=>property.Modifiers.Any(SyntaxKind.PartialKeyword))){partial="partial ";}
                 return attribute+"public "+partial+column.Type+" @"+column.Name+"{get;init;}";
             }));
             edits.Add((owner.SyntaxTree.FilePath,owner.CloseBraceToken.SpanStart,0,GeneratedText("\n"+text+"\n",owner)));
+
+            bool NeedsKeyEdit(ColumnDesign column,SyntaxList<AttributeListSyntax> lists)=>keyAttributes&&(
+                column.PrimaryKey!=lists.SelectMany(list=>list.Attributes).Any(ObjectKeyAttribute)||
+                column.PrimaryKey&&positions is not null&&oldPositions.GetValueOrDefault(column.OriginalName??column.Name,-1)!=positions[column.Name]);
+
+            AttributeListSyntax KeyList(ColumnDesign column){
+                var attribute=SyntaxFactory.Attribute(SyntaxFactory.ParseName("global::Seamless.Database.Key"));
+                if(positions is not null){
+                    var argument=SyntaxFactory.AttributeArgument(SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(positions[column.Name])));
+                    attribute=attribute.WithArgumentList(SyntaxFactory.AttributeArgumentList(SyntaxFactory.SingletonSeparatedList(argument)));
+                }
+                return SyntaxFactory.AttributeList(SyntaxFactory.SingletonSeparatedList(attribute));
+            }
         }
     }
 
@@ -270,8 +290,9 @@ public static partial class DatabaseDesigner{
     private static bool ObjectKeyAttribute(AttributeSyntax attribute)=>attribute.Name.ToString().Split('.').Last() is "Key" or "KeyAttribute" or "PrimaryKey" or "PrimaryKeyAttribute";
     private static readonly SymbolDisplayFormat SqlMappingTypeFormat=SymbolDisplayFormat.FullyQualifiedFormat
         .WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted).WithMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.None);
-    private static ColumnDesign[] ReadEditableColumns(INamedTypeSymbol? row,INamedTypeSymbol? key,bool table){
+    private static ColumnDesign[] ReadEditableColumns(Compilation compilation,INamedTypeSymbol? row,INamedTypeSymbol? key,bool table){
         if(row is null){return [];}
+        var columnRules=DatabaseSqlNames.ReadColumnRules(row,compilation);
         // キーの型が生成される型(設計器から解決できない)なら、行の型の [Key] から主キーを読む。
         var keyNames=key is null||key.TypeKind==TypeKind.Error?null:key.GetMembers().OfType<IPropertySymbol>().Select(property=>property.Name).ToHashSet(StringComparer.Ordinal);
         var properties=row.GetMembers().OfType<IPropertySymbol>().Where(property=>!property.IsStatic&&!property.IsIndexer&&property.DeclaredAccessibility==Accessibility.Public&&property.Name!="Key").ToArray();
@@ -282,15 +303,14 @@ public static partial class DatabaseDesigner{
             var syntax=property.DeclaringSyntaxReferences.Select(reference=>reference.GetSyntax()).FirstOrDefault();
             var type=TypeName(property.Type);if(syntax is PropertyDeclarationSyntax declaration){type=declaration.Type.ToString();}else if(syntax is ParameterSyntax parameter&&parameter.Type is{} parameterType){type=parameterType.ToString();}
             var primary=false;if(table){primary=keyNames?.Contains(property.Name)??(attributed.Count==0||attributed.Contains(property.Name));}
-            var imported=property.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute");
             // [名前] 取り込んだ列の SQL の名前は識別子(違うときは SqlName)。
-            var sqlName=imported is null?null:DatabaseSqlNames.Of(property);
+            var declared=columnRules.GetValueOrDefault(property.Name);
+            var sqlName=declared is not null||DatabaseSqlNames.Of(property)!=property.Name?DatabaseSqlNames.Of(property):null;
             var nullable=property.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T
                 ||property.Type.IsReferenceType&&property.NullableAnnotation!=NullableAnnotation.NotAnnotated;
             var effective=property.Type;
             if(effective is INamedTypeSymbol named&&named.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T){effective=named.TypeArguments[0];}
-            var declaredSqlType=imported?.ConstructorArguments.ElementAtOrDefault(1).Value as string;
-            var unsupported=effective.TypeKind!=TypeKind.Error&&string.IsNullOrWhiteSpace(declaredSqlType)
+            var unsupported=effective.TypeKind!=TypeKind.Error&&(declared?.Storage is null or 0)
                 &&global::Seamless.Database.Client.NativeColumnSqlTypes.Find(effective.ToDisplayString(SqlMappingTypeFormat)) is null;
             return new ColumnDesign(property.Name,type,primary,property.Name){SqlName=sqlName,AllowsNull=nullable,HasNoSqlMapping=unsupported};
         }).ToArray();

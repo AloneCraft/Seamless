@@ -20,7 +20,7 @@ public sealed class SourceEditor{
     }
     public AnalysisResult Analyze(SourceSnapshot source){
         Validate(source);var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:source.Defines??[]);
-        var trees=source.Files.Select(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path)).ToArray();
+        var trees=source.Files.Where(IsCSharp).Select(file=>CSharpSyntaxTree.ParseText(file.Text,options,file.Path)).ToArray();
         var compilation=CSharpCompilation.Create("ManagementEditor",trees,this.references,new(OutputKind.DynamicallyLinkedLibrary,nullableContextOptions:NullableContextOptions.Enable));
         var diagnostics=compilation.GetDiagnostics().Where(diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error).Select(ToDiagnostic).ToArray();
         var nodes=new List<EditorNode>();
@@ -53,11 +53,20 @@ public sealed class SourceEditor{
         var updated=file.Text.Remove(edit.Start,edit.Length).Insert(edit.Start,edit.Replacement);
         return source with{Files=source.Files.Select(item=>{if(ReferenceEquals(item,file)){return file with{Text=updated};}return item;}).ToArray()};
     }
-    public static DiagnosticInfo ToDiagnostic(Diagnostic diagnostic){var span=diagnostic.Location.SourceSpan;return new(diagnostic.Id,diagnostic.GetMessage(),diagnostic.Location.SourceTree?.FilePath,span.Start,span.Length,diagnostic.Severity.ToString());}
+    public static DiagnosticInfo ToDiagnostic(Diagnostic diagnostic){
+        var location=diagnostic.Location;var span=location.SourceSpan;
+        var path=location.SourceTree?.FilePath;
+        if(location.Kind==LocationKind.ExternalFile){path=location.GetLineSpan().Path;}
+        return new(diagnostic.Id,diagnostic.GetMessage(),path,span.Start,span.Length,diagnostic.Severity.ToString());
+    }
+    internal static bool IsCSharp(SourceFile file)=>IsCSharpPath(file.Path);
+    internal static bool IsCSharpPath(string path)=>path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase);
+    internal static bool IsRelationalPath(string path)=>path.EndsWith(".rel",StringComparison.OrdinalIgnoreCase);
+    internal static string ProjectItem(string path)=>IsRelationalPath(path)?"AdditionalFiles":"Compile";
     public static void Validate(SourceSnapshot source){
         if(source.TargetFramework!="net10.0"||source.LanguageVersion!="14"){throw new ManagementException("Unsupported","net10.0 / C# 14 のスナップショットを指定してください。");}
         if(source.Files.Length is 0 or >256||source.Files.Sum(file=>(long)file.Text.Length)>4*1024*1024||source.Files.Select(file=>file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=source.Files.Length){throw new ManagementException("InvalidRequest","ソースの件数・容量・パスが不正です。");}
-        foreach(var file in source.Files){if(string.IsNullOrWhiteSpace(file.Path)||Path.IsPathRooted(file.Path)||file.Path.IndexOfAny([':','\0','*','?','"','<','>','|'])>=0||file.Path.Split('/','\\').Any(part=>part is ".." or "." or ""||part.EndsWith(' ')||part.EndsWith('.'))||!file.Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)){throw new ManagementException("InvalidRequest","相対的なC#ソースパスが必要です。");}}
+        foreach(var file in source.Files){if(string.IsNullOrWhiteSpace(file.Path)||Path.IsPathRooted(file.Path)||file.Path.Any(char.IsControl)||file.Path.IndexOfAny([':','*','?','"','<','>','|'])>=0||file.Path.Split('/','\\').Any(part=>part is ".." or "." or ""||part.EndsWith(' ')||part.EndsWith('.'))||!(IsCSharpPath(file.Path)||IsRelationalPath(file.Path))){throw new ManagementException("InvalidRequest","相対的な .cs または .rel のソースパスが必要です。");}}
     }
     private static string Id(string path,int start,int length)=>path+"#"+start+":"+length;
 }

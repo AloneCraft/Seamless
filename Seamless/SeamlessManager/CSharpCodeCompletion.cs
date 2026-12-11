@@ -51,7 +51,7 @@ public sealed class CSharpCodeCompletion{
         CSharpCompilation compilation;
         if(compileSchema is null){
             tree=CSharpSyntaxTree.ParseText(text,options,path,cancellationToken:cancellationToken);
-            var trees=source.Files.Select(item=>item.Path==path?tree:CSharpSyntaxTree.ParseText(item.Text,options,item.Path,cancellationToken:cancellationToken));
+            var trees=source.Files.Where(SourceEditor.IsCSharp).Select(item=>item.Path==path?tree:CSharpSyntaxTree.ParseText(item.Text,options,item.Path,cancellationToken:cancellationToken));
             compilation=CSharpCompilation.Create("ManagementCompletion",trees,this.references,new(OutputKind.DynamicallyLinkedLibrary,nullableContextOptions:NullableContextOptions.Enable));
         }else{
             var edited=source with{Files=source.Files.Select(item=>item.Path==path?item with{Text=text}:item).ToArray()};
@@ -271,7 +271,7 @@ public sealed class CSharpCodeCompletion{
         if(IsNonCode(root,position)||Arguments(root) is not{} arguments){return [];}
         CSharpCompilation compilation;
         if(compileSchema is null){
-            var trees=source.Files.Select(item=>item.Path==path?tree:CSharpSyntaxTree.ParseText(item.Text,options,item.Path,cancellationToken:cancellation));
+            var trees=source.Files.Where(SourceEditor.IsCSharp).Select(item=>item.Path==path?tree:CSharpSyntaxTree.ParseText(item.Text,options,item.Path,cancellationToken:cancellation));
             compilation=CSharpCompilation.Create("ManagementSignature",trees,this.references,new(OutputKind.DynamicallyLinkedLibrary));
         }else{
             compilation=compileSchema(source);

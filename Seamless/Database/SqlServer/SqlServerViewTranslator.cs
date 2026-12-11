@@ -13,7 +13,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
     public string Version{
         get{
-            var version="SqlViewTranslator-13";
+            var version="SqlViewTranslator-16";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
             if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
             if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
@@ -71,7 +71,12 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
 
     internal static CatalogRelation Relation(ViewTranslationRelation relation)=>
         new(relation.Schema,relation.Name,relation.Access,relation.RowType,
-            relation.Columns.Select(static column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable)).ToArray(),relation.IsView){
+            relation.Columns.Select(column=>new CatalogColumn(column.Name,column.CSharpName,Type(column.Type),column.Type.IsNullable){
+                IsTypedSqlServerValue=column.Type.RuntimeType is{} type&&Functions.SqlServerUdtBinary.IsUdt(type)
+                    ||relation.IsView&&Functions.SqlServerUdtBinary.ClrType(column.Type.SqlTypeName) is not null,
+                IsFixedText=column.Type.TextBufferType is not null,
+                IsXmlValue=column.Type.RuntimeType==typeof(SqlXmlValue)
+            }).ToArray(),relation.IsView){
                 IntegralPrimaryKey=relation.IntegralPrimaryKey
             };
 

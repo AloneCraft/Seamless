@@ -80,6 +80,20 @@ public static class ConversionFunctions{
         };
     }
     // ---- 文字列 → 日付と時刻 ----
+    /// <summary>TRY_CONVERT(datetime2, text, 126)。時差の表記がある場合も日時部分を保持する。</summary>
+    public static DateTime? TryIsoDateTime2(string? text,byte scale){
+        if(text is null){return null;}
+        try{
+            if(DateTimeOffset.TryParseExact(text,["yyyy-MM-ddTHH:mm:sszzz","yyyy-MM-ddTHH:mm:ss.FFFFFFFzzz"],
+                CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var offset)){
+                return SqlTemporal.ToDateTime2(offset.DateTime,scale);
+            }
+            return SqlTemporal.ToDateTime2(StringToDateTime(SqlSession.Default,text,126),scale);
+        }catch(SqlFunctionException){
+            return null;
+        }
+    }
+
     /// <summary>
     /// CONVERT(日時型, 文字列, style)。style 112(yyyymmdd)・23/126/127(ISO)・120/121・101・103 などを読む。
     /// style 0 は区切りの無い yyyymmdd・ISO・月名つき・SET DATEFORMAT の順の数字を受け付ける。読めなければ 241。
@@ -267,14 +281,23 @@ public static class ConversionFunctions{
     // ---- 数値どうし・文字列の長さ ----
     /// <summary>decimal を整数型へ。0の方へ切り捨てる。型に入らなければ 8115。</summary>
     public static long? ToInteger(decimal? value,long minimum,long maximum,string typeName){
-        if(value is not{} number){
-            return null;
-        }
-        var truncated=decimal.Truncate(number);
-        if(truncated<minimum||truncated>maximum){
+        if(value is not{} number){return null;}
+        var integer=decimal.Truncate(number);
+        if(integer<minimum||integer>maximum){
             throw new SqlFunctionException($"Arithmetic overflow error converting numeric to data type {typeName}.",8115);
         }
-        return (long)truncated;
+        return (long)integer;
+    }
+    /// <summary>money と smallmoney を整数型へ。中間値はゼロから遠ざかる方向へ丸める。</summary>
+    public static long? MoneyToInteger(decimal? value,long minimum,long maximum,string typeName,bool small){
+        if(ToMoney(value,small) is not{} number){return null;}
+        var integer=decimal.Round(number,0,MidpointRounding.AwayFromZero);
+        if(integer<minimum||integer>maximum){
+            var error=integer is <int.MinValue or >int.MaxValue?237:typeName=="smallint"?220:small?8115:232;
+            var source=small?"smallmoney":"money";
+            throw new SqlFunctionException($"Arithmetic overflow error converting {source} to data type {typeName}.",error);
+        }
+        return (long)integer;
     }
     /// <summary>float を整数型へ。0の方へ切り捨てる。型に入らなければ 8115。</summary>
     public static long? ToInteger(double? value,long minimum,long maximum,string typeName){

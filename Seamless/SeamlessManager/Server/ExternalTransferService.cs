@@ -16,7 +16,7 @@ namespace Seamless.Management.Server;
 /// 生成した C# は公開定義に保持する。保存先を指定した既存クライアントにはプロジェクトも作る。
 /// 設計：Document/refactoring-designs/20261117-外部DBとファイルの取り込みと書き出し.md の「Manager の取り込み」。
 /// </summary>
-internal sealed class ExternalTransferService(ManagementService? service,SourceProjectService? sourceProjects,IExternalCredentialStore credentials,Action<ExternalTransferStatus>? onProgress=null){
+internal sealed partial class ExternalTransferService(ManagementService? service,SourceProjectService? sourceProjects,IExternalCredentialStore credentials,Action<ExternalTransferStatus>? onProgress=null){
     internal const string SqlServerProvider="SqlServer";
     private readonly ConcurrentDictionary<Guid,ExternalTransferStatus> operations=new();
     private readonly ConcurrentDictionary<Guid,ImportCancellation> cancellations=new();
@@ -77,6 +77,7 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
     }
 
     private sealed class GatewayImport(SecuritySubjectId subject,ExternalTransferStatus status){
+        internal readonly long TimelineStart=System.Diagnostics.Stopwatch.GetTimestamp();
         internal readonly SecuritySubjectId Subject=subject;
         internal readonly TaskCompletionSource Completed=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly ImportCancellation Cancellation=new();
@@ -106,6 +107,9 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
 
     public ExternalTransferStatus Start(UserAccount user,ExternalImportRequest request){
         ArgumentNullException.ThrowIfNull(request);
+        if(request.DraftOnly&&(!request.SchemaOnly||request.ReplaceExisting||request.AllowPartialImport||!string.IsNullOrWhiteSpace(request.ProjectDirectory))){
+            throw new ManagementException("InvalidRequest","下書きには新規 DB の定義のみ取り込めます。");
+        }
         if(request.OperationId==Guid.Empty){throw new ManagementException("InvalidRequest","操作IDを指定してください。");}
         string? directory=null;
         if(!string.IsNullOrWhiteSpace(request.ProjectDirectory)){
@@ -215,13 +219,33 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
     private async Task RunImportAsync(UserAccount user,ExternalImportRequest request,string? directory,ImportCancellation cancellation){
         var id=request.OperationId;
         var token=cancellation.Token;
+        var timelineStart=System.Diagnostics.Stopwatch.GetTimestamp();
         void Set(Func<ExternalTransferStatus,ExternalTransferStatus> change){
-            var status=this.operations.AddOrUpdate(id,_=>throw new InvalidOperationException(),(_,current)=>change(current));
+            var status=this.operations.AddOrUpdate(id,_=>throw new InvalidOperationException(),(_,current)=>Track(current,change(current),timelineStart));
             onProgress?.Invoke(status);
         }
+        var previousObserver=DraftSdkBuilder.ProgressObserver.Value;
+        DraftSdkBuilder.ProgressObserver.Value=observation=>Set(current=>WithBuildObservation(current,observation));
         try{
             var prepared=await this.PrepareAsync(request.Preview,token,phase:phase=>Set(current=>current with{Phase=phase})).ConfigureAwait(false);
             if(prepared.Generated.SchemaFingerprint!=request.PreviewToken){throw new ManagementException("Conflict","下見の後に元の DB の形が変わりました。下見をやり直してください。");}
+            Definition SourceDefinition(DefinitionVersion? active)=>new(active?.Definition.Id??"db-"+id.ToString("N"),active?.Definition.Database??request.Preview.TargetDatabase,DefinitionKind.Database,
+                prepared.Generated.TypeFullName,"",
+                new SourceSnapshot("import-"+prepared.Generated.SchemaFingerprint[..16].ToLowerInvariant(),prepared.Generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));
+            if(request.DraftOnly){
+                token.ThrowIfCancellationRequested();
+                var draft=service!.SaveExternalImportDraft(user,SourceDefinition(null));
+                var draftReport=new ExternalImportReport(draft.Definition.Database,draft.Definition.Id,0,prepared.Tables,prepared.Views,prepared.Issues,null,null){
+                    DraftRevision=draft.Revision,Routines=prepared.Routines
+                };
+                Set(current=>FinishedStatus(current,draftReport));
+                return;
+            }
+            var unsupportedFormulas=prepared.Issues.Where(issue=>issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED")
+                .Select(issue=>$"{issue.Schema}.{issue.Name}.{issue.Column}").ToArray();
+            if(unsupportedFormulas.Length>0){
+                throw new ManagementException("Unsupported","C# に変換できない計算列があります: "+string.Join("、",unsupportedFormulas));
+            }
             var existing=service!.FindDatabaseDefinition(user,request.Preview.TargetDatabase);
             if(existing is not null&&!request.ReplaceExisting){throw new ManagementException("Conflict","同じ名前の DB があります。置き換えるかどうかを選んでください。");}
             Set(current=>PreparedStatus(current,request,prepared,directory is not null));
@@ -240,9 +264,7 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
             var counts=new Dictionary<string,long>(StringComparer.Ordinal);
             int? attemptStart=null;
             while(true){
-                definition=new Definition(existing?.Definition.Id??"db-"+id.ToString("N"),existing?.Definition.Database??request.Preview.TargetDatabase,DefinitionKind.Database,
-                    $"{prepared.Generated.TypeNamespace}.{prepared.Generated.DatabaseName}","",
-                    new SourceSnapshot("import-"+prepared.Generated.SchemaFingerprint[..16].ToLowerInvariant(),prepared.Generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));
+                definition=SourceDefinition(existing);
                 var total=schemaOnly?0:captured?.CapturedRows??prepared.Tables.Sum(static table=>table.Rows);
                 Set(current=>{
                     attemptStart=current.WorkCompleted;
@@ -250,21 +272,30 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
                 });
                 var sizing=schemaOnly?new Dictionary<string,DatabaseTableStorageOptions>():await MeasureTableStorageAsync(prepared,
                     table=>Set(current=>CompleteWork(current) with{Table=table}),token).ConfigureAwait(false);
-                Set(current=>current with{Phase=interruptible?"BuildingInterruptible":"Building",Table=null,Rows=0,TotalRows=total,ProcessedRows=null});
+                Set(current=>current with{Phase="WaitingToBuild",Table=null,Rows=0,TotalRows=total,ProcessedRows=null});
                 var progress=new Progress(value=>Set(current=>CompleteWork(current,value.Completed?1:0) with{
                     Table=value.Table,Rows=value.Rows,ProcessedRows=captured is null?null:RowsAcrossTables(current,value.Table,value.Rows)
                 }));
                 operation=service.ApplyExternalImport(user,definition,attempt,existing is not null,sizing,(instance,loadToken)=>{
-                    Set(current=>CompleteWork(current) with{Phase=interruptible?"LoadingInterruptible":"Loading",ProcessedRows=captured is null?null:0});
+                    Set(current=>CompleteWork(current));
                     if(schemaOnly){
                         using var snapshot=instance.Database.BeginUnpublishedSnapshot();
                         snapshot.Complete();
-                        Set(current=>current with{Phase="Publishing",Table=null});
                         return;
                     }
+                    Set(current=>current with{Phase=interruptible?"LoadingInterruptible":"Loading",ProcessedRows=captured is null?null:0});
                     using var direct=captured is null?new SqlServerImportSource(prepared.ConnectionString,prepared.Generated.Tables,consistentRead:true,cancellationToken:loadToken):null;
                     var source=captured??direct!;
                     var loaded=GeneratedDatabaseLoader.Load(instance.Database,prepared.Generated.Tables,source,progress,loadToken);
+                    foreach(var schema in prepared.Catalog.Schemas){
+                        foreach(var table in schema.Tables){
+                            foreach(var column in table.Columns){
+                                if(column.IsIdentity&&column.InitialIdentityValue is{} last){
+                                    instance.Database.SetImportedIdentityInitialValue(schema.Name,table.Name,column.Name,last);
+                                }
+                            }
+                        }
+                    }
                     direct?.Complete();
                     // 入れた件数を、新しい世代の表で数え直して確かめてから公開する(決定7)。
                     Set(current=>current with{Phase="Verifying",Table=null});
@@ -276,8 +307,9 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
                         Set(current=>CompleteWork(current) with{Table=name});
                     }
                     if(interruptible&&cancellation.EndCapture()){throw new OperationCanceledException("取り込みを中断しました。");}
-                    Set(current=>current with{Phase="Publishing",Table=null});
-                },token,existing?.Version??0);
+                },token,existing?.Version??0,phase=>Set(current=>current with{
+                    Phase=BuildPhase(phase,interruptible),Table=null
+                }));
                 if(operation.State!=OperationState.Cancelled||!interruptible||!cancellation.EndCapture()||token.IsCancellationRequested){break;}
                 captured!.KeepReadPrefix(token);
                 (prepared,schemaOnly)=await ChoosePrefixAsync(prepared,captured,cancellation,Set,false,token,attemptStart).ConfigureAwait(false);
@@ -301,6 +333,7 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
         }catch(Exception error){
             Set(current=>WithImportError(current,error,token));
         }finally{
+            DraftSdkBuilder.ProgressObserver.Value=previousObserver;
             this.cancellations.TryRemove(id,out _);
             cancellation.Dispose();
         }
@@ -316,7 +349,7 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
     internal async Task<ExternalImportReport> ImportGatewayAsync(GatewayTransactionManager transactions,AuthorizationLease operation,
         ExternalImportRequest request,CancellationToken token){
         operation.Demand(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase);
-        if(request.ReplaceExisting||!string.IsNullOrWhiteSpace(request.ProjectDirectory)){
+        if(request.DraftOnly||request.ReplaceExisting||!string.IsNullOrWhiteSpace(request.ProjectDirectory)){
             throw new ManagementException("Unsupported","この Gateway への取り込みは新規 DB の公開に対応しています。");
         }
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(token,operation.CancellationToken);
@@ -332,7 +365,8 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
         using var captured=capture?OpenCapture(prepared,cancellation.Token):null;
         void Set(Func<ExternalTransferStatus,ExternalTransferStatus> change){
             if(entry is null){return;}
-            var status=change(Volatile.Read(ref entry.Status));
+            var before=Volatile.Read(ref entry.Status);
+            var status=Track(before,change(before),entry.TimelineStart);
             Volatile.Write(ref entry.Status,status);
             onProgress?.Invoke(status);
         }
@@ -359,19 +393,22 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
         async Task<ExternalImportReport> PublishAsync(){
             Set(current=>{
                 attemptStart=current.WorkCompleted;
-                var phase="Building";
+                var phase="WaitingToBuild";
                 if(!schemaOnly){phase=interruptible?"SizingInterruptible":"Sizing";}
                 return current with{Phase=phase,Table=null,Rows=0,TotalRows=schemaOnly?0:captured?.CapturedRows??0,ProcessedRows=null};
             });
+            void ReportPhase(string phase)=>Set(current=>current with{
+                Phase=BuildPhase(phase,interruptible),Table=null
+            });
             if(schemaOnly){
-                var empty=await transactions.CreateDatabaseAsync(prepared.Catalog,operation,operation.Snapshot.ServerId,cancellationToken:cancellation.Token).ConfigureAwait(false);
-                Set(current=>CompleteWork(current) with{Phase="Publishing",Table=null});
+                var empty=await transactions.CreateDatabaseAsync(prepared.Catalog,operation,operation.Snapshot.ServerId,cancellationToken:cancellation.Token,importPhase:ReportPhase).ConfigureAwait(false);
+                Set(current=>CompleteWork(current));
                 var emptyTables=empty.Generated.Tables.Select(table=>new ExternalTableSummary(table.SourceSchema,table.SourceTable,0)).ToArray();
                 return new(empty.Name,GatewayManagementCatalog.Id(empty),empty.Epoch,emptyTables,prepared.Views,prepared.Issues,null,null){Routines=prepared.Routines};
             }
             var measured=await MeasureTableStorageAsync(prepared,
                 table=>Set(current=>CompleteWork(current) with{Table=table}),cancellation.Token).ConfigureAwait(false);
-            Set(current=>current with{Phase=interruptible?"BuildingInterruptible":"Building",Table=null});
+            ReportPhase("WaitingToBuild");
             var sizing=prepared.Generated.Tables.ToDictionary(static table=>(table.SourceSchema,table.SourceTable),table=>measured[table.ObjectName]);
             var counts=new Dictionary<string,long>(StringComparer.Ordinal);
             var published=await transactions.CreateDatabaseAsync(prepared.Catalog,operation,operation.Snapshot.ServerId,
@@ -396,8 +433,7 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
                     }
                     if(captured is null){source.Complete();}
                     if(interruptible&&entry!.Cancellation.EndCapture()){throw new OperationCanceledException("取り込みを中断しました。");}
-                    Set(current=>current with{Phase="Publishing",Table=null});
-                },tableSizing:sizing).ConfigureAwait(false);
+                },tableSizing:sizing,importPhase:ReportPhase).ConfigureAwait(false);
             var tables=published.Generated.Tables.Select(table=>new ExternalTableSummary(table.SourceSchema,table.SourceTable,counts[table.ObjectName])).ToArray();
             return new(published.Name,GatewayManagementCatalog.Id(published),published.Epoch,tables,prepared.Views,prepared.Issues,null,null){Routines=prepared.Routines,DisabledForeignKeys=entry?.Status.Violations??[]};
         }
@@ -421,9 +457,11 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
             using(operation){
                 try{
                     var report=await this.ImportGatewayAsync(transactions,operation,request,entry.Cancellation.Token).ConfigureAwait(false);
-                    Volatile.Write(ref entry.Status,FinishedStatus(Volatile.Read(ref entry.Status),report));
+                    var before=Volatile.Read(ref entry.Status);
+                    Volatile.Write(ref entry.Status,Track(before,FinishedStatus(before,report),entry.TimelineStart));
                 }catch(Exception error){
-                    Volatile.Write(ref entry.Status,WithImportError(Volatile.Read(ref entry.Status),error,entry.Cancellation.Token));
+                    var before=Volatile.Read(ref entry.Status);
+                    Volatile.Write(ref entry.Status,Track(before,WithImportError(before,error,entry.Cancellation.Token),entry.TimelineStart));
                 }finally{entry.Cancellation.Dispose();entry.Completed.TrySetResult();}
             }
         }
@@ -459,8 +497,40 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
     private static long RowsAcrossTables(ExternalTransferStatus current,string table,long rows)=>
         checked((current.ProcessedRows??0)+rows-(current.Table==table?current.Rows:0));
 
-    private static ExternalTransferStatus StartStatus(ExternalImportRequest request)=>
-        new(request.OperationId,"Running","Reading",null,0,0,null,null){WorkCompleted=0};
+    private static string BuildPhase(string phase,bool interruptible)=>
+        interruptible&&phase is ("WaitingToBuild" or "PreparingBuild" or "Building" or "InspectingBuild" or "PreparingStorage")
+            ?phase+"Interruptible":phase;
+
+    private static ExternalTransferStatus StartStatus(ExternalImportRequest request){
+        var now=DateTimeOffset.UtcNow;
+        return new(request.OperationId,"Running","Reading",null,0,0,null,null){
+            WorkCompleted=0,Timeline=new(request.OperationId,now,now,[new("Reading",false,0,0,null,now,null)])
+        };
+    }
+
+    private static ExternalTransferStatus Track(ExternalTransferStatus before,ExternalTransferStatus status,long start){
+        if(before.Timeline is not{} timeline){return status;}
+        var now=timeline.StartedAt+System.Diagnostics.Stopwatch.GetElapsedTime(start);
+        if(now<timeline.At){now=timeline.At;}
+        var steps=status.Timeline?.Steps??timeline.Steps;
+        var previous=steps[^1];
+        var running=status.State=="Running";
+        if(running&&status.Phase!=before.Phase){
+            steps=[..steps[..^1],previous with{FinishedAt=now},new(status.Phase,false,0,0,null,now,null)];
+        }else if(!running){
+            steps=[..steps[..^1],previous with{FinishedAt=now}];
+        }else if(status.ProcessedRows is long rows&&status.Phase is ("Loading" or "LoadingInterruptible" or "Capturing")){
+            steps=[..steps[..^1],previous with{DoneUnits=rows,TotalUnits=status.Phase=="Capturing"?0:status.TotalRows,UnitName="rows"}];
+        }
+        return status with{Timeline=timeline with{At=now,Steps=steps}};
+    }
+
+    private static ExternalTransferStatus WithBuildObservation(ExternalTransferStatus status,DraftSdkBuilder.BuildObservation observation){
+        if(status.Timeline is not{} timeline){return status;}
+        var stage=timeline.Steps[^1];
+        return status with{Timeline=timeline with{Steps=[..timeline.Steps[..^1],
+            stage with{DoneUnits=observation.Completed??0,TotalUnits=observation.Total??0,UnitName=observation.Unit}]}};
+    }
 
     private static ExternalTransferStatus PreparedStatus(ExternalTransferStatus current,ExternalImportRequest request,Prepared prepared,bool writingProject){
         var definitionWork=prepared.Tables.Length+prepared.Views.Length+prepared.Routines.Length+prepared.Issues.Length;
@@ -477,7 +547,7 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
         return work;
     }
     private static ExternalTransferStatus WithoutDataWork(ExternalTransferStatus current,int tables)=>current with{
-        Phase="Building",Table=null,Rows=0,TotalRows=0,ProcessedRows=null,WorkTotal=current.WorkTotal-3*tables
+        Phase="WaitingToBuild",Table=null,Rows=0,TotalRows=0,ProcessedRows=null,WorkTotal=current.WorkTotal-3*tables
     };
     private static ExternalTransferStatus CompleteWork(ExternalTransferStatus current,int count=1)=>current with{WorkCompleted=current.WorkCompleted+count};
     private static ExternalTransferStatus FinishedStatus(ExternalTransferStatus current,ExternalImportReport report)=>
@@ -550,16 +620,27 @@ internal sealed class ExternalTransferService(ManagementService? service,SourceP
         return CSharpDatabaseGenerator.CombineImportedSource(generated);
     }
 
-    internal static bool IsSplitImportedDefinition(Definition definition)=>
-        definition.Kind==DefinitionKind.Database&&definition.Source.Files.Length>1&&
-        definition.EntryType.Split('.') is [var name,var type]&&name==type&&
-        definition.Source.Files.Any(file=>file.Path==name+".cs"&&file.Text.Contains("GeneratedSchemaFingerprint",StringComparison.Ordinal));
+    internal static bool IsSplitImportedDefinition(Definition definition)=>definition.Source.Files.Length>1&&IsImportedDefinition(definition);
+
+    internal static bool IsImportedDefinition(Definition definition)=>definition.Kind==DefinitionKind.Database&&
+        definition.EntryType.EndsWith("."+GeneratedDatabase.ContainerClassName,StringComparison.Ordinal)&&
+        definition.Source.Files.Any(file=>SourceEditor.IsCSharp(file)&&file.Text.Contains("public const string GeneratedSchemaFingerprint=",StringComparison.Ordinal));
 
     internal static ObjectDefinitionPart[] ReadDatabaseSourceForDisplay(Definition definition)=>
         DatabaseDesigner.ReadStructureClassParts(PrepareImportedDefinition(definition),null);
 
+    internal static ObjectDefinitionPart CombineCSharpProjection(string id,IReadOnlyList<ObjectDefinitionPart> parts){
+        var files=parts.Select(part=>new Seamless.Database.Rdbms.GeneratedSourceFile(part.Path,part.Text)).ToArray();
+        var text=CSharpDatabaseGenerator.CombineImportedFiles(files);
+        return new(id,"File",id+".cs",0,text.Length,text);
+    }
+
     internal static Definition PrepareImportedDefinition(Definition definition){
-        if(!IsSplitImportedDefinition(definition)){return definition;}
+        if(!IsImportedDefinition(definition)){return definition;}
+        if(definition.Source.Files is [var file]){
+            var formatted=CSharpDatabaseGenerator.FormatGeneratedSource(file.Text,allowIncomplete:true);
+            return formatted==file.Text?definition:definition with{Source=definition.Source with{Files=[file with{Text=formatted}]}};
+        }
         try{
             var files=definition.Source.Files.Select(file=>new Seamless.Database.Rdbms.GeneratedSourceFile(file.Path,file.Text)).ToArray();
             var content=CSharpDatabaseGenerator.CombineImportedFiles(files);

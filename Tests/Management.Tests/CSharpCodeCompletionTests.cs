@@ -356,7 +356,7 @@ public sealed class CSharpCodeCompletionTests{
                 using global::Seamless.Linq;
                 using global::db0.Views;
                 public static partial class DatabaseQueries{
-                    extension(global::db0.Database.IReader q){
+                    extension(global::db0.DatabaseContainer.IReader q){
                         public global::Seamless.Collections.ISet<global::db0.Views.@v1> Legacy{
                             get{return q.t0.Where(row=>row.Id>0).Select(row=>new global::db0.Views.@v1(row.Id));}
                         }

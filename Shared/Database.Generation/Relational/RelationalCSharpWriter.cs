@@ -10,7 +10,7 @@ namespace Shared.Database.Generation;
 /// C# を書き出す先の DB。<see cref="Namespace"/> は DB の型の名前空間(無ければ空)、<see cref="DatabaseType"/> は <c>global::</c> で始まる DB の型の名前。
 /// <see cref="RowTypeOf"/> は Relation の行型(<c>global::</c> で始まる名前)を返す。
 /// </summary>
-internal sealed record RelationalCSharpTarget(string Namespace,string DatabaseType,string ExtensionClass,Func<RelationalCatalogObject,string>RowTypeOf);
+internal sealed record RelationalCSharpTarget(string Namespace,string DatabaseType,string ExtensionClass,Func<RelationalCatalogObject,string>RowTypeOf,bool RegisterQueries=false);
 
 /// <summary>書き出した C#。訳せなかった定義は <see cref="Diagnostics"/> に入り、<see cref="Source"/> には入らない。</summary>
 internal sealed record RelationalCSharpOutput(string Source,ImmutableArray<RelationalDiagnostic>Diagnostics,int MemberCount);
@@ -45,6 +45,7 @@ internal sealed class RelationalCSharpWriter{
     private readonly SortedDictionary<string,StringBuilder>rowTypes=new(StringComparer.Ordinal);
     // 読み取り入口の型(スキーマ)ごとの拡張メンバー。
     private readonly SortedDictionary<string,StringBuilder>members=new(StringComparer.Ordinal);
+    private readonly StringBuilder queryEntries=new();
     private int memberCount;
 
     private RelationalCSharpWriter(RelationalCSharpTarget target,ImmutableArray<RelationalBoundDeclaration>declarations){
@@ -83,6 +84,7 @@ internal sealed class RelationalCSharpWriter{
     private (string Message,RelationalSpan Span)? FindUnsupported(RelationalPlan plan){
         switch(plan){
             case RelationalScanPlan:
+            case RelationalScalarPlan:
                 return null;
             case RelationalCallPlan call:
                 if(!this.declarations.TryGetValue(RelationalCatalog.Qualify(call.Schema,call.Name),out var callee)||!this.IsEmittable(callee)){
@@ -170,6 +172,17 @@ internal sealed class RelationalCSharpWriter{
 
     private void WriteDeclaration(RelationalBoundDeclaration declaration){
         var context=this.NewContext(declaration);
+        if(declaration.Plan is RelationalScalarPlan scalar){
+            var members=this.MembersOf(declaration.Schema);
+            members.Append("        [global::Seamless.Database.RelationalDefinition]\n");
+            members.Append("#line ").Append(declaration.Span.Line.ToString(CultureInfo.InvariantCulture)).Append(" \"").Append(declaration.Path).Append("\"\n");
+            members.Append("        public ").Append(scalar.ReturnType.Name).Append(' ').Append(Identifier(declaration.Name)).Append('(')
+                .Append(string.Join(",",declaration.Parameters.Select(parameter=>parameter.Type.Name+" "+Identifier(parameter.Name))))
+                .Append(")=>").Append(this.Expression(scalar.Expression,[],context).Text).Append(";\n#line default\n");
+            this.RegisterQuery(declaration,"ScalarFunction",scalar.ReturnType.Name);
+            this.memberCount++;
+            return;
+        }
         var stage=this.Result(declaration,context);
         foreach(var type in context.RowTypes){
             this.AppendRowType(declaration,type.Name,type.Heading,type.Intermediate);
@@ -186,7 +199,30 @@ internal sealed class RelationalCSharpWriter{
         }
         builder.Append("=>\n            ").Append(stage.Code).Append(";\n");
         builder.Append("#line default\n");
+        this.RegisterQuery(declaration,declaration.IsFunction?"TableFunction":"View",stage.Type);
         this.memberCount++;
+    }
+
+    private void RegisterQuery(RelationalBoundDeclaration declaration,string kind,string resultType){
+        if(!this.target.RegisterQueries){return;}
+        var schema=declaration.Schema??"";
+        var readerType=this.target.DatabaseType+"."+ReaderInterface(schema);
+        var receiver="reader";
+        if(schema.Length>0){receiver+="."+string.Join(".",schema.Split('.').Select(Identifier));}
+        var member=Identifier(declaration.Name);
+        var access=receiver+"."+member;
+        var parameters=string.Join(",",declaration.Parameters.Select(parameter=>"new("+StringLiteral(parameter.Name)+",typeof("+parameter.Type.Name+"))"));
+        if(kind!="View"){
+            access+="("+string.Join(",",declaration.Parameters.Select((parameter,index)=>"("+parameter.Type.Name+")arguments["+index.ToString(CultureInfo.InvariantCulture)+"]!"))+")";
+        }
+        this.queryEntries.Append("        new(").Append(StringLiteral(declaration.QualifiedName)).Append(",global::Seamless.Database.System.DatabaseObjectKind.")
+            .Append(kind).Append(",typeof(").Append(resultType).Append("),[").Append(parameters).Append("],static (database,arguments)=>{var reader=((")
+            .Append(this.target.DatabaseType).Append(")database).BeginRead();try{return new(reader,").Append(access).Append(");}catch{reader.Dispose();throw;}}");
+        if(kind=="View"){
+            this.queryEntries.Append(",static (database,scope)=>((").Append(readerType).Append(")((").Append(this.target.DatabaseType)
+                .Append(")database).__OpenViewReader(typeof(").Append(readerType).Append("),scope)).").Append(member);
+        }
+        this.queryEntries.Append("),\n");
     }
 
     private Context NewContext(RelationalBoundDeclaration declaration)=>new(declaration,new Names(declaration,this.ReaderName(declaration.Schema??"")));
@@ -589,6 +625,9 @@ internal sealed class RelationalCSharpWriter{
             }
             case RelationalBoundBinary binary:
                 return this.Binary(binary,columns,context);
+            case RelationalBoundScalarCall call:
+                return new Expr(this.Access(context,call.Schema,call.Name)+"("+
+                    string.Join(",",call.Arguments.Select(argument=>this.Expression(argument,columns,context).Text))+")",true);
             default:
                 throw new InvalidOperationException("訳せない式: "+expression.GetType().Name);
         }
@@ -676,6 +715,8 @@ internal sealed class RelationalCSharpWriter{
                 return value.ToString(CultureInfo.InvariantCulture)+"m";
             case double value:
                 return value.ToString("R",CultureInfo.InvariantCulture)+"d";
+            case DateTime value:
+                return FormattableString.Invariant($"new global::System.DateTime({value.Year},{value.Month},{value.Day})");
             default:
                 throw new InvalidOperationException("リテラル: "+literal.Value.GetType().Name);
         }
@@ -760,6 +801,9 @@ internal sealed class RelationalCSharpWriter{
             builder.Append("    extension(").Append(this.target.DatabaseType).Append('.').Append(ReaderInterface(pair.Key)).Append(' ').Append(reader).Append("){\n");
             builder.Append(pair.Value);
             builder.Append("    }\n");
+        }
+        if(this.queryEntries.Length>0){
+            builder.Append("    internal static global::Seamless.Database.DatabaseQuery[] __RelationalQueries()=>[\n").Append(this.queryEntries).Append("    ];\n");
         }
         builder.Append("}\n");
         if(this.target.Namespace.Length>0){

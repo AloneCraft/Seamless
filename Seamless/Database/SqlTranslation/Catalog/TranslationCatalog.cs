@@ -31,7 +31,11 @@ public sealed record SqlTypeDescriptor(string Name,int? Length=null,byte? Precis
 /// <param name="CSharpName">生成された行の型のプロパティ名。</param>
 /// <param name="Type">SQL の型。</param>
 /// <param name="IsNullable">NULL を許すか。生成された行のプロパティの型(int か int? か)を決める。</param>
-public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescriptor Type,bool IsNullable);
+public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescriptor Type,bool IsNullable){
+    internal bool IsTypedSqlServerValue{get;init;}
+    internal bool IsFixedText{get;init;}
+    internal bool IsXmlValue{get;init;}
+}
 /// <summary>FROM に書ける表またはビュー。</summary>
 /// <param name="Schema">SQL 上のスキーマ名。</param>
 /// <param name="Name">SQL 上の名前。</param>

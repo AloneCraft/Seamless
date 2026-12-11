@@ -76,7 +76,7 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
         var context=new AssemblyLoadContext(nameof(TranslatedSqlProjectionKeepsDuplicatesOnlyForNonDistinctSqlReads),isCollectible:true);
         try{
             var assembly=Compile(context,generated,OptimizationLevel.Release);
-            var type=assembly.GetType($"{generated.TypeNamespace}.{generated.DatabaseName}",true)!;
+            var type=assembly.GetType(generated.TypeFullName,true)!;
             var options=DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
             _=GeneratedDatabaseLoader.Load(database,generated.Tables,new ProjectionInput());
@@ -168,7 +168,7 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
             started=Stopwatch.GetTimestamp();
             var assembly=namedView is null?Compile(context,generated,OptimizationLevel.Release):CompileNative(context,generated);
             Record($"compile ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:F3}");
-            var type=assembly.GetType($"{generated.TypeNamespace}.{generated.DatabaseName}",true)!;
+            var type=assembly.GetType(generated.TypeFullName,true)!;
             var sizing=await SqlServerImportSizer.MeasureTablesAsync(source,generated.Tables);
             var scans=await SelectScanTables(source,name,generated.Tables,Record);
             var storage=sizing.ToDictionary(static pair=>pair.Key,static pair=>ComparisonStorage(pair.Value),StringComparer.Ordinal);
@@ -746,7 +746,7 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
             var context=new AssemblyLoadContext("TranslatedViewImport_"+name,isCollectible:true);
             try{
                 var assembly=Compile(context,generated);
-                var type=assembly.GetType($"{generated.TypeNamespace}.{generated.DatabaseName}",true)!;
+                var type=assembly.GetType(generated.TypeFullName,true)!;
                 Progress($"{name} 表の容量見積り");
                 var sizing=await SqlServerImportSizer.MeasureTablesAsync(source,generated.Tables);
                 var storage=sizing.ToDictionary(static pair=>pair.Key,static pair=>ComparisonStorage(pair.Value),StringComparer.Ordinal);

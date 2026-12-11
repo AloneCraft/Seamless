@@ -37,6 +37,15 @@ public sealed class ManagedDatabaseBuildMarker{
     }
 
     [Fact]
+    public async Task InlineArrayDeclarationPassesManagedCodePolicy(){
+        var compilation=Compile("[System.Runtime.CompilerServices.InlineArray(7)] public struct TextBuffer{private char first;}");
+        Assert.DoesNotContain(compilation.GetDiagnostics(),item=>item.Severity==DiagnosticSeverity.Error);
+        var analyzer=new Seamless.Database.Generator.ManagedDatabaseCodePolicyAnalyzer();
+        var diagnostics=await compilation.WithAnalyzers([analyzer],new AnalyzerOptions([],new Options(true))).GetAnalyzerDiagnosticsAsync();
+        Assert.DoesNotContain(diagnostics,item=>item.Severity==DiagnosticSeverity.Error);
+    }
+
+    [Fact]
     public async Task ImportedGetDateDefaultPassesManagedCodePolicy(){
         var id=new ColumnCatalog(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
         var date=new ColumnCatalog(1,"ModifiedDate",SqlServerTypeMapper.Map("datetime",false,8,23,3),false,"(getdate())");

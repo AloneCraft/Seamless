@@ -172,9 +172,13 @@ public sealed class RelationalBinder{
         }
         {
             //結合・集合演算・商の見出しの誤り
-            Assert.Equal(["REL0301"],Ids(BindText("a = 注文 |> join 商品")));
+            var missingJoinKey=Assert.Single(BindText("a = 注文 |> join 商品").Diagnostics);
+            Assert.Equal("REL0301",missingJoinKey.Id);
+            Assert.Equal("自然結合できません。左右に同名の列がありません。",missingJoinKey.Message);
+            Assert.Equal("join".Length,missingJoinKey.Span.Length);
             Assert.Equal(["REL0301"],Ids(BindText("a = 商品 |> join (顧客 |> project 商品ID = 名前)")));
-            Assert.Equal(["REL0301"],Ids(BindText("a = 注文 |> matching 商品")));
+            Assert.Equal("matching".Length,Assert.Single(BindText("a = 注文 |> matching 商品").Diagnostics).Span.Length);
+            Assert.Equal("not matching".Length,Assert.Single(BindText("a = 注文 |> not matching 商品").Diagnostics).Span.Length);
             Assert.Equal(["REL0302"],Ids(BindText("a = 注文明細 |> join 商品 on 商品ID == 商品ID")));
             Assert.Equal(["REL0303"],Ids(BindText("a = 顧客 |> union 商品")));
             Assert.Equal(["REL0305"],Ids(BindText("a = 注文 |> divide 商品")));

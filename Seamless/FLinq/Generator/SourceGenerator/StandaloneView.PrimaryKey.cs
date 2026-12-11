@@ -59,8 +59,8 @@ public sealed partial class FLinqIncrementalGenerator{
             .Any(メソッド=>メソッド.Parameters.Length==3&&メソッド.Parameters[2].Type.SpecialType==SpecialType.System_Int32)==true
             &&collection.GetMembers("RecordImportedJoinRoute").OfType<IMethodSymbol>()
                 .Any(メソッド=>メソッド.Parameters.Length==4&&メソッド.Parameters[3].Type.SpecialType==SpecialType.System_Int32);
-        var 保存列一覧=row.GetMembers().OfType<IPropertySymbol>().Where(メンバー=>メンバー.GetAttributes().Any(static 属性=>
-            属性.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")).ToArray();
+        var 保存列一覧=row.GetMembers().OfType<IPropertySymbol>().Where(メンバー=>
+            宣言した表の保存列か(メンバー,意味モデル.Compilation)).ToArray();
         var 常駐モデル=valueType.SpecialType==SpecialType.System_Int32&&保存列一覧.Length==2
             &&保存列一覧.All(メンバー=>メンバー.Type.SpecialType==SpecialType.System_Int32&&メンバー.GetAttributes().All(static 属性=>
                 属性.AttributeClass?.ToDisplayString()!="Seamless.Database.ComputedColumnAttribute"))
@@ -303,7 +303,7 @@ public sealed partial class FLinqIncrementalGenerator{
 
     // [主キー/宣言の形] <根>.Tables(または Relations)[.<スキーマ>] の partial struct に [Key] を付けた表。
     // キーの型 <根>.Keys[.<スキーマ>].@<行型名> とその構築子(引数は [Key] を書いた順)は DB の生成器が作る。
-    // 生成物に頼らず宣言から同じ形を決める。取り込み用の属性(ImportedDatabaseColumn)が無くても主キー探索を使える。
+    // 生成物に頼らず宣言から主キー探索の形を決める。
     private static bool 宣言した表のキーを証明する(INamedTypeSymbol 行の型,Dictionary<string,(IPropertySymbol Column,long Value)> 列の束縛,
         Compilation コンパイル,out string キーの型名,out bool キーが非管理型か,out string[] メンバー一覧){
         キーの型名=null!;
@@ -364,7 +364,6 @@ public sealed partial class FLinqIncrementalGenerator{
         foreach(var (column,_) in 列の束縛.Values){
             var attributes=column.GetAttributes();
             if(!attributes.Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")||
-                !attributes.Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ImportedDatabaseColumnAttribute")||
                 attributes.Any(static attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ComputedColumnAttribute")||
                 GetStandalonePropertyRead(column,コンパイル,取消トークン) is not IPropertyReferenceOperation{
                     Instance:IFieldReferenceOperation{Instance:IInstanceReferenceOperation} keyStorage} keyColumn||

@@ -35,6 +35,7 @@
     <Compile Include="../../Shared/UI.Core/BenchmarkCpuCoreModels.cs" Link="Shared\UI.Core\BenchmarkCpuCoreModels.cs" />
     <Compile Include="../../Shared/UI.Core/BenchmarkCpuTopologyProvider.cs" Link="Shared\UI.Core\BenchmarkCpuTopologyProvider.cs" />
     <Compile Include="../../Shared/UI.Core/BenchmarkStatusIconLogic.cs" Link="Shared\UI.Core\BenchmarkStatusIconLogic.cs" />
+    <Compile Include="../../Shared/UI.Core/ProgressTimeline.cs" Link="Shared\UI.Core\ProgressTimeline.cs" />
   </ItemGroup>
   <Import Project="../../Shared/Benchmark.History/Benchmark.History.projitems" Label="Shared" />
   <Import Project="../../Shared/UI.Widgets/UI.Widgets.projitems" Label="Shared" />

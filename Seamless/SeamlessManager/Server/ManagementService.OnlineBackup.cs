@@ -39,13 +39,16 @@ public sealed partial class ManagementService{
             this.store.Write(()=>this.store.Put("databaseBackupOperation",operation.Id.ToString("N"),operation));
             this.liveBackups.Add(request.DefinitionId,operation);
         }
+        using var progressScope=this.progress.Begin(operation.Id,actor.Name);
         return this.RunDatabaseBackup(actor.Name,operation,destination,cancellation);
     }
 
     private DatabaseBackupOperation RunDatabaseBackup(string actor,DatabaseBackupOperation operation,string destination,CancellationToken cancellation){
         try{
             try{
-                TestBackupDestination(destination,cancellation);
+                using(OperationProgressBoard.Step("バックアップの保存先を確認")){
+                    TestBackupDestination(destination,cancellation);
+                }
                 using var signingKey=this.OpenBackupSigningKey();
                 var manifest=this.runtime.CreateOnlineBackup(operation.DefinitionId,operation.Id,destination,signingKey,cancellation);
                 operation=operation with{State=OperationState.Succeeded,Manifest=manifest,Database=manifest.Database};

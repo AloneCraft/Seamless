@@ -4,14 +4,19 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_CountryRegionCurrency_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_CountryRegionCurrency_CountryRegion_CountryRegionCode\",\"ReferencedSchema\":\"Person\",\"ReferencedTable\":\"CountryRegion\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_CountryRegionCurrency_Currency_CurrencyCode\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"Currency\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct CountryRegionCurrency {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string CountryRegionCode { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string CurrencyCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@CountryRegionCode)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=3},
+        new(nameof(@CurrencyCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_CountryRegionCurrency_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_CountryRegionCurrency_CountryRegion_CountryRegionCode", @ReferencedSchema="Person", @ReferencedTable="CountryRegion", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_CountryRegionCurrency_Currency_CurrencyCode", @ReferencedSchema="Sales", @ReferencedTable="Currency", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

@@ -46,6 +46,7 @@ public sealed record SqlColumn(string Name,SqlType Type,bool IsNullable,SqlObjec
 /// </summary>
 public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Columns,Func<CancellationToken,IEnumerable<object?[]>>? Rows=null,string? ViewDefinition=null){
     internal Func<int,SqlEqualityIndex?>? FindEqualityIndex{get;init;}
+    internal IReadOnlyList<SqlCompositeEqualityIndex> CompositeEqualityIndexes{get;init;}=[];
     internal Func<long?>? ReadKnownRowCount{get;init;}
     internal 整数グループ集計ストア条件? グループ集計のストア条件{get;init;}
     internal Func<整数存在判定校正,bool>? 存在判定のストア条件と一致するか{get;init;}
@@ -55,6 +56,7 @@ public sealed record SqlTable(SqlObjectName Name,IReadOnlyList<SqlColumn> Column
     internal Func<ExecutionScope,IEnumerable<object?[]>>? NativeViewRows{get;init;}
 }
 internal sealed record SqlEqualityIndex(string Collation,Func<string,CancellationToken,IEnumerable<object?[]>> Read);
+internal sealed record SqlCompositeEqualityIndex(int[] Ordinals,string?[] Collations,Func<object?[],CancellationToken,IEnumerable<object?[]>> Read);
 internal interface IKnownSnapshotRowCount{
     long? ReadKnownRowCount();
     bool 存在判定のストア条件と一致するか(整数存在判定校正 校正);
@@ -92,6 +94,7 @@ public sealed class SqlQueryException(string message,int number=50000,int line=0
     internal static SqlQueryException UnsupportedColumnType(string name)=>new($"Column '{name}' has no SQL type mapping.",40515);
     public int Number{get;}=number;
     public int Line{get;}=line;
+    internal int? ProcedureState{get;init;}
     internal (string Message,byte State)? TriggerRollbackNotice{get;init;}
     internal (string Message,byte State)? TriggerReportedError{get;init;}
     // トリガー内の PRINT は、失敗した書き込みのエラーより前に送信する。

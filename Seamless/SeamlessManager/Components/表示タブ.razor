@@ -1,0 +1,17 @@
+<button type="button" role="tab" aria-selected="@(選択中か?"true":"false")" aria-controls="@対応欄"
+        tabindex="@(選択中か?0:-1)"
+        disabled="@無効か" data-ui-sound="@操作音" data-navigation-csharp="@(CSharpへ移動か?"true":null)" @onclick="選択時">
+    @if(アイコン is not null){<操作アイコン 種類="@アイコン"/>}
+    @ラベル
+</button>
+
+@code{
+    [Parameter,EditorRequired]public string ラベル{get;set;}="";
+    [Parameter]public bool 選択中か{get;set;}
+    [Parameter]public bool 無効か{get;set;}
+    [Parameter]public bool CSharpへ移動か{get;set;}
+    [Parameter]public string? 対応欄{get;set;}
+    [Parameter]public string? 操作音{get;set;}
+    [Parameter]public string? アイコン{get;set;}
+    [Parameter]public EventCallback 選択時{get;set;}
+}

@@ -4,21 +4,25 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"CurrencyRateID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":13532},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_CurrencyRate_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_CurrencyRate_CurrencyRateDate_FromCurrencyCode_ToCurrencyCode\",\"Columns\":[{\"Name\":\"CurrencyRateDate\",\"IsDescending\":false},{\"Name\":\"FromCurrencyCode\",\"IsDescending\":false},{\"Name\":\"ToCurrencyCode\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_CurrencyRate_Currency_FromCurrencyCode\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"Currency\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_CurrencyRate_Currency_ToCurrencyCode\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"Currency\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}}]")]
 public partial struct CurrencyRate {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int CurrencyRateID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime CurrencyRateDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string FromCurrencyCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(3,"nchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string ToCurrencyCode { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal AverageRate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal EndOfDayRate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@CurrencyRateDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@FromCurrencyCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@ToCurrencyCode)){Storage=global::Seamless.Database.SqlColumnStorage.NChar,Length=3},
+        new(nameof(@AverageRate)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@EndOfDayRate)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="CurrencyRateID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=13532}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_CurrencyRate_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_CurrencyRate_CurrencyRateDate_FromCurrencyCode_ToCurrencyCode", @Columns=new object?[]{new {@Name="CurrencyRateDate", @IsDescending=false}, new {@Name="FromCurrencyCode", @IsDescending=false}, new {@Name="ToCurrencyCode", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_CurrencyRate_Currency_FromCurrencyCode", @ReferencedSchema="Sales", @ReferencedTable="Currency", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_CurrencyRate_Currency_ToCurrencyCode", @ReferencedSchema="Sales", @ReferencedTable="Currency", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}};
 }

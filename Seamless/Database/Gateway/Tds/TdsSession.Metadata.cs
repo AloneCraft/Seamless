@@ -82,10 +82,15 @@ public sealed partial class TdsSession{
             }
             foreach(var view in registration.Views){
                 var id=Register(view.Schema);
-                if(policy.AccessSqlObject(authorization,registration.Adapter,new(registration.Name,view.Schema,view.Name),SecurityResourceKind.View,
+                if(view.NativeRows is not null||policy.AccessSqlObject(authorization,registration.Adapter,new(registration.Name,view.Schema,view.Name),SecurityResourceKind.View,
                     SecurityPermission.Discover) is not null){List(view.Schema,id);}
             }
-            foreach(var routine in registration.Routines){Register(routine.Schema);}
+            foreach(var routine in registration.Routines){
+                var id=Register(routine.Schema);
+                if(routine.Catalog is{} definition&&(routine.IsPublishedReadFunction||policy.AccessSqlObject(authorization,registration.Adapter,
+                    new(registration.Name,routine.Schema,routine.Name),RoutineSecurityKind(definition.Kind),
+                    SecurityPermission.Discover) is not null)){List(routine.Schema,id);}
+            }
             if(registration.Adapter is InProcessDatabaseAdapter{SourceCatalog:{} catalog}){
                 foreach(var schema in catalog.Schemas){
                     var id=Register(schema.Name);
@@ -425,7 +430,7 @@ public sealed partial class TdsSession{
                     var numberedName=routine.Name+(catalog.Kind==RoutineKind.StoredProcedure?";1":";0");
                     if(!MatchesFilter(routine.Name,name,registration)&&!(columns&&MatchesFilter(numberedName,name,registration))){continue;}
                     var kind=RoutineSecurityKind(catalog.Kind);
-                    if(policy.AccessSqlObject(authorization,registration.Adapter,new(registration.Name,routine.Schema,routine.Name),kind,SecurityPermission.Discover) is null){continue;}
+                    if(!routine.IsPublishedReadFunction&&policy.AccessSqlObject(authorization,registration.Adapter,new(registration.Name,routine.Schema,routine.Name),kind,SecurityPermission.Discover) is null){continue;}
                     if(!columns){Reserve(8);rows.Add([registration.Name,routine.Schema,numberedName,-1,-1,-1,null,(short)2]);continue;}
                     var returnType=catalog.Kind==RoutineKind.StoredProcedure?SqlType.Int:
                         catalog.ReturnType is{} returned?ComparisonHost.ToSqlType(returned):null;
@@ -513,7 +518,7 @@ public sealed partial class TdsSession{
     private IEnumerable<DatabaseViewDefinition> VisibleViews(DatabaseRegistration registration,AuthorizationLease authorization)
         =>registration.Views.Where(view=>{
             this.sessionContext.CancellationToken.ThrowIfCancellationRequested();
-            return this.Protection!.Policy.AccessSqlObject(authorization,registration.Adapter,
+            return view.NativeRows is not null||this.Protection!.Policy.AccessSqlObject(authorization,registration.Adapter,
                 new(registration.Name,view.Schema,view.Name),SecurityResourceKind.View,SecurityPermission.Discover) is not null;
         });
 

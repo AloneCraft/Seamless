@@ -51,7 +51,7 @@ public sealed partial class SourceWorkspace{
         // Manager が管理する DB の印を、DB 生成器の解析器(使用制限)と生成器へ渡す。
         references.Add(new XElement("CompilerVisibleProperty",new XAttribute("Include","SeamlessManagedDatabase")));
         var project=new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),new XElement("PropertyGroup",new XElement("TargetFramework","net10.0"),new XElement("LangVersion","14"),new XElement("Nullable","enable"),new XElement("AllowUnsafeBlocks","true"),new XElement("SeamlessManagedDatabase","true"),new XElement("EnableDefaultCompileItems","false"),new XElement("InterceptorsNamespaces","$(InterceptorsNamespaces);Intercept"),new XElement("DefineConstants",string.Join(";",current.Definition.Source.Defines??[]))),references);
-        project.Add(new XElement("ItemGroup",new XAttribute("Label","SeamlessSources"),current.Definition.Source.Files.Select(file=>new XElement("Compile",new XAttribute("Include",file.Path)))));
+        project.Add(new XElement("ItemGroup",new XAttribute("Label","SeamlessSources"),current.Definition.Source.Files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",file.Path)))));
         File.WriteAllText(Path.Combine(directory,"Schema.csproj"),project.ToString());
         var sdkPolicy=Path.Combine(repository,"global.json");
         if(File.Exists(sdkPolicy)){
@@ -130,8 +130,8 @@ public sealed partial class SourceWorkspace{
         File.WriteAllText(projectFile,project.ToString());
         var files=current.Definition.Source.Files;
         if(files.Length==0){
-            files=[new("Tables.cs",$"using Seamless.Database;\nnamespace {name};\ninternal static partial class DatabaseGenerator;\npublic sealed partial class Container(DatabaseContainerOptions options):DatabaseContainer(options){{\n}}\n")];
-            current=current with{Definition=current.Definition with{Source=current.Definition.Source with{Files=files}}};
+            files=DatabaseDesigner.EmptyManagedDatabase(current.Definition.Id,name).Source.Files;
+            current=current with{Definition=current.Definition with{EntryType=name+"."+DatabaseDesigner.ContainerClassName,Source=current.Definition.Source with{Files=files}}};
             published=current.Definition.Source;
         }
         var projectFiles=files.Select(file=>new SourceProjectFile(file.Path,Path.Combine(directory,file.Path.Replace('/',Path.DirectorySeparatorChar)))).ToArray();
@@ -284,7 +284,7 @@ public sealed partial class SourceWorkspace{
         }
         var path=Path.Combine(this.DirectoryPath,"Schema.csproj");CheckLinks(path);var before=File.ReadAllText(path);var project=XElement.Parse(before);var group=project.Elements("ItemGroup").Single(element=>(string?)element.Attribute("Label")=="SeamlessSources");
         if(!group.Elements("Compile").Select(element=>(string?)element.Attribute("Include")).SequenceEqual(this.State.Synchronized.Files.Select(file=>file.Path))){throw new ManagementException("Conflict","プロジェクトのソース一覧が外部で変更されています。連携を確認してください。");}
-        group.ReplaceNodes(state.Current.Definition.Source.Files.Select(file=>new XElement("Compile",new XAttribute("Include",file.Path))));var after=project.ToString();if(before!=after){writes=[..writes,new("Schema.csproj",before,after)];}
+        group.ReplaceNodes(state.Current.Definition.Source.Files.Select(file=>new XElement(SourceEditor.ProjectItem(file.Path),new XAttribute("Include",file.Path))));var after=project.ToString();if(before!=after){writes=[..writes,new("Schema.csproj",before,after)];}
         this.CommitJournal(state,writes);
     }
     private void CommitJournal(WorkspaceState state,WorkspaceWrite[] writes){var journal=new WorkspaceJournal(state,writes);Atomic(Path.Combine(this.Metadata,"pending.json"),JsonSerializer.Serialize(journal,ManagementJson.Options));this.Recover(journal);}

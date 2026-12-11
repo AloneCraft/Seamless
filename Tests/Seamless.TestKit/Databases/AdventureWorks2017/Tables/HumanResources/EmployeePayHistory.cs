@@ -4,18 +4,19 @@
 
 namespace AdventureWorks2017.Tables.HumanResources;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_EmployeePayHistory_ModifiedDate\"},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_EmployeePayHistory_Employee_BusinessEntityID\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Employee\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_EmployeePayHistory_PayFrequency\",\"Definition\":\"([PayFrequency]=(2) OR [PayFrequency]=(1))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"PayFrequency\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_EmployeePayHistory_Rate\",\"Definition\":\"([Rate]\\u003E=(6.50) AND [Rate]\\u003C=(200.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Rate\"}}]")]
 public partial struct EmployeePayHistory {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime RateChangeDate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal Rate { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte PayFrequency { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@RateChangeDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@Rate)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_EmployeePayHistory_ModifiedDate"}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_EmployeePayHistory_Employee_BusinessEntityID", @ReferencedSchema="HumanResources", @ReferencedTable="Employee", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_EmployeePayHistory_PayFrequency", @Definition="([PayFrequency]=(2) OR [PayFrequency]=(1))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="PayFrequency"}}, new {@Kind="Check", @Definition=new {@Name="CK_EmployeePayHistory_Rate", @Definition="([Rate]>=(6.50) AND [Rate]<=(200.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Rate"}}};
 }

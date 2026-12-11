@@ -9,6 +9,115 @@ namespace Management.Tests;
 /// ビューは ISet&lt;行&gt; を返すプロパティ、テーブル関数は ISet&lt;行&gt; を返すメソッド、スカラー関数は値を返すメソッド。
 /// </summary>
 public sealed class DatabaseDesignerQueryMembers{
+    [Fact]
+    public void RegisteredQueryCopiesBuildableCSharpWithThePublishedDatabase(){
+        var database=WithItems("");
+        var query=new Definition("count","Members",DefinitionKind.Query,"Members.CountItems","Run",new("1",[
+            new("Count.cs","""
+                using Seamless.Management.Server;
+                namespace Members;
+                public static class CountItems{
+                    public static long Run(ManagementExecutionContext context)=>
+                        context.GetDatabase<DatabaseContainer>().Items.Count+Offset.Value;
+                }
+                """),
+            new("Offset.cs","""
+                namespace Members;
+                internal static class Offset{
+                #if ADJUST
+                    internal const int Value=7;
+                #else
+                    #error 編集元の定義が適用されていません
+                #endif
+                }
+                """)
+        ],[],Defines:["ADJUST"]));
+        var compiler=new RuntimeCompiler();
+        using var original=compiler.Compile(database.Source);
+        Assert.NotEmpty(original.AssemblyBytes);
+        using var originalQuery=compiler.Compile(query.Source,[original.AssemblyBytes],query.EntryType,query.EntryMember);
+        Assert.True(originalQuery.AssemblyBytes.Length>0,string.Join("\n",originalQuery.Result.Diagnostics.Select(item=>item.Message)));
+        var copy=compiler.ReadBuildableQuerySource(query,database);
+        Assert.Contains("Value = 7",copy);
+        Assert.DoesNotContain("#error",copy);
+        using var built=compiler.Compile(new("copy",[new("Query.cs",copy)],[]),entryType:query.EntryType,entryMember:query.EntryMember);
+        Assert.True(built.AssemblyBytes.Length>0,string.Join("\n",built.Result.Diagnostics.Select(item=>item.Message)));
+    }
+
+    [Fact]
+    public void RelationalViewCopiesBuildableCSharpWithItsDependencies(){
+        var definition=WithItems("");
+        definition=Designer.Apply(definition,Designer.Read(definition,"Items") with{UsesRelation=true});
+        const string relational="""
+            database Members.DatabaseContainer
+                BaseRows =
+                    Items
+                    project Id
+                SelectedRows =
+                    BaseRows
+                    where Id > 3
+                OtherRows =
+                    Items
+                    where Id < 2
+            """;
+        definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("Queries/Rows.rel",relational)]}};
+        var compiler=new RuntimeCompiler();
+        using var original=compiler.Compile(definition.Source);
+        Assert.True(original.AssemblyBytes.Length>0,string.Join("\n",original.Result.Diagnostics.Select(item=>item.Message)));
+        var selected=Assert.Single(Designer.Objects(definition),item=>item.Id=="SelectedRows");
+        var parts=Designer.ReadBuildableObjectSourceParts(definition,selected,compiler.CompileSchemaForCodeAssistance);
+        var copy=ExternalTransferService.CombineCSharpProjection(definition.Id,parts);
+        Assert.Contains("SelectedRows",copy.Text);
+        Assert.Contains("BaseRows",copy.Text);
+        Assert.Contains("Items",copy.Text);
+        Assert.DoesNotContain("OtherRows",copy.Text);
+        Assert.DoesNotContain("Rows.rel",copy.Text);
+        Assert.DoesNotContain("RelationalDefinition",copy.Text);
+        using var built=compiler.Compile(definition.Source with{Files=[new(copy.Path,copy.Text)]});
+        Assert.True(built.AssemblyBytes.Length>0,string.Join("\n",built.Result.Diagnostics.Select(item=>item.Message)));
+        var other=Assert.Single(Designer.Objects(definition),item=>item.Id=="OtherRows");
+        var group=Designer.ReadRelationalBuildableSourceParts(definition,[selected,other],compiler.CompileSchemaForCodeAssistance(definition.Source));
+        var groupedCopy=ExternalTransferService.CombineCSharpProjection(definition.Id,group);
+        Assert.Contains("OtherRows",groupedCopy.Text);
+        using var groupedBuild=compiler.Compile(definition.Source with{Files=[new(groupedCopy.Path,groupedCopy.Text)]});
+        Assert.True(groupedBuild.AssemblyBytes.Length>0,string.Join("\n",groupedBuild.Result.Diagnostics.Select(item=>item.Message)));
+    }
+
+    [Fact]public void ClassificationShowsOnlyTheRequestedDeclarationsWithTheirExtensionScopes(){
+        var definition=WithItems("Sales");
+        definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,
+            new("Projection.cs","namespace Members; internal static class Projection{internal static int Id(int value)=>value;}")]}};
+        var starter=Seamless.Management.Components.管理ワークスペース.新規ビュー本体;
+        definition=Designer.ApplyQuery(definition,new("Daily","Sales",DatabaseQueryKind.View,[new("Id","int",false)],[],"",
+            "return q.Items.Select(row=>new Daily(global::Members.Projection.Id(row.Id)));"));
+        definition=Designer.CreateStarterView(definition,"Monthly","Sales",starter);
+        definition=Designer.CreateStarterView(definition,"Other","",starter);
+        var objects=Designer.Objects(definition);
+        var compiler=new RuntimeCompiler();
+        var group=Designer.ReadObjectGroupSourceParts(definition,objects.Where(item=>item.Schema=="Sales"&&item.Kind=="View").ToArray(),
+            compiler.CompileSchemaForCodeAssistance);
+        Assert.Empty(group.Missing);
+        Assert.StartsWith("Queries/",group.Parts[0].Path);
+        Assert.Contains(group.Parts,part=>part.Path.Contains("Daily",StringComparison.Ordinal)&&part.Text.Contains("extension(",StringComparison.Ordinal));
+        Assert.Contains(group.Parts,part=>part.Path.Contains("Monthly",StringComparison.Ordinal)&&part.Text.Contains("extension(",StringComparison.Ordinal));
+        Assert.DoesNotContain(group.Parts,part=>part.Path.Contains("Other",StringComparison.Ordinal));
+        Assert.Contains(group.Parts,part=>part.Path=="Projection.cs");
+        var combined=ExternalTransferService.CombineCSharpProjection(definition.Id,group.Parts);
+        var source=definition.Source with{Files=[new(combined.Path,combined.Text)]};
+        using var compiled=compiler.Compile(source);
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join("\n",compiled.Result.Diagnostics.Select(item=>item.Message)));
+        var daily=Assert.Single(objects,item=>item.Id=="Sales.Daily");
+        var edited=Designer.ApplyQuery(definition,Designer.ReadQuery(definition,daily.Id) with{
+            Body="return q.Items.Select(row=>new Daily(global::Members.Projection.Id(321)));"
+        });
+        var individual=Designer.ReadBuildableObjectSourceParts(edited,daily,compiler.CompileSchemaForCodeAssistance);
+        Assert.DoesNotContain(individual,part=>part.Path.Contains("Monthly",StringComparison.Ordinal));
+        Assert.Contains(individual,part=>part.Path=="Projection.cs");
+        var individualFile=ExternalTransferService.CombineCSharpProjection(definition.Id,individual);
+        Assert.Contains("Projection.Id(321)",individualFile.Text);
+        using var individualBuild=compiler.Compile(edited.Source with{Files=[new(individualFile.Path,individualFile.Text)]});
+        Assert.True(individualBuild.AssemblyBytes.Length>0,string.Join("\n",individualBuild.Result.Diagnostics.Select(item=>item.Message)));
+    }
     [Theory][InlineData("")][InlineData("Sales")]
     public void RecreatingAViewReportsAnOccupiedQueryFileWithoutReplacingIt(string schema){
         var definition=WithItems(schema);
@@ -18,7 +127,7 @@ public sealed class DatabaseDesignerQueryMembers{
         var originalPath="Queries/"+folder+"v.cs";
         definition=Designer.CreateStarterView(definition,"v",schema,starter);
         var source=definition.Source with{Files=definition.Source.Files.Select(file=>file.Path==originalPath?file with{
-            Text=file.Text+"namespace UserCode{internal static class RetainedHelpers{internal const int Value=1;}}\n"
+            Text=file.Text+"namespace Members{internal static class RetainedHelpers{internal const int Value=1;}}\n"
         }:file).ToArray()};
         definition=Designer.RemoveQuery(definition with{Source=source},path);
         var retained=definition.Source.Files.Single(file=>file.Path==originalPath);
@@ -39,7 +148,7 @@ public sealed class DatabaseDesignerQueryMembers{
         var rowFile="Views/"+folder+"v.cs";
         definition=Designer.CreateStarterView(definition,"v",schema,starter);
         // 以前の版でビューをスカラー列の集合へ変更した状態。
-        var originalType="global::UserCode.Views"+(schema.Length==0?"":"."+schema)+".@v";
+        var originalType="global::Members.Views"+(schema.Length==0?"":"."+schema)+".@v";
         var changed=definition.Source.Files.Select(file=>file.Path==memberFile?file with{
             Text=file.Text.Replace("ISet<"+originalType+">","ISet<int>",StringComparison.Ordinal)
                 .Replace("Empty<@v>()","Empty<int>()",StringComparison.Ordinal)
@@ -49,7 +158,7 @@ public sealed class DatabaseDesignerQueryMembers{
         Assert.DoesNotContain(definition.Source.Files,file=>file.Path==rowFile||file.Path==memberFile);
         // 古い版が残したファイルがある下書きからも、同じ名前で作り直せる。
         definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,
-            changed.Single(file=>file.Path==rowFile),new(memberFile,"using System.Linq;namespace UserCode{}")
+            changed.Single(file=>file.Path==rowFile),new(memberFile,"using System.Linq;namespace Members{}")
         ]}};
         var recreated=Designer.CreateStarterView(definition,"v",schema,starter);
         Assert.Contains(recreated.Source.Files,file=>file.Path==rowFile);
@@ -100,8 +209,8 @@ public sealed class DatabaseDesignerQueryMembers{
         definition=Designer.ApplyQuery(definition,new("Amount",schema,DatabaseQueryKind.ScalarFunction,[],[new("id","int")],"decimal","return q.Items.Where(row=>row.Id==id).Sum(row=>row.Value);"));
         var reader=schema.Length==0?"IReader":"I"+schema+"Reader";
         var view=definition.Source.Files.Single(file=>file.Path==(schema.Length==0?"Queries/Active.cs":"Queries/"+schema+"/Active.cs")).Text;
-        Assert.Contains("extension(global::UserCode."+reader+" q)",view);
-        Assert.Contains("ISet<global::UserCode.Views"+(schema.Length==0?"":"."+schema)+".@Active> @Active{\n",view);
+        Assert.Contains("extension(global::Members."+reader+" q)",view);
+        Assert.Contains("ISet<global::Members.Views"+(schema.Length==0?"":"."+schema)+".@Active> @Active{\n",view);
         Assert.Contains("get{",view);
         Assert.Contains("return q.Items",view);
         Assert.DoesNotContain("\n\n",view);

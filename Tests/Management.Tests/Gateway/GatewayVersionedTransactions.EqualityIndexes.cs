@@ -2,11 +2,69 @@ using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
+using Seamless.Database.Transfer;
 using Seamless.Transactions;
 
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed partial class GatewayVersionedTransactions{
+    [Theory,Trait("Category","Integration")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompositeIndexesPreserveOrderAndShareStorage(bool versioned){
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")!;
+        var path=Path.Combine(data,"composite-index-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=Options() with{ManagedMemoryLimitBytes=64<<20};
+        if(!versioned){options=options with{TransactionHistory=null,TransactionConcurrency=TransactionConcurrencyMode.Exclusive};}
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var text=new DatabaseType(DatabaseTypeKind.String,false,MaximumLength:20,SqlTypeName:"nvarchar");
+        var table=new TableCatalog("Orders",[new(0,"Id",integer,false),new(1,"Warehouse",integer,false),
+            new(2,"District",integer,false),new(3,"Code",text,false)],new("PK_Orders",[new("Id",false)])){
+            AdditionalIndexes=[Index("IX_Location",false,[new("District",true),new("Warehouse",false)]),
+                Index("UX_Code",true,[new("Warehouse",false),new("Code",false)])]
+        };
+        var catalog=new DatabaseCatalog("a",[new SchemaCatalog("dbo",[table])],"SQL_Latin1_General_CP1_CI_AS");
+        var source=CSharpDatabaseGenerator.Generate(catalog).Files.Single(file=>file.RelativePath=="Tables/dbo/Orders.cs").Content;
+        Assert.Contains("Index(0,Name=\"IX_Location\",IsDescending=true)",source,StringComparison.Ordinal);
+        Assert.Contains("Index(1,Name=\"UX_Code\",UseColumnCollation=true,IsUnique=true)",source,StringComparison.Ordinal);
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options,[catalog])){
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(63,"a");
+            Execute(engine,session,"INSERT dbo.Orders VALUES (1,3,5,N'AB'),(2,3,5,N'CD'),(3,8,5,N'AB')");
+            var adapter=Assert.IsType<InProcessDatabaseAdapter>(host.Databases.Resolve("a").Adapter);
+            var output=SqlServerSchemaScript.Create(SeamlessCatalogReader.Read(adapter.Database.GetType()).Catalog);
+            Assert.Single(output.Constraints,statement=>statement.StartsWith(
+                "CREATE NONCLUSTERED INDEX [IX_Location] ON [dbo].[Orders] ([District] DESC,[Warehouse] ASC)",StringComparison.Ordinal));
+            Assert.Single(output.Constraints,statement=>statement.StartsWith(
+                "CREATE UNIQUE NONCLUSTERED INDEX [UX_Code] ON [dbo].[Orders] ([Warehouse] ASC,[Code] ASC)",StringComparison.Ordinal));
+            var indexes=adapter.FindCompositeEqualityIndexes("[dbo].[Orders]");
+            Assert.Equal(2,indexes.Count);
+            Assert.Equal("$eq-v1",adapter.EqualityIndexStoreName);
+            Assert.Equal([2,1],indexes[0].Ordinals);
+            Assert.Equal(new object?[]{1,2},Find(engine,session));
+            var duplicate=Assert.Throws<SqlQueryException>(()=>Execute(engine,session,"INSERT dbo.Orders VALUES (4,3,6,N'ab')"));
+            Assert.Equal(2601,duplicate.Number);
+            Execute(engine,session,"BEGIN TRANSACTION; UPDATE dbo.Orders SET District=9 WHERE Id=1; DELETE dbo.Orders WHERE Id=2");
+            Assert.Empty(Find(engine,session));
+            Execute(engine,session,"ROLLBACK TRANSACTION");
+            Assert.Equal(new object?[]{1,2},Find(engine,session));
+            host.Transactions.Checkpoint();
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(path,compiler,options)){
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(64,"a");
+            Assert.Equal(new object?[]{1,2},Find(engine,session));
+        }
+
+        static SqlAdditionalIndex Index(string name,bool unique,KeyColumnCatalog[] keys)=>
+            new(name,null,new(SqlAdditionalIndexKind.Nonclustered,unique,keys,[],new(0,false,false,true,true)));
+        static object?[] Find(SqlExecutionEngine engine,SessionContext session)=>engine.Execute(
+            "SELECT Id FROM dbo.Orders WHERE Warehouse=3 AND District=5 ORDER BY Id",session).Rows.Select(static row=>row[0]).ToArray();
+    }
+
     [Theory,Trait("Category","Integration")]
     [InlineData(false)]
     [InlineData(true)]

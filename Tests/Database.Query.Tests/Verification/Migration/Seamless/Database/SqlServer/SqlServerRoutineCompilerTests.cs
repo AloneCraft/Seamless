@@ -89,7 +89,7 @@ public sealed class SqlServerRoutineCompilerTests{
         var directory=Path.Combine(Path.GetTempPath(),"routine-assignment-"+Guid.NewGuid().ToString("N"));
         try{
             var assembly=global::Database.Verification.Tests.TranslatedViewImport.Compile(context,generated);
-            var type=assembly.GetType(generated.TypeNamespace+"."+generated.DatabaseName,true)!;
+            var type=assembly.GetType(generated.TypeFullName,true)!;
             var options=global::Seamless.Database.Transfer.GeneratedDatabaseLoader.Options(directory,generated.Tables,
                 new Dictionary<string,global::Seamless.Database.DatabaseTableStorageOptions>(StringComparer.Ordinal));
             using var database=(global::Seamless.Database.DatabaseContainer)Activator.CreateInstance(type,[options])!;
@@ -167,10 +167,6 @@ public sealed class SqlServerRoutineCompilerTests{
         var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(ImportedLeadingZerosMatchesSqlServer),isCollectible:true);
         try{
             var assembly=global::Database.Verification.Tests.TranslatedViewImport.Compile(context,generated);
-            var original=Assert.Single(assembly.GetCustomAttributes(typeof(global::Seamless.Database.ImportedDatabaseSourceAttribute),false)
-                .Cast<global::Seamless.Database.ImportedDatabaseSourceAttribute>(),static attribute=>attribute.Kind==global::Seamless.Database.ImportedDatabaseSourceKind.Routine
-                    &&attribute.Schema=="dbo"&&attribute.Name=="ufnLeadingZeros");
-            Assert.Empty(original.Definition);
             var method=assembly.GetType(binding.DeclaringTypeName,true)!.GetMethod(binding.MethodName)!;
             await using var connection=new Microsoft.Data.SqlClient.SqlConnection(connectionString);
             await connection.OpenAsync();

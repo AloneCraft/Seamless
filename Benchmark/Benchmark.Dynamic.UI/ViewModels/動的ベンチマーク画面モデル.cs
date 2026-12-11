@@ -22,6 +22,10 @@ public sealed class 動的ベンチマーク画面モデル:ObservableObject {
     private OperatorSetMode 演算子集合モード状態=OperatorSetMode.Common;
     private QueryElementType 要素型状態=QueryElementType.Int;
     private bool 実行中状態か;
+    private readonly System.Diagnostics.Stopwatch 進行計時=new();
+    private long? 進行終了;
+    private 動的実行進捗? 最新進行;
+    private Shared.UI.Core.ProgressOutcome 進行結果=Shared.UI.Core.ProgressOutcome.Unknown;
     private bool キャンセル要求状態か;
     private string 進捗文字列状態="待機中";
     private int 完了数状態;
@@ -206,6 +210,20 @@ public sealed class 動的ベンチマーク画面モデル:ObservableObject {
     public bool 実行中か {
         get=>this.実行中状態か;
         private set {
+            if(value&&!this.実行中状態か){
+                this.進行計時.Restart();
+                this.進行終了=null;
+                this.最新進行=null;
+                this.進行結果=Shared.UI.Core.ProgressOutcome.Running;
+            }else if(!value&&this.実行中状態か){
+                this.進行計時.Stop();
+                this.進行終了=System.Diagnostics.Stopwatch.GetTimestamp();
+                this.進行結果=this.進捗文字列 switch{
+                    "Completed"=>Shared.UI.Core.ProgressOutcome.Succeeded,
+                    "Canceled" or "Cancelled" or "キャンセル済み"=>Shared.UI.Core.ProgressOutcome.Cancelled,
+                    _=>Shared.UI.Core.ProgressOutcome.Failed
+                };
+            }
             if(this.SetProperty(ref this.実行中状態か,value)) {
                 this.OnPropertyChanged(nameof(this.設定入力可能か));
                 this.コマンド状態を更新();
@@ -332,6 +350,8 @@ public sealed class 動的ベンチマーク画面モデル:ObservableObject {
     public event Action? CPU活動をクリア;
 
     public void 進捗を適用(動的実行進捗 進捗) {
+        if(this.最新進行?.完了数>進捗.完了数){return;}
+        this.最新進行=進捗;
         this.進捗文字列=$"Query {進捗.QueryIndex+1}/{進捗.Query総数} ・ {進捗.対象} ・ {進捗.段階}";
         this.完了数=進捗.完了数;
         this.コンパイル失敗数=進捗.コンパイル失敗数;
@@ -341,6 +361,28 @@ public sealed class 動的ベンチマーク画面モデル:ObservableObject {
         if(進捗.論理CPU is{} CPU) {
             this.CPU活動を検知した?.Invoke(CPU);
         }
+    }
+
+    internal (Shared.UI.Core.ProgressSnapshot 表示,Shared.UI.Core.ProgressOutcome 結果,string 詳細,bool 計測済み) タイムライン(SourceTarget? 対象){
+        var 秒=this.進行計時.Elapsed.TotalSeconds;
+        var 進捗=this.最新進行;
+        var 完了=進捗?.完了数??0;
+        var 合計=進捗?.Query総数??0;
+        var 計測済み=this.進行結果!=Shared.UI.Core.ProgressOutcome.Unknown;
+        var 結果=this.進行結果;
+        var 試行名="全体";
+        if(対象 is{} ソース){
+            試行名=ソース.ToString();
+            var 部分=進捗?.ソース進捗.GetValueOrDefault(ソース);
+            完了=部分?.完了??0;
+            合計=部分?.合計??0;
+            計測済み=部分?.開始.HasValue==true;
+            秒=部分 is{開始:long 開始}?System.Diagnostics.Stopwatch.GetElapsedTime(開始,部分.終了??this.進行終了??System.Diagnostics.Stopwatch.GetTimestamp()).TotalSeconds:0;
+            if(!計測済み){結果=Shared.UI.Core.ProgressOutcome.Unknown;}
+            else if(部分?.終了 is not null){結果=Shared.UI.Core.ProgressOutcome.Succeeded;}
+        }
+        var 詳細=$"{試行名} · {完了:N0} / {(合計>0?合計.ToString("N0"):"未確定")} 試行";
+        return (Shared.UI.Core.ProgressTimeline.Calculate(秒,結果,[new(試行名,完了,合計,"試行",秒,false)],合計>0),結果,詳細,計測済み);
     }
 
     private async Task 実行Async() {

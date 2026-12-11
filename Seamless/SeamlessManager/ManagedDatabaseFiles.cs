@@ -9,9 +9,9 @@ internal static class ManagedDatabaseFiles{
     internal const int MaximumExtraFiles=255;
     internal const int MaximumExtraFileBytes=1<<20;
 
-    /// <summary>入口の型が <c>DB名.Database</c> のとき、その DB 名。</summary>
+    /// <summary>入口の型が <c>DB名.DatabaseContainer</c> のとき、その DB 名。</summary>
     internal static string? Name(Definition definition)=>
-        definition.Kind==DefinitionKind.Database&&definition.EntryType.Split('.') is [var name,"Database"]&&DatabaseDesigner.IsManagedDatabaseName(name)?name:null;
+        definition.Kind==DefinitionKind.Database&&definition.EntryType.Split('.') is [var name,DatabaseDesigner.ContainerClassName]&&DatabaseDesigner.IsManagedDatabaseName(name)?name:null;
 
     /// <summary>主ファイルが先頭にあり、残りがすべて追加ファイルとして正しい並び。</summary>
     internal static bool HasLayout(Definition definition)=>Name(definition) is{} name&&HasLayout(definition.Source.Files,name);
@@ -41,9 +41,9 @@ internal static class ManagedDatabaseFiles{
         return definition with{Source=definition.Source with{Files=[primary,..extras]}};
     }
 
-    /// <summary>追加ファイルのパスとして使えるか。<c>/</c> 区切りの相対パスで、拡張子は <c>.cs</c>。</summary>
+    /// <summary>追加ファイルのパスとして使えるか。<c>/</c> 区切りの相対パスで、拡張子は <c>.cs</c> または <c>.rel</c>。</summary>
     internal static bool IsExtraPath(string name,string path){
-        if(path.Length is 0 or >260||path==name+".cs"||!path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)||path.Contains('\\')){return false;}
+        if(path.Length is 0 or >260||path==name+".cs"||!(SourceEditor.IsCSharpPath(path)||SourceEditor.IsRelationalPath(path))||path.Contains('\\')){return false;}
         var parts=path.Split('/');
         for(var i=0;i<parts.Length;i++){
             var part=parts[i];
@@ -67,7 +67,7 @@ internal static class ManagedDatabaseFiles{
 
         void Visit(string current){
             SourceWorkspace.CheckLinks(current);
-            foreach(var file in Directory.EnumerateFiles(current,"*.cs")){
+            foreach(var file in Directory.EnumerateFiles(current)){
                 var relative=Path.GetRelativePath(root,file).Replace('\\','/');
                 if(relative==name+".cs"||!IsExtraPath(name,relative)){continue;}
                 SourceWorkspace.CheckLinks(file);

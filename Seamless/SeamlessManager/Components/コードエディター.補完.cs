@@ -12,6 +12,9 @@ public sealed record コード補完適用結果(int Position,string Text);
 public partial class コードエディター{
     [Parameter]public コード補完範囲? 補完範囲{get;set;}
     private readonly CSharpCodeCompletion 補完器=new();
+    private readonly コードシンボル解析 シンボル解析=new();
+    private string? シンボル表示本文,シンボル入力本文;
+    private int シンボル表示版,シンボル入力版=-1;
     private CodeCompletionResult? 補完結果;
     private コード補完範囲? 直前補完範囲;
     private string? 補完案内;
@@ -36,6 +39,36 @@ public partial class コードエディター{
         var 範囲=this.補完範囲??throw new ManagementException("InvalidRequest","補完するソース範囲がありません。");
         return new SourceEditor().Apply(範囲.ソース,new(範囲.ソース.Hash(),範囲.パス,範囲.開始,範囲.長さ,入力値));
     }
+    [JSInvokable]public async Task<object?> CodeSymbols(int 位置,int 入力版,int 表示版,string? 本文){
+        if(this.破棄済みか||this.Sqlか||位置<0){return null;}
+        if(本文 is not null){
+            if(入力版<this.シンボル入力版){return null;}
+            this.シンボル入力版=入力版;this.シンボル入力本文=本文;
+        }else if(表示版>=0){
+            if(表示版!=this.シンボル表示版){return null;}
+            本文=this.シンボル表示本文?.ReplaceLineEndings("\n");
+        }else if(入力版==this.シンボル入力版){
+            本文=this.シンボル入力本文;
+        }
+        if(本文 is null||位置>=本文.Length){return null;}
+        var 範囲=this.補完範囲;
+        var 外側=this.外側宣言;
+        var パス=範囲?.パス??"Editor.cs";
+        var 前=外側 is{} 枠?枠.Opening.ReplaceLineEndings("\n")+"\n":"";
+        var 開始=範囲 is null?前.Length:
+            範囲.ソース.Files.Single(file=>file.Path==パス).Text[..範囲.開始].ReplaceLineEndings("\n").Length;
+        try{
+            var 索引=await this.シンボル解析.読む(範囲?.ソース,パス,本文,
+                ()=>範囲 is null
+                    ?new SourceSnapshot("editor",[new(パス,前+本文+(外側 is{} 終端?"\n"+終端.Closing:""))],[])
+                    :new SourceEditor().Apply(範囲.ソース,new(範囲.ソース.Hash(),パス,範囲.開始,範囲.長さ,本文)),
+                範囲?.DB定義 is not null?static (入力,_)=>new Server.RuntimeCompiler().CompileSchemaForCodeAssistance(入力):コードシンボル索引.コンパイル);
+            if(this.破棄済みか||範囲!=this.補完範囲||外側!=this.外側宣言||索引.選ぶ(開始+位置) is not{} 結果){return null;}
+            コードシンボル索引.範囲 写す(コードシンボル索引.範囲 項目)=>new(項目.From-開始,項目.To-開始);
+            return new{active=写す(結果.現在),
+                ranges=結果.参照.Where(項目=>開始<=項目.From&&項目.To<=開始+本文.Length).Select(写す).ToArray()};
+        }catch(Exception 例外)when(例外 is OperationCanceledException or ManagementException){return null;}
+    }
     [JSInvokable]public Task 補完要求Async(int 位置,string 入力値)=>this.候補要求Async(位置,入力値,false);
     [JSInvokable]public Task 補完再要求Async(int 位置,string 入力値)=>this.候補要求Async(位置,入力値,true);
     private async Task 候補要求Async(int 位置,string 入力値,bool 候補を保持か){
@@ -50,7 +83,7 @@ public partial class コードエディター{
         try{
             var ソース=this.補完入力を作る(入力値);
             var 結果=await Task.Run(()=>{
-                if(範囲.DB定義 is not null){return this.補完器.Complete(ソース,範囲.パス,範囲.開始+位置,new Server.RuntimeCompiler().CompileSchemaForEditing,取消.Token);}
+                if(範囲.DB定義 is not null){return this.補完器.Complete(ソース,範囲.パス,範囲.開始+位置,new Server.RuntimeCompiler().CompileSchemaForCodeAssistance,取消.Token);}
                 return this.補完器.Complete(ソース,範囲.パス,範囲.開始+位置,取消.Token);
             },取消.Token);
             if(世代!=this.補完世代||this.破棄済みか){return;}
@@ -104,7 +137,7 @@ public partial class コードエディター{
         try{
             var ソース=this.補完入力を作る(入力値);
             Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? 解析=null;
-            if(範囲.DB定義 is not null){解析=new Server.RuntimeCompiler().CompileSchemaForEditing;}
+            if(範囲.DB定義 is not null){解析=new Server.RuntimeCompiler().CompileSchemaForCodeAssistance;}
             return await Task.Run(()=>this.補完器.Constructors(ソース,範囲.パス,範囲.開始+位置,解析,取消.Token,includeMethods:true),取消.Token);
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){return null;}
         catch(ManagementException){return null;}

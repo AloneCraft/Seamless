@@ -1,5 +1,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
+<div class="コード操作枠 @(診断.Length>0?"変更ソース表示":null)" data-コード操作 @ref="操作枠">
+    <コードコピー操作/>
 <div @ref="根" class="色付きコード @追加クラス" style="--コード行数:@行数;--入力行数:@入力行数" data-completion-scope="@補完範囲版" data-宣言表示="@this.宣言表示か.ToString().ToLowerInvariant()" data-code-edit-start="@編集を囲む?.Prefix.Length" data-code-edit-suffix="@編集を囲む?.Suffix.Length" data-行番号開始="@((this.開始行番号+this.外側行数).ToString())" data-待機中="true">
     @if(this.外側宣言 is not null){
         <pre class="固定コード番号" aria-hidden="true">@外側番号</pre>
@@ -9,7 +11,9 @@
     <div class="コード行番号" aria-hidden="true"><pre @ref="番号"></pre></div>
     <div class="コード編集枠">
         <pre @ref="色表示" class="コード色表示" aria-hidden="true"><code></code></pre>
-        <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@(this.読み取り専用か||this.宣言表示か)" spellcheck="false" wrap="off">@初期本文</textarea>
+        <textarea @ref="入力" aria-label="@表示文言.取得(ラベル)" readonly="@(this.読み取り専用か||this.宣言表示か)"
+                  maxlength="@最大文字数" spellcheck="false" wrap="off"
+                  @oninput="@(即時同期か?EventCallback.Factory.Create<ChangeEventArgs>(this,引数=>入力を同期Async(引数.Value?.ToString()??"")):default)">@初期本文</textarea>
     </div>
     @if(this.外側宣言 is{} 終端){
         <pre class="固定コード番号" aria-hidden="true">@終端番号</pre>
@@ -34,22 +38,33 @@
         </div>
     }
 </div>
+    <対象コード診断 診断="診断" ソース="@(診断ソース??値??string.Empty)" 位置="診断位置" 補助操作="診断補助操作"/>
+</div>
 @if(this.補完範囲 is not null){<link rel="stylesheet" href="./_content/Seamless.Management.Components/code-completion.css"/>}
 @code{
     [Parameter]public string? 値{get;set;}
     [Parameter]public string ラベル{get;set;}="C#ソース";
     [Parameter]public bool 読み取り専用か{get;set;}
     [Parameter]public bool 宣言表示か{get;set;}
+    [Parameter]public bool Sqlか{get;set;}
+    [Parameter]public bool 即時同期か{get;set;}
+    [Parameter]public int? 最大文字数{get;set;}
+    [Parameter]public (int 開始,int 長さ)? 開く位置{get;set;}
     [Parameter]public EventCallback<string> 値変更時{get;set;}
     [Parameter]public int 行数{get;set;}=18;
     [Parameter]public int 開始行番号{get;set;}=1;
     [Parameter]public string 追加クラス{get;set;}="";
     [Parameter]public (string Opening,string Closing)? 外側宣言{get;set;}
     [Parameter]public (string Prefix,string Suffix)? 編集を囲む{get;set;}
+    [Parameter]public DiagnosticInfo[] 診断{get;set;}=[];
+    [Parameter]public string? 診断ソース{get;set;}
+    [Parameter]public int 診断開始{get;set;}
+    [Parameter]public bool 診断への初回スクロールか{get;set;}
+    [Parameter]public RenderFragment<DiagnosticInfo>? 診断補助操作{get;set;}
     public ElementReference 入力要素=>this.入力;
     internal async ValueTask<bool> 外部編集Async(string 元,VisualQueryGraph.Edit 変更)=>
         this.操作 is{} 操作&&await 操作.InvokeAsync<bool>("replace",元,変更.Start,変更.Length,変更.Text);
-    private ElementReference 根,入力,色表示,番号;
+    private ElementReference 操作枠,根,入力,色表示,番号;
     private string? 解析済み;
     private string? 初期本文,確認した入力;
     private string 外側番号="",終端番号="";
@@ -57,7 +72,14 @@
     private (string Opening,string Closing)? 解析済み外側;
     private CSharpHighlighting.Segment[] 外側色=[];
     private readonly SemaphoreSlim 初期化=new(1,1);
-    private IJSObjectReference? モジュール,操作;
+    private IJSObjectReference? モジュール,操作,診断操作;
+    private (int 開始,int 長さ)? 移動済み位置;
+    private (int 開始,int 終了) 診断位置(DiagnosticInfo 項目){
+        var ソース=this.診断ソース??this.値??"";
+        var 元=Math.Clamp(this.診断開始,0,ソース.Length);
+        int 表示位置(int 位置)=>ソース[元..Math.Clamp(位置,元,ソース.Length)].ReplaceLineEndings("\n").Length;
+        return (表示位置(項目.Start),表示位置(項目.Start+項目.Length));
+    }
     private bool 破棄済みか;
     private DotNetObjectReference<コードエディター>? 同期参照;
     protected override void OnInitialized()=>this.初期本文=this.値;
@@ -65,6 +87,7 @@
         this.補完の入力を照合();
         var text=this.値??"";
         if(this.解析済み外側!=this.外側宣言){
+            this.シンボル解析.Dispose();
             this.解析済み外側=this.外側宣言;
             var 開始行=this.外側宣言?.Opening;
             this.外側色=開始行 is null?[]:CSharpHighlighting.Parse(開始行);
@@ -128,10 +151,26 @@
                 this.モジュール??=await this.スクリプト.InvokeAsync<IJSObjectReference>("import","./_content/Seamless.Management.Components/interaction.js");
                 if(this.破棄済みか){return;}
                 this.同期参照??=DotNetObjectReference.Create(this);
-                this.操作=await this.モジュール.InvokeAsync<IJSObjectReference?>("コード表示を初期化",this.根,this.入力,this.色表示,this.番号,this.同期参照);
+                this.操作=await this.モジュール.InvokeAsync<IJSObjectReference?>("コード表示を初期化",this.根,this.入力,this.色表示,this.番号,
+                    this.即時同期か?null:this.同期参照,this.Sqlか,this.Sqlか?null:this.同期参照);
             }
             if(this.破棄済みか||this.操作 is null){return;}
-            await this.操作.InvokeVoidAsync("update",this.入力欄へ渡す本文(),this.確認した入力);
+            var 描画本文=this.入力欄へ渡す本文();
+            if(描画本文 is not null&&this.シンボル表示本文!=描画本文){
+                this.シンボル表示本文=描画本文;this.シンボル表示版++;
+            }
+            await this.操作.InvokeVoidAsync("update",描画本文,this.確認した入力,this.シンボル表示版);
+            if(this.開く位置!=this.移動済み位置){
+                this.移動済み位置=this.開く位置;
+                if(this.開く位置 is{} 位置){
+                    var 本文=this.値??"";
+                    var 開始=本文[..位置.開始].ReplaceLineEndings("\n").Length;
+                    var 長さ=本文.AsSpan(位置.開始,位置.長さ).ToString().ReplaceLineEndings("\n").Length;
+                    await this.モジュール!.InvokeVoidAsync("コード位置へ移動",this.入力,開始,長さ,false);
+                }
+            }
+            if(this.診断.Length>0&&this.診断操作 is null){this.診断操作=await this.モジュール!.InvokeAsync<IJSObjectReference>("コード診断を初期化",this.操作枠);}
+            if(this.診断操作 is{} 診断処理){await 診断処理.InvokeVoidAsync("update",this.診断への初回スクロールか);}
             await this.補完を初期化Async();
         }catch(JSDisconnectedException){}
         finally{this.初期化.Release();}
@@ -140,7 +179,9 @@
         if(this.破棄済みか){return;}
         this.破棄済みか=true;this.補完を取消();await this.初期化.WaitAsync();
         try{
+            this.シンボル解析.Dispose();
             await this.補完を破棄Async();
+            await スクリプト参照.解放Async(this.診断操作,null);
             await スクリプト参照.解放Async(this.操作,this.モジュール);
             this.同期参照?.Dispose();
         }finally{this.初期化.Release();}

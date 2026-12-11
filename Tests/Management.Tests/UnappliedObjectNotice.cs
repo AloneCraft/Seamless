@@ -36,13 +36,13 @@ public sealed class 対象文書ビュー{
                 }));
                 return WebUtility.HtmlDecode(root.ToHtmlString());
             });
-            var tabs=Regex.Matches(html,"<button role=\"tab\"[^>]*>(.*?)</button>",RegexOptions.Singleline)
+            var tabs=Regex.Matches(html,"<button\\b[^>]*\\brole=\"tab\"[^>]*>(.*?)</button>",RegexOptions.Singleline)
                 .Select(match=>Regex.Replace(match.Groups[1].Value,"<[^>]+>","").Trim()).ToArray();
             string[] expected=kind switch{
                 "Table"=>["C#","データ","アクセス履歴"],
-                "ScalarFunction" or "TableFunction"=>["C#","実行計画","データ","実行履歴"],
+                "ScalarFunction" or "TableFunction"=>["C#","実行計画","最適化","データ","実行履歴"],
                 "RegisteredFunction"=>["C#・実行計画","データ","実行履歴","構造"],
-                _=>["C#・実行計画","データ","実行履歴"]
+                _=>["C#・実行計画","最適化","データ","実行履歴"]
             };
             Assert.Equal(expected.Select(tab=>表示文言.取得(tab)),tabs);
             Assert.Contains(表示文言.取得("未適用"),html);

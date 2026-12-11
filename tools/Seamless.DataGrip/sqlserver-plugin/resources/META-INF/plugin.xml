@@ -1,0 +1,16 @@
+<idea-plugin>
+  <id>dev.seamless.datagrip.sqlserver</id>
+  <name>SeamlessDB SQL Server Compatibility</name>
+  <version>0.1.0</version>
+  <vendor>Seamless</vendor>
+  <description>SQL generation for SeamlessDB connections that use the SQL Server-compatible gateway.</description>
+  <idea-version since-build="263" until-build="263.*"/>
+  <depends>com.intellij.modules.platform</depends>
+  <depends>com.intellij.database</depends>
+  <extensions defaultExtensionNs="com.intellij.database">
+    <dbms id="SEAMLESS_TDS" instance="dev.seamless.datagrip.tds.SeamlessTdsDbms.INSTANCE"/>
+    <extensionFallback dbms="SEAMLESS_TDS" fallbackDbms="MSSQL"/>
+    <dmlHelper dbms="SEAMLESS_TDS" implementationClass="dev.seamless.datagrip.tds.SeamlessTdsDmlHelper"/>
+    <scriptGenerator dbms="SEAMLESS_TDS" implementationClass="dev.seamless.datagrip.tds.SeamlessTdsScriptGenerator"/>
+  </extensions>
+</idea-plugin>

@@ -10,6 +10,45 @@ namespace Management.Tests;
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class DraftSdkBuilds{
     [Fact]
+    public void RelationalSourceIsBuiltAndPublishedWithItsOriginalText(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-rel-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var definition=Designer.EmptyManagedDatabase("rel-draft","RelDraft");
+        const string path="queries/RelDraft.rel";
+        const string text="database RelDraft.DatabaseContainer\n    int 増分(int value) = value + 1\n";
+        definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new(path,text)]}};
+        var renamed=Designer.PrepareManagedDatabase(definition,"RelRenamed");
+        Assert.Equal(text.Replace("RelDraft.DatabaseContainer","RelRenamed.DatabaseContainer",StringComparison.Ordinal),Assert.Single(renamed.Source.Files,file=>file.Path==path).Text);
+        using var runtime=new RuntimeCompiler().Compile(definition.Source);
+        Assert.True(runtime.AssemblyBytes.Length>0,string.Join("\n",runtime.Result.Diagnostics.Select(item=>item.Message)));
+        var saved=service.SaveDraft(user,new(definition,0,0){DatabaseChange=new(null)});
+        var progress=new List<DraftSdkBuilder.BuildObservation>();
+        DraftSdkBuilder.ProgressObserver.Value=progress.Add;
+        ChangePreview review;
+        try{review=service.Preview(user,new(definition.Id,saved.Revision));}
+        finally{DraftSdkBuilder.ProgressObserver.Value=null;}
+        Assert.True(review.CanApply,string.Join("\n",review.Diagnostics.Select(item=>item.Message)));
+        Assert.Contains(progress,step=>step.Unit=="files"&&step.Completed==definition.Source.Files.Length&&step.Total==step.Completed);
+        Assert.Contains(progress,step=>step.Unit=="inputs"&&step.Completed is null&&step.Total>0);
+        Assert.Contains(review.GeneratedSources,file=>file.Kind=="Database"&&file.Text.Contains("public int 増分",StringComparison.Ordinal));
+        var applied=service.Apply(user,new(definition.Id,saved.Revision,review.Token,Guid.NewGuid()){BundleHash=review.BundleHash});
+        Assert.True(applied.State==OperationState.Succeeded,applied.Error);
+        var published=service.GetDefinition(user,definition.Id);
+        Assert.Equal(text,Assert.Single(published.Definition.Source.Files,file=>file.Path==path).Text);
+        var directory=Path.Combine(root,published.StoragePath);
+        var manifest=System.Text.Json.JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(Path.Combine(directory,"manifest.json")),ManagementJson.Options)!;
+        Assert.Equal(text,Assert.Single(manifest.ReadDefinition(directory).Source.Files,file=>file.Path==path).Text);
+
+        var broken=definition with{Source=definition.Source with{Files=[definition.Source.Files[0],new(path,"増分 =\n")]}};
+        var draft=service.SaveDraft(user,new(broken,saved.Revision,published.Version));
+        var preview=service.Preview(user,new(definition.Id,draft.Revision));
+        Assert.False(preview.CanApply);
+        Assert.Contains(preview.Diagnostics,item=>item.Code=="REL0001"&&item.Path==path);
+    }
+
+    [Fact]
     public void LinkedTempKeepsBuildFilesOutsidePersistentData(){
         var basePath=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"work-location-"+Guid.NewGuid().ToString("N"));
         var work=Directory.CreateDirectory(Path.Combine(basePath,"build")).FullName;
@@ -231,7 +270,7 @@ public sealed class DraftSdkBuilds{
         Assert.Contains(preview.Diagnostics,item=>item.Code=="CS0029"&&item.Path=="Broken.cs"&&item.Severity=="Error");
 
         // 使用制限は SDK のビルドの中で DB 生成器の解析器が誤りにする(プロジェクトの印 SeamlessManagedDatabase)。
-        var forbidden=definition with{Source=definition.Source with{Revision="forbidden",Files=[..definition.Source.Files,new("Forbidden.cs","namespace UserCode;public static class Forbidden{public static string Read()=>System.IO.File.ReadAllText(\"x\");}"),new("Child.cs","public static class Child{public static void Run(global::SdkDraft.Database db){using var tx=db.BeginTransaction();}}") ]}};
+        var forbidden=definition with{Source=definition.Source with{Revision="forbidden",Files=[..definition.Source.Files,new("Forbidden.cs","namespace UserCode;public static class Forbidden{public static string Read()=>System.IO.File.ReadAllText(\"x\");}"),new("Child.cs","public static class Child{public static void Run(global::SdkDraft.DatabaseContainer db){using var tx=db.BeginTransaction();}}") ]}};
         draft=service.SaveDraft(user,new(forbidden,draft.Revision,published.Version));
         preview=service.Preview(user,new(forbidden.Id,draft.Revision));
         Assert.False(preview.CanApply);
@@ -256,13 +295,13 @@ public sealed class DraftSdkBuilds{
             Assert.Single(Directory.GetFiles(Path.GetDirectoryName(path)!,"*.cs"));
             Assert.Equal("db2.cs",Path.GetFileName(service.ManagedSourcePath(user,secondId)));
             var previous=service.GetDraft(user,firstId);
-            File.AppendAllText(path,"\nnamespace db1{internal static class Other{internal static global::db2.Database? Value=>null;}}\n");
+            File.AppendAllText(path,"\nnamespace db1{internal static class Other{internal static global::db2.DatabaseContainer? Value=>null;}}\n");
             Assert.Equal(first.Definition.Hash(),service.GetDefinition(user,firstId).Definition.Hash());
             var saved=service.GetDraft(user,firstId);
             Assert.Equal(previous.Revision+1,saved.Revision);
             Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts","db1")));
             Assert.Equal(first.Version,saved.BaseVersion);
-            Assert.Contains("global::db2.Database",Assert.Single(saved.Definition.Source.Files).Text);
+            Assert.Contains("global::db2.DatabaseContainer",Assert.Single(saved.Definition.Source.Files).Text);
             var rejected=service.Preview(user,new(firstId,saved.Revision));
             Assert.False(rejected.CanApply);
             Assert.Contains(rejected.Diagnostics,item=>item.Code=="CS0400"&&item.Path=="db1.cs");
@@ -287,7 +326,7 @@ public sealed class DraftSdkBuilds{
         Assert.Single(Directory.GetFiles(Path.Combine(root,"drafts","RenamedDb")));
         Assert.False(Directory.Exists(Path.Combine(root,"drafts","db1")));
         Assert.Empty((await reopened.ReadRowsAsync(user,new("db2","Rows"))).Rows);
-        Assert.Contains("global::db2.Database",reopened.GetDraft(user,firstId).Definition.Source.Files[0].Text);
+        Assert.Contains("global::db2.DatabaseContainer",reopened.GetDraft(user,firstId).Definition.Source.Files[0].Text);
     }
 
     // 段階7(3)：登録クエリも、公開済みの DB の成果物を参照して SDK でビルドする。入口 QueryEntry は DB 生成器がプロジェクトの設定から作り、

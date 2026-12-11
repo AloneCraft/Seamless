@@ -54,12 +54,15 @@ try {
     await until(() => choose(store, 1, volume, 'value'));
 
     step = '移動開始';
-    await until(() => evaluate(`[...document.querySelectorAll('section.物理構成 button')].some(b=>b.textContent.trim()==='移動を開始'&&!b.disabled)`));
-    await evaluate(`[...document.querySelectorAll('section.物理構成 button')].find(b=>b.textContent.trim()==='移動を開始').click()`);
+    const startMove = 'section.物理構成 button[data-manager-clock-action^="store-move:"]:enabled';
+    await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(startMove)}))`));
+    await evaluate(`document.querySelector(${JSON.stringify(startMove)}).click()`);
     const moving = '.表ストア線 .転送中';
     const target = 'button.表ストア[aria-label="Native / Rows 転送中"]';
     const source = 'button.表ストア[aria-label="Native / Rows 移動元"]';
     await until(() => evaluate(`Boolean(document.querySelector(${JSON.stringify(moving)})&&document.querySelector(${JSON.stringify(target)})&&document.querySelector(${JSON.stringify(source)}))`));
+    const timeline = 'manager-stopwatch[data-clock-key^="store-move:"]:not([hidden])';
+    await until(() => evaluate(`document.querySelector(${JSON.stringify(timeline)})?.querySelectorAll('.進捗タイムライン [role="progressbar"]').length === 2`));
 
     step = 'アニメーションとツールチップ';
     const animation = await evaluate(`getComputedStyle(document.querySelector(${JSON.stringify(moving)})).animationName`);

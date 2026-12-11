@@ -115,7 +115,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 以前は有効か=AppContext.TryGetSwitch(主キー探索の切替,out var 有効か)&&有効か;
         try{
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             using var データベース=(DatabaseContainer)Activator.CreateInstance(型,[DatabaseContainerOptions.InMemory with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1
             }])!;
@@ -312,7 +312,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 読み込みコンテキスト=new AssemblyLoadContext(nameof(PublishedJoinReservesBoundedHashAndReleasesItOrUsesPrimaryKey),true);
         try{
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             using var データベース=(DatabaseContainer)Activator.CreateInstance(型,[DatabaseContainerOptions.InMemory with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1
             }])!;
@@ -412,7 +412,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 読み込みコンテキスト=new AssemblyLoadContext(nameof(TypedCompositeCalibrationSelectsAtTheNormalViewAndHonorsBudgetAndDelay),true);
         try{
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             using var データベース=(DatabaseContainer)Activator.CreateInstance(型,[DatabaseContainerOptions.InMemory with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1
             }])!;
@@ -559,7 +559,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"manual-api-"+Guid.NewGuid().ToString("N"));
         var 生成結果=GenerateCompositeJoinView();
         var 定義=new Definition("manual-api",生成結果.DatabaseName,DefinitionKind.Database,
-            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("manual-api",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
+            生成結果.TypeFullName,"",new("manual-api",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
         var 所有者=LocalOwnerIdentity.Capture().Account();
         using var ストア=ManagementStore.Initialize(ルート,"admin","TestPassword-123");
         using var サービス=new ManagementService(ストア,null,startAuditWorker:false);
@@ -601,7 +601,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"typed-join-job-"+Guid.NewGuid().ToString("N"));
         var 生成結果=GenerateCompositeJoinView();
         var 定義=new Definition("typed-join-job",生成結果.DatabaseName,DefinitionKind.Database,
-            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("typed-join-job",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
+            生成結果.TypeFullName,"",new("typed-join-job",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
         var 所有者=LocalOwnerIdentity.Capture().Account();
         var 要求=new ObjectExecutionRequest(定義.Database,"dbo.Matches",[],ExpectedVersion:1){MeasurementMode=ObjectExecutionMeasurementMode.Profiled};
         const long 幅の広いキーを使うか=1L<<34;
@@ -698,7 +698,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"typed-resume-"+Guid.NewGuid().ToString("N"));
         var 生成結果=GenerateCompositeJoinView();
         var 定義=new Definition("typed-resume",生成結果.DatabaseName,DefinitionKind.Database,
-            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("typed-resume",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
+            生成結果.TypeFullName,"",new("typed-resume",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
         var 所有者=LocalOwnerIdentity.Capture().Account();
         var 要求=new ObjectExecutionRequest(定義.Database,"dbo.Matches",[],ExpectedVersion:1){MeasurementMode=ObjectExecutionMeasurementMode.Profiled};
         const long 幅の広いキーを使うか=1L<<34;
@@ -797,7 +797,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 生成結果=GenerateCompositeJoinView();
         var ファイル一覧=生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,tableFunction?AsTableFunction(ファイル.Content):ファイル.Content)).ToArray();
         var 定義=new Definition("typed-join-worker",生成結果.DatabaseName,DefinitionKind.Database,
-            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("typed-join-worker",ファイル一覧,[]));
+            生成結果.TypeFullName,"",new("typed-join-worker",ファイル一覧,[]));
         var 所有者=LocalOwnerIdentity.Capture().Account();
         using var ストア=ManagementStore.Initialize(ルート,"admin","TestPassword-123");
         using var サービス=new ManagementService(ストア,null,startAuditWorker:false);
@@ -874,7 +874,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 生成結果=GenerateCompositeJoinView($"SELECT a.Payload FROM ({結合枝}) a INNER JOIN ({結合枝}) b ON a.Payload=b.Payload");
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"typed-independent-"+Guid.NewGuid().ToString("N"));
         var 定義=new Definition("typed-independent",生成結果.DatabaseName,DefinitionKind.Database,
-            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("typed-independent",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
+            生成結果.TypeFullName,"",new("typed-independent",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
         var 判定型=Assert.Single(new RuntimeCompiler().GenerateSources(定義.Source),ファイル=>
             ファイル.Path.EndsWith("Statistics/Views/dbo/Matches.g.cs",StringComparison.Ordinal));
         Assert.Contains("SelectStrategy",判定型.Text);
@@ -1015,7 +1015,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         if(段階 is "publish" or "online"){
             var 生成結果=GenerateCompositeJoinView(includeUnrelatedStorage:true);
             var 定義=new Definition(定義ID,生成結果.DatabaseName,DefinitionKind.Database,
-                $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("typed-relocated",
+                生成結果.TypeFullName,"",new("typed-relocated",
                     生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
             using var ストア=ManagementStore.Initialize(root,"admin","TestPassword-123");
             if(段階=="online"){
@@ -1179,7 +1179,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 読み込みコンテキスト=new AssemblyLoadContext(nameof(PublishedCompositeJoinReservesOnlyAnExactPrimaryKey),true);
         try{
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             using var データベース=(DatabaseContainer)Activator.CreateInstance(型,[DatabaseContainerOptions.InMemory with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1
             }])!;
@@ -1322,7 +1322,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 読み込みコンテキスト=new AssemblyLoadContext(nameof(ResidentJoinModelSelectsReservedHashAndRecordsReservationDenial),true);
         try{
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             // 採否を測る試行とは別に、任意のマシンで予約と失敗経路を検証できる単価を使う。
             var 予約の試験条件=new ResidentJoinKernelProfile(Guid.NewGuid(),ProfileEvidence.Current.LibraryVersion,Environment.ProcessorCount,0,[],
                 [new(64,100,10,10,700,500){NullLiftedOrdinaryHash=new(10000,100,100),ReservedInt32Hash=new(20000,200,200)}]);
@@ -1590,7 +1590,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var 読み込みコンテキスト=new AssemblyLoadContext(nameof(PublishedJoinStorageObservationCapturesActualFileRequests),true);
         try{
             var アセンブリ=読み込みコンテキスト.LoadFromStream(アセンブリイメージ);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             var 構成=DatabaseContainerOptions.OnStorage(ルート) with{
                 RecordSerialization=DatabaseRecordSerialization.CanonicalV1,PageSize=4096,SegmentSize=1<<20,MemorySize=4*4096
             };
@@ -1665,7 +1665,7 @@ public sealed class OptimizationDecisionContracts(ITestOutputHelper output){
         var ルート=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"join-benchmark-"+Guid.NewGuid().ToString("N"));
         var 生成結果=GenerateTwoJoinView();
         var 定義=new Definition("join-comparison",生成結果.DatabaseName,DefinitionKind.Database,
-            $"{生成結果.TypeNamespace}.{生成結果.DatabaseName}","",new("join-comparison",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
+            生成結果.TypeFullName,"",new("join-comparison",生成結果.Files.Select(ファイル=>new SourceFile(ファイル.RelativePath,ファイル.Content)).ToArray(),[]));
         var 所有者=LocalOwnerIdentity.Capture().Account();
         ObjectExecutionRequest 要求;
         ObjectExecutionRequest 専用読取;

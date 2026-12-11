@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Text.Json;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Query;
+using Seamless.Database.Gateway.Sql;
 using System.Globalization;
 using Seamless.Execution;
 using Seamless.Linq;
@@ -27,7 +28,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     internal InProcessDatabaseAdapter(DatabaseContainer database,IReadOnlyList<GeneratedTableBinding>? bindings,DatabaseCatalog? catalog,string? authorSource){
         ArgumentNullException.ThrowIfNull(database);
         this.database=database;
-        this.DatabaseName=database.GetType().Name;
+        this.DatabaseName=catalog?.Name??database.DatabaseName;
         this.SourceCatalog=catalog;
         this.AuthorProcedures=authorSource is not null&&catalog is not null?AuthorProcedure.Discover(database,catalog,authorSource):[];
         var formulas=new HashSet<(string Type,string Property)>();
@@ -254,6 +255,23 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         return count;
     }
 
+    internal ParsedCommand BindProcedureMutation(ProcedureMutation mutation,Action<TableMetadata>? authorize){
+        var key=new TableMetadata(mutation.Schema,mutation.Table,[]).IdentifierKey;
+        if(!this.tables.TryGetValue(key,out var binding)){throw new SqlQueryException($"Invalid object name '{key}'.",208);}
+        authorize?.Invoke(binding.Metadata);
+        if(binding.RecordType!=mutation.RowType){throw new SqlQueryException("The procedure row type does not match the target table.",40515);}
+        if(mutation.Assignment is not{} assignment){return new(SqlCommandKind.Delete,key,null,null,mutation.Predicate);}
+        var column=binding.ProcedureUpdateColumn(assignment.Property);
+        var setters=new Dictionary<string,Func<object,object?>>(StringComparer.OrdinalIgnoreCase){
+            [column.Name]=row=>{
+                var value=assignment.Value(row);
+                if(value is null&&!column.IsNullable){throw new SqlQueryException($"Column '{column.Name}' does not allow NULL.",515);}
+                return value;
+            }
+        };
+        return new(SqlCommandKind.Update,key,null,null,mutation.Predicate){UpdateValues=setters};
+    }
+
     internal int ExecuteAtomicUpdate(string name,IReadOnlyDictionary<string,Func<object,object?>> values,Func<object,bool> predicate,SessionContext session){
         var binding=this.tables[name];
         var source=binding.StoredObject(this.database);
@@ -406,7 +424,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             var schema=source?.SourceSchema??member.Schema;
             var name=source?.SourceTable??DatabaseNames.TableOf(prop);
             if(checks.TryGetValue(path,out var declarations)&&
-                recordType.GetCustomAttribute<ImportedDatabaseObjectAttribute>()?.SourceFeatures is{} features){
+                SqlTableDeclarations.Read(recordType) is{} features){
                 using var document=JsonDocument.Parse(features);
                 foreach(var feature in document.RootElement.EnumerateArray()){
                     if(feature.TryGetProperty("UsesPublishedCheckRule",out var editable)&&editable.GetBoolean()&&
@@ -418,30 +436,41 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             var sourceTable=catalog?.Schemas.FirstOrDefault(s=>string.Equals(s.Name,schema,StringComparison.OrdinalIgnoreCase))?.Tables.FirstOrDefault(t=>string.Equals(t.Name,name,StringComparison.OrdinalIgnoreCase));
             if(catalog is not null&&source is not null&&sourceTable is null){throw new InvalidDataException($"Source table missing: {schema}.{name}.");}
             var properties=recordType.GetProperties(BindingFlags.Public|BindingFlags.Instance);
+            var stored=GeneratedRecordShape.IsDeclaredRecord(recordType)
+                ?GeneratedRecordShape.TryCreate(recordType)?.Columns.ToHashSet(StringComparer.Ordinal):null;
             var columns=new List<ColumnMetadata>();
             var propertyNames=new List<string>();
             foreach(var rp in properties.OrderBy(property=>formulas.Contains((recordType.FullName!,property.Name)))){
                 // 生成した行の Key(キーの型そのもの)は列ではない。キーの列は行の型のプロパティとして別にある。
                 if(rp.Name=="Key"&&rp.PropertyType==keyType&&GeneratedRecordShape.IsDeclaredRecord(recordType)){continue;}
                 var bound=source?.Columns.FirstOrDefault(c=>c.PropertyName==rp.Name);
-                var imported=rp.GetCustomAttribute<ImportedDatabaseColumnAttribute>();
-                var formula=formulas.Contains((recordType.FullName!,rp.Name));
+                var imported=SqlColumnDeclarations.Read(rp);
+                if(rp.GetMethod?.IsPublic!=true||rp.GetIndexParameters().Length!=0){continue;}
+                var formula=rp.SetMethod is null&&(formulas.Contains((recordType.FullName!,rp.Name))
+                    ||stored is not null&&!stored.Contains(rp.Name));
                 if(source is not null&&bound is null&&(!formula||rp.SetMethod is not null||rp.GetIndexParameters().Length!=0)){continue;}
                 if(bound?.IsSynthetic==true||imported?.IsSynthetic==true){continue;}
                 var actual=Nullable.GetUnderlyingType(rp.PropertyType)??rp.PropertyType;
-                var clr=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool):actual;
-                var nativeType=Client.NativeColumnSqlTypes.Find(clr);
+                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual);
+                var fixedText=actual.IsGenericType&&actual.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>);
+                if(fixedText){nativeType="nvarchar";}
+                var clr=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool)
+                    :SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)?typeof(byte[]):fixedText||actual==typeof(SqlXmlValue)?typeof(string):actual;
                 var mapped=bound?.Type.ResultSqlTypeName??bound?.Type.SqlTypeName;
                 if(mapped is null&&nativeType is not null){mapped=imported?.SqlTypeName??nativeType;}
                 var nullable=bound?.Type.IsNullable??DatabaseDefinitionSchema.AllowsNull(rp.PropertyType,nullability.Create(rp).ReadState);
                 var columnName=bound?.SourceName??DatabaseNames.Of(rp);
                 var length=bound?.Type.ResultMaximumLength??bound?.Type.MaximumLength;
                 if(length is null&&imported is {MaximumLength:>0}){length=imported.MaximumLength;}
+                if(length is null&&fixedText){length=(int)actual.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;}
                 var primary=sourceTable is not null?sourceTable.PrimaryKey?.Columns.Any(c=>string.Equals(c.Name,columnName,StringComparison.OrdinalIgnoreCase))==true:keyType?.GetProperty(rp.Name) is not null;
-                columns.Add(new(columnName,clr,mapped??"",nullable,primary,columns.Count,length,bound?.Type.Precision,bound?.Type.Scale,bound?.Type.Collation??imported?.Collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName){IsSqlUnsupported=mapped is null});
+                var collation=rp.GetCustomAttribute<CollationAttribute>()?.Name??bound?.Type.Collation??imported?.Collation;
+                var precision=bound?.Type.Precision??(imported is {Precision:>=0}?checked((byte)imported.Precision):mapped=="money"?(byte)19:null);
+                var scale=bound?.Type.Scale??(imported is {Scale:>=0}?checked((byte)imported.Scale):mapped=="money"?(byte)4:null);
+                columns.Add(new(columnName,clr,mapped??"",nullable,primary,columns.Count,length,precision,scale,collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName){IsSqlUnsupported=mapped is null});
                 var definition=sourceTable?.Columns.SingleOrDefault(column=>column.Name==columnName);columns[^1].DefaultDefinition=definition?.DefaultDefinition;columns[^1].IsIdentity=definition?.IsIdentity??false;columns[^1].ComputedDefinition=definition?.ComputedDefinition;columns[^1].IsComputedPersisted=definition?.IsComputedPersisted??false;columns[^1].IdentitySeed=definition?.IdentitySeed??1;columns[^1].IdentityIncrement=definition?.IdentityIncrement??1;
                 columns[^1].PublishedDefault=defaults.GetValueOrDefault((path,rp.Name));
-                if(bound is null&&formula){columns[^1].IsAuthorFormula=true;}
+                if(formula){columns[^1].IsAuthorFormula=true;}
                 propertyNames.Add(rp.Name);
             }
             var declaration=new DatabaseTableDeclaration(path,member.Path);
@@ -516,7 +545,12 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     }
 
     private static object? NormalizeValue(object? value){
+        if(value is SqlXmlValue xml){return xml.ToString();}
+        if(value is global::Seamless.Collections.IFixedText text){return text.ToString();}
         if(value?.GetType().FullName=="Seamless.Database.SqlServer.Types.Bit"){return Convert.ToByte(value.GetType().GetProperty("Value")!.GetValue(value))!=0;}
+        if(value is Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography){
+            return SqlServer.Functions.SqlServerUdtBinary.ToBinary(value);
+        }
         return value;
     }
     private static byte[] EncodeRecord<T>(CodecRegistry codecs,object record){var codec=codecs.Get<T>();var typed=(T)record;var bytes=new byte[codec.GetEncodedLength(typed)];codec.Encode(typed,bytes);return bytes;}
@@ -648,6 +682,18 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         public Type RecordType{get;}
         public TableMetadata Metadata{get;}
         public IReadOnlyList<Func<object,object?>>ColumnGetters{get;}
+        internal ColumnMetadata ProcedureUpdateColumn(string property){
+            if(!this.assignmentColumns.TryGetValue(property,out var assignment)||this.internalRowId?.Name==property){
+                throw new SqlQueryException($"Invalid column name '{property}'.",207);
+            }
+            var column=assignment.Column;
+            column.DemandSqlType();
+            if(column.IsRowVersion){throw new SqlQueryException("A timestamp column cannot be updated explicitly.",272);}
+            if(column.IsIdentity){throw new SqlQueryException("An identity column cannot be updated.",8102);}
+            if(column.IsComputed){throw new SqlQueryException("A computed column cannot be updated.",271);}
+            if(column.IsPrimaryKey){throw new SqlQueryException("A typed procedure cannot update a primary key.",40515);}
+            return column;
+        }
         public object GetTable(DatabaseContainer database)=>this.getTable(database);
 
         public IEnumerable GetRows(DatabaseContainer db){
@@ -772,6 +818,11 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 return val;
             }else{
                 if(underlying.FullName=="Seamless.Database.SqlServer.Types.Bit"){return Activator.CreateInstance(underlying,Convert.ToInt32(val));}
+                if(underlying==typeof(SqlXmlValue)&&val is string xml){return new SqlXmlValue(xml);}
+                if(val is string text&&underlying.IsGenericType&&underlying.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){
+                    return Activator.CreateInstance(underlying,[text]);
+                }
+                if(SqlServer.Functions.SqlServerUdtBinary.IsUdt(underlying)&&val is byte[] bytes){return SqlServer.Functions.SqlServerUdtBinary.FromBinary(underlying,bytes);}
                 if(underlying==typeof(Guid)){return Guid.Parse(val.ToString()!);}
                 if(underlying==typeof(DateOnly)&&val is DateTime date){return DateOnly.FromDateTime(date);}
                 if(underlying==typeof(TimeOnly)&&val is TimeSpan time){return TimeOnly.FromTimeSpan(time);}

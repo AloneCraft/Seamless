@@ -9,7 +9,7 @@ using Seamless.Execution;
 
 namespace Seamless.Database.SqlServer;
 
-internal sealed partial record SqlServerTriggerProgram{
+public sealed partial record SqlServerTriggerProgram{
     internal static string BindCondition(Expression condition,TriggerActionType operation,IReadOnlySet<string>? setColumns){
         return "SELECT CASE WHEN "+Sql(ResolveUpdatedColumns(condition))+" THEN 1 ELSE 0 END";
 

@@ -13,7 +13,7 @@ internal sealed class 比較ソース範囲{
 
     public 比較ソース範囲(string 原文,ObjectDefinitionPart[] 部分){
         var ソース=SourceText.From(原文.ReplaceLineEndings("\n"));
-        var 構文=CSharpSyntaxTree.ParseText(ソース,new CSharpParseOptions(LanguageVersion.CSharp14)).GetRoot();
+        var 構文=CSharpSyntaxTree.ParseText(ソース,new CSharpParseOptions(LanguageVersion.CSharp14)).GetCompilationUnitRoot();
         var 行一覧=new SortedSet<int>();
         void 行を加える(int 開始,int 終了){
             var 先頭=ソース.Lines.GetLineFromPosition(開始).LineNumber;
@@ -28,12 +28,20 @@ internal sealed class 比較ソース範囲{
             var 位置=開始;
             while(位置<終了&&char.IsWhiteSpace(ソース[位置])){位置++;}
             if(位置>=終了){continue;}
+            foreach(var 宣言前 in 構文.Externs.Cast<SyntaxNode>().Concat(構文.Usings)){
+                行を加える(宣言前.SpanStart,宣言前.Span.End);
+            }
             foreach(var 外枠 in 構文.FindToken(位置).Parent!.AncestorsAndSelf().Where(値=>値 is BaseNamespaceDeclarationSyntax or TypeDeclarationSyntax or ExtensionBlockDeclarationSyntax)){
                 if(外枠.FullSpan.Start>=開始&&外枠.FullSpan.End<=終了){continue;}
                 var 開き=外枠.ChildTokens().FirstOrDefault(値=>値.IsKind(SyntaxKind.OpenBraceToken)||外枠 is FileScopedNamespaceDeclarationSyntax&&値.IsKind(SyntaxKind.SemicolonToken));
                 if(開き.RawKind!=0&&!開き.IsMissing){行を加える(外枠.SpanStart,開き.Span.End);}
                 var 閉じ=外枠.ChildTokens().LastOrDefault(値=>値.IsKind(SyntaxKind.CloseBraceToken));
                 if(閉じ.RawKind!=0&&!閉じ.IsMissing){行を加える(閉じ.SpanStart,閉じ.Span.End);}
+                if(外枠 is BaseNamespaceDeclarationSyntax 名前空間){
+                    foreach(var 宣言前 in 名前空間.Externs.Cast<SyntaxNode>().Concat(名前空間.Usings)){
+                        行を加える(宣言前.SpanStart,宣言前.Span.End);
+                    }
+                }
             }
         }
         this.行番号=行一覧.Select(行=>行+1).ToArray();

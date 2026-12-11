@@ -14,18 +14,86 @@ public partial class 管理ワークスペース{
     [Inject]private IServiceProvider サービス{get;set;}=default!;
     private 生成コード表示状態? 生成コード;
     private CancellationTokenSource? 生成コード取消;
+    private 生成コード表示状態? 定義の生成コード;
+    private CancellationTokenSource? 定義生成取消;
+    private (string 文書,SourceSnapshot ソース,生成コード表示状態 表示)? 対象の生成コード;
+    private CancellationTokenSource? 対象生成取消;
+
+    private async Task 対象CSharpを開くAsync(管理対象 対象){
+        if(対象.種類=="オブジェクト分類"&&対象.追加種類 is{} 分類){
+            await this.ツリー分類選択時Async(対象.ID,対象.スキーマ,分類);
+            return;
+        }
+        if(対象.種類=="スキーマ"){
+            await this.ツリースキーマ選択時(対象.ID,対象.スキーマ);
+            return;
+        }
+        if(this.文書一覧.TryGetValue(対象.ID,out var DB)&&this.ツリーオブジェクト(DB).FirstOrDefault(項目=>項目.Id==対象.表) is{} 選択){
+            await this.ツリー項目選択時(対象.ID,選択,表示:"C#");
+        }
+    }
+
+    private async Task 対象の生成コードを更新Async(){
+        if(this.現在対象文書 is not{表示:"C#",対象:{} 対象} 文書||this.公開情報表示か(文書.DBID)){
+            this.対象生成取消?.Cancel();
+            if(this.対象の生成コード is{表示.読込中か:true}){this.対象の生成コード=null;}
+            return;
+        }
+        var 所有=this.対象の定義文書(文書);
+        var ソース=所有.定義.Source;
+        if(this.対象の生成コード is{} 表示&&表示.文書==文書.ID&&ReferenceEquals(表示.ソース,ソース)){return;}
+        this.対象生成取消?.Cancel();
+        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        this.対象生成取消=取消;
+        var 状態=new 生成コード表示状態{題名=".g.cs",DBID=文書.DBID};
+        this.対象の生成コード=(文書.ID,ソース,状態);
+        await this.InvokeAsync(this.StateHasChanged);
+        try{
+            if(this.サービス.GetService<I生成ソース取得>() is not{} 取得){
+                状態.案内=表示文言.取得("このホストは生成コードの表示に対応していません（未対応）。");
+                状態.未対応か=true;
+                return;
+            }
+            var ファイル=await Task.Run(()=>取得.取得Async(ソース,取消.Token),取消.Token);
+            var 対象指定=new 管理対象("対象",文書.DBID,対象.Id,対象.Schema);
+            状態.ファイル=絞り込み(ファイル,所有,対象指定)
+                .OrderByDescending(項目=>項目.Path.EndsWith("."+対象.Name+".Record.g.cs",StringComparison.Ordinal)).ToArray();
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){
+        }catch(Exception 例外){
+            状態.案内=表示文言.取得("生成コードを作成できません: ")+例外.Message;
+            状態.未対応か=true;
+        }finally{
+            状態.読込中か=false;
+            if(ReferenceEquals(this.対象生成取消,取消)){
+                this.対象生成取消=null;
+                if(!this.破棄済みか){await this.InvokeAsync(this.StateHasChanged);}
+            }
+        }
+    }
+
+    private Task 定義の生成コード表示時Async(string DBID){
+        if(this.定義の生成コード?.DBID==DBID){
+            this.定義の生成コードを閉じる時();
+            return Task.CompletedTask;
+        }
+        return this.生成コードを開くAsync(new("DB",DBID),true,埋め込みか:true);
+    }
+
+    private void 定義の生成コードを閉じる時(){
+        this.定義生成取消?.Cancel();
+        this.定義の生成コード=null;
+    }
 
     private sealed class 生成コード表示状態{
         public required string 題名{get;init;}
+        public string? DBID{get;init;}
         public GeneratedSourceFile[] ファイル{get;set;}=[];
         public bool 読込中か{get;set;}=true;
         public string? 案内{get;set;}
         public bool 未対応か{get;set;}
     }
 
-    private async Task 生成コードを開くAsync(管理対象 対象,bool 全ソースか){
-        this.生成コード取消?.Cancel();this.生成コード取消?.Dispose();
-        var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);this.生成コード取消=取消;
+    private async Task 生成コードを開くAsync(管理対象 対象,bool 全ソースか,bool 埋め込みか=false){
         var 対象DB一覧=new List<CatalogDatabase>();
         string 題名;
         if(対象.種類=="分類"){
@@ -40,11 +108,25 @@ public partial class 管理ワークスペース{
         }else{
             return;
         }
-        var 状態=new 生成コード表示状態{題名=題名};this.生成コード=状態;await this.InvokeAsync(this.StateHasChanged);
+        var 状態=new 生成コード表示状態{題名=題名,DBID=対象DB一覧.Count==1?対象DB一覧[0].Id:null};
+        using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        if(埋め込みか){
+            this.定義生成取消?.Cancel();
+            this.定義生成取消=取消;
+            this.定義の生成コード=状態;
+        }else{
+            this.生成コード取消?.Cancel();
+            this.生成コード取消=取消;
+            this.生成コード=状態;
+        }
+        bool 表示が一致するか()=>ReferenceEquals(埋め込みか?this.定義の生成コード:this.生成コード,状態);
+        await this.InvokeAsync(this.StateHasChanged);
         var 取得=this.サービス.GetService<I生成ソース取得>();
         if(取得 is null){
             状態.読込中か=false;状態.未対応か=true;
             状態.案内=表示文言.取得("このホストは生成コードの表示に対応していません（未対応）。");
+            if(埋め込みか){this.定義生成取消=null;}
+            else{this.生成コード取消=null;}
             return;
         }
         var 結果=new List<GeneratedSourceFile>();var 読めないDB=new List<string>();
@@ -54,14 +136,18 @@ public partial class 管理ワークスペース{
                 if(!this.文書一覧.TryGetValue(DB.Id,out var 文書)){読めないDB.Add(DB.Name);continue;}
                 var ソース=文書.定義.Source;
                 var ファイル=await Task.Run(()=>取得.取得Async(ソース,取消.Token),取消.Token);
-                if(!全ソースか){ファイル=絞り込み(ファイル,文書,対象);}
+                if(埋め込みか){
+                    ファイル=ファイル.Where(項目=>項目.Kind!="User"&&項目.Path.EndsWith(".g.cs",StringComparison.OrdinalIgnoreCase)).ToArray();
+                }else if(!全ソースか){
+                    ファイル=絞り込み(ファイル,文書,対象);
+                }
                 foreach(var 項目 in ファイル){
                     var パス=項目.Path;
                     if(対象DB一覧.Count>1){パス=DB.Name+"/"+パス;}
                     結果.Add(項目 with{Path=パス});
                 }
             }
-            if(取消.IsCancellationRequested||!ReferenceEquals(this.生成コード,状態)){return;}
+            if(取消.IsCancellationRequested||!表示が一致するか()){return;}
             状態.ファイル=結果.ToArray();
             if(読めないDB.Count>0){
                 状態.未対応か=true;
@@ -73,7 +159,9 @@ public partial class 管理ワークスペース{
         }catch(Exception 例外){
             状態.案内=表示文言.取得("生成コードを作成できません: ")+例外.Message;状態.未対応か=true;
         }finally{
-            if(ReferenceEquals(this.生成コード,状態)){状態.読込中か=false;await this.InvokeAsync(this.StateHasChanged);}
+            if(ReferenceEquals(this.定義生成取消,取消)){this.定義生成取消=null;}
+            if(ReferenceEquals(this.生成コード取消,取消)){this.生成コード取消=null;}
+            if(表示が一致するか()){状態.読込中か=false;await this.InvokeAsync(this.StateHasChanged);}
         }
     }
 

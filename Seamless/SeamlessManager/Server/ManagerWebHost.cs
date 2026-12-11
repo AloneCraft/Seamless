@@ -72,6 +72,8 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             builder.WebHost.UseStaticWebAssets();
             builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics",LogLevel.Warning);
             builder.Services.AddSingleton(sessions);
+            builder.Services.AddSingleton<ManagerExportDownloads>();
+            builder.Services.AddScoped(provider=>new ManagerExportDownloadSession(provider.GetRequiredService<ManagerExportDownloads>(),sessions,SessionId(provider)));
             if(OperatingSystem.IsWindows()&&storageRoot is not null&&publicOrigin is null&&IPAddress.IsLoopback(address)&&sessions is LocalBrowserSessions{PublishedCatalogOnly:false}){
                 builder.Services.AddKeyedSingleton<Action<string>>("OpenStorageDirectory",name=>{
                     if(!ManagementPlacement.IsEntryName(name)){throw new IOException("保存先の名前が無効です。");}
@@ -145,6 +147,11 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             application.UseAntiforgery();
             application.MapStaticAssets(ResolveStaticAssetsManifest(assemblyDirectory,assembly.GetName().Name!,System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name));
             if(sessions is LocalBrowserSessions local){
+                application.MapGet("/exports/{ticket:guid}",(Guid ticket,HttpContext context,ManagerExportDownloads downloads)=>{
+                    var session=context.User.FindFirst("browserSession")?.Value;
+                    if(downloads.Take(ticket,session) is not{} file){return Results.NotFound();}
+                    return Results.File(file.Stream,"application/sql",file.Name);
+                }).RequireAuthorization("manager-user");
                 application.MapGet("/launch",()=>Results.Content(LaunchPage(sessions.PathBase),"text/html")).AllowAnonymous();
                 application.MapPost("/session",async(HttpContext context)=>{
                     if(origin is null||context.Request.Headers.Origin!=origin.GetLeftPart(UriPartial.Authority)||context.Request.ContentLength!=64){return Results.Unauthorized();}

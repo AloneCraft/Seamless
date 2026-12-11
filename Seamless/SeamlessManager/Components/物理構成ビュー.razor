@@ -423,6 +423,8 @@
                 var 完了=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 this.移動完了待ち=(受付.Id,完了);
                 await 完了.Task.WaitAsync(終了);
+            }else if(時計 is not null){
+                this.共通時計?.終了時(受付.State=="Succeeded"?OperationState.Succeeded:OperationState.Failed,受付.Error);
             }
         }catch(Exception error) when(error is ManagementException or IOException or System.Net.Sockets.SocketException){this.エラー=error.Message;}
         catch(OperationCanceledException) when(終了.IsCancellationRequested){}
@@ -439,8 +441,15 @@
                     if(キャンセル.IsCancellationRequested){return;}
                     if(this.移動完了待ち is{} 待ち){
                         if(状態.FirstOrDefault(移動=>移動.Id==待ち.ID) is{} 確認){
-                            if(確認.State is "Succeeded" or "Failed"){待ち.完了.TrySetResult();}
-                            else if(this.共通時計?.状態=="unknown"){this.共通時計.段階を変更("running","ストアを移動中");}
+                            if(確認.State is "Succeeded" or "Failed"){
+                                this.共通時計?.終了時(確認.State=="Succeeded"?OperationState.Succeeded:OperationState.Failed,確認.Error);
+                                待ち.完了.TrySetResult();
+                            }
+                            else{
+                                if(this.共通時計?.状態=="unknown"){this.共通時計.段階を変更("running","ストアを移動中");}
+                                var 進捗=await this.管理.ReadOperationProgressAsync(待ち.ID,キャンセル);
+                                if(this.移動完了待ち?.ID==待ち.ID&&進捗?.OperationId==待ち.ID){this.共通時計?.進捗を設定(進捗);}
+                            }
                         }else{this.共通時計?.段階を変更("unknown","移動結果を確認中");}
                     }
                     if(!this.移動一覧.SequenceEqual(状態)){

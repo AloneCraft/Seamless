@@ -1,5 +1,6 @@
 using Benchmark.Dynamic.Core;
 using Benchmark.Infrastructure;
+using Shared.UI.Widgets;
 using Syncfusion.Maui.Core.Internals;
 using Syncfusion.Maui.DataGrid;
 using Syncfusion.Maui.Toolkit.TabView;
@@ -22,6 +23,7 @@ public sealed class MainPage:ContentPage {
     private Task? 内部制御タスク;
     private アプリ操作ホスト? 内部制御;
     private bool 内部制御初期化済みか;
+    private SourceTarget? 選択中ソース;
 
     public MainPage(動的ベンチマーク画面モデル 画面モデル,動的ライブ検証サービス ライブ検証サービス) {
         this.画面モデル=画面モデル;
@@ -121,12 +123,15 @@ public sealed class MainPage:ContentPage {
             FontSize=14,
         };
         var DBタブ=new SfTabItem{HeaderContent=DB見出し,Content=this.DB最適化};
+        var ソース結果=new ContentView();
+        var 結果タブ=new SfTabItem{Header="ソース別の結果",Content=ソース結果};
         DB見出し.Clicked+=(_,_)=>タブ.SelectedIndex=タブ.Items.IndexOf(DBタブ);
         タブ.Items=[
             new SfTabItem {
                 Header="ライブ検証",
                 Content=this.ライブ検証,
             },
+            結果タブ,
             new SfTabItem {
                 Header="履歴",
                 Content=this.履歴グリッドを作成(false),
@@ -140,6 +145,19 @@ public sealed class MainPage:ContentPage {
             new SfTabItem{Header="測定設定",Content=this.測定設定},
             new SfTabItem{Header="共有履歴・比較",Content=new Shared.Benchmark.History.履歴比較画面(Benchmark.Dynamic.Infrastructure.DynamicDatabasePathResolver.Resolve())},
         ];
+        タブ.PropertyChanged+=(_,引数)=>{
+            if(引数.PropertyName!=nameof(SfTabView.SelectedIndex)){return;}
+            if(タブ.SelectedIndex!=タブ.Items.IndexOf(結果タブ)){
+                this.選択中ソース=null;
+                return;
+            }
+            var 対象一覧=this.画面モデル.ソース選択一覧.Select(項目=>項目.対象).ToArray();
+            if(ソース結果.Content is not SfTabView ソースタブ){
+                ソースタブ=this.ソース群タブを作成(対象一覧);
+                ソース結果.Content=ソースタブ;
+            }
+            if(ソースタブ.SelectedIndex>=0&&ソースタブ.SelectedIndex<対象一覧.Length){this.選択中ソース=対象一覧[ソースタブ.SelectedIndex];}
+        };
         タブ.SelectedIndex=0;
         return タブ;
     }
@@ -163,20 +181,15 @@ public sealed class MainPage:ContentPage {
         }
         タブ.Items=項目一覧;
         タブ.SelectedIndex=0;
+        タブ.PropertyChanged+=(_,引数)=>{
+            if(引数.PropertyName==nameof(SfTabView.SelectedIndex)&&タブ.SelectedIndex>=0&&タブ.SelectedIndex<対象一覧.Count){
+                this.選択中ソース=対象一覧[タブ.SelectedIndex];
+            }
+        };
         return タブ;
     }
 
     private View ソースタブ見出しを作成(動的ソース結果画面モデル 画面,string ラベル) {
-        var 進行=new ベンチマーク円形進行ビュー {
-            WidthRequest=16,
-            HeightRequest=16,
-            VerticalOptions=LayoutOptions.Center,
-            HorizontalOptions=LayoutOptions.Center,
-        };
-        進行.SetBinding(ベンチマーク円形進行ビュー.進行プロパティ,nameof(動的ソース結果画面モデル.進行割合));
-        進行.SetBinding(ベンチマーク円形進行ビュー.輪郭色プロパティ,nameof(動的ソース結果画面モデル.進行外枠色));
-        進行.SetBinding(IsVisibleProperty,nameof(動的ソース結果画面モデル.進行リング表示中か));
-
         var 完了アイコン=new Image {
             WidthRequest=13,
             HeightRequest=13,
@@ -199,7 +212,7 @@ public sealed class MainPage:ContentPage {
             WidthRequest=17,
             HeightRequest=17,
             Margin=new Thickness(0,0,3,0),
-            Children={進行,完了アイコン,スピナー},
+            Children={完了アイコン,スピナー},
         };
         進行ホスト.SetBinding(IsVisibleProperty,nameof(動的ソース結果画面モデル.進行ありか));
 
@@ -481,7 +494,7 @@ public sealed class MainPage:ContentPage {
         全選択ホスト.GestureRecognizers.Add(全選択タップ);
         ルート.Add(全選択ホスト,0,0);
 
-        var 進捗行=new HorizontalStackLayout {Spacing=16,VerticalOptions=LayoutOptions.Center};
+        var 進捗行=new FlexLayout {Wrap=Microsoft.Maui.Layouts.FlexWrap.Wrap,AlignItems=Microsoft.Maui.Layouts.FlexAlignItems.Center};
         var 進捗=new Label {FontAttributes=FontAttributes.Bold,VerticalTextAlignment=TextAlignment.Center};
         進捗.SetBinding(Label.TextProperty,nameof(動的ベンチマーク画面モデル.進捗文字列));
         進捗行.Children.Add(進捗);
@@ -491,6 +504,22 @@ public sealed class MainPage:ContentPage {
         進捗行.Children.Add(this.進捗数行を作成("非収束",nameof(動的ベンチマーク画面モデル.非収束数)));
         進捗行.Children.Add(this.進捗数行を作成("実行例外",nameof(動的ベンチマーク画面モデル.実行例外数)));
         ルート.Add(進捗行,1,0);
+        var 範囲=new Picker{ItemsSource=new[]{"全体","選択中のソース"},SelectedIndex=0};
+        var タイムライン=new ProgressTimelineView{AutomationId="動的結果.タイムライン"};
+        var 進捗欄=new VerticalStackLayout{Spacing=2,Children={範囲,タイムライン}};
+        ルート.Add(進捗欄,1,1);
+        void 更新(){
+            SourceTarget? 対象=範囲.SelectedIndex==1?this.選択中ソース??this.ライブ検証.選択中ソース:null;
+            var (表示,結果,詳細,計測済み)=this.画面モデル.タイムライン(対象);
+            進捗欄.IsVisible=this.画面モデル.タイムライン(null).計測済み;
+            タイムライン.Show(表示,結果,詳細,計測済み);
+        }
+        var 周期=this.Dispatcher.CreateTimer();
+        周期.Interval=TimeSpan.FromSeconds(1);
+        周期.Tick+=(_,_)=>更新();
+        進捗欄.Loaded+=(_,_)=>{更新();周期.Start();};
+        進捗欄.Unloaded+=(_,_)=>周期.Stop();
+        範囲.SelectedIndexChanged+=(_,_)=>更新();
 
         return ルート;
     }

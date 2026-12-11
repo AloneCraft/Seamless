@@ -1,10 +1,8 @@
 @using Seamless.Execution
 @inject IManagementOperations 管理
-<details class="DB情報 SQLクエリ">
-    <summary>SQL クエリ</summary>
-    <label>読み取り専用 SQL
-        <textarea rows="5" maxlength="65536" spellcheck="false" @bind="SQL" @bind:event="oninput" disabled="@実行中"></textarea>
-    </label>
+<section class="DB情報 SQLクエリ" aria-label="@表示文言.取得("SQL クエリ")">
+    <コードエディター 値="@SQL" 値変更時="値=>SQL=値" ラベル="読み取り専用 SQL" 行数="5"
+                 Sqlか="true" 即時同期か="true" 最大文字数="65536" 読み取り専用か="実行中"/>
     <button type="button" class="主要ボタン" @onclick="実行Async" disabled="@(実行中||string.IsNullOrWhiteSpace(SQL))">SQL を実行</button>
     @if(実行中){<p role="status">実行中…</p>}
     @if(エラー is not null){<p role="alert">@エラー</p>}
@@ -25,7 +23,7 @@
             </section>
         }
     }
-</details>
+</section>
 @code{
     [Parameter,EditorRequired]public string DB名{get;set;}="";
     [Parameter,EditorRequired]public long 公開版{get;set;}

@@ -42,7 +42,10 @@ public sealed class ObjectExecutionProfiling{
 
     [Fact]public async Task DatabaseAndRegisteredFunctionsReturnBoundProfileOnlyWhenExplicitlyRequestedAndThroughThePipe(){
         using var fixture=new Fixture();
-        var plain=await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","Amount",[]));
+        var viewer=new UserAccount("viewer","",[new("Native",ManagementPermission.View)]);
+        var plain=await fixture.Service.ExecuteObjectAsync(viewer,new("Native","Amount",[]));
+        var member=await fixture.Service.ExecuteFunctionAsync(viewer,new(new(FunctionOrigin.DatabaseMember,"db:db","db","Amount"),[]));
+        Assert.Equal(5,member.Value!.Value.GetInt32());
         var summary=await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","Amount",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary});
         Assert.Null(plain.Profile);Assert.Null(summary.Profile);Assert.Equal(5,plain.Value!.Value.GetInt32());
         var profiled=await fixture.Service.ExecuteObjectAsync(fixture.Owner,new("Native","Amount",[]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled});

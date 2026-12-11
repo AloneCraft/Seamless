@@ -49,7 +49,7 @@ public sealed class ImportedJoinDecisionTests(ITestOutputHelper output){
         try{
             using var バイト数=new MemoryStream(公開成果物.AssemblyBytes.ToArray());
             var アセンブリ=読み込みコンテキスト.LoadFromStream(バイト数);
-            var 型=アセンブリ.GetType(生成結果.TypeNamespace+"."+生成結果.DatabaseName,true)!;
+            var 型=アセンブリ.GetType(生成結果.TypeFullName,true)!;
             var 判定型名=生成結果.TypeNamespace+".Statistics.Views.dbo.Matches";
             var 関数の判定型名=生成結果.TypeNamespace+".Statistics.Functions.dbo.MatchFunction";
             var 判定型=アセンブリ.GetType(判定型名,throwOnError:true)!;

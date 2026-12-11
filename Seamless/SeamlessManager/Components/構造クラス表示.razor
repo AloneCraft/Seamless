@@ -1,42 +1,173 @@
 <section class="構造クラス表示" aria-label="@表示文言.取得(this.見出し)">
+    @if(this.比較対象 is{} 比較&&(this.宣言一覧.Length>0||this.公開宣言.Length>0)){
+        <変更ソース表示 定義="定義" 公開="比較.定義?.Source" 公開版="比較.版" 全定義表示か="true"
+                   比較宣言="(公開宣言,宣言一覧)" コピー本文="コピー本文" 診断一覧="検証診断" 診断への初回スクロールか="false"
+                   初回表示位置="@(関係位置 is{} 位置&&参照ファイル>=0?(宣言一覧[参照ファイル].Path,位置.開始):null)"/>
+    }else{
     @if(this.宣言一覧.Length>1){
         <div class="コード見出し">
             <select aria-label="@表示文言.取得("対象の部分宣言")" @bind="this.選択番号">
                 @for(var 番号=0;番号<this.宣言一覧.Length;番号++){
                     var 宣言=this.宣言一覧[番号];
-                    <option value="@番号">@表示文言.取得(宣言.Role) · @宣言.Start</option>
+                    <option value="@番号">@(宣言.Role=="File"?宣言.Path:$"{表示文言.取得(宣言.Role)} · {宣言.Start}")</option>
                 }
             </select>
         </div>
     }
     @if(this.宣言一覧.Length>0){
         var 宣言=this.宣言一覧[this.選択番号];
-        <コードエディター @key="宣言.Id" 値="@宣言.Text" ラベル="@this.見出し" 宣言表示か="true" 追加クラス="DBコード枠"/>
+        <コードエディター @key="宣言.Id" 値="@宣言.Text" ラベル="@this.見出し" 開く位置="@(選択番号==参照ファイル?関係位置:null)"
+                     宣言表示か="true" 追加クラス="DBコード枠"/>
     }else{
-        <p class="小案内" role="status">@(this.読取エラー??表示文言.取得("表示できるC#ソースがありません。"))</p>
+        <p class="小案内" role="status">@(this.読取エラー??this.ソースが空の案内())</p>
+    }
+    }
+    @if(this.読取エラー is not null&&this.宣言一覧.Length>0){<p class="小案内" role="status">@this.読取エラー</p>}
+    @if(this.宣言のないスキーマ.Length>0){
+        <p class="小案内" role="status">@表示文言.取得("C# 定義を表示できないスキーマがあります。{0}",string.Join("、",this.宣言のないスキーマ))</p>
     }
 </section>
 @code{
     [Parameter,EditorRequired]public Definition 定義{get;set;}=default!;
     [Parameter]public string? スキーマ{get;set;}
+    [Parameter]public string[]? スキーマ一覧{get;set;}
+    [Parameter]public (string スキーマ,string 種類)? 分類{get;set;}
+    [Parameter]public CatalogObject[]? 分類の対象{get;set;}
     [Parameter]public ObjectDefinitionDesign? テーブル{get;set;}
+    [Parameter]public bool 関係表示か{get;set;}
+    [Parameter]public string? 関係の参照元{get;set;}
+    [Parameter]public string? 選択した関係名{get;set;}
+    [Parameter]public (Definition? 定義,long 版)? 比較対象{get;set;}
+    [Parameter]public DiagnosticInfo[] 検証診断{get;set;}=[];
     private Definition? 読取定義;
     private ObjectDefinitionDesign? 読取テーブル;
     private string? 読取スキーマ;
+    private string[]? 読取スキーマ一覧;
+    private (string スキーマ,string 種類)? 読取分類;
+    private CatalogObject[]? 読取分類対象;
+    private (Definition? 定義,long 版)? 読取比較;
+    private bool 読取関係表示か;
+    private string? 読取関係の参照元;
+    private string? 読取関係名;
+    private (int 開始,int 長さ)? 関係位置;
+    private int 参照ファイル;
     private ObjectDefinitionPart[] 宣言一覧=[];
+    private ObjectDefinitionPart[] 公開宣言=[];
+    private (string? 現在,string? 下書き) コピー本文;
+    private string[] 宣言のないスキーマ=[];
     private string? 読取エラー;
     private int 選択番号;
-    private string 見出し=>this.テーブル is not null?"対象のC#":string.IsNullOrEmpty(this.スキーマ)?"データベースのC#ソース（読み取り専用）":"スキーマのクラス定義（読み取り専用）";
-    protected override void OnParametersSet(){
-        if(ReferenceEquals(this.読取定義,this.定義)&&this.読取スキーマ==this.スキーマ&&ReferenceEquals(this.読取テーブル,this.テーブル)){return;}
-        this.読取定義=this.定義;this.読取スキーマ=this.スキーマ;this.読取テーブル=this.テーブル;this.選択番号=0;this.読取エラー=null;
-        try{
-            this.宣言一覧=this.テーブル is{} テーブル
-                ?DatabaseDesigner.ReadTableSourceParts(this.定義.Source,テーブル)
-                :string.IsNullOrEmpty(this.スキーマ)
-                    ?Server.ExternalTransferService.ReadDatabaseSourceForDisplay(this.定義)
-                    :DatabaseDesigner.ReadStructureClassParts(this.定義,this.スキーマ);
+    private string 見出し=>this.関係表示か?"リレーションシップの C#":this.テーブル is not null||this.分類 is not null?"対象のC#":this.スキーマ一覧 is not null?"スキーマ一覧の C#":string.IsNullOrEmpty(this.スキーマ)?"データベースのC#ソース（読み取り専用）":"スキーマのクラス定義（読み取り専用）";
+    private string ソースが空の案内(){
+        if(this.分類 is{} 分類&&this.分類の対象 is{Length:0}){
+            var 種類=表示文言.取得(所属オブジェクト一覧.表示名(分類.種類));
+            return 分類.スキーマ.Length==0
+                ?表示文言.取得("DB 直下に{0}はありません。名前付きスキーマの定義は、左のスキーマ配下で確認できます。",種類)
+                :表示文言.取得("スキーマ「{0}」に{1}はありません。",分類.スキーマ,種類);
         }
-        catch(ManagementException 例外){this.宣言一覧=[];this.読取エラー=例外.Message;}
+        return 表示文言.取得(this.スキーマ一覧 is{Length:0}?"スキーマがありません。":"表示できるC#ソースがありません。");
+    }
+    protected override void OnParametersSet(){
+        if(ReferenceEquals(this.読取定義,this.定義)&&this.読取スキーマ==this.スキーマ&&ReferenceEquals(this.読取テーブル,this.テーブル)&&
+            this.読取関係表示か==this.関係表示か&&this.読取関係の参照元==this.関係の参照元&&this.読取関係名==this.選択した関係名&&this.読取分類==this.分類&&
+            this.読取比較==this.比較対象&&(this.読取分類対象??[]).SequenceEqual(this.分類の対象??[])&&
+            (this.読取スキーマ一覧 is null?this.スキーマ一覧 is null:this.スキーマ一覧 is not null&&this.読取スキーマ一覧.SequenceEqual(this.スキーマ一覧))){return;}
+        this.読取定義=this.定義;this.読取スキーマ=this.スキーマ;this.読取テーブル=this.テーブル;this.選択番号=0;this.読取エラー=null;
+        this.読取スキーマ一覧=this.スキーマ一覧?.ToArray();this.宣言のないスキーマ=[];
+        this.読取関係表示か=this.関係表示か;this.読取関係の参照元=this.関係の参照元;
+        this.読取関係名=this.選択した関係名;this.関係位置=null;this.参照ファイル=-1;
+        this.読取分類=this.分類;this.読取分類対象=this.分類の対象;
+        this.読取比較=this.比較対象;
+        this.公開宣言=[];
+        this.コピー本文=default;
+        Definition? 公開定義=null;
+        if(this.比較対象?.定義 is{} 公開){
+            try{
+                公開定義=Server.ExternalTransferService.PrepareImportedDefinition(公開);
+                this.公開宣言=this.宣言を読む(公開定義,公開側:true).Parts;
+            }
+            catch(Exception 例外)when(例外 is ManagementException or InvalidOperationException){
+                this.読取エラー=表示文言.取得("現在の公開版のソースを読み取れません。{0}",例外.Message);
+            }
+        }
+        try{
+            (this.宣言一覧,var 未対応)=this.宣言を読む(this.定義);
+            if(this.分類 is null){this.宣言のないスキーマ=未対応;}
+            else if(未対応.Length>0){this.読取エラー=表示文言.取得("表示できる C# 宣言がありません。{0}",string.Join("、",未対応));}
+            if(this.比較対象 is null&&(this.分類 is not null||this.関係表示か||this.テーブル is not null||
+                this.スキーマ一覧 is not null||!string.IsNullOrEmpty(this.スキーマ))&&this.宣言一覧.Length>1&&
+                this.宣言一覧.All(part=>part.Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))){
+                try{this.宣言一覧=[Server.ExternalTransferService.CombineCSharpProjection(this.定義.Id,this.宣言一覧)];}
+                catch(InvalidOperationException 例外){this.読取エラー=表示文言.取得("依存する C# を1ファイルへまとめられません。{0}",例外.Message);}
+            }
+            if(this.関係表示か&&this.選択した関係名 is{} 名前&&DatabaseDesigner.ReadRelationshipModel(this.定義).Tables
+                    .FirstOrDefault(表=>表.Path==this.関係の参照元)?.ForeignKeys.FirstOrDefault(参照=>参照.Name==名前) is{} 関係){
+                for(var index=0;index<this.宣言一覧.Length;index++){
+                    if(DatabaseDesigner.ReadRelationshipPosition(this.宣言一覧[index].Text,関係) is not{} 位置){continue;}
+                    this.選択番号=this.参照ファイル=index;this.関係位置=位置;
+                    break;
+                }
+            }
+        }catch(Exception 例外)when(例外 is ManagementException or InvalidOperationException){this.宣言一覧=[];this.読取エラー=例外.Message;}
+        if(this.比較対象 is not null){
+            this.コピー本文=(this.比較コピー本文(公開定義,this.公開宣言,公開側:true),this.比較コピー本文(this.定義,this.宣言一覧));
+        }
+    }
+    private string? 比較コピー本文(Definition? 定義,ObjectDefinitionPart[] 表示,bool 公開側=false){
+        if(定義 is null||表示.Length==0){return null;}
+        try{
+            if(this.分類 is{種類:"RelationQuery"} 関係代数){
+                var 対象=DatabaseDesigner.Objects(定義).Where(項目=>項目.Schema==関係代数.スキーマ
+                    &&オブジェクト表示順序.分類(項目)==関係代数.種類&&
+                    項目.SourceDeclaration is{} 宣言&&SourceEditor.IsRelationalPath(宣言.Path)).ToArray();
+                if(対象.Length==0){return null;}
+                var ソース=DatabaseDesigner.ReadRelationalBuildableSourceParts(定義,対象,
+                    new Server.RuntimeCompiler().CompileSchemaForCodeAssistance(定義.Source));
+                return Server.ExternalTransferService.CombineCSharpProjection(定義.Id,ソース).Text;
+            }
+            var (部分,未対応)=this.分類 is{} 分類&&分類.種類 is not ("Table" or "Relation")
+                ?(表示,Array.Empty<string>()):this.宣言を読む(定義,公開側,ビルド用:true);
+            if(未対応.Length>0||部分.Length==0||部分.Any(part=>!part.Path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase))){return null;}
+            return 部分.Length==1?部分[0].Text:Server.ExternalTransferService.CombineCSharpProjection(定義.Id,部分).Text;
+        }catch(Exception 例外)when(例外 is ManagementException or InvalidOperationException){
+            this.読取エラー??=表示文言.取得("依存する C# を1ファイルへまとめられません。{0}",例外.Message);
+            return null;
+        }
+    }
+    private (ObjectDefinitionPart[] Parts,string[] Missing) 宣言を読む(Definition 定義,bool 公開側=false,bool ビルド用=false){
+            Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? コンパイル=
+                this.比較対象 is null||ビルド用?new Server.RuntimeCompiler().CompileSchemaForCodeAssistance:null;
+            if(this.分類 is{} 分類){
+                var 対象=公開側?DatabaseDesigner.Objects(定義)
+                    .Where(項目=>項目.Schema==分類.スキーマ&&オブジェクト表示順序.分類(項目)==分類.種類).ToArray():this.分類の対象??[];
+                if(対象.Length==0){return ([],[]);}
+                if(コンパイル is null&&分類.種類 is ("Table" or "Relation")){
+                    var ソース=DatabaseDesigner.ReadTableGroupSource(定義,分類.スキーマ,分類.種類=="Relation");
+                    if(ソース.Length>0){return ([new("group","File",定義.Id+".cs",0,ソース.Length,ソース)],[]);}
+                }
+                return DatabaseDesigner.ReadObjectGroupSourceParts(定義,対象,new Server.RuntimeCompiler().CompileSchemaForCodeAssistance);
+            }
+            if(this.関係表示か){
+                return (DatabaseDesigner.ReadRelationshipSourceParts(定義,this.関係の参照元,
+                    コンパイル),[]);
+            }
+            if(this.スキーマ一覧 is{} 一覧){
+                return DatabaseDesigner.ReadSchemaGroupSourceParts(定義,公開側?DatabaseDesigner.Schemas(定義):一覧,
+                    コンパイル);
+            }
+            if(公開側&&this.スキーマ is{} スキーマ&&!DatabaseDesigner.Schemas(定義).Contains(スキーマ,StringComparer.Ordinal)){return ([],[]);}
+            var テーブル=this.テーブル;
+            if(公開側&&テーブル is not null){
+                var 対象=DatabaseDesigner.Objects(定義).FirstOrDefault(項目=>項目.Id==テーブル.Object.Id&&項目.Kind==テーブル.Object.Kind);
+                if(対象 is null){return ([],[]);}
+                テーブル=DatabaseDesigner.ReadObjectDefinition(定義,対象);
+            }
+            var 部分=テーブル is not null
+                ?コンパイル is not null?DatabaseDesigner.ReadTableSourceParts(定義,テーブル,コンパイル)
+                    :DatabaseDesigner.ReadTableSourceParts(定義.Source,テーブル)
+                :string.IsNullOrEmpty(this.スキーマ)
+                    ?Server.ExternalTransferService.ReadDatabaseSourceForDisplay(定義)
+                    :DatabaseDesigner.ReadStructureClassParts(定義,this.スキーマ,コンパイル);
+            return (部分,[]);
     }
 }

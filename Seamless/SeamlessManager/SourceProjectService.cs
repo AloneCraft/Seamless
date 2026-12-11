@@ -238,10 +238,13 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
     public static string[] Namespaces(SourceSnapshot source)=>SourceStructure.Read(source).Namespaces;
     private static SourceProjectFile[] ReadFiles(string project,JsonElement evaluation){
         var root=Path.GetDirectoryName(project)!;var result=new List<SourceProjectFile>();var physical=new HashSet<string>(PathComparer);long length=0;
-        foreach(var item in evaluation.GetProperty("Items").GetProperty("Compile").EnumerateArray()){
+        var items=evaluation.GetProperty("Items");
+        var compile=items.GetProperty("Compile").EnumerateArray();
+        var relational=items.GetProperty("AdditionalFiles").EnumerateArray().Where(item=>SourceEditor.IsRelationalPath(item.GetProperty("FullPath").GetString()!));
+        foreach(var item in compile.Concat(relational)){
             var path=FullPath(item.GetProperty("FullPath").GetString()!);
             if(!physical.Add(path)){continue;}
-            if(!File.Exists(path)||!path.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)){throw new ManagementException("InvalidRequest","Compile対象に存在しないC#ファイルがあります: "+path);}
+            if(!File.Exists(path)||!(SourceEditor.IsCSharpPath(path)||SourceEditor.IsRelationalPath(path))){throw new ManagementException("InvalidRequest","プロジェクトのソースを読み取れません: "+path);}
             length+=new FileInfo(path).Length;if(length>4*1024*1024||result.Count>=256){throw new ManagementException("Limit","ソースの容量・件数上限を超えています。");}
             var relative=Path.GetRelativePath(root,path).Replace('\\','/');
             if(relative.StartsWith("../",StringComparison.Ordinal)||Path.IsPathRooted(relative)){relative="Linked/"+ProjectId(path)+"_"+Path.GetFileName(path);}
@@ -270,7 +273,7 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         ValidateConfiguration(configuration);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromSeconds(30));
         using var process=new Process{StartInfo=new(DotnetHost()){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!,RedirectStandardOutput=true,RedirectStandardError=true}};
-        foreach(var argument in new[]{"msbuild",path,"-nologo","-v:quiet","-getItem:Compile,_NETCoreAppVersionsForDefines,ReferencePath","-getProperty:DefineConstants,TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,TargetFrameworkVersion,DisableImplicitFrameworkDefines,Configuration,Configurations,TargetPath,ProjectAssetsFile","-m:1","-nodeReuse:false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
+        foreach(var argument in new[]{"msbuild",path,"-nologo","-v:quiet","-getItem:Compile,AdditionalFiles,_NETCoreAppVersionsForDefines,ReferencePath","-getProperty:DefineConstants,TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,TargetFrameworkVersion,DisableImplicitFrameworkDefines,Configuration,Configurations,TargetPath,ProjectAssetsFile","-m:1","-nodeReuse:false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
         if(resolveReferences){process.StartInfo.ArgumentList.Add("-target:ResolveReferences");process.StartInfo.ArgumentList.Add("-p:BuildProjectReferences=false");}
         if(target.Length>0){if(target.Length>128||target.Any(character=>!char.IsAsciiLetterOrDigit(character)&&character is not '.' and not '-')){throw new ManagementException("InvalidRequest","ターゲット名が不正です。");}process.StartInfo.ArgumentList.Add("-p:TargetFramework="+target);}
         if(!process.Start()){throw new ManagementException("Unavailable","SDKを起動できません。");}

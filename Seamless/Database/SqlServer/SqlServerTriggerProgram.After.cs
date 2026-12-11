@@ -5,7 +5,7 @@ using System.Globalization;
 
 namespace Seamless.Database.SqlServer;
 
-internal sealed partial record SqlServerTriggerProgram{
+public sealed partial record SqlServerTriggerProgram{
     internal static readonly object TriggerFailureLine=new();
     internal static readonly object TriggerFailureName=new();
     internal sealed class AfterPlan(

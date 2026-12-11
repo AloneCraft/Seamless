@@ -4,23 +4,30 @@
 
 namespace AdventureWorks2017.Tables.dbo;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"DatabaseLogID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":1596}]")]
 public partial struct DatabaseLog {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int DatabaseLogID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime PostTime { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(128,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string DatabaseUser { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(128,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string Event { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(128,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Schema { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(128,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string? Object { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string TSQL { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(-1,"xml",null,IsSynthetic=false)]
     public partial string XmlEvent { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@PostTime)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+        new(nameof(@DatabaseUser)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=128},
+        new(nameof(@Event)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=128},
+        new(nameof(@Schema)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=128},
+        new(nameof(@Object)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=128},
+        new(nameof(@TSQL)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar},
+        new(nameof(@XmlEvent)){Storage=global::Seamless.Database.SqlColumnStorage.Xml},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="DatabaseLogID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=1596}};
 }

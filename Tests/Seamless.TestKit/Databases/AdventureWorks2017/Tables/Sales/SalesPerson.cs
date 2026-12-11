@@ -4,25 +4,25 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Default\",\"Name\":\"Bonus\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesPerson_Bonus\"},{\"Kind\":\"Default\",\"Name\":\"CommissionPct\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesPerson_CommissionPct\"},{\"Kind\":\"Default\",\"Name\":\"SalesYTD\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesPerson_SalesYTD\"},{\"Kind\":\"Default\",\"Name\":\"SalesLastYear\",\"DefaultDefinition\":\"((0.00))\",\"DefaultConstraintName\":\"DF_SalesPerson_SalesLastYear\"},{\"Kind\":\"Default\",\"Name\":\"rowguid\",\"DefaultDefinition\":\"(newid())\",\"DefaultConstraintName\":\"DF_SalesPerson_rowguid\"},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_SalesPerson_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_SalesPerson_rowguid\",\"Columns\":[{\"Name\":\"rowguid\",\"IsDescending\":false}],\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesPerson_Employee_BusinessEntityID\",\"ReferencedSchema\":\"HumanResources\",\"ReferencedTable\":\"Employee\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"ForeignKey\",\"Definition\":{\"Name\":\"FK_SalesPerson_SalesTerritory_TerritoryID\",\"ReferencedSchema\":\"Sales\",\"ReferencedTable\":\"SalesTerritory\",\"Columns\":[{}],\"DeleteAction\":\"NO_ACTION\",\"UpdateAction\":\"NO_ACTION\",\"IsSystemNamed\":false}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesPerson_Bonus\",\"Definition\":\"([Bonus]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"Bonus\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesPerson_CommissionPct\",\"Definition\":\"([CommissionPct]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"CommissionPct\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesPerson_SalesLastYear\",\"Definition\":\"([SalesLastYear]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"SalesLastYear\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesPerson_SalesQuota\",\"Definition\":\"([SalesQuota]\\u003E(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"SalesQuota\"}},{\"Kind\":\"Check\",\"Definition\":{\"Name\":\"CK_SalesPerson_SalesYTD\",\"Definition\":\"([SalesYTD]\\u003E=(0.00))\",\"IsDisabled\":false,\"IsSystemNamed\":false,\"ParentColumn\":\"SalesYTD\"}}]")]
 public partial struct SalesPerson {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int BusinessEntityID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int? TerritoryID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal? SalesQuota { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal Bonus { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"smallmoney",null,IsSynthetic=false)]
     public partial decimal CommissionPct { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal SalesYTD { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"money",null,IsSynthetic=false)]
     public partial decimal SalesLastYear { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(16,"uniqueidentifier",null,IsSynthetic=false)]
     public partial global::System.Guid rowguid { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@SalesQuota)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@Bonus)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@CommissionPct)){Storage=global::Seamless.Database.SqlColumnStorage.SmallMoney,Length=4},
+        new(nameof(@SalesYTD)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@SalesLastYear)){Storage=global::Seamless.Database.SqlColumnStorage.Money,Length=8},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Default", @Name="Bonus", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesPerson_Bonus"}, new {@Kind="Default", @Name="CommissionPct", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesPerson_CommissionPct"}, new {@Kind="Default", @Name="SalesYTD", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesPerson_SalesYTD"}, new {@Kind="Default", @Name="SalesLastYear", @DefaultDefinition="((0.00))", @DefaultConstraintName="DF_SalesPerson_SalesLastYear"}, new {@Kind="Default", @Name="rowguid", @DefaultDefinition="(newid())", @DefaultConstraintName="DF_SalesPerson_rowguid"}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_SalesPerson_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_SalesPerson_rowguid", @Columns=new object?[]{new {@Name="rowguid", @IsDescending=false}}, @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_SalesPerson_Employee_BusinessEntityID", @ReferencedSchema="HumanResources", @ReferencedTable="Employee", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="ForeignKey", @Definition=new {@Name="FK_SalesPerson_SalesTerritory_TerritoryID", @ReferencedSchema="Sales", @ReferencedTable="SalesTerritory", @Columns=new object?[]{new object()}, @DeleteAction="NO_ACTION", @UpdateAction="NO_ACTION", @IsSystemNamed=false}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesPerson_Bonus", @Definition="([Bonus]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="Bonus"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesPerson_CommissionPct", @Definition="([CommissionPct]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="CommissionPct"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesPerson_SalesLastYear", @Definition="([SalesLastYear]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="SalesLastYear"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesPerson_SalesQuota", @Definition="([SalesQuota]>(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="SalesQuota"}}, new {@Kind="Check", @Definition=new {@Name="CK_SalesPerson_SalesYTD", @Definition="([SalesYTD]>=(0.00))", @IsDisabled=false, @IsSystemNamed=false, @ParentColumn="SalesYTD"}}};
 }

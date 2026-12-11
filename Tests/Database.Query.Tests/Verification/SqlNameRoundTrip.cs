@@ -25,7 +25,7 @@ public sealed class SqlNameRoundTrip{
         var context=new AssemblyLoadContext(nameof(空白入りの名前は取り込みから目録へ同じ名前で戻る),isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
-            var catalog=SeamlessCatalogReader.Read(assembly.GetType("NameRoundTrip.NameRoundTrip",true)!).Catalog;
+            var catalog=SeamlessCatalogReader.Read(assembly.GetType("NameRoundTrip.DatabaseContainer",true)!).Catalog;
             var back=Assert.Single(Assert.Single(catalog.Schemas,static schema=>schema.Name=="Human Resources").Tables);
             Assert.Equal("Order Lines",back.Name);
             Assert.Equal(["Line ID","Unit Price"],back.Columns.Select(static column=>column.Name).ToArray());
@@ -47,7 +47,7 @@ public sealed class SqlNameRoundTrip{
         var context=new AssemblyLoadContext(nameof(空白入りの名前は取り込みから同じSQLへ戻る),isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
-            var back=SeamlessCatalogReader.Read(assembly.GetType("NameRoundTrip.NameRoundTrip",true)!).Catalog;
+            var back=SeamlessCatalogReader.Read(assembly.GetType("NameRoundTrip.DatabaseContainer",true)!).Catalog;
             var expected=Seamless.Database.SqlServer.SqlServerSchemaScript.Create(original);
             var actual=Seamless.Database.SqlServer.SqlServerSchemaScript.Create(back);
             Assert.Contains(expected.Tables,static sql=>sql.Contains("[Human Resources].[Order Lines]",StringComparison.Ordinal)&&sql.Contains("[Unit Price]",StringComparison.Ordinal));

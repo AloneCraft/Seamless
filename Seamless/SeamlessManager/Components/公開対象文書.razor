@@ -16,20 +16,21 @@
         @if(表示中か&&SQL実行履歴対応か){<SQL実行履歴 @key="DB.Id" DBID="@DB.Id" 閲覧権限を管理できるか="@DB.CanManageSqlHistoryReaders"/>}
     }
     else{
-        <nav class="表示切替" aria-label="@表示文言.取得("文書の表示")">
-            <button role="tab" aria-selected="@(表示==表示項目.データ)" @onclick="()=>表示=表示項目.データ">@表示文言.取得("データ")</button>
-            @if(詳細?.ViewSource is{} ソース){
-                @if(ソース.OriginalCSharp is not null){<button role="tab" aria-selected="@(表示==表示項目.最適化前)" @onclick="()=>表示=表示項目.最適化前">@表示文言.取得("最適化前の C#")</button>}
-                @if(ソース.OriginalCSharp is not null||ソース.OptimizedCSharp is not null){<button role="tab" aria-selected="@(表示==表示項目.最適化後)" @onclick="()=>表示=表示項目.最適化後">@表示文言.取得("最適化後の C#")</button>}
-                @if(ソース.ImportedSql is not null){<button role="tab" aria-selected="@(表示==表示項目.取り込み元SQL)" @onclick="()=>表示=表示項目.取り込み元SQL">@表示文言.取得("取り込み元の SQL")</button>}
-            }
-        </nav>
+        var タブ=タブ項目();
+        var 表示ID=表示タブ列.選択を解決(タブ.Select(項目=>項目.ID),状態.公開表示)!;
+        var 表示=Enum.Parse<表示項目>(表示ID);
+        <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 項目="タブ" 選択ID="@表示ID" 接頭辞="@状態.ID"
+                  選択変更時="項目=>状態.公開表示=項目"/>
+        <div role="tabpanel" id="@表示タブ列.欄ID(状態.ID,表示ID)" aria-label="@タブ.Single(項目=>項目.ID==表示ID).ラベル">
         @if(案内 is not null){<p role="status">@案内</p>}
         @if(読込中か){<p role="status">@表示文言.取得("読み込み中...")</p>}
         @if(表示!=表示項目.データ&&詳細?.ViewSource is{} 本文){
             var text=表示 switch{表示項目.最適化前=>本文.OriginalCSharp,表示項目.最適化後=>本文.OptimizedCSharp,表示項目.取り込み元SQL=>本文.ImportedSql,_=>null};
-            if(text is not null){<pre role="tabpanel"><code>@text</code></pre>}
-            else if(表示==表示項目.最適化後){<p role="tabpanel">@表示文言.取得("生成コードなし")</p>}
+            if(text is not null){
+                <コードエディター @key="表示" 値="@text" ラベル="@タブ.Single(項目=>項目.ID==表示ID).ラベル" 読み取り専用か="true"
+                             Sqlか="@(表示==表示項目.取り込み元SQL)"/>
+            }
+            else if(表示==表示項目.最適化後){<p>@表示文言.取得("生成コードなし")</p>}
         }else if(詳細 is not null){
             <dl class="対象情報">
                 <dt>@表示文言.取得("種類")</dt><dd>@状態.対象.Kind</dd>
@@ -60,14 +61,15 @@
                     </ul></dd>
                 }
             </dl>
-            @if(!行参照可能か&&状態.対象.Kind is not ("SystemView" or "SystemProperty")){<p role="status">@表示文言.取得("データの参照にはReadRows権限が必要です。")</p>}
-            else if(状態.対象.Kind is "Table" or "Set" or "SystemView" or "SystemProperty"){
-                <結果グリッド DB名="@DB.Name" テーブル名="@状態.対象.Id" 公開版="DB.Version" 表示中か="表示中か" 編集可能か="false"/>
+            @if(状態.対象.Kind is "Table" or "Set" or "SystemView" or "SystemProperty"){
+                @if(!行参照可能か&&状態.対象.Kind is not ("SystemView" or "SystemProperty")){<p role="status">@表示文言.取得("データの参照にはReadRows権限が必要です。")</p>}
+                else{<結果グリッド DB名="@DB.Name" テーブル名="@状態.対象.Id" 公開版="DB.Version" 表示中か="表示中か" 編集可能か="false"/>}
             }else if(!実行可能か){<p role="status">@表示文言.取得("ビューと関数の実行にはExecute権限が必要です。")</p>}
             else{
                 <関数データ DB名="@DB.Name" 定義ID="@DB.DefinitionId" 対象="状態.対象" 関数="関数対象" 公開版="対象版" 表示中か="表示中か" 実行可能か="true" 計測設定可能か="false"/>
             }
         }
+        </div>
     }
 </section>
 @code{
@@ -98,7 +100,15 @@
     [Parameter]public bool 実行可能か{get;set;}
     private CatalogObjectDetails? 詳細;
     private enum 表示項目{データ,最適化前,最適化後,取り込み元SQL}
-    private 表示項目 表示;
+    private 表示タブ列.項目情報[] タブ項目(){
+        var 項目=new List<表示タブ列.項目情報>{new(nameof(表示項目.データ),表示文言.取得("データ"),"データ")};
+        if(this.詳細?.ViewSource is{} ソース){
+            if(ソース.OriginalCSharp is not null){項目.Add(new(nameof(表示項目.最適化前),表示文言.取得("最適化前の C#"),"ソース"));}
+            if(ソース.OriginalCSharp is not null||ソース.OptimizedCSharp is not null){項目.Add(new(nameof(表示項目.最適化後),表示文言.取得("最適化後の C#"),"ソース"));}
+            if(ソース.ImportedSql is not null){項目.Add(new(nameof(表示項目.取り込み元SQL),表示文言.取得("取り込み元の SQL"),"ソース"));}
+        }
+        return 項目.ToArray();
+    }
     private string? 案内,読込キー;
     private bool 読込中か,破棄済みか;
     private CancellationTokenSource? 取消;
@@ -109,12 +119,13 @@
     protected override async Task OnParametersSetAsync(){
         if(!this.表示中か||this.状態.対象 is null){if(this.読込中か){this.取消?.Cancel();this.読込キー=null;}return;}
         var キー=this.DB.Id+"|"+this.DB.Version+"|"+this.DB.ArtifactHash+"|"+this.カタログ版+"|"+this.状態.対象.Id+"|"+this.対象版;
-        if(this.読込キー==キー){return;}this.読込キー=キー;this.取消?.Cancel();this.取消?.Dispose();this.取消=new();var 取消=this.取消.Token;var 世代=++this.世代;this.読込中か=true;this.詳細=null;this.案内=null;this.表示=表示項目.データ;
+        if(this.読込キー==キー){return;}this.読込キー=キー;this.取消?.Cancel();this.取消?.Dispose();this.取消=new();var 取消=this.取消.Token;var 世代=++this.世代;this.読込中か=true;this.詳細=null;this.案内=null;
         try{
             CatalogObjectDetails 詳細;
             if(this.状態.登録関数か){var 関数=await this.管理.GetFunctionDetailsAsync(this.関数対象!,取消);if(関数.Function.Version!=this.対象版||関数.Function.ArtifactHash!=this.状態.関数!.ArtifactHash){throw new ManagementException("CatalogChanged",表示文言.取得("公開情報が変わりました。一覧を更新してください。"));}詳細=new(this.状態.対象,関数.Columns,[],関数.Parameters,関数.ReturnType,関数.Source);}
             else{詳細=await this.管理.GetObjectDetailsAsync(new(this.DB.Id,this.カタログ版,ObjectId:this.状態.対象.Id),取消);if(詳細.Source.Version!=this.DB.Version||詳細.Source.ArtifactHash!=this.DB.ArtifactHash||詳細.Object.Id!=this.状態.対象.Id||詳細.Object.Kind!=this.状態.対象.Kind||詳細.Object.Schema!=this.状態.対象.Schema){throw new ManagementException("CatalogChanged",表示文言.取得("公開情報が変わりました。一覧を更新してください。"));}}
             if(this.破棄済みか||取消.IsCancellationRequested||世代!=this.世代){return;}this.詳細=詳細;
+            this.状態.公開表示=表示タブ列.選択を解決(this.タブ項目().Select(項目=>項目.ID),this.状態.公開表示)!;
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
         catch(Exception 例外){if(!this.破棄済みか&&世代==this.世代){this.案内=例外.Message;}}
         finally{if(!this.破棄済みか&&世代==this.世代){this.読込中か=false;}}

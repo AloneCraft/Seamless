@@ -11,6 +11,89 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class TreeExpansion{
+    [Fact]public async Task RootClassificationsKeepTheirScopeAndASchemaUsesTheSharedCSharpPanel(){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
+        var database=new CatalogDatabase("first","first","first",1,"",false);
+        var definition=Designer.AddSchema(Designer.Empty(database.DefinitionId,database.Name),"Sales");
+        definition=Designer.Apply(definition,new("Invoices","Sales",[new("Id","int",true)],[]));
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? workspace=null;
+            var output=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["Capture"]=(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value),
+                ["利用者"]=new UserInfo("owner",[new("*",ManagementPermission.All)],false)
+            }));
+            Assert.NotNull(workspace);
+            const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            var type=typeof(管理ワークスペース);
+            type.GetField("操作受付中か",flags)!.SetValue(workspace,true);
+            type.GetField("DB一覧",flags)!.SetValue(workspace,new[]{database});
+            var documents=(Dictionary<string,Document>)type.GetField("文書一覧",flags)!.GetValue(workspace)!;
+            documents.Add(database.Id,new(database,Version(database.Id) with{Definition=definition},null));
+            var select=(Task)type.GetMethod("ツリー分類選択時Async",flags)!
+                .Invoke(workspace,[database.Id,"","Table"])!;
+            await select;
+            workspace.Refresh();
+            Assert.Contains("DB 直下にテーブルはありません。",System.Net.WebUtility.HtmlDecode(output.ToHtmlString()));
+            await (Task)type.GetMethod("ツリースキーマ選択時",flags)!
+                .Invoke(workspace,[database.Id,"Sales"])!;
+            workspace.Refresh();
+            var html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            Assert.Contains("aria-selected=\"true\" aria-controls=\"schema-source\"",html);
+            Assert.Contains("id=\"schema-source\" role=\"tabpanel\" aria-label=\"C#\"",html);
+            Assert.Contains("class=\"比較エディター\"",html);
+            Assert.Contains("Schemas/Sales.cs",html);
+        });
+    }
+
+    [Theory][InlineData(true,false)][InlineData(false,false)][InlineData(true,true)]
+    public async Task SchemaGroupDisplaysDraftCodeOnlyWithSourcePermission(bool canReadSource,bool empty){
+        var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
+        var database=new CatalogDatabase("first","first","first",1,"",false);
+        var published=Designer.Empty(database.DefinitionId,database.Name);
+        if(!empty){published=Designer.AddSchema(published,"Sales");}
+        var draft=empty?published:Designer.AddSchema(published,"DraftOnly");
+        var user=new UserInfo("owner",[new("*",canReadSource?ManagementPermission.All:ManagementPermission.View)],false);
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? workspace=null;
+            var output=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",user}
+            }));
+            Assert.NotNull(workspace);
+            var workspaceType=typeof(管理ワークスペース);
+            const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+            workspaceType.GetField("操作受付中か",flags)!.SetValue(workspace,true);
+            workspaceType.GetField("DB一覧",flags)!.SetValue(workspace,new[]{database});
+            var document=new Document(database,Version(database.Id) with{Definition=published},null);
+            document.下書き定義を変更(draft);
+            var documents=(Dictionary<string,Document>)workspaceType.GetField("文書一覧",flags)!.GetValue(workspace)!;
+            documents.Add(database.Id,document);
+            await (Task)workspaceType.GetMethod("ツリー分類選択時Async",flags)!.Invoke(workspace,[database.Id,"",ツリー展開状態.スキーマ分類])!;
+            workspace.Refresh();
+            var html=System.Net.WebUtility.HtmlDecode(output.ToHtmlString());
+            if(empty){
+                Assert.Contains("スキーマがありません。",html);
+                Assert.DoesNotContain("<textarea",html);
+            }else if(canReadSource){
+                Assert.Contains("aria-label=\"スキーマ一覧の C#\"",html);
+                Assert.Contains("Schemas/DraftOnly.cs",html);
+                Assert.Contains("class=\"比較エディター\"",html);
+                Assert.Contains("data-比較コードコピー=\"a\"",html);
+                Assert.Contains("data-比較コードコピー=\"b\"",html);
+                Assert.DoesNotContain("class=\"テキストボタン\">Sales</button>",html);
+            }else{
+                Assert.Contains("この DB の C# ソースを閲覧する権限がありません。",html);
+                Assert.DoesNotContain("global::first.Schemas.DraftOnly DraftOnly",html);
+                Assert.DoesNotContain("aria-label=\"スキーマ一覧の C#\"",html);
+            }
+        });
+    }
+
     [Fact]public async Task DraftFunctionMarksOnlyItsBranchAndClearsWhenTheChangeIsUndone(){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();
         var fake=(TreeOperations)(object)operations;
@@ -273,8 +356,9 @@ public sealed class TreeExpansion{
         var document=new Document(new("first","first","first",1,"",false),new(definition,1,"owner",DateTimeOffset.UtcNow),null);
         Get<Dictionary<string,Document>>(workspace,"文書一覧").Add("first",document);
         var function=Assert.Single(document.オブジェクト,item=>item.Id=="dbo0.Find");
-        var pending=Get<List<(long,string)>>(workspace,"実行中の操作");
-        pending.Add((1,"削除しています…"));
+        var pending=Get<System.Collections.IList>(workspace,"実行中の操作");
+        var entryType=pending.GetType().GetGenericArguments()[0];
+        pending.Add(Activator.CreateInstance(entryType,1L,"削除しています…",null,Environment.TickCount64,false));
         var occupied=await (Task<ツリー操作結果>)Invoke(workspace,"ツリー削除Async","first",function,false)!;
         Assert.NotNull(occupied.案内);
         var removed=await (Task<ツリー操作結果>)Invoke(workspace,"ツリー削除Async","first",function,true)!;
@@ -409,7 +493,7 @@ public sealed class TreeExpansion{
         ((TreeOperations)(object)operations).Read=id=>{reads++;if(reads==1){return pending.Task;}return Task.FromResult(Version(id));};
         await using var workspace=Workspace(operations);
         var selecting=(Task)Invoke(workspace,"DBを開く時Async","second")!;
-        Assert.False(selecting.IsCompleted);Assert.NotEmpty(Get<List<(long,string)>>(workspace,"実行中の操作"));
+        Assert.False(selecting.IsCompleted);Assert.NotEmpty(Get<System.Collections.IList>(workspace,"実行中の操作"));
         await(Task)Invoke(workspace,"DBツリー開閉時Async","second",true)!;
         var state=(ツリー展開状態)Invoke(workspace,"DBツリー状態","second")!;Assert.True(state.展開中か);
         await(Task)Invoke(workspace,"DBツリー開閉時Async","second",false)!;Assert.False(state.展開中か);

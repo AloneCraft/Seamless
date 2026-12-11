@@ -6,7 +6,7 @@ namespace Seamless.Database;
 internal sealed record DatabaseForeignKey(string? Name,Type Referenced,PropertyInfo[] Columns,PropertyInfo[] ReferencedColumns);
 
 /// <summary>行型に宣言した副索引1つ(実行時)。</summary>
-internal sealed record DatabaseIndex(string? Name,PropertyInfo Column,bool UseColumnCollation);
+internal sealed record DatabaseIndex(string? Name,PropertyInfo Column,bool UseColumnCollation,int Order,bool IsUnique,bool IsDescending);
 
 /// <summary>
 /// 識別子と <see cref="SqlNameAttribute"/> から SQL の名前を決め、行型の <see cref="ForeignKeyAttribute{TReferenced}"/>・<see cref="IndexAttribute"/> を読む(実行時)。
@@ -19,6 +19,10 @@ internal static class DatabaseNames{
     /// <summary>SQL の名前。<see cref="SqlNameAttribute"/> があればその名前、無ければ識別子。</summary>
     public static string Of(MemberInfo member)=>名前.GetOrAdd(member,static item=>Data(item,"Seamless.Database.SqlNameAttribute").FirstOrDefault()
         ?.ConstructorArguments[0].Value as string??item.Name);
+    public static string ContainerOf(Type type){
+        if(type.Name==nameof(DatabaseContainer)&&type.Namespace is{} ns){return ns[(ns.LastIndexOf('.')+1)..];}
+        return type.Name;
+    }
     /// <summary>表のスキーマ名。スキーマ型の中の表ならスキーマ型の名前、Container の直下なら空。</summary>
     public static string SchemaOf(DatabaseTableDeclaration table)=>table.Access.Length>1?Of(table.Access[^2].PropertyType):"";
     /// <summary>
@@ -61,11 +65,23 @@ internal static class DatabaseNames{
     public static string ForeignKeyName(string child,string referenced,IEnumerable<string> columns)=>"FK_"+child+"_"+referenced+"_"+string.Join("_",columns);
     /// <summary>名前を明示していない索引の名前。</summary>
     public static string IndexName(string table,string column)=>"IX_"+table+"_"+column;
-    /// <summary><see cref="KeyAttribute"/> を付けた列。書いた順。</summary>
-    public static PropertyInfo[] KeyColumns(Type row)=>Columns(row).Where(static property=>Data(property,"Seamless.Database.KeyAttribute").Any()).ToArray();
+    /// <summary><see cref="KeyAttribute"/> を付けた列。明示位置があるときは位置順。</summary>
+    public static PropertyInfo[] KeyColumns(Type row){
+        var entries=Columns(row).Select(property=>(Property:property,Attribute:Data(property,"Seamless.Database.KeyAttribute").SingleOrDefault()))
+            .Where(static item=>item.Attribute is not null).Select(static item=>(item.Property,
+                Order:item.Attribute!.ConstructorArguments.FirstOrDefault().Value as int?)).ToArray();
+        if(entries.Any(static item=>item.Order is not null)){
+            Array.Sort(entries,static (left,right)=>Nullable.Compare(left.Order,right.Order));
+            if(entries.Where((item,index)=>item.Order!=index).Any()){
+                throw new InvalidDataException($"{row.FullName} の主キーには、すべての列に 0 から連続する重複しない位置を指定してください。");
+            }
+        }
+        return entries.Select(static item=>item.Property).ToArray();
+    }
     /// <summary>行型の <see cref="IndexAttribute"/>。</summary>
     public static DatabaseIndex[] Indexes(Type row)=>Columns(row).SelectMany(static column=>Data(column,"Seamless.Database.IndexAttribute")
-        .Select(index=>new DatabaseIndex(Named<string>(index,"Name"),column,Named<bool>(index,"UseColumnCollation")))).ToArray();
+        .Select(index=>new DatabaseIndex(Named<string>(index,"Name"),column,Named<bool>(index,"UseColumnCollation"),
+            (int)index.ConstructorArguments[0].Value!,Named<bool>(index,"IsUnique"),Named<bool>(index,"IsDescending")))).ToArray();
     /// <summary>行型の外部キー。束ねられない宣言は <see cref="InvalidOperationException"/>(生成器が SDB015 で先に止める)。</summary>
     public static DatabaseForeignKey[] ForeignKeys(Type row){
         var result=new List<DatabaseForeignKey>();

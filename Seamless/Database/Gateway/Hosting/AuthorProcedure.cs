@@ -213,7 +213,8 @@ internal sealed class RoutineReceiverLease:IDisposable{
 }
 
 internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationToken cancellation,SessionContext session,string procedure,bool implicitWrite,
-    Action<string,string,string[],object?[]>? insert,Func<string,string,IReadOnlyList<QueryResult>>? execute,Func<string>? currentUser):IProcedureOutput,ISqlProcedureWriteControl,IDisposable{
+    Action<string,string,string[],object?[]>? insert,Func<string,string,IReadOnlyList<QueryResult>>? execute,Func<string>? currentUser,
+    Func<ProcedureMutation,int>? mutate,Action? rollback=null):IProcedureOutput,ISqlProcedureWriteControl,IDisposable{
     private readonly List<QueryResult> results=[];
     private bool disposed;
     internal IReadOnlyList<QueryResult> Results=>this.results;
@@ -222,7 +223,7 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
     public short TransactionState=>implicitWrite?(short)0:(short)session.TransactionState;
     public string CurrentUser=>currentUser?.Invoke()??throw new SqlQueryException("The procedure cannot read the SQL database user.",40515);
     public IDisposable EnterTry()=>session.EnterProcedureTry();
-    public IDisposable EnterCatch(SqlQueryException error,int statementLine)=>session.EnterProcedureCatch(error,procedure,statementLine);
+    public IDisposable EnterCatch(SqlQueryException error,int statementLine)=>session.EnterProcedureCatch(error,procedure,statementLine,error.ProcedureState??1);
     public void Execute(string schema,string name){
         ObjectDisposedException.ThrowIf(this.disposed,this);
         cancellation.ThrowIfCancellationRequested();
@@ -236,6 +237,37 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
         cancellation.ThrowIfCancellationRequested();
         if(insert is null){throw new SqlQueryException("The procedure is read only.",229);}
         insert(schema,table,columns,values);
+    }
+    public int DeleteWhere<TRow>(string schema,string table,Func<TRow,bool> predicate){
+        ArgumentNullException.ThrowIfNull(predicate);
+        return this.Mutate(new(schema,table,typeof(TRow),row=>predicate((TRow)row)));
+    }
+    public int UpdateWhere<TRow,TValue>(string schema,string table,string property,Func<TRow,bool> predicate,Func<TRow,TValue> value){
+        ArgumentNullException.ThrowIfNull(property);
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(value);
+        return this.Mutate(new(schema,table,typeof(TRow),row=>predicate((TRow)row),(property,row=>value((TRow)row))));
+    }
+    private int Mutate(ProcedureMutation mutation){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        cancellation.ThrowIfCancellationRequested();
+        if(mutate is null){throw new SqlQueryException("The procedure is read only.",229);}
+        return mutate(mutation);
+    }
+    public void RollbackTransaction(){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        if(rollback is null){throw new SqlQueryException("This procedure cannot roll back a transaction.",40515);}
+        rollback();
+    }
+    public T? AssignWithAnsiWarningsOff<T>(Func<T?> convert,int errorNumber,int errorState,int statementLine) where T:struct{
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        try{return convert();}
+        catch(Exception error) when(error is OverflowException or SqlQueryException{Number:220 or 232 or 237 or 242 or 8115}
+            or SqlServer.Functions.SqlFunctionException{Number:220 or 232 or 237 or 242 or 8115}){
+            if(session.ArithAbort){throw new SqlQueryException(error.Message,errorNumber,statementLine){ProcedureState=errorState};}
+            this.Print("Arithmetic overflow occurred.");
+            return null;
+        }
     }
     public void Print(string? text){
         ObjectDisposedException.ThrowIf(this.disposed,this);
@@ -274,3 +306,6 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
     }
     public void Dispose()=>this.disposed=true;
 }
+
+internal sealed record ProcedureMutation(string Schema,string Table,Type RowType,Func<object,bool> Predicate,
+    (string Property,Func<object,object?> Value)? Assignment=null);

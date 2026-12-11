@@ -1,7 +1,14 @@
 @implements IDisposable
 @inject IManagementOperations 管理
 <section class="問い合わせ結果" aria-label="@表示文言.取得("C# クエリ")">
-    <コードエディター @ref="本文編集" 値="@本文" 値変更時="本文変更時Async" 行数="12" ラベル="C# クエリ" 補完範囲="補完範囲"/>
+    <コードエディター @ref="本文編集" 値="@本文" 値変更時="本文変更時Async" 行数="12" ラベル="C# クエリ" 補完範囲="補完範囲"
+        診断="@(診断.Where(本文にある診断か).ToArray())">
+        <診断補助操作 Context="項目">
+            @if(項目.Code=="CS1061"&&補完範囲 is not null){
+                <button type="button" class="控えめボタン コード診断修正" disabled="@実行中か" data-ui-sound="open" @onclick="()=>修正候補時Async(項目)">@表示文言.取得("修正候補を確認")</button>
+            }
+        </診断補助操作>
+    </コードエディター>
     @if(補完範囲 is not null){
         <button type="button" class="控えめボタン" aria-expanded="@図を表示か" @onclick="()=>図を表示か=!図を表示か">@表示文言.取得("クエリの配線図（試作）")</button>
         @if(図を表示か){
@@ -39,9 +46,9 @@
     @if(実行中か){<p class="処理表示" role="status">@表示文言.取得("実行しています…")</p>}
     <span hidden data-ui-sound-notice="@完了音">@完了番号</span>
     @if(案内 is not null){<p role="status">@案内</p>}
-    @if(診断.Length>0){
+    @if(診断.Any(項目=>!本文にある診断か(項目))){
         <ul aria-label="@表示文言.取得("診断")" aria-live="polite" data-ui-sound-warning="@(診断.Any(項目=>項目.Severity=="Warning")?true:(bool?)null)">
-            @foreach(var 項目 in 診断){
+            @foreach(var 項目 in 診断.Where(項目=>!本文にある診断か(項目))){
                 <li>@項目.Code · @表示文言.取得("{0} 行目",this.診断行(項目)) · @項目.Message
                     @if(項目.Code=="CS1061"&&補完範囲 is not null){
                         <button type="button" class="控えめボタン" disabled="@実行中か" data-ui-sound="open" @onclick="()=>修正候補時Async(項目)">@表示文言.取得("修正候補を確認")</button>
@@ -92,6 +99,7 @@
     [Parameter]public EventCallback<string> 本文変更時{get;set;}
     private string? 案内;
     private DiagnosticInfo[] 診断=[];
+    private bool 本文にある診断か(DiagnosticInfo 項目)=>項目.Path=="Query.cs"&&項目.Start>=0&&項目.Start<=this.本文.Length;
     private int 診断行(DiagnosticInfo 項目)=>this.本文.Take(項目.Start).Count(文字=>文字=='\n')+1;
     private List<(CodeQuickFix 修正,string 本文)> 修正候補=[];
     private ObjectExecutionResult? 結果;

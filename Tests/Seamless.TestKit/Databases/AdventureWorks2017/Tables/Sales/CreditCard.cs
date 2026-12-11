@@ -4,19 +4,21 @@
 
 namespace AdventureWorks2017.Tables.Sales;
 
-[global::Seamless.Database.ImportedDatabaseObject("[{\"Kind\":\"Identity\",\"Name\":\"CreditCardID\",\"IdentitySeed\":1,\"IdentityIncrement\":1,\"InitialIdentityValue\":19237},{\"Kind\":\"Default\",\"Name\":\"ModifiedDate\",\"DefaultDefinition\":\"(getdate())\",\"DefaultConstraintName\":\"DF_CreditCard_ModifiedDate\"},{\"Kind\":\"UniqueKey\",\"Definition\":{\"Name\":\"AK_CreditCard_CardNumber\",\"Columns\":[{\"Name\":\"CardNumber\",\"IsDescending\":false}],\"IsSystemNamed\":false}}]")]
 public partial struct CreditCard {
     [global::Seamless.Database.Key]
-    [global::Seamless.Database.ImportedDatabaseColumn(4,"int",null,IsSynthetic=false)]
     public partial int CreditCardID { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(50,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string CardType { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(25,"nvarchar","SQL_Latin1_General_CP1_CI_AS",IsSynthetic=false)]
+    [global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]
     public partial string CardNumber { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(1,"tinyint",null,IsSynthetic=false)]
     public partial byte ExpMonth { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(2,"smallint",null,IsSynthetic=false)]
     public partial short ExpYear { get; }
-    [global::Seamless.Database.ImportedDatabaseColumn(8,"datetime",null,IsSynthetic=false)]
     public partial global::System.DateTime ModifiedDate { get; }
+
+    internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[
+        new(nameof(@CardType)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=50},
+        new(nameof(@CardNumber)){Storage=global::Seamless.Database.SqlColumnStorage.NVarChar,Length=25},
+        new(nameof(@ModifiedDate)){Storage=global::Seamless.Database.SqlColumnStorage.DateTime,Length=8},
+    ];
+    internal static readonly object?[] __SqlTableRules=new object?[]{new {@Kind="Identity", @Name="CreditCardID", @IdentitySeed=1, @IdentityIncrement=1, @InitialIdentityValue=19237}, new {@Kind="Default", @Name="ModifiedDate", @DefaultDefinition="(getdate())", @DefaultConstraintName="DF_CreditCard_ModifiedDate"}, new {@Kind="UniqueKey", @Definition=new {@Name="AK_CreditCard_CardNumber", @Columns=new object?[]{new {@Name="CardNumber", @IsDescending=false}}, @IsSystemNamed=false}}};
 }

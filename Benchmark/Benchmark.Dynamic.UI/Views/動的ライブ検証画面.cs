@@ -13,6 +13,9 @@ namespace Benchmark.Dynamic.UI;
 /// 実行中は CPU を使うので、タブを開いただけでは始めず「開始」を押したときだけ動く。
 /// </summary>
 public sealed partial class 動的ライブ検証画面:ContentView{
+    internal SourceTarget 選択中ソース=>対象一覧[Math.Max(0,this.対象選択.SelectedIndex)];
+    private readonly Shared.UI.Widgets.ProgressTimelineView タイムライン=new(){AutomationId="動的ライブ.タイムライン"};
+    private int 進捗番号;
     public アプリ操作排他? 実行排他{get;set;}
     public Func<(int 最適化,WorkerStorageSettings 設定)>? 測定設定を取得{get;set;}
     private const int ログ最大件数=250;
@@ -112,7 +115,7 @@ public sealed partial class 動的ライブ検証画面:ContentView{
 
     private View 画面を作る(){
         var 全体=new Grid{
-            RowDefinitions=[new RowDefinition(GridLength.Auto),new RowDefinition(GridLength.Star)],
+            RowDefinitions=[new RowDefinition(GridLength.Auto),new RowDefinition(GridLength.Auto),new RowDefinition(GridLength.Star)],
             ColumnDefinitions=[
                 new ColumnDefinition(new GridLength(240)),
                 new ColumnDefinition(GridLength.Star),
@@ -125,9 +128,11 @@ public sealed partial class 動的ライブ検証画面:ContentView{
         var 上部=this.上部を作る();
         全体.Add(上部,0,0);
         Grid.SetColumnSpan(上部,3);
-        全体.Add(this.左列を作る(),0,1);
-        全体.Add(this.中央列を作る(),1,1);
-        全体.Add(this.右列を作る(),2,1);
+        全体.Add(this.タイムライン,0,1);
+        Grid.SetColumnSpan((BindableObject)this.タイムライン,3);
+        全体.Add(this.左列を作る(),0,2);
+        全体.Add(this.中央列を作る(),1,2);
+        全体.Add(this.右列を作る(),2,2);
         return 全体;
     }
 
@@ -357,10 +362,12 @@ public sealed partial class 動的ライブ検証画面:ContentView{
         var 取消=new CancellationTokenSource();
         this.取消=取消;
         this.実行中=true;
+        var 番号=this.進捗番号=this.タイムライン.Start("ライブ検証を準備中");
         this.一時停止中=false;
         this.一時停止ボタン.Text="一時停止";
         this.ボタン状態を更新する();
         this.実行タスク=Task.Run(async()=>{
+            var 結果=Shared.UI.Core.ProgressOutcome.Succeeded;
             try{
                 await this.サービス.実行Async(
                     設定,
@@ -368,7 +375,9 @@ public sealed partial class 動的ライブ検証画面:ContentView{
                     段階=>MainThread.BeginInvokeOnMainThread(()=>this.段階を表示する(段階,true)),
                     取消.Token).ConfigureAwait(false);
             }catch(OperationCanceledException) when(取消.IsCancellationRequested){
+                結果=Shared.UI.Core.ProgressOutcome.Cancelled;
             }catch(Exception 例外){
+                結果=Shared.UI.Core.ProgressOutcome.Failed;
                 MainThread.BeginInvokeOnMainThread(()=>{
                     this.状態表示.Text="検証エラー: "+例外.Message;
                     this.状態表示.TextColor=動的ライブ配色.失敗;
@@ -377,6 +386,7 @@ public sealed partial class 動的ライブ検証画面:ContentView{
                 予約?.Dispose();
                 MainThread.BeginInvokeOnMainThread(()=>{
                     if(ReferenceEquals(this.取消,取消)){
+                        this.タイムライン.Finish(番号,結果,this.状態表示.Text??"");
                         this.実行中=false;
                         this.ボタン状態を更新する();
                     }
@@ -403,17 +413,20 @@ public sealed partial class 動的ライブ検証画面:ContentView{
         this.一時停止中=false;
         this.ボタン状態を更新する();
         this.状態表示.Text="停止しました";
+        this.タイムライン.Finish(this.進捗番号,Shared.UI.Core.ProgressOutcome.Cancelled,this.状態表示.Text);
     }
 
     private void 一時停止を切り替える(){
         if(this.一時停止中){
             this.一時停止中=false;
             this.一時停止ボタン.Text="一時停止";
+            this.タイムライン.SetPaused(this.進捗番号,false);
             this.再開待ち?.TrySetResult();
         }else{
             this.一時停止中=true;
             this.再開待ち=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             this.一時停止ボタン.Text="再開";
+            this.タイムライン.SetPaused(this.進捗番号,true);
         }
     }
 
@@ -432,7 +445,11 @@ public sealed partial class 動的ライブ検証画面:ContentView{
     // ---- 結果の受け取りと表示 ----
 
     private async Task 結果を受け取るAsync(動的ライブ結果 結果,CancellationToken 取消){
-        await MainThread.InvokeOnMainThreadAsync(()=>this.結果を表示する(結果,true));
+        await MainThread.InvokeOnMainThreadAsync(()=>{
+            if(取消.IsCancellationRequested){return;}
+            this.結果を表示する(結果,true);
+            this.タイムライン.Report(this.進捗番号,結果.対象.ToString(),this.総数,null,"試行",$"{結果.対象} · {this.総数:N0} 試行");
+        });
         var 待ち=this.速度の待ち;
         if(待ち>0){
             await Task.Delay(待ち,取消).ConfigureAwait(false);
