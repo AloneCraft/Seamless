@@ -54,7 +54,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     private static bool TryRenderOptimizationStageExpression(
-        ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol containingType,out string result,InvocationExpressionSyntax? projection=null) {
+        ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol containingType,out string result,InvocationExpressionSyntax? projection=null,bool verifyBindings=false) {
         result=string.Empty;
         // 生成クラスへ移動しても実行契約を保てる、同期の式本体を先に扱う。
         if(expression.DescendantNodesAndSelf().Any(static node=>node is QueryExpressionSyntax or ThisExpressionSyntax or BaseExpressionSyntax or AwaitExpressionSyntax)){
@@ -62,7 +62,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         foreach(var invocation in expression.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()){
             if(model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method
-                ||!ReferenceEquals(invocation,projection)&&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"){
+                ||!verifyBindings&&!ReferenceEquals(invocation,projection)&&(method.ReducedFrom??method).ContainingType.ToDisplayString()!="System.Linq.Enumerable"){
                 return false;
             }
         }

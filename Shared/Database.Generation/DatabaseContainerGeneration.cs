@@ -48,6 +48,9 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     private static readonly DiagnosticDescriptor ForeignKeyMismatch=new(
         "SDB015","外部キーの列を参照先のキーとそろえてください","{0}",
         "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
+    private static readonly DiagnosticDescriptor InvalidOptimizationLevel=new(
+        "SDB017","DB の最適化段階を確認してください","SeamlessOptimizationLevel には 0、1、2、3 のいずれかを指定してください。",
+        "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
     private static readonly DiagnosticDescriptor InvalidRelationColumn=new(
         "SDB016","Relation の列の型を確かめてください","{0}",
         "Seamless.Database.Generator",DiagnosticSeverity.Error,true);
@@ -71,8 +74,11 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         // [関係代数言語] `.rel` の追加ファイル。無ければ空なので、今の生成物は変わらない。
         var relational=context.AdditionalTextsProvider.Where(static text=>IsRelationalFile(text.Path))
             .Select(static (text,cancellationToken)=>ReadRelationalText(text,cancellationToken)).Collect();
-        // 論理最適化(言語仕様7.3)は既定で行う。MSBuild のプロパティ SeamlessRelationalOptimization を false にすると止まる(結果は変わらない)。
-        var optimize=context.AnalyzerConfigOptionsProvider.Select(static (provider,_)=>RelationalOptimizationEnabled(provider.GlobalOptions));
+        var optimize=context.AnalyzerConfigOptionsProvider.Select(static (provider,_)=>{
+            var options=provider.GlobalOptions;
+            return (OptimizationLevel(options),RelationalOptimizationEnabled(options),
+                options.TryGetValue("build_property.SeamlessDatabaseBuild",out var enabled)&&string.Equals(enabled,"true",StringComparison.OrdinalIgnoreCase));
+        });
         context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational.Combine(optimize)).Combine(context.CompilationProvider),static (productionContext,input)=>
             Generate(productionContext,input.Left.Left.Left,input.Left.Left.Right,input.Left.Right.Left,input.Left.Right.Right,input.Right));
     }
@@ -103,8 +109,13 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         return builder.ToImmutable();
     }
 
+    static partial void EmitClientCatalog(SourceProductionContext context,INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries);
     private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls,
-        ImmutableArray<RelationalText> relationalTexts,bool relationalOptimization,Compilation compilation) {
+        ImmutableArray<RelationalText> relationalTexts,(int Level,bool Relational,bool DatabaseBuild) profile,Compilation compilation) {
+        if(profile.Level<0){
+            context.ReportDiagnostic(Diagnostic.Create(InvalidOptimizationLevel,Location.None));
+            return;
+        }
         if(targets.IsDefaultOrEmpty) {
             foreach(var text in relationalTexts){
                 ReportRelational(context,new RelationalDiagnostic("REL0002","`.rel` の配置先になる DB 型がプロジェクトにない",new RelationalSpan(0,0,1,1),text.Path),text.Text);
@@ -232,12 +243,12 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             if(hasErrors){continue;}
             var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader,constraints,autoSchemas);
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
-            string? relationalQueries=null;
             if(relationalFiles.TryGetValue(target.Symbol,out var files)){
-                relationalQueries=GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,relationalOptimization);
+                queries=queries.AddRange(GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,profile.Relational));
             }
-            if(queries.Length>0||HasCalibrationEntry(target.Symbol)||relationalQueries is not null){
-                context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes,relationalQueries),Encoding.UTF8));
+            if(profile.DatabaseBuild){EmitClientCatalog(context,target.Symbol,queries);}
+            if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
+                context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes,profile.Level),Encoding.UTF8));
             }
         }
         ValidateTableRules(context,uniqueTypes,ruleTables);
@@ -862,7 +873,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     }
 
     // 名前で呼ぶ入口(Manager・Gateway 用)。拡張メンバーはその名前空間の中から普通に呼ぶので、拡張の静的クラスの名前空間ごとに補助クラスを作る。
-    private static string BuildQueriesSource(INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,bool namespaceReader,IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes,string? relationalQueries){
+    private static string BuildQueriesSource(INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,bool namespaceReader,IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes,int optimizationLevel){
         var builder=new StringBuilder();
         builder.AppendLine("// <auto-generated/>");
         builder.AppendLine("#nullable enable");
@@ -976,16 +987,36 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 }
                 builder.AppendLine($"        return new(owner,arguments=>{元の呼び出し},arguments=>Final{メソッド}(reader,arguments)){段階別実行の初期化式};");
                 builder.AppendLine("    }");
+                // 比較用の Final 入口を維持し、通常実行と SQL の読取を同じ段階に固定する。
+                var 実行=$"Final{メソッド}(reader,arguments)";
+                var SQL実行=$"{連続した入力}? rows=null;{フックのメソッド}(reader,ref rows);return rows??{読取メソッド}(reader);";
+                if(optimizationLevel==0){
+                    実行=元の呼び出し;
+                    SQL実行=$"return {読取メソッド}(reader);";
+                }else if(optimizationLevel is 1 or 2&&(ビューか||関数か)){
+                    var 段階=optimizationLevel==1?"Logical":"Pipeline";
+                    var 委譲=ビューか?"global::System.Func<object?>":"global::System.Func<object?[],object?>";
+                    var 理由=Literal($"'{クエリ.Name}' の最適化段階 O{optimizationLevel} に対応する実行コードがありません。");
+                    var 引数=ビューか?"":",object?[] arguments";
+                    var 実引数=ビューか?"":",arguments";
+                    builder.AppendLine($"    private static object? Selected{メソッド}({読取器の型} reader{引数}){{");
+                    builder.AppendLine($"        {委譲}? execute=null;Bind{段階}{メソッド}(reader,ref execute);");
+                    builder.AppendLine($"        if(execute is null){{throw new global::System.NotSupportedException({理由});}}");
+                    builder.AppendLine(ビューか?"        return execute();":"        return execute(arguments);");
+                    builder.AppendLine("    }");
+                    実行=$"Selected{メソッド}({呼出対象}{実引数})";
+                    SQL実行=$"return ({連続した入力})Selected{メソッド}(reader)!;";
+                }
                 builder.AppendLine($"    internal static global::Seamless.Database.DatabaseQueryResult {メソッド}(global::Seamless.Database.DatabaseContainer database,object?[] arguments){{");
                 builder.AppendLine($"        var reader=(({containerType})database).BeginRead();");
-                builder.AppendLine($"        try{{return new global::Seamless.Database.DatabaseQueryResult(reader,Final{メソッド}(reader,arguments));}}catch{{reader.Dispose();throw;}}");
+                builder.AppendLine($"        try{{return new global::Seamless.Database.DatabaseQueryResult(reader,{実行});}}catch{{reader.Dispose();throw;}}");
                 builder.AppendLine("    }");
                 var 名前空間=グループ.Key.Length==0?"global::":"global::"+グループ.Key+".";
                 var SQL読取器="";
                 if(ビューか){
                     builder.AppendLine($"    internal static global::System.Collections.IEnumerable Sql{メソッド}(global::Seamless.Database.DatabaseContainer database,global::Seamless.Transactions.TransactionScope? scope){{");
                     builder.AppendLine($"        var reader=({読取器の型})(({containerType})database).__OpenViewReader(typeof({読取器の型}),scope);");
-                    builder.AppendLine($"        {連続した入力}? rows=null;{フックのメソッド}(reader,ref rows);return rows??{読取メソッド}(reader);");
+                    builder.AppendLine($"        {SQL実行}");
                     builder.AppendLine("    }");
                     SQL読取器=$",{名前空間}{補助処理}.Sql{メソッド},{(情報.OriginalCSharp is{} 元の入力?Literal(元の入力):"null")},{名前空間}{補助処理}.Source{メソッド}()";
                 }
@@ -1001,7 +1032,6 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"partial class {Identifier(container.Name)}{{");
         builder.AppendLine("    private static readonly global::Seamless.Database.DatabaseQuery[] GeneratedQueries=[");
         foreach(var 項目記録 in 項目一覧){builder.AppendLine("        "+項目記録+",");}
-        if(relationalQueries is not null){builder.AppendLine("        .."+relationalQueries+",");}
         builder.AppendLine("    ];");
         builder.AppendLine("    public override global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> Queries=>GeneratedQueries;");
         builder.AppendLine("    internal static global::System.Collections.Generic.IReadOnlyList<global::Seamless.Database.DatabaseQuery> __ProjectedQueryCatalog()=>GeneratedQueries;");

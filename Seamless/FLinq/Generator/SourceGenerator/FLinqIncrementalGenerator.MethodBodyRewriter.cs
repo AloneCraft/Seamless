@@ -868,6 +868,10 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         var numberSnapshot=uniqueNumber;
         var staticsSnapshot=this.state.StaticMethods;
+        // 再帰のステップ等、ラムダ固有の引数を参照する式を外側の公開入口に持ち出さない。
+        var stages=(this.state.OriginalStageExpression,this.state.OriginalStageSelectTypes,
+            this.state.LogicalStageExpression,this.state.LogicalStageMethods,this.state.LogicalStageSelectTypes,
+            this.state.LogicalStageRoot,this.state.PipelineStageExpression);
         var countSnapshot=this.state.LinqInvocationCount;
         var fragmentsSnapshot=this.state.GeneratedFragments.Count;
         var accessorsSnapshot=unsafeAccessorCollector.Count;
@@ -885,6 +889,10 @@ public sealed partial class FLinqIncrementalGenerator {
             }
         }catch(Exception exception) when(exception is NotSupportedException or InvalidOperationException){
             built=false;
+        }finally{
+            (this.state.OriginalStageExpression,this.state.OriginalStageSelectTypes,
+                this.state.LogicalStageExpression,this.state.LogicalStageMethods,this.state.LogicalStageSelectTypes,
+                this.state.LogicalStageRoot,this.state.PipelineStageExpression)=stages;
         }
         if(!built||this.state.LinqInvocationCount==countSnapshot){
             // 途中まで組み立てた部品を捨て、元の本文のまま使う。
@@ -1685,7 +1693,8 @@ public sealed partial class FLinqIncrementalGenerator {
         InvocationExpressionSyntax? stageProjection=null;
         if(this.state.Target.StandaloneView is not null){stageProjection=StandaloneStageProjection(expression,semanticModel);}
         if((this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)&&
-            TryRenderOptimizationStageExpression(expression,semanticModel,containingType,out var stageExpression,stageProjection)){
+            TryRenderOptimizationStageExpression(expression,semanticModel,containingType,out var stageExpression,stageProjection,
+                verifyBindings:this.state.Target.StandaloneView is not null)){
             this.state.LogicalStageExpression=stageExpression;
             this.state.LogicalStageSelectTypes=GetRenderedStageSelectTypes(expression,semanticModel,stageExpression);
             this.state.LogicalStageRoot=unwrapped;

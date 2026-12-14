@@ -75,6 +75,9 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
     public void Initialize(IncrementalGeneratorInitializationContext context) {
         var generationEnabled=context.AnalyzerConfigOptionsProvider.Select(static(options,_)=>
             !options.GlobalOptions.TryGetValue("build_property.SeamlessFLinqGeneration",out var enabled)||!string.Equals(enabled,"false",StringComparison.OrdinalIgnoreCase));
+        var optimizationLevel=context.AnalyzerConfigOptionsProvider.Select(static(options,_)=>
+            global::Shared.Database.Generation.DatabaseContainerGeneration.OptimizationLevel(options.GlobalOptions));
+        var finalGeneration=generationEnabled.Combine(optimizationLevel).Select(static(input,_)=>input.Left&&input.Right==3);
         // `.rel`(関係代数言語)は DB の生成器が C# のビュー・関数へ訳す。解析用のコンパイルにも渡し、訳した本体を取り込めるようにする。
         var relationalTexts=context.AdditionalTextsProvider.Where(static text=>global::Shared.Database.Generation.DatabaseContainerGeneration.IsRelationalFile(text.Path)).Collect();
         var relationalOptimization=context.AnalyzerConfigOptionsProvider.Select(static (options,_)=>
@@ -86,13 +89,13 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             static(node,_)=>node is InvocationExpressionSyntax{Parent:ArrowExpressionClauseSyntax{Parent:PropertyDeclarationSyntax}},
             static(syntaxContext,cancellationToken)=>GenerationPipeline.RenderDeclaredJoinKey(syntaxContext.SemanticModel,(InvocationExpressionSyntax)syntaxContext.Node,cancellationToken))
             .Where(static source=>source is not null)
-            .Combine(generationEnabled).Where(static input=>input.Right).Select(static(input,_)=>input.Left);
+            .Combine(finalGeneration).Where(static input=>input.Right).Select(static(input,_)=>input.Left);
         context.RegisterSourceOutput(declaredJoinKeys,static(productionContext,source)=>
             productionContext.AddSource(source!.Value.Name+".g.cs",SourceText.From(QueryProbeMarkers.Strip(source.Value.Source),Encoding.UTF8)));
         var transactionBegins=context.SyntaxProvider.CreateSyntaxProvider(
             static(node,_)=>node is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Name.Identifier.ValueText:"BeginTransactionAsync"}},
             static(syntaxContext,_)=>(InvocationExpressionSyntax)syntaxContext.Node)
-            .Combine(generationEnabled).Where(static input=>input.Right).Select(static(input,_)=>input.Left)
+            .Combine(finalGeneration).Where(static input=>input.Right).Select(static(input,_)=>input.Left)
             .Combine(analysisCompilation)
             .Select(static(input,cancellationToken)=>DatabaseTransactionAccessAnalysis.ReadOnlyInterceptor(input.Right.GetSemanticModel(input.Left.SyntaxTree),input.Left,cancellationToken))
             .Where(static source=>source is not null);
@@ -111,7 +114,12 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             .Select(static (result,_) => result!);
         var interceptTargets = discoveryResults
             .Where(static result => result.Target is not null)
-            .Select(static (result,_) => result.Target!);
+            .Select(static (result,_) => result.Target!)
+            .Combine(optimizationLevel)
+            // 通常の物理コードへの置換は Final に限る。関係代入には必須の書き換えがある。
+            .Select(static(input,cancellation)=>input.Right==3||ContainsRelationalAssignment(input.Left.Method,input.Left.SemanticModel.Compilation,cancellation)?input.Left:null)
+            .Where(static target=>target is not null)
+            .Select(static(target,_)=>target!);
         var discoveryDiagnostics = discoveryResults
             .Where(static result => result.Diagnostic is not null)
             .Select(static (result,_) => result.Diagnostic!);
@@ -165,9 +173,9 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 if(problem is not null){productionContext.ReportDiagnostic(Diagnostic.Create(RelationalAssignmentLowering.InvalidBatch,location,problem));}
             }
         });
-        context.RegisterSourceOutput(analysisCompilation.Combine(context.CompilationProvider).Combine(generationEnabled),
+        context.RegisterSourceOutput(analysisCompilation.Combine(context.CompilationProvider).Combine(generationEnabled.Combine(optimizationLevel)),
             static (生成コンテキスト,入力)=>{
-                if(!入力.Right)
+                if(!入力.Right.Left)
                     return;
                 var (解析結果,元の入力)=入力.Left;
                 var 位置=0;
@@ -176,7 +184,7 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                     if(!構文木.FilePath.EndsWith(".Queries.g.cs",StringComparison.Ordinal)){continue;}
                     var モデル=解析結果.GetSemanticModel(構文木);
                     foreach(var 宣言 in 構文木.GetRoot(生成コンテキスト.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>()){
-                        var 入力元=BuildStandaloneView(宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース);
+                        var 入力元=BuildStandaloneView(宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース,入力.Right.Right);
                         if(入力元 is not null){生成コンテキスト.AddSource("StandaloneView"+位置+++".g.cs",SourceText.From(入力元,Encoding.UTF8));}
                         if(校正ソース is not null){校正ソース一覧.Add(校正ソース);}
                     }

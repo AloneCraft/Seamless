@@ -8,7 +8,7 @@ namespace Seamless.FLinq.Generator;
 public sealed partial class FLinqIncrementalGenerator{
     // DB 生成器の名前付き入口だけに接続し、利用者のメンバーと一般の傍受には手を加えない。
     private static string? BuildStandaloneView(MethodDeclarationSyntax declaration,SemanticModel model,CancellationToken cancellation,
-        out 単独クエリ校正ソース? 校正ソース){
+        out 単独クエリ校正ソース? 校正ソース,int level){
         校正ソース=null;
         if(!declaration.Identifier.ValueText.StartsWith("ReadQuery",StringComparison.Ordinal)||
             declaration.ExpressionBody?.Expression is not {} readExpression||
@@ -20,9 +20,8 @@ public sealed partial class FLinqIncrementalGenerator{
             IMethodSymbol function when isFunction=>function.ReducedFrom??function,
             _=>null
         };
-        if(query is null||!LinqRewrite判定(query,model.Compilation)){return null;}
+        if(query is null){return null;}
         var analysis=LinqExpressionAnalyzer.Analyze(method,model.Compilation);
-        if(!analysis.HasEnumerableCall){return null;}
         var helper=method.ContainingType;
         var entryName=method.Name.Substring("Read".Length);
         var entry=helper.GetMembers("Final"+entryName).OfType<IMethodSymbol>().SingleOrDefault()
@@ -32,6 +31,17 @@ public sealed partial class FLinqIncrementalGenerator{
         if(invocation is null){return null;}
         var parameter=method.Parameters[0];
         var reader=parameter.Type.ToDisplayString(完全修飾形式);
+        if(!analysis.HasEnumerableCall||!LinqRewrite判定(query,model.Compilation)){
+            if(level is not (1 or 2)){return null;}
+            // 列挙演算のない値関数等には適用する変換がない。指定段階の入口から宣言を直接呼ぶ。
+            var ns=helper.ContainingNamespace.IsGlobalNamespace?"":helper.ContainingNamespace.ToDisplayString();
+            var stage=level==1?"Logical":"Pipeline";
+            var args=string.Concat(method.Parameters.Skip(1).Select((p,i)=>$",({p.Type.ToDisplayString(完全修飾形式)})arguments[{i}]!"));
+            var bind=isFunction?$"global::System.Func<object?[],object?>? execute)=>execute=arguments=>{method.Name}(reader{args});":
+                $"global::System.Func<object?>? execute)=>execute=()=>{method.Name}(reader);";
+            var body=$"internal static partial class {helper.Name}{{static partial void Bind{stage}{entryName}({reader} reader,ref {bind}}}";
+            return "#nullable enable\n"+(ns.Length==0?body:$"namespace {ns}{{{body}}}");
+        }
         var configuration=LinqConfigurationResolver.Resolve(query,model.Compilation) with{EmitOptimizationTrace=true};
         var importedView=!isFunction&&query.ReturnType is INamedTypeSymbol { TypeArguments.Length:1 } result
             &&result.TypeArguments[0] is INamedTypeSymbol row
@@ -177,6 +187,11 @@ public sealed partial class FLinqIncrementalGenerator{
         }
         var logical=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,isFunction,"Logical",
             状態.LogicalStageExpression,状態.LogicalStageMethods,cancellation);
+        // 正規化対象がないときだけ、束縛を検証済みの論理式がそのままパイプライン段階の出力になる。
+        if(level==2&&logical.Length>0&&状態.PipelineStageExpression is null
+            &&!状態.Trace!.CreateDocument().Events.Any(change=>change.Layer==OptimizationLayer.Pipeline&&change.Changed&&change.Phase!="StandaloneView")){
+            状態.PipelineStageExpression=状態.LogicalStageExpression;
+        }
         var pipeline=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,isFunction,"Pipeline",
             状態.PipelineStageExpression,null,cancellation);
         var stageProfiles=new Dictionary<string,ExecutionPlanDocument>(StringComparer.Ordinal);

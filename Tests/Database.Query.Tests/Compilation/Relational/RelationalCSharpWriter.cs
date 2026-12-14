@@ -235,7 +235,7 @@ public sealed partial class RelationalCSharpWriter{
     }
 
     private static (IReadOnlyList<Diagnostic> Diagnostics,string[] Sources,Compilation Output) Generate(string source,string name,
-        IReadOnlyList<(string Path,string Text)> rel,bool allowErrors=false,bool optimize=true){
+        IReadOnlyList<(string Path,string Text)> rel,bool allowErrors=false,bool optimize=true,string? level=null){
         var parse=new CSharpParseOptions(LanguageVersion.Preview).WithPreprocessorSymbols("DEBUG").WithFeatures(
             [new KeyValuePair<string,string>("InterceptorsPreviewNamespaces","Intercept"),new KeyValuePair<string,string>("InterceptorsNamespaces","Intercept")]);
         var paths=((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")??string.Empty).Split(Path.PathSeparator).Where(File.Exists)
@@ -250,7 +250,7 @@ public sealed partial class RelationalCSharpWriter{
         }
         GeneratorDriver driver=CSharpGeneratorDriver.Create(
             [new DatabaseSchemaGenerator().AsSourceGenerator(),new DatabaseContainerGenerator().AsSourceGenerator(),new FLinqIncrementalGenerator().AsSourceGenerator()],
-            additionalTexts:texts.ToImmutable(),parseOptions:parse,optionsProvider:optimize?null:new RelOptimizationOff());
+            additionalTexts:texts.ToImmutable(),parseOptions:parse,optionsProvider:level is not null?new DatabaseLevel(level):optimize?null:new RelOptimizationOff());
         driver=driver.RunGeneratorsAndUpdateCompilation(compilation,out var output,out var diagnostics);
         var generated=driver.GetRunResult().Results.SelectMany(static result=>result.GeneratedSources)
             .Where(static item=>item.HintName is not "InterceptsLocationAttribute.g.cs" and not "LinqRewriteAttributes.g.cs").Select(static item=>item.SourceText.ToString()).ToArray();

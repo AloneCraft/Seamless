@@ -142,7 +142,9 @@ internal abstract class FuncFragment {
         for(var index = 0;index<arguments.Length;index++) {
             var arg = arguments[index];
             string replacement;
-            if(IsSimpleExpression(arg)) {
+            if(IsSimpleExpression(arg)||arg.StartsWith("default(",StringComparison.Ordinal)
+                &&SyntaxFactory.ParseExpression(arg) is PostfixUnaryExpressionSyntax{Operand:DefaultExpressionSyntax} value
+                &&value.IsKind(SyntaxKind.SuppressNullableWarningExpression)&&!value.ContainsDiagnostics) {
                 // 単純な識別子・メンバーアクセスは副作用なし → 一時変数不要で直接展開する。
                 replacement=arg;
             } else {

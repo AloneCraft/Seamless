@@ -26,9 +26,14 @@ internal sealed partial class DatabaseContainerGeneration{
     /// <summary>論理最適化を止める MSBuild のプロパティ(<c>false</c> で止まる)。</summary>
     internal const string RelationalOptimizationProperty="build_property.SeamlessRelationalOptimization";
 
-    internal static bool RelationalOptimizationEnabled(global::Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions options)=>
-        !(options.TryGetValue(RelationalOptimizationProperty,out var value)&&string.Equals(value?.Trim(),"false",StringComparison.OrdinalIgnoreCase));
-
+    internal static int OptimizationLevel(global::Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions options){
+        if(!options.TryGetValue("build_property.SeamlessOptimizationLevel",out var value)){return 3;}
+        return value.Trim() switch{"0"=>0,"1"=>1,"2"=>2,"3"=>3,_=>-1};
+    }
+    internal static bool RelationalOptimizationEnabled(global::Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions options){
+        if(options.TryGetValue("build_property.SeamlessOptimizationLevel",out _)){return OptimizationLevel(options)>0;}
+        return !(options.TryGetValue(RelationalOptimizationProperty,out var value)&&string.Equals(value?.Trim(),"false",StringComparison.OrdinalIgnoreCase));
+    }
     private static Dictionary<INamedTypeSymbol,List<RelationalFile>>AssignRelationalFiles(SourceProductionContext context,ImmutableArray<RelationalText>texts,IReadOnlyList<INamedTypeSymbol>databases){
         var result=new Dictionary<INamedTypeSymbol,List<RelationalFile>>(SymbolEqualityComparer.Default);
         foreach(var text in texts.OrderBy(static text=>text.Path,StringComparer.Ordinal)){
@@ -67,9 +72,9 @@ internal sealed partial class DatabaseContainerGeneration{
     }
 
     // 1つの DB の `.rel` を訳す。誤りは `.rel` の位置で出す。
-    private static string? GenerateRelational(SourceProductionContext context,Compilation compilation,INamedTypeSymbol database,
+    private static ImmutableArray<ObjectDeclaration> GenerateRelational(SourceProductionContext context,Compilation compilation,INamedTypeSymbol database,
         IReadOnlyList<RelationalFile> files,IEnumerable<ObjectDeclaration> tables,IEnumerable<ObjectDeclaration> queries,bool optimize){
-        if(files.Any(file=>file.HasParseErrors)){return null;}
+        if(files.Any(file=>file.HasParseErrors)){return [];}
         var objects=new List<RelationalCatalogObject>();
         var rowTypes=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var table in tables){
@@ -97,19 +102,29 @@ internal sealed partial class DatabaseContainerGeneration{
         }
         var extensionClass=database.Name+"の関係問い合わせ";
         while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0){extensionClass+="_";}
+        // 訳せた定義だけを C# と同じ目録へ渡す。型は書き出した結果そのものを使う。
+        var entries=ImmutableArray.CreateBuilder<ObjectDeclaration>();
+        var input=SourceText.From(files[0].Text);
+        void RegisterQuery(RelationalBoundDeclaration declaration,string kind,string resultType){
+            var span=TextSpan.FromBounds(declaration.Span.Start,declaration.Span.End);
+            var location=Location.Create(declaration.Path,span,input.Lines.GetLinePositionSpan(span));
+            var item=new ObjectDeclaration(kind,declaration.QualifiedName,resultType,null,location,null);
+            var prefix=string.IsNullOrEmpty(declaration.Schema)?"":declaration.Schema+".";
+            entries.Add(item.WithQuery(new(NamespaceName(database.ContainingNamespace),declaration.Name,kind=="View",
+                [..declaration.Parameters.Select(static parameter=>(parameter.Name,parameter.Type.Name,parameter.Type.Name))],
+                prefix,null,resultType)));
+        }
         var target=new RelationalCSharpTarget(NamespaceName(database.ContainingNamespace),database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),extensionClass,
-            relation=>rowTypes[relation.QualifiedName],RegisterQueries:true);
+            relation=>rowTypes[relation.QualifiedName],RegisterQuery:RegisterQuery);
         var declarations=bound.Declarations;
         if(optimize){declarations=RelationalOptimizer.Optimize(declarations);}
         var output=RelationalCSharpWriter.Write(target,declarations);
         foreach(var diagnostic in output.Diagnostics){
             ReportRelational(context,diagnostic,texts[diagnostic.Path!]);
         }
-        if(output.MemberCount==0){return null;}
+        if(output.MemberCount==0){return [];}
         context.AddSource(database.ToDisplayString()+".Relational.g.cs",SourceText.From(files[0].ChecksumDirective+output.Source,Encoding.UTF8));
-        var ns=NamespaceName(database.ContainingNamespace);
-        if(ns.Length>0){ns+=".";}
-        return "global::"+ns+Identifier(extensionClass)+".__RelationalQueries()";
+        return entries.ToImmutable();
     }
 
     private static (string? Schema,string Name) SplitObjectName(string name){
