@@ -63,15 +63,13 @@ public sealed partial class ManagementService{
                 .Where(static state=>state.Schedule is not null)
                 .Select(state=>(State:state,Due:BackupOccurrences(state.Schedule!,state.CheckedThrough,now).ToArray()))
                 .Where(static item=>item.Due.Length>0).ToArray();
-            if(!restarting&&schedules.Length==0){return;}
+            var interrupted=restarting?this.store.PlacementRecords<StoredRehearsal>(RehearsalHistoryKey)
+                .Where(static entry=>entry.Status.State==OperationState.Running).ToArray():[];
+            if(schedules.Length==0&&interrupted.Length==0){return;}
             this.store.Write(()=>{
-                if(restarting){
-                    foreach(var entry in this.store.PlacementRecords<StoredRehearsal>(RehearsalHistoryKey).ToArray()){
-                        if(entry.Status.State==OperationState.Running){
-                            this.WriteRehearsalEntry(entry with{Status=entry.Status with{State=OperationState.Cancelled,CompletedAt=now,
-                                Reason="管理サーバーの停止で試験結果を受け取れませんでした。"}});
-                        }
-                    }
+                foreach(var entry in interrupted){
+                    this.WriteRehearsalEntry(entry with{Status=entry.Status with{State=OperationState.Cancelled,CompletedAt=now,
+                        Reason="管理サーバーの停止で試験結果を受け取れませんでした。"}});
                 }
                 foreach(var (state,due) in schedules){
                     var database=this.store.Read<DefinitionVersion>("active",state.DefinitionId);

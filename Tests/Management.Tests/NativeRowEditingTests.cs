@@ -10,6 +10,27 @@ namespace Management.Tests;
 
 public sealed class NativeRowEditingTests{
     [Fact]
+    public async Task RehearsalStartupWritesOnlyForUnfinishedWorkEvenWithoutASchedule(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var now=DateTimeOffset.UtcNow;
+        var revision=store.Revision;
+        await service.ProcessScheduledRehearsalsAsync(now,true,CancellationToken.None);
+        Assert.Equal(revision,store.Revision);
+
+        var id=Guid.NewGuid();
+        var running=new DatabaseBackupRehearsalStatus(id,OperationState.Running,false,now,now,null,null,null,null,false,false,[],null,null);
+        store.Write(()=>store.Put("databaseRehearsal",id.ToString("N"),new StoredRehearsal("sample",running)));
+        await service.ProcessScheduledRehearsalsAsync(now,true,CancellationToken.None);
+        var entry=Assert.Single(store.PlacementRecords<StoredRehearsal>("databaseRehearsal"));
+        Assert.Equal(OperationState.Cancelled,entry.Status.State);
+        Assert.NotNull(entry.Status.CompletedAt);
+        revision=store.Revision;
+        await service.ProcessScheduledRehearsalsAsync(now,true,CancellationToken.None);
+        Assert.Equal(revision,store.Revision);
+    }
+
+    [Fact]
     public async Task ScheduledRehearsalAppearsInManagerHistoryForTheSelectedBackup(){
         var definition=NativeWorkflow.Database();
         var real=Environment.GetEnvironmentVariable("SEAMLESS_TEST_REAL_REHEARSAL")=="1";
