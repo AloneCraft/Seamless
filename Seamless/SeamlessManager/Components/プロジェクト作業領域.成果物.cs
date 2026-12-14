@@ -28,17 +28,28 @@ public partial class プロジェクト作業領域{
     }
     private async Task 成果物検査Async(ソース文書 文書){
         文書.成果物=null;文書.成果物案内=null;文書.成果物エラーか=false;
+        文書.構成差分=[];
         try{
             await this.同期Async(文書);
+            if(開発用か(文書)&&文書.情報.Configuration.StartsWith("Release-",StringComparison.Ordinal)){
+                var 比較構成="Debug-"+文書.情報.Configuration["Release-".Length..];
+                var 比較=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){
+                    Configuration=比較構成,PreviewOnly=true
+                },this.寿命.Token);
+                if(比較.Source is null){throw new ManagementException("Conflict","比較する Debug の入力を取得できません。");}
+                文書.構成差分=DevelopmentSolution.CompareInputs(比較.Source,文書.基準);
+            }
             var 結果=await this.操作.InspectSourceProjectBuildAsync(new(文書.情報.Id,文書.成果物パス.Trim(),文書.基準.Hash()),this.寿命.Token);
             文書.成果物=結果;
             文書.成果物案内=表示文言.取得(string.IsNullOrWhiteSpace(文書.成果物パス)?"SDKでビルドし、DLL・PDB・元ソース・依存DLLの検査に成功しました。":"DLL・PDB・元ソース・依存DLLの検査に成功しました。");
-            if(this.成果物取込可能か){文書.成果物案内+=表示文言.取得("取り込んだ後、DB画面の「この変更を適用」で公開できます。");}
+            if(this.成果物取込可能か&&公開構成か(文書)){文書.成果物案内+=表示文言.取得("取り込んだ後、DB画面の「この変更を適用」で公開できます。");}
         }catch(Exception 例外){
             文書.成果物エラーか=true;文書.成果物案内=例外.Message;
             throw;
         }
     }
+    private static bool 開発用か(ソース文書 文書)=>DevelopmentSolution.RootFor(文書.情報.ProjectPath) is not null;
+    private static bool 公開構成か(ソース文書 文書)=>!開発用か(文書)||文書.情報.Configuration.StartsWith("Release-",StringComparison.Ordinal);
     private async Task 成果物取込Async(ソース文書 文書){
         var 成果物=文書.成果物??throw new InvalidOperationException("ビルド成果物を検査してください。");
         文書.成果物エラーか=false;

@@ -68,10 +68,13 @@
                 @if(成果物検査可能か&&編集文書.情報.Database is not null){
                     <details class="成果物検査">
                         <summary>@(表示文言.取得("ビルド成果物を検査"))</summary>
+                        @if(!公開構成か(編集文書)){
+                            <p class="小案内">Debug はテスト用です。公開する場合はビルド構成から Release を選んでください。</p>
+                        }
                         @if(SDKビルド可能か){
                             <p class="小案内">@(表示文言.取得("DB下書きへ反映後、ManagerがこのプロジェクトをSDKでビルドして検査します。IDEでビルドしたDLLのサーバー上の絶対パスを指定することもできます。"))</p>
                             <div class="成果物入力">
-                                @if(下書き反映可能か&&成果物取込可能か&&編集文書.情報.Database is not null){<button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||共通時計?.実行中か==true)" data-manager-clock-action="sdk-import" data-manager-clock-label="下書きを反映してビルド中" data-manager-clock-target="@System.IO.Path.GetFileName(編集文書.情報.ProjectPath)" title="@表示文言.取得("DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。")" @onclick="()=>反映してビルドし取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("反映・ビルド・取り込み"))</button>}
+                                @if(下書き反映可能か&&成果物取込可能か&&編集文書.情報.Database is not null&&公開構成か(編集文書)){<button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@(処理中か||共通時計?.実行中か==true)" data-manager-clock-action="sdk-import" data-manager-clock-label="下書きを反映してビルド中" data-manager-clock-target="@System.IO.Path.GetFileName(編集文書.情報.ProjectPath)" title="@表示文言.取得("DB下書きへ反映し、SDKでビルド・検査して取り込みます。公開はDB画面の「この変更を適用」で行います。")" @onclick="()=>反映してビルドし取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("反映・ビルド・取り込み"))</button>}
                                 <button type="button" class="@(下書き反映可能か&&成果物取込可能か?"控えめボタン":"主要ボタン")" data-ui-sound="pending" disabled="@(処理中か||共通時計?.実行中か==true)" data-manager-clock-action="sdk-build" data-manager-clock-label="C# をビルド中" data-manager-clock-target="@System.IO.Path.GetFileName(編集文書.情報.ProjectPath)" @onclick="()=>SDKビルド検査時Async(編集文書)"><操作アイコン 種類="検査"/>@(表示文言.取得("ビルドして検査"))</button>
                             </div>
                         }else{
@@ -82,7 +85,19 @@
                         @if(編集文書.成果物 is{} 成果物){
                             @if(成果物.SourceHash==編集文書.現在.Hash()){
                                 <dl><dt>@表示文言.取得("対応する下書き")</dt><dd>@表示文言.取得("r{0} · 基準 v{1}",成果物.DraftRevision,成果物.BaseVersion)</dd><dt>DLL SHA-256</dt><dd><code>@成果物.AssemblySha256</code></dd><dt>@表示文言.取得("依存DLL")</dt><dd>@表示文言.取得("{0} 件",成果物.Dependencies.Length)</dd></dl>
-                                @if(成果物取込可能か){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>成果物取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("この成果物を取り込む"))</button>}
+                                @if(開発用か(編集文書)){
+                                    <dl>
+                                        <dt>構成</dt><dd>@編集文書.情報.Configuration · C# 最適化 @(成果物.CompilerOptimized switch{true=>"オン",false=>"オフ",_=>"未確認"})</dd>
+                                        <dt>モジュール ID</dt><dd><code>@成果物.ModuleVersionId</code></dd>
+                                        <dt>成果物一式 SHA-256</dt><dd><code>@成果物.BundleHash</code></dd>
+                                    </dl>
+                                    @if(公開構成か(編集文書)){
+                                        <strong>同じ DB 最適化段階の Debug との差分</strong>
+                                        @if(編集文書.構成差分.Length==0){<p>入力に差分はありません。</p>}
+                                        else{<ul>@foreach(var 差分 in 編集文書.構成差分){<li>@差分</li>}</ul>}
+                                    }
+                                }
+                                @if(成果物取込可能か&&公開構成か(編集文書)){<button type="button" class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>成果物取込時Async(編集文書)"><操作アイコン 種類="この成果物を取り込む"/>@(表示文言.取得("この成果物を取り込む"))</button>}
                             }else{<p class="小案内">@(表示文言.取得("検査後にソースが変更されています。下書き反映とビルド後に再検査してください。"))</p>}
                         }
                     </details>
@@ -142,6 +157,7 @@
         public bool 下書きエラーか;
         public string 成果物パス="";
         public SourceProjectBuild? 成果物;
+        public string[] 構成差分=[];
         public string? 成果物案内;
         public bool 成果物エラーか;
         public bool 未保存か=>this.基準.Hash()!=this.現在.Hash();

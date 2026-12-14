@@ -139,7 +139,7 @@ Release も検査用の外部 Portable PDB を生成する。DLL と PDB の識�
 
 ### REL サンプル v3 による受入シナリオ
 
-[開発用 Manager の確認記録](../作業ツリー.md#seamless-作業ツリー) と [再配置後の照合](F:/Seamless/manager-dev-rollout-1797231219316/completion-deployment/verification.json) は出発点の証拠。再配置の前後は v3 のまま。v2 から v3 への定義更新と区別する。以下は隔離した公開元とテスト用 DB を使う未実施の試験で、通常の開発用 Manager を書き換えない。
+[開発用 Manager の確認記録](../作業ツリー.md#seamless-作業ツリー) と [再配置後の照合](F:/Seamless/manager-dev-rollout-1797231219316/completion-deployment/verification.json) は出発点の証拠。再配置前後の v3 と v2 から v3 への定義更新を区別する。[隔離環境の自動試験](../../Tests/Management.Tests/DevelopmentSample.cs) で下記のデータと公開結果を確認した。両 IDE の操作、デバッグと IME は別に検証する。通常の開発用 Manager は書き換えない。
 
 1. 固定 ID `seamless-relational-samples` の v3 を基準に、登録クエリ21件の ID・定義、5リレーションの全行、下書き22ファイルの内容を記録する。DB 本体の [見本.rel](../../Samples/RelationalAlgebra/見本.rel) と登録クエリのソースを区別する。これらの件数はこの検証用データに限る。
 2. 両 IDE で作成・再読込し、空の初回 F5 の後に公開データを取得する。C#・REL・SQL の「在庫切れ商品」が商品 ID 2、みかん、在庫数 0 を返すこと、顧客 1 と 2 の注文 ID がそれぞれ 10・11 と 12 であることを照合する。テスト側で在庫数を変更して再起動し、継続利用と公開側の不変を確認する。

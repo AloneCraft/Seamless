@@ -4,6 +4,21 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 public sealed partial class SourceProjectBuildInspection{
     [Fact]
+    public void DevelopmentSolutionShowsActualConditionalLinesAndDetectsAResave(){
+        var common=new SourceFile("Common.cs","#if DEBUG\nclass Inspect {}\n#else\nclass Run {}\n#endif");
+        var debug=new SourceSnapshot("project",[common,new("Test.cs","class Check {}")],[],Defines:["DEBUG"]);
+        var release=new SourceSnapshot("project",[common,new("App.cs","class Application {}")],[]);
+        var comparison=DevelopmentSolution.CompareInputs(debug,release);
+        Assert.Contains("Debug のみの条件定義　DEBUG",comparison);
+        Assert.Contains("Debug のみのファイル　Test.cs",comparison);
+        Assert.Contains("Release のみのファイル　App.cs",comparison);
+        Assert.Contains("Common.cs · Debug のみの行　2",comparison);
+        Assert.Contains("Common.cs · Release のみの行　4",comparison);
+        Assert.Empty(DevelopmentSolution.CompareInputs(release,release));
+        var changed=release with{Files=[common with{Text=common.Text+"\n"}]};
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>DevelopmentSolution.CompareInputs(debug,changed)).Code);
+    }
+    [Fact]
     public void DevelopmentSolutionMergesFromLastSharedDraftAndPreservesConflicts(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"merge-"+Guid.NewGuid().ToString("N"));
         var definition=RelationalProjectDefinition();
