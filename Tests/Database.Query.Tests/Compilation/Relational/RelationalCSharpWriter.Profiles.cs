@@ -14,8 +14,9 @@ public sealed partial class RelationalCSharpWriter{
             internal static partial class DatabaseGenerator;
             public sealed partial class 商店DB(DatabaseContainerOptions options):DatabaseContainer(options){}
             public static class 定義{
+                internal static bool 売切れ(Relations.商品 row)=>row.在庫数==0;
                 extension(商店DB.IReader reader){
-                    public global::Seamless.Collections.ISet<Relations.商品> 欠品=>reader.商品.Where(row=>row.在庫数==0);
+                    public global::Seamless.Collections.ISet<Relations.商品> 欠品=>reader.商品.Where(row=>売切れ(row));
                     public string 在庫順()=>string.Join(",",reader.商品.OrderBy(row=>row.在庫数).ThenByDescending(row=>row.商品ID).Select(row=>row.商品ID));
                 }
             }
@@ -82,6 +83,11 @@ public sealed partial class RelationalCSharpWriter{
         var (_,sources,output)=Generate(ProfileSource,"RelProfile"+flavor+level+compiler,[("C:/proj/商品.rel",ProfileRel)],level:level,debug:flavor=="Debug",compiler:compiler);
         Assert.Equal([flavor,"2","2,4,3,1","1","4","ab,ac,bc"],Run(output));
         VerifyRelationalSymbols(output,level);
+        foreach(var tree in output.SyntaxTrees.Where(tree=>Path.GetFileName(tree.FilePath).StartsWith("StandaloneView",StringComparison.Ordinal))){
+            var text=tree.GetText();
+            var endings=text.Lines.Select(line=>line.SpanIncludingLineBreak.Length-line.Span.Length).Where(length=>length!=0);
+            Assert.Single(endings.Distinct());
+        }
         // 同値な結果だけでは、全構成で Final を呼んでいても判別できない。実際にビルドした通常入口も確認する。
         var catalog=Assert.Single(sources,text=>text.Contains("DatabaseQuery[] GeneratedQueries=",StringComparison.Ordinal));
         var calls=catalog.Split('\n').Where(line=>line.Contains("new global::Seamless.Database.DatabaseQueryResult(reader,",StringComparison.Ordinal)).ToArray();

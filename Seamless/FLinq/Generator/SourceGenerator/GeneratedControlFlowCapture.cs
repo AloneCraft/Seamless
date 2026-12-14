@@ -16,6 +16,12 @@ internal static class GeneratedControlFlowCapture{
         if(drafts.Length==0||targets.Length==0){return source;}
         var options=targets[0].Invocation.SyntaxTree.Options as CSharpParseOptions??new CSharpParseOptions(LanguageVersion.Preview);
         var tree=CSharpSyntaxTree.ParseText(source,options,path:targets[0].SourcePath+".FLinq.control.g.cs");
+        // 断片の LF と AppendLine の CRLF が混ざると、VS で停止するたびに改行変換を求められる。
+        // 実行計画の相対位置を採る前に、文字列リテラルの値を変えず、構文上の改行だけをそろえる。
+        var endings=tree.GetRoot().DescendantTrivia(descendIntoTrivia:true)
+            .Where(static trivia=>trivia.IsKind(SyntaxKind.EndOfLineTrivia)&&trivia.ToString()!="\r\n")
+            .Select(static trivia=>new TextChange(trivia.Span,"\r\n")).ToArray();
+        if(endings.Length!=0){tree=tree.WithChangedText(tree.GetText().WithChanges(endings));}
         var root=tree.GetRoot();
         var compilation=targets[0].SemanticModel.Compilation.AddSyntaxTrees(tree);
         if(companion is not null){compilation=compilation.AddSyntaxTrees(companion);}

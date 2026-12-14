@@ -125,8 +125,12 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
             .Select(static (result,_) => result.Diagnostic!);
 
         context.RegisterPostInitializationOutput(static productionContext => {
-            productionContext.AddSource("InterceptsLocationAttribute.g.cs",SourceText.From("#if !SEAMLESS_FLINQ_GENERATION_DISABLED\n"+InterceptsLocationAttributeSource+"\n#endif",Encoding.UTF8));
-            productionContext.AddSource("LinqRewriteAttributes.g.cs",SourceText.From("#if !SEAMLESS_FLINQ_GENERATION_DISABLED\n"+LinqRewriteAttributesSource+"\n#endif",Encoding.UTF8));
+            productionContext.AddSource("InterceptsLocationAttribute.g.cs",AttributeSource(InterceptsLocationAttributeSource));
+            productionContext.AddSource("LinqRewriteAttributes.g.cs",AttributeSource(LinqRewriteAttributesSource));
+            static SourceText AttributeSource(string source){
+                var body="#if !SEAMLESS_FLINQ_GENERATION_DISABLED\n"+source.Replace("\r\n","\n")+"\n#endif";
+                return SourceText.From(body,Encoding.UTF8);
+            }
         });
         // 診断の位置が解析用のコンパイルにしか無い構文木を指すときは、報告できる位置に直す(ReportableDiagnostics)。
         var treePaths=context.CompilationProvider.Select(static (compilation,_)=>CompilationTreePaths.Of(compilation));
