@@ -31,13 +31,19 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
                     this.confirmMultiFileEdits=args.TryGetProperty("capabilities",out var capabilities)&&
                         capabilities.TryGetProperty("workspace",out var workspace)&&workspace.TryGetProperty("workspaceEdit",out var workspaceEdit)&&
                         workspaceEdit.TryGetProperty("changeAnnotationSupport",out var annotation)&&annotation.ValueKind==JsonValueKind.Object;
-                    result=new{capabilities=new{
+                    var supported=JsonSerializer.SerializeToNode(new{
                         positionEncoding="utf-16",textDocumentSync=new{openClose=true,change=1,save=new{includeText=true}},
                         completionProvider=new{triggerCharacters=new[]{".","@"," "}},hoverProvider=true,
                         signatureHelpProvider=new{triggerCharacters=new[]{"(",","}},definitionProvider=true,referencesProvider=true,
                         renameProvider=new{prepareProvider=true},documentSymbolProvider=true,documentFormattingProvider=true,
                         codeActionProvider=new{codeActionKinds=new[]{"refactor.extract","refactor.inline","refactor.rewrite"}}
-                    }};
+                    })!.AsObject();
+                    // VS は登録済みのコマンドに限って拡張のミドルウェアへ転送する。
+                    if(args.TryGetProperty("initializationOptions",out var options)&&options.ValueKind==JsonValueKind.Object&&
+                        options.TryGetProperty("_seamlessApplyChanges",out var apply)&&apply.ValueKind==JsonValueKind.True){
+                        supported["executeCommandProvider"]=new JsonObject{["commands"]=new JsonArray("seamless.applyChanges")};
+                    }
+                    result=new{capabilities=supported};
                     break;
                 case "shutdown":this.shutdown=true;break;
                 case "initialized":case "$/setTrace":case "$/cancelRequest":continue;

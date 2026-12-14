@@ -42,8 +42,14 @@ $compiler=Join-Path $VisualStudioPath 'MSBuild\Current\Bin\Roslyn\csc.exe'
 $libs=@(
     "$ide\CommonExtensions\Microsoft\LanguageServer\Microsoft.VisualStudio.LanguageServer.Client.dll",
     "$ide\CommonExtensions\Microsoft\Editor\Microsoft.VisualStudio.CoreUtility.dll",
+    "$ide\CommonExtensions\Microsoft\Editor\Microsoft.VisualStudio.Editor.dll",
+    "$ide\CommonExtensions\Microsoft\Editor\Microsoft.VisualStudio.Text.Data.dll",
+    "$ide\PublicAssemblies\Microsoft.VisualStudio.Interop.dll",
+    "$ide\PublicAssemblies\Microsoft.VisualStudio.Shell.Framework.dll",
+    "$ide\PublicAssemblies\StreamJsonRpc.2.x\StreamJsonRpc.dll",
+    "$ide\PrivateAssemblies\Newtonsoft.Json.dll",
     "$ide\PublicAssemblies\Microsoft.VisualStudio.Threading.17.x\Microsoft.VisualStudio.Threading.dll",
-    'System.ComponentModel.Composition.dll',
+    'System.ComponentModel.Composition.dll','System.Drawing.dll','System.Windows.Forms.dll',
     "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
 )
 $stage=Join-Path $target 'package'
@@ -52,7 +58,9 @@ if($prepared){
     Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessRelClient.dll') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDebug.dll') -Destination $stage
 }else{
-    & $compiler /nologo /target:library "/out:$stage\SeamlessRelClient.dll" ($libs | ForEach-Object {"/reference:$_"}) (Join-Path $source 'VisualStudio\SeamlessRelClient.cs')
+    $relSources=@('SeamlessRelClient.cs','RelationalWorkspaceEdit.cs','RelationalChanges.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
+    $relReferences=@($libs | ForEach-Object {"/reference:$_"})
+    & $compiler /nologo /target:library "/out:$stage\SeamlessRelClient.dll" $relReferences $relSources
     if($LASTEXITCODE -ne 0){throw 'Visual Studio の言語クライアントをビルドできませんでした。'}
     # VS の更新でホスト用 DLL の修正版と CPS のコンパイル時参照版が異なることがある。
     # 参照版だけを解決し、実行時には VS 自身のバインド設定と DLL を使う。

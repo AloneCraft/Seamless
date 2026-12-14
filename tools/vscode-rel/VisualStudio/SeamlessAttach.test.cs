@@ -18,6 +18,7 @@ internal static class AttachTests{
         };
         RunAsync().GetAwaiter().GetResult();
         CheckBuildProperties();
+        Seamless.Rel.Editor.RelationalWorkspaceEditTests.RunAsync().GetAwaiter().GetResult();
     }
     private static void CheckBuildProperties(){
         const string attach="SeamlessAttach";

@@ -5,7 +5,7 @@ using Model=DatabaseModel::Shared.Database.Generation;
 using Kind=DatabaseModel::Shared.Database.Generation.RelationalTokenKind;
 namespace Seamless.Management.Server;
 internal sealed partial class RelationalLanguageModel{
-    private void ParameterActions(TextSpan selection,List<object> actions){
+    private void ParameterActions(TextSpan selection,List<object> actions,bool checkEdits){
         var syntax=this.parsed.File.Declarations.FirstOrDefault(item=>Span(item.Span).Contains(selection));
         if(syntax is not{HasParameterList:true,IsRecursive:false}){return;}
         var key=Key(syntax);
@@ -17,10 +17,10 @@ internal sealed partial class RelationalLanguageModel{
         var calls=this.calls.Where(call=>call.Id==key).ToArray();
         var code=this.SignatureReferences(declaration);
         var rel=new List<TextChange>();
-        var edits=new Dictionary<string,List<object>>();
+        var edits=new Dictionary<string,(SourceText Original,List<object> Items)>();
         void EditCode(CodeReference item,TextChange change){
-            if(!edits.TryGetValue(item.Uri,out var list)){edits.Add(item.Uri,list=[]);}
-            list.Add(new{range=Range(item.Text,change.Span),newText=change.NewText});
+            if(!edits.TryGetValue(item.Uri,out var file)){edits.Add(item.Uri,file=(item.Text,[]));}
+            file.Items.Add(new{range=Range(item.Text,change.Span),newText=change.NewText});
         }
         string title;
         if(literal is not null){
@@ -70,11 +70,8 @@ internal sealed partial class RelationalLanguageModel{
         rel.Sort((left,right)=>left.Span.Start.CompareTo(right.Span.Start));
         var next=Model.RelationalParser.Parse(this.text.WithChanges(rel).ToString());
         if(!next.Diagnostics.IsEmpty||!this.Bind(next.File).Diagnostics.IsEmpty){return;}
-        var documents=new List<object>{this.Document(rel)};
-        foreach(var pair in edits){
-            documents.Add(new{textDocument=new{uri=pair.Key,version=(int?)null},edits=pair.Value});
-        }
-        actions.Add(new{title,kind="refactor.rewrite",edit=new{documentChanges=documents}});
+        var documents=edits.Select(pair=>new CodeEdits(pair.Key,pair.Value.Original,pair.Value.Items)).ToList();
+        actions.Add(new{title,kind="refactor.rewrite",edit=this.WorkspaceEdit(rel,documents,checkEdits)});
     }
     private static TextSpan DeleteRange(TextSpan[] spans,int index){
         if(spans.Length==1){return spans[0];}

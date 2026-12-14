@@ -10,7 +10,7 @@ namespace Seamless.Management.Server;
 internal sealed partial class RelationalLanguageModel{
     private bool CanRename(Reference reference)=>this.parsed.Diagnostics.IsEmpty&&this.bound.Diagnostics.IsEmpty&&
         (this.references.Any(item=>item.Id==reference.Id&&item.Declaration)||this.external.ContainsKey(reference.Id));
-    private object Rename(Reference reference,string name){
+    private object Rename(Reference reference,string name,bool checkEdits){
         if(this.parsed.Diagnostics.FirstOrDefault(item=>item.Id=="REL0002") is{} duplicate){throw new ArgumentException(duplicate.Message);}
         if(!this.CanRename(reference)){throw new ArgumentException("変更する宣言を一意に解決できません。");}
         var tokens=Model.RelationalLexer.Lex(name,[]);
@@ -23,7 +23,7 @@ internal sealed partial class RelationalLanguageModel{
         }
         var changes=this.references.Where(item=>item.Id==reference.Id).Select(item=>new TextChange(item.Span,name)).OrderBy(change=>change.Span.Start).ToArray();
         var result=this.text.WithChanges(changes);
-        var documents=new List<object>{this.Document(changes)};
+        var documents=new List<CodeEdits>();
         var files=this.definition.Source.Files.Where(SourceEditor.IsCSharp).ToDictionary(file=>file.Path);
         var code=this.CSharpReferences(reference);
         if(this.external.TryGetValue(reference.Id,out var source)){code=code.Append(new(source.Uri.AbsoluteUri,source.Text,source.Span,null));}
@@ -39,7 +39,7 @@ internal sealed partial class RelationalLanguageModel{
                     files[relative]=new(relative,original.WithChanges(editsToApply).ToString());
                 }
                 var edits=group.Select(item=>new{range=Range(item.Text,item.Span),newText=name}).ToArray();
-                documents.Add(new{textDocument=new{uri=group.Key,version=(int?)null},edits});
+                documents.Add(new(group.Key,original,edits));
             }
         }
         AddCodeChanges(code);
@@ -51,7 +51,7 @@ internal sealed partial class RelationalLanguageModel{
             throw new ArgumentException("変更により列または引数の参照先が変わります。");
         }
         AddCodeChanges(this.ClientReferences(reference,rename:(next,name)));
-        return new{documentChanges=documents};
+        return this.WorkspaceEdit(changes,documents,checkEdits);
     }
     private sealed record CodeReference(string Uri,SourceText Text,TextSpan Span,InvocationExpressionSyntax? Invocation,string[]? ClientParameters=null);
     private CodeReference[] SignatureReferences(Reference declaration){
@@ -119,10 +119,21 @@ internal sealed partial class RelationalLanguageModel{
             }
         }
     }
-    private object Document(IEnumerable<TextChange> changes)=>new{
-        textDocument=new{uri=this.uri.AbsoluteUri,version=this.version},edits=changes.Select(change=>new{range=this.Range(change.Span),newText=change.NewText}).ToArray()
-    };
-    private object[] Actions(JsonElement range){
+    private sealed record CodeEdits(string Uri,SourceText Original,object Edits);
+    private object WorkspaceEdit(IEnumerable<TextChange> changes,List<CodeEdits> code,bool checkEdits){
+        object Document(string uri,int? version,SourceText original,object edits){
+            var textDocument=new{uri,version};
+            if(!checkEdits||code.Count==0){return new{textDocument,edits};}
+            // 位置を計算した本文を照合する。ディスク上の再読込では未保存の REL や解析後の変更を区別できない。
+            var bytes=System.Text.Encoding.UTF8.GetBytes(original.ToString());
+            return new{textDocument,edits,_seamlessOriginalSha256=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))};
+        }
+        var rel=changes.Select(change=>new{range=this.Range(change.Span),newText=change.NewText}).ToArray();
+        var documents=new List<object>{Document(this.uri.AbsoluteUri,this.version,this.text,rel)};
+        foreach(var file in code){documents.Add(Document(file.Uri,null,file.Original,file.Edits));}
+        return new{documentChanges=documents};
+    }
+    private object[] Actions(JsonElement range,bool checkEdits){
         if(!this.parsed.Diagnostics.IsEmpty||!this.bound.Diagnostics.IsEmpty){return [];}
         var selection=TextSpan.FromBounds(this.Offset(range.GetProperty("start")),this.Offset(range.GetProperty("end")));
         var actions=new List<object>();
@@ -132,7 +143,7 @@ internal sealed partial class RelationalLanguageModel{
             if(!candidate.Diagnostics.IsEmpty){return;}
             var bound=this.Bind(candidate.File);
             if(bound.Diagnostics.IsEmpty&&(verify is null||verify(bound))){
-                actions.Add(new{title,kind,edit=new{documentChanges=new[]{this.Document(changes)}}});
+                actions.Add(new{title,kind,edit=this.WorkspaceEdit(changes,[],false)});
             }
         }
         var name="抽出";
@@ -188,11 +199,11 @@ internal sealed partial class RelationalLanguageModel{
             if(syntax.HasParameterList){Offer("関数をインライン化","refactor.inline",edit);}
             else{OfferChecked("ビューをインライン化","refactor.inline",candidate=>this.SameView(candidate,this.bound,Key(enclosing),call.Id,call.Span.Start),edit);}
         }
-        this.SignatureActions(selection,actions);
-        this.ParameterActions(selection,actions);
+        this.SignatureActions(selection,actions,checkEdits);
+        this.ParameterActions(selection,actions,checkEdits);
         return actions.ToArray();
     }
-    private void SignatureActions(TextSpan selection,List<object> actions){
+    private void SignatureActions(TextSpan selection,List<object> actions,bool checkEdits){
         var syntax=this.parsed.File.Declarations.FirstOrDefault(item=>item.Parameters.Any(parameter=>Span(parameter.Span).Contains(selection)));
         if(syntax is null||syntax.IsRecursive){return;}
         var index=syntax.Parameters.IndexOf(syntax.Parameters.First(parameter=>Span(parameter.Span).Contains(selection)));
@@ -217,7 +228,7 @@ internal sealed partial class RelationalLanguageModel{
             changes.Sort((first,second)=>first.Span.Start.CompareTo(second.Span.Start));
             var candidate=Model.RelationalParser.Parse(this.text.WithChanges(changes).ToString());
             if(!candidate.Diagnostics.IsEmpty||!this.Bind(candidate.File).Diagnostics.IsEmpty){return;}
-            var documents=new List<object>{this.Document(changes)};
+            var documents=new List<CodeEdits>();
             foreach(var group in code.GroupBy(item=>item.Uri)){
                 var edits=new List<object>();
                 foreach(var item in group){
@@ -232,10 +243,10 @@ internal sealed partial class RelationalLanguageModel{
                         edits.Add(new{range=Range(item.Text,position),newText=(SyntaxFacts.GetKeywordKind(name)==SyntaxKind.None?"":"@")+name+": "});
                     }
                 }
-                if(edits.Count>0){documents.Add(new{textDocument=new{uri=group.Key,version=(int?)null},edits});}
+                if(edits.Count>0){documents.Add(new(group.Key,group.First().Text,edits));}
             }
             actions.Add(new{title=$"引数「{syntax.Parameters[left].Name.Name}」と「{syntax.Parameters[right].Name.Name}」の順序を変更",kind="refactor.rewrite",
-                edit=new{documentChanges=documents}});
+                edit=this.WorkspaceEdit(changes,documents,checkEdits)});
         }
         static bool Simple(Model.RelationalBoundExpression value)=>value is Model.RelationalBoundLiteral or Model.RelationalBoundParameter or Model.RelationalBoundColumn;
     }

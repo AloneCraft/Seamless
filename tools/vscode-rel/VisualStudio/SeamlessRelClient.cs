@@ -5,13 +5,23 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.VisualStudio.Editor;
 using Microsoft.VisualStudio.LanguageServer.Client;
+using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Threading;
 using Microsoft.VisualStudio.Utilities;
 namespace Seamless.Rel.Editor;
 [Export(typeof(ILanguageClient))]
 [ContentType("seamless-rel")]
-internal sealed class SeamlessRelClient:ILanguageClient{
+internal sealed class SeamlessRelClient:ILanguageClient,ILanguageClientCustomMessage2{
+    [ImportingConstructor]
+    public SeamlessRelClient([Import(typeof(SVsServiceProvider))] IServiceProvider services,IVsEditorAdaptersFactoryService adapters,JoinableTaskContext threading){
+        var editor=new RelationalEditor(services,adapters,threading);
+        this.MiddleLayer=new RelationalWorkspaceEdit(editor.ConfirmAsync);
+    }
+    public object MiddleLayer{get;}
+    public object CustomMessageTarget=>null;
+    public Task AttachForCustomMessageAsync(StreamJsonRpc.JsonRpc rpc)=>Task.CompletedTask;
     [Export]
     [Name("seamless-rel")]
     [BaseDefinition(CodeRemoteContentDefinition.CodeRemoteContentTypeName)]
@@ -22,7 +32,7 @@ internal sealed class SeamlessRelClient:ILanguageClient{
     internal static FileExtensionToContentTypeDefinition Extension=null;
     public string Name=>"Seamless REL";
     public IEnumerable<string> ConfigurationSections=>Array.Empty<string>();
-    public object InitializationOptions=>null;
+    public object InitializationOptions=>new{_seamlessApplyChanges=true};
     public IEnumerable<string> FilesToWatch=>new[]{"**/*.cs"};
     public bool ShowNotificationOnInitializeFailed=>true;
     public event AsyncEventHandler<EventArgs> StartAsync;

@@ -154,6 +154,7 @@ internal sealed partial class RelationalLanguageModel{
     internal object[] Diagnostics()=>this.parsed.Diagnostics.Concat(this.bound.Diagnostics)
         .Select(item=>(object)new{range=this.Range(Span(item.Span)),message=item.Message,code=item.Id,severity=1,source="Seamless"}).ToArray();
     internal object? Request(string method,JsonElement args,CancellationToken cancellationToken){
+        bool CheckEdits()=>args.TryGetProperty("_seamlessCheckEdits",out var check)&&check.ValueKind==JsonValueKind.True;
         if(method=="textDocument/documentSymbol"){
             return this.parsed.File.Declarations.Select(item=>new{name=item.Name.Text,kind=item.HasParameterList?12:7,
                 detail=Signature(item),range=this.Range(Span(item.Span)),selectionRange=this.Range(Span(item.Name.Span))}).ToArray();
@@ -163,7 +164,7 @@ internal sealed partial class RelationalLanguageModel{
             // Visual Studio は range に行全体、context._vs_selectionRange に実際の選択範囲を渡す。
             var selected=args.TryGetProperty("context",out var context)&&context.TryGetProperty("_vs_selectionRange",out var span)
                 &&span.ValueKind==JsonValueKind.Object?span:args.GetProperty("range");
-            return this.Actions(selected);
+            return this.Actions(selected,CheckEdits());
         }
         var position=this.Offset(args.GetProperty("position"));
         if(method=="textDocument/completion"){
@@ -193,7 +194,7 @@ internal sealed partial class RelationalLanguageModel{
         }
         case "textDocument/prepareRename":
             return this.CanRename(reference)?new{range=this.Range(reference.Span),placeholder=reference.Name}:null;
-        case "textDocument/rename":return this.Rename(reference,args.GetProperty("newName").GetString()!);
+        case "textDocument/rename":return this.Rename(reference,args.GetProperty("newName").GetString()!,CheckEdits());
         default:throw new ArgumentException("対応していないメソッドです。");
         }
     }
