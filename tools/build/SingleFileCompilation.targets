@@ -1,4 +1,8 @@
 <Project>
+  <ItemGroup Condition="'$(SeamlessFlavor)' == 'Debug' And '$(SeamlessDatabaseBuild)' != 'true'">
+    <None Include="$(MSBuildThisFileDirectory)../tools/symbols/*.pdb" Visible="false"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" />
+  </ItemGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="SeamlessLinqAnalysis" />
     <CompilerVisibleProperty Include="SeamlessFLinqGeneration" />

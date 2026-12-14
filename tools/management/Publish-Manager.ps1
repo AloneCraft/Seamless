@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$BundledSdkDirectory,
     [string]$WorkRoot='F:\Seamless\ManagerPublish',
     [ValidateSet('Debug','Release')][string]$Configuration='Release',
-    [string]$PackageFallbackRoot
+    [string]$PackageFallbackRoot,
+    [switch]$DevelopmentSymbols
 )
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -35,6 +36,7 @@ foreach($file in $manifest.files){
 }
 $project=Join-Path $repository 'Seamless/SeamlessManager/SeamlessManager.csproj'
 $common=@($project,'-c',$Configuration,'-r','win-x64','--artifacts-path',$artifacts,'-p:PublishSingleFile=true','-p:SelfContained=true','-p:UseSharedCompilation=false','-p:NuGetAudit=false','-m:1')
+if($DevelopmentSymbols){$common+='-p:EmbedAllSources=true'}
 if($PackageFallbackRoot){$common+=('-p:RestoreFallbackFolders='+[IO.Path]::GetFullPath($PackageFallbackRoot))}
 function Invoke-PublishStage([string]$Name,[string[]]$CommandArguments){
     $result=& $runner -Executable (Get-Command dotnet).Source -Arguments $CommandArguments -WorkingDirectory $repository -ArtifactDirectory (Join-Path $run $Name) -TimeoutSeconds 3600
@@ -43,7 +45,7 @@ function Invoke-PublishStage([string]$Name,[string[]]$CommandArguments){
 Invoke-PublishStage 'build' (@('build')+$common)
 $configurationDirectory=$Configuration.ToLowerInvariant()+'_win-x64'
 $built=Join-Path $artifacts ('bin/SeamlessManager/'+$configurationDirectory)
-& (Join-Path $PSScriptRoot 'New-SourcePackageFeed.ps1') -PublishedDirectory $built -ArtifactsPath $artifacts -LogRoot (Join-Path $run 'sdk-feed') -Configuration $Configuration -RuntimeIdentifier win-x64 -SingleFile -NoBuild -PackageFallbackRoot $PackageFallbackRoot|Out-Host
+& (Join-Path $PSScriptRoot 'New-SourcePackageFeed.ps1') -PublishedDirectory $built -ArtifactsPath $artifacts -LogRoot (Join-Path $run 'sdk-feed') -Configuration $Configuration -RuntimeIdentifier win-x64 -SingleFile -NoBuild -DevelopmentSymbols:$DevelopmentSymbols -PackageFallbackRoot $PackageFallbackRoot|Out-Host
 $feed=Join-Path $built 'packages'
 $cohort=Get-Content -LiteralPath (Join-Path $feed 'source-packages.json') -Raw|ConvertFrom-Json
 $publish=Join-Path $run 'publish'

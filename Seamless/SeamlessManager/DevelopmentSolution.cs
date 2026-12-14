@@ -19,8 +19,10 @@ internal static partial class DevelopmentSolution{
             new XElement("Project",new XAttribute("Path","Server/Server.csproj")),new XElement("Project",new XAttribute("Path","Client/Client.csproj")));
         solution.Save(Path.Combine(root,name+".slnx"));
         File.WriteAllText(Path.Combine(root,"Directory.Build.props"),Properties.Replace("@profiles@",string.Join(';',Profiles)));
+        // 配布フィードは検証済みの固定版 [version] を返す。開発用の版番号だけに括弧を補う。
+        var sdkVersion=version.StartsWith('[')?version:"["+version+"]";
         var targets=new XElement("Project",new XElement("ItemGroup",
-            new XElement("PackageReference",new XAttribute("Include","Seamless"),new XAttribute("GeneratePathProperty","true"),new XAttribute("Version","["+version+"]")),
+            new XElement("PackageReference",new XAttribute("Include","Seamless"),new XAttribute("GeneratePathProperty","true"),new XAttribute("Version",sdkVersion)),
             new XElement("FrameworkReference",new XAttribute("Include","Microsoft.AspNetCore.App"),new XAttribute("Condition","'$(MSBuildProjectName)' == 'Client'"))),
             new XElement("Target",new XAttribute("Name","CheckSeamlessProfile"),new XAttribute("BeforeTargets","PrepareForBuild"),
                 new XElement("Error",new XAttribute("Condition",string.Join(" and ",Profiles.Select(p=>"'$(Configuration)' != '"+p+"'"))),new XAttribute("Text","構成は Debug-O0 ～ Release-O3 から選択してください。")),

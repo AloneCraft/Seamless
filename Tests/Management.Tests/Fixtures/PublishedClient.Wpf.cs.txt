@@ -1,0 +1,69 @@
+// Windows で隔離した REL サンプルの開発用 Server を起動し、次の条件で生成済み Client を再ビルドする。
+// Client.csproj の TargetFramework は net10.0-windows、UseWPF は true。Program.cs をこの内容に置き換える。
+// 引数は --development <ソリューションのルート> <DBの固定ID>。データへの書き込みは行わない。
+// 初期データに商品ID 4～1003、在庫数 0 の商品を加えた状態を検査する。
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using Seamless.Generated;
+using Seamless.Management;
+internal static class Program{
+    [STAThread]
+    private static int Main(string[] args){
+        if(args.Length!=3||args[0]!="--development"){throw new ArgumentException("--development <solution> <databaseId>");}
+        var root=Path.Combine(Path.GetFullPath(args[1]),".seamless","test");
+        var target=LocalServerConnection.Read(root)??throw new InvalidOperationException("開発用 Server が起動していません。");
+        using var connection=ManagementClient.ForLocalPipe(target.GetPipeEndpoint()??throw new InvalidDataException("所有者用の接続先がありません。"));
+        var dispatcher=Dispatcher.CurrentDispatcher;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+        var grid=new DataGrid{IsReadOnly=true};
+        var load=new Button();
+        var cancel=new Button();
+        var exit=1;
+        using var stop=new CancellationTokenSource();
+        cancel.Click+=(_,_)=>stop.Cancel();
+        load.Click+=async(_,_)=>{
+            try{
+                if((await connection.InfoAsync()).InstanceId!=target.InstanceId){throw new InvalidOperationException("接続先が変わりました。");}
+                var api=new DatabaseClient(connection,args[2]);
+                var page=await api.在庫切れ商品Async(20);
+                dispatcher.VerifyAccess();
+                grid.ItemsSource=page.Rows;
+                if(grid.Items.Count!=20||!page.HasMore){throw new InvalidOperationException("一覧が正しく表示されません。");}
+                var ids=new HashSet<int>();
+                await foreach(var row in api.在庫切れ商品StreamAsync()){
+                    dispatcher.VerifyAccess();
+                    if(row.在庫数!=0||!ids.Add(row.商品ID)){throw new InvalidOperationException("在庫数か商品IDが不正です。");}
+                }
+                if(!ids.SetEquals([2,..System.Linq.Enumerable.Range(4,1000)])){throw new InvalidOperationException("商品IDに過不足があります。");}
+                var seen=0;
+                try{
+                    await foreach(var row in api.在庫切れ商品StreamAsync(stop.Token)){
+                        dispatcher.VerifyAccess();
+                        seen++;
+                        await dispatcher.InvokeAsync(()=>cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+                    }
+                    throw new InvalidOperationException("列挙を取り消せません。");
+                }catch(OperationCanceledException)when(stop.IsCancellationRequested){}
+                var next=await api.顧客の注文Async(2,8);
+                dispatcher.VerifyAccess();
+                grid.ItemsSource=next.Rows;
+                var price=await api.税込価格Async(100m);
+                dispatcher.VerifyAccess();
+                if(seen!=1||grid.Items.Count!=1||next.Rows[0].注文ID!=12||price!=110m){
+                    throw new InvalidOperationException("取消後の呼び出し結果が不正です。");
+                }
+                Console.WriteLine($"WPF OK rows={page.Rows.Count} hasMore={page.HasMore} cancelledAt={seen} rebind={next.Rows[0].注文ID} scalar={price} all={ids.Count}");
+                exit=0;
+            }catch(Exception error){Console.Error.WriteLine(error);}
+            finally{dispatcher.InvokeShutdown();}
+        };
+        dispatcher.BeginInvoke(()=>load.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        Dispatcher.Run();
+        return exit;
+    }
+}

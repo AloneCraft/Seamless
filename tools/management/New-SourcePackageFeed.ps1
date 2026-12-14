@@ -7,6 +7,7 @@ param(
     [string]$PackageFallbackRoot,
     [string]$RuntimeIdentifier,
     [switch]$SingleFile,
+    [switch]$DevelopmentSymbols,
     [switch]$NoBuild
 )
 $ErrorActionPreference='Stop'
@@ -59,6 +60,48 @@ function Get-PackageId([xml]$Document){
     return $node.InnerText
 }
 
+# 開発用フィードだけに、配布サーバーと同じビルドの通信処理・DB 処理のシンボルを入れる。
+# 版の指紋を計算する前に格納し、通常のフィードと NuGet キャッシュを共有しない。
+function Add-DevelopmentSymbols([string]$PackagePath){
+    $archive=[IO.Compression.ZipFile]::Open($PackagePath,[IO.Compression.ZipArchiveMode]::Update)
+    try{
+        foreach($name in @('Client','Server','Database','Runtime')){
+            $entry=$archive.GetEntry("lib/net10.0/$name.dll")
+            if(!$entry){throw "開発用 SDK の $name.dll がありません。"}
+            $path=Join-Path $published "$name.pdb"
+            $bytes=[IO.File]::ReadAllBytes($path)
+            $pe=[System.Reflection.PortableExecutable.PEReader]::new($entry.Open())
+            try{
+                $provider=[System.Reflection.Metadata.MetadataReaderProvider]::FromPortablePdbStream([IO.MemoryStream]::new($bytes,$false))
+                try{
+                    $id=[System.Reflection.Metadata.BlobContentId]::new($provider.GetMetadataReader().DebugMetadataHeader.Id)
+                    $matchesId=$false
+                    foreach($debug in $pe.ReadDebugDirectory()){
+                        if($debug.Type -ne 'CodeView'){continue}
+                        $cv=$pe.ReadCodeViewDebugDirectoryData($debug)
+                        if($cv.Guid -eq $id.Guid -and $cv.Age -eq 1 -and $debug.Stamp -eq $id.Stamp){$matchesId=$true}
+                    }
+                    if(!$matchesId){throw "$name.dll と $name.pdb の識別情報が一致しません。"}
+                }finally{$provider.Dispose()}
+            }finally{$pe.Dispose()}
+            $output=$archive.CreateEntry("tools/symbols/$name.pdb").Open()
+            try{$output.Write($bytes,0,$bytes.Length)}finally{$output.Dispose()}
+        }
+        $types=$archive.GetEntry('[Content_Types].xml')
+        $reader=[IO.StreamReader]::new($types.Open())
+        try{$document=[xml]$reader.ReadToEnd()}finally{$reader.Dispose()}
+        if(!$document.SelectSingleNode("//*[local-name()='Default'][@Extension='pdb']")){
+            $node=$document.CreateElement('Default',$document.DocumentElement.NamespaceURI)
+            $node.SetAttribute('Extension','pdb')
+            $node.SetAttribute('ContentType','application/octet-stream')
+            [void]$document.DocumentElement.AppendChild($node)
+            $types.Delete()
+            $stream=$archive.CreateEntry('[Content_Types].xml').Open()
+            try{$document.Save($stream)}finally{$stream.Dispose()}
+        }
+    }finally{$archive.Dispose()}
+}
+
 $arguments=@('build',(Join-Path $repository 'Seamless/Database/Server/Server.csproj'),'-c',$Configuration,'--artifacts-path',$artifacts,'-m:1','-p:UseSharedCompilation=false','-p:NuGetAudit=false')
 $properties=@()
 if($RuntimeIdentifier){$properties+="RuntimeIdentifier=$RuntimeIdentifier"}
@@ -86,6 +129,7 @@ $found=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnor
 $packages=@(Get-ChildItem -LiteralPath $staging -Filter '*.nupkg' -File)
 if($packages.Count -ne $projects.Count){throw '必要なパッケージ数が揃っていません。'}
 foreach($package in $packages){
+    if($DevelopmentSymbols){Add-DevelopmentSymbols $package.FullName}
     $archive=[IO.Compression.ZipFile]::OpenRead($package.FullName)
     try{
         $spec=Read-PackageSpec $archive
