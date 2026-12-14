@@ -369,18 +369,28 @@
     [JSInvokable]public Task<object?> HoverV(string パス,int 版,int 位置,bool 下書き)=>
         this.版の本文(パス,版) is{} 本文?this.Hover(パス,下書き?本文.右:本文.左,位置,下書き):Task.FromResult<object?>(null);
 
+    private Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? CSharp補助の解析器(){
+        var コンパイラー=new Server.RuntimeCompiler();
+        if(this.定義.Kind!=DefinitionKind.Query){return コンパイラー.CompileSchemaForCodeAssistance;}
+        return this.クエリコピー入力.DB is{} DB
+            ?ソース=>コンパイラー.CompileRegisteredForCodeAssistance(ソース,DB.Source)
+            :null;
+    }
     private async Task<CodeCompletionResult?> Complete(string パス,string 入力,int 位置){
-        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        if(this.補助の入力(パス,入力,位置) is not{} 解析||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
         try{
-            var 結果=await Task.Run(()=>this.補完器.Complete(解析.Source,パス,位置+解析.Offset,new Server.RuntimeCompiler().CompileSchemaForCodeAssistance,CancellationToken.None));
-            return 結果 with{Start=結果.Start-解析.Offset};
+            var 定義=this.定義;
+            var DB=this.クエリコピー入力.DB;
+            var 結果=await Task.Run(()=>this.補完器.Complete(解析.Source,パス,位置+解析.Offset,CSharp解析,CancellationToken.None));
+            return ReferenceEquals(定義,this.定義)&&ReferenceEquals(DB,this.クエリコピー入力.DB)&&this.選択ファイル?.Path==パス
+                ?結果 with{Start=結果.Start-解析.Offset}:null;
         }
         catch(ManagementException){return null;}
     }
     private async Task<object?> Signature(string パス,string 入力,int 位置){
-        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        if(this.補助の入力(パス,入力,位置) is not{} 解析||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
         try{return await Task.Run(()=>this.補完器.Constructors(解析.Source,パス,位置+解析.Offset,
-            new Server.RuntimeCompiler().CompileSchemaForCodeAssistance,CancellationToken.None,includeMethods:true));}
+            CSharp解析,CancellationToken.None,includeMethods:true));}
         catch(ManagementException){return null;}
     }
     private async Task<object?> QuickFixes(string パス,string 入力,int 位置){
@@ -400,8 +410,8 @@
         if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
         if(位置>0&&入力[位置-1] is ' ' or '\t'){
             try{
-                var 候補=await Task.Run(()=>CSharpCodeCompletion.ConstructorPreview(解析.Source,パス,位置+解析.Offset,
-                    new Server.RuntimeCompiler().CompileSchemaForCodeAssistance));
+                if(this.CSharp補助の解析器() is not{} CSharp解析){return null;}
+                var 候補=await Task.Run(()=>CSharpCodeCompletion.ConstructorPreview(解析.Source,パス,位置+解析.Offset,CSharp解析));
                 return 候補 is{} 型名?new{text=型名.Text,insert=型名.Insert,advance=型名.Advance,existing=0,tabOnly=true}:null;
             }catch(ManagementException){return null;}
         }
@@ -417,10 +427,10 @@
         var 全文=ファイル.Text.ReplaceLineEndings("\n");
         if(入力!=(範囲?.本文??全文)){return null;}
         var 元位置=範囲?.元の位置(位置)??位置;
-        if(元位置<0){return null;}
+        if(元位置<0||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
         var 解析=ソース with{Files=ソース.Files.Select(項目=>項目.Path==パス?項目 with{Text=全文}:項目).ToArray()};
         try{
-            var 結果=await Task.Run(()=>this.補完器.Hover(解析,パス,元位置,new Server.RuntimeCompiler().CompileSchemaForCodeAssistance));
+            var 結果=await Task.Run(()=>this.補完器.Hover(解析,パス,元位置,CSharp解析));
             return 結果 is null?null:結果 with{Start=範囲?.表示位置(結果.Start)??結果.Start};
         }catch(ManagementException){return null;}
     }

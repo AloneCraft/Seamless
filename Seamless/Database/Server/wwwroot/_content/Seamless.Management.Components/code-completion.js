@@ -248,7 +248,7 @@ export function 初期化(root, input, receiver, failureMessage) {
         if (event.key === 'Escape' && signature() && !signature().hidden) {
             event.preventDefault(); event.stopPropagation(); hideSignature(); await cancel(); return;
         }
-        if (event.ctrlKey && !event.altKey && !event.metaKey && event.code === 'Space') {
+        if (event.ctrlKey && !event.altKey && !event.metaKey && (event.code === 'Space' || event.key === ' ')) {
             event.preventDefault(); event.stopPropagation();
             await request(capture());
             return;

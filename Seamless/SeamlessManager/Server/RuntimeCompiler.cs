@@ -71,6 +71,10 @@ public sealed class RuntimeCompiler{
         var prepared=this.Prepare(source,null,null,checkPolicy:false);
         return (CSharpCompilation)RunSchemaGenerators(prepared.Compilation,prepared.Parse,prepared.AdditionalFiles,out _);
     }
+    internal CSharpCompilation CompileRegisteredForCodeAssistance(SourceSnapshot source,SourceSnapshot database){
+        var reference=this.CompileSchemaForCodeAssistance(database).ToMetadataReference();
+        return this.Prepare(source,null,null,checkPolicy:false).Compilation.AddReferences(reference);
+    }
     internal string ReadBuildableQuerySource(Definition query,Definition database){
         var parts=CopySourceUnits(database.Source).Concat(CopySourceUnits(query.Source)).ToArray();
         var namespaces=parts.SelectMany(unit=>unit.Members.OfType<BaseNamespaceDeclarationSyntax>()

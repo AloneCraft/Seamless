@@ -58,6 +58,44 @@ public sealed class ComparisonEditorVersioning{
     });
 
     [Fact]
+    public async Task RegisteredQueryDraftCompletesMembersOfItsPublishedDatabase(){
+        const string queryPath="Query.cs";
+        const string prefix="q.A";
+        const string text="""
+            namespace Relations;
+            public static partial class SampleQuery{
+                extension(global::Relations.Db.IReader q){
+                    public object Run=>q.As;
+                }
+            }
+            """;
+        var database=new Definition("sample","Sample",DefinitionKind.Database,"Relations.Db","",
+            new("1",[new("relations.cs",NativeRelations.Source)],[]));
+        var query=new Definition("query",database.Database,DefinitionKind.Query,"Relations.SampleQuery","Run",new("1",[new(queryPath,text)],[]));
+        var target=new CatalogObject("registered:query","Run","","RegisteredFunction","");
+        var parts=Seamless.Management.DatabaseDesigner.ReadObjectDefinition(query,target).Parts;
+        await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            変更ソース表示? view=null;
+            await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",query},{"編集可能か",true},
+                {"対象一覧",new[]{target}},{"下書き部分一覧",parts},{"全定義表示か",true},
+                {"クエリコピー入力",(database,query)}
+            }));
+            var (left,right)=表示本文(view!,queryPath);
+            版を進める(view!,left,right,queryPath);
+            var version=現在の版(view!);
+            var position=right.IndexOf(prefix,StringComparison.Ordinal)+prefix.Length;
+            Assert.True(position>=prefix.Length);
+            var result=Assert.IsType<CodeCompletionResult>(await view!.CompleteV(queryPath,version,position));
+            Assert.Contains(result.Items,item=>item.InsertText=="As");
+            Assert.Equal("As",right.Substring(result.Start,result.Length));
+            Assert.Null(await view.CompleteV(queryPath,version-1,position));
+        });
+    }
+
+    [Fact]
     public async Task BodyChangedOnTheServerSideMakesTheOldVersionStale()=>await Run(false,async(view,パス)=>{
         var (左,右)=表示本文(view);
         // ブラウザーの本文(版の右)とサーバーの本文が食い違うと、同じ版番号でも受け付けない。

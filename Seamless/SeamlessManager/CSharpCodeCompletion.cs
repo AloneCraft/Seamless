@@ -105,11 +105,24 @@ public sealed class CSharpCodeCompletion{
         }
         var symbols=model.LookupSymbols(start,container,includeReducedExtensionMethods:true);
         var files=source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
+        foreach(var generated in compilation.SyntaxTrees.Where(tree=>tree.FilePath.EndsWith(".Relational.g.cs",StringComparison.Ordinal))){
+            files.TryAdd(generated.FilePath,files.Count);
+        }
         var expectedType=name is ExpressionSyntax expression?model.GetTypeInfo(expression,cancellationToken).ConvertedType:null;
         var items=new Dictionary<(string,string),(CodeCompletionItem Item,(int File,int Offset) Declaration,int Rank,bool ObjectMember,bool TypeMatch)>();
+        if(receiver is null&&tree.GetRoot(cancellationToken).DescendantNodes().OfType<QueryBodySyntax>().Any(body=>
+            body.SelectOrGroup is SelectClauseSyntax{SelectKeyword.IsMissing:true} select&&select.SpanStart==start)){
+            foreach(var keyword in new[]{"from","let","where","join","orderby","select","group"}){
+                var rank=CompletionRank(keyword,prefix);
+                if(rank==int.MaxValue){continue;}
+                var item=new CodeCompletionItem(keyword,keyword,"Keyword");
+                items.TryAdd((keyword,item.Kind),(item,(int.MaxValue,int.MaxValue),rank,false,false));
+            }
+        }
         foreach(var symbol in symbols){
             cancellationToken.ThrowIfCancellationRequested();
             if(!CanSuggest(symbol,staticOnly)){continue;}
+            if(symbol is ILocalSymbol&&symbol.Locations.Any(location=>location.SourceTree==tree&&location.SourceSpan.Start>=start)){continue;}
             string? sqlName=null;
             if(compileSchema is not null&&symbol is IPropertySymbol or IMethodSymbol){
                 sqlName=ImportedSqlName(symbol);
@@ -119,7 +132,8 @@ public sealed class CSharpCodeCompletion{
             var insertion=symbol.Name;
             if(SyntaxFacts.GetKeywordKind(insertion)!=SyntaxKind.None||SyntaxFacts.GetContextualKeywordKind(insertion)!=SyntaxKind.None){insertion="@"+insertion;}
             var declaration=PropertyDeclarationOrder(symbol,container,files);
-            var detail=symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
+            var rangeType=symbol is IRangeVariableSymbol range?RangeType(range,model,cancellationToken):null;
+            var detail=rangeType?.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)??symbol.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat);
             if(sqlName is not null&&sqlName!=symbol.Name){detail+=" · SQL "+sqlName;}
             var item=new CodeCompletionItem(detail,insertion,symbol.Kind.ToString()){
                 DeclaredProperty=declaration.File!=int.MaxValue
@@ -128,10 +142,24 @@ public sealed class CSharpCodeCompletion{
             if(!items.TryGetValue(key,out var existing)||declaration.CompareTo(existing.Declaration)<0){
                 var actualType=symbol switch{
                     ILocalSymbol local=>local.Type,IParameterSymbol parameter=>parameter.Type,IPropertySymbol property=>property.Type,
-                    IFieldSymbol field=>field.Type,IMethodSymbol method=>method.ReturnType,_=>null
+                    IFieldSymbol field=>field.Type,IMethodSymbol method=>method.ReturnType,IRangeVariableSymbol=>rangeType,_=>null
                 };
                 var typeMatch=expectedType is{TypeKind:not TypeKind.Error}&&actualType is not null&&compilation.ClassifyConversion(actualType,expectedType).IsImplicit;
                 items[key]=(item,declaration,rank,symbol.ContainingType?.SpecialType==SpecialType.System_Object,typeMatch);
+            }
+        }
+        if(compileSchema is not null&&receiver is null&&name is IdentifierNameSyntax identifier&&
+            !SyntaxFacts.IsInTypeOnlyContext(identifier)&&model.LookupSymbols(start,name:"q").FirstOrDefault() is
+                IParameterSymbol{Type:INamedTypeSymbol{Name:"IReader"} reader}){
+            foreach(var member in model.LookupSymbols(start,reader,includeReducedExtensionMethods:true)){
+                if(member is not (IPropertySymbol or IMethodSymbol)||!CanSuggest(member,false)||
+                    member.ContainingType?.SpecialType==SpecialType.System_Object){continue;}
+                var rank=CompletionRank(member.Name,prefix);
+                if(rank==int.MaxValue){continue;}
+                var insertion=SyntaxFacts.GetKeywordKind(member.Name)==SyntaxKind.None?member.Name:"@"+member.Name;
+                var item=new CodeCompletionItem(member.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat),
+                    "q."+insertion,member.Kind.ToString());
+                items.TryAdd((item.InsertText,item.Kind),(item,(int.MaxValue,int.MaxValue),rank,false,true));
             }
         }
         if(receiver is null&&name?.Parent is ArgumentSyntax{Parent:ArgumentListSyntax{Parent:InvocationExpressionSyntax invocation} arguments} argument&&argument.NameColon is null){
@@ -150,7 +178,9 @@ public sealed class CSharpCodeCompletion{
             }
         }
         var ordered=items.Values.OrderBy(candidate=>candidate.Declaration)
-            .ThenBy(candidate=>candidate.ObjectMember).ThenBy(candidate=>candidate.Rank).ThenByDescending(candidate=>candidate.TypeMatch)
+            .ThenBy(candidate=>candidate.ObjectMember)
+            .ThenBy(candidate=>candidate.Item.Kind is "Local" or "Parameter" or "RangeVariable"?0:1)
+            .ThenBy(candidate=>candidate.Rank).ThenByDescending(candidate=>candidate.TypeMatch)
             .ThenBy(candidate=>candidate.Item.InsertText,StringComparer.Ordinal).ThenBy(candidate=>candidate.Item.Kind,StringComparer.Ordinal)
             .Take(MaximumItems+1).Select(candidate=>candidate.Item).ToArray();
         return new(hash,path,start,end-start,ordered.Take(MaximumItems).ToArray(),ordered.Length>MaximumItems);
@@ -191,6 +221,18 @@ public sealed class CSharpCodeCompletion{
             .FirstOrDefault(type=>SymbolEqualityComparer.Default.Equals(type.OriginalDefinition,set))?.TypeArguments[0];
     }
 
+    private static ITypeSymbol? RangeType(IRangeVariableSymbol range,SemanticModel model,CancellationToken cancellation){
+        foreach(var reference in range.DeclaringSyntaxReferences){
+            if(reference.GetSyntax(cancellation) is LetClauseSyntax let){return model.GetTypeInfo(let.Expression,cancellation).Type;}
+        }
+        if(RangeSource(range,cancellation) is not{} source){return null;}
+        if(source.ExplicitType is{} explicitType){return model.GetTypeInfo(explicitType,cancellation).Type;}
+        var sequence=model.GetTypeInfo(source.Expression,cancellation).Type;
+        if(sequence is IArrayTypeSymbol array){return array.ElementType;}
+        return sequence is INamedTypeSymbol named
+            ?named.AllInterfaces.Prepend(named).FirstOrDefault(type=>type.OriginalDefinition.SpecialType==SpecialType.System_Collections_Generic_IEnumerable_T)?.TypeArguments[0]
+            :null;
+    }
     private static (ExpressionSyntax Expression,TypeSyntax? ExplicitType)? RangeSource(IRangeVariableSymbol range,CancellationToken cancellationToken){
         foreach(var reference in range.DeclaringSyntaxReferences){
             switch(reference.GetSyntax(cancellationToken)){
@@ -507,7 +549,7 @@ public sealed class CSharpCodeCompletion{
     private static bool CanSuggest(ISymbol symbol,bool? staticOnly){
         if(symbol.IsImplicitlyDeclared||symbol.Name.Length==0||!SyntaxFacts.IsValidIdentifier(symbol.Name)&&SyntaxFacts.GetKeywordKind(symbol.Name)==SyntaxKind.None){return false;}
         if(symbol is IMethodSymbol method&&method.MethodKind is not (MethodKind.Ordinary or MethodKind.ReducedExtension)){return false;}
-        if(symbol is not (INamespaceSymbol or INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol or ILocalSymbol or IParameterSymbol or ITypeParameterSymbol)){return false;}
+        if(symbol is not (IRangeVariableSymbol or INamespaceSymbol or INamedTypeSymbol or IMethodSymbol or IPropertySymbol or IFieldSymbol or IEventSymbol or ILocalSymbol or IParameterSymbol or ITypeParameterSymbol)){return false;}
         if(staticOnly==true&&symbol is not INamespaceOrTypeSymbol&&!symbol.IsStatic){return false;}
         if(staticOnly==false&&(symbol is INamespaceOrTypeSymbol||symbol.IsStatic)){return false;}
         return true;
