@@ -330,7 +330,8 @@ export function mount(root, host, dotnet) {
         }
         const latest = session.latest;
         session.latest = null;
-        if (latest && latest.version !== session.expected) {
+        // 編集の応答より先に届いた再描画が、受理済みの入力を古い本文へ戻さないようにする。
+        if (latest && latest.version > session.expected) {
             session.version = session.expected = latest.version;
             session.text = latest.after;
             session.ranges = latest.ranges;
@@ -544,8 +545,24 @@ export function mount(root, host, dotnet) {
         return Decoration.set(decorations, true);
     });
 
+    // 変換中の読みを問い合わせると、確定後もその候補待ちになり、確定語の候補が出ない。
+    const 変換時の補完 = EditorView.domEventObservers({
+        compositionstart(_event, view) {
+            closeCompletion(view);
+        },
+        compositionend(event, view) {
+            if (!event.data) return;
+            queueMicrotask(() => {
+                if (destroyed || merge?.b !== view || !view.hasFocus || view.compositionStarted) return;
+                const {head, empty} = view.state.selection.main;
+                if (empty && rangeAt(view.state, head) && /[\p{L}\p{N}_]$/u.test(view.state.sliceDoc(Math.max(0, head - 2), head))) {
+                    startCompletion(view);
+                }
+            });
+        }
+    });
     async function complete(context) {
-        if (!rangeAt(context.state, context.pos)) return null;
+        if (merge?.b.compositionStarted || !rangeAt(context.state, context.pos)) return null;
         const word = context.matchBefore(/[@\p{L}\p{N}_]+/u);
         if (!context.explicit && !word && !context.matchBefore(/(?:\.|::)$/)) return null;
         const file = path;
@@ -699,7 +716,7 @@ export function mount(root, host, dotnet) {
         clearTimeout(signatureTimer);
         signaturePosition = undefined;
         signatures.hidden = true;
-        if (!view.hasFocus || repair) return;
+        if (!view.hasFocus || repair || view.compositionStarted) return;
         const position = view.state.selection.main.head;
         const range = rangeAt(view.state, position);
         const doc = view.state.doc;
@@ -749,7 +766,7 @@ export function mount(root, host, dotnet) {
         }
         scheduleDraw();
         if (update.focusChanged && !update.view.hasFocus) 編集をまとめて送る();
-        if (!update.docChanged || update.transactions.every(item => item.annotation(Transaction.remote))) return;
+        if (!update.transactions.some(item => item.docChanged && !item.annotation(Transaction.remote))) return;
         // 変更だけをためて、まとめて送る。ためた変更は、最初の本文からの1つの変更に合成する。
         if (bundle && bundle.session === active) bundle.changes = bundle.changes.compose(update.changes);
         else {
@@ -871,6 +888,7 @@ export function mount(root, host, dotnet) {
         },
         update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true, version, leftCopy = null, rightCopy = null, buildCopy = false) {
             if (destroyed) return;
+            if (merge && path === file && version < Math.max(active.version, active.latest?.version ?? 0)) return;
             コピー本文.a = leftCopy;
             コピー本文.b = rightCopy;
             ビルド用コピー = buildCopy;
@@ -896,7 +914,7 @@ export function mount(root, host, dotnet) {
                 merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "現在の公開版のC#",tabindex:"0"})]},
                     b: {doc: after, extensions: [...shared, hover(true), rightLines.of(numbered(firstRight)), editableRanges.init(() => ranges), filter, lockOutside, closing,
                         editable.of([EditorState.readOnly.of(!ranges.length), EditorView.editable.of(Boolean(ranges.length))]),
-                        history(), keymap.of([
+                        history(), 変換時の補完, keymap.of([
                             {key: "Tab", run: view => view.state.field(closing)?.tabOnly
                                 ? acceptClosing(view) : acceptCompletion(view) || acceptClosing(view)},
                             {key: "Ctrl-.", run: requestFixes},

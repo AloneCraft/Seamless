@@ -16,6 +16,8 @@ test("Comparison keeps the final character through deletion, composition, comple
     const browser=await chromium.launch({executablePath,headless:true,args:["--no-first-run","--disable-extensions"]});
     try{
         const page=await browser.newPage();
+        const start=Date.now();
+        await page.clock.setFixedTime(start);
         const cdp=await page.context().newCDPSession(page);
         const errors=[];
         page.on("pageerror",error=>errors.push(error.message));
@@ -66,8 +68,15 @@ test("Comparison keeps the final character through deletion, composition, comple
         await page.evaluate(()=>window.fixture.flush());
         assert.equal(await line.textContent(),"q.在庫切れ;");
         assert.equal(await page.evaluate(()=>window.saved.text),"q.在庫切れ;");
+        const candidate=page.locator(".cm-completionLabel").filter({hasText:"在庫切れ商品"});
+        // 変換確定で自動表示された候補と、手動で再度要求した候補を区別する。
+        await candidate.waitFor();
+        await page.keyboard.press("Escape");
+        await candidate.waitFor({state:"detached"});
         await page.keyboard.press("Control+Space");
-        await page.locator(".cm-completionLabel").filter({hasText:"在庫切れ商品"}).waitFor();
+        await candidate.waitFor();
+        // CodeMirror の interactionDelay 中は Tab で確定できない。仮想時計で受付開始時刻に合わせる。
+        await page.clock.setFixedTime(start+75);
         await page.keyboard.press("Tab");
         await page.waitForFunction(()=>window.saved.text==="q.在庫切れ商品;");
         await page.evaluate(async()=>{await window.fixture.flush();window.reopen();});
