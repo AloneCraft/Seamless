@@ -235,14 +235,15 @@ public sealed partial class RelationalCSharpWriter{
     }
 
     private static (IReadOnlyList<Diagnostic> Diagnostics,string[] Sources,Compilation Output) Generate(string source,string name,
-        IReadOnlyList<(string Path,string Text)> rel,bool allowErrors=false,bool optimize=true,string? level=null){
-        var parse=new CSharpParseOptions(LanguageVersion.Preview).WithPreprocessorSymbols("DEBUG").WithFeatures(
+        IReadOnlyList<(string Path,string Text)> rel,bool allowErrors=false,bool optimize=true,string? level=null,bool debug=true,OptimizationLevel compiler=OptimizationLevel.Debug){
+        var parse=new CSharpParseOptions(LanguageVersion.Preview).WithFeatures(
             [new KeyValuePair<string,string>("InterceptorsPreviewNamespaces","Intercept"),new KeyValuePair<string,string>("InterceptorsNamespaces","Intercept")]);
+        if(debug){parse=parse.WithPreprocessorSymbols("DEBUG");}
         var paths=((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")??string.Empty).Split(Path.PathSeparator).Where(File.Exists)
             .Append(typeof(global::Seamless.Database.DatabaseContainer).Assembly.Location).Distinct(StringComparer.OrdinalIgnoreCase);
         var references=paths.Select(static path=>(MetadataReference)MetadataReference.CreateFromFile(path));
-        var compilation=CSharpCompilation.Create(name,[CSharpSyntaxTree.ParseText(source,parse,path:name+".cs")],references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary).WithNullableContextOptions(NullableContextOptions.Enable));
+        var compilation=CSharpCompilation.Create(name,[CSharpSyntaxTree.ParseText(source,parse,path:name+".cs",encoding:System.Text.Encoding.UTF8)],references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,optimizationLevel:compiler).WithNullableContextOptions(NullableContextOptions.Enable));
         // 試験のコードも FLinq が展開するので、生成器を作る文には LINQ を混ぜない。
         var texts=ImmutableArray.CreateBuilder<AdditionalText>();
         foreach(var item in rel){

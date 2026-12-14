@@ -92,10 +92,30 @@ public sealed partial class FLinqIncrementalGenerator{
         var implementation=helper.Name+"_"+method.Name;
         構築器.AppendLine($"internal static partial class {helper.Name}{{");
         var readArguments=string.Join(",",method.Parameters.Select(item=>item.Name));
+        // 展開で宣言本体を通らなくなるときだけ、通常実行が使う入口を REL に結び付ける。
+        // 生成 C# の Read 本体や計測用の入口は、それぞれの生成ファイルで追えるように残す。
+        string? 宣言行=null;
+        if((query.AssociatedSymbol??query).Locations.FirstOrDefault()?.GetMappedLineSpan() is{HasMappedPath:true} 位置
+            &&位置.Path.EndsWith(".rel",StringComparison.OrdinalIgnoreCase)){
+            宣言行="#line "+(位置.StartLinePosition.Line+1).ToString(global::System.Globalization.CultureInfo.InvariantCulture)+" \""+位置.Path+"\"";
+        }
+        var 入口宣言="";
+        var 入口本体="";
+        var 入口末尾="";
         if(isFunction){
-            構築器.AppendLine($"    static partial void Optimize{entryName}({target.InterceptorParameterList},ref object? result,ref bool optimized){{result={implementation}.Read({readArguments});optimized=true;}}");
+            入口宣言=$"    static partial void Optimize{entryName}({target.InterceptorParameterList},ref object? result,ref bool optimized){{";
+            入口本体=$"result={implementation}.Read({readArguments});";
+            入口末尾="optimized=true;}";
         }else{
-            構築器.AppendLine($"    static partial void Optimize{entryName}({reader} reader,ref {target.ReturnTypeName}? rows)=>rows={implementation}.Read(reader);");
+            入口宣言=$"    static partial void Optimize{entryName}({reader} reader,ref {target.ReturnTypeName}? rows)=>";
+            入口本体=$"rows={implementation}.Read(reader);";
+        }
+        if(level==3&&宣言行 is not null){
+            // 署名や後続のフラグ更新を同じ行に割り当てると、REL の行末を越えた位置で複数回停止する。
+            構築器.AppendLine(入口宣言).AppendLine(宣言行).AppendLine(入口本体).AppendLine("#line default");
+            if(入口末尾.Length!=0){構築器.AppendLine(入口末尾);}
+        }else{
+            構築器.AppendLine(入口宣言+入口本体+入口末尾);
         }
         if(helper.GetMembers("Capture"+entryName).Length!=0){
             構築器.AppendLine($"    static partial void Capture{entryName}(ref string? source)=>source={Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(本体,true)};");
@@ -186,14 +206,14 @@ public sealed partial class FLinqIncrementalGenerator{
             }
         }
         var logical=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,isFunction,"Logical",
-            状態.LogicalStageExpression,状態.LogicalStageMethods,cancellation);
+            状態.LogicalStageExpression,状態.LogicalStageMethods,cancellation,sourceLine:level switch{1=>宣言行,_=>null});
         // 正規化対象がないときだけ、束縛を検証済みの論理式がそのままパイプライン段階の出力になる。
         if(level==2&&logical.Length>0&&状態.PipelineStageExpression is null
             &&!状態.Trace!.CreateDocument().Events.Any(change=>change.Layer==OptimizationLayer.Pipeline&&change.Changed&&change.Phase!="StandaloneView")){
             状態.PipelineStageExpression=状態.LogicalStageExpression;
         }
         var pipeline=BuildStandaloneStageExpression(model,declaration,helper,target,状態,entryName,reader,名前空間,isFunction,"Pipeline",
-            状態.PipelineStageExpression,null,cancellation);
+            状態.PipelineStageExpression,null,cancellation,sourceLine:level switch{2=>宣言行,_=>null});
         var stageProfiles=new Dictionary<string,ExecutionPlanDocument>(StringComparer.Ordinal);
         var measuredOriginal=BuildMeasured("Original","Original",状態.OriginalStageExpression,状態.OriginalStageSelectTypes);
         var measuredLogical=BuildMeasured("Logical","AfterLogicalOptimization",logical.Length==0?null:状態.LogicalStageExpression,状態.LogicalStageSelectTypes);
@@ -355,7 +375,7 @@ public sealed partial class FLinqIncrementalGenerator{
 
     private static string BuildStandaloneStageExpression(SemanticModel model,MethodDeclarationSyntax declaration,
         INamedTypeSymbol helper,Linq傍受対象型 target,GenerationState state,string entryName,string reader,string ns,
-        bool isFunction,string stage,string? expression,string[]? bindings,CancellationToken cancellation,bool bodyIsStatements=false,string? resultProbe=null){
+        bool isFunction,string stage,string? expression,string[]? bindings,CancellationToken cancellation,bool bodyIsStatements=false,string? resultProbe=null,string? sourceLine=null){
         if(expression is null||helper.GetMembers("Bind"+stage+entryName).Length==0){return string.Empty;}
         var source=new StringBuilder();
         if(ns.Length>0){source.AppendLine($"namespace {ns}{{");}
@@ -375,7 +395,11 @@ public sealed partial class FLinqIncrementalGenerator{
             source.AppendLine("        // 前 "+GeneratedExecutionAnnotations.Clean(change.Before));
             source.AppendLine("        // 後 "+GeneratedExecutionAnnotations.Clean(change.After));
         }
-        source.AppendLine(bodyIsStatements?expression:$"        return {expression};");
+        if(sourceLine is not null){
+            source.AppendLine(sourceLine).AppendLine($"return {expression};").AppendLine("#line default");
+        }else{
+            source.AppendLine(bodyIsStatements?expression:$"        return {expression};");
+        }
         source.AppendLine("    }");
         source.AppendLine("}");
         if(ns.Length>0){source.AppendLine("}");}
