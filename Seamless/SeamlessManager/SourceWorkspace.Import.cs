@@ -53,6 +53,9 @@ public sealed partial class SourceWorkspace{
                 Current=state.Current with{Definition=state.Current.Definition with{Source=source with{Files=merged.Files}}},
                 Published=Rebase(state.Published),Synchronized=source with{Files=merged.Files},ProjectBinding=binding
             },[]);
+        }else if(workspace.State.ProjectBinding.CompilerOptimization!=binding.CompilerOptimization){
+            if(workspace.ActiveConflict() is not null){throw ConflictPending();}
+            workspace.Commit(workspace.State with{ProjectBinding=binding},[]);
         }
         return workspace;
     }

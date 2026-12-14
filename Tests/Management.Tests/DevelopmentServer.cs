@@ -28,11 +28,11 @@ public sealed partial class SourceProjectBuildInspection{
     internal static async Task<Func<Task<ManagementApplicationHost>>> PrepareDevelopmentServerAsync(string root,Definition definition){
         var project=await CreateDevelopmentProjectAsync(root,definition);
         await Build(project.ProjectPath,Path.Combine(root,"build"),"Debug-O0",databaseOnly:true);
-        return ()=>ManagementApplicationHost.StartDevelopmentAsync(root,"Debug-O0",DevelopmentAssembly(root,"Debug-O0"));
+        return ()=>ManagementApplicationHost.StartDevelopmentAsync(root,"Debug-O0",DevelopmentAssembly(root,"Debug-O0"),"Default");
     }
     private static string DevelopmentAssembly(string root,string configuration)=>
         Path.Combine(root,"Server","bin",configuration,"Default","net10.0","Database","Seamless.UserDatabase.dll");
-    private static async Task<SourceProjectDocument> CreateDevelopmentProjectAsync(string root,Definition definition,long baseVersion=42,long draftRevision=0){
+    internal static async Task<SourceProjectDocument> CreateDevelopmentProjectAsync(string root,Definition definition,long baseVersion=42,long draftRevision=0){
         using var sources=new SourceProjectService();
         var project=await sources.CreateSourceProjectAsync(new(root,definition.Database,new(definition,baseVersion,draftRevision)){CreateDevelopmentSolution=true});
         var path=Path.Combine(root,"Directory.Build.targets");
@@ -130,7 +130,7 @@ public sealed partial class SourceProjectBuildInspection{
         Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(()=>
             Seamless.Management.Server.Program.ResolveAttachTargetAsync(root,null,CancellationToken.None))).Code);
         var assembly=DevelopmentAssembly(root,configuration);
-        Task<ManagementApplicationHost> Start()=>ManagementApplicationHost.StartDevelopmentAsync(root,configuration,assembly);
+        Task<ManagementApplicationHost> Start()=>ManagementApplicationHost.StartDevelopmentAsync(root,configuration,assembly,"Default");
         var extra=Path.Combine(root,"Server","Database","Extra.cs");
         File.WriteAllText(extra,"internal sealed class Extra{}");
         await Build(project.ProjectPath,Path.Combine(root,"build"),configuration,databaseOnly:true);
@@ -140,7 +140,8 @@ public sealed partial class SourceProjectBuildInspection{
         Assert.Equal("BuildMismatch",missing.Code);
         Assert.Contains("Extra.cs",missing.Message);
         File.Move(extra+".bak",extra);
-        Assert.Equal("BuildMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>ManagementApplicationHost.StartDevelopmentAsync(root,"Debug-O1",assembly))).Code);
+        Assert.Equal("BuildMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>ManagementApplicationHost.StartDevelopmentAsync(root,"Debug-O1",assembly,"Default"))).Code);
+        Assert.Equal("BuildMismatch",(await Assert.ThrowsAsync<ManagementException>(()=>ManagementApplicationHost.StartDevelopmentAsync(root,configuration,assembly,"Off"))).Code);
         await using(var first=await Start()){
             Assert.True(first.TcpPort>0);
             Assert.NotNull(first.PipeName);
@@ -222,7 +223,7 @@ public sealed partial class SourceProjectBuildInspection{
         }
         const string alternate="Release-O3";
         await Build(project.ProjectPath,Path.Combine(root,"build"),alternate,databaseOnly:true);
-        await using var optimized=await ManagementApplicationHost.StartDevelopmentAsync(root,alternate,DevelopmentAssembly(root,alternate));
+        await using var optimized=await ManagementApplicationHost.StartDevelopmentAsync(root,alternate,DevelopmentAssembly(root,alternate),"Default");
         var switched=(await optimized.Operations.InfoAsync()).TestDatabase!;
         Assert.Equal(alternate,switched.Configuration);
         Assert.True(switched.CompilerOptimized);

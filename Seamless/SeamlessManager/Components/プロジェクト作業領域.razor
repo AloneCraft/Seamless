@@ -104,6 +104,15 @@
                 }
                 <div class="ソース操作"><div><strong>@名前空間表示(編集文書.表示名前空間)</strong><small>@編集文書.ファイル</small></div>@if(!ソリューション参照か){<span>@表示文言.取得(保存表示(編集文書))</span>}
                     @if(構成選択可能か){<label class="ビルド構成入力">@(表示文言.取得("ビルド構成"))<select aria-label="@表示文言.取得("プロジェクトのビルド構成")" disabled="@(処理中か||編集文書.競合ありか)" @bind:get="編集文書.情報.Configuration" @bind:set="値=>構成変更時Async(編集文書,値)">@foreach(var 候補 in 編集文書.情報.Configurations){<option value="@候補">@候補</option>}</select></label>}
+                    @if(構成選択可能か&&開発用か(編集文書)){
+                        <label class="ビルド構成入力">C# 最適化
+                            <select aria-label="C# 最適化" disabled="@(処理中か||編集文書.競合ありか)" @bind:get="編集文書.情報.CompilerOptimization" @bind:set="値=>最適化変更時Async(編集文書,値)">
+                                <option value="Default">標準 (@(編集文書.情報.Configuration.StartsWith("Release-",StringComparison.Ordinal)?"オン":"オフ"))</option>
+                                <option value="On">オン</option>
+                                <option value="Off">オフ</option>
+                            </select>
+                        </label>
+                    }
                     @if(ソリューション参照か){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="更新"/>@(表示文言.取得("再読み込み"))</button>}
                     else{if(編集文書.同期停止か){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>再評価時Async(編集文書)"><操作アイコン 種類="プロジェクトを再評価"/>@(表示文言.取得("プロジェクトを再評価"))</button>}<button class="控えめボタン" disabled="@処理中か" data-ui-sound="pending" @onclick="()=>同期時Async(編集文書)"><操作アイコン 種類="同期"/>@(表示文言.取得("同期"))</button>}</div>
                 @if(編集文書.情報.TypeCompletionDiagnostic is{} 型補完案内){<p class="小案内" role="status" aria-label="@表示文言.取得("型補完の状態")">@型補完案内</p>}
@@ -343,7 +352,7 @@
     private Task ターゲット変更時Async(ChangeEventArgs 引数){
         var ターゲット=引数.Value?.ToString()??"";
         if(this.ターゲット待ち is not{} 待ち||ターゲット.Length==0){return Task.CompletedTask;}
-        return this.実行Async(()=>this.プロジェクトを開くAsync(new(待ち.ProjectPath,ターゲット){Configuration=待ち.Configuration}));
+        return this.実行Async(()=>this.プロジェクトを開くAsync(new(待ち.ProjectPath,ターゲット){Configuration=待ち.Configuration,CompilerOptimization=待ち.CompilerOptimization}));
     }
     private async Task ソース入力時Async(ソース文書 文書,ChangeEventArgs 引数){
         if(文書.情報.PreviewOnly){return;}
@@ -353,7 +362,7 @@
     }
     private Task 同期時Async(ソース文書 文書,bool 自動か=false)=>this.実行Async(()=>this.同期Async(文書),案内を維持するか:自動か);
     private Task 再評価時Async(ソース文書 文書)=>this.実行Async(async()=>{
-        var 応答=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,PreviewOnly=文書.情報.PreviewOnly},this.寿命.Token);
+        var 応答=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,CompilerOptimization=文書.情報.CompilerOptimization,PreviewOnly=文書.情報.PreviewOnly},this.寿命.Token);
         var 統合=SourceWorkspace.Merge(文書.基準,文書.現在,応答.Source!);
         文書.基準=応答.Source!;文書.現在=応答.Source! with{Files=統合.Files};文書.情報=応答;文書.同期停止か=false;
         if(!文書.現在.Files.Any(ファイル=>ファイル.Path==文書.ファイル)){文書.ファイル=文書.現在.Files.First().Path;}
@@ -370,7 +379,7 @@
     }
     private Task DB下書きへ反映時Async(ソース文書 文書)=>this.実行Async(()=>this.DB下書きへ反映Async(文書),false);
     private Task ソリューション取り込み時Async(ソース文書 文書)=>this.実行Async(async()=>{
-        var request=new SourceProjectOpenRequest(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,PreviewOnly=true};
+        var request=new SourceProjectOpenRequest(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,CompilerOptimization=文書.情報.CompilerOptimization,PreviewOnly=true};
         var draft=await this.操作.ImportSolutionDraftAsync(request,文書.現在.Hash(),this.寿命.Token);
         await this.下書き反映後.InvokeAsync(draft);
     },false);

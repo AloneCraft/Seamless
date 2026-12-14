@@ -4,7 +4,7 @@ namespace Seamless.Management;
 internal static partial class DevelopmentSolution{
     private const string DatabaseTargets="Seamless.Database.targets";
     internal const string DefaultConfiguration="Debug-O0";
-    private static readonly string[] Profiles=["Debug-O0","Debug-O1","Debug-O2","Debug-O3","Release-O0","Release-O1","Release-O2","Release-O3"];
+    internal static readonly string[] Profiles=["Debug-O0","Debug-O1","Debug-O2","Debug-O3","Release-O0","Release-O1","Release-O2","Release-O3"];
     internal static string? RootFor(string projectPath){
         if(!Path.GetFileName(projectPath).Equals("Server.csproj",StringComparison.OrdinalIgnoreCase)){return null;}
         var server=Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
@@ -77,6 +77,8 @@ internal static partial class DevelopmentSolution{
             <SeamlessDatabaseSourceRoot>$(MSBuildThisFileDirectory)Server/Database/</SeamlessDatabaseSourceRoot>
           </PropertyGroup>
           <ItemGroup>
+            <AssemblyMetadata Include="SeamlessCompilerOptimization" Value="$(SeamlessCompilerOptimization)" />
+            <AssemblyMetadata Include="SeamlessOptimizationLevel" Value="$(SeamlessOptimizationLevel)" />
             <CompilerVisibleProperty Include="SeamlessOptimizationLevel" />
             <CompilerVisibleProperty Include="SeamlessDatabaseBuild" />
             <CompilerVisibleProperty Include="SeamlessDatabaseSourceRoot" />

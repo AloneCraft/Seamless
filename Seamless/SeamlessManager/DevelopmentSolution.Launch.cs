@@ -4,6 +4,7 @@ internal static partial class DevelopmentSolution{
     private const string ServerProgram="""
         using System;
         using System.IO;
+        using System.Linq;
         using System.Reflection;
         using System.Threading;
         using System.Threading.Tasks;
@@ -11,14 +12,16 @@ internal static partial class DevelopmentSolution{
         using Seamless.Management.Server;
         using var stop=new CancellationTokenSource();
         Console.CancelKeyPress+=(_,e)=>{e.Cancel=true;stop.Cancel();};
-        var configuration=Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        var server=Assembly.GetExecutingAssembly();
+        var configuration=server.GetCustomAttribute<AssemblyConfigurationAttribute>()!.Configuration;
+        var compiler=server.GetCustomAttributes<AssemblyMetadataAttribute>().Single(item=>item.Key=="SeamlessCompilerOptimization").Value!;
         if(args.Length!=2||args[0] is not ("--development" or "--root")){
             throw new ArgumentException("IDE から起動するか、--root で運用中の管理領域を明示してください。");
         }
         var root=Path.GetFullPath(args[1]);
         var development=args[0]=="--development";
         await using var host=development
-            ?await ManagementApplicationHost.StartDevelopmentAsync(root,configuration,Path.Combine(AppContext.BaseDirectory,"Database","Seamless.UserDatabase.dll"),stop.Token)
+            ?await ManagementApplicationHost.StartDevelopmentAsync(root,configuration,Path.Combine(AppContext.BaseDirectory,"Database","Seamless.UserDatabase.dll"),compiler,stop.Token)
             :await ManagementApplicationHost.OpenAsync(new ManagementHostOptions(root,ManagementExecutionMode.Server){Certificate=Path.Combine(root,"server.pfx")},stop.Token);
         // ここで host.Operations と stop.Token を使って独自の処理を開始できます。
         if(development){ManagerBrowserLauncher.Open(host.Manager.Sessions.CreateLaunch());}

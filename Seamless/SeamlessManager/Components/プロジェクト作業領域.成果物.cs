@@ -34,7 +34,7 @@ public partial class プロジェクト作業領域{
             if(開発用か(文書)&&文書.情報.Configuration.StartsWith("Release-",StringComparison.Ordinal)){
                 var 比較構成="Debug-"+文書.情報.Configuration["Release-".Length..];
                 var 比較=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){
-                    Configuration=比較構成,PreviewOnly=true
+                    Configuration=比較構成,CompilerOptimization=文書.情報.CompilerOptimization,PreviewOnly=true
                 },this.寿命.Token);
                 if(比較.Source is null){throw new ManagementException("Conflict","比較する Debug の入力を取得できません。");}
                 文書.構成差分=DevelopmentSolution.CompareInputs(比較.Source,文書.基準);

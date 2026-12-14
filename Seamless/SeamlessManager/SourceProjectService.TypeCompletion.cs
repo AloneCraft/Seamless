@@ -22,7 +22,7 @@ public sealed partial class SourceProjectService{
             project.ReferenceStamp=stamp;return;
         }
         try{
-            var resolved=await EvaluateAsync(project.Path,project.TargetFramework,cancellationToken,project.Configuration,resolveReferences:true).ConfigureAwait(false);
+            var resolved=await EvaluateAsync(project.Path,project.TargetFramework,cancellationToken,project.Configuration,project.CompilerOptimization,resolveReferences:true).ConfigureAwait(false);
             var references=resolved.GetProperty("Items").GetProperty("ReferencePath").EnumerateArray()
                 .Select(item=>item.GetProperty("FullPath").GetString()!).Distinct(PathComparer).ToArray();
             if(references.Length>2048){throw new ManagementException("Limit","型補完の参照DLLは2048件以内で指定してください。");}

@@ -23,18 +23,18 @@ public sealed partial class SourceProjectService{
             var context=new SourceBuildInspectionContext(request.Id,current with{Definition=current.Definition.Freeze()},workspace.State.ProjectBinding!);
             // DLL の場所が空なら、Manager がこのプロジェクトを SDK でビルドし、その出力を検査する(IDE のビルドと同じ出力先・同じ DLL)。
             var assemblyPath=request.AssemblyPath;
-            if(string.IsNullOrWhiteSpace(assemblyPath)){assemblyPath=await BuildWithSdkAsync(project.Path,project.TargetFramework,project.Configuration,cancellation.Token).ConfigureAwait(false);}
+            if(string.IsNullOrWhiteSpace(assemblyPath)){assemblyPath=await BuildWithSdkAsync(project.Path,project.TargetFramework,project.Configuration,project.CompilerOptimization,cancellation.Token).ConfigureAwait(false);}
             return await Task.Run(()=>inspect(context,assemblyPath,cancellation.Token),cancellation.Token).ConfigureAwait(false);
         }finally{this.gate.Release();}
     }
 
     // dotnet build でプロジェクトをビルドし、出力の DLL の場所(TargetPath)を返す。失敗したらビルドの出力の終わりを付けて止める。
-    private static async Task<string> BuildWithSdkAsync(string path,string target,string configuration,CancellationToken cancellationToken){
+    private static async Task<string> BuildWithSdkAsync(string path,string target,string configuration,string compiler,CancellationToken cancellationToken){
         ValidateConfiguration(configuration);
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromMinutes(10));
         using var process=new System.Diagnostics.Process{StartInfo=new(DotnetHost()){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!,RedirectStandardOutput=true,RedirectStandardError=true}};
         foreach(var argument in new[]{"build",path,"-nologo","-v:minimal","-m:1","-nodeReuse:false","-p:UseSharedCompilation=false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
-        if(DevelopmentSolution.RootFor(path) is not null){process.StartInfo.ArgumentList.Add("-p:SeamlessDatabaseBuild=true");}
+        foreach(var argument in DatabaseBuildArguments(path,configuration,compiler)){process.StartInfo.ArgumentList.Add(argument);}
         if(target.Length>0){
             if(target.Length>128||target.Any(character=>!char.IsAsciiLetterOrDigit(character)&&character is not '.' and not '-')){throw new ManagementException("InvalidRequest","ターゲット名が不正です。");}
             process.StartInfo.ArgumentList.Add("-p:TargetFramework="+target);
@@ -50,7 +50,7 @@ public sealed partial class SourceProjectService{
         }finally{
             if(!process.HasExited){process.Kill(entireProcessTree:true);await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);}
         }
-        var evaluation=await EvaluateAsync(path,target,cancellationToken,configuration).ConfigureAwait(false);
+        var evaluation=await EvaluateAsync(path,target,cancellationToken,configuration,compiler).ConfigureAwait(false);
         var assembly=evaluation.GetProperty("Properties").GetProperty("TargetPath").GetString();
         if(string.IsNullOrWhiteSpace(assembly)||!File.Exists(assembly)){throw new ManagementException("BuildFailed","SDKのビルドの出力が見つかりません: "+assembly);}
         return assembly;

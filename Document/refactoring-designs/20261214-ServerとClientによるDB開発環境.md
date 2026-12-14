@@ -103,7 +103,8 @@ DB の公開対象の C#・REL ビューと関数すべてから、スキーマ�
 | `PublishedQuery<T>` と `StreamAsync`、`PageAsync`、`ScalarAsync` | 生成した呼び出しの引数と結果を検査し、通信を共用する | 2026-12-14 | 型付きの非同期通信とキャンセル | 採用 |
 | `SourceProjectCreateRequest.CreateDevelopmentSolution` | 単一 DB から Server と Client を生成する | 2026-12-14 | Manager と IDE が同じ場所を繰り返し開く | 採用 |
 | `SourceProjectBuild.CompilerOptimized` | 検査した PDB が示す C# 最適化の有無を返す | 2026-12-14 | DB 最適化と C# 最適化を分けて比較する | 採用 |
-| `ManagementApplicationHost.StartDevelopmentAsync` | 検査した DB 定義でテストサーバーと Manager を起動する | 2026-12-14 | F5 と独立したテスト世代 | 採用 |
+| `SourceProjectOpenRequest.CompilerOptimization`、`SourceProjectDocument.CompilerOptimization`、`SourceProjectBinding.CompilerOptimization` | 選択・再読込・公開前の再検査に同じ C# 最適化を使う | 2026-12-14 | 8構成と独立に標準・オン・オフを選ぶ | 採用 |
+| `ManagementApplicationHost.StartDevelopmentAsync` と `compilerOptimization` 引数 | Server の構成と C# 最適化を照合した DB 定義でテストサーバーと Manager を起動する | 2026-12-14 | F5 と独立したテスト世代、構成の取り違え防止 | 採用 |
 | `ServerInfo.TestDatabase`、`TestDatabaseInfo` | 所有者が DB、公開基準、構成、PID、モジュール、ファイル、取得日時を照合する | 2026-12-14 | 実行中のテスト版と下書きの区別 | 採用 |
 
 各呼び出しは CancellationToken に対応する。全件取得は既存のストリーム通信を拡張し、Manager の表示上限で打ち切らない。取消、列挙中断、切断で読み取り資源を解放する。

@@ -31,7 +31,7 @@ public sealed partial class SourceProjectBuildInspection{
         Assert.DoesNotContain("SampleQuery",rel);
         const string debug="Debug-O0";
         await Build(project.ProjectPath,Path.Combine(root,"build"),debug,databaseOnly:true);
-        Task<ManagementApplicationHost> Start()=>ManagementApplicationHost.StartDevelopmentAsync(solution,debug,DevelopmentAssembly(solution,debug));
+        Task<ManagementApplicationHost> Start()=>ManagementApplicationHost.StartDevelopmentAsync(solution,debug,DevelopmentAssembly(solution,debug),"Default");
         var request=new DevelopmentDataRequest(project.ProjectPath,id,Guid.NewGuid(),DevelopmentDataAction.Prepare);
         Task<DevelopmentDataResult> Import(DevelopmentDataAction action)=>((IDevelopmentDataOperations)source).TransferAsync(request with{Action=action},default);
         string[] edited;

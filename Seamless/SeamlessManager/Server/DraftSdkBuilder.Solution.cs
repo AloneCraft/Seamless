@@ -38,8 +38,10 @@ internal sealed partial class DraftSdkBuilder{
                 new XElement("MSBuildProjectExtensionsPath",intermediates),
                 new XElement("CopyLocalLockFileAssemblies","true"),
                 new XElement("DefaultItemExcludes","$(DefaultItemExcludes);obj/**;bin/**")))).Save(props);
+            var compiler=link.Project.CompilerOptimization??"Default";
             var failure=Run(workspace,link.Project.Path,cancellationToken,[
                 "-c",link.Project.Configuration,"-f",link.Project.TargetFramework,
+                ..SourceProjectService.DatabaseBuildArguments(link.Project.Path,link.Project.Configuration,compiler),
                 // 参照先はIDEと同じ中間パスでビルドし、ホストと同じ成果物の指紋を維持する。
                 "-p:OutDir="+Path.Combine(workspace.Directory,"output")+"/",
                 "-p:CustomBeforeDirectoryBuildProps="+props,
@@ -50,7 +52,9 @@ internal sealed partial class DraftSdkBuilder{
             if(failure is not null){return new([],new(definition.Source.Hash(),"",Diagnostics(failure,sourceDirectory,definition.Source),[]));}
             if(!File.Exists(assemblyLocator)){throw new ManagementException("BuildMismatch","選択したプロジェクトに下書きを渡せませんでした。");}
             var assembly=File.ReadAllText(assemblyLocator).Trim();
-            var context=new SourceBuildInspectionContext("solution",new(definition,baseVersion,revision),new(link.Project.Path,files.ToArray()){Configuration=link.Project.Configuration});
+            var context=new SourceBuildInspectionContext("solution",new(definition,baseVersion,revision),new(link.Project.Path,files.ToArray()){
+                Configuration=link.Project.Configuration,CompilerOptimization=compiler
+            });
             SourceProjectBuild? inspected=null;
             SourceBuildArtifactInspector.Inspect(context,assembly,cancellationToken,(build,captured)=>{artifacts.Store(build,captured,cancellationToken);inspected=build;});
             return NativeRuntime.FromImported(artifacts.Read(inspected!,cancellationToken));

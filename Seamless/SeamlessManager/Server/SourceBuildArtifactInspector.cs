@@ -35,9 +35,7 @@ internal static class SourceBuildArtifactInspector{
                 throw Mismatch("DB定義の入口型がDLLにありません。");
             }
             var developmentSolution=DevelopmentSolution.RootFor(context.Binding.ProjectPath) is not null;
-            if(developmentSolution){
-                CheckConfiguration(metadata,context.Binding.Configuration);
-            }
+            if(developmentSolution){CheckConfiguration(metadata,context.Binding);}
             var embedded=pe.ReadDebugDirectory().SingleOrDefault(item=>item.Type==DebugDirectoryEntryType.EmbeddedPortablePdb);
             if(developmentSolution&&embedded.Type==DebugDirectoryEntryType.EmbeddedPortablePdb){
                 throw Mismatch("開発ソリューションでは別ファイルのポータブル PDB が必要です。");
@@ -58,6 +56,9 @@ internal static class SourceBuildArtifactInspector{
                 return codeView.Guid==new Guid(id.AsSpan(0,16))&&codeView.Age==1&&entry.Stamp==BitConverter.ToUInt32(id,16);
             })){throw Mismatch("DLLとPDBの識別情報が一致しません。");}
             var optimized=CheckSources(context,symbols,capture);
+            if(developmentSolution&&optimized!=SourceProjectService.CompilerOptimized(context.Binding.Configuration,context.Binding.CompilerOptimization)){
+                throw Mismatch("PDB の C# 最適化が選択した構成の実効値と一致しません。");
+            }
             var dependencies=CheckDependencies(path,image,capture);
             var result=new SourceProjectBuild(context.ProjectId,context.Current.Definition.Id,context.Current.DraftRevision,context.Current.BaseVersion,
                 context.Current.Definition.Hash(),context.Current.Definition.Source.Hash(),path,Hash(image),pdbHash,
@@ -75,18 +76,40 @@ internal static class SourceBuildArtifactInspector{
         catch(ResourceLimitException error){throw new ManagementException("Limit","成果物の検査予算を超えています。 "+error.Message);}
     }
 
-    private static void CheckConfiguration(MetadataReader metadata,string configuration){
+    private static void CheckConfiguration(MetadataReader metadata,SourceProjectBinding binding){
+        string? configuration=null,compiler=null,level=null;
+        bool? optimized=null;
         foreach(var handle in metadata.GetAssemblyDefinition().GetCustomAttributes()){
             var attribute=metadata.GetCustomAttribute(handle);
             if(attribute.Constructor.Kind!=HandleKind.MemberReference){continue;}
             var parent=metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent;
             if(parent.Kind!=HandleKind.TypeReference){continue;}
             var type=metadata.GetTypeReference((TypeReferenceHandle)parent);
-            if(metadata.GetString(type.Namespace)!="System.Reflection"||metadata.GetString(type.Name)!="AssemblyConfigurationAttribute"){continue;}
+            var name=metadata.GetString(type.Namespace)+"."+metadata.GetString(type.Name);
             var value=metadata.GetBlobReader(attribute.Value);
-            if(value.ReadUInt16()==1&&value.ReadSerializedString()==configuration){return;}
+            if(value.ReadUInt16()!=1){continue;}
+            if(name=="System.Reflection.AssemblyConfigurationAttribute"){configuration=value.ReadSerializedString();}
+            if(name=="System.Reflection.AssemblyMetadataAttribute"){
+                switch(value.ReadSerializedString()){
+                    case "SeamlessCompilerOptimization":
+                        if(compiler is not null){throw Mismatch("DLL の C# 最適化設定が重複しています。");}
+                        compiler=value.ReadSerializedString();break;
+                    case "SeamlessOptimizationLevel":
+                        if(level is not null){throw Mismatch("DLL の DB 最適化設定が重複しています。");}
+                        level=value.ReadSerializedString();break;
+                }
+            }
+            if(name=="System.Diagnostics.DebuggableAttribute"){
+                var flags=(System.Diagnostics.DebuggableAttribute.DebuggingModes)value.ReadInt32();
+                optimized=(flags&System.Diagnostics.DebuggableAttribute.DebuggingModes.DisableOptimizations)==0;
+            }
         }
-        throw Mismatch("DB 定義 DLL のビルド構成が選択中の構成と一致しません。");
+        if(configuration!=binding.Configuration||!DevelopmentSolution.Profiles.Contains(configuration,StringComparer.Ordinal)||level!=configuration[^1..]){
+            throw Mismatch("DB 定義 DLL のビルド構成または DB 最適化段階が選択中の構成と一致しません。");
+        }
+        if(compiler!=binding.CompilerOptimization||optimized!=SourceProjectService.CompilerOptimized(configuration,compiler)){
+            throw Mismatch("DB 定義 DLL の C# 最適化設定または実効値が選択中の構成と一致しません。");
+        }
     }
     private static bool? CheckSources(SourceBuildInspectionContext context,MetadataReader symbols,Capture capture){
         if(symbols.Documents.Count>4096||symbols.CustomDebugInformation.Count>16384){throw Mismatch("PDBの文書・設定件数が上限を超えています。");}

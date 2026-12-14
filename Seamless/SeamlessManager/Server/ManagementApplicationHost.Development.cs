@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Seamless.Management.Server;
 public sealed partial class ManagementApplicationHost{
     /// <summary>開発ソリューションのビルドを検査し、前回のテスト用 DB の行を引き継いで起動する。</summary>
-    public static async Task<ManagementApplicationHost> StartDevelopmentAsync(string solutionDirectory,string configuration,string databaseAssemblyPath,CancellationToken cancellationToken=default){
+    public static async Task<ManagementApplicationHost> StartDevelopmentAsync(string solutionDirectory,string configuration,string databaseAssemblyPath,string compilerOptimization,CancellationToken cancellationToken=default){
         cancellationToken.ThrowIfCancellationRequested();
         var directory=Path.GetFullPath(solutionDirectory);
         var project=Path.Combine(directory,"Server","Server.csproj");
@@ -11,7 +11,8 @@ public sealed partial class ManagementApplicationHost{
         var workspace=SourceWorkspace.Open(directory).State;
         var current=workspace.Current;
         if(current.Definition.Kind!=DefinitionKind.Database){throw new ManagementException("InvalidRequest","DB 定義の開発ソリューションを指定してください。");}
-        var input=await SourceProjectService.ReadSolutionInputAsync(new(project,"net10.0"){Configuration=configuration},cancellationToken).ConfigureAwait(false);
+        _=SourceProjectService.CompilerOptimized(configuration,compilerOptimization);
+        var input=await SourceProjectService.ReadSolutionInputAsync(new(project,"net10.0"){Configuration=configuration,CompilerOptimization=compilerOptimization},cancellationToken).ConfigureAwait(false);
         var root=Path.Combine(directory,".seamless","test");
         var database=new DevelopmentDatabase(directory,input,workspace,Path.GetFullPath(databaseAssemblyPath));
         database.Initialize(root);
@@ -67,7 +68,7 @@ public sealed partial class ManagementService{
         var build=this.GetImportedSourceBuild(user,new(draft.Definition.Id,draft.Revision)).Build;
         if(build.BundleHash!=bundleHash){throw new ManagementException("Conflict","適用準備中に取り込み済み成果物が変わりました。");}
         if(build.DevelopmentProject is not{} project){return;}
-        var input=SourceProjectService.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=project.Configuration},cancellation).GetAwaiter().GetResult();
+        var input=SourceProjectService.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=project.Configuration,CompilerOptimization=project.CompilerOptimization},cancellation).GetAwaiter().GetResult();
         if(!input.Files.SequenceEqual(project.Files)||SolutionSourceHash(input.Source)!=SolutionSourceHash(draft.Definition.Source)){
             throw new ManagementException("Conflict","Release の検証後にソースまたはビルド条件が変わりました。再検証してください。");
         }
@@ -87,7 +88,9 @@ public sealed partial class ManagementService{
         // 起動時の候補は専用の所有者に保存し、Manager の対話的な下書きと分ける。
         var owner=this.AuthenticateLocal("local-owner");
         using var use=this.SourceBuilds.Use();
-        var context=new SourceBuildInspectionContext(input.Request.Path,new(definition,version,0),new(input.Request.Path,input.Files){Configuration=input.Request.Configuration},DevelopmentServer:true);
+        var context=new SourceBuildInspectionContext(input.Request.Path,new(definition,version,0),new(input.Request.Path,input.Files){
+            Configuration=input.Request.Configuration,CompilerOptimization=input.Request.CompilerOptimization!
+        },DevelopmentServer:true);
         var build=SourceBuildArtifactInspector.Inspect(context,database.AssemblyPath,cancellation,(captured,files)=>{
             if(active?.ArtifactHash!=captured.BundleHash){this.SourceBuilds.Store(captured,files,cancellation);}
         });
