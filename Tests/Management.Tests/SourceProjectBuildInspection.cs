@@ -170,7 +170,7 @@ public sealed partial class SourceProjectBuildInspection{
                     await File.WriteAllBytesAsync(rootImage,[0,1,2]);
                     using var compiled=NativeRuntime.FromImported(captured);
                     Assert.Equal(result.BundleHash,compiled.Result.ArtifactHash);
-                    compiled.InvokeStatic("UserCode.InspectionSentinel","Initialize");
+                    compiled.InvokeStatic("InspectionSentinel","Initialize");
                     Assert.Equal("private dependency executed",await File.ReadAllTextAsync(sentinel));
                 }finally{await File.WriteAllBytesAsync(rootImage,original);}
             }

@@ -375,7 +375,7 @@ public sealed class CSharpCodeCompletionTests{
         definition=Assert.IsType<Definition>(edit.Definition);
         var text=Assert.Single(definition.Source.Files).Text;
         var roots=SyntaxFactory.ParseCompilationUnit(text).Members.OfType<NamespaceDeclarationSyntax>().ToArray();
-        var database=Assert.Single(roots,block=>block.Members.OfType<ClassDeclarationSyntax>().Any(type=>type.Identifier.ValueText=="Database"));
+        var database=Assert.Single(roots,block=>block.Members.OfType<ClassDeclarationSyntax>().Any(type=>type.Identifier.ValueText=="DatabaseContainer"));
         Assert.Contains(database.Members.OfType<NamespaceDeclarationSyntax>(),block=>block.Members.OfType<RecordDeclarationSyntax>().Any(record=>record.Identifier.ValueText=="v1"));
         Assert.Contains("// This declaration must keep its comment and imports.",database.ToFullString());
         Assert.Contains(targetTyped?projection:"row.Id>1",text);
