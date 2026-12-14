@@ -1,6 +1,6 @@
 # Server と Client による DB 開発環境
 
-2026-12-14 利用者合意。初版の設計と受入条件を定める。開発ソリューションの生成、パッケージからの起動と型付き通信、アプリの個別発行は隔離環境で確認した。両 IDE を通す統合受入は継続中。検証範囲は [作業ツリー](../作業ツリー.md) で管理する。
+2026-12-14 利用者合意。初版の設計と受入条件を定める。2026-12-15 時点で配布版の開発環境から VS と VS Code を使い、同じ下書きの編集、試験実行、同時デバッグ、隔離した公開元への明示適用と再起動を確認した。試験の構成、操作方法と検証範囲は [作業ツリー](../作業ツリー.md) に記載する。
 
 ## 目的と対象
 
@@ -16,11 +16,13 @@
 販売管理/
 ├─ 販売管理.slnx                  VS で開く。VS Code ではこの親フォルダーを開く
 ├─ 販売管理.slnLaunch
-├─ Directory.Build.props          SDK・構成・最適化の共通設定
+├─ Directory.Build.props          構成・最適化の共通設定
+├─ Directory.Build.targets        SDK の版の固定と構成の照合
 ├─ global.json / NuGet.Config / .gitignore
-├─ .vscode/                       launch.json、tasks.json
+├─ .vscode/                       launch.json、tasks.json、settings.json
 ├─ Server/
 │  ├─ Server.csproj
+│  ├─ Seamless.Database.targets   DB 専用のビルドと入力の指定
 │  ├─ Program.cs                  起動、サービス登録、終了
 │  ├─ 在庫通知.cs                 定期処理や外部連携
 │  ├─ Database/                   Manager と IDE が共有する DB の編集元
@@ -79,7 +81,7 @@ Manager と IDE は同じ論理的な下書きを編集する。保存済みフ�
 | Debug-O2 / Release-O2 | AfterPipelineOptimization。演算融合・パイプライン整理まで |
 | Debug-O3 / Release-O3 | Final。最終コード生成と適用可能な実行方式の選択・校正結果の利用まで |
 
-VS・VS Code に Debug、Release の順で各 O0〜O3 の8構成を並べる。既定は開発時 Debug-O0、通常の発行時 Release-O3。C# 最適化は別に標準・オン・オフを選ぶ。標準は Debug でオフ、Release でオン。SDK の共通設定案は `SeamlessOptimizationLevel`（0〜3）と `SeamlessCompilerOptimization`（Default、On、Off）。後者を MSBuild の Optimize に解決し、設定不正はビルドエラーとする。例は `dotnet build 販売管理.slnx -c Debug-O3 -p:SeamlessCompilerOptimization=On`。
+VS・VS Code に Debug、Release の順で各 O0〜O3 の8構成を並べる。既定は開発時 Debug-O0、通常の発行時 Release-O3。C# 最適化は別に標準・オン・オフを選ぶ。標準は Debug でオフ、Release でオン。構成名から `SeamlessOptimizationLevel`（0〜3）を求め、`SeamlessCompilerOptimization`（Default、On、Off）から MSBuild の `Optimize` を決める。設定不正はビルドエラーとする。例は `dotnet build 販売管理.slnx -c Debug-O3 -p:SeamlessCompilerOptimization=On`。
 
 生成ソリューションでは `RELEASE_O3` などの自動条件を無効にし、DB 最適化の選択だけで C# の有効なソースや定義ハッシュが変わらないようにする。Debug の `DEBUG`、共通の `TRACE` と明示した条件は維持する。定義を変更せず別の DLL を取り込んだ場合は「定義一致・成果物相違」と表示し、検証と明示適用を行える。
 
@@ -118,7 +120,7 @@ REL の字句解析、構文解析、束縛、補完、型検査を Manager と�
 
 名前変更、ビュー・関数への抽出、インライン化、引数変更と呼び出し元更新には REL の束縛結果と Roslyn を使う。生成物から元宣言をたどり、C#・REL・Client の参照を更新する。同名の別宣言、コメント、文字列、外部 SQL は保持する。複数ファイルの差分確認と取り消しに対応し、変数捕捉、再帰、型、競合などで意味の保持を保証できない編集は止める。[REL 言語仕様](../関係代数言語/言語仕様.md) の参照範囲、NULL 禁止、集合・集約の意味を維持し、既存の C# 生成と FLinq で実行する。
 
-VS では複数ファイルの変更を拡張機能で受け、対象ごとに解析した本文と編集バッファを照合する。変更前後の行をタブで確認し、同一セッションの操作で全ファイルをまとめて反映する。確認中の変更や読み取り専用の範囲があれば適用を中止する。保存は利用者が行い、直後の取り消し一回で編集前の状態に戻せる。VS Code では標準の複数ファイルの変更確認を使う。
+VS では複数ファイルの変更を拡張機能で受け、対象ごとに解析した本文と編集バッファを照合する。変更前後の行をタブで確認し、同一セッションの操作で全ファイルをまとめて反映する。確認中の変更や読み取り専用の範囲があれば適用を中止する。VS 18 の試験では適用時に対象が保存され、直後の取り消し一回で元に戻った。VS Code では標準の複数ファイルの変更確認を使う。
 
 ビューの途中までを抽出する場合は、選択範囲が入力から演算の境界までを覆うことを確認する。取り出した呼び出しを一度展開して前後の論理計画を比較し、後続の列の参照位置と生成する C# の公開行型を照合する。射影の前倒しで本来除外される行の式が評価される場合などは候補から外す。
 
@@ -145,7 +147,7 @@ Release も検査用の外部 Portable PDB を生成する。DLL と PDB の識�
 
 ### 実装時の接続点
 
-- [専用プロジェクト生成](../../Seamless/SeamlessManager/SourceWorkspace.cs) の `CreatePackageProject` は REL を AdditionalFiles に登録する。[読み込み側](../../Seamless/SeamlessManager/SourceProjectService.cs) は初回の評価済み Compile と AdditionalFiles に書き出した入力がすべて含まれることを確認してから同期する。現行の専用プロジェクトでは [見本.rel の再読込・成果物検査と欠落時の試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) を通過。Server/Database への移行時にもこの条件を維持する。
+- [専用プロジェクトと開発ソリューションの生成](../../Seamless/SeamlessManager/SourceWorkspace.cs) は `CreatePackageProjectCore` を共用する。[読み込み側](../../Seamless/SeamlessManager/SourceProjectService.cs) は初回の評価済み Compile と AdditionalFiles に書き出した入力がすべて含まれることを確認してから同期する。[専用プロジェクトの再読込・成果物検査と欠落時の試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) と [開発ソリューションの試験](../../Tests/Management.Tests/DevelopmentSolutionTests.cs) で確認する。
 - DB 用ビルドでは元の相対パスを保持し、C# は Compile、REL は AdditionalFiles に各1回だけ含める。作成直後と開き直しで展開元・評価済み入力・PDB の元文書を突き合わせる。作成時に欠けたファイルを利用者の削除として同期しない。意図した追加・削除は差分に出す。
 - [成果物取り込み試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) の検査・取り込み・プレビュー・適用を再利用する。PDB 分離後も、検査した束と公開した実行用ファイルの対応を照合する。登録クエリは DB 本体と別の定義として扱い、依存関係の再構築で手元の下書きを消さない。
 - SDK を使う Manager で外部の DB 成果物を検証した場合も、依存クエリを確認済み成果物に含める。適用要求は取り込み時の DB 成果物を明示し、再度選択された成果物やクエリの版が変わった場合は中止する。実行用世代を作るときも検査済みのクエリを使う。[検証と公開の対応試験](../../Tests/Management.Tests/ImportedQueryBuildTests.cs) を参照。
