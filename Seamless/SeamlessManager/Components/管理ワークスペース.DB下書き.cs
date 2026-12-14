@@ -144,11 +144,12 @@ public partial class 管理ワークスペース{
         this.適用バックアップ先=結果.BackupPath;
         var DB=文書.DB;
         if(結果.PublishedVersion is{} 公開版){
+            string? 成果物ハッシュ=null;
             if(文書.定義.Kind==DefinitionKind.Database&&this.DB確認時ビルド対応か){
                 var 公開=await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token);
-                if(公開.Version==公開版){文書.定義=公開.Definition.Freeze();}
+                if(公開.Version==公開版){文書.定義=公開.Definition.Freeze();成果物ハッシュ=公開.ArtifactHash;}
             }
-            文書.公開完了(公開版,文書.未確定操作?.DraftRevision);
+            文書.公開完了(公開版,文書.未確定操作?.DraftRevision,成果物ハッシュ);
             if(文書.定義.Kind==DefinitionKind.Database){
                 文書.DB情報を更新(DB with{Name=結果.Database,Version=公開版});
                 if(DB.Name!=結果.Database){

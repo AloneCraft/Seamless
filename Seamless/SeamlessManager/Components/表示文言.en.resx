@@ -1326,6 +1326,12 @@
   <data name="下書き · 稼働DBへ未適用" xml:space="preserve">
     <value>Draft · Not applied</value>
   </data>
+  <data name="定義一致・成果物相違" xml:space="preserve">
+    <value>Same definition · Different build</value>
+  </data>
+  <data name="定義と成果物が公開版と一致" xml:space="preserve">
+    <value>Definition and build match the published version</value>
+  </data>
   <data name="すべての変更を公開済み" xml:space="preserve">
     <value>All changes published</value>
   </data>

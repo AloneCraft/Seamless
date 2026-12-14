@@ -230,6 +230,62 @@ public sealed class MenuChangeReview{
     private static T Get<T>(object target,string name)=>(T)typeof(管理ワークスペース).GetField(name,PrivateInstance)!.GetValue(target)!;
     private static void Field(object target,string name,object value)=>typeof(管理ワークスペース).GetField(name,PrivateInstance)!.SetValue(target,value);
 
+    [Fact]
+    public async Task ImportedBuildWithUnchangedSourceOpensReviewFromTheQueryTab(){
+        var operations=DispatchProxy.Create<IManagementOperations,ImportedReviewOperations>();
+        var fake=(ImportedReviewOperations)(object)operations;
+        var definition=fake.Published.Definition;
+        var db=new CatalogDatabase("db:first","ReviewDb",definition.Id,1,fake.Published.ArtifactHash,false);
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>()
+            .AddSingleton<IManagerBrowserSessions>(_=>new LocalBrowserSessions(Guid.NewGuid()))
+            .AddSingleton(provider=>new ManagerStageReplaySession(new(null),provider.GetRequiredService<IManagerBrowserSessions>(),()=>Task.FromResult<string?>(null)))
+            .BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? workspace=null;
+            var result=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value)},{"利用者",new UserInfo("owner",[new("*",ManagementPermission.All)],false)}
+            }));
+            Assert.NotNull(workspace);
+            Field(workspace,"操作受付中か",true);
+            Field(workspace,"スナップショット検証対応か",true);
+            Field(workspace,"DB一覧",new[]{db});
+            var documents=Get<Dictionary<string,Document>>(workspace,"文書一覧");
+            documents.Add(db.Id,new(db,fake.Published,null));
+            Invoke(workspace,"文書を選ぶ",db.Id);
+            SelectCSharpTab(workspace,db.Id);
+            var build=new SourceProjectBuild("project",definition.Id,3,1,definition.Hash(),definition.Source.Hash(),"db.dll","pe","pdb",Guid.NewGuid(),[]){BundleHash=new('B',64)};
+            await (Task)Invoke(workspace,"ソース成果物取込後Async",new ImportedSourceBuild(build,DateTimeOffset.UtcNow))!;
+            Invoke(workspace,"表示中の下書きを検証");
+            var state=Get<IDictionary>(workspace,"自動検証一覧")[documents[db.Id]]!;
+            var review=(Task)state.GetType().GetField("処理")!.GetValue(state)!;
+            await fake.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(build.BundleHash,fake.Request?.BundleHash);
+            Assert.NotNull(fake.Request?.Snapshot);
+            fake.Pending.SetResult(new("preview",definition.Id,3,1,[],[],true,[]){BundleHash=build.BundleHash});
+            await review;
+            workspace.Refresh();
+            var html=System.Net.WebUtility.HtmlDecode(result.ToHtmlString());
+            Assert.Contains(表示文言.取得("定義一致・成果物相違"),html);
+            Assert.Contains(db.ArtifactHash,html);
+            Assert.Contains(build.BundleHash,html);
+            var apply=System.Text.RegularExpressions.Regex.Match(html,"<button[^>]*data-manager-clock-action=\"apply:definition\"[^>]*>");
+            Assert.True(apply.Success);
+            Assert.DoesNotContain("disabled",apply.Value);
+        });
+    }
+
+    public class ImportedReviewOperations:ReviewOperations{
+        internal readonly DefinitionVersion Published=new(Designer.Empty("definition","ReviewDb"),1,"owner",DateTimeOffset.UtcNow,new('A',64));
+        internal DraftKey? Request;
+        protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(method!.Name==nameof(IManagementOperations.GetDraftAsync)){return Task.FromResult(new Draft(Published.Definition,"owner",3,1,DateTimeOffset.UtcNow));}
+            if(method.Name==nameof(IManagementOperations.GetDefinitionAsync)){return Task.FromResult(Published);}
+            if(method.Name==nameof(IManagementOperations.PreviewAsync)){this.Request=Assert.IsType<DraftKey>(args![0]);}
+            return base.Invoke(method,args);
+        }
+    }
+
     public class ReviewOperations:WorkspaceStartup.EmptyOperations{
         public readonly TaskCompletionSource Started=new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<ChangePreview> Pending=new(TaskCreationOptions.RunContinuationsAsynchronously);

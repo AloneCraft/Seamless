@@ -81,6 +81,8 @@ Manager と IDE は同じ論理的な下書きを編集する。保存済みフ�
 
 VS・VS Code に Debug、Release の順で各 O0〜O3 の8構成を並べる。既定は開発時 Debug-O0、通常の発行時 Release-O3。C# 最適化は別に標準・オン・オフを選ぶ。標準は Debug でオフ、Release でオン。SDK の共通設定案は `SeamlessOptimizationLevel`（0〜3）と `SeamlessCompilerOptimization`（Default、On、Off）。後者を MSBuild の Optimize に解決し、設定不正はビルドエラーとする。例は `dotnet build 販売管理.slnx -c Debug-O3 -p:SeamlessCompilerOptimization=On`。
 
+生成ソリューションでは `RELEASE_O3` などの自動条件を無効にし、DB 最適化の選択だけで C# の有効なソースや定義ハッシュが変わらないようにする。Debug の `DEBUG`、共通の `TRACE` と明示した条件は維持する。定義を変更せず別の DLL を取り込んだ場合は「定義一致・成果物相違」と表示し、検証と明示適用を行える。
+
 - W20 が変換規則と段階の対応を一元管理する。現行の比較用 `QueryOptimizationStage` はクエリ形状に制限がある。各段階を通常の実行入口に接続し、プロファイル名、実効設定、実際に選ばれた経路を区別する。指定段階を提供できない場合は理由を診断する。
 - IDE、CLI、Manager の構成評価、REL 本体と FLinq の解析用コンパイルに同じ設定を渡す。出力とキャッシュを実効構成・対象フレームワーク別に分離する。C# 最適化と JIT・動的 PGO の条件は区別して記録する。
 - IDE が作った DLL、PDB、依存 DLL、ソースを検査し、同じ成果物をロードする。モジュール識別子とチェックサムを照合し、実行した生成 C# を IDE・Manager の実行計画から開けるようにする。開発用 SDK に通信処理を含む一致したシンボルとソース参照を提供する。

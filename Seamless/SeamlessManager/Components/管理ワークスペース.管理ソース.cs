@@ -64,7 +64,7 @@ public partial class 管理ワークスペース{
         }else{
             var version=await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token);
             文書.管理ソースの下書きを反映(new(version.Definition with{Migration=null},version.Owner,0,version.Version,version.CreatedAt));
-            文書.公開完了(version.Version);
+            文書.公開完了(version.Version,成果物ハッシュ:version.ArtifactHash);
             this.案内=表示文言.取得("ソース編集を終了しました。公開版と同じ下書きを片付けました。");
         }
     },"DB の C# ソース編集を終了中",時計対象:文書.DB.Name);

@@ -61,6 +61,8 @@ internal static partial class DevelopmentSolution{
             <SeamlessCompilerOptimization Condition="'$(SeamlessCompilerOptimization)' == ''">Default</SeamlessCompilerOptimization>
             <Optimize>false</Optimize>
             <Optimize Condition="'$(SeamlessCompilerOptimization)' == 'On' or ('$(SeamlessCompilerOptimization)' == 'Default' and '$(SeamlessFlavor)' == 'Release')">true</Optimize>
+            <!-- DB の最適化段階だけを変えたとき、RELEASE_O3 などの暗黙の条件でソースを切り替えない。 -->
+            <DisableImplicitConfigurationDefines>true</DisableImplicitConfigurationDefines>
             <DefineConstants Condition="'$(SeamlessFlavor)' == 'Debug'">$(DefineConstants);DEBUG</DefineConstants>
             <TargetFramework>net10.0</TargetFramework>
             <LangVersion>14</LangVersion>

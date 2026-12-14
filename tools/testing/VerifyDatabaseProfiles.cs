@@ -160,7 +160,9 @@ static Dictionary<string,string?> CheckProfile(Assembly assembly,string configur
     };
     Check(optimized==expected,profile+" の PDB に記録された C# 最適化");
     var defines=compilation["define"].Split(',');
-    Check(defines.Contains("DEBUG")==configuration.StartsWith("Debug-",StringComparison.Ordinal)&&defines.Contains(configuration.ToUpperInvariant().Replace('-','_')),profile+" の条件付きコンパイル");
+    Check(defines.Contains("DEBUG")==configuration.StartsWith("Debug-",StringComparison.Ordinal)&&defines.Contains("TRACE"),profile+" の条件付きコンパイル");
+    Check(!defines.Any(name=>name is "DEBUG_O0" or "DEBUG_O1" or "DEBUG_O2" or "DEBUG_O3" or "RELEASE_O0" or "RELEASE_O1" or "RELEASE_O2" or "RELEASE_O3"),
+        profile+" の DB 最適化段階が暗黙のコンパイル条件に含まれています。");
     return metadata;
 }
 static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes));

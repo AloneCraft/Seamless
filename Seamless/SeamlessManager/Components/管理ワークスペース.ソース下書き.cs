@@ -7,8 +7,9 @@ public partial class 管理ワークスペース{
         await this.ソース下書き反映後Async(下書き);
         var 文書=this.全定義文書.Single(候補=>候補.定義.Id==成果物.Build.DefinitionId);
         if(!文書.成果物を選択(成果物)){throw new ManagementException("Conflict","取り込んだ成果物と表示中の下書きが異なります。再検査してください。");}
+        if(文書.未適用か&&this.現在のDBタブ(文書)!=DBタブ.REL定義){this.DB表示変更時(文書.DB.Id,DBタブ.定義);}
         this.プロジェクト表示か=false;
-        this.案内=表示文言.取得("成果物を選択しました。DB画面で検証結果を確認できます。");
+        this.案内=表示文言.取得(文書.未適用か?"成果物を選択しました。DB画面で検証結果を確認できます。":"定義と成果物が公開版と一致");
     }
     private async Task ソース下書き反映前Async(string ID){
         if(this.処理中数>0||this.コマンド?.実行中か==true||this.表入力中か){

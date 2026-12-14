@@ -66,6 +66,15 @@
             <section class="変更比較" aria-label="@表示文言.取得("現在の公開版と下書き")">
                 @if(下書き||未確定 is not null||権限があるか(文書.DB.Name,ManagementPermission.Edit)){
                     <div class="変更操作欄">
+                        @if(下書き&&文書.選択成果物 is{} 取込){
+                            <span class="変更内容">
+                                @表示文言.取得(文書.定義が未適用か?"取り込み済みDLLで検証・適用":"定義一致・成果物相違")
+                                @if(文書.公開成果物ハッシュ is{Length:>0} 公開成果物){
+                                    <code title="@公開成果物">@(公開成果物[..Math.Min(12,公開成果物.Length)])</code><span> → </span>
+                                }
+                                <code title="@取込.BundleHash">@(取込.BundleHash[..Math.Min(12,取込.BundleHash.Length)])</code>
+                            </span>
+                        }
                         <div class="適用結果照会" data-visible="@(未確定 is not null ? "true" : "false")" inert="@(未確定 is null)">
                             <p>@表示文言.取得("適用結果が未確定")</p>
                             @結果照会操作(文書,未確定)
@@ -73,7 +82,7 @@
                         <div class="適用操作" data-visible="@(下書き ? "true" : "false")" inert="@(!下書き)">
                             <span class="変更検証中" role="status" title="@適用不可">@適用不可</span>
                             <検証診断ポップアップ 診断="@(確認?.Diagnostics??[])"/>
-                            @if(!削除予定か){
+                            @if(!削除予定か&&文書.定義が未適用か){
                                 <button class="控えめボタン" disabled="@(!下書き||未確定 is not null||競合 is not null||操作中か||!権限があるか(文書.DB.Name,ManagementPermission.Edit))" data-ui-sound="pending" @onclick="()=>下書きを保管Async(文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
                             }
                             <button class="主要ボタン" data-ui-sound="pending" disabled="@(適用不可 is not null)" data-manager-clock-action="@("apply:"+文書.定義.Id)" data-manager-clock-label="@表示文言.取得("下書きを確認中")" data-manager-clock-target="@文書.DB.Name" @onclick="()=>変更を適用Async(文書)"><操作アイコン 種類="この変更を適用"/>@表示文言.取得("この変更を適用")</button>
@@ -238,7 +247,7 @@
                             var 状態名=表示文言.取得(状態);
                             var アイコン=状態 switch{
                                 "未保管の変更"=>"保存",
-                                "下書き · 稼働DBへ未適用"=>"公開待ち",
+                                "下書き · 稼働DBへ未適用" or "定義一致・成果物相違"=>"公開待ち",
                                 "編集中・変更なし"=>"編集",
                                 _=>"適用"
                             };
@@ -392,7 +401,7 @@
                         @if(権限があるか(関係文書.DB.Name,ManagementPermission.Edit)){
                             var 検証結果=現在の検証(関係文書);
                             var 適用不可=適用不可理由(関係文書,検証結果);
-                            <button type="button" class="控えめボタン" disabled="@(!関係文書.未適用か||関係文書.未確定操作 is not null||関係文書.競合した下書き is not null||操作中か)" @onclick="()=>下書きを保管Async(関係文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
+                            <button type="button" class="控えめボタン" disabled="@(!関係文書.定義が未適用か||関係文書.未確定操作 is not null||関係文書.競合した下書き is not null||操作中か)" @onclick="()=>下書きを保管Async(関係文書)"><操作アイコン 種類="保存"/>@表示文言.取得("下書きを保管")</button>
                             <button type="button" class="主要ボタン" disabled="@(適用不可 is not null)" data-manager-clock-action="@("apply:"+関係文書.定義.Id)" data-manager-clock-label="@表示文言.取得("下書きを確認中")" data-manager-clock-target="@関係文書.DB.Name" aria-describedby="関係図適用状態" @onclick="()=>変更を適用Async(関係文書)"><操作アイコン 種類="この変更を適用"/>@表示文言.取得("この変更を適用")</button>
                             <div class="関係図適用状態">
                                 <span id="関係図適用状態" role="status" title="@適用不可">@適用不可</span>

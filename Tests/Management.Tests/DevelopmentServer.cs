@@ -103,6 +103,30 @@ public sealed partial class SourceProjectBuildInspection{
             var archive=Path.Combine(directory,".seamless","symbols",build.BundleHash);
             Assert.Equal(File.ReadAllBytes(Path.ChangeExtension(assembly,".pdb")),File.ReadAllBytes(Path.Combine(archive,"module.pdb")));
             Assert.Contains(inspected.ModuleVersionId.ToString(),File.ReadAllText(Path.Combine(archive,"symbols.json")));
+
+            // 行や定義は変えず、公開する DB の最適化だけを変更する。
+            const string other="Release-O0";
+            await Build(project.ProjectPath,Path.Combine(root,"build"),other,databaseOnly:true);
+            var nextInput=await SourceProjectService.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=other},default);
+            Assert.Equal(active.Definition.Source.Hash(),nextInput.Source.Hash());
+            service.UseSdkBuilds=true;
+            var same=service.SaveDraft(user,new(active.Definition,service.FindDraft(user,definition.Id)?.Revision??0,active.Version));
+            var nextContext=new SourceBuildInspectionContext(project.Id,new(active.Definition,active.Version,same.Revision),
+                new(project.ProjectPath,nextInput.Files){Configuration=other});
+            var path=DevelopmentAssembly(directory,other);
+            var next=SourceBuildArtifactInspector.Inspect(nextContext,path,default);
+            Assert.NotEqual(inspected.BundleHash,next.BundleHash);
+            service.BindImportedSourceBuild(user,service.SourceBuilds.Capture(nextContext,path,next.BundleHash,default));
+            var change=service.Preview(user,new(definition.Id,same.Revision){BundleHash=next.BundleHash});
+            Assert.True(change.CanApply,string.Join("\n",change.Diagnostics.Select(item=>item.Message)));
+            Assert.Equal(inspected.BundleHash,service.GetDefinition(user,definition.Id).ArtifactHash);
+            var switched=service.Apply(user,new(definition.Id,same.Revision,change.Token,Guid.NewGuid()){BundleHash=next.BundleHash});
+            Assert.True(switched.State==OperationState.Succeeded,switched.Error);
+            var published=service.GetDefinition(user,definition.Id);
+            Assert.Equal(3,published.Version);
+            Assert.Equal(active.Definition.Hash(),published.Definition.Hash());
+            Assert.Equal(next.BundleHash,published.ArtifactHash);
+            Assert.Equal(File.ReadAllBytes(path),File.ReadAllBytes(Path.Combine(storeRoot,published.StoragePath,"module.dll")));
         }
         Directory.Move(directory,Path.Combine(root,"detached"));
         using var reopened=InProcessManagementHost.Open(storeRoot);

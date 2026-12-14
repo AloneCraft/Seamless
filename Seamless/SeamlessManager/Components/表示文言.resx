@@ -1326,6 +1326,12 @@
   <data name="下書き · 稼働DBへ未適用" xml:space="preserve">
     <value>下書き · 稼働DBへ未適用</value>
   </data>
+  <data name="定義一致・成果物相違" xml:space="preserve">
+    <value>定義一致・成果物相違</value>
+  </data>
+  <data name="定義と成果物が公開版と一致" xml:space="preserve">
+    <value>定義と成果物が公開版と一致</value>
+  </data>
   <data name="すべての変更を公開済み" xml:space="preserve">
     <value>すべての変更を公開済み</value>
   </data>

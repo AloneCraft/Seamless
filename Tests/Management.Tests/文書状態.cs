@@ -51,6 +51,30 @@ public sealed class 文書状態{
         Assert.True(document.公開済みか("Table","Items"));
         Assert.True(document.公開済みか("Table","Existing"));
     }
+    [Fact]public void 同一定義でも異なる成果物を取り込んだときだけ未適用になる(){
+        var 定義=設計器.Empty("db","sample");
+        var 公開=new DefinitionVersion(定義,1,"owner",DateTimeOffset.UtcNow,"old");
+        var 状態=new モデル(new("db","sample","db",1,"",false),公開,new(定義,"owner",3,1,DateTimeOffset.UtcNow));
+        var 成果物=new SourceProjectBuild("project","db",3,1,定義.Hash(),定義.Source.Hash(),"db.dll","pe","pdb",Guid.NewGuid(),[]){BundleHash="new"};
+        Assert.False(状態.未適用か);
+        Assert.Null(状態.検証キー.BundleHash);
+        Assert.True(状態.成果物を選択(new(成果物 with{BundleHash=公開.ArtifactHash},DateTimeOffset.UtcNow)));
+        Assert.False(状態.未適用か);
+        Assert.True(状態.成果物を選択(new(成果物,DateTimeOffset.UtcNow)));
+        Assert.True(状態.未適用か);
+        Assert.False(状態.定義が未適用か);
+        Assert.Equal("定義一致・成果物相違",状態.状態);
+        Assert.Equal("old",状態.公開成果物ハッシュ);
+        Assert.False(状態.未保管か);
+        Assert.Equal("new",状態.検証キー.BundleHash);
+        Assert.Equal(公開.Definition.Hash(),状態.定義.Hash());
+        状態.公開完了(2);
+        Assert.False(状態.未適用か);
+        Assert.Equal("new",状態.公開成果物ハッシュ);
+        Assert.Null(状態.選択成果物);
+        Assert.True(状態.成果物を選択(new(成果物 with{BaseVersion=2},DateTimeOffset.UtcNow)));
+        Assert.False(状態.未適用か);
+    }
     [Fact]public void 成果物の下書き束縛とプレビューを編集と公開に追従させる(){
         var 定義=設計器.Empty("db","sample");
         var 状態=new モデル(new("db","sample","db",1,"",false),new(定義,1,"owner",DateTimeOffset.UtcNow),new(定義,"owner",3,1,DateTimeOffset.UtcNow));

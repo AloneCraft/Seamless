@@ -454,7 +454,7 @@ public partial class 管理ワークスペース{
     private Task 下書きを保管Async(文書状態 文書)=>this.処理Async(async()=>{
         this.ツリーの入力を確認(文書);
         await this.定義編集を同期Async(文書);
-        if(!文書.未保管か&&!文書.未適用か){
+        if(!文書.未保管か&&!文書.定義が未適用か){
             this.案内=表示文言.取得("公開版からの変更はありません。");
             return;
         }

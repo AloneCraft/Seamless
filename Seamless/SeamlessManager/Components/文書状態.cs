@@ -144,13 +144,16 @@ internal sealed class 文書状態{
         if(this.選択成果物 is null||this.未確定操作 is not null){this.取込済み成果物=前;return false;}
         this.プレビュー=null;return true;
     }
-    public bool 未適用か=>this.基準版==0||this.DB変更 is not null||this.定義.Hash()!=this.公開ハッシュ;
+    internal string 公開成果物ハッシュ{get;private set;}
+    internal bool 定義が未適用か=>this.基準版==0||this.DB変更 is not null||this.定義.Hash()!=this.公開ハッシュ;
+    public bool 未適用か=>this.定義が未適用か||this.選択成果物 is{} 成果物&&成果物.BundleHash!=this.公開成果物ハッシュ;
     public bool 未保管か=>this.DB変更!=this.保存済みDB変更||this.定義.Hash()!=this.保存済みハッシュ;
     public string コード=>this.定義.Source.Files.First(ファイル=>ファイル.Path==this.選択ファイル).Text;
     public string 状態{
         get{
             if(this.未保管か){return "未保管の変更";}
-            if(this.未適用か){return "下書き · 稼働DBへ未適用";}
+            if(this.定義が未適用か){return "下書き · 稼働DBへ未適用";}
+            if(this.未適用か){return "定義一致・成果物相違";}
             return "すべての変更を公開済み";
         }
     }
@@ -161,6 +164,7 @@ internal sealed class 文書状態{
         this.公開定義=公開 is null?null:this.定義;
         this.基準版=公開?.Version??0;this.公開版=this.基準版;
         this.公開ハッシュ=公開 is null?"":this.定義.Hash();
+        this.公開成果物ハッシュ=公開?.ArtifactHash??"";
         if(下書き is not null){
             this.下書き版=下書き.Revision;
             if(公開 is null||下書き.Definition.Hash()!=公開.Definition.Hash()){
@@ -222,7 +226,8 @@ internal sealed class 文書状態{
         this.プレビュー=結果;
         return true;
     }
-    public void 公開完了(long 版,long? 適用下書き版=null){
+    public void 公開完了(long 版,long? 適用下書き版=null,string? 成果物ハッシュ=null){
+        this.公開成果物ハッシュ=成果物ハッシュ??this.未確定操作?.BundleHash??this.選択成果物?.BundleHash??"";
         this.取り消し履歴.Clear();this.やり直し履歴.Clear();
         this.下書き版=適用下書き版??this.下書き版;
         this.未確定操作=null;

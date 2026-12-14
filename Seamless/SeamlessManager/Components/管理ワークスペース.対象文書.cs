@@ -22,7 +22,8 @@ public partial class 管理ワークスペース{
         if(文書.未保管か||this.DBツリー画面.GetValueOrDefault(ID)?.未保存か is true||
             this.対象文書一覧.Values.Any(対象=>対象.DBID==ID&&対象.編集中か)||
             this.関数定義文書.Values.Any(関数=>関数.DB.Id==ID&&関数.未保管か)){return "未保管の変更";}
-        if(this.DBに変更があるか(ID)){return "下書き · 稼働DBへ未適用";}
+        if(this.関数定義文書.Values.Any(関数=>関数.DB.Id==ID&&関数.未適用か)){return "下書き · 稼働DBへ未適用";}
+        if(文書.未適用か){return 文書.状態;}
         if(this.開いた管理ソース.Contains(ID)){return "編集中・変更なし";}
         return 文書.状態;
     }
