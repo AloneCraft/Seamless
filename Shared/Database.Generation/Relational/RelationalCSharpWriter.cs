@@ -11,7 +11,7 @@ namespace Shared.Database.Generation;
 /// <see cref="RowTypeOf"/> は Relation の行型(<c>global::</c> で始まる名前)を返す。
 /// </summary>
 internal sealed record RelationalCSharpTarget(string Namespace,string DatabaseType,string ExtensionClass,Func<RelationalCatalogObject,string>RowTypeOf,
-    Action<RelationalBoundDeclaration,string,string>? RegisterQuery=null,bool HideIntermediateRows=true,bool ExpandCallsForDisplay=false);
+    Action<RelationalBoundDeclaration,string,string>? RegisterQuery=null,Func<string,string>? ReaderType=null,bool HideIntermediateRows=true,bool ExpandCallsForDisplay=false);
 
 /// <summary>書き出した C#。訳せなかった定義は <see cref="Diagnostics"/> に入り、<see cref="Source"/> には入らない。</summary>
 internal sealed record RelationalCSharpOutput(string Source,ImmutableArray<RelationalDiagnostic>Diagnostics,int MemberCount);
@@ -781,8 +781,9 @@ internal sealed class RelationalCSharpWriter{
         if(schema.Length==0){
             return "IReader";
         }
-        return "I"+string.Concat(schema.Split('.'))+"Reader";
+        return "Readers."+string.Join(".",schema.Split('.').Select(Identifier))+".IReader";
     }
+    private string ReaderType(string schema)=>this.target.ReaderType?.Invoke(schema)??this.target.DatabaseType+"."+ReaderInterface(schema);
 
     private string Render(){
         if(this.memberCount==0){
@@ -803,7 +804,7 @@ internal sealed class RelationalCSharpWriter{
         builder.Append("public static partial class ").Append(Identifier(this.target.ExtensionClass)).Append("{\n");
         foreach(var pair in this.members){
             var reader=this.ReaderName(pair.Key);
-            builder.Append("    extension(").Append(this.target.DatabaseType).Append('.').Append(ReaderInterface(pair.Key)).Append(' ').Append(reader).Append("){\n");
+            builder.Append("    extension(").Append(this.ReaderType(pair.Key)).Append(' ').Append(reader).Append("){\n");
             builder.Append(pair.Value);
             builder.Append("    }\n");
         }

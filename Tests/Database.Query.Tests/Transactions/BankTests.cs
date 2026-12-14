@@ -6,11 +6,11 @@ internal static partial class DatabaseGenerator;
 [MemoryPackable]public partial record struct Account(int Id,decimal Balance);
 public sealed partial class BankDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
     public Table<int,Account> Accounts=>this.Table<int,Account>(static account=>account.Id);
-    public MaterializedView<int,Account> Summaries=>this.MaterializedView<int,Account>(static account=>account.Id);
-    // Gatewayの版付き実行(共通の取引の中)で実体化ビューへ行を入れるための入口。
-    public void LoadSummary(Account row)=>AddMaterializedViewRow(this.Summaries,row);
+    public Table<int,Account> Summaries=>this.Table<int,Account>(static account=>account.Id);
+    // Gatewayの版付き実行で、集計用テーブルへ同じ取引から行を追加する。
+    public void LoadSummary(Account row)=>this.Summaries.Add(row);
 }
-// 実体化ビュー(Summaries)の行は取込で入れる。
+// 集計用のテーブル(Summaries)の行は取込で入れる。
 internal sealed class SummarySource(params Account[] rows):IDatabaseImportSource{
     public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key)=>key.Name=="Summaries"?(IEnumerable<TRecord>)(object)rows:[];
 }

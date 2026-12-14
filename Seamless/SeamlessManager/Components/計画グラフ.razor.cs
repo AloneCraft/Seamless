@@ -11,7 +11,6 @@ public partial class 計画グラフ{
     [Parameter,EditorRequired]public ExecutionPlanDocument 計画{get;set;}=default!;
     [Parameter]public EventCallback<ExecutionPlanNode?> ノード選択時{get;set;}
     [Parameter]public Func<ExecutionPlanNode,EventCallback>? 構築コードへの移動{get;set;}
-    [Parameter]public EventCallback<PlanSnapshotDisplaySettings> 表示設定変更時{get;set;}
     [Parameter]public IReadOnlyDictionary<string,string>? 対応コード一覧{get;set;}
     [Parameter]public string? 初期表示層{get;set;}
     [Parameter]public bool 表示層固定か{get;set;}
@@ -78,7 +77,7 @@ public partial class 計画グラフ{
         }
         this.前初期表示層=this.初期表示層;this.計画識別=識別;this.前計画=this.計画;this.配置を更新();
         this.共有状態を適用();
-        return this.設定変更時Async();
+        return Task.CompletedTask;
     }
     private void 共有状態を適用(){
         var 更新か=false;
@@ -134,7 +133,7 @@ public partial class 計画グラフ{
     }
     private Task 表示層変更時Async(ChangeEventArgs 引数){
         if(Enum.TryParse<計画表示層>(引数.Value?.ToString(),out var 層)){this.表示層=層;this.配置を更新();}
-        return this.設定変更時Async();
+        return Task.CompletedTask;
     }
     private async Task 検索変更時(ChangeEventArgs 引数){this.検索=引数.Value?.ToString()??"";this.検索を更新();await this.共有検索変更時.InvokeAsync(this.検索);}
     private void 検索を更新(){
@@ -196,19 +195,16 @@ public partial class 計画グラフ{
     private Task 接続表示変更時Async(string 種類,ChangeEventArgs 引数){
         if(引数.Value is true){this.非表示接続.Remove(種類);}else{this.非表示接続.Add(種類);}
         this.描画を更新();
-        return this.設定変更時Async();
+        return Task.CompletedTask;
     }
-    private Task 設定変更時Async(){
-        var 層=this.表示層 switch{計画表示層.処理=>"Selected",計画表示層.元のクエリ=>"Original",計画表示層.数式=>"OriginalExpression",計画表示層.判断と条件=>"Optimization",計画表示層.その他=>"Unknown",計画表示層.論理処理=>"Logical",_=>"All"};
-        return this.表示設定変更時.InvokeAsync(new(層,this.非表示接続.Order(StringComparer.Ordinal).ToArray(),this.入力番号表示か,true){ShowSummaryEdges=this.補助線表示か});
-    }
-    private static string 層名(計画表示層 層)=>層 switch{
+    internal static string 層名(計画表示層 層)=>層 switch{
         計画表示層.すべて=>"すべての層",
         計画表示層.処理=>"採用された処理",
         計画表示層.元のクエリ=>"元のクエリ",
         計画表示層.数式=>"元の数式",
         計画表示層.判断と条件=>"判断と条件",
-        計画表示層.論理処理=>"採用処理と式",
+        計画表示層.論理処理=>"論理処理",
+        計画表示層.生成コード=>"生成 C#",
         _=>"その他のノード"
     };
     private string 型表示(ExecutionPlanNode ノード){
@@ -226,11 +222,12 @@ public partial class 計画グラフ{
         "NotCollected"=>"未収集",
         _=>"計測状態不明"
     };
-    private static string 接続名(string 種類)=>種類 switch{
+    internal static string 接続名(string 種類)=>種類 switch{
         "OriginalDataFlow"=>"元クエリのデータフロー",
         "ExpressionDependency"=>"元の数式の依存",
         "SelectedReference"=>"採用処理の入力参照",
         "SourceMapping"=>"ソース対応",
+        "GeneratedControlFlow"=>"生成コードの制御フロー",
         _=>"種別未記録の接続"
     };
     private static string 接続クラス(string 種類)=>種類 switch{
@@ -238,6 +235,7 @@ public partial class 計画グラフ{
         "ExpressionDependency"=>"数式依存接続",
         "SelectedReference"=>"採用入力接続",
         "SourceMapping"=>"ソース対応接続",
+        "GeneratedControlFlow"=>"採用処理接続",
         _=>"不明種別接続"
     };
     private string 入力名(計画配置接続 接続){

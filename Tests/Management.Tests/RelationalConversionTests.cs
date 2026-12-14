@@ -7,6 +7,280 @@ using Designer=Seamless.Management.DatabaseDesigner;
 namespace Management.Tests;
 
 public sealed class RelationalConversionTests{
+    private static Definition CompletionSample(){
+        static SourceFile Read(string path){
+            using var stream=typeof(RelationalSampleDatabase).Assembly.GetManifestResourceStream("Seamless.Management.RelationalSample."+path)!;
+            using var reader=new StreamReader(stream);
+            return new(path,reader.ReadToEnd());
+        }
+        return new("sample","RELサンプル",DefinitionKind.Database,"RELサンプル.Database","",
+            new("1",[Read("RELサンプル.cs"),Read("見本.rel")],[]));
+    }
+    [Theory]
+    [InlineData("注文 as o |> where o","o.","注文.")]
+    [InlineData("注文 as o |> where o.","顧客ID","名前")]
+    [InlineData("注文 as o |> rename 顧客ID -> ID |> where o.","ID","顧客ID")]
+    [InlineData("注文 as o |> project 注文ID |> where o.","注文ID","顧客ID")]
+    [InlineData("注文 as o |> remove 注文ID |> where o.","顧客ID","注文ID")]
+    [InlineData("注文 as o |> extend 金額 = 注文ID |> where o.","注文ID","金額")]
+    [InlineData("注文 as o |> join 顧客 as c |> where c.","顧客ID","注文ID")]
+    [InlineData("注文 as o |> join 顧客 as c |> where o.","顧客ID","名前")]
+    [InlineData("注文 as o |> join (顧客 as c |> rename 顧客ID -> ID) on o.顧客ID == c.","ID","顧客ID")]
+    [InlineData("注文 as o |> matching 顧客 as c |> where o.","顧客ID","名前")]
+    [InlineData("注文 as o |> where 注文.","","顧客ID")]
+    [InlineData("注文 as o |> not matching 顧客 as c |> where c.","","顧客ID")]
+    [InlineData("注文 as o |> matching 顧客 as c |> where c.","","顧客ID")]
+    [InlineData("在庫切れ","在庫切れ商品","在庫金額一覧")]
+    [InlineData("商品\nwhere 在","在庫数","名前")]
+    [InlineData("商品\nproject 商品ID, 名前\nwhere ","名前","単価")]
+    [InlineData("商品\nextend 在庫金額 = 単価 * 在庫数\nremove 単価\nproject ","在庫金額","単価")]
+    [InlineData("商品\nrename 名前 -> 商品名\nproject ","商品名","名前")]
+    [InlineData("商品 |> wh","where","project")]
+    [InlineData("商品 |> union ","商品","顧客")]
+    public void RelationalCompletionUsesTheCurrentScope(string text,string expected,string excluded){
+        var definition=CompletionSample();
+        const string path="Query.rel";
+        var source=definition.Source with{Files=[..definition.Source.Files,new(path,text)]};
+        var result=NativeRuntime.CompleteRelational(definition,source,path,text.Length,true,CancellationToken.None);
+        if(expected==""){Assert.Empty(result.Items);}
+        else{Assert.Contains(result.Items,item=>item.InsertText==expected);}
+        Assert.DoesNotContain(result.Items,item=>item.InsertText==excluded);
+    }
+    [Fact]
+    public void RelationalFunctionCompletionShowsTheDeclaredParameterOrder(){
+        var definition=CompletionSample();
+        const string path="Query.rel";
+        const string text="顧客の注";
+        var source=definition.Source with{Files=[..definition.Source.Files,new(path,text)]};
+        var items=NativeRuntime.CompleteRelational(definition,source,path,text.Length,true,CancellationToken.None).Items;
+        Assert.Contains(items,item=>item.InsertText=="顧客の注文"&&item.DisplayText.Contains("int 顧客ID"));
+    }
+    [Fact]
+    public void RelationalDraftCompletesParameterAndQualifiedColumnSeparately(){
+        var definition=CompletionSample();
+        const string path="見本.rel";
+        CodeCompletionItem[] Complete(string suffix){
+            var text="絞込(long 顧客ID)\n    注文 as o\n    "+suffix;
+            var source=definition.Source with{Files=[definition.Source.Files[0],new(path,text)]};
+            return NativeRuntime.CompleteRelational(definition,source,path,text.Length,false,CancellationToken.None).Items;
+        }
+        var items=Complete("where 顧");
+        Assert.Contains(items,item=>item.InsertText=="顧客ID"&&item.Kind=="Parameter"&&item.DisplayText.Contains("long"));
+        Assert.Contains(items,item=>item.InsertText=="o.顧客ID"&&item.Kind=="Column"&&item.DisplayText.Contains("int"));
+        Assert.DoesNotContain(items,item=>item.InsertText=="注文.顧客ID");
+        Assert.Equal("@顧客ID",Assert.Single(Complete("where @顧")).InsertText);
+        Assert.Contains(Complete("join (顧客 as c |> rename 顧客ID -> 番号) on o.顧客ID == c."),item=>item.InsertText=="番号");
+        Assert.Contains(Complete("join 顧客 as c\n    where 顧"),item=>item.InsertText=="c.顧客ID");
+        Assert.Equal("顧客ID",Assert.Single(Complete("where o.顧")).InsertText);
+        Assert.Equal("Column",Assert.Single(Complete("project 顧")).Kind);
+        Assert.Equal("Parameter",Assert.Single(Complete("project ID = 顧"),item=>item.InsertText=="顧客ID").Kind);
+    }
+    [Fact]
+    public void RelationalDraftWithAnIncompleteStageUsesItsOwnProjection(){
+        var definition=CompletionSample();
+        const string path="見本.rel";
+        const string text="下書き =\n    商品\n    project 商品ID, 名前\n    where ";
+        var source=definition.Source with{Files=[definition.Source.Files[0],new(path,text)]};
+        var result=NativeRuntime.CompleteRelational(definition,source,path,text.Length,false,CancellationToken.None);
+        Assert.Contains(result.Items,item=>item.InsertText=="名前");
+        Assert.DoesNotContain(result.Items,item=>item.InsertText=="単価");
+    }
+    [Theory]
+    [InlineData("rec 到達 = 部品構成 |> union 到",true)]
+    [InlineData("rec 到達 = 部品構成 |> except 到",false)]
+    public void RelationalDraftCompletesTheRecursiveNameOnlyInItsRecursiveTerm(string text,bool expected){
+        var definition=CompletionSample();
+        const string path="見本.rel";
+        var source=definition.Source with{Files=[definition.Source.Files[0],new(path,text)]};
+        var result=NativeRuntime.CompleteRelational(definition,source,path,text.Length,false,CancellationToken.None);
+        Assert.Equal(expected,result.Items.Any(item=>item.InsertText=="到達"));
+    }
+    [Fact]
+    public void AdHocCSharpCompletionQualifiesTheRelationAndUsesItsProjectedColumns(){
+        var definition=CompletionSample();
+        const string path="Query.cs";
+        const string header="using System.Linq; using RELサンプル; class Query { object Run(RELサンプル.Database.IReader q)=>";
+        var compiler=new RuntimeCompiler();
+        CodeCompletionResult Complete(string expression){
+            var source=definition.Source with{Files=[..definition.Source.Files,new(path,header+expression+"; }")]};
+            return new CSharpCodeCompletion().Complete(source,path,header.Length+expression.Length,
+                compiler.CompileSchemaForCodeAssistance,CancellationToken.None);
+        }
+        Assert.Contains(Complete("from a in 在庫切れ").Items,item=>item.InsertText=="q.在庫切れ商品");
+        Assert.Contains(Complete("from a in q.在庫切れ商品 wh").Items,item=>item.InsertText=="where");
+        var columns=Complete("from a in q.在庫切れ商品 select a.").Items;
+        Assert.Equal(new[]{"商品ID","名前","在庫数"},columns.Take(3).Select(item=>item.InsertText));
+        Assert.DoesNotContain(columns,item=>item.InsertText=="単価");
+    }
+    [Fact]
+    public async Task ProtectedRelationalSamplesPublishAndReturnExpectedRows(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rel-samples-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
+        Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner));
+        Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner));
+        var database=Assert.Single(service.Databases(owner).Items,item=>item.Name==RelationalSampleDatabase.Name);
+        Assert.True(database.DeletionProtected);
+        var queries=service.Queries(owner,new CatalogRequest(database.Id)).Items.OrderBy(item=>item.Definition.Id,StringComparer.Ordinal).ToArray();
+        int[] expected=[1,2,3,3,5,2,1,3,1,1,1,2,1,0,1,1,7,9,1,3,2];
+        Assert.Equal(expected.Length,queries.Length);
+        for(var index=0;index<queries.Length;index++){
+            var id=queries[index].Definition.Id;
+            var source=Assert.Single(service.GetDefinition(owner,id).Definition.Source.Files).Text;
+            Assert.Contains("extension(global::RELサンプル.Database.IReader q)",source,StringComparison.Ordinal);
+            Assert.Contains("public global::Seamless.Collections.ISet<",source,StringComparison.Ordinal);
+            Assert.DoesNotContain("Run(ManagementExecutionContext",source,StringComparison.Ordinal);
+            Assert.DoesNotContain("ReadRelation",source,StringComparison.Ordinal);
+            Assert.DoesNotContain("IEnumerable<",source,StringComparison.Ordinal);
+            if(index==1){Assert.Contains(".顧客の注文(1);",source,StringComparison.Ordinal);}
+            if(index==16){Assert.Contains(".含まれる部品;",source,StringComparison.Ordinal);}
+            var result=await service.ExecuteFunctionAsync(owner,new(new(FunctionOrigin.RegisteredEntry,database.Id,id,id),[]));
+            Assert.True(result.IsSequence);
+            Assert.NotEmpty(result.Columns);
+            Assert.Equal(expected[index],result.Rows.Length);
+            if(index==20){
+                Assert.Equal(new[]{(1,"佐藤",2L),(2,"鈴木",1L)},result.Rows.Select(row=>(
+                    row.GetProperty("顧客ID").GetInt32(),row.GetProperty("名前").GetString()!,row.GetProperty("注文件数").GetInt64()
+                )).OrderBy(row=>row.Item1));
+            }
+        }
+        foreach(var registered in queries.Take(2)){
+            var id=registered.Definition.Id;
+            var registeredPlan=service.QueryPlans(owner,new(id,id){IncludeGeneratedCode=true}).Selection.UnexpandedSourcePlan;
+            Assert.Contains(registeredPlan!.Nodes,step=>step.Label=="Where");
+            Assert.Contains(".Where(",registeredPlan.Nodes[0].Properties[Designer.DisplayGenerated]);
+        }
+        var second=service.GetDefinition(owner,queries[1].Definition.Id);
+        var function=second.Definition;
+        var sourceFile=Assert.Single(function.Source.Files);
+        var pending=service.SaveDraft(owner,new(function with{Source=function.Source with{
+            Files=[sourceFile with{Text=sourceFile.Text.Replace("顧客の注文(1)","顧客の注文(2)",StringComparison.Ordinal)}]
+        }},service.FindDraft(owner,function.Id)?.Revision??0,second.Version));
+        var draftRequest=new QueryPlanRequest(function.Id,function.Id,second.Version,pending.Revision);
+        var draftPlan=service.QueryPlans(owner,draftRequest);
+        var publicPlan=service.QueryPlans(owner,draftRequest with{DraftRevision=null});
+        Assert.True(draftPlan.FromDraft);
+        Assert.False(publicPlan.FromDraft);
+        Assert.Contains(", 2)",draftPlan.Selection.UnexpandedSourcePlan!.Nodes[0].Properties[Designer.DisplayBody]);
+        Assert.Contains(", 1)",publicPlan.Selection.UnexpandedSourcePlan!.Nodes[0].Properties[Designer.DisplayBody]);
+        Assert.False(draftPlan.Selection.UnexpandedSourcePlan.Nodes[0].Properties.ContainsKey(Designer.DisplayGenerated));
+        service.SaveDraft(owner,new(function,pending.Revision,second.Version));
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>service.QueryPlans(owner,draftRequest)).Code);
+        var active=service.GetDefinition(owner,database.DefinitionId);
+        Assert.Equal("RELサンプル.Database",active.Definition.EntryType);
+        var sampleText=Assert.Single(active.Definition.Source.Files,file=>file.Path=="見本.rel").Text.ReplaceLineEndings("\n");
+        Assert.Contains("顧客の注文(int 顧客ID)\n    注文\n    where 注文.顧客ID == 顧客ID",sampleText);
+        var generated=service.QueryPlans(owner,new(database.DefinitionId,"顧客の注文",database.Version))
+            .Selection.UnexpandedSourcePlan!.Nodes[0].Properties[Designer.RelationalCSharpProperty];
+        Assert.Contains("顧客の注文(int 顧客ID)",generated);
+        Assert.Matches(@"\.顧客ID\s*==\s*顧客ID\b",generated);
+        foreach(var (customer,orders) in new[]{(1,new[]{10,11}),(2,new[]{12})}){
+            var selected=await service.ExecuteAdHocQueryAsync(owner,new(database.Name,database.Version,$"顧客の注文({customer})"){IsRelational=true});
+            Assert.True(selected.Result is not null,string.Join("\n",selected.Diagnostics.Select(item=>item.Message)));
+            Assert.Equal(orders,selected.Result.Rows.Select(row=>row.GetProperty("注文ID").GetInt32()).Order());
+            Assert.All(selected.Result.Rows,row=>Assert.Equal(customer,row.GetProperty("顧客ID").GetInt32()));
+        }
+        var aliases=await service.ExecuteAdHocQueryAsync(owner,new(database.Name,database.Version,
+            "注文 as a |> join (注文 as b |> rename 注文ID -> 番号, 顧客ID -> 客) on a.顧客ID == b.客 |> where a.注文ID < b.番号"){IsRelational=true});
+        Assert.True(aliases.Result is not null,string.Join("\n",aliases.Diagnostics.Select(item=>item.Message)));
+        var pair=Assert.Single(aliases.Result.Rows);
+        Assert.Equal(10,pair.GetProperty("注文ID").GetInt32());
+        Assert.Equal(11,pair.GetProperty("番号").GetInt32());
+        var catalog=service.Objects(owner,new(database.Id)).Items;
+        Assert.Equal("",Assert.Single(catalog,item=>item.Id=="在庫切れ商品").Schema);
+        Assert.All(catalog.Where(item=>item.Kind is "SystemView" or "SystemProperty"),item=>Assert.Equal("System",item.Schema));
+        var csharp=await service.ExecuteAdHocQueryAsync(owner,new(database.Name,database.Version,"from a in q.在庫切れ商品 select a"){IncludePlan=true});
+        var csPlan=Assert.IsType<Seamless.Management.ExecutionPlanDocument>(csharp.Plan?.Selection.UnexpandedSourcePlan);
+        Assert.Contains(csPlan.Nodes,node=>node.Label=="Where"&&node.Layer=="Original");
+        Assert.Contains(csPlan.Nodes,node=>node.Label=="Select"&&node.Layer=="Original");
+        var relational=await service.ExecuteAdHocQueryAsync(owner,new(database.Name,database.Version,"在庫切れ商品"){IsRelational=true,IncludePlan=true});
+        var expanded=Assert.IsType<Seamless.Management.ExecutionPlanDocument>(relational.Plan?.Selection.UnexpandedSourcePlan);
+        Assert.Contains(expanded.Nodes,node=>node.Label=="商品"&&node.SourcePath=="見本.rel");
+        Assert.Contains(expanded.Nodes,node=>node.Label=="Filter"&&node.Layer=="Original");
+        Assert.Contains(".Where(",expanded.Nodes[0].Properties[Seamless.Management.DatabaseDesigner.RelationalCSharpProperty]);
+        Assert.Contains(".Select(",expanded.Nodes[0].Properties[Seamless.Management.DatabaseDesigner.RelationalOptimizedExpansionProperty]);
+        foreach(var response in new[]{csharp,relational}){
+            Assert.True(response.Result is not null,string.Join("\n",response.Diagnostics.Select(item=>item.Message)));
+            var row=Assert.Single(response.Result.Rows);
+            Assert.Equal(2,row.GetProperty("商品ID").GetInt32());
+            Assert.Equal("みかん",row.GetProperty("名前").GetString());
+            Assert.Equal(0,row.GetProperty("在庫数").GetInt32());
+        }
+        var sql=await service.ExecuteObjectAsync(owner,new(database.Name,"SQL",[],ExpectedVersion:database.Version){
+            SqlText="SELECT * FROM 在庫切れ商品"
+        });
+        var statement=Assert.Single(sql.SqlStatements!);
+        Assert.Null(statement.Error);
+        var sqlData=statement.Data!;
+        var sqlRow=Assert.Single(sqlData.Rows);
+        System.Text.Json.JsonElement SqlValue(string name)=>sqlRow.GetProperty(
+            Assert.Single(sqlData.Columns,column=>(column.DisplayName??column.Name)==name).Name);
+        Assert.Equal(2,SqlValue("商品ID").GetInt32());
+        Assert.Equal("みかん",SqlValue("名前").GetString());
+        Assert.Equal(0,SqlValue("在庫数").GetInt32());
+        var denied=Assert.Throws<ManagementException>(()=>service.SaveDraft(owner,new(active.Definition,0,active.Version){
+            DatabaseChange=new(database.Name){Delete=true}
+        }));
+        Assert.Equal("Permission",denied.Code);
+        var plan=service.QueryPlans(owner,new(database.DefinitionId,"顧客別注文件数",database.Version));
+        Assert.Contains(plan.Selection.UnexpandedSourcePlan!.Nodes,item=>item.Label=="Group"&&item.SourcePath=="見本.rel");
+        var filter=service.QueryPlans(owner,new(database.DefinitionId,"在庫切れ商品",database.Version));
+        var code=filter.Selection.UnexpandedSourcePlan!.Nodes[0].Properties[Designer.RelationalCSharpProperty];
+        Assert.Contains("extension(global::RELサンプル.Database.IReader",code,StringComparison.Ordinal);
+        Assert.Contains("在庫切れ商品",code,StringComparison.Ordinal);
+        Assert.Contains("Where",code,StringComparison.Ordinal);
+        Assert.DoesNotContain("顧客の注文",code,StringComparison.Ordinal);
+        // ブラウザー試験の編集グリッドは、保護対象のリレーションとは別の試験用テーブルを使う。
+        var grid=Designer.Apply(Designer.EmptyManagedDatabase("grid-test","編集試験"),new("入力行","",[new("ID","int",true)],[]));
+        var gridDraft=service.SaveDraft(owner,new(grid,0,0){DatabaseChange=new(null)});
+        var gridPreview=service.Preview(owner,new(grid.Id,gridDraft.Revision));
+        Assert.True(gridPreview.CanApply,string.Join("\n",gridPreview.Diagnostics.Select(item=>item.Message)));
+        var applied=service.Apply(owner,new(grid.Id,gridDraft.Revision,gridPreview.Token,Guid.NewGuid()){BundleHash=gridPreview.BundleHash});
+        Assert.True(applied.State==OperationState.Succeeded,applied.Error);
+        await CheckTypedSampleUpgrade(root+"-upgrade",owner,active.Definition,queries
+            .Select(item=>service.GetDefinition(owner,item.Definition.Id).Definition).ToArray());
+    }
+    private static async Task CheckTypedSampleUpgrade(string root,UserAccount owner,Definition database,Definition[] queries){
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        Publish(Legacy(database,"RelationalSample.Shop"));
+        foreach(var query in queries){Publish(Legacy(query,"RelationalSample.SampleQuery"));}
+        var modified=Legacy(queries[0],"RelationalSample.SampleQuery");
+        var revision=service.FindDraft(owner,modified.Id)?.Revision??0;
+        var draft=service.SaveDraft(owner,new(modified with{Source=modified.Source with{
+            Files=[modified.Source.Files[0] with{Text=modified.Source.Files[0].Text+"\n// 利用者による編集"}]
+        }},revision,1));
+        var conflict=Assert.Throws<ManagementException>(()=>RelationalSampleDatabase.Install(store,service,owner,update:true));
+        Assert.Equal("Conflict",conflict.Code);
+        Assert.Equal("RelationalSample.Shop",service.GetDefinition(owner,database.Id).Definition.EntryType);
+        service.SaveDraft(owner,new(modified,draft.Revision,draft.BaseVersion));
+        Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner,update:true));
+        Assert.Equal(21,RelationalSampleDatabase.Install(store,service,owner,update:true));
+        var updated=service.GetDefinition(owner,database.Id);
+        Assert.Equal(2,updated.Version);
+        Assert.Equal(database.EntryType,updated.Definition.EntryType);
+        var result=await service.ExecuteAdHocQueryAsync(owner,new(database.Database,updated.Version,"在庫切れ商品"){IsRelational=true});
+        Assert.True(result.Result is not null,string.Join("\n",result.Diagnostics.Select(item=>item.Message)));
+        Assert.Equal("みかん",Assert.Single(result.Result.Rows).GetProperty("名前").GetString());
+        void Publish(Definition definition){
+            var draft=service.SaveDraft(owner,new(definition,0,0){
+                DatabaseChange=definition.Kind==DefinitionKind.Database?new(null):null
+            });
+            var preview=service.Preview(owner,new(definition.Id,draft.Revision));
+            Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+            var applied=service.Apply(owner,new(definition.Id,draft.Revision,preview.Token,Guid.NewGuid()){BundleHash=preview.BundleHash});
+            Assert.True(applied.State==OperationState.Succeeded,applied.Error);
+        }
+        static Definition Legacy(Definition definition,string entry)=>definition with{EntryType=entry,Source=definition.Source with{
+            Files=definition.Source.Files.Select(file=>file.Path.EndsWith(".cs",StringComparison.Ordinal)?file with{
+                Path=file.Path=="RELサンプル.cs"?"Schema.cs":file.Path,
+                Text=file.Text.Replace("RELサンプル.Database","RelationalSample.Shop",StringComparison.Ordinal)
+                    .Replace("RELサンプル","RelationalSample",StringComparison.Ordinal)
+                    .Replace("class Database(","class Shop(",StringComparison.Ordinal)
+            }:file).ToArray()
+        }};
+    }
     [Fact]
     public void ManagerSavesReviewedConversionAsSeparateDraft(){
         var original=Designer.Apply(Designer.EmptyManagedDatabase("source","SourceDb"),
@@ -146,12 +420,17 @@ public sealed class RelationalConversionTests{
         var result=Assert.Single((await service.ExecuteObjectAsync(user,new(target.Database,view.Source,[]))).Rows);
         Assert.Equal(1,result.GetProperty("stateProvinceID").GetInt32());
         Assert.Equal("Synthetic country",result.GetProperty("countryRegionName").GetString());
-        var sql=await service.ExecuteObjectAsync(user,new(target.Database,view.Source,[]){
-            ReadOnlySql="SELECT StateProvinceID, CountryRegionName FROM Person.vStateProvinceCountryRegion"
+        var version=service.GetDefinition(user,target.Id).Version;
+        var sql=await service.ExecuteObjectAsync(user,new(target.Database,"SQL",[],ExpectedVersion:version){
+            SqlText="SELECT StateProvinceID, CountryRegionName FROM Person.vStateProvinceCountryRegion"
         });
-        var sqlRow=Assert.Single(sql.Rows);
-        Assert.Equal(1,sqlRow.GetProperty("0").GetInt32());
-        Assert.Equal("Synthetic country",sqlRow.GetProperty("1").GetString());
+        var statement=Assert.Single(sql.SqlStatements!);
+        Assert.Null(statement.Error);
+        var data=statement.Data!;
+        var sqlRow=Assert.Single(data.Rows);
+        Assert.Equal(new[]{"StateProvinceID","CountryRegionName"},data.Columns.Select(column=>column.DisplayName??column.Name));
+        Assert.Equal(1,sqlRow.GetProperty(data.Columns[0].Name).GetInt32());
+        Assert.Equal("Synthetic country",sqlRow.GetProperty(data.Columns[1].Name).GetString());
         if(Environment.GetEnvironmentVariable("SEAMLESS_AW2016_CONVERSION_OUTPUT") is{Length:>0} output){
             foreach(var source in conversion.Definition.Source.Files){File.WriteAllText(Path.Combine(output,source.Path),source.Text);}
             File.WriteAllText(Path.Combine(output,"tables.json"),System.Text.Json.JsonSerializer.Serialize(conversion.Tables.Tables,ManagementJson.Options));

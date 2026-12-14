@@ -914,35 +914,6 @@ public abstract partial class DatabaseContainer{
             if(trigger is not null){this.InvokeAuthoredTableTrigger(scope,trigger,new RowChanges<TRow>(inserted,deleted));}
         }
     }
-    private MaterializedView<TKey,TRecord> CreateSharedMaterializedView<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name) where TKey:struct where TRecord:struct{
-        if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant(keySelector,name);return new(this,keySelector,versioned,name);}
-        this.EnsureSharedStorage();var sizing=this.ResolveTableStorage(name);
-        var identity=this.TransactionCodecIdentity<TKey,TRecord>(name);this.CheckRecordGraphContract(name,identity);
-        var data=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,new TsavoriteTuning{IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize});
-        global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Create(){
-            if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){return data.Create<global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>();}
-            if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>();}
-            return data.Create();
-        }
-        var view=new MaterializedView<TKey,TRecord>(this,Create(),keySelector,new SharedEmptyLease(),name,Create);
-        var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;if(id==0){id=1;}
-        var participant=new TransactionalTable<TKey,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
-            key=>{var found=view.DirectTryGetValue(key,out var row);return(found,row);},view.DirectSet,static _=>throw new InvalidOperationException("Materialized views are read-only."),keySelector,()=>view.DirectRows);
-        this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);this.sharedHandles.Add((view.ReleaseSharedHandle,view.AcquireSharedHandle));return view;
-    }
-    public ReadOnlyTransactionCollection<TKey,TRecord> GetTransactionCollection<TKey,TRecord>(TransactionScope scope,MaterializedView<TKey,TRecord> view) where TKey:struct where TRecord:struct{
-        this.EnsureAvailable();
-        this.CheckGatewayVersionedAdmission();
-        if(!this.tables.TryGetValue(view.Name,out var own)||!ReferenceEquals(own,view)||!this.sharedParticipants.TryGetValue(view.Name,out var participant)||participant is not ITransactionalTable<TKey,TRecord> typed){throw new InvalidOperationException("View is not part of this typed transaction schema.");}
-        return new(typed.For(scope));
-    }
-    /// <summary>生成された取込処理だけが使うビュー構築能力。利用者の通常ビューは読取り専用のまま。</summary>
-    protected TransactionCollection<TKey,TRecord> GetMaterializedViewImportCollection<TKey,TRecord>(TransactionScope scope,MaterializedView<TKey,TRecord> view) where TKey:struct where TRecord:struct{
-        this.EnsureAvailable();
-        this.CheckGatewayVersionedAdmission();
-        if(!this.tables.TryGetValue(view.Name,out var own)||!ReferenceEquals(own,view)||!this.sharedParticipants.TryGetValue(view.Name,out var participant)||participant is not ITransactionalTable<TKey,TRecord> typed){throw new InvalidOperationException("View is not part of this typed transaction schema.");}
-        return typed.For(scope);
-    }
     private StoredTable<TRecord> CreateSharedTable<TRecord>(string name) where TRecord:notnull{
         if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant<TRecord,TRecord>(static row=>row,name);return new(this,versioned,name);}
         this.EnsureSharedStorage();

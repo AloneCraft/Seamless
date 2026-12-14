@@ -1056,7 +1056,10 @@ export function 処理通知を初期化(根) {
     const 通知 = 根.querySelector('.作業領域 > .処理通知');
     if (!通知) return { dispose() {} };
     const ペイン = 通知.parentElement;
-    const 上部 = ペイン.querySelector(':scope > .上部バー');
+    return 処理通知を浮かせる(通知, ペイン, ペイン.querySelector(':scope > .上部バー'));
+}
+
+function 処理通知を浮かせる(通知, ペイン, 上部) {
     const 文書 = 通知.ownerDocument;
     const 窓 = 文書.defaultView;
     const 終了 = new AbortController();
@@ -1346,6 +1349,33 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     let シンボル表示本文 = null, シンボル表示版 = -1;
     let シンボル入力本文 = null, シンボル入力版 = 0;
     const 色本文 = 色.querySelector('code');
+    const 閲覧キャレット = 色.ownerDocument.createElement('span');
+    閲覧キャレット.className = 'コード閲覧キャレット';
+    閲覧キャレット.hidden = true;
+    色.append(閲覧キャレット);
+    let キャレット予約 = 0;
+    const キャレットを更新 = () => {
+        if (キャレット予約) return;
+        キャレット予約 = requestAnimationFrame(() => {
+            キャレット予約 = 0;
+            const 位置 = 入力.selectionStart;
+            if (!入力.readOnly || 入力.ownerDocument.activeElement !== 入力 || 位置 !== 入力.selectionEnd) {
+                閲覧キャレット.hidden = true;
+                return;
+            }
+            const 様式 = getComputedStyle(入力);
+            const 行高 = parseFloat(様式.lineHeight);
+            const 前 = 入力.value.slice(0, 位置);
+            const 行頭 = 位置 === 0 || 前.endsWith('\n');
+            const 色枠 = 色.getBoundingClientRect();
+            const 範囲 = !行頭 && コード上の範囲(色本文, 位置, 位置)?.getClientRects()[0];
+            const x = 範囲 ? 範囲.left - 色枠.left : parseFloat(様式.paddingLeft) - 入力.scrollLeft;
+            const y = parseFloat(様式.paddingTop) + (前.split('\n').length - 1) * 行高 - 入力.scrollTop;
+            閲覧キャレット.style.transform = `translate(${x}px,${y}px)`;
+            閲覧キャレット.style.height = `${行高}px`;
+            閲覧キャレット.hidden = false;
+        });
+    };
     let 保持値 = 入力.value;
     const 保留入力 = [];
     let 選択範囲 = [0, 0];
@@ -1407,6 +1437,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     const スクロール = () => {
         色本文.style.transform = `translate(${-入力.scrollLeft}px,${-入力.scrollTop}px)`;
         番号.style.transform = `translateY(${-入力.scrollTop}px)`;
+        キャレットを更新();
         const 範囲 = 編集範囲();
         if (範囲) {
             const 様式 = getComputedStyle(入力);
@@ -1484,17 +1515,21 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     // 本文はキーごとではなく、入力が止まって 250 ミリ秒後(続けて打つときも 1 秒以内)、
     // 入力欄を離れたとき、補完などの問い合わせと一緒に、サーバーへ送る。
     const 同期の待ち = 250, 同期の上限 = 1000;
-    let 同期の時計 = 0, 同期の最初 = 0, 変換中 = false, 送信済み = 入力.value;
+    let 同期の時計 = 0, 同期の最初 = 0, 変換中 = false, 送信済み = 入力.value, 送信中;
     const 同期を送る = () => {
         clearTimeout(同期の時計);
         同期の時計 = 0; 同期の最初 = 0;
         if (破棄済みか || !参照 || 入力.readOnly) return;
         const 値 = 入力.value;
-        if (値 === 送信済み) return;
+        if (値 === 送信済み) return 送信中;
         送信済み = 値;
-        参照.invokeMethodAsync('入力を同期Async', 値).catch(誤り => {
+        const 送信 = 参照.invokeMethodAsync('入力を同期Async', 値);
+        送信中 = 送信;
+        void 送信.catch(誤り => {
+            if (送信中 === 送信) 送信済み = undefined;
             if (!破棄済みか) console.error('エディターの本文をサーバーへ同期できませんでした。', 誤り);
         });
+        return 送信;
     };
     const 同期を予約 = () => {
         if (!参照 || 入力.readOnly || 変換中) return;
@@ -1582,9 +1617,11 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     if (文書見出し) 寸法監視.observe(文書見出し);
     window.addEventListener('resize', 寸法更新を予約);
     入力.addEventListener('scroll', スクロール, { passive: true });
+    入力.addEventListener('keydown', 閲覧範囲を移動);
     入力.addEventListener('beforeinput', 入力前, true);
     入力.addEventListener('input', 入力を検査, true);
     入力.addEventListener('input', ブラウザー入力);
+    クエリ本文の同期.set(入力, 同期を送る);
     入力.addEventListener('blur', 同期を送る);
     入力.addEventListener('compositionstart', 変換を始めた);
     入力.addEventListener('compositionend', 変換を終えた);
@@ -1613,9 +1650,11 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         寸法監視.disconnect();
         window.removeEventListener('resize', 寸法更新を予約);
         入力.removeEventListener('scroll', スクロール);
+        入力.removeEventListener('keydown', 閲覧範囲を移動);
         入力.removeEventListener('beforeinput', 入力前, true);
         入力.removeEventListener('input', 入力を検査, true);
         入力.removeEventListener('input', ブラウザー入力);
+        クエリ本文の同期.delete(入力);
         入力.removeEventListener('blur', 同期を送る);
         入力.removeEventListener('compositionstart', 変換を始めた);
         入力.removeEventListener('compositionend', 変換を終えた);
@@ -1705,11 +1744,16 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
         #タイマー;
         #通知;
         #通知タイマー;
+        #浮動通知;
         #更新待ち = false;
 
         connectedCallback() {
             this.addEventListener('click',this.#通知のクリック);
-            this.addEventListener('toggle',this.#工程一覧の切替,true);
+            const 通知 = this.parentElement;
+            if (通知?.classList.contains('取り込み処理通知')) {
+                const ダイアログ = 通知.parentElement;
+                this.#浮動通知 = 処理通知を浮かせる(通知, ダイアログ, ダイアログ.querySelector(':scope > header'));
+            }
             this.#更新する();
         }
 
@@ -1717,7 +1761,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             this.#更新を止める();
             this.#通知タイマーを止める();
             this.removeEventListener('click',this.#通知のクリック);
-            this.removeEventListener('toggle',this.#工程一覧の切替,true);
+            this.#浮動通知?.dispose();
+            this.#浮動通知 = undefined;
             時計の接続線.予約();
         }
 
@@ -1789,7 +1834,8 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
         }
 
         #通知を更新する(操作,状態) {
-            const 自動表示 = this.parentElement?.classList.contains('処理通知') && ['succeeded','cancelled','failed'].includes(状態);
+            const 通知欄 = this.parentElement?.classList;
+            const 自動表示 = 通知欄?.contains('処理通知') && !通知欄.contains('取り込み処理通知') && ['succeeded','cancelled','failed'].includes(状態);
             const 成功した画面内表示 = this.dataset.clockDismissOnSuccess === 'true' && 状態 === 'succeeded';
             if (!自動表示 && !成功した画面内表示) {
                 this.#通知をリセットする();
@@ -1809,19 +1855,12 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
             if (引数.target.closest?.('[data-clock-dismiss]')) this.#通知を閉じる();
         };
 
-        #工程一覧の切替 = 引数 => {
-            if (!引数.target.matches?.('.進捗工程一覧')) return;
-            if (引数.target.open) this.#通知タイマーを止める();
-            else this.#通知タイマーを始める();
-        };
-
         #通知タイマーを始める() {
             const 通知 = this.#通知;
-            if (!通知 || 通知.閉じた || 通知.状態 === 'failed' || this.#通知タイマー !== undefined ||
-                this.querySelector('.進捗工程一覧[open]')) return;
+            if (!通知 || 通知.閉じた || 通知.状態 === 'failed' || this.#通知タイマー !== undefined) return;
             this.#通知タイマー = setTimeout(() => {
                 this.#通知タイマー = undefined;
-                if (this.#通知 === 通知 && !this.querySelector('.進捗工程一覧[open]')) this.#通知を閉じる();
+                if (this.#通知 === 通知) this.#通知を閉じる();
             },5000);
         }
 
@@ -1888,23 +1927,7 @@ if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwa
     }
 
     customElements.define('manager-stopwatch',管理経過時計);
-    const 工程一覧の外へ移動 = 引数 => {
-        for (const 一覧 of document.querySelectorAll('manager-stopwatch .進捗工程一覧[open]')) {
-            if (!一覧.contains(引数.target)) 一覧.open = false;
-        }
-    };
-    document.addEventListener('focusin',工程一覧の外へ移動,true);
-    document.addEventListener('keydown',引数 => {
-        if (引数.key !== 'Escape') return;
-        const 一覧 = 引数.target.closest?.('manager-stopwatch .進捗工程一覧[open]');
-        if (!一覧) return;
-        一覧.open = false;
-        一覧.querySelector('summary').focus({ preventScroll: true });
-        引数.preventDefault();
-        引数.stopPropagation();
-    },true);
     document.addEventListener('click',引数 => {
-        工程一覧の外へ移動(引数);
         const ボタン = 引数.target.closest?.('button[data-manager-clock-action]:enabled');
         const 時計 = ボタン?.closest('[data-manager-clock-scope]')?.querySelector('manager-stopwatch');
         if (時計 && !時計.受付を待つ(ボタン)) {

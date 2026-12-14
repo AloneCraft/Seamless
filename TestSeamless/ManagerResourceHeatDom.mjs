@@ -1,7 +1,7 @@
-import { readFile, rename } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-export async function verifyResourceHeat(page, browser, { artifactDirectory, browserDownloadPath = artifactDirectory }) {
+export async function verifyResourceHeat(page, { artifactDirectory }) {
     const check = (value, message) => { if (!value) throw new Error(message); };
     const tree = page.getByRole('navigation', { name: 'データベース', exact: true });
     await tree.locator('[data-対象-id="query:ItemList"]').click();
@@ -36,43 +36,8 @@ export async function verifyResourceHeat(page, browser, { artifactDirectory, bro
     check(await heat.locator('[data-帰属="Host"], [data-帰属="Process"]').count() === 0, 'Host and process usage are never attributed to the query');
     await heat.getByLabel('資源の帰属範囲', { exact: true }).selectOption('Process');
     await heat.locator('[data-帰属="Process"]').first().waitFor();
-    const save = active.getByRole('region', { name: '計画の保存と比較', exact: true });
-    const details = save.locator('details').first();
-    if (await details.getAttribute('open') === null) await details.locator('summary').first().click();
-    const session = await browser.newBrowserCDPSession();
-    await session.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: browserDownloadPath, eventsEnabled: true });
-    const exports = [];
-    try {
-        for (const extension of ['json', 'svg', 'html']) {
-            let guid, filename;
-            const download = new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => { cleanup(); reject(new Error(`Heat ${extension} export timed out`)); }, 30000);
-                const begin = event => { if (event.suggestedFilename.endsWith(`.${extension}`)) { guid = event.guid; filename = event.suggestedFilename; } };
-                const progress = event => { if (event.guid === guid && ['completed', 'canceled'].includes(event.state)) { cleanup(); resolve(event); } };
-                function cleanup() { clearTimeout(timeout); session.off('Browser.downloadWillBegin', begin); session.off('Browser.downloadProgress', progress); }
-                session.on('Browser.downloadWillBegin', begin); session.on('Browser.downloadProgress', progress);
-            });
-            await save.getByRole('button', { name: `${extension.toUpperCase()}を保存`, exact: true }).click();
-            const completed = await download;
-            check(completed.state === 'completed', `Heat ${extension} download completed`);
-            const output = path.join(artifactDirectory, `resource-heat.${extension}`);
-            await rename(path.join(artifactDirectory, path.basename(filename)), output);
-            const bytes = await readFile(output);
-            check(bytes.length === completed.totalBytes && bytes.length > 0, `Heat ${extension} download bytes`);
-            exports.push({ format: extension, bytes: bytes.length });
-        }
-    } finally { await session.detach(); }
-    const json = await readFile(path.join(artifactDirectory, 'resource-heat.json'));
-    const snapshot = JSON.parse(json);
-    check(snapshot.format === 2, 'Resource snapshots use format 2');
-    check(snapshot.data.extension.resourceHeat.executionId === executionId, 'Saved heat retains the exact execution ID');
-    check(snapshot.data.extension.view.mode === 'Heat', 'Saved display mode matches the visible heat chart');
-    await save.locator('input[type=file]').setInputFiles({ name: 'resource-heat.json', mimeType: 'application/json', buffer: json });
-    const offline = save.getByRole('region', { name: '保存済みの実行計画', exact: true });
-    await offline.getByRole('region', { name: '資源使用ヒートガント', exact: true }).waitFor();
-    check((await offline.innerText()).includes(executionId), 'Offline replay retains the same execution');
-    await page.screenshot({ path: path.join(artifactDirectory, 'resource-heat-offline.png'), fullPage: true });
-    return { resourceHeat: true, executionId, processSamples, missingQueryAttributionExplicit: true, format: 2, exports, offlineReplay: true };
+    check(await active.locator('.計画保存 a[download], .計画保存 input[type=file]').count() === 0, 'Resource heat has no individual plan file operations');
+    return { resourceHeat: true, executionId, processSamples, missingQueryAttributionExplicit: true };
 }
 
 export async function verifyResourceHeatHistory(page, { artifactDirectory, snapshotPath }) {

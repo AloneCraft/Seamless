@@ -50,7 +50,9 @@ public sealed class ManagementOperationsTests{
         var request=new SaveDraftRequest(Seamless.Management.DatabaseDesigner.Empty("protected","CommonDb"),0,0);
         Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>operations.FindDraftAsync(request.Definition.Id))).Code);
         Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>operations.SaveDraftAsync(request))).Code);
+        Assert.Equal("Authentication",(await Assert.ThrowsAsync<ManagementException>(()=>operations.IsDebuggerAttachedAsync())).Code);
         await client.LoginAsync("viewer","ViewerPassword-123");
+        Assert.Equal(System.Diagnostics.Debugger.IsAttached,await operations.IsDebuggerAttachedAsync());
         Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>operations.SaveDraftAsync(request))).Code);
         await client.LoginAsync("admin","TestPassword-123");
         Assert.Equal(1,(await operations.SaveDraftAsync(request)).Revision);

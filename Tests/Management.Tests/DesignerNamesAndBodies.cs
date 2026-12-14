@@ -225,7 +225,6 @@ public sealed partial class DatabaseDesigner{
             #pragma warning disable CS8981
             namespace Legacy {
             public sealed partial class DatabaseContainer {
-            public const string GeneratedSchemaFingerprint="test";
             }
             }
             """;
@@ -240,6 +239,7 @@ public sealed partial class DatabaseDesigner{
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("legacy-preview","Legacy");
         definition=definition with{
             EntryType="Legacy.DatabaseContainer",
+            IsSqlImport=true,
             Source=definition.Source with{Files=[new("Legacy.cs",root),new("Queries/Compute.cs",query)]}
         };
         var displayed=Assert.Single(Seamless.Management.Server.ExternalTransferService.ReadDatabaseSourceForDisplay(definition));

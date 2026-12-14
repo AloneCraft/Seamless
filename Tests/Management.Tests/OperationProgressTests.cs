@@ -87,9 +87,46 @@ public sealed class OperationProgressTests{
         Assert.Equal("管理DBを更新する",staged.Current!.Name);
         var removal=Assert.Single(staged.PendingHeavySteps);
         Assert.Equal("世代フォルダーを削除する",removal.Name);
+        Assert.Contains(staged.Steps,step=>step.Name=="削除項目を数える"&&step.StartedAt is null&&step.TotalIsKnown==true&&step.TotalUnits>0);
+        Assert.Contains(staged.Steps,step=>step.Name=="削除対象を調べる"&&step.TotalIsKnown==true&&step.DoneUnits==step.TotalUnits);
+        Assert.Contains(staged.Steps,step=>step.Name=="バックアップ対象を計測する"&&step.TotalIsKnown==true&&step.DoneUnits==step.TotalUnits);
+        Assert.Contains(staged.Steps,step=>step.Name=="世代フォルダーを退避する"&&step.TotalIsKnown==true&&step.DoneUnits==step.TotalUnits);
         Assert.Equal(staged.Steps.Count(step=>step.FinishedAt is not null),staged.DoneSteps);
         Assert.Null(otherUser);
         Assert.Null(service.ReadOperationProgress(admin,request.OperationId));
+    }
+
+    [Fact]
+    public void GenerationCleanupCountsOnlyEntriesItActuallyDeletes(){
+        if(!OperatingSystem.IsWindows()){return;}
+        var root=Root();
+        var first=Directory.CreateDirectory(Path.Combine(root,"first","nested"));
+        File.WriteAllText(Path.Combine(first.FullName,"data"),"first");
+        var second=Directory.CreateDirectory(Path.Combine(root,"second"));
+        var locked=Path.Combine(second.FullName,"data");
+        var generations=new[]{first.Parent!.FullName,second.FullName};
+        var board=new OperationProgressBoard();
+        var id=Guid.NewGuid();
+        using var tracking=board.Begin(id,"owner");
+        using(OperationProgressBoard.Step("世代フォルダーを削除する",heavy:true)){
+            using(File.Open(locked,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){
+                Assert.ThrowsAny<IOException>(()=>ManagementStore.DeleteStagedGenerations(generations));
+                var progress=board.Read(id,"owner")!.Current!;
+                Assert.Equal("entries",progress.UnitName);
+                Assert.True(progress.TotalIsKnown);
+                Assert.Equal(5,progress.TotalUnits);
+                Assert.Equal(3,progress.DoneUnits);
+                Assert.False(Directory.Exists(generations[0]));
+                Assert.True(File.Exists(locked));
+            }
+        }
+        using(OperationProgressBoard.Step("世代フォルダーを削除する",heavy:true)){
+            ManagementStore.DeleteStagedGenerations([second.FullName]);
+            var progress=board.Read(id,"owner")!.Current!;
+            Assert.Equal(2,progress.TotalUnits);
+            Assert.Equal(2,progress.DoneUnits);
+            Assert.False(Directory.Exists(second.FullName));
+        }
     }
 
     [Fact]

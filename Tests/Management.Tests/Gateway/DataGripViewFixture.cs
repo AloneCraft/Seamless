@@ -43,7 +43,7 @@ internal static class DataGripViewFixture{
             }
             namespace {{database.Namespace}}.Queries{
                 public static class AcceptanceViews{
-                    extension(global::{{database.FullName}}.IdboReader q){
+                    extension(global::{{database.FullName}}.Readers.dbo.IReader q){
                         public Seamless.Collections.ISet<Views.dbo.Projected> Projected=>q.Items.Select(row=>new Views.dbo.Projected(row.Id));
                         public Seamless.Collections.ISet<Views.dbo.Filtered> Filtered=>q.Items.Where(row=>row.Id>10).Select(row=>new Views.dbo.Filtered(row.Id));
                         public Seamless.Collections.ISet<Views.dbo.Matched> Matched=>q.Items

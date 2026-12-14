@@ -73,37 +73,37 @@ internal static class TranslationCompiler{
             builder.Append(");}\n");
         }
         var schemas=relations.Select(static relation=>relation.Schema).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        builder.Append($"namespace {root}{{\npublic static class Container{{\n");
-        builder.Append("public interface IReader{IReader Database{get;}");
         foreach(var schema in schemas){
-            builder.Append($"I{CSharpNames.Identifier(schema)}Reader {CSharpNames.Identifier(schema)}{{get;}}");
-        }
-        builder.Append("}\n");
-        foreach(var schema in schemas){
-            builder.Append($"public interface I{CSharpNames.Identifier(schema)}Reader{{IReader Database{{get;}}");
+            builder.Append($"namespace {root}.{CSharpNames.Identifier(schema)}{{public interface IReader{{global::{root}.Container.IReader Database{{get;}}");
             foreach(var relation in stored.Where(relation=>relation.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&!relation.IsView)){
                 builder.Append($"global::Seamless.Collections.ISet<{relation.RowType}> {Member(relation)}{{get;}}");
             }
-            builder.Append("}\n");
+            builder.Append("}}\n");
         }
-        builder.Append("}\n");
+        builder.Append($"namespace {root}{{\npublic static class Container{{public interface IReader{{IReader Database{{get;}}");
+        foreach(var schema in schemas){
+            var s=CSharpNames.Identifier(schema);
+            builder.Append($"global::{root}.{s}.IReader {s}{{get;}}");
+        }
+        builder.Append("}}\n");
         builder.Append("public sealed class StubReader:Container.IReader");
         foreach(var schema in schemas){
-            builder.Append($",Container.I{CSharpNames.Identifier(schema)}Reader");
+            builder.Append($",global::{root}.{CSharpNames.Identifier(schema)}.IReader");
         }
         builder.Append("{\nContainer.IReader Container.IReader.Database=>this;\n");
         foreach(var schema in schemas){
             var s=CSharpNames.Identifier(schema);
-            builder.Append($"Container.I{s}Reader Container.IReader.{s}=>this;\nContainer.IReader Container.I{s}Reader.Database=>this;\n");
+            var reader=$"global::{root}.{s}.IReader";
+            builder.Append($"{reader} Container.IReader.{s}=>this;\nContainer.IReader {reader}.Database=>this;\n");
             foreach(var relation in stored.Where(relation=>relation.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&!relation.IsView)){
-                builder.Append($"global::Seamless.Collections.ISet<{relation.RowType}> Container.I{s}Reader.{Member(relation)}=>global::Database.SqlTranslation.Tests.StubData.Get<{relation.RowType}>(\"{relation.Schema}.{relation.Name}\");\n");
+                builder.Append($"global::Seamless.Collections.ISet<{relation.RowType}> {reader}.{Member(relation)}=>global::Database.SqlTranslation.Tests.StubData.Get<{relation.RowType}>(\"{relation.Schema}.{relation.Name}\");\n");
             }
         }
         builder.Append("}\n");
-        // 訳せなかったビューは、写しの表と同じく、行の集合を返すだけの仮のプロパティにする。
+        // 翻訳対象外の依存ビューには、翻訳器の単体試験用の入力行を渡す。
         foreach(var schema in stored.Where(static relation=>relation.IsView).GroupBy(static relation=>relation.Schema,StringComparer.OrdinalIgnoreCase)){
             var s=CSharpNames.Identifier(schema.Key);
-            builder.Append($"public static class {s}ViewStubs{{extension(Container.I{s}Reader q){{");
+            builder.Append($"public static class {s}ViewStubs{{extension(global::{root}.{s}.IReader q){{");
             foreach(var relation in schema){
                 builder.Append($"public global::Seamless.Collections.ISet<{relation.RowType}> {Member(relation)}=>global::Database.SqlTranslation.Tests.StubData.Get<{relation.RowType}>(\"{relation.Schema}.{relation.Name}\");");
             }

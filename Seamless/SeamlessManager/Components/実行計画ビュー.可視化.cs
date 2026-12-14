@@ -6,10 +6,6 @@ public partial class 実行計画ビュー{
     private enum 計画描画方式{DAG,Sankey,Gantt,Heat,Tree,DOT}
     private 計画描画方式 描画方式;
     private string 共通検索="";
-    private データサンキー? 保存用サンキー;
-    private 実行Gantt? 保存用ガント;
-    private 資源ヒートガント? 保存用ヒート;
-    private PlanSnapshotViewState 保存状態を取得()=>new(this.描画方式.ToString(),this.共通検索,this.選択ノード?.Id){Sankey=this.保存用サンキー?.保存設定??new(),Heat=this.保存用ヒート?.保存設定??new(),GanttZoom=this.保存用ガント?.保存倍率??1};
     private bool サンキー作成済みか,ガント作成済みか,ヒート作成済みか;
     private (Guid 実行ID,long? 位置) 再生位置;
     private 統合実行計画? 再生元計画;
@@ -94,8 +90,8 @@ public partial class 実行計画ビュー{
     }
     private void 読取を停止(){
         this.資源読込を止める();
-        this.読込世代++;this.選択世代++;this.生成世代++;
-        this.読込取消?.Cancel();this.生成取消?.Cancel();this.読込中か=false;this.生成取得中か=false;
+        this.読込世代++;this.選択世代++;
+        this.読込取消?.Cancel();this.読込中か=false;
     }
     private static string 表示方式名(計画描画方式 値)=>値 switch{計画描画方式.Sankey=>"データサンキー",計画描画方式.Gantt=>"実行タイムライン",計画描画方式.Heat=>"資源使用ヒートガント",計画描画方式.Tree=>"ノードツリー",計画描画方式.DOT=>"DOT グラフ",_=>"実行DAG"};
     private static string 表示アイコン(計画描画方式 値)=>値 switch{計画描画方式.Tree=>"ノードツリー",計画描画方式.DOT=>"DOT グラフ",計画描画方式.Gantt=>"実行",_=>"グラフ"};

@@ -20,7 +20,7 @@ public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access)
     /// <summary>取引を通さない表(db.X、<see cref="Set{TKey,TRecord}"/>・<see cref="Set{TRecord}"/>)の宣言の経路。</summary>
     public static DatabaseTableDeclaration[] ReadDirectSets(Type type)=>ReadMatching(type,static definition=>definition==typeof(Set<,>)||definition==typeof(Set<>));
     internal static DatabaseTableDeclaration[] ReadStoredCollections(Type type)=>ReadMatching(type,static definition=>
-        IsTransactionalTable(definition)||definition==typeof(MaterializedView<,>)||definition==typeof(Set<,>)||definition==typeof(Set<>));
+        IsTransactionalTable(definition)||definition==typeof(Set<,>)||definition==typeof(Set<>));
     private static bool IsTransactionalTable(Type definition)=>definition==typeof(Table<,>)||definition==typeof(Table<>)||
         definition==typeof(Relation<,>)||definition==typeof(Relation<>);
     private static DatabaseTableDeclaration[] ReadMatching(Type type,Func<Type,bool> matches){var result=new List<DatabaseTableDeclaration>();Walk(type,"",[],new global::System.Collections.Generic.HashSet<Type>());return result.ToArray();

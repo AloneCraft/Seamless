@@ -20,7 +20,13 @@ internal sealed class 文書状態{
         if(情報.Id!=this.DB.Id){throw new ArgumentException("異なるDBの情報です。",nameof(情報));}
         this.DB=情報;
     }
-    public Definition 定義{get;set;}
+    public Definition 定義{
+        get;
+        set{
+            if(!ReferenceEquals(field?.Source,value.Source)){this.生成ソースを解放();}
+            field=value;
+        }
+    }
     private readonly List<下書き履歴> 取り消し履歴=[];
     private readonly List<下書き履歴> やり直し履歴=[];
     private sealed record 下書き履歴(Definition 定義,QueryDraftRename[] 問い合わせ改名);
@@ -67,8 +73,12 @@ internal sealed class 文書状態{
     private string[]? 公開スキーマ;
     private QueryDraftRename[] 問い合わせ改名=[];
     public QueryDraftRename[]? 保管する問い合わせ改名=>this.基準版>0&&this.定義.Kind==DefinitionKind.Database?this.問い合わせ改名:null;
-    public string[] 公開スキーマ一覧=>this.公開スキーマ??=this.公開定義 is{} 公開?DatabaseDesigner.Schemas(公開):[];
-    public CatalogObject[] 公開オブジェクト一覧=>this.公開オブジェクト??=this.公開定義 is{} 公開?DatabaseDesigner.Objects(公開):[];
+    public string[] 公開スキーマ一覧{get{this.公開構造を解析();return this.公開スキーマ!;}}
+    public CatalogObject[] 公開オブジェクト一覧{get{this.公開構造を解析();return this.公開オブジェクト!;}}
+    private void 公開構造を解析(){
+        if(this.公開オブジェクト is not null){return;}
+        (this.公開オブジェクト,this.公開スキーマ)=this.公開定義 is{} 公開?DatabaseDesigner.ReadDatabaseStructure(公開):([],[]);
+    }
     public CatalogObject? 公開時の項目(CatalogObject 項目){
         var ID=項目.Id;
         if(項目.Kind=="Table"){
@@ -142,6 +152,7 @@ internal sealed class 文書状態{
     public bool 成果物を選択(ImportedSourceBuild 成果物){
         var 前=this.取込済み成果物;this.取込済み成果物=成果物;
         if(this.選択成果物 is null||this.未確定操作 is not null){this.取込済み成果物=前;return false;}
+        if(前?.Build.BundleHash!=成果物.Build.BundleHash){this.生成ソースを解放();}
         this.プレビュー=null;return true;
     }
     internal string 公開成果物ハッシュ{get;private set;}
@@ -265,6 +276,25 @@ internal sealed class 文書状態{
         this.プレビュー=null;
         this.取込済み成果物=null;
     }
+    private (SourceSnapshot ソース,string? 成果物,Task<GeneratedSourceFile[]> 作業)? 生成ソース;
+    private CancellationTokenSource? 生成ソース取消;
+    public Task<GeneratedSourceFile[]> 生成ソースを用意Async(I生成ソース取得 取得,CancellationToken 文書寿命){
+        var ソース=this.定義.Source;
+        var 成果物=this.選択成果物?.BundleHash;
+        if(this.生成ソース is{} 現在&&ReferenceEquals(現在.ソース,ソース)&&現在.成果物==成果物&&
+            !現在.作業.IsFaulted&&!現在.作業.IsCanceled){return 現在.作業;}
+        this.生成ソースを解放();
+        this.生成ソース取消=CancellationTokenSource.CreateLinkedTokenSource(文書寿命);
+        var 作業=取得.取得Async(ソース,this.生成ソース取消.Token);
+        this.生成ソース=(ソース,成果物,作業);
+        return 作業;
+    }
+    public void 生成ソースを解放(){
+        this.生成ソース=null;
+        this.生成ソース取消?.Cancel();
+        this.生成ソース取消?.Dispose();
+        this.生成ソース取消=null;
+    }
     private Definition? 解析した定義;
     private string[] 表一覧=[];
     private string[] スキーマ一覧=[];
@@ -281,7 +311,16 @@ internal sealed class 文書状態{
     private void 構造を解析(){
         if(ReferenceEquals(this.解析した定義,this.定義)){return;}
         this.解析した定義=this.定義;this.構造診断=null;
-        try{this.オブジェクト一覧=DatabaseDesigner.Objects(this.定義);this.スキーマ一覧=DatabaseDesigner.Schemas(this.定義);this.表一覧=this.オブジェクト一覧.Where(項目=>項目.Kind=="Table").Select(項目=>項目.Id).ToArray();}
+        try{
+            if(ReferenceEquals(this.公開定義,this.定義)){
+                this.公開構造を解析();
+                this.オブジェクト一覧=this.公開オブジェクト!;
+                this.スキーマ一覧=this.公開スキーマ!;
+            }else{
+                (this.オブジェクト一覧,this.スキーマ一覧)=DatabaseDesigner.ReadDatabaseStructure(this.定義);
+            }
+            this.表一覧=this.オブジェクト一覧.Where(項目=>項目.Kind=="Table").Select(項目=>項目.Id).ToArray();
+        }
         catch(ManagementException 例外){this.表一覧=[];this.スキーマ一覧=[];this.オブジェクト一覧=[];this.構造診断=例外.Message;}
     }
 }

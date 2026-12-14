@@ -55,9 +55,6 @@
     [Parameter]public EventCallback<PlanNodeRef?> 選択変更時{get;set;}
     [Parameter]public string 検索{get;set;}="";
     [Parameter]public EventCallback<string> 検索変更時{get;set;}
-    [Parameter]public PlanSnapshotSankeySettings? 初期保存設定{get;set;}
-    public PlanSnapshotSankeySettings 保存設定=>new(this.単位,this.表示量,this.尺度,this.全体か);
-    private PlanSnapshotSankeySettings? 適用済み設定;
     private ElementReference 根;
     private IJSObjectReference? モジュール,表示操作;
     private readonly SemaphoreSlim 初期化=new(1,1);
@@ -73,7 +70,6 @@
     private string 倍率名{get{if(this.全体か){return 表示文言.取得("100%表示");}return 表示文言.取得("全体表示");}}
     private ExecutionPlanNode? 選択{get{if(this.選択ノード?.PlanKey!=this.データ?.Identity.PlanKey){return null;}return this.データ?.Plan.Nodes.FirstOrDefault(item=>item.Id==this.選択ノード?.NodeId);}}
     protected override void OnParametersSet(){
-        if(this.初期保存設定 is{} 設定&&設定!=this.適用済み設定){this.適用済み設定=設定;this.単位=設定.Unit;this.表示量=設定.Basis;this.尺度=設定.Scale;this.全体か=設定.Fit;this.前データ=null;}
         if(!ReferenceEquals(this.前データ,this.データ)){this.前データ=this.データ;this.再配置();}
     }
     private void 再配置(){

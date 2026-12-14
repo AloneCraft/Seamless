@@ -127,7 +127,9 @@ public sealed partial class TdsPacketWriter{
                     token.SetLength(0);count++;
                 }
             }else{count=result.RowsAffected;}
-            ushort status=0;if(result.Information is null){status=TdsConstants.DoneCount;}if(index+1<results.Count){status|=TdsConstants.DoneMore;}
+            ushort status=0;
+            if(result.Information is null&&!result.SuppressRowCountNotification){status=TdsConstants.DoneCount;}
+            if(index+1<results.Count){status|=TdsConstants.DoneMore;}
             if(result.StatementError is not null){status=TdsConstants.DoneError;}
             if(rpc||moreStatements){status|=TdsConstants.DoneMore;}
             ushort command=result.StatementKind switch{
@@ -137,7 +139,9 @@ public sealed partial class TdsPacketWriter{
                 SqlCommandKind.Update=>TdsConstants.UpdateCommand,
                 _=>0
             };
-            var doneOffset=(int)token.Position;WriteDone(token,status,count,command);if(rpc){token.GetBuffer()[doneOffset]=TdsConstants.TokenDoneInProc;}
+            var doneOffset=(int)token.Position;
+            WriteDone(token,status,result.SuppressRowCountNotification?0:count,command);
+            if(rpc){token.GetBuffer()[doneOffset]=TdsConstants.TokenDoneInProc;}
             // 混在プロシージャでは、中間の件数を次のメタデータまたはRPC終端と同じ断片へ送る。
             if(combineDoneTokens&&(rpc||index+1<results.Count)){continue;}
             await this.WriteFragmentAsync(TdsConstants.PacketTypeTabularResult,token.ToArray(),!rpc&&!moreStatements&&index+1==results.Count,transportCancellation);token.SetLength(0);

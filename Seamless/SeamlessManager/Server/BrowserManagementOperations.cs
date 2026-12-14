@@ -7,6 +7,8 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
         this.InvokeAsync(()=>((IRelationalConversionOperations)this.operations).PreviewRelationsAsync(id,version,name,cancellationToken));
     Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>((IRelationalConversionOperations)this.operations).SaveRelationsAsync(preview,cancellationToken));
+    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>this.operations.IsDebuggerAttachedAsync(cancellationToken));
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeTraceAsync(()=>this.operations.ServerHealthAsync(cancellationToken));
     Task<SqlProcedureExecution[]> IGatewaySqlProcedureHistoryOperations.ReadSqlProcedureHistoryAsync(GatewaySqlProcedureHistoryRequest request,CancellationToken cancellationToken)=>

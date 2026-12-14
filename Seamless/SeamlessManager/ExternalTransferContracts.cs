@@ -9,11 +9,14 @@ public sealed record ExternalConnectionRequest(string Provider,string Connection
 /// <summary>つないだ結果。<paramref name="Databases"/> はその接続で見える利用者の DB。<paramref name="PasswordSaved"/> は資格情報マネージャーに保存があるか。</summary>
 public sealed record ExternalConnectionInfo(string Provider,string Server,string? UserName,bool IntegratedSecurity,string[] Databases,bool PasswordSaved);
 
-/// <summary>取り込みの下見の要求。<paramref name="SnapshotViews"/> は写し(取り込んだ時点の行)にすると利用者が選んだビュー(「スキーマ.ビュー」)。</summary>
-public sealed record ExternalImportPreviewRequest(ExternalConnectionRequest Connection,string SourceDatabase,string TargetDatabase,string[] SnapshotViews);
+/// <summary>外部DBを取り込む前の下見を要求する。</summary>
+public sealed record ExternalImportPreviewRequest(ExternalConnectionRequest Connection,string SourceDatabase,string TargetDatabase){
+    /// <summary>初回確認と再確認を区別する進捗照会用の操作 ID。</summary>
+    public Guid? ProgressId{get;init;}
+}
 /// <summary>表1つと行数。</summary>
 public sealed record ExternalTableSummary(string Schema,string Name,long Rows);
-/// <summary>ビュー1つと扱い。<paramref name="State"/> は Translated(C# のビューに訳した)・Sql(元の SQL 定義)・Snapshot(写し)・NotImported(取り込まない)。</summary>
+/// <summary>ビュー1つと扱い。<paramref name="State"/> は Translated(C# のビューに訳した)・NotImported(取り込まない)。</summary>
 public sealed record ExternalViewSummary(string Schema,string Name,string State);
 /// <summary>取り込むルーチンの種類、元定義の取得可否、生成 C# の実行可否。</summary>
 public sealed record ExternalRoutineSummary(string Schema,string Name,string Kind,bool HasSqlDefinition,bool HasExecutableCSharp);
@@ -28,6 +31,8 @@ public sealed record ExternalCompatibilityIssue(string Kind,string Schema,string
 /// </summary>
 public sealed record ExternalImportPreview(string Token,string SourceDatabase,string TargetDatabase,bool TargetExists,ExternalTableSummary[] Tables,ExternalViewSummary[] Views,ExternalCompatibilityIssue[] Issues,int Files,long SourceBytes){
     public ExternalRoutineSummary[] Routines{get;init;}=[];
+    /// <summary>確認が正常終了した時点の工程と実測時間。</summary>
+    public OperationProgress? Timeline{get;init;}
 }
 /// <summary>
 /// 取り込みの要求。<paramref name="PreviewToken"/> は下見の印。<paramref name="ProjectDirectory"/> を指定すると公開後に空のフォルダーへプロジェクトも作る。

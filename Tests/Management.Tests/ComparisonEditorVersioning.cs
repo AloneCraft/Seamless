@@ -55,23 +55,98 @@ public sealed class ComparisonEditorVersioning{
         Assert.Null(await view.ClosingV(パス,version-1,0));
         Assert.Null(await view.HoverV(パス,version-1,0,true));
         Assert.Null(await view.SymbolsV(パス,version-1,0,true));
+        Assert.Null(await view.DefinitionV(パス,version-1,0,true));
     });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DefinitionUsesTheSelectedSideAndOpensTheSourceFile(bool draft){
+        const string caller="Caller.cs",target="Target.cs";
+        const string call="class Caller{int Read(){var value=Targets.Value();return value;}}";
+        const string published="// published\r\nclass Targets{internal static int Value()=>1;}";
+        const string edited="// draft\r\n\r\nclass Targets{internal static int Value()=>2;}";
+        var definition=new Definition("sample","Sample",DefinitionKind.Database,"Caller","",new("1",[new(caller,call),new(target,edited)],[]));
+        var source=definition.Source with{Files=[new(caller,call),new(target,published)]};
+        await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            変更ソース表示? view=null;
+            (string パス,int 位置,bool 下書きか)? opened=null;
+            await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",source},
+                {"全CSharpを表示か",true},{"全定義表示か",true},{"初回表示位置",(caller,0)},
+                {"定義を開く時",(Func<(string パス,int 位置,bool 下書きか,string 本文),Task<bool>>)(value=>{
+                    opened=(value.パス,value.位置,value.下書きか);
+                    Assert.Equal(draft?edited:published,value.本文);
+                    return Task.FromResult(true);
+                })}
+            }));
+            版を進める(view!,call,call,caller);
+            var version=現在の版(view!);
+            var use=call.LastIndexOf("value",StringComparison.Ordinal);
+            Assert.Equal(call.IndexOf("value",StringComparison.Ordinal),await view!.DefinitionV(caller,version,use,draft));
+            Assert.Null(opened);
+            Assert.Equal(-1,await view.DefinitionV(caller,version,call.IndexOf("Value",StringComparison.Ordinal),draft));
+            var declaration=(draft?edited:published).ReplaceLineEndings("\n").IndexOf("Value",StringComparison.Ordinal);
+            Assert.Equal((target,declaration,draft),opened);
+        });
+    }
+
+    [Theory]
+    [InlineData("見本.rel","商品",false,false)]
+    [InlineData("見本.rel","在庫数",true,false)]
+    [InlineData("見本.REL","商品",true,false)]
+    [InlineData("RELサンプル.cs","DatabaseContainerOptions",true,true)]
+    public async Task OnlyCSharpFilesShowIdentifierHints(string selectedPath,string identifier,bool draft,bool hasHint){
+        const string csharpPath="RELサンプル.cs";
+        var relationalPath=hasHint?"見本.rel":selectedPath;
+        SourceFile[] files=[new(csharpPath,ReadSample(csharpPath)),new(relationalPath,ReadSample("見本.rel"))];
+        var definition=new Definition("sample","Sample",DefinitionKind.Database,"RELサンプル.Database","",new("1",files,[]));
+        var parts=files.Select(file=>new ObjectDefinitionPart(file.Path,"Member",file.Path,0,file.Text.Length,file.Text)).ToArray();
+        await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            変更ソース表示? view=null;
+            await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",definition.Source},
+                {"比較宣言",(parts,parts)},{"全定義表示か",true},{"初回表示位置",(selectedPath,0)}
+            }));
+            Assert.NotNull(view);
+            var (左,右)=表示本文(view,selectedPath);
+            版を進める(view,左,右,selectedPath);
+            var version=現在の版(view);
+            Assert.NotNull(版の本文(view,selectedPath,version));
+            var position=(draft?右:左).IndexOf(identifier,StringComparison.Ordinal);
+            Assert.True(position>=0);
+            var hint=await view.HoverV(selectedPath,version,position,draft);
+            if(hasHint){
+                var result=Assert.IsType<IdentifierHint>(hint);
+                Assert.Contains(identifier,result.Declaration);
+                Assert.Null(await view.HoverV(selectedPath,version-1,position,draft));
+                Assert.Null(await view.HoverV(relationalPath,version,position,draft));
+            }else{
+                Assert.Null(hint);
+            }
+        });
+    }
 
     [Fact]
     public async Task RegisteredQueryDraftCompletesMembersOfItsPublishedDatabase(){
         const string queryPath="Query.cs";
-        const string prefix="q.A";
+        const string prefix="q.在庫切れ";
         const string text="""
-            namespace Relations;
+            namespace RELサンプル;
             public static partial class SampleQuery{
-                extension(global::Relations.Db.IReader q){
-                    public object Run=>q.As;
+                extension(global::RELサンプル.Database.IReader q){
+                    public object Run=>q.在庫切れ商品;
                 }
             }
             """;
-        var database=new Definition("sample","Sample",DefinitionKind.Database,"Relations.Db","",
-            new("1",[new("relations.cs",NativeRelations.Source)],[]));
-        var query=new Definition("query",database.Database,DefinitionKind.Query,"Relations.SampleQuery","Run",new("1",[new(queryPath,text)],[]));
+        var database=new Definition("sample","Sample",DefinitionKind.Database,"RELサンプル.Database","",new("1",[
+            new("RELサンプル.cs",ReadSample("RELサンプル.cs")),new("見本.rel",ReadSample("見本.rel"))
+        ],[]));
+        var query=new Definition("query",database.Database,DefinitionKind.Query,"RELサンプル.SampleQuery","Run",new("1",[new(queryPath,text)],[]));
         var target=new CatalogObject("registered:query","Run","","RegisteredFunction","");
         var parts=Seamless.Management.DatabaseDesigner.ReadObjectDefinition(query,target).Parts;
         await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
@@ -89,9 +164,76 @@ public sealed class ComparisonEditorVersioning{
             var position=right.IndexOf(prefix,StringComparison.Ordinal)+prefix.Length;
             Assert.True(position>=prefix.Length);
             var result=Assert.IsType<CodeCompletionResult>(await view!.CompleteV(queryPath,version,position));
-            Assert.Contains(result.Items,item=>item.InsertText=="As");
-            Assert.Equal("As",right.Substring(result.Start,result.Length));
+            Assert.Contains(result.Items,item=>item.InsertText=="在庫切れ商品");
+            Assert.Equal("在庫切れ商品",right.Substring(result.Start,result.Length));
             Assert.Null(await view.CompleteV(queryPath,version-1,position));
+        });
+    }
+
+    [Fact]
+    public async Task RelationalBodyEditsKeepTheOtherDeclarationsAndAdvanceTheVersion(){
+        const string rel="見本.rel";
+        var text=ReadSample(rel);
+        var definition=new Definition("sample","Sample",DefinitionKind.Database,"RELサンプル.Database","",new("1",[new("RELサンプル.cs",ReadSample("RELサンプル.cs")),new(rel,text)],[]));
+        var target=Assert.Single(Seamless.Management.DatabaseDesigner.Objects(definition),item=>item.Id=="顧客別注文件数");
+        var part=Assert.IsType<ObjectDefinitionPart>(Seamless.Management.DatabaseDesigner.ReadRelationalMemberPart(definition,target));
+        await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            変更ソース表示? view=null;Definition? updated=null;
+            await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",definition.Source},{"編集可能か",true},
+                {"対象一覧",new[]{target}},{"下書き部分一覧",new[]{part}},{"公開部分一覧",new[]{part}},{"全定義表示か",true},
+                {"変更時",(Func<(Definition 元,Definition 更新),bool>)(pair=>{updated=pair.更新;return true;})}
+            }));
+            var (left,right)=表示本文(view!,rel);
+            Assert.DoesNotContain("在庫切れ商品",right);
+            版を進める(view!,left,right,rel);
+            var version=現在の版(view!);
+            var offset=right.IndexOf("count()",StringComparison.Ordinal)+"count(".Length;
+            Assert.True(offset>"count(".Length);
+            Assert.True(await view!.EditV(rel,version,[new(offset,offset," ")]));
+            Assert.Equal(version+1,現在の版(view));
+            var absolute=part.Start+part.Text.IndexOf("count()",StringComparison.Ordinal)+"count(".Length;
+            Assert.Equal(text.Insert(absolute," "),updated!.Source.Files.Single(file=>file.Path==rel).Text);
+            Assert.False(await view.EditV(rel,version,[new(offset,offset," ")]));
+        });
+    }
+
+    private static string ReadSample(string name){
+        using var stream=typeof(Seamless.Management.Server.RelationalSampleDatabase).Assembly
+            .GetManifestResourceStream("Seamless.Management.RelationalSample."+name)!;
+        using var reader=new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+    [Fact]
+    public async Task RelationalDefinitionTabEditsAnEntireFileAtItsCurrentVersion(){
+        const string rel="見本.rel";
+        var text=ReadSample(rel);
+        var definition=new Definition("sample","Sample",DefinitionKind.Database,"RELサンプル.Database","",new("1",[
+            new("RELサンプル.cs",ReadSample("RELサンプル.cs")),new(rel,text)
+        ],[]));
+        await using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,NoScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            変更ソース表示? view=null;
+            Definition? updated=null;
+            await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",definition.Source},
+                {"編集可能か",true},{"REL全文編集か",true},{"全定義表示か",true},{"表示対象ファイル",new[]{rel}},
+                {"変更時",(Func<(Definition 元,Definition 更新),bool>)(pair=>{updated=pair.更新;return true;})}
+            }));
+            var (left,right)=表示本文(view!,rel);
+            Assert.Equal(text.ReplaceLineEndings("\n"),right);
+            版を進める(view!,left,right,rel);
+            var version=現在の版(view!);
+            const string oldName="在庫切れ商品";
+            const string newName="在庫切れ一覧";
+            var offset=right.IndexOf(oldName,StringComparison.Ordinal);
+            Assert.True(await view!.EditV(rel,version,[new(offset,offset+oldName.Length,newName)]));
+            Assert.Equal(definition.Source.Files[0],updated!.Source.Files[0]);
+            Assert.Equal(text.Replace(oldName,newName,StringComparison.Ordinal),updated.Source.Files[1].Text);
+            Assert.False(await view.EditV(rel,version,[new(offset,offset+oldName.Length,newName)]));
         });
     }
 
@@ -128,11 +270,15 @@ public sealed class ComparisonEditorVersioning{
     });
 
     // 受け付けた編集は、ビューの本体だけを書き換え、サーバーの本文と版を1つだけ進める。続けて同じ版で送ると断られる。
-    [Fact]
-    public async Task AcceptedEditChangesOnlyTheViewBodyAndAdvancesTheVersionOnce(){
+    [Theory]
+    [InlineData("individual")]
+    [InlineData("schema")]
+    [InlineData("database")]
+    public async Task AcceptedEditChangesOnlyTheViewBodyAndAdvancesTheVersionOnce(string scope){
         var definition=Seamless.Management.DatabaseDesigner.EmptyManagedDatabase("db0","db0");
-        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("t0","",[new("Id","int",true)],[]));
-        definition=Seamless.Management.DatabaseDesigner.CreateStarterView(definition,"v1","",type=>"return q.t0.Where(row=>row.Id>0).Select(row=>new "+type+"(row.Id));");
+        definition=Seamless.Management.DatabaseDesigner.AddSchema(definition,"Sales");
+        definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("t0","Sales",[new("Id","int",true)],[]));
+        definition=Seamless.Management.DatabaseDesigner.CreateStarterView(definition,"v1","Sales",type=>"return q.t0.Where(row=>row.Id>0).Select(row=>new "+type+"(row.Id));");
         var objects=Seamless.Management.DatabaseDesigner.Objects(definition);
         var parts=objects.Where(item=>item.Kind=="View").SelectMany(item=>Seamless.Management.DatabaseDesigner.ReadObjectDefinition(definition,item).Parts).ToArray();
         var file=Assert.Single(definition.Source.Files);
@@ -145,7 +291,8 @@ public sealed class ComparisonEditorVersioning{
             変更ソース表示? view=null;Definition? updated=null;
             await renderer.RenderComponentAsync<Capturing>(ParameterView.FromDictionary(new Dictionary<string,object?>{
                 {"Capture",(Action<変更ソース表示>)(value=>view=value)},{"定義",definition},{"公開",published.Source},{"編集可能か",true},
-                {"対象一覧",objects},{"下書き部分一覧",parts},{"公開部分一覧",publishedParts},
+                {"対象一覧",objects},{"下書き部分一覧",scope=="individual"?parts:null},{"公開部分一覧",scope=="individual"?publishedParts:[]},
+                {"全定義表示か",true},{"全CSharpを表示か",scope=="database"},{"表示対象ファイル",scope=="schema"?new[]{file.Path}:null},
                 {"変更時",(Func<(Definition 元,Definition 更新),bool>)(pair=>{updated=pair.更新;return true;})}
             }));
             var (左,右)=表示本文(view!,file.Path);
@@ -158,6 +305,9 @@ public sealed class ComparisonEditorVersioning{
             var text=Assert.Single(updated!.Source.Files).Text;
             Assert.Contains("row.Id>2",text);
             Assert.Equal(file.Text.Replace("row.Id>0","row.Id>2",StringComparison.Ordinal),text);
+            var updatedFile=Assert.Single(updated.Source.Files);
+            var queryPosition=text.ReplaceLineEndings("\n").IndexOf("row.Id>2",StringComparison.Ordinal);
+            Assert.Equal("Sales",Seamless.Management.DatabaseDesigner.ReadSchemaAtSourcePosition(updated,updatedFile,queryPosition));
             // 同じ版でもう一度送ると、もう古い版なので断る。
             Assert.False(await view.EditV(file.Path,version,[new 変更ソース表示.比較入力変更(at+1,at+2,"2")]));
             Assert.Equal(version+1,現在の版(view));

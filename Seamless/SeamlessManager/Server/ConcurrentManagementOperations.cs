@@ -7,6 +7,8 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>this.service.PreviewRelations(this.owner,id,version,name),cancellationToken);
     Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.SaveRelations(this.owner,preview),cancellationToken);
+    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
+        this.InvokeAsync(static()=>System.Diagnostics.Debugger.IsAttached,cancellationToken);
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerHealth(this.owner,cancellationToken),cancellationToken);
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;

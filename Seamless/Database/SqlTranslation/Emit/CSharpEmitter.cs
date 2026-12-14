@@ -41,11 +41,14 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
     private string Variable(string prefix)=>prefix+(++this.counter).ToString(CultureInfo.InvariantCulture);
     // ---- 問い合わせ ----
     /// <summary>問い合わせを、行を rowType の値にした ISet の式にする。</summary>
-    public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows=false){
+    public string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows=false)=>
+        this.Query(query,rowType,columnTypes,preserveDuplicateRows,useClrResultTypes:false);
+
+    internal string Query(BoundQuery query,string rowType,IReadOnlyList<SqlTypeDescriptor> columnTypes,bool preserveDuplicateRows,bool useClrResultTypes){
         var previous=this.generatedViewType;
         this.generatedViewType??=rowType;
         try{
-            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>ViewOutput(code,columnTypes[index])))})",new Context(),0,preserveDuplicateRows);
+            return this.Query(query,(codes,_)=>$"new {rowType}({string.Join(",",codes.Select((code,index)=>ViewOutput(code,columnTypes[index],useClrResultTypes)))})",new Context(),0,preserveDuplicateRows);
         }finally{this.generatedViewType=previous;}
     }
     internal string ScalarResult(BoundExpression expression)=>Output(this.ScalarValue(expression),expression.Type);
@@ -64,6 +67,9 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
             var values=select.Items.Select((item,index)=>{
                 var value=Output(this.Expression(item.Expression,inner),item.Expression.Type);
                 var column=columns[index];
+                if(column.TextBufferType is{} buffer){
+                    value=$"global::Seamless.Collections.FixedText<{buffer}>.FromNullable({value})";
+                }
                 if(!column.IsNullable){
                     value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
                 }
@@ -1028,7 +1034,10 @@ internal sealed class CSharpEmitter(bool tableRoutine=false,bool offerImportedLe
         "geography"=>"global::Microsoft.SqlServer.Types.SqlGeography?",
         _=>SqlTypeRules.ClrType(type)
     };
-    private static string ViewOutput(string code,SqlTypeDescriptor type)=>type.Name switch{
+    private static string ViewOutput(string code,SqlTypeDescriptor type,bool useClrResultTypes)=>type.Name switch{
+        "xml" when useClrResultTypes=>$"global::Seamless.Database.SqlXmlValue.FromText({code})",
+        "money" when useClrResultTypes=>$"(global::Seamless.Database.SqlServer.Types.Money?)({code})",
+        "smallmoney" when useClrResultTypes=>$"(global::Seamless.Database.SqlServer.Types.SmallMoney?)({code})",
         "hierarchyid"=>$"{F}.SqlServerUdtBinary.Hierarchy({code})",
         "geometry"=>$"{F}.SqlServerUdtBinary.Geometry({code})",
         "geography"=>$"{F}.SqlServerUdtBinary.Geography({code})",

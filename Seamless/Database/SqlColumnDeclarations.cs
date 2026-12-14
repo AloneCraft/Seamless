@@ -33,6 +33,13 @@ internal static class SqlColumnDeclarations{
     private static readonly ConditionalWeakTable<Type,Dictionary<string,TableColumnRule>> Rules=new();
 
     internal static SqlColumnDefinition? Read(MemberInfo member){
+        if(member is PropertyInfo property&&SchemaXml.Binding(property.PropertyType) is{} xml){
+            return new(SqlTypeName:"xml"){
+                XmlSchemaCollectionSchema=SchemaXml.SchemaName(xml.Schema),
+                XmlSchemaCollectionName=DatabaseNames.Of(xml.Schema),
+                IsXmlDocument=xml.IsDocument
+            };
+        }
         if(member.DeclaringType is not{} row){return null;}
         var values=Rules.GetValue(row,static type=>{
             const BindingFlags flags=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.DeclaredOnly;
@@ -48,6 +55,13 @@ internal static class SqlColumnDeclarations{
 
     internal static SqlColumnDefinition? Read(ISymbol? member,Microsoft.CodeAnalysis.Compilation compilation){
         if(member is null){return null;}
+        if(member is IPropertySymbol property&&SchemaXml.Binding(property.Type) is{} xml){
+            return new(SqlTypeName:"xml"){
+                XmlSchemaCollectionSchema=xml.Schema.ContainingType is{} owner?DatabaseSqlNames.Of(owner):"dbo",
+                XmlSchemaCollectionName=DatabaseSqlNames.Of(xml.Schema),
+                IsXmlDocument=xml.IsDocument
+            };
+        }
         var collation=member.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()==typeof(CollationAttribute).FullName)
             ?.ConstructorArguments[0].Value as string;
         if(member.ContainingType is{} row&&DatabaseSqlNames.ReadColumnRules(row,compilation).TryGetValue(member.Name,out var rule)){

@@ -43,6 +43,16 @@ public sealed class ProgressTimelineTests{
     }
 
     [Theory]
+    [InlineData(0,0d)]
+    [InlineData(12,1d)]
+    public void ACountedPlanShowsProgressBeforeItsRunningTimeCanBeEstimated(long done,double fraction){
+        var snapshot=ProgressTimeline.Calculate(2,ProgressOutcome.Running,[new("探索",done,12,"ケース",2,false)],true);
+        Assert.Equal(1d,snapshot.KnownFraction);
+        Assert.Equal(fraction,snapshot.CompletedFraction);
+        Assert.Null(snapshot.RemainingSeconds);
+    }
+
+    [Theory]
     [InlineData((int)ProgressOutcome.Succeeded,0d)]
     [InlineData((int)ProgressOutcome.Failed,null)]
     [InlineData((int)ProgressOutcome.Cancelled,null)]
@@ -72,7 +82,7 @@ public sealed class ProgressTimelineTests{
         var html=System.Net.WebUtility.HtmlDecode(await RenderAsync(state,9000,null));
         Assert.Contains("処理量確定率",html,StringComparison.Ordinal);
         Assert.Contains("処理進捗率",html,StringComparison.Ordinal);
-        Assert.Contains("class=\"進捗工程欄\"",html,StringComparison.Ordinal);
+        Assert.DoesNotContain("<details",html,StringComparison.Ordinal);
         Assert.Contains("class=\"進捗概要欄\"",html,StringComparison.Ordinal);
         Assert.Contains(expected,html,StringComparison.Ordinal);
         Assert.DoesNotContain("<svg",html,StringComparison.Ordinal);
@@ -93,13 +103,13 @@ public sealed class ProgressTimelineTests{
         Assert.Contains("role=\"meter\"",html,StringComparison.Ordinal);
         Assert.Contains("aria-valuenow=\"0\"",html,StringComparison.Ordinal);
         Assert.DoesNotContain("class=\"進捗区間時刻\"",html,StringComparison.Ordinal);
-        Assert.Contains("工程一覧（4）",html,StringComparison.Ordinal);
+        Assert.DoesNotContain("工程一覧",html,StringComparison.Ordinal);
         Assert.Contains("title=\"C# ビルド用ファイルの準備\"",html,StringComparison.Ordinal);
         Assert.Contains("title=\"データを公開\"",html,StringComparison.Ordinal);
         Assert.Contains("aria-valuetext=\"00:00\"",html,StringComparison.Ordinal);
         Assert.Contains("data-clock-dismiss",html,StringComparison.Ordinal);
         Assert.Contains("進捗通知を閉じる",html,StringComparison.Ordinal);
-        Assert.Contains(">10 ms</time>",html,StringComparison.Ordinal);
+        Assert.Contains("title=\"C# ビルド用ファイルの準備 · 10 ms\"",html,StringComparison.Ordinal);
         Assert.Contains("data-clock-time>00:19</time>",html,StringComparison.Ordinal);
         SaveBrowserFixture("completed",markup);
     }
@@ -122,17 +132,139 @@ public sealed class ProgressTimelineTests{
         SaveBrowserFixture("running",markup);
 
         var unknown=await RenderAsync("running",10000,progress);
-        Assert.Contains("進捗残り時間未確定",System.Net.WebUtility.HtmlDecode(unknown),StringComparison.Ordinal);
-        Assert.DoesNotContain("role=\"meter\"",unknown,StringComparison.Ordinal);
+        var unknownHtml=System.Net.WebUtility.HtmlDecode(unknown);
+        Assert.Contains("進捗残り時間未確定",unknownHtml,StringComparison.Ordinal);
+        Assert.DoesNotContain("role=\"meter\"",unknownHtml,StringComparison.Ordinal);
+        Assert.Equal(3,System.Text.RegularExpressions.Regex.Matches(unknownHtml,"aria-description=\"行を検証 · データの書き込み · 行を検証\"").Count);
+        Assert.Contains("class=\"進捗ゲージ工程\"",unknownHtml,StringComparison.Ordinal);
         SaveBrowserFixture("unknown",unknown);
     }
 
-    private static async Task<string> RenderAsync(string state,long elapsed,OperationProgress? progress,bool known=false){
+    [Theory]
+    [InlineData("Loading",645414,1047563,"running","行保存進捗率","61.61")]
+    [InlineData("LoadingInterruptible",0,1047563,"running","行保存進捗率","0")]
+    [InlineData("LoadingInterruptible",1047563,1047563,"running","行保存進捗率","100")]
+    [InlineData("Capturing",645414,0,"running","処理進捗率",null)]
+    [InlineData("Loading",645414,1047563,"unknown","処理進捗率",null)]
+    public async Task ImportRendersMeasuredRowSavingProgressIndependentlyOfTime(string phase,long done,long total,string state,string label,string? percent){
+        var start=DateTimeOffset.UnixEpoch;
+        var progress=new OperationProgress(Guid.NewGuid(),start,start.AddSeconds(12),[
+            new("Reading",false,0,0,null,start,start.AddSeconds(2)),
+            new(phase,false,done,total,"rows",start.AddSeconds(2),null)
+        ]);
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync(state,12000,progress,operationKey:"import"));
+        var gauge=System.Text.RegularExpressions.Regex.Match(html,$"""role="progressbar" aria-label="{label}"[^>]*""").Value;
+        Assert.NotEmpty(gauge);
+        if(percent is null){Assert.DoesNotContain("aria-valuenow",gauge,StringComparison.Ordinal);}
+        else{Assert.Contains($"aria-valuenow=\"{percent}\"",gauge,StringComparison.Ordinal);}
+        Assert.Contains("進捗残り時間未確定",html,StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Capturing","tables",29,71,"40.85","42")]
+    [InlineData("Verifying","tables",1,2,"50","29")]
+    [InlineData("Validating","constraints",2,4,"50","29")]
+    [InlineData("PreparingBuild","files",0,4,"0",null)]
+    [InlineData("Building","inputs",0,4,null,null)]
+    public async Task ImportShowsKnownWorkAndMeasuresTimeAtTheScopeOfTheCount(string phase,string unit,long done,long total,string? stagePercent,string? remaining){
+        var start=DateTimeOffset.UnixEpoch;
+        var id=Guid.NewGuid();
+        var progress=new OperationProgress(id,start,start.AddSeconds(30),[
+            new("Reading",false,0,0,null,start,start.AddSeconds(1)),
+            new(phase,false,done,total,unit,start.AddSeconds(1),null){TotalIsKnown=unit!="inputs"}
+        ]);
+        var status=new ExternalTransferStatus(id,"Running",phase,null,142184,0,null,null){WorkCompleted=150,WorkTotal=400};
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync("running",30000,progress,operationKey:"import",import:status));
+        Assert.Contains("aria-label=\"全体の作業進捗\" aria-valuenow=\"37.5\"",html,StringComparison.Ordinal);
+        if(stagePercent is not null){
+            Assert.Contains($"aria-label=\"工程進捗率\" aria-valuenow=\"{stagePercent}\"",html,StringComparison.Ordinal);
+        }else{
+            Assert.DoesNotContain("aria-label=\"工程進捗率\"",html,StringComparison.Ordinal);
+        }
+        if(remaining is not null){
+            Assert.Contains($"aria-valuenow=\"{remaining}\" aria-valuetext=",html,StringComparison.Ordinal);
+            Assert.Contains("工程の推定時間",html,StringComparison.Ordinal);
+        }else{
+            Assert.Contains("進捗残り時間未確定",html,StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task DatabaseDeletionShowsActualProgressWithinGenerationCleanup(){
+        var start=DateTimeOffset.UnixEpoch;
+        var progress=new OperationProgress(Guid.NewGuid(),start,start.AddSeconds(8),[
+            new("管理DBを更新する",false,0,0,null,start,start.AddSeconds(2)),
+            new("削除項目を数える",false,1,1,"generations",start.AddSeconds(2),start.AddSeconds(3)){TotalIsKnown=true},
+            new("世代フォルダーを削除する",true,3,5,"entries",start.AddSeconds(2),null){TotalIsKnown=true}
+        ]);
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync("running",8000,progress,operationKey:"apply:test"));
+        Assert.Contains("aria-label=\"工程進捗率\" aria-valuenow=\"60\"",html,StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"工程の推定残り\"",html,StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"処理量確定率\" aria-valuenow=\"100\"",html,StringComparison.Ordinal);
+        Assert.Contains("3 削除項目 / 5 削除項目",html,StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DatabaseDeletionShowsConfirmedWorkAndAnEstimateWhileCounting(){
+        var start=DateTimeOffset.UnixEpoch;
+        var progress=new OperationProgress(Guid.NewGuid(),start,start.AddSeconds(8),[
+            new("管理DBを更新する",false,0,0,null,start,start.AddSeconds(2)),
+            new("削除項目を数える",false,2,4,"generations",start.AddSeconds(2),null){TotalIsKnown=true},
+            new("世代フォルダーを削除する",true,0,0,null,null,null){TotalIsKnown=false}
+        ]);
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync("running",8000,progress,operationKey:"apply:test"));
+        Assert.Contains("aria-label=\"処理量確定率\" aria-valuenow=\"66.67\"",html,StringComparison.Ordinal);
+        Assert.Contains("処理量が確定した工程 2 / 3",html,StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"工程進捗率\" aria-valuenow=\"50\"",html,StringComparison.Ordinal);
+        Assert.Contains("aria-label=\"工程の推定残り\"",html,StringComparison.Ordinal);
+        Assert.Contains("00:06",html,StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("running",false,"50")]
+    [InlineData("succeeded",true,"100")]
+    public async Task PreviewTimelineShowsCompletedStepsIndependentlyOfRemainingTime(string state,bool finished,string percent){
+        var start=DateTimeOffset.UnixEpoch;
+        var progress=new OperationProgress(Guid.NewGuid(),start,start.AddSeconds(12),[
+            new("表定義を確認",false,0,0,null,start,start.AddSeconds(2)),
+            new("取り込み用の C# を生成",false,0,0,null,start.AddSeconds(2),finished?start.AddSeconds(12):null)
+        ]);
+        var html=System.Net.WebUtility.HtmlDecode(await RenderAsync(state,12000,progress,operationKey:"preview"));
+        Assert.Contains($"aria-label=\"確認工程進捗率\" aria-valuenow=\"{percent}\"",html,StringComparison.Ordinal);
+        Assert.Contains("取り込み用の C# を生成",html,StringComparison.Ordinal);
+        Assert.Contains(finished?"実測総時間":"進捗残り時間未確定",html,StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Capturing","tables",0,"capture-rows")]
+    [InlineData("Loading","rows",760835,"save-rows")]
+    [InlineData("Loading","tables",760835,"direct-rows")]
+    [InlineData("LoadingInterruptible","rows",long.MaxValue,"large-rows")]
+    public async Task ImportDisplaysSeparateCurrentAndOverallRowCounts(string phase,string unit,long target,string fixture){
+        var start=DateTimeOffset.UnixEpoch;
+        var id=Guid.NewGuid();
+        const string table="sales.ExampleTableWithAVeryLongName";
+        var timeline=new OperationProgress(id,start,start.AddSeconds(5),[
+            new(phase,false,unit=="rows"?343066:1,unit=="rows"?target:2,unit,start,null){TotalIsKnown=true}
+        ]);
+        var status=new ExternalTransferStatus(id,"Running",phase,table,42017,target,null,null){ProcessedRows=343066,Timeline=timeline};
+        var markup=await RenderAsync("running",5000,timeline,operationKey:"import",import:status);
+        var html=System.Net.WebUtility.HtmlDecode(markup);
+        Assert.Contains("現在のテーブル",html,StringComparison.Ordinal);
+        Assert.Contains(table,html,StringComparison.Ordinal);
+        Assert.Contains("<dd>42,017 行</dd>",html,StringComparison.Ordinal);
+        Assert.Contains("全テーブルの処理済み</dt><dd>343,066 行</dd>",html,StringComparison.Ordinal);
+        var expected=unit=="rows"?$"{target:N0} 行":"未確定";
+        Assert.Contains($"全テーブルの対象行数</dt><dd>{expected}</dd>",html,StringComparison.Ordinal);
+        SaveBrowserFixture(fixture,markup);
+    }
+
+    private static async Task<string> RenderAsync(string state,long elapsed,OperationProgress? progress,bool known=false,string operationKey="test",ExternalTransferStatus? import=null){
         using var services=new ServiceCollection().AddLogging().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
         return await renderer.Dispatcher.InvokeAsync(async ()=>{
             var component=await renderer.RenderComponentAsync<管理経過時計>(ParameterView.FromDictionary(new Dictionary<string,object?>{
-                ["操作キー"]="test",["状態"]=state,["経過ミリ秒"]=elapsed,["進捗"]=progress,["全工程判明"]=known
+                ["操作キー"]=operationKey,["状態"]=state,["経過ミリ秒"]=elapsed,["進捗"]=progress,["全工程判明"]=known,["取り込み進捗"]=import
             }));
             return component.ToHtmlString();
         });

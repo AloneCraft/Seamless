@@ -4,34 +4,25 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using System.Text;
 using CSharpSyntaxFactory=Microsoft.CodeAnalysis.CSharp.SyntaxFactory;
 using CSharpIdentifierName=Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax;
+using CSharpMemberAccess=Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax;
 
 namespace Seamless.Database.Rdbms;
 
 // [取込/ビューの訳] T-SQL 翻訳器の段階4(Document/refactoring-designs/20261115-T-SQL翻訳器.md)。
-// 取り込むビューは訳して C# のビュー(読み取りの入口への拡張プロパティ)にする。訳せないビューは黙って写しにせず、
-// 取り込まずに回避策つきで報告する。写しは利用者が明示して選んだビューだけ(Document/refactoring-designs/20261117-外部DBとファイルの取り込みと書き出し.md)。
+// 取り込むビューは型付き C# に訳し、訳せない定義は理由とともに報告する。
 public static partial class CSharpDatabaseGenerator{
-    private sealed class ViewPlan(HashSet<string> snapshots,GeneratedSourceFile? source,IReadOnlyList<CompatibilityIssue> issues,IReadOnlyList<GeneratedViewBinding> views){
-        public IReadOnlyCollection<string> Snapshots=>snapshots;
+    private sealed class ViewPlan(GeneratedSourceFile? source,IReadOnlyList<CompatibilityIssue> issues,IReadOnlyList<GeneratedViewBinding> views){
         public GeneratedSourceFile? Source=>source;
         public IReadOnlyList<CompatibilityIssue> Issues=>issues;
         public IReadOnlyList<GeneratedViewBinding> Views=>views;
-        public bool IsSnapshot(string schema,string name)=>snapshots.Contains(Key(schema,name));
     }
 
     private static string Key(string schema,string name)=>schema+"."+name;
 
-    private static ViewPlan TranslateViews(DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string containerType,ViewImportOptions options){
-        var snapshots=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach(var name in options.SnapshotViews){
-            if(!schemas.Any(schema=>schema.Views.Any(view=>string.Equals(Key(schema.Source.Name,view.Source.Name),name,StringComparison.OrdinalIgnoreCase)))){
-                throw new ArgumentException($"写しにするビュー '{name}' が取り込み元にありません。","options");
-            }
-            snapshots.Add(name);
-        }
+    private static ViewPlan TranslateViews(DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string containerType,ViewImportOptions options,bool managedImport){
         var collation=catalog.DefaultCollation??throw new InvalidOperationException($"DB '{catalog.Name}' の既定の照合順序が分からないため、ビューを訳せません。");
         var schemaIdentifiers=schemas.ToDictionary(static schema=>schema.Source.Name,static schema=>schema.Name,StringComparer.OrdinalIgnoreCase);
-        // FROM に書ける表とビュー。写しにするビューは表として読む。
+        // FROM に書ける表とビュー。
         var relations=new List<ViewTranslationRelation>();
         foreach(var schema in schemas){
             foreach(var table in schema.Tables){
@@ -44,27 +35,25 @@ public static partial class CSharpDatabaseGenerator{
                 relations.Add(relation);
             }
             foreach(var view in schema.Views){
-                var snapshot=snapshots.Contains(Key(schema.Source.Name,view.Source.Name));
-                var kind=snapshot?"Tables":"Views";
-                relations.Add(Relation(schema,view.Source.Name,view.Name,$"global::{typeNamespace}.{kind}.{schema.Name}.{view.Name}",view.Columns,!snapshot));
+                relations.Add(Relation(schema,view.Source.Name,view.Name,$"global::{typeNamespace}.Views.{schema.Name}.{view.Name}",view.Columns,true,managedImport));
             }
         }
         var viewsByKey=schemas.SelectMany(static schema=>schema.Views.Select(view=>(Key:Key(schema.Source.Name,view.Source.Name),Schema:schema.Source.Name,View:view.Source)))
             .ToDictionary(static item=>item.Key,static item=>item,StringComparer.OrdinalIgnoreCase);
-        var candidates=viewsByKey.Values.Where(item=>!snapshots.Contains(item.Key)).Select(static item=>new ViewTranslationTarget(item.Schema,item.View)).ToList();
+        var candidates=viewsByKey.Values.Select(static item=>new ViewTranslationTarget(item.Schema,item.View)).ToList();
         var issues=new List<CompatibilityIssue>();
         // 訳せないビューを使うビューは、訳せても C# としてコンパイルできないので取り込めない。
         // 訳し直すたびに使えるビューが減るので、変わらなくなるまで繰り返す。
         while(true){
             var result=options.Translator.Translate(new(typeNamespace,containerType,collation,schemaIdentifiers,relations,candidates){
                 ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation),PreserveDuplicateRows=options.PreserveDuplicateRows,
-                UseNamespaceReaders=options.Translator is SqlServerViewTranslator,
+                UseNamespaceReaders=options.Translator is SqlServerViewTranslator,UseClrResultTypes=managedImport
             });
             var translated=new HashSet<string>(result.Translated.Select(static target=>Key(target.Schema,target.View.Name)),StringComparer.OrdinalIgnoreCase);
             var blocked=new List<(ViewTranslationTarget Target,string Dependency)>();
             foreach(var target in result.Translated){
                 foreach(var dependency in target.View.Dependencies??[]){
-                    if(viewsByKey.ContainsKey(dependency)&&!translated.Contains(dependency)&&!snapshots.Contains(dependency)){
+                    if(viewsByKey.ContainsKey(dependency)&&!translated.Contains(dependency)){
                         blocked.Add((target,dependency));
                         break;
                     }
@@ -72,11 +61,6 @@ public static partial class CSharpDatabaseGenerator{
             }
             if(blocked.Count==0){
                 issues.AddRange(result.Issues);
-                foreach(var name in snapshots.Order(StringComparer.OrdinalIgnoreCase)){
-                    var item=viewsByKey[name];
-                    issues.Add(new(CompatibilityObjectKind.View,item.Schema,item.View.Name,null,"SNAPSHOT",
-                        "取り込んだ時点の結果の写し(表)として残した。元の表を変えても、このビューの中身は変わらない。",[]));
-                }
                 var bindings=result.Translated.Select(target=>{
                     var schema=schemas.Single(schema=>string.Equals(schema.Source.Name,target.Schema,StringComparison.Ordinal));
                     var view=schema.Views.Single(view=>ReferenceEquals(view.Source,target.View));
@@ -85,23 +69,23 @@ public static partial class CSharpDatabaseGenerator{
                         :$"{typeNamespace}.Queries.{FileName(schema.Name)}Views";
                     return new GeneratedViewBinding(target.Schema,target.View.Name,FileName(schema.Name),declaringType,FileName(view.Name));
                 }).ToArray();
-                return new(snapshots,result.Source,issues,bindings);
+                return new(result.Source,issues,bindings);
             }
             foreach(var (target,dependency) in blocked){
                 issues.Add(new(CompatibilityObjectKind.View,target.Schema,target.View.Name,null,"DEPENDENCY",
                     $"使っているビュー '{dependency}' を取り込めないため、このビューも取り込めない。",
                     [
                         new("FixDependency",$"'{dependency}' の回避策を選ぶと、このビューも訳せるようになる。"),
-                        new("Snapshot","取り込んだ時点の結果を表(写し)として残す。元の表を変えても中身は変わらない。"),
                     ]));
                 candidates.Remove(target);
             }
         }
     }
 
-    private static ViewTranslationRelation Relation(SchemaName schema,string sourceName,string name,string rowType,IReadOnlyList<ColumnName> columns,bool isView)=>
+    private static ViewTranslationRelation Relation(SchemaName schema,string sourceName,string name,string rowType,IReadOnlyList<ColumnName> columns,bool isView,bool managedImport=false)=>
         new(schema.Source.Name,sourceName,$"Database.{schema.Name}.{name}",rowType,
-            columns.Where(static column=>!column.Source.IsSynthetic).Select(static column=>new ViewTranslationColumn(column.Source.Name,column.Name,column.Source.Type)).ToArray(),isView);
+            columns.Where(static column=>!column.Source.IsSynthetic).Select(column=>new ViewTranslationColumn(column.Source.Name,column.Name,
+                isView&&managedImport&&column.Source.Type.SqlTypeName=="xml"?column.Source.Type with{RuntimeType=typeof(SqlXmlValue)}:column.Source.Type)).ToArray(),isView);
 
     private static CatalogRelation[] RoutineTableRelations(IReadOnlyList<SchemaName> schemas,string typeNamespace)=>
         schemas.SelectMany(schema=>schema.Tables.Where(static table=>table.Columns.All(static column=>column.Source.IsSynthetic||column.Source.Type.SqlTypeName is not null)).Select(table=>
@@ -134,7 +118,8 @@ public static partial class CSharpDatabaseGenerator{
                     DefaultSchema=schema.Source.Name,ScalarRoutines=ScalarRelations(schemas,typeNamespace,collation)
                 };
                 foreach(var routine in schema.Routines){
-                    if(routine.Source.Definition is null||routine.ReaderBody is not null||HasRoutineImplementation(routine.Source)){continue;}
+                    var diagram=SqlServerDiagramObjectFlags.IsDiagramFunction(schema.Source.Name,routine.Source.Name);
+                    if(routine.Source.Definition is null||routine.ReaderBody is not null||!diagram&&HasRoutineImplementation(routine.Source)){continue;}
                     string? body,diagnostic;
                     switch(routine.Source.Kind){
                         case RoutineKind.ScalarFunction when !routine.Source.HasMutation:
@@ -164,6 +149,7 @@ public static partial class CSharpDatabaseGenerator{
             foreach(var routine in schema.Routines){names.Reserve(routine.Name);}
             foreach(var routine in schema.Routines){
                 if(routine.Source.Kind==RoutineKind.ScalarFunction&&!routine.OwnerRestore&&
+                    !SqlServerDiagramObjectFlags.IsDiagramFunction(schema.Source.Name,routine.Source.Name)&&
                     (routine.ReaderBody is not null||HasRoutineImplementation(routine.Source))&&
                     SqlServerRoutineCompiler.NativeSnapshotLanguage(routine.Source) is null){
                     candidates.Add((schema,routine,names.Get("__ImportedScalar_"+FileName(routine.Name))));
@@ -195,6 +181,25 @@ public static partial class CSharpDatabaseGenerator{
             return !block.ContainsDiagnostics&&!block.DescendantNodes().OfType<CSharpIdentifierName>().Any(static name=>
                 name.Identifier.ValueText is "q" or "SecurityFunctions" or "ForCurrentStatement" or
                     "GetDate" or "GetUtcDate" or "SysDateTime" or "SysUtcDateTime" or "SysDateTimeOffset");
+        }
+    }
+
+    private static void InlineUnreferencedScalarBodies(IReadOnlyList<SchemaName> schemas,string typeNamespace,IReadOnlyList<GeneratedSourceFile> files){
+        const string helperPrefix="__ImportedScalar_";
+        var candidates=schemas.SelectMany(schema=>schema.Routines.Where(static routine=>routine.StaticScalar is not null)
+            .Select(routine=>(Schema:schema.Name,Routine:routine,Scalar:routine.StaticScalar!))).ToArray();
+        if(candidates.Length==0){return;}
+        // ビューや getter などの生成済みの式と、他の関数本体から参照される静的な入口を残す。
+        var references=files.Select(static file=>file.Content).Concat(candidates.Select(static item=>"{"+item.Scalar.Body+"}"))
+            .Where(source=>source.Contains(helperPrefix,StringComparison.Ordinal))
+            .SelectMany(static source=>CSharpSyntaxFactory.ParseCompilationUnit(source).DescendantNodes().OfType<CSharpMemberAccess>())
+            .Where(access=>access.Name.Identifier.ValueText.StartsWith(helperPrefix,StringComparison.Ordinal))
+            .Select(static access=>(Owner:access.Expression.ToString(),Name:access.Name.Identifier.ValueText))
+            .ToHashSet();
+        foreach(var (schema,routine,scalar) in candidates){
+            if(!references.Contains(($"global::{typeNamespace}.Extensions.{schema}",scalar.Name))){
+                routine.StaticScalar=scalar with{DeclareSeparately=false};
+            }
         }
     }
 
@@ -246,12 +251,12 @@ public static partial class CSharpDatabaseGenerator{
                 var schemaBinding=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.SchemaBinding);
                 var native=function.Options.Any(static option=>option.OptionKind==FunctionOptionKind.NativeCompilation);
                 if(native&&!schemaBinding){return(null,"ネイティブ関数には SCHEMABINDING が必要です。");}
-                var rows=ResultRows(inlineQuery,requireColumnNames:true);
+                var inlineBody=ResultRows(inlineQuery,requireColumnNames:true,asSet:true);
                 if(binder.Warnings.Count==0&&function.Parameters.All(static parameter=>parameter.Value is null)){
                     routine.InlineTableFunctionSchemaBinding=schemaBinding;
                     routine.NativeTableFunction=native;
                 }
-                return binder.Warnings.Count>0?(null,binder.Warnings[0].Message):(AsSet(rows),null);
+                return binder.Warnings.Count>0?(null,binder.Warnings[0].Message):(inlineBody,null);
             }
             if(function is not{Options.Count:0,ReturnType:TableValuedFunctionReturnType{DeclareTableVariableBody:
                 {VariableName.Value:var target,Definition:{TableConstraints.Count:0,Indexes.Count:0,SystemTimePeriod:null,ColumnDefinitions:var declarations}}},
@@ -266,6 +271,11 @@ public static partial class CSharpDatabaseGenerator{
                     return(null,"戻り表に未対応の列定義または制約があります。");
                 }
             }
+            for(var index=0;index<columns.Length;index++){
+                if(columns[index] is{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000 and var width} text){
+                    columns[index]=text with{TextBufferType=$"global::{catalog.RootNamespace}.TextWidths.TextBuffer{width}"};
+                }
+            }
             var body=new StringBuilder();
             var statementList=statements.Statements;
             while(statementList is [BeginEndBlockStatement{StatementList:{} nested}]){statementList=nested.Statements;}
@@ -274,10 +284,11 @@ public static partial class CSharpDatabaseGenerator{
             }
             foreach(var statement in statementList.Take(statementList.Count-1)){Append(statement);}
             if(binder.Warnings.Count>0){return(null,binder.Warnings[0].Message);}
+            routine.Columns=routine.Columns.Select((column,index)=>column with{Source=column.Source with{Type=columns[index]}}).ToArray();
             routine.HasMultiStatementTableBody=function.Parameters.All(static parameter=>parameter.Value is null);
             return($"{AsSet(sequence+"()")}global::System.Collections.Generic.IEnumerable<{rowType}> {sequence}(){{{body}yield break;}}",null);
 
-            string ResultRows(QueryExpression query,bool requireColumnNames){
+            string ResultRows(QueryExpression query,bool requireColumnNames,bool asSet=false){
                 if(binder.BindQuery(query,null) is not BoundSelect{Distinct:false} select){
                     throw SqlBinder.Unsupported(query,"SQLT116","テーブル値関数の集合演算または DISTINCT");
                 }
@@ -289,7 +300,23 @@ public static partial class CSharpDatabaseGenerator{
                     }
                     select.SelectItems[index]=item with{Expression=binder.Convert(item.Expression,types[index],query,explicitConversion:true)};
                 }
-                return emitter.TableRoutineRows(select,rowType,columns);
+                if(asSet&&select is {From:BoundUnitFrom,Where:null,GroupBy.Count:0,Having:null,HasAggregates:false}
+                    &&columns.All(static column=>column is {Kind:DatabaseTypeKind.Int32,IsNullable:false,RuntimeType:null})){
+                    var values=select.Items.Select(static item=>IntegerConstant(item.Expression)).ToArray();
+                    if(values.All(static value=>value is not null)){
+                        return $"return global::Seamless.Linq.Set.Of(new {rowType}({string.Join(",",values)}));";
+                    }
+                }
+                var rows=emitter.TableRoutineRows(select,rowType,columns);
+                return asSet?AsSet(rows):rows;
+            }
+
+            static string? IntegerConstant(BoundExpression value){
+                // SQL Server の目録が持つ int の格納幅は、式の int リテラルには付かない。値は同じ int のまま。
+                if(value is BoundConvert{Target.Name:"int",Operand:{Type.Name:"int"} operand}){value=operand;}
+                return value is BoundLiteral{LiteralType.Name:"int",Code:var code}&&code.StartsWith("(int?)",StringComparison.Ordinal)
+                    &&int.TryParse(code.AsSpan(6),global::System.Globalization.NumberStyles.AllowLeadingSign,global::System.Globalization.CultureInfo.InvariantCulture,out _)
+                    ?code[6..]:null;
             }
 
             void Append(TSqlStatement statement){
@@ -325,7 +352,8 @@ public static partial class CSharpDatabaseGenerator{
 
     private static Dictionary<(string Schema,string Name),GeneratedRoutineBinding> TranslateProcedures(
         DatabaseCatalog catalog,IReadOnlyList<SchemaName> schemas,string typeNamespace,string databaseName,
-        IReadOnlyList<GeneratedViewBinding> translatedViews,List<string> sqlSignatures,out GeneratedSourceFile? file){
+        IReadOnlyList<GeneratedViewBinding> translatedViews,List<string> sqlSignatures,
+        HashSet<(string Schema,string Name)> omittedProcedures,List<CompatibilityIssue> compatibility,bool managedImport,out GeneratedSourceFile? file){
         var result=new Dictionary<(string,string),GeneratedRoutineBinding>();
         file=null;
         if(catalog.DefaultCollation is not{} collation||!schemas.Any(static schema=>schema.Routines.Any(static routine=>
@@ -335,7 +363,7 @@ public static partial class CSharpDatabaseGenerator{
         var relations=RoutineTableRelations(schemas,typeNamespace).Concat(schemas.SelectMany(schema=>schema.Views
             .Where(view=>emitted.Contains((schema.Source.Name,view.Source.Name)))
             .Select(view=>SqlServerViewTranslator.Relation(Relation(schema,view.Source.Name,view.Name,
-                $"global::{typeNamespace}.Views.{FileName(schema.Name)}.{FileName(view.Name)}",view.Columns,true))))).ToArray();
+                $"global::{typeNamespace}.Views.{FileName(schema.Name)}.{FileName(view.Name)}",view.Columns,true,managedImport))))).ToArray();
         var source=Header().AppendLine("using global::Seamless.Linq;");
         var viewNamespaces=translatedViews.Select(static view=>view.DeclaringTypeName[..view.DeclaringTypeName.LastIndexOf('.')])
             .Distinct(StringComparer.Ordinal);
@@ -360,13 +388,14 @@ public static partial class CSharpDatabaseGenerator{
                     ?$"ref {TypeName(p.Type with{IsNullable=true})} {names[p.Name]}"
                     :$"{TypeName(p.Type)} {names[p.Name]}").ToArray();
                 var mutation=routine.Source.HasMutation;
-                var receiver=$"{translation.ContainerType}.I{FileName(schema.Name)}{(mutation?"Transaction":"Reader")}";
+                var readReceiver=$"global::{typeNamespace}.{schema.Name}.IReader";
+                var receiver=mutation?$"{translation.ContainerType}.I{FileName(schema.Name)}Transaction":readReceiver;
                 var prefix=new List<string>{"this "+receiver+" q"};
                 string returnType;
                 string body;
                 var exportableSignature=false;
-                var ownerRestore=false;
-                var sqlServerRestoreOnly=false;
+                var suppressResultRowCount=false;
+                var hasOptionalInputs=false;
                 var options=SqlServerProcedureOptions.None;
                 int? outputDefault=null;
                 var positionalDefaults=new List<string>();
@@ -376,23 +405,30 @@ public static partial class CSharpDatabaseGenerator{
                     body=SqlServerTransactionalProcedure.DeliveryBody(translation.ContainerType["global::".Length..],typeNamespace,delivery);
                     exportableSignature=true;
                 }else if(routine.Source.Parameters.All(static parameter=>parameter.Type.RuntimeType is null)
-                    &&TryTranslateScalarProcedure(routine,translation,names,out body,out var scalarOptions,out outputDefault)){
+                    &&TryTranslateScalarProcedure(routine,translation,names,out body,out var printOnly,out outputDefault)){
                     returnType="int";
-                    var writes=mutation&&(scalarOptions is null||outputDefault.HasValue);
-                    if(!writes&&mutation){prefix[0]=$"this {translation.ContainerType}.I{FileName(schema.Name)}Reader q";}
+                    var writes=mutation&&!printOnly;
+                    if(!writes&&mutation){prefix[0]=$"this {readReceiver} q";}
                     var interfaceName=writes?"ISqlProcedureWriteControl":"ISqlProcedureControl";
                     prefix.Add("global::Seamless.Database."+interfaceName+" sqlOutput");
-                    exportableSignature=scalarOptions is not null;
-                    options=scalarOptions.GetValueOrDefault();
                 }else if((salesOrder||!routine.Source.Parameters.Any(static parameter=>parameter.IsOutput))
-                    &&TryTranslateProcedure(routine,translation,schema.Source.Routines,out body,out var defaults,out ownerRestore,out options,out sqlServerRestoreOnly)){
+                    &&TryTranslateProcedure(routine,translation,schema.Source.Routines,out body,out var defaults,out options,out var sqlServerRestoreOnly)){
+                    if(sqlServerRestoreOnly){
+                        omittedProcedures.Add((schema.Source.Name,routine.Source.Name));
+                        compatibility.Add(new(CompatibilityObjectKind.StoredProcedure,schema.Source.Name,routine.Source.Name,null,
+                            "ROUTINE_SQL_SERVER_RESTORE","SQL Server 固有の操作を実行できる C# に変換できないため、この手続きは取り込み対象外です。",[]));
+                        continue;
+                    }
                     returnType="global::Seamless.Database.ResultSet";
-                    if(mutation){prefix[0]=$"this {translation.ContainerType}.I{FileName(schema.Name)}Reader q";}
+                    suppressResultRowCount=options==SqlServerProcedureOptions.NoCount;
+                    if(suppressResultRowCount){options=SqlServerProcedureOptions.None;}
+                    if(mutation){prefix[0]=$"this {readReceiver} q";}
                     if(SqlServerTransactionalProcedure.IsFullTextSearch(schema.Source.Name,routine.Source.Name)){
                         parameters[1]="bool? "+names["@useInflectional"];
                         parameters[2]="bool? "+names["@useThesaurus"];
                     }
                     var firstDefault=Array.FindIndex(defaults,static value=>value is not null);
+                    hasOptionalInputs=firstDefault>=0;
                     exportableSignature=firstDefault<0||defaults.Skip(firstDefault).All(static value=>value is {Length:>0});
                     if((salesOrder||diagram||SqlServerTransactionalProcedure.IsShipInfoWrapper(schema.Source.Name,routine.Source.Name))
                         &&defaults.All(static value=>value is null or {Length:>0})){
@@ -419,22 +455,27 @@ public static partial class CSharpDatabaseGenerator{
                         :diagram?SqlServerTransactionalProcedure.DiagramSqlTypes(routine.Source.Name)
                         :ordered.Select(p=>p.IsTableValued?SqlServerTransactionalProcedure.WebsiteTableParameterSqlType(schema.Source.Name,routine.Source.Name,p.Name)!
                             :sysnames.Contains(p.Name)?"sysname":SqlServer.SqlServerSchemaScript.TypeText(p.Type)).ToArray();
-                    var types=string.Join(",",parameterTypes.Select(RoutineTypeSource));
-                    var originalNames=string.Join(",",ordered.Select(p=>Literal(p.Name)));
                     var settings=new List<string>();
                     if(options!=SqlServerProcedureOptions.None){settings.Add($"ProcedureOptions=(global::Seamless.Database.SqlServerProcedureOptions){(int)options}");}
-                    if(outputDefault is{} number){settings.Add("OutputParameterDefault="+number.ToString(global::System.Globalization.CultureInfo.InvariantCulture));}
                     if(positionalDefaults.Count>0){settings.Add($"ParameterDefaults=[{string.Join(",",positionalDefaults)}]");}
-                    sqlSignatures.Add(SqlSignature(routine.Source,types,originalNames,string.Join(",",settings)));
+                    if(!suppressResultRowCount||hasOptionalInputs||settings.Count!=0||!ordered.Select((p,index)=>
+                        p.Name=="@"+names[p.Name].TrimStart('@')&&MatchesInferredRoutineSqlType(p.Type,managedImport,parameterTypes[index])).All(match=>match)){
+                        var types=string.Join(",",parameterTypes.Select(RoutineTypeSource));
+                        var originalNames=string.Join(",",ordered.Select(p=>Literal(p.Name)));
+                        sqlSignatures.Add(SqlSignature(routine.Source,types,originalNames,string.Join(",",settings)));
+                    }
                 }
-                // [名前] 手続きの名前はメソッド名、スキーマは受け手(I<スキーマ>Reader・Transaction)。SQL の名前が違うときだけ SqlName で持つ。
+                // [名前] 手続きの名前はメソッド名、スキーマは受け手(<スキーマ>.IReader または I<スキーマ>Transaction)。SQL の名前が違うときだけ SqlName で持つ。
                 source.AppendLine("[global::Seamless.Database.Procedure]");
                 if(SqlNameAttribute(routine.Name,routine.Source.Name) is{Length:>0} procedureName){source.AppendLine(procedureName);}
                 source.AppendLine(method);
+                if(outputDefault is{} defaultValue){
+                    var name=names[routine.Source.Parameters[0].Name];
+                    var byValue=$"int? {name}={defaultValue.ToString(global::System.Globalization.CultureInfo.InvariantCulture)}";
+                    source.AppendLine($"internal static int {routine.Name}({string.Join(",",prefix)},{byValue})=>{routine.Name}(q,sqlOutput,ref {name});");
+                }
                 result.Add((schema.Source.Name,routine.Source.Name),new(catalog.Name,schema.Source.Name,routine.Source.Name,
-                    RoutineKind.StoredProcedure,$"{typeNamespace}.Procedures.{FileName(className)}",FileName(routine.Name),path,method,false){
-                        OwnerRestore=ownerRestore,SqlServerRestoreOnly=sqlServerRestoreOnly
-                    });
+                    RoutineKind.StoredProcedure,$"{typeNamespace}.Procedures.{FileName(className)}",FileName(routine.Name),path,method,false));
             }
             source.AppendLine("}");
         }
@@ -443,9 +484,9 @@ public static partial class CSharpDatabaseGenerator{
     }
 
     private static bool TryTranslateScalarProcedure(RoutineName routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> names,out string body,
-        out SqlServerProcedureOptions? scalarOptions,out int? outputDefault){
+        out bool printsOnly,out int? outputDefault){
         body="";
-        scalarOptions=null;
+        printsOnly=false;
         outputDefault=null;
         if(names.Values.Any(name=>name.TrimStart('@')=="sqlOutput")){return false;}
         using var reader=new StringReader(routine.Source.Definition!);
@@ -489,9 +530,10 @@ public static partial class CSharpDatabaseGenerator{
             var scope=new BoundScope(null);
             var emitted=new StringBuilder("{");
             var noCount=statements.Statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true};
+            if(noCount){emitted.Append("sqlOutput.SuppressRowCountNotification();");}
             var commands=statements.Statements.Skip(noCount?1:0).ToArray();
             // 転送用目録の HasMutation は保守的な値なので、PRINT だけの場合は構文で確認する。
-            var printsOnly=declared.Length==0&&commands.Length>0&&commands.All(static statement=>statement is PrintStatement);
+            printsOnly=declared.Length==0&&commands.Length>0&&commands.All(static statement=>statement is PrintStatement);
             if(routine.Source.HasMutation&&!noCount&&!printsOnly){return false;}
             var hasInsert=false;
             var identifiers=names.Values.Select(static name=>name.TrimStart('@')).ToHashSet(StringComparer.Ordinal);
@@ -503,11 +545,9 @@ public static partial class CSharpDatabaseGenerator{
             if(binder.Warnings.Count!=0||!printsOnly&&routine.Source.HasMutation!=hasInsert){return false;}
             if(!terminated){emitted.Append("return 0;");}
             body=emitted.Append('}').ToString();
-            if(printsOnly){scalarOptions=noCount?SqlServerProcedureOptions.NoCount:SqlServerProcedureOptions.None;}
-            else if(hasInsert&&noCount&&declared is [{IsOutput:true,Type.Kind:DatabaseTypeKind.Int32}]
+            if(hasInsert&&noCount&&declared is [{IsOutput:true,Type.Kind:DatabaseTypeKind.Int32}]
                 &&procedure.Parameters[0].Value is IntegerLiteral literal&&int.TryParse(literal.Value,
                     global::System.Globalization.NumberStyles.None,global::System.Globalization.CultureInfo.InvariantCulture,out var number)){
-                scalarOptions=SqlServerProcedureOptions.NoCount;
                 outputDefault=number;
             }
             return true;
@@ -662,17 +702,11 @@ public static partial class CSharpDatabaseGenerator{
             :new(StringComparer.Ordinal);
     }
 
-    private static string ProcedureSequenceBody(SqlServerProcedureSequence program){
-        var calls=string.Join(",",program.Calls.Select(call=>$"({Literal(call.Schema)},{Literal(call.Procedure)})"));
-        var principal=program.ExecuteStatisticsAsDbo?",executeStatisticsAsDbo:true":"";
-        return $"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreProcedureSequence([{calls}]{principal});";
-    }
-
     private static bool TryTranslateProcedure(RoutineName routine,TranslationCatalog catalog,IReadOnlyList<RoutineCatalog> schemaRoutines,out string body,out string?[] defaults,
-        out bool ownerRestore,out SqlServerProcedureOptions options,out bool sqlServerRestoreOnly){
+        out SqlServerProcedureOptions options,out bool sqlServerRestoreOnly){
         body="";
         defaults=[];
-        ownerRestore=false;
+        var ownerRestore=false;
         sqlServerRestoreOnly=false;
         options=SqlServerProcedureOptions.None;
         using var reader=new StringReader(routine.Source.Definition!);
@@ -682,54 +716,29 @@ public static partial class CSharpDatabaseGenerator{
         } procedure]}]}||procedure.Parameters.Count!=routine.Source.Parameters.Count){
             return false;
         }
-        if(SqlServerProcedureSequence.ReadDboStatistics(routine.Source,procedure) is{} updateStatistics){
-            body=ProcedureSequenceBody(updateStatistics);
-            defaults=[];
+        if(SqlServerProcedureSequence.ReadDboStatistics(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(SqlServerKeyedUpdateProcedure.Read(routine.Source,procedure) is{} update){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(update));
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var arguments=string.Join(",",update.Parameters.Select(parameter=>names[parameter.Name]));
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreKeyedUpdate({payload},{arguments});";
-            defaults=new string?[routine.Source.Parameters.Count];
-            options=SqlServerProcedureOptions.NoCount;
+        if(SqlServerKeyedUpdateProcedure.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
         if(SqlServerTransactionalProcedure.IsFullTextSearch(routine.Source.SchemaName,routine.Source.Name)&&
-            SqlServerTransactionalProcedure.FullTextDefaults(procedure) is{} searchDefaults&&
-            SqlServerTransactionalProcedure.Read(routine.Source,procedure) is{} search){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(search));
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var arguments=string.Join(",",routine.Source.Parameters.OrderBy(static parameter=>parameter.Ordinal).Select(parameter=>names[parameter.Name]));
-            defaults=searchDefaults;
-            options=SqlServerProcedureOptions.NoCount;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTransactionalProcedure({definition},{arguments});";
+            SqlServerTransactionalProcedure.FullTextDefaults(procedure) is not null&&
+            SqlServerTransactionalProcedure.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
         if(SqlServerTransactionalProcedure.IsSalesOrderInsert(routine.Source.SchemaName,routine.Source.Name)){
-            if(SqlServerTransactionalProcedure.SalesOrderDefaults(procedure,routine.Source.Name=="usp_InsertSalesOrder_inmem") is not{} salesDefaults
-                ||SqlServerTransactionalProcedure.Read(routine.Source,procedure) is not{} salesOrder){return false;}
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(salesOrder));
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var arguments=string.Join(",",routine.Source.Parameters.OrderBy(static parameter=>parameter.Ordinal).Select(parameter=>names[parameter.Name]));
-            defaults=salesDefaults;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTransactionalProcedure({definition},{arguments});";
+            if(SqlServerTransactionalProcedure.SalesOrderDefaults(procedure,routine.Source.Name=="usp_InsertSalesOrder_inmem") is null
+                ||SqlServerTransactionalProcedure.Read(routine.Source,procedure) is null){return false;}
             sqlServerRestoreOnly=true;
             return true;
         }
         if(SqlServerTransactionalProcedure.IsDiagramProcedure(routine.Source.SchemaName,routine.Source.Name)){
-            if(SqlServerTransactionalProcedure.DiagramDefaults(routine.Source.Name,procedure) is not{} diagramDefaults
-                ||SqlServerTransactionalProcedure.ReadDiagram(routine.Source,procedure) is not{} diagram){return false;}
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(diagram));
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var arguments=string.Concat(routine.Source.Parameters.OrderBy(static parameter=>parameter.Ordinal).Select(parameter=>","+names[parameter.Name]));
-            defaults=diagramDefaults;
-            options=diagram.ProcedureOptions(routine.Source.SchemaName,routine.Source.Name);
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTransactionalProcedure({definition}{arguments});";
+            if(SqlServerTransactionalProcedure.DiagramDefaults(routine.Source.Name,procedure) is null
+                ||SqlServerTransactionalProcedure.ReadDiagram(routine.Source,procedure) is null){return false;}
             sqlServerRestoreOnly=true;
             return true;
         }
@@ -760,203 +769,113 @@ public static partial class CSharpDatabaseGenerator{
             };
         }
         while(statements.Statements is [BeginEndBlockStatement{StatementList:{} nested}]){statements=nested;}
-        if(ownerRestore&&SqlServerRoleMaintenanceDefinition.Read(routine.Source,procedure) is{} roleMaintenance){
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var arguments=string.Join(",",declared.Select(parameter=>names[parameter.Name]));
-            var addMember=roleMaintenance==SqlServerRoleMaintenance.AddMemberIfMissing?"true":"false";
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreRoleMaintenance({addMember},{arguments});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerPolicyRemoval.Read(routine.Source,procedure,statements.Statements) is{} policyRemoval){
-            var policy=$"({Literal(policyRemoval.PolicySchema)},{Literal(policyRemoval.PolicyName)})";
-            var function=$"({Literal(policyRemoval.FunctionSchema)},{Literal(policyRemoval.FunctionName)})";
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestorePolicyRemoval({policy},{function});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerPolicyApplication.Read(routine.Source,procedure,statements.Statements,schemaRoutines) is{} policyApplication){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(policyApplication));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestorePolicyApplication({definition});}}";
-            return true;
-        }
-        if(SqlServerAuditMaintenance.Read(routine.Source,procedure) is{} audit){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(audit));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreAuditMaintenance({definition});";
+        if(ownerRestore&&SqlServerRoleMaintenanceDefinition.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(ownerRestore&&SqlServerFullTextConfiguration.Read(routine.Source,procedure) is{} fullText){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(fullText));
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreFullTextConfiguration({definition});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerSimulationCleanup.Read(routine.Source,procedure,statements.Statements) is{} cleanup){
-            var procedures=string.Join(",",cleanup.Procedures.Select(Literal));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreSimulationCleanup([{procedures}],{Literal(cleanup.Function)});}}";
-            return true;
-        }
-        if(!ownerRestore&&SqlServerWarehouseInMemoryConfiguration.Read(routine.Source,procedure) is{} warehouseInMemory){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(warehouseInMemory));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreWarehouseInMemoryConfiguration({definition});";
+        if(ownerRestore&&SqlServerPolicyRemoval.Read(routine.Source,procedure,statements.Statements) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(ownerRestore&&SqlServerSimulationInstallation.Read(routine.Source,procedure) is{} installation){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(installation));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreSimulationInstallation({definition});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerColumnstoreMaintenance.Read(routine.Source,procedure) is{} columnstore){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(columnstore));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreColumnstoreMaintenance({definition});}}";
-            return true;
-        }
-        if(!ownerRestore&&SqlServerTemporalDeactivation.Read(routine.Source,procedure) is{} deactivation){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(deactivation));
-            options=SqlServerProcedureOptions.NoCount;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTemporalDeactivation({definition});";
+        if(ownerRestore&&SqlServerPolicyApplication.Read(routine.Source,procedure,statements.Statements,schemaRoutines) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(!ownerRestore&&SqlServerTemporalReactivation.Read(routine.Source,procedure,statements.Statements) is{} temporalReactivation){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(temporalReactivation));
-            options=SqlServerProcedureOptions.NoCount;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTemporalReactivation({definition});";
+        if(SqlServerAuditMaintenance.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(SqlServerTransactionalProcedure.Read(routine.Source,procedure) is{} transactional){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(transactional));
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var arguments=string.Concat(declared.Select(parameter=>","+names[parameter.Name]));
-            var call=$"global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTransactionalProcedure({payload}{arguments})";
-            options=transactional.ProcedureOptions(routine.Source.SchemaName,routine.Source.Name);
-            if(transactional.ExecuteAsOwner){
-                body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                    +$"return {call};}}";
-            }else{
-                body=$"=>{call};";
-                sqlServerRestoreOnly=true;
-            }
-            return true;
-        }
-        if(!ownerRestore&&SqlServerStockLevel.Read(routine.Source,procedure) is{} stockLevel){
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreStockLevel({stockLevel.HistoryLength.ToString(global::System.Globalization.CultureInfo.InvariantCulture)},{names["@st_w_id"]},{names["@st_d_id"]},{names["@threshold"]});";
+        if(ownerRestore&&SqlServerFullTextConfiguration.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(ownerRestore&&SqlServerTemporalChangeProgram.Read(procedure,routine.Source) is{} temporal){
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(temporal));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTemporalChanges({payload},{names[temporal.LastCutoff]},{names[temporal.NewCutoff]});}}";
-            return true;
-        }
-        if(!ownerRestore&&SqlServerSequenceMaintenance.Read(procedure,routine.Source) is{} sequence){
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(sequence));
-            var arguments=string.Concat(declared.Select(parameter=>","+names[parameter.Name]));
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreSequenceMaintenance({payload}{arguments});";
+        if(ownerRestore&&SqlServerSimulationCleanup.Read(routine.Source,procedure,statements.Statements) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(ownerRestore&&SqlServerDateDimensionPopulation.Read(procedure,routine.Source) is{} population){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(population));
-            var year=RoutineParameterNames(routine.Source,hasReceiver:true)["@YearNumber"];
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreDateDimensionPopulation({payload},{year});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerStagedDimensionMigration.Read(procedure,routine.Source) is{} migration){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(migration));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreStagedDimensionMigration({payload});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerStagedFactMigration.Read(procedure,routine.Source) is{} factMigration){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(factMigration));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreStagedFactMigration({payload});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerLineageAllocation.Read(procedure,routine.Source) is{} allocation){
-            var allocatedNames=RoutineParameterNames(routine.Source,hasReceiver:true);
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreLineageAllocation({Literal(allocation.Table)},{Literal(allocation.ResultColumn)},{allocatedNames["@TableName"]},{allocatedNames["@NewCutoffTime"]});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerEtlReseed.Read(procedure,routine.Source) is{} reseed){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(reseed));
-            options=SqlServerProcedureOptions.NoCount;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreEtlReseed({payload});}}";
-            return true;
-        }
-        if(!ownerRestore&&SqlServerPolybaseConfiguration.Read(procedure,routine.Source) is{} polybase){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(polybase));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestorePolybaseConfiguration({payload});";
+        if(!ownerRestore&&SqlServerWarehouseInMemoryConfiguration.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(ownerRestore&&SqlServerPartitionedColumnstoreConfiguration.Read(procedure,routine.Source) is{} partition){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(partition));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestorePartitionedColumnstoreConfiguration({payload});}}";
-            return true;
-        }
-        if(ownerRestore&&SqlServerTransactionPartitionMaintenance.Read(routine.Source,procedure) is{} transactionPartitions){
-            var definition=Literal(global::System.Text.Json.JsonSerializer.Serialize(transactionPartitions));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreTransactionPartitionMaintenance({definition});}}";
-            return true;
-        }
-        if(!ownerRestore&&SqlServerProcedureSequence.Read(routine.Source,statements.Statements) is{} calls){
-            body=ProcedureSequenceBody(calls);
+        if(ownerRestore&&SqlServerSimulationInstallation.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(!ownerRestore&&SqlServerInMemoryConfiguration.Read(procedure,routine.Source) is{} inMemory){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(inMemory));
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort;
-            body=$"=>global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreInMemoryConfiguration({payload});";
+        if(ownerRestore&&SqlServerColumnstoreMaintenance.Read(routine.Source,procedure) is not null){
             sqlServerRestoreOnly=true;
             return true;
         }
-        if(ownerRestore&&SqlServerLargeSalePopulation.Read(procedure,routine.Source) is{} sales){
-            var payload=Literal(global::System.Text.Json.JsonSerializer.Serialize(sales));
-            var names=RoutineParameterNames(routine.Source,hasReceiver:true);
-            options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
-            body="{global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();"
-                +$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreLargeSalePopulation({payload},{names["@EstimatedRowsFor2012"]});}}";
+        if(!ownerRestore&&SqlServerTemporalDeactivation.Read(routine.Source,procedure) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(!ownerRestore&&SqlServerTemporalReactivation.Read(routine.Source,procedure,statements.Statements) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(SqlServerTransactionalProcedure.Read(routine.Source,procedure) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(!ownerRestore&&SqlServerStockLevel.Read(routine.Source,procedure) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerTemporalChangeProgram.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(!ownerRestore&&SqlServerSequenceMaintenance.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerDateDimensionPopulation.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerStagedDimensionMigration.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerStagedFactMigration.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerLineageAllocation.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerEtlReseed.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(!ownerRestore&&SqlServerPolybaseConfiguration.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerPartitionedColumnstoreConfiguration.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerTransactionPartitionMaintenance.Read(routine.Source,procedure) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(!ownerRestore&&SqlServerProcedureSequence.Read(routine.Source,statements.Statements) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(!ownerRestore&&SqlServerInMemoryConfiguration.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
+            return true;
+        }
+        if(ownerRestore&&SqlServerLargeSalePopulation.Read(procedure,routine.Source) is not null){
+            sqlServerRestoreOnly=true;
             return true;
         }
         if(routine.Source.HasMutation){return false;}
         var rowCount=0;
         IfStatement? conditional=null;
-        string? emptyResultCheck=null;
         TSqlStatement statement;
         if(ownerRestore&&statements.Statements is [
             PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true},
@@ -971,15 +890,14 @@ public static partial class CSharpDatabaseGenerator{
             SelectStatement guardedQuery,
             IfStatement{ElseStatement:null,Predicate:BooleanComparisonExpression{ComparisonType:BooleanComparisonType.Equals,
                 FirstExpression:GlobalVariableExpression{Name:var rowCountName},SecondExpression:IntegerLiteral{Value:"0"}},
-                ThenStatement:BeginEndBlockStatement{StatementList.Statements:[PrintStatement{Expression:StringLiteral{IsNational:true,Value:var notice}},
-                    ThrowStatement{ErrorNumber:IntegerLiteral{Value:var errorNumber},Message:StringLiteral{IsNational:true,Value:var message},State:IntegerLiteral{Value:var errorState}},
+                ThenStatement:BeginEndBlockStatement{StatementList.Statements:[PrintStatement{Expression:StringLiteral{IsNational:true}},
+                    ThrowStatement{ErrorNumber:IntegerLiteral{Value:var errorNumber},Message:StringLiteral{IsNational:true},State:IntegerLiteral{Value:var errorState}},
                     ReturnStatement{Expression:UnaryExpression{UnaryExpressionType:UnaryExpressionType.Negative,Expression:IntegerLiteral{Value:"1"}}}]}},
             ReturnStatement{Expression:IntegerLiteral{Value:"0"}}
         ]&&string.Equals(rowCountName,"@@ROWCOUNT",StringComparison.OrdinalIgnoreCase)
             &&int.TryParse(errorNumber,out var number)&&number>=50000&&byte.TryParse(errorState,out var state)){
             options=SqlServerProcedureOptions.NoCount|SqlServerProcedureOptions.XactAbort|SqlServerProcedureOptions.ReturnZero;
             statement=guardedQuery;
-            emptyResultCheck=$"{Literal(notice)},{Number(number)},{Literal(message)},{Number(state)}";
         }else if(ownerRestore){
             return false;
         }else if(statements.Statements is [var only]){
@@ -1028,7 +946,7 @@ public static partial class CSharpDatabaseGenerator{
             }
             var binder=new SqlBinder(catalog,variables:variables,useDefaultSession:false,useDefaultCalendarSettings:true){AllowSqlServerRestoreAsOf=ownerRestore};
             var emitter=new CSharpEmitter();
-            var prefix=ownerRestore?"global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RequireSqlServerOwnerExecution();":"";
+            var prefix="";
             if(conditional is not null){
                 var assignment=conditional.ThenStatement;
                 if(assignment is BeginEndBlockStatement{StatementList.Statements:[var single]}){assignment=single;}
@@ -1051,6 +969,10 @@ public static partial class CSharpDatabaseGenerator{
             }
             var (bound,order,resultColumns,top)=binder.BindProcedureResult(queryExpression);
             if(binder.Warnings.Count!=0||top.HasValue&&recursion is not null){return false;}
+            if(ownerRestore){
+                sqlServerRestoreOnly=true;
+                return true;
+            }
             var declaredColumns=routine.Source.ResultColumns;
             var useDeclaredColumns=(recursion is not null||bound is BoundSetQuery)&&declaredColumns.Count==bound.Items.Count
                 &&declaredColumns.Select(column=>column.Name).SequenceEqual(bound.Items.Select(item=>item.Name),StringComparer.Ordinal);
@@ -1074,9 +996,7 @@ public static partial class CSharpDatabaseGenerator{
             }
             if(top.HasValue){resultExpression+=$".WithSqlTop({Number(top)})";}
             if(rowCount>0){resultExpression+=$".WithSqlRowCount({Number(rowCount)})";}
-            if(emptyResultCheck is not null){
-                resultExpression=$"global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreEmptyResultCheck({resultExpression},{emptyResultCheck})";
-            }
+            if(options==SqlServerProcedureOptions.NoCount){resultExpression+=".WithoutRowCountNotification()";}
             body=prefix.Length==0?$"=>{resultExpression};":$"{{{prefix}return {resultExpression};}}";
             return true;
         }catch(Exception error) when(error is TranslationUnsupportedException or FormatException or OverflowException or InvalidOperationException or ArgumentException){
@@ -1113,10 +1033,6 @@ public static partial class CSharpDatabaseGenerator{
     }
 
     private static IEnumerable<CompatibilityIssue> RoutineIssues(IReadOnlyList<GeneratedRoutineBinding> routines){
-        foreach(var routine in routines.Where(static routine=>routine.SqlServerRestoreOnly)){
-            yield return new(CompatibilityObjectKind.StoredProcedure,routine.SourceSchemaName,routine.SourceName,null,"ROUTINE_SQL_SERVER_RESTORE",
-                "SQL Server へ復元して実行する手続きです。この手続きが使用する SQL Server 固有の操作は SeamlessDB で実行できません。",[]);
-        }
         foreach(var routine in routines.Where(static routine=>routine.OwnerRestore)){
             var kind=routine.Kind==RoutineKind.StoredProcedure?CompatibilityObjectKind.StoredProcedure:CompatibilityObjectKind.ScalarFunction;
             yield return new(kind,routine.SourceSchemaName,routine.SourceName,null,"ROUTINE_EXECUTE_AS_OWNER",

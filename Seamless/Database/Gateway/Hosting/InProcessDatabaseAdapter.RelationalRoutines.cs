@@ -21,9 +21,12 @@ public sealed partial class InProcessDatabaseAdapter{
             var (schema,name)=DatabaseDefinitionSchema.SplitName(query.Name);
             if(SystemCatalogEmulator.IsMetadataSchema(schema)||(routines??registered).Any(routine=>
                 routine.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase)&&routine.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){continue;}
-            var receiverName="IReader";
-            if(query.Name.Contains('.')){receiverName="I"+schema.Replace(".","",StringComparison.Ordinal)+"Reader";}
-            var receiver=databaseType.GetNestedType(receiverName,BindingFlags.Public);
+            Type? owner=databaseType;
+            if(query.Name.Contains('.')){
+                owner=databaseType.GetNestedType("Readers",BindingFlags.Public);
+                foreach(var part in schema.Split('.')){owner=owner?.GetNestedType(part,BindingFlags.Public);}
+            }
+            var receiver=owner?.GetNestedType("IReader",BindingFlags.Public);
             if(receiver is not{IsInterface:true}){continue;}
             var method=FindRelationalMethod(methods[name],query,receiver);
             if(method is null){continue;}
@@ -38,8 +41,12 @@ public sealed partial class InProcessDatabaseAdapter{
     private static MethodInfo? FindRelationalMethod(IEnumerable<MethodInfo> methods,DatabaseQuery query,Type receiver){
         var returnType=query.ResultType;
         if(query.Kind==DatabaseObjectKind.TableFunction){returnType=typeof(global::Seamless.Collections.ISet<>).MakeGenericType(returnType);}
-        var parameters=query.Parameters.Select(parameter=>parameter.Type).Prepend(receiver).ToArray();
-        return methods.SingleOrDefault(method=>method.ReturnType==returnType&&method.GetParameters().Select(parameter=>parameter.ParameterType).SequenceEqual(parameters));
+        var arguments=query.Parameters.Select(parameter=>parameter.Type).ToArray();
+        return methods.SingleOrDefault(method=>{
+            var parameters=method.GetParameters();
+            return method.ReturnType==returnType&&parameters.Length>0&&parameters[0].ParameterType.IsAssignableFrom(receiver)&&
+                parameters.Skip(1).Select(parameter=>parameter.ParameterType).SequenceEqual(arguments);
+        });
     }
 
     private static DatabaseRoutineDefinition? BindRelationalRoutine(string schema,string name,DatabaseQuery query,MethodInfo method){

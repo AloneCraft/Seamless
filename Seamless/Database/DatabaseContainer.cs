@@ -11,6 +11,8 @@ using global::System.Linq;
 /// メモリ範囲内運用とストレージ利用を切り替える。
 /// </summary>
 public abstract partial class DatabaseContainer:IDisposable {
+    protected virtual object? CreateManagementReader(Type readerType)=>null;
+    internal object? OpenManagementReader(Type readerType)=>this.CreateManagementReader(readerType);
     private static readonly global::Seamless.Database.System.SystemTable<global::Seamless.Database.System.Keys.DatabaseObject,global::Seamless.Database.System.Records.DatabaseObject> EmptyDatabaseObjects =
         new([],static record=>record.Key);
 
@@ -227,27 +229,6 @@ public abstract partial class DatabaseContainer:IDisposable {
         return overlay;
     }
 
-    internal MaterializedViewTransactionOverlay<TKey,TRecord>? GetTransactionOverlay<TKey,TRecord>(
-        MaterializedView<TKey,TRecord> view,
-        bool create)
-        where TKey:struct
-        where TRecord:struct {
-        this.ValidateOverlayWrite(create);
-        var state=this.ambientTransaction.Value;
-        if(state is null) {
-            return null;
-        }
-        if(state.Overlays.TryGetValue(view,out var existing)) {
-            return (MaterializedViewTransactionOverlay<TKey,TRecord>)existing;
-        }
-        if(!create) {
-            return null;
-        }
-        var overlay=new MaterializedViewTransactionOverlay<TKey,TRecord>(view,this.executionResources,this.Options.TransactionMemoryLimit);
-        state.Overlays.Add(view,overlay);
-        return overlay;
-    }
-
     internal TResult WithReadGate<TResult>(Func<TResult> action) {
         using var session=this.BeginReadSession();
         return action();
@@ -380,44 +361,8 @@ public abstract partial class DatabaseContainer:IDisposable {
         }
     }
 
-    /// <summary>宣言プロパティから呼ばれ、キー探索可能な実体化ビューを宣言名単位で生成・共有する。</summary>
-    protected MaterializedView<TKey,TRecord> MaterializedView<TKey,TRecord>(
-        Func<TRecord,TKey> keySelector,
-        [CallerMemberName] string name=default!)
-        where TKey:struct
-        where TRecord:struct=>this.GetMaterializedView(keySelector,name);
-
-    internal MaterializedView<TKey,TRecord> GetMaterializedView<TKey,TRecord>(
-        Func<TRecord,TKey> keySelector,
-        string name)
-        where TKey:struct
-        where TRecord:struct {
-        ArgumentNullException.ThrowIfNull(keySelector);
-        ObjectDisposedException.ThrowIf(this.disposed,this);
-        lock(this.gate) {
-            if(this.tables.TryGetValue(name,out var existing)) {
-                return (MaterializedView<TKey,TRecord>)existing;
-            }
-            var view=this.CreateMaterializedView(keySelector,name);
-            try {
-                this.tables.Add(name,view);
-                return view;
-            } catch {
-                view.Dispose();
-                throw;
-            }
-        }
-    }
-
     protected static void ImportTableRow<TKey,TRecord>(Table<TKey,TRecord> table,TRecord record) where TKey:notnull=>
         _=table.Add(record);
-
-    /// <summary>generatorが取込中に実体化ビューへ行を追加する。</summary>
-    protected static bool AddMaterializedViewRow<TKey,TRecord>(
-        MaterializedView<TKey,TRecord> view,
-        TRecord record)
-        where TKey:struct
-        where TRecord:struct=>view.Add(record);
 
     internal StoredTable<TRecord> GetTable<TRecord>(string name)
         where TRecord:notnull {
@@ -456,10 +401,6 @@ public abstract partial class DatabaseContainer:IDisposable {
     private StoredTable<TKey,TRecord> CreateTable<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name)
         where TKey:struct
         where TRecord:struct=>this.CreateSharedTable(keySelector,name);
-
-    private MaterializedView<TKey,TRecord> CreateMaterializedView<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name)
-        where TKey:struct
-        where TRecord:struct=>this.CreateSharedMaterializedView(keySelector,name);
 
     private string ResolveStorageRoot() =>
         this.Options.StorageDirectory??Path.Combine(Environment.CurrentDirectory,this.DatabaseName);

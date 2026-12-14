@@ -26,7 +26,7 @@ namespace Seamless.Database.Tests.校正と結合方式{
             public readonly record struct Match(int Id,int Payload);
         }
         public static class 公開ビュー{
-            extension(Container.IdboReader query){
+            extension(Container.Readers.dbo.IReader query){
                 // 複合キーは SqlJoinKey.Of で表す(SQL の複数列の等値結合と同じ意味。NULL を含むキーは一致しない)。
                 public global::Seamless.Collections.ISet<Views.dbo.Match> Matches=>query.LeftRow.Join(
                     query.RightRow,

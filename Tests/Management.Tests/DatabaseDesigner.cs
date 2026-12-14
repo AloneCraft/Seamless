@@ -8,7 +8,7 @@ public sealed partial class DatabaseDesigner{
         var definition=Seamless.Management.DatabaseDesigner.Empty("queries","Queries");
         definition=Seamless.Management.DatabaseDesigner.AddSchema(definition,"dbo0");definition=Seamless.Management.DatabaseDesigner.AddSchema(definition,"dbo1");
         foreach(var schema in new[]{"","dbo0","dbo1"}){
-            // 本体は生成される入口(スキーマの I<スキーマ>Reader)を q で読む。
+            // 本体は生成される入口(スキーマの IReader)を q で読む。
             definition=Seamless.Management.DatabaseDesigner.Apply(definition,new("Items",schema,[new("Id","int",true),new("Value","decimal",false)],[]));
             var view=new QueryDesign("ItemList",schema,DatabaseQueryKind.View,[new("Id","int",false),new("Value","decimal",false)],[],"","return q.Items.Union(q.Items).Select(row=>new ItemList(row.Id,row.Value));");
             definition=Seamless.Management.DatabaseDesigner.ApplyQuery(definition,view);
@@ -34,6 +34,7 @@ public sealed partial class DatabaseDesigner{
                         &&r.Amount(1)==10m&&r.dbo0.Amount(1)==20m&&r.dbo1.Amount(1)==30m
                         &&r.Find(5m).Single().Id==1&&r.dbo0.Find(15m).Single().Id==1&&r.dbo1.Find(25m).Single().Id==1;
                 }
+                public static decimal ReadSchema(global::Seamless.Management.Server.ManagementExecutionContext context)=>context.GetReader<global::Queries.dbo1.IReader>().Amount(1);
             }
             """;
         definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("Probe.cs",probe)]}};
@@ -48,6 +49,9 @@ public sealed partial class DatabaseDesigner{
             using(var write=database.BeginTransaction()){CompiledFixtureCall.Invoke(type.GetMethod("Seed")!,null,[database]);write.Commit();}
             using(var reader=(IDisposable)CompiledFixtureCall.Invoke(database.GetType().GetMethod("BeginRead")!,database,[CancellationToken.None])!){
                 Assert.Equal(true,type.GetMethod("Run")!.Invoke(null,[reader]));
+            }
+            using(database.BeginReadSession()){
+                Assert.Equal(30m,CompiledFixtureCall.Invoke(type.GetMethod("ReadSchema")!,null,[new ManagementExecutionContext(database,CancellationToken.None)]));
             }
             // 名前で呼ぶ入口(Manager の実行が使う)からも同じ値になる。
             using var amount=database.Queries.Single(query=>query.Name=="dbo1.Amount").Execute(database,1);

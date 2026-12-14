@@ -93,8 +93,8 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         return new(symbol,declaration.Modifiers.Any(SyntaxKind.PartialKeyword)){Extensions=ReadExtensions(symbol,context.SemanticModel)};
     }
 
-    // [ビュー・関数/書き方] ビュー・関数は、生成される入口の共通インターフェース(<コンテナ>.IReader、スキーマは <コンテナ>.I<スキーマ>Reader)への拡張メンバーとして書く。
-    // その型はこの生成器が作るので、受け手の型はまだ解決できない。書かれた「コンテナ型.インターフェース名」の形から、どのコンテナのどの入口かを読む。
+    // [ビュー・関数/書き方] ビュー・関数は、生成される入口の共通インターフェース(<コンテナ>.IReader、スキーマは <スキーマ>.IReader)への拡張メンバーとして書く。
+    // その型はこの生成器が作るので、受け手の型はまだ解決できない。受け手の修飾名から、コンテナと所属スキーマを決める。
     private static ImmutableArray<ExtensionReceiver> ReadExtensions(INamedTypeSymbol symbol,SemanticModel model){
         if(!symbol.IsStatic||symbol.ContainingType is not null){return [];}
         var builder=ImmutableArray.CreateBuilder<ExtensionReceiver>();
@@ -103,9 +103,18 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 ||receiver.SyntaxTree!=model.SyntaxTree){
                 continue;
             }
-            var owner=model.GetSymbolInfo(receiver.Left).Symbol;
-            if(owner is not (INamedTypeSymbol or INamespaceSymbol)){continue;}
-            builder.Add(new(owner,receiver.Right.Identifier.ValueText,extension,NamespaceName(symbol.ContainingNamespace)));
+            var name=receiver.Right.Identifier.ValueText;
+            var ownerSyntax=receiver.Left;
+            var suffix=new Stack<string>();
+            var owner=model.GetSymbolInfo(ownerSyntax).Symbol;
+            while(owner is null&&ownerSyntax is QualifiedNameSyntax qualified){
+                suffix.Push(qualified.Right.Identifier.ValueText);
+                ownerSyntax=qualified.Left;
+                owner=model.GetSymbolInfo(ownerSyntax).Symbol;
+            }
+            var ownerName=owner?.ToDisplayString()??ownerSyntax.ToString().Replace("global::",string.Empty).Replace("@",string.Empty);
+            var schemaReader=string.Join(".",new[]{ownerName}.Concat(suffix));
+            builder.Add(new(suffix.Count==0?owner:null,name,schemaReader,extension,NamespaceName(symbol.ContainingNamespace)));
         }
         return builder.ToImmutable();
     }
@@ -182,7 +191,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             // 手書きのプロパティは、1つの行の型を複数の表で共有するときや、外部キーの属性を付けるときに使う。
             var handWritten=new HashSet<string>(declarations.Where(static item=>item.ImportKind=="Table").Select(static item=>item.RecordTypeName),StringComparer.Ordinal);
             var declaredObjects = CollectDeclaredObjects(uniqueTypes, namespaceName).Where(item=>!handWritten.Contains(item.RecordTypeName)).ToImmutableArray();
-            var tableObjects=declarations.Concat(declaredObjects).Where(static item=>item.ImportKind is "Table" or "MaterializedView").ToArray();
+            var tableObjects=declarations.Concat(declaredObjects).Where(static item=>item.ImportKind=="Table").ToArray();
             var schemaMarkers=SchemaMarkers(target.Symbol,autoSchemas);
             var namespaceReader=containers.Count(candidate=>SymbolEqualityComparer.Default.Equals(candidate.Symbol.ContainingNamespace,target.Symbol.ContainingNamespace))==1;
             var queries=CollectQueries(target.Symbol,receivers,[..tableObjects,..schemaMarkers],namespaceReader);
@@ -246,10 +255,10 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 hasErrors=true;
             }
             if(hasErrors){continue;}
-            var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader,constraints,autoSchemas);
+            var source = BuildSource(target.Symbol,combined,declaredObjects,schemaMarkers,namespaceReader,constraints,autoSchemas,schemaTypes);
             context.AddSource($"{target.Symbol.ToDisplayString()}.Container.g.cs",SourceText.From(source,Encoding.UTF8));
             if(relationalFiles.TryGetValue(target.Symbol,out var files)){
-                queries=queries.AddRange(GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,profile.Relational));
+                queries=queries.AddRange(GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,profile.Relational,namespaceReader));
             }
             if(profile.DatabaseBuild){EmitClientCatalog(context,target.Symbol,queries,profile.SourceRoot);}
             if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
@@ -844,17 +853,29 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     // ビュー・関数を拡張メンバーから集める。ビューは ISet<行> を返すプロパティ、テーブル関数は ISet<行> を返すメソッド、スカラー関数はそれ以外の値を返すメソッド。
     // 受け手が入口のインターフェース(スキーマごとに1つ)なら、名前はそのスキーマに属する。
     private static ImmutableArray<ObjectDeclaration> CollectQueries(INamedTypeSymbol container,ExtensionReceiver[] receivers,ObjectDeclaration[] tables,bool namespaceReader){
-        var prefixes=new Dictionary<string,string>(StringComparer.Ordinal){[ReaderInterface("")]=""};
+        var prefixes=new HashSet<string>(StringComparer.Ordinal);
         var annotatedType=SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
         foreach(var table in tables){
             var parts=table.Name.Split('.');
-            for(var count=1;count<parts.Length;count++){var prefix=string.Join(".",parts.Take(count))+".";prefixes[ReaderInterface(prefix)]=prefix;}
+            for(var count=1;count<parts.Length;count++){prefixes.Add(string.Join(".",parts.Take(count))+".");}
         }
         var builder=ImmutableArray.CreateBuilder<ObjectDeclaration>();
-        foreach(var receiver in receivers.Where(receiver=>SymbolEqualityComparer.Default.Equals(receiver.Owner,container)||
-            namespaceReader&&receiver.Owner is INamespaceSymbol ownerNamespace&&ownerNamespace.ConstituentNamespaces
-                .Any(part=>SymbolEqualityComparer.Default.Equals(part,container.ContainingNamespace)))){
-            if(!prefixes.TryGetValue(receiver.InterfaceName,out var prefix)){continue;}
+        var root=container.ContainingNamespace.IsGlobalNamespace?"":container.ContainingNamespace.ToDisplayString()+".";
+        var containerName=container.ToDisplayString();
+        var scoped=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var prefix in prefixes){
+            var schema=prefix.TrimEnd('.');
+            scoped.Add(containerName+".Readers."+schema,prefix);
+            if(namespaceReader){scoped.Add(root+schema,prefix);}
+        }
+        foreach(var receiver in receivers){
+            string? prefix;
+            if(receiver.InterfaceName!="IReader"){continue;}
+            if(receiver.SchemaReader is{} owner&&scoped.TryGetValue(owner,out prefix)){}
+            else if(SymbolEqualityComparer.Default.Equals(receiver.Owner,container)||
+                namespaceReader&&receiver.Owner is INamespaceSymbol ownerNamespace&&ownerNamespace.ConstituentNamespaces
+                    .Any(part=>SymbolEqualityComparer.Default.Equals(part,container.ContainingNamespace))){prefix="";}
+            else{continue;}
             foreach(var member in receiver.Extension.GetMembers().Where(static member=>!member.IsStatic&&member.DeclaredAccessibility==Accessibility.Public)){
                 string kind;ITypeSymbol result;IParameterSymbol[] parameters=[];
                 if(member is IPropertySymbol{IsIndexer:false,GetMethod:not null,SetMethod:null} property){
@@ -1249,9 +1270,6 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 case IPropertySymbol property when TryGetRecordType(property.Type,"Relation",out var relationRecord):
                     builder.Add(CreateObject("Table",path,relationRecord,"Table",property));
                     break;
-                case IPropertySymbol property when TryGetMaterializedRecordType(property.Type,out var materializedRecord):
-                    builder.Add(CreateObject("View",path,materializedRecord,"MaterializedView",property));
-                    break;
                 // [ビュー・関数/書き方] ビュー・関数はコンテナのメンバーではなく、IReader への拡張メンバーとして書く(CollectQueries)。
                 case IMethodSymbol { MethodKind:MethodKind.Ordinary } method
                     when TryGetRecordType(method.ReturnType,"StoredProcedure",out var procedureResult):
@@ -1284,18 +1302,6 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         if(member is IPropertySymbol property&&property.Type is INamedTypeSymbol {TypeArguments.Length:2} named){keyType=named.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);}
         IPropertySymbol? partial=null;if(member is IPropertySymbol{IsPartialDefinition:true,PartialImplementationPart:null} definition){partial=definition;}
         return new(kind,name,typeName,importKind,location,keyType){PartialProperty=partial,SourceProperty=member as IPropertySymbol,RowSymbol=recordType};
-    }
-
-    private static bool TryGetMaterializedRecordType(ITypeSymbol type,out ITypeSymbol recordType) {
-        if(type is INamedTypeSymbol { IsGenericType: true } named
-            &&named.OriginalDefinition.Name=="MaterializedView"
-            &&named.OriginalDefinition.ContainingNamespace.ToDisplayString()==DatabaseNamespace
-            &&named.TypeArguments.Length==2) {
-            recordType=named.TypeArguments[1];
-            return true;
-        }
-        recordType=type;
-        return false;
     }
 
     private static bool TryGetKeyedTableRecordType(ITypeSymbol type,out ITypeSymbol recordType) {
@@ -1338,7 +1344,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         return hasErrors;
     }
 
-    private static string BuildSource(INamedTypeSymbol symbol,ImmutableArray<ObjectDeclaration> declarations,ImmutableArray<ObjectDeclaration> declaredObjects,ObjectDeclaration[] schemaMarkers,bool namespaceReader,IMethodSymbol[] constraints,INamedTypeSymbol[] autoSchemas) {
+    private static string BuildSource(INamedTypeSymbol symbol,ImmutableArray<ObjectDeclaration> declarations,ImmutableArray<ObjectDeclaration> declaredObjects,ObjectDeclaration[] schemaMarkers,bool namespaceReader,IMethodSymbol[] constraints,INamedTypeSymbol[] autoSchemas,IReadOnlyDictionary<string,(string Namespace,string Name,INamedTypeSymbol? Symbol)> schemaTypes) {
         var builder = new StringBuilder();
         builder.AppendLine("// <auto-generated/>");
         builder.AppendLine("#nullable enable");
@@ -1404,16 +1410,14 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             builder.AppendLine($"{indent}        foreach(var row in source.ReadTable<{table.RecordTypeName}>(new global::Seamless.Database.System.Keys.DatabaseObject({Literal(table.Name)}))) {{");
             if(IsRelation(table)){
                 builder.AppendLine($"{indent}            ImportRelationRow(this.{MemberAccess(table.Name)},row);");
-            }else if(table.ImportKind=="Table") {
+            }else{
                 builder.AppendLine($"{indent}            ImportTableRow(this.{MemberAccess(table.Name)},row);");
-            } else {
-                builder.AppendLine($"{indent}            _=AddMaterializedViewRow(this.{MemberAccess(table.Name)},row);");
             }
             builder.AppendLine($"{indent}        }}");
         }
         builder.AppendLine($"{indent}        relationBatch?.Commit();");
         builder.AppendLine($"{indent}    }}");
-        builder.AppendLine($"{indent}    // [取込/原子性] 全表と実体化ビューを同じ取引へ追加。入力を逐次読み、例外/取消時は全体を取消す。");
+        builder.AppendLine($"{indent}    // [取込/原子性] 全表を同じ取引へ追加。入力を逐次読み、例外/取消時は全体を取消す。");
         builder.AppendLine($"{indent}    public async global::System.Threading.Tasks.Task ImportTablesAsync(global::Seamless.Database.IDatabaseImportSource source,global::System.Threading.CancellationToken cancellationToken=default){{");
         builder.AppendLine($"{indent}        global::System.ArgumentNullException.ThrowIfNull(source);cancellationToken.ThrowIfCancellationRequested();");
         builder.AppendLine($"{indent}        // [寿命/同期] DB入口は独立root。既存取引へ合成するときはTypedTransaction.ImportTablesAsyncを使う。");
@@ -1423,16 +1427,16 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"{indent}    }}");
         builder.AppendLine($"{indent}    private void __ImportTablesInTransaction(global::Seamless.Transactions.TransactionScope scope,global::Seamless.Database.IDatabaseImportSource source,global::System.Threading.CancellationToken cancellationToken){{");
         for(var index=0;index<tables.Length;index++){
-            var table=tables[index];var getter="GetTransactionCollection";if(table.ImportKind!="Table"){getter="GetMaterializedViewImportCollection";}
-            builder.AppendLine($"{indent}        var import{index}=this.{getter}(scope,this.{MemberAccess(table.Name)});");
+            var table=tables[index];
+            builder.AppendLine($"{indent}        var import{index}=this.GetTransactionCollection(scope,this.{MemberAccess(table.Name)});");
             builder.AppendLine($"{indent}        // [資源] 入力を全件保持せず、私有変更の予算/退避を共通runtimeへ委譲。既存キーはAddと同じ扱い。");
             var insert=IsRelation(table)?$"import{index}.Insert(row)":$"ImportTableRow(import{index},row)";
             builder.AppendLine($"{indent}        foreach(var row in source.ReadTable<{table.RecordTypeName}>(new global::Seamless.Database.System.Keys.DatabaseObject({Literal(table.Name)}))){{cancellationToken.ThrowIfCancellationRequested();{insert};}}");
         }
         builder.AppendLine($"{indent}    }}");
-        var readerItems=declarations.Where(static item=>item.ImportKind is "Table" or "MaterializedView").Concat(schemaMarkers).ToArray();
+        var readerItems=declarations.Where(static item=>item.ImportKind=="Table").Concat(schemaMarkers).ToArray();
         var readerNamespace=namespaceReader&&namespaceName.Length>0?"global::"+namespaceName+".":null;
-        AppendTransactions(builder,indent,className,declarations,readerItems,readerNamespace);
+        AppendTransactions(builder,indent,className,declarations,readerItems,readerNamespace,containerType);
         if(constraints.Length>0){
             builder.AppendLine($"{indent}    protected override global::System.Action<global::Seamless.Transactions.TransactionScope?> DatabaseConstraintValidator=>this.__ValidateDatabaseConstraints;");
             builder.AppendLine($"{indent}    private void __ValidateDatabaseConstraints(global::Seamless.Transactions.TransactionScope? scope){{");
@@ -1446,7 +1450,9 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
 
         if(readerNamespace is not null){
             var access=symbol.DeclaredAccessibility==Accessibility.Public?"public":"internal";
-            AppendReaderInterfaces(builder,indent,readerItems,"",readerNamespace+className+".",namespaceInterface:true,access:access);
+            var scopedTypes=new HashSet<string>(schemaTypes.Where(pair=>pair.Value.Symbol is not null&&pair.Value.Namespace==namespaceName&&
+                pair.Key==pair.Value.Name+".").Select(pair=>pair.Key),StringComparer.Ordinal);
+            AppendReaderInterfaces(builder,indent,readerItems,"",readerNamespace+className+".",namespaceInterface:true,access:access,scopedTypes:scopedTypes);
         }
         AppendForeignKeyExtensions(builder,indent,symbol,declarations);
 
@@ -1617,7 +1623,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
     }
 
     /// <summary>入口のインターフェース(受け手)への拡張ブロック1つ。</summary>
-    private sealed record ExtensionReceiver(ISymbol Owner,string InterfaceName,INamedTypeSymbol Extension,string Namespace);
+    private sealed record ExtensionReceiver(ISymbol? Owner,string InterfaceName,string? SchemaReader,INamedTypeSymbol Extension,string Namespace);
 
     /// <summary>ビュー・関数として呼ぶ拡張メンバー。</summary>
     private sealed record QueryMember(string Namespace,string Member,bool IsProperty,ImmutableArray<(string Name,string RuntimeType,string CastType)> Parameters,string SchemaPrefix,string? OriginalCSharp,string CSharpReturnType);
@@ -1640,8 +1646,8 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         public ITypeSymbol? RowSymbol{get;init;}
         public ObjectDeclaration WithQuery(QueryMember query)=>new(this.Kind,this.Name,this.RecordTypeName,this.ImportKind,this.Location,this.KeyTypeName){Query=query,PropertyAttributes=this.PropertyAttributes,PartialProperty=this.PartialProperty};
     }
-    private static void AppendTransactions(StringBuilder builder,string indent,string className,ImmutableArray<ObjectDeclaration> declarations,ObjectDeclaration[] readerItems,string? readerNamespace){
-        var tables=declarations.Where(static d=>d.ImportKind is "Table" or "MaterializedView").ToArray();
+    private static void AppendTransactions(StringBuilder builder,string indent,string className,ImmutableArray<ObjectDeclaration> declarations,ObjectDeclaration[] readerItems,string? readerNamespace,string containerType){
+        var tables=declarations.Where(static d=>d.ImportKind=="Table").ToArray();
         builder.AppendLine($"{indent}    protected override void EnsureTransactionSchema()=>this.EnsureTablesCreated();");
         builder.Append($"{indent}    protected override string TransactionCatalogIdentity=>{Literal(className+"|typed-v2")}");
         foreach(var table in tables){builder.Append($"+\"|\"+this.TransactionCodecIdentity<{table.KeyTypeName??table.RecordTypeName},{table.RecordTypeName}>({Literal(table.Name)})");}
@@ -1652,7 +1658,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"{indent}    // [入口] 読み書きの取引(同期)。usingで囲み、Commitを呼ばずに抜けると取り消す。基底の暗黙の取引(DatabaseTransaction)を隠す。");
         builder.AppendLine($"{indent}    public new TypedTransaction BeginTransaction(global::System.Threading.CancellationToken cancellationToken=default)=>new(this,this.BeginTransactionScopeAsync(cancellationToken).AsTask().GetAwaiter().GetResult());");
         // 入口の形(IReader・Reader・TypedTransaction)には、表の無いスキーマも入れる(ビュー・関数の受け手になるため)。
-        AppendReaders(builder,indent,className,readerItems,readerNamespace);
+        AppendReaders(builder,indent,className,readerItems,readerNamespace,containerType);
         var hasRelations=tables.Any(IsRootRelation);
         if(hasRelations){
             builder.AppendLine($"{indent}    public void AssignRelations<TSelection>(global::System.Func<IReader,TSelection> selector)=>throw new global::System.InvalidOperationException(\"AssignRelations requires FLinq expansion.\");");
@@ -1726,14 +1732,21 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"{indent}    }}");
     }
     // 名前空間とコンテナ内の読取口は同じ表を公開し、既存のコンテナ内の入口からも名前空間の入口に変換できる。
-    private static string ReaderInterface(string prefix)=>prefix.Length==0?"IReader":"I"+string.Concat(prefix.TrimEnd('.').Split('.'))+"Reader";
+    private static string ReaderInterface(string prefix)=>prefix.Length==0?"IReader":"Readers."+ScopedReaderInterface(prefix);
+    private static string ScopedReaderInterface(string prefix)=>prefix.Length==0?"IReader":MemberAccess(prefix.TrimEnd('.'))+".IReader";
     private static void AppendReaderInterfaces(StringBuilder builder,string indent,ObjectDeclaration[] tables,string prefix,
-        string? readerQualifier,bool namespaceInterface=false,string access="public"){
-        var name=ReaderInterface(prefix);
-        var parent=namespaceInterface||readerQualifier is null?null:readerQualifier+name;
-        var qualifier=namespaceInterface?readerQualifier:"";
-        var interfaceIndent=namespaceInterface?indent:indent+"    ";
-        builder.AppendLine($"{interfaceIndent}{access} interface {name}{(parent is null?"":":"+parent)}{{");
+        string? readerQualifier,bool namespaceInterface=false,string access="public",string? containerType=null,ISet<string>? scopedTypes=null){
+        var scopedNamespace=namespaceInterface&&prefix.Length!=0;
+        if(scopedNamespace){
+            var declaration=scopedTypes?.Contains(prefix)==true?"partial class ":"namespace ";
+            builder.AppendLine($"{indent}{declaration}{MemberAccess(prefix.TrimEnd('.'))}{{");
+        }
+        var scopedType=!namespaceInterface&&prefix.Length!=0;
+        if(scopedType){builder.AppendLine($"{indent}public static partial class {Identifier(prefix.TrimEnd('.').Split('.').Last())}{{");}
+        var parent=namespaceInterface||readerQualifier is null?null:readerQualifier+ScopedReaderInterface(prefix);
+        var qualifier=namespaceInterface?readerQualifier:containerType+".";
+        var interfaceIndent=namespaceInterface&&!scopedNamespace?indent:indent+"    ";
+        builder.AppendLine($"{interfaceIndent}{access} interface IReader{(parent is null?"":":"+parent)}{{");
         builder.AppendLine($"{indent}        // [入口/ルート] ルートの入口。スキーマの入口は自分のスキーマの表しか持たないので、他のスキーマの表はここからたどる。");
         AppendMember(qualifier+ReaderInterface(""),RootAccessName);
         foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&!t.Name.Substring(prefix.Length).Contains('.'))){
@@ -1742,15 +1755,21 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         var groups=tables.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
         foreach(var group in groups){AppendMember(qualifier+ReaderInterface(prefix+group.Key+"."),Identifier(group.Key));}
         builder.AppendLine($"{interfaceIndent}}}");
-        foreach(var group in groups){AppendReaderInterfaces(builder,indent,group.ToArray(),prefix+group.Key+".",readerQualifier,namespaceInterface,access);}
+        if(scopedNamespace){builder.AppendLine($"{indent}}}");}
+        var readerGroup=!namespaceInterface&&prefix.Length==0&&groups.Length>0;
+        if(readerGroup){builder.AppendLine($"{interfaceIndent}public static partial class Readers{{");}
+        var childIndent=scopedType||readerGroup?interfaceIndent+(readerGroup?"    ":""):indent;
+        foreach(var group in groups){AppendReaderInterfaces(builder,childIndent,group.ToArray(),prefix+group.Key+".",readerQualifier,namespaceInterface,access,containerType,scopedTypes);}
+        if(readerGroup){builder.AppendLine($"{interfaceIndent}}}");}
+        if(scopedType){builder.AppendLine($"{indent}}}");}
 
         void AppendMember(string type,string member){
             builder.AppendLine($"{interfaceIndent}    {(parent is null?"":"new ")}{type} {member}{{get;}}");
             if(parent is not null){builder.AppendLine($"{interfaceIndent}    {type} {parent}.{member}=>this.{member};");}
         }
     }
-    private static void AppendReaders(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string? readerNamespace){
-        AppendReaderInterfaces(builder,indent,tables,"",readerNamespace);
+    private static void AppendReaders(StringBuilder builder,string indent,string className,ObjectDeclaration[] tables,string? readerNamespace,string containerType){
+        AppendReaderInterfaces(builder,indent,tables,"",readerNamespace,containerType:containerType);
         builder.AppendLine($"{indent}    internal interface __IQueryScopeSource{{global::Seamless.Execution.ExecutionScope CreateQueryScope();}}");
         builder.AppendLine($"{indent}    internal interface __IExpandedPredicateReader{{bool ChooseExpandedPredicate(string 演算箇所);}}");
         builder.AppendLine($"{indent}    internal static bool __ChooseExpandedPredicate(object 読取元,string 演算箇所)=>読取元 is __IExpandedPredicateReader 述語の選択元&&述語の選択元.ChooseExpandedPredicate(演算箇所);");
@@ -1840,6 +1859,11 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.AppendLine($"{indent}    }}");
         var entries=new List<(string Prefix,string Type)>();
         Emit(tables,"","__ProcedureScope",indent+"    ");
+        var readers=entries.Select(item=>ReaderInterface(item.Prefix)).Prepend("IReader").ToArray();
+        var candidates=readers.AsEnumerable();
+        if(readerNamespace is not null){candidates=candidates.Concat(entries.Select(entry=>readerNamespace+ScopedReaderInterface(entry.Prefix)).Prepend(readerNamespace+"IReader"));}
+        var readOnly=string.Join("||",candidates.Select(reader=>$"readerType==typeof({reader})"));
+        builder.AppendLine($"{indent}    protected override object? CreateManagementReader(global::System.Type readerType)=>{readOnly}?this.__OpenViewReader(readerType,null):null;");
         void Emit(ObjectDeclaration[] items,string prefix,string type,string level){
             var root=prefix.Length==0;
             var parameters=root?$"{className} owner,{scope} scope,{demand} demand,global::System.Func<string,{scope}>? readScope=null":"__ProcedureScope root";
@@ -1869,22 +1893,18 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 var transaction=$"{parent}.Owner.GetTransactionCollection({parent}.Scope!,{source})";
                 var access=$"{parent}.Demand({Literal(table.Name)},";
                 var read=$"{parent}.Owner.GetTransactionCollection(read,{source})";
-                if(table.ImportKind=="MaterializedView"){
-                    builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);var read={parent}.ReadScope({Literal(table.Name)});return read is null?new __ProcedureRows<{table.RecordTypeName}>({source}):{read};}}}}");
-                }else{
-                    var tableType=TransactionTableType(table);
-                    if(IsRelation(table)){
-                        transaction=$"{parent}.Owner.GetRelationCollection({parent}.Scope!,{source})";
-                        read=$"{parent}.Owner.GetRelationCollection(read,{source})";
-                    }
-                    builder.AppendLine($"{level}    private {tableType} {name}Table=>{parent}.Scope is null?{source}:{transaction};");
-                    builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);var read={parent}.ReadScope({Literal(table.Name)});return new __ProcedureRows<{table.RecordTypeName}>(read is null?{source}:{read});}}}}");
-                    var setter=string.Empty;
-                    if(IsRelation(table)){
-                        setter=$"set{{{access}true);AssignRelation(this.{name}Table,value);}}";
-                    }
-                    builder.AppendLine($"{level}    {tableType} {TransactionInterface(prefix)}.{name}{{get{{{access}true);return this.{name}Table;}}{setter}}}");
+                var tableType=TransactionTableType(table);
+                if(IsRelation(table)){
+                    transaction=$"{parent}.Owner.GetRelationCollection({parent}.Scope!,{source})";
+                    read=$"{parent}.Owner.GetRelationCollection(read,{source})";
                 }
+                builder.AppendLine($"{level}    private {tableType} {name}Table=>{parent}.Scope is null?{source}:{transaction};");
+                builder.AppendLine($"{level}    global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}{{get{{{access}false);var read={parent}.ReadScope({Literal(table.Name)});return new __ProcedureRows<{table.RecordTypeName}>(read is null?{source}:{read});}}}}");
+                var setter=string.Empty;
+                if(IsRelation(table)){
+                    setter=$"set{{{access}true);AssignRelation(this.{name}Table,value);}}";
+                }
+                builder.AppendLine($"{level}    {tableType} {TransactionInterface(prefix)}.{name}{{get{{{access}true);return this.{name}Table;}}{setter}}}");
             }
             var groups=items.Where(t=>t.Name.Substring(prefix.Length).Contains('.')).GroupBy(t=>t.Name.Substring(prefix.Length).Split('.')[0],StringComparer.Ordinal).ToArray();
             foreach(var group in groups){
@@ -1901,7 +1921,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 if(readerNamespace is not null){builder.AppendLine($"{level}        if(receiver==typeof({readerNamespace}IReader))return this;");}
                 foreach(var entry in entries){
                     builder.AppendLine($"{level}        if(receiver==typeof({ReaderInterface(entry.Prefix)})||receiver==typeof({TransactionInterface(entry.Prefix)}))return ((ITransaction)this).{MemberAccess(entry.Prefix.TrimEnd('.'))};");
-                    if(readerNamespace is not null){builder.AppendLine($"{level}        if(receiver==typeof({readerNamespace}{ReaderInterface(entry.Prefix)}))return ((ITransaction)this).{MemberAccess(entry.Prefix.TrimEnd('.'))};");}
+                    if(readerNamespace is not null){builder.AppendLine($"{level}        if(receiver==typeof({readerNamespace}{ScopedReaderInterface(entry.Prefix)}))return ((ITransaction)this).{MemberAccess(entry.Prefix.TrimEnd('.'))};");}
                 }
                 builder.AppendLine($"{level}        throw new global::System.InvalidOperationException(\"Unknown procedure receiver.\");");
                 builder.AppendLine($"{level}    }}");
@@ -1917,7 +1937,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             builder.AppendLine($"{indent}        [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]");
             builder.AppendLine($"{indent}        void __ApplyPreparedRelations({RelationCallback(prefix)} prepare);");
         }
-        foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&t.ImportKind!="MaterializedView"&&!t.Name.Substring(prefix.Length).Contains('.'))){
+        foreach(var table in tables.Where(t=>t.Kind!=SchemaMarkerKind&&!t.Name.Substring(prefix.Length).Contains('.'))){
             var name=Identifier(table.Name.Substring(prefix.Length));
             var setter=IsRelation(table)?"set;":string.Empty;
             builder.AppendLine($"{indent}        new {TransactionTableType(table)} {name}{{get;{setter}}}");
@@ -1936,17 +1956,13 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             var key=table.KeyTypeName??table.RecordTypeName;
             var open=$"this.owner.GetTransactionCollection(this.scope,this.owner.{MemberAccess(table.Name)})";
             builder.AppendLine($"{indent}// [表アクセス] {table.Name}: 同じscopeの型付きビューを取得。キー・不存在・走査の依存と自己変更の反映は操作時に共通層で扱う。");
-            var readerView=$"this.{name}";
-            if(table.ImportKind=="MaterializedView"){builder.AppendLine($"{indent}public global::Seamless.Transactions.Collections.ReadOnlyTransactionCollection<{key},{table.RecordTypeName}> {name}=>{open};");}
-            else{
-                if(IsRelation(table)){
-                    var relation=$"this.owner.GetRelationCollection(this.scope,this.owner.{MemberAccess(table.Name)})";
-                    builder.AppendLine($"{indent}public {TransactionTableType(table)} {name}{{get=>{relation};set=>AssignRelation({relation},value);}}");
-                }else{
-                    builder.AppendLine($"{indent}public {TransactionTableType(table)} {name}=>{open};");
-                }
-                readerView=$"new global::Seamless.Transactions.Collections.ReadOnlyTransactionCollection<{key},{table.RecordTypeName}>({open})";
+            if(IsRelation(table)){
+                var relation=$"this.owner.GetRelationCollection(this.scope,this.owner.{MemberAccess(table.Name)})";
+                builder.AppendLine($"{indent}public {TransactionTableType(table)} {name}{{get=>{relation};set=>AssignRelation({relation},value);}}");
+            }else{
+                builder.AppendLine($"{indent}public {TransactionTableType(table)} {name}=>{open};");
             }
+            var readerView=$"new global::Seamless.Transactions.Collections.ReadOnlyTransactionCollection<{key},{table.RecordTypeName}>({open})";
             builder.AppendLine($"{indent}// [読み取りの形] IReader からは読取専用の集合として見せる。書ける表そのものは集合にしない(FLinqの取引用の経路を保つ)。");
             builder.AppendLine($"{indent}global::Seamless.Collections.ISet<{table.RecordTypeName}> {ReaderInterface(prefix)}.{name}=>{readerView};");
         }

@@ -28,21 +28,20 @@ public sealed class RdbmsSourceGeneratorTests {
             Assert.DoesNotContain("Keys",database,StringComparison.Ordinal);
         }
         {
-            //表の行。キーの列に [Key]。名前は識別子で、SQL の名前が違う列だけ SqlName を付ける。取込の元の形は型に付ける
+            // 表の行。通常の主キーには [Key]、識別子と異なる列名には SqlName を使う。
             var table=Assert.Single(result.Files,static file=>file.RelativePath=="Tables/sales/Product.cs").Content;
             Assert.Contains("namespace TinyStore.Tables.sales;",table,StringComparison.Ordinal);
-            Assert.Contains("__SqlTableRules",table,StringComparison.Ordinal);
+            Assert.DoesNotContain("__SqlTableRules",table,StringComparison.Ordinal);
+            Assert.DoesNotContain("PrimaryKeyRule",table,StringComparison.Ordinal);
             Assert.DoesNotContain("SqlName(\"Product\")",table,StringComparison.Ordinal);
             Assert.Matches(@"\[global::Seamless\.Database\.Key\]\s*\[global::Seamless\.Database\.SqlName\(""Product Id""\)\]\s*public partial int",table);
         }
         {
-            //DB の生成器と一緒にコンパイルすると、スキーマに表のプロパティができ、取込の元の形の属性が写る(名前は持たない)
+            // DB の生成器がスキーマに表のプロパティを作る。
             var output=Compile(result);
             var schema=output.GetTypeByMetadataName("TinyStore.Schemas.sales")!;
             var property=schema.GetMembers("Product").OfType<IPropertySymbol>().Single();
             Assert.Equal("global::Seamless.Database.Table<global::TinyStore.Keys.sales.Product, global::TinyStore.Tables.sales.Product>",property.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
-            var row=Assert.IsAssignableFrom<INamedTypeSymbol>(property.Type).TypeArguments[^1];
-            Assert.Single(row.GetMembers("__SqlTableRules"));
             Assert.DoesNotContain(property.GetAttributes(),static attribute=>attribute.AttributeClass?.Name=="SqlNameAttribute");
         }
     }

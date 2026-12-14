@@ -72,7 +72,7 @@ public sealed record DatabaseContainerOptions {
     };
 }
 
-/// <summary>Storage sizing for one table or materialized view.</summary>
+/// <summary>Storage sizing for one table.</summary>
 public sealed record DatabaseTableStorageOptions {
     public long IndexSize { get; init; }
     public long PageSize { get; init; }

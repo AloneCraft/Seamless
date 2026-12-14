@@ -4,6 +4,15 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed class EditorSymbolTests{
+    [Fact]public void CompletionRanksTheLinqRangeVariableBeforeTypeNames(){
+        const string text="using System.Linq; class Example { object Run(int[] rows) => from a in rows select a; }";
+        var source=new SourceSnapshot("editor",[new("Query.cs",text)],[]);
+        var caret=text.IndexOf("a;",StringComparison.Ordinal)+1;
+        var result=new CSharpCodeCompletion().Complete(source,"Query.cs",caret);
+        Assert.Equal("a",result.Items[0].InsertText);
+        Assert.Equal("RangeVariable",result.Items[0].Kind);
+        Assert.Equal("int",result.Items[0].DisplayText);
+    }
     [Fact]public void IdentifierHighlightsFollowTheBoundSymbol(){
         const string text="""
             class Example{
@@ -39,6 +48,9 @@ public sealed class EditorSymbolTests{
         Assert.Equal(new[]{Position("Pick(string"),Position("Pick(\"value\")")},Selected(Position("Pick(\"value\")")));
         Assert.Null(index.選ぶ(Position("Missing")));
         Assert.Equal(new[]{Position("int var",4),Position("Pick(var)",5)},Selected(Position("Pick(var)",5)));
+        Assert.Equal(new コードシンボル索引.宣言位置("Sample.cs",new(loop+4,loop+8)),index.選ぶ(Position("Value=item",6))?.宣言);
+        var overload=Position("Pick(string");
+        Assert.Equal(new コードシンボル索引.宣言位置("Sample.cs",new(overload,overload+4)),index.選ぶ(Position("Pick(\"value\")"))?.宣言);
 
         int Position(string token,int offset=0)=>text.IndexOf(token,StringComparison.Ordinal)+offset;
         int[] Selected(int position)=>index.選ぶ(position)!.Value.参照.Select(range=>range.From).ToArray();

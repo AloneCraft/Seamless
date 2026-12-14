@@ -12,6 +12,7 @@ internal static class SqlServerImportedTableChecks{
     internal static bool CanApply(SqlServerConstraintExpression expression,IReadOnlyList<ColumnCatalog> columns)=>
         Supported(expression,name=>columns.FirstOrDefault(column=>column.Name==name)?.Type switch{
             null=>null,
+            {RuntimeType:{} runtime} when runtime==typeof(Types.Money)||runtime==typeof(Types.SmallMoney)=>typeof(decimal),
             {RuntimeType:null,Kind:DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal}=>typeof(decimal),
             {RuntimeType:null,Kind:DatabaseTypeKind.Date}=>typeof(DateOnly),
             {RuntimeType:null,Kind:DatabaseTypeKind.DateTime}=>typeof(DateTime),
@@ -62,7 +63,8 @@ internal static class SqlServerImportedTableChecks{
         private static Type? ColumnType(PropertyInfo? property){
             if(property is null){return null;}
             var type=Nullable.GetUnderlyingType(property.PropertyType)??property.PropertyType;
-            if(type==typeof(byte)||type==typeof(short)||type==typeof(int)||type==typeof(long)){return typeof(decimal);}
+            if(type==typeof(byte)||type==typeof(short)||type==typeof(int)||type==typeof(long)||type==typeof(Types.Money)
+                ||type==typeof(Types.SmallMoney)||Types.FixedDecimal.IsType(type)){return typeof(decimal);}
             return type;
         }
 
@@ -174,6 +176,15 @@ internal static class SqlServerImportedTableChecks{
     internal static SqlCollation? ReadTextCollation(string? type,string? collation){
         if(type is "nchar" or "nvarchar"&&collation is not null&&SqlValues.IsSupportedCollation(collation)){
             return SqlCollation.Get(collation);
+        }
+        return null;
+    }
+
+    internal static SqlCollation? UnicodeLikeCollation(SqlServerConstraintExpression expression,Func<string,SqlCollation?> columnCollation){
+        if(expression is{Operation:SqlConstraintOperation.Like or SqlConstraintOperation.NotLike,
+            Left:{Operation:SqlConstraintOperation.Column,Column:{} column},
+            Right:{Operation:SqlConstraintOperation.String,Literal:{} pattern}}&&SqlCompare.IsPrintableAscii(pattern)){
+            return columnCollation(column);
         }
         return null;
     }

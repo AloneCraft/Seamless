@@ -49,11 +49,11 @@ public sealed class AdHocQueries{
         var relational=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"AtLeast(20)"){IsRelational=true});
         var csharp=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"q.Rows.Where(row=>row.Amount>=20)"));
         var sql=await service.ExecuteObjectAsync(owner,new(definition.Database,"SQL",[],ExpectedVersion:1){
-            ReadOnlySql="SELECT Id, Amount FROM Rows WHERE Amount >= 20"
+            SqlText="SELECT Id, Amount FROM Rows WHERE Amount >= 20"
         });
         Assert.Equal(2,ReadId(relational));
         Assert.Equal(2,ReadId(csharp));
-        Assert.Equal(2,Assert.Single(sql.Rows).GetProperty("0").GetInt32());
+        Assert.Equal(2,Assert.Single(Assert.Single(sql.SqlStatements!).Data!.Rows).GetProperty("0").GetInt32());
         Assert.Equal((csharp.OptimizationDecisions?.Decisions??[]).Select(item=>(item.Kind,item.ActualRoute,item.Reason)),
             (relational.OptimizationDecisions?.Decisions??[]).Select(item=>(item.Kind,item.ActualRoute,item.Reason)));
         var error=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"Rows\nwhere Missing > 0"){IsRelational=true});

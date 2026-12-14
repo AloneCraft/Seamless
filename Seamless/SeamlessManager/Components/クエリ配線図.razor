@@ -24,6 +24,7 @@
                     <label>出力 <select @bind="結合出力"><option>両方</option><option>左</option><option>右</option></select></label>
                 }
                 <button type="button" disabled="@(編集不可||生成式 is null)" @onclick="新規反映Async">接続を反映</button>
+                @if(接続不可の理由 is{} 理由){<p role="status">@理由</p>}
             </fieldset>
         }
         var 表示 = graph.Nodes.Where(表示するか).ToArray();
@@ -122,6 +123,16 @@
         finally{処理中=false;}
     }
     private VisualQueryGraph.Table? 表(string path)=>図?.Tables.FirstOrDefault(table=>table.Path==path);
+    private string? 接続不可の理由{
+        get{
+            if(表(左の表) is not{} 左||表(右の表) is not{} 右){return null;}
+            if(演算=="Except"){return 左.RowType==右.RowType?null:$"差集合には同じ行型が必要です（{左.RowType} と {右.RowType}）。";}
+            var 左の型=左.Keys.FirstOrDefault(列=>列.Name==左キー)?.Type;
+            var 右の型=右.Keys.FirstOrDefault(列=>列.Name==右キー)?.Type;
+            return 左の型 is not null&&右の型 is not null&&左の型!=右の型
+                ?$"左右のキーの型を揃えてください（{左の型} と {右の型}）。":null;
+        }
+    }
     private string? 生成式{
         get{
             if(表(左の表) is not{} left||表(右の表) is not{} right){return null;}
@@ -130,9 +141,11 @@
             var rightKey=right.Keys.FirstOrDefault(key=>key.Name==右キー);
             if(leftKey is null||rightKey is null||leftKey.Type!=rightKey.Type){return null;}
             var projection=結合出力 switch{"左"=>"left","右"=>"right",_=>"new { left, right }"};
-            return 演算=="Any"
-                ?$"{left.Path}.Where(left => {right.Path}.Any(right => right.@{rightKey.Name} == left.@{leftKey.Name}))"
-                :$"{left.Path}.Join({right.Path}, left => left.@{leftKey.Name}, right => right.@{rightKey.Name}, (left, right) => {projection})";
+            if(演算=="Any"){
+                // 述語には結合済みのグループを渡す。タプルキーは null 同士の照合も維持する。
+                return $"{left.Path}.GroupJoin({right.Path}, left => (left.@{leftKey.Name}, 0), right => (right.@{rightKey.Name}, 0), (left, matches) => new {{ left, matches }}).Where(pair => pair.matches.Any()).Select(pair => pair.left)";
+            }
+            return $"{left.Path}.Join({right.Path}, left => left.@{leftKey.Name}, right => right.@{rightKey.Name}, (left, right) => {projection})";
         }
     }
     private Task 新規反映Async()=>生成式 is{} code?反映Async(new(0,元.Length,code)):Task.CompletedTask;

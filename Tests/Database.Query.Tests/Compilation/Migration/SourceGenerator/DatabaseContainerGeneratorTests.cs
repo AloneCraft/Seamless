@@ -626,7 +626,7 @@ public sealed class DatabaseContainerGeneratorTests {
                     extension(Catalog.IReader q){
                         public global::Seamless.Collections.ISet<Views.Name> Names=>q.Database.Item.Select(static item=>new Views.Name(item.Id));
                     }
-                    extension(Catalog.IPersonReader q){
+                    extension(Catalog.Readers.Person.IReader q){
                         public global::Seamless.Collections.ISet<Views.Person.Located> Located=>
                             q.Database.Person.Address.Join(q.Database.Employee.Job,static address=>address.JobId,static job=>job.Id,static(address,job)=>new Views.Person.Located(address.Id,job.Title));
                     }
@@ -646,8 +646,8 @@ public sealed class DatabaseContainerGeneratorTests {
         {
             //入口のインターフェースは、ルートでもスキーマでもルートの入口を返す
             Assert.Equal(root,Property(root,"Database").Type,SymbolEqualityComparer.Default);
-            Assert.Equal(root,Property(Nested("IPersonReader"),"Database").Type,SymbolEqualityComparer.Default);
-            Assert.Equal(root,Property(Nested("IEmployeeReader"),"Database").Type,SymbolEqualityComparer.Default);
+            Assert.Equal(root,Property(Nested("Readers").GetTypeMembers("Person").Single().GetTypeMembers("IReader").Single(),"Database").Type,SymbolEqualityComparer.Default);
+            Assert.Equal(root,Property(Nested("Readers").GetTypeMembers("Employee").Single().GetTypeMembers("IReader").Single(),"Database").Type,SymbolEqualityComparer.Default);
         }
         {
             //読む側の実体は、スキーマの中からでも具体的な Reader を返す(FLinq が表の具体的な型を認識できるように)
@@ -795,7 +795,7 @@ public sealed class DatabaseContainerGeneratorTests {
                 public sealed partial class Catalog:global::Seamless.Database.DatabaseContainer;
                 public readonly record struct Summary(int Id);
                 public static class CatalogQueries{
-                    extension(Catalog.IsalesReader q){public global::Seamless.Collections.ISet<Summary> Summary=>throw new global::System.NotImplementedException();}
+                    extension(Catalog.Readers.sales.IReader q){public global::Seamless.Collections.ISet<Summary> Summary=>throw new global::System.NotImplementedException();}
                 }
             }
             namespace Sample.Schemas {

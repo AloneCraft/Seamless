@@ -337,6 +337,10 @@ public static partial class SqlServerDatabaseExporter{
             sbyte number=>(short)number,
             char character=>character.ToString(),
             SqlXmlValue xml=>xml.ToString(),
+            ISchemaXmlValue xml=>xml.Value.ToString(),
+            Types.Money money=>(decimal)money,
+            Types.SmallMoney smallMoney=>(decimal)smallMoney,
+            Types.IFixedDecimal fixedDecimal=>fixedDecimal.Value,
             Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography
                 =>(object?)Functions.SqlServerUdtBinary.ToBinary(value)??DBNull.Value,
             Enum item=>Convert.ChangeType(item,Enum.GetUnderlyingType(item.GetType()),global::System.Globalization.CultureInfo.InvariantCulture),

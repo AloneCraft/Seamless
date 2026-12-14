@@ -86,9 +86,6 @@
     [Parameter]public string 検索{get;set;}="";
     [Parameter]public EventCallback<string> 検索変更時{get;set;}
     [Parameter]public bool 表示中か{get;set;}=true;
-    [Parameter]public PlanSnapshotHeatSettings? 初期保存設定{get;set;}
-    public PlanSnapshotHeatSettings 保存設定=>new(this.範囲,this.種類,this.配色,this.数値か,this.倍率,this.時刻位置){Overlay=this.折線か,PlaybackSpeed=this.再生速度,RangeStart=this.範囲開始,RangeEnd=this.範囲終了};
-    private PlanSnapshotHeatSettings? 適用済み設定;
     private string 範囲="Host",種類="",配色="Continuous";
     private bool 数値か,破棄済みか;
     private double 倍率=1;
@@ -109,9 +106,8 @@
     private IJSObjectReference? モジュール,表示操作;
     private readonly SemaphoreSlim 初期化=new(1,1);
     protected override void OnParametersSet(){
-        if(!ReferenceEquals(this.前記録,this.記録)){this.前記録=this.記録;this.再生取消?.Cancel();this.範囲開始=null;this.範囲終了=null;this.適用済み設定=null;}
+        if(!ReferenceEquals(this.前記録,this.記録)){this.前記録=this.記録;this.再生取消?.Cancel();this.範囲開始=null;this.範囲終了=null;}
         if(!this.表示中か){this.再生取消?.Cancel();}
-        if(this.初期保存設定 is{} 設定&&設定!=this.適用済み設定){this.適用済み設定=設定;this.範囲=設定.Scope;this.種類=設定.Kind;this.配色=設定.Palette;this.数値か=設定.ShowNumbers;this.倍率=設定.Zoom;this.時刻位置=設定.Cursor;this.折線か=設定.Overlay;this.再生速度=設定.PlaybackSpeed;this.範囲開始=設定.RangeStart;this.範囲終了=設定.RangeEnd;}
         this.再配置();
     }
     private void 再配置(){

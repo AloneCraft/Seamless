@@ -203,15 +203,15 @@ internal static class MemberBodyInlining{
         member.ContainingType is {IsExtension:true,ExtensionParameter.Type:INamedTypeSymbol{TypeKind:TypeKind.Interface} reader}
         &&IsDatabaseReaderInterface(reader);
 
-    /// <summary>DB の生成器が作る入口(IReader・I&lt;スキーマ&gt;Reader と、それを実装する Reader・TypedTransaction・スキーマの入口)か。</summary>
+    /// <summary>DB の生成器が作る IReader と、それを実装する Reader・TypedTransaction・スキーマの入口か。</summary>
     private static bool IsDatabaseEntryType(ITypeSymbol? type)=>
         type is INamedTypeSymbol named&&(IsDatabaseReaderInterface(named)||named.AllInterfaces.Any(IsDatabaseReaderInterface));
 
     private static bool IsDatabaseReaderInterface(INamedTypeSymbol type)=>
-        type.TypeKind==TypeKind.Interface&&type.Name.EndsWith("Reader",StringComparison.Ordinal)&&
-        (InheritsDatabaseContainer(type.ContainingType)||type.ContainingType is null&&
+        type.TypeKind==TypeKind.Interface&&type.Name=="IReader"&&
+        (InheritsDatabaseContainer(type.ContainingType)||
             type.GetMembers("Database").OfType<IPropertySymbol>().Any(property=>property.Type is INamedTypeSymbol{Name:"IReader",ContainingType:{} owner}&&
-                SymbolEqualityComparer.Default.Equals(owner.ContainingNamespace,type.ContainingNamespace)&&InheritsDatabaseContainer(owner)));
+                InheritsDatabaseContainer(owner)));
 
     private static bool InheritsDatabaseContainer(INamedTypeSymbol? type){
         for(var current=type;current is not null;current=current.BaseType){

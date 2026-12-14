@@ -28,14 +28,16 @@ public sealed class 対象文書状態{
     internal string[] 表示項目=>this.対象?.Kind switch{
         "Table"=>["C#","データ","アクセス履歴"],
         "View"=>["実行計画","最適化","データ","実行履歴"],
-        "ScalarFunction" or "TableFunction"=>["C#","実行計画","最適化","データ","実行履歴"],
+        "ScalarFunction" or "TableFunction"=>["実行計画","最適化","データ","実行履歴"],
         "RegisteredFunction"=>["実行計画","データ","実行履歴","構造"],
         "Set" or "SystemView" or "SystemProperty"=>["データ"],
         "Property"=>["データ","C#","実行計画","実行履歴"],
         _=>["データ","構造","C#","実行計画","実行履歴"]
     };
     internal bool DB内の関数か=>this.対象?.Kind is "ScalarFunction" or "TableFunction";
-    internal bool 計画と編集を統合か=>this.対象?.Kind is "View" or "RegisteredFunction";
+    internal bool relか=>this.対象?.SourceDeclaration is{} 元&&SourceEditor.IsRelationalPath(元.Path);
+    internal bool 計画と編集を統合か=>this.対象?.Kind is "View" or "RegisteredFunction" or "ScalarFunction" or "TableFunction";
+    internal string 統合タブ名=>this.relか?"rel・実行計画":"C#・実行計画";
     internal string 表示を引き継ぐ(対象文書状態? 元){
         if(元?.対象 is not null){
             var 表示=元.表示;

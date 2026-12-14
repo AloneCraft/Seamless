@@ -40,19 +40,6 @@ public sealed class QueryProfileProjection{
         var projected=Projection.Apply(data,profile);Assert.Single(projected.Intervals);Assert.Contains("ProfileExcludedBinding=1",projected.Diagnostics);
         var repeated=Projection.Apply(projected,profile);Assert.Single(repeated.Intervals);Assert.Single(repeated.NodeQuantities!);
     }
-    [Fact]public void MaskedFormatTwoRetainsNodeAndInstanceReferencesWithoutRawProfileTargets(){
-        var (target,data,profile)=Example();data=Projection.Apply(data,profile);
-        var saved=PlanSnapshot.CreateVisualization(target,data.Plan,data);var text=Encoding.UTF8.GetString(saved.ToJson());Assert.DoesNotContain("private",text,StringComparison.OrdinalIgnoreCase);
-        var restored=PlanSnapshot.Read(saved.ToJson()).Visualization()!;var quantity=Assert.Single(restored.NodeQuantities!);var interval=Assert.Single(restored.Intervals);
-        Assert.Equal(quantity.Node,interval.Node);Assert.Equal(quantity.InstanceId,interval.InstanceId);Assert.Equal(restored.Identity.PlanKey,quantity.Node.PlanKey);Assert.Equal("0",quantity.InputRows.DecimalValue);Assert.Contains("ProfileWorkerNotCollected",restored.Diagnostics);
-    }
-    [Fact]public void MissingOptionalNodeFieldsKeepThePreviousFormatTwoContentHash(){
-        var (target,data,_)=Example();var snapshot=PlanSnapshot.CreateVisualization(target,data.Plan,data);var value=snapshot.Data;var extension=value.Extension!;
-        var legacyExtension=new{extension.ExecutionId,extension.PortQuantities,extension.LinkQuantities,extension.Clocks,extension.Intervals,extension.Events,extension.ResourceHeat,extension.View};
-        var legacy=new{value.DefinitionId,value.ObjectId,value.Version,value.ArtifactHash,value.SourceHash,value.FromDraft,value.DraftRevision,value.Plan,value.Statistics,value.Display,value.IncludesCode,Extension=legacyExtension};
-        var bytes=JsonSerializer.SerializeToUtf8Bytes(legacy,ManagementJson.Options);Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)),snapshot.ContentHash);
-        Assert.Null(PlanSnapshot.Read(snapshot.ToJson()).Visualization()!.NodeQuantities);
-    }
     [Fact]public async Task WhereCountsAttachOnlyToTheirOwnStageAndKeepTheFusedIntervalSeparate(){
         var (target,data,profile)=Example();
         var filter=new ExecutionPlanNode("filter","PipelineStage","Where",[],null,null,0,0,[]){Layer="Selected"};
@@ -64,9 +51,6 @@ public sealed class QueryProfileProjection{
         Assert.Single(projection.Intervals);
         var observed=Assert.Single(projection.NodeQuantities!,value=>value.Scope=="WherePredicate");
         Assert.Equal(filter.Id,observed.Node.NodeId);Assert.Equal("3",observed.InputRows.DecimalValue);Assert.Equal("2",observed.OutputRows.DecimalValue);
-        var saved=PlanSnapshot.CreateVisualization(target,plan,projection);
-        var restored=PlanSnapshot.Read(saved.ToJson()).Visualization()!;
-        Assert.Contains(restored.NodeQuantities!,value=>value.Scope=="WherePredicate"&&value.OutputRows.DecimalValue=="2");
         using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         var markup=await renderer.Dispatcher.InvokeAsync(async ()=>{

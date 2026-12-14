@@ -515,7 +515,7 @@ internal abstract class ProviderNativeExecutionBase(
             builder.AppendLine("[並列判断] callbackのスレッド安全性や演算の結合則をこの経路では証明しない。読取専用の判定だけで並列化しない。");
         }
         if(providerName=="DatabaseRows"){
-            builder.AppendLine("[アクセス] 入力型Table/MaterializedViewを静的に認識。GetQueryRowsで版付きGatewayの所有scopeを捕捉し、可視版・私有変更・走査依存を既存TransactionRowsへ渡す。従来方式は既存overlayと読取保護を維持する。");
+            builder.AppendLine("[アクセス] 入力型Tableを静的に認識。GetQueryRowsで版付きGatewayの所有scopeを捕捉し、可視版・私有変更・走査依存を既存TransactionRowsへ渡す。従来方式は既存overlayと読取保護を維持する。");
             builder.AppendLine("[同期/寿命] 方式をまたぐ暗黙の取引開始や独立coordinatorは作らない。版付きはoperationの寿命、従来方式は読取sessionの寿命でcallbackと後始末を保護する。");
         }else if(providerName=="TransactionRows"){
             builder.AppendLine("[アクセス] 表走査の依存を登録し、ReadVersion以前の可視版と私有変更を合成。点検索への置換や現在値Countの流用はしない。");

@@ -733,8 +733,8 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
                 PreserveDuplicateRows=true,
             });
             // 訳せなかったビューは取り込まず(行の束縛にも入らない)、回避策つきで報告される。
-            var failedViews=generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Code!="SNAPSHOT"&&issue.Workarounds.Count>0).ToArray();
-            Assert.DoesNotContain(generated.Tables,static table=>table.Kind==GeneratedRelationKind.View);
+            var failedViews=generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Workarounds.Count>0).ToArray();
+            Assert.DoesNotContain(generated.Tables,table=>catalog.Schemas.Any(schema=>schema.Name==table.SourceSchema&&schema.Views.Any(view=>view.Name==table.SourceTable)));
             Assert.All(failedViews,static issue=>Assert.Contains(issue.Workarounds,static workaround=>workaround.Code=="ManualCSharp"));
             reported+=failedViews.Length;
             report.Append($"{name}: 訳した {generated.Views.Count} / 取り込まない {failedViews.Length}\n");

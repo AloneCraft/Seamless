@@ -11,6 +11,8 @@ public sealed record NativeColumn(string Name,string ClrType,bool IsNullable,int
     public int?LogicalMaximumLength{get;init;}
     public string?SourceSqlTypeName{get;init;}
     public string?SourceCollation{get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal byte? FixedDecimalPrecision{get;init;}
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal byte? FixedDecimalScale{get;init;}
 }
 public sealed record NativeTable(string Schema,string Name,string PropertyName,ImmutableArray<NativeColumn>Columns,ImmutableArray<string>PrimaryKey){
     public string?SourceFeatures{get;init;}

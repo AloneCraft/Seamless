@@ -7,7 +7,7 @@ namespace Seamless.Management.Server;
 internal sealed record DeletedDatabase(DefinitionVersion Database,DefinitionVersion[] Queries,Dictionary<string,DatabaseGrant[]> Grants){
     public bool NoBackup{get;init;}
 }
-internal sealed record DatabaseGenerationRemoval(Guid OperationId,string DatabaseId,string[] Entries){
+internal sealed record DatabaseGenerationRemoval(Guid OperationId,string DatabaseId,string[] GenerationPaths){
     public bool AssemblyRetired{get;init;}
 }
 
@@ -21,6 +21,9 @@ public sealed partial class ManagementService{
 
     internal bool DiscardUnpublishedDatabase(UserAccount user,DraftKey key){
         lock(this.store.Gate){
+            // 版 0 は確認前に保管済みの下書きが無かったことを示す。
+            if(key.Revision==0&&this.FindDraft(this.CurrentActor(user),key.Id) is null&&
+                this.store.Read<DefinitionVersion>("active",key.Id) is null){return true;}
             var draft=this.GetDraft(this.CurrentActor(user),key.Id,key.Revision);
             if(draft.Definition.Kind!=DefinitionKind.Database||draft.BaseVersion!=0||this.store.Read<DefinitionVersion>("active",key.Id) is not null||
                 this.running.Keys.Any(id=>this.store.Read<OperationInfo>("operation",id.ToString("N"))?.DefinitionId==key.Id)){
@@ -80,27 +83,41 @@ public sealed partial class ManagementService{
         var noBackup=operation.BackupPath is null;
         OperationProgressBoard.Plan("他の操作の終了を待つ");
         OperationProgressBoard.Plan("削除対象を調べる");
-        if(!noBackup){OperationProgressBoard.Plan("バックアップを作る",heavy:true);}
+        if(!noBackup){
+            OperationProgressBoard.Plan("バックアップ対象を計測する");
+            OperationProgressBoard.Plan("バックアップを作る",heavy:true);
+        }
         OperationProgressBoard.Plan("監査ログを送り切る");
         if(noBackup){OperationProgressBoard.Plan("DBを閉じる");}
         OperationProgressBoard.Plan("世代フォルダーを退避する");
         OperationProgressBoard.Plan("管理DBを更新する");
+        OperationProgressBoard.Plan("削除項目を数える");
         OperationProgressBoard.Plan("世代フォルダーを削除する",heavy:true);
         var waiting=OperationProgressBoard.Step("他の操作の終了を待つ");
         return this.runtime.WithDatabaseIdentity(draft.Definition.Id,cancellation,()=>{
             waiting.Dispose();
             DefinitionVersion[] queries;
-            string[] entries;
+            string[] generationPaths;
             using(OperationProgressBoard.Step("削除対象を調べる")){
                 lock(this.store.Gate){
                     CheckCurrent();
-                    entries=this.store.CheckDatabaseDeletionPlacements(baseline);
+                    generationPaths=this.store.CheckDatabaseDeletionPlacements(baseline,reportProgress:true);
                     queries=this.Records<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Query&&item.Database==baseline.Database).OrderBy(item=>item.Definition.Id,StringComparer.Ordinal).ToArray();
                 }
             }
+            OperationProgressBoard.SetPlannedTotal("世代フォルダーを退避する",generationPaths.LongLength,"generations");
+            OperationProgressBoard.SetPlannedTotal("削除項目を数える",generationPaths.LongLength,"generations");
             if(!noBackup){
                 var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(this.store.Root,"backups"),allowShortcut:true),operation.Id.ToString("N"));
-                using(OperationProgressBoard.Step("バックアップを作る",heavy:true,total:queries.Prepend(baseline).Sum(version=>this.runtime.MeasureGeneration(version)),unit:"bytes")){
+                long backupBytes=0;
+                using(OperationProgressBoard.Step("バックアップ対象を計測する",total:queries.LongLength+1,unit:"definitions")){
+                    foreach(var version in queries.Prepend(baseline)){
+                        cancellation.ThrowIfCancellationRequested();
+                        backupBytes+=this.runtime.MeasureGeneration(version);
+                        OperationProgressBoard.Add(1);
+                    }
+                }
+                using(OperationProgressBoard.Step("バックアップを作る",heavy:true,total:backupBytes,unit:"bytes")){
                     NativeRuntime.WriteBackupDirectory(backup,cancellation,staging=>{
                         Directory.CreateDirectory(staging);
                         this.runtime.BackupGeneration(baseline,Path.Combine(staging,"database"),cancellation);
@@ -112,12 +129,16 @@ public sealed partial class ManagementService{
             }
             AuditOrigin[] auditOrigins;
             using(OperationProgressBoard.Step("監査ログを送り切る")){
-                auditOrigins=this.runtime.DrainDatabaseDeletionAudit(baseline.Definition.Id,entries,cancellation);
+                auditOrigins=this.runtime.DrainDatabaseDeletionAudit(baseline.Definition.Id,generationPaths,cancellation);
             }
             if(noBackup){
-                using(OperationProgressBoard.Step("DBを閉じる")){
+                using(OperationProgressBoard.Step("DBを閉じる",total:queries.LongLength+1,unit:"definitions")){
                     this.runtime.CloseForDatabaseDeletion(baseline.Definition.Id);
-                    foreach(var query in queries){this.runtime.CloseForDatabaseDeletion(query.Definition.Id);}
+                    OperationProgressBoard.Add(1);
+                    foreach(var query in queries){
+                        this.runtime.CloseForDatabaseDeletion(query.Definition.Id);
+                        OperationProgressBoard.Add(1);
+                    }
                 }
             }
             this.PublicationCheckpoint?.Invoke("Prepared",operation.Id);
@@ -127,13 +148,13 @@ public sealed partial class ManagementService{
                     .ToDictionary(account=>ManagementStore.Normalize(account.Name),account=>account.Grants.Where(grant=>grant.Database==baseline.Database).ToArray(),StringComparer.Ordinal);
                 var deleted=new DeletedDatabase(baseline,queries,grants){NoBackup=noBackup};
                 var finished=operation with{State=OperationState.Succeeded};
-                if(!entries.SequenceEqual(this.store.CheckDatabaseDeletionPlacements(baseline))){
+                if(!generationPaths.SequenceEqual(this.store.CheckDatabaseDeletionPlacements(baseline))){
                     throw new IOException("削除の準備中にDBの世代フォルダーの配置が変わりました。");
                 }
                 var solution=this.PrepareSolutionPublication(draft,draft.Definition,operation.Id);
-                var removal=new DatabaseGenerationRemoval(operation.Id,baseline.Definition.Id,entries);
-                using(OperationProgressBoard.Step("世代フォルダーを退避する")){this.store.StageDatabaseGenerationRemoval(removal);}
-                var updating=OperationProgressBoard.Step("管理DBを更新する");
+                var removal=new DatabaseGenerationRemoval(operation.Id,baseline.Definition.Id,generationPaths);
+                using(OperationProgressBoard.Step("世代フォルダーを退避する",total:generationPaths.LongLength,unit:"generations")){this.store.StageDatabaseGenerationRemoval(removal);}
+                using var updating=OperationProgressBoard.Step("管理DBを更新する");
                 try{
                     this.PublicationCheckpoint?.Invoke("DeletionStaged",operation.Id);
                     this.store.Write(()=>{
@@ -155,7 +176,7 @@ public sealed partial class ManagementService{
                 }
                 updating.Dispose();
                 this.PublicationCheckpoint?.Invoke("DeletionCommitted",operation.Id);
-                using(OperationProgressBoard.Step("世代フォルダーを削除する",heavy:true)){this.store.RecoverDatabaseGenerationRemoval(removal);}
+                this.store.RecoverDatabaseGenerationRemoval(removal,reportProgress:true);
                 if(solution is not null){return this.FinishSolutionPublication(solution);}
                 return finished;
             }

@@ -111,7 +111,7 @@
                         var 空行か=ReferenceEquals(新規,次の新規行);
                         <tr @key="新規" class="@(空行か?"新規入力行":"新規行")" data-grid-new="@(空行か?null:"")" data-grid-placeholder="@(空行か?"":null)">
                             <td class="操作列 行操作列">
-                                @if(空行か){<span class="新規入力印" title="@表示文言.取得("新規行")" aria-label="@表示文言.取得("新規行")">＊</span>}
+                                @if(空行か){<button type="button" class="新規入力印" data-grid-add title="@表示文言.取得("行を追加 · Ctrl+Enter")" aria-label="@表示文言.取得("行を追加")" aria-keyshortcuts="Control+Enter" disabled="@(!行入力可能か)" @onclick="新規行追加">＊</button>}
                                 else{
                                     @行選択ボタン(++行番号)
                                     @if(編集可能か){<button class="省略ボタン" title="@表示文言.取得("削除")" aria-label="@表示文言.取得("削除")" disabled="@(読込中か||保存中か)" data-ui-sound="cancel" @onclick="()=>新規行.Remove(新規)"><操作アイコン 種類="削除"/></button>}
@@ -211,6 +211,12 @@
         }
     }
 
+    internal Task SQL更新後の再読込Async(){
+        this.再開読込か=true;
+        if(!this.表示中か||this.変更件数>0||this.保存中か){return Task.CompletedTask;}
+        this.再開読込か=false;
+        return this.再読込Async();
+    }
     public Task 再読込Async()=>this.再読込Async(false);
     private Task 新しい定義を読込Async()=>this.再読込Async(true);
     private async Task 再読込Async(bool 入力保持か){
@@ -402,6 +408,9 @@
     }
     private Task 破棄再読込Async(){this.新規行.Clear();this.行一覧.Clear();return this.再読込Async();}
 
+    private void 新規行追加(){
+        if(this.行入力可能か){this.新規行.Add(new());}
+    }
     private void 新規行セル変更(新規行モデル 行,string 列,string? 入力){
         if(!this.行入力可能か){return;}
         if(ReferenceEquals(行,this.次の新規行)){

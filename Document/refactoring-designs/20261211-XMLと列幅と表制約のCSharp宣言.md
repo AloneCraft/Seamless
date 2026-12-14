@@ -1,6 +1,6 @@
 # XML・列幅・表制約を C# で宣言する
 
-## 背景と現状
+## 変更前の構成
 
 新規インポートの C# は、通常の列や関数の型をすでに C# で表す。XML と索引付き文字列は `__SqlColumns`、採番・キー・制約は `__SqlTableRules` に補足情報を持つ。SQL エクスポートはこれらを読み、SQL Server 用の目録と DDL を作る。
 
@@ -14,24 +14,46 @@
 
 ## 提案設計
 
-- XML の値を `SqlXmlValue` で区別する。表の行比較と保存では XML のテキストを保持する値型を使い、SQL の XML 演算にはテキストを渡す。型付き XML の XSD と文書・内容の区別は、XML 列の C# 宣言と関連付ける。
+- 検証先を指定しない XML は `SqlXmlValue` で宣言する。Manager はスキーマ付きの保存列を `SqlXmlDocument<TSchema>` または `SqlXmlContent<TSchema>` で宣言する。文書は根の要素が1つであり、内容は断片を許す。スキーマ型は `IXmlSchema.Definition` で XSD を提供し、取り込みでは `XmlSchemas` 名前空間の下にスキーマごとにまとめる。書き込み検証と公開版の SQL 書き出しは同じ型宣言を読む。
 - 索引に必要な文字列の幅を `FixedText<TBuffer>` の容量で表す。構築時の上限と同じ `Capacity` を SQL エクスポートで参照する。既存バッファにない幅では、その幅を表すバッファを生成する。変換時は UTF-16 コード単位の長さ、照合順序、NULL、既存の外部 SQL Server 入出力を確認する。
-- 固定容量型を使わない `nvarchar(n)` 列は `string` と `TableColumnRule.Length` で表す。SQL Server 上で `nvarchar(max)` へ広がってしまうことを、Northwind の定義照合で確認した。
+- 2026-12-12 の見直しで、通常の文字列列に元の SQL 宣言を再現するための幅・固定幅の区別・別名型を生成することをやめる。`nchar(10)` は索引などが幅を必要としない場合、NULL を許す列なら `string?` として取り込む。書き出しでは文字列を `nvarchar` に対応付け、幅は C# の型が容量を表すときだけ使う。照合順序、キーと外部キー、採番など、Seamless の比較・制約・実行に使う情報は C# 宣言に残す。
+- Manager の通常の保存列で `datetime` と `smalldatetime` は `DateTime` または `DateTime?` に対応付ける。元の格納型・バイト幅・精度を列ルールへ追加せず、書き出し時は C# の型から `datetime2(7)` を選ぶ。`GETDATE()` のように変換できる既定値は C# の既定値宣言で表現する。
+- Unicode 文字列列の定数パターンを使う対応済みの `LIKE` / `NOT LIKE` 制約は、C# の CHECK メソッドに置く。公開メソッド `SqlLike.IsUnicodeMatch` は SQL Server の Unicode の比較で必要になる末尾空白を保持し、既存の照合処理と3値の真偽値を使う。公開 C# から SQL の CHECK 式を導出する。
+- 同じ規則を Manager のスカラー関数の `DateTime` 引数・戻り値に適用する。関数に追加指定がなければ `RoutineRules` を生成せず、手書きの関数と同じように C# のシグネチャから名前と型を導出する。スキーマ結合や、C# の識別子と異なる引数名などの指定は保持する。
+- 整数引数と ASCII のリテラルから `TruncateAnsi` などで幅を確定できるスカラー関数では、C# の式から `varchar(n)` とスキーマ結合を導出する。表や別の DB 関数を参照する場合はこの推定の対象外とする。
+- スカラー関数のシグネチャで `decimal` は表の行と同じく `money`、`string` は `nvarchar(max)` に対応する。Manager の取り込みでは、返す文字列がすべて元の幅に収まると翻訳で確認した定数の条件分岐から、Unicode 文字列の戻り値の幅を省く。入力側の幅の制限は引き続き考慮する。
+- Manager に取り込むビューの結果列は、通常の文字列・日時などを行の C# 型から判断する。固定幅と可変幅の Unicode 文字列を `string` で表し、照合順序はプロパティで宣言する。TDS は幅を指定していない文字列を `nvarchar(max)` として返す。XML の値を `DecimalValue` で直接読む列は、その呼び出しの精度と小数桁数から SQL の `decimal(p,s)` を生成する。金額型、ANSI の文字列や、明示された日時の桁数など、変換に必要な列情報は保持する。
+- Manager に取り込むビューの XML 結果型は `SqlXmlValue?` とする。ビューや手続きが結果を読むときは型付きの XML 値からテキストを取り出す。書き出しでは XML 列をそのまま投影できる形を復元し、テキストから XML に変換する式には SQL の XML 変換を使う。表の XML スキーマコレクションは、書き込みの検証に使う箇所に保持する。
+- Manager は `PK_<表名>_<キー列名を順に連結>` という制約名で、昇順・既定クラスター化・圧縮指定なしの主キーを `[Key]` だけで宣言する。SQL に書き出す制約名は `PK_<表名>` とする。表・制約などの名前や同じ表の索引名と衝突する場合、独自名や索引の非既定設定がある場合は `PrimaryKeyRule` を生成する。
+- Manager に取り込む計算列は getter として記述し、元の SQL Server の `PERSISTED` を記録する列ルールは生成しない。書き出し時に索引のキー列・追加列、主キー、一意キー、外部キーの参照元列を調べ、該当する計算列を SQL Server 上で永続化する。
+- SQL Server 固有の値を C# の型で表現する方針に従い、Manager で取り込む `smallmoney` の保存列とビューの結果列には `Seamless.Database.SqlServer.Types.SmallMoney` を使う。小数4桁を保持できる符号付き32ビットの単位数を持ち、作成時には既存の SQL Server 用の丸めと範囲検査を使う。C# の値から `decimal` へ変換して計算できる。書き出しでは保存列のプロパティ型とビューの C# の変換式から `smallmoney` を導出する。
+- ビューの `money` は `Seamless.Database.SqlServer.Types.Money` で返す。SQL Server 固有の値を C# の型で表現する利用者指示に基づく値型で、符号付き64ビットの単位数で小数4桁を保持する。別のビューが読むときは `decimal` に変換でき、SQL に書き出すときは C# の変換式から `money` を導く。
+- Manager は総桁数1〜28の `decimal(p,s)` の保存列を `FixedDecimal<TFormat>` で宣言する。`TFormat` の `Precision` と `Scale` が値の範囲、丸め、SQL 書き出しの精度を決める。同じ桁数の列は同じ型を使う。計算では `decimal` に変換できる。
+- 翻訳ビューの結果行は C# の `record struct` で宣言する。FLinq は、主キー探索や非相関 `AVG` の再利用をビューの C# 本体、保存列、実行時の読取スナップショットから判断する。同じ形を手書きしたビューにも同じ証明を適用する。
+- 同じ基準で、SQL Server が自動採番した制約名と、その自動命名を示すフラグ、SQL Server 固有の物理配置、書き出し専用の手続き構文を生成ソースから外せるかを点検する。計算列の保存方式と索引の関係、型精度を使う比較・変換、エクスポートで対象を解決する依存関係を確認してから、C# 側で意味を持たない項目を外す。
+- SQL Server の定義を厳密に復元する直接書き出しでは、固定容量型を使わない `nvarchar(n)` 列を `string` と `TableColumnRule.Length` で表す。Manager の取り込みでは、通常の文字列を `string` として宣言する上記の規則を適用する。
 - 例の `DimAccount.AccountKey` は `[Key]`、`ParentAccountKey` は既存の `[ForeignKey<DimAccount>]` で表す。SQL 出力で表・列・参照先と既定の制約名を導出する。主キーのない表の内部行キーと公開主キーは区別する。複合キーの列順序は明示された C# の順序から決める。
 - 採番の開始値と増分はオブジェクトの実行に使う型付き C# 宣言へ移す。採番の最終値はデータとともに扱う実行状態として切り出す。
 
 | 公開宣言 | 根拠 | 用途 |
 | --- | --- | --- |
 | `SqlXmlValue` | XML の列を C# の型で区別する利用者指示 | XML の文書・断片を行の値として保持する |
+| `SqlXmlDocument<TSchema>`、`SqlXmlContent<TSchema>`、`IXmlSchema` | XML の種類と制約を手書き可能な C# の型で表す利用者指示 | XML の文書・内容とスキーマを列の型で指定し、XSD を実際の書き込み検証と SQL 復元に使う |
 | `FixedText<TBuffer>` と生成される `TextBufferN` | 索引付き文字列の幅を C# で表す利用者指示 | 文字数の上限を型から読む |
+| `FixedText<TBuffer>.FromNullable` | 複文テーブル値関数の戻り列の幅と NULL を C# の型で表す | 変換後の値に既存の容量検査を適用し、NULL を保持する |
 | `TableIdentity` | 採番を SQL 情報の写しから C# 宣言へ移す利用者指示 | 列と採番の開始値・増分を定義する |
 | `TablePrimaryKey`、`TableKeyColumn`、`TableKeyLayout`、`TableKeyCompression` | 既存の `[Key]` で表せない動作も C# に明示する利用者決定 | 複合順序・索引・圧縮を持つ主キーを定義する |
 | `TableForeignKey`、`TableForeignKeyColumn`、`ForeignKeyAction` | `CASCADE` などを C# に明示して維持する利用者決定 | 参照列・連鎖動作・検証状態を定義する |
 | `TableUniqueKey` | 一意制約を手書きできる型付き C# で表す合意 | 行の C# プロパティを `nameof` で指定し、一意制約の列順と向きおよび制約名を定義する |
 | `TableDefaultRule`、`TableCheckRule`、`TableAfterTriggerRule` | 手書きの C# 定義から SQL を復元し、表の匿名配列を廃止する合意 | C# の既定値プロパティ・検査メソッド・トリガーメソッドに名前や列の指定を添える。式や処理本体は宣言元の C# を読む |
 | `TableColumnRule`、`SqlColumnStorage` | SQL の型名を複製せず、C# の型と宣言から列を復元する合意 | 型から導けない幅・精度・保存方式・XML スキーマだけを列の `nameof` に結び付ける |
+| `TableTriggerRule`、`TableTriggerEvent` | 表の規則を C# の型・宣言に置く利用者指示 | トリガーの C# メソッド参照と実行条件を結び付け、同じ本体を実行と SQL 生成に使う |
+| `TableIndexRule`、`TableIndexKind`、`TableXmlIndexKind` | 表の規則と列参照を型付きの C# で宣言する利用者指示 | `[Index]` のキー宣言に追加の設定を関連付け、XML・列ストア索引も C# の宣言から生成する |
 | `TableForeignKey.ReferencedRow` | 特殊な外部キーも C# の行型と列の宣言に結び付ける合意 | `typeof` で相手の行型を指定し、同じ DB 内の表プロパティから実際の SQL 名を決める |
 | `SqlRoutineType` と `SqlRoutineSignature` の型付き引数・戻り値 | SQL 固有のルーチン署名を型付き C# で表す合意 | C# メソッドだけで決まらない幅・精度・型付き XML・テーブル値引数などを宣言する |
+| `ResultSet.WithoutRowCountNotification()` | SQL へ復元する動作を、実行にも使う手書き可能な C# の宣言に置く利用者指示 | 読み取り手続きが返す行に対する TDS の行数通知を抑え、SQL Server への復元時には `SET NOCOUNT ON` を生成する |
+| `ISqlProcedureControl.SuppressRowCountNotification()` | 結果セットを返さない手続きでも、SQL へ復元する動作を実行に使う C# の本体に置く利用者指示 | 手続き内の行数通知を抑え、先頭の呼び出しから `SET NOCOUNT ON` を復元する |
+| `FixedDecimal<TFormat>` と `IFixedDecimalFormat` | SQL Server 固有の型と制約を手書き可能な C# の型で表す利用者指示 | 保存可能な精度と小数桁数を型に置き、代入時の桁数検査と SQL への書き出しに使う |
 
 ## 影響範囲と検証
 
@@ -65,6 +87,8 @@ XML と文字列幅を C# で表し、SQL 出力を公開 C# から組み立て�
 Manager の最初の実行では隔離データ領域を未指定のまま起動し、領域を使う3件が失敗した。同じビルドに隔離領域と生成器を指定した再試験では、15件が合格した。表グループの右ペイン、SQL 名を明示した関連、定義のみ・行込みの直接出力と復元ファイルを確認した。[Manager の試験ログ](../../bin/handwritten-csharp-20261211/manager-isolated/stdout.log)
 
 ## 列・ルーチンと対応済みの表ルール
+
+複文テーブル値関数の戻り列で幅が指定された `nvarchar(n)` は `FixedText<TBuffer>` として生成する。C# 実行で容量を検査し、SQL 向けの結果では文字列を返す。SQL エクスポートは戻り行型のコンストラクターとプロパティから列名・順序・幅・NULL 許容を取得し、列挙本体から分岐と戻り行を復元する。引数と戻り列の指定を C# から導出できる場合、別の署名を生成しない。
 
 対応する DEFAULT・CHECK・挿入後トリガーは C# の本体と型付き指定に移した。特殊な外部キーは行型と列の C# 名で参照し、列の `SqlName` が C# の識別子と異なるケースを確認した。列宣言は `ColumnRules` に移し、AdventureWorks の試験用ソース71ファイルも同じ書き方に更新した。ルーチン署名は `RoutineRules` で幅・精度・テーブル値引数を型付きで表す。型付き XML の検証で XSD の改行を文字列リテラルへ変換する処理と、XML 値を MemoryPack の行として保存する処理を修正した。ローカル SQL Server を含む DB の対象14件が合格した。[試験ログ](../../bin/typed-remaining-rules-20261211/r7/stdout.log)
 

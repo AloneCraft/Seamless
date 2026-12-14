@@ -40,12 +40,6 @@ public abstract class DatabaseSchema {
     protected static void AssignRelation<TKey,TRecord>(Relation<TKey,TRecord> target,Relation<TKey,TRecord> value) where TKey:notnull=>
         target.Backing.Assign(RelationAdmission.Admit(value.Backing));
 
-    protected MaterializedView<TKey,TRecord> MaterializedView<TKey,TRecord>(
-        Func<TRecord,TKey> keySelector,
-        [CallerMemberName] string name="")
-        where TKey:struct
-        where TRecord:struct=>this.database.GetMaterializedView(keySelector,$"{this.Name}.{name}");
-
     protected StoredProcedure<TResult> StoredProcedure<TResult>(
         Func<TResult> definition,
         [CallerMemberName] string name="")=>

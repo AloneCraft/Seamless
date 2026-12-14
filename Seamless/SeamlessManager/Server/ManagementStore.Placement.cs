@@ -69,7 +69,7 @@ public sealed partial class ManagementStore{
         }
     }
 
-    internal string[] CheckDatabaseDeletionPlacements(DefinitionVersion version){
+    internal string[] CheckDatabaseDeletionPlacements(DefinitionVersion version,bool reportProgress=false){
         this.RequirePlacement(version);
         if(!TryNamedGeneration(version.StoragePath,out var currentEntry,out var current)){
             throw new IOException("削除対象の公開世代を特定できません。"+version.StoragePath);
@@ -83,53 +83,65 @@ public sealed partial class ManagementStore{
             .Where(published=>published.Definition.Kind==DefinitionKind.Database&&published.Definition.Id!=version.Definition.Id)
             .Select(published=>TryNamedGeneration(published.StoragePath,out var entry,out _)?entry:null)
             .OfType<string>().ToHashSet(names);
-        // リンク先や、別のDB・由来が不明なファイルを巻き込まない。
+        // 公開の作業フォルダーを元の場所に保全するため、公開世代ごとに退避する。
         var owned=new List<string>();
+        if(reportProgress){OperationProgressBoard.SetTotal(entries.Count,"placements");}
         foreach(var entry in entries.OrderBy(entry=>entry,names)){
             var directory=this.DatabaseGenerationSource(entry);
             _=ManagementPlacement.DirectoryPath(directory);
             if(names.Equals(entry,currentEntry)&&!Directory.Exists(Path.Combine(directory,current))){
                 throw new IOException("削除対象の公開世代がありません。"+directory);
             }
-            if(!Directory.Exists(directory)){continue;}
+            if(!Directory.Exists(directory)){
+                if(reportProgress){OperationProgressBoard.Add(1);}
+                continue;
+            }
             if(otherEntries.Contains(entry)){throw new IOException("別の公開DBがこの世代フォルダーを使用しています。"+directory);}
             foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
                 var folder=Path.GetFileName(path);
+                if(folder.StartsWith(".pending-",StringComparison.Ordinal)&&Guid.TryParseExact(folder.AsSpan(9),"N",out _)&&
+                    GenerationRemovalDirectoryExists(path)){
+                    continue;
+                }
                 if(!ManagementPlacement.TryVersionDirectory(folder,out var number)){
                     throw new IOException("DBの所有を確認できない項目が残っているため削除できません。"+path);
                 }
-                var placement=ReadPlacement(path,entry,Path.Combine("generations",entry,folder),number);
+                var relative=Path.Combine("generations",entry,folder);
+                var placement=ReadPlacement(path,entry,relative,number);
                 if(placement.Definition?.Id!=version.Definition.Id||
                     names.Equals(entry,currentEntry)&&names.Equals(folder,current)&&placement.ArtifactHash!=version.ArtifactHash){
                     throw new IOException("DBの所有を確認できない項目が残っているため削除できません。"+path);
                 }
+                owned.Add(relative);
             }
-            owned.Add(entry);
+            if(reportProgress){OperationProgressBoard.Add(1);}
         }
-        return owned.ToArray();
+        return owned.Order(names).ToArray();
     }
 
     internal void StageDatabaseGenerationRemoval(DatabaseGenerationRemoval removal){
         var staged=this.DatabaseGenerationRemovalPath(removal);
+        var sources=removal.GenerationPaths.Select(this.DatabaseGenerationRemovalSource).ToArray();
         if(Path.Exists(staged)){throw new IOException("世代の退避先が使用されています。"+staged);}
         Directory.CreateDirectory(staged);
         this.Write(()=>this.Put("databaseGenerationRemoval",removal.OperationId.ToString("N"),removal));
         try{
-            for(var index=0;index<removal.Entries.Length;index++){
-                Directory.Move(this.DatabaseGenerationSource(removal.Entries[index]),Path.Combine(staged,index.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            for(var index=0;index<sources.Length;index++){
+                Directory.Move(sources[index],StagedGenerationPath(staged,index));
+                OperationProgressBoard.Add(1);
             }
         }
         catch{this.RecoverDatabaseGenerationRemoval(removal);throw;}
     }
 
-    internal void RecoverDatabaseGenerationRemoval(DatabaseGenerationRemoval removal){
+    internal void RecoverDatabaseGenerationRemoval(DatabaseGenerationRemoval removal,bool reportProgress=false){
         var staged=this.DatabaseGenerationRemovalPath(removal);
+        var sources=removal.GenerationPaths.Select(this.DatabaseGenerationRemovalSource).ToArray();
         var key=removal.OperationId.ToString("N");
         if(this.Read<DefinitionVersion>("active",removal.DatabaseId) is not null){
-            for(var index=0;index<removal.Entries.Length;index++){
-                var source=this.DatabaseGenerationSource(removal.Entries[index]);
-                var saved=Path.Combine(staged,index.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                SourceWorkspace.CheckLinks(saved);
+            for(var index=0;index<sources.Length;index++){
+                var source=sources[index];
+                var saved=StagedGenerationPath(staged,index);
                 if(GenerationRemovalDirectoryExists(saved)){Directory.Move(saved,source);}
                 if(!GenerationRemovalDirectoryExists(source)){throw new IOException("削除を取り消したDBの世代フォルダーがありません。"+source);}
             }
@@ -141,15 +153,14 @@ public sealed partial class ManagementStore{
             this.Read<DeletedDatabase>("deletedDatabase",key) is not{} deleted||deleted.NoBackup!=(operation.BackupPath is null)){
             throw new InvalidDataException("世代の削除記録が管理DBと一致しません。"+staged);
         }
+        var names=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
         if(GenerationRemovalDirectoryExists(staged)){
             if(deleted.NoBackup){
                 if(!removal.AssemblyRetired){
-                    if(!TryNamedGeneration(deleted.Database.StoragePath,out var entry,out var version)){
-                        throw new InvalidDataException("削除対象のDB世代の配置が不正です。"+staged);
-                    }
-                    var index=Array.FindIndex(removal.Entries,name=>string.Equals(name,entry,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal));
+                    var published=this.DatabaseGenerationRemovalSource(deleted.Database.StoragePath);
+                    var index=Array.FindIndex(sources,source=>names.Equals(source,published));
                     if(index<0){throw new InvalidDataException("退避したDB世代が削除記録にありません。"+staged);}
-                    var generation=Path.Combine(staged,index.ToString(System.Globalization.CultureInfo.InvariantCulture),version);
+                    var generation=StagedGenerationPath(staged,index);
                     SourceWorkspace.CheckLinks(generation);
                     this.RetirePublishedDatabaseAssembly(deleted.Database.StoragePath,null,generation);
                     this.Write(()=>this.Put("databaseGenerationRemoval",key,removal with{AssemblyRetired=true}));
@@ -157,7 +168,15 @@ public sealed partial class ManagementStore{
             }else{
                 this.CheckDatabaseDeletionBackup(deleted,key);
             }
-            Directory.Delete(staged,recursive:true);
+            var generations=Enumerable.Range(0,sources.Length).Select(index=>StagedGenerationPath(staged,index))
+                .Where(GenerationRemovalDirectoryExists).ToArray();
+            DeleteStagedGenerations(generations,reportProgress);
+            Directory.Delete(staged);
+        }
+        foreach(var parent in sources.Select(Path.GetDirectoryName).OfType<string>().Distinct(names)){
+            if(GenerationRemovalDirectoryExists(parent)&&!Directory.EnumerateFileSystemEntries(parent).Any()){
+                Directory.Delete(parent);
+            }
         }
         if(this.FindDatabase(operation.Database) is null){this.SetDeletionMarker(operation.Database,false);}
         this.DeleteDraftFile(operation.Owner,removal.DatabaseId);
@@ -165,6 +184,37 @@ public sealed partial class ManagementStore{
             this.Put<DatabaseGenerationRemoval?>("databaseGenerationRemoval",key,null);
             this.Put("operation",key,operation with{State=OperationState.Succeeded,Error=null});
         });
+    }
+
+    internal static void DeleteStagedGenerations(IReadOnlyList<string> generations,bool reportProgress=false){
+        long total=0;
+        using(reportProgress?OperationProgressBoard.Step("削除項目を数える",total:generations.Count,unit:"generations"):null){
+            foreach(var generation in generations){
+                total+=EnumerateGenerationEntries(generation).LongCount();
+                if(reportProgress){OperationProgressBoard.Add(1);}
+            }
+        }
+        using var deleting=reportProgress?OperationProgressBoard.Step("世代フォルダーを削除する",heavy:true):null;
+        OperationProgressBoard.SetTotal(total,"entries");
+        var entries=generations.SelectMany(EnumerateGenerationEntries);
+        foreach(var entry in entries){
+            if(entry.IsDirectory){Directory.Delete(entry.Path);}
+            else{File.Delete(entry.Path);}
+            OperationProgressBoard.Add(1);
+        }
+    }
+
+    private static IEnumerable<(string Path,bool IsDirectory)> EnumerateGenerationEntries(string directory){
+        foreach(var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos()){
+            var attributes=entry.Attributes;
+            var isDirectory=(attributes&FileAttributes.Directory)!=0;
+            if(isDirectory&&(attributes&FileAttributes.ReparsePoint)==0){
+                foreach(var child in EnumerateGenerationEntries(entry.FullName)){yield return child;}
+            }else{
+                yield return (entry.FullName,isDirectory);
+            }
+        }
+        yield return (directory,true);
     }
 
     private void CheckDatabaseDeletionBackup(DeletedDatabase deleted,string key){
@@ -183,11 +233,14 @@ public sealed partial class ManagementStore{
     }
 
     private string DatabaseGenerationRemovalPath(DatabaseGenerationRemoval removal){
-        if(removal.Entries.Length==0||removal.OperationId==Guid.Empty){throw new InvalidDataException("世代の削除先が不正です。");}
+        if(removal.GenerationPaths is not{Length:>0}||removal.OperationId==Guid.Empty){throw new InvalidDataException("世代の削除先が不正です。");}
         var staged=Path.Combine(this.Root,"removed-generations",removal.OperationId.ToString("N"));
         SourceWorkspace.CheckLinks(staged);
         return staged;
     }
+
+    private static string StagedGenerationPath(string staged,int index)=>
+        Path.Combine(staged,index.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
     private static bool GenerationRemovalDirectoryExists(string path){
         FileAttributes attributes;
@@ -203,6 +256,15 @@ public sealed partial class ManagementStore{
     private string DatabaseGenerationSource(string entry){
         if(!ManagementPlacement.IsEntryName(entry)){throw new InvalidDataException("世代の削除元が不正です。");}
         var source=Path.Combine(this.Root,"generations",entry);
+        SourceWorkspace.CheckLinks(source);
+        return source;
+    }
+
+    private string DatabaseGenerationRemovalSource(string relative){
+        if(!TryNamedGeneration(relative,out var entry,out var folder)||!ManagementPlacement.TryVersionDirectory(folder,out _)){
+            throw new InvalidDataException("世代の削除元が不正です。"+relative);
+        }
+        var source=Path.Combine(this.DatabaseGenerationSource(entry),folder);
         SourceWorkspace.CheckLinks(source);
         return source;
     }

@@ -181,11 +181,6 @@ public static partial class DatabaseDesigner{
         if(selected.Count==0&&reason is null){reason="この対象に対応するFLinq展開計画がありません。定数を返す処理などは生成対象外です。対応するLINQ演算を含む場合は、ソース版とSDKでのビルド・取り込み・明示適用を確認してください。";}
         return new(objectId,methods.Keys.ToArray(),selected.ToArray(),reason);
     }
-    private static IMethodSymbol? PlanTargetMethod(IEnumerable<IMethodSymbol> candidates){
-        var methods=candidates.Take(2).ToArray();
-        if(methods.Length>1){throw new ManagementException("Unsupported","実行計画の対象メソッドが複数あります。オーバーロードを区別できる宣言を指定してください。");}
-        return methods.SingleOrDefault();
-    }
     private static bool PlanTraversableBody(SyntaxNode node,SemanticModel semantic){
         if(node is LocalFunctionStatementSyntax){return false;}
         if(node is not AnonymousFunctionExpressionSyntax lambda){return true;}

@@ -17,7 +17,7 @@ public sealed partial class FLinqIncrementalGenerator {
         &&invocation.ArgumentList.Arguments[0].NameColon?.Name.Identifier.ValueText=="count";
 
     internal sealed partial class GenerationPipeline {
-    private bool CompareImportedPrimaryKeyJoin=>(this.state.Target.ImportedStandaloneView||this.state.校正判定型 is not null)
+    private bool CompareStandalonePrimaryKeyJoin=>(this.state.Target.StandaloneView is{MethodKind:MethodKind.PropertyGet}||this.state.校正判定型 is not null)
         &&(this.state.Configuration.Optimizations&LinqOptimizations.Rewrite)!=0;
 
     private 取り込み表の主キー探索の証明? ProveStandaloneJoinPrimaryKey(InvocationExpressionSyntax invocation,SemanticModel model){
@@ -152,7 +152,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 this.state.Configuration,
                 this.state.Trace,
                 this.state.Target.CounterInstrumentation,
-                this.CompareImportedPrimaryKeyJoin?call=>this.ProveStandaloneJoinPrimaryKey(call,semanticModel):null),
+                this.CompareStandalonePrimaryKeyJoin?call=>this.ProveStandaloneJoinPrimaryKey(call,semanticModel):null),
             unsafeAccessorCollector,
             recordStageExpression,
             captureNamedTerminal:this.state.Target.StandaloneView is not null,
@@ -522,7 +522,7 @@ public sealed partial class FLinqIncrementalGenerator {
             return false;
         }
 
-        if(fragment is Join join&&this.CompareImportedPrimaryKeyJoin){
+        if(fragment is Join join&&this.CompareStandalonePrimaryKeyJoin){
             join.取り込み表の主キー探索を使う(this.ProveStandaloneJoinPrimaryKey(invocation,semanticModel));
         }
         if(fragment is SelectManyBase selectMany){

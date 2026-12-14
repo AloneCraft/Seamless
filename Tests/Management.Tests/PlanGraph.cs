@@ -41,10 +41,9 @@ public sealed class PlanGraph{
         });
     }
 
-    [Fact]public async Task MaskedSnapshotDropsCodeEvenWhenAReusedGraphStillHasTheOldTooltipMap(){
+    [Fact]public async Task ChangedPlanDropsCodeEvenWhenAReusedGraphStillHasTheOldTooltipMap(){
         var plan=Create(2,[Node("node0")]) with{SourceHash=new('A',64),GeneratedBodyHash=new('B',64)};
-        var target=new QueryPlanResult("db",1,new('C',64),new('D',64),false,new("query",[plan.MethodKey],[plan]));
-        var masked=PlanSnapshot.Create(target,plan).Data.Plan;
+        var masked=plan with{Nodes=plan.Nodes.Select(node=>node with{SourcePath=null,Length=0}).ToArray()};
         using var services=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
@@ -94,9 +93,6 @@ public sealed class PlanGraph{
         }
         var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("SyntheticScaleFixture:"+shape)));
         var plan=Create(2,nodes) with{MethodKey="SyntheticScaleFixture."+shape,GeneratorVersion="SyntheticScaleFixture",GeneratorBuild="NotExecuted",SourceHash=hash,GeneratedBodyHash=hash,Edges=edges.ToArray(),Diagnostics=["Synthetic scale fixture. This graph was not executed."]};
-        var snapshot=ScaleSnapshot(plan,shape);var bytes=snapshot.ToJson();
-        Assert.InRange(bytes.Length,1,PlanSnapshot.MaximumBytes);
-        var restored=PlanSnapshot.Read(bytes);plan=restored.Data.Plan;
         Assert.Equal(Plan.MaximumNodes,plan.Nodes.Length);Assert.Equal(edges.Count,plan.Edges.Length);
 
         var layoutAllocation=GC.GetAllocatedBytesForCurrentThread();var layoutClock=Stopwatch.StartNew();
@@ -122,8 +118,7 @@ public sealed class PlanGraph{
         Assert.Equal(1,Count(rendered.Html,"class=\"計画入力参照 計画合成接続\""));
         Assert.Equal(Plan.MaximumNodes,Count(rendered.Html,"class=\"計画簡略ノード\""));
         Assert.Equal(1,Count(rendered.Html,"class=\"計画グラフノード 計画表示結果\""));
-        this.output.WriteLine(JsonSerializer.Serialize(new{Measurement="PlanGraphScale",Shape=shape,Nodes=nodes.Length,Edges=edges.Count,SnapshotBytes=bytes.Length,LayoutMilliseconds=layoutClock.Elapsed.TotalMilliseconds,LayoutThreadAllocatedBytes=layoutAllocation,RenderMilliseconds=rendered.Milliseconds,RenderProcessAllocatedBytes=rendered.AllocatedBytes,HtmlUtf8Bytes=Encoding.UTF8.GetByteCount(rendered.Html),LayoutWidth=layout.幅,LayoutHeight=layout.高さ,PerformanceThresholdApplied=false}));
-        ExportScaleSnapshot(shape,bytes);
+        this.output.WriteLine(JsonSerializer.Serialize(new{Measurement="PlanGraphScale",Shape=shape,Nodes=nodes.Length,Edges=edges.Count,LayoutMilliseconds=layoutClock.Elapsed.TotalMilliseconds,LayoutThreadAllocatedBytes=layoutAllocation,RenderMilliseconds=rendered.Milliseconds,RenderProcessAllocatedBytes=rendered.AllocatedBytes,HtmlUtf8Bytes=Encoding.UTF8.GetByteCount(rendered.Html),LayoutWidth=layout.幅,LayoutHeight=layout.高さ,PerformanceThresholdApplied=false}));
     }
 
     [Fact]public async Task LargeGraphCullsDetailsButRetainsCrossingEdgesAndFullModelSearch(){
@@ -165,29 +160,6 @@ public sealed class PlanGraph{
             graph.SetZoom(100);Assert.Equal(0,graph.DetailedCount);
             await graph.表示範囲変更Async(graph.Generation,2,0,0,100000,100000,100);Assert.Equal(256,graph.DetailedCount);
         });
-    }
-
-    private static PlanSnapshot ScaleSnapshot(Plan plan,string shape){
-        var input=Environment.GetEnvironmentVariable("SEAMLESS_PLAN_SCALE_INPUT");
-        if(!string.IsNullOrEmpty(input)){
-            var path=OwnedScalePath(input);Assert.InRange(new FileInfo(path).Length,1,PlanSnapshot.MaximumBytes);
-            var source=PlanSnapshot.Read(File.ReadAllBytes(path));
-            plan=plan with{Diagnostics=[..plan.Diagnostics,"Derived from snapshot content hash "+source.ContentHash]};
-        }
-        var target=new QueryPlanResult("synthetic-scale",1,plan.SourceHash,plan.SourceHash,false,new("synthetic-"+shape,[plan.MethodKey],[plan]));
-        return PlanSnapshot.Create(target,plan,includeCode:true);
-    }
-    private void ExportScaleSnapshot(string shape,byte[] bytes){
-        var output=Environment.GetEnvironmentVariable("SEAMLESS_PLAN_SCALE_OUTPUT");if(string.IsNullOrEmpty(output)){return;}
-        Assert.False(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SEAMLESS_PLAN_SCALE_INPUT")),"Export requires the fixed P0 snapshot input.");
-        var directory=OwnedScalePath(output);Directory.CreateDirectory(directory);
-        var path=Path.Combine(directory,"synthetic-"+shape+".json");
-        using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);stream.Write(bytes);
-        this.output.WriteLine("SyntheticScaleSnapshot="+path);
-    }
-    private static string OwnedScalePath(string value){
-        var path=Path.GetFullPath(value);var root=Path.GetFullPath(OperatingSystem.IsWindows()?"F:/Seamless":"/mnt/f/Seamless")+Path.DirectorySeparatorChar;
-        if(!path.StartsWith(root,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal)){throw new InvalidOperationException("Scale snapshot input/output must remain under F:/Seamless.");}return path;
     }
 
     [Fact]public void SharedInputHasOneNodeAndTerminatesAboveDisplayResult(){

@@ -260,6 +260,8 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
         }
         return IsContainer(named.ContainingType)
             ||named.ContainingType is{} parent&&IsContainer(parent.ContainingType)&&parent.Name is "Reader" or "TypedTransaction"
+            ||named is{Name:"IReader",TypeKind:TypeKind.Interface}&&named.GetMembers("Database").OfType<IPropertySymbol>()
+                .Any(property=>property.Type is INamedTypeSymbol{Name:"IReader"} reader&&IsContainer(reader.ContainingType))
             ||named.InstanceConstructors.Any(constructor=>constructor.Parameters.Length==2
                 &&constructor.Parameters[0].Type.ToDisplayString()=="Seamless.Database.Client.NativeTransaction"
                 &&constructor.Parameters[1].Name=="schemaFingerprint");

@@ -9,6 +9,15 @@ const source = await readFile(new URL(sourcePath, import.meta.url), 'utf8');
 const start = source.indexOf("if (typeof customElements !== 'undefined' && !customElements.get('manager-stopwatch'))");
 assert.ok(start >= 0);
 
+test('the import clock is hosted in a floating notice separate from its action footer', async () => {
+    const components = '../Seamless/SeamlessManager/Components/';
+    const markup = await readFile(new URL(components + '外部DB取り込み.razor', import.meta.url), 'utf8');
+    const clock = await readFile(new URL(components + '管理経過時計.razor', import.meta.url), 'utf8');
+    assert.match(markup, /<div class="処理通知 取り込み処理通知">\s*<管理経過時計[^\n]+\/>\s*<\/div>/u);
+    assert.doesNotMatch(markup.split('<footer')[1], /<管理経過時計/u);
+    assert.doesNotMatch(clock, /<details|<summary/u);
+});
+
 test('the notice can change sides around the cursor with a safe path', () => {
     const frame = { left: 0, right: 300, top: 0, bottom: 220 };
     const mouse = { x: 3, y: 76 };
@@ -33,15 +42,6 @@ test('the notice can change sides around the cursor with a safe path', () => {
 function fixture(overlay = true) {
     let now = 0, sequence = 0, Clock;
     const timers = new Map();
-    const documentHandlers = new Map();
-    const summary = { focused: false, focus() { this.focused = true; } };
-    const list = { closest: () => details.open ? details : null };
-    const details = {
-        open: false,
-        matches: selector => selector === '.進捗工程一覧',
-        contains: target => target === list || target === summary,
-        querySelector: selector => selector === 'summary' ? summary : null
-    };
     const fields = Object.fromEntries(['label-text','target-text','time','total="actual"']
         .map(name => ['[data-clock-' + name + ']', { textContent: '' }]));
     class Element {
@@ -57,18 +57,12 @@ function fixture(overlay = true) {
         removeAttribute(name) { this.attributes.delete(name); }
         hasAttribute(name) { return this.attributes.has(name); }
         toggleAttribute(name, enabled) { if (enabled) this.setAttribute(name); else this.removeAttribute(name); }
-        querySelector(selector) {
-            if (selector === '.進捗工程一覧[open]') return details.open ? details : null;
-            return fields[selector] ?? null;
-        }
+        querySelector(selector) { return fields[selector] ?? null; }
     }
     runInNewContext(source.slice(start), {
         HTMLElement: Element,
         customElements: { get() {}, define(_name, constructor) { Clock = constructor; } },
-        document: {
-            addEventListener(type, callback) { documentHandlers.set(type, callback); },
-            querySelectorAll() { return details.open ? [details] : []; }
-        },
+        document: { addEventListener() {} },
         addEventListener() {},
         requestAnimationFrame: () => 1,
         queueMicrotask,
@@ -101,43 +95,11 @@ function fixture(overlay = true) {
             }
             now = end;
         },
-        list(open) {
-            details.open = open;
-            clock.handlers.get('toggle')({ target: details });
-        },
         dismiss() {
             clock.handlers.get('click')({ target: { closest: selector => selector === '[data-clock-dismiss]' } });
-        },
-        outside() {
-            documentHandlers.get('click')({ target: {} });
-            return details.open;
-        },
-        inside() {
-            documentHandlers.get('click')({ target: summary });
-            return details.open;
-        },
-        escape() {
-            let handled = false;
-            documentHandlers.get('keydown')({ key: 'Escape', target: list, preventDefault() { handled = true; }, stopPropagation() {} });
-            return { open: details.open, focused: summary.focused, handled };
-        },
-        tabOutside() {
-            documentHandlers.get('focusin')({ target: {} });
-            return details.open;
         }
     };
 }
-
-test('the progress list closes outside and Escape returns keyboard focus to its summary', () => {
-    const view = fixture();
-    view.list(true);
-    assert.equal(view.inside(), true);
-    assert.equal(view.outside(), false);
-    view.list(true);
-    assert.deepEqual(view.escape(), { open: false, focused: true, handled: true });
-    view.list(true);
-    assert.equal(view.tabOutside(), false);
-});
 
 test('a completed overlay expires once and stays hidden after the same result renders again', async () => {
     const view = fixture();
@@ -168,14 +130,9 @@ test('a pending receipt and its running operation are protected from an older re
     assert.equal(view.clock.hidden, true);
 });
 
-test('reading the stage list pauses dismissal and the close button works immediately', async () => {
+test('the close button dismisses a completed overlay immediately', async () => {
     const view = fixture();
     await view.render('succeeded');
-    view.list(true);
-    view.advance(9000);
-    assert.equal(view.clock.hidden, false);
-    view.list(false);
-    view.advance(4999);
     assert.equal(view.clock.hidden, false);
     view.dismiss();
     assert.equal(view.clock.hidden, true);

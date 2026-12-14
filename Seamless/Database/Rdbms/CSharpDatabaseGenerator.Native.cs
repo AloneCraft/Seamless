@@ -241,8 +241,7 @@ public static partial class CSharpDatabaseGenerator{
     }
 
     private static string?PreservedTableFeatures(TableCatalog table,bool editableDefaults,IReadOnlyDictionary<string,string> checks,
-        IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,SqlServer.AuthoredSqlTrigger> authoredTriggers,
-        IReadOnlySet<ForeignKeyCatalog> declaredForeignKeys){
+        IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,SqlServer.AuthoredSqlTrigger> authoredTriggers){
         var features=new List<object>();
         foreach(var column in table.Columns){
             if(column.IsIdentity&&!editableDefaults){features.Add(new{Kind="Identity",column.Name,column.IdentitySeed,column.IdentityIncrement,column.InitialIdentityValue,column.IsIdentityNotForReplication});}
@@ -259,16 +258,6 @@ public static partial class CSharpDatabaseGenerator{
                 else{features.Add(new{Kind="Computed",column.Name,column.ComputedDefinition,column.IsComputedPersisted});}
             }
         }
-        // 主キーの名前・列の順と向き・索引の種類も、書き出しで元の形に戻すために残す。
-        if(table.PrimaryKey is{} primaryKey&&!primaryKey.Columns.Any(key=>table.Columns.Any(column=>column.Name==key.Name&&column.IsSynthetic))&&
-            !editableDefaults){features.Add(new{Kind="PrimaryKey",Definition=primaryKey});}
-        if(!editableDefaults){
-            foreach(var key in table.UniqueKeys){features.Add(new{Kind="UniqueKey",Definition=key});}
-        }
-        // 外部キーの列の組はタプルで持つが、JSON はタプルの中身(フィールド)を書かず [{}] になるので、名前付きで書く。
-        if(!editableDefaults){
-            foreach(var key in table.ForeignKeys.Where(key=>!declaredForeignKeys.Contains(key))){features.Add(new{Kind="ForeignKey",Definition=new{key.Name,key.ReferencedSchema,key.ReferencedTable,Columns=key.Columns.Select(static pair=>new{pair.Column,pair.ReferencedColumn}).ToArray(),key.DeleteAction,key.UpdateAction,key.IsSystemNamed,key.IsDisabled,key.IsNotTrusted}});}
-        }
         foreach(var check in table.CheckConstraints){
             if(checks.ContainsKey(check.Name)){continue;}
             var expression=check.Expression??SqlServer.SqlServerConstraintExpression.Parse(check.Definition,check:true);
@@ -277,21 +266,52 @@ public static partial class CSharpDatabaseGenerator{
             }else{features.Add(new{Kind="Check",Definition=check});}
         }
         foreach(var trigger in table.Triggers){
-            if(authoredTriggers.TryGetValue(trigger.Name,out var body)){
-                features.Add(new{Kind="Trigger",Definition=new{trigger.Name,trigger.IsInsteadOf,trigger.IsDisabled,AuthoredBody=body}});
-            }else if(!triggers.ContainsKey(trigger.Name)){
+            if(!authoredTriggers.ContainsKey(trigger.Name)&&!triggers.ContainsKey(trigger.Name)){
                 features.Add(new{Kind="Trigger",Definition=new{trigger.Name,trigger.IsInsteadOf,trigger.IsDisabled,trigger.Program}});
             }
         }
-        if(table.AdditionalIndexes is{} indexes){features.Add(new{Kind="AdditionalIndexes",Definition=indexes});}
+        if(table.AdditionalIndexes is{} indexes){
+            var retained=indexes.Where(static index=>!CanDeclareIndex(index)).ToArray();
+            if(retained.Length>0){features.Add(new{Kind="AdditionalIndexes",Definition=retained});}
+        }
         if(table.MemoryOptimized is{} memory){features.Add(new{Kind="MemoryOptimized",Definition=memory});}
         if(features.Count==0){return null;}
         return global::System.Text.Json.JsonSerializer.Serialize(features);
     }
 
-    private static bool CanDerivePrimaryKey(TableCatalog table,PrimaryKeyCatalog key){
-        return !key.IsSystemNamed&&key.Name=="PK_"+table.Name&&key.IndexType is null or 1&&key.Compression is null&&
+    private static bool CanDeclareIndex(SqlAdditionalIndex index)=>
+        index is{UnsupportedReason:null,Definition:{} definition}&&Enum.IsDefined(definition.Kind);
+
+    private static bool CanDeriveSecondaryIndex(SqlAdditionalIndex index)=>index is{
+        UnsupportedReason:null,
+        Definition:{
+            Kind:SqlAdditionalIndexKind.Nonclustered,Keys.Length:>0,IncludedColumns.Length:0,
+            Options:{FillFactor:0,PadIndex:false,IgnoreDuplicateKeys:false,AllowRowLocks:true,AllowPageLocks:true}
+        }
+    };
+
+    private static bool CanDerivePrimaryKey(SchemaCatalog schema,TableCatalog table,PrimaryKeyCatalog key,bool managedImport){
+        var defaultName="PK_"+table.Name;
+        if(!managedImport){
+            return key.Name==defaultName&&!key.IsSystemNamed&&key.IndexType is null&&key.Compression is null&&
+                key.Columns.All(static column=>!column.IsDescending);
+        }
+        var conventionalName=key.Name==defaultName+"_"+string.Join("_",key.Columns.Select(static column=>column.Name))
+            &&!PrimaryKeyNameTaken(schema,table,defaultName);
+        return (key.IsSystemNamed||key.Name==defaultName||conventionalName)&&key.IndexType is null or 1&&key.Compression is null&&
             key.Columns.All(static column=>!column.IsDescending);
+    }
+
+    private static bool PrimaryKeyNameTaken(SchemaCatalog schema,TableCatalog table,string name){
+        return schema.Views.Any(view=>Matches(view.Name))||schema.Routines.Any(routine=>Matches(routine.Name))
+            ||schema.Tables.Any(candidate=>Matches(candidate.Name)||Matches(candidate.PrimaryKey?.Name)
+                ||candidate.Columns.Any(column=>Matches(column.DefaultConstraintName))
+                ||candidate.UniqueKeys.Any(key=>Matches(key.Name))||candidate.ForeignKeys.Any(key=>Matches(key.Name))
+                ||candidate.CheckConstraints.Any(check=>Matches(check.Name))||candidate.Triggers.Any(trigger=>Matches(trigger.Name)))
+            ||table.SecondaryIndexes.Any(index=>Matches(index.Name))
+            ||(table.AdditionalIndexes??[]).Any(index=>Matches(index.Name));
+
+        bool Matches(string? candidate)=>string.Equals(name,candidate,StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>新世代向けのネイティブ保存型を選択する。既存世代の保存形式は変更しない。</summary>

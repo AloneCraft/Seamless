@@ -202,9 +202,8 @@ export function コード入力操作を初期化(根) {
 export function コードの高さを確保(要素, 最小) {
     const 作業領域 = 要素.closest('.作業領域');
     const 文書 = 要素.closest('.文書領域');
-    const フッター = 作業領域?.querySelector('.作業フッター');
     const 下余白 = 文書 ? parseFloat(getComputedStyle(文書).paddingBottom) || 0 : 0;
     const 下端 = Math.min(window.innerHeight, 作業領域?.getBoundingClientRect().bottom ?? window.innerHeight);
-    const 高さ = 下端 - Math.max(0, 要素.getBoundingClientRect().top) - 下余白 - (フッター?.offsetHeight ?? 0);
+    const 高さ = 下端 - Math.max(0, 要素.getBoundingClientRect().top) - 下余白;
     return Math.max(最小, Math.floor(高さ));
 }

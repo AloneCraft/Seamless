@@ -58,10 +58,13 @@ internal sealed partial class NativeRuntime{
         var metadata=this.store.Read<QueryAuditMetadata>("queryAudit",query.Result.ArtifactHash);if(metadata is not null){QueryAuditMetadataBuilder.Validate(metadata,definition.Source.Hash(),query.Result.ArtifactHash);}
         return new(Guid.NewGuid(),null,started,DateTimeOffset.UtcNow,this.store.InstanceId,ManagementStore.Normalize(user.Name),this.store.CurrentDatabase(definition),definition.Id,AuditAction.DataChange,AuditOutcome.Succeeded,null,query.Result.ArtifactHash,transaction,"Committed",null,metadata?.Namespace,metadata?.TypeName,metadata?.MethodName,metadata?.MethodSignature,metadata?.QueryTemplate,metadata?.ModuleId,metadata?.MetadataToken);
     }
-    internal AuditOrigin[] DrainDatabaseDeletionAudit(string databaseId,string[] entries,CancellationToken cancellation){
+    internal AuditOrigin[] DrainDatabaseDeletionAudit(string databaseId,string[] generationPaths,CancellationToken cancellation){
         var names=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;
+        var removing=generationPaths.ToHashSet(names);
         var origins=this.store.PlacementRecords<AuditOrigin>("auditOrigin").Where(origin=>origin.DefinitionId==databaseId&&!origin.Drained&&
-            ManagementStore.TryNamedGeneration(origin.StoragePath,out var name,out _)&&entries.Contains(name,names)).ToArray();
+            ManagementStore.TryNamedGeneration(origin.StoragePath,out var name,out var folder)&&
+            removing.Contains(Path.Combine("generations",name,folder))).ToArray();
+        OperationProgressBoard.SetTotal(origins.LongLength,"audit-origins");
         for(var index=0;index<origins.Length;index++){
             var key=origins[index].WalId.ToString("N");
             do{
@@ -74,6 +77,7 @@ internal sealed partial class NativeRuntime{
                     throw new ManagementException("RecoveryRequired","削除前の監査ログの転記が進みません。"+key);
                 }
             }while(!origins[index].Drained&&origins[index].AcknowledgedLsn<origins[index].DurableLsn);
+            OperationProgressBoard.Add(1);
         }
         return origins;
     }

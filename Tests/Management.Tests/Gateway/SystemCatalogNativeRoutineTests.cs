@@ -192,13 +192,13 @@ namespace Seamless.Database.Gateway.Tests{
 }
 namespace BridgeFixture{
     public sealed class Database:DatabaseContainer;
-    // 生成される入口(I<スキーマ>Reader)の代わり。関数はその拡張メンバーとして書く。
-    public interface IDboReader;
 }
+// 生成されるスキーマの IReader の代わり。
+namespace BridgeFixture.Dbo{public interface IReader;}
 namespace BridgeFixture.Functions{
     public static class Dbo{
         public static int Calls;
-        extension(BridgeFixture.IDboReader q){
+        extension(BridgeFixture.Dbo.IReader q){
             public string Lookup(byte? code){Calls++;return code switch{1=>"one",_=>"other"};}
             public Bit? InvertFlag(Bit? value){if(value is not{} bit){return null;}return ~bit;}
         }

@@ -92,8 +92,20 @@ export function 関係図を初期化(画面, 参照) {
     let 強調ID = null, 強調開始 = 0;
     let 表示する選択辺 = null;
     let 移動位置 = null, 位置反映中 = false;
+    const 監視中のカード = new Set();
     const 配置 = () => {
         const カード = カード一覧();
+        const 今のカード = new Set(カード);
+        for (const 表 of 監視中のカード) {
+            if (今のカード.has(表)) continue;
+            サイズ.unobserve(表);
+            監視中のカード.delete(表);
+        }
+        for (const 表 of カード) {
+            if (監視中のカード.has(表)) continue;
+            サイズ.observe(表, { box: 'border-box' });
+            監視中のカード.add(表);
+        }
         const 接続 = 接続一覧().filter(辺 => !辺.hasAttribute('data-relation-preview'))
             .map(({ dataset }) => ({ from: dataset.fromTable, to: dataset.toTable }));
         現在の配置 = 配置を計算(カード.map(表 => ({

@@ -57,8 +57,7 @@ public sealed partial class FLinqIncrementalGenerator {
         TryMatchGenericNamedType(type,"Seamless.Transactions.Collections","TransactionCollection`2",2,out _)
         ||TryMatchGenericNamedType(type,"Seamless.Transactions.Collections","ReadOnlyTransactionCollection`2",2,out _);
     private static bool IsDatabaseRowsType(ITypeSymbol? type)=>TryMatchGenericNamedType(type,"Seamless.Database","DatabaseRows`2",2,out _);
-    private static bool IsDatabaseTableType(ITypeSymbol? type)=>TryMatchGenericNamedType(type,"Seamless.Database","StoredTable`2",2,out _)
-        ||TryMatchGenericNamedType(type,"Seamless.Database","MaterializedView`2",2,out _);
+    private static bool IsDatabaseTableType(ITypeSymbol? type)=>TryMatchGenericNamedType(type,"Seamless.Database","StoredTable`2",2,out _);
 
     // [関係代入] 表のプロパティの型は基底の Table(式も表す型)。型だけでは保存された表か取引の表か分からない。
     private static bool IsBaseTableType(ITypeSymbol? type)=>type is INamedTypeSymbol named

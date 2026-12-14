@@ -140,7 +140,7 @@ public sealed class GatewayVersionedBindingTests{
             var owner=new GatewayTransactionOwner(tx.Id,1);using var a=fixture.A.Database.EnterGatewayVersionedExecution(owner,tx);using var b=fixture.B.Database.EnterGatewayVersionedExecution(owner,tx);
             Assert.True(fixture.A.Database.Accounts.Add(new(1,100)));Assert.True(fixture.B.Database.Accounts.Add(new(1,200)));fixture.A.Database.LoadSummary(new(1,300));
             tx.CreateSavepoint("before");fixture.A.Database.Accounts[1]=new(1,90);Assert.True(fixture.B.Database.Accounts.Replace(1,new(2,180)));Assert.Equal(new[]{2},fixture.B.Database.Accounts.Keys.ToArray());tx.RollbackToSavepoint("before");
-            Assert.Equal(100,fixture.A.Database.Accounts[1].Balance);Assert.Equal(200,fixture.B.Database.Accounts[1].Balance);Assert.Equal(300,fixture.A.Database.Summaries[1].Balance);Assert.Equal(1,fixture.A.Database.Summaries.LongCount);Assert.Equal(new[]{1},fixture.A.Database.Summaries.Keys);Assert.Equal(400,new NativeReport().Total(fixture.A.Database));Assert.Equal(500,new NativeReport().Shapes(fixture.A.Database));await tx.CommitAsync();
+            Assert.Equal(100,fixture.A.Database.Accounts[1].Balance);Assert.Equal(200,fixture.B.Database.Accounts[1].Balance);Assert.Equal(300,fixture.A.Database.Summaries[1].Balance);Assert.Equal(1,fixture.A.Database.Summaries.LongCount);Assert.Equal(new[]{1},fixture.A.Database.Summaries.Keys.ToArray());Assert.Equal(400,new NativeReport().Total(fixture.A.Database));Assert.Equal(500,new NativeReport().Shapes(fixture.A.Database));await tx.CommitAsync();
         }
         DatabaseAssertions.Throws<InvalidOperationException>(()=>fixture.A.Database.Accounts.Count);
         await using(var read=await fixture.Owner.BeginReadOnlyAsync()){

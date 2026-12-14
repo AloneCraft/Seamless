@@ -97,8 +97,9 @@ public sealed class MainPage:TabbedPage{
             if(探索か){
                 SystemResources.Check(true);
                 var オプション=new パラメータスイープ実行オプション{最大スイープ手順数=int.Parse(this.探索手順数.Text),最大成功Count=int.Parse(this.探索最大件数.Text),検索試行Count=32,ケース別タイムアウト=TimeSpan.FromSeconds(double.Parse(this.探索制限秒.Text)),ストレージデバイス容量=long.Parse(this.探索デバイス容量.Text)};
-                var 進捗=new Progress<パラメータスイープ結果>(項目=>表示.Report(番号,項目.ケース名,null,null,null,$"{項目.ケース名}: 最大成功 {項目.最大成功Count:N0} 件 · {項目.失敗種別}"));
-                var 結果=await new CapacitySweepRunner(this.記録).RunAsync(オプション,smoke:this.スモーク探索か.IsChecked,progress:進捗,cancellationToken:取消.Token);
+                var 進捗=new Progress<ScalableProgress>(項目=>表示.Report(番号,"容量探索",項目.Completed,項目.Count,"ケース",
+                    $"{項目.Phase} · {項目.Completed:N0}/{項目.Count:N0} ケース",planKnown:true));
+                var 結果=await new CapacitySweepRunner(this.記録).RunAsync(オプション,smoke:this.スモーク探索か.IsChecked,cancellationToken:取消.Token,timeline:進捗);
                 this.探索結果.Text=JsonSerializer.Serialize(結果,new JsonSerializerOptions{WriteIndented=true});
                 表示.Finish(番号,ProgressOutcome.Succeeded,$"完了 · {結果.Count:N0} ケース");
             }else{

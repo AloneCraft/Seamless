@@ -69,7 +69,7 @@ internal static class SqlServerImportedDefaults{
         if(column.Type.RuntimeType==typeof(Bit)&&column.Type.SqlTypeName=="bit"){
             return expression.Operation==SqlConstraintOperation.Null&&column.Type.IsNullable||expression.TryExactDecimal(out _);
         }
-        if(column.Type.RuntimeType is not null){return false;}
+        if(column.Type.RuntimeType is{} runtime&&runtime!=typeof(SmallMoney)){return false;}
         if(expression.Operation==SqlConstraintOperation.Null){return column.Type.IsNullable;}
         if(expression.Operation==SqlConstraintOperation.NewId){return column.Type.Kind==DatabaseTypeKind.Guid;}
         if(expression.Operation==SqlConstraintOperation.GetDate){return column.Type is{Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime"};}

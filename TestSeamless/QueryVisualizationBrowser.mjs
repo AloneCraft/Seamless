@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { readFile, mkdir, writeFile, rename, stat } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -160,7 +160,7 @@ try {
     if (phase === 'heat') {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerResourceHeatDom.mjs')).href);
         observations.push({ heatHarnessSha256: createHash('sha256').update(await readFile('TestSeamless/ManagerResourceHeatDom.mjs')).digest('hex').toUpperCase() });
-        observations.push(await module.verifyResourceHeat(page, browser, { artifactDirectory, browserDownloadPath: browserPaths.downloadPath }));
+        observations.push(await module.verifyResourceHeat(page, { artifactDirectory }));
     }
     if (phase === 'heat-history') {
         const module = await import(pathToFileURL(path.resolve('TestSeamless/ManagerResourceHeatDom.mjs')).href);
@@ -227,43 +227,11 @@ try {
         await graph.waitFor({ state: 'visible' });
         expect(await page.locator('.計画表示切替 button[data-選択中="true"]').count() === 1, 'Returning to the graph keeps display modes exclusive');
         expect(await graph.locator('.計画グラフ拡大 span').innerText() === scale, 'Graph view state survives card toggle');
-        const downloadSession = await browser.newBrowserCDPSession();
-        await downloadSession.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: browserPaths.downloadPath, eventsEnabled: true });
-        const save = page.getByRole('region', { name: '計画の保存と比較', exact: true });
-        if (await save.locator('details').first().getAttribute('open') === null) await save.locator('summary').first().click();
-        const exportProofs = [];
-        for (const [format, extension] of [['JSON', 'json'], ['SVG', 'svg'], ['HTML', 'html']]) {
-            let guid, filename, finish;
-            const completed = new Promise(resolve => { finish = resolve; });
-            const onBegin = event => { if (event.suggestedFilename.endsWith(`.${extension}`)) { guid = event.guid; filename = event.suggestedFilename; } };
-            const onProgress = event => { if (event.guid === guid && ['completed', 'canceled'].includes(event.state)) finish(event); };
-            const timer = setTimeout(() => finish({ state: 'timeout' }), 30000);
-            downloadSession.on('Browser.downloadWillBegin', onBegin);
-            downloadSession.on('Browser.downloadProgress', onProgress);
-            try {
-                await save.getByRole('button', { name: `${format}を保存`, exact: true }).click();
-                const progress = await completed;
-                expect(progress.state === 'completed', `${format} download ${progress.state}`);
-                const downloaded = path.join(artifactDirectory, path.basename(filename));
-                const bytes = await readFile(downloaded);
-                expect(bytes.length > 0 && bytes.length === progress.totalBytes, `${format} download matches its completed byte count`);
-                await rename(downloaded, path.join(artifactDirectory, `plan.${extension}`));
-                exportProofs.push({ format, guid, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex').toUpperCase(), file: `plan.${extension}` });
-            } finally {
-                clearTimeout(timer); downloadSession.off('Browser.downloadWillBegin', onBegin); downloadSession.off('Browser.downloadProgress', onProgress);
-            }
-        }
-        await downloadSession.detach();
-        await save.locator('input[type=file]').setInputFiles({ name: 'plan.json', mimeType: 'application/json', buffer: await readFile(path.join(artifactDirectory, 'plan.json')) });
-        await page.getByRole('table', { name: '計画の構造件数比較', exact: true }).waitFor();
-        observations.push({ boundPlans: 1, displayResult: 1, sourceMapped: true, retainedScale: scale, exports: ['json', 'svg', 'html'], exportProofs, browserPaths, imported: true });
+        expect(await page.locator('.計画保存 a[download], .計画保存 input[type=file]').count() === 0, 'Individual plans have no file actions');
+        await page.getByRole('button', { name: '詳細', exact: true }).click();
+        await page.locator('.計画メタデータ項目').waitFor();
+        observations.push({ boundPlans: 1, displayResult: 1, sourceMapped: true, retainedScale: scale });
         await page.screenshot({ path: path.join(artifactDirectory, 'query-plan.png'), fullPage: true });
-        const standalone = await context.newPage();
-        try {
-            await standalone.goto(browserPaths.standaloneHtmlUrl);
-            expect(await standalone.locator('svg').count() === 1, 'Standalone HTML graph');
-            await standalone.screenshot({ path: path.join(artifactDirectory, 'standalone-plan.png'), fullPage: true });
-        } finally { await standalone.close(); }
     }
     if (phase === 'generated') {
         for (const [id, kind] of [['ItemList', 'ビュー'], ['dbo0.Amount', '関数'], ['dbo1.OrderTotals', 'ビュー']]) {
@@ -302,10 +270,7 @@ try {
             const snippet = await mapped.getByRole('textbox', { name: '生成操作の対応コード', exact: true }).inputValue();
             expect(snippet.length > 0 && body.includes(snippet), `${id} operation source is part of the verified final body`);
             expect(await result.locator('tbody tr').count() === resultRowsBefore, `${id} display switches do not execute the query`);
-            const save = page.getByRole('region', { name: '計画の保存と比較', exact: true });
-            if (await save.locator('details').first().getAttribute('open') === null) await save.locator('summary').first().click();
-            expect(await save.getByRole('button', { name: 'SVGを保存', exact: true }).isDisabled(), 'Generated SVG is explicitly unavailable');
-            expect(await save.getByRole('button', { name: 'HTMLを保存', exact: true }).isDisabled(), 'Generated HTML is explicitly unavailable');
+            expect(await page.locator('.計画保存 a[download], .計画保存 input[type=file]').count() === 0, 'Generated plans have no file actions');
             await page.screenshot({ path: path.join(artifactDirectory, `generated-${observations.length}.png`), fullPage: true });
             observations.push({ objectId: id, blocks, edges, bodyCharacters: originalBody.length, textareaCharacters: body.length, bodyHash, textareaHash, sourceSnippetCharacters: snippet.length, resultRowsBefore, noImplicitExecution: true });
         }
@@ -425,102 +390,6 @@ try {
             observations.push({ readAfterRestart: before, settingsSaved: false });
         }
         await view.screenshot({ path: path.join(artifactDirectory, `${phase}.png`) });
-    }
-    if (phase === 'scale' || phase === 'viewport') {
-        await openQuery();
-        await openPlan();
-        const save = page.getByRole('region', { name: '計画の保存と比較', exact: true });
-        if (await save.locator('details').first().getAttribute('open') === null) await save.locator('summary').first().click();
-        const scaleRoot = process.env.SEAMLESS_PLAN_SCALE_ROOT ?? (process.platform === 'win32' ? 'F:/Seamless/visualization-20261109-0e63c1c7/scale-r1' : '/mnt/f/Seamless/visualization-20261109-0e63c1c7/scale-r1');
-        const session = await context.newCDPSession(page);
-        await session.send('Performance.enable');
-        try {
-            for (const shape of ['SharedDag', 'Chain']) {
-                const previous = save.getByRole('button', { name: '保存済み資料を閉じる', exact: true });
-                if (await previous.count()) await previous.click();
-                const input = path.join(scaleRoot, `synthetic-${shape}.json`);
-                const bytes = await readFile(input);
-                expect(bytes.length <= 2 * 1024 * 1024, 'Scale input respects the snapshot limit');
-                const snapshot = JSON.parse(bytes.toString('utf8'));
-                expect(snapshot.data.plan.nodes.length === 2048, 'Fixed scale input node count');
-                const before = await metricSnapshot(session);
-                const started = performance.now();
-                await save.getByLabel('保存済み計画を開く', { exact: true }).setInputFiles({ name: path.basename(input), mimeType: 'application/json', buffer: bytes });
-                const imported = save.getByRole('region', { name: '保存済みの実行計画', exact: true });
-                await imported.waitFor();
-                const graph = imported.getByRole('region', { name: '実行計画グラフ', exact: true });
-                await graph.locator('[data-ノード-id]').nth(2047).waitFor({ state: 'attached', timeout: 60000 });
-                const graphReadiness = await waitForEventHandlers('.計画保存 [aria-label="保存済みの実行計画"] .計画グラフ画面', [{ type: 'pointerdown' }, { type: 'pointermove' }, { type: 'pointerup' }, { type: 'lostpointercapture' }], 'imported-plan-graph');
-                await twoPaints();
-                const importToPaintMilliseconds = performance.now() - started;
-                expect(await graph.getAttribute('data-モデルノード数') === '2048', 'All scale nodes remain in the logical model');
-                expect(await graph.getAttribute('data-モデル接続数') === String(snapshot.data.plan.edges.length), 'All scale edges remain in the logical model');
-                expect(await graph.getAttribute('data-詳細ノード数') === '0', 'Whole-graph large plans use lightweight SVG nodes');
-                expect(await graph.locator('.計画簡略ノード').count() === 2048, 'Whole-graph projection shows every node once');
-                const combinedEdges = await graph.locator('[data-合成接続数]').evaluateAll(paths => paths.reduce((count, element) => count + Number(element.getAttribute('data-合成接続数')), 0));
-                expect(combinedEdges === snapshot.data.plan.edges.length, 'Whole-graph combined paths retain all recorded edges');
-                const projectedNode = await graph.locator('[data-ノード-id]').last().evaluate(node => ({ id: node.getAttribute('data-ノード-id'), label: node.querySelector('title')?.textContent }));
-                const precedingNodeId = await graph.locator('[data-ノード-id]').nth(2046).getAttribute('data-ノード-id');
-                const fit = await graph.locator('svg.計画グラフ図').evaluate(svg => {
-                    const box = svg.getBoundingClientRect(), view = svg.viewBox.baseVal;
-                    return { percent: Math.min(box.width / view.width, box.height / view.height) * 100, viewWidth: view.width, viewHeight: view.height };
-                });
-                const zoomStarted = performance.now();
-                await graph.getByRole('button', { name: '標準倍率100%に戻す', exact: true }).click();
-                await graph.locator('.計画グラフ拡大 span').filter({ hasText: /^100%$/ }).waitFor();
-                await page.waitForFunction(() => document.querySelector('.計画保存 [aria-label="保存済みの実行計画"] .計画グラフ')?.getAttribute('data-簡略表示') === 'false', null, { timeout: 30000 });
-                const standard = await graph.locator('svg.計画グラフ図').evaluate(svg => ({ width: parseFloat(svg.style.width), height: parseFloat(svg.style.height) }));
-                expect(standard.width === fit.viewWidth && standard.height === fit.viewHeight, '100% restores the actual SVG layout dimensions');
-                const zoomMilliseconds = performance.now() - zoomStarted;
-                const searchStarted = performance.now();
-                const detailedAtOrigin = Number(await graph.getAttribute('data-詳細ノード数'));
-                expect(detailedAtOrigin > 0 && detailedAtOrigin <= 256, 'Readable zoom renders a bounded viewport of detailed cards');
-                // Search the last logical node even after the readable projection removes it from the DOM.
-                await graph.getByLabel('ノードを検索', { exact: true }).fill(projectedNode.id);
-                await graph.getByRole('button', { name: /^次の一致/ }).click();
-                const selected = graph.locator(`button[data-ノード-id="${projectedNode.id}"][data-選択中="true"]`);
-                await selected.waitFor();
-                await page.waitForFunction(id => {
-                    const graph = document.querySelector('.計画保存 [aria-label="保存済みの実行計画"] .計画グラフ');
-                    const node = [...(graph?.querySelectorAll('button[data-ノード-id]') ?? [])].find(node => node.getAttribute('data-ノード-id') === id);
-                    if (!node) return false;
-                    const bounds = node.getBoundingClientRect(), viewport = node.closest('.計画グラフ画面').getBoundingClientRect();
-                    return bounds.bottom > viewport.top && bounds.top < viewport.bottom && bounds.right > viewport.left && bounds.left < viewport.right;
-                }, projectedNode.id, { timeout: 30000 });
-                await twoPaints();
-                const selectedDom = await selected.evaluate(element => {
-                    const node = element.getBoundingClientRect(), viewport = element.closest('.計画グラフ画面'), bounds = viewport.getBoundingClientRect();
-                    return { title: element.title, label: element.getAttribute('aria-label'), scrollTop: viewport.scrollTop, scrollLeft: viewport.scrollLeft, intersectsViewport: node.bottom > bounds.top && node.top < bounds.bottom && node.right > bounds.left && node.left < bounds.right };
-                });
-                expect(selectedDom.intersectsViewport, 'Search scrolls the selected scale node into view');
-                expect(selectedDom.title === projectedNode.label, 'Synthetic source-free node has no source tooltip');
-                const projection = await graph.evaluate(element => ({ modelNodes: Number(element.dataset.モデルノード数), modelEdges: Number(element.dataset.モデル接続数), detailedNodes: Number(element.dataset.詳細ノード数), simpleNodes: Number(element.dataset.簡略ノード数), representedEdges: Number(element.dataset.描画接続数), actualPaths: element.querySelectorAll('g.計画入力参照 > path').length }));
-                expect(projection.modelNodes === 2048 && projection.detailedNodes <= 256, 'Search retains the full model and the detailed rendering bound');
-                expect(await imported.locator('.軽量実測表示').count() === 0, 'Synthetic scale fixture has no executed-query statistics');
-                const after = await metricSnapshot(session);
-                const searchToPaintMilliseconds = performance.now() - searchStarted;
-                let narrow;
-                if (phase === 'viewport') {
-                    await page.setViewportSize({ width: 900, height: 1000 });
-                    await page.waitForFunction(() => {
-                        const graph = document.querySelector('.計画保存 [aria-label="保存済みの実行計画"] .計画グラフ');
-                        return graph?.getAttribute('data-簡略表示') === 'false' && Math.abs(graph.querySelector('svg.計画グラフ図').getScreenCTM().a * 100 - 100) < 0.01;
-                    });
-                    await selected.focus(); await selected.press('ArrowUp');
-                    const preceding = graph.locator(`button[data-ノード-id="${precedingNodeId}"][data-選択中="true"]`);
-                    await preceding.waitFor();
-                    narrow = await graph.locator('svg.計画グラフ図').evaluate(svg => ({ percentage: svg.getScreenCTM().a * 100, innerWidth, detailedCards: svg.querySelectorAll('foreignObject [data-ノード-id]').length }));
-                    expect(narrow.detailedCards > 0 && narrow.detailedCards <= 256, 'Narrow viewport retains 100% detailed rendering');
-                    narrow.keyboardSelected = precedingNodeId;
-                    await graph.screenshot({ path: path.join(artifactDirectory, `viewport-${shape}-narrow.png`) });
-                    await page.setViewportSize({ width: 1500, height: 1080 });
-                }
-                observations.push({ shape, synthetic: true, nodes: 2048, edges: snapshot.data.plan.edges.length, snapshotBytes: bytes.length, inputSha256: createHash('sha256').update(bytes).digest('hex').toUpperCase(), graphReadiness, importToPaintMilliseconds, zoomMilliseconds, searchToPaintMilliseconds, fit, standard, projectedNode, selectedDom, projection, detailedAtOrigin, combinedEdges, narrow, before, after, memoryScope: 'Chromium renderer metrics without forced GC', performanceThresholdApplied: false, functionalOnlyUnderConcurrentBuild: phase === 'viewport' });
-                await graph.screenshot({ path: path.join(artifactDirectory, `scale-${shape}.png`) });
-                await save.getByRole('button', { name: '保存済み資料を閉じる', exact: true }).click();
-                await imported.waitFor({ state: 'hidden' });
-            }
-        } finally { await session.send('Performance.disable'); await session.detach(); }
     }
     if (phase === 'trace-overview') {
         await page.reload({ waitUntil: 'domcontentloaded' });

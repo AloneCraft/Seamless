@@ -8,9 +8,6 @@
 .管理ワークスペース .ブランド>.サイドバー開閉{margin-left:2px}
 .管理ワークスペース .ページ位置{display:flex;align-items:center;gap:12px;min-width:0}
 .ツリー全文ヒント{position:fixed;z-index:6;max-inline-size:min(30rem,calc(100vw - 16px));box-sizing:border-box;padding:3px 7px;border-radius:4px;background:#243732;color:#fff;font-size:12px;line-height:17px;white-space:pre-line;overflow-wrap:anywhere;pointer-events:none}
-.ナビゲーション>.文書復元ヘルプ入口{align-self:flex-start;margin-inline-start:12px}
-.文書復元ヘルプ{inset:auto auto 16px 16px;margin:0;inline-size:min(26rem,calc(100vw - 32px));padding:12px 14px;border:1px solid var(--線);border-radius:8px;background:#fff;box-shadow:0 8px 24px #293c2026}
-.文書復元ヘルプ>.小案内{margin:0;padding:0}
 
 .ナビゲーション{
     container-type:inline-size;
@@ -22,10 +19,13 @@
     --ツリー字下げ:calc(var(--ツリーアイコン位置) + (var(--ツリーアイコン幅) - var(--ツリー三角幅)) / 2);
     --ツリー線位置:calc((var(--ツリー三角幅) - 1px) / 2);
     --ツリー線色:#d6d5ce;
-    --ツリー行高:14px;
+    --ツリー行高:17px;
     --ツリー文字余白:1.5px;
 }
-.ナビゲーション{row-gap:var(--行間隔)}
+.ナビゲーション{row-gap:var(--行間隔);font-size:16px}
+.管理ワークスペース>.ナビゲーション :is(.ソース入口,.区分見出し,.対象内容,.管理入口,select:not([multiple])){font-size:16px!important}
+.ナビゲーション .件数{font-size:12px}
+.ナビゲーション .ブランド{font-size:18px}
 .ナビゲーション>[data-対象-id="databases"]>.操作帯{order:1}
 .ナビゲーション>[data-対象-id="databases"],.DB一覧 .対象行{min-height:var(--ツリー行高)}
 .ナビゲーション>[data-対象-id="databases"]{margin-block:0}
@@ -50,10 +50,10 @@
 .DB一覧 .ツリー追加行{height:auto;min-height:var(--ツリー行高)}
 .DB一覧>button.管理入口,
 .DB一覧>[data-対象-id="physical-topology"]>.対象内容,
-.DB一覧>.システム区分>.対象行:first-child>.対象内容{font-size:14px!important;gap:var(--ツリー間隔)}
+.DB一覧>.システム区分>.対象行:first-child>.対象内容{gap:var(--ツリー間隔)}
 .DB一覧>[data-対象-id="physical-topology"]>.対象内容{padding-inline-start:3px}
 .DB一覧>.システム区分{margin-top:0;color:inherit}
-.DB一覧 .DBツリー公開版{flex:none;white-space:nowrap;font-size:11px;color:#536454}
+.DB一覧 .DBツリー公開版{flex:none;white-space:nowrap;font-size:13px;color:#536454}
 .DB一覧 .DBツリー保存状態{
     display:inline-grid;place-items:center;flex:0 0 18px;
     inline-size:18px;block-size:var(--ツリー行高);border-radius:4px;color:#276659;

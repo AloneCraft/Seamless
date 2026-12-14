@@ -31,6 +31,7 @@ public sealed class ImportedPrimaryKeyLookupTests{
             View("Collation","Code = N'so1 ' AND Part = 1","Labels")
         ])],DefaultCollation:"Latin1_General_100_BIN2");
         var generated=CSharpDatabaseGenerator.Generate(catalog,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.DoesNotContain(generated.Files,static file=>file.Content.Contains("__TranslatedSqlView",StringComparison.Ordinal));
         var snapshot=NativeCompilationSnapshot.Create("imported-primary-key-fixture",generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
         var artifact=new NativeDatabaseCompiler().Emit(snapshot);
         Assert.True(!artifact.AssemblyBytes.IsEmpty,string.Join(Environment.NewLine,artifact.Diagnostics));
@@ -157,7 +158,8 @@ public sealed class ImportedPrimaryKeyLookupTests{
         public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
             var shape=Assert.IsType<GeneratedRecordShape>(GeneratedRecordShape.TryCreate(typeof(TRecord)));
             if(shape.KeyColumns.Contains("Code")){
-                yield return (TRecord)shape.Create(column=>column switch{"Code"=>"SO1","Part"=>1,_=>9});
+                var code=Activator.CreateInstance(typeof(TRecord).GetProperty("Code")!.PropertyType,["SO1"]);
+                yield return (TRecord)shape.Create(column=>column switch{"Code"=>code,"Part"=>1,_=>9});
                 yield break;
             }
             if(shape.KeyColumns.Contains("Part")){

@@ -82,7 +82,7 @@ internal sealed partial record SqlServerTransactionalProcedure{
             int? customerId=null;
             int? total=null;
             var statementLine=0;
-            var rows=(global::{{container}}.IdboReader)q;
+            var rows=(global::{{container}}.Readers.dbo.IReader)q;
             using var tryScope=sqlOutput.EnterTry();
             try{
                 for(var district={{settings.First}};district<={{settings.Last}};district{{(postfix&&settings.Step==1?"++":"+="+settings.Step.ToString(CultureInfo.InvariantCulture))}}){

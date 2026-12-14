@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace Seamless.Database.SqlServer.Functions;
 /// <summary>接続者と権限の関数。値は <see cref="SqlSession"/> が持つ(Seamless では Gateway の利用者の情報から作る)。</summary>
 public static class SecurityFunctions{
@@ -94,6 +96,38 @@ public static class SecurityFunctions{
     /// <summary>SQL Server 上のダイアグラム関連オブジェクトを調べる関数を復元する。</summary>
     public static int RestoreDiagramObjectFlags((string Object,int Value)[] flags)=>
         throw new Query.SqlQueryException("Diagram object flags must run in SQL Server.",40515);
+
+    /// <summary>現在の公開 DB の表と手続きの存在から、ダイアグラムのビット値を返す。</summary>
+    public static int DiagramObjectFlags<TDatabase>((string Object,int Value)[] flags) where TDatabase:DatabaseContainer{
+        var result=0;
+        foreach(var flag in flags){
+            if(DiagramObjects<TDatabase>.Names.Contains(flag.Object)){result|=flag.Value;}
+        }
+        return result;
+    }
+
+    private static class DiagramObjects<TDatabase> where TDatabase:DatabaseContainer{
+        internal static readonly HashSet<string> Names=ReadNames();
+
+        private static HashSet<string> ReadNames(){
+            var database=typeof(TDatabase);
+            var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var table in DatabaseTableDeclaration.Read(database)){
+                var schema=DatabaseNames.SchemaOf(table);
+                names.Add((schema.Length==0?"dbo":schema)+"."+DatabaseNames.TableOf(table));
+            }
+            foreach(var type in database.Assembly.GetTypes().Where(type=>type.Namespace==database.Namespace+".Procedures")){
+                foreach(var method in type.GetMethods(BindingFlags.Public|BindingFlags.Static|BindingFlags.DeclaredOnly)){
+                    if(!method.IsDefined(typeof(ProcedureAttribute),false)
+                        ||method.GetParameters().FirstOrDefault()?.ParameterType is not{} receiver
+                        ||receiver.DeclaringType!=database&&DatabaseNames.ReaderDatabase(receiver)!=database
+                        ||DatabaseNames.ReceiverSchema(receiver) is not{} schema){continue;}
+                    names.Add(schema+"."+DatabaseNames.Of(method));
+                }
+            }
+            return names;
+        }
+    }
 
     /// <summary>取引表の分割関数、分割方式と索引再配置を公開 C# から復元する。</summary>
     public static ResultSet RestoreTransactionPartitionMaintenance(string program)=>

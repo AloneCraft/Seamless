@@ -2,13 +2,13 @@
 @inject IManagementOperations 管理操作
 
 <section class="文書領域 監査画面" aria-label="@表示文言.取得("監査")">
-    <div class="種類ラベル">SYSTEM</div>
-    <追加メニューホスト ID="audit" 名前="@表示文言.取得("監査")" 登録="追加コマンド" 実行時="@(ID=>追加コマンド.実行Async(ID,"audit"))" 追加可能か="@(!読込中か&&追加コマンド.検索("audit","").Any())"><h1>@表示文言.取得("監査")</h1></追加メニューホスト>
-    <p class="文書説明">@(表示文言.取得("操作の記録、参照の集計、WALからの転記状況を確認します。"))</p>
     <表示タブ列 ラベル="@表示文言.取得("監査の表示")" 接頭辞="audit-view" 選択ID="@表示種類.ToString()" 操作音="change"
              項目="@(Enum.GetValues<監査種別>().Select(種類=>new 表示タブ列.項目情報(種類.ToString(),表示文言.取得(種類.ToString()),"監査")).ToArray())"
              選択変更時="種類=>表示変更時Async(Enum.Parse<監査種別>(種類))"/>
     <div id="@表示タブ列.欄ID("audit-view",表示種類.ToString())" role="tabpanel" aria-label="@表示文言.取得(表示種類.ToString())">
+    <div class="種類ラベル">SYSTEM</div>
+    <追加メニューホスト ID="audit" 名前="@表示文言.取得("監査")" 登録="追加コマンド" 実行時="@(ID=>追加コマンド.実行Async(ID,"audit"))" 追加可能か="@(!読込中か&&追加コマンド.検索("audit","").Any())"><h1>@表示文言.取得("監査")</h1></追加メニューホスト>
+    <p class="文書説明">@(表示文言.取得("操作の記録、参照の集計、WALからの転記状況を確認します。"))</p>
     @if(表示種類!=監査種別.転記状態){
         <form class="監査検索" @onsubmit="検索Async" @onsubmit:preventDefault>
             <label class="監査検索語">@(表示文言.取得("検索"))<input aria-label="@表示文言.取得("監査の検索語")" placeholder="@表示文言.取得("メソッド・対象・結果コード")" @bind="検索語" @bind:event="oninput" disabled="@読込中か"/></label>

@@ -146,7 +146,7 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
             this.staged.Add(address,target);
             var primary=catalog.Schemas.Single(s=>s.Name==address.SourceSchema).Tables.SingleOrDefault(t=>t.Name==address.SourceTable)?.PrimaryKey;
             var keys=primary?.Columns.Select(key=>Quote(key.Name)).ToArray()??[];
-            // キーのない表やビューは一文で写し、途中で行順が変わるページングを避ける。
+            // キーのない表は一文で読み、途中で行順が変わるページングを避ける。
             string order=string.Join(",",keys.Select(key=>"src."+key));
             long total=0;
             const int batch=4096;
@@ -294,6 +294,10 @@ public sealed class SqlServerImportSource:global::Seamless.Database.IDatabaseImp
             return Functions.SqlServerUdtBinary.FromBinary(type,bytes);
         }
         if(type==typeof(SqlXmlValue)&&value is string xml){return new SqlXmlValue(xml);}
+        if(value is string xmlText&&SchemaXml.Binding(type) is not null){return SchemaXml.Parse(type,xmlText);}
+        if(type==typeof(Types.Money)){return new Types.Money(Convert.ToDecimal(value,global::System.Globalization.CultureInfo.InvariantCulture));}
+        if(type==typeof(Types.SmallMoney)){return new Types.SmallMoney(Convert.ToDecimal(value,global::System.Globalization.CultureInfo.InvariantCulture));}
+        if(Types.FixedDecimal.IsType(type)){return Types.FixedDecimal.FromValue(type,value);}
         if(type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)&&value is string text){return Activator.CreateInstance(type,[text])!;}
         if(type==typeof(global::Seamless.Database.SqlServer.Types.Bit)){return new global::Seamless.Database.SqlServer.Types.Bit(Convert.ToInt32(value,global::System.Globalization.CultureInfo.InvariantCulture));}
         if(type==typeof(DateOnly)&&value is DateTime dateTime) {

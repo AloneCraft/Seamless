@@ -39,7 +39,7 @@ function Assert-NotLink([string]$path) {
 
 function Get-PublishInputFingerprint {
     $directories = [Collections.Generic.Stack[string]]::new()
-    foreach ($relative in 'Seamless', 'Shared/Database.Generation', 'Samples/Sample.NetShop.Core', 'tools/build') {
+    foreach ($relative in 'Seamless', 'Shared/Database.Generation', 'Samples/Sample.NetShop.Core', 'Samples/RelationalAlgebra', 'tools/build') {
         $directories.Push((Join-Path $repository $relative))
     }
     $paths = [Collections.Generic.List[string]]::new()
@@ -123,8 +123,10 @@ function Open-ManagementLocks {
     if ([IO.File]::Exists($lockPath)) {
         try { $locks.Owner = [IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None') }
         catch [IO.IOException] {
+            $failure = $_.Exception
             $locks.Initialization.Dispose()
-            throw 'work の Server を停止してから F5 を実行してください。'
+            $hresult = '0x{0:X8}' -f $failure.HResult
+            throw "work の管理ロックを排他取得できません。サーバー以外のプロセスが使用中の可能性があります。 path=$lockPath HRESULT=$hresult $($failure.Message)"
         }
     }
     return $locks
@@ -148,12 +150,6 @@ try {
     try { $deployment = [IO.File]::Open($deploymentPath, 'OpenOrCreate', 'ReadWrite', 'None') }
     catch [IO.IOException] { throw '別の Server 発行処理が進行中です。終了後に F5 を実行してください。' }
 
-    # 管理領域の錠は、work へファイルを置く間だけ持つ。指紋の計算と発行(合わせて数分以上)の間も持つと、
-    # その間に起動した Server が錠を取れずに終わる。ここでは Server が動いていないかを早めに確かめるだけで、すぐ放す。
-    $probe = Open-ManagementLocks
-    Close-ManagementLocks $probe
-
-    Write-StartupTiming 'deploy-locks'
     Assert-NotLink $stamp
     Write-Host '開発サーバーの発行済みファイルとソースを確認しています。'
     $fingerprint = Get-PublishInputFingerprint
@@ -167,6 +163,10 @@ try {
         catch { Write-Verbose '前回の配置記録を読み取れなかったため、発行します。' }
         Write-StartupTiming 'deployed-files'
         if ($canReuse) {
+            $phaseClock.Restart()
+            $probe = Open-ManagementLocks
+            Close-ManagementLocks $probe
+            Write-StartupTiming 'deploy-locks'
             Write-Host "変更がないため Server の発行・配置を省略しました。 $work"
             return
         }
@@ -196,7 +196,9 @@ try {
     }
     # 発行の間に Server が起動されていれば、ここで止まる(動いている Server のファイルは書き換えない)。
     Write-Host '発行済みの開発サーバーを配置しています。'
+    $phaseClock.Restart()
     $locks = Open-ManagementLocks
+    Write-StartupTiming 'deploy-locks'
     $updated = 0
     $placementHash = [Security.Cryptography.SHA256]::Create()
     try {

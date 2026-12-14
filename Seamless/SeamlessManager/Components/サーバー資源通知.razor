@@ -1,7 +1,7 @@
 @implements IAsyncDisposable
 @inject IManagementOperations 管理操作
 
-<details class="資源通知" data-ui-health-monitor="@監視ID"
+<details class="資源通知 物理構成の資源通知" hidden="@(!表示するか)" data-ui-health-monitor="@監視ID"
          data-ui-health-transition="@通知番号" data-ui-health-alert="@通知音" data-ui-health-active="@現在音">
     <summary class="環境ラベル" data-resource-severity="@現在音">
         @文言("資源監視","Resources")
@@ -21,6 +21,7 @@
 </details>
 
 @code{
+    [Parameter]public bool 表示するか{get;set;}
     private readonly CancellationTokenSource 寿命=new();
     private Task? 監視;
     private string? 状態;

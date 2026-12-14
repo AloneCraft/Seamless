@@ -21,7 +21,7 @@ public sealed record ViewTranslationTarget(string Schema,ViewCatalog View);
 /// <param name="ContainerType">コンテナの型の完全な名前(global:: から)。</param>
 /// <param name="DatabaseCollation">DB の既定の照合順序。</param>
 /// <param name="SchemaIdentifiers">SQL 上のスキーマ名から、生成器が付けた C# の名前への対応。</param>
-/// <param name="Relations">FROM に書ける表とビュー(写しにするビューは表として入る)。</param>
+/// <param name="Relations">FROM に書ける表とビュー。</param>
 /// <param name="Views">訳すビュー。</param>
 public sealed record ViewTranslationRequest(
     string RootNamespace,
@@ -33,6 +33,7 @@ public sealed record ViewTranslationRequest(
     internal IReadOnlyList<SqlTranslation.CatalogScalarRoutine> ScalarRoutines{get;init;}=[];
     internal bool UseNamespaceReaders{get;init;}
     internal bool PreserveDuplicateRows{get;init;}
+    internal bool UseClrResultTypes{get;init;}
 }
 
 /// <summary>
@@ -56,12 +57,8 @@ public interface IViewTranslator{
 }
 
 /// <summary>
-/// 取り込みでのビューの扱い。ビューは訳して C# のビューにする。訳せないビューは取り込まず、
-/// 回避策つきで報告する。<see cref="SnapshotViews"/> に挙げたビューだけは、利用者が明示して選んだものとして、
-/// 取り込んだ時点の結果を表(写し)として残す。
+/// 取り込むビューを C# に変換する設定。訳せないビューは理由を報告する。
 /// </summary>
 public sealed record ViewImportOptions(IViewTranslator Translator){
-    /// <summary>写しにするビュー(「スキーマ.名前」、SQL 上の名前。大文字小文字は区別しない)。</summary>
-    public IReadOnlyCollection<string> SnapshotViews{get;init;}=[];
     internal bool PreserveDuplicateRows{get;init;}
 }

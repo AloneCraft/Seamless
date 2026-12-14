@@ -1,8 +1,9 @@
 @implements IDisposable
 @inject IManagementOperations 管理
 <section class="文書領域 対象文書 公開対象文書" aria-label="@見出し" data-文書対象="@見出し">
-    <div class="文書見出し"><p>@表示文言.取得("公開メタデータ・読取専用")</p><span class="版ラベル">v@(DB.Version)</span></div>
-    @if(状態.対象 is null){<section aria-label="@表示文言.取得("DB情報")"><dl><dt>@表示文言.取得("公開版")</dt><dd>v@(DB.Version)</dd><dt>@表示文言.取得("成果物")</dt><dd>@DB.ArtifactHash</dd></dl>
+    @if(状態.対象 is null){
+        @公開版見出し
+        <section aria-label="@表示文言.取得("DB情報")"><dl><dt>@表示文言.取得("公開版")</dt><dd>v@(DB.Version)</dd><dt>@表示文言.取得("成果物")</dt><dd>@DB.ArtifactHash</dd></dl>
         @if(下書き対応か){
             <button disabled="@下書き処理中か" data-ui-sound="edit" @onclick="()=>下書き操作Async(false)">C# 下書きを確認</button>
             @if(確認下書き is{SourceHash:not null,Published:false}&&確認DB==DB.Id&&確認版==DB.Version){
@@ -22,6 +23,7 @@
         <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 項目="タブ" 選択ID="@表示ID" 接頭辞="@状態.ID"
                   選択変更時="項目=>状態.公開表示=項目"/>
         <div role="tabpanel" id="@表示タブ列.欄ID(状態.ID,表示ID)" aria-label="@タブ.Single(項目=>項目.ID==表示ID).ラベル">
+        @公開版見出し
         @if(案内 is not null){<p role="status">@案内</p>}
         @if(読込中か){<p role="status">@表示文言.取得("読み込み中...")</p>}
         @if(表示!=表示項目.データ&&詳細?.ViewSource is{} 本文){
@@ -73,6 +75,7 @@
     }
 </section>
 @code{
+    private RenderFragment 公開版見出し=>@<div class="文書見出し"><p>@表示文言.取得("公開メタデータ・読取専用")</p><span class="版ラベル">v@(DB.Version)</span></div>;
     [Parameter,EditorRequired]public CatalogDatabase DB{get;set;}=default!;
     [Parameter,EditorRequired]public 対象文書状態 状態{get;set;}=default!;
     [Parameter]public string カタログ版{get;set;}="";

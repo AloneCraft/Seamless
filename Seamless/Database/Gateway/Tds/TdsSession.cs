@@ -555,7 +555,7 @@ public sealed partial class TdsSession{
         var result=this.sqlEngine.ExecuteAuthorizedStatement(sql,statement,this.sessionContext,catalog,catalog.DemandMutation,parameters,values,metadataOnly,observeSelect,
             authorizedExec:definitionDatabase is not null);
         return !metadataOnly&&this.rowCountLimit>0&&statement is SelectStatement
-            ?[new QueryResult(result.Columns,result.Rows.Take(this.rowCountLimit),0)]
+            ?[result.WithRows(result.Rows.Take(this.rowCountLimit),0)]
             :[result];
     }
     private static string ProtectedBatchText(string sql){

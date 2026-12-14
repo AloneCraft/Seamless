@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
@@ -11,6 +12,44 @@ using Seamless.Transport.Kestrel;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class TdsLoopbackTests{
+    [Theory]
+    [InlineData(false,false,true)]
+    [InlineData(false,true,true)]
+    [InlineData(true,false,true)]
+    [InlineData(false,false,false)]
+    [InlineData(true,false,false)]
+    public async Task ProcedureResultCanSuppressRowCountNotification(bool suppressProcedure,bool suppressResult,bool returnRows){
+        using var storage=new Seamless.Execution.ExecutionScope();
+        using var session=new SessionContext(1,"fixture");
+        using var collector=new AuthorProcedureOutput(storage,CancellationToken.None,session,"dbo.Find",false,null,null,null,null);
+        if(suppressProcedure){collector.SuppressRowCountNotification();}
+        if(returnRows){
+            var result=new ResultSet([new("Value",typeof(int))],[[1],[2]]);
+            if(suppressResult){result=result.WithoutRowCountNotification();}
+            collector.Write(result);
+        }
+        var original=Assert.Single(collector.Complete());
+        var buffered=original.WithRows(original.Rows.ToArray());
+        var expectedRows=0;
+        if(returnRows){expectedRows=2;}
+        Assert.Equal(expectedRows,buffered.Rows.Count());
+
+        var pipe=new Pipe();
+        var writer=new TdsPacketWriter(pipe.Writer);
+        await writer.SendQueryResultAsync(buffered);
+        await pipe.Writer.CompleteAsync();
+        using var bytes=new MemoryStream();
+        await using(var stream=pipe.Reader.AsStream()){await stream.CopyToAsync(bytes);}
+        var wire=bytes.ToArray();
+        var done=wire.Length-13;
+        Assert.Equal(TdsConstants.TokenDone,wire[done]);
+        var status=BinaryPrimitives.ReadUInt16LittleEndian(wire.AsSpan(done+1,2));
+        var suppressed=suppressProcedure||suppressResult;
+        Assert.Equal(!suppressed,(status&TdsConstants.DoneCount)!=0);
+        if(suppressed){expectedRows=0;}
+        Assert.Equal((long)expectedRows,BinaryPrimitives.ReadInt64LittleEndian(wire.AsSpan(done+5,8)));
+    }
+
     [Theory]
     [InlineData(256,false)]
     [InlineData(257,true)]

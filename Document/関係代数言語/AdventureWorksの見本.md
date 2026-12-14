@@ -126,7 +126,7 @@ Relation は NULL を受け入れない（言語仕様 11.1）。NULL になり�
     group BusinessEntityID, FullName, JobTitle, TerritoryName, FiscalYear
         SalesTotal = sum(SubTotal)
 
-年度別売上(年度: int) =
+年度別売上(int 年度)
     販売員の年度別売上
     where FiscalYear == @年度
     project BusinessEntityID, FullName, SalesTotal

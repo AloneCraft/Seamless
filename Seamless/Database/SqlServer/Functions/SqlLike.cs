@@ -14,6 +14,11 @@ public static class SqlLike{
         var tokens=Parse(pattern,escape);
         return Matches(TextElements(value.TrimEnd(' ')),0,tokens,collation);
     }
+    /// <summary>Unicode の LIKE。値の末尾空白も照合し、値やパターンが NULL なら NULL を返す。</summary>
+    public static bool? IsUnicodeMatch(string? value,string? pattern,SqlCollation collation){
+        if(value is null||pattern is null){return null;}
+        return Matches(TextElements(value),0,Parse(pattern,null),collation);
+    }
     /// <summary>pattern が value の中で最初に合う位置(1始まり)。合わなければ 0。PATINDEX の本体。</summary>
     internal static int FirstMatch(string value,string pattern,SqlCollation collation){
         var tokens=Parse(pattern,null);

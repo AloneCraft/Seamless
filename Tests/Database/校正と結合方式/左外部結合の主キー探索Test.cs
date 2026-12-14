@@ -25,7 +25,7 @@ namespace Seamless.Database.Tests.校正と結合方式{
         public static class 公開ビュー{
             // LeftJoinPairsWithPrimaryKey は演算箇所を文字列で受け取る API なので、ビューの中で名前を付ける(校正の登録もこの名前に対して行う)。
             public const string 演算箇所="LeftJoin:注文と顧客";
-            extension(Container.IdboReader query){
+            extension(Container.Readers.dbo.IReader query){
                 public global::Seamless.Collections.ISet<Views.dbo.OrderCustomer> OrderCustomers=>Set.LeftJoinPairsWithPrimaryKey(
                     query.Order,
                     query.Customer,

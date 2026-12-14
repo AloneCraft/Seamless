@@ -207,7 +207,7 @@ public sealed class DatabaseDesignerQueryMembers{
         definition=Designer.ApplyQuery(definition,new("Active",schema,DatabaseQueryKind.View,[new("Id","int",false)],[],"","return q.Items.Where(row=>row.Value>0).Select(row=>new Active(row.Id));"));
         definition=Designer.ApplyQuery(definition,new("Find",schema,DatabaseQueryKind.TableFunction,[new("Id","int",false)],[new("minimum","decimal")],"ISet<FindRow>","return q.Items.Where(row=>row.Value>=minimum).Select(row=>new FindRow(row.Id));"));
         definition=Designer.ApplyQuery(definition,new("Amount",schema,DatabaseQueryKind.ScalarFunction,[],[new("id","int")],"decimal","return q.Items.Where(row=>row.Id==id).Sum(row=>row.Value);"));
-        var reader=schema.Length==0?"IReader":"I"+schema+"Reader";
+        var reader=schema.Length==0?"IReader":schema+".IReader";
         var view=definition.Source.Files.Single(file=>file.Path==(schema.Length==0?"Queries/Active.cs":"Queries/"+schema+"/Active.cs")).Text;
         Assert.Contains("extension(global::Members."+reader+" q)",view);
         Assert.Contains("ISet<global::Members.Views"+(schema.Length==0?"":"."+schema)+".@Active> @Active{\n",view);
@@ -290,7 +290,7 @@ public sealed class DatabaseDesignerQueryMembers{
         var source=Assert.Single(definition.Source.Files).Text;
         Assert.Contains("record struct @func(int @Column)",source);
         Assert.Contains("global::sample.Functions.@dbo.@func",source);
-        Assert.Contains("extension(global::sample.IdboReader q)",source);
+        Assert.Contains("extension(global::sample.dbo.IReader q)",source);
         var syntax=Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseCompilationUnit(source);
         var outer=Assert.IsType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(Assert.Single(syntax.Members));
         var extensions=Assert.Single(outer.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(),node=>node.Name.ToString()=="@Extensions");

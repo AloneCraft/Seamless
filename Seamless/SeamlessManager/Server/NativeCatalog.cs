@@ -27,20 +27,23 @@ internal static class NativeCatalog{
         return items.OrderBy(item=>item.Details.Source.Path is{} path?files.GetValueOrDefault(path,int.MaxValue):int.MaxValue)
             .ThenBy(item=>item.Details.Source.Start);
     }
-    // ビュー・関数は、生成された IReader や I<スキーマ>Reader への拡張メンバー。
+    // ビュー・関数は、生成されたルートまたはスキーマの IReader への拡張メンバー。
     // 拡張メンバーは、受け手を先頭の引数にとる静的メソッド(プロパティは get_名前)として静的クラスへコンパイルされるので、その形から読む(呼び出さない)。
     // 種類の決め方は DB生成器(Shared/Database.Generation の CollectQueries)と同じ。
     private static IEnumerable<Item> Queries(Type container,CSharpCompilation? source,DefinitionVersion? version){
         var prefixes=SchemaPaths(container,"",new HashSet<Type>()).Prepend("").ToArray();
         var interfaces=new Dictionary<Type,string>();
         foreach(var prefix in prefixes){
-            var name=prefix.Length==0?"IReader":"I"+string.Concat(prefix.Split('.'))+"Reader";
-            if(container.GetNestedType(name,BindingFlags.Public) is not {IsInterface:true} reader){continue;}
+            Type? owner=container;
+            if(prefix.Length>0){
+                owner=container.GetNestedType("Readers",BindingFlags.Public);
+                foreach(var part in prefix.Split('.')){owner=owner?.GetNestedType(part,BindingFlags.Public);}
+            }
+            if(owner?.GetNestedType("IReader",BindingFlags.Public) is not{IsInterface:true} reader){continue;}
             var path=prefix.Length==0?"":prefix+".";
             interfaces[reader]=path;
             // コンテナ内の入口が継承している名前空間の入口を、同じスキーマに登録する。
-            var sharedReader=container.Assembly.GetType(string.IsNullOrEmpty(container.Namespace)?name:container.Namespace+"."+name);
-            if(sharedReader is {IsInterface:true}&&sharedReader.IsAssignableFrom(reader)){interfaces[sharedReader]=path;}
+            foreach(var sharedReader in reader.GetInterfaces().Where(item=>item.Name=="IReader")){interfaces[sharedReader]=path;}
         }
         if(interfaces.Count==0){yield break;}
         var extensions=source?.SyntaxTrees.SelectMany(tree=>tree.GetRoot().DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>().Select(declaration=>source.GetSemanticModel(tree).GetDeclaredSymbol(declaration)))
@@ -91,7 +94,6 @@ internal static class NativeCatalog{
                 if(!value.IsGenericType){continue;}var generic=value.GetGenericTypeDefinition();string? kind=null;
                 var usesRelation=generic==typeof(Relation<,>)||generic==typeof(Relation<>);
                 if(generic==typeof(Table<,>)||generic==typeof(Table<>)||usesRelation){kind="Table";if(typeof(ManagementDatabase).IsAssignableFrom(type)){kind="SystemTable";}}
-                else if(generic==typeof(MaterializedView<,>)){kind="View";}
                 else if(generic==typeof(StoredProcedure<>)){kind="StoredProcedure";}
                 else if(generic.FullName=="Seamless.Database.System.SystemTable`2"){kind="SystemTable";}
                 // 取引を通さない表(db.X)。行の一覧と編集はできるが、衝突は値の比較だけで見つける。

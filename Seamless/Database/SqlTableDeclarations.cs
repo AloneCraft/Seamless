@@ -66,6 +66,25 @@ public sealed record TableUniqueKey{
     public bool IsSystemNamed{get;init;}
 }
 
+/// <summary>表の追加索引の種類。行ストア索引のキー列は同名の Index 宣言から取得する。</summary>
+public enum TableIndexKind{Nonclustered,Clustered,Xml,ClusteredColumnstore}
+
+/// <summary>プライマリ XML 索引を参照する二次索引の種類。</summary>
+public enum TableXmlIndexKind{Path,Value,Property}
+
+/// <summary>Index 宣言に必要な追加列・設定、または XML・列ストア索引の定義。</summary>
+public sealed record TableIndexRule(string Name,TableIndexKind Kind=TableIndexKind.Nonclustered){
+    public string[] IncludedColumns{get;init;}=[];
+    public byte FillFactor{get;init;}
+    public bool PadIndex{get;init;}
+    public bool IgnoreDuplicateKeys{get;init;}
+    public bool AllowRowLocks{get;init;}=true;
+    public bool AllowPageLocks{get;init;}=true;
+    public string? XmlColumn{get;init;}
+    public TableXmlIndexKind? SecondaryXmlKind{get;init;}
+    public string? PrimaryXmlIndex{get;init;}
+}
+
 /// <summary>行の既定値プロパティを SQL の DEFAULT に結び付ける。</summary>
 public sealed record TableDefaultRule(string Column,string? Name=null,bool IsSystemNamed=false);
 
@@ -74,6 +93,17 @@ public sealed record TableCheckRule(string Name,string? Column=null,bool IsSyste
 
 /// <summary>表の行変更ハンドラーを SQL のトリガーに結び付ける。</summary>
 public sealed record TableAfterTriggerRule(string Name,bool IsDisabled=false);
+
+/// <summary>SQL Server の表トリガーが受け取る行変更。</summary>
+public enum TableTriggerEvent{Insert,Update,Delete}
+
+/// <summary>C# のトリガーメソッドと、その呼び出し条件。</summary>
+public sealed record TableTriggerRule(Action<SqlServer.SqlServerTriggerContext> Body,TableTriggerEvent[] Events){
+    public string? Name{get;init;}
+    public bool IsInsteadOf{get;init;}
+    public bool IsDisabled{get;init;}
+    public bool NotForReplication{get;init;}
+}
 
 /// <summary>行のシステム時刻を表す C# の2列と、履歴表の設定。</summary>
 public sealed record TableTemporalPeriod(string StartColumn,string EndColumn){
@@ -91,9 +121,11 @@ internal static class SqlTableDeclarations{
     internal const string ForeignKeyName="ForeignKeyRules";
     internal const string PrimaryKeyName="PrimaryKeyRule";
     internal const string UniqueKeysName="UniqueKeyRules";
+    internal const string IndexesName="IndexRules";
     internal const string DefaultsName="DefaultRules";
     internal const string ChecksName="CheckRules";
     internal const string AfterTriggersName="AfterTriggerRules";
+    internal const string TriggersName="TriggerRules";
     internal const string TemporalPeriodName="TemporalPeriod";
     private sealed record Rules(string? Content,bool Declared);
     private static readonly ConditionalWeakTable<Type,Rules> Cache=new();
@@ -103,6 +135,10 @@ internal static class SqlTableDeclarations{
     internal static bool IsDeclared(Type row)=>Cache.GetValue(row,ReadRules).Declared;
     internal static TableForeignKey[] ForeignKeys(Type row)=>
         row.GetField(ForeignKeyName,RuleFields) is{IsInitOnly:true} field&&field.GetValue(null) is TableForeignKey[] keys?keys:[];
+    internal static TableTriggerRule[] AuthoredTriggers(Type row)=>
+        row.GetField(TriggersName,RuleFields) is{IsInitOnly:true} field&&field.GetValue(null) is TableTriggerRule[] triggers?triggers:[];
+    internal static TableIndexRule[] Indexes(Type row)=>
+        row.GetField(IndexesName,RuleFields) is{IsInitOnly:true} field&&field.GetValue(null) is TableIndexRule[] indexes?indexes:[];
 
     private static Rules ReadRules(Type row){
         const BindingFlags flags=RuleFields;
@@ -149,7 +185,8 @@ internal static class SqlTableDeclarations{
                 temporal.EndHidden,temporal.HistorySchema,temporal.HistoryTable,temporal.RetentionPeriod,temporal.RetentionUnit);
             definitions=[..definitions,new{Kind="TemporalPeriod",Definition=period}];
         }
-        return new(definitions.Length==0?null:JsonSerializer.Serialize(definitions),field is not null||definitions.Length!=0||ForeignKeys(row).Length!=0);
+        return new(definitions.Length==0?null:JsonSerializer.Serialize(definitions),field is not null||definitions.Length!=0||
+            ForeignKeys(row).Length!=0||AuthoredTriggers(row).Length!=0||Indexes(row).Length!=0);
 
         Rdbms.KeyColumnCatalog[] KeyColumns(TableKeyColumn[] columns)=>columns
             .Select(column=>new Rdbms.KeyColumnCatalog(ColumnName(column.Name),column.IsDescending)).ToArray();

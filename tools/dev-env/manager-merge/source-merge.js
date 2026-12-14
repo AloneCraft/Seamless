@@ -237,7 +237,8 @@ export function mount(root, host, dotnet) {
     let merge, path, signatureTimer, closingTimer, destroyed = false, active;
     const コピー本文 = {a: null, b: null};
     let ビルド用コピー = false;
-    let leftLine, rightLine, 比較スクロールを解除, 比較元なし;
+    let leftLine, rightLine, 比較スクロールを解除, 比較元なし, 未変更を折りたたむ;
+    const 折りたたみ設定 = fold => fold ? {margin: 3, minSize: 4} : undefined;
     let 参照強調 = [];
     function シンボルを初期化(view, draft) {
         const file = path;
@@ -778,6 +779,67 @@ export function mount(root, host, dotnet) {
 
     const 外枠 = host.closest('.比較ソース');
     const 操作終了 = new AbortController();
+    const 定義メニュー = document.createElement('div');
+    定義メニュー.className = '比較定義メニュー';
+    const 定義ボタン = document.createElement('button');
+    定義ボタン.type = 'button';
+    定義メニュー.append(定義ボタン);
+    let 定義要求;
+    function 定義メニューを閉じる() {
+        定義要求 = undefined;
+        定義メニュー.remove();
+    }
+    host.addEventListener('contextmenu', イベント => {
+        if (!merge || !path.toLowerCase().endsWith('.cs')) return;
+        const view = [merge.a, merge.b].find(側 => 側.contentDOM.contains(イベント.target));
+        if (!view || view.composing) return;
+        const キー操作 = イベント.clientX === 0 && イベント.clientY === 0;
+        const 座標 = キー操作 ? null : view.posAndSideAtCoords({x: イベント.clientX, y: イベント.clientY});
+        const 位置 = キー操作 ? view.state.selection.main.head : 座標?.pos + (座標?.assoc < 0 ? -1 : 0);
+        if (!Number.isInteger(位置) || 位置 < 0 || !identifier.test(view.state.doc.sliceString(位置, 位置 + 1))) return;
+        イベント.preventDefault();
+        const 表示枠 = host.closest('[data-definition-label]');
+        定義要求 = {view, 位置, 文書: view.state.doc, ファイル: path, 下書き: view === merge.b};
+        定義ボタン.textContent = 表示枠.dataset.definitionLabel;
+        定義ボタン.disabled = false;
+        document.body.append(定義メニュー);
+        const キャレット = キー操作 && view.coordsAtPos(位置);
+        const x = キャレット ? キャレット.left : イベント.clientX;
+        const y = キャレット ? キャレット.bottom : イベント.clientY;
+        定義メニュー.style.left = `${Math.max(0, Math.min(x, innerWidth - 定義メニュー.offsetWidth))}px`;
+        定義メニュー.style.top = `${Math.max(0, Math.min(y, innerHeight - 定義メニュー.offsetHeight))}px`;
+        定義ボタン.focus({preventScroll: true});
+    }, {signal: 操作終了.signal});
+    定義ボタン.addEventListener('click', async () => {
+        const 要求 = 定義要求;
+        if (!要求) return;
+        定義ボタン.disabled = true;
+        const {view, 位置, 文書, ファイル, 下書き} = 要求;
+        const 版 = 版を得る();
+        await editQueue;
+        const 現在か = () => !destroyed && 定義要求 === 要求 && path === ファイル && active.expected === 版 && view.state.doc === 文書;
+        if (!現在か() || active.rejected) { 定義メニューを閉じる(); return; }
+        let 移動先;
+        try { 移動先 = await dotnet.invokeMethodAsync('DefinitionV', ファイル, 版, 位置, 下書き); }
+        catch { 移動先 = null; }
+        if (!現在か()) return;
+        if (移動先 == null) {
+            定義ボタン.textContent = host.closest('[data-definition-label]').dataset.definitionUnavailable;
+            return;
+        }
+        定義メニューを閉じる();
+        if (移動先 >= 0 && 移動先 <= view.state.doc.length) コードへ移動(view, 移動先);
+    }, {signal: 操作終了.signal});
+    document.addEventListener('pointerdown', イベント => {
+        if (定義要求 && !定義メニュー.contains(イベント.target)) 定義メニューを閉じる();
+    }, {capture: true, signal: 操作終了.signal});
+    document.addEventListener('keydown', イベント => {
+        if (イベント.key !== 'Escape' || !定義要求) return;
+        const {view} = 定義要求;
+        定義メニューを閉じる();
+        view.focus();
+        イベント.preventDefault();
+    }, {capture: true, signal: 操作終了.signal});
     let 移動待機;
     function コードへ移動(view, position, end = position, focus = true) {
         移動待機?.abort();
@@ -886,9 +948,14 @@ export function mount(root, host, dotnet) {
             revealDiagnostic(position);
             if (showFixes) requestFixes(merge.b);
         },
-        update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true, version, leftCopy = null, rightCopy = null, buildCopy = false) {
+        goToDefinition(position, draft) {
+            const view = draft ? merge?.b : merge?.a;
+            if (view && position >= 0 && position <= view.state.doc.length) コードへ移動(view, position);
+        },
+        update(file, before, after, ranges, noBefore, noAfter, firstLeft = null, firstRight = null, focusDiagnostic = true, version, leftCopy = null, rightCopy = null, buildCopy = false, fold = true) {
             if (destroyed) return;
             if (merge && path === file && version < Math.max(active.version, active.latest?.version ?? 0)) return;
+            if (path !== file) 定義メニューを閉じる();
             コピー本文.a = leftCopy;
             コピー本文.b = rightCopy;
             ビルド用コピー = buildCopy;
@@ -909,11 +976,13 @@ export function mount(root, host, dotnet) {
                 rightLine = rightNumbers;
                 path = file;
                 比較元なし = noBefore;
+                未変更を折りたたむ = fold;
                 active = {pending: 0, rejected: false, text: after, ranges, version, expected: version, latest: null};
                 scrollToDiagnostic = true;
-                merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "現在の公開版のC#",tabindex:"0"})]},
+                const 言語 = /\.rel$/iu.test(file) ? " rel" : "C#";
+                merge = new MergeView({parent: host, a: {doc: before, extensions: [...shared, hover(false), leftLines.of(numbered(firstLeft)), blocked, EditorState.readOnly.of(true), keymap.of(defaultKeymap), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "現在の公開版の"+言語,tabindex:"0"})]},
                     b: {doc: after, extensions: [...shared, hover(true), rightLines.of(numbered(firstRight)), editableRanges.init(() => ranges), filter, lockOutside, closing,
-                        editable.of([EditorState.readOnly.of(!ranges.length), EditorView.editable.of(Boolean(ranges.length))]),
+                        editable.of(EditorState.readOnly.of(!ranges.length)),
                         history(), 変換時の補完, keymap.of([
                             {key: "Tab", run: view => view.state.field(closing)?.tabOnly
                                 ? acceptClosing(view) : acceptCompletion(view) || acceptClosing(view)},
@@ -960,8 +1029,8 @@ export function mount(root, host, dotnet) {
                                     label.textContent = option.kind;
                                     return label;
                                 }}]}), commit,
-                        EditorView.updateListener.of(changed), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "下書きのC#",tabindex:"0"})]},
-                    highlightChanges: !noBefore, gutter: true, collapseUnchanged: {margin: 3, minSize: 4}});
+                        EditorView.updateListener.of(changed), EditorView.updateListener.of(シンボルを更新), EditorView.contentAttributes.of({"aria-label": "下書きの"+言語,tabindex:"0"})]},
+                    highlightChanges: !noBefore, gutter: true, collapseUnchanged: 折りたたみ設定(fold)});
                 比較スクロールを解除=比較スクロールを設定(merge,host);
                 参照強調 = [シンボルを初期化(merge.a,false), シンボルを初期化(merge.b,true)];
             } else {
@@ -976,7 +1045,7 @@ export function mount(root, host, dotnet) {
                     active.version = active.expected = version;
                     replace(merge.b, after, ranges);
                     if (editabilityChanged) {
-                        merge.b.dispatch({effects: editable.reconfigure([EditorState.readOnly.of(!ranges.length), EditorView.editable.of(Boolean(ranges.length))])});
+                        merge.b.dispatch({effects: editable.reconfigure(EditorState.readOnly.of(!ranges.length))});
                     }
                 }
             }
@@ -994,6 +1063,10 @@ export function mount(root, host, dotnet) {
                 比較元なし = noBefore;
                 merge.reconfigure({highlightChanges: !noBefore});
             }
+            if (未変更を折りたたむ !== fold) {
+                未変更を折りたたむ = fold;
+                merge.reconfigure({collapseUnchanged: 折りたたみ設定(fold)});
+            }
             const first = root.querySelector("[data-diagnostic-start]");
             if (first && focusDiagnostic && scrollToDiagnostic && !merge.b.hasFocus) {
                 scrollToDiagnostic = false;
@@ -1004,6 +1077,7 @@ export function mount(root, host, dotnet) {
             scheduleDraw();
         },
         dispose() {
+            定義メニューを閉じる();
             操作終了.abort();
             寸法監視.disconnect();
             destroyed = true;

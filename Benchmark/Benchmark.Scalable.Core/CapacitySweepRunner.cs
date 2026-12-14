@@ -5,7 +5,8 @@ using System.Text.Json;
 namespace Benchmark.Scalable.Core;
 
 public sealed class CapacitySweepRunner(BenchmarkRepository repository){
-    public async Task<IReadOnlyList<パラメータスイープ結果>> RunAsync(パラメータスイープ実行オプション options,bool smoke=true,IProgress<パラメータスイープ結果>? progress=null,CancellationToken cancellationToken=default){
+    public async Task<IReadOnlyList<パラメータスイープ結果>> RunAsync(パラメータスイープ実行オプション options,bool smoke=true,
+        IProgress<パラメータスイープ結果>? progress=null,CancellationToken cancellationToken=default,IProgress<ScalableProgress>? timeline=null){
         using var lease=await Task.Run(()=>MeasurementLease.Acquire(cancellationToken),cancellationToken).ConfigureAwait(false);SystemResources.Check(true);
         var environment=EnvironmentSnapshot.Capture("capacity-sweep-v1");var id=Guid.NewGuid().ToString("N");
         var run=new Run(id,"Scalable.Sweep","Running",JsonSerializer.Serialize(new{Options=options,Smoke=smoke}),JsonSerializer.Serialize(environment),BuildFingerprint.Capture(typeof(パラメータスイープ実行器).Assembly.Location),DateTimeOffset.UtcNow);
@@ -15,6 +16,7 @@ public sealed class CapacitySweepRunner(BenchmarkRepository repository){
             if(smoke){cases=パラメータスイープ計画.スモークケース一覧を作成(options);}
             else{cases=パラメータスイープ計画.既定ケース一覧を作成(options);}
             var results=new List<パラメータスイープ結果>();
+            timeline?.Report(new(id,0,cases.Count,0,cases.Count,"容量探索を開始"));
             foreach(var item in cases){
                 SystemResources.Check(true);cancellationToken.ThrowIfCancellationRequested();
                 SystemResources.CheckBudget(checked(item.設定.Indexサイズ+item.設定.Memoryサイズ+2*item.設定.Pageサイズ));
@@ -27,6 +29,8 @@ public sealed class CapacitySweepRunner(BenchmarkRepository repository){
                 };
                 if(cancellationToken.IsCancellationRequested){throw new OperationCanceledException(cancellationToken);}
                 repository.SaveMeasurement(measurement);results.Add(result);progress?.Report(result);
+                timeline?.Report(new(id,results.Count,cases.Count,results.Count,cases.Count,
+                    $"{result.ケース名}: 最大成功 {result.最大成功Count:N0} 件 · {result.失敗種別}"));
             }
             repository.SaveRun(run with{Status="Passed",CompletedAt=DateTimeOffset.UtcNow});return results;
         }catch(Exception exception){

@@ -23,7 +23,7 @@ namespace Seamless.Database.Tests.校正と結合方式{
             public readonly record struct Output(int Id,int Payload);
         }
         public static class 公開ビュー{
-            extension(Container.IdboReader query){
+            extension(Container.Readers.dbo.IReader query){
                 public global::Seamless.Collections.ISet<Views.dbo.Output> View1=>query.Probe.Join(
                     query.Build,
                     left=>left.MatchId,

@@ -17,7 +17,7 @@ public sealed partial class ManagementService{
             &&(!this.DevelopmentCalibrationComparison||request.JoinBenchmark.ChangePin is not null)){
             throw new ManagementException("Unsupported","DBの開発用校正比較は開発起動で利用できます。方式の固定は比較画面から変更できません。");
         }
-        var requiresSource=request.ReadOnlySql is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null||request.Calibrate;
+        var requiresSource=request.SqlText is not null||request.MeasurementMode==ObjectExecutionMeasurementMode.Profiled||request.IncludeOptimizationCode||request.JoinBenchmark is not null||request.Calibrate;
         var permissions=ManagementPermission.View;
         if(requiresSource||request.TraceOptions is not null||request.ResourceHeatOptions is not null){
             permissions|=ManagementPermission.ReadRows|ManagementPermission.Execute;
@@ -35,7 +35,14 @@ public sealed partial class ManagementService{
                 throw new ManagementException("CatalogChanged","最適化の対象DBの識別が変わりました。");
             }
         };
-        this.AfterRowAuthorization?.Invoke();var result=this.runtime.ExecuteObjectAsync(request,id,cancellation,authorize);
+        void AuthorizeSql(bool writes){
+            authorize();
+            if(writes&&this.AuthorizeRowDatabase(user,request.Database,permissions|ManagementPermission.WriteRows,false)!=id){
+                throw new ManagementException("CatalogChanged","SQL更新の対象DBの識別が変わりました。");
+            }
+        }
+        this.AfterRowAuthorization?.Invoke();
+        var result=this.runtime.ExecuteObjectAsync(request,id,cancellation,authorize,request.SqlText is null?null:AuthorizeSql);
         if(request.ResourceHeatOptions is not null){result=this.ResourceHeatResultAsync(user,result);}
         if(requiresSource){result=this.ProfileResultAsync(user,id,result);}return result;
     }

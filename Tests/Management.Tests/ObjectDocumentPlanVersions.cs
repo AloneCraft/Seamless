@@ -74,7 +74,7 @@ public sealed class ObjectDocumentPlanVersions{
     [InlineData("Original","Original")]
     [InlineData("Renamed","Original")]
     [InlineData("New",null)]
-    public async Task PublishedPlanButtonUsesOnlyThePublishedObjectAndVersion(string draftId,string? publishedId){
+    public async Task ValidatedDraftPlanLoadsWithoutManualFetchButtons(string draftId,string? publishedId){
         var operations=DispatchProxy.Create<IManagementOperations,PublishedPlanOperations>();
         var calls=((PublishedPlanOperations)(object)operations).Requests;
         using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
@@ -94,16 +94,8 @@ public sealed class ObjectDocumentPlanVersions{
             }));
             var draft=new QueryPlanRequest("db",draftId,4,8,key.BundleHash){ValidatedSnapshot=key};
             Assert.Equal(draft,Assert.Single(calls));
-            var requestPublished=renderer.FindButton(view,"公開済み計画を取得");
-            if(publishedId is null){
-                Assert.Null(requestPublished);
-                return;
-            }
-            await renderer.DispatchEventAsync(Assert.IsType<ulong>(requestPublished),null,new MouseEventArgs());
-            Assert.Equal(new QueryPlanRequest("db",publishedId,4),calls[1]);
-            var requestDraft=renderer.FindButton(view,"下書きの計画を取得");
-            await renderer.DispatchEventAsync(Assert.IsType<ulong>(requestDraft),null,new MouseEventArgs());
-            Assert.Equal(draft,calls[2]);
+            Assert.Null(renderer.FindButton(view,"公開済み計画を取得"));
+            Assert.Null(renderer.FindButton(view,"下書きの計画を取得"));
         });
     }
 

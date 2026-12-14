@@ -56,7 +56,7 @@ public sealed record CatalogRelation(string Schema,string Name,string Access,str
 public sealed class TranslationCatalog{
     private readonly Dictionary<(string Schema,string Name),CatalogRelation> relations=new(SchemaNameComparer.Instance);
     /// <param name="rootNamespace">生成されるコードのルートの名前空間。</param>
-    /// <param name="containerType">コンテナの型の完全な名前(global:: から)。読み取りの入口はこの入れ子の I{スキーマ}Reader。</param>
+    /// <param name="containerType">コンテナの型の完全な名前(global:: から)。スキーマ別の読み取り口は DB 名前空間内の <c>スキーマ.IReader</c>。</param>
     /// <param name="databaseCollation">データベースの既定の照合順序。リテラルの文字列と CHAR() に使う。</param>
     /// <param name="relations">表とビュー。</param>
     public TranslationCatalog(string rootNamespace,string containerType,string databaseCollation,IEnumerable<CatalogRelation> relations){
@@ -99,7 +99,7 @@ public sealed class TranslationCatalog{
     }
     internal bool UseNamespaceReaders{get;init;}
     /// <summary>スキーマの読み取りの入口の型(拡張ブロックの受け手)。</summary>
-    public string ReaderType(string schema)=>$"{(this.UseNamespaceReaders?"global::"+this.RootNamespace:this.ContainerType)}.I{this.SchemaIdentifier(schema).TrimStart('@')}Reader";
+    public string ReaderType(string schema)=>$"global::{this.RootNamespace}.{this.SchemaIdentifier(schema)}.IReader";
     private sealed class SchemaNameComparer:IEqualityComparer<(string Schema,string Name)>{
         public static SchemaNameComparer Instance{get;}=new();
         public bool Equals((string Schema,string Name) x,(string Schema,string Name) y)=>string.Equals(x.Schema,y.Schema,StringComparison.OrdinalIgnoreCase)&&string.Equals(x.Name,y.Name,StringComparison.OrdinalIgnoreCase);

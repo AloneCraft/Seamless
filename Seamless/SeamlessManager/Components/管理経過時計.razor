@@ -2,24 +2,51 @@
 @{
     var 表示=進行を計算();
     var 工程一覧=進捗?.Steps??[];
-    var 残り表示=時間または未確定(表示.RemainingSeconds);
-    var 残り割合=表示.TotalSeconds is >0&&表示.RemainingSeconds is double 秒?Math.Clamp(秒/表示.TotalSeconds.Value,0,1):0;
+    var 工程説明=工程一覧.Length==0?null:string.Join(" · ",工程一覧.Select(工程=>工程名(工程.Name)));
+    var 計数工程=表示.CompletedFraction is null&&状態=="running"&&
+        進捗?.Current is{UnitName:not (null or "inputs"),TotalUnits:>0,TotalIsKnown:not false} 現在の工程?現在の工程:null;
+    var 工程時間の推定=計数工程 is{TotalIsKnown:true}&&進捗 is{} 進行中?工程を推定(計数工程,進行中.At):null;
+    var 工程残りを表示=工程時間の推定?.RemainingSeconds is not null;
+    var 残り時間の名=工程残りを表示?"工程の推定残り":"推定残り時間";
+    var 時計表示=工程残りを表示?工程時間の推定!:表示;
+    var 残り表示=時間または未確定(時計表示.RemainingSeconds);
+    var 残り割合=時計表示.TotalSeconds is >0&&時計表示.RemainingSeconds is double 秒?Math.Clamp(秒/時計表示.TotalSeconds.Value,0,1):0;
+    var 作業の割合=表示.KnownFraction is null&&状態=="running"&&取り込み進捗 is{WorkCompleted:int 完了数,WorkTotal:>0} 取り込み
+        ?割合(完了数,取り込み.WorkTotal.Value):(double?)null;
+    var 確定割合=表示.KnownFraction;
+    var 確定の説明=工程説明;
+    if(確定割合 is null&&状態=="running"&&工程一覧.Any(工程=>工程.Name=="世代フォルダーを削除する")){
+        var 確定工程数=工程一覧.Count(工程=>工程.TotalIsKnown==true||工程.FinishedAt is not null);
+        確定割合=割合(確定工程数,工程一覧.Length);
+        確定の説明=表示文言.取得("処理量が確定した工程 {0} / {1}",確定工程数,工程一覧.Length);
+    }
+    var 確認の割合=操作キー=="preview"&&状態 is ("running" or "succeeded")&&進捗 is{Steps.Length:>0} 確認
+        ?割合(確認.DoneSteps,確認.Steps.Length):(double?)null;
+    var ゲージの進捗=確認の割合??(計数工程 is null?表示.CompletedFraction:割合(計数工程.DoneUnits,計数工程.TotalUnits));
+    var 行処理=取り込み進捗 is{Phase:"Capturing" or "Loading" or "LoadingInterruptible"} 行の状態?行の状態:null;
+    var 対象行数=行処理 is{Phase:"Loading" or "LoadingInterruptible"}&&
+        進捗?.Steps.LastOrDefault(工程=>工程.Name==行処理.Phase) is{UnitName:"rows",TotalIsKnown:not false} 行保存?行保存.TotalUnits:(long?)null;
+    var 処理進捗名=計数工程 switch{
+        {Name:"Loading" or "LoadingInterruptible",UnitName:"rows"}=>"行保存進捗率",
+        not null=>"工程進捗率",
+        _=>"処理進捗率"
+    };
 }
-<manager-stopwatch class="管理経過時計" hidden data-clock-key="@操作キー" data-clock-anchor="@(接続先??操作キー)" data-clock-sequence="@受付番号"
+<manager-stopwatch class="管理経過時計" hidden="@(!初期描画に表示)" data-clock-key="@操作キー" data-clock-anchor="@(接続先??操作キー)" data-clock-sequence="@受付番号"
                    data-clock-state="@状態" data-clock-label="@案内" data-clock-target="@対象" data-clock-offset="@経過ミリ秒"
                    data-clock-dismiss-on-success="@(成功後に閉じるか?"true":null)">
     <div class="管理経過時計の情報">
-        <span class="管理経過時計の案内" role="status"><strong data-clock-label-text></strong><small data-clock-target-text></small></span>
+        <span class="管理経過時計の案内" role="status"><strong data-clock-label-text>@if(初期描画に表示){<text>@案内</text>}</strong><small data-clock-target-text></small></span>
     </div>
     <button type="button" class="管理経過時計の通知を閉じる" data-clock-dismiss title="@表示文言.取得("閉じる")" aria-label="@表示文言.取得("進捗通知を閉じる")">×</button>
     <div class="進捗タイムライン">
-        <span>@表示文言.取得("推定残り時間")</span>
+        <span>@表示文言.取得(残り時間の名)</span>
         <div class="進捗時間軸">
             <div class="進捗時間区間一覧" aria-hidden="true">
                 @{var 左端=0d;string? 前の時刻=null;}
-                @for(var 番号=0;番号<工程一覧.Length&&表示.Boundaries.Count==工程一覧.Length-1;番号++){
+                @for(var 番号=0;番号<工程一覧.Length;番号++){
                     var 区切り=番号<表示.Boundaries.Count?表示.Boundaries[番号]:null;
-                    var 右端=区切り?.Fraction??1d;
+                    var 右端=工程の右端(番号,工程一覧.Length,表示.Boundaries);
                     var 名前=工程名(工程一覧[番号].Name);
                     var 時刻=区切り?.Seconds is >0?時間または未確定(区切り.Seconds):null;
                     var 時刻を表示=時刻 is not null&&時刻!=前の時刻&&時刻!=残り表示;
@@ -31,42 +58,40 @@
                     左端=右端;
                 }
             </div>
-            @if(表示.RemainingSeconds is double 残り){
-                <div class="進捗軌道 進捗残り時間軌道" role="meter" aria-label="@表示文言.取得("推定残り時間")"
-                     aria-valuemin="0" aria-valuemax="@秒の属性(Math.Max(1,表示.TotalSeconds??0))" aria-valuenow="@秒の属性(残り)" aria-valuetext="@残り表示">
+            @if(時計表示.RemainingSeconds is double 残り){
+                <div class="進捗軌道 進捗残り時間軌道" role="meter" aria-label="@表示文言.取得(残り時間の名)"
+                     aria-valuemin="0" aria-valuemax="@秒の属性(Math.Max(1,時計表示.TotalSeconds??0))" aria-valuenow="@秒の属性(残り)" aria-valuetext="@残り表示" aria-description="@工程説明">
                     <span class="進捗塗り" style="@("width:"+比率(残り割合)+"%")"></span>
-                    @区切り線(表示.Boundaries)
+                    @工程区間(工程一覧,表示.Boundaries)
                 </div>
             }else{
-                <div class="進捗軌道 進捗残り時間軌道 進捗残り時間未確定" aria-hidden="true"></div>
+                <div class="進捗軌道 進捗残り時間軌道 進捗残り時間未確定" role="progressbar"
+                     aria-label="@表示文言.取得(残り時間の名)" aria-valuetext="@残り表示" aria-description="@工程説明">
+                    @工程区間(工程一覧,表示.Boundaries)
+                </div>
             }
         </div>
         <strong class="進捗残り時間値">@残り表示</strong>
-        @ゲージ("処理量確定率",表示.KnownFraction,表示.Boundaries)
-        @ゲージ("処理進捗率",表示.CompletedFraction,表示.Boundaries)
+        @ゲージ(作業の割合.HasValue?"全体の作業進捗":"処理量確定率",作業の割合??確定割合,工程一覧,表示.Boundaries,確定の説明)
+        @ゲージ(確認の割合.HasValue?"確認工程進捗率":処理進捗名,ゲージの進捗,工程一覧,表示.Boundaries,工程説明)
         <div class="進捗時間内訳">
             <span class="進捗実測">@表示文言.取得("実測済み") <time aria-label="@表示文言.取得("経過時間")" data-clock-time>@時間または未確定(Math.Floor(表示.ElapsedSeconds))</time></span>
-            <span>@(状態=="succeeded"?表示文言.取得("実測総時間"):表示文言.取得("推定総時間"))
-                <strong data-clock-total="@(状態=="succeeded"?"actual":null)">@時間または未確定(表示.TotalSeconds)</strong>
+            <span>@表示文言.取得(状態=="succeeded"?"実測総時間":工程残りを表示?"工程の推定時間":"推定総時間")
+                <strong data-clock-total="@(状態=="succeeded"?"actual":null)">@時間または未確定(時計表示.TotalSeconds)</strong>
             </span>
         </div>
     </div>
-    <div class="進捗工程欄">
-    @if(工程一覧.Length>0){
-        <details class="進捗工程一覧" @key="受付番号">
-            <summary>@表示文言.取得("工程一覧（{0}）",工程一覧.Length)</summary>
-            <ol tabindex="0" aria-label="@表示文言.取得("工程一覧")">
-                @foreach(var 工程 in 工程一覧){
-                    var 名前=工程名(工程.Name);
-                    var 実測=工程.FinishedAt is{} 終了&&工程.StartedAt is{} 開始?工程時間(終了-開始):null;
-                    <li><span title="@名前">@名前</span>@if(実測 is not null){<time>@実測</time>}</li>
-                }
-            </ol>
-        </details>
-    }
-    </div>
-    <div class="進捗概要欄">
-    @if(状態 is not ("succeeded" or "failed" or "cancelled")&&進捗 is{Steps.Length:>0} 値&&(値.Current is not null||値.PendingHeavySteps.Length>0)){
+    <div class="@(操作キー=="import"?"進捗概要欄 取り込み進捗概要欄":"進捗概要欄")">
+    @if(行処理 is not null){
+        <dl class="取り込み行数" aria-label="@表示文言.取得("取り込みの行数")">
+            <div>
+                <dt><span>@表示文言.取得("現在のテーブル")</span>@if(行処理.Table is{} 表){<span class="取り込み行数の表名" title="@表">@表</span>}</dt>
+                <dd>@行数または未確定(行処理.Table is null?null:行処理.Rows)</dd>
+            </div>
+            <div><dt>@表示文言.取得("全テーブルの処理済み")</dt><dd>@行数または未確定(行処理.ProcessedRows)</dd></div>
+            <div><dt>@表示文言.取得("全テーブルの対象行数")</dt><dd>@行数または未確定(対象行数)</dd></div>
+        </dl>
+    }else if(状態 is not ("succeeded" or "failed" or "cancelled")&&進捗 is{Steps.Length:>0} 値&&(値.Current is not null||値.PendingHeavySteps.Length>0)){
         var 現在=値.Current;
         var 重い工程=値.PendingHeavySteps;
         <div class="管理経過時計の進み" role="status" data-clock-progress>
@@ -85,6 +110,14 @@
     </div>
 </manager-stopwatch>
 @code{
+    private static double 割合(long 完了,long 総量)=>Math.Clamp((double)完了/総量,0,1);
+    private static string 行数または未確定(long? 行数)=>行数 is long 数?表示文言.取得("{0} 行",数.ToString("N0")):表示文言.取得("未確定");
+
+    private ProgressSnapshot 工程を推定(OperationProgressStep 工程,DateTimeOffset 最新){
+        var 実測=(最新-工程.StartedAt!.Value).TotalSeconds;
+        return ProgressTimeline.CalculateCurrentStage(new(工程名(工程.Name),工程.DoneUnits,工程.TotalUnits,工程.UnitName,実測,false));
+    }
+
     private ProgressSnapshot 進行を計算(){
         var 終端=状態 switch{
             "succeeded"=>ProgressOutcome.Succeeded,"failed"=>ProgressOutcome.Failed,
@@ -98,29 +131,39 @@
             this.全工程判明||値?.Steps is[{TotalIsKnown:true}]);
     }
     private string 工程名(string 名前)=>this.操作キー=="import"?外部DB取り込み.段階名(名前):表示文言.取得(名前);
-    private RenderFragment ゲージ(string 種類,double? 割合,IReadOnlyList<ProgressBoundary> 区切り一覧)=>@<text>
+    private RenderFragment ゲージ(string 種類,double? 割合,OperationProgressStep[] 工程一覧,IReadOnlyList<ProgressBoundary> 区切り一覧,string? 工程説明)=>@<text>
         <span>@表示文言.取得(種類)</span>
         <div class="進捗軌道" role="progressbar" aria-label="@表示文言.取得(種類)"
-             aria-valuenow="@(割合.HasValue?比率(割合.Value):null)" aria-valuetext="@割合表示(割合)">
+             aria-valuenow="@(割合.HasValue?比率(割合.Value):null)" aria-valuetext="@割合表示(割合)" aria-description="@工程説明">
             @if(割合 is{} 値){<span class="進捗塗り" style="@("width:"+比率(値)+"%")"></span>}
-            @区切り線(区切り一覧)
+            @工程区間(工程一覧,区切り一覧)
         </div>
         <strong>@割合表示(割合)</strong>
     </text>;
-    private static RenderFragment 区切り線(IReadOnlyList<ProgressBoundary> 区切り一覧)=>@<text>
-        @foreach(var 区切り in 区切り一覧){
-            <span class="進捗区切り" aria-hidden="true" style="@位置(区切り.Fraction)" title="@区切り.Name"></span>
+    private RenderFragment 工程区間(OperationProgressStep[] 工程一覧,IReadOnlyList<ProgressBoundary> 区切り一覧)=>@<text>
+        @{var 左端=0d;}
+        @for(var 番号=0;番号<工程一覧.Length;番号++){
+            var 工程=工程一覧[番号];
+            var 右端=工程の右端(番号,工程一覧.Length,区切り一覧);
+            var 名前=工程名(工程.Name);
+            var 実測=工程.FinishedAt is{} 終了&&工程.StartedAt is{} 開始?工程時間(終了-開始):null;
+            <span class="進捗ゲージ工程" aria-hidden="true" style="@区間(左端,右端)" title="@(実測 is null?名前:$"{名前} · {実測}")"></span>
+            左端=右端;
         }
     </text>;
+    private static double 工程の右端(int 番号,int 工程数,IReadOnlyList<ProgressBoundary> 区切り一覧)=>
+        区切り一覧.Count==工程数-1&&番号<区切り一覧.Count?区切り一覧[番号].Fraction:番号==工程数-1?1d:(番号+1d)/工程数;
     private static string 比率(double 割合)=>(割合*100).ToString("0.##",System.Globalization.CultureInfo.InvariantCulture);
     private static string 位置(double 割合)=>"left:"+比率(割合)+"%";
     private static string 区間(double 開始,double 終了)=>位置(開始)+";width:"+比率(終了-開始)+"%";
     private static string 秒の属性(double 秒)=>秒.ToString(System.Globalization.CultureInfo.InvariantCulture);
     private static string 割合表示(double? 割合)=>割合 is{} 値?$"{値:P0}":表示文言.取得("未確定");
     private static string 時間または未確定(double? 秒)=>秒 is{} 値?時間(TimeSpan.FromSeconds(Math.Min(値,TimeSpan.MaxValue.TotalSeconds-1))):表示文言.取得("未確定");
+    [Parameter]public bool 初期描画に表示{get;set;}
     [Parameter]public bool 全工程判明{get;set;}
     [Parameter]public bool 成功後に閉じるか{get;set;}
     [Parameter]public OperationProgress? 進捗{get;set;}
+    [Parameter]public ExternalTransferStatus? 取り込み進捗{get;set;}
     private static string 時間(TimeSpan 長さ){
         var 秒=(long)Math.Ceiling(Math.Max(0,長さ.TotalSeconds));
         return 秒>=3600?$"{秒/3600}:{秒/60%60:00}:{秒%60:00}":$"{秒/60:00}:{秒%60:00}";
@@ -129,7 +172,10 @@
     private static string 量(OperationProgressStep 工程){
         if(工程.UnitName is null||工程.TotalUnits<=0&&工程.DoneUnits<=0){return "";}
         if(工程.UnitName=="inputs"){return 表示文言.取得("コンパイル対象 {0} ファイル",工程.TotalUnits.ToString("N0"));}
-        var 単位=工程.UnitName switch{"files"=>"ファイル","rows"=>"行",_=>工程.UnitName};
+        var 単位=工程.UnitName switch{
+            "entries"=>"削除項目","files"=>"ファイル","rows"=>"行","tables"=>"表","constraints"=>"制約",
+            "definitions"=>"DB・クエリ定義","generations"=>"世代フォルダー","placements"=>"世代の配置","audit-origins"=>"監査ログの転記元",_=>工程.UnitName
+        };
         string 表記(long 値)=>工程.UnitName=="bytes"?バイト(値):値.ToString("N0",System.Globalization.CultureInfo.CurrentCulture)+" "+表示文言.取得(単位);
         if(工程.StartedAt is null){return 表記(工程.TotalUnits);}
         return 工程.TotalUnits>0&&工程.TotalIsKnown!=false?表示文言.取得("{0} / {1}",表記(工程.DoneUnits),表記(工程.TotalUnits)):表記(工程.DoneUnits);

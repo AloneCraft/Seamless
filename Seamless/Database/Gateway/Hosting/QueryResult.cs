@@ -7,6 +7,7 @@ public sealed class QueryResult{
     private readonly IEnumerable<object?[]>? rows;
     private readonly int affected;
     private readonly string? information;
+    private readonly bool suppressRowCountNotification;
     public QueryResult(IReadOnlyList<ColumnMetadata>columns,IEnumerable<object?[]>rows,int rowsAffected){this.columns=columns;this.rows=rows;this.affected=rowsAffected;}
     private QueryResult(Func<QueryResult> execute){this.deferred=new(execute);}
     private QueryResult(string information):this(Array.Empty<ColumnMetadata>(),Array.Empty<object?[]>(),0){this.information=information;}
@@ -21,6 +22,18 @@ public sealed class QueryResult{
     public IReadOnlyList<ColumnMetadata>Columns=>this.deferred?.Value.Columns??this.columns!;
     public IEnumerable<object?[]>Rows=>this.deferred?.Value.Rows??this.rows!;
     public int RowsAffected=>this.deferred?.Value.RowsAffected??this.affected;
+    internal bool SuppressRowCountNotification{
+        get=>this.deferred?.Value.SuppressRowCountNotification??this.suppressRowCountNotification;
+        init=>this.suppressRowCountNotification=value;
+    }
+    internal (int Offset,int Length)[]? GroupByNodes{get;private set;}
+    internal QueryResult WithGroupBy((int Offset,int Length)[] nodes){this.GroupByNodes=nodes;return this;}
     internal SqlCommandKind? StatementKind{get;init;}
     internal Query.SqlQueryException? StatementError{get;init;}
+    internal QueryResult WithRows(IEnumerable<object?[]> rows,int? rowsAffected=null,SqlCommandKind? statementKind=null)=>
+        this.Information is not null||this.StatementError is not null?this:new(this.Columns,rows,rowsAffected??this.RowsAffected){
+            StatementKind=statementKind??this.StatementKind,
+            GroupByNodes=this.GroupByNodes,
+            SuppressRowCountNotification=this.SuppressRowCountNotification
+        };
 }

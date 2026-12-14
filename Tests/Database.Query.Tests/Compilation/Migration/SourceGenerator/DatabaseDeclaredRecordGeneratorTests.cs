@@ -262,12 +262,12 @@ public sealed class DatabaseDeclaredRecordGeneratorTests{
 
     [Theory,Trait("Category","Unit")][InlineData(false)][InlineData(true)]
     public void DeclaredViewsCoexistWithRootAndExplicitEmptySchemas(bool explicitSchema){
-        // ビューは生成される入口(Catalog.IReader、スキーマは Catalog.I<スキーマ>Reader)への拡張プロパティ。
+        // ビューは生成される入口(Catalog.IReader、スキーマは Catalog.Readers.<スキーマ>.IReader)への拡張プロパティ。
         // 表の無いスキーマ(dbo0)にも入口のインターフェースを作るので、そこへビューを書ける。
         var members="";var schemaView="";
         if(explicitSchema){
             members="public dbo0 dbo0=>new(this);";
-            schemaView="extension(Catalog.Idbo0Reader q){public global::Seamless.Collections.ISet<Views.dbo0.Summary> Summary=>throw new global::System.NotImplementedException();}";
+            schemaView="extension(Catalog.Readers.dbo0.IReader q){public global::Seamless.Collections.ISet<Views.dbo0.Summary> Summary=>throw new global::System.NotImplementedException();}";
         }
         var source=$$"""
             namespace Sample{
@@ -283,7 +283,7 @@ public sealed class DatabaseDeclaredRecordGeneratorTests{
                 public static class Probe{
                     // ビューの入口は Container に自動で宣言される(Summary)。読み取り口は従来どおり。
                     public static bool Run()=>typeof(Catalog).GetNestedType("IReader") is not null
-                        &&(typeof(Catalog).GetNestedType("Idbo0Reader") is not null)=={{(explicitSchema?"true":"false")}};
+                        &&(typeof(Catalog).GetNestedType("Readers")?.GetNestedType("dbo0")?.GetNestedType("IReader") is not null)=={{(explicitSchema?"true":"false")}};
                 }
             }
             namespace Sample.Views{

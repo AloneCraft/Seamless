@@ -13,7 +13,7 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
     // 訳の規則を変えたら上げる(生成物の指紋に入る)。
     public string Version{
         get{
-            var version="SqlViewTranslator-16";
+            var version="SqlViewTranslator-20";
             if(Enabled(SqlViewTranslator.ExpandViewPredicateSwitch)){version+="|ExpandedViewPredicate";}
             if(Enabled(SqlViewTranslator.EarlyIntegerJoinPredicateSwitch)){version+="|EarlyIntegerJoinPredicate";}
             if(Enabled(SqlViewTranslator.ImportedLeftPrimaryKeySwitch)){version+="|ImportedLeftPrimaryKey";}
@@ -44,10 +44,10 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
             if(target.View.Definition is not{} definition){
                 issues.Add(new(CompatibilityObjectKind.View,target.Schema,target.View.Name,null,"NO_DEFINITION",
                     "ビューの定義を読めない(暗号化されているか、権限が無い)ため、訳せない。",
-                    [Snapshot(),new("ReadDefinition","定義を読める権限(VIEW DEFINITION)で接続し直すか、暗号化を外した定義を用意すると訳せる。")]));
+                    [new("ReadDefinition","定義を読める権限(VIEW DEFINITION)で接続し直すか、暗号化を外した定義を用意すると訳せる。")]));
                 continue;
             }
-            var translation=translator.Translate(target.Schema,target.View.Name,definition,request.PreserveDuplicateRows);
+            var translation=translator.Translate(target.Schema,target.View.Name,definition,request.PreserveDuplicateRows,request.UseClrResultTypes);
             if(translation.Succeeded){
                 translations.Add(translation);
                 translated.Add(target);
@@ -88,9 +88,6 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         return SqlTypeDescriptor.Of(name,length,type.Precision,type.Scale,type.Collation);
     }
 
-    private static CompatibilityWorkaround Snapshot()=>
-        new("Snapshot","取り込んだ時点の結果を表(写し)として残す。元の表を変えても、写しの中身は変わらない。");
-
     // 訳せない構文ごとの書き直し方。どれも「同じ結果になる別の書き方」で、黙って当てはしない。
     private static IReadOnlyList<CompatibilityWorkaround> Workarounds(string code,string readerType,string schemaIdentifier,ViewTranslationTarget target,string definition){
         var list=new List<CompatibilityWorkaround>();
@@ -112,7 +109,6 @@ public sealed class SqlServerViewTranslator:IViewTranslator{
         if(rewrite is not null){list.Add(new("Rewrite",rewrite));}
         list.Add(new("ManualCSharp","C# のビューを手で書く。下書きの中身を、元の定義と同じ結果になるように書く。",
             $"// 元の定義(T-SQL)\n// {definition.Replace("\r\n","\n").Replace("\n","\n// ")}\npublic static partial class {schemaIdentifier}ManualViews{{\n    extension({readerType} q){{\n        public global::Seamless.Collections.ISet<行の型> {target.View.Name}=>throw new global::System.NotImplementedException();\n    }}\n}}"));
-        list.Add(Snapshot());
         return list;
     }
 }

@@ -35,7 +35,11 @@ public sealed class DatabaseTransferAdapter{
         await using var transaction=await target.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var command=target.CreateCommand();command.Transaction=transaction;
         command.CommandText="INSERT INTO "+relation+" ("+string.Join(",",table.Columns.Select(c=>Quote(c.Name)))+") VALUES ("+string.Join(",",Enumerable.Range(0,table.Columns.Length).Select(i=>"@p"+i))+ ")";
-        foreach(var column in table.Columns){var parameter=command.CreateParameter();parameter.ParameterName="@p"+command.Parameters.Count;parameter.DbType=DbTypeFor(column,vendor);command.Parameters.Add(parameter);}
+        foreach(var column in table.Columns){
+            var parameter=command.CreateParameter();parameter.ParameterName="@p"+command.Parameters.Count;parameter.DbType=DbTypeFor(column,vendor);
+            if(column is{FixedDecimalPrecision:{} precision,FixedDecimalScale:{} scale}){parameter.Precision=precision;parameter.Scale=scale;}
+            command.Parameters.Add(parameter);
+        }
         long count=0;
         await foreach(var row in rows.WithCancellation(cancellationToken).ConfigureAwait(false)){
             if(row.Length!=table.Columns.Length){throw new InvalidDataException("Transfer row width does not match the schema.");}
@@ -43,6 +47,7 @@ public sealed class DatabaseTransferAdapter{
                 var value=row[index];var column=table.Columns[index];
                 if(value is null&&!column.IsNullable){throw new InvalidDataException("NULL for nonnullable column: "+column.Name);}
                 if(value is global::Seamless.Collections.IFixedText fixedText){var characters=new char[fixedText.Length];fixedText.CopyTo(characters);value=new string(characters);}
+                if(value is global::Seamless.Database.SqlServer.Types.IFixedDecimal fixedDecimal){value=fixedDecimal.Value;}
                 if(value is string text&&vendor==SqlVendor.MySql){_ = new UTF8Encoding(false,true).GetByteCount(text);}
                 if(value is Guid guid&&vendor==SqlVendor.MySql){value=guid.ToByteArray();}
                 command.Parameters[index].Value=value??DBNull.Value;
@@ -104,6 +109,7 @@ public sealed class DatabaseTransferAdapter{
 
     private static DbType DbTypeFor(NativeColumn column,SqlVendor vendor){
         if(column.TextCapacity is not null){return DbType.String;}
+        if(column.FixedDecimalPrecision is not null){return DbType.Decimal;}
         if(column.ClrType=="System.Guid"&&vendor==SqlVendor.MySql){return DbType.Binary;}
         return column.ClrType switch{
             "System.Boolean"=>DbType.Boolean,"System.Byte"=>DbType.Byte,"System.SByte"=>DbType.SByte,"System.Int16"=>DbType.Int16,"System.UInt16"=>DbType.UInt16,

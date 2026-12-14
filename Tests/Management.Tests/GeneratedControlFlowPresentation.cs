@@ -17,17 +17,6 @@ using PlanDocument=Seamless.Management.ExecutionPlanDocument;
 namespace Management.Tests;
 
 public sealed class GeneratedControlFlowPresentation{
-    [Fact]public void LogicalSvgExportRetainsSelectedAndExpressionLayersOnly(){
-        var plan=new PlanDocument(2,"Query.Run()","test",new('A',64),new('B',64),[
-            new("original","SourceOperator","ORIGINAL_ONLY",[],null,null,0,0,[]){Layer="Original"},
-            new("selected","Fragment","SELECTED_LOGICAL",[],null,null,0,0,[]){Layer="Selected"},
-            new("expression","Expression","EXPR_LOGICAL",[],null,null,0,0,[]){Layer="OriginalExpression"}
-        ],JsonSerializer.SerializeToElement(new{}));
-        var target=new QueryPlanResult("db",1,new('C',64),new('D',64),false,new("Items",[plan.MethodKey],[plan]));
-        var snapshot=PlanSnapshot.Create(target,plan,display:new("Logical"){StructureLevel="Logical"},includeCode:true);
-        var svg=計画保存出力.SVG(snapshot,value=>value);
-        Assert.Contains("SELECTED_LOGICAL",svg);Assert.Contains("EXPR_LOGICAL",svg);Assert.DoesNotContain("ORIGINAL_ONLY",svg);
-    }
     [Fact]public void ControlLayoutRetainsLoopsSelfEdgesAndActualBlockNumbers(){
         var code=Code();var layout=生成コード配置.作成(code);
         Assert.False(layout.不正な識別子か);Assert.Equal(new[]{0,1,2},layout.ブロック.Select(block=>block.元.Id));
@@ -79,26 +68,15 @@ public sealed class GeneratedControlFlowPresentation{
         };
         using var provider=Provider(operations);await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestPlan? view=null;var root=await renderer.RenderComponentAsync<TestPlan>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"Capture",(Action<TestPlan>)(value=>view=value)},{"DB名","DB"},{"定義ID","db"},{"対象",new QueryPlanRequest("db","Items",1)}}));
-            Assert.Equal(2,requests.Count);
-            Assert.False(requests[0].IncludeGeneratedCode);
-            Assert.Equal(requests[0] with{IncludeGeneratedCode=true},requests[1]);
-            var initial=WebUtility.HtmlDecode(root.ToHtmlString());
-            Assert.Contains("data-plan-code-side=\"selected\"",initial);
-            if(response=="Available"){Assert.Contains("Interceptor.Run()",initial);}
-            else{Assert.DoesNotContain("Interceptor.Run()",initial);}
-            await view!.Level("Logical");Assert.Equal(2,requests.Count);
-            var logical=WebUtility.HtmlDecode(root.ToHtmlString());Assert.Contains("Multiply",logical);Assert.Contains("Loop",logical);
-            await view.Level("Generated");
-            var requestCount=response=="Available"?2:3;
-            Assert.Equal(requestCount,requests.Count);
-            Assert.Equal(requests[1],requests[^1]);
+            var root=await renderer.RenderComponentAsync<PlanView>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"DB名","DB"},{"定義ID","db"},{"対象",new QueryPlanRequest("db","Items",1)}}));
+            Assert.Equal(new QueryPlanRequest("db","Items",1){IncludeGeneratedCode=true},Assert.Single(requests));
             var html=WebUtility.HtmlDecode(root.ToHtmlString());
-            if(response=="Available"){Assert.Contains("return seed;",html);Assert.Contains("展開コードのSVG・HTML出力は未対応",html);}
-            else{Assert.DoesNotContain("return seed;",html);Assert.DoesNotContain("生成C#の制御フロー\"",html);}
-            if(response=="VersionMismatch"){Assert.Contains("生成構造の版が現在の計画と異なります",html);}
+            if(response=="Available"){Assert.Contains("Interceptor.Run()",html);}
+            else{Assert.DoesNotContain("Interceptor.Run()",html);}
+            if(response=="VersionMismatch"){Assert.Contains("取得した実行計画の対象または版が要求と一致しません",html);}
             if(response=="Permission"){Assert.Contains("generated denied",html);}
-            await view.Level("Relational");Assert.Equal(requestCount,requests.Count);
+            Assert.DoesNotContain("seamless-plan.",html);
+            Assert.DoesNotContain("保存済み計画を開く",html);
         });
     }
 
@@ -109,10 +87,5 @@ public sealed class GeneratedControlFlowPresentation{
         const string body="{ int seed=0; return seed; }";var operation=new GeneratedOperation("return","Return",body.IndexOf("return",StringComparison.Ordinal),"return seed;".Length,"int","seed",false);
         return new("Available","Interceptor.Run()",Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))),body,[new(0,"Entry",true,"None",[],null),new(1,"Block",true,"WhenTrue",[operation],null),new(2,"Exit",true,"None",[],null)],
             [new(0,1,"FallThrough","Regular",[],[],[]),new(1,1,"Conditional","Regular",[],[],[]),new(1,0,"Conditional","Regular",[],[],[]),new(1,2,"FallThrough","Return",[],[],[])],[],[]);
-    }
-    public sealed class TestPlan:PlanView{
-        [Parameter]public Action<TestPlan> Capture{get;set;}=null!;
-        protected override void OnInitialized()=>this.Capture(this);
-        public async Task Level(string value){await(Task)typeof(PlanView).GetMethod("構造変更時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[new ChangeEventArgs{Value=value}])!;this.StateHasChanged();}
     }
 }

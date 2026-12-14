@@ -22,7 +22,7 @@ namespace Seamless.Database.Tests.校正と結合方式{
         }
         public static class 公開ビュー{
             public const string 演算箇所="dbo.Sales2025";
-            extension(Container.IdboReader query){
+            extension(Container.Readers.dbo.IReader query){
                 // 結合前に年で絞る形と、ビューを作った後に年で絞る形は、同じ行を返す。
                 public global::Seamless.Collections.ISet<Views.dbo.Sale2025> Sales2025=>Container.__ChooseExpandedPredicate(query.Database,演算箇所)
                     ?query.Sale.Join(query.Day.Where(static day=>day.Year==2025),static sale=>sale.DayId,static day=>day.Id,static (sale,day)=>new Views.dbo.Sale2025(sale.Id,day.Year))

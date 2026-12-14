@@ -10,9 +10,12 @@ internal sealed class OperationProgressBoard{
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,Tracker> items=new();
 
     /// <summary>操作の記録を始める。戻り値を破棄すると記録が消える。呼び出した流れの中では、静的な Step などがこの記録へ書く。</summary>
-    internal IDisposable Begin(Guid operationId,string owner){
+    internal IDisposable Begin(Guid operationId,string owner,IReadOnlyList<string>? plan=null){
         var tracker=new Tracker(owner);
-        this.items[operationId]=tracker;
+        if(plan is not null){
+            foreach(var name in plan){tracker.Plan(name,heavy:false);}
+            if(!this.items.TryAdd(operationId,tracker)){throw new ManagementException("Conflict","操作IDは別の要求に使用されています。");}
+        }else{this.items[operationId]=tracker;}
         var previous=Ambient.Value;
         Ambient.Value=tracker;
         return new Scope(this,operationId,tracker,previous);
@@ -39,6 +42,9 @@ internal sealed class OperationProgressBoard{
 
     /// <summary>いま実行中の工程の総量を決める(わかった時点で呼ぶ)。</summary>
     internal static void SetTotal(long total,string? unit=null)=>Ambient.Value?.SetTotal(total,unit);
+
+    /// <summary>実行前に分かった工程の総量を記録する。</summary>
+    internal static void SetPlannedTotal(string name,long total,string unit)=>Ambient.Value?.SetPlannedTotal(name,total,unit);
 
     /// <summary>ディレクトリー以下のファイルの大きさと数を数える。リンクは辿らない。数えられない所は無視する。</summary>
     internal static (long Bytes,long Files) Measure(string directory){
@@ -133,6 +139,15 @@ internal sealed class OperationProgressBoard{
                 step.Total=Math.Max(total,step.Done);
                 step.TotalIsKnown=total>0;
                 if(unit is not null){step.Unit=unit;}
+            }
+        }
+
+        internal void SetPlannedTotal(string name,long total,string unit){
+            lock(this.gate){
+                if(this.steps.FirstOrDefault(step=>step.Name==name&&step.Started is null) is not{} planned){return;}
+                planned.Total=Math.Max(total,0);
+                planned.TotalIsKnown=true;
+                planned.Unit=unit;
             }
         }
 

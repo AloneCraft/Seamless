@@ -14,7 +14,7 @@ using PlanDocument=Seamless.Management.ExecutionPlanDocument;
 namespace Management.Tests;
 
 public sealed class QueryVisualizationIntegration{
-    [Fact]public async Task FiveDisplaysAreExclusiveAndKeepSharedSelectionSearchAndStructureIndependent(){
+    [Fact]public async Task FiveDisplaysAreExclusiveAndKeepSharedSelectionAndSearch(){
         var fixture=new Fixture();using var provider=Provider(fixture.Operations);
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
         await renderer.Dispatcher.InvokeAsync(async()=>{
@@ -24,10 +24,10 @@ public sealed class QueryVisualizationIntegration{
                 view.Mode(mode);view.Refresh();var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
                 Assert.Single(Regex.Matches(html,"data-表示方式=\"[^\"]+\" data-選択中=\"true\""));
                 Assert.Contains("data-表示方式=\""+mode+"\" data-選択中=\"true\"",html);
-                Assert.Equal("filter",view.Selected!.Id);Assert.Equal("Where",view.Query);Assert.Equal("Relational",view.Structure);
-                if(mode=="Gantt"){Assert.DoesNotContain("この表示のSVG・HTML出力は未対応です。",html);}
+                Assert.Equal("filter",view.Selected!.Id);Assert.Equal("Where",view.Query);
+                Assert.DoesNotContain("保存済み計画を開く",html);
             }
-            Assert.Equal(new[]{false,true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));Assert.Equal(1,fixture.TraceCalls);Assert.Equal(0,fixture.OtherCalls);
+            Assert.Equal(new[]{true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));Assert.Equal(1,fixture.TraceCalls);Assert.Equal(0,fixture.OtherCalls);
         });
     }
 
@@ -58,9 +58,9 @@ public sealed class QueryVisualizationIntegration{
         await renderer.Dispatcher.InvokeAsync(async()=>{
             TestPlan? view=null;parameters["Capture"]=(Action<TestPlan>)(value=>view=value);
             await renderer.RenderComponentAsync<TestPlan>(ParameterView.FromDictionary(parameters));Assert.Empty(fixture.PlanRequests);
-            await view!.Visible(true);Assert.Equal(new[]{false,true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));view.Mode("Gantt");view.Search("retained");
+            await view!.Visible(true);Assert.Equal(new[]{true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));view.Mode("Gantt");view.Search("retained");
             await view.Visible(false);Assert.Equal("Gantt",view.ModeValue);Assert.Equal("retained",view.Query);
-            await view.Visible(true);Assert.Equal(new[]{false,true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));Assert.Equal("Gantt",view.ModeValue);Assert.Equal("retained",view.Query);
+            await view.Visible(true);Assert.Equal(new[]{true},fixture.PlanRequests.Select(request=>request.IncludeGeneratedCode));Assert.Equal("Gantt",view.ModeValue);Assert.Equal("retained",view.Query);
         });
     }
 
@@ -81,33 +81,12 @@ public sealed class QueryVisualizationIntegration{
         });
     }
 
-    [Fact]public async Task UnsupportedVisualExportsDisableSvgHtmlAndCannotInvokeDownload(){
-        var fixture=new Fixture();using var provider=Provider(fixture.Operations);
-        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
-        await renderer.Dispatcher.InvokeAsync(async()=>{
-            TestSave? view=null;
-            var rendered=await renderer.RenderComponentAsync<TestSave>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"対象",fixture.Target},{"計画",fixture.Plan},{"図出力可能か",false},{"Capture",(Action<TestSave>)(value=>view=value)}}));
-            var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
-            Assert.Equal(2,Regex.Matches(html,"<button[^>]* disabled[^>]*>").Count);
-            Assert.Contains("サンキーの数量やGanttの表示設定・任意区間は含みません。",html);
-            await view!.Save("SVG");await view.Save("HTML");Assert.Null(view.Notice);
-        });
-    }
-
-    public sealed class TestSave:計画保存{
-        [Parameter]public Action<TestSave> Capture{get;set;}=null!;
-        protected override void OnInitialized()=>this.Capture(this);
-        public Task Save(string value)=>(Task)typeof(計画保存).GetMethod("保存時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[value])!;
-        public string? Notice=>(string?)typeof(計画保存).GetField("案内",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(this);
-    }
-
     public sealed class TestPlan:実行計画ビュー{
         [Parameter]public Action<TestPlan> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
         public void Mode(string value)=>Method("表示選択時").Invoke(this,[value]);
         public string ModeValue=>Field("描画方式")!.ToString()!;
         public string Query=>(string)Field("共通検索")!;
-        public string Structure=>(string)Field("構造段階")!;
         public ExecutionPlanNode? Selected=>(ExecutionPlanNode?)Field("選択ノード");
         public QueryVisualizationData? Data=>(QueryVisualizationData?)Property("共通可視化");
         public ObjectExecutionStatistics? Statistics=>(ObjectExecutionStatistics?)Property("適合実測");

@@ -37,6 +37,11 @@ public sealed record ResultColumn(string Name,Type Type,bool IsNullable=false){
 
 /// <summary>実行時に列が決まる結果セット。</summary>
 public sealed record ResultSet(IReadOnlyList<ResultColumn> Columns,IEnumerable<object?[]> Rows){
+    internal bool SuppressRowCountNotification{get;private init;}
+
+    /// <summary>結果の行を返し、クライアントへの行数通知を抑える。</summary>
+    public ResultSet WithoutRowCountNotification()=>this with{SuppressRowCountNotification=true};
+
     /// <summary>取り込んだ SQL の ORDER BY を、結果列の位置と並び順で保持する。</summary>
     public ResultSet WithSqlOrder(params (int Column,bool Descending)[] order)=>this.WithSqlOrder(this.Columns.Count,order);
 
@@ -50,7 +55,10 @@ public sealed record ResultSet(IReadOnlyList<ResultColumn> Columns,IEnumerable<o
             types[index]=column.SqlType??throw new ArgumentException("ORDER BY の結果列には SQL 型が必要です。",nameof(order));
         }
         var visible=resultColumns==this.Columns.Count?this.Columns:this.Columns.Take(resultColumns).ToArray();
-        return new(visible,new OrderedRows(this.Rows,order.Select(key=>key.Column).ToArray(),new(order.Select(key=>key.Descending).ToArray(),types),resultColumns));
+        return this with{
+            Columns=visible,
+            Rows=new OrderedRows(this.Rows,order.Select(key=>key.Column).ToArray(),new(order.Select(key=>key.Descending).ToArray(),types),resultColumns)
+        };
     }
 
     /// <summary>取り込んだ手続きの SET ROWCOUNT を、この結果セットの行数に適用する。0 は無制限。</summary>
@@ -115,6 +123,8 @@ public interface ISqlProcedureOutput{
 public interface ISqlProcedureControl:ISqlProcedureOutput{
     short TransactionState{get;}
     string CurrentUser{get;}
+    /// <summary>この手続きの以降の結果と終了時の行数通知を抑える。</summary>
+    void SuppressRowCountNotification();
     IDisposable EnterTry();
     IDisposable EnterCatch(SqlQueryException error,int statementLine);
     void Execute(string schema,string procedure);

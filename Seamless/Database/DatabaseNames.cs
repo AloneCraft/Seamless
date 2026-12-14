@@ -43,10 +43,27 @@ internal static class DatabaseNames{
         return (schema.Length==0?"dbo":schema,TableOf(tables[0]));
     });
     /// <summary>
-    /// 拡張の受け手(生成した I&lt;スキーマ&gt;Reader・I&lt;スキーマ&gt;Transaction)が表すスキーマの SQL の名前。
+    /// 拡張の受け手(生成したスキーマ別 IReader・I&lt;スキーマ&gt;Transaction)が表すスキーマの SQL の名前。
     /// Container の直下の IReader・ITransaction は dbo。受け手の型でなければ null。
     /// </summary>
     public static string? ReceiverSchema(Type receiver){
+        if(receiver.Name=="IReader"){
+            if(ReaderDatabase(receiver) is not{} database){return null;}
+            if(receiver.DeclaringType==database||receiver.DeclaringType is null&&receiver.Namespace==database.Namespace){return "dbo";}
+            var schemaPath=new Stack<string>();
+            for(var owner=receiver.DeclaringType;owner is not null&&owner.DeclaringType!=database;owner=owner.DeclaringType){schemaPath.Push(owner.Name);}
+            if(schemaPath.Count==0&&receiver.Namespace is{} ns){
+                var prefix=database.Namespace is{} root?root+".":"";
+                if(!ns.StartsWith(prefix,StringComparison.Ordinal)){return null;}
+                foreach(var part in ns[prefix.Length..].Split('.').Reverse()){schemaPath.Push(part);}
+            }
+            var schemaType=database;
+            foreach(var part in schemaPath){
+                if(schemaType.GetProperty(part,BindingFlags.Public|BindingFlags.Instance) is not{} property){return null;}
+                schemaType=property.PropertyType;
+            }
+            return schemaType==database?null:Of(schemaType);
+        }
         if(receiver.DeclaringType is not{} container){return null;}
         string? schema=null;
         foreach(var suffix in new[]{"Reader","Transaction"}){
@@ -61,6 +78,8 @@ internal static class DatabaseNames{
             ??container.Assembly.GetType(container.Namespace+".Schemas."+schema);
         return type is null?schema:Of(type);
     }
+    internal static Type? ReaderDatabase(Type receiver)=>receiver is{IsInterface:true,Name:"IReader"}&&
+        receiver.GetProperty("Database")?.PropertyType is{Name:"IReader",DeclaringType:{} owner}&&typeof(DatabaseContainer).IsAssignableFrom(owner)?owner:null;
     /// <summary>名前を明示していない外部キーの制約名。</summary>
     public static string ForeignKeyName(string child,string referenced,IEnumerable<string> columns)=>"FK_"+child+"_"+referenced+"_"+string.Join("_",columns);
     /// <summary>名前を明示していない索引の名前。</summary>

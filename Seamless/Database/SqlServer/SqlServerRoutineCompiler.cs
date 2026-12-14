@@ -9,6 +9,7 @@ using SqlParser.Ast;
 using SqlParser.Dialects;
 using SqlParser.Tokens;
 using Seamless.Database.SqlTranslation;
+using CSharpSyntax=Microsoft.CodeAnalysis.CSharp.Syntax;
 using ScriptDom=Microsoft.SqlServer.TransactSql.ScriptDom;
 
 namespace Seamless.Database.SqlServer;
@@ -47,6 +48,57 @@ public static class SqlServerRoutineCompiler{
         return routine.Implementation?.CompilerProfile switch{
             ScalarExpressionProfile=>true,
             CompilerProfile=>routine.Parameters.Count==1&&routine.Parameters[0].Type.Kind==DatabaseTypeKind.Byte&&routine.ReturnType.Kind==DatabaseTypeKind.String,
+            _=>false
+        };
+    }
+
+    internal static bool CanInferAnsiResultsFrom(string? sqlType)=>sqlType is "tinyint" or "smallint" or "int" or "bigint";
+
+    // 整数と ASCII のリテラルだけを使う ANSI 文字列の式は、幅とスキーマ結合を C# 本体から導出できる。
+    internal static int? BoundedAnsiResultWidth(CSharpSyntax.BlockSyntax? body,CSharpSyntax.ExpressionSyntax? expression=null){
+        const string functions="global::Seamless.Database.SqlServer.Functions.";
+        if(body is not null){
+            if(body.Statements.LastOrDefault() is not CSharpSyntax.ReturnStatementSyntax{Expression:{} returned}){return null;}
+            foreach(var statement in body.Statements.SkipLast(1)){
+                if(statement is CSharpSyntax.LocalDeclarationStatementSyntax{Declaration.Variables:[{Initializer.Value:{} initial}]}
+                    &&IsScalar(initial)){continue;}
+                if(statement is CSharpSyntax.ExpressionStatementSyntax{Expression:CSharpSyntax.AssignmentExpressionSyntax{
+                    Left:CSharpSyntax.IdentifierNameSyntax,OperatorToken.RawKind:(int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.EqualsToken,Right:var value}}
+                    &&IsScalar(value)){continue;}
+                return null;
+            }
+            expression=Unwrap(returned);
+            if(expression is CSharpSyntax.IdentifierNameSyntax local&&body.Statements.Count>1
+                &&body.Statements[^2] is CSharpSyntax.ExpressionStatementSyntax{Expression:CSharpSyntax.AssignmentExpressionSyntax{
+                    Left:CSharpSyntax.IdentifierNameSyntax target,Right:var assigned}}&&target.Identifier.ValueText==local.Identifier.ValueText){
+                expression=assigned;
+            }
+        }
+        if(expression is null||!IsScalar(expression)||Unwrap(expression) is not CSharpSyntax.InvocationExpressionSyntax{
+            ArgumentList.Arguments:[_,{Expression:CSharpSyntax.LiteralExpressionSyntax length}]} result
+            ||CallName(result) is not (functions+"ConversionFunctions.TruncateAnsi" or functions+"ConversionFunctions.IntegerToString")
+            ||length.Token.Value is not int width||width is <1 or >8000){return null;}
+        return width;
+
+        static CSharpSyntax.ExpressionSyntax Unwrap(CSharpSyntax.ExpressionSyntax value)=>value switch{
+            CSharpSyntax.ParenthesizedExpressionSyntax parentheses=>Unwrap(parentheses.Expression),
+            CSharpSyntax.CastExpressionSyntax cast=>Unwrap(cast.Expression),
+            _=>value
+        };
+        static string CallName(CSharpSyntax.InvocationExpressionSyntax call)=>string.Concat(call.Expression.DescendantTokens().Select(static token=>token.Text));
+        static bool IsScalar(CSharpSyntax.ExpressionSyntax value)=>value switch{
+            CSharpSyntax.IdentifierNameSyntax=>true,
+            CSharpSyntax.LiteralExpressionSyntax literal=>literal.Token.Value switch{
+                string text=>text.All(char.IsAscii),
+                char character=>char.IsAscii(character),
+                _=>true
+            },
+            CSharpSyntax.ParenthesizedExpressionSyntax parentheses=>IsScalar(parentheses.Expression),
+            CSharpSyntax.CastExpressionSyntax{Type:CSharpSyntax.PredefinedTypeSyntax or CSharpSyntax.NullableTypeSyntax{ElementType:CSharpSyntax.PredefinedTypeSyntax}} cast=>IsScalar(cast.Expression),
+            CSharpSyntax.InvocationExpressionSyntax call=>CallName(call) is functions+"ConversionFunctions.TruncateAnsi" or functions+"ConversionFunctions.IntegerToString"
+                or functions+"StringFunctions.Replicate" or functions+"StringFunctions.DataLength" or functions+"SqlCollation.Get"
+                or functions+"SqlArithmetic.Concat" or functions+"SqlArithmetic.Subtract"
+                &&call.ArgumentList.Arguments.All(static argument=>IsScalar(argument.Expression)),
             _=>false
         };
     }
@@ -96,7 +148,8 @@ public static class SqlServerRoutineCompiler{
         if(SqlServerDiagramObjectFlags.Read(function) is{} diagram){
             var flags=string.Join(",",diagram.Flags.Select(flag=>
                 $"({Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(flag.Object,true)},{flag.Value.ToString(CultureInfo.InvariantCulture)})"));
-            var body=$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.RestoreDiagramObjectFlags([{flags}]);";
+            var call=readerCatalog is null?"RestoreDiagramObjectFlags":$"DiagramObjectFlags<{readerCatalog.ContainerType}>";
+            var body=$"return global::Seamless.Database.SqlServer.Functions.SecurityFunctions.{call}([{flags}]);";
             return new(body,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(definition))),ScalarExpressionProfile);
         }
         if(function.Options.Any(static option=>option.OptionKind==ScriptDom.FunctionOptionKind.NativeCompilation)){
@@ -190,7 +243,8 @@ public static class SqlServerRoutineCompiler{
                             var small=type.Name=="smallmoney"?"true":"false";
                             value=$"global::Seamless.Database.SqlServer.Functions.ConversionFunctions.ToMoney({value},{small})";
                         }
-                        bodyPrefix.Append(SqlTypeRules.ClrType(type)).Append(' ').Append(name).Append('=').Append(value).Append(';');
+                        var declarationType=value=="null"?SqlTypeRules.ClrType(type):"var";
+                        bodyPrefix.Append(declarationType).Append(' ').Append(name).Append('=').Append(value).Append(';');
                         variables.Add(sqlName,new BoundLiteral(name,type));
                         locals.Add(sqlName,(name,type));
                     }

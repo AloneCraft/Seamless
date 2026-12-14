@@ -8,6 +8,7 @@ namespace Seamless.Database.SqlServer;
 
 internal static class SqlServerImportedXmlChecks{
     private static readonly ConditionalWeakTable<Assembly,Dictionary<(string Schema,string Name),Lazy<XmlSchemaSet>>> Collections=new();
+    private static readonly ConditionalWeakTable<Type,Lazy<XmlSchemaSet>> SchemaValidators=new();
 
     internal static XmlSchemaSet Compile(string definition){
         var schemas=new XmlSchemaSet{XmlResolver=null};
@@ -29,30 +30,25 @@ internal static class SqlServerImportedXmlChecks{
     }
 
     internal static class For<TRow>{
-        private static readonly (PropertyInfo Property,SqlColumnDefinition Column)[] Columns=typeof(TRow)
+        private static readonly (PropertyInfo Property,SqlColumnDefinition Column,Type? SchemaType)[] Columns=typeof(TRow)
             .GetProperties(BindingFlags.Public|BindingFlags.Instance)
             .Select(static property=>(Property:property,Column:SqlColumnDeclarations.Read(property)))
             .Where(static entry=>entry.Column?.XmlSchemaCollectionName is not null)
-            .Select(static entry=>(entry.Property,entry.Column!)).ToArray();
+            .Select(static entry=>(entry.Property,entry.Column!,SchemaXml.Binding(entry.Property.PropertyType)?.Schema)).ToArray();
 
         internal static Action<TRow>? Connect(string tableName,Action<TRow>? checks){
             if(Columns.Length==0){return checks;}
-            var schemas=Collections.GetValue(typeof(TRow).Assembly,static assembly=>
-                SqlRestoreDeclarations.ReadXmlCollections(assembly).ToDictionary(
-                    static collection=>(collection.Schema,collection.Name),
-                    static collection=>new Lazy<XmlSchemaSet>(()=>Compile(collection.Definition))));
             return row=>{
-                foreach(var (property,column) in Columns){
+                foreach(var (property,column,schemaType) in Columns){
                     var value=property.GetValue(row);
                     if(value is null){continue;}
                     var schema=column.XmlSchemaCollectionSchema??"dbo";
                     var collection=column.XmlSchemaCollectionName!;
                     try{
-                        if(!schemas.TryGetValue((schema,collection),out var set)){
-                            throw new XmlSchemaException("取り込んだ XML スキーマコレクションの定義がありません。");
-                        }
+                        var set=GetValidator(schemaType,schema,collection);
                         var xml=value switch{
                             SqlXmlValue typed=>typed.ToString(),
+                            ISchemaXmlValue typed=>typed.Value.ToString(),
                             string text=>text,
                             _=>throw new XmlSchemaException("XML 列の値を読み取れません。")
                         };
@@ -63,6 +59,18 @@ internal static class SqlServerImportedXmlChecks{
                 }
                 checks?.Invoke(row);
             };
+        }
+
+        private static Lazy<XmlSchemaSet> GetValidator(Type? schemaType,string schema,string collection){
+            if(schemaType is not null){
+                return SchemaValidators.GetValue(schemaType,static type=>new(()=>Compile(SchemaXml.ReadCollection(type).Definition)));
+            }
+            var schemas=Collections.GetValue(typeof(TRow).Assembly,static assembly=>
+                SchemaXml.ReadCollections(assembly).ToDictionary(
+                    static item=>(item.Schema,item.Name),
+                    static item=>new Lazy<XmlSchemaSet>(()=>Compile(item.Definition))));
+            if(schemas.TryGetValue((schema,collection),out var set)){return set;}
+            throw new XmlSchemaException("取り込んだ XML スキーマコレクションの定義がありません。");
         }
     }
 

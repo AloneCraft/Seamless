@@ -399,7 +399,7 @@ public sealed class TreeExpansion{
             definition=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("ImportedFunctions.cs","""
                 namespace first.Functions{
                     public static partial class dbo{
-                        extension(global::first.Database.IdboReader q){
+                        extension(global::first.Database.Readers.dbo.IReader q){
                             public string? ufnLeadingZeros(int? value)=>null;
                         }
                     }

@@ -58,11 +58,18 @@ public sealed class ScalableRunner{
         var directory=Path.Combine(Path.GetTempPath(),"scalable-capacity-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
         try{
             var repository=new BenchmarkRepository(new(Path.Combine(directory,"history.db")));
-            var results=await new CapacitySweepRunner(repository).RunAsync(new(){最大スイープ手順数=1,最大成功Count=8,検索試行Count=8,ケース別タイムアウト=TimeSpan.FromSeconds(5),作業ディレクトリ=directory});
+            var progress=new List<ScalableProgress>();
+            var results=await new CapacitySweepRunner(repository).RunAsync(new(){最大スイープ手順数=1,最大成功Count=8,検索試行Count=8,ケース別タイムアウト=TimeSpan.FromSeconds(5),作業ディレクトリ=directory},
+                timeline:new SweepProgress(progress));
             var run=Assert.Single(repository.GetRuns());Assert.Equal("Passed",run.Status);
             var measurements=repository.GetMeasurements(run.ID);Assert.Equal(results.Count,measurements.Count);
             Assert.All(measurements,measurement=>Assert.NotNull(measurement.Capacity));
+            Assert.Equal(Enumerable.Range(0,results.Count+1).Select(index=>(long)index),progress.Select(item=>item.Completed));
+            Assert.All(progress,item=>Assert.Equal(results.Count,item.Count));
         }finally{Directory.Delete(directory,true);}
+    }
+    private sealed class SweepProgress(List<ScalableProgress> values):IProgress<ScalableProgress>{
+        public void Report(ScalableProgress value)=>values.Add(value);
     }
     [Fact]
     public void FailedReconfigurationRetainsOriginalData(){

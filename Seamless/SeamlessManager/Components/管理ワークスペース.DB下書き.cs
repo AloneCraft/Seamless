@@ -48,7 +48,7 @@ public partial class 管理ワークスペース{
         var 文書=this.文書一覧.GetValueOrDefault(DB.Id);
         if(DB.HasRelationalSource||文書?.DB変更?.RelationalSource is not null||
             文書?.定義.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path))==true){
-            return "関係代数";
+            return "rel";
         }
         return "C#";
     }
@@ -101,7 +101,7 @@ public partial class 管理ワークスペース{
     private bool DLL不一致のDB削除を開けるか(CatalogDatabase DB)=>DB.HostCompatibilityError is not null&&
         !DB.IsSystem&&DB.DefinitionId.Length>0&&this.権限があるか(DB.Name,ManagementPermission.Edit)&&this.DB削除予定か(DB);
 
-    private bool DB削除を下書きにできるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&DB.DefinitionId.Length>0
+    private bool DB削除を下書きにできるか(CatalogDatabase DB)=>this.DB一括適用対応か&&!DB.IsSystem&&!DB.DeletionProtected&&DB.DefinitionId.Length>0
         &&this.権限があるか(DB.Name,DB.Version==0?ManagementPermission.Edit:ManagementPermission.Manage|ManagementPermission.Edit)
         &&this.文書一覧.GetValueOrDefault(DB.Id)?.未確定操作 is null;
 
@@ -109,18 +109,22 @@ public partial class 管理ワークスペース{
         if(!this.DB削除を下書きにできるか(DB)){return;}
         var 選択世代=this.対象選択世代;
         var 場所=this.作業場所;
-        await this.DB文書を読み込むAsync(DB);
-        var 文書=this.文書一覧[DB.Id];
         if(DB.Version==0){
+            // 別の画面で保管された下書きは、開いている文書の版が 0 でも保存先に存在する。
+            var 保存済み=await this.管理操作.FindDraftAsync(DB.DefinitionId,this.寿命.Token);
             this.作業時計.段階を変更("paused",表示文言.取得("確認待ち"));
             if(!await this.スクリプト.InvokeAsync<bool>("confirm",this.寿命.Token,[表示文言.取得("「{0}」の下書きを破棄しますか？",DB.Name)])){return;}
             this.作業時計.段階を変更("running",表示文言.取得("DB の下書きを破棄中"));
-            if(文書.下書き版>0){await this.管理操作.DiscardUnpublishedDatabaseAsync(new(DB.DefinitionId,文書.下書き版),this.寿命.Token);}
+            if(!await this.管理操作.DiscardUnpublishedDatabaseAsync(new(DB.DefinitionId,保存済み?.Revision??0),this.寿命.Token)){
+                throw new ManagementException("Conflict","下書きを破棄できませんでした。DB 一覧を更新してください。");
+            }
             this.DB文書を外す(DB);
             this.DB一覧=this.DB一覧.Where(項目=>項目.Id!=DB.Id).ToArray();
             this.案内=表示文言.取得("未公開DBの下書きを破棄しました。");
             return;
         }
+        await this.DB文書を読み込むAsync(DB);
+        var 文書=this.文書一覧[DB.Id];
         var 変更前=文書.DB変更;
         if(文書.DB変更 is{Delete:true} 削除){
             文書.DB変更=削除.NameBeforeDeletion is{} 名前?new(DB.Name,名前):null;

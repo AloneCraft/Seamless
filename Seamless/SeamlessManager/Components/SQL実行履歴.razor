@@ -30,13 +30,13 @@
                 <div class="@(実行.Select is null?null:"sql-execution-sources")">
                     <div>
                         <h3>@(実行.Select is null?"呼び出し元 SQL":"実行した SQL")</h3>
-                        @if(実行.RequestSql is{} SQL){<pre><code>@SQL</code></pre>}
+                        @if(実行.RequestSql is{} SQL){<コードエディター 値="@SQL" ラベル="実行した SQL" Sqlか="true" 読み取り専用か="true" 行数="6"/>}
                         else{<p>SQL テキストの記録はありません。</p>}
                     </div>
                     @if(実行.Select is{} 詳細){
                         <div>
                             <h3>生成 C#</h3>
-                            @if(詳細.CSharp is{} コード){<pre><code>@コード</code></pre>}
+                            @if(詳細.CSharp is{} コード){<コードエディター 値="@コード" ラベル="生成 C#" 読み取り専用か="true" 行数="6"/>}
                             else{<p>この文の C# は生成されていません。</p>}
                         </div>
                     }
@@ -70,11 +70,11 @@
                                 <p>@結果(内側.Outcome,内側.ErrorNumber) · @段階(内側.Phase)
                                     @if(内側.FailedStatement is{} 文番号){<span> · 文 @文番号</span>}
                                 </p>
-                                @if(内側.Sql is{} 内側SQL){<pre><code>@内側SQL</code></pre>}
+                                @if(内側.Sql is{} 内側SQL){<コードエディター 値="@内側SQL" ラベル="手続き内で実行した SQL" Sqlか="true" 読み取り専用か="true" 行数="6"/>}
                                 @foreach(var 文 in 内側.GeneratedStatements){
                                     <details>
                                         <summary>文 @文.StatementNumber のコンパイル済み C#</summary>
-                                        <pre><code>@文.CSharp</code></pre>
+                                        <コードエディター 値="@文.CSharp" ラベル="コンパイル済み C#" 読み取り専用か="true" 行数="6"/>
                                     </details>
                                 }
                                 @if(内側.OmittedGeneratedStatements>0){<p>記録上限により生成 C# が @内側.OmittedGeneratedStatements 文分省略されました。</p>}

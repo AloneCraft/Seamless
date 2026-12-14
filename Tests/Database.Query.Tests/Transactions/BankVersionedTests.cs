@@ -95,7 +95,7 @@ public sealed class BankVersionedTests{
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ImportCommitsTablesAndMaterializedViewsTogetherAndDiscardsAFailedSource(bool persistent){
+    public async Task ImportCommitsBothTablesTogetherAndDiscardsAFailedSource(bool persistent){
         string? path=null;if(persistent){path=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"import-"+Guid.NewGuid().ToString("N"));}
         var options=Options(path);
         using(var db=new BankDatabase(options)){

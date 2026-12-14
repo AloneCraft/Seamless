@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
@@ -9,19 +8,24 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.Gateway.Sql;
 
 public sealed partial class SqlExecutionEngine{
-    private readonly ConcurrentDictionary<(string Database,int? Id,string? Source),SqlQueryEngine> execQueries=new();
 
     /// <summary>選択中のDBで、ネイティブの呼び出し元からSQL文を順に実行する。</summary>
     /// <remarks>次の結果に進む前に、現在の結果の行を読み終える。</remarks>
     public IEnumerable<QueryResult> Exec(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters=null,
         IReadOnlyDictionary<string,object?>? values=null,SqlDialect? dialect=null){
+        return this.Exec(sql,session,parameters,values,dialect,null);
+    }
+    internal 整数グループ集計校正? LocalGroupCalibration{get;init;}
+    internal bool DiagnoseLocalGroupBy{get;init;}
+    internal IEnumerable<QueryResult> Exec(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters,
+        IReadOnlyDictionary<string,object?>? values,SqlDialect? dialect,Action<bool>? authorizeStatement){
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);
         ArgumentNullException.ThrowIfNull(session);
         if(sql.Length>1048576){throw new SqlQueryException("SQL text exceeds the query limit.",103);}
         if(sql.Contains('\0')){throw new SqlQueryException("Exec SQL text contains a NUL character.",102);}
         var selected=dialect??session.Run(()=>this.Resolve(session).SqlOrigin?.Dialect??SqlDialect.SqlServer);
         if(selected!=SqlDialect.SqlServer){
-            return this.RunDialectExec(sql,session,parameters,values,selected);
+            return this.RunDialectExec(sql,session,parameters,values,selected,authorizeStatement);
         }
         var parser=new TSql170Parser(true);
         var parsed=ScriptDomQuerySyntax.Parse(parser,sql,out var errors) as TSqlScript;
@@ -39,11 +43,11 @@ public sealed partial class SqlExecutionEngine{
         if(parsed is null){
             throw new SqlQueryException($"Exec {selected} statement 1 (parse): {error?.Message??"The batch is unavailable."}",102,error?.Line??1);
         }
-        return this.RunExec(parsed,sql,session,parameters,values,error);
+        return this.RunExec(parsed,sql,session,parameters,values,error,authorizeStatement);
     }
 
     private IEnumerable<QueryResult> RunDialectExec(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters,
-        IReadOnlyDictionary<string,object?>? values,SqlDialect dialect){
+        IReadOnlyDictionary<string,object?>? values,SqlDialect dialect,Action<bool>? authorizeStatement){
         var statements=SqlParserCsAdapter.ReadExecStatements(sql,dialect);
         var database=session.Run(()=>this.Resolve(session));
         var (catalog,engine)=this.OpenExecCatalog(database);
@@ -53,6 +57,8 @@ public sealed partial class SqlExecutionEngine{
             QueryResult result;
             try{
                 var statement=map();
+                session.CancellationToken.ThrowIfCancellationRequested();
+                authorizeStatement?.Invoke(statement is SqlMutationSyntax);
                 result=session.Run(()=>{
                     using var binding=DatabaseRegistry.EnterSqlSession(session);
                     var current=this.ResolveExecDatabase(session,catalog);
@@ -62,7 +68,7 @@ public sealed partial class SqlExecutionEngine{
                     var select=(SqlSelectStatementSyntax)statement;
                     QueryResult Read(){
                         var plan=engine.PrepareExecSelect(sql,current.Name,dialect,parameters,select.Query,statementNumber);
-                        return this.SelectResult(plan.Execute(values,this.QueryOptions(session)),session);
+                        return this.SelectResult(plan.Execute(values,this.QueryOptions(session)),session).WithGroupBy(plan.GroupByNodes.Select(node=>(node.Offset,node.Length)).ToArray());
                     }
                     if(this.registry.GatewayTransactions is{IsVersioned:true} manager&&session.SnapshotTransaction is null){
                         return manager.ExecuteReadStatement(session,Read);
@@ -73,7 +79,7 @@ public sealed partial class SqlExecutionEngine{
                 throw ExecError(dialect,kind,statementNumber,line,error);
             }
             var failed=false;
-            yield return new(result.Columns,ReadExecRows(result,error=>ExecError(dialect,kind,statementNumber,line,error),()=>failed=true),result.RowsAffected){StatementKind=result.StatementKind};
+            yield return result.WithRows(ReadExecRows(result,error=>ExecError(dialect,kind,statementNumber,line,error),()=>failed=true));
             if(failed){yield break;}
         }
     }
@@ -184,7 +190,7 @@ public sealed partial class SqlExecutionEngine{
     }
 
     private IEnumerable<QueryResult> RunExec(TSqlScript script,string sql,SessionContext session,
-        IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,ParseError? parseError){
+        IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,ParseError? parseError,Action<bool>? authorizeStatement){
         var database=session.Run(()=>this.Resolve(session));
         var (catalog,engine)=this.OpenExecCatalog(database);
         var number=0;
@@ -194,11 +200,26 @@ public sealed partial class SqlExecutionEngine{
                 if(statement.StartOffset+statement.FragmentLength>confirmedEnd){break;}
                 number++;
                 var statementNumber=number;
+                session.CancellationToken.ThrowIfCancellationRequested();
+                var transactionKind=authorizeStatement is null?null:statement switch{
+                    BeginTransactionStatement=>(SqlCommandKind?)SqlCommandKind.BeginTransaction,
+                    CommitTransactionStatement=>SqlCommandKind.CommitTransaction,
+                    RollbackTransactionStatement=>SqlCommandKind.RollbackTransaction,
+                    SaveTransactionStatement=>SqlCommandKind.Other,
+                    _=>null
+                };
+                if(transactionKind is not null||statement is SelectStatement or InsertStatement or UpdateStatement or DeleteStatement){
+                    authorizeStatement?.Invoke(statement is not SelectStatement);
+                }
                 QueryResult result;
                 try{
                     result=session.Run(()=>{
                         using var binding=DatabaseRegistry.EnterSqlSession(session);
                         var current=this.ResolveExecDatabase(session,catalog);
+                        if(transactionKind is{} command){
+                            var transactionResult=this.ExecuteCore(statement,sql.Substring(statement.StartOffset,statement.FragmentLength),session,parameters,values);
+                            return QueryResult.NonQuery(transactionResult.RowsAffected,command);
+                        }
                         if(statement is not(SelectStatement or InsertStatement or UpdateStatement or DeleteStatement)){
                             throw new SqlQueryException("Unsupported syntax: "+statement.GetType().Name+".",40515);
                         }
@@ -210,7 +231,7 @@ public sealed partial class SqlExecutionEngine{
                             if(statement is InsertStatement{InsertSpecification.InsertSource:SelectInsertSource insert}){
                                 var source=insert.Select;
                                 var sourceSql=sql.Substring(source.StartOffset,source.FragmentLength);
-                                prepareSource=()=>engine.PrepareExecCSharp(sourceSql,current.Name,parameters);
+                                prepareSource=()=>engine.PrepareExecCSharp(new SelectStatement{QueryExpression=source},sourceSql,current.Name,parameters);
                             }
                             var mutation=statement;
                             if(names.HasAliases){
@@ -220,12 +241,14 @@ public sealed partial class SqlExecutionEngine{
                                 if(errors.Count!=0||rewritten is null){throw new SqlQueryException("Exec could not bind the imported database name.",102);}
                                 mutation=rewritten.Batches.SelectMany(batch=>batch.Statements).Single();
                             }
-                            return this.ExecuteMutation(mutation,text,session,current,parameters,values,engine,
+                            var result=this.ExecuteMutation(mutation,text,session,current,parameters,values,engine,
                                 prepareInsertSource:prepareSource,insertSourceValues:values,dmlCompilation:DmlCompilation.NativeExec);
+                            var kind=statement switch{InsertStatement=>SqlCommandKind.Insert,UpdateStatement=>SqlCommandKind.Update,_=>SqlCommandKind.Delete};
+                            return QueryResult.NonQuery(result.RowsAffected,kind);
                         }
                         QueryResult Read(){
-                            var plan=engine.PrepareExecCSharp(text,current.Name,parameters);
-                            return this.SelectResult(plan.Execute(values,this.QueryOptions(session)),session);
+                            var plan=engine.PrepareExecCSharp(statement,text,current.Name,parameters);
+                            return this.SelectResult(plan.Execute(values,this.QueryOptions(session)),session).WithGroupBy(plan.GroupByNodes.Select(node=>(node.Offset,node.Length)).ToArray());
                         }
                         if(this.registry.GatewayTransactions is{IsVersioned:true} manager&&session.SnapshotTransaction is null){
                             return manager.ExecuteReadStatement(session,Read);
@@ -236,7 +259,7 @@ public sealed partial class SqlExecutionEngine{
                     throw ExecError(SqlDialect.SqlServer,statement.GetType().Name,statementNumber,statement.StartLine,error);
                 }
                 var failed=false;
-                yield return new(result.Columns,ReadExecRows(result,error=>ExecError(SqlDialect.SqlServer,statement.GetType().Name,statementNumber,statement.StartLine,error),()=>failed=true),result.RowsAffected){StatementKind=result.StatementKind};
+                yield return result.WithRows(ReadExecRows(result,error=>ExecError(SqlDialect.SqlServer,statement.GetType().Name,statementNumber,statement.StartLine,error),()=>failed=true));
                 if(failed){yield break;}
             }
         }
@@ -253,7 +276,7 @@ public sealed partial class SqlExecutionEngine{
         var id=(database.Adapter as InProcessDatabaseAdapter)?.Database.Options.GatewayProfile?.DatabaseId;
         var origin=database.SqlOrigin?.Database;
         var catalog=new ExecDatabaseCatalog(this.registry,database.Name,id,origin);
-        var engine=this.execQueries.GetOrAdd((database.Name,id,origin),_=>new SqlQueryEngine(catalog));
+        var engine=new SqlQueryEngine(catalog,cacheCapacity:0){DiagnoseGroupBy=this.DiagnoseLocalGroupBy,整数グループ集計の校正=this.LocalGroupCalibration};
         return (catalog,engine);
     }
 

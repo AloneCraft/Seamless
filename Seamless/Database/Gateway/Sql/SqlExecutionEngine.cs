@@ -18,8 +18,9 @@ public sealed partial class SqlExecutionEngine{
     internal int AuthorizedExecCompilations=>this.authorizedExecCode.Compilations;
     public SqlExecutionEngine(IDatabaseAdapter adapter,SqlSchemaResolution resolution=SqlSchemaResolution.SqlServer):this(CreateRegistry(adapter,resolution)){}
     public SqlExecutionEngine(DatabaseRegistry registry){this.registry=registry;this.queries=new(registry);}
+    internal Seamless.Execution.ExecutionOptions? LocalQueryOptions{get;init;}
     public DatabaseRegistry Databases=>this.registry;
-    private Seamless.Execution.ExecutionOptions QueryOptions(SessionContext session)=>this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken,session.StatementTimestamp)??new(){CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp};
+    private Seamless.Execution.ExecutionOptions QueryOptions(SessionContext session)=>this.registry.GatewayTransactions?.QueryExecutionOptions(session.CancellationToken,session.StatementTimestamp)??(this.LocalQueryOptions??new()) with{CancellationToken=session.CancellationToken,StatementTimestamp=session.StatementTimestamp};
     public IReadOnlyList<QueryResult> ExecuteBatch(string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters=null,IReadOnlyDictionary<string,object?>? values=null){
         if(string.IsNullOrWhiteSpace(sql)){return [QueryResult.Empty];}
         if(TryReadExecuteLiteral(sql,out var innerSql)){return this.ExecuteModuleBatch(innerSql,session);}
@@ -206,7 +207,7 @@ public sealed partial class SqlExecutionEngine{
         TdsPacketWriter.ValidateMetadata(result.Columns);
         IEnumerable<object?[]> rows=ValidateRows();
         if(rowLimit>0){rows=rows.Take(rowLimit);}
-        return new(result.Columns,SqlQueryResult.StoreRows(storage,rows),result.RowsAffected){StatementKind=SqlCommandKind.Select};
+        return result.WithRows(SqlQueryResult.StoreRows(storage,rows),statementKind:SqlCommandKind.Select);
 
         IEnumerable<object?[]> ValidateRows(){
             foreach(var row in result.Rows){
@@ -668,7 +669,7 @@ public sealed partial class SqlExecutionEngine{
                 session.CancellationToken.ThrowIfCancellationRequested();
                 publishOutputs?.Invoke(parameters,values);
                 publishReturnStatus?.Invoke(status);
-                return result.Results.Count==0?[QueryResult.Empty]:result.Results;
+                return result.Complete();
             }
         }
 
@@ -786,7 +787,9 @@ public sealed partial class SqlExecutionEngine{
         var fragment=ScriptDomQuerySyntax.Parse(parser,sql,out var errors);
         if(errors.Count>0){throw new SqlQueryException(errors[0].Message,102,errors[0].Line);}
         if(fragment is not TSqlScript parsed||parsed.Batches.Sum(b=>b.Statements.Count)!=1){throw new SqlQueryException("Use ExecuteBatch for multiple statements.");}
-        var statement=parsed.Batches.SelectMany(b=>b.Statements).Single();
+        return this.ExecuteCore(parsed.Batches.SelectMany(b=>b.Statements).Single(),sql,session,parameters,values);
+    }
+    private QueryResult ExecuteCore(TSqlStatement statement,string sql,SessionContext session,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values){
         if(SqlTransactionExpressions.TryRewrite(statement,sql,session,out var transactionSql,name=>this.IdentityCurrent(session,name),values,()=>this.registry.GatewayTransactions?.CurrentRowVersion(session,session.DatabaseName)??throw new SqlQueryException("@@DBTS requires the typed Gateway profile.",40515))){return this.ExecuteCore(transactionSql,session,parameters,values);}
         if(SqlServerSessionSettings.TryExecute(statement,session,out var settings)){return settings;}
         if(session.ServerInformationCleanupAvailable&&SqlServerConnectionProbes.IsServerInformationCleanup(statement)){session.ServerInformationCleanupAvailable=false;return QueryResult.Empty;}

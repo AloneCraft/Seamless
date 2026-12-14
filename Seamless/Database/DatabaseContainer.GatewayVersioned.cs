@@ -76,9 +76,6 @@ public abstract partial class DatabaseContainer{
         rows=typed.For(state.Scope).BindMigrationRows();
         return true;
     }
-    internal bool TryGatewayVersionedCollection<TKey,TRecord>(MaterializedView<TKey,TRecord> view,bool write,[global::System.Diagnostics.CodeAnalysis.NotNullWhen(true)]out TransactionCollection<TKey,TRecord>? collection) where TKey:struct where TRecord:struct{
-        if(this.Options.GatewayVersionedBinding is null&&this.Options.GatewayVersionedSeed is null){collection=null;return false;}var state=this.CurrentGatewayVersionedExecution(write);collection=this.GetMaterializedViewImportCollection(state.Scope,view);return true;
-    }
     private sealed class GatewayVersionedExecution:IDisposable{
         private readonly object gate=new();
         private readonly AsyncLocal<GatewayVersionedExecution?> context;

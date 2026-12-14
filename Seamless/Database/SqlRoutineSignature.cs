@@ -97,7 +97,6 @@ public sealed record SqlRoutineSignature(string Schema,string Name,SqlRoutineTyp
     public bool IsSchemaBound{get;init;}
     public string? NativeSnapshotLanguage{get;init;}
     public SqlServerProcedureOptions ProcedureOptions{get;init;}
-    public int? OutputParameterDefault{get;init;}
     public SqlRoutineDefault[] ParameterDefaults{get;init;}=[];
 }
 
@@ -116,6 +115,7 @@ internal static class SqlRoutineSignatures{
         "long" or "System.Int64"=>"bigint",
         "short" or "System.Int16"=>"smallint",
         "byte" or "System.Byte"=>"tinyint",
+        "decimal" or "System.Decimal"=>"money",
         "string" or "System.String"=>"nvarchar(max)",
         "global::System.DateTime" or "System.DateTime"=>"datetime2(7)",
         "global::System.DateOnly" or "System.DateOnly"=>"date",
@@ -125,6 +125,18 @@ internal static class SqlRoutineSignatures{
     internal static SqlRoutineSignature? Find(Type database,string schema,string name)=>
         (database.GetField(Field,BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)?.GetValue(null) as SqlRoutineSignature[])
             ?.SingleOrDefault(item=>item.Schema==schema&&item.Name==name);
+
+    internal static MethodInfo? OptionalOutputOverload(MethodInfo procedure){
+        if(procedure.ReturnType!=typeof(int)||procedure.GetParameters() is not [var receiver,var output,var value]
+            ||output.ParameterType!=typeof(ISqlProcedureWriteControl)||value.ParameterType!=typeof(int?).MakeByRefType()){
+            return null;
+        }
+        var overload=procedure.DeclaringType!.GetMethod(procedure.Name,BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.DeclaredOnly,
+            binder:null,[receiver.ParameterType,output.ParameterType,typeof(int?)],modifiers:null);
+        if(overload is not{IsAssembly:true,IsGenericMethod:false}||overload.ReturnType!=typeof(int)
+            ||overload.GetParameters()[2] is not{HasDefaultValue:true,DefaultValue:int} optional||optional.Name!=value.Name){return null;}
+        return overload;
+    }
 
     internal static IReadOnlyDictionary<(string Schema,string Name),SqlRoutineSignature> Read(INamedTypeSymbol database,Microsoft.CodeAnalysis.Compilation compilation){
         var field=database.GetMembers(Field).OfType<IFieldSymbol>().SingleOrDefault();
@@ -159,7 +171,6 @@ internal static class SqlRoutineSignatures{
             IsSchemaBound=Value(Setting(nameof(SqlRoutineSignature.IsSchemaBound))) is true,
             NativeSnapshotLanguage=Value(Setting(nameof(SqlRoutineSignature.NativeSnapshotLanguage))) as string,
             ProcedureOptions=(SqlServerProcedureOptions)(Value(Setting(nameof(SqlRoutineSignature.ProcedureOptions))) as int? ?? 0),
-            OutputParameterDefault=Value(Setting(nameof(SqlRoutineSignature.OutputParameterDefault))) as int?,
             ParameterDefaults=defaultArguments
         };
     }

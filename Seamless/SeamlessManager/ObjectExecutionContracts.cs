@@ -29,7 +29,7 @@ public sealed record ObjectExecutionRequest(string Database,string ObjectId,Json
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool Calibrate{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public string? ReadOnlySql{get;init;}
+    public string? SqlText{get;init;}
     public ObjectExecutionRequest Freeze(){
         if(this.Arguments is null){throw new ManagementException("InvalidRequest","引数を指定してください。");}
         this.ResourceHeatOptions?.Validate();
@@ -39,6 +39,8 @@ public sealed record ObjectExecutionRequest(string Database,string ObjectId,Json
 public sealed record ObjectExecutionResult(long Version,bool IsSequence,JsonElement? Value,JsonElement[] Rows,CatalogField[] Columns,bool HasMore){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ObjectExecutionStatistics? Statistics{get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public SqlStatementResult[]? SqlStatements{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Seamless.Execution.OptimizationDecisionSnapshot? SqlDecisions{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -56,6 +58,8 @@ public sealed record ObjectExecutionResult(long Version,bool IsSequence,JsonElem
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public JoinRoutePin? JoinPin{get;init;}
 }
+/// <summary>SQLバッチ内の一文の結果。行を返す文と更新件数を区別する。</summary>
+public sealed record SqlStatementResult(int Number,string Kind,ObjectExecutionResult? Data,int? RowsAffected,string? Error=null,int? ErrorLine=null);
 public sealed record SqlGroupPlanNode(string Site,int Offset,int Length);
 public sealed record JoinBenchmarkSelection(string PlanKey,string NodeId,bool ReadSaved=false){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

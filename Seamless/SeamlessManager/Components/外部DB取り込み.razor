@@ -80,10 +80,10 @@
                 @if(結果.Views.Any(項目=>項目.State=="Sql")){
                     <p>@表示文言.取得("ビュー：SQL 定義を取り込む {0} 個・取り込まない {1} 個",結果.Views.Count(項目=>項目.State=="Sql"),結果.Views.Count(項目=>項目.State=="NotImported"))</p>
                 }else{
-                    <p>@表示文言.取得("ビュー：訳した {0} 個・写し {1} 個・取り込まない {2} 個",結果.Views.Count(項目=>項目.State=="Translated"),結果.Views.Count(項目=>項目.State=="Snapshot"),結果.Views.Count(項目=>項目.State=="NotImported"))</p>
+                    <p>@表示文言.取得("ビュー：訳した {0} 個・取り込まない {1} 個",結果.Views.Count(項目=>項目.State=="Translated"),結果.Views.Count(項目=>項目.State=="NotImported"))</p>
                 }
                 @if(結果.Routines.Length>0){
-                    <p>@表示文言.取得("今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件",結果.Routines.Count(項目=>項目.HasSqlDefinition),結果.Routines.Count(項目=>項目.HasExecutableCSharp))</p>
+                    <p>@表示文言.取得("元の DB で SQL 定義を確認できたルーチン {0} 件 · C# で実行できる本体 {1} 件",結果.Routines.Count(項目=>項目.HasSqlDefinition),結果.Routines.Count(項目=>項目.HasExecutableCSharp))</p>
                 }
                 @ルーチン一覧(結果.Routines)
                 @if(結果.TargetExists){
@@ -106,21 +106,15 @@
                             <strong>@(差.Kind) @名前@(差.Column is null?"":"."+差.Column)</strong> <code>@差.Code</code>
                             <p>@差.Difference</p>
                             @foreach(var 回避 in 差.Workarounds){
-                                if(Gatewayへ公開か&&回避.Code=="Snapshot"){continue;}
                                 <div class="外部DB回避策">
-                                    @if(回避.Code=="Snapshot"&&差.Kind=="View"){
-                                        <label class="設定チェック"><input type="checkbox" disabled="@(処理中か||実行中か)" checked="@写し.Contains(名前)" @onchange="値=>写し切り替え(名前,値)"/>@表示文言.取得("写しにする")：@回避.Description</label>
-                                    }else{
-                                        <p>@表示文言.取得("回避策")（@回避.Code）：@回避.Description</p>
-                                    }
-                                    @if(回避.Draft is{} 下書き){<details><summary>@表示文言.取得("下書き")</summary><pre class="外部DB下書き">@下書き</pre></details>}
+                                    <p>@表示文言.取得("回避策")（@回避.Code）：@回避.Description</p>
+                                    @if(回避.Draft is{} 下書き){<details><summary>@表示文言.取得("下書き")</summary><コードエディター 値="@下書き" ラベル="下書き" 読み取り専用か="true" 行数="6"/></details>}
                                 </div>
                             }
                         </li>
                     }
                     </ul>
                 </details>
-                @if(写しが下見と違うか){<p class="未対応通知">@表示文言.取得("写しにするビューを変更しました。取り込む前に、取り込み内容を再確認してください。")</p>}
             </section>
         }
         @if(状態 is{} 進み){
@@ -141,20 +135,19 @@
                     <p>@結果文言(報告)</p>
                     @if(報告.Backup is not null){<p>@表示文言.取得("古い世代のバックアップ：{0}",報告.Backup)</p>}
                     @if(報告.ProjectPath is not null){<p>@表示文言.取得("DB のソースのプロジェクト：{0}",報告.ProjectPath)</p>}
-                    else if(!Gatewayへ公開か&&報告.DraftRevision is null){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB の操作メニューから「開発ソリューションを作成」を選んでください。")</p>}
+                    else if(!Gatewayへ公開か&&報告.DraftRevision is null){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB名を選び、右ペインの「開発ソリューションを作成」を使ってください。")</p>}
                     @if(報告.DraftRevision is null){<details><summary>@表示文言.取得("表ごとの行数（{0} 個）",報告.Tables.Length)</summary><ul>@foreach(var 表 in 報告.Tables){<li>@表.Schema.@表.Name：@表.Rows.ToString("N0")</li>}</ul></details>}
                     @ルーチン一覧(報告.Routines)
-                    @if(!Gatewayへ公開か&&報告.Routines.Any(項目=>項目.HasSqlDefinition)){
-                        <p class="小案内">@表示文言.取得("取り込んだストアドプロシージャと関数の元のSQLは、DBのC#定義のファイル先頭で確認できます。")</p>
-                    }
                     <details><summary>@表示文言.取得("残った差と回避策（{0} 件）",報告.Issues.Length)</summary><ul>@foreach(var 差 in 報告.Issues){<li><code>@差.Code</code> @差.Schema.@差.Name：@差.Difference</li>}</ul></details>
                 }
             </section>
         }
     </div>
-    <footer class="外部DB操作" data-時計だけ="@((下見 is null).ToString().ToLowerInvariant())">
-        <管理経過時計 操作キー="@時計キー" 受付番号="時計番号" 状態="@時計状態" 案内="@時計案内" 対象="@時計対象" 進捗="@時計進捗" 経過ミリ秒="@時計経過" 成功後に閉じるか="true"/>
-        @if(下見 is not null){
+    <div class="処理通知 取り込み処理通知">
+        <管理経過時計 操作キー="@時計キー" 受付番号="時計番号" 状態="@時計状態" 案内="@時計案内" 対象="@時計対象" 進捗="@時計進捗" 取り込み進捗="@(時計キー=="import"?状態:null)" 経過ミリ秒="@時計経過" 成功後に閉じるか="true"/>
+    </div>
+    @if(下見 is not null){
+        <footer class="外部DB操作">
             @if(状態?.Report is{} 公開報告){
                 <div class="外部DB進捗">
                     <span role="status">@結果文言(公開報告)</span>
@@ -163,12 +156,13 @@
             }else{
                 @if(実行中か&&状態 is{} 進捗){
                     var 行数 = 進捗.ProcessedRows;
-                    var 分母 = (進捗.Phase is "Loading" or "LoadingInterruptible")&&進捗.TotalRows>0?進捗.TotalRows:(long?)null;
+                    var 分母 = 進捗.Timeline?.Current is{Name:"Loading" or "LoadingInterruptible",UnitName:"rows",TotalIsKnown:not false} 行保存
+                        ?行保存.TotalUnits:(long?)null;
                     <div class="外部DB進捗">
                         @if(進捗.Table is not null){<span>@進捗.Table</span>}
                         <small>@表示文言.取得("取り込み対象 · 表 {0}、ビュー {1}、ルーチン {2}、互換性の差 {3}",下見.Tables.Length,下見.Views.Length,下見.Routines.Length,下見.Issues.Length)</small>
                         @if(行数 is{} 処理行数&&進捗.Phase is ("Capturing" or "Loading" or "LoadingInterruptible")){
-                            <small>@(分母 is{} 合計?表示文言.取得("{0} / {1} 行",処理行数.ToString("N0"),合計.ToString("N0")):表示文言.取得("{0} 行を読み込み済み",処理行数.ToString("N0")))</small>
+                            <small>@表示文言.取得("全テーブルの処理済み") @(分母 is{} 合計?表示文言.取得("{0} / {1} 行",処理行数.ToString("N0"),合計.ToString("N0")):表示文言.取得("{0} 行",処理行数.ToString("N0")))</small>
                         }
                     </div>
                 }
@@ -221,8 +215,8 @@
                     <button type="button" class="主要ボタン" disabled="@(!取り込めるか)" data-ui-sound="pending" data-manager-clock-action="import" data-manager-clock-label="@表示文言.取得("取り込みを開始しています")" data-manager-clock-target="@取り込み先" @onclick="()=>取り込みAsync(false)"><操作アイコン 種類="適用"/>@表示文言.取得("データも取り込む")</button>
                 }
             }
-        }
-    </footer>
+        </footer>
+    }
 </div>
 
 @code{
@@ -234,7 +228,7 @@
                     "StoredProcedure"=>"ストアドプロシージャ",
                     "TableFunction"=>"テーブル値関数",
                     _=>"スカラー関数"
-                }) · @表示文言.取得(項目.HasExecutableCSharp?"実行可能なC#":項目.HasSqlDefinition?"元のSQLを保存・C#での実行は未対応":"呼び出し口のみ・元のSQLを取得できません")</li>
+                }) · @表示文言.取得(項目.HasExecutableCSharp?"実行可能なC#":項目.HasSqlDefinition?"C#での実行は未対応・詳細は残った差を参照":"元のSQLを取得できません")</li>
             }
         </ul>
     </details>;
@@ -256,7 +250,6 @@
     private ExternalTransferStatus? 状態;
     private string? 処理案内;
     private bool 進捗照会に失敗したか;
-    private readonly SortedSet<string> 写し=new(StringComparer.OrdinalIgnoreCase);
     private string[] 履歴=[];
     private string? 履歴診断;
     private string? コピー案内;
@@ -264,9 +257,8 @@
     private readonly CancellationTokenSource 寿命=new();
     private bool 実行中か=>this.状態?.State=="Running";
     private bool 取消可能か=>this.状態 is{State:"Running",Phase:not ("Publishing" or "WritingProject")};
-    private bool 写しが下見と違うか=>this.下見の要求 is{} 要求&&!要求.SnapshotViews.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(this.写し);
     private bool 未変換の計算列があるか=>this.下見?.Issues.Any(差=>差.Code=="COMPUTED_GETTER_NOT_TRANSLATED")==true;
-    private bool 下見から進めるか=>this.下見 is not null&&!this.処理中か&&!this.実行中か&&this.状態?.Report is null&&!this.写しが下見と違うか;
+    private bool 下見から進めるか=>this.下見 is not null&&!this.処理中か&&!this.実行中か&&this.状態?.Report is null;
     private bool 下書きにできるか=>this.下見から進めるか&&!this.Gatewayへ公開か&&this.下見 is{TargetExists:false};
     private bool 取り込めるか=>this.下見から進めるか&&!this.未変換の計算列があるか&&this.下見 is{} 結果&&(!結果.TargetExists||!this.Gatewayへ公開か&&this.置き換えるか);
     private static string 結果文言(ExternalImportReport 報告)=>報告.DraftRevision is{} 版
@@ -294,7 +286,7 @@
 
     private void 接続結果をクリア(){
         this.接続=null;this.接続済み要求=null;this.下見=null;this.下見の要求=null;this.状態=null;
-        this.元DB="";this.取り込み先="";this.写し.Clear();this.置き換えるか=false;this.案内="";this.コピー案内=null;
+        this.元DB="";this.取り込み先="";this.置き換えるか=false;this.案内="";this.コピー案内=null;
     }
     private async Task 接続文字列をコピーAsync(string 文){
         try{
@@ -358,21 +350,43 @@
     private void 元DB変更時(ChangeEventArgs 引数){
         var 前=this.元DB;this.元DB=引数.Value?.ToString()??"";
         if(this.取り込み先.Length==0||this.取り込み先==前){this.取り込み先=this.元DB;}
-        this.下見をクリア();this.写し.Clear();
+        this.下見をクリア();
     }
 
     private void 下見をクリア(){this.下見=null;this.下見の要求=null;this.状態=null;this.置き換えるか=false;this.案内="";}
 
-    private void 写し切り替え(string 名前,ChangeEventArgs 引数){if(引数.Value is true){this.写し.Add(名前);}else{this.写し.Remove(名前);}}
 
     private Task 下見Async()=>this.処理Async("取り込み内容を確認しています",async()=>{
         this.下見をクリア();
         if(this.接続済み要求 is not{} 接続要求){return;}
-        var 要求=new ExternalImportPreviewRequest(接続要求,this.元DB,this.取り込み先.Trim(),this.写し.ToArray());
-        this.下見=await this.操作.PreviewExternalImportAsync(要求,this.寿命.Token);
+        var 要求=new ExternalImportPreviewRequest(接続要求,this.元DB,this.取り込み先.Trim());
+        var 番号=Guid.NewGuid();
+        using var 照会取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+        var 確認=this.操作.PreviewExternalImportAsync(要求 with{ProgressId=番号},this.寿命.Token);
+        var 照会=this.下見進捗を追うAsync(番号,照会取消.Token);
+        try{this.下見=await 確認;}
+        finally{照会取消.Cancel();await 照会;}
+        this.下見進捗=this.下見.Timeline??this.下見進捗;
         this.下見の要求=要求;this.置き換えるか=false;
         this.案内=表示文言.取得("確認が完了しました。データも取り込むか、スキーマだけ取り込むかを選んでください。");
     },"preview");
+
+    private OperationProgress? 下見進捗;
+    private async Task 下見進捗を追うAsync(Guid 番号,CancellationToken 取消){
+        using var 間隔=new PeriodicTimer(TimeSpan.FromMilliseconds(350));
+        try{
+            while(await 間隔.WaitForNextTickAsync(取消)){
+                try{
+                    var 状況=await this.操作.ExternalTransferStatusAsync(番号,取消);
+                    if(!取消.IsCancellationRequested&&状況.Timeline is{} 値&&値.OperationId==番号){
+                        this.下見進捗=値;this.StateHasChanged();
+                    }
+                }catch(ManagementException 例外)when(例外.Code=="NotFound"){}
+                catch(ManagementException 例外)when(例外.Code=="Unsupported"){return;}
+                catch(Exception 例外)when(例外 is IOException or System.Net.Sockets.SocketException or TimeoutException){}
+            }
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
+    }
 
     private bool 破棄要求中か;
     private bool 行も取り込むか;
@@ -460,7 +474,7 @@
         _=>段階,
     };
 
-    private OperationProgress? 時計進捗=>this.状態?.Timeline;
+    private OperationProgress? 時計進捗=>this.時計キー=="preview"?this.下見進捗:this.状態?.Timeline;
     private long 時計経過=>this.時計進捗 is{} 値?(long)(値.At-値.StartedAt).TotalMilliseconds:0;
     private long 時計番号;
     private string? 時計キー;
@@ -470,6 +484,7 @@
             if(this.進捗照会に失敗したか){return "unknown";}
             if(this.状態 is{State:"Running",Phase:"Paused" or "ForeignKeyViolations"}&&!this.破棄要求中か){return "paused";}
             if(this.処理中か||this.実行中か){return "running";}
+            if(this.時計キー=="preview"&&this.下見?.Timeline is not null){return "succeeded";}
             if(this.時計キー=="import"&&this.状態 is{} 終了状態){return 終了状態.State.ToLowerInvariant();}
             return "idle";
         }
@@ -483,6 +498,7 @@
             if(this.時計キー=="import"&&this.状態?.State=="Succeeded"){return 表示文言.取得("取り込みが完了しました");}
             if(this.時計キー=="import"&&this.状態?.State=="Cancelled"){return 表示文言.取得("取り込みをキャンセルしました");}
             if(this.時計キー=="import"&&this.状態?.State=="Failed"){return this.状態.Error;}
+            if(this.時計キー=="preview"&&this.下見?.Timeline is not null){return 表示文言.取得("取り込み内容の確認が完了しました");}
             return this.処理案内;
         }
     }
@@ -493,6 +509,7 @@
         if(キー is not null){
             this.時計番号++;
             this.時計キー=キー;
+            this.下見進捗=null;
             this.時計対象=キー=="connect"?null:this.取り込み先.Trim();
         }
         this.処理中か=true;this.エラーか=false;this.案内="";this.処理案内=表示文言.取得(進行案内);

@@ -84,6 +84,8 @@ public sealed partial class InProcessManagementHost{
         this.InvokeAsync((service,user)=>service.Queries(user,request),cancellationToken).AsTask();
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.RecoveryGuide(user,scenario),cancellationToken).AsTask();
+    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
+        this.InvokeAsync(static(_,_)=>System.Diagnostics.Debugger.IsAttached,cancellationToken).AsTask();
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken).AsTask();
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>

@@ -15,6 +15,47 @@ using Document=Seamless.Management.Components.文書状態;
 namespace Management.Tests;
 
 public sealed class MenuChangeReview{
+    [Theory][InlineData("Published")][InlineData("Draft")][InlineData("Pending")]
+    public async Task DatabaseDefinitionShowsOnlyActionsForItsCurrentState(string state){
+        var definition=Designer.Empty("definition","ReviewDb");
+        var published=definition with{Source=definition.Source with{Files=[..definition.Source.Files,new("Notes.cs","// second source file")]}};
+        var draft=Designer.Apply(published,new("Items","",[new("Id","int",true)],[]));
+        var db=new CatalogDatabase("db:first","ReviewDb",published.Id,1,new('A',64),false);
+        var document=new Document(db,new(published,1,"owner",DateTimeOffset.UtcNow,db.ArtifactHash),
+            state=="Draft"?new(draft,"owner",1,1,DateTimeOffset.UtcNow):null);
+        if(state=="Pending"){document.未確定操作=new(published.Id,1,"preview",Guid.NewGuid());}
+        var operations=DispatchProxy.Create<IManagementOperations,WorkspaceStartup.EmptyOperations>();
+        using var services=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>()
+            .AddSingleton<IManagerBrowserSessions>(_=>new LocalBrowserSessions(Guid.NewGuid()))
+            .AddSingleton(provider=>new ManagerStageReplaySession(new(null),provider.GetRequiredService<IManagerBrowserSessions>(),()=>Task.FromResult<string?>(null)))
+            .BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(services,services.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            WorkspaceStartup.TestWorkspace? workspace=null;
+            var capture=(Action<WorkspaceStartup.TestWorkspace>)(value=>workspace=value);
+            var user=new UserInfo("owner",[new("*",ManagementPermission.All)],false);
+            var result=await renderer.RenderComponentAsync<WorkspaceStartup.TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",capture},{"利用者",user}
+            }));
+            Field(workspace!,"操作受付中か",true);
+            Field(workspace!,"DB一覧",new[]{db});
+            Field(workspace!,"ソース操作できるか",true);
+            Get<Dictionary<string,Document>>(workspace!,"文書一覧").Add(db.Id,document);
+            Invoke(workspace!,"文書を選ぶ",db.Id);
+            workspace!.Refresh();
+            var html=System.Net.WebUtility.HtmlDecode(result.ToHtmlString());
+            Assert.Contains("class=\"DB定義コード",html);
+            Assert.DoesNotContain("<dt>ソースプロジェクト</dt>",html);
+            Assert.Equal(state!="Published",html.Contains("class=\"変更操作欄\"",StringComparison.Ordinal));
+            Assert.Equal(state=="Draft",html.Contains("class=\"適用操作\"",StringComparison.Ordinal));
+            Assert.Equal(state=="Pending",html.Contains("class=\"適用結果照会\"",StringComparison.Ordinal));
+            Assert.Contains("開発ソリューションを作成",html,StringComparison.Ordinal);
+            Invoke(workspace!,"対象を文書で開く",new CatalogObject("Sample","Sample","","View","Row"){UsesRelation=true},"C#");
+            workspace!.Refresh();
+            Assert.DoesNotContain("開発ソリューションを作成",System.Net.WebUtility.HtmlDecode(result.ToHtmlString()),StringComparison.Ordinal);
+        });
+    }
+
     [Theory][InlineData("Success")][InlineData("OtherDocument")][InlineData("Failure")][InlineData("PhysicalView")]
     [InlineData("TableSource")][InlineData("TableData")][InlineData("SystemData")][InlineData("TableList")][InlineData("Schema")][InlineData("HistoricalPlan")][InlineData("Import")]
     [InlineData("ViewData")][InlineData("Relationship")][InlineData("QueryTab")][InlineData("EmptyQueryTab")][InlineData("QueuedNavigation")]

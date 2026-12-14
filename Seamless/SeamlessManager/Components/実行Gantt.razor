@@ -59,13 +59,10 @@
     [Parameter]public EventCallback<PlanNodeRef?> 選択時{get;set;}
     [Parameter]public string 検索{get;set;}="";
     [Parameter]public EventCallback<string> 検索変更時{get;set;}
-    [Parameter]public double? 初期倍率{get;set;}
-    public double 保存倍率=>this.倍率;
-    private double? 適用済み倍率;
     private 実行時計配置[] 配置=[];
     private Dictionary<string,string> ノード検索=[];
     private double 倍率=1;
-    protected override void OnParametersSet(){if(this.初期倍率 is{} 値&&this.適用済み倍率!=値){this.倍率=Math.Clamp(値,1,8);this.適用済み倍率=値;}this.配置=実行時間モデル.作成(this.データ);this.ノード検索=this.データ.Plan.Nodes.ToDictionary(ノード=>ノード.Id,ノード=>ノード.Id+" "+ノード.Label+" "+ノード.Kind,StringComparer.Ordinal);}
+    protected override void OnParametersSet(){this.配置=実行時間モデル.作成(this.データ);this.ノード検索=this.データ.Plan.Nodes.ToDictionary(ノード=>ノード.Id,ノード=>ノード.Id+" "+ノード.Label+" "+ノード.Kind,StringComparer.Ordinal);}
     private Task 検索時Async(ChangeEventArgs 引数){this.検索=引数.Value?.ToString()??"";return this.検索変更時.InvokeAsync(this.検索);}
     private void 拡大時(double 比率)=>this.倍率=Math.Clamp(this.倍率*比率,1,8);
     private bool 選択か(PlanNodeRef? 参照)=>参照 is not null&&参照==this.選択ノード;

@@ -38,22 +38,23 @@ public sealed class ResourceHeatPlayback{
         Assert.Throws<ArgumentOutOfRangeException>(()=>資源折線配置.再生位置(0,-1,1,0,1000,1000));
         var trace=Trace();Assert.Equal(4,trace.Samples.Length);
     }
-    [Fact]public async Task PlaybackStopsWhenHiddenAndImportedStateStartsPaused(){
+    [Fact]public async Task PlaybackStopsWhenHidden(){
         var trace=Trace() with{Clock=new("clock",1,0,DateTimeOffset.UnixEpoch)};
         using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
         await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());TestHeat? view=null;
         await renderer.Dispatcher.InvokeAsync(async()=>{
-            await renderer.RenderComponentAsync<TestHeat>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"記録",trace},{"Capture",(Action<TestHeat>)(value=>view=value)},{"初期保存設定",new PlanSnapshotHeatSettings(Cursor:200){Overlay=true,PlaybackSpeed=4,RangeStart=5,RangeEnd=25}}}));
-            Assert.False(view!.Playing);Assert.True(view.保存設定.Overlay);Assert.Equal(4,view.保存設定.PlaybackSpeed);Assert.Equal(5,view.保存設定.RangeStart);
+            await renderer.RenderComponentAsync<TestHeat>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"記録",trace},{"Capture",(Action<TestHeat>)(value=>view=value)}}));
+            Assert.False(view!.Playing);
             await view.Play();Assert.True(view.Playing);
         });
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
-        while(await renderer.Dispatcher.InvokeAsync(()=>view!.保存設定.Cursor<=200)){await Task.Delay(20,timeout.Token);}
-        await renderer.Dispatcher.InvokeAsync(async()=>{await view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",false}}));await view.Stopped();Assert.False(view.Playing);Assert.True(view.保存設定.Cursor>200);Assert.Equal(4,trace.Samples.Length);});
+        while(await renderer.Dispatcher.InvokeAsync(()=>view!.Cursor<=0)){await Task.Delay(20,timeout.Token);}
+        await renderer.Dispatcher.InvokeAsync(async()=>{await view!.SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string,object?>{{"表示中か",false}}));await view.Stopped();Assert.False(view.Playing);Assert.True(view.Cursor>0);Assert.Equal(4,trace.Samples.Length);});
     }
     public sealed class TestHeat:資源ヒートガント{
         [Parameter]public Action<TestHeat> Capture{get;set;}=null!;
         protected override void OnInitialized()=>this.Capture(this);
+        public int Cursor=>(int)typeof(資源ヒートガント).GetField("時刻位置",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(this)!;
         public bool Playing=>typeof(資源ヒートガント).GetField("再生取消",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(this) is not null;
         public Task Play()=>(Task)typeof(資源ヒートガント).GetMethod("再生切替時Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[])!;
         public Task Stopped()=>(Task)typeof(資源ヒートガント).GetMethod("停止Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(this,[])!;

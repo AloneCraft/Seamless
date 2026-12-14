@@ -20,20 +20,6 @@ public sealed class GeneratedCodeContracts{
         Assert.Throws<InvalidDataException>(()=>GeneratedExecutionCodeValidator.Validate(code with{Status="Available",OmittedOperationCount=1}));
         Assert.Throws<InvalidDataException>(()=>GeneratedExecutionCodeValidator.Validate(code with{Blocks=[code.Blocks[0],code.Blocks[1] with{Operations=[new("op","Implicit",-1,1,null,null,true)]}]}));
     }
-    [Fact]public void SavedGeneratedCodeIsExplicitAndDefaultMaskRemovesTheEntireDocument(){
-        var code=Example();
-        var plan=new Seamless.Management.ExecutionPlanDocument(2,"Secret.Query","v",new('A',64),new('B',64),[],ManagementJson.Element(new{})){GeneratedCode=code};
-        var target=new QueryPlanResult("db",1,new('C',64),new('D',64),false,new("query",[plan.MethodKey],[plan]));
-        var masked=PlanSnapshot.Create(target,plan,display:new(){StructureLevel="Generated"});
-        Assert.Null(masked.Data.Plan.GeneratedCode);
-        Assert.DoesNotContain("secretValue",Encoding.UTF8.GetString(masked.ToJson()));
-        var saved=PlanSnapshot.Create(target,plan,display:new(){StructureLevel="Generated"},includeCode:true);
-        var read=PlanSnapshot.Read(saved.ToJson());
-        Assert.Equal(code.BodyText,read.Data.Plan.GeneratedCode!.BodyText);
-        Assert.Equal("Generated",read.Data.Display.StructureLevel);
-        Assert.Null(read.WithoutCode().Data.Plan.GeneratedCode);
-        Assert.Equal(code.BodyText,read.Data.Plan.GeneratedCode.BodyText);
-    }
     private static GeneratedExecutionCode Example(){
         const string body="{ return secretValue; }";
         return new("Available","Interceptor.Query",Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))),body,

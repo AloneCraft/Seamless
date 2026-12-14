@@ -253,7 +253,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             }
             namespace {{database.Namespace}}.Queries{
                 public static class ExportViews{
-                    extension(global::{{database.FullName}}.IdboReader q){
+                    extension(global::{{database.FullName}}.Readers.dbo.IReader q){
             #if NET10_0_OR_GREATER
                         public Seamless.Collections.ISet<Views.dbo.Filtered> Filtered=>q.Items.Where(row=>row.Id>10).Select(row=>new Views.dbo.Filtered(row.Id));
             #else
@@ -424,7 +424,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             }
             namespace {{database.Namespace}}.Queries{
                 public static class ReaderViews{
-                    extension(global::{{database.FullName}}.IdboReader q){
+                    extension(global::{{database.FullName}}.Readers.dbo.IReader q){
                         public Seamless.Collections.ISet<Views.dbo.VisibleIds> VisibleIds=>q.Items.Select(row=>new Views.dbo.VisibleIds(row.Id,row.Label));
                     }
                 }

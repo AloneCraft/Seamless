@@ -114,7 +114,7 @@ async function キーを押す(CDP, 文字) {
 const 操作できる = `!!document.querySelector('.管理ワークスペース[data-interactive-ready="true"]')`;
 const DB名 = `[...document.querySelectorAll('.対象名')].find(e=>e.textContent.trim()==='UxMeasure')`;
 const 追加ボタン = `[...document.querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')||b.textContent).includes('データベースを追加'))`;
-const クエリのタブ = `[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.includes('C# クエリ'))`;
+const クエリのタブ = `[...document.querySelectorAll('[role=tab]')].find(t=>t.textContent.trim()==='C#クエリ')`;
 
 // 計測用の DB を用意し、C# クエリの欄を開いて、計測の仕掛けを入れる。
 async function 入力欄を準備(CDP) {

@@ -22,15 +22,26 @@ public sealed partial class InProcessDatabaseAdapter{
                 var column=entry.Column;
                 var actual=Nullable.GetUnderlyingType(column.ClrType)??column.ClrType;
                 var type=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool):actual;
-                var nativeName=Client.NativeColumnSqlTypes.Find(type);
+                var fixedDecimal=SqlServer.Types.FixedDecimal.ReadFormat(type);
+                var nativeName=fixedDecimal is null?Client.NativeColumnSqlTypes.Find(type):"decimal";
                 if(nativeName=="bit"){type=typeof(bool);}
-                if(actual==typeof(SqlXmlValue)){type=typeof(string);}
+                if(fixedDecimal is not null||actual==typeof(SqlServer.Types.Money)||actual==typeof(SqlServer.Types.SmallMoney)){type=typeof(decimal);}
+                if(actual==typeof(SqlXmlValue)||SchemaXml.Binding(actual) is not null){
+                    type=typeof(string);
+                    nativeName="xml";
+                }
                 if(SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)){type=typeof(byte[]);}
                 var imported=SqlColumnDeclarations.Read(entry.Member);
                 int? length=null;
                 if(imported is{MaximumLength:>0}){length=imported.MaximumLength;}
                 var collation=entry.Member.GetCustomAttribute<CollationAttribute>()?.Name??imported?.Collation;
-                var sqlType=new SqlType(imported?.SqlTypeName??nativeName??"",type,length,Collation:collation);
+                var sqlName=imported?.SqlTypeName??nativeName??"";
+                var sqlType=sqlName switch{
+                    "money"=>new SqlType(sqlName,type,length,Precision:19,Scale:4,Collation:collation),
+                    "smallmoney"=>new SqlType(sqlName,type,length,Precision:10,Scale:4,Collation:collation),
+                    "decimal" when fixedDecimal is{} number=>new SqlType(sqlName,type,length,Precision:number.Precision,Scale:number.Scale),
+                    _=>new SqlType(sqlName,type,length,Collation:collation)
+                };
                 var sqlColumn=new SqlColumn(column.ColumnName,sqlType,column.IsNullable,identity,column.OrdinalPosition-1){IsSqlUnsupported=nativeName is null};
                 var getter=entry.Member is PropertyInfo property?new Func<object,object?>(property.GetValue):((FieldInfo)entry.Member).GetValue;
                 return (Column:sqlColumn,Getter:getter);

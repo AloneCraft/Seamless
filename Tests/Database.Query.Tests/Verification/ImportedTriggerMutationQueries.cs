@@ -109,26 +109,23 @@ public sealed class ImportedTriggerMutationQueries{
             using global::System.Collections.Generic;
             using global::System.Threading.Tasks;
             using global::Seamless.Database;
-            namespace NativeCatch{
-                public sealed partial class DatabaseContainer{
-                    internal static readonly SqlRoutineSignature[] RoutineRules=[
-                        new("dbo","ReportFailure",[],[]),
-                        new("dbo","StoreFailure",[new(SqlColumnStorage.Int)],["@status"]){OutputParameterDefault=7}
-                    ];
-                }
-            }
             namespace NativeCatch.Procedures{
             public static class PublishedErrors{
-                public static int ReportFailure(global::NativeCatch.DatabaseContainer.IdboReader reader,ISqlProcedureControl output){
+                [Procedure]
+                public static int ReportFailure(global::NativeCatch.DatabaseContainer.Readers.dbo.IReader reader,ISqlProcedureControl output){
+                    output.SuppressRowCountNotification();
                     output.Print(output.Error!.Procedure+":"+output.Error.Number);
                     return 0;
                 }
+                [Procedure]
                 public static int StoreFailure(global::NativeCatch.DatabaseContainer.IdboTransaction writer,ISqlProcedureWriteControl output,ref int? status){
                     if(status!=7){throw new InvalidOperationException("Wrong argument default.");}
                     output.Insert("dbo","ErrorLog",["ErrorNumber","ErrorLine"],[output.Error!.Number,output.Error.Line]);
                     status=(int?)output.LastIdentity;
                     return 0;
                 }
+                internal static int StoreFailure(global::NativeCatch.DatabaseContainer.IdboTransaction writer,ISqlProcedureWriteControl output,int? status=7)
+                    =>StoreFailure(writer,output,ref status);
                 public static async Task<int[]> Run(bool explicitTransaction){
                     using var db=new global::NativeCatch.DatabaseContainer(DatabaseContainerOptions.InMemory);
                     db.dbo.Orders.Insert(new(new(1)));
@@ -294,7 +291,7 @@ public sealed class ImportedTriggerMutationQueries{
             }
             namespace TriggerBridge.Functions{
             public static class TestDates{
-                public static global::System.DateTime ReadBound(global::TriggerBridge.TriggerBridge.IdboReader reader)=>new(2020,1,2);
+                public static global::System.DateTime ReadBound(global::TriggerBridge.TriggerBridge.Readers.dbo.IReader reader)=>new(2020,1,2);
             }
             }
             """;

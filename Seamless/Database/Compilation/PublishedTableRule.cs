@@ -260,6 +260,9 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
                 _=>null
             };
         }
+        if(operation is IUnaryOperation{OperatorKind:UnaryOperatorKind.Not,OperatorMethod:null,Operand:IInvocationOperation negated}
+            &&UnicodeLike(negated,SqlConstraintOperation.NotLike,table) is{} notLike){return notLike;}
+        if(operation is IInvocationOperation match&&UnicodeLike(match,SqlConstraintOperation.Like,table) is{} like){return like;}
         if(operation is not IInvocationOperation {Instance:null,Arguments:[{Value:IInvocationOperation compare}]} comparison||
             !IsSqlCompare(comparison)||!IsSqlCompare(compare)){return null;}
         var kind=comparison.TargetMethod.Name switch{
@@ -283,6 +286,22 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
             return new(kind.Value,start.Expression,end.Expression);
         }
         return null;
+    }
+
+    private static SqlServerConstraintExpression? UnicodeLike(IInvocationOperation call,SqlConstraintOperation kind,NativeTable table){
+        if(call is not{Instance:null,TargetMethod:{Name:"IsUnicodeMatch",ContainingType:var matchType},
+            Arguments:[{Parameter.Ordinal:0,Value:var value},{Parameter.Ordinal:1,Value:var pattern},
+                {Parameter.Ordinal:2,Value:IInvocationOperation{Instance:null,TargetMethod:{Name:"Get",ContainingType:var collationType},
+                    Arguments:[{Value.ConstantValue:{HasValue:true,Value:string name}}]}}]}
+            ||matchType.ToDisplayString()!="Seamless.Database.SqlServer.Functions.SqlLike"
+            ||collationType.ToDisplayString()!="Seamless.Database.SqlServer.Functions.SqlCollation"
+            ||TextOperand(value,upper:false,table) is not{} input||TextOperand(pattern,upper:false,table) is not{} literal){return null;}
+        var expression=new SqlServerConstraintExpression(kind,input,literal);
+        var collation=SqlServerImportedTableChecks.UnicodeLikeCollation(expression,columnName=>{
+            var column=table.Columns.First(item=>item.Name==columnName);
+            return SqlServerImportedTableChecks.ReadTextCollation(column.SourceSqlTypeName??"nvarchar",column.SourceCollation);
+        });
+        return string.Equals(collation?.Name,name,StringComparison.OrdinalIgnoreCase)?expression:null;
     }
 
     private static SqlServerConstraintExpression? TextComparison(IInvocationOperation compare,SqlConstraintOperation kind,NativeTable table){
@@ -392,10 +411,12 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
     private static SqlServerConstraintExpression? NumericOperand(IOperation operation,NativeTable table,bool allowNull=false){
         if(allowNull&&operation.ConstantValue is{HasValue:true,Value:null}){return new(SqlConstraintOperation.Null);}
         var type=allowNull?UnderlyingValueType(operation.Type):operation.Type;
-        if(!Integer(type)&&type?.SpecialType!=SpecialType.System_Decimal){return null;}
+        if(!Integer(type)&&type?.SpecialType!=SpecialType.System_Decimal&&!IsWrappedDecimal(type)){return null;}
         if(Constant(operation) is{} constant){return constant;}
-        if(operation is IConversionOperation{IsImplicit:true} conversion&&
-            (conversion.OperatorMethod is null||conversion.OperatorMethod.ContainingType.SpecialType==SpecialType.System_Decimal)){
+        if(operation is IConversionOperation conversion&&
+            (conversion.IsImplicit&&(conversion.OperatorMethod is null||conversion.OperatorMethod.ContainingType.SpecialType==SpecialType.System_Decimal)
+                ||IsWrappedDecimal(conversion.OperatorMethod?.ContainingType)
+                &&type?.SpecialType==SpecialType.System_Decimal)){
             return NumericOperand(conversion.Operand,table,allowNull);
         }
         if(operation is IParenthesizedOperation parenthesized){return NumericOperand(parenthesized.Operand,table,allowNull);}
@@ -410,9 +431,15 @@ internal sealed record PublishedTableRule(string TablePath,string Schema,string 
         type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T,TypeArguments:[var underlying]}?underlying:type;
 
     private static bool Integer(ITypeSymbol? type)=>type?.SpecialType is SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64;
+    private static bool IsWrappedDecimal(ITypeSymbol? type)=>SqlServer.Types.FixedDecimal.IsType(type)||type?.ToDisplayString() is
+        "Seamless.Database.SqlServer.Types.Money" or "Seamless.Database.SqlServer.Types.SmallMoney";
 
     private static SqlServerConstraintExpression? Default(IOperation operation)=>operation switch{
         _ when StatementClock(operation) is{} clock=>new(clock),
+        IConversionOperation{OperatorMethod:null,Operand:var operand}
+            when IsWrappedDecimal(operand.Type)=>Default(operand),
+        IObjectCreationOperation{Constructor.ContainingType:{} type,Arguments:[{Value:var amount}]}
+            when IsWrappedDecimal(type)=>Constant(amount),
         IPropertyReferenceOperation{Property.Name:"Value",Instance:IInvocationOperation
             {TargetMethod.Name:"ToDateTime",Arguments:[var clock]} temporal}
             when temporal.TargetMethod.ContainingType.ToDisplayString()=="Seamless.Database.SqlServer.Functions.SqlTemporal"&&

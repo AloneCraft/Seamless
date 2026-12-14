@@ -1,7 +1,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime スクリプト
 <link rel="stylesheet" href="./_content/Seamless.Management.Components/execution-plan.css"/>
-<section class="文書領域 関係文書" aria-label="@表示文言.取得("リレーションシップ")">
+<section class="関係文書" aria-label="@表示文言.取得("リレーションシップ")">
     @if(案内 is not null){<p role="alert">@案内</p>}
     <div class="関係図操作">
         @if(編集可能か){<span role="status">@表示文言.取得("Ctrl＋クリックで列を選択し、参照先のテーブルへドラッグします。")</span>}

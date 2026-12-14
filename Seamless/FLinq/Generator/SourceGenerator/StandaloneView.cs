@@ -43,12 +43,9 @@ public sealed partial class FLinqIncrementalGenerator{
             return "#nullable enable\n"+(ns.Length==0?body:$"namespace {ns}{{{body}}}");
         }
         var configuration=LinqConfigurationResolver.Resolve(query,model.Compilation) with{EmitOptimizationTrace=true};
-        var importedView=!isFunction&&query.ReturnType is INamedTypeSymbol { TypeArguments.Length:1 } result
-            &&result.TypeArguments[0] is INamedTypeSymbol row
-            &&row.GetMembers("__TranslatedSqlView").OfType<IFieldSymbol>().Any(static field=>field.IsConst&&field.ConstantValue is true);
         var parameters=method.Parameters.Select(item=>new InterceptParameterSpec(item.Name,item.Type.ToDisplayString(完全修飾形式))).ToArray();
         var target=new Linq傍受対象型(method.Name,entryName,"",method,method,invocation,helper,model,
-            parameters,configuration,analysis,isLocalMethodInterception:true){StandaloneView=query,ImportedStandaloneView=importedView};
+            parameters,configuration,analysis,isLocalMethodInterception:true){StandaloneView=query};
         if(!AnonymousTupleRegistry.IsSafeTarget(target,out _))
             return null;
         var 校正対象=単独クエリ校正対象を取得する(method,model.Compilation);
@@ -60,7 +57,7 @@ public sealed partial class FLinqIncrementalGenerator{
         const string 未対応項目="global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(";
         if(本体.IndexOf(未対応項目,StringComparison.Ordinal)>=0||補助処理一覧.IndexOf(未対応項目,StringComparison.Ordinal)>=0)
             return null;
-        if(importedView){
+        if(!isFunction){
             if((configuration.Optimizations&LinqOptimizations.Rewrite)!=0
                 &&単独クエリの主キー探索を書き出す(query,parameter,model.Compilation,本体,cancellation,out var 探索処理の本体)){
                 本体=探索処理の本体;

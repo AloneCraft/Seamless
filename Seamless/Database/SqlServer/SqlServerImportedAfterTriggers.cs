@@ -272,8 +272,11 @@ internal static class SqlServerImportedAfterTriggers{
                     var schema=DatabaseNames.ReceiverSchema(parameters[0].ParameterType)??"dbo";
                     var name=DatabaseNames.Of(method);
                     var signature=SqlRoutineSignatures.Find(type,schema,name);
-                    if(signature is {ReturnSqlType:null}){
-                        this.errorProcedures.Add((schema,name),(method,signature));
+                    var optionalOutput=SqlRoutineSignatures.OptionalOutputOverload(method);
+                    var declared=method.IsDefined(typeof(ProcedureAttribute),false)
+                        &&(parameters.Length==2&&parameters[1].ParameterType==typeof(ISqlProcedureControl)||optionalOutput is not null);
+                    if(declared||signature is {ReturnSqlType:null}){
+                        this.errorProcedures.Add((schema,name),(optionalOutput??method,signature));
                     }
                 }
             }
@@ -350,6 +353,9 @@ internal static class SqlServerImportedAfterTriggers{
             public string CurrentUser=>"dbo";
             public decimal? LastIdentity{get;private set;}
 
+            // トリガー内部の呼び出しはメッセージを収集し、クライアントへの行数通知を発行しない。
+            public void SuppressRowCountNotification(){}
+
             public void Write<TRow>(ResultSet<TRow> result)=>throw new SqlQueryException("This trigger error procedure cannot return a result set.",40515);
 
             public void Write(ResultSet result)=>throw new SqlQueryException("This trigger error procedure cannot return a result set.",40515);
@@ -393,7 +399,6 @@ internal static class SqlServerImportedAfterTriggers{
                     var parameter=parameters[index];
                     if(parameter.HasDefaultValue){arguments[index]=parameter.DefaultValue;}
                     else if(routine.Signature?.ParameterDefaults.SingleOrDefault(item=>item.Ordinal==index-2) is{} declared){arguments[index]=declared.Value;}
-                    else if(parameter.ParameterType==typeof(int?).MakeByRefType()&&routine.Signature?.OutputParameterDefault is int output){arguments[index]=output;}
                     else{throw new SqlQueryException($"Trigger procedure {schema}.{procedure} requires parameter {parameter.Name}.",201);}
                 }
                 arguments[0]=open.Invoke(database,BindingFlags.DoNotWrapExceptions,null,[parameters[0].ParameterType,scope,demand],CultureInfo.InvariantCulture);

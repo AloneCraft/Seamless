@@ -56,7 +56,7 @@ namespace AdventureWorks2017.Schemas {
 
 namespace AdventureWorks2017.Functions {
     public static partial class dbo {
-        extension(global::AdventureWorks2017.DatabaseContainer.IdboReader q) {
+        extension(global::AdventureWorks2017.dbo.IReader q) {
         public global::System.DateTime? ufnGetAccountingEndDate() {
             throw new global::System.NotSupportedException("Imported SQL Server scalar function 'dbo.ufnGetAccountingEndDate' requires relational-algebra execution.");
         }

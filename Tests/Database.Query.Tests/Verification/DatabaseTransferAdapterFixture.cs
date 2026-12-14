@@ -5,9 +5,7 @@ namespace Database.Verification.Tests.TransferAdapterFixture;
 
 internal static partial class DatabaseGenerator;
 
-public readonly record struct Row(int Id){
-    internal static readonly object?[] __SqlTableRules=[];
-}
+public readonly record struct Row(int Id);
 
 public sealed partial class Fixture():DatabaseContainer(DatabaseContainerOptions.InMemory){
     public Table<Row,Row>Items=>this.Table<Row,Row>(row=>row);

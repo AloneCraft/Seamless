@@ -255,10 +255,29 @@ internal static class DatabaseSqlNames{
     public static string Of(ISymbol symbol)=>symbol.GetAttributes().FirstOrDefault(static attribute=>attribute.AttributeClass?.ToDisplayString()==SqlNameAttribute)
         ?.ConstructorArguments.FirstOrDefault().Value as string??symbol.Name;
     /// <summary>
-    /// 拡張の受け手(生成した I&lt;スキーマ&gt;Reader・I&lt;スキーマ&gt;Transaction)が表すスキーマの SQL の名前。
+    /// 拡張の受け手(生成したスキーマ別 IReader・I&lt;スキーマ&gt;Transaction)が表すスキーマの SQL の名前。
     /// Container の直下の IReader・ITransaction は dbo。受け手の型でなければ null。
     /// </summary>
     public static string? ReceiverSchema(ITypeSymbol receiver){
+        if(receiver is INamedTypeSymbol{Name:"IReader",TypeKind:TypeKind.Interface} reader&&
+            reader.GetMembers("Database").OfType<IPropertySymbol>().SingleOrDefault()?.Type is INamedTypeSymbol{Name:"IReader",ContainingType:{} database}){
+            if(SymbolEqualityComparer.Default.Equals(reader.ContainingType,database)||reader.ContainingType is null&&
+                SymbolEqualityComparer.Default.Equals(reader.ContainingNamespace,database.ContainingNamespace)){return "dbo";}
+            var path=new Stack<string>();
+            for(var owner=reader.ContainingType;owner is not null&&!SymbolEqualityComparer.Default.Equals(owner.ContainingType,database);owner=owner.ContainingType){path.Push(owner.Name);}
+            if(path.Count==0){
+                for(var ns=reader.ContainingNamespace;!SymbolEqualityComparer.Default.Equals(ns,database.ContainingNamespace);ns=ns.ContainingNamespace){
+                    if(ns.IsGlobalNamespace){return null;}
+                    path.Push(ns.Name);
+                }
+            }
+            INamedTypeSymbol schemaType=database;
+            foreach(var part in path){
+                if(schemaType.GetMembers(part).OfType<IPropertySymbol>().SingleOrDefault()?.Type is not INamedTypeSymbol resolved){return null;}
+                schemaType=resolved;
+            }
+            return SymbolEqualityComparer.Default.Equals(schemaType,database)?null:Of(schemaType);
+        }
         if(receiver is not INamedTypeSymbol{ContainingType:{} container} named){return null;}
         string? schema=null;
         foreach(var suffix in new[]{"Reader","Transaction"}){

@@ -92,7 +92,7 @@ public static partial class Program{
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("署名付きバックアップから同名 DB を復元: restore-database-backup --root <停止中の復元先の管理領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("隔離 Windows VM で復元試験: rehearse-database-backup --machine <VM名> --scratch-root <VM内の作業領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("通常読み取りの集計: 形式5では既定で1分単位・5秒ごとに保存。--read-audit-window-seconds <秒数>と--read-audit-save-seconds <秒数>で変更、--no-read-auditで停止。旧形式の自動更新は行いません。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("環境名: serve --environment <運用・開発など>。起動設定ファイルの EnvironmentName でも指定できます。Managerの画面とタブ名に出します。管理領域には保存しません。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("環境名: serve --environment <運用・開発など>。起動設定ファイルの EnvironmentName でも指定できます。Managerのタブ名に出します。管理領域には保存しません。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有受信予算:serve --maximum-buffered-request-bytes <バイト数>。TCP/TLSとローカルIPCに適用します。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("管理RPCの共有送信予算・期限: serve --maximum-pending-write-bytes <バイト数> --response-write-timeout-ms <ミリ秒>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("共通認可の初期登録: initialize-authorization --root <停止中の管理領域> --backup <空の退避先> --policy <ポリシーJSON> --oidc <認証元JSON>。API用アクセストークンは標準入力から受け取ります。");}

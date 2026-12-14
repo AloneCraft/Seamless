@@ -22,6 +22,9 @@ public sealed record UserInfo(string Name,DatabaseGrant[] Grants,bool Disabled);
 public sealed record ChangeUserRequest(string Name,string? Password,DatabaseGrant[] Grants,bool Disabled=false);
 public sealed record ChangePasswordRequest(string Name,string Password);
 public sealed record Definition(string Id,string Database,DefinitionKind Kind,string EntryType,string EntryMember,SourceSnapshot Source,bool WritesData=false,[property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]MigrationDefinition? Migration=null){
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    internal bool IsSqlImport{get;init;}
     public Definition Freeze()=>this with{Source=this.Source.Freeze(),Migration=this.Migration?.Freeze()};
     public string Hash()=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(this,ManagementJson.Options)));
 }

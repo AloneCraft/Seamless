@@ -8,6 +8,14 @@ internal sealed record ProgressSnapshot(double ElapsedSeconds,double? RemainingS
     double? KnownFraction,double? CompletedFraction,IReadOnlyList<ProgressBoundary> Boundaries);
 
 internal static class ProgressTimeline{
+    internal static ProgressSnapshot CalculateCurrentStage(ProgressStage stage){
+        var elapsed=Math.Max(0,stage.ElapsedSeconds);
+        if(stage.Total is >0&&stage.Completed>=stage.Total){
+            return new(elapsed,0,elapsed,1,1,[]);
+        }
+        return Calculate(elapsed,ProgressOutcome.Running,[stage],true);
+    }
+
     internal static ProgressSnapshot Calculate(double elapsed,ProgressOutcome outcome,IReadOnlyList<ProgressStage> stages,bool planKnown){
         elapsed=Math.Max(0,elapsed);
         if(outcome==ProgressOutcome.Succeeded){
@@ -16,6 +24,9 @@ internal static class ProgressTimeline{
         if(outcome is not (ProgressOutcome.Running or ProgressOutcome.Paused)||!planKnown||stages.Count==0){
             return new(elapsed,null,null,null,null,[]);
         }
+        var unestimated=stages is [{Completed:long done,Total:long count,Unit:{Length:>0}}]&&count>0
+            ?new ProgressSnapshot(elapsed,null,null,1,Math.Clamp((double)done/count,0,1),[])
+            :new ProgressSnapshot(elapsed,null,null,null,null,[]);
         var weights=new double[stages.Count];
         var remainders=new double[stages.Count];
         double remaining=0,known=0,weighted=0;
@@ -32,7 +43,7 @@ internal static class ProgressTimeline{
                     if(sample?.Completed is long sampleCount){rate=sampleCount/sample.ElapsedSeconds;}
                 }
                 if(!total.HasValue||total.Value<=completed||rate<=0||string.IsNullOrEmpty(stage.Unit)){
-                    return new(elapsed,null,null,null,null,[]);
+                    return unestimated;
                 }
                 remainders[index]=(total.Value-completed)/rate;
             }
@@ -42,7 +53,7 @@ internal static class ProgressTimeline{
             if(stage.Finished||stage.Total is not null){known+=weights[index];}
         }
         // A running operation can still fail after a counted step finishes.
-        if(remaining<=0||!double.IsFinite(weighted)){return new(elapsed,null,null,null,null,[]);}
+        if(remaining<=0||!double.IsFinite(weighted)){return unestimated;}
         var totalSeconds=elapsed+remaining;
         var boundaries=new ProgressBoundary[stages.Count-1];
         double offset=0,seconds=0;

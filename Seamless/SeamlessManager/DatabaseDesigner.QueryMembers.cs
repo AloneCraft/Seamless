@@ -5,19 +5,22 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Management;
 
 /// <remarks>
-/// ビュー・関数は、DB生成器が作る入口のインターフェース(コンテナの入れ子の IReader、スキーマは I&lt;スキーマ&gt;Reader)への拡張メンバーとして書く。
+/// ビュー・関数は、DB生成器が作る入口のインターフェース(ルートの IReader、スキーマは &lt;スキーマ&gt;.IReader)への拡張メンバーとして書く。
 /// ビューは ISet&lt;行&gt; を返すプロパティ、テーブル関数は ISet&lt;行&gt; を返すメソッド、スカラー関数はそれ以外の値を返すメソッド。
-/// 設計器のコンパイルは生成器を動かさないので、受け手の型は解決できない。書かれた「コンテナ型.インターフェース名」の形から入口を読む(DB生成器と同じ規則)。
+/// 設計器のコンパイルは生成器を動かさないので、受け手の型は解決できない。受け手の修飾名からコンテナまたは所属スキーマを決める。
 /// </remarks>
 public static partial class DatabaseDesigner{
     private sealed record QueryMember(ISymbol Member,string Schema,string Kind,ITypeSymbol Result,MemberDeclarationSyntax Syntax,string Receiver){
         public string Path=>string.Join(".",new[]{this.Schema,this.Member.Name}.Where(value=>value.Length>0));
     }
 
-    private static string ReaderInterfaceName(string schema)=>schema.Length==0?"IReader":"I"+string.Concat(schema.Split('.'))+"Reader";
+    private static string ScopedReaderName(string schema)=>string.Join(".",schema.Split('.').Select(part=>
+        SyntaxFacts.GetKeywordKind(part)==SyntaxKind.None?part:"@"+part))+".IReader";
 
     private static QueryMember[] QueryMembers(CSharpCompilation compilation,INamedTypeSymbol container,IReadOnlyCollection<string> schemas){
-        var interfaces=schemas.Prepend("").Distinct(StringComparer.Ordinal).ToDictionary(ReaderInterfaceName,schema=>schema,StringComparer.Ordinal);
+        var root=container.ContainingNamespace.IsGlobalNamespace?"":container.ContainingNamespace.ToDisplayString()+".";
+        var scoped=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var schema in schemas){scoped[root+schema]=schema;scoped[container.ToDisplayString()+".Readers."+schema]=schema;}
         var members=new List<QueryMember>();
         foreach(var tree in compilation.SyntaxTrees){
             var model=compilation.GetSemanticModel(tree);
@@ -25,9 +28,15 @@ public static partial class DatabaseDesigner{
                 if(model.GetDeclaredSymbol(declaration) is not{IsStatic:true} type||type.ContainingType is not null){continue;}
                 foreach(var extension in type.GetTypeMembers().Where(static item=>item.IsExtension&&item.Arity==0)){
                     if(extension.ExtensionParameter?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not ParameterSyntax{Type:QualifiedNameSyntax receiver} parameter
-                        ||receiver.SyntaxTree!=tree||!declaration.Span.Contains(parameter.Span)
-                        ||!IsQueryReceiverOwner(model.GetSymbolInfo(receiver.Left).Symbol,container)
-                        ||!interfaces.TryGetValue(receiver.Right.Identifier.ValueText,out var schema)){continue;}
+                        ||receiver.SyntaxTree!=tree||!declaration.Span.Contains(parameter.Span)){continue;}
+                    var name=receiver.Right.Identifier.ValueText;
+                    var owner=string.Join(".",receiver.Left.DescendantTokens().Where(token=>token.IsKind(SyntaxKind.IdentifierToken))
+                        .Select(token=>token.ValueText).Where((value,index)=>index!=0||value!="global"));
+                    string? schema;
+                    if(name!="IReader"){continue;}
+                    if(scoped.TryGetValue(owner,out schema)){}
+                    else if(IsQueryReceiverOwner(model.GetSymbolInfo(receiver.Left).Symbol,container)){schema="";}
+                    else{continue;}
                     foreach(var member in extension.GetMembers().Where(static member=>!member.IsStatic&&member.DeclaredAccessibility==Accessibility.Public)){
                         if(member.DeclaringSyntaxReferences.Where(reference=>reference.SyntaxTree==tree).Select(reference=>reference.GetSyntax()).FirstOrDefault() is not MemberDeclarationSyntax syntax){continue;}
                         if(member is IPropertySymbol{IsIndexer:false,GetMethod:not null,SetMethod:null} property){
@@ -48,8 +57,10 @@ public static partial class DatabaseDesigner{
         SymbolEqualityComparer.Default.Equals(owner,container)||SymbolEqualityComparer.Default.Equals(owner,container.ContainingNamespace);
     private static ITypeSymbol? SetElement(ITypeSymbol type)=>type is INamedTypeSymbol{Name:"ISet",TypeArguments.Length:1} set&&set.ContainingNamespace.ToDisplayString()=="Seamless.Collections"?set.TypeArguments[0]:null;
 
-    private static QueryMember? FindQueryMember(CSharpCompilation compilation,Definition definition,string path)=>
-        QueryMembers(compilation,Container(compilation,definition),Schemas(definition)).SingleOrDefault(member=>member.Path==path);
+    private static QueryMember? FindQueryMember(CSharpCompilation compilation,Definition definition,string path){
+        var container=Container(compilation,definition);
+        return QueryMembers(compilation,container,Schemas(definition,container)).SingleOrDefault(member=>member.Path==path);
+    }
     private static ISymbol? RegisteredQueryMember(Compilation compilation,Definition definition){
         var type=compilation.GetTypeByMetadataName(definition.EntryType);
         if(type is null){return null;}

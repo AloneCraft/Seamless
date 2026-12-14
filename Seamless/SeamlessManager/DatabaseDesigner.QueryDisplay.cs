@@ -12,7 +12,7 @@ public static partial class DatabaseDesigner{
         CSharpCompilation compilation,CSharpCompilation schema,string assembly,ExecutionPlanDocument[] recorded,
         QueryPlanSelection selection,string? input=null){
         var container=Container(schema,database);
-        var members=QueryMembers(schema,container,Schemas(database));
+        var members=QueryMembers(schema,container,Schemas(database,container));
         var entry=query.Kind==DefinitionKind.Query?RegisteredQueryMember(compilation,query):members.SingleOrDefault(item=>item.Path==objectId)?.Member;
         if(entry?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is not MemberDeclarationSyntax declaration||
             QueryBody(declaration) is not{} body){return selection;}

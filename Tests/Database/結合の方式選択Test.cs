@@ -41,7 +41,7 @@ namespace Seamless.Database.Tests{
             public readonly record struct 明細一覧(int 明細ID,int 商品ID,int 単価,int 数量);
         }
         public static class 公開ビュー{
-            extension(Container.IdboReader query){
+            extension(Container.Readers.dbo.IReader query){
                 // dbo.明細一覧: 明細と商品を商品IDで内部結合する。
                 public global::Seamless.Collections.ISet<Views.dbo.明細一覧> 明細一覧=>query.明細.Join(
                     query.商品,

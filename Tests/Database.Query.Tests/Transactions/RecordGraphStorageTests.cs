@@ -251,8 +251,8 @@ public sealed class RecordGraphStorageTests{
     }
     private sealed class GraphDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
         public Table<int,GraphRow> Items=>this.Table<int,GraphRow>(static row=>row.Id);
-        public MaterializedView<int,GraphRow> Summary=>this.MaterializedView<int,GraphRow>(static row=>row.Id);
-        public void Load(GraphRow row)=>AddMaterializedViewRow(this.Summary,row);
+        public Table<int,GraphRow> Summary=>this.Table<int,GraphRow>(static row=>row.Id);
+        public void Load(GraphRow row)=>this.Summary.Add(row);
         protected override void EnsureTransactionSchema(){_ = this.Items;_ = this.Summary;}
         public ValueTask<TransactionScope> Begin()=>this.BeginTransactionScopeAsync();
         public TransactionCollection<int,GraphRow> Rows(TransactionScope scope)=>this.GetTransactionCollection(scope,this.Items);

@@ -71,20 +71,35 @@ public static partial class DatabaseDesigner{
             if(file is null){return [];}
             return [new(file.Path,"File",file.Path,0,file.Text.Length,FormatCompactSource(file.Text))];
         }
-        var container=Container(Compilation(definition),definition);
-        return ReadSchemaSourceParts(definition,container,[schema],compile).Parts;
+        return ReadSchemaSourceParts(definition,Compilation(definition),[schema],compile).Parts;
     }
 
     internal static (ObjectDefinitionPart[] Parts,string[] Missing) ReadSchemaGroupSourceParts(Definition definition,string[] schemas,
         Func<SourceSnapshot,CSharpCompilation>? compile=null){
         if(schemas.Length==0){return ([],[]);}
-        var container=Container(Compilation(definition),definition);
-        return ReadSchemaSourceParts(definition,container,schemas,compile);
+        return ReadSchemaSourceParts(definition,Compilation(definition),schemas,compile);
     }
 
-    private static (ObjectDefinitionPart[] Parts,string[] Missing) ReadSchemaSourceParts(Definition definition,INamedTypeSymbol container,string[] schemas,
-        Func<SourceSnapshot,CSharpCompilation>? compile){
+    internal static ObjectDefinitionPart[] ReadSchemaEditingParts(Definition definition,string schema)=>
+        ReadSchemaSourceParts(definition,Compilation(definition),[schema],null,originalParts:true).Parts;
+
+    internal static string? ReadSchemaAtSourcePosition(Definition definition,SourceFile file,int position){
+        var normalized=SourceText.From(file.Text.ReplaceLineEndings("\n"));
+        if(position<0||position>=normalized.Length){return null;}
+        var line=normalized.Lines.GetLineFromPosition(position);
+        var original=SourceText.From(file.Text).Lines[line.LineNumber].Start+position-line.Start;
+        var inspection=Compilation(definition);
+        foreach(var schema in Schemas(definition,Container(inspection,definition)).OrderByDescending(name=>name.Length)){
+            var (parts,_)=ReadSchemaSourceParts(definition,inspection,[schema],null,originalParts:true);
+            if(parts.Any(part=>part.Path==file.Path&&part.Start<=original&&original-part.Start<part.Length)){return schema;}
+        }
+        return null;
+    }
+
+    private static (ObjectDefinitionPart[] Parts,string[] Missing) ReadSchemaSourceParts(Definition definition,CSharpCompilation inspection,string[] schemas,
+        Func<SourceSnapshot,CSharpCompilation>? compile,bool originalParts=false){
         var source=definition.Source;
+        var container=Container(inspection,definition);
         var references=new List<SyntaxReference>();
         var missing=new List<string>();
         var addedTables=new Dictionary<(string Path,TextSpan Span),PropertyDeclarationSyntax[]>();
@@ -105,10 +120,26 @@ public static partial class DatabaseDesigner{
             addedTables.TryAdd((classes[0].SyntaxTree.FilePath,classes[0].Span),owner.GetMembers().OfType<IPropertySymbol>().Where(IsGeneratedTable)
                 .Select(PropertyForDisplay).Select(text=>SyntaxFactory.ParseMemberDeclaration(text)).OfType<PropertyDeclarationSyntax>().ToArray());
         }
+        if((compile is not null||originalParts)&&references.Count>0){
+            references.AddRange(QueryMembers(inspection,container,schemas)
+                .Where(member=>schemas.Contains(member.Schema,StringComparer.Ordinal)&&paths.Contains(member.Syntax.SyntaxTree.FilePath))
+                .Select(member=>member.Syntax.SyntaxTree.GetReference(member.Syntax)));
+        }
+        if(originalParts){return (ToDisplayParts(references),missing.ToArray());}
         if(compile is not null&&references.Count>0){
             var tablePaths=TableProperties(container,includeKeyless:true).Keys.Where(path=>
                 schemas.Any(schema=>path.StartsWith(schema+".",StringComparison.Ordinal))).ToArray();
-            return (ReadBuildableSourceParts(definition,compile(source),references,tablePaths,includeDatabase:true,completeType:CompleteType),missing.ToArray());
+            var parts=ReadBuildableSourceParts(definition,compile(source),references,tablePaths,includeDatabase:true,completeType:CompleteType);
+            if(definition.IsSqlImport&&parts.Length==1){
+                var part=parts[0];
+                var root=SyntaxFactory.ParseCompilationUnit(part.Text,options:new CSharpParseOptions(LanguageVersion.CSharp14));
+                if(root.Members is [NamespaceDeclarationSyntax database]){
+                    var members=SyntaxFactory.List(database.Members.OrderBy(member=>member is NamespaceDeclarationSyntax scope
+                        ?scope.Name.ToString() switch{"Schemas"=>1,"Tables"=>2,_=>3}:0));
+                    parts[0]=part with{Text=FormatCompactSource(root.ReplaceNode(database,database.WithMembers(members)).ToFullString())};
+                }
+            }
+            return (parts,missing.ToArray());
         }
         return (ReadSelectedSourceParts(source,ToDisplayParts(references),CompleteType),missing.ToArray());
 
@@ -253,7 +284,7 @@ public static partial class DatabaseDesigner{
         });
         var parts=references.Count>0&&relationalParts.Count==0
             ?ReadBuildableSourceParts(definition,compile(definition.Source),references,
-                targets.Where(target=>target.Kind is "Table" or "Relation").Select(target=>target.Id).ToArray())
+                targets.Where(target=>target.Kind is "Table" or "Relation").Select(target=>target.Id).ToArray(),includeDatabase:true)
             :ReadSelectedSourceParts(definition.Source,ToDisplayParts(references));
         return ([..parts,..relationalFiles],missing.ToArray());
 
@@ -439,6 +470,16 @@ public static partial class DatabaseDesigner{
     }
 
     internal static QueryEditingFrame? ReadQueryEditingFrame(SourceSnapshot source,ObjectDefinitionPart part,string display){
+        if(SourceEditor.IsRelationalPath(part.Path)){
+            var file=source.Files.Single(候補=>候補.Path==part.Path);
+            var parsed=global::Shared.Database.Generation.RelationalParser.Parse(file.Text);
+            var declaration=parsed.File.Declarations.FirstOrDefault(候補=>候補.Span.Start==part.Start&&候補.Span.Length==part.Length);
+            if(declaration is null){return null;}
+            var bodyStart=declaration.Body.Span.Start-part.Start;
+            var bodyEnd=bodyStart+declaration.Body.Span.Length;
+            if(bodyStart<0||bodyEnd>part.Text.Length){return null;}
+            return new(part.Text[..bodyStart],part.Text[bodyStart..bodyEnd],part.Text[bodyEnd..],part.Text[..bodyStart],part.Text[bodyEnd..],bodyStart,0);
+        }
         if(QueryBodyTokens(SyntaxFactory.ParseMemberDeclaration(part.Text)) is not{} original
             ||QueryBodyTokens(SyntaxFactory.ParseMemberDeclaration(display)) is not{} formatted){return null;}
         var (start,end)=BodyTextBounds(part.Text,original.Open.Span.End,original.Close.SpanStart);
@@ -526,12 +567,15 @@ public static partial class DatabaseDesigner{
         if(positions.Length==0||original==formatted){return positions;}
         var before=SyntaxFactory.ParseCompilationUnit(original).DescendantTokens().ToArray();
         var after=SyntaxFactory.ParseCompilationUnit(formatted).DescendantTokens().ToArray();
-        if(before.Length!=after.Length){return positions;}
-        return positions.Select(position=>{
+        if(!before.Select(token=>token.Text).SequenceEqual(after.Select(token=>token.Text))){return [];}
+        return positions.Select((position,index)=>{
+            if(position<0||position>original.Length){return -1;}
+            // 終端は直前のトークンに固定し、整形で追加された空白を選択範囲に含めない。
+            var end=index%2!=0;
             var lower=0;var upper=before.Length-1;
             while(lower<upper){
                 var middle=(lower+upper)/2;
-                if(before[middle].Span.End<=position){lower=middle+1;}else{upper=middle;}
+                if(before[middle].Span.End<position||!end&&before[middle].Span.End==position){lower=middle+1;}else{upper=middle;}
             }
             return after[lower].SpanStart+Math.Clamp(position-before[lower].SpanStart,0,after[lower].Span.Length);
         }).ToArray();

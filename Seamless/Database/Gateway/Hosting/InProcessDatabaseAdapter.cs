@@ -451,11 +451,16 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(source is not null&&bound is null&&(!formula||rp.SetMethod is not null||rp.GetIndexParameters().Length!=0)){continue;}
                 if(bound?.IsSynthetic==true||imported?.IsSynthetic==true){continue;}
                 var actual=Nullable.GetUnderlyingType(rp.PropertyType)??rp.PropertyType;
+                var fixedDecimal=SqlServer.Types.FixedDecimal.ReadFormat(actual);
                 var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual);
                 var fixedText=actual.IsGenericType&&actual.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>);
+                var xmlValue=actual==typeof(SqlXmlValue)||SchemaXml.Binding(actual) is not null;
                 if(fixedText){nativeType="nvarchar";}
+                if(fixedDecimal is not null){nativeType="decimal";}
+                if(xmlValue){nativeType="xml";}
                 var clr=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool)
-                    :SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)?typeof(byte[]):fixedText||actual==typeof(SqlXmlValue)?typeof(string):actual;
+                    :fixedDecimal is not null||actual==typeof(SqlServer.Types.Money)||actual==typeof(SqlServer.Types.SmallMoney)?typeof(decimal)
+                    :SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)?typeof(byte[]):fixedText||xmlValue?typeof(string):actual;
                 var mapped=bound?.Type.ResultSqlTypeName??bound?.Type.SqlTypeName;
                 if(mapped is null&&nativeType is not null){mapped=imported?.SqlTypeName??nativeType;}
                 var nullable=bound?.Type.IsNullable??DatabaseDefinitionSchema.AllowsNull(rp.PropertyType,nullability.Create(rp).ReadState);
@@ -465,8 +470,8 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(length is null&&fixedText){length=(int)actual.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;}
                 var primary=sourceTable is not null?sourceTable.PrimaryKey?.Columns.Any(c=>string.Equals(c.Name,columnName,StringComparison.OrdinalIgnoreCase))==true:keyType?.GetProperty(rp.Name) is not null;
                 var collation=rp.GetCustomAttribute<CollationAttribute>()?.Name??bound?.Type.Collation??imported?.Collation;
-                var precision=bound?.Type.Precision??(imported is {Precision:>=0}?checked((byte)imported.Precision):mapped=="money"?(byte)19:null);
-                var scale=bound?.Type.Scale??(imported is {Scale:>=0}?checked((byte)imported.Scale):mapped=="money"?(byte)4:null);
+                var precision=fixedDecimal?.Precision??bound?.Type.Precision??(imported is {Precision:>=0}?checked((byte)imported.Precision):mapped=="money"?(byte)19:mapped=="smallmoney"?(byte)10:null);
+                var scale=fixedDecimal?.Scale??bound?.Type.Scale??(imported is {Scale:>=0}?checked((byte)imported.Scale):mapped is "money" or "smallmoney"?(byte)4:null);
                 columns.Add(new(columnName,clr,mapped??"",nullable,primary,columns.Count,length,precision,scale,collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName){IsSqlUnsupported=mapped is null});
                 var definition=sourceTable?.Columns.SingleOrDefault(column=>column.Name==columnName);columns[^1].DefaultDefinition=definition?.DefaultDefinition;columns[^1].IsIdentity=definition?.IsIdentity??false;columns[^1].ComputedDefinition=definition?.ComputedDefinition;columns[^1].IsComputedPersisted=definition?.IsComputedPersisted??false;columns[^1].IdentitySeed=definition?.IdentitySeed??1;columns[^1].IdentityIncrement=definition?.IdentityIncrement??1;
                 columns[^1].PublishedDefault=defaults.GetValueOrDefault((path,rp.Name));
@@ -546,6 +551,10 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
 
     private static object? NormalizeValue(object? value){
         if(value is SqlXmlValue xml){return xml.ToString();}
+        if(value is ISchemaXmlValue typedXml){return typedXml.Value.ToString();}
+        if(value is SqlServer.Types.Money money){return (decimal)money;}
+        if(value is SqlServer.Types.SmallMoney smallMoney){return (decimal)smallMoney;}
+        if(value is SqlServer.Types.IFixedDecimal fixedDecimal){return fixedDecimal.Value;}
         if(value is global::Seamless.Collections.IFixedText text){return text.ToString();}
         if(value?.GetType().FullName=="Seamless.Database.SqlServer.Types.Bit"){return Convert.ToByte(value.GetType().GetProperty("Value")!.GetValue(value))!=0;}
         if(value is Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography){
@@ -819,6 +828,10 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             }else{
                 if(underlying.FullName=="Seamless.Database.SqlServer.Types.Bit"){return Activator.CreateInstance(underlying,Convert.ToInt32(val));}
                 if(underlying==typeof(SqlXmlValue)&&val is string xml){return new SqlXmlValue(xml);}
+                if(val is string xmlText&&SchemaXml.Binding(underlying) is not null){return SchemaXml.Parse(underlying,xmlText);}
+                if(underlying==typeof(SqlServer.Types.Money)){return new SqlServer.Types.Money(Convert.ToDecimal(val,global::System.Globalization.CultureInfo.InvariantCulture));}
+                if(underlying==typeof(SqlServer.Types.SmallMoney)){return new SqlServer.Types.SmallMoney(Convert.ToDecimal(val,global::System.Globalization.CultureInfo.InvariantCulture));}
+                if(SqlServer.Types.FixedDecimal.IsType(underlying)){return SqlServer.Types.FixedDecimal.FromValue(underlying,val);}
                 if(val is string text&&underlying.IsGenericType&&underlying.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){
                     return Activator.CreateInstance(underlying,[text]);
                 }

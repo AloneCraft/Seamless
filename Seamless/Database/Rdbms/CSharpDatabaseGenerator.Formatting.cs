@@ -6,6 +6,41 @@ using Microsoft.CodeAnalysis.Text;
 namespace Seamless.Database.Rdbms;
 
 public static partial class CSharpDatabaseGenerator{
+    // 単純な return 式で、名前空間の using による拡張メソッドの探索が発生しない形だけを認める。
+    private static bool UsesOnlyQualifiedCalls(string? body)=>
+        body is not null&&SyntaxFactory.ParseStatement("{"+body+"}") is BlockSyntax{
+            ContainsDiagnostics:false,Statements:[ReturnStatementSyntax{Expression:{} expression}]
+        }&&Independent(expression);
+
+    private static bool Independent(ExpressionSyntax expression)=>expression switch{
+        LiteralExpressionSyntax=>true,
+        ParenthesizedExpressionSyntax parenthesized=>Independent(parenthesized.Expression),
+        TupleExpressionSyntax tuple=>tuple.Arguments.All(static argument=>Independent(argument.Expression)),
+        CollectionExpressionSyntax collection=>collection.Elements.All(static element=>
+            element is ExpressionElementSyntax value&&Independent(value.Expression)),
+        ObjectCreationExpressionSyntax{Initializer:null,ArgumentList:{} arguments} creation=>
+            IsGlobalName(creation.Type)&&arguments.Arguments.All(static argument=>Independent(argument.Expression)),
+        InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax call} invocation=>
+            IsQualifiedRuntimeType(call.Expression)&&
+            (call.Name is not GenericNameSyntax generic||generic.TypeArgumentList.Arguments.All(static type=>type is PredefinedTypeSyntax||IsGlobalName(type)))&&
+            invocation.ArgumentList.Arguments.All(static argument=>Independent(argument.Expression)),
+        _=>false,
+    };
+
+    private static bool IsQualifiedRuntimeType(ExpressionSyntax receiver){
+        if(!IsGlobalName(receiver)){return false;}
+        var name=receiver.ToString()["global::".Length..];
+        return typeof(DatabaseContainer).Assembly.GetType(name) is not null||
+            typeof(global::Seamless.Linq.Set).Assembly.GetType(name) is not null;
+    }
+
+    private static bool IsGlobalName(SyntaxNode node)=>node switch{
+        AliasQualifiedNameSyntax{Alias.Identifier.ValueText:"global",Name:IdentifierNameSyntax}=>true,
+        QualifiedNameSyntax{Right:IdentifierNameSyntax} qualified=>IsGlobalName(qualified.Left),
+        MemberAccessExpressionSyntax{Name:IdentifierNameSyntax} access=>IsGlobalName(access.Expression),
+        _=>false,
+    };
+
     internal static GeneratedDatabase CombineImportedSource(GeneratedDatabase database){
         if(database.Files.Count==1){return database;}
         var path=database.DatabaseName+".cs";
@@ -76,10 +111,36 @@ public static partial class CSharpDatabaseGenerator{
             var types=contents.Where(member=>member is not NamespaceDeclarationSyntax);
             if(first.Name.ToString() is "Extensions" or "Functions"){
                 types=MergeImportedClasses(types);
+            }else{
+                types=MergeImportedClassContinuations(types);
             }
             members.Add(first.WithUsings(SyntaxFactory.List(imports)).WithMembers(SyntaxFactory.List(types).AddRange(nested)));
         }
         return SyntaxFactory.List(members);
+    }
+
+    private static IEnumerable<MemberDeclarationSyntax> MergeImportedClassContinuations(IEnumerable<MemberDeclarationSyntax> declarations){
+        var members=declarations.ToArray();
+        var consumed=new HashSet<ClassDeclarationSyntax>();
+        foreach(var member in members){
+            if(member is not ClassDeclarationSyntax first||!first.Modifiers.Any(SyntaxKind.PartialKeyword)){
+                yield return member;
+                continue;
+            }
+            if(consumed.Contains(first)){continue;}
+            var parts=members.OfType<ClassDeclarationSyntax>().Where(part=>
+                part.Identifier.ValueText==first.Identifier.ValueText&&
+                SyntaxFactory.AreEquivalent(part.TypeParameterList,first.TypeParameterList)&&
+                SyntaxFactory.AreEquivalent(part.Modifiers,first.Modifiers)).ToArray();
+            var main=parts.FirstOrDefault(part=>part.BaseList is not null||part.ParameterList is not null)??first;
+            if(parts.Length<2||parts.Any(part=>part!=main&&
+                (part.BaseList is not null||part.ParameterList is not null||part.ConstraintClauses.Count!=0||part.AttributeLists.Count!=0))){
+                yield return first;
+                continue;
+            }
+            consumed.UnionWith(parts);
+            yield return main.WithMembers(SyntaxFactory.List(parts.SelectMany(part=>part.Members)));
+        }
     }
 
     private static NamespaceDeclarationSyntax SplitImportedNamespace(NamespaceDeclarationSyntax block){

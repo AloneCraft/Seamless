@@ -21,5 +21,11 @@ public sealed class ManagementExecutionContext{
         global::System.ObjectDisposedException.ThrowIf(active is null,this);
         this.CancellationToken.ThrowIfCancellationRequested();return active as T??throw this.mismatch();
     }
+
+    /// <summary>実行先 DB の型付き読み取り口を、現在の管理クエリのスコープで取得する。</summary>
+    public TReader GetReader<TReader>() where TReader:class{
+        var active=this.GetDatabase<global::Seamless.Database.DatabaseContainer>();
+        return active.OpenManagementReader(typeof(TReader)) as TReader??throw this.mismatch();
+    }
     internal void End()=>global::System.Threading.Interlocked.Exchange(ref this.database,null);
 }

@@ -4,6 +4,22 @@ namespace Test.Seamless.Database.Rdbms;
 
 public sealed class GeneratedRuntimeProfileTests{
     [Fact]
+    public void ImportedContainerAndItsAdditionalMembersShareOneDeclaration(){
+        var source=RdbmsApi.CSharpDatabaseGenerator.CombineImportedFiles([
+            new("Db.cs","namespace Db{public sealed partial class DatabaseContainer:Base{public DatabaseContainer(){}}}"),
+            new("Queries/SourceDefinitions.cs","namespace Db; public sealed partial class DatabaseContainer{internal static int AdditionalMember;}"),
+            new("Other.cs","namespace Db.Other; public partial class DatabaseContainer{}")]);
+        var unit=Microsoft.CodeAnalysis.CSharp.SyntaxFactory.ParseCompilationUnit(source);
+        Assert.False(unit.ContainsDiagnostics);
+        var root=Assert.IsType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>(Assert.Single(unit.Members));
+        var container=Assert.Single(root.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>());
+        Assert.Equal("Base",Assert.Single(container.BaseList!.Types).Type.ToString());
+        Assert.Equal(2,container.Members.Count);
+        var other=Assert.Single(root.Members.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.NamespaceDeclarationSyntax>());
+        Assert.Single(other.Members);
+    }
+
+    [Fact]
     public void ImportedNamespacesAreEmittedOnceInFirstAppearanceOrder(){
         var source=RdbmsApi.CSharpDatabaseGenerator.CombineImportedFiles([
             new("A.cs","using global::System; namespace Db.Tables; public class A{}"),

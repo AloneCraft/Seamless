@@ -116,7 +116,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 else{request=await frames.ReadAsync(ReadRequest,readDeadline.Token,null,admit);}
             }
             if(request is null){throw new EndOfStreamException();}
-            if(request.Operation is "execute" or "streamPublishedQuery" or "executeObject" or "executeReadOnlySql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
+            if(request.Operation is "execute" or "streamPublishedQuery" or "executeObject" or "executeSql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
                 var activity=this.managementService?.前景クエリの活動状態??this.authorization?.Catalog?.Transactions.前景クエリの活動状態;
                 queryActivity=activity?.前景クエリを始める();
             }
@@ -187,15 +187,16 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 }
                 if(owner is null){throw new ManagementException("Permission","外部DBの取り込みはOS所有者を確認したローカルIPCでのみ操作できます。");}
                 using var transferCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
-                var transfer=this.transfer??=new(this.service,this.sourceProjects,new WindowsCredentialStore());
+                var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,this.sourceProjects,new WindowsCredentialStore()));
                 object transferResult=request.Operation switch{
                     "externalConnect"=>await transfer.ConnectAsync(ManagementJson.Read<ExternalConnectionRequest>(request.Payload),transferCancellation.Token),
                     "externalPreview"=>await transfer.PreviewAsync(owner.Account(),ManagementJson.Read<ExternalImportPreviewRequest>(request.Payload),transferCancellation.Token),
                     "externalImport"=>transfer.Start(owner.Account(),ManagementJson.Read<ExternalImportRequest>(request.Payload)),
                     "externalCancel"=>transfer.Cancel(owner.Account(),request.Payload.GetProperty("operationId").GetGuid()),
                     "externalDecision"=>transfer.Decide(owner.Account(),ManagementJson.Read<ExternalImportDecision>(request.Payload)),
-                    _=>transfer.Status(request.Payload.GetProperty("operationId").GetGuid())
+                    _=>ReadTransferStatus(request.Payload.GetProperty("operationId").GetGuid())
                 };
+                ExternalTransferStatus ReadTransferStatus(Guid id)=>transfer.PreviewStatus(id,owner.Account().Name)??transfer.Status(id);
                 await this.Send(stream,request.Id,"result",transferResult);return;
             }
             if(this.authorization is{} authorization){
@@ -205,6 +206,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             if(request.Operation=="login"){await this.Send(stream,request.Id,"result",this.service.Login(ManagementJson.Read<LoginRequest>(request.Payload)));return;}
             UserAccount Authenticate(){if(owner is not null){return owner.Account();}if(localUser is not null){return this.service.AuthenticateLocal(localUser);}return this.service.Authenticate(request.Token);}
             var user=Authenticate();
+            if(request.Operation=="debuggerAttached"){await this.Send(stream,request.Id,"result",System.Diagnostics.Debugger.IsAttached,operationToken);return;}
             if(request.Operation=="localIdentity"){if(localUser is null&&owner is null){throw new ManagementException("Unsupported","この接続はローカルIPCではありません。");}await this.Send(stream,request.Id,"result",new UserInfo(user.Name,user.Grants,user.Disabled));return;}
             // 満杯の実行枠を待たず、処理中の操作を取り消せる制御経路を維持する。
             if(request.Operation=="cancel"){await this.Send(stream,request.Id,"result",this.Cancel(user,request.Payload),operationToken);return;}
@@ -333,7 +335,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "functionDetails"=>this.service.GetFunctionDetails(user,ManagementJson.Read<FunctionTarget>(request.Payload)),
                 "executeFunction"=>await this.service.ExecuteFunctionAsync(user,ManagementJson.Read<FunctionExecutionRequest>(request.Payload),operationToken),
                 "executeAdHocQuery"=>await this.service.ExecuteAdHocQueryAsync(user,ManagementJson.Read<AdHocQueryRequest>(request.Payload),operationToken),
-                "executeObject" or "executeReadOnlySql"=>await this.service.ExecuteObjectAsync(user,ReadObjectRequest(request),operationToken),
+                "executeObject" or "executeSql"=>await this.service.ExecuteObjectAsync(user,ReadObjectRequest(request),operationToken),
                 "commitRows"=>await this.service.CommitRowsAsync(user,ManagementJson.Read<TableRowBatch>(request.Payload),operationToken),
                 "changeUser"=>this.ChangeUser(user,request.Payload),
                 "changePassword"=>this.ChangePassword(user,request.Payload),
@@ -435,7 +437,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     }
     private static ObjectExecutionRequest ReadObjectRequest(RpcRequest request){
         var execution=ManagementJson.Read<ObjectExecutionRequest>(request.Payload);
-        if((request.Operation=="executeReadOnlySql")!=(execution.ReadOnlySql is not null)){
+        if((request.Operation=="executeSql")!=(execution.SqlText is not null)){
             throw new ManagementException("InvalidRequest","SQL 実行の要求が一致しません。");
         }
         return execution;

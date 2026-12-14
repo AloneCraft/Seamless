@@ -10,6 +10,45 @@ namespace Management.Tests;
 [Collection(SourceBuildBudgetCollection.Name)]
 public sealed class DraftSdkBuilds{
     [Fact]
+    public async Task GeneratedSourceCancellationStopsTheSdkAndAllowsReopening(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-generated-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store){UseSdkBuilds=true};
+        SourceFile[] files=[ReadSample("RELサンプル.cs"),ReadSample("見本.rel")];
+        var source=new SourceSnapshot("generated-sample",files,[]);
+        var reader=new 生成ソース取得サービス(()=>service.SdkBuilder);
+        using var cancellation=new CancellationTokenSource();
+        string? canceledProcessWait=null;
+        void ObserveException(object? sender,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs args){
+            if(args.Exception is TaskCanceledException&&args.Exception.StackTrace is{} stack&&stack.Contains("WaitForExitAsync",StringComparison.Ordinal)){
+                canceledProcessWait=stack;
+            }
+        }
+        AppDomain.CurrentDomain.FirstChanceException+=ObserveException;
+        DraftSdkBuilder.ProgressObserver.Value=step=>{if(step.Unit=="inputs"){cancellation.Cancel();}};
+        OperationCanceledException canceled;
+        try{
+            canceled=await Assert.ThrowsAnyAsync<OperationCanceledException>(()=>reader.取得Async(source,cancellation.Token));
+        }finally{
+            DraftSdkBuilder.ProgressObserver.Value=null;
+            AppDomain.CurrentDomain.FirstChanceException-=ObserveException;
+        }
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.Null(canceledProcessWait);
+        Assert.Equal(cancellation.Token,canceled.CancellationToken);
+        Assert.False(Directory.Exists(store.SdkBuildWorkRoot));
+        var generated=await reader.取得Async(source,CancellationToken.None);
+        Assert.Contains(generated,file=>file.Kind=="Database"&&file.Path.EndsWith(".Relational.g.cs",StringComparison.Ordinal)&&file.Text.Contains("顧客別注文件数",StringComparison.Ordinal));
+        Assert.False(Directory.Exists(store.SdkBuildWorkRoot));
+
+        static SourceFile ReadSample(string path){
+            using var stream=typeof(RelationalSampleDatabase).Assembly.GetManifestResourceStream("Seamless.Management.RelationalSample."+path)!;
+            using var reader=new StreamReader(stream);
+            return new(path,reader.ReadToEnd());
+        }
+    }
+
+    [Fact]
     public void RelationalSourceIsBuiltAndPublishedWithItsOriginalText(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-rel-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
@@ -361,12 +400,33 @@ public sealed class DraftSdkBuilds{
         var method=service.DefinitionInfo(user,"sum").Method;
         Assert.NotNull(method);
         Assert.Equal("Run",method.MethodName);
-
+        const string extensionSource="""
+            using System.Linq;
+            namespace Model;
+            public static partial class ReaderQueries{
+                extension(global::Model.Db.IReader q){
+                    public int 合計=>q.Rows.Sum(row=>row.Value);
+                    public int 加算(int amount)=>q.Rows.Sum(row=>row.Value)+amount;
+                }
+            }
+            """;
+        var extension=new SourceSnapshot("1",[new("Query.cs",extensionSource)],[]);
+        var view=new Definition("reader-total","Native",DefinitionKind.Query,"Model.ReaderQueries","合計",extension);
+        var function=new Definition("reader-add","Native",DefinitionKind.Query,"Model.ReaderQueries","加算",extension);
+        NativeWorkflow.Publish(service,user,view);
+        NativeWorkflow.Publish(service,user,function);
+        Assert.Equal(9,Assert.Single(service.Execute(user,Request(view.Id),CancellationToken.None)).Value.GetInt32());
+        var functionRequest=Request(function.Id) with{Arguments=System.Text.Json.JsonSerializer.SerializeToElement(new{amount=3})};
+        Assert.Equal(12,Assert.Single(service.Execute(user,functionRequest,CancellationToken.None)).Value.GetInt32());
+        var functionTarget=new FunctionTarget(FunctionOrigin.RegisteredEntry,"db:db",function.Id,function.Id);
+        Assert.Equal("amount",Assert.Single(service.GetFunctionDetails(user,functionTarget).Parameters).Name);
         // DB を公開し直すと、登録クエリも新しい DB の成果物を参照して作り直す。
         var extraTable=NativeWorkflow.Database() with{Source=NativeWorkflow.Database().Source with{Revision="2",Files=NativeWorkflow.Database().Source.Files.Select(file=>file with{Text=file.Text.Replace("public Table<Keys.Row,Tables.Row> Rows=>","public Table<Keys.Row,Tables.Row> Other=>this.Table<Keys.Row,Tables.Row>(row=>new(row.Id));public Table<Keys.Row,Tables.Row> Rows=>",StringComparison.Ordinal)}).ToArray()}};
         NativeWorkflow.Publish(service,user,extraTable,1,1);
         Assert.Equal(2,service.GetDefinition(user,"sum").Version);
         Assert.Equal(9,Assert.Single(service.Execute(user,Request("sum"),CancellationToken.None)).Value.GetInt32());
+        Assert.Equal(2,service.GetDefinition(user,view.Id).Version);
+        Assert.Equal(2,service.GetDefinition(user,function.Id).Version);
 
         // 下書きの登録クエリを検証DBで実行する。
         var current=service.GetDraft(user,"sum");

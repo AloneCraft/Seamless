@@ -6,6 +6,24 @@ namespace Test.Seamless.Database.SqlServer;
 [Collection(global::Seamless.Tests.SqlServerTestStorage.CollectionName)]
 public sealed class SqlServerRoutineCompilerTests{
     [Fact,Trait("Category","Unit")]
+    public void TryCompile_PrefersVarForTypedLocalInitializers(){
+        const string sql="""
+            CREATE FUNCTION dbo.ReadLocal() RETURNS int AS
+            BEGIN
+                DECLARE @value int=1,@uninitialized int;
+                SET @uninitialized=@value;
+                RETURN @uninitialized;
+            END;
+            """;
+        var result=new RdbmsApi.DatabaseType(RdbmsApi.DatabaseTypeKind.Int32,true,SqlTypeName:"int");
+        var routine=new RdbmsApi.RoutineCatalog("dbo","ReadLocal",RdbmsApi.RoutineKind.ScalarFunction,result,[],[],sql,false,0,1);
+        Assert.True(Compiler.TryCompile(routine,out var implementation,out var reason),reason);
+        Assert.NotNull(implementation);
+        Assert.Contains("var __seamlessLocal1=(int?)(",implementation.CSharpBody,StringComparison.Ordinal);
+        Assert.Contains("int? __seamlessLocal2=null;",implementation.CSharpBody,StringComparison.Ordinal);
+    }
+
+    [Fact,Trait("Category","Unit")]
     public void TryCompile_OnlyAcceptsValidatedCaseSubset(){
         const string sql="""
             CREATE FUNCTION [dbo].[StatusText](@Status [tinyint])

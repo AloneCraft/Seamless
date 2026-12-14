@@ -22,8 +22,8 @@
         @foreach(var 種類 in this.利用接続種別){
             <label><input type="checkbox" checked="@this.接続表示か(種類)" @onchange="引数=>this.接続表示変更時Async(種類,引数)"/>@表示文言.取得(接続名(種類))</label>
         }
-        @if(this.同じ図の最適化後 is null){<label><input type="checkbox" @bind="this.補助線表示か" @bind:after="this.設定変更時Async"/>@表示文言.取得("表示用の集約線")</label>}
-        <label><input type="checkbox" @bind="this.入力番号表示か" @bind:after="this.設定変更時Async"/>@表示文言.取得("入力番号")</label>
+        @if(this.同じ図の最適化後 is null){<label><input type="checkbox" @bind="this.補助線表示か"/>@表示文言.取得("表示用の集約線")</label>}
+        <label><input type="checkbox" @bind="this.入力番号表示か"/>@表示文言.取得("入力番号")</label>
         @if(this.計画.SchemaVersion<2){<span>@表示文言.取得("接続種別は未記録")</span>}
     </div>
     @if(this.配置.識別子重複か){<p class="計画グラフ警告" role="status">@表示文言.取得("識別子が重複した計画です。")</p>}
@@ -42,6 +42,7 @@
                     <g class="計画グラフ層">
                         <rect x="@領域.X" y="8" width="@領域.幅" height="@領域.高さ" rx="12"/>
                         <text x="@(領域.X+20)" y="36">@表示文言.取得(層名(領域.層))</text>
+                        @if(領域.記録なしか){<g><text x="@(領域.X+20)" y="62">@表示文言.取得("記録なし")</text></g>}
                     </g>
                 }
                 @if(this.大規模か){

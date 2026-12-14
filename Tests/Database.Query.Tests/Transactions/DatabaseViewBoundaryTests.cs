@@ -17,7 +17,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             public readonly record struct Sale(int Id,int? Item);
             public readonly record struct Item(int Id,int? Category);
             public readonly record struct Category(int Id,int? Code,int Price);
-            public readonly record struct Result(int Price){internal const bool __TranslatedSqlView=true;}
+            public readonly record struct Result(int Price);
             public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
                 public Table<int,Sale> Sales=>this.Table<int,Sale>(static row=>row.Id);
                 public Table<int,Item> Items=>this.Table<int,Item>(static row=>row.Id);
@@ -88,7 +88,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             namespace LeftJoinPairsBoundary;
             internal static partial class DatabaseGenerator;
             public readonly record struct Input(int Id,int? Code,int Value);
-            public readonly record struct Result(int LeftId,int? Value){internal const bool __TranslatedSqlView=true;}
+            public readonly record struct Result(int LeftId,int? Value);
             public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
                 public Table<int,Input> Outer=>this.Table<int,Input>(static row=>row.Id);
                 public Table<int,Input> Inner=>this.Table<int,Input>(static row=>row.Id);
@@ -262,7 +262,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
              internal static partial class DatabaseGenerator;
              public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options);
              public static class Queries{
-              extension(Database.IPersonReader q){
+              extension(Database.Readers.Person.IReader q){
                public Seamless.Collections.ISet<Views.Person.Located> Located=>
                 q.Database.Person.Address.Join(q.Database.Employee.Job,static address=>address.JobId,static job=>job.Id,static(address,job)=>new Views.Person.Located(address.Id,job.Title));
               }

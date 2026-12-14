@@ -7,6 +7,8 @@ internal sealed class AuthenticatedManagementOperations(ConcurrentManagementOper
         this.InvokeAsync((service,user)=>service.PreviewRelations(user,id,version,name),cancellationToken);
     Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.SaveRelations(user,preview),cancellationToken);
+    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
+        this.InvokeAsync(static(_,_)=>System.Diagnostics.Debugger.IsAttached,cancellationToken);
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken);
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync((service,user)=>service.Schemas(user,request),cancellationToken);

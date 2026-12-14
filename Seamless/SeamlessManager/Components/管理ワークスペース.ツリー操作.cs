@@ -10,8 +10,8 @@ public partial class 管理ワークスペース{
     // コマンドパレットの候補は、右クリックメニューとは別に絞り込む。
     private bool ツリーメニュー操作か(管理対象 対象,string ID){
         if(this.パレットか){return true;}
-        if(ID is "ビルドソースコピー" or "プロジェクト保存"){return ビルドソースノードか(対象);}
-        if(対象.種類=="DB"){return ID is "DB削除" or "全ソース" or "プロジェクト" or "プロジェクト保存" or "関係代数変換";}
+        if(ID=="ビルドソースコピー"){return ビルドソースノードか(対象);}
+        if(対象.種類=="DB"){return ID is "DB削除" or "全ソース" or "関係代数変換" or "DB設定";}
         if(対象.種類=="分類"){return ID=="全ソース";}
         if(対象.種類 is "表" or "問い合わせ"){return ID is "対象コピー" or "対象削除" or "生成コード";}
         if(対象.種類=="スキーマ"){return ID is "生成コード" or "スキーマ削除";}

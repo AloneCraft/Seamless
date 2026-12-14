@@ -70,17 +70,20 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
     public Task<DatabaseCatalog> ReadAsync(CancellationToken cancellationToken=default)=>
         this.ReadCatalogAsync(forTransfer:false,cancellationToken);
 
-    internal Task<DatabaseCatalog> ReadForTransferAsync(CancellationToken cancellationToken=default)=>
-        this.ReadCatalogAsync(forTransfer:true,cancellationToken);
+    internal Task<DatabaseCatalog> ReadForTransferAsync(CancellationToken cancellationToken=default,Action<string>? phase=null)=>
+        this.ReadCatalogAsync(forTransfer:true,cancellationToken,phase);
 
-    private async Task<DatabaseCatalog> ReadCatalogAsync(bool forTransfer,CancellationToken cancellationToken) {
+    private async Task<DatabaseCatalog> ReadCatalogAsync(bool forTransfer,CancellationToken cancellationToken,Action<string>? phase=null) {
+        phase?.Invoke("表定義を確認");
         var settings=new SqlConnectionStringBuilder(connectionString){ColumnEncryptionSetting=SqlConnectionColumnEncryptionSetting.Disabled};
         await using var connection=new SqlConnection(settings.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         var databaseName=await ReadDatabaseNameAsync(connection,cancellationToken).ConfigureAwait(false);
         var tables=new Dictionary<(string Schema,string Table),TableBuilder>();
         await ReadTablesAsync(connection,tables,cancellationToken).ConfigureAwait(false);
+        phase?.Invoke("ビュー定義を確認");
         var views=await SqlServerViewCatalogReader.ReadAsync(connection,cancellationToken).ConfigureAwait(false);
+        phase?.Invoke("制約とルーチンを確認");
         await using var collationCommand=new SqlCommand("SELECT CONVERT(nvarchar(128),DATABASEPROPERTYEX(DB_NAME(),'Collation'));",connection);
         var collation=await collationCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         var metadata=await SqlServerMetadataReader.ReadAsync(connection,cancellationToken,analyzeRoutines,retainUnsupportedRoutines:forTransfer,databaseCollation:collation as string).ConfigureAwait(false);
@@ -101,6 +104,7 @@ public sealed class SqlServerCatalogReader(string connectionString,bool analyzeR
                     .Select(static view=>view.View).ToArray(),
                 metadata.Routines.Where(routine=>routine.SchemaName==schemaName).ToArray()))
             .ToArray();
+        phase?.Invoke("型と権限を確認");
         var collections=new List<XmlSchemaCollectionCatalog>();
         await using(var collectionCommand=new SqlCommand(XmlSchemaCollectionQuery,connection))
         await using(var collectionReader=await collectionCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false)){

@@ -71,7 +71,9 @@ public sealed class VendorSqlGenerator{
                 var primaryKey=PrimaryKey(table,dialect,vendor);
                 var columns=table.Columns.Select(c=>{
                     var nullable=" NOT NULL";if(c.IsNullable){nullable=" NULL";}
-                    return "    "+dialect.Quote(c.Name)+" "+dialect.Type(c.ClrType,c.LogicalMaximumLength??c.TextCapacity)+nullable;
+                    var storage=c is{FixedDecimalPrecision:{} precision,FixedDecimalScale:{} scale}
+                        ?FormattableString.Invariant($"decimal({precision},{scale})"):dialect.Type(c.ClrType,c.LogicalMaximumLength??c.TextCapacity);
+                    return "    "+dialect.Quote(c.Name)+" "+storage+nullable;
                 }).ToList();
                 if(primaryKey is not null){columns.Add(primaryKey);}
                 statements.Add("CREATE TABLE "+dialect.Relation(table.Schema,table.Name)+" (\n"+string.Join(",\n",columns)+"\n);");
@@ -423,8 +425,10 @@ public sealed class VendorSqlGenerator{
                 ||parameter.SqlServerName is{} original&&!string.Equals(name,original,StringComparison.Ordinal)){
                 throw new NotSupportedException("SQL Server に対応する引数名がありません。 "+parameter.Name);
             }
-            if(parameter.SqlServerType is not{} type){return name+" "+this.Type(parameter.ClrType);}
-            if(!CompatibleType(parameter.ClrType,type)){throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");}
+            var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
+            if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)){
+                throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
+            }
             var defaultValue=parameter.DefaultValue is{} value?" = "+this.Literal(value.Value):"";
             return name+" "+type+defaultValue+(parameter.IsOutput?" OUTPUT":"");
         }
@@ -606,6 +610,9 @@ public sealed class VendorSqlGenerator{
                 case "Replicate" when args.Length==2:return "REPLICATE("+string.Join(",",args)+")";
                 case "LTrim" or "RTrim" when args.Length==1:return expression.Operator.ToUpperInvariant()+"("+args[0]+")";
                 case "Replace" when args.Length==3:return "REPLACE("+string.Join(",",args)+")";
+                case "Collate" when this.Server&&expression.Operands is [_,NativeConstantExpression{Value:string name}]
+                    &&Regex.IsMatch(name,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
+                    return "("+args[0]+" COLLATE "+name+")";
                 case "GroupCollation" when expression.Operands is [NativeColumnExpression,NativeConstantExpression{Value:string groupCollation}]
                     &&Regex.IsMatch(groupCollation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
                     return "("+args[0]+" COLLATE "+groupCollation+")";

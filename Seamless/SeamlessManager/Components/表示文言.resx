@@ -324,8 +324,8 @@
   <data name="ホバー・右クリックで対象の操作" xml:space="preserve">
     <value>ホバー・右クリックで対象の操作</value>
   </data>
-  <data name="このManagerがつながっているサーバーの環境" xml:space="preserve">
-    <value>このManagerがつながっているサーバーの環境</value>
+  <data name="デバッガー接続中" xml:space="preserve">
+    <value>デバッガー接続中</value>
   </data>
   <data name="メソッド・対象・結果コード" xml:space="preserve">
     <value>メソッド・対象・結果コード</value>
@@ -2411,7 +2411,6 @@
   <data name="このブラウザーでは表示順を保存できません。" xml:space="preserve"><value>このブラウザーでは表示順を保存できません。</value></data>
   <data name="DBの表示順は操作ハンドルのドラッグまたはメニューで変更できます。スキーマ以下のドラッグ移動と並べ替えは未対応です。" xml:space="preserve"><value>DBの表示順は操作ハンドルのドラッグまたはメニューで変更できます。スキーマ以下のドラッグ移動と並べ替えは未対応です。</value></data>
   <data name="ドラッグでDBの表示順を変更、クリックまたはShift+F10で操作" xml:space="preserve"><value>ドラッグでDBの表示順を変更、クリックまたはShift+F10で操作</value></data>
-  <data name="文書は同じ定義版・成果物・下書きで復元します。構造変更や名前変更をまたぐ復元には対応していません。入力内容や実行結果は保存しません。" xml:space="preserve"><value>文書は同じ定義版・成果物・下書きで復元します。構造変更や名前変更をまたぐ復元には対応していません。入力内容や実行結果は保存しません。</value></data>
   <data name="未読込のDBに属する文書は、一覧の次ページを読み込んだ後に復元します。" xml:space="preserve"><value>未読込のDBに属する文書は、一覧の次ページを読み込んだ後に復元します。</value></data>
   <data name="画面操作または未保存の変更があるため、残りの文書復元を中止しました。" xml:space="preserve"><value>画面操作または未保存の変更があるため、残りの文書復元を中止しました。</value></data>
   <data name="保存された文書のDBが見つからないため、復元しませんでした。" xml:space="preserve"><value>保存された文書のDBが見つからないため、復元しませんでした。</value></data>
@@ -2659,7 +2658,6 @@
   <data name="下見が完了しました。DB はまだ公開されていません。画面下の「取り込む」で開始します。" xml:space="preserve"><value>下見が完了しました。DB はまだ公開されていません。画面下の「取り込む」で開始します。</value></data>
   <data name="取り込みに失敗しました · 未公開" xml:space="preserve"><value>取り込みに失敗しました · 未公開</value></data>
   <data name="今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件" xml:space="preserve"><value>今回保存するルーチンの元の SQL {0} 件 · C# で実行できる本体 {1} 件</value></data>
-  <data name="文書の復元" xml:space="preserve"><value>文書の復元</value></data>
   <data name="下書きを検証中…" xml:space="preserve"><value>下書きを検証中…</value></data>
   <data name="下書きの検証を待っています。" xml:space="preserve"><value>下書きの検証を待っています。</value></data>
   <data name="下書きの検証に失敗しました。" xml:space="preserve"><value>下書きの検証に失敗しました。</value></data>

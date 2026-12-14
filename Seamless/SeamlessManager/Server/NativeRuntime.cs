@@ -126,6 +126,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(definition.Kind==DefinitionKind.Database){
             if(this.SdkBuilder is{} builder){return builder.Build(definition,cancellationToken,importPhase:importPhase);}
             importPhase?.Invoke("Building");
+            cancellationToken.ThrowIfCancellationRequested();
             return this.compiler.Compile(definition.Source);
         }
         var version=this.DatabaseDefinition(this.store.CurrentDatabase(definition));using var database=this.ReadArtifact(version);

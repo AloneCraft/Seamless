@@ -67,17 +67,11 @@ internal sealed class HostRebuildRows:IDisposable{
         var type=database.GetType();
         var declarations=DatabaseTableDeclaration.Read(type);
         if(declarations.Any(table=>table.Property.PropertyType.GetGenericTypeDefinition()!=typeof(Table<,>))||
-            DatabaseTableDeclaration.ReadDirectSets(type).Length!=0||HasMaterializedView(type)){
+            DatabaseTableDeclaration.ReadDirectSets(type).Length!=0){
             throw new ManagementException("Unsupported","行を保持するホスト復旧は、主キー付きの通常表だけを持つDBが対象です。");
         }
         return declarations.OrderBy(table=>table.Path,StringComparer.Ordinal).ToArray();
     }
-
-    private static bool HasMaterializedView(Type owner)=>owner.GetProperties(BindingFlags.Public|BindingFlags.Instance).Any(property=>{
-        var type=property.PropertyType;
-        return type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(MaterializedView<,>)||
-            typeof(DatabaseSchema).IsAssignableFrom(type)&&HasMaterializedView(type);
-    });
 
     private static T Handler<T>(DatabaseTableDeclaration table,string method) where T:Delegate=>
         typeof(HostRebuildRows).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Static)!

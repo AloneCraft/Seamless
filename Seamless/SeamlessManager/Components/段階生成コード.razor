@@ -3,7 +3,7 @@
 @if(取得() is {} コード){
     <details>
         <summary>@表示文言.取得("この段階の生成コード")</summary>
-        <pre style="overflow-x:auto">@コード</pre>
+        <コードエディター 値="@コード" ラベル="この段階の生成コード" 読み取り専用か="true"/>
     </details>
 }
 

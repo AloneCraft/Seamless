@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Linq.Expressions;
 using global::System.Runtime.Loader;
+using Seamless.Collections;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
@@ -28,10 +29,12 @@ public sealed class ComparisonHost:IDisposable{
                 var sizing=Path.Combine(options.StorageDirectory!,"storage-options.json");if(!Directory.Exists(options.StorageDirectory)||!File.Exists(sizing)){throw new InvalidDataException($"Imported storage is missing for '{item.Name}'.");}if(File.Exists(sizing)){options=global::System.Text.Json.JsonSerializer.Deserialize<DatabaseContainerOptions>(File.ReadAllText(sizing))??throw new InvalidDataException("Invalid storage options.");options=options with{StorageDirectory=ComparisonGeneration.ResolveManagedPath(directory,"data/"+item.StorageKey)};}
                 ValidateRuntimeProfile(item,type,options);
                 var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;this.opened.Add(database);
-                var adapter=new InProcessDatabaseAdapter(database,item.Tables,item.Catalog);var views=item.Catalog.Schemas.SelectMany(s=>s.Views.Select(v=>new DatabaseViewDefinition(s.Name,v.Name,v.Definition??throw new InvalidDataException($"Encrypted or missing view: {item.Name}.{s.Name}.{v.Name}"),v.Columns.Select(c=>new SqlColumn(c.Name,ToSqlType(c.Type),c.Type.IsNullable,new(item.Name,s.Name,v.Name),c.Ordinal)).ToArray(),v.Columns){OwnerName=v.OwnerName})).ToArray();
+                var adapter=new InProcessDatabaseAdapter(database,item.Tables,item.Catalog);
+                var sourceViews=item.Catalog.Schemas.SelectMany(schema=>schema.Views
+                    .Where(view=>view.Definition is not null).Select(view=>new GatewayViewSelect(schema.Name,view.Name,view.Definition!))).ToArray();
+                var views=adapter.IncludeNativeViews(item.Name,[],sourceViews);
                 var routines=ResolveRoutines(item,assembly,database);
                 this.Databases.Register(item.Name,adapter,item.Catalog.SqlOrigin,item.ReadOnly,item.Fingerprint,views,routines,item.Catalog.DefaultCollation);
-                var engine=new SqlQueryEngine(this.Databases);type.GetProperty("SqlViewRows")?.SetValue(database,(Func<string,IEnumerable<object?[]>>)(name=>engine.Prepare("SELECT * FROM "+name,item.Name).Execute().Rows));
             }
         }catch{this.Dispose();throw;}
     }
@@ -128,9 +131,7 @@ public sealed class ComparisonHost:IDisposable{
         if(string.IsNullOrWhiteSpace(binding.CSharpSource)||string.IsNullOrWhiteSpace(binding.SourceFile)){throw new InvalidDataException("Generated routine source is missing.");}
         return method;
     }
-    private static bool IsRoutineReader(Type database,Type receiver)=>receiver.Name.EndsWith("Reader",StringComparison.Ordinal)&&
-        (receiver.DeclaringType==database||receiver.Namespace==database.Namespace&&
-            receiver.GetProperty("Database")?.PropertyType.DeclaringType==database);
+    private static bool IsRoutineReader(Type database,Type receiver)=>DatabaseNames.ReaderDatabase(receiver)==database;
 
     private static SqlNativeRoutine BindNativeRoutine(MethodInfo method,RoutineCatalog routine){
         var compiled=CompileScalar(method,routine);
@@ -164,7 +165,10 @@ public sealed class ComparisonHost:IDisposable{
         var members=row.GetConstructors().Single(constructor=>constructor.GetParameters().Length==routine.ResultColumns.Count).GetParameters();
         var properties=members.Select(member=>row.GetProperty(member.Name!)??throw new InvalidDataException("Generated result column is missing.")).ToArray();
         var columns=routine.ResultColumns.Select((column,index)=>{
-            if(properties[index].PropertyType!=RoutineRuntimeType(column.Type)){throw new InvalidDataException("Generated result column type differs from SQL metadata.");}
+            var propertyType=properties[index].PropertyType;
+            if(propertyType!=RoutineRuntimeType(column.Type)&&!MatchesFixedText(propertyType,column.Type)){
+                throw new InvalidDataException("Generated result column type differs from SQL metadata.");
+            }
             return new SqlColumn(column.Name,ToSqlType(column.Type),column.Type.IsNullable,Ordinal:index);
         }).ToArray();
         return new(receiver,RoutineParameters(routine),columns,(target,args)=>Rows(target,args));
@@ -175,10 +179,18 @@ public sealed class ComparisonHost:IDisposable{
                 var values=new object?[properties.Length];
                 for(var index=0;index<values.Length;index++){
                     var value=properties[index].GetValue(item);
-                    values[index]=value is NativeBit bit?(bool)bit:value;
+                    values[index]=value switch{NativeBit bit=>(bool)bit,IFixedText fixedText=>fixedText.ToString(),_=>value};
                 }
                 yield return values;
             }
+        }
+
+        static bool MatchesFixedText(Type propertyType,DatabaseType column){
+            var nullable=Nullable.GetUnderlyingType(propertyType);
+            var text=nullable??propertyType;
+            return (nullable is not null)==column.IsNullable&&column.SqlTypeName=="nvarchar"&&
+                text.IsGenericType&&text.GetGenericTypeDefinition()==typeof(FixedText<>)&&
+                text.GetProperty(nameof(FixedText<>.Capacity))?.GetValue(null) is int width&&width==column.MaximumLength;
         }
     }
     private static SqlParameter[] RoutineParameters(RoutineCatalog routine)=>routine.Parameters.OrderBy(parameter=>parameter.Ordinal)

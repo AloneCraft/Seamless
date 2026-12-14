@@ -112,6 +112,7 @@ internal static class SqlServerImportedInsertTriggers{
         }
 
         private static bool ContainsTrigger(){
+            if(SqlTableDeclarations.AuthoredTriggers(typeof(TRow)).Length>0){return true;}
             if(Source is not{} features){return false;}
             using var document=JsonDocument.Parse(features);
             return document.RootElement.EnumerateArray().Any(static item=>item.GetProperty("Kind").GetString()=="Trigger");

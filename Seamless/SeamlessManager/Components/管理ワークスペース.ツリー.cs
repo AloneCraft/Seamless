@@ -25,7 +25,7 @@ public partial class 管理ワークスペース{
     private 宣言文書? 宣言選択;
     private (string DB,string スキーマ,string 種類)? 分類選択;
     private static readonly 表示タブ列.項目情報[] 定義だけのタブ=[new("source","C#","ソース")];
-    private static 表示タブ列.項目情報[] 関係代数だけのタブ=>[new("source",表示文言.取得("関係代数"),"ソース")];
+    private static 表示タブ列.項目情報[] 関係代数だけのタブ=>[new("source","rel","ソース")];
     private static readonly 表示タブ列.項目情報[] 表分類タブ=[new("source","C#","ソース"),new("data",表示文言.取得("データ"),"データ")];
     private static string 分類文書ID(string ID,string スキーマ,string 種類)=>$"group:{ID}:{スキーマ}:{種類}";
     private bool 分類選択中か(string ID,string スキーマ,string 種類)=>this.選択作業文書ID==分類文書ID(ID,スキーマ,種類);
@@ -44,6 +44,8 @@ public partial class 管理ワークスペース{
     private bool ノード選択中か(long 世代)=>!this.破棄済みか&&世代==this.対象選択世代;
     private async Task<long> ノード選択を始めるAsync(){
         var 世代=++this.対象選択世代;
+        this.定義移動先=null;
+        if(this.現在文書 is{} 編集中){await this.比較編集を待つAsync(編集中);}
         if(this.モジュール is not null){await this.モジュール.InvokeVoidAsync("作業スクロールを確保",this.根);}
         return 世代;
     }
@@ -91,6 +93,36 @@ public partial class 管理ワークスペース{
         if(!this.ノード選択中か(世代)){return;}
         this.ツリー文書を選ぶ(ID);this.スキーマを選ぶ(名前);
     }
+    private (string DB,string スキーマ,(string パス,int 位置,bool 下書きか) 位置)? 定義移動先;
+    private (string パス,int 位置,bool 下書きか)? 定義移動位置(string ID,string スキーマ)=>
+        this.定義移動先 is{} 移動&&移動.DB==ID&&移動.スキーマ==スキーマ?移動.位置:null;
+
+    private async Task<bool> 定義ソースを開くAsync(文書状態 文書,(string パス,int 位置,bool 下書きか,string 本文) 位置){
+        var 世代=await this.ノード選択を始めるAsync();
+        if(!this.ノード選択中か(世代)||this.選択DBID!=文書.DB.Id){return false;}
+        var 元定義=位置.下書きか?文書.定義:文書.公開定義;
+        if(元定義 is null){return false;}
+        var 定義=元定義;
+        if(!位置.下書きか&&文書.定義.Source.Files.Length==1){定義=Server.ExternalTransferService.PrepareImportedDefinition(定義);}
+        if(定義.Source.Files.FirstOrDefault(ファイル=>ファイル.Path==位置.パス) is not{} 元||元.Text!=位置.本文){return false;}
+        var RELか=SourceEditor.IsRelationalPath(位置.パス);
+        string? スキーマ=null;
+        if(!RELか){スキーマ=await Task.Run(()=>DatabaseDesigner.ReadSchemaAtSourcePosition(定義,元,位置.位置));}
+        if(!this.ノード選択中か(世代)||!ReferenceEquals(元定義,位置.下書きか?文書.定義:文書.公開定義)){return false;}
+        var ID=文書.DB.Id;
+        this.文書を選ぶ(ID);
+        if(スキーマ is not null){
+            var 状態=this.DBツリー状態(ID);
+            状態.展開中か=true;
+            状態.分類を開閉("",ツリー展開状態.スキーマ分類,true);
+            this.スキーマを選ぶ(スキーマ);
+        }else{
+            this.DB表示変更時(ID,RELか?DBタブ.REL定義:DBタブ.定義);
+        }
+        this.定義移動先=(ID,スキーマ??"",(位置.パス,位置.位置,位置.下書きか));
+        await this.InvokeAsync(this.StateHasChanged);
+        return true;
+    }
     private bool ツリー列選択中か(string ID,CatalogObject 対象,string 名前,bool 引数か)=>
         this.選択DBID==ID&&this.宣言選択 is{} 宣言&&this.選択作業文書ID==宣言.ID&&宣言.位置 is not null&&
         宣言.対象.Id==対象.Id&&宣言.名前==名前&&宣言.引数か==引数か;
@@ -127,6 +159,11 @@ public partial class 管理ワークスペース{
         this.ツリー文書を選ぶ(ID);
         if(this.公開情報表示か(ID)){this.公開対象を選ぶ(ID,項目,表示??元?.公開表示);return;}
         if(項目.SourceDeclaration is{} 宣言){
+            if(SourceEditor.IsRelationalPath(宣言.Path)){
+                this.対象を文書で開く(項目,表示??"実行計画");
+                if(this.現在対象文書 is{} rel){await this.対象タブを開くAsync(rel,表示??"実行計画");}
+                return;
+            }
             var 定義=this.文書一覧[ID].定義;
             var ファイル=定義.Source.Files.Single(ファイル=>ファイル.Path==宣言.Path);
             this.定義の生成コードを閉じる時();
@@ -136,7 +173,7 @@ public partial class 管理ワークスペース{
         }
         if(項目.Kind is "SystemView" or "SystemProperty"){this.対象を文書で開く(項目);return;}
         if(項目.Kind=="RegisteredFunction"){
-            await this.処理Async(()=>this.登録関数を開くAsync(ID,項目,表示,元),"登録関数の定義を読み込み中",時計対象:項目.Id);return;
+            await this.処理Async(()=>this.登録関数を開くAsync(ID,項目,表示??"実行計画",元),"登録関数の定義を読み込み中",時計対象:項目.Id);return;
         }
         if(表示=="構造"&&項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"){
             this.対象を文書で開く(項目,表示);
@@ -145,7 +182,8 @@ public partial class 管理ワークスペース{
         this.オブジェクトを選ぶ時(項目);
         if(項目.Kind is "Table" or "View" or "ScalarFunction" or "TableFunction" or "Property"&&
             this.現在対象文書 is{} 文書&&文書.DBID==ID&&文書.対象?.Id==項目.Id){
-            await this.対象タブを開くAsync(文書,表示??(新規か&&文書.DB内の関数か?"C#":文書.表示を引き継ぐ(元)));
+            var 初期表示=新規か&&文書.DB内の関数か?"C#":文書.計画と編集を統合か?"実行計画":文書.表示を引き継ぐ(元);
+            await this.対象タブを開くAsync(文書,表示??初期表示);
         }
     }
     private async Task 診断対象を開くAsync(文書状態 文書,Definition 確認定義,CatalogObject 対象,string 部分ID,DiagnosticInfo[] 診断){

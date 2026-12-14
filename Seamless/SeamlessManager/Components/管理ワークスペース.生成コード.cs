@@ -16,7 +16,7 @@ public partial class 管理ワークスペース{
     private CancellationTokenSource? 生成コード取消;
     private 生成コード表示状態? 定義の生成コード;
     private CancellationTokenSource? 定義生成取消;
-    private (string 文書,SourceSnapshot ソース,生成コード表示状態 表示)? 対象の生成コード;
+    private (string 文書,SourceSnapshot ソース,string? 成果物,生成コード表示状態 表示)? 対象の生成コード;
     private CancellationTokenSource? 対象生成取消;
 
     private async Task 対象CSharpを開くAsync(管理対象 対象){
@@ -41,12 +41,13 @@ public partial class 管理ワークスペース{
         }
         var 所有=this.対象の定義文書(文書);
         var ソース=所有.定義.Source;
-        if(this.対象の生成コード is{} 表示&&表示.文書==文書.ID&&ReferenceEquals(表示.ソース,ソース)){return;}
+        var 成果物=所有.選択成果物?.BundleHash;
+        if(this.対象の生成コード is{} 表示&&表示.文書==文書.ID&&ReferenceEquals(表示.ソース,ソース)&&表示.成果物==成果物){return;}
         this.対象生成取消?.Cancel();
         using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
         this.対象生成取消=取消;
         var 状態=new 生成コード表示状態{題名=".g.cs",DBID=文書.DBID};
-        this.対象の生成コード=(文書.ID,ソース,状態);
+        this.対象の生成コード=(文書.ID,ソース,成果物,状態);
         await this.InvokeAsync(this.StateHasChanged);
         try{
             if(this.サービス.GetService<I生成ソース取得>() is not{} 取得){
@@ -54,7 +55,8 @@ public partial class 管理ワークスペース{
                 状態.未対応か=true;
                 return;
             }
-            var ファイル=await Task.Run(()=>取得.取得Async(ソース,取消.Token),取消.Token);
+            var ファイル=await 所有.生成ソースを用意Async(取得,this.寿命.Token).WaitAsync(取消.Token);
+            if(取消.IsCancellationRequested){return;}
             var 対象指定=new 管理対象("対象",文書.DBID,対象.Id,対象.Schema);
             状態.ファイル=絞り込み(ファイル,所有,対象指定)
                 .OrderByDescending(項目=>項目.Path.EndsWith("."+対象.Name+".Record.g.cs",StringComparison.Ordinal)).ToArray();
@@ -134,8 +136,8 @@ public partial class 管理ワークスペース{
             foreach(var DB in 対象DB一覧){
                 if(!this.文書一覧.ContainsKey(DB.Id)&&this.権限があるか(DB.Name,ManagementPermission.Edit)){await this.DB文書を読み込むAsync(DB);}
                 if(!this.文書一覧.TryGetValue(DB.Id,out var 文書)){読めないDB.Add(DB.Name);continue;}
-                var ソース=文書.定義.Source;
-                var ファイル=await Task.Run(()=>取得.取得Async(ソース,取消.Token),取消.Token);
+                var ファイル=await 文書.生成ソースを用意Async(取得,this.寿命.Token).WaitAsync(取消.Token);
+                if(取消.IsCancellationRequested||!表示が一致するか()){return;}
                 if(埋め込みか){
                     ファイル=ファイル.Where(項目=>項目.Kind!="User"&&項目.Path.EndsWith(".g.cs",StringComparison.OrdinalIgnoreCase)).ToArray();
                 }else if(!全ソースか){
@@ -161,7 +163,7 @@ public partial class 管理ワークスペース{
         }finally{
             if(ReferenceEquals(this.定義生成取消,取消)){this.定義生成取消=null;}
             if(ReferenceEquals(this.生成コード取消,取消)){this.生成コード取消=null;}
-            if(表示が一致するか()){状態.読込中か=false;await this.InvokeAsync(this.StateHasChanged);}
+            if(!this.破棄済みか&&表示が一致するか()){状態.読込中か=false;await this.InvokeAsync(this.StateHasChanged);}
         }
     }
 

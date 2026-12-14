@@ -201,7 +201,7 @@
         return this.実行時Async(false,操作音か:false);
     }
     private async Task 実行時Async(bool 計測付き,bool 操作音か=true,QueryOptimizationStage[]? 段階=null){
-        if(this.実行中か||!this.実行可能か||this.破棄済みか){return;}
+        if(this.実行禁止か||!this.表示中か||this.破棄済みか){return;}
         if(this.ビューか){this.表示中に自動取得したか=true;}
         this.取消時();this.取消=new();var 取消=this.取消.Token;var 世代=++this.世代;this.実行中か=true;this.案内=null;
         this.比較=null;

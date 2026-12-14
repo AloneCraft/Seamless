@@ -24,6 +24,92 @@ namespace Database.Verification.Tests;
 [Collection(global::Seamless.Tests.SqlServerTestStorage.CollectionName)]
 public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     [Fact]
+    public void ImportedSchemaExposesTableEntrancesAndCallableTableFunction(){
+        var integer=SqlServerTypeMapper.Map("int",false,4,10,0);
+        var first=new TableCatalog("Table_1",[
+            new(1,"ID",integer,false),
+            new(2,"value",new(DatabaseTypeKind.String,true,10,SqlTypeName:"nchar",Collation:"Japanese_CI_AS"),false)
+        ],new("PK_Table_1",[new("ID",false)]));
+        var second=new TableCatalog("Table_2",[new(1,"ID",integer,false),new(2,"Table_1",integer with{IsNullable=true},false)],
+            new("PK__Table_2__Generated",[new("ID",false)]){IsSystemNamed=true,IndexType=1},
+            foreignKeys:[new("FK_Table_2_Table_1","dbo","Table_1",[("Table_1","ID")],"NO_ACTION","NO_ACTION")]);
+        var employees=new RoutineCatalog("dbo","GetEmployees",RoutineKind.TableFunction,null,
+            [new(1,"@DepartmentId",integer,false)],[new(1,"A",integer,false),new(2,"B",integer,false)],"""
+            CREATE FUNCTION dbo.GetEmployees(@DepartmentId INT)
+            RETURNS TABLE
+            AS RETURN (SELECT 1 A,2 B);
+            """,false,1,1);
+        var fixture=new DatabaseCatalog("SchemaFunctionImport",[new("dbo",[first,second],routines:[employees])],"Japanese_CI_AS");
+        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(fixture,new ViewImportOptions(new SqlServerViewTranslator())));
+        var source=Assert.Single(generated.Files).Content;
+        Assert.Single(global::System.Text.RegularExpressions.Regex.Matches(source,@"partial class DatabaseContainer\b"));
+        Assert.DoesNotContain("PrimaryKeyRule",source);
+        Assert.DoesNotContain("PK__Table_2__Generated",source);
+        Assert.DoesNotContain("RoutineRules",source);
+        Assert.DoesNotContain("SqlDefaultCollation",source);
+        Assert.DoesNotContain("using global::System.Linq;",source);
+        Assert.DoesNotContain("using global::Seamless.Linq;",source);
+        Assert.DoesNotContain("ColumnRules",source);
+        Assert.DoesNotContain("Name=\"FK_Table_2_Table_1\"",source);
+        Assert.Contains("global::Seamless.Linq.Set.Of(new global::SchemaFunctionImport.Functions.dbo.GetEmployees(1,2))",source);
+        Assert.DoesNotContain("Cannot insert NULL into a non-nullable function result column",source);
+        var filtered=employees with{Definition=employees.Definition!.Replace("SELECT 1 A,2 B","SELECT 1 A,2 B WHERE @DepartmentId IS NOT NULL",StringComparison.Ordinal)};
+        var filteredSource=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(
+            fixture with{Schemas=[new("dbo",[first,second],routines:[filtered])]},new ViewImportOptions(new SqlServerViewTranslator())));
+        Assert.Contains("using global::System.Linq;",Assert.Single(filteredSource.Files).Content);
+        Assert.Matches(@"public partial string\?\s+@?value\s*\{",source);
+        Assert.Matches(@"partial\s+global::Seamless.Database.Table<[^>]+>\s+Table_1",source);
+        Assert.Matches(@"partial\s+global::Seamless.Database.Table<[^>]+>\s+Table_2",source);
+        var binding=Assert.Single(generated.Routines);
+        Assert.False(binding.IsStub,binding.CompilationDiagnostic);
+        Assert.Equal("SchemaFunctionImport.Extensions.dbo",binding.DeclaringTypeName);
+        var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create(generated.SchemaFingerprint,
+            [new NativeSourceFile(generated.Files[0].RelativePath,source)]),generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        var function=Assert.Single(analysis.Database.Queries,query=>query.Name=="GetEmployees");
+        Assert.True(function.IsInlineTableFunction);
+        var sql=VendorSqlGenerator.ObjectSql(function);
+        Assert.Contains("RETURNS TABLE",sql,StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SELECT 1 AS [A],2 AS [B]",sql,StringComparison.OrdinalIgnoreCase);
+        const string probe="""
+            using SchemaFunctionImport.Extensions;
+            public static class EmployeeProbe{
+                public static (int A,int B) Read(){
+                    using var database=new SchemaFunctionImport.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                    _=database.dbo.Table_1;
+                    _=database.dbo.Table_2;
+                    using var reader=database.BeginRead();
+                    foreach(var row in reader.dbo.GetEmployees(10)){return (row.A,row.B);}
+                    throw new global::System.InvalidOperationException("GetEmployees did not return a row.");
+                }
+            }
+            """;
+        var context=new AssemblyLoadContext(nameof(ImportedSchemaExposesTableEntrancesAndCallableTableFunction),isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("EmployeeProbe.cs",probe)]});
+            var database=assembly.GetType(generated.TypeFullName,true)!;
+            DatabaseContainer.ValidateRelationDeclarations(database);
+            var catalog=SeamlessCatalogReader.Read(database).Catalog;
+            Assert.Equal("Japanese_CI_AS",catalog.DefaultCollation);
+            var tables=Assert.Single(catalog.Schemas,schema=>schema.Name=="dbo").Tables;
+            var table=Assert.Single(tables,table=>table.Name=="Table_1");
+            var child=Assert.Single(tables,table=>table.Name=="Table_2");
+            Assert.Equal("ID",Assert.Single(child.PrimaryKey!.Columns).Name);
+            var reference=Assert.Single(child.ForeignKeys);
+            Assert.Equal("Table_1",reference.ReferencedTable);
+            Assert.Equal(("Table_1","ID"),Assert.Single(reference.Columns));
+            var column=Assert.Single(table.Columns,column=>column.Name=="value");
+            Assert.Equal("nvarchar",column.Type.SqlTypeName);
+            Assert.Null(column.Type.MaximumLength);
+            Assert.Equal("Japanese_CI_AS",column.Type.Collation);
+            Assert.Contains(SqlServerSchemaScript.Create(catalog).Tables,statement=>
+                statement.Contains("[value] nvarchar(max) COLLATE Japanese_CI_AS",StringComparison.Ordinal));
+            var actual=assembly.GetType("EmployeeProbe",true)!.GetMethod("Read")!.Invoke(null,null);
+            Assert.Equal((1,2),Assert.IsType<(int,int)>(actual));
+        }finally{context.Unload();}
+    }
+
+    [Fact]
     public void ImportedArithmeticColumnIsCalculatedByItsGetter(){
         var index=new SqlAdditionalIndex("ByAmountAndId",null,new(SqlAdditionalIndexKind.Nonclustered,true,
             [new("Amount",true),new("Id",false)],[],new(0,false,false,true,true)));
@@ -335,6 +421,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 public IEnumerable<string> User()=>new int[]{0}.Select(_=>SecurityFunctions.GeneratedRoutineUserName());
                 public IEnumerable<object?> Session()=>new int[]{0}.Select(_=>SecurityFunctions.GeneratedRoutineSessionValue("roundtrip"));
                 public IEnumerable<int> ConstantGuard()=>new int[]{0}.Select(_=>((int?)((int?)1)??throw new InvalidOperationException()));
+                public IEnumerable<string?> SensitiveReplace()=>new int[]{0}.Select(_=>StringFunctions.Replace("Aa","a","z",SqlCollation.Get("Latin1_General_100_CS_AS")));
+                public IEnumerable<string?> InsensitiveReplace()=>new int[]{0}.Select(_=>StringFunctions.Replace("Aa","a","z",SqlCollation.Get("Latin1_General_100_CI_AS")));
                 public IEnumerable<int> PossibleGuard(int? value)=>new int[]{0}.Select(_=>value??throw new InvalidOperationException());
             }
             """;
@@ -367,6 +455,12 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         command.CommandText=Assert.Single(exported.Queries,static query=>query.Name=="ConstantGuard").Sql;
         Assert.Equal(1,await command.ExecuteScalarAsync());
         command.Parameters.Clear();
+        command.CommandText=Assert.Single(exported.Queries,static query=>query.Name=="SensitiveReplace").Sql;
+        Assert.Contains("COLLATE Latin1_General_100_CS_AS",command.CommandText);
+        Assert.Equal("Az",await command.ExecuteScalarAsync());
+        command.CommandText=Assert.Single(exported.Queries,static query=>query.Name=="InsensitiveReplace").Sql;
+        Assert.Contains("COLLATE Latin1_General_100_CI_AS",command.CommandText);
+        Assert.Equal("zz",await command.ExecuteScalarAsync());
         command.CommandText="EXEC sys.sp_set_session_context @key=N'roundtrip', @value=17;";
         await command.ExecuteNonQueryAsync();
         foreach(var (name,sql) in new[]{("Role","IS_ROLEMEMBER(N'public')"),("Login","ORIGINAL_LOGIN()"),
@@ -544,6 +638,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(source,
             new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
         Assert.Equal(2,generated.Routines.Count);
+        Assert.DoesNotContain("RoutineRules=",Assert.Single(generated.Files).Content);
+        Assert.All(generated.Routines,binding=>Assert.Contains(".WithoutRowCountNotification()",binding.CSharpSource));
         Assert.All(generated.Routines,binding=>Assert.False(binding.IsStub,binding.CompilationDiagnostic));
         var context=new AssemblyLoadContext(nameof(ProceduresWithNoCountCanBeImportedAndExportedAgain),isCollectible:true);
         try{
@@ -562,6 +658,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             ])]};
             var repeated=CSharpDatabaseGenerator.Generate(restoreCatalog,new ViewImportOptions(new SqlServerViewTranslator()));
             Assert.Equal(2,repeated.Routines.Count);
+            Assert.All(repeated.Files,file=>Assert.DoesNotContain("RoutineRules=",file.Content));
             Assert.All(repeated.Routines,binding=>Assert.False(binding.IsStub,binding.CompilationDiagnostic));
         }finally{context.Unload();}
     }
@@ -730,8 +827,15 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         };
         var generated=gateway
             ?CSharpDatabaseGenerator.Generate(catalog,preserveSqlRows:true,executableViews:true,runtimeSql:false,collectible:true)
-            :CSharpDatabaseGenerator.Generate(catalog,new ViewImportOptions(new SqlServerViewTranslator()));
+            :CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()));
         Assert.DoesNotContain(generated.Compatibility,static issue=>issue.Code=="XML_SCHEMA");
+        Assert.All(generated.Files,file=>Assert.DoesNotContain("__SqlXmlCollections",file.Content));
+        if(!gateway){
+            var source=Assert.Single(generated.Files).Content;
+            Assert.Contains("SqlXmlDocument<global::TypedXmlWrites.XmlSchemas.dbo.Contacts>? Document",source);
+            Assert.Contains("SqlXmlContent<global::TypedXmlWrites.XmlSchemas.dbo.Contacts>? Content",source);
+            Assert.DoesNotContain("ColumnRules=",source);
+        }
         var typedValue=gateway?"string? Value(string? value)=>value;"
             :"SqlXmlValue? Value(string? value)=>SqlXmlValue.FromText(value);";
         var probe=$$"""
@@ -765,6 +869,12 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("Probe.cs",source)]});
             var options=gateway?DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}:DatabaseContainerOptions.InMemory;
             Assert.Equal(true,assembly.GetType("Probe",true)!.GetMethod("Run")!.Invoke(null,[options]));
+            var restored=SeamlessCatalogReader.Read(assembly.GetType(generated.TypeFullName,true)!).Catalog;
+            var collection=Assert.Single(restored.XmlSchemaCollections);
+            Assert.Equal(("dbo","Contacts",xsd),(collection.Schema,collection.Name,collection.Definition));
+            var definitions=Assert.Single(restored.Schemas.Single(schema=>schema.Name=="dbo").Tables).Columns;
+            Assert.Equal("xml(DOCUMENT [dbo].[Contacts])",SqlServerSchemaScript.TypeText(definitions.Single(column=>column.Name=="Document").Type));
+            Assert.Equal("xml(CONTENT [dbo].[Contacts])",SqlServerSchemaScript.TypeText(definitions.Single(column=>column.Name=="Content").Type));
         }finally{context.Unload();}
     }
 
@@ -1117,7 +1227,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.DoesNotContain("__SqlRestore",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("new(\"dbo\",\"Seven\"",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("__SqlColumns",file.Content,StringComparison.Ordinal);
-        Assert.DoesNotContain("new(nameof(Time))",file.Content,StringComparison.Ordinal);
+        Assert.Contains("new(nameof(Time))",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("new(nameof(Code)){Storage=",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("new(nameof(XmlEvent))",file.Content,StringComparison.Ordinal);
         Assert.Contains("nameof(FixedCode)",file.Content,StringComparison.Ordinal);
@@ -1172,7 +1282,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             Assert.Null(identity.InitialIdentityValue);
             Assert.Equal("nvarchar(128)",SqlServerSchemaScript.TypeText(table.Columns.Single(column=>column.Name=="Code").Type));
             Assert.Equal("nvarchar(128)",SqlServerSchemaScript.TypeText(table.Columns.Single(column=>column.Name=="Note").Type));
-            Assert.Equal("datetime2(7)",SqlServerSchemaScript.TypeText(table.Columns.Single(column=>column.Name=="Time").Type));
+            Assert.Equal("datetime",SqlServerSchemaScript.TypeText(table.Columns.Single(column=>column.Name=="Time").Type));
             Assert.Equal("xml",SqlServerSchemaScript.TypeText(table.Columns.Single(column=>column.Name=="XmlEvent").Type));
             Assert.Equal("char(2)",SqlServerSchemaScript.TypeText(table.Columns.Single(column=>column.Name=="FixedCode").Type));
             Assert.Equal("ISNULL((N'SO'+CONVERT(nvarchar(23),[Id])),N'*** ERROR ***')",table.Columns.Single(column=>column.Name=="Label").ComputedDefinition);
@@ -1218,7 +1328,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             }
             namespace ScalarDependency.Functions {
                 internal static class Lookups {
-                    extension(global::ScalarDependency.DatabaseContainer.IdboReader q){
+                    extension(global::ScalarDependency.dbo.IReader q){
                         public int? LookupItem(int id)=>global::Seamless.Database.SqlServer.Functions.SqlSubquery.Scalar<int?>(
                             global::System.Linq.Enumerable.Select(global::System.Linq.Enumerable.Where(q.Items,row=>row.Id==id),row=>(int?)row.Id));
                         public decimal? Price(decimal? amount)=>amount;
@@ -1523,6 +1633,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var context=new AssemblyLoadContext(nameof(PublishedContactFunctionRestoresAllResultRoles),isCollectible:true);
         try{
             var generated=CSharpDatabaseGenerator.Generate(fixture,new ViewImportOptions(new SqlServerViewTranslator()));
+            Assert.All(generated.Files,file=>Assert.DoesNotContain("RoutineRules=",file.Content,StringComparison.Ordinal));
+            Assert.Contains(generated.Files,file=>file.Content.Contains("TextWidths.TextBuffer50>? FirstName",StringComparison.Ordinal));
             var assembly=TranslatedViewImport.Compile(context,generated);
             var type=assembly.GetType(generated.TypeFullName,true)!;
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
@@ -2337,86 +2449,143 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     }
 
     [SqlServerFact,Trait("Category","LiveSqlServer")]
-    public async Task PublishedDatabaseDiagramsPreserveCallerOwnershipAndFlags(){
+    public async Task ImportedDatabaseDiagramsOmitProceduresThatRequireSqlServer(){
+        var completeSource=Environment.GetEnvironmentVariable("SEAMLESS_DIAGRAM_IMPORT_SOURCE");
         var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){
-            InitialCatalog="AdventureWorks2019",ApplicationIntent=ApplicationIntent.ReadOnly,Pooling=false
+            InitialCatalog=completeSource??"AdventureWorks2019",ApplicationIntent=ApplicationIntent.ReadOnly,Pooling=false
         };
         var original=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
-        var dbo=original.Schemas.Single(static schema=>schema.Name=="dbo");
+        var dbo=original.Schemas.Single(static item=>item.Name=="dbo");
         var table=dbo.Tables.Single(static item=>item.Name=="sysdiagrams");
         var routines=dbo.Routines.Where(static item=>SqlServerTransactionalProcedure.IsDiagramProcedure(item.SchemaName,item.Name)
             ||SqlServerDiagramObjectFlags.IsDiagramFunction(item.SchemaName,item.Name)).ToArray();
         Assert.Equal(8,routines.Length);
-        var fixture=new DatabaseCatalog("DiagramRoutinesRoundTrip",[new("dbo",[table],routines:routines)],original.DefaultCollation);
-        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(fixture,new ViewImportOptions(new SqlServerViewTranslator())));
-        Assert.All(generated.Routines,static routine=>Assert.False(routine.IsStub,routine.SourceSchemaName+"."+routine.SourceName+" "+routine.CompilationDiagnostic));
-        var context=new AssemblyLoadContext(nameof(PublishedDatabaseDiagramsPreserveCallerOwnershipAndFlags),isCollectible:true);
-        Assert.Matches(@"RestoreDiagramObjectFlags\(\s*\[\s*\(",Assert.Single(generated.Files).Content);
-        var target="Seamless_DiagramRoutines_"+Guid.NewGuid().ToString("N");
-        settings.InitialCatalog="master";
-        settings.ApplicationIntent=ApplicationIntent.ReadWrite;
-        await using var master=new SqlConnection(settings.ConnectionString);
+        var fixture=completeSource is null
+            ?new DatabaseCatalog("DiagramRoutinesRoundTrip",[new("dbo",[table],routines:routines)],original.DefaultCollation)
+            :original;
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(fixture,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        var function=Assert.Single(generated.Routines,routine=>routine.SourceName=="fn_diagramobjects");
+        Assert.Equal("fn_diagramobjects",function.SourceName);
+        Assert.False(function.IsStub,function.CompilationDiagnostic);
+        var omitted=generated.Compatibility.Where(issue=>issue.Code=="ROUTINE_SQL_SERVER_RESTORE").ToArray();
+        Assert.Equal(routines.Where(routine=>routine.Kind==RoutineKind.StoredProcedure).Select(routine=>routine.Name).Order(),
+            omitted.Select(issue=>issue.Name).Order());
+        var source=Assert.Single(generated.Files).Content;
+        Assert.Single(global::System.Text.RegularExpressions.Regex.Matches(source,@"partial class DatabaseContainer\b"));
+        Assert.DoesNotContain("GeneratedSchemaFingerprint",source);
+        Assert.DoesNotContain("using global::System.Linq;",source);
+        Assert.DoesNotContain("using global::Seamless.Linq;",source);
+        Assert.DoesNotContain("RestoreTransactionalProcedure",source);
+        Assert.DoesNotContain("RoutineRules",source);
+        Assert.DoesNotContain("PrimaryKeyRule",source);
+        Assert.DoesNotContain("namespace Procedures",source);
+        Assert.Matches(@"partial\s+global::Seamless.Database.Table<[^>]+>\s+sysdiagrams",source);
+        var context=new AssemblyLoadContext(nameof(ImportedDatabaseDiagramsOmitProceduresThatRequireSqlServer),isCollectible:true);
+        try{
+            var probe=$$"""
+                using {{generated.TypeNamespace}}.Extensions;
+                public static class DiagramProbe{
+                    public static int? Read(){
+                        using var database=new {{generated.TypeFullName}}(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                        using var reader=database.BeginRead();
+                        return reader.dbo.fn_diagramobjects();
+                    }
+                }
+                """;
+            var assembly=TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("DiagramProbe.cs",probe)]});
+            Assert.Equal(2,assembly.GetType("DiagramProbe",true)!.GetMethod("Read")!.Invoke(null,null));
+            var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create(generated.SchemaFingerprint,
+                [new NativeSourceFile(generated.Files[0].RelativePath,source)]),generated.TypeFullName);
+            Assert.Empty(analysis.Diagnostics);
+            Assert.DoesNotContain(analysis.Database.Queries,query=>query.IsProcedure);
+            if(completeSource=="db"&&Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT") is{} workRoot){
+                await VerifyDbRestore(settings.ConnectionString,fixture,generated,assembly.GetType(generated.TypeFullName,true)!,workRoot);
+            }
+        }finally{context.Unload();}
+    }
+
+    private static async Task VerifyDbRestore(string connectionString,DatabaseCatalog sourceCatalog,GeneratedDatabase generated,Type type,string workRoot){
+        var prefix="Seamless_DbSource_"+Guid.NewGuid().ToString("N");
+        var work=Path.Combine(workRoot,prefix);
+        var masterSettings=new SqlConnectionStringBuilder(connectionString){InitialCatalog="master",ApplicationIntent=ApplicationIntent.ReadWrite,Pooling=false};
+        await using var master=new SqlConnection(masterSettings.ConnectionString);
         await master.OpenAsync();
         var directory=await global::Seamless.Tests.SqlServerTestStorage.ResolveAsync(master);
-        try{
-            var assembly=TranslatedViewImport.Compile(context,generated);
-            var type=assembly.GetType(generated.TypeFullName,true)!;
-            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
-            var result=await SqlServerDatabaseExporter.ExportAsync(database,SeamlessCatalogReader.Read(type),new(settings.ConnectionString,target){DataDirectory=directory});
-            Assert.Empty(result.Issues);
-            settings.InitialCatalog=target;
-            await using var restored=new SqlConnection(settings.ConnectionString);
-            await restored.OpenAsync();
-            using var scenario=new SqlCommand("""
-                IF dbo.fn_diagramobjects()<>255 THROW 51000,N'The complete diagram installation bitmask differs.',1;
-                DECLARE @upgrade int;
-                EXEC @upgrade=dbo.sp_upgraddiagrams;
-                IF @upgrade<>0 THROW 51000,N'The upgrade modified an installed catalog.',1;
-                CREATE USER DiagramOne WITHOUT LOGIN;
-                CREATE USER DiagramTwo WITHOUT LOGIN;
-                GRANT EXECUTE ON dbo.sp_creatediagram TO DiagramOne,DiagramTwo;
-                GRANT EXECUTE ON dbo.sp_helpdiagrams TO DiagramOne,DiagramTwo;
-                GRANT EXECUTE ON dbo.sp_helpdiagramdefinition TO DiagramOne,DiagramTwo;
-                GRANT EXECUTE ON dbo.sp_alterdiagram TO DiagramOne,DiagramTwo;
-                GRANT EXECUTE ON dbo.sp_renamediagram TO DiagramOne,DiagramTwo;
-                GRANT EXECUTE ON dbo.sp_dropdiagram TO DiagramOne,DiagramTwo;
-                DECLARE @one int=DATABASE_PRINCIPAL_ID(N'DiagramOne'),@id int;
-                DECLARE @listed TABLE([Database] sysname,[Name] sysname,[ID] int,[Owner] sysname,[OwnerID] int);
-                DECLARE @definition TABLE([version] int,[definition] varbinary(max));
-                EXECUTE AS USER=N'DiagramOne';
-                EXEC @id=dbo.sp_creatediagram @diagramname=N'Draft',@version=7,@definition=0x0102;
-                EXEC dbo.sp_renamediagram @diagramname=N'Draft',@new_diagramname=N'Final';
-                EXEC dbo.sp_alterdiagram @diagramname=N'Final',@version=8,@definition=0x0304;
-                INSERT @definition EXEC dbo.sp_helpdiagramdefinition @diagramname=N'Final';
-                INSERT @listed EXEC dbo.sp_helpdiagrams;
-                REVERT;
-                IF @id<=0 OR NOT EXISTS(SELECT 1 FROM @definition WHERE [version]=8 AND [definition]=0x0304)
-                    OR NOT EXISTS(SELECT 1 FROM @listed WHERE [Name]=N'Final' AND [ID]=@id AND [OwnerID]=@one)
-                    THROW 51000,N'The owner could not read their edited diagram.',1;
-                DELETE @listed;
-                EXECUTE AS USER=N'DiagramTwo';
-                INSERT @listed EXEC dbo.sp_helpdiagrams;
-                BEGIN TRY
-                    EXEC dbo.sp_dropdiagram @diagramname=N'Final',@owner_id=@one;
-                    THROW 51000,N'The second user should be denied.',1;
-                END TRY
-                BEGIN CATCH
-                    IF ERROR_NUMBER()<>50000 THROW;
-                END CATCH;
-                REVERT;
-                IF EXISTS(SELECT 1 FROM @listed) OR NOT EXISTS(SELECT 1 FROM dbo.sysdiagrams WHERE diagram_id=@id)
-                    THROW 51000,N'The second user could see or remove the first user''s diagram.',1;
-                EXECUTE AS USER=N'DiagramOne';
-                EXEC dbo.sp_dropdiagram @diagramname=N'Final';
-                REVERT;
-                IF EXISTS(SELECT 1 FROM dbo.sysdiagrams) THROW 51000,N'The legitimate owner could not delete the diagram.',1;
-                DROP PROCEDURE dbo.sp_dropdiagram;
-                IF dbo.fn_diagramobjects()<>127 THROW 51000,N'The function did not clear the removed object flag.',1;
-                """,restored);
-            _=await scenario.ExecuteNonQueryAsync();
-        }finally{
-            context.Unload();
-            await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,target,directory);
+        var measured=await SqlServerImportSizer.MeasureTablesAsync(connectionString,generated.Tables);
+        var storage=measured.ToDictionary(static pair=>pair.Key,static pair=>new DatabaseTableStorageOptions{
+            IndexSize=pair.Value.IndexSize,PageSize=pair.Value.PageSize,SegmentSize=pair.Value.SegmentSize,MemorySize=pair.Value.MemorySize
+        },StringComparer.Ordinal);
+        using var database=(DatabaseContainer)Activator.CreateInstance(type,[GeneratedDatabaseLoader.Options(
+            Path.Combine(work,"store"),generated.Tables,storage)])!;
+        using(var input=new SqlServerImportSource(connectionString,generated.Tables,consistentRead:true)){
+            _=GeneratedDatabaseLoader.Load(database,generated.Tables,input);
+            input.Complete();
+        }
+        var catalog=SeamlessCatalogReader.Read(type);
+        Assert.Equal("Japanese_CI_AS",catalog.Catalog.DefaultCollation);
+        await using var original=new SqlConnection(connectionString);
+        await original.OpenAsync();
+        var verifier=new global::Database.Verification.RowBagVerifier();
+        foreach(var schemaOnly in new[]{true,false}){
+            foreach(var script in new[]{false,true}){
+                var target=prefix+(script?"_file":"_direct")+(schemaOnly?"_schema":"_data");
+                var options=new SqlServerExportOptions(masterSettings.ConnectionString,target){DataDirectory=directory,SchemaOnly=schemaOnly};
+                try{
+                    if(script){
+                        var file=Path.Combine(work,target+".sql");
+                        await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,catalog,file,options,CancellationToken.None);
+                        await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,masterSettings.ConnectionString,target,directory,file,catalog.Catalog.DefaultCollation);
+                    }else{
+                        var result=await SqlServerDatabaseExporter.ExportAsync(database,catalog,options);
+                        Assert.Empty(result.Issues);
+                    }
+                    var restoredSettings=new SqlConnectionStringBuilder(masterSettings.ConnectionString){InitialCatalog=target};
+                    var restoredCatalog=await new SqlServerCatalogReader(restoredSettings.ConnectionString).ReadForTransferAsync();
+                    var schema=Assert.Single(restoredCatalog.Schemas,item=>item.Name=="dbo");
+                    Assert.Equal("Japanese_CI_AS",restoredCatalog.DefaultCollation);
+                    Assert.Equal(new[]{"Table_1","Table_2","sysdiagrams"},schema.Tables.Select(table=>table.Name).Order(StringComparer.Ordinal));
+                    Assert.DoesNotContain(schema.Routines,routine=>routine.Kind==RoutineKind.StoredProcedure);
+                    foreach(var expected in sourceCatalog.Schemas.Single(item=>item.Name=="dbo").Tables){
+                        var actual=Assert.Single(schema.Tables,table=>table.Name==expected.Name);
+                        Assert.Equal(expected.Columns.Select(column=>(column.Name,column.Type.IsNullable,column.IsIdentity)),
+                            actual.Columns.Select(column=>(column.Name,column.Type.IsNullable,column.IsIdentity)));
+                        Assert.Equal(expected.PrimaryKey!.Columns,actual.PrimaryKey!.Columns);
+                    }
+                    var diagramTable=Assert.Single(schema.Tables,table=>table.Name=="sysdiagrams");
+                    Assert.Equal(new[]{"principal_id","name"},Assert.Single(diagramTable.UniqueKeys).Columns.Select(column=>column.Name));
+                    var child=Assert.Single(schema.Tables,table=>table.Name=="Table_2");
+                    var fk=Assert.Single(child.ForeignKeys);
+                    Assert.Equal("Table_1",fk.ReferencedTable);
+                    Assert.Equal(("Table_1","ID"),Assert.Single(fk.Columns));
+                    Assert.All(schema.Tables.SelectMany(static table=>table.Columns).Where(column=>column.Type.Kind==DatabaseTypeKind.String),
+                        column=>Assert.Equal("Japanese_CI_AS",column.Type.Collation));
+                    await using var restored=new SqlConnection(restoredSettings.ConnectionString);
+                    await restored.OpenAsync();
+                    await using var function=new SqlCommand("SELECT A,B FROM dbo.GetEmployees(NULL); SELECT dbo.fn_diagramobjects();",restored);
+                    await using(var results=await function.ExecuteReaderAsync()){
+                        Assert.True(await results.ReadAsync());
+                        Assert.Equal(1,results.GetInt32(0));
+                        Assert.Equal(2,results.GetInt32(1));
+                        Assert.False(await results.ReadAsync());
+                        Assert.True(await results.NextResultAsync());
+                        Assert.True(await results.ReadAsync());
+                        Assert.Equal(2,results.GetInt32(0));
+                    }
+                    foreach(var table in sourceCatalog.Schemas.Single(item=>item.Name=="dbo").Tables){
+                        if(schemaOnly){
+                            await using var count=new SqlCommand($"SELECT COUNT_BIG(*) FROM [dbo].{SqlServerSchemaScript.Quote(table.Name)}",restored);
+                            Assert.Equal(0L,await count.ExecuteScalarAsync());
+                        }else{
+                            var (sql,ordered)=TableComparisonQuery("dbo",table,global::System.Collections.Immutable.ImmutableHashSet<string>.Empty);
+                            Assert.True(ordered);
+                            var comparison=await verifier.CompareOrderedAsync(ReadRows(original,sql),ReadRows(restored,sql),maximumRowBytes:2L<<20);
+                            Assert.True(comparison.Equal,$"{target}.{table.Name}: {comparison.Reason}");
+                        }
+                    }
+                }finally{
+                    await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,target,directory);
+                }
+            }
         }
     }
 
@@ -4599,9 +4768,12 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var incomplete=SqlServerSchemaScript.DatabaseSecurity(security with{Complete=false});
         Assert.Empty(incomplete.Statements);
         Assert.Contains("CONTROL",Assert.Single(incomplete.Issues).Difference);
-        var source=new DatabaseCatalog("PermissionsRoundTrip",[new("dbo",[])]){
+        var source=new DatabaseCatalog("PermissionsRoundTrip",[new("dbo",[])],"Latin1_General_100_CI_AS"){
             ImportedSqlDatabaseSecurity=security with{Complete=false}
         };
+        var managed=CSharpDatabaseGenerator.GenerateManagedImport(source,new ViewImportOptions(new SqlServerViewTranslator()));
+        Assert.DoesNotContain("SqlDatabaseSecurity SqlDatabaseSecurity=",Assert.Single(managed.Files).Content);
+        Assert.Contains(managed.Compatibility,issue=>issue.Code=="SQL_DATABASE_SECURITY"&&issue.Difference.Contains("取り込み対象外",StringComparison.Ordinal));
         var generated=CSharpDatabaseGenerator.Generate(source);
         Assert.Contains(generated.Files,file=>file.Content.Contains("SqlDatabaseSecurity SqlDatabaseSecurity=",StringComparison.Ordinal));
         var context=new AssemblyLoadContext("PermissionsRoundTrip",isCollectible:true);
@@ -4664,6 +4836,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             new("RowTable",[id],new("PK_Row",[new("Id",false)],1){Compression=SqlRowstoreCompression.Row})
         ])]);
         var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(catalog));
+        Assert.DoesNotContain("__SqlTableRules",Assert.Single(generated.Files).Content,StringComparison.Ordinal);
         var context=new AssemblyLoadContext("CompressedPrimaryKeys",isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
@@ -4676,6 +4849,35 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             Assert.Collection(export.Constraints,
                 static sql=>Assert.Equal("ALTER TABLE [dbo].[PageTable] ADD CONSTRAINT [PK_Page] PRIMARY KEY CLUSTERED ([Id] ASC) WITH (DATA_COMPRESSION = PAGE);",sql),
                 static sql=>Assert.Equal("ALTER TABLE [dbo].[RowTable] ADD CONSTRAINT [PK_Row] PRIMARY KEY CLUSTERED ([Id] ASC) WITH (DATA_COMPRESSION = ROW);",sql));
+        }finally{context.Unload();}
+    }
+
+    [Fact]
+    public void OrdinaryImportRoundTripsUniqueAndForeignKeys(){
+        var id=new ColumnCatalog(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
+        var value=id with{Ordinal=1,Name="Value Number"};
+        var uniqueKey=new UniqueKeyCatalog("UK_Item_Value",[new("Value Number",true),new("Id",false)]);
+        var table=new TableCatalog("Item",[id,value],new("PK_Item",[new("Id",false)]),uniqueKeys:[uniqueKey]);
+        var foreignKey=new ForeignKeyCatalog("FK_Usage_Item","dbo","Item",[("Item Code","Value Number"),("Item Id","Id")],"CASCADE","NO_ACTION");
+        var usage=new TableCatalog("Usage",[id with{Name="Item Code"},value with{Name="Item Id"}],null,foreignKeys:[foreignKey]);
+        var generated=CSharpDatabaseGenerator.Generate(new DatabaseCatalog("TypedKeys",[new("dbo",[table]),new("sales",[usage])]));
+        Assert.DoesNotContain(generated.Files,file=>file.Content.Contains("__SqlTableRules",StringComparison.Ordinal));
+        var context=new AssemblyLoadContext("TypedKeys",isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated);
+            var catalog=SeamlessCatalogReader.Read(assembly.GetType(generated.TypeFullName,true)!).Catalog;
+            var restored=Assert.Single(catalog.Schemas.Single(schema=>schema.Name=="dbo").Tables);
+            var restoredUnique=Assert.Single(restored.UniqueKeys);
+            Assert.Equal(uniqueKey.Name,restoredUnique.Name);
+            Assert.Equal(uniqueKey.Columns,restoredUnique.Columns);
+            Assert.Equal("PK_Item",restored.PrimaryKey?.Name);
+            var restoredUsage=Assert.Single(catalog.Schemas.Single(schema=>schema.Name=="sales").Tables);
+            Assert.Null(restoredUsage.PrimaryKey);
+            var restoredForeign=Assert.Single(restoredUsage.ForeignKeys);
+            Assert.Equal(foreignKey.Name,restoredForeign.Name);
+            Assert.Equal(foreignKey.Columns,restoredForeign.Columns);
+            Assert.Equal("CASCADE",restoredForeign.DeleteAction);
+            Assert.Contains("REFERENCES [dbo].[Item] ([Value Number],[Id]) ON DELETE CASCADE",Assert.Single(SqlServerSchemaScript.Create(catalog).Constraints));
         }finally{context.Unload();}
     }
 
@@ -4767,6 +4969,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             new(2,"Number",new(DatabaseTypeKind.Int32,true,SqlTypeName:"int"),false)],
             new("PK_Addresses",[new("Id",false)])){SecondaryIndexes=indexes,AdditionalIndexes=[additional]};
         var generated=CSharpDatabaseGenerator.Generate(new("IndexExample",[new("dbo",[table])]));
+        var declaration=generated.Files.Single(file=>file.RelativePath.EndsWith("/Addresses.cs",StringComparison.Ordinal)).Content;
+        Assert.DoesNotContain("Kind=\"AdditionalIndexes\"",declaration);
+        Assert.Contains("IncludedColumns=[nameof(",declaration);
         var context=new AssemblyLoadContext("SecondaryIndexDeclarations",isCollectible:true);
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
@@ -4816,6 +5021,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var documents=new TableCatalog("Documents",[id,value,xml],new("PK_Documents",[new("Id",false)],1)){
             AdditionalIndexes=[
                 new("DocumentPaths",null,new(SqlAdditionalIndexKind.Xml,false,[],[],normalOptions,"Document",SqlSecondaryXmlIndexKind.Path,"DocumentXml")),
+                new("DocumentValues",null,new(SqlAdditionalIndexKind.Xml,false,[],[],normalOptions,"Document",SqlSecondaryXmlIndexKind.Value,"DocumentXml")),
+                new("DocumentProperties",null,new(SqlAdditionalIndexKind.Xml,false,[],[],normalOptions,"Document",SqlSecondaryXmlIndexKind.Property,"DocumentXml")),
                 new("DocumentXml",null,new(SqlAdditionalIndexKind.Xml,false,[],[],normalOptions,"Document")),
                 new("ByValue",null,new(SqlAdditionalIndexKind.Nonclustered,true,[new("Value",true),new("Id",false)],[],normalOptions with{FillFactor=80})),
             ],
@@ -4824,6 +5031,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             AdditionalIndexes=[new("FactsColumnstore",null,new(SqlAdditionalIndexKind.ClusteredColumnstore,false,[],[],new(0,false,false,false,false)))],
         };
         var generated=CSharpDatabaseGenerator.Generate(new("IndexKinds",[new("dbo",[documents,facts])]));
+        Assert.DoesNotContain(generated.Files,file=>file.Content.Contains("Kind=\"AdditionalIndexes\"",StringComparison.Ordinal));
+        Assert.Contains(generated.Files,file=>file.Content.Contains("XmlColumn=nameof(Document)",StringComparison.Ordinal));
         var context=new AssemblyLoadContext(nameof(PublishedAdditionalIndexesReappearInSqlServerCatalog),isCollectible:true);
         var settings=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false};
         await using var master=new SqlConnection(settings.ConnectionString);
@@ -4865,6 +5074,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             ImportedSqlSequences=[new("dbo","BagNumber",new("int",null,10,"10","1","1","100",false,false,null),new("10","10",false))]
         };
         var generated=CSharpDatabaseGenerator.Generate(source,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.DoesNotContain(generated.Files,file=>file.Content.Contains("__SqlTableRules",StringComparison.Ordinal));
         Assert.DoesNotContain(generated.Files,file=>file.Content.Contains("CREATE SEQUENCE",StringComparison.Ordinal));
         Assert.DoesNotContain(generated.Files,file=>file.Content.Contains("CREATE TYPE",StringComparison.Ordinal));
         Assert.Contains(generated.Files,file=>file.Content.Contains("SqlAliasCatalog SqlAliases=",StringComparison.Ordinal));
@@ -5463,8 +5673,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.Equal(3,functions.Length);
         var accounting=dbo.Routines.Single(static routine=>routine.Name=="ufnGetAccountingEndDate");
         var fixture=new DatabaseCatalog("StatusFunctionsRoundTrip",[new("dbo",[],routines:[..functions,accounting])],original.DefaultCollation);
-        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(fixture,
-            new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(fixture,
+            new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.DoesNotContain("RoutineRules=",Assert.Single(generated.Files).Content);
         var target="Seamless_StatusFunctions_"+Guid.NewGuid().ToString("N");
         var file=Path.Combine(Path.GetTempPath(),target+".sql");
         var context=new AssemblyLoadContext(nameof(PublishedAdventureWorksStatusAndAccountingFunctionsPreserveResults),isCollectible:true);
@@ -5483,15 +5694,19 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             await using var connection=new SqlConnection(settings.ConnectionString);
             await connection.OpenAsync();
             foreach(var function in functions){
-                var declaration=SqlRoutineSignatures.Find(type,function.SchemaName,function.Name);
-                Assert.Equal(SqlServerSchemaScript.TypeText(function.ReturnType!),declaration?.ReturnSqlType);
+                using var readType=new SqlCommand("SELECT TYPE_NAME(user_type_id),max_length FROM sys.parameters WHERE object_id=OBJECT_ID(@name) AND parameter_id=0;",connection);
+                readType.Parameters.Add("@name",SqlDbType.NVarChar,128).Value="dbo."+function.Name;
+                await using(var result=await readType.ExecuteReaderAsync()){
+                    Assert.True(await result.ReadAsync());
+                    Assert.Equal(("nvarchar",(short)-1),(result.GetString(0),result.GetInt16(1)));
+                }
                 foreach(var input in new byte?[]{null,0,1,2,3,4,5,6,7,255}){
                     Assert.Equal(await ReadStatus(source,function.Name,input),await ReadStatus(connection,function.Name,input));
                 }
             }
             var originalEnd=await ReadAccountingEnd(source);
             Assert.Equal(("2004-06-30 23:59:59.997","datetime"),originalEnd);
-            Assert.Equal(originalEnd,await ReadAccountingEnd(connection));
+            Assert.Equal(await ReadAccountingEnd(source,widen:true),await ReadAccountingEnd(connection));
         }finally{
             context.Unload();
             await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,target,directory);
@@ -5502,8 +5717,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             command.Parameters.Add("@status",SqlDbType.TinyInt).Value=(object?)status??DBNull.Value;
             return (await command.ExecuteScalarAsync()) as string;
         }
-        static async Task<(string Value,string Type)> ReadAccountingEnd(SqlConnection connection){
-            using var command=new SqlCommand("SELECT CONVERT(varchar(23),dbo.ufnGetAccountingEndDate(),121), CONVERT(varchar(16),SQL_VARIANT_PROPERTY(dbo.ufnGetAccountingEndDate(),'BaseType'));",connection);
+        static async Task<(string Value,string Type)> ReadAccountingEnd(SqlConnection connection,bool widen=false){
+            var value=widen?"CONVERT(datetime2(7),dbo.ufnGetAccountingEndDate())":"dbo.ufnGetAccountingEndDate()";
+            using var command=new SqlCommand($"SELECT CONVERT(varchar(33),{value},121), CONVERT(varchar(16),SQL_VARIANT_PROPERTY({value},'BaseType'));",connection);
             await using var result=await command.ExecuteReaderAsync();
             Assert.True(await result.ReadAsync());
             return (result.GetString(0),result.GetString(1));
@@ -5532,8 +5748,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var tables=new[]{Project("Product","ProductID"),Project("ProductListPriceHistory","ProductID","StartDate","EndDate","ListPrice"),
             Project("ProductCostHistory","ProductID","StartDate","EndDate","StandardCost"),Project("ProductInventory","ProductID","LocationID","Quantity")};
         var fixture=new DatabaseCatalog("MoneyHistoryRoundTrip",[new("dbo",[],routines:[..functions,stock]),new("Production",tables)],original.DefaultCollation);
-        var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(fixture,
-            new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(fixture,
+            new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.DoesNotContain("RoutineRules=",Assert.Single(generated.Files).Content);
         var target="Seamless_MoneyHistory_"+Guid.NewGuid().ToString("N");
         var file=Path.Combine(Path.GetTempPath(),target+".sql");
         var context=new AssemblyLoadContext(nameof(PublishedAdventureWorksHistoryFunctionsPreserveMoneyAndDateBoundaries),isCollectible:true);
@@ -5564,6 +5781,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
                 await destination.WriteToServerAsync(rows);
             }
             foreach(var function in functions){
+                using var readType=new SqlCommand("SELECT TYPE_NAME(user_type_id) FROM sys.parameters WHERE object_id=OBJECT_ID(@name) AND parameter_id=0;",connection);
+                readType.Parameters.Add("@name",SqlDbType.NVarChar,128).Value="dbo."+function.Name;
+                Assert.Equal("money",await readType.ExecuteScalarAsync());
                 foreach(var date in new DateTime?[]{null,new(2011,5,30),new(2011,5,31),new(2012,5,29),new(2012,5,30),new(2013,5,30),new(2026,11,26)}){
                     Assert.Equal(await ReadPrice(source,function.Name,707,date),await ReadPrice(connection,function.Name,707,date));
                 }
@@ -5603,11 +5823,13 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         var customer=original.Schemas.Single(static schema=>schema.Name=="Sales").Tables.Single(static table=>table.Name=="Customer");
         var columns=customer.Columns.Where(static column=>column.Name is "CustomerID" or "AccountNumber")
             .Select((column,index)=>column with{Ordinal=index,IsIdentity=false,IsIdentityNotForReplication=false,InitialIdentityValue=null}).ToArray();
-        var table=new TableCatalog("Customer",columns,new("PK_Customer",[new("CustomerID",false)]));
+        var accountIndex=Assert.Single(customer.AdditionalIndexes!,static index=>index.Name=="AK_Customer_AccountNumber");
+        var table=new TableCatalog("Customer",columns,new("PK_Customer",[new("CustomerID",false)])){AdditionalIndexes=[accountIndex]};
         var fixture=new DatabaseCatalog("AccountNumberRoundTrip",[
             new("dbo",[],routines:[function]),new("Sales",[table])],original.DefaultCollation);
         var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(fixture,
             new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true}));
+        Assert.DoesNotContain("RoutineRules=",Assert.Single(generated.Files).Content,StringComparison.Ordinal);
         var target="Seamless_AccountNumber_"+Guid.NewGuid().ToString("N");
         var file=Path.Combine(Path.GetTempPath(),target+".sql");
         var context=new AssemblyLoadContext(nameof(PublishedAdventureWorksAccountNumberRestoresFunctionBeforeComputedColumn),isCollectible:true);
@@ -5635,13 +5857,26 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             using var verify=new SqlCommand("""
                 IF OBJECTPROPERTY(OBJECT_ID(N'dbo.ufnLeadingZeros'),'IsSchemaBound')<>1
                     THROW 51000,N'Schema binding was not restored.',1;
+                IF NOT EXISTS (SELECT 1 FROM sys.parameters WHERE object_id=OBJECT_ID(N'dbo.ufnLeadingZeros')
+                    AND parameter_id=0 AND TYPE_NAME(user_type_id)=N'varchar' AND max_length=8)
+                    THROW 51000,N'The ANSI return type was not restored.',1;
+                IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'Sales.Customer')
+                    AND name=N'AK_Customer_AccountNumber' AND is_unique=1)
+                    THROW 51000,N'The unique computed index was not restored.',1;
+                SET ARITHABORT ON;
                 INSERT Sales.Customer(CustomerID) VALUES (42);
                 SELECT AccountNumber FROM Sales.Customer WHERE CustomerID=42;
                 """,connection);
             Assert.Equal("AW00000042",await verify.ExecuteScalarAsync());
             var restored=await new SqlServerCatalogReader(settings.ConnectionString).ReadForTransferAsync();
-            Assert.Empty(CompareTable("Sales",table,restored.Schemas.Single(static schema=>schema.Name=="Sales").Tables.Single()));
-            output.WriteLine("関数7入力、SCHEMABINDING、テーブルより先の作成、口座番号の値と列定義を確認。");
+            var actual=restored.Schemas.Single(static schema=>schema.Name=="Sales").Tables.Single();
+            Assert.False(table.Columns.Single(static column=>column.Name=="AccountNumber").IsComputedPersisted);
+            Assert.True(actual.Columns.Single(static column=>column.Name=="AccountNumber").IsComputedPersisted);
+            var expected=table with{Columns=table.Columns.Select(static column=>column.Name=="AccountNumber"
+                ?column with{IsComputedPersisted=true}:column).ToArray()};
+            var differences=CompareTable("Sales",expected,actual).ToArray();
+            Assert.True(differences.Length==0,string.Join(Environment.NewLine,differences));
+            output.WriteLine("関数7入力、SCHEMABINDING、テーブルより先の作成、口座番号の値・列定義・一意索引を確認。");
         }finally{
             context.Unload();
             await global::Seamless.Tests.SqlServerTestStorage.DropAsync(master,target,directory);
@@ -5677,7 +5912,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         const string probe="""
             public static class VendorDeleteProbe{
                 public static bool Verify(){
-                    using var db=new DeleteTriggerRoundTrip.DeleteTriggerRoundTrip(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                    using var db=new DeleteTriggerRoundTrip.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
                     global::Seamless.Database.DatabaseContainer container=db;
                     var vendors=db.Purchasing.Vendor;
                     vendors.Insert(new(new(1),default));
@@ -5733,7 +5968,7 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             const string disabledProbe="""
                 public static class DisabledVendorDeleteProbe{
                     public static bool Verify(){
-                        using var db=new DisabledVendorTrigger.DisabledVendorTrigger(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                        using var db=new DisabledVendorTrigger.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
                         var vendors=db.Purchasing.Vendor;
                         vendors.Insert(new(new(1),default));
                         return vendors.Delete(new(1))&&!vendors.ContainsKey(new(1));
@@ -6390,6 +6625,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
             var type=assembly.GetType(generated.TypeFullName,true)!;
+            Assert.Null(SqlRoutineSignatures.Find(type,"dbo",print.Name));
+            Assert.Null(SqlRoutineSignatures.Find(type,"dbo",log.Name));
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
             Assert.Contains("@ErrorLogID int = 0 OUTPUT",await File.ReadAllTextAsync(file),StringComparison.Ordinal);
@@ -6413,6 +6650,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
             }
             var noError=await Compare("EXEC @status=dbo.uspLogError @id OUTPUT;");
             Assert.Equal((0,0,0,0),noError.State);
+            var omitted=await Compare("EXEC @status=dbo.uspLogError;");
+            Assert.Equal((0,99,0,0),omitted.State);
             const string captured="BEGIN TRY THROW 51044,N'Logged verification message',4; END TRY BEGIN CATCH EXEC @status=dbo.uspLogError @id OUTPUT; END CATCH;";
             var inserted=await Compare(captured);
             Assert.True(inserted.State.Id>0);
@@ -6498,9 +6737,12 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         try{
             var assembly=TranslatedViewImport.Compile(context,generated);
             var type=assembly.GetType(generated.TypeFullName,true)!;
-            using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;
+            var options=DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
+            using var database=(DatabaseContainer)Activator.CreateInstance(type,[options])!;
             await SqlServerDatabaseExporter.WriteRestoreScriptAsync(database,SeamlessCatalogReader.Read(type),file);
-            Assert.Equal(5,(await File.ReadAllTextAsync(file)).Split("OPTION (MAXRECURSION 25)",StringSplitOptions.None).Length);
+            var sql=await File.ReadAllTextAsync(file);
+            Assert.Equal(5,sql.Split("OPTION (MAXRECURSION 25)",StringSplitOptions.None).Length);
+            Assert.Equal(5,sql.Split("SET NOCOUNT ON;",StringSplitOptions.None).Length);
             await global::Seamless.Tests.SqlServerTestStorage.RestoreFileAsync(master,settings.ConnectionString,target,directory,file,original.DefaultCollation);
             settings.InitialCatalog=target;
             await using var connection=new SqlConnection(settings.ConnectionString);
@@ -6578,6 +6820,9 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
 
         var generated=CSharpDatabaseGenerator.CombineImportedSource(CSharpDatabaseGenerator.Generate(
             new("PrintErrorRoundTrip",[new("dbo",[],routines:[routine])],original.DefaultCollation),new ViewImportOptions(new SqlServerViewTranslator())));
+        var sourceCode=Assert.Single(generated.Files).Content;
+        Assert.DoesNotContain("RoutineRules=",sourceCode,StringComparison.Ordinal);
+        Assert.Contains("sqlOutput.SuppressRowCountNotification();",sourceCode,StringComparison.Ordinal);
         settings.InitialCatalog="master";
         settings.ApplicationIntent=ApplicationIntent.ReadWrite;
         await using var master=new SqlConnection(settings.ConnectionString);

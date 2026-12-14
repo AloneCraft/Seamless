@@ -112,7 +112,15 @@ public partial class 管理ワークスペース{
         文書.下書き定義を変更(Server.ExternalTransferService.PrepareImportedDefinition(定義));
         return Task.CompletedTask;
     }
+    private readonly Dictionary<(文書状態 文書,bool RELか),変更ソース表示> DB比較欄=[];
+    private 構造クラス表示? スキーマ比較欄;
+    private async Task 比較編集を待つAsync(文書状態 文書){
+        if(this.DB比較欄.TryGetValue((文書,false),out var CSharp欄)){await CSharp欄.入力を待つAsync();}
+        if(this.DB比較欄.TryGetValue((文書,true),out var REL欄)){await REL欄.入力を待つAsync();}
+        if(this.スキーマ比較欄 is{} スキーマ欄&&スキーマ欄.定義.Id==文書.定義.Id){await スキーマ欄.入力を待つAsync();}
+    }
     private async Task<bool> 定義編集を同期Async(文書状態 文書,bool DBへ移動か=false){
+        await this.比較編集を待つAsync(文書);
         var 完了か=true;
         foreach(var 対象 in this.対象文書一覧.Values.Where(対象=>対象.定義ID==文書.定義.Id&&対象.編集中か)){
             if(this.対象画面.TryGetValue(対象.ID,out var 画面)&&await 画面.同期Async(DBへ移動か)){continue;}
@@ -122,8 +130,24 @@ public partial class 管理ワークスペース{
         }
         return 完了か;
     }
+    private async Task SQL更新後Async(string DBID){
+        var 選択済み表=this.対象画面.Where(項目=>this.対象文書一覧.GetValueOrDefault(項目.Key)?.DBID==DBID)
+            .Select(項目=>項目.Value.行データ).OfType<結果グリッド>().Distinct().ToArray();
+        foreach(var 表 in 選択済み表){await 表.SQL更新後の再読込Async();}
+    }
     private void 作業文書を閉じる(string ID){
         this.タブ順序.削除(ID);
+        if(this.対象文書一覧.TryGetValue(ID,out var 対象)){
+            if(!this.タブ順序.順序.Any(キー=>this.対象文書一覧.GetValueOrDefault(キー)?.DBID==対象.DBID)&&
+                this.文書一覧.TryGetValue(対象.DBID,out var 文書)){
+                文書.生成ソースを解放();
+                if(this.定義の生成コード?.DBID==対象.DBID){this.定義の生成コードを閉じる時();}
+                if(this.生成コード?.DBID==対象.DBID){this.生成コードを閉じる時();}
+                this.対象生成取消?.Cancel();
+                this.対象の生成コード=null;
+            }
+            if(対象.登録関数か){this.対象の定義文書(対象).生成ソースを解放();}
+        }
         var 次=this.タブ順序.順序.LastOrDefault();
         if(次 is not null){this.作業文書を選ぶ(次);}else{this.選択作業文書ID=null;this.選択DBID=null;}
         this.案内=表示文言.取得("閉じた文書の作業はこの画面内に保持しています。");

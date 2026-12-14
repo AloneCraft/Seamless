@@ -70,7 +70,8 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
                     foreach(var dependency in column.DefaultExpression?.ReferencedSequences()??[]){
                         if(!sequenceNames.Contains(dependency)){throw new InvalidDataException($"{schema.Name}.{table.Name}.{column.Name} — 既定値が参照するシーケンス {dependency.Schema}.{dependency.Name} がありません。");}
                     }
-                    return Column(column,columnAliases.GetValueOrDefault(name),catalog.DefaultCollation,encryptedColumns.GetValueOrDefault(name));
+                    var persisted=column.ComputedDefinition is not null&&(column.IsComputedPersisted||IsIndexedOrReferenced(table,column.Name));
+                    return Column(column,columnAliases.GetValueOrDefault(name),catalog.DefaultCollation,encryptedColumns.GetValueOrDefault(name),persisted);
                 }).ToList();
                 var suffix="";
                 string? deferredPrimaryKey=null;
@@ -351,9 +352,18 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
             (definitions.Length==0?"":"\n    "+definitions)+$"\nWITH (STATE = {state}, SCHEMABINDING = {schemaBinding}){replication};";
     }
 
-    private static string Column(ColumnCatalog column,SqlAliasColumn? alias,string? defaultCollation,SqlEncryptedColumn? encryption){
+    private static bool IsIndexedOrReferenced(TableCatalog table,string name)=>
+        table.PrimaryKey?.Columns.Any(key=>key.Name==name)==true
+        ||table.UniqueKeys.Any(key=>key.Columns.Any(column=>column.Name==name))
+        ||table.ForeignKeys.Any(key=>key.Columns.Any(pair=>pair.Column==name))
+        ||table.SecondaryIndexes.Any(index=>index.Column==name)
+        ||(table.AdditionalIndexes??[]).Any(index=>index.Definition is{} definition
+            &&(definition.Keys.Any(key=>key.Name==name)||definition.IncludedColumns.Contains(name)))
+        ||table.MemoryOptimized?.Indexes.Any(index=>index.Columns.Any(column=>column.Name==name))==true;
+
+    private static string Column(ColumnCatalog column,SqlAliasColumn? alias,string? defaultCollation,SqlEncryptedColumn? encryption,bool persisted){
         if(column.ComputedDefinition is{} computed){
-            return $"    {Quote(column.Name)} AS {computed}{(column.IsComputedPersisted?" PERSISTED":"")}";
+            return $"    {Quote(column.Name)} AS {computed}{(persisted?" PERSISTED":"")}";
         }
         var type=column.Type;
         if(encryption is not null){

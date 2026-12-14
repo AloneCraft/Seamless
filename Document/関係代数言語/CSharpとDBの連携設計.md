@@ -48,7 +48,7 @@
 - 本体は、メンバーの宣言の構文を、解析用のコンパイルからそのまま読む。利用者が書いた構文木か、生成された構文木かは区別していない。
 - 取り込めるのは、本体が式1つ（または `return` 1文）のプロパティ・メソッドである。総称・`ref`／`out`・`params`・`async` は対象外。
 - 本体の中に、`Seamless.Linq.Set`・`System.Linq.Enumerable` などの呼び出しが1つ以上要る。
-- **集合の演算は「拡張メソッドの書き方」（`読み.商品.Where(…)`）のときだけ展開される。** 静的な書き方（`Set.Where(読み.商品,…)`）は対象にならない。T-SQL 翻訳器も拡張メソッドの書き方で出している。
+- **集合の演算は「拡張メソッドの書き方」（`q.商品.Where(…)`）のときだけ展開される。** 静的な書き方（`Set.Where(q.商品,…)`）は対象にならない。T-SQL 翻訳器も拡張メソッドの書き方で出している。
 - 1つの呼び出し側メソッドで取り込めるのは64か所まで。自分自身を使う定義はここで止まり、コンパイルエラーになる。
 
 ### 似た先例
@@ -113,9 +113,9 @@ FLinq：呼び出し側へ本体を取り込み、1つのループに展開。�
     where 在庫数 == 0
     project 商品ID, 名前, 在庫数
 
-顧客の注文(顧客ID: int) =
+顧客の注文(int 顧客ID)
     注文
-    where 顧客ID == @顧客ID
+    where 注文.顧客ID == 顧客ID
 
 商品別売上 =
     注文明細
@@ -136,19 +136,19 @@ namespace Sample.NetShop.Core.Shop.Views{
 }
 namespace Sample.NetShop.Core.Shop{
     public static partial class 商店DBの関係問い合わせ{
-        extension(global::Sample.NetShop.Core.Shop.商店DB.IReader 読み){
+        extension(global::Sample.NetShop.Core.Shop.商店DB.IReader q){
 #line (3,1)-(4,58) "商店.rel"
             public ISet<Views.在庫切れ商品>在庫切れ商品=>
-                読み.商品.Where(行=>行.在庫数==0)
+                q.商品.Where(行=>行.在庫数==0)
                     .Select(行=>new Views.在庫切れ商品(行.商品ID,行.名前,行.在庫数));
 
 #line (6,1)-(7,30) "商店.rel"
             public ISet<Tables.注文>顧客の注文(int 顧客ID)=>
-                読み.注文.Where(行=>行.顧客ID==顧客ID);
+                q.注文.Where(行=>行.顧客ID==顧客ID);
 
 #line (9,1)-(11,72) "商店.rel"
             public ISet<Views.商品別売上>商品別売上=>
-                読み.注文明細.JoinPairs(読み.商品,左=>左.商品ID,右=>右.商品ID)
+                q.注文明細.JoinPairs(q.商品,左=>左.商品ID,右=>右.商品ID)
                     .GroupBy(組=>(組.Item1.商品ID,組.Item2.名前),
                         (キー,行一覧)=>new Views.商品別売上(キー.Item1,キー.Item2,
                             global::System.Linq.Enumerable.Sum(行一覧,組=>組.Item1.数量),

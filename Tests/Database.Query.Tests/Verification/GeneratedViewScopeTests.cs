@@ -22,7 +22,7 @@ public sealed class GeneratedViewScopeTests{
         try{
             var assembly=TranslatedViewImport.Compile(context,generated,OptimizationLevel.Release);
             var type=assembly.GetType(generated.TypeFullName,throwOnError:true)!;
-            var schemaType=type.GetNestedType("IdboReader")!;
+            var schemaType=type.GetNestedType("Readers")!.GetNestedType("dbo")!.GetNestedType("IReader")!;
             var openView=CompiledFixtureCall.Bind(type.GetMethod("__OpenViewReader",BindingFlags.Instance|BindingFlags.NonPublic)!,wrapTargetExceptions:false);
             var create=CompiledFixtureCall.Bind(type.GetMethod("__CreateQueryScope",BindingFlags.Static|BindingFlags.NonPublic)!,wrapTargetExceptions:false);
             using var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory])!;

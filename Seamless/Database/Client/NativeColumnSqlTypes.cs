@@ -20,6 +20,8 @@ internal static class NativeColumnSqlTypes{
         "Microsoft.SqlServer.Types.SqlGeometry"=>"geometry",
         "Microsoft.SqlServer.Types.SqlGeography"=>"geography",
         "Seamless.Database.SqlXmlValue"=>"xml",
+        "Seamless.Database.SqlServer.Types.Money"=>"money",
+        "Seamless.Database.SqlServer.Types.SmallMoney"=>"smallmoney",
         _=>null
     };
 }

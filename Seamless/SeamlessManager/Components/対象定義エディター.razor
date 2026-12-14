@@ -7,7 +7,7 @@
                 下書き部分一覧="設計.Parts" 公開部分一覧="公開部分を読む()" 対象一覧="new[]{対象}" 編集可能か="編集可能か"
                 ビルド用コピー対象="@(定義.Kind==DefinitionKind.Database?対象:null)" 公開ビルド入力="(公開表示定義,公開対象)"
                 クエリコピー入力="(ビルド用公開DB,公開表示定義)"
-                全定義表示か="true" 診断一覧="検証診断" 診断への初回スクロールか="@(確認診断 is not null)" 変更時="比較本文変更時"/>
+                全定義表示か="true" 診断一覧="検証診断" 診断への初回スクロールか="@(確認診断 is not null)" 変更時="比較本文変更時" 定義を開く時="定義を開く時"/>
         }else if(this.内部表示=="Source"&&this.対象.Kind=="Table"&&this.確認診断?.部分ID!=this.選択部分ID){
             <構造クラス表示 定義="定義" テーブル="設計"/>
         }else if(this.内部表示=="Source"){
@@ -82,6 +82,7 @@
     [Parameter]public Definition? ビルド用公開DB{get;set;}
     [Parameter]public CatalogObject? 公開対象{get;set;}
     [Parameter]public Func<(Definition 元,Definition 更新),bool>? 比較本文変更時{get;set;}
+    [Parameter]public Func<(string パス,int 位置,bool 下書きか,string 本文),Task<bool>>? 定義を開く時{get;set;}
     [Parameter]public long 公開版{get;set;}
     [Parameter]public string 表示モード{get;set;}="Structure";
     [Parameter]public bool 編集可能か{get;set;}=true;

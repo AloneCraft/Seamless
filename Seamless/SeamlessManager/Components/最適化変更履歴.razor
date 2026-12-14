@@ -22,8 +22,8 @@
         <details>
             <summary>@表示文言.取得("変更の前後の C#")</summary>
             <p><code>@変更.RuleId</code></p>
-            @if(変更.Before is not null){<strong>@表示文言.取得("最適化前")</strong><pre style="overflow-x:auto">@変更.Before</pre>}
-            @if(変更.After is not null){<strong>@表示文言.取得("最適化後")</strong><pre style="overflow-x:auto">@変更.After</pre>}
+            @if(変更.Before is not null){<strong>@表示文言.取得("最適化前")</strong><コードエディター 値="@変更.Before" ラベル="最適化前" 読み取り専用か="true" 行数="6"/>}
+            @if(変更.After is not null){<strong>@表示文言.取得("最適化後")</strong><コードエディター 値="@変更.After" ラベル="最適化後" 読み取り専用か="true" 行数="6"/>}
         </details>
     }
 </details>

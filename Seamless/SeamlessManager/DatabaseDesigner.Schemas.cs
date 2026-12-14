@@ -3,16 +3,19 @@ using Microsoft.CodeAnalysis;
 namespace Seamless.Management;
 
 public static partial class DatabaseDesigner{
-    public static string[] Schemas(Definition definition){
-        var container=Container(Compilation(definition),definition);
+    public static string[] Schemas(Definition definition)=>Schemas(definition,Container(Compilation(definition),definition));
+
+    private static string[] Schemas(Definition definition,INamedTypeSymbol container)=>
+        Schemas(container,SourceStructure.Read(definition.Source).Objects,RelationalSourceObjects(definition));
+    private static string[] Schemas(INamedTypeSymbol container,IEnumerable<SourceObject> declarations,IEnumerable<CatalogObject> relations){
         var names=new HashSet<string>(StringComparer.Ordinal);
         var ancestors=new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         Walk(container,"");
         // Views の型はビューの結果の行型(ビューそのものは IReader への拡張メンバー)なので、スキーマは表の宣言から読む。
-        foreach(var item in SourceStructure.Read(definition.Source).Objects.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&item.Schema.Length>0)){
+        foreach(var item in declarations.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&item.Schema.Length>0)){
             names.Add(item.Schema);
         }
-        names.UnionWith(RelationalSourceObjects(definition).Select(item=>item.Schema).Where(schema=>schema.Length>0));
+        names.UnionWith(relations.Select(item=>item.Schema).Where(schema=>schema.Length>0));
         return names.Order(StringComparer.Ordinal).ToArray();
 
         void Walk(INamedTypeSymbol owner,string prefix){

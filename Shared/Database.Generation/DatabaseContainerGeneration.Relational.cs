@@ -73,7 +73,7 @@ internal sealed partial class DatabaseContainerGeneration{
 
     // 1つの DB の `.rel` を訳す。誤りは `.rel` の位置で出す。
     private static ImmutableArray<ObjectDeclaration> GenerateRelational(SourceProductionContext context,Compilation compilation,INamedTypeSymbol database,
-        IReadOnlyList<RelationalFile> files,IEnumerable<ObjectDeclaration> tables,IEnumerable<ObjectDeclaration> queries,bool optimize){
+        IReadOnlyList<RelationalFile> files,IEnumerable<ObjectDeclaration> tables,IEnumerable<ObjectDeclaration> queries,bool optimize,bool namespaceReader){
         if(files.Any(file=>file.HasParseErrors)){return [];}
         var objects=new List<RelationalCatalogObject>();
         var rowTypes=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -102,6 +102,8 @@ internal sealed partial class DatabaseContainerGeneration{
         }
         var extensionClass=database.Name+"の関係問い合わせ";
         while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0){extensionClass+="_";}
+        var databaseNamespace=NamespaceName(database.ContainingNamespace);
+        var databaseType=database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
         // 訳せた定義だけを C# と同じ目録へ渡す。型は書き出した結果そのものを使う。
         var entries=ImmutableArray.CreateBuilder<ObjectDeclaration>();
         var input=SourceText.From(files[0].Text);
@@ -114,8 +116,10 @@ internal sealed partial class DatabaseContainerGeneration{
                 [..declaration.Parameters.Select(static parameter=>(parameter.Name,parameter.Type.Name,parameter.Type.Name))],
                 prefix,null,resultType)));
         }
-        var target=new RelationalCSharpTarget(NamespaceName(database.ContainingNamespace),database.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),extensionClass,
-            relation=>rowTypes[relation.QualifiedName],RegisterQuery:RegisterQuery);
+        var target=new RelationalCSharpTarget(databaseNamespace,databaseType,extensionClass,
+            relation=>rowTypes[relation.QualifiedName],RegisterQuery:RegisterQuery,
+            ReaderType: schema=>schema.Length>0&&namespaceReader&&databaseNamespace.Length>0
+                ?"global::"+databaseNamespace+"."+ScopedReaderInterface(schema):databaseType+"."+ReaderInterface(schema));
         var declarations=bound.Declarations;
         if(optimize){declarations=RelationalOptimizer.Optimize(declarations);}
         var output=RelationalCSharpWriter.Write(target,declarations);

@@ -27,27 +27,32 @@ public sealed partial class SqlQueryEngine{
         =>this.Prepare(sql,database,parameters,compileProjection:true,observe);
     internal SqlQueryPlan PrepareExecCSharp(string sql,string database,IReadOnlyList<SqlParameter>? parameters=null)
         =>this.Prepare(sql,database,parameters,compileProjection:true,specializeProjection:true);
+    internal SqlQueryPlan PrepareExecCSharp(TSqlStatement statement,string sql,string database,IReadOnlyList<SqlParameter>? parameters=null)=>
+        this.Prepare(sql,database,parameters,compileProjection:true,specializeProjection:true,parsedStatement:statement);
     internal SqlQueryPlan PrepareAuthorizedExecCSharp(string sql,string database,IReadOnlyList<SqlParameter>? parameters,
         CompiledSqlProjection.CodeCache codeCache,Action<string,string?>? observe=null)
         =>this.Prepare(sql,database,parameters,compileProjection:true,observe,specializeProjection:true,codeCache:codeCache);
     private SqlQueryPlan Prepare(string sql,string database,IReadOnlyList<SqlParameter>? parameters,bool compileProjection,Action<string,string?>? observe=null,
-        bool specializeProjection=false,CompiledSqlProjection.CodeCache? codeCache=null){
+        bool specializeProjection=false,CompiledSqlProjection.CodeCache? codeCache=null,TSqlStatement? parsedStatement=null){
         ArgumentException.ThrowIfNullOrWhiteSpace(sql);ArgumentException.ThrowIfNullOrWhiteSpace(database);
         parameters??=[];
         parameters=parameters.Select(parameter=>{var type=parameter.Type;if(type.ClrType==typeof(string)&&type.Name!="xml"){type=type with{Collation=type.Collation??this.catalog.GetDatabaseCollation(database),Coercibility=parameter.IsColumnValue?SqlCollationCoercibility.Implicit:SqlCollationCoercibility.CoercibleDefault};}return parameter with{Type=type};}).ToArray();
         if(sql.Length>1048576||parameters.Count>2100){throw new SqlQueryException("SQL text or parameter count exceeds the query limits.",103);}
-        var key=new CacheKey(this.catalog.Generation,database,sql,string.Join(";",parameters.Select(x=>x.Name+":"+x.Type+":"+x.IsNullable+":"+x.IsColumnValue)),
-            specializeProjection?"ExecCSharpProjection":compileProjection?"CSharpProjection":"ScriptDom");
+        var generation=this.catalog.Generation;
+        var parameterIdentity=this.cacheCapacity>0||codeCache is not null
+            ?string.Join(";",parameters.Select(x=>x.Name+":"+x.Type+":"+x.IsNullable+":"+x.IsColumnValue))
+            :"";
+        var key=this.cacheCapacity>0?new CacheKey(generation,database,sql,parameterIdentity,
+            specializeProjection?"ExecCSharpProjection":compileProjection?"CSharpProjection":"ScriptDom"):null;
         if(parameters.Any(x=>!x.Name.StartsWith("@",StringComparison.Ordinal))||parameters.Select(x=>x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=parameters.Count){throw new SqlQueryException("Invalid or duplicate SQL parameter name.",137);}
-        if(this.TryGetCachedPlan(key) is{} cached){return cached;}
-        var snapshot=new SqlCatalogSnapshot(this.catalog,database,key.Generation);
-        observe?.Invoke("Parse",null);
-        var statement=Parse(sql);
+        if(key is not null&&this.TryGetCachedPlan(key) is{} cached){return cached;}
+        var snapshot=new SqlCatalogSnapshot(this.catalog,database,generation);
+        if(parsedStatement is null){observe?.Invoke("Parse",null);parsedStatement=Parse(sql);}
         observe?.Invoke("Translate",null);
         Func<string,CompiledSqlProjection.ProjectBoundRows>? compileCode=null;
         if(codeCache is not null){
             var codeKey=new CompiledSqlProjection.CodeKey(database,this.catalog.GetGeneration(database),
-                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql))),key.Parameters);
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sql))),parameterIdentity);
             compileCode=source=>{
                 observe?.Invoke("Compile",source);
                 return codeCache.GetOrCompile(codeKey,source);
@@ -57,10 +62,10 @@ public sealed partial class SqlQueryEngine{
             存在判定の方式比較=this.存在判定の方式比較,整数存在判定の校正=this.存在判定校正,存在判定の判断を記録する=this.存在判定の判断を記録する,
             DiagnoseGroupBy=this.DiagnoseGroupBy,整数グループ集計の校正=this.整数グループ集計の校正
         };
-        var 上限=バインダー.BindStatement(statement,compileProjection,observe);
-        if(snapshot.Generation!=key.Generation){throw new SqlQueryException("Catalog generation changed while preparing the SQL statement.",3961);}
-        var 計画=new SqlQueryPlan(上限,parameters.ToArray(),snapshot,key.Generation){GroupByNodes=バインダー.GroupByNodes?.ToArray()??[]};
-        this.CachePlan(key,計画);
+        var 上限=バインダー.BindStatement(parsedStatement,compileProjection,observe);
+        if(snapshot.Generation!=generation){throw new SqlQueryException("Catalog generation changed while preparing the SQL statement.",3961);}
+        var 計画=new SqlQueryPlan(上限,parameters.ToArray(),snapshot,generation){GroupByNodes=バインダー.GroupByNodes?.ToArray()??[]};
+        if(key is not null){this.CachePlan(key,計画);}
         return 計画;
     }
     private SqlQueryPlan? TryGetCachedPlan(CacheKey key){

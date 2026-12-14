@@ -92,10 +92,15 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
     internal GeneratedSourceFile[] GenerateSources(SourceSnapshot source,CancellationToken cancellationToken=default){
         SourceEditor.Validate(source);
         lock(this.gate){
+            cancellationToken.ThrowIfCancellationRequested();
             using var workspace=new BuildWorkspace(this.workspaceRoot);
             var draft=Prepare(workspace.Directory,source,cancellationToken);
-            _=Run(workspace,draft.Project,cancellationToken);
-            return [..source.Files.Select(static file=>new GeneratedSourceFile("User",file.Path,file.Text)),..ReadGenerated(draft.Directory)];
+            var failure=Run(workspace,draft.Project,cancellationToken);
+            var generated=ReadGenerated(draft.Directory);
+            if(failure is not null&&generated.Length==0){
+                throw new ManagementException("BuildFailed",Diagnostics(failure,draft.Directory,source).First(item=>item.Severity=="Error").Message);
+            }
+            return [..source.Files.Select(static file=>new GeneratedSourceFile("User",file.Path,file.Text)),..generated];
         }
     }
     private static GeneratedSourceFile[] ReadGenerated(string directory){
@@ -299,6 +304,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
 
     // 失敗したらビルドの出力を返す。成功なら null。
     private static string? Run(BuildWorkspace workspace,string project,CancellationToken cancellationToken,string[]? solutionArguments=null){
+        cancellationToken.ThrowIfCancellationRequested();
         var executable=SourceProjectService.DotnetHost();
         using var process=new Process{StartInfo=new(executable){
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=solutionArguments is null?AppContext.BaseDirectory:Path.GetDirectoryName(project)!,
@@ -312,23 +318,47 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
         workspace.Launching();
         if(!process.Start()){throw new ManagementException("Unavailable","SDKを起動できません。");}
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromMinutes(10));
+        var interrupted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration=deadline.Token.Register(static state=>((TaskCompletionSource)state!).TrySetResult(),interrupted);
         try{
             workspace.Started(process);
-            var output=ReadBuildOutputAsync(process.StandardOutput,deadline.Token);var error=process.StandardError.ReadToEndAsync(deadline.Token);
-            process.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
+            using var outputReader=process.StandardOutput;
+            using var errorReader=process.StandardError;
+            var output=ReadBuildOutputAsync(outputReader);
+            var error=errorReader.ReadToEndAsync();
+            var completed=Task.WhenAll(process.WaitForExitAsync(),output,error);
+            // 取消は待機タスクの例外にせず、所有する子プロセスを停止してから呼び出し元へ返す。
+            if(Task.WhenAny(completed,interrupted.Task).GetAwaiter().GetResult()==interrupted.Task){
+                StopBuildProcess(process);
+                outputReader.Dispose();
+                errorReader.Dispose();
+                completed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if(deadline.IsCancellationRequested){
+                throw new ManagementException("BuildTimeout","SDK のビルドが制限時間の10分以内に終了しませんでした。");
+            }
+            completed.GetAwaiter().GetResult();
             var diagnostics=output.GetAwaiter().GetResult()+error.GetAwaiter().GetResult();
             if(process.ExitCode==0){return null;}
             return diagnostics;
         }finally{
-            if(!process.HasExited){process.Kill(entireProcessTree:true);process.WaitForExit();}
+            StopBuildProcess(process);
         }
     }
 
-    private static async Task<string> ReadBuildOutputAsync(StreamReader stream,CancellationToken cancellationToken){
+    private static void StopBuildProcess(Process process){
+        if(process.HasExited){return;}
+        try{process.Kill(entireProcessTree:true);}
+        catch(InvalidOperationException)when(process.HasExited){}
+        process.WaitForExit();
+    }
+
+    private static async Task<string> ReadBuildOutputAsync(StreamReader stream){
         var output=new StringBuilder();
         IDisposable? compile=null;
         try{
-            while(await stream.ReadLineAsync(cancellationToken).ConfigureAwait(false) is{} line){
+            while(await stream.ReadLineAsync().ConfigureAwait(false) is{} line){
                 var marker=line.AsSpan().Trim();
                 if(marker.StartsWith(CompileMarker,StringComparison.Ordinal)){
                     var value=marker[CompileMarker.Length..];

@@ -33,7 +33,8 @@ public sealed partial class ManagementService:IDisposable{
     internal DraftSdkBuilder? SdkBuilder=>this.runtime.SdkBuilder;
     public ManagementService(ManagementStore store,ReadAuditOptions? readAudit):this(store,readAudit,true){}
     internal ManagementService(ManagementStore store,ReadAuditOptions? readAudit,bool startAuditWorker,bool startReadAuditWorker=true){readAudit?.Validate();this.store=store;store.LoadDatabasePlacement();this.runtime=new(store,startAuditWorker);this.InitializeExecutionHistory();this.RecoverSolutionPublications();if(readAudit is not null){this.readAuditBuffer=new(readAudit,(id,rows,cancellation)=>{cancellation.ThrowIfCancellationRequested();this.ReadAuditPersisting?.Invoke(Environment.CurrentManagedThreadId);store.ApplyReadSummaryBatch(id,rows);return ValueTask.CompletedTask;},startWorker:startReadAuditWorker,flushOnDispose:startReadAuditWorker);this.runtime.ReadCompleted=sample=>{var ticks=sample.At.UtcTicks;var start=ticks-ticks%readAudit.Window.Ticks;this.readAuditBuffer.Record(new(new(start,TimeSpan.Zero),new(start+readAudit.Window.Ticks,TimeSpan.Zero),store.InstanceId,sample.SubjectId,sample.Database,sample.QueryId,sample.CodeVersion,null));};}this.RecoverStoreMoves();this.StartBackupRecovery();}
-    public ServerInfo Info{get{string[] capabilities=["RecoveryGuideV1","NativeManagementV1","StaticPlanV1","PersonalDrafts","ValidationDatabase","ExplicitApply","DefinitionInfoV1","ProtectedSourceV1","NativeCatalogV1","NativeForeignKeysV1","SchemaMigrationsV1","TablePublicationV1","TableRowsV1","UserProfilesV1","DatabaseAuthorizationV1","AuthorizationScopesV1","DatabaseRenameV1","DatabaseDraftV1","DraftPublishedVersionGuardV1","QueryTraceV1","CommonFunctionsV1","ResourceHeatV1","ResourceHeatHistoryV1"];if(this.SdkBuilder is not null){capabilities=[..capabilities,"DatabaseSdkConfirmationV1","DatabaseSnapshotPreviewV1","DatabaseSnapshotPlansV1"];}if(this.serverSettingsHost is not null){capabilities=[..capabilities,"ServerSettingsV1"];}capabilities=[..capabilities,"AuditSearchV1","AuditDeliveryV1","AuditReadMethodsV1","AuditReadBufferV1","OnlineDatabaseBackupV1"];if(this.DevelopmentCalibrationComparison){capabilities=[..capabilities,DevelopmentCalibrationComparisonCapability];}return new(this.store.InstanceId,"1",System.Runtime.InteropServices.RuntimeInformation.OSDescription,capabilities){EnvironmentName=this.environmentName};}}
+    internal const string DebuggerStatusCapability="DebuggerStatusV1";
+    public ServerInfo Info{get{string[] capabilities=[DebuggerStatusCapability,"RecoveryGuideV1","NativeManagementV1","StaticPlanV1","PersonalDrafts","ValidationDatabase","ExplicitApply","DefinitionInfoV1","ProtectedSourceV1","NativeCatalogV1","NativeForeignKeysV1","SchemaMigrationsV1","TablePublicationV1","TableRowsV1","UserProfilesV1","DatabaseAuthorizationV1","AuthorizationScopesV1","DatabaseRenameV1","DatabaseDraftV1","DraftPublishedVersionGuardV1","QueryTraceV1","CommonFunctionsV1","ResourceHeatV1","ResourceHeatHistoryV1"];if(this.SdkBuilder is not null){capabilities=[..capabilities,"DatabaseSdkConfirmationV1","DatabaseSnapshotPreviewV1","DatabaseSnapshotPlansV1"];}if(this.serverSettingsHost is not null){capabilities=[..capabilities,"ServerSettingsV1"];}capabilities=[..capabilities,"AuditSearchV1","AuditDeliveryV1","AuditReadMethodsV1","AuditReadBufferV1","OnlineDatabaseBackupV1"];if(this.DevelopmentCalibrationComparison){capabilities=[..capabilities,DevelopmentCalibrationComparisonCapability];}return new(this.store.InstanceId,"1",System.Runtime.InteropServices.RuntimeInformation.OSDescription,capabilities){EnvironmentName=this.environmentName};}}
     internal const string DevelopmentCalibrationComparisonCapability="DevelopmentCalibrationComparisonV1";
     internal bool DevelopmentCalibrationComparison{get;set;}
     private string? environmentName;
@@ -98,7 +99,11 @@ public sealed partial class ManagementService:IDisposable{
             definition=draft.Definition;
             var change=draft.DatabaseChange;
             var previousHash=PrimarySourceHash(previous?.Definition);
-            this.store.SaveDraftFile(draft,local:IsManagedSourceOwner(actor),replaceHash:previousHash);
+            var local=IsManagedSourceOwner(actor);
+            // ソース変更を伴わない削除予定は、既存の削除マーカーで保存できる。
+            if(!local||active is null||!this.store.CanSaveDatabaseDeletionMarkerOnly(draft,active)){
+                this.store.SaveDraftFile(draft,local,replaceHash:previousHash);
+            }
             if(definition.Kind==DefinitionKind.Database){
                 var entry=active?.Database??definition.Database;
                 if(change is{Delete:true}||this.store.HasDeletionMarker(entry)){this.store.SetDeletionMarker(entry,change is{Delete:true});}
@@ -163,12 +168,10 @@ public sealed partial class ManagementService:IDisposable{
     public Draft? FindDraft(UserAccount user,string id)=>this.FindDraft(user,id,refresh:true);
     private Draft? FindDraft(UserAccount user,string id,bool refresh){
         lock(this.store.Gate){
-            var header=this.store.DraftHeaders().FirstOrDefault(draft=>draft.Definition.Id==id&&
-                ManagementStore.Normalize(draft.Owner)==ManagementStore.Normalize(user.Name));
-            var active=header is null?this.store.Read<DefinitionVersion>("active",id):null;
-            if(header?.Definition is{} definition){Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Edit);}
-            else if(active is not null){Require(user,active.Database,ManagementPermission.Edit);}
-            var draft=this.store.ReadDraft(user.Name,id,refresh);
+            var draft=this.store.ReadDraft(user.Name,id,refresh,(definition,active)=>{
+                if(definition is not null){Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Edit);}
+                else if(active is not null){Require(user,active.Database,ManagementPermission.Edit);}
+            });
             var subject=DraftSubject(user.Name,id);
             if(this.store.ConfirmedSourceBuilds.TryGetValue(subject,out var confirmed)&&confirmed.Build.DraftRevision!=draft?.Revision){this.ReleaseConfirmation(subject);}
             if(this.store.ImportedSourceBuilds.TryGetValue(subject,out var imported)&&imported.Build.DraftRevision!=draft?.Revision){this.ReleaseImportedBuild(subject);}

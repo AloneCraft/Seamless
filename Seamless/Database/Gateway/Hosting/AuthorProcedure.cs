@@ -46,6 +46,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         }
         var declared=catalog.Parameters.OrderBy(parameter=>parameter.Ordinal).ToArray();
         var parameters=new SqlParameter[declared.Length];
+        var optionalOutput=SqlRoutineSignatures.OptionalOutputOverload(method)?.GetParameters()[2];
         for(var i=0;i<declared.Length;i++){
             var parameter=declared[i];
             var type=ComparisonHost.ToSqlType(parameter.Type);
@@ -59,6 +60,10 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
                 throw Invalid(method,"The generated parameter type differs from the SQL catalog.");
             }
             var defaultExpression=statement.Parameters[i].Value;
+            if(parameter.IsOutput&&optionalOutput is not null){
+                parameters[i]=new(parameter.Name,type,true){HasDefault=true,DefaultValue=optionalOutput.DefaultValue};
+                continue;
+            }
             parameters[i]=new(parameter.Name,type,parameter.Type.IsNullable||parameter.IsOutput){
                 HasDefault=defaultExpression is not null,DefaultValue=SqlExecutionEngine.ProcedureDefault(defaultExpression,type)
             };
@@ -217,7 +222,15 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
     Func<ProcedureMutation,int>? mutate,Action? rollback=null):IProcedureOutput,ISqlProcedureWriteControl,IDisposable{
     private readonly List<QueryResult> results=[];
     private bool disposed;
-    internal IReadOnlyList<QueryResult> Results=>this.results;
+    private bool suppressRowCountNotification;
+    internal IReadOnlyList<QueryResult> Complete(){
+        if(this.results.Count!=0){return this.results;}
+        return [new([],[],0){SuppressRowCountNotification=this.suppressRowCountNotification}];
+    }
+    public void SuppressRowCountNotification(){
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        this.suppressRowCountNotification=true;
+    }
     public SqlProcedureError? Error=>session.CaughtProcedureError;
     public decimal? LastIdentity=>session.LastIdentity;
     public short TransactionState=>implicitWrite?(short)0:(short)session.TransactionState;
@@ -289,7 +302,10 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
         var columns=result.Columns.Select((column,index)=>new ColumnMetadata(column.Name,types[index].ClrType,types[index].Name,
             column.IsNullable,false,index,types[index].Length,types[index].Precision,types[index].Scale,types[index].Collation)).ToArray();
         TdsPacketWriter.ValidateMetadata(columns);
-        this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,Rows()),-1){StatementKind=SqlCommandKind.Select});
+        this.results.Add(new(columns,SqlQueryResult.StoreRows(storage,Rows()),-1){
+            StatementKind=SqlCommandKind.Select,
+            SuppressRowCountNotification=this.suppressRowCountNotification||result.SuppressRowCountNotification
+        });
         IEnumerable<object?[]> Rows(){
             foreach(var row in result.ReadRows(storage)){
                 cancellation.ThrowIfCancellationRequested();

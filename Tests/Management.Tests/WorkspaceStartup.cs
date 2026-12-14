@@ -13,6 +13,42 @@ namespace Management.Tests;
 
 public sealed class WorkspaceStartup{
     [Fact]
+    public async Task PhysicalTopologyHeaderTracksTheServerDebuggerWithoutReloading(){
+        var operations=DispatchProxy.Create<IManagementOperations,DebuggerStatusOperations>();
+        var server=(DebuggerStatusOperations)(object)operations;
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations).AddSingleton<IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            TestWorkspace? component=null;
+            var output=await renderer.RenderComponentAsync<TestWorkspace>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"Capture",(Action<TestWorkspace>)(value=>component=value)},
+                {"利用者",new UserInfo("owner",[new("*",ManagementPermission.Manage)],false)}
+            }));
+            await component!.ReadCatalogAsync();
+            typeof(管理ワークスペース).GetField("操作受付中か",BindingFlags.Instance|BindingFlags.NonPublic)!.SetValue(component,true);
+            component.Refresh();
+            string Header()=>Regex.Match(WebUtility.HtmlDecode(output.ToHtmlString()),"<header class=\"上部バー\">.*?</header>",RegexOptions.Singleline).Value;
+            Assert.Contains("physical-topology",output.ToHtmlString());
+            Assert.Contains("class=\"文書領域 物理構成\"",WebUtility.HtmlDecode(output.ToHtmlString()));
+            Assert.Contains("data-sidebar-toggle",Header());
+            Assert.DoesNotContain("物理構成",Header());
+            Assert.DoesNotContain("開発",Header());
+            Assert.DoesNotContain("data-debugger-attached",Header());
+            Assert.DoesNotContain("data-ui-health-monitor",Header());
+            Assert.Matches("<details[^>]*class=\"資源通知 物理構成の資源通知\"[^>]*data-ui-health-monitor",WebUtility.HtmlDecode(output.ToHtmlString()));
+            using var cancellation=new CancellationTokenSource();
+            var monitoring=(Task)typeof(管理ワークスペース).GetMethod("デバッガーを監視Async",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(component,[cancellation.Token])!;
+            try{
+                Assert.Contains("data-debugger-attached",Header());
+                await server.Detached.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.DoesNotContain("data-debugger-attached",Header());
+            }finally{
+                await cancellation.CancelAsync();
+                await monitoring;
+            }
+        });
+    }
+    [Fact]
     public async Task ClosingAnImportedDraftShowsTheNamedIndeterminateClockUntilTheCatalogReturns(){
         var operations=DispatchProxy.Create<IManagementOperations,DelayedCatalog>();
         var catalog=(DelayedCatalog)(object)operations;
@@ -64,6 +100,17 @@ public sealed class WorkspaceStartup{
                 Assert.Contains("href=\"./\" data-enhance-nav=\"false\"",html);
                 Assert.True(html.IndexOf("class=\"起動状態案内\"",StringComparison.Ordinal)<html.IndexOf("class=\"管理ワークスペース\"",StringComparison.Ordinal));
                 var role="status";if(mode=="Failed"){role="alert";}Assert.Contains("class=\"起動状態案内\" role=\""+role+"\"",html);
+                var clock=Regex.Match(html,"<manager-stopwatch[^>]*data-clock-key=\"manager-startup\"[^>]*>.*?</manager-stopwatch>",RegexOptions.Singleline).Value;
+                if(mode=="Pending"){
+                    Assert.NotEmpty(clock);
+                    Assert.DoesNotContain(" hidden",clock[..clock.IndexOf('>')]);
+                    Assert.Contains("接続を準備しています",clock);
+                    Assert.Contains("role=\"progressbar\"",clock);
+                    Assert.DoesNotContain("aria-valuenow",clock);
+                }else{
+                    Assert.Empty(clock);
+                    Assert.Contains("画面の初期化に失敗しました",html);
+                }
             }
         });
     }
@@ -79,6 +126,22 @@ public sealed class WorkspaceStartup{
             nameof(IManagementOperations.DatabasesAsync)=>Task.FromResult(new CatalogPage<CatalogDatabase>([],0,false,"")),
             _=>throw new InvalidOperationException(method.Name)
         };
+    }
+    public class DebuggerStatusOperations:EmptyOperations{
+        private int reads;
+        internal TaskCompletionSource Detached{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override object? Invoke(MethodInfo? method,object?[]? args){
+            if(method!.Name==nameof(IManagementOperations.InfoAsync)){
+                return Task.FromResult(new ServerInfo(Guid.NewGuid(),"fixture","fixture",["ServerSettingsV1","DebuggerStatusV1"]){EnvironmentName="開発"});
+            }
+            if(method.Name==nameof(IManagementOperations.ReadPhysicalHostAsync)){
+                return Task.FromException<PhysicalHostReading>(new ManagementException("Unsupported","物理構成の計測は試験対象外です。"));
+            }
+            if(method.Name!=nameof(IManagementOperations.IsDebuggerAttachedAsync)){return base.Invoke(method,args);}
+            if(++this.reads==1){return Task.FromResult(true);}
+            this.Detached.TrySetResult();
+            return Task.FromResult(false);
+        }
     }
     public class DelayedCatalog:EmptyOperations{
         internal TaskCompletionSource Requested{get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);

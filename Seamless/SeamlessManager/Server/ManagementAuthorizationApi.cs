@@ -32,7 +32,11 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             catch{transfer.Dispose();throw;}
         }
         using var operation=session.BeginOperation(cancellation);
-        if(request.Operation=="externalStatus"){return this.gatewayTransfer.GatewayStatus(request.Payload.GetProperty("operationId").GetGuid(),operation.Snapshot.Subject);}
+        if(request.Operation=="externalStatus"){
+            var id=request.Payload.GetProperty("operationId").GetGuid();
+            var subject=operation.Snapshot.Subject;
+            return this.gatewayTransfer.PreviewStatus(id,ExternalTransferService.PreviewOwner(subject))??this.gatewayTransfer.GatewayStatus(id,subject);
+        }
         if(request.Operation=="externalCancel"){return this.gatewayTransfer.CancelGateway(request.Payload.GetProperty("operationId").GetGuid(),operation.Snapshot.Subject);}
         if(request.Operation=="externalDecision"){return this.gatewayTransfer.DecideGateway(operation.Snapshot.Subject,ManagementJson.Read<ExternalImportDecision>(request.Payload));}
         operation.Demand(operation.Snapshot.ServerId,SecurityPermission.CreateDatabase);
@@ -45,7 +49,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     internal Task WaitForOwnerTransfersAsync()=>this.gatewayTransfer.WaitForGatewayImportsAsync();
     internal ServerInfo Info{
         get{
-            var capabilities=new List<string>{"AuthorizationManagementV1","AuthorizationSubjectStatusV1","AuthorizationDatabaseListV1","AuthorizationScopesV1"};
+            var capabilities=new List<string>{ManagementService.DebuggerStatusCapability,"AuthorizationManagementV1","AuthorizationSubjectStatusV1","AuthorizationDatabaseListV1","AuthorizationScopesV1"};
             if(gatewayPublication is not null){capabilities.Add("GatewayPublicationIdentityV1");}
             if(this.Catalog is not null){
                 capabilities.Add("PublishedDatabaseCatalogV1");
@@ -63,6 +67,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         var supported=request.Operation switch{
             "gatewaySchemaDraft"=>this.Catalog?.SupportsDrafts==true,
             "gatewaySetSqlHistoryReader" or "readDatabaseCalibrationSettings" or "saveDatabaseCalibrationSettings"=>this.Catalog is not null,
+            "debuggerAttached"=>true,
             "serverHealth"=>this.Catalog is not null,
             "readPhysicalHost" or "savePhysicalPlacementMeasurements"=>this.PhysicalStore is not null,
             "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory"=>this.Catalog is not null,
@@ -82,6 +87,10 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         return await this.InvokeAuthorizedAsync(request,operation).ConfigureAwait(false);
     }
     internal async Task<object> InvokeAuthorizedAsync(RpcRequest request,AuthorizationLease operation){
+        if(request.Operation=="debuggerAttached"){
+            operation.CancellationToken.ThrowIfCancellationRequested();
+            return System.Diagnostics.Debugger.IsAttached;
+        }
         if(request.Operation is "readPhysicalHost" or "savePhysicalPlacementMeasurements" && this.PhysicalStore is{} physicalStore){
             void Authorize()=>operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
             Authorize();

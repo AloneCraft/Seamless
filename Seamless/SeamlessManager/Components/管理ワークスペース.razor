@@ -27,16 +27,19 @@
         }
         <button @ref="文書操作起点" class="省略ボタン" aria-label="@表示文言.取得("文書の操作")" data-ui-sound="open" @onclick="文書のメニュー時Async"><操作アイコン 種類="その他"/></button>
     </text>;
+    private RenderFragment DBファイル操作(CatalogDatabase DB)=>@<text>
+        @if(DBエクスポート可能か(DB)){
+            <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>DB管理画面を開く(DB.Id,false)">@表示文言.取得("エクスポート")</button>
+        }
+        @if(オンラインバックアップ対応か&&DB.Version>0&&!DB.IsSystem&&権限があるか(DB.Name,ManagementPermission.Manage)){
+            <管理DBバックアップ @key="DB.Id" 定義ID="@DB.DefinitionId" DB名="@DB.Name" 確認ファイルを取得できるか="@(権限があるか("*",ManagementPermission.Manage))"/>
+        }
+    </text>;
     private RenderFragment ビルド用ソース操作(文書状態 文書)=> @<text>
         @{var 対象=new 管理対象("DB",文書.DB.Id);}
         @if(ビルドソースをコピーできるか(対象)){
             <button type="button" class="控えめボタン" disabled="@操作中か" data-ui-sound="copy" @onclick="()=>ビルドソースをコピーAsync(対象)">
                 <操作アイコン 種類="コピー"/>@表示文言.取得("ビルド用のDB全体のC#をコピー")
-            </button>
-        }else if(文書.定義.Source.Files.Length>1&&ソース操作できるか&&文書.DB変更 is not{Delete:true}&&文書.未確定操作 is null&&
-                 権限があるか(文書.DB.Name,ManagementPermission.View|ManagementPermission.Edit)){
-            <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>プロジェクト保存開始時(文書)">
-                <操作アイコン 種類="保存"/>@表示文言.取得("開発ソリューションを作成")
             </button>
         }
     </text>;
@@ -107,10 +110,11 @@
                         @if(比較エラー is not null){
                             <p role="alert">@比較エラー</p>
                         }else{
-                            <変更ソース表示 @key="文書" 公開="比較元" 公開版="公開版" 左見出し="@(競合 is not null?表示文言.取得("保管済みの下書き"):null)" 定義="定義" 対象一覧="文書.オブジェクト"
+                            <変更ソース表示 @key="文書" @ref="DB比較欄[(文書,RELか)]" 公開="比較元" 公開版="公開版" 左見出し="@(競合 is not null?表示文言.取得("保管済みの下書き"):null)" 定義="定義" 対象一覧="文書.オブジェクト"
                                 編集可能か="@(編集可能か&&!操作中か)" 診断一覧="@(確認?.Diagnostics??[])" 全高か="全高か"
                                 REL全文編集か="RELか" 表示対象ファイル="@(RELか?定義.Source.Files.Concat(比較元?.Files??[]).Where(ファイル=>SourceEditor.IsRelationalPath(ファイル.Path)).Select(ファイル=>ファイル.Path).Distinct(StringComparer.Ordinal).ToArray():null)"
-                                全CSharpを表示か="公開ソース表示か" 全定義表示か="公開ソース表示か"
+                                全CSharpを表示か="公開ソース表示か" 全定義表示か="公開ソース表示か" 初回定義位置="@(定義移動位置(文書.DB.Id,string.Empty))"
+                                定義を開く時="値=>定義ソースを開くAsync(文書,値)"
                                 クエリコピー入力="(クエリのビルド用公開DB(文書),競合 is null?文書.公開定義:文書.定義 with{Source=比較元!})"
                                 変更時="値=>比較本文を反映(文書,値)"
                                 診断対象を開く時="値=>診断対象を開くAsync(文書,定義,値.対象,値.部分ID,値.診断)"/>
@@ -151,7 +155,7 @@
         var ラベル=表示文言.取得(DB.Version==0?"下書きを破棄":削除予定か?"DBの削除予定を取り消す":"{0}を削除",this.DB表示名(DB));
         return @<text>
             @if(変換可能か){
-                <button type="button" class="行右ボタン" title="@表示文言.取得("関係代数に変換")" aria-label="@表示文言.取得("関係代数に変換")" disabled="@操作中か" data-ui-sound="open" @onclick="()=>関係代数変換を開くAsync(DB)"><操作アイコン 種類="関係代数"/></button>
+                <button type="button" class="行右ボタン" title="@表示文言.取得("rel に変換")" aria-label="@表示文言.取得("rel に変換")" disabled="@操作中か" data-ui-sound="open" @onclick="()=>関係代数変換を開くAsync(DB)"><操作アイコン 種類="関係代数"/></button>
             }
             @if(名前変更取消か&&DB名を変更できるか(DB)){
                 <button type="button" class="行右ボタン" aria-label="@表示文言.取得("変更を取り消す")" title="@表示文言.取得("変更を取り消す")" disabled="@(DB名前変更ID==DB.Id)" data-ui-sound="edit" @onclick="()=>DB名前変更を下書きに追加Async(DB,DB.Name)"><操作アイコン 種類="戻す"/></button>
@@ -169,7 +173,11 @@
 <link rel="stylesheet" href="_content/Seamless.Management.Components/object-order.css"/>
 @if(!操作受付中か){
     <section class="起動状態案内" role="@起動状態ロール" aria-label="@表示文言.取得("Managerへの接続")">
-        <p>@表示文言.取得(起動状態メッセージ)</p>
+        @if(画面初期化失敗か){
+            <p>@表示文言.取得(起動状態メッセージ)</p>
+        }else{
+            <管理経過時計 操作キー="manager-startup" 状態="background" 案内="@表示文言.取得(起動状態メッセージ)" 初期描画に表示="true"/>
+        }
         <p>@表示文言.取得("接続できない場合は再読み込みしてください。ホストが停止した場合や期限切れの場合は、ホストから開き直してください。")</p>
         @if(画面初期化失敗か&&!string.IsNullOrWhiteSpace(案内)){<p>@案内</p>}
         <a href="./" data-enhance-nav="false">@表示文言.取得("再読み込み")</a>
@@ -202,7 +210,6 @@
     </template>
     <aside id="@サイドバーID" class="ナビゲーション" data-external-import-open="@外部取り込み表示か.ToString().ToLowerInvariant()">
         <div class="ブランド"><span class="ブランド印">S</span><strong>Seamless</strong><span class="接続点"></span><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを閉じる")" title="@表示文言.取得("サイドバーを閉じる")"><操作アイコン 種類="左"/></button></div>
-        <button class="検索入口" data-ui-sound="open" @onclick="パレットを開くAsync"><操作アイコン 種類="検索"/>@(表示文言.取得("コマンドを検索"))<kbd>Ctrl K</kbd></button>
         <div class="効果音設定" role="group" aria-label="@表示文言.取得("効果音")">
             <button type="button" class="ソース入口" data-ui-sound-toggle aria-pressed="true">@表示文言.取得("効果音")</button>
             <select data-ui-sound-preset aria-label="@表示文言.取得("効果音プリセット")">
@@ -220,13 +227,6 @@
                 </div>
             </details>
         </div>
-        @if(管理ソースを開けるか&&選択DBID is{} ソースDB&&文書一覧.TryGetValue(ソースDB,out var ソース文書)&&ソース文書.DB変更 is not{Delete:true}){
-            <button class="ソース入口" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(ソース文書,true)"><操作アイコン 種類="ソースを開く"/>Visual Studio</button>
-            <button class="ソース入口" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(ソース文書,false)"><操作アイコン 種類="ソースを開く"/>VS Code</button>
-            @if(開いた管理ソース.Contains(ソースDB)){
-                <button class="ソース入口" disabled="@(操作中か||ソース文書.未確定操作 is not null)" title="@表示文言.取得("VS Codeで保存してから終了します。")" data-ui-sound="close" @onclick="()=>管理ソース編集を終了Async(ソース文書)">@表示文言.取得("ソース編集を終了")</button>
-            }
-        }
         @if(ソース操作できるか){<button class="ソース入口" disabled="@操作中か" data-ui-sound="open" @onclick="ソリューションを開く時"><操作アイコン 種類="開く"/>@(表示文言.取得("ソリューションを開く"))</button>}
         <対象操作ホスト メニューを表示するか="false" 追加ボタンを表示するか="false" ID="databases" 未適用か="@表示DB一覧.Any(DB=>DB削除予定か(DB)||DBに変更があるか(DB.Id))" 名前="@表示文言.取得("データベース")" 選択中か="DB変更一覧表示か" 選択時="DB変更一覧を開くAsync" メニュー要求時="メニュー要求時Async">
             <span class="区分見出し">@(表示文言.取得("データベース")) (@表示DB一覧.Length)</span>
@@ -235,7 +235,7 @@
             @foreach(var DB in 表示DB一覧){
                 <対象操作ホスト メニューを表示するか="false" DB表示順対象か="true" 表示順ドラッグ可能か="DB表示順を保存できるか(DB.Id)" 追加ボタンを表示するか="false" @key="DB.Id" ID="@DB.Id" 未適用か="@(DB削除予定か(DB)||DBに変更があるか(DB.Id))" 名前="@DB表示名(DB)" 展開中か="DBツリー状態(DB.Id).展開中か" 展開変更時="展開=>DBツリー開閉時Async(DB.Id,展開)" 選択中か="@(選択DBID==DB.Id&&!(分類選択 is{} 分類&&分類.DB==DB.Id&&分類選択中か(DB.Id,分類.スキーマ,分類.種類))&&!テーブル一覧選択中か(DB.Id)&&!リレーションシップ選択中か(DB.Id)&&ツリー選択オブジェクト(DB.Id) is null&&選択スキーマ名.Length==0)" メニュー表示中か="@(メニューID==DB.Id)" 選択時="()=>DBを開く時Async(DB.Id)" 名前変更時="@(DB名を変更できるか(DB)?EventCallback.Factory.Create(this,()=>DB名前変更開始時(DB)):default)" メニュー要求時="メニュー要求時Async" 行操作="@DB行操作(DB)">
                     @{var 言語=DBの言語名(DB);}
-                    <span class="DBアイコン" role="img" title="@表示文言.取得(言語)" aria-label="@表示文言.取得(言語)"><操作アイコン 種類="@(言語=="関係代数"?"関係代数":"DB")"/></span>
+                    <span class="DBアイコン" role="img" title="@表示文言.取得(言語)" aria-label="@表示文言.取得(言語)"><操作アイコン 種類="@(言語=="rel"?"関係代数":"DB")"/></span>
                     @if(DB名前変更ID==DB.Id){
                         <span class="DB名前変更" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true"><インライン名前入力 名前="データベース名を変更" 初期値="@DB表示名(DB)" クラス="DB名前入力" 無効か="操作中か" 確定時="DB名前変更確定時Async" 取消時="DB名前変更取消時"/></span>
                     }else if(DB削除予定か(DB)){
@@ -315,15 +315,7 @@
                 }
                 </div>
             </div>
-            @if(DB保存先指定中か){
-                <div class="インライン保存先"><span>〈〉</span><input @ref="新保存先入力" aria-label="@表示文言.取得("プロジェクト保存先フォルダー")" placeholder="@表示文言.取得("プロジェクト保存先フォルダー")" @bind="新プロジェクト保存先" @bind:event="oninput" @onkeydown="保存先入力時Async" disabled="@プロジェクト生成中か"/><button class="主要ボタン" disabled="@(操作中か||プロジェクト生成中か||string.IsNullOrWhiteSpace(新プロジェクト保存先))" data-ui-sound="pending" data-manager-clock-action="project-create" data-manager-clock-label="@表示文言.取得("プロジェクトを生成中")" data-manager-clock-target="@作成完了DB名" @onclick="プロジェクト生成実行Async"><操作アイコン 種類="作成"/>@(表示文言.取得("作成"))</button><button class="控えめボタン" disabled="@プロジェクト生成中か" data-ui-sound="cancel" @onclick="プロジェクト生成スキップ"><操作アイコン 種類="後で"/>@(表示文言.取得("後で"))</button></div>
-                <p class="小案内">@(表示文言.取得("Enterで Server と Client を生成 · Escでスキップ"))</p>
-            }
             @if(次ページがあるか){<button class="控えめボタン" data-ui-sound="change" @onclick="次ページ時Async"><操作アイコン 種類="続きを取得"/>@(表示文言.取得("続きを取得"))</button>}
-        </div>
-        <button type="button" class="テキストボタン 文書復元ヘルプ入口" popovertarget="@(サイドバーID+"-restore")">@表示文言.取得("文書の復元")</button>
-        <div id="@(サイドバーID+"-restore")" class="文書復元ヘルプ" popover="auto">
-            <p class="小案内">@表示文言.取得("文書は同じ定義版・成果物・下書きで復元します。構造変更や名前変更をまたぐ復元には対応していません。入力内容や実行結果は保存しません。")</p>
         </div>
         @foreach(var 診断 in 文書復元案内){<p class="小案内" role="status">@表示文言.取得(診断)</p>}
         @if(文書復元待ち.Count>0){<p class="小案内" role="status">@表示文言.取得("未読込のDBに属する文書は、一覧の次ページを読み込んだ後に復元します。")</p>}
@@ -336,7 +328,7 @@
     <div class="サイドバー幅調整" data-sidebar-resize role="separator" tabindex="0" aria-orientation="vertical" aria-controls="@サイドバーID" aria-label="@表示文言.取得("サイドバーの幅")" aria-valuemin="200" aria-valuemax="600" aria-valuenow="254" title="@表示文言.取得("ドラッグまたは左右矢印で幅を変更 · Home・Endで最小・最大 · Escで取消")"></div>
     <span hidden data-ui-sound-notice="@操作完了音">@操作完了音番号</span>
     <main class="作業領域">
-        <header class="上部バー"><div class="ページ位置"><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを開閉")" title="@表示文言.取得("サイドバーを開閉")"><操作アイコン 種類="右"/></button>@if(環境名 is not null){<span class="環境名ラベル" data-environment-name data-production="@(運用環境か?"true":"false")" title="@表示文言.取得("このManagerがつながっているサーバーの環境")">@環境名</span>}<span class="パンくず">@表示文言.取得(作業場所)</span></div><div class="文書操作">@if(ビルド作業先 is not null){<span class="環境ラベル" data-build-work-location>@ビルド作業先@if(ビルド作業パス is not null){<span> (@ビルド作業パス)</span>}</span>}@if(テストDB is{} 実行中DB){<テスト実行情報 初期情報="実行中DB"/>}<サーバー資源通知/></div></header>
+        <header class="上部バー"><div class="ページ位置"><button type="button" class="サイドバー開閉" data-sidebar-toggle aria-controls="@サイドバーID" aria-expanded="true" aria-label="@表示文言.取得("サイドバーを開閉")" title="@表示文言.取得("サイドバーを開閉")"><操作アイコン 種類="右"/></button>@if(デバッガー接続中か){<span class="デバッガー接続ラベル" data-debugger-attached role="status">@表示文言.取得("デバッガー接続中")</span>}@if(!物理構成を表示するか){<span class="パンくず">@表示文言.取得(作業場所)</span>}</div><div class="文書操作">@if(ビルド作業先 is not null){<span class="環境ラベル" data-build-work-location>@ビルド作業先@if(ビルド作業パス is not null){<span> (@ビルド作業パス)</span>}</span>}@if(テストDB is{} 実行中DB){<テスト実行情報 初期情報="実行中DB"/>}</div></header>
         <div class="処理通知">
             <管理経過時計 操作キー="@作業時計.キー" 受付番号="作業時計.受付番号" 状態="@作業時計.状態" 案内="@作業時計.案内" 対象="@作業時計.対象" 経過ミリ秒="作業時計.経過ミリ秒" 進捗="作業時計.進捗"/>
             @if(表示中の操作 is{} 操作){
@@ -346,12 +338,15 @@
             }
             <span class="処理表示" role="status" data-manager-wait-client hidden><span data-manager-wait-text></span></span>
         </div>
+        <サーバー資源通知 表示するか="@(操作受付中か&&物理構成を表示するか)"/>
         @if(物理構成を表示するか){
             @if(作業画面を選択中か){<button type="button" class="控えめボタン" @onclick="()=>物理構成表示=false">元の作業画面へ戻る</button>}
             @if(操作受付中か){<物理構成ビュー 表選択="配置表を開くAsync"/>}
         }
         <div class="DB作業内容" hidden="@物理構成を表示するか">
-        @if(!ロール表示か&&!設定表示か&&!監査表示か&&!利用者管理表示か){
+        @if(監査表示か){
+            <div class="状態通知" aria-hidden="true"></div>
+        }else if(!ロール表示か&&!設定表示か&&!利用者管理表示か){
             <div class="状態通知" data-エラー="@エラーか.ToString().ToLowerInvariant()">
                 <div class="操作通知要約" data-操作結果 role="status">@案内</div>
                 <details class="操作通知" @key="適用バックアップ先">
@@ -387,18 +382,16 @@
             </section>
         }else if(選択DBID is{} 関係DB&&リレーションシップ選択中か(関係DB)&&現在文書 is{} 関係文書){
             var 関係ソース表示=リレーションシップCSharp表示.Contains(関係DB);
-            <表示タブ列 ラベル="@表示文言.取得("リレーションシップの表示")" 接頭辞="relationship"
+            <section class="文書領域 @(関係ソース表示?"コード文書":null)" aria-label="@表示文言.取得("リレーションシップ")">
+              <表示タブ列 ラベル="@表示文言.取得("リレーションシップの表示")" 接頭辞="relationship"
                       項目="@(new 表示タブ列.項目情報[]{new("source","C#","ソース"),new("graph",表示文言.取得("グラフ"))})"
                       選択ID="@(関係ソース表示?"source":"graph")" 選択変更時='値=>リレーションシップ表示変更(関係DB,値=="source")'
                       保持する欄='new[]{"graph"}'>
               <表示欄 Context="関係タブ">
                 @if(関係タブ=="source"){
                     var 関係=ツリー関係選択?.DB==関係DB?ツリー関係選択?.項目:null;
-                  <section class="文書領域 コード文書">
-                    @ビルド用ソース操作(関係文書)
                     <構造クラス表示 @key="関係" 定義="関係文書.定義" 関係表示か="true" 関係の参照元="@関係?.表" 選択した関係名="@関係?.名前"
                                  比較対象="(関係文書.公開定義,関係文書.基準版)" 検証診断="@(現在の検証(関係文書)?.Diagnostics??[])"/>
-                  </section>
                 }else{
             <リレーションシップ編集 @key="関係DB" DBID="@関係DB" 関係選択通知="項目=>図の関係選択を反映(関係DB,項目)" ツリー選択="@(ツリー関係選択?.DB==関係DB?ツリー関係選択?.項目:null)" 定義="関係文書.定義" 操作中か="操作中か" 編集可能か="@(関係文書.DB変更 is not{Delete:true}&&権限があるか(関係文書.DB.Name,ManagementPermission.Edit))" 反映時="(表,設計)=>リレーションシップ変更Async(関係文書,表,設計)" 関係改名時="(表,旧名,名前)=>リレーションシップ改名Async(関係文書,表,旧名,名前)" 位置変更時="(表,x,y)=>リレーション図位置変更Async(関係文書,表,x,y)" 表名変更時="(表,名前)=>リレーション図表名変更Async(関係文書,表,名前)" 列変更時="要求=>リレーション図列変更Async(関係DB,要求)" 型候補="型候補">
                 <下書き操作>
@@ -435,7 +428,8 @@
             </リレーションシップ編集>
                 }
               </表示欄>
-            </表示タブ列>
+              </表示タブ列>
+            </section>
         }else if(宣言選択 is{} 宣言&&選択作業文書ID==宣言.ID&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か){
             <section class="文書領域 コード文書" aria-label="@宣言.名前">
                 <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 接頭辞="declaration" 項目="@(宣言.パス is{} 宣言パス&&SourceEditor.IsRelationalPath(宣言パス)?関係代数だけのタブ:定義だけのタブ)">
@@ -461,9 +455,8 @@
                     <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 接頭辞="group" 項目="@(一括対象?表分類タブ:分類.種類=="RelationQuery"?関係代数だけのタブ:定義だけのタブ)"
                              選択ID="source" 選択変更時='値=>値=="data"?テーブル一覧を開くAsync(分類.DB):Task.CompletedTask'>
                         <表示欄>
-                            @ビルド用ソース操作(分類文書)
                             @if(分類.種類==ツリー展開状態.スキーマ分類){
-                                <構造クラス表示 @key="分類" 定義="分類文書.定義" スキーマ一覧="分類文書.スキーマ"
+                                <構造クラス表示 @key="分類" 定義="分類文書.定義" スキーマ一覧="分類文書.スキーマ" 全高か="true"
                                              比較対象="(分類文書.公開定義,分類文書.基準版)" 検証診断="@(現在の検証(分類文書)?.Diagnostics??[])"/>
                             }else{
                                 <構造クラス表示 @key="分類" 定義="分類文書.定義" 分類="(分類.スキーマ,分類.種類)"
@@ -482,9 +475,10 @@
             var 編集表=一括編集対象(データ文書).ToArray();
             var 変更表=行変更表(ID).ToArray();
             var 件数=変更表.Sum(表=>表.変更件数);
-            <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 接頭辞="group" 項目="表分類タブ" 選択ID="data"
-                      選択変更時='値=>値=="source"?ツリー分類選択時Async(ID,"","Table"):Task.CompletedTask'/>
-            <section class="文書領域 テーブル一括" id="group-data" role="tabpanel" aria-label="@表示文言.取得("テーブルのデータ")">
+            <section class="文書領域 テーブル一括" aria-label="@表示文言.取得("テーブルのデータ")">
+              <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 接頭辞="group" 項目="表分類タブ" 選択ID="data"
+                        選択変更時='値=>値=="source"?ツリー分類選択時Async(ID,"","Table"):Task.CompletedTask'>
+                <表示欄>
                 @if(件数>0){
                     <div class="文書見出し">
                         <div class="グリッド操作">
@@ -505,17 +499,21 @@
                         </select>
                     </label>
                 }
+                </表示欄>
+              </表示タブ列>
             </section>
         }else if(!ロール表示か&&!設定表示か&&!利用者管理表示か&&!プロジェクト表示か&&現在文書 is{} 所属文書&&現在対象文書 is{スキーマ:{} 所属名,スキーマか:true}){
             <section class="文書領域 コード文書" aria-label="@所属名">
                 <表示タブ列 ラベル="@表示文言.取得("文書の表示")" 接頭辞="schema" 項目="定義だけのタブ">
                     <表示欄>
                         <div class="文書見出し">
-                            <div>@ビルド用ソース操作(所属文書)</div>
                             <div class="文書操作">@定義履歴操作(所属文書)</div>
                         </div>
                         @作成入力欄(所属文書)
-                        <構造クラス表示 @key="所属名" 定義="所属文書.定義" スキーマ="@所属名"
+                        <構造クラス表示 @key="所属名" @ref="スキーマ比較欄" 定義="所属文書.定義" スキーマ="@所属名" 全高か="true"
+                                     編集対象一覧="所属文書.オブジェクト.Where(項目=>項目.Schema==所属名).ToArray()"
+                                     編集可能か="@(!操作中か&&所属文書.未確定操作 is null&&所属文書.DB変更 is not {Delete:true}&&権限があるか(所属文書.DB.Name,ManagementPermission.Edit))"
+                                     変更時="値=>比較本文を反映(所属文書,値)" 初回定義位置="定義移動位置(所属文書.DB.Id,所属名)" 定義を開く時="値=>定義ソースを開くAsync(所属文書,値)"
                                      比較対象="(所属文書.公開定義,所属文書.基準版)" 検証診断="@(現在の検証(所属文書)?.Diagnostics??[])"/>
                     </表示欄>
                 </表示タブ列>
@@ -531,7 +529,7 @@
                         選択変更時="ID=>DB表示変更時(文書.DB.Id,Enum.Parse<DBタブ>(ID))" タブ列を表示するか="@(DBタブ一覧.Length>1)"
                         保持する欄="new[]{nameof(DBタブ.定義),nameof(DBタブ.REL定義),nameof(DBタブ.CSharp),nameof(DBタブ.RELクエリ),nameof(DBタブ.SQL)}">
                     <表示欄 Context="表示するDBタブ">
-                @if((表示するDBタブ is nameof(DBタブ.REL定義) or nameof(DBタブ.RELクエリ))&&!文書.DB.HasRelationalSource&&!文書.定義.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path))){
+                @if((表示するDBタブ is nameof(DBタブ.REL定義) or nameof(DBタブ.RELクエリ))&&DBの言語名(文書.DB)!="rel"){
                     <p role="status">@表示文言.取得("表示できるREL定義がありません。")</p>
                 }else if(表示するDBタブ is nameof(DBタブ.CSharp) or nameof(DBタブ.RELクエリ)){
                         var RELか=表示するDBタブ==nameof(DBタブ.RELクエリ);
@@ -544,38 +542,39 @@
                                 下書き案内="@(!string.IsNullOrWhiteSpace(クエリ本文)&&文書.未適用か&&計画の検証キー(文書) is null?下書きデータ案内(文書):null)"/>
                         </CascadingValue>
                 }else if(表示するDBタブ==nameof(DBタブ.SQL)){
-                    <SQLクエリ @key="(文書.DB.Id,文書.基準版)" DBID="@文書.DB.Id" DB名="@文書.DB.Name" 公開版="文書.基準版" カタログ版="@this.カタログ版" 公開構造を取得="()=> (文書.公開スキーマ一覧,文書.公開オブジェクト一覧)"/>
+                    <SQLクエリ @key="(文書.DB.Id,文書.基準版)" DBID="@文書.DB.Id" DB名="@文書.DB.Name" 公開版="文書.基準版" カタログ版="@this.カタログ版" 公開構造を取得="()=> (文書.公開スキーマ一覧,文書.公開オブジェクト一覧)" 行更新時="SQL更新後Async"/>
                 }else if(表示するDBタブ==nameof(DBタブ.REL定義)){
                     <div class="DB定義コード"><div class="DB定義コード上段">@変更の比較(文書,true,true,true)</div></div>
-                }else if(表示するDBタブ==nameof(DBタブ.設定)){
-                    <管理DB校正設定 @key="文書.DB.Id" DBID="@文書.DB.Id" タブ内か="true"/>
-                }else if(表示するDBタブ==nameof(DBタブ.校正比較)){
-                    <DB校正比較 @key="(文書.DB.Id,文書.DB.Version,文書.DB.ArtifactHash)" DB="文書.DB"/>
-                }else if(表示するDBタブ==nameof(DBタブ.エクスポート)&&管理操作 is IManagementExportOperations){
-                    <DBエクスポート @key="(文書.DB.Id,文書.DB.Version)" DB="文書.DB" 操作="管理操作"/>
                 }else if(表示するDBタブ==nameof(DBタブ.定義)){
+            @if(DB保存先指定中か&&作成完了定義?.Id==文書.定義.Id){
+                <div class="インライン保存先"><span>〈〉</span><input @ref="新保存先入力" aria-label="@表示文言.取得("プロジェクト保存先フォルダー")" placeholder="@表示文言.取得("プロジェクト保存先フォルダー")" @bind="新プロジェクト保存先" @bind:event="oninput" @onkeydown="保存先入力時Async" disabled="@プロジェクト生成中か"/><button class="主要ボタン" disabled="@(操作中か||プロジェクト生成中か||string.IsNullOrWhiteSpace(新プロジェクト保存先))" data-ui-sound="pending" data-manager-clock-action="project-create" data-manager-clock-label="@表示文言.取得("プロジェクトを生成中")" data-manager-clock-target="@作成完了DB名" @onclick="プロジェクト生成実行Async"><操作アイコン 種類="作成"/>@(表示文言.取得("作成"))</button><button class="控えめボタン" disabled="@プロジェクト生成中か" data-ui-sound="cancel" @onclick="プロジェクト生成スキップ"><操作アイコン 種類="後で"/>@(表示文言.取得("後で"))</button></div>
+                <p class="小案内">@(表示文言.取得("Enterで Server と Client を生成 · Escでスキップ"))</p>
+            }
                 <div class="文書見出し"><div>
                     @if(文書.DB.PlacementError is{} 保存先の問題){<p role="status">@保存先の問題</p>}
                 </div>
                     <div class="文書操作 DB情報操作">
                         @if(現在対象文書 is not{スキーマか:true}){
+                            @ビルド用ソース操作(文書)
+                            @if(管理ソースを開けるか&&文書.DB変更 is not{Delete:true}){
+                                <button class="控えめボタン" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(文書,true)"><操作アイコン 種類="ソースを開く"/>Visual Studio</button>
+                                <button class="控えめボタン" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(文書,false)"><操作アイコン 種類="ソースを開く"/>VS Code</button>
+                                @if(開いた管理ソース.Contains(文書.DB.Id)){
+                                    <button class="控えめボタン" disabled="@(操作中か||文書.未確定操作 is not null)" title="@表示文言.取得("VS Codeで保存してから終了します。")" data-ui-sound="close" @onclick="()=>管理ソース編集を終了Async(文書)">@表示文言.取得("ソース編集を終了")</button>
+                                }
+                            }
                             <button type="button" class="控えめボタン" disabled="@操作中か" aria-expanded="@((下段 is not null).ToString().ToLowerInvariant())" @onclick="()=>定義の生成コード表示時Async(文書.DB.Id)">@表示文言.取得(下段 is null?"全ソースを表示":"生成コードを閉じる")</button>
                             @if(ソース操作できるか&&文書.DB変更 is not{Delete:true}&&権限があるか(文書.DB.Name,ManagementPermission.Edit)){
-                                <button type="button" class="控えめボタン" disabled="@(操作中か||文書.未確定操作 is not null)" @onclick="()=>プロジェクト保存開始時(文書)">@表示文言.取得("プロジェクト保存")</button>
+                                <button type="button" class="控えめボタン" disabled="@(操作中か||文書.未確定操作 is not null)" @onclick="()=>プロジェクト保存開始時(文書)">@表示文言.取得("開発ソリューションを作成")</button>
                                 <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>管理ソースを開くAsync(文書,null)">@表示文言.取得("プロジェクトを開く")</button>
                             }
                         }
-                        @if(オンラインバックアップ対応か&&文書.基準版>0&&!文書.DB.IsSystem&&現在対象文書 is not{スキーマか:true}&&権限があるか(文書.DB.Name,ManagementPermission.Manage)){
-                            <管理DBバックアップ @key="文書.DB.Id" 定義ID="@文書.定義.Id" DB名="@文書.DB.Name" 確認ファイルを取得できるか="@(権限があるか("*",ManagementPermission.Manage))"/>
+                        @if(現在対象文書 is not{スキーマか:true}&&文書.DB変更 is not{Delete:true}){
+                            @DBファイル操作(文書.DB)
                         }
                         @定義履歴操作(文書)
                     </div>
                 </div>
-                @if(文書.DB変更 is not{Delete:true}&&文書.定義.Source.Files.Length>1&&!Server.ExternalTransferService.IsSplitImportedDefinition(文書.定義)){
-                    <section class="DB情報" aria-label="@表示文言.取得("DB情報")">
-                        <dl class="対象情報"><dt>@表示文言.取得("ソースプロジェクト")</dt><dd>@文書.定義.Source.TargetFramework · @文書.定義.Source.Files.Length @表示文言.取得("ファイル")</dd></dl>
-                    </section>
-                }
                 @作成入力欄(文書)
                 @if(文書.構造診断 is not null){<p role="status">@文書.構造診断</p>}
                 <div class="DB定義コード @(下段 is null?null:"DB定義コード二段")">
@@ -583,7 +582,7 @@
                 @foreach(var 適用文書 in 現在対象文書 is{スキーマか:true}?[]:new[]{文書}.Concat(関数定義文書.Values.Where(項目=>項目.DB.Id==文書.DB.Id&&項目.未適用か))){
                     <section class="変更対象" aria-label="@適用文書.定義.Id">
                     @if(適用文書.定義.Kind==DefinitionKind.Query){<h2><操作アイコン 種類="関数"/>@適用文書.定義.Id</h2>}
-                    @変更の比較(適用文書,ReferenceEquals(文書,適用文書))
+                    @変更の比較(適用文書,ReferenceEquals(文書,適用文書),下段 is null&&ReferenceEquals(文書,適用文書))
                     </section>
                 }
                 </div>
@@ -613,6 +612,9 @@
             </section>
         }
         @if(現在対象文書 is{対象:null} 公開文書&&公開情報表示か(公開文書.DBID)&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!監査表示か&&!プロジェクト表示か){
+            @if(!公開文書.スキーマか){
+                <div class="文書操作 DB情報操作">@DBファイル操作(公開DB一覧[公開文書.DBID].DB)</div>
+            }
             <公開対象文書 DB="公開DB一覧[公開文書.DBID].DB" 状態="公開文書" 表示中か="true" 下書き対応か="@Gateway下書き対応か" SQL実行履歴対応か="@GatewaySQL実行履歴対応か"/>
         }
         @foreach(var 開いた文書 in 対象文書一覧.Values.Where(項目=>項目.対象 is not null)){
@@ -626,8 +628,7 @@
             var 一括表示=テーブル一覧選択中か(開いた文書.DBID)&&開いた文書.対象?.Kind is "Table" or "Set"&&一括表示表か(開いた文書.DBID,開いた文書.対象.Id);
             var 表示中=一括表示||選択作業文書ID==開いた文書.ID&&!ロール表示か&&!設定表示か&&!利用者管理表示か&&!監査表示か&&!プロジェクト表示か;
             <div @key="開いた文書.ID" hidden="@(!表示中)">
-                <対象文書ビュー 共有描画方式="@共有描画方式" 描画方式変更時="計画描画方式を記憶" 一括データ表示か="一括表示" 単独保存可能か="()=>単独行保存可能か(開いた文書.DBID)" データ編集可能か="@(!作業時計.実行中か&&行変更権限があるか(所有.DB.Name))" 表示変更通知="()=>InvokeAsync(StateHasChanged)" @ref="対象画面[開いた文書.ID]" ビルド用公開DB="クエリのビルド用公開DB(所有)" 状態="開いた文書" 定義="所有.定義" 公開定義="所有.公開定義" 公開対象="@(開いた文書.対象 is{} 選択対象?所有.公開時の項目(選択対象):null)" 比較本文変更時="値=>比較本文を反映(所有,値)" 検証診断="@(現在の検証(所有)?.Diagnostics??[])" DB名="@所有.DB.Name" 公開版="所有.基準版" 下書き版="適用前の版(所有)" 成果物ハッシュ="@所有.選択成果物?.BundleHash" 公開済みか="対象公開済みか(開いた文書)" 未保管か="所有.未保管か" 編集中の計画に対応するか="@(スナップショット計画対応か&&所有.定義.Kind==DefinitionKind.Database&&権限があるか(所有.DB.Name,ManagementPermission.Apply))" 計画の検証キー="計画の検証キー(所有)" 計画の検証版="現在の検証(所有)?.DraftRevision" 下書き競合か="@(所有.競合した下書き is not null)" 下書きありか="所有.未適用か" 削除予定か="@(所有.DB変更 is{Delete:true})" 表示中か="表示中" 編集可能か="@(!作業時計.実行中か&&権限があるか(所有.DB.Name,ManagementPermission.Edit)&&所有.未確定操作 is null)" 下書き実行可能か="CSharpクエリ可能か(所有)" 下書き実行案内="@(所有.未適用か&&計画の検証キー(所有) is null?下書きデータ案内(所有):null)" 実行可能か="@(開いた文書.対象?.Kind=="RegisteredFunction"?権限があるか(所有.DB.Name,ManagementPermission.Execute):権限があるか(所有.DB.Name,ManagementPermission.View))" 資源計測可能か="@(資源計測対応か&&権限があるか(所有.DB.Name,ManagementPermission.Manage))" 型候補="型候補" 定義変更時="値=>対象定義変更時Async(開いた文書,値)" DBを開く時="()=>DBを開く時Async(開いた文書.DBID)" 左の構造を開く時="()=>左の構造を開く(開いた文書.DBID,開いた文書.対象!)" 未保存変更時="()=>InvokeAsync(StateHasChanged)">
-                    <ビルド用操作>@ビルド用ソース操作(所有)</ビルド用操作>
+                <対象文書ビュー 共有描画方式="@共有描画方式" 描画方式変更時="計画描画方式を記憶" 一括データ表示か="一括表示" 校正比較DB="校正比較DB(所有)" 単独保存可能か="()=>単独行保存可能か(開いた文書.DBID)" データ編集可能か="@(!作業時計.実行中か&&行変更権限があるか(所有.DB.Name))" 表示変更通知="()=>InvokeAsync(StateHasChanged)" @ref="対象画面[開いた文書.ID]" ビルド用公開DB="クエリのビルド用公開DB(所有)" 状態="開いた文書" 定義="所有.定義" 公開定義="所有.公開定義" 公開対象="@(開いた文書.対象 is{} 選択対象?所有.公開時の項目(選択対象):null)" 比較本文変更時="値=>比較本文を反映(所有,値)" 定義を開く時="値=>定義ソースを開くAsync(所有,値)" 検証診断="@(現在の検証(所有)?.Diagnostics??[])" DB名="@所有.DB.Name" 公開版="所有.基準版" 下書き版="適用前の版(所有)" 成果物ハッシュ="@所有.選択成果物?.BundleHash" 公開済みか="対象公開済みか(開いた文書)" 未保管か="所有.未保管か" 編集中の計画に対応するか="@(スナップショット計画対応か&&所有.定義.Kind==DefinitionKind.Database&&権限があるか(所有.DB.Name,ManagementPermission.Apply))" 計画の検証キー="計画の検証キー(所有)" 計画の検証版="現在の検証(所有)?.DraftRevision" 下書き競合か="@(所有.競合した下書き is not null)" 下書きありか="所有.未適用か" 削除予定か="@(所有.DB変更 is{Delete:true})" 表示中か="表示中" 編集可能か="@(!作業時計.実行中か&&権限があるか(所有.DB.Name,ManagementPermission.Edit)&&所有.未確定操作 is null)" 下書き実行可能か="CSharpクエリ可能か(所有)" 下書き実行案内="@(所有.未適用か&&計画の検証キー(所有) is null?下書きデータ案内(所有):null)" 実行可能か="@(開いた文書.対象?.Kind=="RegisteredFunction"?権限があるか(所有.DB.Name,ManagementPermission.Execute):権限があるか(所有.DB.Name,ManagementPermission.View))" 資源計測可能か="@(資源計測対応か&&権限があるか(所有.DB.Name,ManagementPermission.Manage))" 型候補="型候補" 定義変更時="値=>対象定義変更時Async(開いた文書,値)" DBを開く時="()=>DBを開く時Async(開いた文書.DBID)" 左の構造を開く時="()=>左の構造を開く(開いた文書.DBID,開いた文書.対象!)" 未保存変更時="()=>InvokeAsync(StateHasChanged)">
                     <生成欄>
                         @if(対象の生成コード is{} 対象生成&&対象生成.文書==開いた文書.ID){
                             var 下段=対象生成.表示;
@@ -638,10 +639,20 @@
             </div>
             }
         }
-        <footer class="作業フッター"><span>@(表示文言.取得("Ctrl K コマンド検索"))</span></footer>
         </div>
     </main>
     @if(外部取り込み表示か&&管理操作 is IManagementTransferOperations 外部操作){<外部DB取り込み 操作="外部操作" Gatewayへ公開か="@Gateway公開カタログか" 履歴キー="@外部接続履歴キー" 閉じる時="外部取り込み閉じる時Async" 完了時="外部取り込み完了時Async"/>}
+    @if(DB管理画面 is{} 管理画面&&DB一覧.FirstOrDefault(DB=>DB.Id==管理画面.DBID) is{} 管理対象DB&&
+        (管理画面.設定か?管理対象DB.CanManageCalibrationSettings:選択DBID==管理対象DB.Id&&現在対象文書 is{対象:null,スキーマか:false}&&DBエクスポート可能か(管理対象DB))){
+        <div class="生成コード表示" role="dialog" aria-labelledby="database-action-title">
+            <header class="生成コード見出し">
+                <h2 id="database-action-title">@表示文言.取得(管理画面.設定か?"DB 設定":"エクスポート") · @管理対象DB.Name</h2>
+                <button type="button" class="控えめボタン" @onclick="DB管理画面を閉じる">@表示文言.取得("閉じる")</button>
+            </header>
+            @if(管理画面.設定か){<管理DB校正設定 @key="管理対象DB.Id" DBID="@管理対象DB.Id" タブ内か="true"/>}
+            else if(管理操作 is IManagementExportOperations){<DBエクスポート @key="(管理対象DB.Id,管理対象DB.Version)" DB="管理対象DB" 操作="管理操作"/>}
+        </div>
+    }
     @if(関係代数変換元 is not null){
         <div class="生成コード表示" data-manager-clock-scope role="dialog" aria-labelledby="relation-conversion-name">
             <header class="生成コード見出し">

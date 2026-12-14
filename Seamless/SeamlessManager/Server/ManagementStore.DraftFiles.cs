@@ -88,16 +88,17 @@ public sealed partial class ManagementStore{
         return reader.ReadToEnd();
     }
 
-    internal Draft? ReadDraft(string owner,string id,bool refresh=false){
-        if(this.FindDraftFile(owner,id) is not{} entry){
-            var published=this.Read<DefinitionVersion>("active",id);
-            return published is not null&&published.Definition.Kind==DefinitionKind.Database&&this.HasDeletionMarker(published.Database)?this.MarkerDraft(owner,published):null;
+    internal Draft? ReadDraft(string owner,string id,bool refresh=false,Action<Definition?,DefinitionVersion?>? authorize=null){
+        var selected=this.FindDraftFile(owner,id);
+        var active=this.Read<DefinitionVersion>("active",id);
+        authorize?.Invoke(selected?.File.Draft?.Definition,active);
+        if(selected is not{} entry){
+            return active is not null&&active.Definition.Kind==DefinitionKind.Database&&this.HasDeletionMarker(active.Database)?this.MarkerDraft(owner,active):null;
         }
         var draft=entry.File.Draft!;
         if(draft.Definition.Id!=entry.File.Row.DatabaseId||Normalize(draft.Owner)!=Normalize(entry.File.Row.Owner)){
             throw new InvalidDataException("下書きのDB IDまたは所有者が一致しません。"+entry.Path);
         }
-        var active=this.Read<DefinitionVersion>("active",id);
         if(draft.DatabaseChange is{ExpectedName:not null} change&&active is not null&&change.ExpectedName!=active.Database){
             draft=draft with{DatabaseChange=change with{ExpectedName=active.Database}};
         }
@@ -271,6 +272,17 @@ public sealed partial class ManagementStore{
     }
 
     internal bool HasDraftChanges(Draft draft)=>HasDraftChanges(draft,this.Read<DefinitionVersion>("active",draft.Definition.Id));
+
+    internal bool CanSaveDatabaseDeletionMarkerOnly(Draft draft,DefinitionVersion active){
+        if(draft.Definition.Kind!=DefinitionKind.Database||draft.BaseVersion!=active.Version
+            ||this.FindDraftFile(draft.Owner,draft.Definition.Id) is not null
+            ||HasDraftChanges(draft with{DatabaseChange=null},active)){return false;}
+        return draft.DatabaseChange switch{
+            {Delete:true,NameBeforeDeletion:null}=>draft.Revision==checked((active.AppliedDraftRevision??0)+1),
+            null=>this.HasDeletionMarker(active.Database),
+            _=>false
+        };
+    }
 
     private static bool HasDraftChanges(Draft draft,DefinitionVersion? active){
         if(active is null||draft.DatabaseChange is not null||draft.QueryRenames is {Length:>0}){return true;}

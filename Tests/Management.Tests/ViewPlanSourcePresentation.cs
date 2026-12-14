@@ -13,6 +13,25 @@ namespace Management.Tests;
 
 public sealed class ViewPlanSourcePresentation{
     [Fact]
+    public void UnifiedDiagramKeepsTheGeneratedStructure(){
+        const string body="{ return PrivateCustomerNumber; }";
+        var rangeStart=body.IndexOf("return",StringComparison.Ordinal);
+        var hash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(body)));
+        var source=new ExecutionPlanNode("source","SourceOperator","PrivateCustomerNumber",[],null,"Private.cs",1,6,new()){Layer="Original"};
+        var operation=source with{Id="logical",Layer="Selected",Kind="LibraryOperator"};
+        var code=new GeneratedExecutionCode("Available","Query",hash,body,[new(0,"Block",true,"None",[new("operation","Return",rangeStart,6,null,null,false)],null)],[],[],[]){
+            PlanRanges=[new("logical",rangeStart,6)]
+        };
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Query","test",new('A',64),hash,[source,operation],JsonSerializer.SerializeToElement(new{})){
+            GeneratedCode=code,Edges=[new("source","logical","SourceMapping")]
+        };
+        var diagram=計画グラフ配置.三段階(plan,new([plan],"Query"),null,false);
+        Assert.Equal(new[]{"Original","Selected","GeneratedControl"},diagram.Nodes.Select(node=>node.Layer));
+        Assert.Contains(diagram.Edges,edge=>edge.From==diagram.Nodes[1].Id&&edge.To==diagram.Nodes[2].Id&&edge.Kind=="SourceMapping");
+        Assert.Equal(3,計画グラフ配置.作成(diagram,計画表示層.すべて,true).領域.Count(region=>!region.記録なしか));
+    }
+
+    [Fact]
     public void SelectedViewKeepsItsClosingBraceAndOmitsAdjacentViews(){
         const string text="""
             class Views{
@@ -28,8 +47,8 @@ public sealed class ViewPlanSourcePresentation{
         var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Target","test",new('A',64),new('B',64),[node],JsonSerializer.SerializeToElement(new{}));
         var result=Assert.Single(計画コード表示.元コード(plan,source));
         Assert.Equal(3,result.開始行);
-        Assert.StartsWith("    int Target()",result.本文);
-        Assert.EndsWith("    }",result.本文);
+        Assert.StartsWith("int Target(){",result.本文);
+        Assert.EndsWith("\n}",result.本文);
         Assert.DoesNotContain("Before",result.本文);
         Assert.DoesNotContain("After",result.本文);
         var range=Assert.Single(result.範囲);
@@ -72,6 +91,8 @@ public sealed class ViewPlanSourcePresentation{
             var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.True(html.IndexOf("OriginalCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"original\"",StringComparison.Ordinal));
             Assert.True(html.IndexOf("ActualCall();",StringComparison.Ordinal)<html.IndexOf("data-ノード-id=\"selected\"",StringComparison.Ordinal));
+            Assert.Contains("aria-label=\"最適化前C#をコピー\"",html);
+            Assert.Contains("aria-label=\"最適化後をコピー\"",html);
             await comparison!.コード位置選択Async("selected",after.範囲[0].開始);
             html=WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.Contains("対応範囲 2件",html);
@@ -86,6 +107,28 @@ public sealed class ViewPlanSourcePresentation{
     }
 
     [Fact]
+    public async Task RelationalPlanDisplaysTranslatedCSharpWithoutFLinqMetadata(){
+        const string rel="Products = Items";
+        var source=new SourceSnapshot("1",[new("Products.rel",rel)],[]);
+        var input=new ExecutionPlanNode("rel:0","SourceInput","Items",[],null,"Products.rel",11,5,new(){
+            [global::Seamless.Management.DatabaseDesigner.RelationalCSharpProperty]="extension(global::Sample.Db.IReader q){\n    public int Products=>q.Items.Count;\n}\n"
+        }){Layer="Original"};
+        var plan=new global::Seamless.Management.ExecutionPlanDocument(2,"Products","test",source.Hash(),new('B',64),[input],JsonSerializer.SerializeToElement(new{}));
+        using var provider=new ServiceCollection().AddLogging().AddSingleton<IJSRuntime,Scripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<最適化比較>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                {"計画",plan},{"確認済みソース",source},{"三段階か",true},{"展開記録なしか",true}
+            }));
+            var html=WebUtility.HtmlDecode(component.ToHtmlString());
+            Assert.Contains("元の rel",html,StringComparison.Ordinal);
+            Assert.Contains("RELから生成したC#",html,StringComparison.Ordinal);
+            Assert.Contains("最適化後をコピー",html,StringComparison.Ordinal);
+            Assert.DoesNotContain("この計画には最終生成C#構造の記録がありません。",html,StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task IdenticalConstantIsDrawnOnceForBothStages(){
         var before=new ExecutionPlanNode("before","Constant","42",[],null,"Query.cs",7,2,new()){Layer="Original"};
         var after=before with{Id="after",Layer="Selected",Properties=new(before.Properties)};
@@ -96,6 +139,7 @@ public sealed class ViewPlanSourcePresentation{
             var component=await renderer.RenderComponentAsync<最適化比較>(ParameterView.FromDictionary(new Dictionary<string,object?>{{"計画",plan}}));
             var html=WebUtility.HtmlDecode(component.ToHtmlString());
             Assert.Contains("aria-label=\"最適化前後\"",html);
+            Assert.DoesNotContain("data-コードコピー=",html);
             Assert.Contains("data-ノード-id=\"before\"",html);
             Assert.DoesNotContain("data-ノード-id=\"after\"",html);
             Assert.DoesNotContain("aria-label=\"表示用Result\"",html);
@@ -136,7 +180,7 @@ public sealed class ViewPlanSourcePresentation{
             var html=WebUtility.HtmlDecode(rendered.ToHtmlString());
             Assert.DoesNotContain("対象クエリ / メソッド",html);
             Assert.Single(System.Text.RegularExpressions.Regex.Matches(html,"class=\"最適化比較\""));
-            Assert.Equal(2,System.Text.RegularExpressions.Regex.Matches(html,"class=\"計画グラフ詳細\"").Count);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(html,"class=\"計画グラフ詳細\""));
             foreach(var node in combined.計画.Nodes){
                 Assert.Single(System.Text.RegularExpressions.Regex.Matches(html,$"data-ノード-id=\"{node.Id}\""));
             }

@@ -2,6 +2,9 @@ namespace Seamless.Management;
 
 /// <summary>画面が共用する管理操作。実行先の所有権と認証は各実行形態が管理する。</summary>
 public interface IManagementOperations{
+    /// <summary>接続先のサーバープロセスにデバッガーが接続中かを取得する。</summary>
+    Task<bool> IsDebuggerAttachedAsync(CancellationToken cancellationToken=default)=>
+        throw new ManagementException("Unsupported","この接続先はデバッガーの接続状態の取得に対応していません。");
     Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
         Task.FromException<DatabaseCalibrationSettings>(new ManagementException("Unsupported","この接続は DB の省メモリ設定に対応していません。"));
     Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>

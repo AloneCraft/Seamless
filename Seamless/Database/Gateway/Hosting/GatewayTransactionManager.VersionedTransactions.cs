@@ -30,7 +30,7 @@ public sealed partial class GatewayTransactionManager{
     }
     internal QueryResult ExecuteReadStatement(SessionContext session,Func<QueryResult> execute,bool metadataOnly=false){
         var transaction=this.StartReadStatement(session);
-        try{var result=transaction.Scope!.ExecuteOwnedOperation(execute);if(metadataOnly||result.Columns.Count==0){this.EndReadStatement(session,transaction);return result;}return new(result.Columns,session.Enumerate(Rows()),result.RowsAffected);IEnumerable<object?[]> Rows(){using var iterator=result.Rows.GetEnumerator();try{while(transaction.Scope.ExecuteOwnedOperation(iterator.MoveNext)){yield return iterator.Current;}}finally{this.EndReadStatement(session,transaction);}}}
+        try{var result=transaction.Scope!.ExecuteOwnedOperation(execute);if(metadataOnly||result.Columns.Count==0){this.EndReadStatement(session,transaction);return result;}return result.WithRows(session.Enumerate(Rows()));IEnumerable<object?[]> Rows(){using var iterator=result.Rows.GetEnumerator();try{while(transaction.Scope.ExecuteOwnedOperation(iterator.MoveNext)){yield return iterator.Current;}}finally{this.EndReadStatement(session,transaction);}}}
         catch{this.EndReadStatement(session,transaction);throw;}
     }
     internal void EndReadStatement(SessionContext session,LogicalTransaction transaction){
@@ -46,7 +46,7 @@ public sealed partial class GatewayTransactionManager{
             var results=scope is null?execute():scope.ExecuteOwnedOperation(execute);
             if(materialized){this.EndReadStatement(session,transaction);return results;}
             if(scope is null){return results;}
-            return results.Select(result=>new QueryResult(result.Columns,session.Enumerate(Rows(result)),result.RowsAffected)).ToArray();
+            return results.Select(result=>result.WithRows(session.Enumerate(Rows(result)))).ToArray();
         }catch{
             this.EndReadStatement(session,transaction);
             throw;

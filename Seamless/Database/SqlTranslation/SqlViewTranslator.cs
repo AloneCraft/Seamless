@@ -24,7 +24,7 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
     internal Func<string,string,string?>? ViewDefinition{get;init;}
     /// <summary>ビューを1つ訳す。</summary>
     public ViewTranslation Translate(string schema,string name,string definition)=>this.Translate(schema,name,definition,false);
-    internal ViewTranslation Translate(string schema,string name,string definition,bool preserveDuplicateRows){
+    internal ViewTranslation Translate(string schema,string name,string definition,bool preserveDuplicateRows,bool useClrResultTypes=false){
         var diagnostics=new List<TranslationDiagnostic>();
         try{
             var (query,columnNames,xmlNamespaces)=Parse(definition);
@@ -49,7 +49,6 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             var names=new CSharpNameScope();
             names.Reserve(typeName);
             names.Reserve(SqlColumnDeclarations.Field);
-            names.Reserve("__TranslatedSqlView");
             var columns=new List<ViewColumn>();
             for(var index=0;index<items.Count;index++){
                 var columnName=columnNames?[index]??items[index].Name;
@@ -61,11 +60,20 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 if(SqlTypeRules.IsNull(type)){
                     type=SqlTypeRules.Int;
                 }
-                columns.Add(new(columnName,unique,type,CSharpEmitter.OutputType(type)));
+                var csharpType=useClrResultTypes?type.Name switch{
+                    "xml"=>"global::Seamless.Database.SqlXmlValue?",
+                    "money"=>"global::Seamless.Database.SqlServer.Types.Money?",
+                    "smallmoney"=>"global::Seamless.Database.SqlServer.Types.SmallMoney?",
+                    _=>CSharpEmitter.OutputType(type)
+                }:CSharpEmitter.OutputType(type);
+                columns.Add(new(columnName,unique,type,csharpType));
             }
             var declarations=new StringBuilder();
-            foreach(var column in columns){
+            for(var index=0;index<columns.Count;index++){
+                var column=columns[index];
                 if(column.Type.Name is "smallint" or "tinyint" or "int" or "bigint" or "uniqueidentifier" or "hierarchyid" or "geometry" or "geography"){continue;}
+                if(useClrResultTypes&&(UsesClrResultType(column.Type)||bound is BoundSelect&&items[index].Expression is BoundCall{
+                    Method:"global::Seamless.Database.SqlServer.Functions.XmlFunctions.DecimalValue"})){continue;}
                 SqlColumnDeclarations.Append(declarations,column.CSharpName,new(column.Type.Length??-1,column.Type.Name){
                     Precision=column.Type.Precision??-1,Scale=column.Type.Scale??-1
                 },"    ");
@@ -75,8 +83,8 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
                 (column.CSharpName.TrimStart('@')==column.Name?"":$"[property:global::Seamless.Database.SqlName({CSharpNames.String(column.Name)})]")+
                 (column.Type.Collation is{} collation&&SqlTypeRules.IsString(column.Type)
                     ?$"[property:global::Seamless.Database.Collation({CSharpNames.String(collation)})]":"")+
-                $"{column.CSharpType} {column.CSharpName}"))}){{\ninternal const bool __TranslatedSqlView=true;\n"+
-                (declarations.Length==0?"":$"internal static readonly global::Seamless.Database.TableColumnRule[] {SqlColumnDeclarations.Field}=[\n{declarations}];\n")+"}";
+                $"{column.CSharpType} {column.CSharpName}"))})"+
+                (declarations.Length==0?";":$"{{\ninternal static readonly global::Seamless.Database.TableColumnRule[] {SqlColumnDeclarations.Field}=[\n{declarations}];\n}}");
             var original=bound;
             var requiresDefaultDateTime=false;
             var fixedComparison=AppContext.TryGetSwitch(ExpandViewPredicateSwitch,out var compare)&&compare;
@@ -86,17 +94,17 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             }
             var types=columns.Select(static column=>column.Type).ToList();
             var expression=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders)
-                .Query(bound,rowType,types,preserveDuplicateRows);
+                .Query(bound,rowType,types,preserveDuplicateRows,useClrResultTypes);
             if(requiresDefaultDateTime){
                 var unchanged=new CSharpEmitter(offerImportedLeftPrimaryKey:this.catalog.UseNamespaceReaders)
-                    .Query(original,rowType,types,preserveDuplicateRows);
+                    .Query(original,rowType,types,preserveDuplicateRows,useClrResultTypes);
                 var site=CSharpNames.String(schema+"."+name);
                 var choice=fixedComparison
                     ?$"global::Seamless.Database.SqlServer.Functions.SqlTemporal.CanUseDefaultDateTimeForPredicatePushdown({site})"
                     :$"{this.catalog.ContainerType}.__ChooseExpandedPredicate(q.Database,{site})";
                 expression=$"({choice}?({expression}):({unchanged}))";
             }
-            // [名前] ビューの名前はプロパティ名、スキーマは受け手(I<スキーマ>Reader)。SQL の名前が違うときだけ SqlName で持つ。
+            // [名前] ビューの名前はプロパティ名、スキーマは受け手(<スキーマ>.IReader)。SQL の名前が違うときだけ SqlName で持つ。
             var sqlName=typeName.TrimStart('@')==name?"":$"[global::Seamless.Database.SqlName({CSharpNames.String(name)})]";
             var member=$"{sqlName}public global::Seamless.Collections.ISet<{rowType}> {typeName}=>{expression};";
             return new(schema,name,rowType,rowSource,member,columns,diagnostics);
@@ -105,6 +113,14 @@ public sealed class SqlViewTranslator(TranslationCatalog catalog){
             return new(schema,name,null,null,null,[],diagnostics);
         }
     }
+
+    private static bool UsesClrResultType(SqlTypeDescriptor type)=>type.Name switch{
+        "bit" or "date" or "real" or "nchar" or "nvarchar" or "datetime" or "smalldatetime" or "xml" or "money" or "smallmoney"=>true,
+        "float"=>type.Precision is null or 53,
+        "time" or "datetime2" or "datetimeoffset"=>type.Scale is null or 7,
+        "varbinary"=>type.Length is null or -1,
+        _=>false
+    };
     /// <summary>訳したビューをまとめて1つの C# ファイルにする。訳せなかったものは含めない。</summary>
     public string SourceFile(IEnumerable<ViewTranslation> translations){
         var succeeded=translations.Where(static translation=>translation.Succeeded).ToList();

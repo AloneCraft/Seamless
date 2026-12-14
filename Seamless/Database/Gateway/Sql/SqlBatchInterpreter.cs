@@ -317,7 +317,7 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
             session.DynamicSqlDepth++;
             try{
                 foreach(var result in engine.ExecuteModuleBatch(text,session)){
-                    this.results.Add(new QueryResult(result.Columns,result.Rows.ToList(),result.RowsAffected));
+                    this.results.Add(result.WithRows(result.Rows.ToList()));
                 }
             }finally{session.DynamicSqlDepth--;}
             return true;
@@ -367,8 +367,7 @@ internal sealed class SqlBatchInterpreter(SqlExecutionEngine engine,string sql,S
         var previous=session.PreferQueryEngine;session.PreferQueryEngine=true;
         try{
             var result=engine.Execute(text,session,list,bound);
-            var columns=result.Columns;var rows=result.Rows.ToList();
-            return new QueryResult(columns,rows,result.RowsAffected);
+            return result.WithRows(result.Rows.ToList());
         }finally{session.PreferQueryEngine=previous;}
     }
 

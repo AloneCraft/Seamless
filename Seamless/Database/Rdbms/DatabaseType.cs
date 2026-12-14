@@ -21,4 +21,6 @@ public sealed record DatabaseType(
     /// <summary>型付きの xml の列が文書(DOCUMENT、根の要素が1つ)だけを持つ。false は断片も持てる(CONTENT)。</summary>
     public bool IsXmlDocument{get;init;}
     internal string? TextBufferType{get;init;}
+    internal string? DecimalFormatType{get;init;}
+    internal string? XmlSchemaType{get;init;}
 }

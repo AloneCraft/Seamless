@@ -26,7 +26,9 @@ public static partial class DatabaseDesigner{
     public static CatalogObject[] Objects(Definition definition)=>ReadDatabaseStructure(definition).Objects;
     internal static (CatalogObject[] Objects,string[] Schemas) ReadDatabaseStructure(Definition definition,CSharpCompilation? input=null){
         var compilation=input??Compilation(definition);var container=Container(compilation,definition);
-        var schemas=Schemas(definition);
+        var declarations=SourceStructure.Read(definition.Source).Objects;
+        var relations=RelationalSourceObjects(definition).ToArray();
+        var schemas=Schemas(container,declarations,relations);
         var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var positions=new Dictionary<string,(int File,int Offset)>(StringComparer.Ordinal);
         var files=definition.Source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
@@ -37,7 +39,7 @@ public static partial class DatabaseDesigner{
         // [共存] 手書きの表のプロパティが使う行の型は、DB の生成器が表のプロパティを作らないので、宣言だけの表として数えない。
         var handWritten=new HashSet<string>(StringComparer.Ordinal);
         Walk(container,"","");
-        foreach(var item in SourceStructure.Read(definition.Source).Objects.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&!handWritten.Contains(item.Type))){
+        foreach(var item in declarations.Where(item=>item.Root==container.ContainingNamespace.ToDisplayString()&&item.Kind!="Views"&&!handWritten.Contains(item.Type))){
             var path=string.Join(".",new[]{item.Schema,item.Name}.Where(value=>value.Length>0));
             var entry=new CatalogObject(path,item.Name,item.Schema,"Table",item.Type);
             if(item.Kind=="Relations"){
@@ -50,7 +52,7 @@ public static partial class DatabaseDesigner{
                 Remember(query.Path,query.Syntax.SyntaxTree.FilePath,query.Syntax.SpanStart);
             }
         }
-        foreach(var query in RelationalSourceObjects(definition)){
+        foreach(var query in relations){
             if(query.SourceDeclaration is{} source&&objects.TryAdd(query.Id,query)){Remember(query.Id,source.Path,source.Start);}
         }
         return (objects.Values.OrderBy(item=>positions.GetValueOrDefault(item.Id,(int.MaxValue,int.MaxValue))).ToArray(),schemas);
@@ -68,7 +70,7 @@ public static partial class DatabaseDesigner{
                     if(type.ContainingNamespace.ToDisplayString()!="Seamless.Database"){continue;}
                     // 取引を通さない表(db.X、Set<T>)は一覧と行のデータだけ。構造の編集は C# で行う。
                     // Relation は表(Kind は Table)として数え、印 UsesRelation で分ける(公開済みの目録と同じ)。
-                    var kind=type.Name switch{"Table" or "Relation"=>"Table","MaterializedView"=>"View","Set"=>"Set",_=>null};
+                    var kind=type.Name switch{"Table" or "Relation"=>"Table","Set"=>"Set",_=>null};
                     if(kind is null||type.TypeArguments.Length==0){continue;}
                     objects.Add(path,new(path,member.Name,schema,kind,TypeName(type.TypeArguments[^1])){UsesRelation=type.Name=="Relation"});
                     var declared=member is IPropertySymbol table&&IsGeneratedTable(table)?type.TypeArguments[^1]:member;
@@ -261,7 +263,8 @@ public static partial class DatabaseDesigner{
             resultType=design.Kind==DatabaseQueryKind.Property?qualified:SetTypePrefix+qualified+">";
         }
         var standaloneProperty=design.Kind==DatabaseQueryKind.Property;
-        var receiver="global::"+(standaloneProperty?container.ToDisplayString():ns)+"."+ReaderInterfaceName(design.Schema);
+        var receiver=design.Schema.Length>0?"global::"+ns+"."+ScopedReaderName(design.Schema)
+            :"global::"+(standaloneProperty?container.ToDisplayString():ns)+".IReader";
         var newLine=SourceNewLine.Default;
         const string bodyMarker="__SeamlessQueryBody__();";
         var body=formatBody?queryBody:bodyMarker;
