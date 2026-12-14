@@ -4,6 +4,64 @@ using Seamless.Management;
 using Seamless.Management.Server;
 namespace Management.Tests;
 public sealed partial class SourceProjectBuildInspection{
+    // 画面と IDE の試験をまたいで同じ隔離データを照合する。既存の保存先を初期化しない。
+    internal static async Task<int> DevelopmentSampleProcess(string[] args){
+        string directory;
+        if(args is ["new"]){
+            var root=Path.Combine(@"F:\Seamless","manager-inline-"+Guid.NewGuid().ToString("N"));
+            directory=Path.Combine(root,"rel-samples-"+Guid.NewGuid().ToString("N"));
+            SourceWorkspace.CheckLinks(root);
+            if(Path.Exists(root)){throw new IOException("隔離先が既に存在します。");}
+            Directory.CreateDirectory(root);
+            CreateSampleV3(directory);
+        }else if(args is ["record" or "verify",var existing]){
+            directory=Path.GetFullPath(existing);
+            if(!System.Text.RegularExpressions.Regex.IsMatch(directory,@"\AF:\\Seamless\\manager-inline-[a-f0-9]{32}\\rel-samples-[a-f0-9]{32}\z")||
+                !File.Exists(Path.Combine(directory,"management.lock"))){throw new ArgumentException("画面試験用の隔離先を指定してください。");}
+            SourceWorkspace.CheckLinks(directory);
+        }else{throw new ArgumentException("--development-sample new | record <試験用 DB> | verify <試験用 DB>");}
+        var verify=args[0]=="verify";
+        var output=Path.GetDirectoryName(directory)!;
+        var baseline=Path.Combine(output,"before-release.json");
+        using var host=InProcessManagementHost.Open(directory);
+        var db=await host.GetDefinitionAsync(RelationalSampleDatabase.Id);
+        Assert.Equal(verify?4L:3L,db.Version);
+        var queries=await SampleQueries(host,directory,db);
+        var rows=await SampleRows(host);
+        var drafts=new SortedDictionary<string,string>(StringComparer.Ordinal);
+        foreach(var path in Directory.EnumerateFiles(Path.Combine(directory,"drafts"),"*",SearchOption.AllDirectories)){
+            // 21 件の登録クエリと別ユーザーの下書きは編集・適用の対象外。
+            if(Path.GetFileName(path)!="Draft.cs"){
+                const string header="// Seamless draft: ";
+                var line=File.ReadLines(path).First();
+                Assert.StartsWith(header,line);
+                using var metadata=JsonDocument.Parse(line[header.Length..]);
+                if(metadata.RootElement.GetProperty("row").GetProperty("owner").GetString()!="sample-editor"){continue;}
+            }
+            drafts.Add(Path.GetRelativePath(directory,path),Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))));
+        }
+        Assert.Equal(22,drafts.Count);
+        var content=JsonSerializer.Serialize(new{Directory=directory,Rows=rows,Queries=queries.Select(item=>new{item.Id,item.Hash,item.Rows}),Drafts=drafts});
+        if(verify){
+            Assert.Equal(File.ReadAllText(baseline),content);
+            Assert.Contains(db.Definition.Source.Files,file=>file.Path=="追加.cs");
+            Assert.Contains(db.Definition.Source.Files,file=>file.Path=="見本.rel"&&file.Text.Contains("顧客の注文(int 対象顧客)",StringComparison.Ordinal));
+            var solution=Path.Combine(output,"solution");
+            var built=Path.Combine(solution,"Server","bin","Release-O3","Off","net10.0","Database","Seamless.UserDatabase.dll");
+            var generation=Path.Combine(directory,db.StoragePath);
+            Assert.Equal(File.ReadAllBytes(built),File.ReadAllBytes(Path.Combine(generation,"module.dll")));
+            Assert.Empty(Directory.EnumerateFiles(generation,"*.pdb",SearchOption.AllDirectories));
+            var symbols=Path.Combine(solution,".seamless","symbols",db.ArtifactHash!,"module.pdb");
+            Assert.Equal(File.ReadAllBytes(Path.ChangeExtension(built,".pdb")),File.ReadAllBytes(symbols));
+            await CheckSampleQueries(host,db.Version);
+        }
+        using var stream=new FileStream(verify?Path.Combine(output,"after-release.json"):baseline,FileMode.CreateNew);
+        using var writer=new StreamWriter(stream);
+        writer.Write(content);
+        Console.WriteLine($"公開版 v{db.Version} / {rows.Length}行 / 登録クエリ{queries.Length}件 / 下書き{drafts.Count}件 / {db.ArtifactHash}");
+        Console.WriteLine(directory);
+        return 0;
+    }
     [Fact]
     public async Task DevelopmentSampleV3PreservesRegisteredQueriesDraftsAndCurrentRows(){
         const string name=RelationalSampleDatabase.Name;

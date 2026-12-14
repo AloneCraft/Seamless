@@ -150,6 +150,17 @@ Release も検査用の外部 Portable PDB を生成する。DLL と PDB の識�
 4. 隔離した公開元でテスト用と異なる行更新を行い、Release 適用後にその最新行を保持し、テスト行が混入していないことを確認する。対象外の下書きはバイト単位、登録クエリは固定 ID・定義・更新後の参照先・実行結果で照合する。意図した変更は差分として記録する。
 5. 日本語 IME の削除直後の再変換、確定、補完、保存・再読込で末尾文字を照合する。一度の欠落は再現性未確定。名前空間統合の既存3失敗は [変更前の結果](F:/Seamless/manager-dev-rollout-1797231219316/completion-baseline/process/stdout.log) と同じ試験・引数で比較する。既存失敗と新規の回帰を分け、未解決を合格に含めない。
 
+### 隔離した画面試験の再実行
+
+[試験プロセス](../../Tests/Management.Tests/DevelopmentSample.cs) と [画面試験](../../TestSeamless/ManagerDevelopmentLive.cjs) を組み合わせる。製品の管理領域を試験先に指定しない。試験用のローカル所有者が使う F ドライブ上の新しい作業先で実行する。
+
+1. ビルド済みの `Management.Tests.dll` を `dotnet` で起動し、引数に `--development-sample new` を渡す。新しい `F:\Seamless\manager-inline-<GUID>\rel-samples-<GUID>` に v3 を作成する。末尾に表示された DB のパスを以後の引数とする。公開前の照合結果は親フォルダーの `before-release.json` に保存される。
+2. 開発シンボルを含む配布先の `packages` を `SEAMLESS_PACKAGE_FEED` に設定する。Playwright のモジュールを `SEAMLESS_TEST_PLAYWRIGHT_ENTRY`、試験用ブラウザーの実行ファイルを `SEAMLESS_TEST_CHROME_EXECUTABLE` に指定する。試験用の一時領域と NuGet キャッシュを使う。
+3. `node TestSeamless/ManagerDevelopmentLive.cjs prepare <DBのパス>` で新規作成、再読込、テスト起動、型付き通信、クエリ、取り込みを確認する。通常ブラウザーを起動する行は専用セッションに接続する試験用コードに置き換える。アプリから取得した接続用 URL は記録に残さない。
+4. 同じ親フォルダーの `solution` を両 IDE で開く。引数の改名・取り消し・保存、再読込とデバッグを試す。最終状態の引数名は「対象顧客」にする。テストを終了し、一時的なデバッグ用の変更を戻す。
+5. `node TestSeamless/ManagerDevelopmentLive.cjs release <DBのパス>` で追加 C#、Release ビルド、再評価、下書き、DLL 検査、取り込み、明示適用を確認する。登録クエリを含む検証が複数回走る。試験ハーネスでは全工程を含めた `timeout` を設定し、`release-steps.log` を参照する。適用操作の開始後に中断した場合は、再実行の前に台帳と実行結果を照合する。
+6. `dotnet Management.Tests.dll --development-sample verify <DBのパス>` で隔離した公開元を再起動する。v4 の全行、21件の参照先と結果、対象外の下書き、DLL と保管シンボルの一致を確認する。通常の手順には `record` は不要。すでに別の試験で作った同形式の v3 について、基準ファイルがない場合のみ `--development-sample record <DBのパス>` で初回記録を作成できる。
+
 ## 実装順序と受入
 
 [作業ツリー](../作業ツリー.md) の W03-DBDEV で統合を追跡する。個別の既存試験の合格を新しい統合経路の合格に流用しない。
