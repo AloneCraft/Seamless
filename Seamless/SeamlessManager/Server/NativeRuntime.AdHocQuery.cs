@@ -16,7 +16,10 @@ internal sealed partial class NativeRuntime{
         Func<(Definition Definition,CompiledSource Artifact)?> captureDraft,CancellationToken cancellation){
         using var queryActivity=this.store.前景クエリの活動状態.前景クエリを始める();
         if(string.IsNullOrWhiteSpace(request.Code)||request.Code.Length>64*1024){
-            throw new ManagementException("InvalidRequest","64 Ki文字以内のC#クエリを入力してください。");
+            throw new ManagementException("InvalidRequest",request.IsRelational?"64 Ki文字以内のRELクエリを入力してください。":"64 Ki文字以内のC#クエリを入力してください。");
+        }
+        if(request.IsRelational&&(request.DraftObject is not null||request.OptimizationStages is not null)){
+            throw new ManagementException("InvalidRequest","RELクエリは読み取り式を1つ指定してください。");
         }
         if(request.DraftObject is not null&&request.Draft is null){throw new ManagementException("InvalidRequest","対象の下書きを指定してください。");}
         if(request.CaptureStageReplay&&request.OptimizationStages is null){throw new ManagementException("InvalidRequest","詳細記録には実行する段階を指定してください。");}
@@ -67,10 +70,24 @@ internal sealed partial class NativeRuntime{
         var entry=database.GetType(definition.EntryType,true)!;
         var reader=entry.GetNestedType("IReader",BindingFlags.Public)
             ??throw new ManagementException("Unsupported","型付きの読み取り口がありません。");
-        var (expressionOnly,expressionStatement,syntaxDiagnostics)=ParseAdHocSyntax(request.Code);
+        var dependencies=new List<byte[]>{artifact.AssemblyBytes};
+        if(artifact.ImportedBuild is{} imported){
+            dependencies.AddRange(imported.Build.Dependencies.Where(item=>!item.Shared).Select(item=>imported.Bytes(item.Path)));
+        }
+        var inputCode=request.Code;
+        SourceFile? relationalSource=null;
+        ExecutionPlanDocument? relationalPlan=null;
+        if(request.IsRelational){
+            var lowered=BuildRelationalAdHoc(inputCode,definition,entry,dependencies,request.IncludePlan);
+            if(lowered.Diagnostics.Length!=0){return new(lowered.Diagnostics,null);}
+            inputCode=lowered.Code;
+            relationalSource=lowered.Generated;
+            relationalPlan=lowered.Plan;
+        }
+        var (expressionOnly,expressionStatement,syntaxDiagnostics)=ParseAdHocSyntax(inputCode);
         if(syntaxDiagnostics.Length!=0){return new(syntaxDiagnostics,null);}
         var prefix="using System;using System.Linq;using System.Collections.Generic;";
-        if(entry.Namespace is{} ns){prefix+="using "+EscapeQualifiedName(ns)+";";}
+        if(!request.IsRelational&&entry.Namespace is{} ns){prefix+="using "+EscapeQualifiedName(ns)+";";}
         var parameters=SourceTypeName(reader)+" q,global::System.Threading.CancellationToken cancellation";
         prefix+="namespace SeamlessAdHoc {";
         string suffix;
@@ -85,30 +102,44 @@ internal sealed partial class NativeRuntime{
             if(expressionOnly||expressionStatement){prefix+="return ";}
             suffix=expressionOnly?"\n;\n}}}":"\n}}}";
         }
-        var code=prefix+request.Code+suffix;
+        var code=prefix+inputCode+suffix;
         var source=new SourceSnapshot("",[new(path,code)],[]);
-        var dependencies=new List<byte[]>{artifact.AssemblyBytes};
-        if(artifact.ImportedBuild is{} imported){
-            dependencies.AddRange(imported.Build.Dependencies.Where(item=>!item.Shared).Select(item=>imported.Bytes(item.Path)));
-        }
+        if(relationalSource is not null){source=source with{Files=[..source.Files,relationalSource]};}
         if(readerAdapter is not null){source=source with{Files=[..source.Files,new("Reader.g.cs",readerAdapter)]};}
         CSharpCompilation? planCompilation=null;
         using var compiled=this.compiler.CompileAdHoc(source,dependencies,this.store.InstanceId,model=>{
             if(request.IncludePlan){planCompilation=(CSharpCompilation)model.Compilation;}
-            return CheckAdHocSymbols(model,prefix.Length,request.Code.Length,database.GetName().Name!);
+            if(request.IsRelational){return [];}
+            return CheckAdHocSymbols(model,prefix.Length,inputCode.Length,database.GetName().Name!);
         });
-        var result=compiled.Result.Diagnostics.Select(item=>item.Path==path?MapAdHocDiagnostic(item,path,prefix.Length,request.Code.Length):item).ToArray();
+        var result=compiled.Result.Diagnostics.Select(item=>!request.IsRelational&&item.Path==path?MapAdHocDiagnostic(item,path,prefix.Length,inputCode.Length):item).ToArray();
         if(result.Any(item=>item.Severity=="Error")||compiled.AssemblyBytes.Length==0){return new(result,null);}
         QueryPlanResult? plan=null;
         if(request.IncludePlan){
             var plans=compiled.Result.Plans;
-            var selection=new QueryPlanSelection("C# クエリ",[],plans);
-            if(plans.Length==0&&planCompilation is not null){
+            var selection=new QueryPlanSelection(request.IsRelational?"RELクエリ":"C#クエリ",[],plans);
+            var displaySource=source;
+            if(relationalPlan is not null){
+                if(planCompilation is not null&&plans.Length>0){
+                    var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry","Run",source);
+                    selection=DatabaseDesigner.SelectQueryPlans(query,query.Id,plans,planCompilation,null);
+                }
+                selection=selection with{UnexpandedSourcePlan=relationalPlan};
+                var paths=relationalPlan.Nodes.Select(node=>node.SourcePath).ToHashSet(StringComparer.Ordinal);
+                displaySource=source with{Files=[..source.Files,new("Query.rel",request.Code),
+                    ..definition.Source.Files.Where(file=>paths.Contains(file.Path)&&file.Path!="Query.rel")]};
+            }else if(planCompilation is not null){
                 var query=new Definition(definition.Id,definition.Database,DefinitionKind.Query,"SeamlessAdHoc.Entry","Run",source);
-                selection=selection with{UnexpandedSourcePlan=DatabaseDesigner.ReadUnexpandedQueryPlan(query,query.Id,planCompilation)};
+                var sourcePlan=DatabaseDesigner.ReadUnexpandedQueryPlan(query,query.Id,planCompilation);
+                selection=selection with{UnexpandedSourcePlan=sourcePlan};
+                if(!request.IsRelational&&readerAdapter is null){
+                    var schema=this.compiler.CompileSchemaForEditing(definition.Source);
+                    selection=DatabaseDesigner.ExpandQueryDisplay(definition,query,query.Id,planCompilation,schema,
+                        database.GetName().Name!,artifact.Result.Plans,selection,request.Code);
+                }
             }
-            plan=new(definition.Id,version,compiled.Result.ArtifactHash,source.Hash(),request.Draft is not null,
-                selection,request.Draft?.Revision){SnapshotSource=source};
+            plan=new(definition.Id,version,compiled.Result.ArtifactHash,displaySource.Hash(),request.Draft is not null,
+                selection,request.Draft?.Revision){SnapshotSource=displaySource};
         }
         if(request.ValidateOnly){return new(result,null){Plan=plan};}
         cancellation.ThrowIfCancellationRequested();
@@ -128,12 +159,13 @@ internal sealed partial class NativeRuntime{
                         with{ArtifactHash=compiled.Result.ArtifactHash};
                     return new(result,null){Plan=plan,OptimizationComparison=comparison};
                 }
+                using var profiler=request.DraftObject is null?QueryProfiler.Begin(this.store.ResourceBudget,maximumRegions:8):null;
                 object? value;
                 if(invokeObject is null){value=InvokeAdHoc(run,null,[input,cancellation]);}
                 else{value=invokeObject(input);}
                 var response=ReadAdHocValue(version,value,cancellation,scalarObject);
                 authorize();
-                return new(result,response){Plan=plan};
+                return new(result,response){Plan=plan,OptimizationDecisions=profiler?.Complete().OptimizationDecisions};
             }
         }finally{context.Unload();}
     }
@@ -295,7 +327,8 @@ internal sealed partial class NativeRuntime{
             if(!span.Contains(node.Span)){continue;}
             var symbol=model.GetSymbolInfo(node).Symbol;
             var type=symbol as INamedTypeSymbol??symbol?.ContainingType;
-            if(type is null||symbol is ILocalSymbol or IParameterSymbol or IMethodSymbol{MethodKind:MethodKind.LocalFunction or MethodKind.AnonymousFunction}){continue;}
+            if(type is null||symbol is ILocalSymbol or IParameterSymbol or IRangeVariableSymbol or
+                IMethodSymbol{MethodKind:MethodKind.LocalFunction or MethodKind.AnonymousFunction}){continue;}
             var ns=type.ContainingNamespace.ToDisplayString();
             var fromDatabase=type.ContainingAssembly.Name==databaseAssembly;
             if(fromDatabase){

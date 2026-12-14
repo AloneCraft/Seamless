@@ -1,3 +1,5 @@
+import {コードをコピー} from './code-operations.js';
+
 const svgNamespace = 'http://www.w3.org/2000/svg';
 let markerNumber = 0;
 
@@ -108,6 +110,12 @@ export function attach(root, callback) {
         if (!frame) frame = requestAnimationFrame(draw);
     }
     function choose(event) {
+        const copy = event.target.closest('[data-コードコピー]');
+        if (copy) {
+            const source = copy.closest('[data-plan-code-side]')?.querySelector('[data-plan-code]');
+            if (source) void コードをコピー(copy, source.textContent);
+            return;
+        }
         if (event.button !== 0 || !window.getSelection()?.isCollapsed) return;
         const code = event.target.closest('[data-plan-code]');
         if (!code) return;
@@ -162,6 +170,9 @@ export function attach(root, callback) {
     function endLineSelection(event) {
         if (lineSelection?.pointer === event.pointerId) lineSelection = null;
     }
+    function blockCodeEdit(event) {
+        if (event.target.closest('[data-plan-code]')) event.preventDefault();
+    }
     const resize = new ResizeObserver(schedule);
     resize.observe(root);
     const mutation = new MutationObserver(records => {
@@ -170,6 +181,7 @@ export function attach(root, callback) {
     mutation.observe(root, { childList: true, subtree: true, attributes: true,
         attributeFilter: ['data-plan-reveal', 'data-plan-span-node', 'data-plan-span-start', 'data-plan-span-length', 'style', 'viewBox'] });
     root.addEventListener('click', choose);
+    root.addEventListener('beforeinput', blockCodeEdit);
     root.addEventListener('pointerdown', startLineSelection);
     root.addEventListener('pointermove', moveLineSelection);
     root.addEventListener('pointerup', endLineSelection);
@@ -183,6 +195,7 @@ export function attach(root, callback) {
             resize.disconnect();
             mutation.disconnect();
             root.removeEventListener('click', choose);
+            root.removeEventListener('beforeinput', blockCodeEdit);
             root.removeEventListener('pointerdown', startLineSelection);
             root.removeEventListener('pointermove', moveLineSelection);
             root.removeEventListener('pointerup', endLineSelection);

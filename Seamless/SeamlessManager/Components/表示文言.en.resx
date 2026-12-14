@@ -3189,4 +3189,8 @@
   <data name="書き出し状況を確認できません" xml:space="preserve"><value>Unable to read export progress</value></data>
   <data name="取り込みが完了しました" xml:space="preserve"><value>Import complete</value></data>
   <data name="取り込みをキャンセルしました" xml:space="preserve"><value>Import canceled</value></data>
+  <data name="最適化前C#" xml:space="preserve"><value>C# before optimization</value></data>
+  <data name="最適化後" xml:space="preserve"><value>After optimization</value></data>
+  <data name="実行入口" xml:space="preserve"><value>Execution entry point</value></data>
+  <data name="配線図では、入力した式と変数のつながりを確認し、式を編集できます。実行計画では、クエリの処理と最適化を確認できます。" xml:space="preserve"><value>The wiring diagram shows how the entered expressions and variables connect and lets you edit expressions. The execution plan shows the query operations and optimizations.</value></data>
 </root>

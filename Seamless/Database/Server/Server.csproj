@@ -51,7 +51,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Client/Client.csproj" />
-    <ProjectReference Include="../Database.csproj" />
+    <ProjectReference Include="../Database.csproj" Aliases="global,DatabaseModel" />
     <ProjectReference Include="../../FLinq/Generator/Compiler.csproj" />
     <ProjectReference Include="../../Runtime.csproj" />
   </ItemGroup>

@@ -15,6 +15,65 @@ namespace Management.Tests;
 [Collection("AuditStorage")]
 public sealed class AdHocQueries{
     [Fact]
+    public async Task RelationalExpressionUsesTheSelectedDefinitionAndMatchesCSharpAndSql(){
+        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false){UseSdkBuilds=true};
+        var owner=LocalOwnerIdentity.Capture().Account();
+        var definition=new Definition("rel-expression","RelExpression",DefinitionKind.Database,"RelExpression.Shop","",new("v1",[
+            new("Shop.cs","""
+                using Seamless.Database;
+                namespace RelExpression{
+                    internal static partial class DatabaseGenerator;
+                    public sealed partial class Shop(DatabaseContainerOptions options):DatabaseContainer(options),IDatabasePublishEvent{
+                        public void Published(DatabasePublishContext context){
+                            if(!context.IsFirstPublication){return;}
+                            this.Rows=[new(new(1),10),new(new(2),20)];
+                        }
+                    }
+                }
+                namespace RelExpression.Relations{
+                    public partial struct Rows{
+                        [Key] public partial int Id{get;}
+                        public partial int Amount{get;}
+                    }
+                }
+                """),
+            new("Shop.rel","AtLeast(int minimum) = Rows |> where Amount >= @minimum\n")
+        ],[]));
+        var creation=new SaveDraftRequest(definition,0,0){DatabaseChange=new(null)};
+        var preview=service.Preview(owner,new(definition.Id,0){Snapshot=creation});
+        Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));
+        Assert.Equal(OperationState.Succeeded,service.Apply(owner,new(definition.Id,preview.DraftRevision,preview.Token,Guid.NewGuid()){
+            Snapshot=creation,BundleHash=preview.BundleHash
+        }).State);
+        var relational=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"AtLeast(20)"){IsRelational=true});
+        var csharp=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"q.Rows.Where(row=>row.Amount>=20)"));
+        var sql=await service.ExecuteObjectAsync(owner,new(definition.Database,"SQL",[],ExpectedVersion:1){
+            ReadOnlySql="SELECT Id, Amount FROM Rows WHERE Amount >= 20"
+        });
+        Assert.Equal(2,ReadId(relational));
+        Assert.Equal(2,ReadId(csharp));
+        Assert.Equal(2,Assert.Single(sql.Rows).GetProperty("0").GetInt32());
+        Assert.Equal((csharp.OptimizationDecisions?.Decisions??[]).Select(item=>(item.Kind,item.ActualRoute,item.Reason)),
+            (relational.OptimizationDecisions?.Decisions??[]).Select(item=>(item.Kind,item.ActualRoute,item.Reason)));
+        var error=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"Rows\nwhere Missing > 0"){IsRelational=true});
+        Assert.Contains(error.Diagnostics,item=>item.Path=="Query.rel"&&item.Start==11&&item.Severity=="Error");
+        var published=service.GetDefinition(owner,definition.Id).Definition;
+        var modified=published with{Source=published.Source with{
+            Files=published.Source.Files.Select(file=>file.Path=="Shop.rel"?file with{Text="AtLeast(int minimum) = Rows |> where Amount < @minimum\n"}:file).ToArray()
+        }};
+        var update=new SaveDraftRequest(modified,preview.DraftRevision,1){ClearDatabaseChange=true};
+        var verified=service.Preview(owner,new(definition.Id,update.ExpectedRevision){Snapshot=update});
+        Assert.True(verified.CanApply,string.Join("\n",verified.Diagnostics.Select(item=>item.Message)));
+        var draft=new DraftKey(definition.Id,update.ExpectedRevision){Snapshot=update,BundleHash=verified.BundleHash};
+        var trial=await service.ExecuteAdHocQueryAsync(owner,new(definition.Database,1,"AtLeast(20)"){Draft=draft,IsRelational=true});
+        Assert.Equal(1,ReadId(trial));
+        static int ReadId(AdHocQueryResult response){
+            Assert.True(response.Result is not null,string.Join("\n",response.Diagnostics.Select(item=>item.Code+" "+item.Message)));
+            return Assert.Single(response.Result.Rows).GetProperty("id").GetInt32();
+        }
+    }
+    [Fact]
     public void JoinMeasurementPreservesTheStandardEnumerationBoundary(){
         using var measurement=new global::Seamless.Linq.JoinStageMeasurement();
         var leftMoves=0;

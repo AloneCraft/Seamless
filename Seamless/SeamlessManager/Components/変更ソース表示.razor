@@ -4,7 +4,7 @@
     var ファイル=選択ファイル;
     var 診断=ファイル is null?[]:診断一覧.Where(項目=>位置がある(項目,ファイル)&&(this.下書き部分一覧 is null||this.現在の部分.Any(部分=>範囲に含む(部分,項目)))).Distinct().OrderBy(項目=>優先度(項目.Code)).ThenBy(項目=>項目.Start).ToArray();
 }
-<section class="変更ソース表示 比較ソース" @ref="根">
+<section class="変更ソース表示 比較ソース @(全高か&&ファイル is not null?"比較全高":null)" @ref="根">
     @if(ファイル一覧.Length>1){
         <div class="コード見出し">
             <select aria-label="@表示文言.取得(全定義表示か?"対象の部分宣言":"変更ファイル")" @bind="選択パス">
@@ -15,7 +15,7 @@
         </div>
     }
     @if(ファイル is not null){
-        <div class="比較スクロール">
+        <div class="比較スクロール" data-definition-label="@表示文言.取得("定義に移動")" data-definition-unavailable="@表示文言.取得("表示できるソース定義がありません。")">
             <div class="比較内側">
                 <div class="比較見出し">
                     <div><span>@(左見出し??(公開版>0?表示文言.取得("現在 v{0}",公開版):表示文言.取得("現在 · 未公開")))</span>
@@ -27,6 +27,7 @@
             </div>
         </div>
     }
+    else if(REL全文編集か){<p role="status">@表示文言.取得("表示できるREL定義がありません。")</p>}
     @if(診断.Length>0&&ファイル?.After is{} 本文){
         var 診断表示範囲=this.表示範囲(ファイル.Path,本文);
         <対象コード診断 診断="診断" ソース="@本文" 位置="項目=>(比較位置(本文,項目.Start,診断表示範囲),比較位置(本文,Math.Min(本文.Length,項目.Start+項目.Length),診断表示範囲))">
@@ -88,7 +89,13 @@
         ||SourceEditor.IsRelationalPath(ファイル.Path)&&(this.ビルド用コピー対象 is not null||本文 is not null)
             ?"ビルド用 C# をコピー":"コピー";
     [Parameter]public bool 全定義表示か{get;set;}
+    [Parameter]public bool 全高か{get;set;}
     [Parameter]public (string パス,int 位置)? 初回表示位置{get;set;}
+    [Parameter]public (string パス,int 位置,bool 下書きか)? 初回定義位置{get;set;}
+    [Parameter]public Func<(string パス,int 位置,bool 下書きか,string 本文),Task<bool>>? 定義を開く時{get;set;}
+    [Parameter]public bool 全CSharpを表示か{get;set;}
+    [Parameter]public string[]? 表示対象ファイル{get;set;}
+    [Parameter]public bool REL全文編集か{get;set;}
     [Parameter]public EventCallback<(CatalogObject 対象,string 部分ID,DiagnosticInfo[] 診断)> 診断対象を開く時{get;set;}
 
     private sealed record 編集対象(CatalogObject 対象,ObjectDefinitionPart 部分,DatabaseDesigner.QueryEditingFrame 枠){
@@ -102,6 +109,7 @@
     private string? 選択パス,編集案内;
     private (string パス,DiagnosticInfo 診断)? 診断移動先;
     private (string パス,int 位置)? 表示済み位置;
+    private (string パス,int 位置,bool 下書きか)? 表示済み定義;
     private string? 診断の元ファイル;
     private SourceFileChange? 選択ファイル=>this.ファイル一覧.FirstOrDefault(項目=>項目.Path==this.選択パス);
     private ElementReference 根,比較欄;
@@ -111,8 +119,10 @@
     private Task? 初期化;
     private readonly コードシンボル解析 公開シンボル=new(),下書きシンボル=new();
     private readonly CSharpCodeCompletion 補完器=new();
-    private ObjectDefinitionPart[] 現在の部分=>this.下書き部分一覧?.Select(部分=>
-        this.編集候補.FirstOrDefault(候補=>候補.部分.Id==部分.Id)?.部分??部分).ToArray()??[];
+    private ObjectDefinitionPart[] 現在の部分=>this.下書き部分一覧 is not{} 部分一覧?[]:
+        部分一覧.Select(部分=>this.編集候補.FirstOrDefault(候補=>候補.部分.Id==部分.Id)?.部分??部分)
+            .Concat(this.編集候補.Where(候補=>SourceEditor.IsRelationalPath(候補.部分.Path)&&
+                !部分一覧.Any(部分=>部分.Id==候補.部分.Id)&&this.編集範囲が一致するか(候補)).Select(候補=>候補.部分)).ToArray();
     private 比較ソース範囲? 表示範囲(string パス,string 本文)=>this.下書き部分一覧 is null
         ?null:new(本文,this.現在の部分.Where(部分=>部分.Path==パス).ToArray());
 
@@ -132,9 +142,11 @@
         var 一覧=ファイル比較(this.公開,this.削除予定か?[]:this.定義.Source.Files);
         if(this.下書き部分一覧 is null){
             var DBファイル=DatabaseDesigner.ReadDatabaseSourceFile(this.定義);
-            一覧=一覧.Where(ファイル=>ファイル.Path==DBファイル?.Path).ToArray();
+            一覧=一覧.Where(ファイル=>this.表示対象ファイル is{} 対象
+                ?対象.Contains(ファイル.Path,StringComparer.Ordinal)
+                :ファイル.Path==DBファイル?.Path||this.全CSharpを表示か&&SourceEditor.IsCSharpPath(ファイル.Path)).ToArray();
         }else{
-            var 下書きパス=this.下書き部分一覧.Select(部分=>部分.Path).ToHashSet(StringComparer.Ordinal);
+            var 下書きパス=this.現在の部分.Select(部分=>部分.Path).ToHashSet(StringComparer.Ordinal);
             var 公開パス=this.公開部分一覧.Select(部分=>部分.Path).ToHashSet(StringComparer.Ordinal);
             一覧=一覧.Where(ファイル=>下書きパス.Contains(ファイル.Path)||公開パス.Contains(ファイル.Path))
                 .Select(ファイル=>ファイル with{
@@ -143,6 +155,7 @@
                 }).ToArray();
         }
         if(!this.全定義表示か){一覧=一覧.Where(項目=>{
+            if(項目.Path==this.初回定義位置?.パス){return true;}
             if(this.下書き部分一覧 is null){return 項目.Before!=項目.After;}
             var (左,右,_,_)=this.ファイルの表示(項目);
             return 左!=右;
@@ -152,6 +165,9 @@
 
     protected override void OnParametersSet(){
         this.ファイル一覧=this.ファイルを集める();
+        if(this.初回定義位置 is{} 定義位置&&定義位置!=this.表示済み定義&&this.ファイル一覧.Any(ファイル=>ファイル.Path==定義位置.パス)){
+            this.選択パス=定義位置.パス;
+        }
         if(this.初回表示位置 is{} 位置&&位置!=this.表示済み位置&&this.ファイル一覧.Any(ファイル=>ファイル.Path==位置.パス)){this.選択パス=位置.パス;}
         if(this.選択ファイル is null){
             this.選択パス=this.ファイル一覧.FirstOrDefault(項目=>項目.Before!=項目.After)?.Path??this.ファイル一覧.FirstOrDefault()?.Path;
@@ -161,7 +177,9 @@
             var 候補=new List<編集対象>();
             foreach(var 対象 in this.対象一覧.Where(項目=>項目.Kind is "View" or "TableFunction" or "ScalarFunction" or "Property" or "RegisteredFunction")){
                 try{
-                    var 部分=DatabaseDesigner.ReadObjectDefinition(this.定義,対象).Parts.FirstOrDefault(値=>値.Role=="Member");
+                    var 部分=対象.SourceDeclaration is{} 宣言&&SourceEditor.IsRelationalPath(宣言.Path)
+                        ?DatabaseDesigner.ReadRelationalMemberPart(this.定義,対象)
+                        :DatabaseDesigner.ReadObjectDefinition(this.定義,対象).Parts.FirstOrDefault(値=>値.Role=="Member");
                     if(部分 is not null&&DatabaseDesigner.ReadQueryEditingFrame(this.定義.Source,部分,部分.Text) is{} 枠){候補.Add(new(対象,部分,枠));}
                 }catch(ManagementException){/* 構文エラーのある本体は、入力開始時の編集範囲を維持する。 */}
             }
@@ -200,11 +218,15 @@
             var 範囲=this.比較宣言 is null&&this.編集可能か&&ファイル.After is not null
                 ?this.編集候補.Where(項目=>項目.部分.Path==ファイル.Path)
                     .Select(項目=>new[]{比較位置(右,項目.開始,右表示),比較位置(右,項目.終了,右表示)}).ToArray():[];
+            if(this.REL全文編集か&&this.編集可能か&&!this.削除予定か&&ファイル.After is not null&&SourceEditor.IsRelationalPath(ファイル.Path)){
+                範囲=[[0,右本文.Length]];
+            }
             // ブラウザーが持つ本文と一致するかを版番号で確かめるため、本文が変わったときだけ版を進める。
             if(this.版のパス!=ファイル.Path||this.版の左!=左本文||this.版の右!=右本文){this.版を進める(ファイル.Path,左本文,右本文);}
             await this.操作.InvokeVoidAsync("update",ファイル.Path,左本文,右本文,
                 範囲,ファイル.Before is null,ファイル.After is null,左表示?.行番号,右表示?.行番号,this.診断への初回スクロールか,this.編集版,
-                this.コピー本文.現在,this.コピー本文.下書き,this.ビルド用コピー対象 is not null||this.クエリコピー入力.DB is not null);
+                this.コピー本文.現在,this.コピー本文.下書き,this.ビルド用コピー対象 is not null||this.クエリコピー入力.DB is not null,
+                !this.全定義表示か);
             if(this.初回表示位置 is{} 位置&&位置.パス==ファイル.Path&&位置!=this.表示済み位置){
                 this.表示済み位置=位置;
                 await this.操作.InvokeVoidAsync("goTo",比較位置(右,位置.位置,右表示));
@@ -212,6 +234,11 @@
             if(this.診断移動先 is{} 診断先&&診断先.パス==ファイル.Path&&this.選択パス==ファイル.Path){
                 this.診断移動先=null;
                 await this.操作.InvokeVoidAsync("goTo",比較位置(右,診断先.診断.Start,右表示));
+            }
+            if(this.初回定義位置 is{} 定義位置&&定義位置!=this.表示済み定義&&定義位置.パス==ファイル.Path){
+                this.表示済み定義=定義位置;
+                var 表示=定義位置.下書きか?右表示:左表示;
+                await this.操作.InvokeVoidAsync("goToDefinition",表示?.表示位置(定義位置.位置)??定義位置.位置,定義位置.下書きか);
             }
         }catch(JSDisconnectedException){this.切断済みか=true;}
     }
@@ -246,7 +273,7 @@
         this.操作=await this.モジュール.InvokeAsync<IJSObjectReference>("mount",this.根,this.比較欄,this.参照);
     }
 
-    [JSInvokable]public async Task<object?> SymbolsV(string パス,int 版,int 位置,bool 下書きか){
+    private async Task<(コードシンボル索引.選択 結果,比較ソース範囲? 表示,string? 全文,bool 元を使う)?> シンボルを読むAsync(string パス,int 版,int 位置,bool 下書きか){
         if(!SourceEditor.IsCSharpPath(パス)||this.版の本文(パス,版) is not{} 版本文||this.選択ファイル is not{} ファイル){return null;}
         if((下書きか?ファイル.After:ファイル.Before) is null){return null;}
         var 本文=下書きか?版本文.右:版本文.左;
@@ -263,12 +290,34 @@
             var 索引=await 解析.読む(ソース,パス,元を使う?全文!:本文,
                 ()=>元を使う?ソース!:new SourceSnapshot("editor",[new(パス,本文)],[]){Defines=ソース?.Defines},
                 元を使う?static (入力,_)=>new Server.RuntimeCompiler().CompileSchemaForCodeAssistance(入力):コードシンボル索引.コンパイル);
-            if(this.切断済みか||this.版の本文(パス,版) is null||索引.選ぶ(元位置) is not{} 結果){return null;}
-            if(表示 is null){return new{active=結果.現在,ranges=結果.参照};}
-            var 行=Microsoft.CodeAnalysis.Text.SourceText.From(全文!).Lines;
-            コードシンボル索引.範囲 写す(コードシンボル索引.範囲 範囲)=>new(表示.表示位置(範囲.From),表示.表示位置(範囲.To-1)+1);
-            return new{active=写す(結果.現在),ranges=結果.参照.Where(範囲=>表示.行を表示するか(行.GetLineFromPosition(範囲.From).LineNumber+1)).Select(写す).ToArray()};
+            if(this.切断済みか||!ReferenceEquals(ソース,下書きか?this.定義.Source:this.公開)||
+                this.版の本文(パス,版) is null||索引.選ぶ(元位置) is not{} 結果){return null;}
+            return (結果,表示,全文,元を使う);
         }catch(Exception 例外)when(例外 is OperationCanceledException or ManagementException){return null;}
+    }
+
+    [JSInvokable]public async Task<object?> SymbolsV(string パス,int 版,int 位置,bool 下書きか){
+        if(await this.シンボルを読むAsync(パス,版,位置,下書きか) is not{} 結果){return null;}
+        var (記号,表示,全文,_)=結果;
+        if(表示 is null){return new{active=記号.現在,ranges=記号.参照};}
+        var 行=Microsoft.CodeAnalysis.Text.SourceText.From(全文!).Lines;
+        コードシンボル索引.範囲 写す(コードシンボル索引.範囲 範囲)=>new(表示.表示位置(範囲.From),表示.表示位置(範囲.To-1)+1);
+        return new{active=写す(記号.現在),ranges=記号.参照.Where(範囲=>表示.行を表示するか(行.GetLineFromPosition(範囲.From).LineNumber+1)).Select(写す).ToArray()};
+    }
+
+    [JSInvokable]public async Task<int?> DefinitionV(string パス,int 版,int 位置,bool 下書きか){
+        if(await this.シンボルを読むAsync(パス,版,位置,下書きか) is not{} 解析||解析.結果.宣言 is not{} 宣言){return null;}
+        var 開始=宣言.位置.From;
+        if(宣言.パス==パス){
+            if(解析.表示 is not{} 表示){return 開始;}
+            var 行=Microsoft.CodeAnalysis.Text.SourceText.From(解析.全文!).Lines.GetLineFromPosition(開始).LineNumber+1;
+            if(表示.行を表示するか(行)){return 表示.表示位置(開始);}
+        }
+        var ソース=下書きか?this.定義.Source:this.公開;
+        if(!解析.元を使う||this.定義を開く時 is not{} 開く||
+            ソース?.Files.FirstOrDefault(ファイル=>ファイル.Path==宣言.パス) is not{} 移動先){return null;}
+        // 別ペインが移動を引き受けたら、現在の欄をスクロールしない。
+        return await 開く((宣言.パス,開始,下書きか,移動先.Text))?-1:null;
     }
 
     public sealed record 比較入力変更(int From,int To,string Insert);
@@ -277,6 +326,36 @@
         var 定義=this.定義;
         if(!this.編集可能か||this.削除予定か||定義.Source.Files.FirstOrDefault(項目=>項目.Path==パス) is not{} ファイル||変更.Length==0){return false;}
         var 全文=ファイル.Text.ReplaceLineEndings("\n");
+        if(this.REL全文編集か&&SourceEditor.IsRelationalPath(パス)){
+            if(元!=全文||this.表示対象ファイル?.Contains(パス,StringComparer.Ordinal)!=true){return false;}
+            var 編集=new System.Text.StringBuilder(ファイル.Text.Length);
+            var 未編集位置=0;
+            var ブラウザー位置=0;
+            var ソース位置=0;
+            var 挿入改行=SourceNewLine.Of(ファイル.Text);
+            foreach(var 入力 in 変更){
+                if(入力.From<ブラウザー位置||入力.To<入力.From||入力.To>全文.Length){return false;}
+                var 変更開始=値の元位置(入力.From);
+                編集.Append(ファイル.Text.AsSpan(未編集位置,変更開始-未編集位置)).Append(入力.Insert.ReplaceLineEndings(挿入改行));
+                未編集位置=値の元位置(入力.To);
+            }
+            編集.Append(ファイル.Text.AsSpan(未編集位置));
+            var 更新本文=編集.ToString();
+            var 更新定義=定義 with{Source=定義.Source with{Files=定義.Source.Files.Select(項目=>項目.Path==パス?項目 with{Text=更新本文}:項目).ToArray()}};
+            if(this.変更時?.Invoke((定義,更新定義))!=true){return false;}
+            this.定義=更新定義;
+            return true;
+            int 値の元位置(int 目標){
+                while(ブラウザー位置<目標){
+                    if(ファイル.Text[ソース位置]=='\r'&&ソース位置+1<ファイル.Text.Length&&ファイル.Text[ソース位置+1]=='\n'){
+                        ソース位置++;
+                    }
+                    ソース位置++;
+                    ブラウザー位置++;
+                }
+                return ソース位置;
+            }
+        }
         var 範囲=this.表示範囲(パス,ファイル.Text);
         if(元!=(範囲?.本文??全文)){return false;}
         if(範囲 is not null){
@@ -318,8 +397,11 @@
         本文.Append(原文.AsSpan(前回位置));
         var 次の本文=本文.ToString();
         // 構文の入力途中は保持する。完成した構文が本体の外に宣言を作る編集は拒否する。
-        if(更新範囲.Any(対象=>!対象.枠.PreservesFrame(対象.枠.Body,allowIncomplete:true))&&
-            !Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(次の本文).GetDiagnostics().Any(項目=>項目.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error)){
+        var 枠を越えたか=SourceEditor.IsRelationalPath(パス)
+            ? relの枠を越えたか(次の本文,更新範囲)
+            : 更新範囲.Any(対象=>!対象.枠.PreservesFrame(対象.枠.Body,allowIncomplete:true))&&
+                !Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(次の本文).GetDiagnostics().Any(項目=>項目.Severity==Microsoft.CodeAnalysis.DiagnosticSeverity.Error);
+        if(枠を越えたか){
             this.編集案内=表示文言.取得("処理本体の外に宣言を追加できません。");
             await this.InvokeAsync(this.StateHasChanged);return false;
         }
@@ -331,6 +413,11 @@
         this.定義=更新;
         this.読み込み済み=更新;
         return true;
+    }
+
+    private static bool relの枠を越えたか(string 本文,List<編集対象> 範囲){
+        var 宣言=DatabaseDesigner.RelationalDeclarationRanges(本文);
+        return 範囲.Any(対象=>宣言.Any(項目=>項目.Start>対象.部分.Start&&項目.Start<対象.部分.Start+対象.部分.Length));
     }
 
     // 新処理: 本文を送らず、版番号と変更だけを受け取る。ブラウザーの版とサーバーの本文が合うときだけ受け付ける。
@@ -366,8 +453,10 @@
         this.版の本文(パス,版) is{} 本文?this.QuickFixes(パス,本文.右,位置):Task.FromResult<object?>(null);
     [JSInvokable]public Task<object?> ClosingV(string パス,int 版,int 位置)=>
         this.版の本文(パス,版) is{} 本文?this.Closing(パス,本文.右,位置):Task.FromResult<object?>(null);
-    [JSInvokable]public Task<object?> HoverV(string パス,int 版,int 位置,bool 下書き)=>
-        this.版の本文(パス,版) is{} 本文?this.Hover(パス,下書き?本文.右:本文.左,位置,下書き):Task.FromResult<object?>(null);
+    [JSInvokable]public Task<object?> HoverV(string パス,int 版,int 位置,bool 下書き){
+        if(!SourceEditor.IsCSharpPath(パス)||this.版の本文(パス,版) is not{} 本文){return Task.FromResult<object?>(null);}
+        return this.Hover(パス,下書き?本文.右:本文.左,位置,下書き);
+    }
 
     private Func<SourceSnapshot,Microsoft.CodeAnalysis.CSharp.CSharpCompilation>? CSharp補助の解析器(){
         var コンパイラー=new Server.RuntimeCompiler();
@@ -377,24 +466,29 @@
             :null;
     }
     private async Task<CodeCompletionResult?> Complete(string パス,string 入力,int 位置){
-        if(this.補助の入力(パス,入力,位置) is not{} 解析||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
+        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
         try{
             var 定義=this.定義;
             var DB=this.クエリコピー入力.DB;
-            var 結果=await Task.Run(()=>this.補完器.Complete(解析.Source,パス,位置+解析.Offset,CSharp解析,CancellationToken.None));
+            var RELか=SourceEditor.IsRelationalPath(パス);
+            var CSharp解析=RELか?null:this.CSharp補助の解析器();
+            if(!RELか&&CSharp解析 is null){return null;}
+            var 結果=await Task.Run(()=>RELか
+                ?Server.NativeRuntime.CompleteRelational(定義,解析.Source,パス,位置+解析.Offset,false,CancellationToken.None)
+                :this.補完器.Complete(解析.Source,パス,位置+解析.Offset,CSharp解析,CancellationToken.None));
             return ReferenceEquals(定義,this.定義)&&ReferenceEquals(DB,this.クエリコピー入力.DB)&&this.選択ファイル?.Path==パス
                 ?結果 with{Start=結果.Start-解析.Offset}:null;
         }
         catch(ManagementException){return null;}
     }
     private async Task<object?> Signature(string パス,string 入力,int 位置){
-        if(this.補助の入力(パス,入力,位置) is not{} 解析||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
+        if(!SourceEditor.IsCSharpPath(パス)||this.補助の入力(パス,入力,位置) is not{} 解析||this.CSharp補助の解析器() is not{} CSharp解析){return null;}
         try{return await Task.Run(()=>this.補完器.Constructors(解析.Source,パス,位置+解析.Offset,
             CSharp解析,CancellationToken.None,includeMethods:true));}
         catch(ManagementException){return null;}
     }
     private async Task<object?> QuickFixes(string パス,string 入力,int 位置){
-        if(this.選択ファイル?.Path!=パス||this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        if(!SourceEditor.IsCSharpPath(パス)||this.選択ファイル?.Path!=パス||this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
         var 依頼時の定義=this.定義;
         try{
             var コンパイラー=new Server.RuntimeCompiler();
@@ -407,7 +501,7 @@
         }catch(ManagementException){return null;}
     }
     private async Task<object?> Closing(string パス,string 入力,int 位置){
-        if(this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
+        if(!SourceEditor.IsCSharpPath(パス)||this.補助の入力(パス,入力,位置) is not{} 解析){return null;}
         if(位置>0&&入力[位置-1] is ' ' or '\t'){
             try{
                 if(this.CSharp補助の解析器() is not{} CSharp解析){return null;}
@@ -435,9 +529,11 @@
         }catch(ManagementException){return null;}
     }
     private (SourceSnapshot Source,int Offset)? 補助の入力(string パス,string 入力,int 位置){
-        if(!this.編集可能か||this.削除予定か||!this.編集候補.Any(項目=>項目.部分.Path==パス)||位置<0||位置>入力.Length){return null;}
+        if(!this.編集可能か||this.削除予定か||位置<0||位置>入力.Length){return null;}
         var Offset=0;
-        if(this.下書き部分一覧 is not null){
+        var REL全文か=this.REL全文編集か&&SourceEditor.IsRelationalPath(パス)&&this.定義.Source.Files.Any(項目=>項目.Path==パス);
+        if(!REL全文か&&!this.編集候補.Any(項目=>項目.部分.Path==パス)){return null;}
+        if(!REL全文か&&this.下書き部分一覧 is not null){
             var 全文=this.定義.Source.Files.Single(項目=>項目.Path==パス).Text;
             var 対象=this.編集候補.First(項目=>項目.部分.Path==パス);
             var 範囲=this.表示範囲(パス,全文)!;

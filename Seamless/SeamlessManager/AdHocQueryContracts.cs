@@ -1,6 +1,8 @@
 namespace Seamless.Management;
 
 public sealed record AdHocQueryRequest(string Database,long ExpectedVersion,string Code,bool ValidateOnly=false){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsRelational{get;init;}
     public DraftKey? Draft{get;init;}
     public ObjectExecutionRequest? DraftObject{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -18,6 +20,8 @@ public sealed record AdHocQueryRequest(string Database,long ExpectedVersion,stri
 }
 
 public sealed record AdHocQueryResult(DiagnosticInfo[] Diagnostics,ObjectExecutionResult? Result){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public global::Seamless.Execution.OptimizationDecisionSnapshot? OptimizationDecisions{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryPlanResult? Plan{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

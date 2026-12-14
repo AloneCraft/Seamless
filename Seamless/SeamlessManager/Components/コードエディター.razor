@@ -22,14 +22,14 @@
     @if(this.補完範囲 is not null&&!this.読み取り専用か&&!this.宣言表示か){
         <div class="コンストラクター案内" data-code-signature role="status" aria-label="@表示文言.取得("メソッドとコンストラクターの引数")" data-inferred-note="@表示文言.取得("ビューの戻り型からの候補です。型を明示して呼び出せます。")" hidden></div>
         <div class="コード補完" data-code-completion>
-            <p class="小案内">@表示文言.取得("ドット・:: の入力または Ctrl+Space で意味解析補完。外部参照DLLの補完は未対応です。")</p>
+            <p class="小案内">@表示文言.取得("入力中または Ctrl+Space で補完候補を表示します。")</p>
             @if(this.補完中か){<p role="status">@表示文言.取得("補完候補を解析中")</p>}
             @if(this.補完案内 is not null){<p role="status">@this.補完案内</p>}
             @if(this.補完結果 is{} 結果&&結果.Items.Length>0){
-                <div @key="結果" class="コード補完候補" role="listbox" aria-label="@表示文言.取得("C#補完候補")" hidden>
+                <div @key="結果" class="コード補完候補" role="listbox" aria-label="@表示文言.取得(this.補完範囲.RELクエリか?"REL補完候補":"C#補完候補")" hidden>
                     @for(var 番号=0;番号<結果.Items.Length;番号++){
                         var 候補=結果.Items[番号];
-                        <補完候補行 名前="@候補.InsertText" 種類="@候補.Kind" 詳細="@候補.DisplayText" 選択中か="@(番号==0)"
+                        <補完候補行 名前="@候補.InsertText" 種類="@(候補.Kind=="RangeVariable"?表示文言.取得("範囲変数"):候補.Kind)" 詳細="@候補.DisplayText" 選択中か="@(番号==0)"
                                data-code-completion-index="@番号" data-completion-name="@候補.InsertText" data-completion-kind="@候補.Kind" data-completion-group="@(候補.DeclaredProperty?"declared":"other")"/>
                     }
                 </div>

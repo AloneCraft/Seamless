@@ -15,6 +15,7 @@ public sealed partial class ManagementService{
         }else{version=this.GetDefinition(user,request.DefinitionId);}
         if(request.ExpectedVersion is{} expected&&version.Version!=expected){throw new ManagementException("SchemaMismatch","公開版が変わりました。対象を開き直してください。");}
         var definition=version.Definition;
+        var dependency=definition.Kind==DefinitionKind.Query?this.store.DatabaseDefinition(this.store.CurrentDatabase(definition)):null;
         if(request.DraftRevision is{} revision){
             var draft=this.GetDraft(user,request.DefinitionId);
             if(draft.Revision!=revision){throw new ManagementException("Conflict","下書きが変わりました。保存状態を確認してください。");}
@@ -31,7 +32,7 @@ public sealed partial class ManagementService{
         return Result(published.Result,published);
 
         QueryPlanResult Result(BuildResult build,CompiledSource? artifact=null)=>new(definition.Id,version.Version,build.ArtifactHash,
-            build.SourceHash,request.DraftRevision is not null,SelectQueryPlan(definition,request,build),request.DraftRevision){
+            build.SourceHash,request.DraftRevision is not null,this.SelectQueryPlan(definition,request,build,dependency,version),request.DraftRevision){
             HistoricalSource=request.HistoricalVersion is not null?definition.Source:null,
             OptimizationTrace=artifact is null?null:NativeRuntime.ReadNamedOptimizationTrace(definition,request.ObjectId,artifact)
         };
@@ -44,7 +45,7 @@ public sealed partial class ManagementService{
         }
         var (definition,validated)=this.CapturePlanSnapshot(user,key,request.DraftRevision.Value,request.ExpectedVersion.Value);
         using var owned=validated;
-        var selection=SelectQueryPlan(definition,request,validated.Result);
+        var selection=this.SelectQueryPlan(definition,request,validated.Result,null,null);
         return new(definition.Id,request.ExpectedVersion.Value,validated.Result.ArtifactHash,validated.Result.SourceHash,true,selection,request.DraftRevision.Value){
             SnapshotSource=definition.Source,
             OptimizationTrace=request.IncludeOptimizationTrace?NativeRuntime.ReadNamedOptimizationTrace(definition,request.ObjectId,validated):null
@@ -78,17 +79,46 @@ public sealed partial class ManagementService{
         return(definition,NativeRuntime.FromImported(captured));
     }
 
-    private static QueryPlanSelection SelectQueryPlan(Definition definition,QueryPlanRequest request,BuildResult build){
-        var selection=DatabaseDesigner.SelectQueryPlans(definition,request.ObjectId,build.Plans);
-        if(selection.Plans.Length==0){
+    private QueryPlanSelection SelectQueryPlan(Definition definition,QueryPlanRequest request,BuildResult build,DefinitionVersion? dependency,DefinitionVersion? published){
+        var compiler=new RuntimeCompiler();
+        if(dependency is not null&&published is not null){
+            var verified=request.DraftRevision is null
+                ?this.runtime.QueryDatabaseArtifact(published)==dependency.ArtifactHash
+                :request.BundleHash is null&&this.store.DatabaseDefinition(this.store.CurrentDatabase(definition)).ArtifactHash==dependency.ArtifactHash;
+            if(!verified){
+                return new(request.ObjectId,[],[],"登録クエリの参照DBと同じ公開成果物を確認できないため、呼び出し先を展開できません。");
+            }
+            using var database=this.runtime.ReadArtifact(dependency);
+            var (query,assembly)=compiler.CompileRegisteredForDisplay(definition.Source,database.AssemblyBytes);
+            var plan=DatabaseDesigner.SelectQueryPlans(definition,request.ObjectId,build.Plans,query,null);
+            if(plan.Plans.Length==0&&DatabaseDesigner.ReadUnexpandedQueryPlan(definition,request.ObjectId,query) is{} source){
+                plan=plan with{UnavailableReason=null,UnexpandedSourcePlan=source};
+            }
+            var schema=compiler.CompileSchemaForEditing(dependency.Definition.Source);
+            plan=DatabaseDesigner.ExpandQueryDisplay(dependency.Definition,definition,request.ObjectId,query,schema,assembly,database.Result.Plans,plan);
+            return Limit(plan);
+        }
+        var rel=DatabaseDesigner.ReadRelationalSourcePlan(definition,request.ObjectId);
+        var generated=definition.Kind==DefinitionKind.Database?compiler.CompileSchemaForEditing(definition.Source):null;
+        var selection=DatabaseDesigner.SelectQueryPlans(definition,request.ObjectId,build.Plans,generated,rel);
+        if(rel is not null){
+            selection=selection with{UnexpandedSourcePlan=rel,UnavailableReason=null};
+        }else if(selection.Plans.Length==0){
             try{
-                var compilation=new RuntimeCompiler().CompileSchemaForEditing(definition.Source);
+                var compilation=generated??compiler.CompileSchemaForEditing(definition.Source);
                 if(DatabaseDesigner.ReadUnexpandedQueryPlan(definition,request.ObjectId,compilation) is{} sourcePlan){
                     selection=selection with{UnavailableReason=null,UnexpandedSourcePlan=sourcePlan};
                 }
             }catch(ManagementException){/* 公開成果物の参照を編集解析で解決できない場合は取得済みの案内を維持する。 */}
         }
-        return request.IncludeGeneratedCode?selection:
-            selection with{Plans=selection.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null}).ToArray()};
+        if(rel is null&&generated is not null){
+            selection=DatabaseDesigner.ExpandQueryDisplay(definition,definition,request.ObjectId,generated,generated,generated.AssemblyName!,build.Plans,selection);
+        }
+        return Limit(selection);
+        QueryPlanSelection Limit(QueryPlanSelection value){
+            if(request.IncludeGeneratedCode){return value;}
+            value.UnexpandedSourcePlan?.Nodes.FirstOrDefault()?.Properties.Remove(DatabaseDesigner.DisplayGenerated);
+            return value with{Plans=value.Plans.Select(plan=>plan with{GeneratedCode=null,ProfiledGeneratedCode=null}).ToArray()};
+        }
     }
 }

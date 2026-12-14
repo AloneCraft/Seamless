@@ -3,6 +3,15 @@
 <link rel="stylesheet" href="./_content/Seamless.Management.Components/plan-code-link.css"/>
 
 <div class="最適化比較" @ref="this.比較領域" aria-label="@表示文言.取得("最適化前後の実行計画")">
+    @if(this.三段階か){
+        <section class="計画共通図" data-plan-phase="unified">
+            <div class="計画コード対">@this.コード欄(true)@this.コード欄(false)</div>
+            <計画グラフ @ref="this.共通図" 計画="this.三段階の計画" 初期表示層="Unified" 表示層固定か="true" 対応コード一覧="対応コード一覧"
+                構築コードへの移動="this.構築コードへの移動" ノード選択時="ノードを選ぶ時Async"
+                実測データ="実測データ" 共有検索語="@共有検索語" 共有検索変更時="共有検索変更時"
+                演算再生記録="演算再生記録" 再生位置="再生位置"/>
+        </section>
+    }else{
     @foreach(var (見出し,表示層,層,同じ図の最適化後) in this.比較する段階()){
         var 元か=層==計画表示層.元のクエリ;
         var 段階=元か?"original":"selected";
@@ -30,6 +39,7 @@
             }
         </section>
     }
+    }
 </div>
 @code{
     [Parameter,EditorRequired]public ExecutionPlanDocument 計画{get;set;}=default!;
@@ -52,18 +62,25 @@
             var 全候補=this.全対応候補(元か);
             var 選択候補=Array.FindIndex(全候補,値=>値.文書==番号&&値.範囲==現在範囲);
         }
-        <strong>@表示文言.取得(元か?"元のC#":"生成C#")</strong>
-        @if(文書.Length>1){
-            <select aria-label="@表示文言.取得("表示するコード")" value="@番号" @onchange="引数=>this.文書変更(元か,引数)">
-                @for(var i=0;i<文書.Length;i++){<option value="@i">@文書[i].名前</option>}
-            </select>
-        }else if(現在 is not null){<small class="計画コード名前" title="@現在.名前">@現在.名前</small>}
-        <div class="計画コードスクロール" tabindex="0" aria-label="@表示文言.取得(元か?"元のC#":"生成C#")"
+        @{var コード見出し=表示文言.取得(元か?(現在 is not null&&SourceEditor.IsRelationalPath(現在.名前)?"元の rel":"最適化前C#"):"最適化後");}
+        <div class="計画コード見出し">
+            <strong>@コード見出し</strong>
+            @if(文書.Length>1){
+                <select aria-label="@表示文言.取得("表示するコード")" value="@番号" @onchange="引数=>this.文書変更(元か,引数)">
+                    @for(var i=0;i<文書.Length;i++){<option value="@i">@文書[i].名前</option>}
+                </select>
+            }else if(現在 is not null){<small class="計画コード名前" title="@現在.名前">@現在.名前</small>}
+            @if(現在 is not null){<コードコピー操作 説明="@表示文言.取得("{0}をコピー",コード見出し)"/>}
+        </div>
+        <div class="計画コードスクロール" tabindex="0" aria-label="@コード見出し"
             data-plan-span-start="@現在範囲?.開始" data-plan-span-length="@現在範囲?.長さ" data-plan-span-node="@this.対応ID(元か)" data-plan-reveal="@this.移動番号">
             @if(現在 is not null){
-                <pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code>@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre>
+                <pre class="計画コード行番号" aria-hidden="true">@string.Join('\n',現在.表示行番号)</pre><pre class="計画コード本文"><code data-plan-code contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-readonly="true" spellcheck="false" aria-label="@コード見出し">@foreach(var 断片 in 現在.色付き本文){<span class="@断片.Style">@断片.Text</span>}</code></pre>
             }else{<p role="status">@表示文言.取得(元か?"対応するソース範囲を取得できません。":"この計画には最終生成C#構造の記録がありません。")</p>}
         </div>
+        @if(!元か&&現在 is not null&&this.元コード.FirstOrDefault()?.本文==現在.本文){
+            <small role="status">@表示文言.取得("表示中のC#に変更はありません。")</small>
+        }
         <div class="計画対応操作">
             @if(全候補.Length>1){
                 <label>@表示文言.取得("対応範囲 {0}件",全候補.Length)

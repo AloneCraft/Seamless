@@ -6,15 +6,19 @@ namespace Seamless.Management.Components;
 
 internal sealed class コードシンボル索引{
     internal readonly record struct 範囲(int From,int To);
+    internal readonly record struct 宣言位置(string パス,範囲 位置);
+    internal readonly record struct 選択(範囲 現在,範囲[] 参照,宣言位置? 宣言);
     private readonly 範囲[][] 参照;
+    private readonly 宣言位置?[] 宣言;
     private readonly (範囲 位置,int グループ)[] 識別子;
 
     internal コードシンボル索引(CSharpCompilation compilation,string path,CancellationToken 取消){
         var ファイル=compilation.SyntaxTrees.FirstOrDefault(tree=>tree.FilePath==path);
-        if(ファイル is null){this.参照=[];this.識別子=[];return;}
+        if(ファイル is null){this.参照=[];this.宣言=[];this.識別子=[];return;}
         var モデル=compilation.GetSemanticModel(ファイル);
         var グループ=new Dictionary<ISymbol,int>(SymbolEqualityComparer.Default);
         var 範囲一覧=new List<List<範囲>>();
+        var 宣言一覧=new List<宣言位置?>();
         var 名前一覧=new List<(範囲,int)>();
         foreach(var 名前 in ファイル.GetRoot(取消).DescendantTokens()){
             取消.ThrowIfCancellationRequested();
@@ -47,6 +51,13 @@ internal sealed class コードシンボル索引{
             記号=記号.OriginalDefinition;
             if(!グループ.TryGetValue(記号,out var 番号)){
                 番号=範囲一覧.Count;グループ.Add(記号,番号);範囲一覧.Add([]);
+                var 場所=記号.Locations.FirstOrDefault(候補=>候補.SourceTree==ファイル)
+                    ??記号.Locations.FirstOrDefault(候補=>候補.IsInSource);
+                宣言位置? 対象=null;
+                if(場所?.SourceTree is{} 宣言ファイル){
+                    対象=new(宣言ファイル.FilePath,new(場所.SourceSpan.Start,場所.SourceSpan.End));
+                }
+                宣言一覧.Add(対象);
             }
             var 範囲=new 範囲(名前.SpanStart,名前.Span.End);
             範囲一覧[番号].Add(範囲);
@@ -54,6 +65,7 @@ internal sealed class コードシンボル索引{
         }
         this.識別子=名前一覧.ToArray();
         this.参照=範囲一覧.Select(一覧=>一覧.ToArray()).ToArray();
+        this.宣言=宣言一覧.ToArray();
     }
 
     private static bool 型推論のVarか(IdentifierNameSyntax 名前){
@@ -67,7 +79,7 @@ internal sealed class コードシンボル索引{
         };
     }
 
-    internal (範囲 現在,範囲[] 参照)? 選ぶ(int 位置){
+    internal 選択? 選ぶ(int 位置){
         var 左=0;var 右=this.識別子.Length;
         while(左<右){
             var 中央=左+(右-左)/2;
@@ -76,7 +88,7 @@ internal sealed class コードシンボル索引{
         }
         if(左==this.識別子.Length||this.識別子[左].位置.From>位置){return null;}
         var (現在,グループ)=this.識別子[左];
-        return (現在,this.参照[グループ]);
+        return new(現在,this.参照[グループ],this.宣言[グループ]);
     }
 
     internal static SourceSnapshot 改行をそろえる(SourceSnapshot source)=>source with{

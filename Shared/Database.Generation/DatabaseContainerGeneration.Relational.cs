@@ -134,8 +134,9 @@ internal sealed partial class DatabaseContainerGeneration{
     }
 
     // 見出しは行型のインスタンスのプロパティの宣言順(DatabaseSqlNames と同じ数え方)。
-    private static RelationalHeading RelationalHeadingOf(INamedTypeSymbol row){
-        var columns=row.GetMembers().OfType<IPropertySymbol>().Where(static property=>!property.IsStatic&&!property.IsIndexer&&property.PartialDefinitionPart is null)
+    internal static RelationalHeading RelationalHeadingOf(INamedTypeSymbol row,bool hasGeneratedKey=false){
+        var columns=row.GetMembers().OfType<IPropertySymbol>().Where(property=>!property.IsStatic&&!property.IsIndexer&&
+            property.PartialDefinitionPart is null&&(!hasGeneratedKey||property.Name!="Key"))
             .Select(static property=>new RelationalColumn(property.Name,RelationalTypeOf(property.Type)));
         return new RelationalHeading(columns.ToImmutableArray());
     }
@@ -163,7 +164,7 @@ internal sealed partial class DatabaseContainerGeneration{
     }
 
     // 引数の型に書いた、組み込みでない型の名前(System.Guid など)。
-    private static RelationalType? ResolveRelationalType(Compilation compilation,string written){
+    internal static RelationalType? ResolveRelationalType(Compilation compilation,string written){
         var type=compilation.GetTypeByMetadataName(written);
         if(type is null){return null;}
         return RelationalTypeOf(type);

@@ -40,7 +40,7 @@
     @if(読込中か){
         <div class="グリッド案内">@(表示文言.取得("実行計画を読み込んでいます..."))</div>
     }else if((現在計画一覧 is null or { Length: 0 })&&(外部計画の応答??取得結果)?.Selection.UnexpandedSourcePlan is{} ソース計画){
-        <最適化比較 計画="@ソース計画" 確認済みソース="@this.適合するソース()" 展開記録なしか="true" ノード選択時="ノード選択時Async"/>
+        <最適化比較 計画="@ソース計画" 三段階か="true" 確認済みソース="@this.適合するソース()" 展開記録なしか="true" ノード選択時="ノード選択時Async"/>
     }else if(現在計画一覧 is null or { Length: 0 }){
         <div class="空の構造">
             <span>☡</span>
@@ -121,7 +121,7 @@
             }
 
             @if(this.描画方式==計画描画方式.DAG){
-                <最適化比較 @key="plan" 計画="@plan" 論理処理か="@(this.構造段階=="Logical")" 対応コード一覧="@this.ノード対応コード"
+                <最適化比較 @key="plan" 計画="@plan" 三段階か="true" 元rel計画="@((外部計画の応答??取得結果)?.Selection.UnexpandedSourcePlan)" 論理処理か="@(this.構造段階=="Logical")" 対応コード一覧="@this.ノード対応コード"
                     確認済みソース="@this.適合するソース()" 生成元計画="@this.現在計画一覧" 計測コードか="@(this.コード経路=="Profiled")"
                     演算再生記録="this.再生記録" 再生位置="@(this.再生位置.実行ID==this.現在実行ID?this.再生位置.位置:null)"
                     ノード選択時="ノード選択時Async" 実測データ="this.共通可視化" 共有検索語="@this.共通検索" 共有検索変更時="this.検索を共有する時"/>

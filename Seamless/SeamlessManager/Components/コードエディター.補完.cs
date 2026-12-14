@@ -5,6 +5,7 @@ namespace Seamless.Management.Components;
 
 /// <summary>部分宣言の入力を元ファイルへ差し戻して解析するための、版固定の範囲。</summary>
 public sealed record コード補完範囲(SourceSnapshot ソース,string パス,int 開始,int 長さ){
+    internal bool RELクエリか{get;init;}
     internal Definition? DB定義{get;init;}
 }
 public sealed record コード補完適用結果(int Position,string Text);
@@ -40,7 +41,7 @@ public partial class コードエディター{
         return new SourceEditor().Apply(範囲.ソース,new(範囲.ソース.Hash(),範囲.パス,範囲.開始,範囲.長さ,入力値));
     }
     [JSInvokable]public async Task<object?> CodeSymbols(int 位置,int 入力版,int 表示版,string? 本文){
-        if(this.破棄済みか||this.Sqlか||位置<0){return null;}
+        if(this.破棄済みか||this.Sqlか||this.補完範囲?.RELクエリか==true||位置<0){return null;}
         if(本文 is not null){
             if(入力版<this.シンボル入力版){return null;}
             this.シンボル入力版=入力版;this.シンボル入力本文=本文;
@@ -83,6 +84,9 @@ public partial class コードエディター{
         try{
             var ソース=this.補完入力を作る(入力値);
             var 結果=await Task.Run(()=>{
+                if(範囲.RELクエリか&&範囲.DB定義 is{} DB){
+                    return Server.NativeRuntime.CompleteRelational(DB,ソース,範囲.パス,範囲.開始+位置,true,取消.Token);
+                }
                 if(範囲.DB定義 is not null){return this.補完器.Complete(ソース,範囲.パス,範囲.開始+位置,new Server.RuntimeCompiler().CompileSchemaForCodeAssistance,取消.Token);}
                 return this.補完器.Complete(ソース,範囲.パス,範囲.開始+位置,取消.Token);
             },取消.Token);
@@ -120,7 +124,7 @@ public partial class コードエディター{
     }
     [JSInvokable]public Task 補完取消Async(){this.補完を取消();return this.InvokeAsync(this.StateHasChanged);}
     [JSInvokable]public object? 文の続きを取得(int 位置,string 入力値){
-        if(this.破棄済みか||this.読み取り専用か){return null;}
+        if(this.破棄済みか||this.読み取り専用か||this.補完範囲?.RELクエリか==true){return null;}
         this.本文を受け取る(入力値);
         if(this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
         var ソース=this.補完入力を作る(入力値);
@@ -130,7 +134,7 @@ public partial class コードエディター{
     }
     [JSInvokable]public async Task<object?> 引数案内Async(int 位置,string 入力値){
         this.署名取消?.Cancel();
-        if(this.破棄済みか||this.読み取り専用か){return null;}
+        if(this.破棄済みか||this.読み取り専用か||this.補完範囲?.RELクエリか==true){return null;}
         this.本文を受け取る(入力値);
         if(this.補完範囲 is not{} 範囲||位置<0||位置>入力値.Length){return null;}
         using var 取消=new CancellationTokenSource();this.署名取消=取消;

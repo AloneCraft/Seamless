@@ -7,7 +7,7 @@ public sealed partial class ManagementService{
             OptimizationStages=request.OptimizationStages?.ToArray()
         };
         var permissions=ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute|ManagementPermission.Apply;
-        if(request.DraftObject?.IncludeOptimizationCode==true){permissions|=ManagementPermission.Edit;}
+        if(request.IncludePlan||request.DraftObject?.IncludeOptimizationCode==true){permissions|=ManagementPermission.Edit;}
         if(request.ExpectedVersion==0&&request.Draft is{} newDraft){
             if(newDraft.Snapshot?.Definition.Database!=request.Database||newDraft.Snapshot is null||newDraft.BundleHash is null){
                 throw new ManagementException("InvalidRequest","対象DBの検証済み下書きを指定してください。");

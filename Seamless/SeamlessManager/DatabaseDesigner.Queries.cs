@@ -23,8 +23,10 @@ public static partial class DatabaseDesigner{
         if(syntax is GenericNameSyntax{Identifier.ValueText:"ISet",TypeArgumentList.Arguments.Count:1} set){return set.TypeArgumentList.Arguments[0].ToString();}
         return null;
     }
-    public static CatalogObject[] Objects(Definition definition){
-        var compilation=Compilation(definition);var container=Container(compilation,definition);
+    public static CatalogObject[] Objects(Definition definition)=>ReadDatabaseStructure(definition).Objects;
+    internal static (CatalogObject[] Objects,string[] Schemas) ReadDatabaseStructure(Definition definition,CSharpCompilation? input=null){
+        var compilation=input??Compilation(definition);var container=Container(compilation,definition);
+        var schemas=Schemas(definition);
         var objects=new Dictionary<string,CatalogObject>(StringComparer.Ordinal);
         var positions=new Dictionary<string,(int File,int Offset)>(StringComparer.Ordinal);
         var files=definition.Source.Files.Select((file,index)=>(file.Path,index)).ToDictionary(item=>item.Path,item=>item.index,StringComparer.Ordinal);
@@ -43,7 +45,7 @@ public static partial class DatabaseDesigner{
             }
             if(objects.TryAdd(path,entry)){Remember(path,item.File,item.Start);}
         }
-        foreach(var query in QueryMembers(compilation,container,Schemas(definition))){
+        foreach(var query in QueryMembers(compilation,container,schemas)){
             if(objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)))){
                 Remember(query.Path,query.Syntax.SyntaxTree.FilePath,query.Syntax.SpanStart);
             }
@@ -51,7 +53,7 @@ public static partial class DatabaseDesigner{
         foreach(var query in RelationalSourceObjects(definition)){
             if(query.SourceDeclaration is{} source&&objects.TryAdd(query.Id,query)){Remember(query.Id,source.Path,source.Start);}
         }
-        return objects.Values.OrderBy(item=>positions.GetValueOrDefault(item.Id,(int.MaxValue,int.MaxValue))).ToArray();
+        return (objects.Values.OrderBy(item=>positions.GetValueOrDefault(item.Id,(int.MaxValue,int.MaxValue))).ToArray(),schemas);
 
         void Walk(INamedTypeSymbol owner,string prefix,string schema){
             if(!ancestors.Add(owner)){return;}
@@ -78,7 +80,9 @@ public static partial class DatabaseDesigner{
         }
     }
 
-    private static IEnumerable<CatalogObject> RelationalSourceObjects(Definition definition){
+    private static IEnumerable<CatalogObject> RelationalSourceObjects(Definition definition)=>
+        ReadRelationalDeclarations(definition).Select(item=>item.Object);
+    private static IEnumerable<(CatalogObject Object,SourceFile File,global::Shared.Database.Generation.RelationalDeclaration Declaration)> ReadRelationalDeclarations(Definition definition){
         foreach(var file in definition.Source.Files.Where(file=>SourceEditor.IsRelationalPath(file.Path))){
             var syntax=global::Shared.Database.Generation.RelationalParser.Parse(file.Text).File;
             if(syntax.Database is{} database&&database.Text!=definition.EntryType&&database.Text!=definition.EntryType.Split('.').Last()){continue;}
@@ -90,12 +94,20 @@ public static partial class DatabaseDesigner{
                 var kind="View";
                 if(declaration.Body.Source is global::Shared.Database.Generation.RelationalScalarBody){kind="ScalarFunction";}
                 else if(declaration.HasParameterList){kind="TableFunction";}
-                yield return new(QualifyRelation(schema,name),name,schema,kind,""){
+                yield return (new CatalogObject(QualifyRelation(schema,name),name,schema,kind,""){
                     UsesRelation=true,SourceDeclaration=(file.Path,declaration.Span.Start,declaration.Span.Length)
-                };
+                },file,declaration);
             }
         }
     }
+    internal static ObjectDefinitionPart? ReadRelationalMemberPart(Definition definition,CatalogObject target){
+        var matches=RelationalSourceObjects(definition).Where(candidate=>candidate.Id==target.Id).Take(2).ToArray();
+        if(matches.Length!=1||matches[0].SourceDeclaration is not{} location){return null;}
+        var file=definition.Source.Files.Single(候補=>候補.Path==location.Path);
+        return new(target.Id,"Member",location.Path,location.Start,location.Length,file.Text.Substring(location.Start,location.Length));
+    }
+    internal static (int Start,int Length)[] RelationalDeclarationRanges(string text)=>
+        global::Shared.Database.Generation.RelationalParser.Parse(text).File.Declarations.Select(declaration=>(declaration.Span.Start,declaration.Span.Length)).ToArray();
     public static QueryDesign ReadQuery(Definition definition,string path){
         var compilation=Compilation(definition);
         var query=FindQueryMember(compilation,definition,path)??throw new ManagementException("NotFound","問い合わせがありません: "+path);

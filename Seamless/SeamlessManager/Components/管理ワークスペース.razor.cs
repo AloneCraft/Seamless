@@ -512,9 +512,10 @@ public partial class 管理ワークスペース{
     private DraftKey? 計画の検証キー(文書状態 文書)=>
         this.現在の検証(文書) is{CanApply:true,BundleHash:not null}&&
         this.自動検証一覧.GetValueOrDefault(文書)?.検証キー is{Snapshot:not null,BundleHash:not null} キー?キー:null;
-    private enum DBタブ{定義,CSharp,SQL,設定,校正比較,エクスポート}
+    private enum DBタブ{定義,CSharp,SQL,設定,校正比較,エクスポート,REL定義,RELクエリ}
     private readonly Dictionary<string,DBタブ> 選択DBタブ=new(StringComparer.Ordinal);
     private readonly Dictionary<string,string> CSharpクエリ本文=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> RELクエリ本文=new(StringComparer.Ordinal);
     private bool DBエクスポート対応か;
     private bool CSharpクエリ可能か(文書状態 文書)=>文書.DB変更 is not{Delete:true}&&
         this.権限があるか(文書.DB.Name,ManagementPermission.View|ManagementPermission.ReadRows|ManagementPermission.Execute|ManagementPermission.Apply);
@@ -524,8 +525,11 @@ public partial class 管理ワークスペース{
         if(this.現在対象文書 is{スキーマか:true}){
             return 一覧.ToArray();
         }
+        var RELか=文書.DB.HasRelationalSource||文書.定義.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path));
+        if(RELか){一覧.Add(DBタブ.REL定義);}
         if(this.CSharpクエリ可能か(文書)){
             一覧.Add(DBタブ.CSharp);
+            if(RELか){一覧.Add(DBタブ.RELクエリ);}
         }
         if(this.現在対象文書 is not{対象:null,スキーマか:false}||文書.DB変更 is{Delete:true}){
             return 一覧.ToArray();
@@ -550,7 +554,9 @@ public partial class 管理ワークスペース{
         return this.DB定義入力中か?DBタブ.定義:表示タブ列.選択を解決(一覧??this.表示できるDBタブ(文書),タブ);
     }
     private static string DBタブ名(DBタブ タブ)=>タブ switch{
-        DBタブ.CSharp=>"C# クエリ",
+        DBタブ.定義=>"C#定義",
+        DBタブ.CSharp=>"C#クエリ",
+        DBタブ.SQL=>"SQLクエリ",
         DBタブ.設定=>"DB 設定",
         DBタブ.校正比較=>"校正比較",
         _=>タブ.ToString()
@@ -575,9 +581,11 @@ public partial class 管理ワークスペース{
         }
         if(this.リレーションシップ選択中か(文書.DB.Id)){return [文書];}
         var タブ=this.現在のDBタブ(文書);
-        if(タブ==DBタブ.CSharp){
-            return string.IsNullOrWhiteSpace(this.CSharpクエリ本文.GetValueOrDefault(文書.DB.Id))?[]:[文書];
+        if(タブ is DBタブ.CSharp or DBタブ.RELクエリ){
+            var 本文=タブ==DBタブ.RELクエリ?this.RELクエリ本文:this.CSharpクエリ本文;
+            return string.IsNullOrWhiteSpace(本文.GetValueOrDefault(文書.DB.Id))?[]:[文書];
         }
+        if(タブ==DBタブ.REL定義){return [文書];}
         if(タブ!=DBタブ.定義){
             return [];
         }

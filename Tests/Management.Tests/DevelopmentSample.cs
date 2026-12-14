@@ -243,12 +243,9 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.Equal("みかん",row.GetProperty("名前").GetString());
             Assert.Equal(0,row.GetProperty("在庫数").GetInt32());
         }
-        var sql=await operations.ExecuteObjectAsync(new(name,"SQL",[],ExpectedVersion:version){SqlText="SELECT * FROM 在庫切れ商品"});
-        var statement=Assert.Single(sql.SqlStatements!);
-        Assert.Null(statement.Error);
-        var data=statement.Data!;
-        var single=Assert.Single(data.Rows);
-        JsonElement Column(string column)=>single.GetProperty(data.Columns.Single(item=>(item.DisplayName??item.Name)==column).Name);
+        var sql=await operations.ExecuteObjectAsync(new(name,"SQL",[],ExpectedVersion:version){ReadOnlySql="SELECT * FROM 在庫切れ商品"});
+        var single=Assert.Single(sql.Rows);
+        JsonElement Column(string column)=>single.GetProperty(sql.Columns.Single(item=>(item.DisplayName??item.Name)==column).Name);
         Assert.Equal(2,Column("商品ID").GetInt32());
         Assert.Equal("みかん",Column("名前").GetString());
         Assert.Equal(0,Column("在庫数").GetInt32());

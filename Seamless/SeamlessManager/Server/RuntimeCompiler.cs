@@ -61,6 +61,13 @@ public sealed class RuntimeCompiler{
         if(parts.Length<=2){return parts[^1];}
         return string.Join("/",parts,2,parts.Length-2);
     }
+    internal (CSharpCompilation Compilation,string Assembly) CompileRegisteredForDisplay(SourceSnapshot source,byte[] database){
+        var compilation=this.Prepare(source,[database],null,checkPolicy:false).Compilation;
+        var reference=compilation.References.Last();
+        var assembly=compilation.GetAssemblyOrModuleSymbol(reference) as IAssemblySymbol??
+            throw new ManagementException("SchemaMismatch","登録クエリの参照DBを解決できません。");
+        return (compilation,assembly.Name);
+    }
     internal CSharpCompilation CompileSchemaForEditing(SourceSnapshot source){
         var prepared=this.Prepare(source,null,null);
         if(prepared.Policy.Length>0){throw new ManagementException("Validation",prepared.Policy[0].Message);}

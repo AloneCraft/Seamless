@@ -147,7 +147,7 @@ public static partial class DatabaseDesigner{
         }).ToArray();
         return definition with{Source=definition.Source with{Files=files}};
     }
-    private static CSharpCompilation Compilation(Definition definition){
+    internal static CSharpCompilation Compilation(Definition definition){
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:definition.Source.Defines??[]);
         var compilation=CSharpCompilation.Create("Design",definition.Source.Files.Where(SourceEditor.IsCSharp).Select(file=>CSharpSyntaxTree.ParseText(file.Text,options,path:file.Path)),SourceEditor.PlatformReferences());
         var generated=GeneratedTableProperties(compilation,definition);

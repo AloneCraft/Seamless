@@ -7,12 +7,24 @@ using System.Text;
 namespace Seamless.Management;
 
 public static partial class DatabaseDesigner{
+    internal const string RelationalCSharpProperty="Relational.GeneratedCSharp";
+    internal const string RelationalOptimizedCSharpProperty="Relational.OptimizedCSharp";
+    internal const string RelationalOptimizedExpansionProperty="Relational.OptimizedExpansion";
+    private static string? ReadRelationalCSharp(QueryMember member){
+        if(!member.Member.GetAttributes().Any(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.RelationalDefinitionAttribute")||
+            member.Syntax.Parent is not ExtensionBlockDeclarationSyntax extension){return null;}
+        var block=extension.WithMembers(Microsoft.CodeAnalysis.CSharp.SyntaxFactory.SingletonList(member.Syntax));
+        var text=block.ReplaceTrivia(block.DescendantTrivia(descendIntoTrivia:true).Where(trivia=>trivia.IsDirective),(_,_)=>default)
+            .NormalizeWhitespace(eol:"\n").ToFullString().Trim()+"\n";
+        return text.Length<=65536?text:null;
+    }
     internal static ExecutionPlanDocument? ReadUnexpandedQueryPlan(Definition definition,string objectId,Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation){
+        if(ReadRelationalSourcePlan(definition,objectId) is{} rel){return rel;}
         var query=definition.Kind==DefinitionKind.Database?FindQueryMember(compilation,definition,objectId):null;
         ISymbol? member=query?.Member;
         SyntaxNode? declaration=query?.Syntax;
         if(definition.Kind==DefinitionKind.Query){
-            member=PlanTargetMethod(compilation.GetTypeByMetadataName(definition.EntryType)?.GetMembers(definition.EntryMember).OfType<IMethodSymbol>()??[]);
+            member=RegisteredQueryMember(compilation,definition);
             declaration=member?.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax();
         }
         if(member is null||declaration is null){return null;}
@@ -70,24 +82,48 @@ public static partial class DatabaseDesigner{
             return getter?.Body as SyntaxNode??getter?.ExpressionBody?.Expression;
         }
     }
+    internal static ExecutionPlanDocument? ReadRelationalSourcePlan(Definition definition,string objectId){
+        if(definition.Kind!=DefinitionKind.Database){return null;}
+        var (target,file,declaration)=ReadRelationalDeclarations(definition).FirstOrDefault(item=>item.Object.Id==objectId);
+        if(target?.SourceDeclaration is not{} location){return null;}
+        var source=declaration.Body.Source.Span;
+        var nodes=new List<ExecutionPlanNode>{
+            new("rel:0","SourceInput",file.Text.Substring(source.Start,source.Length),[],null,file.Path,source.Start,source.Length,new()){Layer="Original"}
+        };
+        var edges=new List<ExecutionPlanEdge>();
+        foreach(var step in declaration.Body.Steps){
+            var id="rel:"+nodes.Count;
+            var input=nodes[^1].Id;
+            var label=step.GetType().Name["Relational".Length..];
+            nodes.Add(new(id,"SourceOperator",label,[input],null,file.Path,step.Span.Start,step.Span.Length,new()){Layer="Original"});
+            edges.Add(new(input,id,"OriginalDataFlow"));
+        }
+        return new(2,target.Id,"",Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(file.Text.Substring(location.Start,location.Length)))),
+            Convert.ToHexString(SHA256.HashData([])),nodes.ToArray(),ManagementJson.Element<object?>(null)){Edges=edges.ToArray()};
+    }
     private static bool IsPlanOperator(IMethodSymbol method)=>method.ContainingType.ToDisplayString() is "System.Linq.Enumerable" or "Seamless.Linq.Set" or "Seamless.Linq.Enumerable";
 
-    public static QueryPlanSelection SelectQueryPlans(Definition definition,string objectId,IReadOnlyList<ExecutionPlanDocument> plans){
-        var compilation=Compilation(definition);
+    public static QueryPlanSelection SelectQueryPlans(Definition definition,string objectId,IReadOnlyList<ExecutionPlanDocument> plans)=>
+        SelectQueryPlans(definition,objectId,plans,null,null);
+
+    internal static QueryPlanSelection SelectQueryPlans(Definition definition,string objectId,IReadOnlyList<ExecutionPlanDocument> plans,Microsoft.CodeAnalysis.CSharp.CSharpCompilation? generated,ExecutionPlanDocument? relationalSource,ISymbol? exactMember=null){
+        var compilation=generated??Compilation(definition);
         IMethodSymbol? method;
         if(definition.Kind==DefinitionKind.Query){
             if(objectId!=definition.Id&&objectId!=definition.EntryMember){throw new ManagementException("NotFound","問い合わせがありません。");}
-            method=PlanTargetMethod(compilation.GetTypeByMetadataName(definition.EntryType)?.GetMembers(definition.EntryMember).OfType<IMethodSymbol>()??[]);
+            var member=RegisteredQueryMember(compilation,definition);
+            method=member as IMethodSymbol??(member as IPropertySymbol)?.GetMethod;
         }else{
-            var item=Objects(definition).SingleOrDefault(item=>item.Id==objectId)??throw new ManagementException("NotFound","問い合わせがありません。");
-            if(item.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "StoredProcedure")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
-            var container=Container(compilation,definition);
-            // ビュー・関数は IReader への拡張メンバー(ビューはプロパティの getter)。
-            if(FindQueryMember(compilation,definition,item.Id) is{} query){
-                method=query.Member as IMethodSymbol;
-                if(query.Member is IPropertySymbol view){method=view.GetMethod;}
+            if(exactMember is not null){
+                method=exactMember as IMethodSymbol??(exactMember as IPropertySymbol)?.GetMethod;
+            }else if(FindQueryMember(compilation,definition,objectId) is{} query){
+                if(query.Kind is not ("View" or "ScalarFunction" or "TableFunction")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
+                method=query.Member as IMethodSymbol??(query.Member as IPropertySymbol)?.GetMethod;
+                if(relationalSource is not null&&ReadRelationalCSharp(query) is{} code){relationalSource.Nodes[0].Properties.Add(RelationalCSharpProperty,code);}
             }else{
-                var members=Owner(container,item.Schema).GetMembers(item.Name);
+                var item=Objects(definition).SingleOrDefault(item=>item.Id==objectId)??throw new ManagementException("NotFound","問い合わせがありません。");
+                if(item.Kind is not ("View" or "ScalarFunction" or "TableFunction" or "StoredProcedure")){throw new ManagementException("InvalidRequest","実行計画の対象にはビュー・関数・クエリを指定してください。");}
+                var members=Owner(Container(compilation,definition),item.Schema).GetMembers(item.Name);
                 if(members.Length>1){throw new ManagementException("Unsupported","実行計画の対象メンバーが複数あります。オーバーロードを区別できる宣言を指定してください。");}
                 var member=members.SingleOrDefault();
                 method=member as IMethodSymbol;

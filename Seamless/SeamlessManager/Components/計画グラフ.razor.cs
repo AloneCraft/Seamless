@@ -74,7 +74,7 @@ public partial class 計画グラフ{
             if(!this.計画.Nodes.Any(ノード=>計画グラフ配置.層を取得(ノード)==this.表示層)){this.表示層=計画表示層.すべて;}
         }
         if(this.初期表示層!=this.前初期表示層||別計画か&&this.初期表示層 is not null){
-            this.表示層=this.初期表示層 switch{"Original"=>計画表示層.元のクエリ,"Logical"=>計画表示層.論理処理,"OriginalExpression"=>計画表示層.数式,_=>計画表示層.処理};
+            this.表示層=this.初期表示層 switch{"Unified"=>計画表示層.すべて,"Original"=>計画表示層.元のクエリ,"Logical"=>計画表示層.論理処理,"OriginalExpression"=>計画表示層.数式,_=>計画表示層.処理};
         }
         this.前初期表示層=this.初期表示層;this.計画識別=識別;this.前計画=this.計画;this.配置を更新();
         this.共有状態を適用();
@@ -87,7 +87,7 @@ public partial class 計画グラフ{
         if(更新か){this.描画を更新();}
     }
     private void 配置を更新(){
-        this.配置=計画グラフ配置.作成(this.計画,this.表示層);this.位置一覧.Clear();
+        this.配置=計画グラフ配置.作成(this.計画,this.表示層,this.初期表示層=="Unified");this.位置一覧.Clear();
         foreach(var ノード in this.配置.ノード){this.位置一覧.Add(ノード.元.Id,ノード);}
         if(this.表示層固定か&&(this.選択ID is null||!this.位置一覧.ContainsKey(this.選択ID))){
             this.選択ID=(this.配置.ノード.FirstOrDefault(値=>値.元.Kind is "SourceOperator" or "PipelineStage" or "LibraryOperator")

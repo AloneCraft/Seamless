@@ -1,9 +1,15 @@
 .計画編集操作{display:flex;justify-content:flex-end;min-height:42px;margin-bottom:8px}
+.計画資料リンク{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin-block:6px 10px}
+.計画資料リンク a{color:var(--強調,#286c5c);text-underline-offset:3px}
 .最適化比較{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .最適化比較>section{min-width:0}
 .最適化比較>.計画共通図{grid-column:1/-1}
 .計画コード対{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.計画コード欄{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px 12px;margin-bottom:12px;min-width:0}
+.計画コード欄{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:6px;margin-bottom:12px;min-width:0}
+.計画コード見出し{display:flex;align-items:center;gap:8px;min-width:0;min-height:32px}
+.計画コード見出し>strong{flex:none}
+.計画コード見出し>.コードコピー操作{margin-inline-start:auto}
+.計画コード見出し .コードコピーボタン{margin-block:0}
 .計画コード名前{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#586f5f}
 .計画コード欄 select{min-width:0;max-width:100%}
 .計画コードスクロール{grid-column:1/-1;display:flex;align-items:flex-start;min-width:0;height:152px;overflow:auto;border:1px solid #d9e5db;border-radius:6px;background:#fff}
