@@ -5,77 +5,169 @@
 #:property EnableDefaultEmbeddedResourceItems=false
 #:property StaticWebAssetsEnabled=false
 // dotnet run --file tools/testing/VerifyDatabaseProfiles.cs -- <RELサンプルの開発ルート絶対パス> <新規の証跡ディレクトリ絶対パス>
-// ビルド済みの16組だけを検査する。DB・依存DLLは各組の出力から読み、公開中のサーバーには接続しない。
+// Invoke-DatabaseProfiles.ps1 は --solution で Server と Client も検査する。
+// DB・依存 DLL は各組の出力から読み、公開中のサーバーには接続しない。
 using System.Collections;
 using System.Diagnostics;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-if(args.Length!=2||!args.All(Path.IsPathFullyQualified)){throw new ArgumentException("開発ルートと新規の証跡ディレクトリを絶対パスで指定してください。");}
+string? selected=null;
+if(args is [..,"--profile",var name]){
+    selected=name;
+    args=args[..^2];
+}
+var defaultsOnly=args is [_,_,"--solution",_,"--defaults-only"];
+var measure=args is [_,_,"--solution",_,"--measure"];
+if(defaultsOnly||measure){args=args[..^1];}
+if(args is not ([_,_] or [_,_,"--solution",_])||!args.Take(2).All(Path.IsPathFullyQualified)){
+    throw new ArgumentException("開発ルートと新規の証跡ディレクトリを絶対パスで指定してください。");
+}
 if(Debugger.IsAttached){throw new InvalidOperationException("デバッガーを外して実行してください。");}
 var root=Path.GetFullPath(args[0]);
 var output=Path.GetFullPath(args[1]);
-if(Directory.Exists(output)){throw new IOException("既存の証跡は上書きできません。");}
-Directory.CreateDirectory(output);
 var settings=new JsonSerializerOptions{WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
 var opcodes=typeof(OpCodes).GetFields().Select(field=>(OpCode)field.GetValue(null)!).ToDictionary(code=>unchecked((ushort)code.Value));
-var environment=new[]{"DOTNET_TieredCompilation","DOTNET_TieredPGO","DOTNET_ReadyToRun","COMPlus_TieredCompilation","COMPlus_TieredPGO","COMPlus_ReadyToRun"}.ToDictionary(key=>key,Environment.GetEnvironmentVariable);
-File.WriteAllText(Path.Combine(output,"runtime.json"),JsonSerializer.Serialize(new{Environment.Version,Environment.ProcessorCount,environment},settings));
-Dictionary<string,string>? baseline=null;
-Dictionary<string,string>? inputs=null;
+if(selected is null){
+    if(Directory.Exists(output)){throw new IOException("既存の証跡は上書きできません。");}
+    Directory.CreateDirectory(output);
+    var environment=new[]{"DOTNET_TieredCompilation","DOTNET_TieredPGO","DOTNET_ReadyToRun","COMPlus_TieredCompilation","COMPlus_TieredPGO","COMPlus_ReadyToRun"}.ToDictionary(key=>key,Environment.GetEnvironmentVariable);
+    File.WriteAllText(Path.Combine(output,"runtime.json"),JsonSerializer.Serialize(new{Environment.Version,Environment.ProcessorCount,
+        Debugger.IsAttached,Stopwatch.Frequency,System.Runtime.GCSettings.IsServerGC,environment},settings));
+}
+JsonNode? baseline=null;
+var identities=new HashSet<string>();
+string[] modes=["Off","On"];
+var reference="Debug-O0-Off";
+if(defaultsOnly){
+    modes=["Default"];
+    reference="Debug-O0-Default";
+}else if(measure){
+    modes=["On"];
+    reference="Release-O0-On";
+}
 foreach(var flavor in new[]{"Debug","Release"}){
+    if(measure&&flavor!="Release"){continue;}
     for(var level=0;level<=3;level++){
-        foreach(var compiler in new[]{"Off","On"}){
-            var configuration=$"{flavor}-O{level}";
+        var configuration=$"{flavor}-O{level}";
+        if(defaultsOnly&&configuration is not ("Debug-O0" or "Release-O3")){continue;}
+        foreach(var compiler in modes){
             var profile=$"{configuration}-{compiler}";
-            Console.WriteLine(profile+" を検査中");
-            var directory=Path.Combine(root,"Server","bin",configuration,compiler,"net10.0","Database");
-            var path=Path.Combine(directory,"Seamless.UserDatabase.dll");
-            var context=new ProfileAssemblies(directory);
-            try{
-                var assembly=context.LoadFromAssemblyPath(path);
-                Check(assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration==configuration,profile+" の構成");
-                Check(assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled==(compiler=="Off"),profile+" の C# 最適化");
-                var generated=new Dictionary<string,string>();
-                var sources=CheckSources(path,Path.Combine(root,"Server","Database"),generated,out var compilation);
-                var optimized=compilation["optimization"] switch{
-                    "debug" or "debug-plus"=>false,
-                    "release" or "release-debug-plus"=>true,
-                    var other=>throw new InvalidDataException("未知の C# 最適化設定 "+other)
-                };
-                Check(optimized==(compiler=="On"),profile+" の PDB に記録された C# 最適化");
-                var defines=compilation["define"].Split(',');
-                Check(defines.Contains("DEBUG")==(flavor=="Debug")&&defines.Contains(configuration.ToUpperInvariant().Replace('-','_')),profile+" の条件付きコンパイル");
-                inputs??=sources;
-                Check(inputs.Count==sources.Count&&inputs.All(pair=>sources.GetValueOrDefault(pair.Key)==pair.Value),profile+" の定義が Debug-O0-Off と異なります。");
-                var routes=new Dictionary<string,string>();
-                var samples=new Dictionary<string,object>();
-                var result=Run(assembly,level,routes,samples);
-                var evidence=new{configuration,compiler,compilation,sources,generated,assembly.ManifestModule.ModuleVersionId,sha256=Hash(File.ReadAllBytes(path)),routes,samples,
-                    results=result.ToDictionary(item=>item.Key,item=>JsonNode.Parse(item.Value))};
-                File.WriteAllText(Path.Combine(output,profile+".json"),JsonSerializer.Serialize(evidence,settings));
-                baseline??=result;
-                foreach(var key in baseline.Keys.Union(result.Keys)){
-                    Check(baseline.GetValueOrDefault(key)==result.GetValueOrDefault(key),profile+" の実行結果が Debug-O0-Off と不一致 "+key);
-                }
-                Console.WriteLine($"{profile} 経路 {routes.Count} 件、結果 {result.Count} 件一致 {Hash(JsonSerializer.SerializeToUtf8Bytes(result))}");
-            }finally{
-                context.Unload();
+            var file=Path.Combine(output,profile+".json");
+            if(selected is not null){
+                if(selected!=profile){continue;}
+                var evidence=InspectProfile(configuration,level,compiler);
+                using var stream=new FileStream(file,FileMode.CreateNew);
+                JsonSerializer.Serialize(stream,evidence,settings);
+                return;
             }
+            // 同じ名前の型が複数の構成から動的バインダーとシリアライザーに蓄積するのを防ぐ。
+            Console.WriteLine(profile+" を検査中");
+            var launch=new ProcessStartInfo("dotnet"){UseShellExecute=false,CreateNoWindow=true};
+            launch.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+            foreach(var argument in args){launch.ArgumentList.Add(argument);}
+            if(defaultsOnly){launch.ArgumentList.Add("--defaults-only");}
+            if(measure){launch.ArgumentList.Add("--measure");}
+            launch.ArgumentList.Add("--profile");
+            launch.ArgumentList.Add(profile);
+            using var worker=Process.Start(launch)!;
+            worker.WaitForExit();
+            Check(worker.ExitCode==0,profile+" の実行に失敗しました。");
+            var current=JsonNode.Parse(File.ReadAllText(file))!;
+            baseline??=current;
+            Check(JsonNode.DeepEquals(baseline["sources"],current["sources"]),profile+" の定義が "+reference+" と異なります。");
+            foreach(var (project,app) in current["applications"]!.AsObject()){
+                Check(JsonNode.DeepEquals(baseline["applications"]![project]!["inputs"],app!["inputs"]),profile+" の "+project+" の入力が異なります。");
+                CheckIdentity(project,app!);
+            }
+            CheckIdentity("Database",current);
+            void CheckIdentity(string project,JsonNode image){
+                Check(identities.Add((string)image["sha256"]!)&&identities.Add((string)image["ModuleVersionId"]!),profile+" の "+project+" の DLL が重複しています。");
+            }
+            var results=current["results"]!.AsObject();
+            foreach(var key in baseline["results"]!.AsObject().Select(pair=>pair.Key).Union(results.Select(pair=>pair.Key))){
+                Check(JsonNode.DeepEquals(baseline["results"]![key],results[key]),profile+" の実行結果が "+reference+" と不一致 "+key);
+            }
+            Console.WriteLine($"{profile} 経路 {current["routes"]!.AsObject().Count} 件、結果 {results.Count} 件一致 {current["resultHash"]}");
         }
     }
+}
+if(selected is not null){throw new ArgumentException("検査できない構成 "+selected);}
+object InspectProfile(string configuration,int level,string compiler){
+    var server=Path.Combine(root,"Server","bin",configuration,compiler,"net10.0");
+    var directory=Path.Combine(server,"Database");
+    var path=Path.Combine(directory,"Seamless.UserDatabase.dll");
+    var context=new ProfileAssemblies(directory);
+    var assembly=context.LoadFromAssemblyPath(path);
+    var generated=new Dictionary<string,string>();
+    var sources=CheckSources(path,Path.Combine(root,"Server","Database"),generated,out var compilation);
+    var metadata=CheckProfile(assembly,configuration,compiler,compilation);
+    string? generatedSources=null;
+    if(measure){
+        generatedSources=Directory.CreateDirectory(Path.Combine(output,configuration+"-"+compiler+"-sources")).FullName;
+        foreach(var file in generated.Keys){
+            File.Copy(file,Path.Combine(generatedSources,Path.GetFileName(file)));
+        }
+    }
+    var applications=new Dictionary<string,object>();
+    if(args is [_,_,"--solution",var version]){
+        foreach(var project in new[]{"Server","Client"}){
+            var app=Path.Combine(root,project,"bin",configuration,compiler,"net10.0","Seamless.User"+project+".dll");
+            var executable=context.LoadFromAssemblyPath(app);
+            var appGenerated=new Dictionary<string,string>();
+            var inputs=CheckSources(app,Path.Combine(root,project),appGenerated,out var options,application:true);
+            var appMetadata=CheckProfile(executable,configuration,compiler,options);
+            Check(executable.EntryPoint is not null,app+" の起動処理がありません。");
+            Check(!executable.GetReferencedAssemblies().Any(item=>item.Name=="Seamless.UserDatabase"),app+" が DB 本体に実行時依存しています。");
+            if(project=="Client"){Check(executable.GetType("Seamless.Generated.DatabaseClient") is not null,app+" の型付き API がありません。");}
+            var dependencies=JsonNode.Parse(File.ReadAllText(Path.ChangeExtension(app,".deps.json")))!;
+            Check(dependencies["libraries"]!["Seamless/"+version] is not null,app+" のパッケージ版が異なります。");
+            applications.Add(project,new{executable.ManifestModule.ModuleVersionId,sha256=Hash(File.ReadAllBytes(app)),options,metadata=appMetadata,inputs,generated=appGenerated});
+        }
+    }
+    var routes=new Dictionary<string,string>();
+    var samples=new Dictionary<string,object>();
+    var locations=new Dictionary<string,object>();
+    var result=Run(assembly,level,routes,samples,locations);
+    Check(!Debugger.IsAttached,"測定中にデバッガーが接続されました。");
+    return new{configuration,compiler,compilation,metadata,sources,generated,generatedSources,applications,assembly.ManifestModule.ModuleVersionId,
+        sha256=Hash(File.ReadAllBytes(path)),routes,locations,samples,resultHash=Hash(JsonSerializer.SerializeToUtf8Bytes(result)),
+        results=result.ToDictionary(item=>item.Key,item=>JsonNode.Parse(item.Value))};
+}
+static Dictionary<string,string?> CheckProfile(Assembly assembly,string configuration,string compiler,Dictionary<string,string> compilation){
+    var profile=assembly.GetName().Name+" "+configuration+"-"+compiler;
+    Check(assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration==configuration,profile+" の構成");
+    var metadata=assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+        .Where(item=>item.Key is "SeamlessCompilerOptimization" or "SeamlessOptimizationLevel")
+        .ToDictionary(item=>item.Key,item=>item.Value,StringComparer.Ordinal);
+    Check(metadata.GetValueOrDefault("SeamlessOptimizationLevel")==configuration[^1..],profile+" の DLL の DB 最適化段階");
+    Check(metadata.GetValueOrDefault("SeamlessCompilerOptimization")==compiler,profile+" の DLL の C# 最適化設定");
+    var expected=compiler=="On"||compiler=="Default"&&configuration.StartsWith("Release-",StringComparison.Ordinal);
+    Check(assembly.GetCustomAttribute<DebuggableAttribute>()?.IsJITOptimizerDisabled==!expected,profile+" の C# 最適化");
+    // C# の既定の Debug では PDB の optimization キーが省略される。DLL の属性も上で独立に検査する。
+    var optimized=compilation.GetValueOrDefault("optimization") switch{
+        null or "debug" or "debug-plus"=>false,
+        "release" or "release-debug-plus"=>true,
+        var other=>throw new InvalidDataException("未知の C# 最適化設定 "+other)
+    };
+    Check(optimized==expected,profile+" の PDB に記録された C# 最適化");
+    var defines=compilation["define"].Split(',');
+    Check(defines.Contains("DEBUG")==configuration.StartsWith("Debug-",StringComparison.Ordinal)&&defines.Contains(configuration.ToUpperInvariant().Replace('-','_')),profile+" の条件付きコンパイル");
+    return metadata;
 }
 static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes));
 static void Check(bool ok,string name){
     if(!ok){throw new InvalidDataException(name);}
 }
-static Dictionary<string,string> CheckSources(string path,string root,Dictionary<string,string> generated,out Dictionary<string,string> compilation){
+static Dictionary<string,string> CheckSources(string path,string root,Dictionary<string,string> generated,out Dictionary<string,string> compilation,bool application=false){
     using var pe=new PEReader(File.OpenRead(path));
     using var pdb=MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(path,".pdb")));
     var symbols=pdb.GetMetadataReader();
@@ -87,7 +179,9 @@ static Dictionary<string,string> CheckSources(string path,string root,Dictionary
     var parts=Encoding.UTF8.GetString(symbols.GetBlobBytes(options.Value)).Split('\0');
     compilation=new Dictionary<string,string>();
     for(var i=0;i+1<parts.Length;i+=2){compilation.Add(parts[i],parts[i+1]);}
-    var input=Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories)
+    var search=SearchOption.AllDirectories;
+    if(application){search=SearchOption.TopDirectoryOnly;}
+    var input=Directory.EnumerateFiles(root,"*",search)
         .Where(file=>Path.GetExtension(file) is ".cs" or ".rel")
         .ToDictionary(file=>file,file=>Hash(File.ReadAllBytes(file)),StringComparer.OrdinalIgnoreCase);
     var sources=new Dictionary<string,string>();
@@ -95,14 +189,31 @@ static Dictionary<string,string> CheckSources(string path,string root,Dictionary
         var document=symbols.GetDocument(handle);
         var file=symbols.GetString(document.Name);
         var hash=Convert.ToHexString(symbols.GetBlobBytes(document.Hash));
-        if(!file.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)){
-            if(file.EndsWith(".g.cs",StringComparison.Ordinal)){generated.Add(file,hash);}
+        if(application&&file.StartsWith(Path.Combine(root,"Database")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)){
+            throw new InvalidDataException("アプリに DB 定義が混入しています。 "+file);
+        }
+        if(!file.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||application&&!input.ContainsKey(file)){
+            if(file.EndsWith(".g.cs",StringComparison.Ordinal)){
+                // 生成器の初期化ソースと通常の生成コードで、PDB が指定するチェックサムの方式は異なる。
+                var bytes=File.ReadAllBytes(file);
+                var checksum=symbols.GetGuid(document.HashAlgorithm).ToString() switch{
+                    "8829d00f-11b8-4213-878b-770e8597ac16"=>Hash(bytes),
+                    "ff1816ec-aa5e-4d10-87f7-6f4963833460"=>Convert.ToHexString(SHA1.HashData(bytes)),
+                    var algorithm=>throw new InvalidDataException(file+" の未知のソースチェックサム "+algorithm)
+                };
+                Check(hash==checksum,file+" の生成 C# と PDB が一致しません。");
+                var text=Encoding.UTF8.GetString(bytes);
+                Check(!text.Contains("\r\n",StringComparison.Ordinal)||!text.Replace("\r\n","",StringComparison.Ordinal).Contains('\n'),file+" の改行が混在しています。");
+                generated.Add(file,hash);
+            }
             continue;
         }
         Check(input.Remove(file,out var expected)&&hash==expected,file+" のソースが一致しません。");
         sources.Add(Path.GetRelativePath(root,file),hash);
     }
-    Check(input.Count==0&&sources.ContainsKey("見本.rel"),"PDB に記録されていないソース "+string.Join(",",input.Keys));
+    var required="見本.rel";
+    if(application){required="Program.cs";}
+    Check(input.Count==0&&sources.ContainsKey(required),"PDB に記録されていないソース "+string.Join(",",input.Keys));
     return sources;
 }
 // 設定名や比較用 API から段階を推測せず、通常入口に登録されたデリゲートとその IL の呼び出し先をたどる。
@@ -125,7 +236,7 @@ IEnumerable<MethodBase> Calls(MethodBase method){
         };
     }
 }
-string Route(string name,object query,int level){
+string Route(string name,object query,int level,MetadataReader symbols,Dictionary<string,object> locations){
     var method=((Delegate)query.GetType().GetField("execute",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(query)!).Method;
     var next=Calls(method).Single(called=>called.DeclaringType==method.DeclaringType);
     var target=level switch{0=>"Read",1 or 2=>"Selected",3=>"Final",_=>throw new ArgumentOutOfRangeException(nameof(level))};
@@ -133,11 +244,16 @@ string Route(string name,object query,int level){
     var steps=new List<string>{method.Name,next.Name};
     // 税込価格は乗算だけの値関数。変換対象がないので宣言を呼び、最終 FLinq 本体ありとは数えない。
     var scalar=name=="税込価格";
-    if(level==3&&scalar){
+    MethodBase entry;
+    MethodBase? finalBody=null;
+    if(level==0){
+        entry=Calls(next).Single(called=>called.Module==method.Module);
+    }else if(level==3&&scalar){
         var read=Calls(next).Single(called=>called.Module==method.Module);
         Check(read.Name=="Read"+method.Name,read.Name+" の値関数の実装が異なります。");
         steps.Add(read.Name);
-    }else if(level!=0){
+        entry=Calls(read).Single(called=>called.Module==method.Module);
+    }else{
         var prefix=level switch{1=>"BindLogical",2=>"BindPipeline",_=>"Optimize"};
         var stage=Calls(next).Single(called=>called.Name==prefix+method.Name);
         steps.Add(stage.Name);
@@ -147,14 +263,38 @@ string Route(string name,object query,int level){
             var expected=prefix[4..];
             if(scalar){expected="Read";}
             Check(body.Name==expected+method.Name,body.Name+" の中間段階が異なります。");
+            entry=body;
+            if(scalar){entry=Calls(body).Single(called=>called.Module==method.Module);}
         }else{
             Check(body.Name=="Read",body.Name+" の最終実装がありません。");
+            entry=stage;
+            finalBody=body;
         }
         steps.Add(body.DeclaringType!.Name+"."+body.Name);
     }
+    var rel=Points(entry,".rel").ToArray();
+    Check(rel.Length!=0&&File.ReadLines(rel[0].File).ElementAt(rel[0].Line-1).Contains(name,StringComparison.Ordinal),name+" の REL 宣言を追えません。");
+    if(level!=0&&!scalar){
+        Check(rel.Length==1&&rel[0].Column==1,name+" の展開後の入口は REL 宣言行の先頭に1つ必要です。");
+    }
+    object? implementation=null;
+    if(finalBody is not null){
+        var body=Points(finalBody,".g.cs").First(point=>point.Column==1);
+        Check(File.Exists(body.File),name+" の最終 C# ファイルが見つかりません。");
+        implementation=new{body.File,body.Line,body.Column};
+    }
+    locations.Add(name,new{entry.Name,rel[0].File,rel[0].Line,rel[0].Column,implementation});
     return string.Join(" → ",steps);
+    IEnumerable<(string File,int Line,int Column)> Points(MethodBase target,string extension){
+        var handle=(MethodDefinitionHandle)MetadataTokens.Handle(target.MetadataToken);
+        foreach(var point in symbols.GetMethodDebugInformation(handle).GetSequencePoints()){
+            if(point.IsHidden){continue;}
+            var path=symbols.GetString(symbols.GetDocument(point.Document).Name);
+            if(path.EndsWith(extension,StringComparison.OrdinalIgnoreCase)){yield return(path,point.StartLine,point.StartColumn);}
+        }
+    }
 }
-Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,string> routes,Dictionary<string,object> samples){
+Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,string> routes,Dictionary<string,object> samples,Dictionary<string,object> locations){
     var container=assembly.GetType("RELサンプル.Database",true)!;
     var library=container.BaseType!.Assembly;
     var options=Activator.CreateInstance(library.GetType("Seamless.Database.DatabaseContainerOptions",true)!)!;
@@ -168,7 +308,9 @@ Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,stri
     using dynamic db=Activator.CreateInstance(container,options)!;
     var queries=((IEnumerable)db.Queries).Cast<dynamic>().ToDictionary(item=>(string)item.Name);
     Check(queries.Count==23,"REL サンプルの公開定義数が異なります。");
-    foreach(var (name,query) in queries){routes.Add(name,Route(name,(object)query,level));}
+    using var pdb=MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(assembly.Location,".pdb")));
+    var symbols=pdb.GetMetadataReader();
+    foreach(var (name,query) in queries){routes.Add(name,Route(name,(object)query,level,symbols,locations));}
     var result=new Dictionary<string,string>();
     string Serialize(object? value){
         if(value is IEnumerable rows and not string){
@@ -182,32 +324,66 @@ Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,stri
         using dynamic response=queries[name].Execute(db,arguments);
         return Serialize((object?)response.Value);
     }
-    // 初期データを一度全件実行した後、JSON 変換を含めずに列挙完了までの時間と同一スレッドの割当量を記録する。
+    // 通常の Execute から列挙と Dispose までを測る。動的な呼び出しの解決・型名取得・JSON 化は含めない。
     void Measure(string name,object?[] arguments){
-        var query=queries[name];
-        const int iterations=3;
-        var elapsedUs=new double[iterations];
-        var allocatedBytes=new long[iterations];
-        string? resultType=null;
-        var count=0;
-        for(var round=-1;round<iterations;round++){
-            var allocated=GC.GetAllocatedBytesForCurrentThread();
-            var start=Stopwatch.GetTimestamp();
-            using(dynamic response=query.Execute(db,arguments)){
-                object? value=response.Value;
-                resultType=value?.GetType().FullName;
-                count=1;
-                if(value is IEnumerable rows and not string){
-                    count=0;
+        var query=(object)queries[name];
+        var method=query.GetType().GetMethod("Execute")!;
+        var call=Expression.Call(Expression.Constant(query),method,Expression.Constant((object)db),Expression.Constant(arguments));
+        var open=Expression.Lambda<Func<IDisposable>>(call).Compile();
+        var response=Expression.Parameter(typeof(IDisposable));
+        var value=Expression.Property(Expression.Convert(response,method.ReturnType),"Value");
+        var read=Expression.Lambda<Func<IDisposable,object?>>(value,response).Compile();
+        var warmup=1;
+        var iterations=3;
+        var batch=1;
+        if(measure){warmup=32;iterations=11;batch=64;}
+        int ExecuteBatch(int repeat){
+            var count=0;
+            for(var i=0;i<repeat;i++){
+                using var result=open();
+                if(read(result) is IEnumerable rows and not string){
                     foreach(var row in rows){count++;}
+                }else{
+                    count++;
                 }
             }
-            if(round>=0){
-                elapsedUs[round]=Stopwatch.GetElapsedTime(start).TotalMicroseconds;
-                allocatedBytes[round]=GC.GetAllocatedBytesForCurrentThread()-allocated;
+            return count;
+        }
+        string? resultType;
+        using(var first=open()){resultType=read(first)?.GetType().FullName;}
+        var count=ExecuteBatch(1);
+        Check(ExecuteBatch(warmup)==warmup*count,name+" の予備実行で件数が異なります。");
+        var elapsedUs=new double[iterations];
+        var allocatedBytes=new double[iterations];
+        for(var round=0;round<iterations;round++){
+            var allocated=GC.GetAllocatedBytesForCurrentThread();
+            var start=Stopwatch.GetTimestamp();
+            var total=ExecuteBatch(batch);
+            elapsedUs[round]=Stopwatch.GetElapsedTime(start).TotalMicroseconds/batch;
+            allocatedBytes[round]=(GC.GetAllocatedBytesForCurrentThread()-allocated)/(double)batch;
+            Check(total==batch*count,name+" の反復実行で件数が異なります。");
+        }
+        var joins=new List<object>();
+        if(measure&&level==3&&query.GetType().GetProperty("GetCalibrationSites")!.GetValue(query) is Func<(int OperatorId,string Site)[]> sites){
+            // 自動選択に任せて、実際に通過した結合だけを計時外に個別観測する。
+            var runtime=AssemblyLoadContext.GetLoadContext(assembly)!.LoadFromAssemblyName(new AssemblyName("Runtime"));
+            var comparison=runtime.GetType("Seamless.Execution.ImportedJoinComparison",true)!;
+            var begin=comparison.GetMethod("Begin")!;
+            var automatic=Enum.Parse(begin.GetParameters()[1].ParameterType,"Automatic");
+            foreach(var (operatorId,site) in sites()){
+                using var observation=(IDisposable)begin.Invoke(null,[site,automatic])!;
+                Check(Execute(name,arguments)==result["初期/"+name],name+" の結合観測で全行が異なります。");
+                var actualRoute=comparison.GetProperty("ActualRoute")!.GetValue(observation)?.ToString();
+                Check(actualRoute is not null,name+" の結合方式を観測できません。 "+site);
+                joins.Add(new{operatorId,site,actualRoute});
             }
         }
-        samples.Add(name,new{resultType,count,elapsedUs,allocatedBytes});
+        if(measure&&level==3&&name=="商品別売上"){
+            Check(joins.Count!=0,"商品別売上の通常実行で最終段階の結合方式を確認できません。");
+        }
+        var medianUs=elapsedUs.Order().ElementAt(iterations/2);
+        var medianAllocatedBytes=allocatedBytes.Order().ElementAt(iterations/2);
+        samples.Add(name,new{resultType,count,warmup,iterations,batch,elapsedUs,allocatedBytes,medianUs,medianAllocatedBytes,joins});
     }
     void Capture(string phase){
         foreach(var table in new[]{"商品","顧客","注文","注文明細","部品構成"}){

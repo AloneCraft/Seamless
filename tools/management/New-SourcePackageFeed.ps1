@@ -113,8 +113,9 @@ foreach($property in $properties){$arguments+="-p:$property"}
 if($PackageFallbackRoot){$arguments+=('-p:RestoreFallbackFolders='+[IO.Path]::GetFullPath($PackageFallbackRoot))}
 if(!$NoBuild){Invoke-FeedStage 'build-entry' $dotnet $arguments}
 if($NoBuild){$properties+=("SeamlessSdkInputDirectory="+$published);$properties+='BuildProjectReferences=false'}
+# 指紋を計算する前も、最終版 0.0.0-build.h... と同じプレリリースとして依存関係を検査する。
 $plan=[ordered]@{
-    Dotnet=$dotnet;Configuration=$Configuration;ArtifactsPath=$artifacts;Feed=$staging;Version='0.0.0';NoBuild=$true
+    Dotnet=$dotnet;Configuration=$Configuration;ArtifactsPath=$artifacts;Feed=$staging;Version='0.0.0-build';NoBuild=$true
     Sources='https://api.nuget.org/v3/index.json'
     Projects=@(Join-Path $repository 'Seamless/Database/Server/Server.csproj')
     Properties=$properties
