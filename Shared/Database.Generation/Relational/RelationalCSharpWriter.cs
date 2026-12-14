@@ -197,7 +197,9 @@ internal sealed class RelationalCSharpWriter{
             builder.Append(string.Join(",",declaration.Parameters.Select(parameter=>parameter.Type.Name+" "+Identifier(parameter.Name))));
             builder.Append(')');
         }
-        builder.Append("=>\n            ").Append(stage.Code).Append(";\n");
+        // 式形式のメンバーで最初に停止できるのは本体。署名の改行分を REL の行に加算しない。
+        builder.Append("=>\n#line ").Append(declaration.Span.Line.ToString(CultureInfo.InvariantCulture)).Append(" \"").Append(declaration.Path).Append("\"\n");
+        builder.Append(stage.Code).Append(";\n");
         builder.Append("#line default\n");
         this.RegisterQuery(declaration,declaration.IsFunction?"TableFunction":"View",stage.Type);
         this.memberCount++;

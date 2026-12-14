@@ -126,6 +126,8 @@ public sealed partial class SourceWorkspace{
                 new XElement("Nullable","enable"),
                 new XElement("AllowUnsafeBlocks","true"),new XElement("SeamlessManagedDatabase","true"),
                 new XElement("EnableDefaultCompileItems","true"),
+                new XElement("DebugType","portable"),
+                new XElement("EmitCompilerGeneratedFiles","true"),
                 new XElement("CopyLocalLockFileAssemblies","true"),
                 new XElement("InterceptorsNamespaces","$(InterceptorsNamespaces);Intercept"),
                 new XElement("DefineConstants",string.Join(";",current.Definition.Source.Defines??[]))),

@@ -1,3 +1,5 @@
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Xml.Linq;
 using Seamless.Management;
@@ -56,8 +58,30 @@ public sealed partial class SourceProjectBuildInspection{
         var assembly=Path.Combine(artifacts,"bin",definition.Database,"debug",definition.Database+".dll");
         SourceProjectBuild Inspect()=>SourceBuildArtifactInspector.Inspect(new(opened.Id,workspace.Current,workspace.State.ProjectBinding!),assembly,CancellationToken.None);
         Assert.NotEmpty(Inspect().PdbSha256);
+        Assert.Contains(Directory.EnumerateFiles(Path.Combine(artifacts,"obj"),"*.cs",SearchOption.AllDirectories),
+            path=>File.ReadAllText(path).Contains("顧客の注文",StringComparison.Ordinal));
+        AssertRelationalEntryPoints(assembly,Path.Combine(directory,rel.Path));
         File.AppendAllText(Path.Combine(directory,rel.Path),"\n");
         Assert.Equal("BuildMismatch",Assert.Throws<ManagementException>(()=>Inspect()).Code);
+    }
+    private static void AssertRelationalEntryPoints(string assembly,string path){
+        using var pe=new PEReader(File.OpenRead(assembly));
+        using var pdb=MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(assembly,".pdb")));
+        var metadata=pe.GetMetadataReader();
+        var symbols=pdb.GetMetadataReader();
+        var lines=File.ReadAllLines(path);
+        foreach(var name in new[]{"在庫切れ商品","顧客の注文"}){
+            var line=Array.FindIndex(lines,text=>text.StartsWith(name,StringComparison.Ordinal))+1;
+            Assert.True(line>0);
+            var entries=metadata.MethodDefinitions
+                .Where(handle=>{
+                    var method=metadata.GetString(metadata.GetMethodDefinition(handle).Name);
+                    return method==name||method=="get_"+name;
+                })
+                .Select(handle=>symbols.GetMethodDebugInformation(handle).GetSequencePoints().FirstOrDefault(point=>!point.IsHidden))
+                .Where(point=>!point.Document.IsNil&&symbols.GetString(symbols.GetDocument(point.Document).Name)==path);
+            Assert.Equal(line,Assert.Single(entries).StartLine);
+        }
     }
     [Fact]
     public async Task EmptyAssemblyPathBuildsTheProjectWithTheSdkThenInspectsIt(){
