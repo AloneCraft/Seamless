@@ -164,6 +164,36 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
         Assert.Empty(diagnostics);
     }
 
+    [Fact,Trait("Category","Unit")]
+    public async Task SetOperatorsAcceptOnlyTheirInputSequences(){
+        var diagnostics=await Analyze("""
+            public static void Read(Shop.IReader reader,Shop.TypedTransaction tx){
+                _=global::Seamless.Linq.Set.Distinct(reader.Items);
+                _=global::Seamless.Linq.Set.DefaultIfEmpty(reader.Items);
+                _=global::Seamless.Linq.Set.DefaultIfEmpty(reader.Items,new Item(0));
+                _=global::Seamless.Linq.Set.CountBy(reader.Items,row=>row.Key);
+                _=global::Seamless.Linq.Set.LeftJoin(reader.Items,reader.Other,a=>a.Key,b=>b.Key,(a,b)=>a);
+                _=global::Seamless.Linq.Set.RightJoin(reader.Items,reader.Other,a=>a.Key,b=>b.Key,(a,b)=>b);
+                var keys=global::Seamless.Linq.Set.Select(reader.Other,row=>row.Key);
+                _=global::Seamless.Linq.Set.IntersectBy(first:reader.Items,second:keys,keySelector:row=>row.Key);
+                _=global::Seamless.Linq.Set.ExceptBy(second:keys,first:reader.Items,keySelector:row=>row.Key);
+                var pending=global::Seamless.Linq.Set.Distinct(reader.Items);
+                GC.KeepAlive(global::System.Linq.Enumerable.ToArray(pending));
+                GC.KeepAlive(reader);
+                GC.KeepAlive(pending);
+                GC.KeepAlive((Action)tx.Rollback);
+                GC.KeepAlive((Func<int>)(()=>tx.Items.Count));
+                _=global::Seamless.Linq.Set.CountBy(reader.Items,row=>tx.Items.Count+row.Key);
+                _=global::Seamless.Linq.Set.LeftJoin(reader.Items,reader.Other,a=>a.Key,b=>b.Key,(a,b)=>tx.Other.Count);
+                _=global::Seamless.Linq.Set.ExceptBy(reader.Items,keys,row=>tx.Items.Count);
+            }
+            """);
+        var rejected=diagnostics.OrderBy(item=>item.Location.SourceSpan.Start)
+            .Select(item=>item.Location.SourceTree!.GetText().ToString(item.Location.SourceSpan)).ToArray();
+        Assert.Equal(new[]{"reader","pending","(Action)tx.Rollback","(Func<int>)(()=>tx.Items.Count)",
+            "row=>tx.Items.Count+row.Key","(a,b)=>tx.Other.Count","row=>tx.Items.Count"},rejected);
+        Assert.All(diagnostics,item=>Assert.Equal("SDB010",item.Id));
+    }
     private static async Task<Diagnostic[]> Analyze(string methods){
         var source=$$"""
             using System;

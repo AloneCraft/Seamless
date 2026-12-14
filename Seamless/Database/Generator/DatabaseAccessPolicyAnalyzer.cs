@@ -118,6 +118,18 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 or "Seamless.Transactions.Collections.VersionedTransactionalTable`2","For","scope") or
             ("Seamless.Transactions.TransactionCoordinator","ConfigureMaintenance","checkpoint") or
             ("Seamless.Transactions.PreparedTransactionJournal","CheckpointAsync","saveAllParticipants")){return true;}
+        // 製品の集合演算が読む列挙元だけを許可する。キー選択、結果の射影、既定値は通常の検査に残す。
+        if(metadataName=="Seamless.Linq.Set"&&type.ContainingAssembly.Name=="Runtime"&&definition.IsExtensionMethod&&
+            definition.OriginalDefinition.Parameters[0].Type is INamedTypeSymbol source&&
+            SymbolEqualityComparer.Default.Equals(source.OriginalDefinition,compilation.GetTypeByMetadataName("Seamless.Collections.ISet`1"))&&
+            SymbolEqualityComparer.Default.Equals(type.ContainingAssembly,source.ContainingAssembly)&&
+            (definition.Name,parameter.Ordinal,parameter.Name) is
+                ("Distinct" or "DefaultIfEmpty" or "CountBy",0,"source") or
+                ("LeftJoin" or "RightJoin",0,"outer") or ("LeftJoin" or "RightJoin",1,"inner") or
+                ("IntersectBy" or "ExceptBy",0,"first") or ("IntersectBy" or "ExceptBy",1,"second")){
+            return parameter.Ordinal==0||parameter.Type is INamedTypeSymbol second&&
+                second.OriginalDefinition.SpecialType==SpecialType.System_Collections_Generic_IEnumerable_T;
+        }
         // LINQには列挙元を渡せる。引数の位置だけで述語・射影・比較器を許可しない。
         if(metadataName is "System.Linq.Enumerable" or "Seamless.Linq.Enumerable"
             &&parameter.Ordinal==0&&parameter.Name is "source" or "first" or "outer"
