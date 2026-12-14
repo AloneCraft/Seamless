@@ -247,6 +247,8 @@ public sealed partial class ManagementService:IDisposable{
         var buildForConfirmation=table is null&&bundleHash is null&&candidate.Kind==DefinitionKind.Database?this.SdkBuilder:null;
         if(buildForConfirmation is not null&&snapshot is null){lock(this.store.Gate){this.ReleaseConfirmation(DraftSubject(user.Name,draft.Definition.Id));}}
         var confirmed=snapshotBuild??(table is null&&bundleHash is not null?this.FindConfirmedDatabaseBuild(user,draft,candidate):null);
+        // 利用者が再度検証した場合は、その時点の登録クエリで確認し直す。
+        if(snapshotBuild is null&&confirmed is{FromImport:true}){confirmed=null;}
         var reuseConfirmation=confirmed is not null&&confirmed.Build.BundleHash==bundleHash;
         using var build=reuseConfirmation
             ?NativeRuntime.FromImported(this.SourceBuilds.Read(confirmed!.Build))
@@ -273,9 +275,13 @@ public sealed partial class ManagementService:IDisposable{
             migrationError=new(error.Code,message);
         }
         var dependencies=this.runtime.Dependencies(candidate);var version=active?.Version??0;
-        var queryBuilds=buildForConfirmation is not null?new List<ConfirmedQueryBuild>():null;
+        // IDE の DLL も依存クエリと一緒に確定する。適用では検証時の組を使い、版とハッシュを再照合する。
+        var fromImport=buildForConfirmation is null&&!reuseConfirmation&&table is null&&bundleHash is not null&&this.SdkBuilder is not null&&
+            candidate.Kind==DefinitionKind.Database&&build.ImportedBuild is not null;
+        var queryBuilds=buildForConfirmation is not null||fromImport?new List<ConfirmedQueryBuild>():null;
         var diagnostics=build.Result.Diagnostics.ToList();
-        if(!reuseConfirmation){diagnostics.AddRange(this.runtime.ValidateDependents(candidate,build,queryBuilds));}
+        if(!reuseConfirmation){diagnostics.AddRange(this.runtime.ValidateDependents(candidate,build,queryBuilds,cancellationToken));}
+        cancellationToken.ThrowIfCancellationRequested();
         if(migrationError is not null){diagnostics.Add(migrationError);}
         if(version!=draft.BaseVersion){diagnostics.Add(new("Conflict","共有版が進んでいます。差分を確認し基準版を更新してください。"));}
         var confirmedQueries=reuseConfirmation?confirmed!.Queries:queryBuilds?.ToArray();
@@ -314,8 +320,8 @@ public sealed partial class ManagementService:IDisposable{
         if(confirmedQueries is not null){
             intent+="\n"+string.Join("\n",confirmedQueries.OrderBy(query=>query.Id,StringComparer.Ordinal).Select(query=>query.Build.BundleHash));
         }
-        if(buildForConfirmation is not null&&build.ImportedBuild is{} captured&&diagnostics.All(item=>item.Severity!="Error")){
-            var capturedBuild=new ConfirmedDatabaseBuild(captured.Build,confirmedQueries!);
+        if(queryBuilds is not null&&build.ImportedBuild is{} captured&&diagnostics.All(item=>item.Severity!="Error")){
+            var capturedBuild=new ConfirmedDatabaseBuild(captured.Build,confirmedQueries!,fromImport);
             if(snapshot is null){this.BindConfirmedDatabaseBuild(user,draft,capturedBuild);}
             else{snapshot(capturedBuild);}
         }
@@ -365,14 +371,16 @@ public sealed partial class ManagementService:IDisposable{
         var candidate=plan?.Candidate??(externalBuild?draft.Definition:this.DatabasePublicationCandidate(draft));
         var bundleHash=request.BundleHash;
         var confirmed=table is null?this.FindConfirmedDatabaseBuild(user,draft,candidate):null;
-        if(table is null&&bundleHash is not null&&confirmed?.Build.BundleHash!=bundleHash&&!externalBuild){
+        if(confirmed is{FromImport:true}&&!externalBuild){confirmed=null;}
+        if(table is null&&bundleHash is not null&&confirmed?.Build.BundleHash!=bundleHash&&(!externalBuild||this.SdkBuilder is not null)){
             throw new ManagementException("Conflict","確認用の成果物がありません。変更をもう一度確認してください。");
         }
         if(table is null&&bundleHash is null&&this.SdkBuilder is not null&&candidate.Kind==DefinitionKind.Database&&draft.DatabaseChange is not{Delete:true}){
             if(confirmed is null){throw new ManagementException("Conflict","変更影響を再確認してください。");}
             bundleHash=confirmed.Build.BundleHash;
         }
-        var preview=this.PreviewPublication(user,draft,baseline,candidate,table,bundleHash);if(!preview.CanApply||preview.Token!=request.PreviewToken){throw new ManagementException("Conflict","変更影響を再確認してください。");}
+        var preview=this.PreviewPublication(user,draft,baseline,candidate,table,bundleHash,snapshotBuild:confirmed);
+        if(!preview.CanApply||preview.Token!=request.PreviewToken){throw new ManagementException("Conflict","変更影響を再確認してください。");}
         checking.Dispose();
         if(preview.RequiresBackup&&!request.ConfirmDataLoss){throw new ManagementException("BackupRequired","データ削除の明示確認が必要です。");}
         string? backup=null;if(preview.RequiresBackup&&!request.SkipDatabaseBackup){backup=Path.Combine(this.store.Root,"backups",request.OperationId.ToString("N"));}

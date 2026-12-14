@@ -139,6 +139,8 @@ Release も検査用の外部 Portable PDB を生成する。DLL と PDB の識�
 - [専用プロジェクト生成](../../Seamless/SeamlessManager/SourceWorkspace.cs) の `CreatePackageProject` は REL を AdditionalFiles に登録する。[読み込み側](../../Seamless/SeamlessManager/SourceProjectService.cs) は初回の評価済み Compile と AdditionalFiles に書き出した入力がすべて含まれることを確認してから同期する。現行の専用プロジェクトでは [見本.rel の再読込・成果物検査と欠落時の試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) を通過。Server/Database への移行時にもこの条件を維持する。
 - DB 用ビルドでは元の相対パスを保持し、C# は Compile、REL は AdditionalFiles に各1回だけ含める。作成直後と開き直しで展開元・評価済み入力・PDB の元文書を突き合わせる。作成時に欠けたファイルを利用者の削除として同期しない。意図した追加・削除は差分に出す。
 - [成果物取り込み試験](../../Tests/Management.Tests/SourceProjectSdkBuild.cs) の検査・取り込み・プレビュー・適用を再利用する。PDB 分離後も、検査した束と公開した実行用ファイルの対応を照合する。登録クエリは DB 本体と別の定義として扱い、依存関係の再構築で手元の下書きを消さない。
+- SDK を使う Manager で外部の DB 成果物を検証した場合も、依存クエリを確認済み成果物に含める。適用要求は取り込み時の DB 成果物を明示し、再度選択された成果物やクエリの版が変わった場合は中止する。実行用世代を作るときも検査済みのクエリを使う。[検証と公開の対応試験](../../Tests/Management.Tests/ImportedQueryBuildTests.cs) を参照。
+- SDK 検証の取り消しは、取り込み済み DLL の選択を維持したまま適用の確認を無効にする。確認がなければ再検証を求め、以前の要求を使ってビルドや適用を開始しない。
 
 ### REL サンプル v3 による受入シナリオ
 

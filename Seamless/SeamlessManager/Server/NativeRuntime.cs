@@ -146,10 +146,11 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(definition.Kind==DefinitionKind.Query){var database=this.DatabaseDefinition(this.store.CurrentDatabase(definition));return [database.Definition.Id+"@"+database.Version+":"+database.ArtifactHash];}
         var result=new List<string>();long cursor=0;do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);result.AddRange(page.Items.Select(item=>item.Definition.Id+"@"+item.Version));cursor=page.NextCursor;if(!page.HasMore){break;}}while(true);return result.ToArray();
     }
-    internal DiagnosticInfo[] ValidateDependents(Definition definition,CompiledSource compiled,List<ConfirmedQueryBuild>? confirmed=null){
+    internal DiagnosticInfo[] ValidateDependents(Definition definition,CompiledSource compiled,List<ConfirmedQueryBuild>? confirmed=null,CancellationToken cancellationToken=default){
         if(definition.Kind!=DefinitionKind.Database||compiled.AssemblyBytes.Length==0){return [];}
         var diagnostics=new List<DiagnosticInfo>();long cursor=0;do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);foreach(var query in page.Items){
-            using var result=this.CompileQuery(query.Definition,compiled.AssemblyBytes);
+            cancellationToken.ThrowIfCancellationRequested();
+            using var result=this.CompileQuery(query.Definition,compiled.AssemblyBytes,cancellationToken);
             diagnostics.AddRange(result.Result.Diagnostics.Select(item=>item with{Message=query.Definition.Id+": "+item.Message}));
             if(confirmed is not null&&result.ImportedBuild is{} build){confirmed.Add(new(query.Definition.Id,query.Version,build.Build,result.AuditMetadata));}
         }cursor=page.NextCursor;if(!page.HasMore){break;}}while(true);return diagnostics.ToArray();
