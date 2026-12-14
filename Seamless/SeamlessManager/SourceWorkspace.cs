@@ -84,7 +84,9 @@ public sealed partial class SourceWorkspace{
         }
         throw new ManagementException("PackageFeed","Seamlessの開発版パッケージが見つかりません。SEAMLESS_PACKAGE_FEEDへフィードのパスを指定してください。");
     }
-    public static (SourceWorkspace Workspace,string ProjectPath) CreatePackageProject(string directory,DefinitionExport current,SourceSnapshot published,string databaseName,string? projectName=null,string? packageFeed=null,string? packageVersion=null){
+    public static (SourceWorkspace Workspace,string ProjectPath) CreatePackageProject(string directory,DefinitionExport current,SourceSnapshot published,string databaseName,string? projectName=null,string? packageFeed=null,string? packageVersion=null)=>
+        CreatePackageProjectCore(directory,current,published,databaseName,projectName,false,packageFeed,packageVersion);
+    internal static (SourceWorkspace Workspace,string ProjectPath) CreatePackageProjectCore(string directory,DefinitionExport current,SourceSnapshot published,string databaseName,string? projectName,bool development,string? packageFeed=null,string? packageVersion=null){
         SourceEditor.Validate(current.Definition.Source);SourceEditor.Validate(published);directory=Path.GetFullPath(directory);CheckLinks(directory);
         if(Directory.Exists(directory)&&Directory.EnumerateFileSystemEntries(directory).Any()){throw new IOException("空のプロジェクト保存先を指定してください。");}
         var feed=ResolvePackageFeed(packageFeed);
@@ -92,7 +94,6 @@ public sealed partial class SourceWorkspace{
         Directory.CreateDirectory(directory);Directory.CreateDirectory(Path.Combine(directory,".seamless"));Directory.CreateDirectory(Path.Combine(directory,".vscode"));
         var name=string.IsNullOrWhiteSpace(projectName)?(string.IsNullOrWhiteSpace(databaseName)?"Schema":databaseName):projectName;
         foreach(var c in Path.GetInvalidFileNameChars()){name=name.Replace(c,'_');}
-        var projectFile=Path.Combine(directory,$"{name}.csproj");
         var nugetConfig=new XDocument(new XElement("configuration",
             new XElement("packageSources",new XElement("clear"),
                 new XElement("add",new XAttribute("key","SeamlessLocal"),new XAttribute("value",feed)),
@@ -109,9 +110,28 @@ public sealed partial class SourceWorkspace{
   }
 }";
         File.WriteAllText(Path.Combine(directory,"global.json"),globalJson);
+        File.WriteAllText(Path.Combine(directory,".gitignore"),"bin/\nobj/\n.seamless/\n.vs/\n");
+        var files=current.Definition.Source.Files;
+        if(files.Length==0){
+            files=DatabaseDesigner.EmptyManagedDatabase(current.Definition.Id,name).Source.Files;
+            current=current with{Definition=current.Definition with{EntryType=name+"."+DatabaseDesigner.ContainerClassName,Source=current.Definition.Source with{Files=files}}};
+            published=current.Definition.Source;
+        }
+        var projectFile=development?DevelopmentSolution.Create(directory,name,packageVersion,current.Definition):
+            WriteDatabaseProject(directory,name,packageVersion,current);
+        var sourceRoot=development?Path.Combine(directory,"Server","Database"):directory;
+        var projectFiles=files.Select(file=>new SourceProjectFile(file.Path,Path.Combine(sourceRoot,file.Path.Replace('/',Path.DirectorySeparatorChar)))).ToArray();
+        var binding=new SourceProjectBinding(projectFile,projectFiles){Configuration=development?DevelopmentSolution.DefaultConfiguration:"Debug"};
+        var baseline=development?current.Definition.Freeze():null;
+        var workspace=new SourceWorkspace(directory,new(1,current,published,current.Definition.Source,baseline?.Hash(),ProjectBinding:binding,SavedDraftDefinition:baseline){CreatedSource=current.Definition.Source.Freeze()});
+        using var lease=workspace.Lock();
+        workspace.Commit(workspace.State,files.Select(file=>new WorkspaceWrite(file.Path,null,file.Text)).ToArray());
+        return (workspace,projectFile);
+    }
+    private static string WriteDatabaseProject(string directory,string name,string packageVersion,DefinitionExport current){
+        var projectFile=Path.Combine(directory,$"{name}.csproj");
         var tasksJson=JsonSerializer.Serialize(new{version="2.0.0",tasks=new[]{new{label="build",type="process",command="dotnet",args=new[]{"build",$"{name}.csproj"},group=new{kind="build",isDefault=true},problemMatcher=new[]{"$msCompile"}}}},ManagementJson.Options);
         File.WriteAllText(Path.Combine(directory,".vscode","tasks.json"),tasksJson);
-        File.WriteAllText(Path.Combine(directory,".gitignore"),"bin/\nobj/\n.seamless/\n");
         var references=new XElement("ItemGroup");
         references.Add(new XElement("PackageReference",new XAttribute("Include","Seamless"),new XAttribute("Version",packageVersion)));
         // SDK が暗黙に Compile へ入れる C# と同様に、作成後に追加する REL も再評価で拾う。
@@ -133,18 +153,7 @@ public sealed partial class SourceWorkspace{
                 new XElement("DefineConstants",string.Join(";",current.Definition.Source.Defines??[]))),
             references);
         File.WriteAllText(projectFile,project.ToString());
-        var files=current.Definition.Source.Files;
-        if(files.Length==0){
-            files=DatabaseDesigner.EmptyManagedDatabase(current.Definition.Id,name).Source.Files;
-            current=current with{Definition=current.Definition with{EntryType=name+"."+DatabaseDesigner.ContainerClassName,Source=current.Definition.Source with{Files=files}}};
-            published=current.Definition.Source;
-        }
-        var projectFiles=files.Select(file=>new SourceProjectFile(file.Path,Path.Combine(directory,file.Path.Replace('/',Path.DirectorySeparatorChar)))).ToArray();
-        var binding=new SourceProjectBinding(projectFile,projectFiles);
-        var workspace=new SourceWorkspace(directory,new(1,current,published,current.Definition.Source,null,ProjectBinding:binding){CreatedSource=current.Definition.Source.Freeze()});
-        using var lease=workspace.Lock();
-        workspace.Commit(workspace.State,files.Select(file=>new WorkspaceWrite(file.Path,null,file.Text)).ToArray());
-        return (workspace,projectFile);
+        return projectFile;
     }
     public static SourceWorkspace Open(string directory){
         directory=Path.GetFullPath(directory);CheckLinks(directory);

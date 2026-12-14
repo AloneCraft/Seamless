@@ -157,7 +157,7 @@ public partial class 管理ワークスペース{
             new("設定","サーバー設定を表示",対象=>対象.種類 is not ("作成" or "表追加")&&this.設定を利用できるか,_=>this.設定を利用できるか,_=>{this.設定を開く();return Task.CompletedTask;},["settings","server","接続","通信予算","参照監査"],グループ:"表示",アイコン:"設定"),
             new("利用者","利用者を管理",対象=>対象.種類 is not ("作成" or "表追加")&&this.利用者管理を利用できるか,_=>this.利用者管理を利用できるか,_=>{this.利用者管理を開く();return Task.CompletedTask;},["users","account","アカウント","権限"],グループ:"表示",アイコン:"利用者"),
             new("監査","監査を表示",対象=>対象.種類 is not ("作成" or "表追加")&&this.監査を利用できるか,_=>this.監査を利用できるか,_=>{this.監査を開く();return Task.CompletedTask;},["audit","履歴","ログ","集計","転記"],グループ:"表示",アイコン:"監査"),
-            new("プロジェクト保存","専用C#プロジェクトとして保存",対象=>ビルドソースノードか(対象)&&this.ソース操作できるか,対象=>this.対象文書(対象) is{} 文書&&文書.未確定操作 is null&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>{this.プロジェクト保存開始時(this.対象文書(対象)!);return Task.CompletedTask;},["csproj","保存","開発","project","export"],アイコン:"保存"),
+            new("プロジェクト保存","開発ソリューションを作成",対象=>ビルドソースノードか(対象)&&this.ソース操作できるか,対象=>this.対象文書(対象) is{} 文書&&文書.未確定操作 is null&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>{this.プロジェクト保存開始時(this.対象文書(対象)!);return Task.CompletedTask;},["csproj","保存","開発","project","export"],アイコン:"保存"),
             new("ビルドソースコピー","ビルド用のDB全体のC#をコピー",対象=>ビルドソースノードか(対象)&&this.ビルドソースをコピーできるか(対象),this.ビルドソースをコピーできるか,this.ビルドソースをコピーAsync,["build","source","コンパイル","ソース"],アイコン:"コピー"),
             new("表データ","行データを参照・編集",対象=>対象.種類=="表",_=>true,対象=>this.対象表示を開くAsync(対象.ID,対象.表!,"データ"),["data","rows","行","レコード","table"],アイコン:"データ"),
             new("表を編集","テーブルを編集",対象=>対象.種類=="表",対象=>this.対象文書(対象) is{} 文書&&this.権限があるか(文書.DB.Name,ManagementPermission.Edit),対象=>this.対象表示を開くAsync(対象.ID,対象.表!,"構造"),["列","設計","edit"],アイコン:"編集"),
@@ -835,10 +835,15 @@ public partial class 管理ワークスペース{
         if(引数.Key=="Enter"&&!this.プロジェクト生成中か&&!string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){await this.プロジェクト生成実行Async();}
     }
     private Task プロジェクト生成実行Async()=>this.処理Async(async()=>{
-        if(this.作成完了定義 is null||string.IsNullOrWhiteSpace(this.作成完了DB名)||string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){return;}
+        if(this.現在対象文書 is not{対象:null,スキーマか:false}||this.現在文書?.定義.Id!=this.作成完了定義?.Id||
+            this.作成完了定義 is null||string.IsNullOrWhiteSpace(this.作成完了DB名)||string.IsNullOrWhiteSpace(this.新プロジェクト保存先)){return;}
         this.プロジェクト生成中か=true;
         try{
             if(this.管理操作 is not IManagementSourceOperations sourceOps){throw new InvalidOperationException("この接続ではプロジェクトを生成できません。");}
+            var owner=this.管理操作 as IManagedDatabaseSourceOperations;
+            if(owner is{CanOpenManagedDatabaseSource:true}&&await owner.DevelopmentProjectAsync(this.作成完了定義.Id,null,this.寿命.Token) is{} path){
+                throw new ManagementException("Conflict","既に作成済みです。Visual Studio または VS Code で開いてください: "+path);
+            }
             if(this.表入力中か||this.スキーマ入力中か||this.問い合わせ入力 is not null){throw new ManagementException("Busy","入力中の定義を下書きへ反映してからプロジェクトを保存してください。");}
             var 書出し=new DefinitionExport(this.作成完了定義,1,0);
             var 文書=this.文書一覧.Values.FirstOrDefault(候補=>候補.定義.Id==this.作成完了定義.Id);
@@ -848,16 +853,23 @@ public partial class 管理ワークスペース{
                 if(文書.未保管か){throw new ManagementException("Conflict","保管中の追加入力を確認してからプロジェクトを保存してください。");}
                 書出し=new(文書.定義.Freeze(),文書.基準版,文書.下書き版);
             }
-            var request=new SourceProjectCreateRequest(this.新プロジェクト保存先,this.作成完了DB名,書出し);
+            var request=new SourceProjectCreateRequest(this.新プロジェクト保存先,this.作成完了DB名,書出し){CreateDevelopmentSolution=true};
             this.作成済みプロジェクト=await sourceOps.CreateSourceProjectAsync(request,this.寿命.Token);
+            if(owner is{CanOpenManagedDatabaseSource:true}){
+                await owner.DevelopmentProjectAsync(書出し.Definition.Id,this.作成済みプロジェクト.ProjectPath,this.寿命.Token);
+            }
             this.プロジェクト対象定義ID=書出し.Definition.Id;
             this.ソリューション参照か=false;
             this.プロジェクト表示か=true;
             this.DB保存先指定中か=false;
-            this.案内=表示文言.取得("データベース「{0}」の専用C#プロジェクトを保存しました。",this.作成完了DB名);
+            this.案内=表示文言.取得("データベース「{0}」の開発ソリューションを作成しました。",this.作成完了DB名);
+            if(this.作成後に開くIDE is{} visualStudio){
+                this.作成後に開くIDE=null;
+                await this.IDEを起動Async(書出し.Definition.Id,visualStudio);
+            }
         }finally{this.プロジェクト生成中か=false;}
     },"プロジェクトを生成中","project-create",this.作成完了DB名);
-    private void プロジェクト生成スキップ(){this.DB保存先指定中か=false;this.新プロジェクト保存先="";this.作成完了定義=null;this.作成完了DB名=null;}
+    private void プロジェクト生成スキップ(){this.作成後に開くIDE=null;this.DB保存先指定中か=false;this.新プロジェクト保存先="";this.作成完了定義=null;this.作成完了DB名=null;}
     private void 専用プロジェクトを開く(文書状態 文書){
         this.文書を選ぶ(文書.DB.Id);
         this.プロジェクト対象定義ID=文書.定義.Id;
@@ -865,6 +877,7 @@ public partial class 管理ワークスペース{
         this.プロジェクト表示か=true;
     }
     private void プロジェクト保存開始時(文書状態 文書){
+        this.作成後に開くIDE=null;
         if(this.表入力中か||this.スキーマ入力中か||this.問い合わせ入力 is not null){this.案内=表示文言.取得("入力中の定義を下書きへ反映してからプロジェクトを保存してください。");this.エラーか=true;return;}
         this.文書を選ぶ(文書.DB.Id);
         this.作成完了定義=文書.定義;this.作成完了DB名=文書.DB.Name;this.新プロジェクト保存先="";

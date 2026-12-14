@@ -10,8 +10,10 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerHealth(this.owner,cancellationToken),cancellationToken);
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
-    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>this.service.OpenManagedDatabaseSource(this.owner,id),cancellationToken);
+    Task<string?> IManagedDatabaseSourceOperations.DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>this.service.DevelopmentProject(this.owner,id,project),cancellationToken);
+    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>this.service.OpenManagedDatabaseSource(this.owner,id,visualStudio),cancellationToken);
     Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.IsManagedSourceEditing(this.owner,id),cancellationToken);
     Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>

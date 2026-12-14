@@ -17,6 +17,11 @@
         <dependency id="Microsoft.Extensions.Logging" version="[10.0.5]" />
         <dependency id="Azure.Storage.Blobs" version="[12.27.0]" />
         <dependency id="Microsoft.CodeAnalysis.CSharp" version="5.6.0" />
+        <dependency id="Microsoft.CodeAnalysis.CSharp.Workspaces" version="5.6.0" />
+        <dependency id="Lucene.Net.Analysis.Kuromoji" version="4.8.0-beta00018" />
+        <dependency id="Microsoft.SqlServer.Types" version="160.1000.6" />
+        <dependency id="Microsoft.Bcl.Cryptography" version="10.0.16" />
+        <dependency id="SQLitePCLRaw.bundle_e_sqlite3" version="3.0.3" />
         <dependency id="SqlParserCS" version="0.6.5" />
         <dependency id="Microsoft.SqlServer.TransactSql.ScriptDom" version="180.102.0" />
         <dependency id="Microsoft.Data.SqlClient" version="7.0.0" />
@@ -33,6 +38,7 @@
     <file src="$output$/Database.dll" target="lib/net10.0" />
     <file src="$output$/Client.dll" target="lib/net10.0" />
     <file src="$output$/Server.dll" target="lib/net10.0" />
+    <file src="Database\Server\wwwroot\**" target="tools/manager/wwwroot" />
     <file src="$output$/en/Server.resources.dll" target="lib/net10.0/en" />
     <file src="$output$/Sample.NetShop.Core.dll" target="lib/net10.0" />
     <file src="$output$/Tsavorite.core.dll" target="lib/net10.0" />
@@ -40,6 +46,9 @@
     <file src="$output$/Tsavorite.devices.AzureStorageDevice.dll" target="lib/net10.0" />
     <file src="$output$/Seamless.FLinq.Generator.dll" target="analyzers/dotnet/cs" />
     <file src="$output$/Seamless.Database.Generator.dll" target="analyzers/dotnet/cs" />
+    <!-- DB と Server は実行時のコンパイルでも同じ生成器を利用する。 -->
+    <file src="$output$/Seamless.FLinq.Generator.dll" target="lib/net10.0" />
+    <file src="$output$/Seamless.Database.Generator.dll" target="lib/net10.0" />
     <file src="$root$/tools/build/SingleFileCompilation.props" target="buildTransitive/Seamless.props" />
     <file src="$root$/tools/build/SingleFileCompilation.targets" target="buildTransitive/Seamless.targets" />
     <file src="$root$/Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" target="buildTransitive/Seamless.Tsavorite.Core.targets" />

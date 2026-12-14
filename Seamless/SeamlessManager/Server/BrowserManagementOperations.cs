@@ -21,8 +21,10 @@ public sealed partial class BrowserManagementOperations:IManagementOperations,IM
         this.InvokeAsync(()=>this.operations.GatewaySchemaDraftAsync(request,cancellationToken));
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>
         this.operations is IManagedDatabaseSourceOperations{CanOpenManagedDatabaseSource:true};
-    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).OpenManagedDatabaseSourceAsync(id,cancellationToken));
+    Task<string?> IManagedDatabaseSourceOperations.DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).DevelopmentProjectAsync(id,project,cancellationToken));
+    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken)=>
+        this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).OpenManagedDatabaseSourceAsync(id,visualStudio,cancellationToken));
     Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>((IManagedDatabaseSourceOperations)this.operations).IsManagedSourceEditingAsync(id,cancellationToken));
     Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>

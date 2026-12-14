@@ -141,7 +141,7 @@
                     <p>@結果文言(報告)</p>
                     @if(報告.Backup is not null){<p>@表示文言.取得("古い世代のバックアップ：{0}",報告.Backup)</p>}
                     @if(報告.ProjectPath is not null){<p>@表示文言.取得("DB のソースのプロジェクト：{0}",報告.ProjectPath)</p>}
-                    else if(!Gatewayへ公開か&&報告.DraftRevision is null){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB の操作メニューから「専用C#プロジェクトとして保存」を選んでください。")</p>}
+                    else if(!Gatewayへ公開か&&報告.DraftRevision is null){<p class="小案内">@表示文言.取得("取り込んだ C# は Manager で表示できます。IDE で開くには、DB の操作メニューから「開発ソリューションを作成」を選んでください。")</p>}
                     @if(報告.DraftRevision is null){<details><summary>@表示文言.取得("表ごとの行数（{0} 個）",報告.Tables.Length)</summary><ul>@foreach(var 表 in 報告.Tables){<li>@表.Schema.@表.Name：@表.Rows.ToString("N0")</li>}</ul></details>}
                     @ルーチン一覧(報告.Routines)
                     @if(!Gatewayへ公開か&&報告.Routines.Any(項目=>項目.HasSqlDefinition)){

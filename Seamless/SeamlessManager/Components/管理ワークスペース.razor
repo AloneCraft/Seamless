@@ -36,7 +36,7 @@
         }else if(文書.定義.Source.Files.Length>1&&ソース操作できるか&&文書.DB変更 is not{Delete:true}&&文書.未確定操作 is null&&
                  権限があるか(文書.DB.Name,ManagementPermission.View|ManagementPermission.Edit)){
             <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>プロジェクト保存開始時(文書)">
-                <操作アイコン 種類="保存"/>@表示文言.取得("専用C#プロジェクトとして保存")
+                <操作アイコン 種類="保存"/>@表示文言.取得("開発ソリューションを作成")
             </button>
         }
     </text>;
@@ -206,7 +206,8 @@
             </details>
         </div>
         @if(管理ソースを開けるか&&選択DBID is{} ソースDB&&文書一覧.TryGetValue(ソースDB,out var ソース文書)&&ソース文書.DB変更 is not{Delete:true}){
-            <button class="ソース入口" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(ソース文書)"><操作アイコン 種類="ソースを開く"/>@(表示文言.取得("ソースを開く"))</button>
+            <button class="ソース入口" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(ソース文書,true)"><操作アイコン 種類="ソースを開く"/>Visual Studio</button>
+            <button class="ソース入口" disabled="@操作中か" data-ui-sound="open" @onclick="()=>管理ソースを開くAsync(ソース文書,false)"><操作アイコン 種類="ソースを開く"/>VS Code</button>
             @if(開いた管理ソース.Contains(ソースDB)){
                 <button class="ソース入口" disabled="@(操作中か||ソース文書.未確定操作 is not null)" title="@表示文言.取得("VS Codeで保存してから終了します。")" data-ui-sound="close" @onclick="()=>管理ソース編集を終了Async(ソース文書)">@表示文言.取得("ソース編集を終了")</button>
             }
@@ -301,7 +302,7 @@
             </div>
             @if(DB保存先指定中か){
                 <div class="インライン保存先"><span>〈〉</span><input @ref="新保存先入力" aria-label="@表示文言.取得("プロジェクト保存先フォルダー")" placeholder="@表示文言.取得("プロジェクト保存先フォルダー")" @bind="新プロジェクト保存先" @bind:event="oninput" @onkeydown="保存先入力時Async" disabled="@プロジェクト生成中か"/><button class="主要ボタン" disabled="@(操作中か||プロジェクト生成中か||string.IsNullOrWhiteSpace(新プロジェクト保存先))" data-ui-sound="pending" data-manager-clock-action="project-create" data-manager-clock-label="@表示文言.取得("プロジェクトを生成中")" data-manager-clock-target="@作成完了DB名" @onclick="プロジェクト生成実行Async"><操作アイコン 種類="作成"/>@(表示文言.取得("作成"))</button><button class="控えめボタン" disabled="@プロジェクト生成中か" data-ui-sound="cancel" @onclick="プロジェクト生成スキップ"><操作アイコン 種類="後で"/>@(表示文言.取得("後で"))</button></div>
-                <p class="小案内">@(表示文言.取得("Enterで専用C#プロジェクトを生成 · Escでスキップ"))</p>
+                <p class="小案内">@(表示文言.取得("Enterで Server と Client を生成 · Escでスキップ"))</p>
             }
             @if(次ページがあるか){<button class="控えめボタン" data-ui-sound="change" @onclick="次ページ時Async"><操作アイコン 種類="続きを取得"/>@(表示文言.取得("続きを取得"))</button>}
         </div>

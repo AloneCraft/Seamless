@@ -11,7 +11,7 @@ public sealed partial class SourceWorkspace{
         if(!source.Files.Select(file=>file.Path).Order(StringComparer.Ordinal).SequenceEqual(binding.Files.Select(file=>file.Path).Order(StringComparer.Ordinal))){throw new ManagementException("InvalidRequest","評価済みソースの対応が一致しません。");}
         var identity=project;if(OperatingSystem.IsWindows()){identity=identity.ToUpperInvariant();}
         var id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
-        var directory=Path.GetDirectoryName(project)!;
+        var directory=DevelopmentSolution.RootFor(project)??Path.GetDirectoryName(project)!;
         var importedMetadata=Path.Combine(directory,".seamless","projects",id);
         var metadata=importedMetadata;
         var createdMetadata=Path.Combine(directory,".seamless");

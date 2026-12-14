@@ -7,15 +7,35 @@ public partial class 管理ワークスペース{
     private Task? 管理ソース監視;
     private readonly HashSet<string> 開いた管理ソース=new(StringComparer.Ordinal);
 
-    private Task 管理ソースを開くAsync(文書状態 文書)=>this.処理Async(async()=>{
+    private bool? 作成後に開くIDE;
+    private Task 管理ソースを開くAsync(文書状態 文書,bool visualStudio)=>this.処理Async(async()=>{
         this.ツリーの入力を確認(文書);
         await this.定義編集を同期Async(文書);
         if(文書.未保管か){await this.下書き保管本体Async(文書);}
+        if(文書.未保管か||文書.未確定操作 is not null){throw new ManagementException("Conflict","追加の編集または適用結果を確認してください。");}
         await this.管理ソースの下書きを読むAsync(文書);
-        var ファイル=await ((IManagedDatabaseSourceOperations)this.管理操作).OpenManagedDatabaseSourceAsync(文書.定義.Id,this.寿命.Token);
-        this.管理ソース監視を開始(文書.DB.Id);
-        this.案内="VS Codeで開きました · "+ファイル;
-    },"DB の C# ソースを開いています",時計対象:文書.DB.Name);
+        var owner=(IManagedDatabaseSourceOperations)this.管理操作;
+        var path=await owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
+        if(path is null){
+            this.プロジェクト保存開始時(文書);
+            this.作成後に開くIDE=visualStudio;
+            return;
+        }
+        if(this.プロジェクト未保存か){throw new ManagementException("Conflict","プロジェクトの編集中の内容を保存してから開いてください。");}
+        var request=new SourceProjectOpenRequest(path){
+            DevelopmentPublication=文書.基準版>0?await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token):null,
+            DevelopmentDraft=await this.管理操作.FindDraftAsync(文書.定義.Id,this.寿命.Token)
+        };
+        if((request.DevelopmentDraft?.Revision??0)!=文書.下書き版||文書.未保管か){throw new ManagementException("Conflict","下書きが変わりました。再読み込みして差分を確認してください。");}
+        this.作成済みプロジェクト=await ((IManagementSourceOperations)this.管理操作).OpenSourceProjectAsync(request,this.寿命.Token);
+        this.専用プロジェクトを開く(文書);
+        if(this.作成済みプロジェクト.HasConflict){throw new ManagementException("Conflict","IDE と下書きの差分を確認してください。");}
+        await this.IDEを起動Async(文書.定義.Id,visualStudio);
+    },"開発ソリューションを開いています",時計対象:文書.DB.Name);
+    private async Task IDEを起動Async(string id,bool visualStudio){
+        var path=await ((IManagedDatabaseSourceOperations)this.管理操作).OpenManagedDatabaseSourceAsync(id,visualStudio,this.寿命.Token);
+        this.案内=(visualStudio?"Visual Studio":"VS Code")+" · "+path;
+    }
 
     private void 管理ソース監視を開始(string ID){
         this.開いた管理ソース.Add(ID);

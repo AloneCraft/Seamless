@@ -11,8 +11,10 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
     Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.SaveRelations(user,preview),cancellationToken).AsTask();
     bool IManagedDatabaseSourceOperations.CanOpenManagedDatabaseSource=>true;
-    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken)=>
-        this.InvokeAsync((service,user)=>service.OpenManagedDatabaseSource(user,id),cancellationToken).AsTask();
+    Task<string?> IManagedDatabaseSourceOperations.DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.DevelopmentProject(user,id,project),cancellationToken).AsTask();
+    Task<string> IManagedDatabaseSourceOperations.OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken)=>
+        this.InvokeAsync((service,user)=>service.OpenManagedDatabaseSource(user,id,visualStudio),cancellationToken).AsTask();
     Task<bool> IManagedDatabaseSourceOperations.IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.IsManagedSourceEditing(user,id),cancellationToken).AsTask();
     Task<bool> IManagedDatabaseSourceOperations.EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken)=>

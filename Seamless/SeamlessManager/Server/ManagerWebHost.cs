@@ -69,6 +69,12 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             var assemblyDirectory=Path.GetDirectoryName(global::Seamless.Execution.CompilationReferences.PathFor(assembly))!;
             var builder=WebApplication.CreateBuilder(new WebApplicationOptions{ApplicationName=assembly.GetName().Name,ContentRootPath=assemblyDirectory});
             builder.WebHost.ConfigureKestrel(options=>options.Listen(address,port,listen=>{if(certificate is not null){listen.UseHttps(certificate);}}));
+            // SDK で生成した Server の開発用資産は起動アセンブリのマニフェストに入る。
+            var entry=System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name;
+            if(entry is not null&&!File.Exists(Path.Combine(assemblyDirectory,assembly.GetName().Name+".staticwebassets.runtime.json"))){
+                var runtime=Path.Combine(assemblyDirectory,entry+".staticwebassets.runtime.json");
+                if(File.Exists(runtime)){builder.WebHost.UseSetting(WebHostDefaults.StaticWebAssetsKey,runtime);}
+            }
             builder.WebHost.UseStaticWebAssets();
             builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics",LogLevel.Warning);
             builder.Services.AddSingleton(sessions);
@@ -145,7 +151,7 @@ public sealed class ManagerWebHost:IAsyncDisposable{
             application.UseAuthentication();
             application.UseAuthorization();
             application.UseAntiforgery();
-            application.MapStaticAssets(ResolveStaticAssetsManifest(assemblyDirectory,assembly.GetName().Name!,System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name));
+            application.MapStaticAssets(ResolveStaticAssetsManifest(assemblyDirectory,assembly.GetName().Name!,entry));
             if(sessions is LocalBrowserSessions local){
                 application.MapGet("/exports/{ticket:guid}",(Guid ticket,HttpContext context,ManagerExportDownloads downloads)=>{
                     var session=context.User.FindFirst("browserSession")?.Value;

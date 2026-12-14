@@ -1,6 +1,6 @@
 namespace Seamless.Management;
 
-internal sealed record SourceBuildInspectionContext(string ProjectId,DefinitionExport Current,SourceProjectBinding Binding);
+internal sealed record SourceBuildInspectionContext(string ProjectId,DefinitionExport Current,SourceProjectBinding Binding,bool DevelopmentServer=false);
 
 public sealed partial class SourceProjectService{
     internal async Task<SourceProjectBuild> InspectBuildAsync(SourceProjectBuildRequest request,
@@ -34,6 +34,7 @@ public sealed partial class SourceProjectService{
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);deadline.CancelAfter(TimeSpan.FromMinutes(10));
         using var process=new System.Diagnostics.Process{StartInfo=new(DotnetHost()){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(path)!,RedirectStandardOutput=true,RedirectStandardError=true}};
         foreach(var argument in new[]{"build",path,"-nologo","-v:minimal","-m:1","-nodeReuse:false","-p:UseSharedCompilation=false","-p:Configuration="+configuration}){process.StartInfo.ArgumentList.Add(argument);}
+        if(DevelopmentSolution.RootFor(path) is not null){process.StartInfo.ArgumentList.Add("-p:SeamlessDatabaseBuild=true");}
         if(target.Length>0){
             if(target.Length>128||target.Any(character=>!char.IsAsciiLetterOrDigit(character)&&character is not '.' and not '-')){throw new ManagementException("InvalidRequest","ターゲット名が不正です。");}
             process.StartInfo.ArgumentList.Add("-p:TargetFramework="+target);

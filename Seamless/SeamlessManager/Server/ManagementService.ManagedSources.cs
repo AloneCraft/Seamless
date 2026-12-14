@@ -6,7 +6,8 @@ namespace Seamless.Management.Server;
 
 internal interface IManagedDatabaseSourceOperations{
     bool CanOpenManagedDatabaseSource{get;}
-    Task<string> OpenManagedDatabaseSourceAsync(string id,CancellationToken cancellationToken);
+    Task<string?> DevelopmentProjectAsync(string id,string? project,CancellationToken cancellationToken);
+    Task<string> OpenManagedDatabaseSourceAsync(string id,bool visualStudio,CancellationToken cancellationToken);
     Task<bool> IsManagedSourceEditingAsync(string id,CancellationToken cancellationToken);
     Task<bool> EndManagedSourceEditingAsync(string id,CancellationToken cancellationToken);
 }
@@ -50,8 +51,47 @@ public sealed partial class ManagementService{
         }
     }
 
-    internal string OpenManagedDatabaseSource(UserAccount user,string id){
-        var path=this.ManagedSourcePath(user,id);
+    internal string? DevelopmentProject(UserAccount user,string id,string? project=null){
+        if(!IsManagedSourceOwner(user)){throw new ManagementException("Permission","開発ソリューションはローカル所有者だけが利用できます。");}
+        var directory=Path.Combine(this.store.Root,"development");
+        var record=Path.Combine(directory,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)))+".path");
+        lock(this.store.Gate){
+            var draft=this.FindDraft(user,id);
+            var definition=draft?.Definition??this.store.Read<DefinitionVersion>("active",id)?.Definition??throw new ManagementException("NotFound","DBの定義がありません。");
+            Require(user,this.store.CurrentDatabase(definition),ManagementPermission.Edit);
+            if(draft?.DatabaseChange is{Delete:true}){throw new ManagementException("Conflict","削除予定の DB は開けません。");}
+            SourceWorkspace.CheckLinks(record);
+            var previous=File.Exists(record)?File.ReadAllText(record):null;
+            var selected=project??previous;
+            if(selected is null){return null;}
+            var root=DevelopmentSolution.RootFor(selected)??throw new ManagementException("NotFound","開発ソリューションを確認してください: "+selected);
+            SourceWorkspace.CheckLinks(selected);
+            var workspace=SourceWorkspace.Open(root);
+            if(!File.Exists(selected)||workspace.Current.Definition.Id!=id||workspace.State.ProjectBinding?.ProjectPath!=selected){
+                throw new ManagementException("Conflict","開発ソリューションと選択した DB の対応が一致しません。");
+            }
+            if(project is not null&&previous!=project){
+                if(previous is not null&&File.Exists(previous)){throw new ManagementException("Conflict","この DB の開発ソリューションは既にあります: "+previous);}
+                Directory.CreateDirectory(directory);
+                SourceWorkspace.Atomic(record,project);
+            }
+            if(project is not null&&draft is{BaseVersion:0}&&ManagementStore.IsPlainDatabase(draft.Definition)){
+                this.store.RememberDevelopmentDraft(draft);
+            }
+            return selected;
+        }
+    }
+    internal string OpenManagedDatabaseSource(UserAccount user,string id,bool visualStudio){
+        var project=this.DevelopmentProject(user,id)??throw new ManagementException("NotFound","開発ソリューションを先に作成してください。");
+        var root=DevelopmentSolution.RootFor(project)!;
+        if(visualStudio){
+            var solutions=Directory.EnumerateFiles(root,"*.slnx").Take(2).ToArray();
+            if(solutions.Length!=1){throw new ManagementException("SourceEditor","開発フォルダー直下の .slnx を一つにしてください。");}
+            SourceWorkspace.CheckLinks(solutions[0]);
+            try{using var opened=Process.Start(new ProcessStartInfo(solutions[0]){UseShellExecute=true});}
+            catch(System.ComponentModel.Win32Exception error){throw new ManagementException("SourceEditor","Visual Studio で開けませんでした。"+error.Message);}
+            return solutions[0];
+        }
         var executable="code";
         if(OperatingSystem.IsWindows()){
             using var registration=Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(@"vscode\shell\open\command");
@@ -64,13 +104,11 @@ public sealed partial class ManagementService{
             }
         }
         var start=new ProcessStartInfo(executable){UseShellExecute=false};
-        // DBのフォルダを開き、主ファイルを表示する。追加ファイルはそのフォルダに VS Code で足す。
         start.ArgumentList.Add("--new-window");
         start.ArgumentList.Add("--");
-        start.ArgumentList.Add(Path.GetDirectoryName(path)!);
-        start.ArgumentList.Add(path);
+        start.ArgumentList.Add(root);
         try{using var process=Process.Start(start);}
         catch(System.ComponentModel.Win32Exception error){throw new ManagementException("SourceEditor","VS Codeで開けませんでした。"+error.Message);}
-        return path;
+        return root;
     }
 }

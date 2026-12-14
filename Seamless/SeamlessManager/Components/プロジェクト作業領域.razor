@@ -192,7 +192,9 @@
         }
         if(this.作成済みプロジェクト is not{Source:not null} 情報||ReferenceEquals(情報,this.取込済みプロジェクト)||!this.対象と一致するか(情報)){return;}
         this.取込済みプロジェクト=情報;
-        if(!this.文書一覧.TryGetValue(情報.Id,out var 文書)){文書=new(情報);this.文書一覧.Add(情報.Id,文書);}
+        if(!this.文書一覧.TryGetValue(情報.Id,out var 文書)||!文書.未保存か&&!文書.競合ありか){
+            文書=new(情報);this.文書一覧[情報.Id]=文書;
+        }
         this.現在=文書;
         this.場所=情報.ProjectPath;
         this.プロジェクト一覧=[..this.プロジェクト一覧.Append(情報.ProjectPath).Distinct(StringComparer.Ordinal)];

@@ -90,8 +90,8 @@
   </data>
   <data name="変更を取り消す" xml:space="preserve"><value>変更を取り消す</value></data>
   <data name="削除を取り消す" xml:space="preserve"><value>削除を取り消す</value></data>
-  <data name="Enterで専用C#プロジェクトを生成 · Escでスキップ" xml:space="preserve">
-    <value>Enterで専用C#プロジェクトを生成 · Escでスキップ</value>
+  <data name="Enterで Server と Client を生成 · Escでスキップ" xml:space="preserve">
+    <value>Enterで Server と Client を生成 · Escでスキップ</value>
   </data>
   <data name="FLINQ 静的実行計画" xml:space="preserve">
     <value>FLINQ 静的実行計画</value>
@@ -771,8 +771,8 @@
   <data name="設定を読み込み中…" xml:space="preserve">
     <value>設定を読み込み中…</value>
   </data>
-  <data name="専用C#プロジェクトとして保存" xml:space="preserve">
-    <value>専用C#プロジェクトとして保存</value>
+  <data name="開発ソリューションを作成" xml:space="preserve">
+    <value>開発ソリューションを作成</value>
   </data>
   <data name="選択した宣言の列" xml:space="preserve">
     <value>選択した宣言の列</value>
@@ -1290,8 +1290,8 @@
   <data name="データベース「{0}」を作成しました。" xml:space="preserve">
     <value>データベース「{0}」を作成しました。</value>
   </data>
-  <data name="データベース「{0}」の専用C#プロジェクトを保存しました。" xml:space="preserve">
-    <value>データベース「{0}」の専用C#プロジェクトを保存しました。</value>
+  <data name="データベース「{0}」の開発ソリューションを作成しました。" xml:space="preserve">
+    <value>データベース「{0}」の開発ソリューションを作成しました。</value>
   </data>
   <data name="ビルド構成を {0} に変更しました。{1} ファイルを評価しました。下書きへ反映後、この構成でビルドしたDLLを検査してください。" xml:space="preserve">
     <value>ビルド構成を {0} に変更しました。{1} ファイルを評価しました。下書きへ反映後、この構成でビルドしたDLLを検査してください。</value>
