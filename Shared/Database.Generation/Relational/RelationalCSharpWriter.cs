@@ -10,14 +10,15 @@ namespace Shared.Database.Generation;
 /// C# を書き出す先の DB。<see cref="Namespace"/> は DB の型の名前空間(無ければ空)、<see cref="DatabaseType"/> は <c>global::</c> で始まる DB の型の名前。
 /// <see cref="RowTypeOf"/> は Relation の行型(<c>global::</c> で始まる名前)を返す。
 /// </summary>
-internal sealed record RelationalCSharpTarget(string Namespace,string DatabaseType,string ExtensionClass,Func<RelationalCatalogObject,string>RowTypeOf,Action<RelationalBoundDeclaration,string,string>? RegisterQuery=null);
+internal sealed record RelationalCSharpTarget(string Namespace,string DatabaseType,string ExtensionClass,Func<RelationalCatalogObject,string>RowTypeOf,
+    Action<RelationalBoundDeclaration,string,string>? RegisterQuery=null,bool HideIntermediateRows=true,bool ExpandCallsForDisplay=false);
 
 /// <summary>書き出した C#。訳せなかった定義は <see cref="Diagnostics"/> に入り、<see cref="Source"/> には入らない。</summary>
 internal sealed record RelationalCSharpOutput(string Source,ImmutableArray<RelationalDiagnostic>Diagnostics,int MemberCount);
 
 /// <summary>
 /// 論理プランを C# のビュー・関数(読み取り入口への拡張メンバー)に訳す(言語仕様7章、連携設計の2)。
-/// 集合の演算は拡張メソッドの書き方(<c>読み.商品.Where(…)</c>)で出す。FLinq が展開するのはこの書き方だけである。
+/// 集合の演算は拡張メソッドの書き方(<c>q.商品.Where(…)</c>)で出す。FLinq が展開するのはこの書き方だけである。
 /// 本体は式1つにし、FLinq が呼び出し側へ取り込めるようにする。Relation・ビュー・関数を表す式は、必ず集合の演算の引数として渡す(言語仕様7.4)。
 /// <c>project</c>・<c>rename</c> は列の取り出し方を書き換えるだけにし、元の行を持ち回る。実際に <c>Select</c> で行型を作るのは、
 /// <c>group</c>・集合演算・<c>divide</c> の前と、定義の結果だけ(言語仕様7.4)。
@@ -54,10 +55,10 @@ internal sealed class RelationalCSharpWriter{
         }
     }
 
-    public static RelationalCSharpOutput Write(RelationalCSharpTarget target,ImmutableArray<RelationalBoundDeclaration>declarations){
+    public static RelationalCSharpOutput Write(RelationalCSharpTarget target,ImmutableArray<RelationalBoundDeclaration>declarations,string? displayEntry=null){
         var writer=new RelationalCSharpWriter(target,declarations);
         foreach(var declaration in declarations){
-            if(writer.IsEmittable(declaration)){
+            if((displayEntry is null||declaration.QualifiedName==displayEntry)&&writer.IsEmittable(declaration)){
                 writer.WriteDeclaration(declaration);
             }
         }
@@ -314,6 +315,9 @@ internal sealed class RelationalCSharpWriter{
         var access=this.Access(context,call.Schema,call.Name);
         var callee=this.declarations[RelationalCatalog.Qualify(call.Schema,call.Name)];
         var type=this.ResultType(callee);
+        if(this.ExpandCall(callee,call.Arguments,[],context) is{} expanded){
+            return Stage.Of(expanded,type,call.Heading);
+        }
         if(!callee.IsFunction){
             return Stage.Of(access,type,call.Heading);
         }
@@ -322,6 +326,24 @@ internal sealed class RelationalCSharpWriter{
         return Stage.Of(access+"("+string.Join(",",arguments)+")",type,call.Heading);
     }
 
+    private string? ExpandCall(RelationalBoundDeclaration callee,ImmutableArray<RelationalBoundExpression> arguments,ImmutableArray<Expr> columns,Context caller){
+        if(!this.target.ExpandCallsForDisplay){return null;}
+        for(var ancestor=caller;ancestor is not null;ancestor=ancestor.Caller){
+            if(ancestor.Declaration.QualifiedName==callee.QualifiedName){return null;}
+        }
+        var bindings=callee.Parameters.Zip(arguments,(parameter,argument)=>(parameter.Name,Value:this.Expression(argument,columns,caller)))
+            .ToDictionary(item=>item.Name,item=>item.Value,StringComparer.Ordinal);
+        var schema=callee.Schema??"";
+        var receiver=caller.Names.Reader;
+        if(schema!=(caller.Declaration.Schema??"")){
+            if(!string.IsNullOrEmpty(caller.Declaration.Schema)){receiver+=".Database";}
+            if(schema.Length>0){receiver+="."+string.Join(".",schema.Split('.').Select(Identifier));}
+        }
+        var context=new Context(callee,new Names(callee,receiver,caller.Names.Reserved)){Bindings=bindings,Caller=caller};
+        return callee.Plan is RelationalScalarPlan scalar
+            ?this.Expression(scalar.Expression,[],context).Text
+            :this.Result(callee,context).Code;
+    }
     // 結合は JoinPairs(キーで引く結合)。キーの無い結合は定数のキーにする。結果は左右の行の組。
     private Stage BuildJoin(RelationalJoinPlan join,Context context){
         var left=this.Build(join.Left,context,null);
@@ -547,7 +569,7 @@ internal sealed class RelationalCSharpWriter{
             builder=new StringBuilder();
             this.rowTypes.Add(space,builder);
         }
-        if(intermediate){
+        if(intermediate&&this.target.HideIntermediateRows){
             builder.Append("    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]\n");
         }
         builder.Append("    public readonly record struct ").Append(name).Append('(');
@@ -589,7 +611,7 @@ internal sealed class RelationalCSharpWriter{
             case RelationalBoundColumn column:
                 return columns[column.Index];
             case RelationalBoundParameter parameter:
-                return new Expr(Identifier(parameter.Name),true);
+                return context.Bindings is{} bindings&&bindings.TryGetValue(parameter.Name,out var value)?value:new Expr(Identifier(parameter.Name),true);
             case RelationalBoundLiteral literal:
                 return new Expr(Literal(literal),false);
             case RelationalBoundUnary unary:{
@@ -605,6 +627,10 @@ internal sealed class RelationalCSharpWriter{
             case RelationalBoundBinary binary:
                 return this.Binary(binary,columns,context);
             case RelationalBoundScalarCall call:
+                if(this.declarations.TryGetValue(RelationalCatalog.Qualify(call.Schema,call.Name),out var callee)&&
+                    this.ExpandCall(callee,call.Arguments,columns,context) is{} expanded){
+                    return new Expr("("+expanded+")",true);
+                }
                 return new Expr(this.Access(context,call.Schema,call.Name)+"("+
                     string.Join(",",call.Arguments.Select(argument=>this.Expression(argument,columns,context).Text))+")",true);
             default:
@@ -796,7 +822,7 @@ internal sealed class RelationalCSharpWriter{
                 taken.Add(parameter.Name);
             }
         }
-        return Names.Pick("読み",taken);
+        return Names.Pick("q",taken);
     }
 
     /// <summary>C# の式の断片。<see cref="Parameters"/> は定義の引数を使うか(使うラムダは static にできない)。<see cref="Text"/> の中の行の変数は印 <see cref="Row"/>。</summary>
@@ -822,8 +848,8 @@ internal sealed class RelationalCSharpWriter{
 
     /// <summary>定義の中で使う変数の名前。読み取り入口は拡張ブロックの受け手の名前。ほかは引数と受け手の名前に重ならないようにする。</summary>
     private sealed class Names{
-        public Names(RelationalBoundDeclaration declaration,string reader){
-            var taken=new HashSet<string>(StringComparer.Ordinal);
+        public Names(RelationalBoundDeclaration declaration,string reader,HashSet<string>? reserved=null){
+            var taken=reserved is null?new HashSet<string>(StringComparer.Ordinal):new(reserved,StringComparer.Ordinal);
             foreach(var parameter in declaration.Parameters){
                 taken.Add(parameter.Name);
             }
@@ -840,7 +866,10 @@ internal sealed class RelationalCSharpWriter{
             this.Delta=Pick("差分",taken);
             taken.Add(this.Delta);
             this.Input=Pick("入力",taken);
+            taken.Add(this.Input);
+            this.Reserved=taken;
         }
+        public HashSet<string> Reserved{get;}
 
         public string Reader{get;}
 
@@ -868,6 +897,8 @@ internal sealed class RelationalCSharpWriter{
     private sealed class Context(RelationalBoundDeclaration declaration,Names names){
         public RelationalBoundDeclaration Declaration{get;}=declaration;
         public Names Names{get;}=names;
+        public Context? Caller{get;init;}
+        public Dictionary<string,Expr>? Bindings{get;init;}
         public int Counter{get;set;}
         public List<(string Name,RelationalHeading Heading,bool Intermediate)>RowTypes{get;}=[];
         // 再帰項を組み立てている間だけ持つ。差分の行型と、変わらない入力として渡した物の印。

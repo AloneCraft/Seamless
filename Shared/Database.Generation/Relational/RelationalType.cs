@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Immutable;
+using System.Linq;
+using System.Collections.Generic;
 namespace Shared.Database.Generation;
 
 /// <summary>型の分類(言語仕様6.6の表)。</summary>
@@ -93,6 +95,15 @@ internal sealed record RelationalColumn(string Name,RelationalType Type);
 /// 見出し(列の名前と型の並び)。名前は重ならない。並びは生成する C# の行型の並びに使う(言語仕様6.2)。
 /// </summary>
 internal sealed record RelationalHeading(ImmutableArray<RelationalColumn>Columns){
+    // 入力ごとに、現在の見出しのうちその入力で修飾できる列名だけを持つ。自然結合のキーは両側に残る。
+    internal ImmutableDictionary<string,ImmutableHashSet<string>> Inputs{get;init;}=ImmutableDictionary<string,ImmutableHashSet<string>>.Empty;
+    internal RelationalHeading AsInput(string name)=>this with{
+        Inputs=ImmutableDictionary<string,ImmutableHashSet<string>>.Empty.Add(name,this.Columns.Select(column=>column.Name).ToImmutableHashSet())
+    };
+    internal RelationalHeading SelectColumns(ImmutableArray<RelationalColumn> columns,IEnumerable<string> retained){
+        var names=retained.ToImmutableHashSet();
+        return new(columns){Inputs=this.Inputs.ToImmutableDictionary(pair=>pair.Key,pair=>pair.Value.Intersect(names))};
+    }
     public int IndexOf(string name){
         for(var i=0;i<this.Columns.Length;i++){
             if(string.Equals(this.Columns[i].Name,name,StringComparison.Ordinal)){

@@ -44,7 +44,7 @@ public sealed class RelationalBinder{
                     商品
                     where 在庫数 == 0
                     project 商品ID, 名前, 在庫数
-                顧客の注文(顧客ID: int) = 注文 |> where 顧客ID == @顧客ID
+                顧客の注文(int 顧客ID) = 注文 |> where 注文.顧客ID == 顧客ID
                 商品別売上 =
                     注文明細
                     join 商品
@@ -82,7 +82,7 @@ public sealed class RelationalBinder{
             Assert.Empty(result.Diagnostics);
             Assert.Equal([
                 "在庫切れ商品 → 商品ID: int, 名前: string, 在庫数: int",
-                "顧客の注文(顧客ID: int) → 注文ID: int, 顧客ID: int",
+                "顧客の注文(int 顧客ID) → 注文ID: int, 顧客ID: int",
                 "商品別売上 → 商品ID: int, 名前: string, 数量計: int, 売上: long",
                 "注文のある顧客 → 顧客ID: int, 名前: string, 地域: string",
                 "注文の無い顧客 → 顧客ID: int, 名前: string, 地域: string",
@@ -209,27 +209,27 @@ public sealed class RelationalBinder{
         {
             //関数と引数
             var result=BindText("""
-                fn(x: long, y: System.Guid) = 値 |> where l > @x && g == @y
-                gn(z: int, y: System.Guid) = fn(@z, @y)
+                fn(long x, System.Guid y) = 値 |> where l > @x && g == @y
+                gn(int z, System.Guid y) = fn(@z, @y)
                 """);
             Assert.Empty(result.Diagnostics);
             var call=Assert.IsType<RelationalCallPlan>(result.Declarations[1].Plan);
             Assert.Equal("fn",call.Name);
             Assert.Equal([I,Guid],call.Arguments.Select(argument=>argument.Type));
-            Assert.Equal(["REL0204"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = fn(1L)")));
-            Assert.Equal(["REL0204"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = fn")));
-            Assert.Equal(["REL0204"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = fn(1, 2)")));
+            Assert.Equal(["REL0204"],Ids(BindText("fn(int x) = 値 |> where i == @x\ngn = fn(1L)")));
+            Assert.Equal(["REL0204"],Ids(BindText("fn(int x) = 値 |> where i == @x\ngn = fn")));
+            Assert.Equal(["REL0204"],Ids(BindText("fn(int x) = 値 |> where i == @x\ngn = fn(1, 2)")));
             Assert.Equal(["REL0204"],Ids(BindText("v = 値\ngn = v(1)")));
-            Assert.Equal(["REL0102"],Ids(BindText("fn(x: int) = 値 |> where i == @x\ngn = 値 |> join fn(i)")));
-            Assert.Equal(["REL0103"],Ids(BindText("fn(x: int) = 値 |> where i == @y")));
+            Assert.Equal(["REL0102"],Ids(BindText("fn(int x) = 値 |> where i == @x\ngn = 値 |> join fn(i)")));
+            Assert.Equal(["REL0103"],Ids(BindText("fn(int x) = 値 |> where i == @y")));
             Assert.Equal(["REL0103"],Ids(BindText("v = 値 |> where i == @x")));
-            Assert.Equal(["REL0104"],Ids(BindText("fn(x: int, x: int) = 値")));
-            Assert.Equal(["REL0105"],Ids(BindText("fn(x: Money) = 値")));
+            Assert.Equal(["REL0104"],Ids(BindText("fn(int x, int x) = 値")));
+            Assert.Equal(["REL0105"],Ids(BindText("fn(Money x) = 値")));
             Assert.Equal(["REL0001"],Ids(BindText("fn() = 値")));
         }
         {
             //名前の重なり(言語仕様6.8)。ファイルをまたいで調べる。多重定義も許さない
-            var result=BindFiles(("a.rel",null,"v = 商品\nf(x: int) = 商品"),("b.rel",null,"v = 顧客\nf(x: int, y: int) = 商品\n商品 = 顧客"));
+            var result=BindFiles(("a.rel",null,"v = 商品\nf(int x) = 商品"),("b.rel",null,"v = 顧客\nf(int x, int y) = 商品\n商品 = 顧客"));
             Assert.Equal([("REL0104","b.rel",1),("REL0104","b.rel",2),("REL0104","b.rel",3)],result.Diagnostics.Select(diagnostic=>(diagnostic.Id,diagnostic.Path!,diagnostic.Span.Line)));
             Assert.Equal(["v","f"],result.Declarations.Select(declaration=>declaration.Name));
         }
@@ -256,7 +256,7 @@ public sealed class RelationalBinder{
         }
         {
             //再帰の形の決まり(言語仕様10.2)
-            Assert.Equal(["REL0401"],Ids(BindText("rec f(x: int) = 部品構成 |> union f(1)")));
+            Assert.Equal(["REL0401"],Ids(BindText("rec f(int x) = 部品構成 |> union f(1)")));
             Assert.Equal(["REL0401"],Ids(BindText("rec a = 部品構成 |> except a")));
             Assert.Equal(["REL0401"],Ids(BindText("rec a = 部品構成 |> union 部品構成")));
             Assert.Equal(["REL0401"],Ids(BindText("rec a = 部品構成 |> union (a |> join (a |> rename 親部品 -> x, 子部品 -> y) on true |> project 親部品, 子部品)")));
@@ -278,6 +278,61 @@ public sealed class RelationalBinder{
         }
     }
 
+    [Fact,Trait("Category","Unit")]
+    public void ArgumentsTakePriorityOnlyInValueExpressions(){
+        var result=BindText("""
+            long 変換(long 値) = 値
+            対象(long 顧客ID)
+                注文 as o
+                where 顧客ID == o.顧客ID
+                project 顧客ID, 指定 = 顧客ID, 確認 = 変換(顧客ID)
+            呼出(long 顧客ID) = 対象(顧客ID)
+            """);
+        Assert.Empty(result.Diagnostics);
+        var projection=Assert.IsType<RelationalProjectPlan>(result.Declarations.Single(d=>d.Name=="対象").Plan);
+        Assert.IsType<RelationalBoundColumn>(projection.Columns[0].Expression);
+        Assert.IsType<RelationalBoundParameter>(projection.Columns[1].Expression);
+        var condition=Assert.IsType<RelationalBoundBinary>(Assert.IsType<RelationalFilterPlan>(projection.Input).Condition);
+        Assert.Equal(L,Assert.IsType<RelationalBoundParameter>(condition.Left).Type);
+        Assert.Equal(I,Assert.IsType<RelationalBoundColumn>(condition.Right).Type);
+        Assert.Equal(["REL0107"],Ids(BindText("対象(int 顧客ID) = 注文 |> where 顧客ID == @顧客ID")));
+        Assert.Equal(["REL0107"],Ids(BindText("対象(int 顧客ID) = 注文 |> where 顧客ID < 顧客ID")));
+        Assert.Equal(["REL0201"],Ids(BindText("対象(string 顧客ID) = 注文 |> where 顧客ID == 1")));
+        Assert.NotEmpty(Parser.Parse("対象(値: int) = 注文").Diagnostics);
+        Assert.NotEmpty(Parser.Parse("対象(int 値) =\n    注文").Diagnostics);
+    }
+    [Fact,Trait("Category","Unit")]
+    public void JoinNamesFollowVisibleColumns(){
+        var result=BindText("""
+            自己 = 注文 as a |> join (注文 as b |> rename 顧客ID -> 客, 注文ID -> 番号) on a.顧客ID == b.客
+            自然(int 顧客ID) = 注文 as o |> join 顧客 as c |> where o.顧客ID == c.顧客ID && c.顧客ID == 顧客ID
+            金額表 = Sales.売上 as s |> where s.金額 > 0 |> project 注文ID |> rename 注文ID -> 番号 |> where s.番号 > 0
+            左 = 注文 as o |> matching 顧客 as c |> where o.顧客ID > 0
+            """);
+        Assert.Empty(result.Diagnostics);
+        var natural=Assert.IsType<RelationalFilterPlan>(result.Declarations.Single(d=>d.Name=="自然").Plan);
+        var join=Assert.IsType<RelationalJoinPlan>(natural.Input);
+        Assert.Equal((1,0),Assert.Single(join.NaturalKeys));
+        var equality=Assert.IsType<RelationalBoundBinary>(Assert.IsType<RelationalBoundBinary>(natural.Condition).Left);
+        Assert.Equal(1,Assert.IsType<RelationalBoundColumn>(equality.Left).Index);
+        Assert.Equal(1,Assert.IsType<RelationalBoundColumn>(equality.Right).Index);
+        Assert.Equal(["REL0104"],Ids(BindText("v = 注文 |> join 注文")));
+        Assert.Equal(["REL0104"],Ids(BindText("v = 注文 as a |> join 顧客 as a")));
+        Assert.Equal(["REL0302"],Ids(BindText("v = 注文 as a |> join 顧客 as b on a.顧客ID == b.顧客ID")));
+    }
+    [Theory,Trait("Category","Unit")]
+    [InlineData("注文 as o |> where 注文.注文ID > 0")]
+    [InlineData("注文 as o |> project 注文ID |> where o.顧客ID > 0")]
+    [InlineData("注文 as o |> remove 注文ID |> where o.注文ID > 0")]
+    [InlineData("注文 as o |> rename 注文ID -> 番号 |> where o.注文ID > 0")]
+    [InlineData("注文 as o |> extend 値 = 注文ID |> where o.値 > 0")]
+    [InlineData("注文 as o |> project 顧客ID = o.顧客ID |> where o.顧客ID > 0")]
+    [InlineData("注文 as o |> matching 顧客 as c |> where c.顧客ID > 0")]
+    [InlineData("注文 as o |> not matching 顧客 as c |> where c.顧客ID > 0")]
+    [InlineData("注文 as o\n    group 顧客ID\n        件数 = count()\n    where o.件数 > 0")]
+    public void InvisibleColumnsAreRejected(string body){
+        Assert.Equal(["REL0102"],Ids(BindText("v =\n    "+body)));
+    }
     private static RelationalHeading Heading(params (string Name,RelationalType Type)[]columns)=>new([..columns.Select(column=>new RelationalColumn(column.Name,column.Type))]);
 
     private static RelationalBindResult BindText(string text)=>BindFiles(("a.rel",null,text));
@@ -297,7 +352,7 @@ public sealed class RelationalBinder{
     private static string Describe(RelationalBoundDeclaration declaration){
         var name=declaration.QualifiedName;
         if(declaration.IsFunction){
-            name+="("+string.Join(", ",declaration.Parameters.Select(parameter=>parameter.Name+": "+parameter.Type))+")";
+            name+="("+string.Join(", ",declaration.Parameters.Select(parameter=>parameter.Type+" "+parameter.Name))+")";
         }
         return name+" → "+declaration.Heading;
     }

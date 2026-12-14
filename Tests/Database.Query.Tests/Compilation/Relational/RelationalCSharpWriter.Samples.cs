@@ -78,9 +78,9 @@ public sealed partial class RelationalCSharpWriter{
             where 在庫数 == 0
             project 商品ID, 名前, 在庫数
 
-        顧客の注文(顧客ID: int) =
+        顧客の注文(int 顧客ID)
             注文
-            where 顧客ID == @顧客ID
+            where 注文.顧客ID == 顧客ID
 
         在庫金額一覧 =
             商品

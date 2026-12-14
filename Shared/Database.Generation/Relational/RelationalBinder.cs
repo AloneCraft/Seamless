@@ -11,6 +11,50 @@ namespace Shared.Database.Generation;
 /// </summary>
 internal sealed class RelationalBinder{
     private readonly RelationalCatalog catalog;
+    private string? completionPath;
+    private int completionPosition;
+    private readonly List<(string Name,string Detail,string Kind)> completionItems=[];
+    internal static (string Name,string Detail,string Kind)[] Complete(RelationalCatalog catalog,
+        IEnumerable<RelationalSourceFile> files,string path,int position){
+        var binder=new RelationalBinder(catalog){completionPath=path,completionPosition=position};
+        binder.CollectDefinitions(files.ToList());
+        var owner=binder.order.FirstOrDefault(item=>item.File.Path==path&&item.Syntax.Span.Start<=position&&position<item.Syntax.Span.End);
+        if(owner is not null){binder.BindDefinition(owner);}
+        return binder.completionItems.ToArray();
+    }
+    private bool AtCompletion(Scope scope,RelationalSpan span)=>scope.Owner.File.Path==this.completionPath&&span.Start==this.completionPosition;
+    private void CompleteExpression(Scope scope,RelationalSpan span,RelationalHeading heading,bool parametersOnly=false,bool columnsOnly=false,string? qualifier=null){
+        if(!this.AtCompletion(scope,span)){return;}
+        if(qualifier is not null){
+            if(heading.Inputs.TryGetValue(qualifier,out var visible)){
+                this.completionItems.AddRange(heading.Columns.Where(column=>visible.Contains(column.Name)).Select(column=>(column.Name,column.Type.ToString(),"Column")));
+            }
+            throw new BindError(null);
+        }
+        if(!columnsOnly){
+            this.completionItems.AddRange(scope.Parameters.Values.Select(parameter=>((parametersOnly?"@":"")+parameter.Name,parameter.Type.ToString(),"Parameter")));
+        }
+        if(!parametersOnly){
+            foreach(var column in heading.Columns){
+                if(columnsOnly||!scope.Parameters.ContainsKey(column.Name)){
+                    this.completionItems.Add((column.Name,column.Type.ToString(),"Column"));
+                }else{
+                    foreach(var input in heading.Inputs.OrderBy(pair=>pair.Key,StringComparer.Ordinal)){
+                        if(input.Value.Contains(column.Name)){this.completionItems.Add((input.Key+"."+column.Name,column.Type.ToString(),"Column"));}
+                    }
+                }
+            }
+        }
+        if(!columnsOnly&&!parametersOnly){
+            foreach(var input in heading.Inputs.OrderBy(pair=>pair.Key,StringComparer.Ordinal)){
+                if(input.Value.Count>0){this.completionItems.Add((input.Key+".","","Relation"));}
+            }
+            this.completionItems.AddRange(this.order.Where(item=>item!=scope.Owner&&item.Syntax.Body.Source is RelationalScalarBody)
+                .Select(item=>(item.Schema==scope.Owner.Schema?item.Name:item.QualifiedName,"","Function")));
+            this.completionItems.AddRange(new[]{("true","","Keyword"),("false","","Keyword"),("null","","Keyword")});
+        }
+        throw new BindError(null);
+    }
     private readonly Dictionary<string,RelationalCatalogObject>catalogObjects=new(StringComparer.Ordinal);
     private readonly Dictionary<string,Definition>definitions=new(StringComparer.Ordinal);
     private readonly List<Definition>order=[];
@@ -141,17 +185,22 @@ internal sealed class RelationalBinder{
         }
         var body=syntax.Body;
         if(body.Steps.Length==0||body.Steps[body.Steps.Length-1]is not RelationalSetOperation{Operator:RelationalSetOperator.Union}last){
+            if(scope.Owner.File.Path==this.completionPath){
+                scope.Mode=RecursionMode.Base;
+                return this.BindPipeline(body,scope);
+            }
             throw this.Error(scope,body.Span,"REL0401","`rec` の定義は、基底の後に `union` と再帰項を書く");
         }
         var references=new List<(RelationalReference Reference,bool Negative)>();
         this.CollectSelfReferences(scope,last.Right,false,references);
-        if(references.Count==0){
+        scope.CanCompleteSelf=references.Count==0&&scope.CompletionReferenceIsNegative==false;
+        if(references.Count==0&&scope.CompletionReferenceIsNegative is null){
             throw this.Error(scope,last.Span,"REL0401","再帰項(`union` の右側)に自分の名前 `"+scope.Owner.Name+"` が無い");
         }
         if(references.Count>1){
             throw this.Error(scope,references[1].Reference.Span,"REL0401","自分の名前は再帰項の中に1か所だけ書く");
         }
-        if(references[0].Negative){
+        if(references.Count>0&&references[0].Negative){
             throw this.Error(scope,references[0].Reference.Span,"REL0401","自分の名前を `except`・`not matching`・`divide` の右側や `group` の入力に置けない(単調でない)");
         }
         if(syntax.RecursionLimit is null&&ContainsNewValue(last.Right)){
@@ -205,6 +254,9 @@ internal sealed class RelationalBinder{
     private void CollectSelfReferences(Scope scope,RelationalSource source,bool negative,List<(RelationalReference,bool)>references){
         switch(source){
             case RelationalReference reference:
+                if(this.AtCompletion(scope,reference.Name.Parts[reference.Name.Parts.Length-1].Span)){
+                    scope.CompletionReferenceIsNegative=negative;
+                }
                 if(this.ResolveDefinition(reference.Name,scope.Owner.Schema)==scope.Owner){
                     references.Add((reference,negative));
                 }
@@ -286,17 +338,21 @@ internal sealed class RelationalBinder{
     }
 
     private RelationalPlan BindSource(RelationalSource source,Scope scope){
-        switch(source){
-            case RelationalParenthesized parenthesized:
-                return this.BindPipeline(parenthesized.Inner,scope);
-            case RelationalReference reference:
-                return this.BindReference(reference,scope);
-            default:
-                throw new InvalidOperationException();
-        }
+        var plan=source switch{
+            RelationalParenthesized parenthesized=>this.BindPipeline(parenthesized.Inner,scope),
+            RelationalReference reference=>this.BindReference(reference,scope),
+            _=>throw new InvalidOperationException()
+        };
+        var name=source.Alias?.Name;
+        if(name is null&&source is RelationalReference input){name=input.Name.Parts.Last().Name;}
+        return name is null?plan:plan with{Heading=plan.Heading.AsInput(name)};
     }
 
     private RelationalPlan BindReference(RelationalReference reference,Scope scope){
+        if(this.AtCompletion(scope,reference.Name.Parts[reference.Name.Parts.Length-1].Span)){
+            this.CompleteRelation(reference,scope);
+            throw new BindError(null);
+        }
         var target=this.ResolveDefinition(reference.Name,scope.Owner.Schema);
         if(target is not null){
             return this.BindDefinitionReference(reference,target,scope);
@@ -312,6 +368,35 @@ internal sealed class RelationalBinder{
             throw this.Error(scope,reference.Span,"REL0204","Relation `"+reference.Name.Text+"` に引数は渡せない");
         }
         return new RelationalScanPlan(item,item.Heading,reference.Span);
+    }
+    private void CompleteRelation(RelationalReference reference,Scope scope){
+        var qualifier=reference.Name.Parts.Length>1?string.Join(".",reference.Name.Parts.Take(reference.Name.Parts.Length-1).Select(part=>part.Name)):null;
+        string? Insertion(string? schema,string name){
+            if(qualifier is not null){return schema==qualifier?name:null;}
+            if(schema==scope.Owner.Schema){return name;}
+            if(schema is null&&scope.Owner.Schema is{} ownerSchema&&
+                (this.definitions.ContainsKey(RelationalCatalog.Qualify(ownerSchema,name))||
+                 this.catalogObjects.ContainsKey(RelationalCatalog.Qualify(ownerSchema,name)))){return null;}
+            return RelationalCatalog.Qualify(schema,name);
+        }
+        foreach(var item in this.catalog.Objects.Where(item=>item.Kind==RelationalCatalogKind.Relation)){
+            if(Insertion(item.Schema,item.Name) is{} name&&scope.SourceFilter?.Invoke(item.Heading)!=false){
+                this.completionItems.Add((name,item.Heading.ToString(),"Relation"));
+            }
+        }
+        foreach(var item in this.order.Where(item=>item.Syntax.Body.Source is not RelationalScalarBody)){
+            if(Insertion(item.Schema,item.Name) is not{} name){continue;}
+            if(item==scope.Owner){
+                if(scope.Mode==RecursionMode.Step&&scope.CanCompleteSelf&&scope.SourceFilter?.Invoke(scope.RecursiveHeading!)!=false){
+                    this.completionItems.Add((name,scope.RecursiveHeading!.ToString(),"Relation"));
+                }
+                continue;
+            }
+            this.BindDefinition(item);
+            if(item.Result is not{} result||scope.SourceFilter?.Invoke(result.Heading)==false){continue;}
+            var detail=result.IsFunction?string.Join(", ",result.Parameters.Select(parameter=>parameter.Type+" "+parameter.Name)):result.Heading.ToString();
+            this.completionItems.Add((name,detail,result.IsFunction?"Function":"Relation"));
+        }
     }
 
     private RelationalPlan BindDefinitionReference(RelationalReference reference,Definition target,Scope scope){
@@ -346,6 +431,10 @@ internal sealed class RelationalBinder{
         }
         if(!reference.HasArgumentList){
             throw this.Error(scope,reference.Span,"REL0204","関数 `"+target.QualifiedName+"` には引数が要る(`"+target.QualifiedName+"(…)`)");
+        }
+        if(this.completionPath==scope.Owner.File.Path&&reference.Arguments.Length!=result.Parameters.Length&&
+            reference.Arguments.FirstOrDefault(argument=>argument.Span.Start<=this.completionPosition&&this.completionPosition<argument.Span.End) is{} incomplete){
+            this.BindExpression(incomplete,new RelationalHeading([]),scope);
         }
         if(reference.Arguments.Length!=result.Parameters.Length){
             throw this.Error(scope,reference.Span,"REL0204","関数 `"+target.QualifiedName+"` の引数は"+result.Parameters.Length+"個(書いたのは"+reference.Arguments.Length+"個)");
@@ -415,12 +504,13 @@ internal sealed class RelationalBinder{
             }
             projections.Add(new RelationalProjection(item.Name.Name,expression));
         }
-        return Project(input,projections.ToImmutable(),project.Span);
+        return Project(input,projections.ToImmutable(),project.Span,project.Items.Where(item=>item.Expression is null).Select(item=>item.Name.Name));
     }
 
     private RelationalPlan BindRename(RelationalPlan input,RelationalRename rename,Scope scope){
         var renamed=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var item in rename.Items){
+            this.CompleteExpression(scope,item.From.Span,input.Heading,columnsOnly:true);
             if(input.Heading.IndexOf(item.From.Name)<0){
                 throw this.ColumnNotFound(scope,item.From.Name,item.From.Span,input.Heading);
             }
@@ -442,7 +532,10 @@ internal sealed class RelationalBinder{
             }
             columns.Add(new RelationalColumn(name,column.Type));
         }
-        return new RelationalRenamePlan(input,new RelationalHeading(columns.ToImmutable()),rename.Span);
+        var heading=new RelationalHeading(columns.ToImmutable()){
+            Inputs=input.Heading.Inputs.ToImmutableDictionary(pair=>pair.Key,pair=>pair.Value.Select(name=>renamed.TryGetValue(name,out var next)?next:name).ToImmutableHashSet())
+        };
+        return new RelationalRenamePlan(input,heading,rename.Span);
     }
 
     private RelationalPlan BindExtend(RelationalPlan input,RelationalExtend extend,Scope scope){
@@ -468,6 +561,7 @@ internal sealed class RelationalBinder{
     private RelationalPlan BindRemove(RelationalPlan input,RelationalRemove remove,Scope scope){
         var removed=new HashSet<string>(StringComparer.Ordinal);
         foreach(var name in remove.Names){
+            this.CompleteExpression(scope,name.Span,input.Heading,columnsOnly:true);
             if(input.Heading.IndexOf(name.Name)<0){
                 throw this.ColumnNotFound(scope,name.Name,name.Span,input.Heading);
             }
@@ -488,6 +582,16 @@ internal sealed class RelationalBinder{
         return Project(input,projections.ToImmutable(),remove.Span);
     }
 
+    private RelationalHeading JoinHeading(RelationalPlan left,RelationalPlan right,ImmutableArray<RelationalColumn> columns,Scope scope){
+        var inputs=left.Heading.Inputs;
+        foreach(var pair in right.Heading.Inputs){
+            if(inputs.ContainsKey(pair.Key)){
+                throw this.Error(scope,right.Span,"REL0104","入力名 `"+pair.Key+"` が重なっている。`as` で別々の名前を付ける");
+            }
+            inputs=inputs.Add(pair.Key,pair.Value);
+        }
+        return new(columns){Inputs=inputs};
+    }
     private RelationalPlan BindJoin(RelationalPlan left,RelationalJoin join,Scope scope){
         var right=this.BindPipeline(join.Right,scope);
         if(join.Condition is null){
@@ -501,7 +605,7 @@ internal sealed class RelationalBinder{
             }
             columns.Add(column);
         }
-        var heading=new RelationalHeading(columns.ToImmutable());
+        var heading=this.JoinHeading(left,right,columns.ToImmutable(),scope);
         var condition=this.BindExpression(join.Condition,heading,scope);
         this.RequireBool(scope,condition,"結合の条件");
         return new RelationalJoinPlan(left,right,ImmutableArray<(int,int)>.Empty,condition,heading,join.Span);
@@ -532,7 +636,7 @@ internal sealed class RelationalBinder{
             var names=string.Join("、",keys.Select(key=>"`"+left.Heading.Columns[key.Item1].Name+"`"));
             throw this.Error(scope,operatorSpan,"REL0301",operation+"できません。キー候補 "+names+"。型が異なる列 "+string.Join("、",mismatches)+"。");
         }
-        return new RelationalJoinPlan(left,right,keys.ToImmutable(),null,new RelationalHeading(columns.ToImmutable()),span);
+        return new RelationalJoinPlan(left,right,keys.ToImmutable(),null,this.JoinHeading(left,right,columns.ToImmutable(),scope),span);
     }
 
     private RelationalPlan BindMatching(RelationalPlan left,RelationalMatching matching,Scope scope){
@@ -547,7 +651,7 @@ internal sealed class RelationalBinder{
             var column=left.Heading.Columns[i];
             projections.Add(new RelationalProjection(column.Name,new RelationalBoundColumn(column.Name,i,column.Type,matching.Span)));
         }
-        var matched=Project(joined,projections.ToImmutable(),matching.Span);
+        var matched=new RelationalProjectPlan(joined,projections.ToImmutable(),left.Heading,matching.Span);
         if(!matching.IsNegated){
             return matched;
         }
@@ -555,7 +659,7 @@ internal sealed class RelationalBinder{
     }
 
     private RelationalPlan BindSetOperation(RelationalPlan left,RelationalSetOperation operation,Scope scope){
-        var right=this.BindPipeline(operation.Right,scope);
+        var right=this.BindRight(operation.Right,scope,heading=>operation.Right.Steps.Length>0||left.Heading.SameSetAs(heading));
         if(!left.Heading.SameSetAs(right.Heading)){
             throw this.Error(scope,operation.Span,"REL0303","`"+operation.Operator.ToString().ToLowerInvariant()+"` の左右の見出しが合わない(左：`"+left.Heading+"`／右：`"+right.Heading+"`)");
         }
@@ -564,7 +668,8 @@ internal sealed class RelationalBinder{
     }
 
     private RelationalPlan BindDivide(RelationalPlan left,RelationalDivide divide,Scope scope){
-        var right=this.BindPipeline(divide.Right,scope);
+        var right=this.BindRight(divide.Right,scope,heading=>divide.Right.Steps.Length>0||heading.Columns.All(column=>
+            left.Heading.IndexOf(column.Name) is var index&&index>=0&&left.Heading.Columns[index].Type==column.Type));
         foreach(var column in right.Heading.Columns){
             var index=left.Heading.IndexOf(column.Name);
             if(index<0){
@@ -578,7 +683,7 @@ internal sealed class RelationalBinder{
         if(remaining.Length==0){
             throw this.Error(scope,divide.Span,"REL0305","`divide` で列が1つも残らない");
         }
-        return new RelationalDividePlan(left,right,new RelationalHeading(remaining),divide.Span);
+        return new RelationalDividePlan(left,right,left.Heading.SelectColumns(remaining,remaining.Select(column=>column.Name)),divide.Span);
     }
 
     private RelationalPlan BindGroup(RelationalPlan input,RelationalGroup group,Scope scope){
@@ -586,6 +691,7 @@ internal sealed class RelationalBinder{
         var keys=ImmutableArray.CreateBuilder<int>();
         var columns=ImmutableArray.CreateBuilder<RelationalColumn>();
         foreach(var key in group.Keys){
+            this.CompleteExpression(scope,key.Span,input.Heading,columnsOnly:true);
             var index=input.Heading.IndexOf(key.Name);
             if(index<0){
                 throw this.ColumnNotFound(scope,key.Name,key.Span,input.Heading);
@@ -605,7 +711,7 @@ internal sealed class RelationalBinder{
             aggregates.Add(bound);
             columns.Add(new RelationalColumn(bound.Name,bound.Type));
         }
-        return new RelationalGroupPlan(input,keys.ToImmutable(),aggregates.ToImmutable(),new RelationalHeading(columns.ToImmutable()),group.Span);
+        return new RelationalGroupPlan(input,keys.ToImmutable(),aggregates.ToImmutable(),input.Heading.SelectColumns(columns.ToImmutable(),group.Keys.Select(key=>key.Name)),group.Span);
     }
 
     private RelationalBoundAggregate BindAggregate(RelationalAggregate aggregate,RelationalHeading heading,Scope scope){
@@ -642,11 +748,17 @@ internal sealed class RelationalBinder{
             case RelationalLiteral literal:
                 return BindLiteral(literal);
             case RelationalColumnReference column:
-                if(scope.Owner.Syntax.Body.Source is RelationalScalarBody&&scope.Parameters.TryGetValue(column.Name,out var scalarParameter)){
-                    return new RelationalBoundParameter(column.Name,scalarParameter.Type,column.Span);
+                this.CompleteExpression(scope,column.NameSpan,heading,qualifier:column.Qualifier?.Name);
+                if(column.Qualifier is{} qualifier){
+                    if(!heading.Inputs.TryGetValue(qualifier.Name,out var visible)||!visible.Contains(column.Name)){
+                        throw this.Error(scope,column.Span,"REL0102","列 `"+qualifier.Name+"."+column.Name+"` はこの段の入力にない");
+                    }
+                }else if(scope.Parameters.TryGetValue(column.Name,out var argument)){
+                    return new RelationalBoundParameter(column.Name,argument.Type,column.Span);
                 }
                 return this.BindColumn(column.Name,column.Span,heading,scope);
             case RelationalParameterReference parameter:
+                this.CompleteExpression(scope,parameter.Span,heading,parametersOnly:true);
                 if(!scope.Parameters.TryGetValue(parameter.Name,out var declaration)){
                     throw this.Error(scope,parameter.Span,"REL0103","引数 `@"+parameter.Name+"` が見つからない");
                 }
@@ -663,6 +775,13 @@ internal sealed class RelationalBinder{
     }
 
     private RelationalBoundExpression BindScalarCall(RelationalScalarCall call,RelationalHeading heading,Scope scope){
+        if(this.AtCompletion(scope,call.Name.Parts[call.Name.Parts.Length-1].Span)){
+            var qualifier=call.Name.Parts.Length==1?null:string.Join(".",call.Name.Parts.Take(call.Name.Parts.Length-1).Select(part=>part.Name));
+            this.completionItems.AddRange(this.order.Where(item=>item!=scope.Owner&&item.Syntax.Body.Source is RelationalScalarBody&&
+                (qualifier is null||item.Schema==qualifier)).Select(item=>
+                (qualifier is not null||item.Schema==scope.Owner.Schema?item.Name:item.QualifiedName,"","Function")));
+            throw new BindError(null);
+        }
         var definition=this.ResolveDefinition(call.Name,scope.Owner.Schema);
         if(definition is null&&call.Name.Text=="System.DateTime"){
             if(call.Arguments.Length!=3||call.Arguments[0] is not RelationalLiteral{Value:int year}||
@@ -718,6 +837,7 @@ internal sealed class RelationalBinder{
     }
 
     private RelationalBoundColumn BindColumn(string name,RelationalSpan span,RelationalHeading heading,Scope scope){
+        this.CompleteExpression(scope,span,heading,columnsOnly:true);
         var index=heading.IndexOf(name);
         if(index<0){
             throw this.ColumnNotFound(scope,name,span,heading);
@@ -743,6 +863,10 @@ internal sealed class RelationalBinder{
         var left=this.BindExpression(binary.Left,heading,scope);
         var right=this.BindExpression(binary.Right,heading,scope);
         var symbol=Symbol(binary.Operator);
+        if(binary.Operator is >=RelationalBinaryOperator.Equal and <=RelationalBinaryOperator.GreaterOrEqual&&
+            left is RelationalBoundParameter a&&right is RelationalBoundParameter b&&a.Name==b.Name){
+            throw this.Error(scope,binary.Span,"REL0107","比較の両辺が同じ引数 `"+a.Name+"` を参照している。列を参照するには `入力名.列名` と書く");
+        }
         switch(binary.Operator){
             case RelationalBinaryOperator.Or:
             case RelationalBinaryOperator.And:
@@ -837,8 +961,9 @@ internal sealed class RelationalBinder{
     }
 
     /// <summary>射影を作る。見出しは <paramref name="projections"/> の順。</summary>
-    private static RelationalProjectPlan Project(RelationalPlan input,ImmutableArray<RelationalProjection>projections,RelationalSpan span){
-        var heading=new RelationalHeading(projections.Select(projection=>new RelationalColumn(projection.Name,projection.Expression.Type)).ToImmutableArray());
+    private static RelationalProjectPlan Project(RelationalPlan input,ImmutableArray<RelationalProjection>projections,RelationalSpan span,IEnumerable<string>? retained=null){
+        var columns=projections.Select(projection=>new RelationalColumn(projection.Name,projection.Expression.Type)).ToImmutableArray();
+        var heading=input.Heading.SelectColumns(columns,retained??columns.Select(column=>column.Name));
         return new RelationalProjectPlan(input,projections,heading,span);
     }
 
@@ -984,6 +1109,16 @@ internal sealed class RelationalBinder{
         public RecursionMode Mode{get;set;}
 
         public RelationalHeading? RecursiveHeading{get;set;}
+        public Func<RelationalHeading,bool>? SourceFilter{get;set;}
+        public bool? CompletionReferenceIsNegative{get;set;}
+        public bool CanCompleteSelf{get;set;}
+    }
+    private RelationalPlan BindRight(RelationalPipeline pipeline,Scope scope,Func<RelationalHeading,bool> filter){
+        if(this.completionPath is null){return this.BindPipeline(pipeline,scope);}
+        var previous=scope.SourceFilter;
+        scope.SourceFilter=filter;
+        try{return this.BindPipeline(pipeline,scope);}
+        finally{scope.SourceFilter=previous;}
     }
 
     /// <summary>束縛をやめる。<see cref="Diagnostic"/> が null なら、別の所で診断を出してある。</summary>

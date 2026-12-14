@@ -167,7 +167,7 @@ public sealed partial class RelationalCSharpWriter{
                 SalesTotal = sum(SubTotal)
 
         // PIVOT の1列を取り出す代わり：年度を引数で受け取る関数。
-        年度別売上(年度: int) =
+        年度別売上(int 年度)
             販売員の年度別売上
             where FiscalYear == @年度
             project BusinessEntityID, FullName, SalesTotal

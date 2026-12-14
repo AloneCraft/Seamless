@@ -20,7 +20,7 @@ internal sealed record RelationalName(ImmutableArray<RelationalIdentifier>Parts,
 }
 
 /// <summary>
-/// 定義1つ。<c>名前 = 本体</c> はビュー、<c>名前(引数: 型, …) = 本体</c> は関数、<c>rec 名前 = 本体</c> は再帰のビュー。
+/// 定義1つ。<c>名前</c> はビュー、<c>名前(型 引数, …)</c> は関数、<c>rec 名前</c> は再帰のビュー。次行に字下げした本体を続けるか、同じ行に <c>= 本体</c> を書く。
 /// <see cref="RecursionLimit"/> は <c>rec(数)</c> の数。
 /// </summary>
 internal sealed record RelationalDeclaration(
@@ -34,14 +34,16 @@ internal sealed record RelationalDeclaration(
     public RelationalName? Schema{get;init;}
 }
 
-/// <summary>関数の引数 <c>名前: 型</c>。</summary>
+/// <summary>関数の引数 <c>型 名前</c>。</summary>
 internal sealed record RelationalParameter(RelationalIdentifier Name,RelationalName Type,RelationalSpan Span);
 
 /// <summary>元の関係と、それに続く段。1行で `|>` でつないだものも、字下げで並べたものも同じ形になる。</summary>
 internal sealed record RelationalPipeline(RelationalSource Source,ImmutableArray<RelationalStep>Steps,RelationalSpan Span);
 
 /// <summary>元の関係。</summary>
-internal abstract record RelationalSource(RelationalSpan Span);
+internal abstract record RelationalSource(RelationalSpan Span){
+    internal RelationalIdentifier? Alias{get;init;}
+}
 
 /// <summary>Relation・ビュー・関数の名前。<see cref="HasArgumentList"/> が真なら関数の呼び出し。</summary>
 internal sealed record RelationalReference(RelationalName Name,bool HasArgumentList,ImmutableArray<RelationalExpression>Arguments,RelationalSpan Span):RelationalSource(Span);
@@ -121,8 +123,11 @@ internal abstract record RelationalExpression(RelationalSpan Span);
 /// <summary>リテラル。<see cref="Kind"/> は数値・文字列・<c>true</c>・<c>false</c>・<c>null</c> の字句の種類。<c>null</c> は誤りの回復のためだけに作る(REL0205)。</summary>
 internal sealed record RelationalLiteral(RelationalTokenKind Kind,object? Value,RelationalSpan Span):RelationalExpression(Span);
 
-/// <summary>列の名前。</summary>
-internal sealed record RelationalColumnReference(string Name,RelationalSpan Span):RelationalExpression(Span);
+/// <summary>式の名前。入力名がないときは引数、列の順で束縛する。</summary>
+internal sealed record RelationalColumnReference(string Name,RelationalSpan Span):RelationalExpression(Span){
+    internal RelationalIdentifier? Qualifier{get;init;}
+    internal RelationalSpan NameSpan{get;init;}=Span;
+}
 
 /// <summary>引数 <c>@名前</c>。</summary>
 internal sealed record RelationalParameterReference(string Name,RelationalSpan Span):RelationalExpression(Span);

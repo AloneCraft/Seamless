@@ -71,12 +71,12 @@ public sealed class RelationalEditorGrammar{
         Assert.Empty(keywords.Matches("在庫where 名前join groups union_2 _rec"));
         var definition=new Regex(Grammar().GetProperty("repository").GetProperty("definition").GetProperty("match").GetString()!,RegexOptions.Multiline);
         Assert.Equal("在庫切れ商品",definition.Match("在庫切れ商品 =").Groups[5].Value);
-        Assert.Equal("顧客の注文",definition.Match("顧客の注文(顧客ID: int) =").Groups[5].Value);
+        Assert.Equal("顧客の注文",definition.Match("顧客の注文(int 顧客ID)").Groups[5].Value);
         var recursive=definition.Match("rec(100) 含まれる部品 =");
         Assert.Equal(("rec","100","含まれる部品"),(recursive.Groups[1].Value,recursive.Groups[3].Value,recursive.Groups[5].Value));
         // 字下げした行(段)は定義ではない。
         Assert.DoesNotMatch(definition,"    where 在庫数 == 0");
-        Assert.Equal("@顧客ID",Pattern("parameters").Match("where 顧客ID == @顧客ID").Value);
+        Assert.Equal("@顧客ID",Pattern("parameters").Match("where 注文.顧客ID == @顧客ID").Value);
         Assert.Equal(["10","1.5m","3L"],Pattern("numbers").Matches("10 + 1.5m + 3L + 品番2").Select(static match=>match.Value));
         Assert.Equal(["sum"],Pattern("aggregates").Matches("売上 = sum(小計) + sum値").Select(static match=>match.Value));
     }

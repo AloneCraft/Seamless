@@ -34,11 +34,11 @@ public sealed class RelationalParser{
                     where 在庫数 == 0
                     project 商品ID, 名前, 在庫数
 
-                顧客の注文(顧客ID: int) =
+                顧客の注文(int 顧客ID)
                     注文
-                    where 顧客ID == @顧客ID
+                    where 注文.顧客ID == 顧客ID
 
-                商品別売上 =
+                商品別売上
                     注文明細
                     join 商品
                     group 商品ID, 名前
@@ -68,7 +68,7 @@ public sealed class RelationalParser{
                         商品
                         project 商品ID
 
-                rec 含まれる部品 =
+                rec 含まれる部品
                     部品構成
                     union
                         含まれる部品
@@ -80,7 +80,7 @@ public sealed class RelationalParser{
             Assert.Empty(result.Diagnostics);
             Assert.Equal([
                 "在庫切れ商品 = 商品 |> where (在庫数 == 0) |> project 商品ID, 名前, 在庫数",
-                "顧客の注文(顧客ID: int) = 注文 |> where (顧客ID == @顧客ID)",
+                "顧客の注文(int 顧客ID) = 注文 |> where (注文.顧客ID == 顧客ID)",
                 "商品別売上 = 注文明細 |> join [商品] |> group 商品ID, 名前 { 数量計 = Sum(数量); 売上 = Sum(小計) }",
                 "注文のある顧客 = 顧客 |> matching [注文]",
                 "注文の無い顧客 = 顧客 |> not matching [注文]",
@@ -93,7 +93,7 @@ public sealed class RelationalParser{
         {
             //1行で `|>` でつないだ形と、字下げで並べた形は同じ木になる
             var line=Parser.Parse("a = 商品 |> where 在庫数 > 0 |> project 商品ID\n");
-            var block=Parser.Parse("a =\n    商品\n    where 在庫数 > 0\n    project 商品ID\n");
+            var block=Parser.Parse("a\n    商品\n    where 在庫数 > 0\n    project 商品ID\n");
             var mixed=Parser.Parse("a =\n    商品 |> where 在庫数 > 0\n    project\n        商品ID\n");
             Assert.Empty(line.Diagnostics.Concat(block.Diagnostics).Concat(mixed.Diagnostics));
             Assert.Equal(Dump(line.File.Declarations[0]),Dump(block.File.Declarations[0]));
@@ -109,14 +109,14 @@ public sealed class RelationalParser{
                     group
                         件数 = count()
                         平均 = avg(小計 * 2)
-                d(x: int, y: System.Guid) = `group` |> where !(x + -1 >= 2 || false) && true
+                d(int x, System.Guid y) = `group` |> where !(x + -1 >= 2 || false) && true
                 """);
             Assert.Empty(result.Diagnostics);
             Assert.Equal([
                 "a = 顧客 |> union [(東京の顧客 |> where (地域 == \"東京\"))] |> except [Sales.月別(@x, 3)]",
                 "rec(100) b = c |> union [d]",
                 "c = 注文明細 |> group  { 件数 = Count(); 平均 = Avg((小計 * 2)) }",
-                "d(x: int, y: System.Guid) = group |> where (!(((x + -1) >= 2) || False) && True)",
+                "d(int x, System.Guid y) = group |> where (!(((x + -1) >= 2) || False) && True)",
                 ],result.File.Declarations.Select(Dump));
         }
         {
@@ -133,9 +133,9 @@ public sealed class RelationalParser{
                     商品
                       where 在庫数 > 0
                 c = 商品 |> where 在庫数 > 0
-                d(x: int?) = 注文
+                d(int? x) = 注文
                 """);
-            Assert.Equal([("REL0205",1,23),("REL0001",4,7),("REL0205",6,9)],result.Diagnostics.Select(Position));
+            Assert.Equal([("REL0205",1,23),("REL0001",4,7),("REL0205",6,6)],result.Diagnostics.Select(Position));
             Assert.Equal(["a","c","d"],result.File.Declarations.Select(declaration=>declaration.Name.Text));
         }
         {
@@ -190,7 +190,7 @@ public sealed class RelationalParser{
             head="rec"+limit+" "+head;
         }
         if(declaration.HasParameterList){
-            head+="("+string.Join(", ",declaration.Parameters.Select(parameter=>parameter.Name.Name+": "+parameter.Type.Text))+")";
+            head+="("+string.Join(", ",declaration.Parameters.Select(parameter=>parameter.Type.Text+" "+parameter.Name.Name))+")";
         }
         return head+" = "+Dump(declaration.Body);
     }
@@ -267,7 +267,7 @@ public sealed class RelationalParser{
                 }
                 return Convert.ToString(literal.Value,CultureInfo.InvariantCulture)??"null";
             case RelationalColumnReference column:
-                return column.Name;
+                return (column.Qualifier is{} qualifier?qualifier.Name+".":"")+column.Name;
             case RelationalParameterReference parameter:
                 return "@"+parameter.Name;
             case RelationalUnary unary:

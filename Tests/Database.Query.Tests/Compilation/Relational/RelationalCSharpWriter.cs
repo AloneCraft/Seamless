@@ -56,7 +56,7 @@ public sealed partial class RelationalCSharpWriter{
             project 商品ID, 名前, 在庫数
 
         // 引数があれば関数。行をそのまま通すので、結果は表の行型
-        単価以上(下限: int) =
+        単価以上(int 下限)
             商品
             where 単価 >= @下限
 

@@ -91,7 +91,7 @@
     },
     "keywords": {
       "name": "keyword.control.seamless-rel",
-      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?:rec|where|project|rename|extend|remove|join|on|matching|not|union|intersect|except|divide|group)(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])"
+      "match": "(?<![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])(?:rec|where|project|rename|extend|remove|as|join|on|matching|not|union|intersect|except|divide|group)(?![\\p{L}\\p{Nl}\\p{Nd}\\p{Pc}\\p{Mn}\\p{Mc}\\p{Cf}])"
     },
     "constants": {
       "name": "constant.language.seamless-rel",
