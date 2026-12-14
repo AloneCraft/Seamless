@@ -6,7 +6,10 @@ const assert=require('node:assert/strict');
 const sleep=require('node:timers/promises').setTimeout;
 // この試験で作った隔離 v3 のみを対象にする。prepare と release の間に同じソリューションを IDE で試験できる。
 const [phase,directory]=process.argv.slice(2);
-assert.ok(['prepare','release'].includes(phase));
+assert.ok(['prepare','release','profile'].includes(phase));
+const profile=phase==='profile';
+const currentVersion=profile?4:3;
+const releaseConfiguration=profile?'Release-O0':'Release-O3';
 const store=resolve(directory);
 const output=resolve(store,'..');
 assert.match(output,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}$/i);
@@ -15,7 +18,9 @@ assert.equal(resolve(store,'..'),output);
 const sdk=resolve(process.env.SEAMLESS_PACKAGE_FEED);
 const solution=join(output,'solution');
 const launch=join(output,'open-'+process.pid), stop=join(output,'stop-'+process.pid);
-const dll=join(sdk,'..','Server.dll');
+// 開発ソリューションの SDK を固定したまま、更新した Manager で公開・再読込も確認できる。
+const dll=process.env.SEAMLESS_TEST_MANAGER_DLL?resolve(process.env.SEAMLESS_TEST_MANAGER_DLL):join(sdk,'..','Server.dll');
+const marker=join(output,profile?'profile-requested':'apply-requested');
 const children=[];
 let browser,page;
 const checkpoint=join(output,'verified-transfer.json');
@@ -55,6 +60,7 @@ async function openManager(server,file){
 (async()=>{
     try{
         await access(join(sdk,'source-packages.json'));
+        await access(dll);
         assert.equal((await realpath(store)).toLowerCase(),store.toLowerCase());
         if(phase==='prepare'){
             assert.ok(!await exists(solution));
@@ -63,13 +69,16 @@ async function openManager(server,file){
             assert.deepEqual(JSON.parse(await readFile(checkpoint,'utf8')),{store,solution,sdk});
             assert.equal((await realpath(solution)).toLowerCase(),solution.toLowerCase());
             assert.equal(JSON.parse(await readFile(join(output,'before-release.json'),'utf8')).Directory,store);
-            assert.ok(!await exists(join(output,'apply-requested')));
+            if(profile){
+                assert.equal(await readFile(join(output,'after-release.json'),'utf8'),await readFile(join(output,'before-release.json'),'utf8'));
+            }
+            assert.ok(!await exists(marker));
         }
         const source=run([dll,'ide-standalone','--root',store,'--launch-file',launch,'--stop-file',stop],process.cwd(),stop);
         browser=await chromium.launch({executablePath:process.env.SEAMLESS_TEST_CHROME_EXECUTABLE,headless:true,args:['--disable-background-networking']});
         const owner=page=await openManager(source,launch);
-        await owner.getByText('公開版 v3',{exact:false}).first().waitFor();
-        await progress('公開元 v3 を選択');
+        await owner.getByText('公開版 v'+currentVersion,{exact:false}).first().waitFor();
+        await progress('公開元 v'+currentVersion+' を選択');
         if(phase==='prepare'){
             await button(owner,'開発ソリューションを作成').click();
             const folder=owner.getByLabel('プロジェクト保存先フォルダー');
@@ -154,52 +163,73 @@ async function openManager(server,file){
         const before=await readFile(relFile,'utf8');
         const original='顧客の注文(int 顧客ID)';
         const renamed='顧客の注文(int 対象顧客)';
-        if(before.includes(original)){
+        if(!profile&&before.includes(original)){
             assert.ok(before.includes('注文.顧客ID == 顧客ID'));
             await writeFile(relFile,before.replace(original,renamed).replace('注文.顧客ID == 顧客ID','注文.顧客ID == 対象顧客'));
         }else{
             assert.ok(before.includes(renamed)&&before.includes('注文.顧客ID == 対象顧客'));
         }
-        await writeFile(join(solution,'Server','Database','追加.cs'),'namespace RELサンプル; internal static class 追加{internal const int 版=4;}\n',{flag:'wx'});
-        await build('Release-O3');
-        await progress('Release-O3 / Off ビルド完了');
-        await button(owner,'プロジェクトを再評価').click();
+        if(!profile)await writeFile(join(solution,'Server','Database','追加.cs'),'namespace RELサンプル; internal static class 追加{internal const int 版=4;}\n',{flag:'wx'});
+        await build(releaseConfiguration);
+        await progress(releaseConfiguration+' / Off ビルド完了');
+        if(profile){
+            // 前回公開した入力をそのまま使う。ファイルの増減による同期停止がないことも確認する。
+            await owner.getByText('同期基準 v4',{exact:false}).first().waitFor();
+            assert.equal(await button(owner,'プロジェクトを再評価').count(),0);
+        }else{
+            await button(owner,'プロジェクトを再評価').click();
+        }
         await owner.getByText('追加.cs',{exact:false}).first().waitFor();
         await progress('評価済み入力に追加.cs を確認');
         const configuration=owner.getByLabel('プロジェクトのビルド構成');
         const compiler=owner.getByLabel('C# 最適化',{exact:true});
-        await configuration.selectOption('Release-O3');
-        await owner.getByText('ビルド構成を Release-O3',{exact:false}).first().waitFor({timeout:75000});
-        await compiler.selectOption('Off');
-        await owner.getByText('Release-O3 / C# Off',{exact:false}).first().waitFor({timeout:75000});
+        await configuration.selectOption(releaseConfiguration);
+        await owner.getByText('ビルド構成を '+releaseConfiguration,{exact:false}).first().waitFor({timeout:75000});
+        if(await compiler.inputValue()!=='Off'){
+            await compiler.selectOption('Off');
+            await owner.getByText(releaseConfiguration+' / C# Off',{exact:false}).first().waitFor({timeout:75000});
+        }
         await button(owner,'DB下書きへ反映').click();
         await button(owner,'プロジェクトを開く').waitFor({timeout:120000});
         await progress('DB 下書きへ反映');
         const validated=owner.locator('[data-manager-clock-action^="apply:"]:visible:enabled').first();
-        await validated.waitFor({timeout:600000});
-        await progress('下書き検証完了');
+        if(profile){
+            assert.equal(await validated.count(),0);
+            await progress('定義変更なし。取り込み前に適用できないことを確認');
+        }else{
+            await validated.waitFor({timeout:600000});
+            await progress('下書き検証完了');
+        }
         await button(owner,'プロジェクトを開く').click();
         await sourcePath.waitFor();
         assert.equal(resolve(await sourcePath.inputValue()),join(solution,'Server','Server.csproj'));
         if(!await owner.getByLabel('ビルド済みDLLのパス').isVisible())await owner.getByText('ビルド成果物を検査',{exact:true}).click();
-        const release=join(solution,'Server','bin','Release-O3','Off','net10.0','Database','Seamless.UserDatabase.dll');
+        const release=join(solution,'Server','bin',releaseConfiguration,'Off','net10.0','Database','Seamless.UserDatabase.dll');
         await owner.getByLabel('ビルド済みDLLのパス').fill(release);
         await button(owner,'検査').click();
         await button(owner,'この成果物を取り込む').waitFor({timeout:120000});
-        await owner.screenshot({path:join(output,'checked.png')});
+        await owner.screenshot({path:join(output,phase+'-checked.png')});
         await button(owner,'この成果物を取り込む').click();
         await button(owner,'この変更を適用').first().waitFor({timeout:120000});
         await progress('検査済みの Release DLL を取り込みました');
-        await owner.screenshot({path:join(output,'imported.png')});
+        if(profile)await owner.getByText('定義一致・成果物相違',{exact:false}).first().waitFor();
+        await owner.screenshot({path:join(output,phase+'-imported.png')});
         await validated.waitFor({timeout:600000});
-        await owner.getByText('公開版 v3',{exact:false}).first().waitFor();
+        await owner.getByText('公開版 v'+currentVersion,{exact:false}).first().waitFor();
         await progress('取り込んだ DLL の検証完了');
         // 中断後は台帳から結果を確認する。適用要求を自動再送しない。
-        await writeFile(join(output,'apply-requested'),new Date().toISOString(),{flag:'wx'});
+        await writeFile(marker,new Date().toISOString(),{flag:'wx'});
         await validated.click();
         await progress('適用要求を送信');
-        await owner.locator('.DBツリー公開版:visible').filter({hasText:/^公開版 v4$/}).waitFor({timeout:600000});
-        await owner.screenshot({path:join(output,'released.png')});
+        await owner.locator('.DBツリー公開版:visible').filter({hasText:new RegExp('^公開版 v'+(currentVersion+1)+'$')}).waitFor({timeout:600000});
+        await owner.screenshot({path:join(output,phase+'-released.png')});
+        const workspace=JSON.parse(await readFile(join(solution,'.seamless','workspace.json'),'utf8'));
+        assert.equal(workspace.current.baseVersion,currentVersion+1);
+        await button(owner,'プロジェクトを開く').click();
+        await sourcePath.waitFor();
+        assert.equal(resolve(await sourcePath.inputValue()),join(solution,'Server','Server.csproj'));
+        await owner.getByText('同期基準 v'+(currentVersion+1),{exact:false}).first().waitFor();
+        await progress('適用した版と同じ基準で再度開きました');
         await progress('明示適用完了');
     }catch(error){
         if(page){

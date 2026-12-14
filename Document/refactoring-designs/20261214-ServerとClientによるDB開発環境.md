@@ -167,6 +167,10 @@ Release も検査用の外部 Portable PDB を生成する。DLL と PDB の識�
 4. 同じ親フォルダーの `solution` を両 IDE で開く。引数の改名・取り消し・保存、再読込とデバッグを試す。最終状態の引数名は「対象顧客」にする。テストを終了し、一時的なデバッグ用の変更を戻す。
 5. `node TestSeamless/ManagerDevelopmentLive.cjs release <DBのパス>` で追加 C#、Release ビルド、再評価、下書き、DLL 検査、取り込み、明示適用を確認する。登録クエリを含む検証が複数回走る。試験ハーネスでは全工程を含めた `timeout` を設定し、`release-steps.log` を参照する。適用操作の開始後に中断した場合は、再実行の前に台帳と実行結果を照合する。
 6. `dotnet Management.Tests.dll --development-sample verify <DBのパス>` で隔離した公開元を再起動する。v4 の全行、21件の参照先と結果、対象外の下書き、DLL と保管シンボルの一致を確認する。通常の手順には `record` は不要。すでに別の試験で作った同形式の v3 について、基準ファイルがない場合のみ `--development-sample record <DBのパス>` で初回記録を作成できる。
+7. 検証に成功した同じ v4 に対して `node TestSeamless/ManagerDevelopmentLive.cjs profile <DBのパス>` を実行する。ソースは固定し、C# 最適化は Off のまま Release-O3 から Release-O0 に変更する。構成の変更だけでは適用できないこと、検査した DLL の取り込み後は「定義一致・成果物相違」と表示されることを確認する。確認後に明示適用し、同じ開発先を同期基準 v5 で再度開く。
+8. `dotnet Management.Tests.dll --development-sample verify-profile <DBのパス>` で再起動して v5 を照合する。v4 と定義ハッシュが一致し、成果物のハッシュは異なり、実際の DLL と保管した PDB は新しいビルドと一致することを確認する。公開前・v4・v5 の照合結果は別ファイルに保存する。
+
+新しい Manager で既存の開発ソリューションの公開を試験するときは `SEAMLESS_TEST_MANAGER_DLL` に試験用製品 Server の `Server.dll` を指定する。SDK を選ぶ `SEAMLESS_PACKAGE_FEED` はソリューションの作成時と同じにする。適用要求の記録は `apply-requested` と `profile-requested` に分け、記録があれば同じ要求を送らない。
 
 ## 実装順序と受入
 

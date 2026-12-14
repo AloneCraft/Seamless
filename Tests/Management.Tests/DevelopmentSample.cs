@@ -14,18 +14,19 @@ public sealed partial class SourceProjectBuildInspection{
             if(Path.Exists(root)){throw new IOException("隔離先が既に存在します。");}
             Directory.CreateDirectory(root);
             CreateSampleV3(directory);
-        }else if(args is ["record" or "verify",var existing]){
+        }else if(args is ["record" or "verify" or "verify-profile",var existing]){
             directory=Path.GetFullPath(existing);
             if(!System.Text.RegularExpressions.Regex.IsMatch(directory,@"\AF:\\Seamless\\manager-inline-[a-f0-9]{32}\\rel-samples-[a-f0-9]{32}\z")||
                 !File.Exists(Path.Combine(directory,"management.lock"))){throw new ArgumentException("画面試験用の隔離先を指定してください。");}
             SourceWorkspace.CheckLinks(directory);
-        }else{throw new ArgumentException("--development-sample new | record <試験用 DB> | verify <試験用 DB>");}
-        var verify=args[0]=="verify";
+        }else{throw new ArgumentException("--development-sample new | record <試験用 DB> | verify <試験用 DB> | verify-profile <試験用 DB>");}
+        var profile=args[0]=="verify-profile";
+        var verify=profile||args[0]=="verify";
         var output=Path.GetDirectoryName(directory)!;
         var baseline=Path.Combine(output,"before-release.json");
         using var host=InProcessManagementHost.Open(directory);
         var db=await host.GetDefinitionAsync(RelationalSampleDatabase.Id);
-        Assert.Equal(verify?4L:3L,db.Version);
+        Assert.Equal(profile?5L:verify?4L:3L,db.Version);
         var queries=await SampleQueries(host,directory,db);
         var rows=await SampleRows(host);
         var drafts=new SortedDictionary<string,string>(StringComparer.Ordinal);
@@ -47,7 +48,14 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.Contains(db.Definition.Source.Files,file=>file.Path=="追加.cs");
             Assert.Contains(db.Definition.Source.Files,file=>file.Path=="見本.rel"&&file.Text.Contains("顧客の注文(int 対象顧客)",StringComparison.Ordinal));
             var solution=Path.Combine(output,"solution");
-            var built=Path.Combine(solution,"Server","bin","Release-O3","Off","net10.0","Database","Seamless.UserDatabase.dll");
+            var built=Path.Combine(solution,"Server","bin",profile?"Release-O0":"Release-O3","Off","net10.0","Database","Seamless.UserDatabase.dll");
+            if(profile){
+                Assert.Equal(File.ReadAllText(Path.Combine(output,"after-release.json")),content);
+                var previous=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllBytes(
+                    Path.Combine(directory,"generations",db.Database,"v000004","manifest.json")),ManagementJson.Options)!;
+                Assert.Equal(previous.ReadDefinition(Path.Combine(directory,"generations",db.Database,"v000004")).Hash(),db.Definition.Hash());
+                Assert.NotEqual(previous.Sha256,db.ArtifactHash);
+            }
             var generation=Path.Combine(directory,db.StoragePath);
             Assert.Equal(File.ReadAllBytes(built),File.ReadAllBytes(Path.Combine(generation,"module.dll")));
             Assert.Empty(Directory.EnumerateFiles(generation,"*.pdb",SearchOption.AllDirectories));
@@ -55,7 +63,7 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.Equal(File.ReadAllBytes(Path.ChangeExtension(built,".pdb")),File.ReadAllBytes(symbols));
             await CheckSampleQueries(host,db.Version);
         }
-        using var stream=new FileStream(verify?Path.Combine(output,"after-release.json"):baseline,FileMode.CreateNew);
+        using var stream=new FileStream(verify?Path.Combine(output,profile?"after-profile.json":"after-release.json"):baseline,FileMode.CreateNew);
         using var writer=new StreamWriter(stream);
         writer.Write(content);
         Console.WriteLine($"公開版 v{db.Version} / {rows.Length}行 / 登録クエリ{queries.Length}件 / 下書き{drafts.Count}件 / {db.ArtifactHash}");
