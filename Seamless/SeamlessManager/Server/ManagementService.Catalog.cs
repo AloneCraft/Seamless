@@ -11,6 +11,7 @@ public sealed partial class ManagementService{
                     var availability=this.runtime.DescribeAvailability(item,hostHashes);
                     return new("db:"+item.Definition.Id,item.Database,item.Definition.Id,item.Version,item.ArtifactHash,false){
                         HasRelationalSource=item.Definition.Source.Files.Any(file=>SourceEditor.IsRelationalPath(file.Path)),
+                        DeletionProtected=item.Definition.Id==RelationalSampleDatabase.Id,
                         PlacementError=availability.Placement,HostCompatibilityError=availability.Host,DeletionPending=this.store.HasDeletionMarker(item.Database),
                         CanManageCalibrationSettings=Can(user,item.Database,ManagementPermission.Manage)
                     };

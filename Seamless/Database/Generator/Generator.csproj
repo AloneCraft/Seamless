@@ -23,6 +23,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Database.csproj" />
+    <InternalsVisibleTo Include="Server" />
   </ItemGroup>
   <Import Project="../../../Shared/Database.Generation/Database.Generation.projitems" Label="Shared" />
 </Project>

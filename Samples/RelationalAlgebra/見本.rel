@@ -1,0 +1,92 @@
+在庫切れ商品
+    商品
+    where 在庫数 == 0
+    project 商品ID, 名前, 在庫数
+顧客の注文(int 顧客ID)
+    注文
+    where 注文.顧客ID == 顧客ID
+在庫金額一覧
+    商品
+    extend 在庫金額 = 単価 * 在庫数
+    remove 単価
+商品別売上
+    注文明細
+    join 商品
+    group 商品ID, 名前
+        数量計 = sum(数量)
+        売上 = sum(小計)
+明細と商品名
+    注文明細
+    join on 商品ID == 品番
+        商品
+        rename 商品ID -> 品番, 名前 -> 商品名
+    project 注文ID, 行番号, 商品名, 金額 = 単価 * 数量
+注文のある顧客 = 顧客 |> matching 注文
+注文の無い顧客 = 顧客 |> not matching 注文
+東京の顧客 = 顧客 |> where 地域 == "東京"
+東京か注文あり = 東京の顧客 |> union 注文のある顧客
+東京で注文あり = 東京の顧客 |> intersect 注文のある顧客
+東京で注文なし = 東京の顧客 |> except 注文のある顧客
+全商品を買った顧客
+    注文明細
+    join 注文
+    project 顧客ID, 商品ID
+    divide
+        商品
+        project 商品ID
+高い在庫の商品を全部買った顧客
+    注文明細
+    join 注文
+    project 顧客ID, 商品ID
+    divide
+        商品
+        where 在庫数 > 100
+        project 商品ID
+明細の集計
+    注文明細
+    group
+        件数 = count()
+        合計 = sum(小計)
+大口明細の集計
+    注文明細
+    where 数量 > 10
+    group
+        件数 = count()
+        合計 = sum(小計)
+明細の件数
+    注文明細
+    group
+        件数 = count()
+商品の種類
+    注文明細
+    project 商品ID
+    group
+        件数 = count()
+rec 含まれる部品
+    部品構成
+    union
+        含まれる部品
+        join
+            部品構成
+            rename 親部品 -> 子部品, 子部品 -> 孫部品
+        project 親部品, 子部品 = 孫部品
+直積
+    顧客
+    join on true
+        商品
+        rename 名前 -> 商品名
+明細の統計
+    注文明細
+    group
+        件数 = count()
+        合計 = sum(小計)
+        最小 = min(小計)
+        最大 = max(小計)
+        平均 = avg(小計)
+decimal 税込価格(decimal 単価) = 単価 * 1.1m
+税込価格一覧 = 商品 |> project 商品ID, 税込 = 税込価格(単価)
+顧客別注文件数
+    顧客
+    join 注文
+    group 顧客ID, 名前
+        注文件数 = count()

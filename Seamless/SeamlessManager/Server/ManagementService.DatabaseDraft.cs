@@ -37,6 +37,7 @@ public sealed partial class ManagementService{
             throw new ManagementException("Conflict","削除済みDBはバックアップから復旧してください。");
         }
         if(change is null){return;}
+        if(change.Delete){RelationalSampleDatabase.CheckDeletion(definition.Id);}
         if(definition.Kind!=DefinitionKind.Database||change.Delete&&change.NewName is not null||!change.Delete&&change.NameBeforeDeletion is not null){
             throw new ManagementException("InvalidRequest","DBの変更内容が不正です。");
         }
@@ -65,6 +66,7 @@ public sealed partial class ManagementService{
     }
 
     private ChangePreview PreviewDatabaseDeletion(Draft draft,DefinitionVersion active){
+        RelationalSampleDatabase.CheckDeletion(active.Definition.Id);
         var dependencies=this.runtime.Dependencies(draft.Definition);
         var diagnostics=active.Version==draft.BaseVersion?Array.Empty<DiagnosticInfo>():[new("Conflict","共有版が進んでいます。差分を確認し基準版を更新してください。")];
         var link=this.LinkedSolution(draft.Definition.Id);

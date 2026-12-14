@@ -69,6 +69,8 @@
   <ItemGroup>
     <EmbeddedResource Include="../../SeamlessManager/Components/表示文言.resx" LogicalName="Seamless.Management.Components.表示文言.resources" />
     <EmbeddedResource Include="../../SeamlessManager/Components/表示文言.en.resx" LogicalName="Seamless.Management.Components.表示文言.en.resources" />
+    <EmbeddedResource Include="../../../Samples/RelationalAlgebra/RELサンプル.cs" LogicalName="Seamless.Management.RelationalSample.RELサンプル.cs" />
+    <EmbeddedResource Include="../../../Samples/RelationalAlgebra/見本.rel" LogicalName="Seamless.Management.RelationalSample.見本.rel" />
     <RazorComponent Include="../../SeamlessManager/Components/**/*.razor" Link="Components/%(RecursiveDir)%(Filename)%(Extension)" />
     <RazorComponent Include="../../SeamlessManager/Server/ManagerWeb/**/*.razor" Link="ManagerWeb/%(RecursiveDir)%(Filename)%(Extension)" />
     <Content Include="wwwroot/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

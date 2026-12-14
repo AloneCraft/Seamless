@@ -175,11 +175,17 @@ public sealed class RuntimeCompiler{
         linq.RunGeneratorsAndUpdateCompilation(compilation,out var output,out diagnostics);
         return output;
     }
+    // 移行元の行の保存形式にはアセンブリ名が含まれる。旧定義の検証済み成果物から名前だけを引き継ぐ。
+    internal CompiledSource CompileOfflineSource(SourceSnapshot source,CompiledSource original)=>
+        this.CompileCore(source,null,null,null,null,storageAssembly:DraftSdkBuilder.DatabaseName(original.AssemblyBytes));
     private CompiledSource CompileCore(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies,string? entryType,string? entryMember,string? generation,
-        Func<SemanticModel,DiagnosticInfo[]>? check=null){
+        Func<SemanticModel,DiagnosticInfo[]>? check=null,string? storageAssembly=null){
         var prepared=this.Prepare(source,dependencies,generation,checkPolicy:false);var hash=prepared.Hash;var parse=prepared.Parse;
+        if(storageAssembly is not null){prepared=prepared with{Compilation=prepared.Compilation.WithAssemblyName(storageAssembly)};}
         Compilation compilation=prepared.Compilation;
-        var schemaCompilation=RunSchemaGenerators(prepared.Compilation,parse,prepared.AdditionalFiles,out var schemaDiagnostics);
+        // 一時クエリのDB型は参照成果物で確定している。
+        System.Collections.Immutable.ImmutableArray<Diagnostic> schemaDiagnostics=[];
+        var schemaCompilation=check is null?RunSchemaGenerators(prepared.Compilation,parse,prepared.AdditionalFiles,out schemaDiagnostics):compilation;
         var policy=ValidatePolicy((CSharpCompilation)schemaCompilation,prepared.Trees);
         if(check is not null){
             policy=[..policy,..check(schemaCompilation.GetSemanticModel(prepared.Trees.Single(tree=>tree.FilePath=="Query.cs")))];
@@ -204,14 +210,13 @@ public sealed class RuntimeCompiler{
         }
         if(collationErrors.Count>0){return new([],new(hash,"",collationErrors.ToArray(),[]));}
         IMethodSymbol? auditEntry=null;if(entryType is not null){
-            var methods=schemaCompilation.GetTypeByMetadataName(entryType)?.GetMembers(entryMember??"").OfType<IMethodSymbol>().Where(method=>method.IsStatic&&method.DeclaredAccessibility==Accessibility.Public&&!method.IsGenericMethod&&method.Parameters.All(parameter=>parameter.RefKind==RefKind.None)).ToArray()??[];
-            if(methods.Length!=1){return new([],new(hash,"",[new("ManagementEntry","公開された一意のstatic入口を指定してください。")],[]));}
-            var method=methods[0];auditEntry=method;var signature=string.Join(",",method.Parameters.Select(parameter=>parameter.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)+" @"+parameter.Name));var arguments=string.Join(",",method.Parameters.Select(parameter=>"@"+parameter.Name));
-            var call="global::"+entryType+".@"+method.Name+"("+arguments+")";var body="return "+call+";";var resultType=method.ReturnType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            if(method.ReturnsVoid){resultType="object";body=call+";return null!;";}
-            var bridge="namespace Seamless.Management.Generated{public static class QueryEntry{public static "+resultType+" Invoke("+signature+"){"+body+"}}}";
+            if(global::Seamless.Database.Generator.ManagedQueryEntryGenerator.FindEntry(schemaCompilation,entryType,entryMember??"") is not{} entry){
+                return new([],new(hash,"",[new("ManagementEntry","公開のstaticメソッドまたは型付き読取口への拡張メンバーを1つ指定してください。")],[]));
+            }
+            var bridge=global::Seamless.Database.Generator.ManagedQueryEntryGenerator.Bridge(entryType,entry);
             var bridgeTree=CSharpSyntaxTree.ParseText(bridge,parse,"ManagementEntry.g.cs");
             compilation=compilation.AddSyntaxTrees(bridgeTree);schemaCompilation=schemaCompilation.AddSyntaxTrees(bridgeTree);
+            auditEntry=global::Seamless.Database.Generator.ManagedQueryEntryGenerator.AuditMethod(schemaCompilation,entry);
         }
         var output=RunLinqGenerator(compilation,parse,prepared.AdditionalFiles,out var linqDiagnostics);
         output=output.AddSyntaxTrees(schemaCompilation.SyntaxTrees.Except(compilation.SyntaxTrees));

@@ -318,7 +318,7 @@ public static partial class DatabaseDesigner{
     private static EditableObject ResolveEditableObject(Definition definition,CatalogObject target,CSharpCompilation compilation){
         ISymbol? member=null;INamedTypeSymbol? row=null;INamedTypeSymbol? key=null;
         if(definition.Kind==DefinitionKind.Query){
-            member=PlanTargetMethod(compilation.GetTypeByMetadataName(definition.EntryType)?.GetMembers(definition.EntryMember).OfType<IMethodSymbol>()??[]);
+            member=RegisteredQueryMember(compilation,definition);
         }else if(target.Kind is "TableFunction" or "ScalarFunction" or "Property"||target.Kind=="View"&&FindQueryMember(compilation,definition,target.Id) is not null){
             // ビュー・関数は IReader への拡張メンバー。行型は ISet<行> の行(スカラー関数は行型を持たない)。
             var query=FindQueryMember(compilation,definition,target.Id)??throw new ManagementException("NotFound","対象の元宣言がありません。");

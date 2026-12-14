@@ -33,7 +33,9 @@ public sealed partial class ManagementService{
                         throw new ManagementException("Busy","DBの公開処理が実行中です。完了後に名前を変更してください。");
                     }
                 }
-                var result=new CatalogDatabase(request.DatabaseId,request.Name,id,current.Version,current.ArtifactHash,false){CanManageCalibrationSettings=true};
+                var result=new CatalogDatabase(request.DatabaseId,request.Name,id,current.Version,current.ArtifactHash,false){
+                    CanManageCalibrationSettings=true,DeletionProtected=id==RelationalSampleDatabase.Id
+                };
                 this.store.Write(()=>{
                     if(current.Database!=request.Name){
                         this.WriteDatabaseName(current,request.Name,cancellation);
@@ -51,7 +53,7 @@ public sealed partial class ManagementService{
             }
         });
     }
-    private void CheckDatabaseNameAvailable(DefinitionVersion current,string name){
+    internal void CheckDatabaseNameAvailable(DefinitionVersion current,string name){
         var id=current.Definition.Id;
         if(this.Records<DefinitionVersion>("active").Any(version=>version.Definition.Kind==DefinitionKind.Database&&string.Equals(version.Database,name,StringComparison.OrdinalIgnoreCase)&&version.Definition.Id!=id&&this.store.IsPresentDatabase(version))){
             throw new ManagementException("Conflict","同じ名前のDBがあります。");

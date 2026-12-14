@@ -58,7 +58,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal DatabaseContainer Database{get;private set;}=null!;
     internal Guid? AuditDestination{get;private set;}
     internal long? JoinPinVersion{get;set;}
-    internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false){
+    internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false,string? verifiedOriginalArtifact=null){
         using var stream=new MemoryStream(this.Compiled.AssemblyBytes,false);
         if(this.Compiled.ImportedBuild?.PdbBytes is{} symbols){using var pdb=new MemoryStream(symbols,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
         else{this.Assembly=this.Context.LoadFromStream(stream);}
@@ -66,7 +66,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
         if(!typeof(DatabaseContainer).IsAssignableFrom(type)){throw new ManagementException("Validation","DBの入口はDatabaseContainer派生型にしてください。");}
         var options=DatabaseContainerOptions.OnStorage(this.Path) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=TableMemoryBytes,ManagedMemoryLimitBytes=MemoryLimit(type),TemporaryDirectory=System.IO.Path.Combine(this.Path,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount)};
         Dictionary<string,string>? directories=null;
-        if(debugOptions is null&&!scratch){using var manifestFile=File.OpenRead(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.Path)!,"manifest.json"));var manifest=JsonSerializer.Deserialize<ArtifactManifest>(manifestFile,ManagementJson.Options)??throw new InvalidDataException("DBのmanifestがありません。");if(manifest.ReadDefinition(System.IO.Path.GetDirectoryName(this.Path)!).Hash()!=this.Definition.Hash()||manifest.Sha256!=this.Compiled.Result.ArtifactHash||manifest.MetadataConsumer is not null&&(manifest.MetadataConsumer!="audit-v1"||manifest.AuditDestination is null||manifest.AuditDestination==Guid.Empty)||manifest.MetadataConsumer is null&&manifest.AuditDestination is not null){throw new InvalidDataException("DBの監査プロファイルが一致しません。");}options=options with{TransactionMetadataConsumer=manifest.MetadataConsumer};this.AuditDestination=manifest.AuditDestination;
+        if(debugOptions is null&&!scratch){using var manifestFile=File.OpenRead(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.Path)!,"manifest.json"));var manifest=JsonSerializer.Deserialize<ArtifactManifest>(manifestFile,ManagementJson.Options)??throw new InvalidDataException("DBのmanifestがありません。");if(manifest.ReadDefinition(System.IO.Path.GetDirectoryName(this.Path)!).Hash()!=this.Definition.Hash()||manifest.Sha256!=(verifiedOriginalArtifact??this.Compiled.Result.ArtifactHash)||manifest.MetadataConsumer is not null&&(manifest.MetadataConsumer!="audit-v1"||manifest.AuditDestination is null||manifest.AuditDestination==Guid.Empty)||manifest.MetadataConsumer is null&&manifest.AuditDestination is not null){throw new InvalidDataException("DBの監査プロファイルが一致しません。");}options=options with{TransactionMetadataConsumer=manifest.MetadataConsumer};this.AuditDestination=manifest.AuditDestination;
             directories=TableStorage.OpenDirectories(System.IO.Path.GetDirectoryName(this.Path)!,manifest.TableStorageId);
             if(directories is not null){options=options with{SharedStoreOptions=new(){ComponentDirectories=directories}};}
             if(manifest.TableSizing is{} sizing){
@@ -365,7 +365,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         this.databaseReadErrors[version.Definition.Id]=(version.Version,version.ArtifactHash,version.StoragePath,
             category+" / "+DateTimeOffset.UtcNow.ToString("O")+" / "+target+" / "+detail);
     }
-    internal void Publish(Definition definition,CancellationToken cancellationToken,Action<PreparedPublication> commit,string? backupPath=null,Guid? enableAuditGeneration=null,Action<string,long>? migrationCheckpoint=null,CompiledSource? selected=null,Action<DatabaseInstance,CancellationToken>? fill=null,Action<DatabaseInstance,CancellationToken>? verifyReopened=null,ConfirmedQueryBuild[]? confirmedQueries=null,string? placementDatabase=null,Dictionary<string,DatabaseTableStorageOptions>? tableSizing=null,bool publishedEvent=false,Action<string>? importPhase=null){
+    internal void Publish(Definition definition,CancellationToken cancellationToken,Action<PreparedPublication> commit,string? backupPath=null,Guid? enableAuditGeneration=null,Action<string,long>? migrationCheckpoint=null,CompiledSource? selected=null,Action<DatabaseInstance,CancellationToken>? fill=null,Action<DatabaseInstance,CancellationToken>? verifyReopened=null,ConfirmedQueryBuild[]? confirmedQueries=null,string? placementDatabase=null,Dictionary<string,DatabaseTableStorageOptions>? tableSizing=null,bool publishedEvent=false,Action<string>? importPhase=null,IReadOnlyDictionary<string,Definition>? offlineQueries=null,Definition? offlineSource=null){
         var databaseId=definition.Id;if(definition.Kind==DefinitionKind.Query){databaseId=this.DatabaseDefinition(this.store.CurrentDatabase(definition)).Definition.Id;}var gate=this.Gate("db:"+databaseId);
         importPhase?.Invoke("WaitingToBuild");
         using(OperationProgressBoard.Step("他の操作の終了を待つ")){gate.Wait(cancellationToken);}
@@ -423,7 +423,8 @@ internal sealed partial class NativeRuntime:IDisposable{
                 instance.Open();
                 if(fill is not null){fill(instance,cancellationToken);}
                 else if(old is not null){
-                    var source=this.Open(old);
+                    using var recompiled=offlineSource is null?null:this.OpenRecompiledSource(old,offlineSource,cancellationToken);
+                    var source=recompiled??this.Open(old);
                     if(enableAuditGeneration is not null){TypedMigration.Copy(source,instance,cancellationToken,migration:null,checkpoint:migrationCheckpoint);}
                     else{this.Copy(source,instance,cancellationToken);}
                     CopyDirectSets(source.Database,instance.Database,cancellationToken);
@@ -441,10 +442,11 @@ internal sealed partial class NativeRuntime:IDisposable{
                 do{var page=this.store.List<DefinitionVersion>("active",cursor,predicate:item=>item.Database==this.store.CurrentDatabase(definition)&&item.Definition.Kind==DefinitionKind.Query);
                     foreach(var query in page.Items){
                         cancellationToken.ThrowIfCancellationRequested();
+                        var queryDefinition=offlineQueries?.GetValueOrDefault(query.Definition.Id)??query.Definition;
                         using var result=confirmedQueries is null
-                            ?this.CompileQuery(query.Definition,compiled.AssemblyBytes,cancellationToken)
+                            ?this.CompileQuery(queryDefinition,compiled.AssemblyBytes,cancellationToken)
                             :this.ReadConfirmedQuery(query,confirmedQueries,cancellationToken);
-                        rebuilt.Add(this.Save(query.Definition,result,query.Version,candidate.ArtifactHash));
+                        rebuilt.Add(this.Save(queryDefinition,result,query.Version,candidate.ArtifactHash));
                     }
                     cursor=page.NextCursor;if(!page.HasMore){break;}
                 }while(true);
@@ -499,6 +501,19 @@ internal sealed partial class NativeRuntime:IDisposable{
             throw new ManagementException("Conflict","登録クエリの変更影響を再確認してください: "+query.Definition.Id);
         }
         return FromImported(this.store.SourceBuilds.Read(selected.Build,cancellationToken)) with{AuditMetadata=selected.Audit};
+    }
+    private DatabaseInstance OpenRecompiledSource(DefinitionVersion version,Definition source,CancellationToken cancellationToken){
+        using var original=this.ReadArtifact(version);
+        cancellationToken.ThrowIfCancellationRequested();
+        using var compiled=this.compiler.CompileOfflineSource(source.Source,original);
+        if(compiled.AssemblyBytes.Length==0){throw new ManagementException("Validation",string.Join(Environment.NewLine,compiled.Result.Diagnostics.Select(item=>item.Message)));}
+        var path=this.Full(System.IO.Path.Combine(version.StoragePath,"data"));
+        // 保存済みの監査情報は元の定義と照合する。構文を更新したソースは再コンパイルだけに使う。
+        var instance=new DatabaseInstance(version.Definition,path,compiled.Retain());
+        try{
+            instance.Open(verifiedOriginalArtifact:original.Result.ArtifactHash);
+            return instance;
+        }catch{instance.Dispose();throw;}
     }
     private void Copy(DatabaseInstance source,DatabaseInstance target,CancellationToken cancellationToken)=>TypedMigration.Copy(source,target,cancellationToken,target.Definition.Migration);
     // 公開する新しい版のデータに、利用者の公開時の処理(IDatabasePublishEvent)を1回だけ実行する。
@@ -758,7 +773,9 @@ internal sealed partial class NativeRuntime:IDisposable{
             DatabaseInstance database;if(request.ValidationDatabaseId is null){database=this.Open(version);}else{temporary=new(version.Definition,this.Full(System.IO.Path.Combine(version.StoragePath,"data")),this.ReadValidationArtifact(version));temporary.Open();database=temporary;}
             CompiledSource query;if(request.DraftRevision.HasValue){query=this.CompileQuery(definition,database.Compiled.AssemblyBytes);loaded=query;}else{var published=this.store.Read<DefinitionVersion>("active",definition.Id)??throw new ManagementException("NotFound","問い合わせがありません。");if(request.ExpectedVersion is{} expectedVersion&&published.Version!=expectedVersion||request.ExpectedArtifactHash is{} expectedArtifact&&published.ArtifactHash!=expectedArtifact){throw new ManagementException("CatalogChanged","関数の公開版または成果物が変わりました。");}definition=published.Definition;query=this.ReadArtifact(published);loaded=query;capture?.Bound(published);var manifest=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(this.Full(System.IO.Path.Combine(published.StoragePath,"manifest.json"))),ManagementJson.Options)!;if(manifest.DatabaseArtifact!=version.ArtifactHash){throw new ManagementException("SchemaMismatch","問い合わせの参照世代が異なります。");}}
             if(query.AssemblyBytes.Length==0){throw new ManagementException("Validation",string.Join("\n",query.Result.Diagnostics.Select(item=>item.Message)));}
-            context=new(database.Assembly);this.LastQueryContext=new(context);using var pe=new MemoryStream(query.AssemblyBytes);var assembly=context.LoadFromStream(pe);var entry=assembly.GetType("Seamless.Management.Generated.QueryEntry",false);var type=entry??assembly.GetType(definition.EntryType,true)!;var member=definition.EntryMember;if(entry is not null){member="Invoke";}var method=type.GetMethod(member,BindingFlags.Public|BindingFlags.Static)??throw new ManagementException("Validation","公開されたstatic入口がありません。");
+            context=new(database.Assembly);this.LastQueryContext=new(context);using var pe=new MemoryStream(query.AssemblyBytes);var assembly=context.LoadFromStream(pe);
+            var method=RegisteredQueryBridge(assembly)??assembly.GetType(definition.EntryType,true)!.GetMethod(definition.EntryMember,BindingFlags.Public|BindingFlags.Static)
+                ??throw new ManagementException("Validation","公開された登録入口がありません。");
             execution=new ManagementExecutionContext(database.Database,cancellationToken,static()=>new ManagementException("SchemaMismatch","DB型が実行環境と一致しません。"));var arguments=method.GetParameters().Select(parameter=>{if(parameter.ParameterType==typeof(ManagementExecutionContext)){return execution;}return RuntimeValueJson.Deserialize(request.Arguments.GetProperty(parameter.Name!),parameter.ParameterType);}).ToArray();
             // 更新する公開定義だけが取引を開始できる。結果上限・取消・列挙例外では確定しない。
             DatabaseReadSession? readScope=null;DatabaseTransaction? writeScope=null;if(definition.WritesData){writeScope=database.Database.BeginTransaction(cancellationToken);}else{readScope=database.Database.BeginReadSession(cancellationToken);}

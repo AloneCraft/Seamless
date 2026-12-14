@@ -113,10 +113,10 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
     }
 
     // 参照する DB の成果物の名前(プロジェクトの参照名と出力の依存の名前)。
-    private static string DatabaseName(byte[] database){
+    internal static string DatabaseName(byte[] database){
         using var pe=new System.Reflection.PortableExecutable.PEReader(new MemoryStream(database,false));
         var reader=System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
-        if(!reader.IsAssembly){throw new ManagementException("Validation","登録クエリが参照するDBの成果物が不正です。");}
+        if(!reader.IsAssembly){throw new ManagementException("Validation","参照するDBの成果物が不正です。");}
         return reader.GetString(reader.GetAssemblyDefinition().Name);
     }
 
@@ -135,10 +135,11 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             .Select(path=>Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path)));
         references.Add(Microsoft.CodeAnalysis.MetadataReference.CreateFromImage(query.Database));
         var compilation=Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("audit",trees,references,new(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary,allowUnsafe:true,nullableContextOptions:Microsoft.CodeAnalysis.NullableContextOptions.Enable));
-        var methods=compilation.GetTypeByMetadataName(query.EntryType)?.GetMembers(query.EntryMember).OfType<Microsoft.CodeAnalysis.IMethodSymbol>()
-            .Where(method=>method.IsStatic&&method.DeclaredAccessibility==Microsoft.CodeAnalysis.Accessibility.Public&&!method.IsGenericMethod&&method.Parameters.All(parameter=>parameter.RefKind==Microsoft.CodeAnalysis.RefKind.None)).ToArray()??[];
-        if(methods.Length!=1){throw new ManagementException("Validation","登録クエリの入口を解析できません。");}
-        return QueryAuditMetadataBuilder.Create(methods[0],compilation,compiled.AssemblyBytes,definition.Source.Hash(),compiled.Result.ArtifactHash);
+        if(global::Seamless.Database.Generator.ManagedQueryEntryGenerator.FindEntry(compilation,query.EntryType,query.EntryMember) is not{} entry||
+            global::Seamless.Database.Generator.ManagedQueryEntryGenerator.AuditMethod(compilation,entry) is not{} method){
+            throw new ManagementException("Validation","登録クエリの入口を解析できません。");
+        }
+        return QueryAuditMetadataBuilder.Create(method,compilation,compiled.AssemblyBytes,definition.Source.Hash(),compiled.Result.ArtifactHash);
     }
 
     private sealed record DraftDirectory(string Directory,string Project,string Assembly,SourceProjectFile[] Files);

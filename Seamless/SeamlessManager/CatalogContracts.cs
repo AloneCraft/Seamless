@@ -18,6 +18,9 @@ public sealed record CatalogDatabase(string Id,string Name,string DefinitionId,l
     /// <summary>公開または保管されている定義に関係代数ソースがある DB の表示に使う。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HasRelationalSource{get;init;}
+    /// <summary>通常の削除操作を禁止する公開 DB。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeletionProtected{get;init;}
     public string? PlacementError{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? HostCompatibilityError{get;init;}

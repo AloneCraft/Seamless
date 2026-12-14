@@ -50,4 +50,15 @@ public static partial class DatabaseDesigner{
 
     private static QueryMember? FindQueryMember(CSharpCompilation compilation,Definition definition,string path)=>
         QueryMembers(compilation,Container(compilation,definition),Schemas(definition)).SingleOrDefault(member=>member.Path==path);
+    private static ISymbol? RegisteredQueryMember(Compilation compilation,Definition definition){
+        var type=compilation.GetTypeByMetadataName(definition.EntryType);
+        if(type is null){return null;}
+        var methods=type.GetMembers(definition.EntryMember).OfType<IMethodSymbol>()
+            .Where(method=>method.IsStatic&&!method.IsImplicitlyDeclared).Cast<ISymbol>();
+        var extensions=type.GetTypeMembers().Where(block=>block.IsExtension&&block.Arity==0)
+            .SelectMany(block=>block.GetMembers(definition.EntryMember)).Where(member=>!member.IsStatic&&member is IPropertySymbol or IMethodSymbol);
+        var matches=methods.Concat(extensions).Take(2).ToArray();
+        if(matches.Length>1){throw new ManagementException("Unsupported","登録クエリの入口が複数あります。対象の宣言を区別できる名前にしてください。");}
+        return matches.SingleOrDefault();
+    }
 }
