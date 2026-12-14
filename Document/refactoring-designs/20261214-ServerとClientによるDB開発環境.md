@@ -110,6 +110,7 @@ DB の公開対象の C#・REL ビューと関数すべてから、スキーマ�
 | `SourceProjectOpenRequest.CompilerOptimization`、`SourceProjectDocument.CompilerOptimization`、`SourceProjectBinding.CompilerOptimization` | 選択・再読込・公開前の再検査に同じ C# 最適化を使う | 2026-12-14 | 8構成と独立に標準・オン・オフを選ぶ | 採用 |
 | `ManagementApplicationHost.StartDevelopmentAsync` と `compilerOptimization` 引数 | Server の構成と C# 最適化を照合した DB 定義でテストサーバーと Manager を起動する | 2026-12-14 | F5 と独立したテスト世代、構成の取り違え防止 | 採用 |
 | `ServerInfo.TestDatabase`、`TestDatabaseInfo` | 所有者が DB、公開基準、構成、PID、モジュール、ファイル、取得日時を照合する | 2026-12-14 | 実行中のテスト版と下書きの区別 | 採用 |
+| 試験用の `配列の順序検査.商品番号の降順`、`明細順の商品番号` | 順序を保証する配列を返す C# 公開関数を隔離したサンプルに追加する | 2026-12-14 | W20 の16実効構成で保証された順序と重複を照合する | 試験で採用 |
 
 各呼び出しは CancellationToken に対応する。全件取得は既存のストリーム通信を拡張し、Manager の表示上限で打ち切らない。取消、列挙中断、切断で読み取り資源を解放する。
 

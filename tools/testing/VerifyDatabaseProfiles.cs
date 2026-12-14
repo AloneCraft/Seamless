@@ -25,6 +25,8 @@ if(args is [..,"--profile",var name]){
     selected=name;
     args=args[..^2];
 }
+var ordered=args is [..,"--ordered"];
+if(ordered){args=args[..^1];}
 var defaultsOnly=args is [_,_,"--solution",_,"--defaults-only"];
 var measure=args is [_,_,"--solution",_,"--measure"];
 if(defaultsOnly||measure){args=args[..^1];}
@@ -76,6 +78,7 @@ foreach(var flavor in new[]{"Debug","Release"}){
             foreach(var argument in args){launch.ArgumentList.Add(argument);}
             if(defaultsOnly){launch.ArgumentList.Add("--defaults-only");}
             if(measure){launch.ArgumentList.Add("--measure");}
+            if(ordered){launch.ArgumentList.Add("--ordered");}
             launch.ArgumentList.Add("--profile");
             launch.ArgumentList.Add(profile);
             using var worker=Process.Start(launch)!;
@@ -238,6 +241,7 @@ IEnumerable<MethodBase> Calls(MethodBase method){
         };
     }
 }
+static bool IsOrderedQuery(string name)=>name is "商品番号の降順" or "明細順の商品番号";
 string Route(string name,object query,int level,MetadataReader symbols,Dictionary<string,object> locations){
     var method=((Delegate)query.GetType().GetField("execute",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(query)!).Method;
     var next=Calls(method).Single(called=>called.DeclaringType==method.DeclaringType);
@@ -274,10 +278,14 @@ string Route(string name,object query,int level,MetadataReader symbols,Dictionar
         }
         steps.Add(body.DeclaringType!.Name+"."+body.Name);
     }
-    var rel=Points(entry,".rel").ToArray();
-    Check(rel.Length!=0&&File.ReadLines(rel[0].File).ElementAt(rel[0].Line-1).Contains(name,StringComparison.Ordinal),name+" の REL 宣言を追えません。");
-    if(level!=0&&!scalar){
-        Check(rel.Length==1&&rel[0].Column==1,name+" の展開後の入口は REL 宣言行の先頭に1つ必要です。");
+    var csharp=IsOrderedQuery(name);
+    var points=Points(entry,csharp?".cs":".rel").ToArray();
+    Check(points.Length!=0&&File.Exists(points[0].File),name+" の入口のソースを追えません。");
+    if(!csharp||level==0){
+        Check(File.ReadLines(points[0].File).ElementAt(points[0].Line-1).Contains(name,StringComparison.Ordinal),name+" の宣言を追えません。");
+    }
+    if(!csharp&&level!=0&&!scalar){
+        Check(points.Length==1&&points[0].Column==1,name+" の展開後の入口は REL 宣言行の先頭に1つ必要です。");
     }
     object? implementation=null;
     if(finalBody is not null){
@@ -285,7 +293,7 @@ string Route(string name,object query,int level,MetadataReader symbols,Dictionar
         Check(File.Exists(body.File),name+" の最終 C# ファイルが見つかりません。");
         implementation=new{body.File,body.Line,body.Column};
     }
-    locations.Add(name,new{entry.Name,rel[0].File,rel[0].Line,rel[0].Column,implementation});
+    locations.Add(name,new{entry.Name,points[0].File,points[0].Line,points[0].Column,implementation});
     return string.Join(" → ",steps);
     IEnumerable<(string File,int Line,int Column)> Points(MethodBase target,string extension){
         var handle=(MethodDefinitionHandle)MetadataTokens.Handle(target.MetadataToken);
@@ -309,14 +317,14 @@ Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,stri
     format.SetValue(options,Enum.Parse(format.PropertyType,"CanonicalV1"));
     using dynamic db=Activator.CreateInstance(container,options)!;
     var queries=((IEnumerable)db.Queries).Cast<dynamic>().ToDictionary(item=>(string)item.Name);
-    Check(queries.Count==23,"REL サンプルの公開定義数が異なります。");
+    Check(queries.Count==(ordered?25:23)&&queries.Keys.Count(IsOrderedQuery)==(ordered?2:0),"REL サンプルの公開定義数が異なります。");
     using var pdb=MetadataReaderProvider.FromPortablePdbStream(File.OpenRead(Path.ChangeExtension(assembly.Location,".pdb")));
     var symbols=pdb.GetMetadataReader();
     foreach(var (name,query) in queries){routes.Add(name,Route(name,(object)query,level,symbols,locations));}
     var result=new Dictionary<string,string>();
     string Serialize(object? value){
         if(value is IEnumerable rows and not string){
-            // サンプルの戻り値は集合で、列挙順は契約に含まれない。重複を残し、全行を比較する。
+            // 集合の列挙順は契約に含まれない。重複を残し、全行を比較する。
             var serialized=rows.Cast<object>().Select(row=>JsonSerializer.Serialize(row,settings)).Order(StringComparer.Ordinal);
             return "["+string.Join(",",serialized)+"]";
         }
@@ -324,6 +332,11 @@ Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,stri
     }
     string Execute(string name,params object?[] arguments){
         using dynamic response=queries[name].Execute(db,arguments);
+        if(IsOrderedQuery(name)){
+            // byte[] は順序を持つ値。集合の比較を経由せず、各要素をそのまま記録する。
+            var bytes=(byte[])response.Value;
+            return JsonSerializer.Serialize(bytes.Select(value=>(int)value));
+        }
         return Serialize((object?)response.Value);
     }
     // 通常の Execute から列挙と Dispose までを測る。動的な呼び出しの解決・型名取得・JSON 化は含めない。
@@ -396,6 +409,12 @@ Dictionary<string,string> Run(Assembly assembly,int level,Dictionary<string,stri
             object?[] arguments=name switch{"顧客の注文"=>[1],"税込価格"=>[12m],_=>[]};
             result.Add(phase+"/"+name,Execute(name,arguments));
             if(phase=="初期"){Measure(name,arguments);}
+        }
+        if(ordered){
+            var products=phase switch{"空"=>"[]","初期"=>"[3,2,1]","更新"=>"[4,3,2,1]",_=>throw new ArgumentException(phase)};
+            var lines=phase=="空"?"[]":"[1,1,3,2,1]";
+            Check(result[phase+"/商品番号の降順"]==products,phase+" の商品番号の降順");
+            Check(result[phase+"/明細順の商品番号"]==lines,phase+" の非単調な明細順と重複");
         }
     }
     void Expect<T>(string name,Action invoke) where T:Exception{

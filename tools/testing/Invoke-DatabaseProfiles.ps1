@@ -2,6 +2,7 @@
 # 例  ./tools/testing/Invoke-DatabaseProfiles.ps1 -DevelopmentRoot 'G:\...\開発' -EvidenceDirectory 'G:\...\bin\構成試験'
 # 同じ成果物をもう一度検査するときは別の証跡先と -VerifyOnly を指定する。
 # -DefaultsOnly は標準設定を選ぶ開発時 (Debug-O0) と発行時 (Release-O3) の2組を検査する。
+# -Ordered は隔離した REL サンプルの Server/Database に tools/testing/OrderedQueries.cs をコピーしてから指定する。
 # -Measure -VerifyOnly は既存の Release-O0～O3 / C# On を使い、通常の読み取りを反復測定する。
 [CmdletBinding()]
 param(
@@ -10,6 +11,7 @@ param(
     [string]$Packages,
     [ValidateRange(1,8)][int]$MaxLogicalProcessors=4,
     [switch]$DefaultsOnly,
+    [switch]$Ordered,
     [switch]$Measure,
     [switch]$VerifyOnly
 )
@@ -19,6 +21,9 @@ $repository=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $runner=Join-Path $repository 'TestSeamless/Invoke-LocalProcess.ps1'
 $dotnet=(Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 $root=(Resolve-Path -LiteralPath $DevelopmentRoot).Path
+if($Ordered -and !(Test-Path -LiteralPath (Join-Path $root 'Server/Database/OrderedQueries.cs') -PathType Leaf)){
+    throw '隔離した REL サンプルの Server/Database に tools/testing/OrderedQueries.cs を追加してください。'
+}
 $logs=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceDirectory)
 if(!$Packages){$Packages=Join-Path $logs 'packages'}
 $Packages=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Packages)
@@ -94,7 +99,7 @@ try{
         $assets=Get-Content -LiteralPath (Join-Path $root "$name/obj/project.assets.json") -Raw -Encoding UTF8 | ConvertFrom-Json -AsHashtable
         if($assets.libraries["Seamless/$version"].sha512 -cne $hash){throw "$name の復元パッケージと $archive の SHA-512 が異なります。"}
     }
-    $receipt=[ordered]@{solution=$solution;package=$archive;version=$version;sha512=$hash;verifyOnly=[bool]$VerifyOnly;measure=[bool]$Measure;profiles=$profiles;platforms=$platforms;compilers=$compilers}
+    $receipt=[ordered]@{solution=$solution;package=$archive;version=$version;sha512=$hash;verifyOnly=[bool]$VerifyOnly;measure=[bool]$Measure;ordered=[bool]$Ordered;profiles=$profiles;platforms=$platforms;compilers=$compilers}
     $receipt | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $logs 'solution.json') -Encoding UTF8
     if(!$VerifyOnly){
         foreach($configuration in $profiles){
@@ -113,6 +118,7 @@ try{
     $verifyArguments=@('run','--disable-build-servers','--file',$tool,'--',$root,(Join-Path $logs 'results'),'--solution',$version)
     if($DefaultsOnly){$verifyArguments+='--defaults-only'}
     if($Measure){$verifyArguments+='--measure'}
+    if($Ordered){$verifyArguments+='--ordered'}
     Invoke-ProfileStep 'verify' $repository $verifyArguments
     Get-Content -LiteralPath (Join-Path $logs 'verify/stdout.log') -Encoding UTF8
     if($Measure){
