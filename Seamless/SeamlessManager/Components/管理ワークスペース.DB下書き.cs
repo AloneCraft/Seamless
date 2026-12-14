@@ -144,17 +144,22 @@ public partial class 管理ワークスペース{
         this.適用バックアップ先=結果.BackupPath;
         var DB=文書.DB;
         if(結果.PublishedVersion is{} 公開版){
-            string? 成果物ハッシュ=null;
+            var 現在名=結果.Database;
             if(文書.定義.Kind==DefinitionKind.Database&&this.DB確認時ビルド対応か){
+                var 残り=await this.管理操作.FindDraftAsync(文書.定義.Id,this.寿命.Token);
                 var 公開=await this.管理操作.GetDefinitionAsync(文書.定義.Id,this.寿命.Token);
-                if(公開.Version==公開版){文書.定義=公開.Definition.Freeze();成果物ハッシュ=公開.ArtifactHash;}
-            }
-            文書.公開完了(公開版,文書.未確定操作?.DraftRevision,成果物ハッシュ);
+                if(文書.未確定操作 is not{} 要求||要求.OperationId!=結果.Id||公開.Version<公開版||
+                    公開.Version==公開版&&公開.AppliedDraftRevision is{} 改訂&&改訂!=要求.DraftRevision){
+                    throw new InvalidOperationException("適用した版を確認できません。適用結果を再照会してください。");
+                }
+                文書.公開後の下書きを照合(公開,残り);
+                現在名=公開.Database;
+            }else{文書.公開完了(公開版,文書.未確定操作?.DraftRevision);}
             if(文書.定義.Kind==DefinitionKind.Database){
-                文書.DB情報を更新(DB with{Name=結果.Database,Version=公開版});
-                if(DB.Name!=結果.Database){
+                文書.DB情報を更新(DB with{Name=現在名,Version=文書.公開版,ArtifactHash=文書.公開成果物ハッシュ});
+                if(DB.Name!=現在名){
                     this.開いた管理ソース.Remove(DB.Id);
-                    if(this.利用者 is{} 利用者){this.利用者=利用者 with{Grants=利用者.Grants.Select(許可=>許可.Database==DB.Name?許可 with{Database=結果.Database}:許可).ToArray()};}
+                    if(this.利用者 is{} 利用者){this.利用者=利用者 with{Grants=利用者.Grants.Select(許可=>許可.Database==DB.Name?許可 with{Database=現在名}:許可).ToArray()};}
                     this.登録関数一覧.Remove(DB.Id);
                 }
             }

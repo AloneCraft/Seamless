@@ -732,6 +732,7 @@ public partial class 管理ワークスペース{
         文書.未確定操作=要求;
         using var 進捗取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
         _=this.適用の進捗を追うAsync(要求.OperationId,進捗取消.Token);
+        var 適用成功=false;
         try{
             var 結果=await this.管理操作.ApplyAsync(要求,this.寿命.Token);
             if(結果.State!=OperationState.Succeeded){
@@ -748,10 +749,11 @@ public partial class 管理ワークスペース{
                 }
                 throw new InvalidOperationException(結果.State+" · "+結果.Error);
             }
+            適用成功=true;
             await this.DB適用完了時Async(文書,結果);
             this.作業時計.終了時(結果.State,this.案内);
             this.操作音を通知("success");
-        }catch(ManagementException 例外)when(例外.Code=="Conflict"){
+        }catch(ManagementException 例外)when(!適用成功&&例外.Code=="Conflict"){
             文書.未確定操作=null;
             検証.入力=null;文書.プレビュー=null;
             if(!await this.最新下書きと照合Async(文書)){throw;}

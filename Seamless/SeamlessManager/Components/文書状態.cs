@@ -226,6 +226,28 @@ internal sealed class 文書状態{
         this.プレビュー=結果;
         return true;
     }
+    internal void 公開後の下書きを照合(DefinitionVersion 公開,Draft? 残り){
+        var 要求=this.未確定操作;
+        if(要求 is null||要求.Id!=this.定義.Id||公開.Definition.Id!=要求.Id||
+            残り is not null&&(残り.Definition.Id!=要求.Id||残り.BaseVersion!=公開.Version)){
+            throw new InvalidOperationException("公開版と適用後の下書きの対応を確認できません。適用結果を再照会してください。");
+        }
+        var 編集=this.定義;
+        var 変更=this.DB変更;
+        var 改名=this.問い合わせ改名;
+        var 追加編集=要求.Snapshot is{} 入力
+            ?編集.Hash()!=入力.Definition.Hash()||変更!=入力.DatabaseChange||!改名.SequenceEqual(入力.QueryRenames??[])
+            :this.未保管か;
+        // 適用要求の改訂は公開した入力の版。保管領域ではその下書きが消えたり、新しい編集が残ったりする。
+        this.定義=公開.Definition.Freeze();
+        this.公開完了(公開.Version,0,公開.ArtifactHash);
+        if(追加編集){
+            this.定義=編集;
+            this.DB変更=変更;
+            this.問い合わせ改名=改名;
+        }
+        if(残り is not null){this.下書き版を照合(残り);}
+    }
     public void 公開完了(long 版,long? 適用下書き版=null,string? 成果物ハッシュ=null){
         this.公開成果物ハッシュ=成果物ハッシュ??this.未確定操作?.BundleHash??this.選択成果物?.BundleHash??"";
         this.取り消し履歴.Clear();this.やり直し履歴.Clear();

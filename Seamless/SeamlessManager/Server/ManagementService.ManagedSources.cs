@@ -51,10 +51,45 @@ public sealed partial class ManagementService{
         }
     }
 
+    private string DevelopmentProjectRecord(string id)=>Path.Combine(this.store.Root,"development",
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)))+".path");
+
+    private static SourceWorkspace OpenDevelopmentProject(string id,string selected){
+        var root=DevelopmentSolution.RootFor(selected)??throw new ManagementException("NotFound","開発ソリューションを確認してください: "+selected);
+        SourceWorkspace.CheckLinks(selected);
+        var workspace=SourceWorkspace.Open(root);
+        if(!File.Exists(selected)||workspace.Current.Definition.Id!=id||workspace.State.ProjectBinding?.ProjectPath!=selected){
+            throw new ManagementException("Conflict","開発ソリューションと選択した DB の対応が一致しません。");
+        }
+        return workspace;
+    }
+
+    private void AlignDevelopmentPublication(UserAccount user,Draft applied,OperationInfo operation){
+        if(this.TestDatabaseId is not null||!IsManagedSourceOwner(user)||applied.Owner!=user.Name||
+            applied.Definition.Kind!=DefinitionKind.Database||operation.PublishedVersion is not{} version){return;}
+        var id=applied.Definition.Id;
+        // 公開はすでに確定している。別の版や次の下書きがあれば、再オープン時の同期に任せる。
+        try{
+            lock(this.store.Gate){
+                var record=this.DevelopmentProjectRecord(id);
+                SourceWorkspace.CheckLinks(record);
+                if(!File.Exists(record)){return;}
+                var active=this.store.Read<DefinitionVersion>("active",id);
+                if(active is null||active.Owner!=user.Name||active.Version!=version||version!=applied.BaseVersion+1||
+                    active.AppliedDraftRevision!=applied.Revision||this.store.ReadDraft(user.Name,id) is not null){return;}
+                var workspace=OpenDevelopmentProject(id,File.ReadAllText(record));
+                if(workspace.Current.BaseVersion!=applied.BaseVersion||workspace.Current.DraftRevision!=applied.Revision||
+                    workspace.State.SavedDraftHash!=applied.Definition.Hash()){return;}
+                workspace.AlignProjectPublication(active);
+            }
+        }catch(Exception error){
+            Trace.TraceWarning("DB {0} v{1} は公開済みです。開発ソリューションを開き直して同期してください。{2}",id,version,error.Message);
+        }
+    }
+
     internal string? DevelopmentProject(UserAccount user,string id,string? project=null){
         if(!IsManagedSourceOwner(user)){throw new ManagementException("Permission","開発ソリューションはローカル所有者だけが利用できます。");}
-        var directory=Path.Combine(this.store.Root,"development");
-        var record=Path.Combine(directory,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)))+".path");
+        var record=this.DevelopmentProjectRecord(id);
         lock(this.store.Gate){
             var draft=this.FindDraft(user,id);
             var definition=draft?.Definition??this.store.Read<DefinitionVersion>("active",id)?.Definition??throw new ManagementException("NotFound","DBの定義がありません。");
@@ -64,15 +99,10 @@ public sealed partial class ManagementService{
             var previous=File.Exists(record)?File.ReadAllText(record):null;
             var selected=project??previous;
             if(selected is null){return null;}
-            var root=DevelopmentSolution.RootFor(selected)??throw new ManagementException("NotFound","開発ソリューションを確認してください: "+selected);
-            SourceWorkspace.CheckLinks(selected);
-            var workspace=SourceWorkspace.Open(root);
-            if(!File.Exists(selected)||workspace.Current.Definition.Id!=id||workspace.State.ProjectBinding?.ProjectPath!=selected){
-                throw new ManagementException("Conflict","開発ソリューションと選択した DB の対応が一致しません。");
-            }
+            _=OpenDevelopmentProject(id,selected);
             if(project is not null&&previous!=project){
                 if(previous is not null&&File.Exists(previous)){throw new ManagementException("Conflict","この DB の開発ソリューションは既にあります: "+previous);}
-                Directory.CreateDirectory(directory);
+                Directory.CreateDirectory(Path.GetDirectoryName(record)!);
                 SourceWorkspace.Atomic(record,project);
             }
             if(project is not null&&draft is{BaseVersion:0}&&ManagementStore.IsPlainDatabase(draft.Definition)){

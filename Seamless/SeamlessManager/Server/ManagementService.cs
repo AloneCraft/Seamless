@@ -466,6 +466,7 @@ public sealed partial class ManagementService:IDisposable{
                 }
             }
         }
+        if(table is null&&operation.State==OperationState.Succeeded){this.AlignDevelopmentPublication(user,draft,operation);}
         return operation;
     }
     private OperationInfo? ExistingApply(UserAccount user,Guid id,string intent){
