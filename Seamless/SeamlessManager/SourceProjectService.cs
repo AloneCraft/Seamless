@@ -200,9 +200,10 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
         }finally{this.gate.Release();}
     }
     public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>
-        this.CreateSourceProjectAsync(request,null,cancellationToken);
+        this.CreateSourceProjectAsync(request,null,null,cancellationToken);
     internal async Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,
-        Func<string,CancellationToken,Task<Draft>>? getDraft,CancellationToken cancellationToken){
+        Func<string,CancellationToken,Task<Draft>>? getDraft,
+        Func<string,CancellationToken,Task<DefinitionVersion>>? getPublished,CancellationToken cancellationToken){
         var current=request.Current with{Definition=request.Current.Definition.Freeze()};
         using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken,this.stopping.Token);
         await this.gate.WaitAsync(cancellation.Token);
@@ -215,11 +216,20 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
                     throw new ManagementException("Conflict","保管済みのDB下書きが変わっています。内容を確認してからプロジェクトを保存してください。");
                 }
             }
+            // 下書きから初めて作るときも、比較元には所有者が確認した公開版のファイルを使う。
+            var published=current.Definition.Source;
+            if(request.CreateDevelopmentSolution&&getPublished is not null&&current.BaseVersion>0){
+                var active=await getPublished(current.Definition.Id,cancellation.Token).ConfigureAwait(false);
+                if(active.Version!=current.BaseVersion||active.Definition.Id!=current.Definition.Id){
+                    throw new ManagementException("Conflict","公開版が変わっています。下書きの基準版を確認してください。");
+                }
+                published=active.Definition.Source.Freeze();
+            }
             var directory=FullPath(request.DirectoryPath);
             if(Directory.Exists(directory)&&Directory.EnumerateFileSystemEntries(directory).Any()){
                 throw new ManagementException("Conflict","空のプロジェクト保存先を指定してください。");
             }
-            var (initialWorkspace,projectPath)=SourceWorkspace.CreatePackageProjectCore(directory,current,current.Definition.Source,request.DatabaseName,request.ProjectName,request.CreateDevelopmentSolution);
+            var (initialWorkspace,projectPath)=SourceWorkspace.CreatePackageProjectCore(directory,current,published,request.DatabaseName,request.ProjectName,request.CreateDevelopmentSolution);
             if(saved is not null){initialWorkspace.MarkDraftSaved(saved);}
             var id=ProjectId(projectPath);
             var configuration=initialWorkspace.State.ProjectBinding!.Configuration;

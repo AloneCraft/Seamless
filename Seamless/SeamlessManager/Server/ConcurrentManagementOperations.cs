@@ -151,7 +151,7 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<SourceProjectLocation> OpenSourceLocationAsync(string path,CancellationToken cancellationToken=default)=>this.sources.OpenSourceLocationAsync(path,cancellationToken);
     public Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default)=>this.sources.OpenSourceProjectAsync(request,cancellationToken);
     public Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default)=>this.sources.SynchronizeSourceProjectAsync(request,cancellationToken);
-    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sources.CreateSourceProjectAsync(request,this.GetDraftAsync,cancellationToken);
+    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sources.CreateSourceProjectAsync(request,this.GetDraftAsync,this.GetDefinitionAsync,cancellationToken);
     public Task<Draft> SaveSourceProjectDraftAsync(string id,CancellationToken cancellationToken=default)=>
         this.sources.SaveDatabaseDraftAsync(id,this,cancellationToken);
     public Task<SourceProjectBuild> InspectSourceProjectBuildAsync(SourceProjectBuildRequest request,CancellationToken cancellationToken=default)=>

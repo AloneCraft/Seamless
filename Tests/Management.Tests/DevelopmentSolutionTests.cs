@@ -4,6 +4,27 @@ using Seamless.Management.Server;
 namespace Management.Tests;
 public sealed partial class SourceProjectBuildInspection{
     [Fact]
+    public async Task DevelopmentSolutionStartsWithTheDraftAndKeepsTheRealPublishedSource(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"published-"+Guid.NewGuid().ToString("N"));
+        using var host=InProcessManagementHost.Create(Path.Combine(root,"store"));
+        var definition=RelationalProjectDefinition();
+        host.Invoke((service,user)=>NativeWorkflow.Publish(service,user,definition));
+        var published=await host.GetDefinitionAsync(definition.Id);
+        var changed=published.Definition with{Source=published.Definition.Source with{
+            Files=published.Definition.Source.Files.Select(file=>file.Path=="見本.rel"?file with{Text=file.Text+"\n"}:file).ToArray()
+        }};
+        var draft=host.Invoke((service,user)=>service.SaveDraft(user,new(changed,service.FindDraft(user,definition.Id)?.Revision??0,published.Version)));
+        var directory=Path.Combine(root,"solution");
+        var stale=new SourceProjectCreateRequest(directory,definition.Database,new(definition,published.Version+1,0)){CreateDevelopmentSolution=true};
+        Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>host.CreateSourceProjectAsync(stale))).Code);
+        Assert.False(Directory.Exists(directory));
+        var project=await host.CreateSourceProjectAsync(new(directory,definition.Database,new(draft.Definition,published.Version,draft.Revision)){CreateDevelopmentSolution=true});
+        var workspace=SourceWorkspace.Open(directory);
+        Assert.Equal(draft.Definition.Source.Files.OrderBy(file=>file.Path),project.Source!.Files.OrderBy(file=>file.Path));
+        Assert.Equal(published.Definition.Source.Files.OrderBy(file=>file.Path),workspace.State.Published.Files.OrderBy(file=>file.Path));
+        Assert.True(workspace.HasUnappliedChanges);
+    }
+    [Fact]
     public void DevelopmentSolutionShowsActualConditionalLinesAndDetectsAResave(){
         var common=new SourceFile("Common.cs","#if DEBUG\nclass Inspect {}\n#else\nclass Run {}\n#endif");
         var debug=new SourceSnapshot("project",[common,new("Test.cs","class Check {}")],[],Defines:["DEBUG"]);
