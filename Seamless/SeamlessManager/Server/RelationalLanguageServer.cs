@@ -72,7 +72,8 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
                 case "textDocument/completion":case "textDocument/hover":case "textDocument/signatureHelp":
                 case "textDocument/documentSymbol":case "textDocument/formatting":case "textDocument/definition":
                 case "textDocument/references":case "textDocument/prepareRename":case "textDocument/rename":case "textDocument/codeAction":
-                    result=this.Analyze(DocumentUri(args)).Request(method,args,cancellationToken);
+                    result=this.Analyze(DocumentUri(args),method is "textDocument/rename" or "textDocument/prepareRename" or "textDocument/codeAction")
+                        .Request(method,args,cancellationToken);
                     if(this.confirmMultiFileEdits&&method is "textDocument/rename" or "textDocument/codeAction"){
                         var node=JsonSerializer.SerializeToNode(result);
                         if(node is JsonArray actions){
@@ -118,9 +119,11 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
         if(!Path.IsPathFullyQualified(uri.LocalPath)){throw new ArgumentException("ローカルの絶対パスを指定してください。");}
         return uri;
     }
-    private RelationalLanguageModel Analyze(Uri uri){
+    private RelationalLanguageModel Analyze(Uri uri,bool refresh=false){
         if(!this.documents.TryGetValue(uri.LocalPath,out var current)){throw new ArgumentException("文書が開かれていません。");}
-        return current.Analysis??=RelationalLanguageModel.Load(uri,current.Text,current.Version);
+        // 編集の提案前に別ファイルの追加・削除や、保存前に変更された DB のスコープを再確認する。
+        if(refresh){current.Analysis=null;}
+        return current.Analysis??=RelationalLanguageModel.Load(uri,current.Text,current.Version,this.documents.Select(pair=>(pair.Key,pair.Value.Text)));
     }
     private async Task ValidateAsync(Uri uri,int version,CancellationToken cancellationToken){
         object[] diagnostics;

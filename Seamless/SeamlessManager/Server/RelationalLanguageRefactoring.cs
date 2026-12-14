@@ -11,6 +11,7 @@ internal sealed partial class RelationalLanguageModel{
     private bool CanRename(Reference reference)=>this.parsed.Diagnostics.IsEmpty&&this.bound.Diagnostics.IsEmpty&&
         (this.references.Any(item=>item.Id==reference.Id&&item.Declaration)||this.external.ContainsKey(reference.Id));
     private object Rename(Reference reference,string name){
+        if(this.parsed.Diagnostics.FirstOrDefault(item=>item.Id=="REL0002") is{} duplicate){throw new ArgumentException(duplicate.Message);}
         if(!this.CanRename(reference)){throw new ArgumentException("変更する宣言を一意に解決できません。");}
         var tokens=Model.RelationalLexer.Lex(name,[]);
         if(tokens[0].Kind!=Kind.Identifier||tokens[0].Text!=name||tokens[0].Span.Length!=name.Length){
@@ -20,21 +21,24 @@ internal sealed partial class RelationalLanguageModel{
         var result=this.text.WithChanges(changes);
         var documents=new List<object>{this.Document(changes)};
         var files=this.definition.Source.Files.Where(SourceEditor.IsCSharp).ToDictionary(file=>file.Path);
-        IEnumerable<CodeReference> code=this.CSharpReferences(reference).Concat(this.ClientReferences(reference));
+        var code=this.CSharpReferences(reference);
         if(this.external.TryGetValue(reference.Id,out var source)){code=code.Append(new(source.Uri.AbsoluteUri,source.Text,source.Span,null));}
-        foreach(var group in code.DistinctBy(item=>(item.Uri,item.Span)).GroupBy(item=>item.Uri)){
-            if(!SyntaxFacts.IsValidIdentifier(name)){throw new ArgumentException("C# の識別子として使える名称を指定してください。");}
-            var path=new Uri(group.Key).LocalPath;
-            var original=group.First().Text;
-            if(File.ReadAllText(path)!=original.ToString()){throw new ArgumentException("解析中に編集されたファイルがあります。"+path);}
-            var relative=Path.GetRelativePath(this.root,path).Replace('\\','/');
-            if(files.ContainsKey(relative)){
-                var editsToApply=group.OrderBy(item=>item.Span.Start).Select(item=>new TextChange(item.Span,name));
-                files[relative]=new(relative,original.WithChanges(editsToApply).ToString());
+        void AddCodeChanges(IEnumerable<CodeReference> references){
+            foreach(var group in references.DistinctBy(item=>(item.Uri,item.Span)).GroupBy(item=>item.Uri)){
+                if(!SyntaxFacts.IsValidIdentifier(name)){throw new ArgumentException("C# の識別子として使える名称を指定してください。");}
+                var path=new Uri(group.Key).LocalPath;
+                var original=group.First().Text;
+                if(File.ReadAllText(path)!=original.ToString()){throw new ArgumentException("解析中に編集されたファイルがあります。"+path);}
+                var relative=Path.GetRelativePath(this.root,path).Replace('\\','/');
+                if(files.ContainsKey(relative)){
+                    var editsToApply=group.OrderBy(item=>item.Span.Start).Select(item=>new TextChange(item.Span,name));
+                    files[relative]=new(relative,original.WithChanges(editsToApply).ToString());
+                }
+                var edits=group.Select(item=>new{range=Range(item.Text,item.Span),newText=name}).ToArray();
+                documents.Add(new{textDocument=new{uri=group.Key,version=(int?)null},edits});
             }
-            var edits=group.Select(item=>new{range=Range(item.Text,item.Span),newText=name}).ToArray();
-            documents.Add(new{textDocument=new{uri=group.Key,version=(int?)null},edits});
         }
+        AddCodeChanges(code);
         var next=new RelationalLanguageModel(this.uri,this.root,result.ToString(),this.version,files.Values.ToArray());
         if(!next.parsed.Diagnostics.IsEmpty||!next.bound.Diagnostics.IsEmpty){throw new ArgumentException("変更後の名前が競合しています。");}
         // 同名の列が暗黙に引数へ再束縛される場合、診断がなくても変更しない。
@@ -42,9 +46,17 @@ internal sealed partial class RelationalLanguageModel{
         if(!before.SequenceEqual(next.expressions.Select(pair=>pair.Expression.GetType()))){
             throw new ArgumentException("変更により列または引数の参照先が変わります。");
         }
+        AddCodeChanges(this.ClientReferences(reference,rename:(next,name)));
         return new{documentChanges=documents};
     }
     private sealed record CodeReference(string Uri,SourceText Text,TextSpan Span,InvocationExpressionSyntax? Invocation,string[]? ClientParameters=null);
+    private CodeReference[] SignatureReferences(Reference declaration){
+        var code=this.CSharpReferences(declaration).Concat(this.ClientReferences(declaration,includeTypes:false)).ToArray();
+        if(code.Any(item=>item.Invocation is null)){
+            throw new ArgumentException("直接の呼び出し以外の参照があります。メソッドグループやデリゲートを確認してから引数を変更してください。");
+        }
+        return code;
+    }
     // C# の同名のメソッドは、生成された宣言の #line がこの REL の行を指すときだけ参照にする。
     private IEnumerable<CodeReference> CSharpReferences(Reference reference){
         if(reference.Id.StartsWith("schema:",StringComparison.Ordinal)){
@@ -174,8 +186,8 @@ internal sealed partial class RelationalLanguageModel{
         var key=Key(syntax);
         var calls=this.calls.Where(call=>call.Id==key).ToArray();
         var declaration=this.references.Single(item=>item.Id==key&&item.Declaration);
-        var code=this.CSharpReferences(declaration).Concat(this.ClientReferences(declaration)).ToArray();
-        if(code.Any(item=>item.Invocation is null||item.Invocation.ArgumentList.Arguments.Count<syntax.Parameters.Length)){return;}
+        var code=this.SignatureReferences(declaration);
+        if(code.Any(item=>item.Invocation!.ArgumentList.Arguments.Count<syntax.Parameters.Length)){return;}
         if(index>0){Swap(index-1,index);}
         if(index+1<syntax.Parameters.Length){Swap(index,index+1);}
         void Swap(int left,int right){

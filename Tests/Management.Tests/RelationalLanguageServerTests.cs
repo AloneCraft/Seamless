@@ -139,13 +139,130 @@ public sealed class RelationalLanguageServerTests{
             Assert.Equal(id==2?1:2,documents[0].GetProperty("edits").GetArrayLength());
         }
     }
+    private static string ClientDirectory(string uri){
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        var path=Path.GetFullPath(Path.Combine(root,"..","..","Client"));
+        Directory.CreateDirectory(path);
+        File.WriteAllText(Path.Combine(path,"Client.csproj"),"<Project/>");
+        return path;
+    }
+    [Fact]
+    public async Task DuplicateRelFilesStopSignatureEditsEvenAfterOpeningTheFirstFile(){
+        var uri=Document();
+        var directory=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        var second=Path.Combine(directory,"Caller.rel");
+        const string text="int 差(int 先, int 後) = 先 - 後";
+        const string caller="int 利用() = 差(10,2)";
+        var point=new{line=0,character=text.IndexOf('先')};
+        var action=new{textDocument=new{uri},range=new{start=point,end=point}};
+        var rename=new{textDocument=new{uri},position=new{line=0,character=4},newName="差額"};
+        File.WriteAllText(second,caller);
+        var disk=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",action),
+            ("textDocument/rename",rename));
+        Assert.Contains(disk[1].GetProperty("params").GetProperty("diagnostics").EnumerateArray(),item=>item.GetProperty("code").GetString()=="REL0002");
+        Assert.Empty(disk[2].GetProperty("result").EnumerateArray());
+        Assert.Contains("1ファイル",disk[3].GetProperty("error").GetProperty("message").GetString());
+        File.WriteAllText(second,"database Other.Database\n    元 = 商品");
+        var unsaved=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",action),
+            ("textDocument/didOpen",new{textDocument=new{uri=new Uri(second).AbsoluteUri,version=1,text=caller}}),
+            ("textDocument/codeAction",action));
+        Assert.NotEmpty(unsaved[2].GetProperty("result").EnumerateArray());
+        Assert.Empty(unsaved[^2].GetProperty("result").EnumerateArray());
+    }
+    [Fact]
+    public async Task RecursiveAndIncompleteDeclarationsNeverOfferUnsafeRewrites(){
+        var uri=Document();
+        const string text="rec 部品一覧 =\n    部品構成\n    union\n        部品一覧\n\n一覧 = 部品一覧";
+        var point=new{line=5,character=5};
+        var action=new{textDocument=new{uri},range=new{start=point,end=point}};
+        var recursive=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",action));
+        Assert.Empty(recursive[1].GetProperty("params").GetProperty("diagnostics").EnumerateArray());
+        Assert.DoesNotContain(recursive[2].GetProperty("result").EnumerateArray(),item=>item.GetProperty("kind").GetString()=="refactor.inline");
+        var incomplete=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text=text+" |> where ("}}),
+            ("textDocument/codeAction",action));
+        Assert.NotEmpty(incomplete[1].GetProperty("params").GetProperty("diagnostics").EnumerateArray());
+        Assert.Empty(incomplete[2].GetProperty("result").EnumerateArray());
+    }
+    [Fact]
+    public async Task ClientMethodGroupAllowsRenameButNeverRewritesTheEnclosingCall(){
+        var uri=Document();
+        File.WriteAllText(Path.Combine(ClientDirectory(uri),"Program.cs"),"""
+            using Seamless.Generated;
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            static class Screen{
+                static void Pick(Func<int,int,CancellationToken,Task<int>> callback,int token){}
+                static void Read(DatabaseClient client){Pick(client.差Async,9);}
+            }
+            """);
+        const string text="int 差(int 先, int 未使用) = 先 - 3";
+        object Request(char marker){
+            var point=new{line=0,character=text.IndexOf(marker)};
+            return new{textDocument=new{uri},range=new{start=point,end=point}};
+        }
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",Request('先')),
+            ("textDocument/codeAction",Request('未')),
+            ("textDocument/codeAction",Request('3')),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=4},newName="差額"}));
+        foreach(var response in responses[2..5]){
+            Assert.Contains("直接",response.GetProperty("error").GetProperty("message").GetString());
+        }
+        var client=responses[5].GetProperty("result").GetProperty("documentChanges")[1];
+        Assert.Equal("差額",Assert.Single(client.GetProperty("edits").EnumerateArray()).GetProperty("newText").GetString());
+    }
+    [Fact]
+    public async Task ClientSignatureUpdatesOnlyDirectCallsInHandwrittenFiles(){
+        var uri=Document();
+        var client=ClientDirectory(uri);
+        const string call="using Seamless.Generated; static class Screen{ static void Read(DatabaseClient client){ _=client.差Async(10,2); } }";
+        File.WriteAllText(Path.Combine(client,"Program.cs"),call);
+        File.WriteAllText(Path.Combine(client,"Screen.g.cs"),call.Replace("Screen","ByName"));
+        File.WriteAllText(Path.Combine(client,"Other.cs"),"// <auto-generated/>\n"+call.Replace("Screen","ByHeader"));
+        // GUI の外部参照は、利用者のプロジェクトを実行しない言語サービスから解決できないことがある。
+        File.WriteAllText(Path.Combine(client,"Window.cs"),"sealed class Window:ExternalGui.BaseWindow{}");
+        const string text="int 差(int 先, int 後) = 先 - 後";
+        var point=new{line=0,character=text.IndexOf('先')};
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",new{textDocument=new{uri},range=new{start=point,end=point}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=4},newName="差額"}));
+        var change=Assert.Single(responses[2].GetProperty("result").EnumerateArray(),action=>action.GetProperty("kind").GetString()=="refactor.rewrite");
+        var documents=change.GetProperty("edit").GetProperty("documentChanges");
+        Assert.Equal(2,documents.GetArrayLength());
+        Assert.EndsWith("/Client/Program.cs",documents[1].GetProperty("textDocument").GetProperty("uri").GetString());
+        Assert.Equal(["先: ","後: "],documents[1].GetProperty("edits").EnumerateArray().Select(edit=>edit.GetProperty("newText").GetString()));
+        Assert.False(responses[3].TryGetProperty("error",out _),responses[3].ToString());
+        Assert.Equal(2,responses[3].GetProperty("result").GetProperty("documentChanges").GetArrayLength());
+    }
+    [Fact]
+    public async Task ClientParameterRenameRejectsGeneratedArgumentCollision(){
+        var uri=Document();
+        File.WriteAllText(Path.Combine(ClientDirectory(uri),"Program.cs"),"""
+            using Seamless.Generated;
+            static class Screen{
+                static void Read(DatabaseClient client){_=client.顧客の注文Async(顧客ID:2,count:8);}
+            }
+            """);
+        const string text="顧客の注文(int 顧客ID)\n    注文\n    where 注文.顧客ID == 顧客ID";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=10},newName="count"}));
+        Assert.Contains("競合",responses[2].GetProperty("error").GetProperty("message").GetString());
+    }
     [Fact]
     public async Task RenameTracksTypedPageAndStreamInClient(){
         var uri=Document();
-        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
-        var client=Path.GetFullPath(Path.Combine(root,"..","..","Client"));
-        Directory.CreateDirectory(client);
-        File.WriteAllText(Path.Combine(client,"Client.csproj"),"<Project/>");
+        var client=ClientDirectory(uri);
         File.WriteAllText(Path.Combine(client,"Program.cs"),"""
             using Seamless.Generated;
             static class Screen{
@@ -154,6 +271,9 @@ public sealed class RelationalLanguageServerTests{
                     _=client.顧客の注文StreamAsync(1);
                     _="顧客の注文Async";
                 }
+                static DatabaseClient.顧客の注文Row Copy(DatabaseClient.顧客の注文Row row)=>row;
+                static 顧客の注文Row Local(顧客の注文Row row)=>row;
+                sealed class 顧客の注文Row{}
             }
             """);
         const string text="顧客の注文(int 顧客ID)\n    注文\n    where 注文.顧客ID == 顧客ID";
@@ -166,7 +286,7 @@ public sealed class RelationalLanguageServerTests{
         var changes=documents[1];
         Assert.EndsWith("/Client/Program.cs",changes.GetProperty("textDocument").GetProperty("uri").GetString());
         var edits=changes.GetProperty("edits").EnumerateArray().ToArray();
-        Assert.Equal(2,edits.Length);
+        Assert.Equal(4,edits.Length);
         Assert.All(edits,item=>{
             var range=item.GetProperty("range");
             Assert.Equal("注文検索",item.GetProperty("newText").GetString());

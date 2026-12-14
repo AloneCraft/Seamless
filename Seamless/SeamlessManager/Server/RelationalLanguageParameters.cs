@@ -15,8 +15,7 @@ internal sealed partial class RelationalLanguageModel{
         if(literal is null&&parameter is null){return;}
         var declaration=this.references.Single(item=>item.Id==key&&item.Declaration);
         var calls=this.calls.Where(call=>call.Id==key).ToArray();
-        var code=this.CSharpReferences(declaration).Concat(this.ClientReferences(declaration)).ToArray();
-        if(code.Any(item=>item.Invocation is null)){return;}
+        var code=this.SignatureReferences(declaration);
         var rel=new List<TextChange>();
         var edits=new Dictionary<string,List<object>>();
         void EditCode(CodeReference item,TextChange change){
