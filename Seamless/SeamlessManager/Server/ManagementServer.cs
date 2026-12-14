@@ -116,7 +116,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 else{request=await frames.ReadAsync(ReadRequest,readDeadline.Token,null,admit);}
             }
             if(request is null){throw new EndOfStreamException();}
-            if(request.Operation is "execute" or "executeObject" or "executeReadOnlySql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
+            if(request.Operation is "execute" or "streamPublishedQuery" or "executeObject" or "executeReadOnlySql" or "executeAdHocQuery" or "executeFunction" or "readRows"){
                 var activity=this.managementService?.前景クエリの活動状態??this.authorization?.Catalog?.Transactions.前景クエリの活動状態;
                 queryActivity=activity?.前景クエリを始める();
             }
@@ -238,6 +238,14 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             }
             if(this.execution is{} executionSlots){executionLease=await executionSlots.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
             operationToken.ThrowIfCancellationRequested();user=Authenticate();
+            if(request.Operation=="streamPublishedQuery"){
+                var query=ManagementJson.Read<PublishedQueryRequest>(request.Payload);
+                await foreach(var row in this.service.StreamPublishedQueryAsync(user,request.Database,query,operationToken).ConfigureAwait(false)){
+                    await this.Send(stream,request.Id,"row",row,operationToken).ConfigureAwait(false);
+                }
+                await this.Send(stream,request.Id,"complete",new{Complete=true},operationToken).ConfigureAwait(false);
+                return;
+            }
             if(request.Operation=="execute"){
                 var cancellationToken=operationToken;
                 foreach(var row in this.service.Execute(user,ManagementJson.Read<ExecuteRequest>(request.Payload),cancellationToken)){

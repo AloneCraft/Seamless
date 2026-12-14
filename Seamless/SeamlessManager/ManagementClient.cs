@@ -96,20 +96,23 @@ public sealed partial class ManagementClient(string host,int port,X509Certificat
             await connection.DisposeAsync();
         }
     }
-    public async IAsyncEnumerable<ExecutionRow> ExecuteAsync(string database,ExecuteRequest request,[EnumeratorCancellation]CancellationToken cancellationToken=default){
-        var rpc=new RpcRequest(Guid.NewGuid(),"execute",this.Token,database,ManagementJson.Element(request));
-        var connection=await this.OpenForRequestAsync(cancellationToken);
+    public IAsyncEnumerable<ExecutionRow> ExecuteAsync(string database,ExecuteRequest request,CancellationToken cancellationToken=default)=>
+        this.ReadExecutionRows("execute",database,request,cancellationToken);
+    internal async IAsyncEnumerable<ExecutionRow> ReadExecutionRows<TRequest>(string operation,string database,TRequest request,
+        [EnumeratorCancellation]CancellationToken cancellationToken){
+        var rpc=new RpcRequest(Guid.NewGuid(),operation,this.Token,database,ManagementJson.Element(request));
+        var connection=await this.OpenForRequestAsync(cancellationToken).ConfigureAwait(false);
         try{
-            await ManagementWire.WriteAsync(connection,rpc,cancellationToken);
+            await ManagementWire.WriteAsync(connection,rpc,cancellationToken).ConfigureAwait(false);
             while(true){
-                var response=await ManagementWire.ReadAsync<RpcResponse>(connection,cancellationToken);
+                var response=await ManagementWire.ReadAsync<RpcResponse>(connection,cancellationToken).ConfigureAwait(false);
                 Check(rpc.Id,response);
                 if(response.Kind=="complete"){yield break;}
                 if(response.Kind!="row"){throw new ManagementException("Protocol","行の応答ではありません。");}
                 yield return ManagementJson.Read<ExecutionRow>(response.Payload);
             }
         }finally{
-            await connection.DisposeAsync();
+            await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     private async Task<Stream> OpenAsync(CancellationToken cancellationToken){

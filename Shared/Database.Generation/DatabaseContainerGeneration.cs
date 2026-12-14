@@ -77,7 +77,8 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         var optimize=context.AnalyzerConfigOptionsProvider.Select(static (provider,_)=>{
             var options=provider.GlobalOptions;
             return (OptimizationLevel(options),RelationalOptimizationEnabled(options),
-                options.TryGetValue("build_property.SeamlessDatabaseBuild",out var enabled)&&string.Equals(enabled,"true",StringComparison.OrdinalIgnoreCase));
+                options.TryGetValue("build_property.SeamlessDatabaseBuild",out var enabled)&&string.Equals(enabled,"true",StringComparison.OrdinalIgnoreCase),
+                ClientSourceRoot(options));
         });
         context.RegisterSourceOutput(types.Collect().Combine(triggerCalls.Collect()).Combine(relational.Combine(optimize)).Combine(context.CompilationProvider),static (productionContext,input)=>
             Generate(productionContext,input.Left.Left.Left,input.Left.Left.Right,input.Left.Right.Left,input.Left.Right.Right,input.Right));
@@ -109,9 +110,13 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         return builder.ToImmutable();
     }
 
-    static partial void EmitClientCatalog(SourceProductionContext context,INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries);
+    internal static string ClientSourceRoot(global::Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions options){
+        if(options.TryGetValue("build_property.SeamlessDatabaseSourceRoot",out var root)&&!string.IsNullOrWhiteSpace(root)){return root;}
+        return options.TryGetValue("build_property.ProjectDir",out var project)?project:string.Empty;
+    }
+    static partial void EmitClientCatalog(SourceProductionContext context,INamedTypeSymbol container,ImmutableArray<ObjectDeclaration> queries,string sourceRoot);
     private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,ImmutableArray<TriggerCall> triggerCalls,
-        ImmutableArray<RelationalText> relationalTexts,(int Level,bool Relational,bool DatabaseBuild) profile,Compilation compilation) {
+        ImmutableArray<RelationalText> relationalTexts,(int Level,bool Relational,bool DatabaseBuild,string SourceRoot) profile,Compilation compilation) {
         if(profile.Level<0){
             context.ReportDiagnostic(Diagnostic.Create(InvalidOptimizationLevel,Location.None));
             return;
@@ -246,7 +251,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             if(relationalFiles.TryGetValue(target.Symbol,out var files)){
                 queries=queries.AddRange(GenerateRelational(context,compilation,target.Symbol,files,tableObjects,queries,profile.Relational));
             }
-            if(profile.DatabaseBuild){EmitClientCatalog(context,target.Symbol,queries);}
+            if(profile.DatabaseBuild){EmitClientCatalog(context,target.Symbol,queries,profile.SourceRoot);}
             if(queries.Length>0||HasCalibrationEntry(target.Symbol)){
                 context.AddSource($"{target.Symbol.ToDisplayString()}.Queries.g.cs",SourceText.From(BuildQueriesSource(target.Symbol,queries,namespaceReader,schemaTypes,profile.Level),Encoding.UTF8));
             }
