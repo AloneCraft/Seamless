@@ -111,7 +111,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }
         try{
             using(var readDeadline=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token)){
-                readDeadline.CancelAfter(RequestReadMilliseconds);
+                await using var debugWait=this.StartIoDeadline(stream,readDeadline,TimeSpan.FromMilliseconds(RequestReadMilliseconds),static ()=>System.Diagnostics.Debugger.IsAttached);
                 if(frames is null){request=await ManagementWire.ReadRequestOrEndAsync(stream,readDeadline.Token,admit);}
                 else{request=await frames.ReadAsync(ReadRequest,readDeadline.Token,null,admit);}
             }
@@ -377,10 +377,27 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     private async Task WriteResponseAsync(Stream stream,RpcResponse response,CancellationToken? cancellationToken=null){
         var cancellation=cancellationToken??this.stopping.Token;
         using var deadline=this.responseWriteTimeout.HasValue?CancellationTokenSource.CreateLinkedTokenSource(cancellation):null;
-        if(this.responseWriteTimeout is{} timeout){deadline!.CancelAfter(timeout);}
+        await using var debugWait=this.responseWriteTimeout is{} timeout?this.StartIoDeadline(stream,deadline!,timeout,static ()=>System.Diagnostics.Debugger.IsAttached):null;
         try{await ManagementWire.WriteAsync(stream,response,deadline?.Token??cancellation,this.reserveWrite);}
         catch(IOException error)when(error is not ResponseDeliveryAborted){throw new ResponseDeliveryAborted("管理RPCの応答を送信できませんでした。",error);}
         catch(OperationCanceledException error){throw new ResponseDeliveryAborted("管理RPCの応答送信を取り消しました。",error);}
+    }
+    // 同時デバッグでは Client が接続してから送信するまでにも停止できる。
+    // 所有者専用のテスト DB だけで期限ごとに接続状態を再確認し、切り離した後も待ち続けない。
+    // タイマーは呼び出し側で期限のトークンより先に非同期破棄する。切断・停止・操作取消は常に有効。
+    internal System.Threading.Timer? StartIoDeadline(Stream stream,CancellationTokenSource deadline,TimeSpan timeout,Func<bool> attached){
+        if(stream is not NamedPipeServerStream||this.localOwner is null||this.managementService?.TestDatabaseId is null||!attached()){
+            deadline.CancelAfter(timeout);
+            return null;
+        }
+        return MonitorAttachment(deadline,timeout,attached);
+        static System.Threading.Timer MonitorAttachment(CancellationTokenSource source,TimeSpan interval,Func<bool> connected){
+            // 1 ミリ秒未満の周期は Timer が一回限りとして扱う。
+            var period=interval<TimeSpan.FromMilliseconds(1)?TimeSpan.FromMilliseconds(1):interval;
+            return new(_=>{
+                if(!connected()){source.Cancel();}
+            },null,interval,period);
+        }
     }
     private sealed class ResponseDeliveryAborted(string message,Exception? cause=null):IOException(message,cause);
     private async Task<ImportedSourceBuild> ImportOwnerSourceBuildAsync(SourceProjectBuildImportRequest request,LocalOwnerIdentity owner,CancellationToken cancellationToken){

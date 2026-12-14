@@ -11,6 +11,47 @@ namespace Management.Tests;
 
 [Collection("AuditStorage")]
 public sealed class IpcMemoryBudget{
+    [Theory]
+    [InlineData(20*TimeSpan.TicksPerMillisecond)]
+    [InlineData(1L)]
+    public async Task OnlyTheDebuggedDevelopmentOwnerPipeCanPauseItsDeadline(long ticks){
+        using var store=ManagementStore.Initialize(Root(),"admin","BudgetTestPassword-123");
+        using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
+        await using var server=Seamless.Management.Server.ManagementServer.ForLocalOwner(service);
+        await using var pipe=new NamedPipeServerStream("development-deadline-"+Guid.NewGuid().ToString("N"),PipeDirection.InOut,1,
+            PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
+        var duration=TimeSpan.FromTicks(ticks);
+        async Task ExpectDeadline(Stream stream,bool attached){
+            using var deadline=new CancellationTokenSource();
+            var expired=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration=deadline.Token.Register(()=>expired.TrySetResult());
+            await using var wait=server.StartIoDeadline(stream,deadline,duration,()=>attached);
+            await expired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        await ExpectDeadline(pipe,true);
+        service.TestDatabaseId="sample";
+        await ExpectDeadline(Stream.Null,true);
+        await ExpectDeadline(pipe,false);
+        using var stop=new CancellationTokenSource();
+        using var duplex=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        var tick=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var detached=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var signal=duplex.Token.Register(()=>detached.TrySetResult());
+        var checks=0;
+        var debugging=true;
+        await using var timer=server.StartIoDeadline(pipe,duplex,duration,()=>{
+            if(Interlocked.Increment(ref checks)>2){tick.TrySetResult();}
+            return Volatile.Read(ref debugging);
+        });
+        await tick.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(duplex.IsCancellationRequested);
+        Volatile.Write(ref debugging,false);
+        await detached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        using var pending=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        await using var waiting=server.StartIoDeadline(pipe,pending,duration,()=>true);
+        stop.Cancel();
+        Assert.True(pending.IsCancellationRequested);
+    }
     [Fact]public async Task ReadAheadUsesTheManagementParentBudgetAndReleasesAfterDisconnect(){
         using var store=ManagementStore.Initialize(Root(),"admin","BudgetTestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
