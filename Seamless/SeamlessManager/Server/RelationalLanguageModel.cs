@@ -18,6 +18,8 @@ internal sealed partial class RelationalLanguageModel{
     private readonly Model.RelationalParseResult parsed;
     private readonly Model.RelationalBindResult bound;
     private readonly Model.RelationalCatalog catalog;
+    private readonly HashSet<string> databaseNames=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,string> relationRowTypes=new(StringComparer.Ordinal);
     private readonly ImmutableArray<Model.RelationalToken> tokens;
     private readonly Dictionary<string,(Uri Uri,SourceText Text,TextSpan Span)> external=new(StringComparer.Ordinal);
     private sealed record Reference(string Id,string Name,TextSpan Span,string Detail,bool Declaration=false);
@@ -121,9 +123,13 @@ internal sealed partial class RelationalLanguageModel{
         this.definition=db with{Source=source with{Files=[..files,new(this.path,content)]}};
         var compilation=DatabaseDesigner.Compilation(db);
         var objects=ImmutableArray.CreateBuilder<Model.RelationalCatalogObject>();
-        foreach(var item in DatabaseDesigner.ReadDatabaseStructure(db,compilation).Objects.Where(item=>item is{UsesRelation:true,Kind:"Table"})){
+        foreach(var item in DatabaseDesigner.ReadDatabaseStructure(db,compilation).Objects){
+            // C# の表・ビュー・関数は REL から読めないものも同じスキーマの名前を占める。
+            this.databaseNames.Add(item.Id);
+            if(item is not{UsesRelation:true,Kind:"Table"}){continue;}
             if(compilation.GetTypeByMetadataName(item.RecordType.Replace("global::","",StringComparison.Ordinal)) is not{} row){continue;}
             objects.Add(new(item.Schema.Length==0?null:item.Schema,item.Name,Model.RelationalCatalogKind.Relation,Model.DatabaseContainerGeneration.RelationalHeadingOf(row)));
+            this.relationRowTypes[objects[^1].QualifiedName]=row.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             this.Map(item.Id,row);
             foreach(var member in row.GetMembers().OfType<IPropertySymbol>()){this.Map(item.Id+"."+member.Name,member);}
         }

@@ -17,6 +17,10 @@ internal sealed partial class RelationalLanguageModel{
         if(tokens[0].Kind!=Kind.Identifier||tokens[0].Text!=name||tokens[0].Span.Length!=name.Length){
             throw new ArgumentException("REL の識別子を指定してください。");
         }
+        if(this.declarations.ContainsKey(reference.Id)||this.relationRowTypes.ContainsKey(reference.Id)){
+            var target=reference.Id[..(reference.Id.LastIndexOf('.')+1)]+name;
+            if(target!=reference.Id&&this.databaseNames.Contains(target)){throw new ArgumentException("変更後の名前が C# の定義と競合しています。");}
+        }
         var changes=this.references.Where(item=>item.Id==reference.Id).Select(item=>new TextChange(item.Span,name)).OrderBy(change=>change.Span.Start).ToArray();
         var result=this.text.WithChanges(changes);
         var documents=new List<object>{this.Document(changes)};
@@ -122,14 +126,17 @@ internal sealed partial class RelationalLanguageModel{
         if(!this.parsed.Diagnostics.IsEmpty||!this.bound.Diagnostics.IsEmpty){return [];}
         var selection=TextSpan.FromBounds(this.Offset(range.GetProperty("start")),this.Offset(range.GetProperty("end")));
         var actions=new List<object>();
-        void Offer(string title,string kind,params TextChange[] changes){
+        void Offer(string title,string kind,params TextChange[] changes)=>OfferChecked(title,kind,null,changes);
+        void OfferChecked(string title,string kind,Func<Model.RelationalBindResult,bool>? verify,params TextChange[] changes){
             var candidate=Model.RelationalParser.Parse(this.text.WithChanges(changes).ToString());
-            if(candidate.Diagnostics.IsEmpty&&this.Bind(candidate.File).Diagnostics.IsEmpty){
+            if(!candidate.Diagnostics.IsEmpty){return;}
+            var bound=this.Bind(candidate.File);
+            if(bound.Diagnostics.IsEmpty&&(verify is null||verify(bound))){
                 actions.Add(new{title,kind,edit=new{documentChanges=new[]{this.Document(changes)}}});
             }
         }
         var name="抽出";
-        while(this.declarations.ContainsKey(name)||this.external.ContainsKey(name)){name+="_";}
+        while(this.declarations.ContainsKey(name)||this.databaseNames.Contains(name)){name+="_";}
         var newline=this.text.ToString().Contains("\r\n",StringComparison.Ordinal)?"\r\n":"\n";
         foreach(var (owner,expression) in this.expressions.Where(pair=>Span(pair.Expression.Span)==selection)){
             if(this.declarations[owner].IsRecursive||this.declarations[owner].Schema is not null){continue;}
@@ -148,20 +155,24 @@ internal sealed partial class RelationalLanguageModel{
             break;
         }
         foreach(var syntax in this.declarations.Values){
-            if(syntax.IsRecursive||syntax.Schema is not null||syntax.Body.Source is Model.RelationalScalarBody){continue;}
-            if(Span(syntax.Body.Span)==selection&&syntax.Parameters.IsEmpty){
-                Offer("処理をビューへ抽出","refactor.extract",new(selection,name),new(new(this.text.Length,0),newline+newline+name+" = "+this.text.ToString(selection)+newline));
-            }
+            if(syntax.IsRecursive||syntax.Schema is not null||!syntax.Parameters.IsEmpty||syntax.Body.Source is Model.RelationalScalarBody){continue;}
+            var body=Span(syntax.Body.Span)==selection?this.text.ToString(selection):this.ViewLine(syntax.Body,selection);
+            if(body is null){continue;}
+            var line=this.text.Lines.GetLineFromPosition(syntax.Span.Start);
+            var indent=this.text.ToString(TextSpan.FromBounds(line.Start,syntax.Span.Start));
+            OfferChecked("処理をビューへ抽出","refactor.extract",candidate=>this.SameView(this.bound,candidate,Key(syntax),name,selection.Start),
+                new(selection,name),new(new(this.text.Length,0),newline+newline+indent+name+" = "+body+newline));
         }
         foreach(var call in this.calls.Where(call=>call.Span.Contains(selection))){
             if(!this.declarations.TryGetValue(call.Id,out var syntax)||syntax.IsRecursive||syntax.Schema is not null){continue;}
             var scalar=syntax.Body.Source as Model.RelationalScalarBody;
             var bodySpan=Span(scalar?.Expression.Span??syntax.Body.Span);
             var body=this.text.ToString(bodySpan).TrimEnd();
+            if(body.Contains('\n')&&!syntax.HasParameterList&&this.ViewLine(syntax.Body,bodySpan) is{} line){body=line;}
             // 例外を起こし得る式の重複評価、引数の捕捉、別スキーマの参照への変化を避ける。
             if(body.Contains('\n')||call.Arguments.Any(item=>item is not Model.RelationalBoundLiteral)){continue;}
             var enclosing=this.parsed.File.Declarations.FirstOrDefault(item=>Span(item.Span).Contains(call.Span));
-            if(enclosing is not{Schema:null,Parameters.IsEmpty:true}){continue;}
+            if(enclosing is not{Schema:null,Parameters.IsEmpty:true,IsRecursive:false}){continue;}
             var replacements=new List<TextChange>();
             for(var index=0;index<syntax.Parameters.Length;index++){
                 var id=call.Id+":"+syntax.Parameters[index].Name.Name;
@@ -173,7 +184,9 @@ internal sealed partial class RelationalLanguageModel{
                 }
             }
             var inline=SourceText.From(body).WithChanges(replacements.OrderBy(change=>change.Span.Start)).ToString();
-            Offer(syntax.HasParameterList?"関数をインライン化":"ビューをインライン化","refactor.inline",new TextChange(call.Span,"("+inline+")"));
+            var edit=new TextChange(call.Span,"("+inline+")");
+            if(syntax.HasParameterList){Offer("関数をインライン化","refactor.inline",edit);}
+            else{OfferChecked("ビューをインライン化","refactor.inline",candidate=>this.SameView(candidate,this.bound,Key(enclosing),call.Id,call.Span.Start),edit);}
         }
         this.SignatureActions(selection,actions);
         this.ParameterActions(selection,actions);
