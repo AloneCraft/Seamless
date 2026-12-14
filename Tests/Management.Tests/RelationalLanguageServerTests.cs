@@ -1,0 +1,290 @@
+using System.Text;
+using System.Text.Json;
+using Seamless.Management.Server;
+namespace Management.Tests;
+public sealed class RelationalLanguageServerTests{
+    private static async Task<JsonElement[]> Exchange(params (string Method,object Parameters)[] requests){
+        using var input=new MemoryStream();
+        using var output=new MemoryStream();
+        var id=0;
+        void Send(string method,object parameters){
+            object message=method is "exit" or "textDocument/didOpen" or "textDocument/didChange"?
+                new{jsonrpc="2.0",method,@params=parameters}:new{jsonrpc="2.0",method,id=++id,@params=parameters};
+            var body=JsonSerializer.SerializeToUtf8Bytes(message);
+            input.Write(Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\n\r\n"));
+            input.Write(body);
+        }
+        Send("initialize",new{});
+        foreach(var (method,args) in requests){Send(method,args);}
+        Send("shutdown",new{});
+        Send("exit",new{});
+        input.Position=0;
+        Assert.Equal(0,await RelationalLanguageServer.RunAsync(input,output,CancellationToken.None));
+        var bytes=output.ToArray();
+        var messages=new List<JsonElement>();
+        for(var offset=0;offset<bytes.Length;){
+            var end=bytes.AsSpan(offset).IndexOf("\r\n\r\n"u8);
+            Assert.True(end>0);
+            var count=int.Parse(Encoding.ASCII.GetString(bytes,offset,end).Split(':')[1]);
+            offset+=end+4;
+            messages.Add(JsonSerializer.Deserialize<JsonElement>(bytes.AsSpan(offset,count)));
+            offset+=count;
+        }
+        return messages.ToArray();
+    }
+    private static string Document(){
+        var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"lsp-"+Guid.NewGuid().ToString("N"),"Server","Database");
+        Directory.CreateDirectory(directory);
+        using var resource=typeof(RelationalSampleDatabase).Assembly.GetManifestResourceStream("Seamless.Management.RelationalSample.RELサンプル.cs")!;
+        using var reader=new StreamReader(resource);
+        File.WriteAllText(Path.Combine(directory,"RELサンプル.cs"),reader.ReadToEnd());
+        return new Uri(Path.Combine(directory,"見本.rel")).AbsoluteUri;
+    }
+    [Fact]
+    public async Task BoundParameterRenamePreservesQualifiedColumnAndStrings(){
+        var uri=Document();
+        const string text="顧客の注文(int 顧客ID)\r\n    注文\r\n    where 注文.顧客ID == 顧客ID\r\n\r\n対象 = 顧客 |> where 名前 == \"顧客ID\"";
+        var textDocument=new{uri};
+        var position=new{line=2,character=23};
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=3,text}}),
+            ("textDocument/hover",new{textDocument,position}),
+            ("textDocument/rename",new{textDocument,position,newName="依頼顧客"}),
+            ("textDocument/definition",new{textDocument,position=new{line=2,character=14}}));
+        Assert.Empty(responses[1].GetProperty("params").GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("int 顧客ID",responses[2].GetProperty("result").GetProperty("contents").GetProperty("value").GetString());
+        var change=Assert.Single(responses[3].GetProperty("result").GetProperty("documentChanges").EnumerateArray());
+        Assert.Equal(3,change.GetProperty("textDocument").GetProperty("version").GetInt32());
+        var edits=change.GetProperty("edits").EnumerateArray().ToArray();
+        Assert.Equal(2,edits.Length);
+        Assert.Equal(0,edits[0].GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+        Assert.Equal(2,edits[1].GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+        Assert.Equal(21,edits[1].GetProperty("range").GetProperty("start").GetProperty("character").GetInt32());
+        var target=responses[4].GetProperty("result").GetProperty("uri").GetString()!;
+        Assert.StartsWith("file:///",target);
+        Assert.EndsWith("RELサンプル.cs",new Uri(target).LocalPath);
+    }
+    [Fact]
+    public async Task RenameFollowsGeneratedReaderMethodButLeavesUnrelatedCSharpAlone(){
+        var uri=Document();
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        File.WriteAllText(Path.Combine(root,"Calls.cs"),"""
+            namespace RELサンプル;
+            public static class Calls{
+                public static object Find(Database.IReader reader)=>reader.顧客の注文(1);
+                public static string 顧客の注文(int number)=>"顧客の注文";
+                public static string Local()=>顧客の注文(1);
+            }
+            """);
+        const string text="顧客の注文(int 顧客ID)\n    注文\n    where 注文.顧客ID == 顧客ID";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=1},newName="注文検索"}));
+        var edits=responses[2].GetProperty("result").GetProperty("documentChanges");
+        Assert.Equal(2,edits.GetArrayLength());
+        Assert.EndsWith("/Calls.cs",edits[1].GetProperty("textDocument").GetProperty("uri").GetString());
+        var replacement=Assert.Single(edits[1].GetProperty("edits").EnumerateArray());
+        Assert.Equal(2,replacement.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+        Assert.Equal("注文検索",replacement.GetProperty("newText").GetString());
+    }
+    [Fact]
+    public async Task SchemaRenameKeepsUnrelatedNamespacesAndUnqualifiedNames(){
+        var uri=Document();
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        File.WriteAllText(Path.Combine(root,"Sales.cs"),"""
+            namespace RELサンプル.Relations.Sales{
+                public partial struct 明細{
+                    [Seamless.Database.Key] public partial int 明細ID{get;}
+                }
+            }
+            namespace Unrelated.Sales{public class Example{}}
+            """);
+        const string text="schema Sales\n    全件 = 明細\n\n確認 = Sales.全件";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=8},newName="販売"}));
+        Assert.False(responses[2].TryGetProperty("error",out _),responses[2].ToString());
+        var documents=responses[2].GetProperty("result").GetProperty("documentChanges").EnumerateArray().ToArray();
+        Assert.Equal(2,documents.Length);
+        Assert.Equal(2,documents[0].GetProperty("edits").GetArrayLength());
+        var entry=Assert.Single(documents[1].GetProperty("edits").EnumerateArray());
+        Assert.Equal(0,entry.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+    }
+    [Fact]
+    public async Task RenameSourceRelationAndColumnUsesCSharpDefinitions(){
+        var uri=Document();
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        File.WriteAllText(Path.Combine(root,"Calls.cs"),"""
+            namespace RELサンプル;
+            static class Calls{
+                static int Read(Relations.注文 row)=>row.顧客ID;
+                static int Other(Relations.顧客 row)=>row.顧客ID;
+            }
+            """);
+        const string text="顧客の注文(int 顧客ID)\n    注文\n    where 注文.顧客ID == 顧客ID";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=2,character=14},newName="注文者ID"}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=1,character=5},newName="注文票"}));
+        foreach(var id in new[]{2,3}){
+            Assert.False(responses[id].TryGetProperty("error",out _),responses[id].ToString());
+            Assert.True(responses[id].GetProperty("result").ValueKind==JsonValueKind.Object,responses[id].ToString());
+            var documents=responses[id].GetProperty("result").GetProperty("documentChanges").EnumerateArray().ToArray();
+            Assert.Equal(3,documents.Length);
+            var caller=Assert.Single(documents,item=>item.GetProperty("textDocument").GetProperty("uri").GetString()!.EndsWith("/Calls.cs",StringComparison.Ordinal));
+            var call=Assert.Single(caller.GetProperty("edits").EnumerateArray());
+            Assert.Equal(2,call.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
+            Assert.Equal(id==2?1:2,documents[0].GetProperty("edits").GetArrayLength());
+        }
+    }
+    [Fact]
+    public async Task RenameTracksTypedPageAndStreamInClient(){
+        var uri=Document();
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        var client=Path.GetFullPath(Path.Combine(root,"..","..","Client"));
+        Directory.CreateDirectory(client);
+        File.WriteAllText(Path.Combine(client,"Client.csproj"),"<Project/>");
+        File.WriteAllText(Path.Combine(client,"Program.cs"),"""
+            using Seamless.Generated;
+            static class Screen{
+                static void Read(DatabaseClient client){
+                    _=client.顧客の注文Async(1,10);
+                    _=client.顧客の注文StreamAsync(1);
+                    _="顧客の注文Async";
+                }
+            }
+            """);
+        const string text="顧客の注文(int 顧客ID)\n    注文\n    where 注文.顧客ID == 顧客ID";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=1},newName="注文検索"}));
+        Assert.False(responses[2].TryGetProperty("error",out _),responses[2].ToString());
+        var documents=responses[2].GetProperty("result").GetProperty("documentChanges");
+        Assert.Equal(2,documents.GetArrayLength());
+        var changes=documents[1];
+        Assert.EndsWith("/Client/Program.cs",changes.GetProperty("textDocument").GetProperty("uri").GetString());
+        var edits=changes.GetProperty("edits").EnumerateArray().ToArray();
+        Assert.Equal(2,edits.Length);
+        Assert.All(edits,item=>{
+            var range=item.GetProperty("range");
+            Assert.Equal("注文検索",item.GetProperty("newText").GetString());
+            Assert.Equal("顧客の注文".Length,range.GetProperty("end").GetProperty("character").GetInt32()-range.GetProperty("start").GetProperty("character").GetInt32());
+        });
+    }
+    [Fact]
+    public async Task ExtractAndInlineKeepOriginalCodeAndCaptureTypedColumns(){
+        var uri=Document();
+        const string text="元 = 商品 |> where 在庫数 == 0\n\n次 = 元\n\n計算 = 商品 |> extend 計 = 在庫数 * 単価\n";
+        var lines=text.Split('\n');
+        object Request(int line,int character)=>new{textDocument=new{uri},range=new{start=new{line,character},end=new{line,character=lines[line].Length}}};
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",Request(0,4)),
+            ("textDocument/codeAction",Request(2,4)),
+            ("textDocument/codeAction",Request(4,lines[4].IndexOf("在庫数",StringComparison.Ordinal))));
+        string[] Replacements(int index,string kind){
+            var action=Assert.Single(responses[index].GetProperty("result").EnumerateArray(),item=>item.GetProperty("kind").GetString()==kind);
+            return action.GetProperty("edit").GetProperty("documentChanges")[0].GetProperty("edits").EnumerateArray()
+                .Select(item=>item.GetProperty("newText").GetString()!).ToArray();
+        }
+        Assert.Contains("抽出 = 商品 |> where 在庫数 == 0",Replacements(2,"refactor.extract")[1]);
+        Assert.Equal("(商品 |> where 在庫数 == 0)",Assert.Single(Replacements(3,"refactor.inline")));
+        var function=Replacements(4,"refactor.extract");
+        Assert.Equal("抽出(在庫数, 単価)",function[0]);
+        Assert.Contains("抽出(int 在庫数, int 単価) = 在庫数 * 単価",function[1]);
+    }
+    [Fact]
+    public async Task ParameterizeLiteralAndRemoveUnusedParameterAcrossCallers(){
+        var uri=Document();
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        File.WriteAllText(Path.Combine(root,"Calls.cs"),"""
+            namespace RELサンプル;
+            static class Calls{
+                static int Read(Database.IReader reader)=>reader.差(10,2);
+            }
+            """);
+        const string text="int 差(int 先, int 未使用) = 先 - 3\nint 適用() = 差(10,2)";
+        object Request(int character){
+            var point=new{line=0,character};
+            return new{textDocument=new{uri},range=new{start=point,end=point}};
+        }
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",Request(text.IndexOf('3'))),
+            ("textDocument/codeAction",Request(text.IndexOf('未'))));
+        JsonElement Find(int index,string phrase){
+            Assert.False(responses[index].TryGetProperty("error",out _),responses[index].ToString());
+            var action=Assert.Single(responses[index].GetProperty("result").EnumerateArray(),item=>item.GetProperty("title").GetString()!.Contains(phrase,StringComparison.Ordinal));
+            return action.GetProperty("edit").GetProperty("documentChanges");
+        }
+        var add=Find(2,"定数を引数");
+        Assert.Equal(2,add.GetArrayLength());
+        Assert.Equal(["int 値, ","値","3, "],add[0].GetProperty("edits").EnumerateArray().Select(edit=>edit.GetProperty("newText").GetString()));
+        Assert.Equal("3, ",add[1].GetProperty("edits")[0].GetProperty("newText").GetString());
+        var remove=Find(3,"削除");
+        Assert.Equal(2,remove[0].GetProperty("edits").GetArrayLength());
+        Assert.Equal("",remove[1].GetProperty("edits")[0].GetProperty("newText").GetString());
+    }
+    [Fact]
+    public async Task SignatureChangeUpdatesRelCallsAndNamesCSharpArguments(){
+        var uri=Document();
+        var root=Path.GetDirectoryName(new Uri(uri).LocalPath)!;
+        File.WriteAllText(Path.Combine(root,"Calls.cs"),"""
+            namespace RELサンプル;
+            public static class Calls{
+                public static int Find(Database.IReader reader)=>reader.差(1,2);
+            }
+            """);
+        const string text="int 差(int 先, int 後) = 先 - 後\nint 利用() = 差(1,2)";
+        var point=new{line=0,character=10};
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",new{textDocument=new{uri},range=new{start=point,end=point}}));
+        var action=Assert.Single(responses[2].GetProperty("result").EnumerateArray(),item=>item.GetProperty("kind").GetString()=="refactor.rewrite");
+        var documents=action.GetProperty("edit").GetProperty("documentChanges");
+        Assert.Equal(2,documents.GetArrayLength());
+        Assert.Equal(["int 後","int 先","2","1"],documents[0].GetProperty("edits").EnumerateArray().Select(edit=>edit.GetProperty("newText").GetString()));
+        Assert.Equal(["先: ","後: "],documents[1].GetProperty("edits").EnumerateArray().Select(edit=>edit.GetProperty("newText").GetString()));
+    }
+    [Fact]
+    public async Task SignatureHelpReferencesAndFormattingPreserveComments(){
+        var uri=Document();
+        const string text="int 差(int 先, int 後) = 先 - 後\nint 利用() = 差(3, 2)\n対象 =\n  商品\n  where 在庫数 == 0\n";
+        var textDocument=new{uri};
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/signatureHelp",new{textDocument,position=new{line=1,character=text.Split('\n')[1].LastIndexOf('2')}}),
+            ("textDocument/references",new{textDocument,position=new{line=0,character=4},context=new{includeDeclaration=true}}),
+            ("textDocument/formatting",new{textDocument}));
+        var signature=responses[2].GetProperty("result");
+        Assert.Equal(1,signature.GetProperty("activeParameter").GetInt32());
+        Assert.Equal("差(int 先, int 後)",signature.GetProperty("signatures")[0].GetProperty("label").GetString());
+        Assert.Equal(2,responses[3].GetProperty("result").GetArrayLength());
+        var edits=responses[4].GetProperty("result").EnumerateArray().ToArray();
+        Assert.Equal(2,edits.Length);
+        Assert.All(edits,item=>Assert.Equal("    ",item.GetProperty("newText").GetString()));
+    }
+    [Fact]
+    public async Task RenameRejectsCaptureEvenWhenNewSourceWouldCompile(){
+        var uri=Document();
+        const string text="絞る(int 個数)\n    商品\n    where 在庫数 == 個数";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=7},newName="在庫数"}));
+        Assert.Contains("参照先",responses[2].GetProperty("error").GetProperty("message").GetString());
+    }
+    [Fact]
+    public async Task CompletionAndDiagnosticsUseTheUnsavedDocument(){
+        var uri=Document();
+        const string text="対象 = 商品 |> where 在庫";
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/completion",new{textDocument=new{uri},position=new{line=0,character=text.Length}}),
+            ("textDocument/didChange",new{textDocument=new{uri,version=2},contentChanges=new[]{new{text=text+"数 == 0"}}}),
+            ("textDocument/documentSymbol",new{textDocument=new{uri}}));
+        Assert.NotEmpty(responses[1].GetProperty("params").GetProperty("diagnostics").EnumerateArray());
+        Assert.Contains(responses[2].GetProperty("result").GetProperty("items").EnumerateArray(),item=>item.GetProperty("label").GetString()=="在庫数");
+        Assert.Empty(responses[3].GetProperty("params").GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("対象",Assert.Single(responses[4].GetProperty("result").EnumerateArray()).GetProperty("name").GetString());
+    }
+}

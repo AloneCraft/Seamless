@@ -1,17 +1,62 @@
 {
   "name": "seamless-rel",
   "displayName": "Seamless 関係代数言語(.rel)",
-  "description": "Seamless の関係代数言語(.rel)の色分けと、括弧・コメントの設定。誤りの表示はビルド(DB の生成器)の診断が出す。",
-  "version": "0.1.0",
+  "description": "Seamless の関係代数言語(.rel)の色分け、診断、補完、参照、リファクタリング。",
+  "version": "0.2.0",
+  "main": "./extension.js",
+  "activationEvents": [
+    "workspaceContains:Server/Seamless.Database.targets"
+  ],
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false }
+  },
   "publisher": "seamless-local",
   "private": true,
   "engines": {
-    "vscode": "^1.80.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages"
   ],
   "contributes": {
+    "commands": [
+      {
+        "command": "seamless.selectBuildProfile",
+        "title": "Seamless: ビルド構成と C# 最適化を選択",
+        "enablement": "seamless.hasDatabaseProject"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "seamless.selectBuildProfile",
+          "when": "seamless.hasDatabaseProject"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Seamless",
+      "properties": {
+        "seamless.buildConfiguration": {
+          "type": "string",
+          "scope": "resource",
+          "default": "Debug-O0",
+          "enum": ["Debug-O0", "Debug-O1", "Debug-O2", "Debug-O3", "Release-O0", "Release-O1", "Release-O2", "Release-O3"],
+          "description": "Server と Client のビルド構成と DB の最適化段階。"
+        },
+        "seamless.compilerOptimization": {
+          "type": "string",
+          "scope": "resource",
+          "default": "Default",
+          "enum": ["Default", "On", "Off"],
+          "enumDescriptions": ["Debug ではオフ、Release ではオン", "常にオン", "常にオフ"],
+          "description": "DB の最適化とは独立した C# コンパイラの最適化。"
+        }
+      }
+    },
     "languages": [
       {
         "id": "seamless-rel",
