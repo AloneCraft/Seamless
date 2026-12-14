@@ -36,13 +36,29 @@ public sealed class PhysicalStoreDiagramTests{
             new("volume","disk",155,888,938,3),
             new("network",null,415,712,762,2)
         ]);
-        Assert.Equal(new 物理配線図.点(155,240),wiring.線一覧[0].経路[0]);
+        Assert.Contains(wiring.線一覧,線=>線.系統=="cpu"&&線.経路[0]==new 物理配線図.点(155,240));
         Assert.Contains(wiring.接続点,item=>item.系統=="cpu");
         Assert.Contains(wiring.線一覧,item=>item.系統=="pch"&&item.接続先=="disk");
         Assert.Contains(wiring.線一覧,item=>item.系統=="disk"&&item.接続先=="volume");
+        Assert.Equal(new 物理配線図.点[]{new(155,762),new(155,888)},Assert.Single(wiring.線一覧,item=>item.接続先=="volume").経路);
         Assert.DoesNotContain(wiring.線一覧,item=>item.接続先 is "memory" or "network");
         Assert.DoesNotContain(wiring.線一覧,item=>item.系統=="pch"&&item.経路.Zip(item.経路.Skip(1))
             .Any(segment=>segment.First.X==155&&segment.Second.X==155&&segment.First.Y<586&&segment.Second.Y>536));
+    }
+
+    [Fact]
+    public void AdjacentOverlappingConnectionsUseSeparatedHorizontalTracks(){
+        var wiring=物理配線図.外部をつなぐ([
+            new("a",null,130,0,50,0),new("b",null,390,0,50,0),new("c",null,910,0,50,0),
+            new("d","a",390,150,200,1),new("e","b",130,150,200,1),new("f","c",1170,150,200,1)
+        ]);
+        double Track(string id){
+            var path=Assert.Single(wiring.線一覧,item=>item.接続先==id).経路;
+            Assert.Equal(4,path.Length);
+            return path[1].Y;
+        }
+        Assert.True(Math.Abs(Track("d")-Track("e"))>=14);
+        Assert.Equal(Track("d"),Track("f"));
     }
 
     [Fact]
@@ -102,10 +118,122 @@ public sealed class PhysicalStoreDiagramTests{
             }));
             return component.ToHtmlString();
         });
-        Assert.Contains("data-cache-source=\"l2\" data-os-cache-link=\"core\" d=\"M 132 54 L 132 59 L 85 59 L 85 222 L 115 222 L 115 246\"",html);
-        Assert.Contains("data-cache-source=\"l1i\" data-os-cache-link=\"core\" d=\"M 132 132 L 132 137 L 179 137 L 179 222 L 149 222 L 149 246\"",html);
-        Assert.Contains("data-cache-source=\"l1d\" data-os-cache-link=\"core\" d=\"M 132 210 L 132 246\"",html);
-        Assert.Contains("data-measuring-from=\"l1d\" data-measuring-to=\"core\" d=\"M 132 210 L 132 246\"",html);
+        Assert.Contains("data-cache-source=\"l2\" data-os-cache-link=\"core\" d=\"M 163 33 L 173 33 L 173 74 L 85 74 L 85 250 L 115 250 L 115 274\"",html);
+        Assert.Contains("data-cache-source=\"l1i\" data-os-cache-link=\"core\" d=\"M 132 160 L 132 165 L 179 165 L 179 250 L 149 250 L 149 274\"",html);
+        Assert.Contains("data-cache-source=\"l1d\" data-os-cache-link=\"core\" d=\"M 132 238 L 132 274\"",html);
+        Assert.Contains("data-measuring-from=\"l1d\" data-measuring-to=\"core\" d=\"M 132 238 L 132 274\"",html);
+    }
+
+    [Fact]
+    public async Task SharedL3LeavesTheCardFromTheSideAndKeepsBothCoreLinks(){
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var cores=new[]{"a","b"}.Select(id=>new ResourceLane(id,id,"PhysicalCore","Host","Topology","",Topology:new(){["Processors"]=id})).ToArray();
+        var caches=new ResourceLane[]{
+            new("l3","L3 統合","SharedCache","Host","Topology","",Topology:new(){["Processors"]="a;b"}),
+            new("l2","L2 統合","SharedCache","Host","Topology","",Topology:new(){["Processors"]="a;b"})
+        };
+        var html=await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<キャッシュ構成図>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["コア"]=cores,["キャッシュ"]=caches
+            }));
+            return component.ToHtmlString();
+        });
+        Assert.Contains("class=\"キャッシュ節\" x=\"117\" y=\"12\" width=\"86\"",System.Net.WebUtility.HtmlDecode(html));
+        Assert.Contains("d=\"M 203 33 L 213 33 L 213 68\"",html);
+        Assert.Contains("data-cache-trunk=\"l3\"",html);
+        Assert.Contains("data-cache-source=\"l3\" data-os-cache-link=\"a\"",html);
+        Assert.Contains("data-cache-source=\"l3\" data-os-cache-link=\"b\"",html);
+    }
+
+    [Fact]
+    public async Task MixedPrivateAndSharedL2CardsEachUseAClearSideExit(){
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var fixture=PhysicalTopologyFixture.All[2];
+        var html=await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<キャッシュ構成図>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["コア"]=fixture.Cores,["キャッシュ"]=fixture.Caches
+            }));
+            return WebUtility.HtmlDecode(component.ToHtmlString());
+        });
+        var cards=System.Text.RegularExpressions.Regex.Matches(html,"<title>L2 [^<]*</title>\\s*<rect[^>]* x=\"([0-9]+)\" y=\"([0-9]+)\" width=\"([0-9]+)\" height=\"([0-9]+)\"");
+        var paths=System.Text.RegularExpressions.Regex.Matches(html,"<path[^>]* d=\"([^\"]+)\"").Select(item=>item.Groups[1].Value).ToArray();
+        Assert.Equal(11,cards.Count);
+        foreach(System.Text.RegularExpressions.Match card in cards){
+            var x=int.Parse(card.Groups[1].Value);
+            var y=int.Parse(card.Groups[2].Value)+int.Parse(card.Groups[4].Value)/2;
+            var right=x+int.Parse(card.Groups[3].Value);
+            Assert.Contains(paths,path=>path.StartsWith($"M {x} {y} L {x-10} {y} ",StringComparison.Ordinal)||
+                path.StartsWith($"M {right} {y} L {right+10} {y} ",StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task L2KeepsTheBottomExitWhenHigherTracksBlockBothSides(){
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var topology=new Dictionary<string,string>{["Processors"]="0,0"};
+        var cores=new[]{new ResourceLane("core","コア 0","PhysicalCore","Host","Topology","",Topology:topology)};
+        var caches=new[]{("l3u","L3 統合"),("l3d","L3 データ"),("l2","L2 統合"),("l1","L1 データ")}
+            .Select(item=>new ResourceLane(item.Item1,item.Item2,"SharedCache","Host","Topology","",Topology:topology)).ToArray();
+        var html=await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<キャッシュ構成図>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["コア"]=cores,["キャッシュ"]=caches
+            }));
+            return WebUtility.HtmlDecode(component.ToHtmlString());
+        });
+        Assert.Contains("class=\"キャッシュ節\" x=\"89\" y=\"168\" width=\"86\"",html);
+        Assert.Contains("data-cache-source=\"l2\" data-os-cache-link=\"core\" d=\"M 132 210 L 132 230",html);
+    }
+
+    [Fact]
+    public async Task CacheLinksUseOnlyMeasuredBandwidthAndLatency(){
+        using var provider=new ServiceCollection().AddLogging().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var cores=new[]{"a","b","c"}.Select(id=>new ResourceLane(id,id,"PhysicalCore","Host","Topology","",Topology:new(){["Processors"]=id})).ToArray();
+        var cache=new ResourceLane("l2","L2 統合","SharedCache","Host","Topology","",Topology:new(){["Processors"]="a;b;c",["CacheSize"]="4096"});
+        var html=await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<キャッシュ構成図>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["コア"]=cores,["キャッシュ"]=new[]{cache},["OS実測"]=new Dictionary<string,PhysicalCacheProbeReading[]>{["l2"]=[
+                    new("a",2048,false,null,0,20,null,"Measured"){EffectiveBytesPerSecond=200},
+                    new("b",2048,false,null,0,80,null,"Measured"){EffectiveBytesPerSecond=100},
+                    new("c",2048,false,null,0,100,null,"Unmeasured"){EffectiveBytesPerSecond=500}
+                ]}
+            }));
+            return component.ToHtmlString();
+        });
+        Assert.Matches("stroke-width:9[^>]*data-os-cache-link=\"a\"",html);
+        Assert.Matches("stroke-width:5.5[^>]*data-os-cache-link=\"b\"",html);
+        Assert.Matches("data-cache-motion=\"a\"[^>]*--再生秒:"+キャッシュ構成図.再生秒(20).ToString("0.####",System.Globalization.CultureInfo.InvariantCulture)+"s",WebUtility.HtmlDecode(html));
+        Assert.Matches("data-cache-motion=\"b\"[^>]*--再生秒:"+キャッシュ構成図.再生秒(80).ToString("0.####",System.Globalization.CultureInfo.InvariantCulture)+"s",WebUtility.HtmlDecode(html));
+        Assert.DoesNotContain("data-cache-motion=\"c\"",html);
+    }
+
+    [Fact]
+    public async Task CacheMeasurementsUseChartsAndTheToggleSharesTheCaption(){
+        var operations=System.Reflection.DispatchProxy.Create<IManagementOperations,WorkspaceStartup.EmptyOperations>();
+        using var provider=new ServiceCollection().AddLogging().AddSingleton(operations)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime,StaticRenderScripts>().BuildServiceProvider();
+        await using var renderer=new HtmlRenderer(provider,provider.GetRequiredService<ILoggerFactory>());
+        var topology=new Dictionary<string,string>{["Processors"]="0,0",["CacheSize"]="4096"};
+        var html=await renderer.Dispatcher.InvokeAsync(async()=>{
+            var component=await renderer.RenderComponentAsync<コア間経路図>(ParameterView.FromDictionary(new Dictionary<string,object?>{
+                ["コア"]=new[]{new ResourceLane("core","コア 0","PhysicalCore","Host","Topology","",Topology:topology),
+                    new ResourceLane("other","コア 1","PhysicalCore","Host","Topology","",Topology:new(){["Processors"]="0,1"})},
+                ["キャッシュ"]=new[]{new ResourceLane("l2","L2 統合","SharedCache","Host","Topology","",Topology:topology)},
+                ["許可CPU"]=new[]{"0,0"}
+            }));
+            return WebUtility.HtmlDecode(component.ToHtmlString());
+        });
+        var heading=System.Text.RegularExpressions.Regex.Match(html,"<header class=\"物理図見出し\">.*?</header>",System.Text.RegularExpressions.RegexOptions.Singleline).Value;
+        Assert.Contains("推定構成を表示",heading);
+        Assert.DoesNotContain("data-physical-active-measurement",html);
+        var summary=System.Text.RegularExpressions.Regex.Match(html,"<summary>コア別のキャッシュ実測</summary>.*?</details>",System.Text.RegularExpressions.RegexOptions.Singleline).Value;
+        Assert.Contains("data-cache-summary-charts",summary);
+        Assert.Contains("width:100%",summary);
+        Assert.Contains("未計測",summary);
+        Assert.DoesNotContain("<table",summary);
     }
 
     [Fact]

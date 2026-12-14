@@ -6,24 +6,12 @@
 }
 
 <section @ref="this.比較対象" class="物理ノード図" aria-label="物理構成の性能">
-    <h3>@(this.テスト構成 is not null?"OS 構成上の性能（テスト）":this.推定表示?"実測から推定した構成":"OS 構成上の実測性能")</h3>
-    @if(this.テスト構成 is null){
-        <label><input type="checkbox" @bind="this.推定表示"/> 推定構成を表示</label>
-    }
-    <p>計測可能 @this.許可CPU.Distinct().Count() / @this.コア.SelectMany(core=>core.Topology?.GetValueOrDefault("Processors")?.Split(';',StringSplitOptions.RemoveEmptyEntries)??[]).Distinct().Count() 論理 CPU</p>
-    @if(this.テスト構成 is null){
-    <p role="status" data-physical-active-measurement>
-        @if(this.計測キャッシュ is{} cache){
-            <strong>計測中</strong><span> · @this.キャッシュ計測名(cache)</span>
-        }else if((this.手動経路??this.自動経路) is {} active){
-            <strong>計測中</strong><span> · @this.経路名(active)</span>
-        }else if(this.直近の試料 is{} latest){
-            <strong>直近の計測</strong><span> · @latest</span>
-        }else{
-            <span>計測状況 · @this.キャッシュ状態</span>
+    <header class="物理図見出し">
+        <h3>@(this.テスト構成 is not null?"OS 構成上の性能（テスト）":this.推定表示?"実測から推定した構成":"OS 構成上の実測性能")</h3>
+        @if(this.テスト構成 is null){
+            <label><input type="checkbox" @bind="this.推定表示"/> 推定構成を表示</label>
         }
-    </p>
-    }
+    </header>
     <キャッシュ構成図 コア="this.コア" キャッシュ="this.キャッシュ" 資源="this.資源" NUMA数="this.NUMA数"
         起点="@this.起点" 終点="@this.終点" コア選択="this.選ぶAsync" 再生中="this.再生中"
         計測経路="this.計測経路" 直近の自動経路="this.直近の自動経路" 計測キャッシュ="@this.計測キャッシュ" 計測キャッシュコア="this.計測キャッシュコア"
@@ -86,19 +74,49 @@
         @if(this.キャッシュ計測状態 is {} cacheState){
             <details>
                 <summary>コア別のキャッシュ実測</summary>
-                <table>
-                    <thead><tr><th>物理コア</th><th>キャッシュ</th><th>容量（OS 公称）</th><th>容量（実測推定）</th><th>レイテンシ</th><th>実効帯域</th><th>累計アクセス</th></tr></thead>
-                    <tbody>
-                    @foreach(var row in cacheState.性能一覧()){
-                        <tr><td>@this.名前(row.コアID)</td><td>@row.キャッシュ名</td><td>@(row.容量>0?$"{row.容量/1024d:0.##} KiB":"未取得")</td>
-                            <td>@(estimates.GetValueOrDefault(row.キャッシュID)?.表示??"未計測")</td>
-                            <td>@(row.実測 is {NanosecondsPerStep:{} lag} sample?$"{lag:N3} {(sample.Instructions?"ns/命令バイト":"ns/ロード")}":"未計測")</td>
-                            <td>@(row.実測?.EffectiveBytesPerSecond is {} rate?$"{rate/1e9:N2} GB/s":"未計測")</td>
-                            <td>@アクセス量(row.実測)</td></tr>
-                    }
-                    </tbody>
-                </table>
-                <p>L1 命令の値は命令列を実行したときの指標です。</p>
+                @{
+                    var rows=cacheState.性能一覧();
+                    var 項目名=rows.Select(row=>row.キャッシュ名).Distinct(StringComparer.Ordinal).ToArray();
+                    var 選択項目=項目名.Contains(this.チャート対象キャッシュ)?this.チャート対象キャッシュ:項目名.FirstOrDefault();
+                    var 選択行=rows.Where(row=>row.キャッシュ名==選択項目).Select(row=>(
+                        名前:this.名前(row.コアID),row.容量,row.実測,推定:estimates.GetValueOrDefault(row.キャッシュID))).ToArray();
+                    var 命令か=選択項目?.Contains("命令",StringComparison.Ordinal)==true;
+                    static double? KiB(int bytes)=>bytes>0?bytes/1024d:null;
+                    static double? MiB(long? bytes)=>bytes is >0?bytes.Value/(1024d*1024):null;
+                    var 系列=new[]{
+                        (名:"容量（OS 公称）",単位:"KiB",値:選択行.Select(row=>(下:0d,上:KiB(row.容量),表示:(string?)null)).ToArray()),
+                        (名:"容量（実測推定）",単位:"KiB",値:選択行.Select(row=>(下:KiB(row.推定?.境界?.下??0)??0,上:KiB(row.推定?.境界?.上??0),表示:row.推定?.境界 is null?null:row.推定.表示)).ToArray()),
+                        (名:"レイテンシ",単位:命令か?"ns/命令バイト":"ns/ロード",値:選択行.Select(row=>(下:0d,上:row.実測?.NanosecondsPerStep,表示:(string?)null)).ToArray()),
+                        (名:"実効帯域",単位:"GB/s",値:選択行.Select(row=>(下:0d,上:row.実測?.EffectiveBytesPerSecond/1e9,表示:(string?)null)).ToArray()),
+                        (名:"累計アクセス",単位:"MiB",値:選択行.Select(row=>(下:0d,上:MiB(row.実測?.AccessBytes),表示:row.実測 is{AccessBytes:>0,TargetAccessBytes:{}}?アクセス量(row.実測):null)).ToArray())
+                    };
+                }
+                @if(選択項目 is not null){
+                    <label>キャッシュ <select value="@選択項目" @onchange="変更=>this.チャート対象キャッシュ=変更.Value?.ToString()">
+                        @foreach(var 名前 in 項目名){<option value="@名前">@名前</option>}
+                    </select></label>
+                    <div data-cache-summary-charts>
+                        @foreach(var 指標 in 系列){
+                            var 共通値=指標.単位=="KiB"?系列.Take(2).SelectMany(item=>item.値):指標.値;
+                            var 最大値=共通値.Where(value=>有効な棒の値(value.上)).Select(value=>value.上!.Value).DefaultIfEmpty(1).Max();
+                            <figure>
+                                <figcaption>@指標.名 · @指標.単位</figcaption>
+                                @for(var i=0;i<選択行.Length;i++){
+                                    var 値=指標.値[i];
+                                    <div class="キャッシュ実測棒">
+                                        <span>@選択行[i].名前</span>
+                                        <div class="キャッシュ実測軸" aria-hidden="true">
+                                            @if(有効な棒の値(値.上)){
+                                                <span style="@棒の範囲(値.下,値.上!.Value,最大値)"></span>
+                                            }
+                                        </div>
+                                        <span>@(有効な棒の値(値.上)?値.表示??値.上!.Value.ToString("0.###"):指標.名=="容量（OS 公称）"?"未取得":"未計測")</span>
+                                    </div>
+                                }
+                            </figure>
+                        }
+                    </div>
+                }
             </details>
         }
         <p role="status">コア間 · @this.自動結果.Count / @this.計測待ち.Length 組 · @this.自動状態</p>
@@ -294,7 +312,6 @@
     private bool 計測中,破棄済み,再生中;
     private (string Source,string Destination)? 自動経路,手動経路,直近の自動経路;
     private string? 計測キャッシュ;
-    private string? 直近の試料;
     private string[] 計測キャッシュコア=[];
     private string[] 計測キャッシュ論理CPU=[];
     private (string Source,string Destination)[] 計測経路=>
@@ -333,7 +350,6 @@
         this.構成=snapshot;
         this.実測.Clear();
         this.直近の自動経路=null;
-        this.直近の試料=null;
         this.自動結果.Clear();
         this.近接一覧=[];
         this.計測待ち=計測順(this.コア,this.許可CPU);
@@ -393,7 +409,6 @@
                         continue;
                     }
                     this.自動結果[(pair.Source,pair.Destination)]=result;
-                    this.直近の試料=this.経路名((pair.SourceCore,pair.DestinationCore));
                     this.近接一覧=MeasuredCpuProximity.Infer(this.自動結果.Values);
                     if(pair.SourceCore!=pair.DestinationCore){
                         var nodes=(pair.SourceCore,pair.DestinationCore);
@@ -481,6 +496,10 @@
     private static string 枠情報(PhysicalCoreWindow window)=>
         $"計測 {window.ElapsedMilliseconds:N2} ms / {window.Iterations} 回 / ばらつき {window.BatchVariationPercent:N1}% / CPU 負荷 {window.HostCpuPercent?.ToString("N1")??"未取得"}%";
 
+    private string? チャート対象キャッシュ;
+    private static bool 有効な棒の値(double? 値)=>値 is >0 and <double.PositiveInfinity;
+    private static string 棒の範囲(double 下,double 上,double 最大値)=>
+        FormattableString.Invariant($"left:{下/最大値*100:0.###}%;width:{Math.Max(0,上-下)/最大値*100:0.###}%");
     internal static string アクセス量(PhysicalCacheProbeReading? reading)=>
         reading is {AccessBytes:{} bytes,TargetAccessBytes:{} target}
             ?$"{bytes/1048576d:N2} / {target/1048576d:N2} MiB{(bytes<target?"（目標未達）":"")}":"未計測";
@@ -510,7 +529,6 @@
             }
             this.試料不足回数=0;
             状態.記録(枠,結果);
-            if(結果.Window is not null&&結果.NanosecondsPerStep is >0){this.直近の試料=this.キャッシュ計測名(枠.キャッシュID);}
             this.キャッシュ状態=状態.残りありか?"計測を継続":"計測枠を消化";
         }catch(ManagementException 例外)when(例外.Code=="Busy"){
             if(ReferenceEquals(状態,this.キャッシュ計測状態)){this.キャッシュ状態=例外.Message;}
@@ -561,15 +579,6 @@
     }
 
     private string 名前(string? id)=>this.コア.FirstOrDefault(core=>core.Id==id)?.Label??"未選択";
-    private string 経路名((string Source,string Destination) pair)=>
-        pair.Source==pair.Destination?this.名前(pair.Source)+" 内の論理 CPU 間":this.名前(pair.Source)+" ↔ "+this.名前(pair.Destination);
-    private string キャッシュ計測名(string id){
-        var label=this.キャッシュ.FirstOrDefault(item=>item.Id==id)?.Label??"キャッシュ";
-        var cores=string.Join(" と ",this.計測キャッシュコア.Select(this.名前));
-        var processors="論理 CPU "+string.Join(" / ",this.計測キャッシュ論理CPU);
-        return (cores.Length==0?processors:cores+" ("+processors+")")+" · "+label;
-    }
-
     private async Task 計測Async(){
         if(this.干渉操作不可||this.起点 is not{} source||this.終点 is not{} destination){return;}
         this.計測中=true;
@@ -581,7 +590,6 @@
             var result=await this.管理.MeasurePhysicalCoresAsync(new(source,destination),this.寿命.Token);
             if(ReferenceEquals(inventory,this.構成)){
                 this.実測[(source,destination)]=result;
-                this.直近の試料=this.経路名((source,destination));
             }
         }catch(ManagementException error){this.エラー=error.Message;}
         catch(OperationCanceledException)when(this.破棄済み){}

@@ -12,7 +12,14 @@
         .物理構成補足 { margin-block-start:1rem; }
         .物理構成比較 { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; background:#fff; }
         .物理構成比較>section { min-width:0; border:1px solid #ccdacc; border-radius:10px; padding:.75rem; }
-        .物理構成比較 h3 { margin-block:0 .5rem; }
+        .物理構成比較 .物理図見出し { display:flex; align-items:center; gap:.85rem; min-height:1.7rem; margin-bottom:.45rem; }
+        .物理構成比較 .物理図見出し h3 { margin:0; }
+        .物理構成比較 .物理図見出し label { display:flex; align-items:center; gap:.3rem; }
+        [data-cache-summary-charts] { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap:.65rem; }
+        [data-cache-summary-charts] figure { margin:0; min-width:0; }
+        .キャッシュ実測棒 { display:grid; grid-template-columns:minmax(3em,auto) minmax(2em,1fr) minmax(7em,auto); align-items:center; gap:.35rem; margin:.15rem 0; }
+        .キャッシュ実測軸 { height:.65rem; background:#e5eee8; position:relative; }
+        .キャッシュ実測軸 span { height:100%; position:absolute; background:#398267; }
         .物理構成比較[data-expanded] { position:fixed; inset:0; z-index:1000; padding:1rem; overflow:auto; align-content:start; }
         .物理構成比較[data-expanded=left],.物理構成比較[data-expanded=right] { grid-template-columns:minmax(0,1fr); }
         .物理構成比較[data-expanded=left]>section:nth-of-type(2),
@@ -43,7 +50,7 @@
                 <button type="button" class="控えめボタン" data-physical-restore hidden>元に戻す</button>
             </header>
             <section aria-label="静的構成図">
-                <h3>OS 報告構成（テスト）</h3>
+                <header class="物理図見出し"><h3>OS 報告構成（テスト）</h3></header>
                 <キャッシュ構成図 コア="fixture.Cores" キャッシュ="fixture.Caches" 資源="fixture.Resources" NUMA数="fixture.NumaCount"
                     起点="@this.起点" 終点="@this.終点" コア選択="this.コア選択"/>
             </section>
@@ -106,7 +113,7 @@
                 <button type="button" class="控えめボタン" data-physical-restore hidden>元に戻す</button>
             </header>
             <section aria-label="静的構成図">
-                <h3>静的構成（OS・メーカー資料）</h3>
+                <header class="物理図見出し"><h3>静的構成（OS・メーカー資料）</h3></header>
                 <キャッシュ構成図 コア="cores" キャッシュ="caches" 資源="資源" NUMA数="cpuGroups.Length" 起点="@this.起点" 終点="@this.終点" コア選択="this.コア選択" 資源選択="this.資源選択"/>
                 <ストア配置図 観測="現在" 表選択="表選択"/>
                 @if(現在.Lanes.FirstOrDefault(lane=>lane.Id==this.選択経路) is {} 選択資源){
