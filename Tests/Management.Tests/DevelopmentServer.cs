@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -115,6 +116,19 @@ public sealed partial class SourceProjectBuildInspection{
             new("Rows","",[new("Id","int",true),new("Value","int",false)],[]));
         var project=await CreateDevelopmentProjectAsync(root,definition);
         const string configuration="Debug-O0";
+        var solution=XElement.Load(Path.Combine(root,definition.Database+".slnx"));
+        Assert.Equal(new[]{"C# Default (標準)","C# On (オン)","C# Off (オフ)"},solution.Element("Configurations")!
+            .Elements("Platform").Select(platform=>(string)platform.Attribute("Name")!));
+        using var launches=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,definition.Database+".slnLaunch")));
+        var target=launches.RootElement[3].GetProperty("Projects")[0].GetProperty("DebugTarget").GetString()!;
+        using var settings=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,"Server","Properties","launchSettings.json")));
+        Assert.Equal("SeamlessAttach",settings.RootElement.GetProperty("profiles").GetProperty(target).GetProperty("commandName").GetString());
+        using var code=JsonDocument.Parse(File.ReadAllText(Path.Combine(root,".vscode","launch.json")));
+        var attach=code.RootElement.GetProperty("configurations").EnumerateArray().Single(item=>item.GetProperty("request").GetString()=="attach");
+        Assert.Equal(target,attach.GetProperty("name").GetString());
+        Assert.Equal("${command:seamless.attachServer}",attach.GetProperty("processId").GetString());
+        Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(()=>
+            Seamless.Management.Server.Program.ResolveAttachTargetAsync(root,null,CancellationToken.None))).Code);
         var assembly=DevelopmentAssembly(root,configuration);
         Task<ManagementApplicationHost> Start()=>ManagementApplicationHost.StartDevelopmentAsync(root,configuration,assembly);
         var extra=Path.Combine(root,"Server","Database","Extra.cs");
@@ -154,6 +168,11 @@ public sealed partial class SourceProjectBuildInspection{
             Assert.Contains(info.BundleHash,markup);
             using var client=ManagementClient.ForLocalPipe(first.PipeName);
             Assert.Equal(info.ModuleVersionId,(await client.InfoAsync()).TestDatabase!.ModuleVersionId);
+            var actual=await Seamless.Management.Server.Program.ResolveAttachTargetAsync(root,null,CancellationToken.None);
+            Assert.Equal(Environment.ProcessId,actual.ProcessId);
+            Assert.Equal(info.ModuleVersionId,actual.ModuleVersionId);
+            Assert.Equal(info.BundleHash,actual.BundleHash);
+            Assert.True(actual.IsTest);
             var saved=File.ReadAllBytes(extra);
             File.AppendAllText(extra,"\n// テスト実行中の変更\n");
             var changedInfo=(await first.Operations.InfoAsync()).TestDatabase!;

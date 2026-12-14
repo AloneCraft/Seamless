@@ -2,7 +2,7 @@
 param(
     # 入れる先。既定は Visual Studio が TextMate の文法を読むフォルダ(%USERPROFILE%\.vs\Extensions)。
     [string]$ExtensionsRoot=(Join-Path $env:USERPROFILE '.vs\Extensions'),
-    [string]$ServerPath=(Join-Path $PSScriptRoot '..\..\Seamless\Database\Server\bin\Debug\net10.0\Server.dll'),
+    [string]$ServerPath,
     [string]$VisualStudioPath,
     [switch]$BuildOnly,
     # 入れた物を消す。
@@ -32,6 +32,10 @@ if($Uninstall){
     }
     return
 }
+$prepared=Test-Path -LiteralPath (Join-Path $source 'editor-kit.json')
+if(!$ServerPath){
+    $ServerPath=if($prepared){Join-Path $source 'LanguageServer/Server.dll'}else{Join-Path $source '../../Seamless/Database/Server/bin/Debug/net10.0/Server.dll'}
+}
 $dll=(Get-Item -LiteralPath $ServerPath).FullName
 if(-not (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($dll,'runtimeconfig.json')))){throw '実行可能な Server.dll を指定してください。'}
 $compiler=Join-Path $VisualStudioPath 'MSBuild\Current\Bin\Roslyn\csc.exe'
@@ -44,8 +48,24 @@ $libs=@(
 )
 $stage=Join-Path $target 'package'
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-& $compiler /nologo /target:library "/out:$stage\SeamlessRelClient.dll" ($libs | ForEach-Object {"/reference:$_"}) (Join-Path $source 'VisualStudio\SeamlessRelClient.cs')
-if($LASTEXITCODE -ne 0){throw 'Visual Studio の言語クライアントをビルドできませんでした。'}
+if($prepared){
+    Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessRelClient.dll') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\SeamlessDebug.dll') -Destination $stage
+}else{
+    & $compiler /nologo /target:library "/out:$stage\SeamlessRelClient.dll" ($libs | ForEach-Object {"/reference:$_"}) (Join-Path $source 'VisualStudio\SeamlessRelClient.cs')
+    if($LASTEXITCODE -ne 0){throw 'Visual Studio の言語クライアントをビルドできませんでした。'}
+    $debugLibs=@(
+        "$ide\CommonExtensions\Microsoft\Project\Microsoft.VisualStudio.ProjectSystem.dll",
+        "$ide\CommonExtensions\Microsoft\Project\Microsoft.VisualStudio.ProjectSystem.VS.dll",
+        "$ide\Extensions\Microsoft\ManagedProjectSystem\Microsoft.VisualStudio.ProjectSystem.Managed.dll",
+        "$ide\Extensions\Microsoft\ManagedProjectSystem\Microsoft.VisualStudio.ProjectSystem.Managed.VS.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Threading.17.x\Microsoft.VisualStudio.Threading.dll",
+        'System.ComponentModel.Composition.dll','System.Windows.Forms.dll','System.Web.Extensions.dll',
+        "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
+    )
+    & $compiler /nologo /target:library "/out:$stage\SeamlessDebug.dll" ($debugLibs | ForEach-Object {"/reference:$_"}) (Join-Path $source 'VisualStudio\SeamlessAttach.cs')
+    if($LASTEXITCODE -ne 0){throw 'Visual Studio のアタッチ処理をビルドできませんでした。'}
+}
 Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\extension.vsixmanifest') -Destination $stage
 Set-Content -LiteralPath (Join-Path $stage 'server-path.txt') -Value $dll -Encoding UTF8
 @'
@@ -60,7 +80,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $vsix=Join-Path $target 'SeamlessRel.vsix'
 $package=[IO.Compression.ZipArchive]::new([IO.File]::Create($vsix),[IO.Compression.ZipArchiveMode]::Create)
 try{
-    foreach($name in @('[Content_Types].xml','extension.vsixmanifest','SeamlessRelClient.dll','server-path.txt')){
+    foreach($name in @('[Content_Types].xml','extension.vsixmanifest','SeamlessRelClient.dll','SeamlessDebug.dll','server-path.txt')){
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($package,(Join-Path $stage $name),$name) | Out-Null
     }
 }finally{$package.Dispose()}

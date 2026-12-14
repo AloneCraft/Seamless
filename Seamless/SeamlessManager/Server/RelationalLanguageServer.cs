@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 namespace Seamless.Management.Server;
 // stdout は LSP のフレーム専用。DB の起動や利用者プロジェクトのビルドは行わない。
 internal sealed class RelationalLanguageServer(Stream input,Stream output){
@@ -10,6 +11,7 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
     }
     private readonly Dictionary<string,Document> documents=new(OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
     private bool shutdown;
+    private bool confirmMultiFileEdits;
     internal static Task<int> RunAsync(Stream input,Stream output,CancellationToken cancellationToken)=>
         new RelationalLanguageServer(new BufferedStream(input),output).RunAsync(cancellationToken);
     private async Task<int> RunAsync(CancellationToken cancellationToken){
@@ -26,6 +28,9 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
                 object? result=null;
                 switch(method){
                 case "initialize":
+                    this.confirmMultiFileEdits=args.TryGetProperty("capabilities",out var capabilities)&&
+                        capabilities.TryGetProperty("workspace",out var workspace)&&workspace.TryGetProperty("workspaceEdit",out var workspaceEdit)&&
+                        workspaceEdit.TryGetProperty("changeAnnotationSupport",out var annotation)&&annotation.ValueKind==JsonValueKind.Object;
                     result=new{capabilities=new{
                         positionEncoding="utf-16",textDocumentSync=new{openClose=true,change=1,save=new{includeText=true}},
                         completionProvider=new{triggerCharacters=new[]{".","@"," "}},hoverProvider=true,
@@ -68,6 +73,13 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
                 case "textDocument/documentSymbol":case "textDocument/formatting":case "textDocument/definition":
                 case "textDocument/references":case "textDocument/prepareRename":case "textDocument/rename":case "textDocument/codeAction":
                     result=this.Analyze(DocumentUri(args)).Request(method,args,cancellationToken);
+                    if(this.confirmMultiFileEdits&&method is "textDocument/rename" or "textDocument/codeAction"){
+                        var node=JsonSerializer.SerializeToNode(result);
+                        if(node is JsonArray actions){
+                            foreach(var action in actions){ConfirmMultiFileEdits(action?["edit"]);}
+                        }else{ConfirmMultiFileEdits(node);}
+                        result=node;
+                    }
                     break;
                 default:
                     if(request){await this.SendAsync(new{jsonrpc="2.0",id,error=new{code=-32601,message="対応していないメソッドです。"}},cancellationToken);}
@@ -84,11 +96,26 @@ internal sealed class RelationalLanguageServer(Stream input,Stream output){
         }
         return this.shutdown?0:1;
     }
+    private static void ConfirmMultiFileEdits(JsonNode? edit){
+        if(edit?["documentChanges"] is not JsonArray{Count:>1} changes){return;}
+        const string id="seamless.references";
+        edit["changeAnnotations"]=new JsonObject{
+            [id]=new JsonObject{["label"]="REL と呼び出し元の変更を確認",["needsConfirmation"]=true}
+        };
+        foreach(var change in changes){
+            foreach(var item in change!["edits"]!.AsArray()){item!["annotationId"]=id;}
+        }
+    }
     private static Uri DocumentUri(JsonElement args){
         var uri=new Uri(args.GetProperty("textDocument").GetProperty("uri").GetString()!,UriKind.Absolute);
         if(!uri.IsFile||uri.IsUnc||!SourceEditor.IsRelationalPath(uri.LocalPath)){
             throw new ArgumentException("ローカルの .rel ファイルを指定してください。");
         }
+        // VS Code の file:///g%3A/... は .NET では /g:/... となり、現在ドライブの相対パスになる。
+        if(OperatingSystem.IsWindows()&&uri.LocalPath is ['/',var drive,':','/',..]&&char.IsAsciiLetter(drive)){
+            uri=new Uri(uri.LocalPath[1..]);
+        }
+        if(!Path.IsPathFullyQualified(uri.LocalPath)){throw new ArgumentException("ローカルの絶対パスを指定してください。");}
         return uri;
     }
     private RelationalLanguageModel Analyze(Uri uri){

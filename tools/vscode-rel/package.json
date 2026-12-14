@@ -22,7 +22,14 @@
     "Programming Languages"
   ],
   "contributes": {
+    "breakpoints": [
+      { "language": "seamless-rel" }
+    ],
     "commands": [
+      {
+        "command": "seamless.attachServer",
+        "title": "Seamless: 実行中の Server を照合"
+      },
       {
         "command": "seamless.selectBuildProfile",
         "title": "Seamless: ビルド構成と C# 最適化を選択",
@@ -31,6 +38,7 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "seamless.attachServer", "when": "false" },
         {
           "command": "seamless.selectBuildProfile",
           "when": "seamless.hasDatabaseProject"
@@ -40,6 +48,12 @@
     "configuration": {
       "title": "Seamless",
       "properties": {
+        "seamless.attachServerRoot": {
+          "type": "string",
+          "scope": "resource",
+          "default": "",
+          "description": "アタッチ先の管理領域。空欄ではこのソリューションのテスト用 Server を対象とします。"
+        },
         "seamless.buildConfiguration": {
           "type": "string",
           "scope": "resource",

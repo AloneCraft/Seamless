@@ -15,8 +15,14 @@ internal static partial class DevelopmentSolution{
         var server=Directory.CreateDirectory(Path.Combine(root,"Server")).FullName;
         var client=Directory.CreateDirectory(Path.Combine(root,"Client")).FullName;
         Directory.CreateDirectory(Path.Combine(server,"Database"));
-        var solution=new XElement("Solution",new XElement("Configurations",Profiles.Select(profile=>new XElement("BuildType",new XAttribute("Name",profile)))),
-            new XElement("Project",new XAttribute("Path","Server/Server.csproj")),new XElement("Project",new XAttribute("Path","Client/Client.csproj")));
+        // VS の二つ目の構成セレクターを Server と Client の共通設定にする。実行アーキテクチャは全て AnyCPU。
+        (string Label,string Mode)[] modes=[("C# Default (標準)","Default"),("C# On (オン)","On"),("C# Off (オフ)","Off")];
+        XElement Project(string path)=>new("Project",new XAttribute("Path",path),modes.Select(mode=>
+            new XElement("Platform",new XAttribute("Solution","*|"+mode.Label),new XAttribute("Project","CSharp"+mode.Mode))));
+        var solution=new XElement("Solution",new XElement("Configurations",
+            Profiles.Select(profile=>new XElement("BuildType",new XAttribute("Name",profile))),
+            modes.Select(mode=>new XElement("Platform",new XAttribute("Name",mode.Label)))),
+            Project("Server/Server.csproj"),Project("Client/Client.csproj"));
         solution.Save(Path.Combine(root,name+".slnx"));
         File.WriteAllText(Path.Combine(root,"Directory.Build.props"),Properties.Replace("@profiles@",string.Join(';',Profiles)));
         // 配布フィードは検証済みの固定版 [version] を返す。開発用の版番号だけに括弧を補う。
@@ -44,10 +50,14 @@ internal static partial class DevelopmentSolution{
         <Project TreatAsLocalProperty="Configuration">
           <PropertyGroup>
             <Configurations>@profiles@</Configurations>
+            <Platforms>CSharpDefault;CSharpOn;CSharpOff</Platforms>
+            <PlatformTarget>AnyCPU</PlatformTarget>
             <Configuration Condition="'$(Configuration)' == 'Release' and '$(_IsPublishing)' == 'true'">Release-O3</Configuration>
             <Configuration Condition="'$(Configuration)' == ''">Debug-O0</Configuration>
             <SeamlessFlavor>$(Configuration.Split('-')[0])</SeamlessFlavor>
             <SeamlessOptimizationLevel>$([System.Text.RegularExpressions.Regex]::Match('$(Configuration)', '[0-3]$').Value)</SeamlessOptimizationLevel>
+            <SeamlessCompilerOptimization Condition="'$(SeamlessCompilerOptimization)' == '' and '$(Platform)' == 'CSharpOn'">On</SeamlessCompilerOptimization>
+            <SeamlessCompilerOptimization Condition="'$(SeamlessCompilerOptimization)' == '' and '$(Platform)' == 'CSharpOff'">Off</SeamlessCompilerOptimization>
             <SeamlessCompilerOptimization Condition="'$(SeamlessCompilerOptimization)' == ''">Default</SeamlessCompilerOptimization>
             <Optimize>false</Optimize>
             <Optimize Condition="'$(SeamlessCompilerOptimization)' == 'On' or ('$(SeamlessCompilerOptimization)' == 'Default' and '$(SeamlessFlavor)' == 'Release')">true</Optimize>

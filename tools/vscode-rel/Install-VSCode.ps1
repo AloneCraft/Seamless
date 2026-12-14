@@ -2,7 +2,7 @@
 param(
     # 入れる先の拡張機能のフォルダ。既定は VS Code の拡張機能のフォルダ(%USERPROFILE%\.vscode\extensions)。
     [string]$ExtensionsRoot=(Join-Path $env:USERPROFILE '.vscode\extensions'),
-    [string]$ServerPath=(Join-Path $PSScriptRoot '..\..\Seamless\Database\Server\bin\Debug\net10.0\Server.dll'),
+    [string]$ServerPath,
     # 入れた物を消す。
     [switch]$Uninstall
 )
@@ -22,6 +22,10 @@ if($Uninstall){
     }
     return
 }
+$prepared=Test-Path -LiteralPath (Join-Path $source 'editor-kit.json')
+if(!$ServerPath){
+    $ServerPath=if($prepared){Join-Path $source 'LanguageServer/Server.dll'}else{Join-Path $source '../../Seamless/Database/Server/bin/Debug/net10.0/Server.dll'}
+}
 $dll=(Get-Item -LiteralPath $ServerPath).FullName
 if(-not (Test-Path -LiteralPath ([IO.Path]::ChangeExtension($dll,'runtimeconfig.json')))){throw '実行可能な Server.dll を指定してください。'}
 New-Item -ItemType Directory -Force -Path (Join-Path $target 'syntaxes') | Out-Null
@@ -29,9 +33,14 @@ Copy-Item -LiteralPath (Join-Path $source 'package.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'package-lock.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'extension.js') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'profile.js') -Destination $target
+Copy-Item -LiteralPath (Join-Path $source 'attach.js') -Destination $target
 Set-Content -LiteralPath (Join-Path $target 'server-path.txt') -Value $dll -Encoding UTF8
-& npm ci --prefix $target --ignore-scripts --no-audit --no-fund
-if($LASTEXITCODE -ne 0){throw 'LSP クライアントの依存関係を復元できませんでした。'}
+if($prepared){
+    Copy-Item -LiteralPath (Join-Path $source 'node_modules') -Destination $target -Recurse -Force
+}else{
+    & npm ci --prefix $target --ignore-scripts --no-audit --no-fund
+    if($LASTEXITCODE -ne 0){throw 'LSP クライアントの依存関係を復元できませんでした。'}
+}
 Copy-Item -LiteralPath (Join-Path $source 'language-configuration.json') -Destination $target
 Copy-Item -LiteralPath (Join-Path $source 'syntaxes\rel.tmLanguage.json') -Destination (Join-Path $target 'syntaxes')
 Write-Output ('入れました: '+$target)

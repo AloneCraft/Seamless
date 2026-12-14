@@ -14,7 +14,7 @@ public sealed class RelationalLanguageServerTests{
             input.Write(Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\n\r\n"));
             input.Write(body);
         }
-        Send("initialize",new{});
+        Send("initialize",new{capabilities=new{workspace=new{workspaceEdit=new{documentChanges=true,changeAnnotationSupport=new{}}}}});
         foreach(var (method,args) in requests){Send(method,args);}
         Send("shutdown",new{});
         Send("exit",new{});
@@ -86,6 +86,8 @@ public sealed class RelationalLanguageServerTests{
         var replacement=Assert.Single(edits[1].GetProperty("edits").EnumerateArray());
         Assert.Equal(2,replacement.GetProperty("range").GetProperty("start").GetProperty("line").GetInt32());
         Assert.Equal("注文検索",replacement.GetProperty("newText").GetString());
+        var annotation=replacement.GetProperty("annotationId").GetString()!;
+        Assert.True(responses[2].GetProperty("result").GetProperty("changeAnnotations").GetProperty(annotation).GetProperty("needsConfirmation").GetBoolean());
     }
     [Fact]
     public async Task SchemaRenameKeepsUnrelatedNamespacesAndUnqualifiedNames(){
@@ -249,7 +251,7 @@ public sealed class RelationalLanguageServerTests{
     [Fact]
     public async Task SignatureHelpReferencesAndFormattingPreserveComments(){
         var uri=Document();
-        const string text="int 差(int 先, int 後) = 先 - 後\nint 利用() = 差(3, 2)\n対象 =\n  商品\n  where 在庫数 == 0\n";
+        const string text="int 差(int 先, int 後) = 先 - 後\nint 利用() = 差(3, 2)\n対象 =\n  商品 // 在庫一覧\n  where 在庫数 == 0\n";
         var textDocument=new{uri};
         var responses=await Exchange(
             ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
@@ -265,17 +267,21 @@ public sealed class RelationalLanguageServerTests{
         Assert.All(edits,item=>Assert.Equal("    ",item.GetProperty("newText").GetString()));
     }
     [Fact]
-    public async Task RenameRejectsCaptureEvenWhenNewSourceWouldCompile(){
+    public async Task RenameRejectsConflictWithColumn(){
         var uri=Document();
         const string text="絞る(int 個数)\n    商品\n    where 在庫数 == 個数";
         var responses=await Exchange(
             ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
             ("textDocument/rename",new{textDocument=new{uri},position=new{line=0,character=7},newName="在庫数"}));
-        Assert.Contains("参照先",responses[2].GetProperty("error").GetProperty("message").GetString());
+        Assert.Contains("競合",responses[2].GetProperty("error").GetProperty("message").GetString());
     }
     [Fact]
     public async Task CompletionAndDiagnosticsUseTheUnsavedDocument(){
         var uri=Document();
+        if(OperatingSystem.IsWindows()){
+            var driveSeparator=uri.IndexOf(':',"file:///".Length);
+            uri=uri[..driveSeparator]+"%3A"+uri[(driveSeparator+1)..];
+        }
         const string text="対象 = 商品 |> where 在庫";
         var responses=await Exchange(
             ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),

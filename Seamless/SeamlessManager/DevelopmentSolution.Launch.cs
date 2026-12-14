@@ -61,15 +61,18 @@ internal static partial class DevelopmentSolution{
         const string attach="実行中の Server にアタッチ";
         foreach(var program in programs){
             Directory.CreateDirectory(Path.Combine(root,program,"Properties"));
-            Write(program+"/Properties/launchSettings.json",new{profiles=new Dictionary<string,object>{
+            var profiles=new Dictionary<string,object>{
                 [program]=new{commandName="Project",workingDirectory="$(MSBuildProjectDirectory)/..",commandLineArgs="--development ."}
-            }});
+            };
+            if(program=="Server"){profiles[attach]=new{commandName="SeamlessAttach"};}
+            Write(program+"/Properties/launchSettings.json",new{profiles});
         }
-        object Project(string program)=>new{Path=program+"\\"+program+".csproj",Action="Start",DebugTarget=program};
+        object Project(string program,string? target=null)=>new{Path=program+"\\"+program+".csproj",Action="Start",DebugTarget=target??program};
         Write(name+".slnLaunch",new[]{
             new{Name=server,Projects=new[]{Project("Server")}},
             new{Name=both,Projects=new[]{Project("Server"),Project("Client")}},
-            new{Name="Client",Projects=new[]{Project("Client")}}
+            new{Name="Client",Projects=new[]{Project("Client")}},
+            new{Name=attach,Projects=new[]{Project("Server",attach)}}
         });
         // 同時起動の各プロセスと事前ビルドが、同じワークスペースの選択を読む。
         Write(".vscode/settings.json",new Dictionary<string,string>{
@@ -94,7 +97,7 @@ internal static partial class DevelopmentSolution{
             version="0.2.0",
             configurations=new[]{
                 Launch("Server",server,1,false),Launch("Client","Client",3,false),
-                (object)new{name=attach,type="coreclr",request="attach",processId="${command:pickProcess}",justMyCode=false,presentation=new{order=4}},
+                (object)new{name=attach,type="coreclr",request="attach",processId="${command:seamless.attachServer}",justMyCode=false,presentation=new{order=4}},
                 Launch("Server","Server (同時起動)",5,true),Launch("Client","Client (同時起動)",6,true)
             },
             compounds=new[]{new{name=both,configurations=new[]{"Server (同時起動)","Client (同時起動)"},preLaunchTask=build,stopAll=true,presentation=new{order=2}}}
