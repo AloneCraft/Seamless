@@ -8,14 +8,24 @@ public partial class 管理ワークスペース{
     private readonly HashSet<string> 開いた管理ソース=new(StringComparer.Ordinal);
 
     private bool? 作成後に開くIDE;
-    private Task 管理ソースを開くAsync(文書状態 文書,bool visualStudio)=>this.処理Async(async()=>{
+    private Task 管理ソースを開くAsync(文書状態 文書,bool? visualStudio)=>this.処理Async(async()=>{
+        // Manager だけで開き直すときも、所有者と DB に結び付いた作業先を使う。
+        // 未保存の文書を選び直す場合はファイルの再評価で編集内容を置き換えない。
+        if(visualStudio is null&&(!this.管理ソースを開けるか||this.プロジェクト未保存か)){
+            this.専用プロジェクトを開く(文書);
+            return;
+        }
+        var owner=(IManagedDatabaseSourceOperations)this.管理操作;
+        var path=await owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
+        if(path is null&&visualStudio is null){
+            this.専用プロジェクトを開く(文書);
+            return;
+        }
         this.ツリーの入力を確認(文書);
         await this.定義編集を同期Async(文書);
         if(文書.未保管か){await this.下書き保管本体Async(文書);}
         if(文書.未保管か||文書.未確定操作 is not null){throw new ManagementException("Conflict","追加の編集または適用結果を確認してください。");}
         await this.管理ソースの下書きを読むAsync(文書);
-        var owner=(IManagedDatabaseSourceOperations)this.管理操作;
-        var path=await owner.DevelopmentProjectAsync(文書.定義.Id,null,this.寿命.Token);
         if(path is null){
             this.プロジェクト保存開始時(文書);
             this.作成後に開くIDE=visualStudio;
@@ -30,7 +40,7 @@ public partial class 管理ワークスペース{
         this.作成済みプロジェクト=await ((IManagementSourceOperations)this.管理操作).OpenSourceProjectAsync(request,this.寿命.Token);
         this.専用プロジェクトを開く(文書);
         if(this.作成済みプロジェクト.HasConflict){throw new ManagementException("Conflict","IDE と下書きの差分を確認してください。");}
-        await this.IDEを起動Async(文書.定義.Id,visualStudio);
+        if(visualStudio is{} ide){await this.IDEを起動Async(文書.定義.Id,ide);}
     },"開発ソリューションを開いています",時計対象:文書.DB.Name);
     private async Task IDEを起動Async(string id,bool visualStudio){
         var path=await ((IManagedDatabaseSourceOperations)this.管理操作).OpenManagedDatabaseSourceAsync(id,visualStudio,this.寿命.Token);

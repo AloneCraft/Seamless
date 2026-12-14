@@ -19,6 +19,35 @@ public sealed partial class SourceProjectBuildInspection{
         Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>DevelopmentSolution.CompareInputs(debug,changed)).Code);
     }
     [Fact]
+    public void DevelopmentSolutionKeepsPublishedFilesWhenInputsAreAddedRenamedOrRemoved(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"files-"+Guid.NewGuid().ToString("N"));
+        var definition=RelationalProjectDefinition();
+        var original=definition.Source;
+        var (workspace,_)=SourceWorkspace.CreatePackageProjectCore(root,new(definition,1,0),original,definition.Database,null,true);
+        var binding=workspace.State.ProjectBinding!;
+        var first=Path.Combine(root,"Server","Database","追加.cs");
+        var other=Path.Combine(root,"Server","Database","改名.cs");
+        const string text="namespace RELサンプル; internal class 追加 {}";
+        SourceWorkspace Evaluate(string path){
+            var name=Path.GetFileName(path);
+            return SourceWorkspace.ImportProject(binding with{Files=[..binding.Files,new(name,path)]},original with{Files=[..original.Files,new(name,text)]});
+        }
+        File.WriteAllText(first,text);
+        var added=Evaluate(first);
+        Assert.True(added.HasUnappliedChanges);
+        Assert.Equal(original.Files,added.State.Published.Files);
+        File.Move(first,other);
+        var renamed=Evaluate(other);
+        Assert.True(renamed.HasUnappliedChanges);
+        Assert.Equal(original.Files,renamed.State.Published.Files);
+        File.Delete(other);
+        Assert.False(SourceWorkspace.ImportProject(binding,original).HasUnappliedChanges);
+        var deleted=SourceWorkspace.ImportProject(binding with{Files=binding.Files[..1]},original with{Files=original.Files[..1]});
+        Assert.True(deleted.HasUnappliedChanges);
+        Assert.Equal(original.Files,deleted.State.Published.Files);
+        Assert.True(File.Exists(binding.Files[1].FullPath));
+    }
+    [Fact]
     public void DevelopmentSolutionMergesFromLastSharedDraftAndPreservesConflicts(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"merge-"+Guid.NewGuid().ToString("N"));
         var definition=RelationalProjectDefinition();

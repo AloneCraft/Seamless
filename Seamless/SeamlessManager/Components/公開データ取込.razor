@@ -6,8 +6,8 @@
         <span role="status">@(確定中か?"テスト用 DB を退避して切り替えています…":"公開データをテスト用の別世代に取り込んでいます…")</span>
         <button type="button" class="控えめボタン" @onclick="中断">中断</button>
     }else if(候補 is{} 確認){
-        <div><strong>@対象.Database!.Name のテスト用 DB v@確認.TestVersion を置き換えますか？</strong>
-            <small>公開版 v@確認.PublishedVersion · 取得 @確認.SavedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss zzz") · 検証後 @確認.Rows 行</small>
+        <div><strong>@対象.Database!.Name のテスト用 DB @($"v{確認.TestVersion}") を置き換えますか？</strong>
+            <small>公開版 @($"v{確認.PublishedVersion}") · 取得 @確認.SavedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss zzz") · 検証後 @確認.Rows 行</small>
             <small>前回のテストデータは退避します。公開 DB の行は変わりません。</small>
         </div>
         <button type="button" class="主要ボタン" disabled="@無効か" @onclick="()=>操作時Async(DevelopmentDataAction.Confirm)">退避して置き換える</button>

@@ -542,7 +542,7 @@
                             <button type="button" class="控えめボタン" disabled="@操作中か" aria-expanded="@((下段 is not null).ToString().ToLowerInvariant())" @onclick="()=>定義の生成コード表示時Async(文書.DB.Id)">@表示文言.取得(下段 is null?"全ソースを表示":"生成コードを閉じる")</button>
                             @if(ソース操作できるか&&文書.DB変更 is not{Delete:true}&&権限があるか(文書.DB.Name,ManagementPermission.Edit)){
                                 <button type="button" class="控えめボタン" disabled="@(操作中か||文書.未確定操作 is not null)" @onclick="()=>プロジェクト保存開始時(文書)">@表示文言.取得("プロジェクト保存")</button>
-                                <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>専用プロジェクトを開く(文書)">@表示文言.取得("プロジェクトを開く")</button>
+                                <button type="button" class="控えめボタン" disabled="@操作中か" @onclick="()=>管理ソースを開くAsync(文書,null)">@表示文言.取得("プロジェクトを開く")</button>
                             }
                         }
                         @if(オンラインバックアップ対応か&&文書.基準版>0&&!文書.DB.IsSystem&&現在対象文書 is not{スキーマか:true}&&権限があるか(文書.DB.Name,ManagementPermission.Manage)){
