@@ -294,6 +294,21 @@ public sealed class RelationalLanguageServerTests{
         });
     }
     [Fact]
+    public async Task VisualStudioQuickActionUsesTheSelectionInsideTheLine(){
+        var uri=Document();
+        const string text="東京の顧客 = 顧客 |> where 地域 == \"東京\"";
+        var end=new{line=0,character=text.Length};
+        var range=new{start=new{line=0,character=0},end};
+        var context=new{_vs_selectionRange=new{start=new{line=0,character=8},end}};
+        var responses=await Exchange(
+            ("textDocument/didOpen",new{textDocument=new{uri,version=1,text}}),
+            ("textDocument/codeAction",new{textDocument=new{uri},range,context}));
+        var action=Assert.Single(responses[2].GetProperty("result").EnumerateArray(),item=>item.GetProperty("title").GetString()=="処理をビューへ抽出");
+        var edit=action.GetProperty("edit").GetProperty("documentChanges")[0].GetProperty("edits")[0];
+        Assert.Equal(8,edit.GetProperty("range").GetProperty("start").GetProperty("character").GetInt32());
+        Assert.Equal("抽出",edit.GetProperty("newText").GetString());
+    }
+    [Fact]
     public async Task ExtractAndInlineKeepOriginalCodeAndCaptureTypedColumns(){
         var uri=Document();
         const string text="元 = 商品 |> where 在庫数 == 0\n\n次 = 元\n\n計算 = 商品 |> extend 計 = 在庫数 * 単価\n";

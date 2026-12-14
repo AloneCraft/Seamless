@@ -153,7 +153,12 @@ internal sealed partial class RelationalLanguageModel{
                 detail=Signature(item),range=this.Range(Span(item.Span)),selectionRange=this.Range(Span(item.Name.Span))}).ToArray();
         }
         if(method=="textDocument/formatting"){return this.Format();}
-        if(method=="textDocument/codeAction"){return this.Actions(args.GetProperty("range"));}
+        if(method=="textDocument/codeAction"){
+            // Visual Studio は range に行全体、context._vs_selectionRange に実際の選択範囲を渡す。
+            var selected=args.TryGetProperty("context",out var context)&&context.TryGetProperty("_vs_selectionRange",out var span)
+                &&span.ValueKind==JsonValueKind.Object?span:args.GetProperty("range");
+            return this.Actions(selected);
+        }
         var position=this.Offset(args.GetProperty("position"));
         if(method=="textDocument/completion"){
             var result=NativeRuntime.CompleteRelational(this.definition,this.definition.Source,this.path,position,false,cancellationToken);
