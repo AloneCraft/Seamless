@@ -31,12 +31,33 @@ REL の補完とリファクタリング、起動中の Server への接続に�
 - Debug と Release のそれぞれに DB 最適化 O0～O3 があります。C# 最適化は標準、オン、オフから独立に選びます。たとえば `dotnet build 販売管理.slnx -c Debug-O3 -p:SeamlessCompilerOptimization=Off` は DB を最終段階まで最適化し、C# 最適化を切ります。
 - 最適化だけを変えて公開するときも、対象の構成でビルドし、次の手順で DLL を検査・取り込みます。構成を選んだだけでは適用されません。取り込んだ DLL だけが公開版と異なる場合は「定義一致・成果物相違」と表示されます。
 
+## 型付き API を試す
+
+RELサンプルを選んで「公開データを取り込む」を実行した場合は、生成された `Client/Program.cs` の `database` を作る行の後に次の例を追加できます。引数や行の型は公開するビューと関数から生成されます。
+
+```csharp
+var page = await database.在庫切れ商品Async(20, stop.Token);
+foreach (var row in page.Rows)
+    Console.WriteLine($"{row.商品ID} {row.名前} {row.在庫数}");
+if (page.HasMore) Console.WriteLine("続きがあります");
+```
+
+全件を一つずつ処理する場合は次のように書きます。これは先ほどの一覧とは独立した問い合わせで、先頭から読み取ります。
+
+```csharp
+await foreach (var row in database.在庫切れ商品StreamAsync(stop.Token))
+    Console.WriteLine($"{row.商品ID} {row.名前} {row.在庫数}");
+```
+
+GUI でも同じメソッドを使えます。たとえば WPF では `DataGrid.ItemsSource` に `page.Rows` を設定し、取消ボタンからその操作の `CancellationTokenSource` を取り消します。[WPF の試験例](../Tests/Management.Tests/Fixtures/PublishedClient.Wpf.cs.txt) には、一覧、全件、取消後の再取得、単一値を取得するコードがあります。
+
 ## DB 定義の公開とアプリの発行
 
 1. 同じソリューションを Release 構成でビルドします。元の Manager でプロジェクトを開き、構成と C# 最適化を IDE に合わせます。未反映の編集があれば「DB下書きへ反映」を選びます。登録クエリを含む自動検証中は、再度開くまでに時間がかかることがあります。
    再度プロジェクトを開き、「ビルド成果物を検査」で `Server/bin/<構成>/<C# 設定>/net10.0/Database/Seamless.UserDatabase.dll` を指定して「検査」します。同じ DB 最適化段階の Debug と比べて、ファイル、条件付きコンパイルの定義と有効な行を確認します。
 2. 検査済みの成果物を取り込み、DB 画面で移行、制約、依存クエリを確認します。「この変更を適用」で初めて公開元に反映します。公開時点の行を引き継ぎます。テスト側で加えた行や Server の独自処理は適用対象に含めません。
    登録クエリがある場合は、検査した DB の DLL を参照してクエリもビルドし、確認した組み合わせで公開します。確認を取り消したとき、別の DLL を選んだとき、登録クエリの版が進んだときは、変更内容をもう一度確認します。
+   公開後は同じプロジェクトを開き、同期基準が公開版に進んだことを確認できます。公開中に追加の編集があった場合は差分を確認してください。結果が不明な場合は先に操作結果を照会します。
 3. アプリの変更は必要な側だけを `dotnet publish Server/Server.csproj -c Release-O3` または `dotnet publish Client/Client.csproj -c Release-O3` で発行します。発行したアプリの起動時は `--root` で対象の管理領域を明示します。検査用 PDB は開発側で保管します。
 
 ## 復旧と競合
