@@ -6,6 +6,7 @@ namespace Seamless.Management.Server;
 
 public sealed record ManagementHostOptions(string Root,ManagementExecutionMode Mode){
     internal ManagerSolutionStartup? SolutionStartup{get;init;}
+    internal DevelopmentDatabase? DevelopmentDatabase{get;init;}
     internal bool DevelopmentCalibrationComparison{get;init;}
     public string? Certificate{get;init;}
     public string? CertificatePassword{get;init;}
@@ -24,7 +25,7 @@ public sealed record ManagementHostOptions(string Root,ManagementExecutionMode M
 }
 
 /// <summary>DBを所有するアプリに、共通Manager・設定・管理受付の寿命を組み込む。</summary>
-public sealed class ManagementApplicationHost:IAsyncDisposable{
+public sealed partial class ManagementApplicationHost:IAsyncDisposable{
     private ManagementStore? store;
     private bool ownsStore;
     private ManagementService? service;
@@ -108,6 +109,10 @@ public sealed class ManagementApplicationHost:IAsyncDisposable{
         };
         ManagementStartupTiming.Write("recover-management-service",started);
         this.certificate=X509CertificateLoader.LoadPkcs12FromFile(certificatePath,password);
+        // テスト世代の切り替えと実際の読み込みが完了する前に接続を公開しない。
+        if(options?.DevelopmentDatabase is{} development){
+            this.service.StartDevelopmentDatabase(development,cancellation);
+        }
         this.concurrent=new(this.service,capacity);this.Operations=this.concurrent;
         started=Environment.TickCount64;
         this.Manager=await ManagerWebHost.StartAsync(this.concurrent,()=>this.service.SdkBuilder,options?.ManagerPort??running.ManagerPort,cancellationToken:cancellation,

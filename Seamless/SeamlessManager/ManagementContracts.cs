@@ -182,9 +182,15 @@ public sealed record SeedBatchRequest(string ValidationDatabaseId,SeedTable[] Ta
 public sealed record ExecutionRow(JsonElement Value);
 public sealed record LoginRequest(string Name,string Password);
 public sealed record LoginResult(string Token,DateTimeOffset ExpiresAt,UserInfo User);
+/// <summary>ローカル所有者が照合したテスト世代。比較値の null は比較対象がないか、現在は確認できないことを表す。</summary>
+public sealed record TestDatabaseInfo(string DefinitionId,string Database,long BaseVersion,long Version,long DraftRevision,
+    int ProcessId,string Configuration,bool? CompilerOptimized,Guid ModuleVersionId,string BundleHash,bool MatchesStartupBuild,
+    bool? MatchesOutput,bool? MatchesFiles,bool? MatchesSynchronized,bool? MatchesDraft,bool? MatchesPublished,
+    long? DataVersion,DateTimeOffset? DataSavedAt,DateTimeOffset CheckedAt);
 public sealed record ServerInfo(Guid InstanceId,string ProductVersion,string OperatingSystem,string[] Capabilities){
     /// <summary>運用・開発など、このサーバーの置き場所を見分ける名前。起動設定から渡し、管理領域には保存しない。未設定なら null。</summary>
     public string? EnvironmentName{get;init;}
+    public TestDatabaseInfo? TestDatabase{get;init;}
     /// <summary>OS所有者向けIPCの名前。起動ごとに変わるため、同じPCのGatewayへ所有者としてつなぐときはここから受け取る。</summary>
     public string? OwnerPipeName{get;init;}
 }

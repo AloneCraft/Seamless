@@ -19,7 +19,7 @@ internal sealed partial class SourceBuildArtifactStore{
     }
 
     internal static string? HostCompatibilityError(SourceProjectBuild build,Dictionary<string,string> hostHashes){
-        if(ManifestFormat(build)!=2){return null;}
+        if(ManifestFormat(build)==1){return null;}
         using var capture=SourceBuildArtifactInspector.CaptureFiles(CancellationToken.None);
         foreach(var file in Files(build).Where(file=>file.Shared)){
             var path=FilePath(build,file,"");
@@ -40,8 +40,9 @@ internal sealed partial class SourceBuildArtifactStore{
                 var manifest=capture.Read(Path.Combine(path,manifestName));
                 if(!manifest.AsSpan().SequenceEqual(ManifestBytes(build))){throw new ManagementException("BuildMismatch","保管済み成果物のマニフェストが異なります。");}
             }
-            var files=Files(build);var hostShared=ManifestFormat(build)==2;
+            var files=Files(build);var format=ManifestFormat(build);var hostShared=format!=1;
             foreach(var file in files){
+                if(format==3&&manifestName!="manifest.json"&&file.File=="module.pdb"){continue;}
                 if(plansOnly&&hostShared&&file.Shared){continue;}
                 var filePath=file.File=="module.dll"?Path.Combine(path,moduleName):FilePath(build,file,path);
                 if(hostShared&&file.Shared){
@@ -75,7 +76,9 @@ internal sealed partial class SourceBuildArtifactStore{
     internal static void WriteGeneration(CapturedSourceBuild captured,string directory,string? moduleName=null){
         var build=captured.Build;var files=StoredFiles(build);
         var paths=StoredPaths(build).ToArray();
+        var release=ManifestFormat(build)==3;
         for(var index=0;index<files.Length;index++){
+            if(release&&files[index].File=="module.pdb"){continue;}
             var bytes=captured.Bytes(paths[index]);
             if(Convert.ToHexString(SHA256.HashData(bytes))!=files[index].Sha256){throw new ManagementException("BuildMismatch","捕捉済み成果物が変更されています。");}
             var name=files[index].File;
@@ -106,7 +109,7 @@ internal sealed class CapturedSourceBuild:IDisposable{
         }
     }
     internal byte[] AssemblyBytes=>this.Bytes(this.Build.AssemblyPath);
-    internal byte[] PdbBytes=>this.Bytes(Path.ChangeExtension(this.Build.AssemblyPath,".pdb"));
+    internal byte[]? PdbBytes=>this.files.Capture.Files.GetValueOrDefault(Path.ChangeExtension(this.Build.AssemblyPath,".pdb"));
     internal byte[] Bytes(string path){ObjectDisposedException.ThrowIf(this.disposed!=0,this);return this.files.Capture.Files[Path.GetFullPath(path)];}
     internal byte[]? PrivateDependency(string name){
         var dependency=this.Build.Dependencies.SingleOrDefault(item=>!item.Shared&&string.Equals(item.Name,name,StringComparison.OrdinalIgnoreCase));

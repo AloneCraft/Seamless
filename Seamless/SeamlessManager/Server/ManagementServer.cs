@@ -133,7 +133,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                             info=info with{Capabilities=[..info.Capabilities,"OwnerExternalTransferV1"]};
                         }
                     }else{
-                        info=info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
+                        info=info with{TestDatabase=this.service.ReadTestDatabase(),Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
                     }
                     if(this.localBrowser is not null){info=info with{Capabilities=[..info.Capabilities,"LocalBrowserV1"]};}
                 }
@@ -147,6 +147,14 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             }
             using var requestCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
             var operationToken=requestCancellation.Token;
+            if(request.Operation is "developmentData" or "inspectDevelopmentData" or "prepareDevelopmentData" or "confirmDevelopmentData" or "cancelDevelopmentData"){
+                if(owner is null){throw new ManagementException("Permission","公開データの取り込みには所有者 IPC が必要です。");}
+                if(this.execution is{} dataExecution){executionLease=await dataExecution.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
+                var developmentResult=request.Operation=="developmentData"
+                    ?await this.service.TransferDevelopmentDataAsync(owner.Account(),ManagementJson.Read<DevelopmentDataRequest>(request.Payload),operationToken)
+                    :this.service.ReceiveDevelopmentData(owner.Account(),request.Operation,ManagementJson.Read<DevelopmentDataTransfer>(request.Payload),operationToken);
+                await this.Send(stream,request.Id,"result",developmentResult);return;
+            }
             if(request.Operation is "sourceDirectory" or "sourceLocation" or "sourceProject" or "sourceSynchronize" or "sourceCreate" or "sourceSaveDraft" or "sourceInspectBuild" or "sourceImportBuild" or "sourceImportedBuild" or "sourceFindImportedBuild" or "sourceInspectConflict" or "sourceResolveConflict"){
                 if(owner is null){throw new ManagementException("Permission","開発ソースはOS所有者を確認したローカルIPCでのみ操作できます。");}
                 if(this.execution is{} sourceExecution){executionLease=await sourceExecution.EnterExecutionAsync(operationToken).ConfigureAwait(false);}

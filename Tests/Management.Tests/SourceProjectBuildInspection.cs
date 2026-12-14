@@ -205,10 +205,11 @@ public sealed partial class SourceProjectBuildInspection{
         await operations.SaveDraftAsync(new(competing,0,activeVersion.Version,activeVersion.Version));
         Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>sources.InspectSourceProjectBuildAsync(request))).Code);
     }
-    private static async Task Build(string project,string artifacts,string configuration="Debug"){
+    private static async Task Build(string project,string artifacts,string configuration="Debug",bool databaseOnly=false){
         var executable=Environment.GetEnvironmentVariable("DOTNET_HOST_PATH")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"dotnet","dotnet.exe");
         using var process=new Process{StartInfo=new(executable){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true}};
         foreach(var argument in new[]{"build",project,"-c",configuration,"--artifacts-path",artifacts,"-m:1","-p:UseSharedCompilation=false","-p:NuGetAudit=false","-nodeReuse:false"}){process.StartInfo.ArgumentList.Add(argument);}
+        if(databaseOnly){process.StartInfo.ArgumentList.Add("-p:SeamlessDatabaseBuild=true");}
         Assert.True(process.Start());
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var output=process.StandardOutput.ReadToEndAsync(timeout.Token);var error=process.StandardError.ReadToEndAsync(timeout.Token);

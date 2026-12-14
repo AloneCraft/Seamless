@@ -60,7 +60,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal long? JoinPinVersion{get;set;}
     internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false){
         using var stream=new MemoryStream(this.Compiled.AssemblyBytes,false);
-        if(this.Compiled.ImportedBuild is{} imported&&imported.Build.PdbSha256.Length!=0){using var pdb=new MemoryStream(imported.PdbBytes,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
+        if(this.Compiled.ImportedBuild?.PdbBytes is{} symbols){using var pdb=new MemoryStream(symbols,false);this.Assembly=this.Context.LoadFromStream(stream,pdb);}
         else{this.Assembly=this.Context.LoadFromStream(stream);}
         var type=this.Assembly.GetType(this.Definition.EntryType,true)!;
         if(!typeof(DatabaseContainer).IsAssignableFrom(type)){throw new ManagementException("Validation","DBの入口はDatabaseContainer派生型にしてください。");}
@@ -411,7 +411,8 @@ internal sealed partial class NativeRuntime:IDisposable{
             var candidate=this.Save(definition,compiled,old?.Version??0,auditWrites:auditWrites,placements:placements,publicationEntry:entry,tableSizing:tableSizing,useDatabaseIdForAssembly:useDatabaseIdForAssembly);
             saving.Dispose();
             var workingPath=candidate.PendingPath??candidate.StoragePath;
-            List<string>? allocated=fill is not null&&candidate.PendingPath is not null?[]:null;
+            var development=compiled.ImportedBuild?.Build.DevelopmentProject is not null;
+            List<string>? allocated=(fill is not null||development)&&candidate.PendingPath is not null?[]:null;
             bool committing=false;
             var instance=new DatabaseInstance(definition,this.Full(System.IO.Path.Combine(workingPath,"data")),compiled.Retain());
             try{
@@ -463,7 +464,8 @@ internal sealed partial class NativeRuntime:IDisposable{
                 cancellationToken.ThrowIfCancellationRequested();
                 committing=true;
                 try{using(OperationProgressBoard.Step("公開を確定する")){commit(new(candidate,rebuilt.ToArray()));}}
-                catch(OperationCanceledException)when(allocated is not null){
+                catch(Exception error)when(allocated is not null&&(development||error is OperationCanceledException)){
+                    // 適用直前の再照合で止めた候補は回収する。昇格開始後の世代は復旧用に残す。
                     lock(this.store.Gate){
                         committing=this.store.Read<GenerationPromotion>("generationPromotion",definition.Id)?.PendingPath==candidate.PendingPath
                             ||this.store.Read<DefinitionVersion>("active",definition.Id)?.StoragePath==candidate.StoragePath;
@@ -553,6 +555,10 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(version.Definition.Kind==DefinitionKind.Database){this.RequireNoStoreMove(version.Definition.Id);ManagementPlacement.CheckData(generation);}
         global::Seamless.Database.Query.RuntimeSqlCatalog? runtime=null;
         if(version.Definition.Kind==DefinitionKind.Database&&File.Exists(Path.Combine(generation,"data","runtime-sql-v1.profile"))){
+            // 直接管理する集合は DB を閉じたときにだけ保存される。動的表のチェックポイントより先に保存する。
+            if(this.databases.TryGetValue(version.Definition.Id,out var mixed)&&DatabaseTableDeclaration.ReadDirectSets(mixed.Database.GetType()).Length!=0){
+                this.CloseForDatabaseDeletion(version.Definition.Id);
+            }
             runtime=((global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)this.Open(version).Database).RuntimeSql;
         }else if(this.databases.TryRemove(version.Definition.Id,out var active)){active.Dispose();}
         var backups=System.IO.Path.Combine(this.store.Root,"backups");

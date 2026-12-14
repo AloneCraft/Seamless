@@ -34,7 +34,14 @@ internal static class SourceBuildArtifactInspector{
             if(!metadata.IsAssembly||!metadata.TypeDefinitions.Any(handle=>TypeName(metadata,handle)==context.Current.Definition.EntryType)){
                 throw Mismatch("DB定義の入口型がDLLにありません。");
             }
+            var developmentSolution=DevelopmentSolution.RootFor(context.Binding.ProjectPath) is not null;
+            if(developmentSolution){
+                CheckConfiguration(metadata,context.Binding.Configuration);
+            }
             var embedded=pe.ReadDebugDirectory().SingleOrDefault(item=>item.Type==DebugDirectoryEntryType.EmbeddedPortablePdb);
+            if(developmentSolution&&embedded.Type==DebugDirectoryEntryType.EmbeddedPortablePdb){
+                throw Mismatch("開発ソリューションでは別ファイルのポータブル PDB が必要です。");
+            }
             var pdbHash="";
             MetadataReaderProvider provider;
             if(embedded.Type==DebugDirectoryEntryType.EmbeddedPortablePdb){provider=pe.ReadEmbeddedPortablePdbDebugDirectoryData(embedded);}
@@ -50,12 +57,17 @@ internal static class SourceBuildArtifactInspector{
                 var codeView=pe.ReadCodeViewDebugDirectoryData(entry);
                 return codeView.Guid==new Guid(id.AsSpan(0,16))&&codeView.Age==1&&entry.Stamp==BitConverter.ToUInt32(id,16);
             })){throw Mismatch("DLLとPDBの識別情報が一致しません。");}
-            CheckSources(context,symbols,capture);
+            var optimized=CheckSources(context,symbols,capture);
             var dependencies=CheckDependencies(path,image,capture);
             var result=new SourceProjectBuild(context.ProjectId,context.Current.Definition.Id,context.Current.DraftRevision,context.Current.BaseVersion,
                 context.Current.Definition.Hash(),context.Current.Definition.Source.Hash(),path,Hash(image),pdbHash,
                 metadata.GetGuid(metadata.GetModuleDefinition().Mvid),dependencies);
-            result=result with{BundleHash=SourceBuildArtifactStore.BundleHash(result)};
+            var archive=developmentSolution&&!context.DevelopmentServer&&context.Binding.Configuration.StartsWith("Release-",StringComparison.Ordinal);
+            result=result with{
+                BundleHash=archive?SourceBuildArtifactStore.ReleaseBundleHash(result):SourceBuildArtifactStore.BundleHash(result),
+                DevelopmentProject=developmentSolution?context.Binding with{Files=context.Binding.Files.ToArray()}:null,
+                CompilerOptimized=optimized
+            };
             captured?.Invoke(result,capture.Files);
             return result;
         }catch(BadImageFormatException error){throw Mismatch("DLLまたはPortable PDBが不正です。 "+error.Message);}
@@ -63,7 +75,20 @@ internal static class SourceBuildArtifactInspector{
         catch(ResourceLimitException error){throw new ManagementException("Limit","成果物の検査予算を超えています。 "+error.Message);}
     }
 
-    private static void CheckSources(SourceBuildInspectionContext context,MetadataReader symbols,Capture capture){
+    private static void CheckConfiguration(MetadataReader metadata,string configuration){
+        foreach(var handle in metadata.GetAssemblyDefinition().GetCustomAttributes()){
+            var attribute=metadata.GetCustomAttribute(handle);
+            if(attribute.Constructor.Kind!=HandleKind.MemberReference){continue;}
+            var parent=metadata.GetMemberReference((MemberReferenceHandle)attribute.Constructor).Parent;
+            if(parent.Kind!=HandleKind.TypeReference){continue;}
+            var type=metadata.GetTypeReference((TypeReferenceHandle)parent);
+            if(metadata.GetString(type.Namespace)!="System.Reflection"||metadata.GetString(type.Name)!="AssemblyConfigurationAttribute"){continue;}
+            var value=metadata.GetBlobReader(attribute.Value);
+            if(value.ReadUInt16()==1&&value.ReadSerializedString()==configuration){return;}
+        }
+        throw Mismatch("DB 定義 DLL のビルド構成が選択中の構成と一致しません。");
+    }
+    private static bool? CheckSources(SourceBuildInspectionContext context,MetadataReader symbols,Capture capture){
         if(symbols.Documents.Count>4096||symbols.CustomDebugInformation.Count>16384){throw Mismatch("PDBの文書・設定件数が上限を超えています。");}
         var options=new Dictionary<string,string>(StringComparer.Ordinal);
         foreach(var handle in symbols.CustomDebugInformation){
@@ -90,6 +115,16 @@ internal static class SourceBuildArtifactInspector{
             if(context.ProjectId=="server-draft"){documents.TryAdd(name.Replace('\\','/'),document);}
             else if(Path.IsPathFullyQualified(name)){documents.TryAdd(Path.GetFullPath(name),document);}
         }
+        // 現在の入力だけを検査すると、削除したソースを含む古い DLL まで通る。
+        if(DevelopmentSolution.RootFor(context.Binding.ProjectPath) is{} root){
+            var directory=Path.Combine(root,"Server","Database")+Path.DirectorySeparatorChar;
+            var evaluated=context.Binding.Files.Select(file=>Path.GetFullPath(file.FullPath)).ToHashSet(PathComparer);
+            foreach(var path in documents.Keys){
+                if(path.StartsWith(directory,PathComparison)&&(SourceEditor.IsCSharpPath(path)||SourceEditor.IsRelationalPath(path))&&!evaluated.Contains(path)){
+                    throw Mismatch("ビルド時に使用されたソースが現在の DB 定義にありません: "+path);
+                }
+            }
+        }
         foreach(var source in context.Current.Definition.Source.Files){
             var file=context.Binding.Files.Single(item=>item.Path==source.Path);
             var bytes=capture.Read(file.FullPath);
@@ -108,6 +143,11 @@ internal static class SourceBuildArtifactInspector{
             else{throw Mismatch("PDBのソースチェックサム形式に対応していません。");}
             if(!expected.AsSpan().SequenceEqual(symbols.GetBlobBytes(document.Hash))){throw Mismatch("DLLの元ソースと下書きが異なります: "+source.Path);}
         }
+        return options.GetValueOrDefault("optimization") switch{
+            "debug" or "debug-plus"=>false,
+            "release" or "release-debug-plus"=>true,
+            _=>null
+        };
     }
 
     internal static Capture CaptureFiles(CancellationToken cancellationToken)=>new(SharedBudget.CreateChild(128L<<20,0),cancellationToken);

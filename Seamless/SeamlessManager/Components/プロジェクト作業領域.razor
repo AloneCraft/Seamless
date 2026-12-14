@@ -61,6 +61,9 @@
                 @if(下書き反映可能か&&編集文書.情報.Database is{} DB){
                     <div class="ソース操作" aria-label="@表示文言.取得("作成元DBの下書き")"><div><strong>@DB.Name</strong><small>@表示文言.取得("同期基準 v{0} · 保管記録 r{1}",DB.BaseVersion,DB.DraftRevision)</small></div><button class="主要ボタン" disabled="@処理中か" title="@表示文言.取得("同期したファイルをDBの個人下書きへ反映")" data-ui-sound="pending" @onclick="()=>DB下書きへ反映時Async(編集文書)"><操作アイコン 種類="DB下書きへ反映"/>@(表示文言.取得("DB下書きへ反映"))</button></div>
                     @if(編集文書.下書き案内 is{} 結果){<p class="状態通知" role="status" data-エラー="@編集文書.下書きエラーか.ToString().ToLowerInvariant()">@結果</p>}
+                    @if(DevelopmentSolution.RootFor(編集文書.情報.ProjectPath) is not null){
+                        <公開データ取込 @key="編集文書.情報.Id" 対象="編集文書.情報" 無効か="処理中か"/>
+                    }
                 }
                 @if(成果物検査可能か&&編集文書.情報.Database is not null){
                     <details class="成果物検査">

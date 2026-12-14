@@ -9,6 +9,7 @@ public partial class 管理ワークスペース{
     [Parameter]public UserInfo? 利用者{get;set;}
     /// <summary>サーバーの起動設定にある環境名(運用・開発など)。並べて動かしたサーバーを取り違えないよう、上部バーとタブ名に出す。</summary>
     private string? 環境名;
+    private TestDatabaseInfo? テストDB;
     private bool 題名反映済みか;
     /// <summary>運用中のサーバーは赤、それ以外は青で出す。</summary>
     private bool 運用環境か=>this.環境名 is{} 名前&&(名前 is "運用" or "本番"||string.Equals(名前,"production",StringComparison.OrdinalIgnoreCase));
@@ -196,6 +197,7 @@ public partial class 管理ワークスペース{
         var 情報=await 情報取得;
         this.表示状態インスタンスID=情報.InstanceId;
         this.環境名=情報.EnvironmentName;
+        this.テストDB=情報.TestDatabase;
         this.Gateway下書き対応か=情報.Capabilities.Contains("GatewaySchemaDraftV1",StringComparer.Ordinal);
         this.Gateway公開カタログか=情報.Capabilities.Contains("PublishedDatabaseCatalogV1",StringComparer.Ordinal);
         this.開発校正比較対応か=情報.Capabilities.Contains(Server.ManagementService.DevelopmentCalibrationComparisonCapability,StringComparer.Ordinal);

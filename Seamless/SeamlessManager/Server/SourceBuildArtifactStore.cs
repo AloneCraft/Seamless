@@ -13,7 +13,10 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
     private int users;
     private bool stopping;
     private sealed record PackageFile(string File,string Sha256,string Name="",string Version="",bool Shared=false);
-    private sealed record PackageManifest(int Format,PackageFile[] Files);
+    private sealed record PackageManifest(int Format,PackageFile[] Files){
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? ArchivedPdbSha256{get;init;}
+    }
 
     internal IDisposable Use(){
         lock(gate){
@@ -72,6 +75,7 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
     }
 
     internal static string BundleHash(SourceProjectBuild build)=>Convert.ToHexString(SHA256.HashData(ManifestBytes(build)));
+    internal static string ReleaseBundleHash(SourceProjectBuild build)=>Convert.ToHexString(SHA256.HashData(ManifestBytes(build,3)));
     private static PackageFile[] Files(SourceProjectBuild build)=>[
         new("module.dll",build.AssemblySha256),..SymbolFiles(build),
         ..build.Dependencies.OrderBy(item=>item.Name,StringComparer.Ordinal).Select((item,index)=>
@@ -85,8 +89,12 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
         if(build.PdbSha256.Length!=0){yield return Path.ChangeExtension(build.AssemblyPath,".pdb");}
         foreach(var dependency in StoredDependencies(build)){yield return dependency.Path;}
     }
-    private static byte[] ManifestBytes(SourceProjectBuild build,int format)=>JsonSerializer.SerializeToUtf8Bytes(new PackageManifest(format,Files(build)),ManagementJson.Options);
+    // 公開版は検査済み PDB のハッシュを残し、配布するファイルの一覧から分ける。
+    private static byte[] ManifestBytes(SourceProjectBuild build,int format)=>JsonSerializer.SerializeToUtf8Bytes(
+        format==3?new PackageManifest(format,Files(build).Where(file=>file.File!="module.pdb").ToArray()){ArchivedPdbSha256=build.PdbSha256}:
+        new PackageManifest(format,Files(build)),ManagementJson.Options);
     private static int ManifestFormat(SourceProjectBuild build){
+        if(build.PdbSha256.Length!=0&&build.BundleHash==ReleaseBundleHash(build)){return 3;}
         var legacy=ManifestBytes(build,1);
         if(build.BundleHash==Convert.ToHexString(SHA256.HashData(legacy))){return 1;}
         return 2;
@@ -110,6 +118,10 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
     internal SourceProjectBuild Capture(SourceBuildInspectionContext context,string path,string expectedBundleHash,CancellationToken cancellationToken)=>
         SourceBuildArtifactInspector.Inspect(context,path,cancellationToken,(build,captured)=>{
             if(build.BundleHash!=expectedBundleHash){throw new ManagementException("Conflict","検査後に成果物が変更されています。再検査してください。");}
+            if(DevelopmentSolution.RootFor(context.Binding.ProjectPath) is{} root){
+                if(ManifestFormat(build)!=3){throw new ManagementException("BuildMismatch","開発ソリューションの公開には Release 構成を指定してください。");}
+                ArchiveSymbols(root,context,build,captured,cancellationToken);
+            }
             this.Store(build,captured,cancellationToken);
         });
 

@@ -1,0 +1,67 @@
+@using Seamless.Management.Server
+@implements IAsyncDisposable
+@inject IManagementOperations 管理操作
+<div class="ソース操作" aria-label="テスト用 DB の行を置き換える">
+    @if(実行中 is not null){
+        <span role="status">@(確定中か?"テスト用 DB を退避して切り替えています…":"公開データをテスト用の別世代に取り込んでいます…")</span>
+        <button type="button" class="控えめボタン" @onclick="中断">中断</button>
+    }else if(候補 is{} 確認){
+        <div><strong>@対象.Database!.Name のテスト用 DB v@確認.TestVersion を置き換えますか？</strong>
+            <small>公開版 v@確認.PublishedVersion · 取得 @確認.SavedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss zzz") · 検証後 @確認.Rows 行</small>
+            <small>前回のテストデータは退避します。公開 DB の行は変わりません。</small>
+        </div>
+        <button type="button" class="主要ボタン" disabled="@無効か" @onclick="()=>操作時Async(DevelopmentDataAction.Confirm)">退避して置き換える</button>
+        <button type="button" class="控えめボタン" @onclick="()=>操作時Async(DevelopmentDataAction.Cancel)">取り消す</button>
+    }else{
+        <div><strong>テスト用 DB</strong><small>テスト用 Server を起動してから、現在の公開版の全行を取得します。</small></div>
+        <button type="button" class="控えめボタン" disabled="@無効か" @onclick="()=>操作時Async(DevelopmentDataAction.Prepare)">公開データを取り込む</button>
+    }
+</div>
+@if(案内 is not null){<p class="状態通知" role="status" data-エラー="@エラーか.ToString().ToLowerInvariant()">@案内</p>}
+@code{
+    [Parameter,EditorRequired]public SourceProjectDocument 対象{get;set;}=null!;
+    [Parameter]public bool 無効か{get;set;}
+    private DevelopmentDataResult? 候補;
+    private CancellationTokenSource? 実行中;
+    private bool 確定中か;
+    private string? 案内;
+    private bool エラーか;
+    private void 中断()=>this.実行中?.Cancel();
+    private Task<DevelopmentDataResult> 送信Async(DevelopmentDataAction 操作,Guid 番号,CancellationToken 中断){
+        var request=new DevelopmentDataRequest(this.対象.ProjectPath,this.対象.Database!.DefinitionId,番号,操作);
+        return this.管理操作 switch{
+            IDevelopmentDataOperations local=>local.TransferAsync(request,中断),
+            ManagementClient client=>client.CallAsync<DevelopmentDataResult>("developmentData","",request,中断),
+            _=>throw new ManagementException("Unsupported","この接続では公開データを取り込めません。")
+        };
+    }
+    private async Task 操作時Async(DevelopmentDataAction 操作){
+        if(this.実行中 is not null){return;}
+        this.確定中か=操作==DevelopmentDataAction.Confirm;
+        this.エラーか=false;
+        this.案内=null;
+        using var cancellation=new CancellationTokenSource();
+        this.実行中=cancellation;
+        try{
+            var result=await this.送信Async(操作,this.候補?.OperationId??Guid.NewGuid(),cancellation.Token);
+            if(操作==DevelopmentDataAction.Prepare){this.候補=result;return;}
+            this.候補=null;
+            this.案内=result.Backup is null?"取り込みを取り消しました。":$"テスト用 DB v{result.TestVersion} に切り替えました。前回の退避先 {result.Backup}";
+        }catch(OperationCanceledException){
+            this.案内=this.確定中か?"中断を要求しました。再度確定すると、同じ操作番号で結果を確認します。":"取り込みを中断しました。";
+        }catch(ManagementException error)when(error.Code=="CandidateNotFound"){
+            this.候補=null;
+            this.エラーか=true;
+            this.案内=error.Message;
+        }catch(Exception error){
+            this.エラーか=true;
+            this.案内=error.Message;
+        }finally{this.実行中=null;}
+    }
+    public async ValueTask DisposeAsync(){
+        this.中断();
+        if(this.候補 is not{} candidate){return;}
+        try{await this.送信Async(DevelopmentDataAction.Cancel,candidate.OperationId,CancellationToken.None);}
+        catch(Exception error){System.Diagnostics.Trace.TraceWarning("テスト用の取り込み候補を取り消せませんでした。"+error.Message);}
+    }
+}

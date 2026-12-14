@@ -333,16 +333,16 @@ public sealed partial class ManagementService:IDisposable{
         changes.AddRange(previous.Select(file=>new SourceFileChange(file.Key,file.Value,null)));
         return changes.ToArray();
     }
-    // VS Code で保存された本文との照合に使う。照合するのは、ファイルに書き出す主ファイル(1ファイルの定義ではそのファイル)だけ。
+    // 複数ファイルと条件定義を一緒に保存する下書きは全体が管理コメント内にあり、本文を持たない。
     private static string? PrimarySourceHash(Definition? definition)=>definition is null?null:
-        ManagedDatabaseFiles.HasLayout(definition)?ManagementStore.DraftHash(definition.Source.Files[0].Text):
+        ManagementStore.IsPlainDatabase(definition)?ManagementStore.DraftHash(definition.Source.Files[0].Text):
         definition.Source.Files is [var only]?ManagementStore.DraftHash(only.Text):null;
     public OperationInfo Apply(UserAccount user,ApplyRequest request)=>this.ApplyPublication(user,request,null);
     public OperationInfo ApplyTable(UserAccount user,ApplyTableRequest request){
         if(request.Apply is null||string.IsNullOrWhiteSpace(request.Table)){throw new ManagementException("InvalidRequest","適用要求と対象の表を指定してください。");}
         return this.ApplyPublication(user,request.Apply,request.Table);
     }
-    private OperationInfo ApplyPublication(UserAccount user,ApplyRequest request,string? table){
+    private OperationInfo ApplyPublication(UserAccount user,ApplyRequest request,string? table,CancellationToken cancellationToken=default,Action? verifyInputs=null){
         using var use=this.SourceBuilds.Use();
         var payload=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(request,ManagementJson.Options);
         if(table is not null){payload=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new ApplyTableRequest(request,table),ManagementJson.Options);}
@@ -377,7 +377,7 @@ public sealed partial class ManagementService:IDisposable{
         if(preview.RequiresBackup&&!request.ConfirmDataLoss){throw new ManagementException("BackupRequired","データ削除の明示確認が必要です。");}
         string? backup=null;if(preview.RequiresBackup&&!request.SkipDatabaseBackup){backup=Path.Combine(this.store.Root,"backups",request.OperationId.ToString("N"));}
         var operation=new OperationInfo(request.OperationId,user.Name,this.store.CurrentDatabase(draft.Definition),request.Id,OperationState.Running,null,null,DateTimeOffset.UtcNow,intent,backup);
-        using var cancellation=new CancellationTokenSource();if(!this.running.TryAdd(operation.Id,cancellation)){throw new ManagementException("Conflict","同じ操作が実行中です。");}
+        using var cancellation=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);if(!this.running.TryAdd(operation.Id,cancellation)){throw new ManagementException("Conflict","同じ操作が実行中です。");}
         CompiledSource? selected=null;
         var registered=false;
         try{
@@ -397,6 +397,8 @@ public sealed partial class ManagementService:IDisposable{
             }
             this.runtime.Publish(candidate,cancellation.Token,publication=>{
                 this.PublicationCheckpoint?.Invoke("Prepared",operation.Id);cancellation.Token.ThrowIfCancellationRequested();
+                if(verifyInputs is not null){verifyInputs();}
+                else if(externalBuild){this.VerifyReleaseBuild(user,draft,bundleHash!,cancellation.Token);}
                 lock(this.store.Gate){var latest=this.GetDraft(user,request.Id,request.DraftRevision);var active=this.store.Read<DefinitionVersion>("active",request.Id);
                     var actor=this.CurrentActor(user);Require(actor,this.store.CurrentDatabase(draft.Definition),ManagementPermission.Apply);
                     this.CheckDatabaseDraft(actor,latest.Definition,latest.DatabaseChange,active);
