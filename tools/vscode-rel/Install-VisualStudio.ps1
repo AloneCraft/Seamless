@@ -54,8 +54,37 @@ if($prepared){
 }else{
     & $compiler /nologo /target:library "/out:$stage\SeamlessRelClient.dll" ($libs | ForEach-Object {"/reference:$_"}) (Join-Path $source 'VisualStudio\SeamlessRelClient.cs')
     if($LASTEXITCODE -ne 0){throw 'Visual Studio の言語クライアントをビルドできませんでした。'}
+    # VS の更新でホスト用 DLL の修正版と CPS のコンパイル時参照版が異なることがある。
+    # 参照版だけを解決し、実行時には VS 自身のバインド設定と DLL を使う。
+    $cps="$ide\CommonExtensions\Microsoft\Project\Microsoft.VisualStudio.ProjectSystem.dll"
+    $immutable="$ide\PublicAssemblies\System.Collections.Immutable.dll"
+    $required=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($cps)).GetReferencedAssemblies() |
+        Where-Object { $_.Name -eq 'System.Collections.Immutable' }
+    if(!$required){throw 'CPS の System.Collections.Immutable 参照版を特定できません。'}
+    if([Reflection.AssemblyName]::GetAssemblyName($immutable).FullName -ne $required.FullName){
+        $version=$required.Version
+        $packageVersion='{0}.{1}.{2}' -f $version.Major,$version.Minor,$version.Revision
+        $refDir=(New-Item -ItemType Directory -Force -Path (Join-Path $target 'BuildReferences')).FullName
+        $refProject=Join-Path $refDir 'CompileReference.csproj'
+        $packages=Join-Path $refDir 'packages'
+        @"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>netstandard2.1</TargetFramework></PropertyGroup>
+  <ItemGroup><PackageDownload Include="System.Collections.Immutable" Version="[$packageVersion]" /></ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $refProject -Encoding UTF8
+        & dotnet restore $refProject --source https://api.nuget.org/v3/index.json --packages $packages --disable-parallel -nr:false -p:ImportDirectoryBuildProps=false -p:ImportDirectoryBuildTargets=false
+        if($LASTEXITCODE -ne 0){throw "CPS のビルド用参照を復元できません。$($required.FullName)"}
+        $immutable=Join-Path $packages "system.collections.immutable\$packageVersion\lib\net462\System.Collections.Immutable.dll"
+        if(!(Test-Path -LiteralPath $immutable) -or [Reflection.AssemblyName]::GetAssemblyName($immutable).FullName -ne $required.FullName){
+            throw "復元したビルド用参照が CPS の参照と一致しません。$($required.FullName)"
+        }
+    }
     $debugLibs=@(
-        "$ide\CommonExtensions\Microsoft\Project\Microsoft.VisualStudio.ProjectSystem.dll",
+        $immutable,
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Interop.dll",
+        "$ide\PublicAssemblies\Microsoft.VisualStudio.Shell.Framework.dll",
+        $cps,
         "$ide\CommonExtensions\Microsoft\Project\Microsoft.VisualStudio.ProjectSystem.VS.dll",
         "$ide\Extensions\Microsoft\ManagedProjectSystem\Microsoft.VisualStudio.ProjectSystem.Managed.dll",
         "$ide\Extensions\Microsoft\ManagedProjectSystem\Microsoft.VisualStudio.ProjectSystem.Managed.VS.dll",
@@ -63,7 +92,9 @@ if($prepared){
         'System.ComponentModel.Composition.dll','System.Windows.Forms.dll','System.Web.Extensions.dll',
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
     )
-    & $compiler /nologo /target:library "/out:$stage\SeamlessDebug.dll" ($debugLibs | ForEach-Object {"/reference:$_"}) (Join-Path $source 'VisualStudio\SeamlessAttach.cs')
+    $debugSources=@((Join-Path $source 'VisualStudio\SeamlessAttach.cs'),(Join-Path $source 'VisualStudio\SeamlessAttachBuild.cs'))
+    $debugReferences=@($debugLibs | ForEach-Object {"/reference:$_"})
+    & $compiler /nologo /target:library "/out:$stage\SeamlessDebug.dll" $debugReferences $debugSources
     if($LASTEXITCODE -ne 0){throw 'Visual Studio のアタッチ処理をビルドできませんでした。'}
 }
 Copy-Item -LiteralPath (Join-Path $source 'VisualStudio\extension.vsixmanifest') -Destination $stage

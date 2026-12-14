@@ -25,11 +25,15 @@ VS Code では Server と Client の親フォルダー、Visual Studio では同
 
 両 IDE の起動メニューで「実行中の Server にアタッチ」を選んで F5 を押します。既定では、同じソリューションの `.seamless/test` の Server を対象にします。別の稼働領域を指定する場合は、VS Code の `seamless.attachServerRoot`、Visual Studio の `Server/Properties/launchSettings.json` の `SeamlessAttach` プロファイルの `commandLineArgs` に管理領域のパスだけを指定します。相対パスは開発ソリューションの親フォルダーを起点にします。
 
-PID、対象 DB、世代、成果物のハッシュを確認します。共有中の Server をブレークポイントで停止すると、他の利用者の処理も停止します。確認を取り消すと接続しません。確認中に別プロセスや別世代へ切り替わった場合も接続を中止します。アタッチで Server の起動や DLL の入れ替えは行いません。
+Visual Studio では、起動対象がこの Server だけで「実行中の Server にアタッチ」を選んだときに、事前のコンパイルと DLL のコピーを省略します。手動ビルド、通常の F5、Client 単独や Server との同時起動にはこの設定を適用しません。VS Code のアタッチにも事前ビルドはありません。
+
+PID、対象 DB、世代、成果物のハッシュを確認します。共有中の Server をブレークポイントで停止すると、他の利用者の処理も停止します。確認を取り消すと接続しません。確認中に別プロセスや別世代へ切り替わった場合も接続を中止します。アタッチで Server の起動や DLL の入れ替えは行いません。保存した変更をテスト用 Server に反映するには、停止後に通常の F5 で起動し直します。
 
 ## 配布物を作成する
 
 Windows 上で .NET SDK、Visual Studio のエディターと MSBuild、Node.js と npm を使用します。発行済みの製品 Server 一式を入力し、新しい出力先を指定します。Server の発行元には実データや検証用のファイルを置かないでください。出力フォルダー全体を配布します。
+
+Visual Studio の更新で、プロジェクトシステムが参照する `System.Collections.Immutable` と導入済み DLL の版が異なる場合があります。その場合だけ、ソースから拡張機能をビルドするときに該当版を NuGet.org から復元して照合します。配布済みキットを導入するときは復元不要です。
 
 ```powershell
 ./Publish-Editors.ps1 -PublishedDirectory $publishedServer -Destination $newEditorKit

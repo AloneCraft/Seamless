@@ -10,6 +10,7 @@ using System.Windows.Forms;
 using Microsoft.VisualStudio.ProjectSystem;
 using Microsoft.VisualStudio.ProjectSystem.Debug;
 using Microsoft.VisualStudio.ProjectSystem.VS.Debug;
+using Microsoft.VisualStudio.Shell;
 
 namespace Seamless.VisualStudio;
 
@@ -19,11 +20,13 @@ namespace Seamless.VisualStudio;
 internal sealed class SeamlessAttach:IDebugProfileLaunchTargetsProvider,IDebugProfileLaunchTargetsProvider2,IDebugProfileLaunchTargetsProvider3{
     private readonly UnconfiguredProject project;
     private readonly IProjectThreadingService threading;
+    private readonly IServiceProvider services;
 
     [ImportingConstructor]
-    public SeamlessAttach(UnconfiguredProject project,IProjectThreadingService threading){
+    public SeamlessAttach(UnconfiguredProject project,IProjectThreadingService threading,[Import(typeof(SVsServiceProvider))] IServiceProvider services){
         this.project=project;
         this.threading=threading;
+        this.services=services;
     }
 
     public bool SupportsProfile(ILaunchProfile profile)=>profile.CommandName=="SeamlessAttach";
@@ -37,7 +40,21 @@ internal sealed class SeamlessAttach:IDebugProfileLaunchTargetsProvider,IDebugPr
 
     public Task<IReadOnlyList<IDebugLaunchSettings>> QueryDebugTargetsForDebugLaunchAsync(DebugLaunchOptions options,ILaunchProfile profile){
         var root=Path.GetDirectoryName(Path.GetDirectoryName(project.FullPath));
-        return PrepareAsync(options,()=>InspectAsync(root,profile.CommandLineArgs),ConfirmAsync);
+        return PrepareAsync(options,()=>InspectAsync(root,profile.CommandLineArgs),ConfirmAsync,AttachAsync);
+    }
+
+    private async Task AttachAsync(int processId,DateTime creationUtc){
+        await threading.JoinableTaskFactory.SwitchToMainThreadAsync();
+        var ide=(EnvDTE.DTE)services.GetService(typeof(EnvDTE.DTE));
+        using(var server=Process.GetProcessById(processId)){
+            foreach(EnvDTE80.Process2 process in ide.Debugger.LocalProcesses){
+                if(process.ProcessID!=processId){continue;}
+                if(server.StartTime.ToUniversalTime()!=creationUtc||server.HasExited){break;}
+                process.Attach2(DebuggerEngines.ManagedCoreEngine.ToString("B"));
+                return;
+            }
+        }
+        throw new InvalidOperationException("確認した Server が終了または再起動しました。もう一度選んでください。");
     }
 
     private async Task<bool> ConfirmAsync(string message){
@@ -48,6 +65,7 @@ internal sealed class SeamlessAttach:IDebugProfileLaunchTargetsProvider,IDebugPr
 
     private sealed class Target{
         public int processId{get;set;}
+        public DateTime creationUtc{get;set;}
         public string instanceId{get;set;}
         public string database{get;set;}
         public long version{get;set;}
@@ -59,11 +77,11 @@ internal sealed class SeamlessAttach:IDebugProfileLaunchTargetsProvider,IDebugPr
         public bool? matchesOutput{get;set;}
     }
 
-    internal static async Task<IReadOnlyList<IDebugLaunchSettings>> PrepareAsync(DebugLaunchOptions options,Func<Task<string>> read,Func<string,Task<bool>> confirm){
+    internal static async Task<IReadOnlyList<IDebugLaunchSettings>> PrepareAsync(DebugLaunchOptions options,Func<Task<string>> read,Func<string,Task<bool>> confirm,Func<int,DateTime,Task> attach){
         if((options&DebugLaunchOptions.NoDebug)!=0){throw new InvalidOperationException("デバッグを開始するには F5 を押してください。");}
         var snapshot=await read();
         var target=new JavaScriptSerializer().Deserialize<Target>(snapshot);
-        if(target==null||target.processId<=0||string.IsNullOrWhiteSpace(target.instanceId)||string.IsNullOrWhiteSpace(target.bundleHash)){
+        if(target==null||target.processId<=0||target.creationUtc==default||string.IsNullOrWhiteSpace(target.instanceId)||string.IsNullOrWhiteSpace(target.bundleHash)){
             throw new InvalidDataException("Server の識別情報が不足しています。");
         }
         var environment=target.isTest?"テスト":"共有 Server";
@@ -72,15 +90,13 @@ internal sealed class SeamlessAttach:IDebugProfileLaunchTargetsProvider,IDebugPr
         if(target.moduleVersionId!=null){message+="MVID "+target.moduleVersionId+"\n";}
         message+="BundleHash "+target.bundleHash+"\n";
         if(target.matchesFiles==false||target.matchesOutput==false){message+="保存済みのファイルや出力と実行中の版に差があります。\n";}
+        message+="アタッチでは実行中の DLL を入れ替えません。\n";
         message+="ブレークポイントで停止すると、この Server を共有する他の処理も停止します。\nアタッチしますか？";
         if(!await confirm(message)){throw new OperationCanceledException();}
         if(await read()!=snapshot){throw new InvalidOperationException("確認中に Server または DB の世代が変わりました。もう一度確認してください。");}
-        var attach=(options&~DebugLaunchOptions.TerminateOnStop)|DebugLaunchOptions.DetachOnStop;
-        return new[]{new DebugLaunchSettings(attach){
-            LaunchOperation=DebugLaunchOperation.AlreadyRunning,
-            LaunchDebugEngineGuid=DebuggerEngines.ManagedCoreEngine,
-            ProcessId=target.processId
-        }};
+        // VS 18 の CPS はこの条件の AlreadyRunning を拒否するため、IDE から接続して追加の起動対象を返さない。
+        await attach(target.processId,target.creationUtc.ToUniversalTime());
+        return Array.Empty<IDebugLaunchSettings>();
     }
 
     private static Task<string> InspectAsync(string solution,string storage)=>Task.Run(async ()=>{
