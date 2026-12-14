@@ -214,6 +214,13 @@ public sealed partial class SourceProjectService:IManagementSourceOperations,IDi
             var target=properties.GetProperty("TargetFramework").GetString()??"";
             if(frameworks.Length==0){frameworks=[target];}
             var files=ReadFiles(projectPath,evaluation);
+            // 初回の項目評価で除外されたファイルを、利用者による削除として同期しない。
+            var evaluated=files.Select(file=>file.FullPath).ToHashSet(PathComparer);
+            foreach(var file in initialWorkspace.State.ProjectBinding!.Files){
+                if(!evaluated.Contains(file.FullPath)){
+                    throw new ManagementException("Conflict","作成したプロジェクトのビルド対象に含まれていません: "+file.Path);
+                }
+            }
             var source=new SourceSnapshot("project",files.Select(file=>new SourceFile(file.Path,File.ReadAllText(file.FullPath))).ToArray(),[],Defines:Defines(evaluation));
             SourceEditor.Validate(source);
             if(this.projects.Count>=16&&!this.projects.ContainsKey(id)){throw new ManagementException("Limit","同時に開けるソースプロジェクトは16件までです。");}

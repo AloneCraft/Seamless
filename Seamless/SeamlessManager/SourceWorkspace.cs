@@ -114,6 +114,9 @@ public sealed partial class SourceWorkspace{
         File.WriteAllText(Path.Combine(directory,".gitignore"),"bin/\nobj/\n.seamless/\n");
         var references=new XElement("ItemGroup");
         references.Add(new XElement("PackageReference",new XAttribute("Include","Seamless"),new XAttribute("Version",packageVersion)));
+        // SDK が暗黙に Compile へ入れる C# と同様に、作成後に追加する REL も再評価で拾う。
+        references.Add(new XElement("AdditionalFiles",new XAttribute("Include","**/*.rel"),
+            new XAttribute("Exclude","$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder);.seamless/**")));
         // Manager が管理する DB の印を、DB 生成器の解析器(使用制限)と生成器へ渡す。
         references.Add(new XElement("CompilerVisibleProperty",new XAttribute("Include","SeamlessManagedDatabase")));
         var project=new XElement("Project",new XAttribute("Sdk","Microsoft.NET.Sdk"),

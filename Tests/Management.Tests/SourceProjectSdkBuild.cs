@@ -8,6 +8,57 @@ namespace Management.Tests;
 // 段階7(2)：DLL の場所を空にして検査を頼むと、Manager がソースプロジェクトを SDK でビルドし、その出力(IDE のビルドと同じ TargetPath)を検査する。
 // 設計：Document/refactoring-designs/20261115-Managerの設計と実装の照合.md の段階7。
 public sealed partial class SourceProjectBuildInspection{
+    private static Definition RelationalProjectDefinition(){
+        static SourceFile Read(string name){
+            using var stream=typeof(RelationalSampleDatabase).Assembly.GetManifestResourceStream("Seamless.Management.RelationalSample."+name)!;
+            using var reader=new StreamReader(stream);
+            return new(name,reader.ReadToEnd());
+        }
+        return new("sample","RELサンプル",DefinitionKind.Database,"RELサンプル.Database","",
+            new("1",[Read("RELサンプル.cs"),Read("見本.rel")],[]));
+    }
+    [Fact]
+    public async Task RelationalProjectRejectsMissingInputBeforeFirstSynchronization(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rel-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root,"Directory.Build.targets"),"""<Project><ItemGroup><AdditionalFiles Remove="**/*.rel"/></ItemGroup></Project>""");
+        var definition=RelationalProjectDefinition();
+        var directory=Path.Combine(root,"project");
+        using var sources=new SourceProjectService();
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>sources.CreateSourceProjectAsync(new(directory,definition.Database,new(definition,1,0))));
+        Assert.Equal("Conflict",error.Code);
+        Assert.Contains("見本.rel",error.Message);
+        Assert.Equal(definition.Source.Hash(),SourceWorkspace.Open(directory).Current.Definition.Source.Hash());
+    }
+    [Fact]
+    public async Task RelationalProjectKeepsTheSourceAcrossReopenAndSdkInspection(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"rel-"+Guid.NewGuid().ToString("N"));
+        var definition=RelationalProjectDefinition();
+        var rel=definition.Source.Files.Single(file=>file.Path=="見本.rel");
+        var directory=Path.Combine(root,"project");
+        using var sources=new SourceProjectService();
+        var created=await sources.CreateSourceProjectAsync(new(directory,definition.Database,new(definition,1,0)));
+        Assert.Equal(rel,Assert.Single(created.Source!.Files,file=>file.Path==rel.Path));
+        // SDK の項目評価は生成したプロジェクトのまま、参照だけを試験中の版にそろえる。
+        var project=XElement.Load(created.ProjectPath);
+        project.Descendants("PackageReference").Single().ReplaceWith(DirectReferenceProject(created).Element("ItemGroup")!.Elements());
+        project.Save(created.ProjectPath);
+        foreach(var folder in new[]{"bin","obj",".seamless"}){
+            Directory.CreateDirectory(Path.Combine(directory,folder));
+            File.WriteAllText(Path.Combine(directory,folder,"退避.rel"),rel.Text);
+        }
+        using var reopened=new SourceProjectService();
+        var opened=await reopened.OpenSourceProjectAsync(new(created.ProjectPath));
+        Assert.Equal(rel,Assert.Single(opened.Source!.Files,file=>file.Path.EndsWith(".rel",StringComparison.OrdinalIgnoreCase)));
+        var artifacts=Path.Combine(root,"build");
+        await Build(opened.ProjectPath,artifacts);
+        var workspace=SourceWorkspace.Open(directory);
+        var assembly=Path.Combine(artifacts,"bin",definition.Database,"debug",definition.Database+".dll");
+        SourceProjectBuild Inspect()=>SourceBuildArtifactInspector.Inspect(new(opened.Id,workspace.Current,workspace.State.ProjectBinding!),assembly,CancellationToken.None);
+        Assert.NotEmpty(Inspect().PdbSha256);
+        File.AppendAllText(Path.Combine(directory,rel.Path),"\n");
+        Assert.Equal("BuildMismatch",Assert.Throws<ManagementException>(()=>Inspect()).Code);
+    }
     [Fact]
     public async Task EmptyAssemblyPathBuildsTheProjectWithTheSdkThenInspectsIt(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"sdk-build-"+Guid.NewGuid().ToString("N"));
