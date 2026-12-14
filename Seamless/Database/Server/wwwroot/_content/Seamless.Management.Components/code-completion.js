@@ -1,4 +1,4 @@
-import {候補の編集,名前の一致,編集差分,入力欄の対} from './editor-input.js';
+import {候補の編集,名前の一致,編集差分,入力欄の対,入力欄に適用} from './editor-input.js';
 
 let nextOptionId = 0;
 function caretBounds(input) {
@@ -23,6 +23,122 @@ function caretBounds(input) {
         height: parseFloat(style.lineHeight), bounds
     };
 }
+export function SQL補完を初期化(input, receiver) {
+    const events = new AbortController();
+    const list = document.createElement('div');
+    const status = document.createElement('small');
+    list.id = 'sql-completion-' + ++nextOptionId;
+    list.className = 'コード補完候補';
+    list.dataset.caretPositioned = 'true';
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'SQL の補完候補');
+    status.setAttribute('role', 'status');
+    list.hidden = true;
+    list.style.position = 'fixed';
+    input.closest('.コード操作枠').append(list, status);
+    input.setAttribute('aria-controls', list.id);
+    let generation = 0, timer = 0, active = 0, current = null, composing = false, pending = false;
+    const scope = () => input.closest('[data-sql-completion-scope]')?.dataset.sqlCompletionScope;
+    const scopeObserver = new MutationObserver(hide);
+    const scopeElement = input.closest('[data-sql-completion-scope]');
+    if (scopeElement) scopeObserver.observe(scopeElement, {attributes:true, attributeFilter:['data-sql-completion-scope']});
+    const options = {signal: events.signal};
+    function hide() {
+        generation++;
+        clearTimeout(timer);
+        pending = false;
+        list.hidden = true;
+        current = null;
+        status.textContent = '';
+        input.removeAttribute('aria-activedescendant');
+    }
+    function position() {
+        if (list.hidden) return;
+        const {x,y,height,bounds} = caretBounds(input);
+        if (y + height < bounds.top || y > bounds.bottom) { hide(); return; }
+        const width = list.offsetWidth;
+        list.style.left = Math.max(0, Math.min(x, innerWidth - width - 4)) + 'px';
+        list.style.top = Math.max(0, y + height + list.offsetHeight < innerHeight ? y + height : y - list.offsetHeight) + 'px';
+    }
+    function select(index) {
+        active = index;
+        Array.from(list.children).forEach((item, i) => item.setAttribute('aria-selected', String(i === active)));
+        const item = list.children[active];
+        input.setAttribute('aria-activedescendant', item.id);
+        item.scrollIntoView({block:'nearest'});
+    }
+    function matches(value, caret) {
+        return !composing && !input.readOnly && input.value === value && input.selectionStart === caret && input.selectionEnd === caret;
+    }
+    function apply(index) {
+        const choice = current;
+        hide();
+        if (!choice || choice.scope !== scope() || !matches(choice.value, choice.caret)) return;
+        const insert = choice.items[index].text;
+        入力欄に適用(input, {開始:choice.start, 終了:choice.end, 挿入:insert, アンカー:choice.start + insert.length});
+    }
+    function request(explicit) {
+        hide();
+        const value = input.value, caret = input.selectionStart, version = generation, requestedScope = scope();
+        if (!matches(value, caret) || (!explicit && !/[.\p{L}\p{N}_\["\]]$/u.test(value.slice(0, caret)))) return;
+        pending = true;
+        timer = setTimeout(async () => {
+            timer = 0;
+            try {
+                const result = await receiver.invokeMethodAsync('SQL補完候補Async', value, caret);
+                if (version !== generation || requestedScope !== scope() || document.activeElement !== input || !matches(value, caret) || !result?.items.length) return;
+                current = {...result, value, caret, scope:requestedScope};
+                list.replaceChildren(...result.items.map((item, i) => {
+                    const option = document.createElement('div');
+                    option.className = '補完候補行';
+                    option.id = list.id + '-' + i;
+                    option.setAttribute('role', 'option');
+                    option.textContent = item.name;
+                    option.dataset.sqlCompletion = i;
+                    return option;
+                }));
+                list.hidden = false;
+                position();
+                if (!list.hidden) select(0);
+            } catch {
+                if (version === generation && !events.signal.aborted && matches(value,caret)) {
+                    status.textContent = 'SQL の補完候補を取得できませんでした。';
+                }
+            } finally {
+                if (version === generation) pending = false;
+            }
+        }, explicit ? 0 : 120);
+    }
+    input.addEventListener('input', event => {
+        if (!event.isComposing && event.inputType !== 'insertReplacementText') request(false);
+    }, options);
+    input.addEventListener('compositionstart', () => { composing = true; hide(); }, options);
+    input.addEventListener('compositionend', () => { composing = false; request(false); }, options);
+    input.addEventListener('keydown', event => {
+        if (composing || event.isComposing || event.keyCode === 229) return;
+        if ((event.ctrlKey || event.metaKey) && (event.code === 'Space' || event.key === ' ')) {
+            event.preventDefault(); request(true); return;
+        }
+        if (event.key === 'Escape' && (current || pending)) { event.preventDefault(); hide(); return; }
+        if (!current) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            select((active + (event.key === 'ArrowDown' ? 1 : -1) + current.items.length) % current.items.length);
+        } else if (event.key === 'Enter' || event.key === 'Tab') {
+            event.preventDefault(); apply(active);
+        }
+    }, options);
+    input.addEventListener('selectionchange', () => { if (current && !matches(current.value, current.caret)) hide(); }, options);
+    input.addEventListener('blur', hide, options);
+    window.addEventListener('scroll', position, {...options,capture:true});
+    window.addEventListener('resize', position, options);
+    list.addEventListener('pointerdown', event => {
+        const item = event.target.closest('[data-sql-completion]');
+        if (item) { event.preventDefault(); apply(Number(item.dataset.sqlCompletion)); }
+    }, options);
+    return {dispose() { hide(); scopeObserver.disconnect(); events.abort(); list.remove(); status.remove(); input.removeAttribute('aria-controls'); }};
+}
+
 export function 初期化(root, input, receiver, failureMessage) {
     if (!root?.isConnected || !input?.isConnected || !root.contains(input)) return null;
     let disposed = false;
@@ -156,7 +272,8 @@ export function 初期化(root, input, receiver, failureMessage) {
             for (const entry of entries) {
                 const name=entry.dataset.completionName.replace(/^@/, '');
                 const sql=entry.querySelector('.コード補完詳細')?.textContent.split(' · SQL ')[1];
-                entry.hidden=prefix!=null&&名前の一致(name,prefix)===Infinity&&(!sql||名前の一致(sql,prefix)===Infinity);
+                const shortName = name.split('.').at(-1).replace(/^@/, '');
+                entry.hidden=prefix!=null&&名前の一致(shortName,prefix)===Infinity&&(!sql||名前の一致(sql,prefix)===Infinity);
                 if (entry.hidden) entry.setAttribute('aria-selected', 'false');
             }
             popup.hidden = !requested || !matches(requested) || options().length === 0;
@@ -281,7 +398,9 @@ export function 初期化(root, input, receiver, failureMessage) {
         const offset = snapshot.position;
         const dot = snapshot.text[offset - 1] === '.' && (data == null || data.endsWith('.'));
         const alias = snapshot.text.slice(Math.max(0, offset - 2), offset) === '::' && (data == null || data.endsWith(':'));
-        if (dot || alias) requestAnimationFrame(() => { void request(snapshot); });
+        const identifier = /[\p{ID_Continue}@]$/u.test(snapshot.text.slice(0, offset))
+            && (data == null || /[\p{ID_Continue}@]$/u.test(data));
+        if (dot || alias || identifier) requestAnimationFrame(() => { void request(snapshot); });
     };
     const inputChanged = event => {
         const previous = requested;

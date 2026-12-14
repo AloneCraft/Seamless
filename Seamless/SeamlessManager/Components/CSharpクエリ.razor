@@ -1,6 +1,6 @@
 @implements IDisposable
 @inject IManagementOperations 管理
-<section class="問い合わせ結果" aria-label="@表示文言.取得("C# クエリ")">
+<section data-query-run-scope class="問い合わせ結果" aria-label="@表示文言.取得("C#クエリ")">
     <コードエディター @ref="本文編集" 値="@本文" 値変更時="本文変更時Async" 行数="12" ラベル="C# クエリ" 補完範囲="補完範囲"
         診断="@(診断.Where(本文にある診断か).ToArray())">
         <診断補助操作 Context="項目">
@@ -16,7 +16,7 @@
         }
     }
     <div class="データ実行操作">
-        <button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" @onclick="実行時Async"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
+        <button type="button" class="主要ボタン" data-ui-sound="pending" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" @onclick="実行時Async"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
         <button type="button" class="控えめボタン" data-ui-sound="pending" disabled="@(!実行可能か||実行中か||string.IsNullOrWhiteSpace(本文))" @onclick="計画取得時Async"><操作アイコン 種類="計画"/>@表示文言.取得("実行計画")</button>
         <label>@表示文言.取得("実行・表示する段階")
             <select @bind="選択段階" disabled="@実行中か">

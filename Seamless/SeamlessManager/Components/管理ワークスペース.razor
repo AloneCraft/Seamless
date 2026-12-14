@@ -535,7 +535,7 @@
                                 下書き案内="@(!string.IsNullOrWhiteSpace(クエリ本文)&&文書.未適用か&&計画の検証キー(文書) is null?下書きデータ案内(文書):null)"/>
                         </CascadingValue>
                 }else if(表示するDBタブ==nameof(DBタブ.SQL)){
-                    <SQLクエリ @key="(文書.DB.Id,文書.基準版)" DB名="@文書.DB.Name" 公開版="文書.基準版"/>
+                    <SQLクエリ @key="(文書.DB.Id,文書.基準版)" DBID="@文書.DB.Id" DB名="@文書.DB.Name" 公開版="文書.基準版" カタログ版="@this.カタログ版" 公開構造を取得="()=> (文書.公開スキーマ一覧,文書.公開オブジェクト一覧)"/>
                 }else if(表示するDBタブ==nameof(DBタブ.設定)){
                     <管理DB校正設定 @key="文書.DB.Id" DBID="@文書.DB.Id" タブ内か="true"/>
                 }else if(表示するDBタブ==nameof(DBタブ.校正比較)){

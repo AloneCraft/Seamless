@@ -492,6 +492,7 @@ export function 編集グリッドを初期化(根, データ入力か = false, 
                 引数.preventDefault();
                 操作ボタン = 領域?.querySelector('[data-grid-save]:enabled') ?? 領域?.closest('main')?.querySelector('[data-grid-batch-save]:enabled');
             } else if (!引数.altKey && 引数.key === 'Enter' && (引数.ctrlKey || 引数.metaKey || 引数.target === 根 && !行一覧().length)) {
+                if (引数.repeat) { 引数.preventDefault(); return; }
                 操作ボタン = 領域?.querySelector('[data-grid-add]:enabled');
             } else if (引数.altKey && !引数.ctrlKey && 引数.key === 'Delete') {
                 操作ボタン = セル?.parentElement.querySelector('.行操作列 button:enabled:not(.セル競合 button,[data-grid-row-select])');
@@ -1158,6 +1159,7 @@ export function 処理通知を初期化(根) {
     } };
 }
 
+const クエリ本文の同期 = new WeakMap();
 export function 初期化(根, 参照) {
     const IME = IME入力を保護(根);
     const ツリー = ツリーを初期化(根, IME);
@@ -1183,6 +1185,29 @@ export function 初期化(根, 参照) {
         候補[次].click();
     };
     根.addEventListener('keydown', タブキー, {signal: コード操作.signal});
+    const 同期中 = new WeakSet();
+    根.addEventListener('keydown', async イベント => {
+        if (イベント.key !== 'Enter' || !イベント.ctrlKey || イベント.altKey || イベント.shiftKey || イベント.metaKey) return;
+        const 対象 = イベント.target;
+        const 範囲 = 対象.closest('[data-query-run-scope]');
+        if (!範囲 || 対象.closest('.結果グリッド領域,.データ表,[data-grid-row-select],dialog,[role="menu"]')) return;
+        if (IME.変換中か(イベント)) return;
+        イベント.preventDefault();
+        イベント.stopPropagation();
+        if (イベント.repeat) return;
+        const 本文 = 範囲.querySelector('textarea');
+        const 実行 = 範囲.querySelector('[data-query-run]');
+        if (!実行 || 同期中.has(範囲) || !実行.getClientRects().length) return;
+        const 版 = 範囲.dataset.sqlCompletionScope;
+        同期中.add(範囲);
+        try {
+            await クエリ本文の同期.get(本文)?.();
+            if (実行.isConnected && 実行.getClientRects().length && !実行.disabled &&
+                範囲.dataset.sqlCompletionScope === 版 && 範囲.contains(document.activeElement)) 実行.click();
+        } catch (error) {
+            console.error('実行前にクエリ本文を同期できませんでした。', error);
+        } finally { 同期中.delete(範囲); }
+    }, {capture:true,signal:コード操作.signal});
     const キー = (引数) => {
         if (IME.変換中か(引数) || 引数.target.closest('dialog.FLinq履歴ダイアログ[open]')) return;
         if ((引数.ctrlKey || 引数.metaKey) && 引数.key.toLowerCase() === 'k') { 引数.preventDefault(); 参照.invokeMethodAsync('パレットを開くAsync'); }
@@ -1501,7 +1526,25 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         },
         値 => { シンボル = 値; 色と行番号を更新(true); }
     ) : null;
-    const 選択変更 = () => 参照強調?.更新();
+    const 選択変更 = () => {
+        キャレットを更新();
+        参照強調?.更新();
+    };
+    const 閲覧範囲を移動 = イベント => {
+        if (!入力.readOnly || イベント.isComposing || !(イベント.ctrlKey || イベント.metaKey) ||
+            イベント.altKey || !['Home', 'End'].includes(イベント.key)) return;
+        イベント.preventDefault();
+        const 先頭へ = イベント.key === 'Home';
+        const 終点 = 先頭へ ? 0 : 入力.value.length;
+        const 起点 = イベント.shiftKey
+            ? (入力.selectionDirection === 'backward' ? 入力.selectionEnd : 入力.selectionStart) : 終点;
+        入力.setSelectionRange(Math.min(起点, 終点), Math.max(起点, 終点), 終点 < 起点 ? 'backward' : 'forward');
+        const 位置 = コード上の範囲(色本文, 終点, 終点)?.getClientRects()[0];
+        const 枠 = 入力.getBoundingClientRect();
+        const 左 = !先頭へ && 位置 ? Math.max(0, 入力.scrollLeft + 位置.right - 枠.left - 入力.clientWidth + 24) : 0;
+        コード位置をスクロール(入力, {top: 先頭へ ? 0 : 入力.scrollHeight, left: 左});
+        選択変更();
+    };
     const 更新 = () => {
         保持値 = 入力.value;
         色と行番号を更新();
@@ -1565,6 +1608,8 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         for (const 種類 of ['focus', 'blur', 'select', 'selectionchange', 'pointerup', 'keyup']) 入力.removeEventListener(種類, 選択変更);
         clearTimeout(同期の時計);
         if (更新予約) cancelAnimationFrame(更新予約);
+        if (キャレット予約) cancelAnimationFrame(キャレット予約);
+        閲覧キャレット.remove();
         寸法監視.disconnect();
         window.removeEventListener('resize', 寸法更新を予約);
         入力.removeEventListener('scroll', スクロール);

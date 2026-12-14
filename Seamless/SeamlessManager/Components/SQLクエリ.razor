@@ -1,9 +1,13 @@
 @using Seamless.Execution
+@using Microsoft.SqlServer.TransactSql.ScriptDom
+@implements IAsyncDisposable
 @inject IManagementOperations 管理
-<section class="DB情報 SQLクエリ" aria-label="@表示文言.取得("SQL クエリ")">
-    <コードエディター 値="@SQL" 値変更時="値=>SQL=値" ラベル="読み取り専用 SQL" 行数="5"
-                 Sqlか="true" 即時同期か="true" 最大文字数="65536" 読み取り専用か="実行中"/>
-    <button type="button" class="主要ボタン" @onclick="実行Async" disabled="@(実行中||string.IsNullOrWhiteSpace(SQL))">SQL を実行</button>
+@inject IJSRuntime スクリプト
+<link rel="stylesheet" href="./_content/Seamless.Management.Components/code-completion.css"/>
+<section data-query-run-scope data-sql-completion-scope="@($"{DBID}:{公開版}:{カタログ版}")" class="DB情報 SQLクエリ" aria-label="@表示文言.取得("SQL クエリ")">
+    <コードエディター @ref="this.エディター" 値="@SQL" 値変更時="値=>SQL=値" ラベル="SQL クエリ" 行数="5"
+                 Sqlか="true" 最大文字数="65536" 読み取り専用か="実行中"/>
+    <button type="button" class="主要ボタン" data-query-run title="Ctrl+Enter" aria-keyshortcuts="Control+Enter" @onclick="実行Async" disabled="@(実行中||string.IsNullOrWhiteSpace(SQL))"><操作アイコン 種類="実行"/>@表示文言.取得("実行")</button>
     @if(実行中){<p role="status">実行中…</p>}
     @if(エラー is not null){<p role="alert">@エラー</p>}
     @if(結果 is{} 実行){
@@ -25,14 +29,185 @@
     }
 </section>
 @code{
+    [Parameter,EditorRequired]public string DBID{get;set;}="";
     [Parameter,EditorRequired]public string DB名{get;set;}="";
     [Parameter,EditorRequired]public long 公開版{get;set;}
+    [Parameter]public string カタログ版{get;set;}="";
+    [Parameter]public Func<(string[] Schemas,CatalogObject[] Objects)>? 公開構造を取得{get;set;}
+    private コードエディター? エディター;
+    private DotNetObjectReference<SQLクエリ>? 補完参照;
+    private IJSObjectReference? モジュール,補完;
+    private readonly CancellationTokenSource 終了=new();
     private string SQL="";
     private bool 実行中;
     private string? エラー,選択;
     private ObjectExecutionResult? 結果;
+    protected override async Task OnAfterRenderAsync(bool firstRender){
+        if(!firstRender||this.エディター is null){return;}
+        try{
+            this.モジュール=await this.スクリプト.InvokeAsync<IJSObjectReference>("import",this.終了.Token,"./_content/Seamless.Management.Components/code-completion.js");
+            this.補完参照=DotNetObjectReference.Create(this);
+            this.補完=await this.モジュール.InvokeAsync<IJSObjectReference>("SQL補完を初期化",this.終了.Token,this.エディター.入力要素,this.補完参照);
+        }catch(OperationCanceledException)when(this.終了.IsCancellationRequested){}
+        catch(JSDisconnectedException){}
+    }
+    [JSInvokable]public async Task<object?> SQL補完候補Async(string 入力,int 位置){
+        if(this.終了.IsCancellationRequested||this.実行中||this.公開版<=0||入力.Length>65536||位置<0||位置>入力.Length){return null;}
+        var 範囲=補完範囲(入力,位置);
+        if(範囲 is not{} 要求){return await 式の補完Async(入力,位置);}
+        if(this.公開構造を取得 is{} 取得&&!要求.スキーマ.Equals("sys",StringComparison.OrdinalIgnoreCase)&&
+            !要求.スキーマ.Equals("INFORMATION_SCHEMA",StringComparison.OrdinalIgnoreCase)){
+            var (スキーマ一覧,項目一覧)=取得();
+            var 候補スキーマ=スキーマ一覧.Where(名前=>名前.Equals(要求.スキーマ,StringComparison.OrdinalIgnoreCase)).ToArray();
+            var 正式スキーマ=候補スキーマ.Contains(要求.スキーマ,StringComparer.Ordinal)?要求.スキーマ:
+                候補スキーマ.Length==1?候補スキーマ[0]:null;
+            if(正式スキーマ is null){return null;}
+            return 補完応答(要求.開始,要求.終了,項目一覧.Where(項目=>項目.Schema==正式スキーマ&&
+                テーブルか(項目)&&項目.Name.StartsWith(要求.接頭辞,StringComparison.OrdinalIgnoreCase)).Select(項目=>項目.Name));
+        }
+        var 版=this.カタログ版;
+        var DB=this.DBID;
+        var 取消=this.終了.Token;
+        var 正式名=new HashSet<string>(StringComparer.Ordinal);
+        CatalogPage<CatalogSchema> スキーマ;
+        long 次=0;
+        do{
+            スキーマ=await this.管理.SchemasAsync(new(DB,版,次),取消);
+            版=スキーマ.VersionToken;次=スキーマ.NextCursor;
+            正式名.UnionWith(スキーマ.Items.Select(項目=>項目.Name).Where(名前=>名前.Equals(要求.スキーマ,StringComparison.OrdinalIgnoreCase)));
+        }while(スキーマ.HasMore);
+        var 名前=正式名.Contains(要求.スキーマ)?要求.スキーマ:正式名.Count==1?正式名.Single():null;
+        if(名前 is null){return null;}
+        var 候補=new HashSet<string>(StringComparer.Ordinal);
+        CatalogPage<CatalogObject> 頁;
+        次=0;
+        do{
+            頁=await this.管理.ObjectsAsync(new(DB,版,次,名前,NameFilter:要求.接頭辞),取消);
+            次=頁.NextCursor;
+            候補.UnionWith(頁.Items.Where(項目=>(項目.Kind is "Table" or "Set" or "View" or "SystemView" or "SystemTable")&&
+                項目.Name.StartsWith(要求.接頭辞,StringComparison.OrdinalIgnoreCase)).Select(項目=>項目.Name));
+        }while(頁.HasMore);
+        if(this.実行中||this.DBID!=DB||(this.カタログ版.Length>0&&this.カタログ版!=版)){return null;}
+        return 補完応答(要求.開始,要求.終了,候補);
+    }
+    private static bool テーブルか(CatalogObject 項目)=>項目.Kind is "Table" or "Set" or "View" or "SystemView" or "SystemTable";
+    private static string 識別子(string 名前)=>"["+名前.Replace("]","]]",StringComparison.Ordinal)+"]";
+    private async Task<object?> 式の補完Async(string 入力,int 位置){
+        var 解析器=new TSql170Parser(true);
+        var 語句=補完用字句(解析器,入力,位置);
+        var 前=Array.FindLastIndex(語句,語=>語.Offset<位置);
+        if(前>=0&&語句[前].Offset+語句[前].Text.Length>=位置&&
+            語句[前].TokenType is TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment or
+                TSqlTokenType.AsciiStringLiteral or TSqlTokenType.UnicodeStringLiteral){return null;}
+        var 開始=位置;
+        var 終了=位置;
+        var 現在=語句.FirstOrDefault(語=>語.Offset<=位置&&語.Offset+語.Text.Length>=位置&&
+            語.TokenType is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier);
+        if(現在 is not null){
+            開始=現在.Offset;終了=現在.Offset+現在.Text.Length;
+            if(前>=0&&ReferenceEquals(語句[前],現在)){前--;}
+        }
+        var 接頭辞=外枠を除く(入力[開始..位置]);
+        var 直前=前>=0?語句[前].Text.ToUpperInvariant():"";
+        var 修飾=直前=="."&&前>=1?外枠を除く(語句[前-1].Text):null;
+        var DB=this.DBID;
+        var 版=this.公開版;
+        var 版識別子=this.カタログ版;
+        var (スキーマ,一覧)=this.公開構造を取得?.Invoke()??([],[]);
+        var 項目=new List<(string Name,string Text)>();
+        void 追加(string 名前,string? 挿入=null){
+            if(名前.StartsWith(接頭辞,StringComparison.OrdinalIgnoreCase)){項目.Add((名前,挿入??識別子(名前)));}
+        }
+        var 問い合わせ=補完用問い合わせ(解析器,入力,開始,終了);
+        if(直前 is "FROM" or "JOIN"){
+            foreach(var 定義 in 問い合わせ.共通表){追加(定義.ExpressionName.Value);}
+            foreach(var 名前 in スキーマ){追加(名前,識別子(名前)+".");}
+            foreach(var 行 in 一覧.Where(テーブルか)){
+                追加(行.Name,string.IsNullOrEmpty(行.Schema)?識別子(行.Name):識別子(行.Schema)+"."+識別子(行.Name));
+            }
+        }else{
+            if(修飾 is null){
+                foreach(var 関数 in 一覧.Where(項目=>項目.Kind=="ScalarFunction")){
+                    var 関数名=string.IsNullOrEmpty(関数.Schema)?識別子(関数.Name):識別子(関数.Schema)+"."+識別子(関数.Name);
+                    追加(関数.Name,関数名);
+                }
+                var 候補=前<0||直前==";"
+                    ?new[]{"SELECT","WITH","INSERT","UPDATE","DELETE"}
+                    :new[]{"SELECT","FROM","WHERE","JOIN","ON","AS","AND","OR","NOT","IN","IS NULL","LIKE","BETWEEN",
+                        "GROUP BY","HAVING","ORDER BY","DISTINCT","COUNT","SUM","AVG","MIN","MAX","CASE","EXISTS"};
+                foreach(var 名前 in 候補){追加(名前,名前);}
+            }
+            if(問い合わせ.本体 is not null){
+                var 不整合=false;
+                var 取得済み=new Dictionary<string,string[]>();
+                var 参照一覧=await 問い合わせ.参照Async(修飾,async (所属,名前)=>{
+                    var 一致=一覧.Where(行=>テーブルか(行)&&行.Name.Equals(名前,StringComparison.OrdinalIgnoreCase)&&
+                        (所属 is null||行.Schema.Equals(所属,StringComparison.OrdinalIgnoreCase))).Take(2).ToArray();
+                    if(不整合||一致 is not [var 行]){return [];}
+                    if(取得済み.TryGetValue(行.Id,out var 済)){return 済;}
+                    var 詳細=await this.管理.GetObjectDetailsAsync(new(DB,版識別子,ObjectId:行.Id),this.終了.Token);
+                    if(詳細.Source.Version!=版||詳細.Object.Id!=行.Id){不整合=true;return [];}
+                    return 取得済み[行.Id]=詳細.Columns.Where(列=>!列.IsSqlUnsupported).Select(列=>列.Name).ToArray();
+                });
+                if(不整合){return null;}
+                var 列=参照一覧.SelectMany(参照=>参照.Columns.Select(名前=>(Name:名前,参照.Alias)));
+                if(修飾 is null){foreach(var 参照 in 参照一覧){追加(参照.Alias,識別子(参照.Alias)+".");}}
+                foreach(var 同名 in 列.GroupBy(列=>列.Name,StringComparer.OrdinalIgnoreCase)){
+                    foreach(var 値 in 同名){
+                        追加(値.Name,修飾 is null&&同名.Skip(1).Any()?識別子(値.Alias)+"."+識別子(値.Name):識別子(値.Name));
+                    }
+                }
+            }
+        }
+        if(this.終了.IsCancellationRequested||this.実行中||DB!=this.DBID||版!=this.公開版||版識別子!=this.カタログ版){return null;}
+        return new{start=開始,end=終了,items=項目.Distinct().OrderBy(値=>値.Name,StringComparer.OrdinalIgnoreCase)
+            .ThenBy(値=>値.Text,StringComparer.Ordinal).Take(100).Select(値=>new{name=値.Name,text=値.Text}).ToArray()};
+    }
+    private static object 補完応答(int 開始,int 終了,IEnumerable<string> 候補)=>new{
+        start=開始,end=終了,items=候補.Order(StringComparer.OrdinalIgnoreCase).Take(100).Select(名前=>new{
+            name=名前,text="["+名前.Replace("]","]]",StringComparison.Ordinal)+"]"
+        }).ToArray()
+    };
+    internal static (string スキーマ,string 接頭辞,int 開始,int 終了)? 補完範囲(string 入力,int 位置){
+        var トークン=補完用字句(new TSql170Parser(true),入力,位置);
+        TSqlParserToken? 名前=null;
+        var 前=Array.FindLastIndex(トークン,項目=>項目.Offset<位置);
+        if(前>=0&&名前か(トークン[前])&&トークン[前].Offset+トークン[前].Text.Length>=位置){名前=トークン[前--];}
+        if(前<2||トークン[前].Text!="."||!名前か(トークン[前-1])||
+            !(トークン[前-2].Text.Equals("FROM",StringComparison.OrdinalIgnoreCase)||トークン[前-2].Text.Equals("JOIN",StringComparison.OrdinalIgnoreCase))){return null;}
+        if(名前 is null&&前+1<トークン.Length&&名前か(トークン[前+1])&&トークン[前+1].Offset==位置){名前=トークン[前+1];}
+        var 開始=名前?.Offset??位置;
+        return (外枠を除く(トークン[前-1].Text),外枠を除く(入力[開始..位置]),名前?.Offset??位置,名前 is null?位置:名前.Offset+名前.Text.Length);
+
+        static bool 名前か(TSqlParserToken 項目)=>項目.TokenType is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier;
+    }
+    private static string 外枠を除く(string 値){
+        if(値.Length==0||値[0] is not ('[' or '"')){return 値;}
+        var 閉じ=値[0]=='['?']':'"';
+        var 終端=値.Length;
+        while(終端>1&&値[終端-1]==閉じ){終端--;}
+        return 値[1..(値.Length-(値.Length-終端)%2)].Replace(new string(閉じ,2),閉じ.ToString(),StringComparison.Ordinal);
+    }
+    private static TSqlParserToken[] 補完用字句(TSqlParser 解析器,string 入力,int 位置){
+        var 語句=解析器.GetTokenStream(new StringReader(入力),out var エラー);
+        if(エラー.Count>0&&位置>0&&入力.LastIndexOf('[',位置-1)>=0){
+            // 閉じ括弧をまだ入力していないときだけ、解析用に補う。置換範囲に仮の括弧を含めない。
+            var 補正=解析器.GetTokenStream(new StringReader(入力[..位置]+"]"),out var 残り);
+            var 名前=補正.LastOrDefault(語=>語.TokenType!=TSqlTokenType.EndOfFile);
+            if(残り.Count==0&&名前 is{TokenType:TSqlTokenType.QuotedIdentifier}&&名前.Offset+名前.Text.Length==位置+1){
+                名前.Text=名前.Text[..^1];語句=補正;
+            }
+        }
+        return 語句.Where(語=>語.TokenType is not(TSqlTokenType.WhiteSpace or TSqlTokenType.EndOfFile)).ToArray();
+    }
+    public async ValueTask DisposeAsync(){
+        this.終了.Cancel();
+        await スクリプト参照.解放Async(this.補完,this.モジュール);
+        this.補完参照?.Dispose();
+        this.終了.Dispose();
+    }
     private async Task 実行Async(){
-        if(実行中){return;}
+        if(実行中||string.IsNullOrWhiteSpace(SQL)){return;}
         実行中=true;エラー=null;選択=null;結果=null;
         try{結果=await 管理.ExecuteObjectAsync(new(DB名,"SQL",[],ExpectedVersion:公開版){ReadOnlySql=SQL});}
         catch(Exception exception){エラー=exception.Message;}
