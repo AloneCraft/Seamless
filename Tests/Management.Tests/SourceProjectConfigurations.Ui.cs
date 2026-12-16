@@ -6,6 +6,24 @@ using Seamless.Management.Components;
 namespace Management.Tests;
 
 public sealed partial class SourceProjectConfigurations{
+    [Fact]public async Task UiUndoReportsRemainingUnsavedProjects(){
+        var project=CreateProject();using var service=new SourceProjectService();var opened=await service.OpenSourceProjectAsync(new(project));
+        await using var component=Component(service,opened,out var document);
+        var states=new List<bool>();
+        component.GetType().GetProperty("未保存変更時")!.SetValue(component,Microsoft.AspNetCore.Components.EventCallback.Factory.Create<bool>(new object(),(Action<bool>)states.Add));
+        Set(document,"ファイル","Debug.cs");
+        var original=Current(document).Files.Single(file=>file.Path=="Debug.cs").Text;
+        Task Input(string text)=>Invoke(component,"ソース入力時Async",document,text);
+        await Input(original+"//編集");
+        await Input(new string(original.AsSpan()));
+        var another=await service.OpenSourceProjectAsync(new(CreateProject()));
+        var other=Activator.CreateInstance(document.GetType(),[another])!;
+        Edit(other,"Debug.cs","Value=1","Value=9");
+        ((IDictionary)Get(component,"文書一覧")!).Add(another.Id,other);
+        await Input(original+"\n");
+        await Input(original);
+        Assert.Equal([true,false,true,true],states);
+    }
     [Fact]public async Task UiSwitchSavesInputBeforeChangingCompileFiles(){
         var project=CreateProject();using var service=new SourceProjectService();var opened=await service.OpenSourceProjectAsync(new(project));
         await using var component=Component(service,opened,out var document);Edit(document,"Debug.cs","Value=1","Value=2");

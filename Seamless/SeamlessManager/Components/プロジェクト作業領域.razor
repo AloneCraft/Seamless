@@ -121,7 +121,7 @@
                 }
                 @if(競合解消可能か&&編集文書.競合ありか){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="open" @onclick="()=>競合を確認時Async(編集文書)"><操作アイコン 種類="C#同期の競合を確認"/>@(表示文言.取得("C#同期の競合を確認"))</button>}
                 @if(編集文書.競合 is{Conflict:{} 比較} 詳細){<ソース競合表示 競合="比較" 追加入力か="詳細.AdditionalEditorChanges" 処理中か="処理中か" 取消時="()=>編集文書.競合=null" 保存時="解決=>競合を保存時Async(編集文書,比較,解決)"/>}
-                <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,new ChangeEventArgs{Value=値})"/>
+                <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,値)"/>
                 @if(!ソリューション参照か){<footer class="ソース保存案内">@(表示文言.取得("ファイル保存と稼働DBへの適用は別の操作です。IDEの未保存バッファは、IDEで保存後に同期します。"))</footer>}
             }else{<div class="ソース空表示"><span>〈〉</span><h2>@(表示文言.取得("プロジェクトを開いて始める"))</h2><p>@(表示文言.取得("名前空間とC#ソースを確認し、IDEからの保存も取り込みます。"))</p></div>}
         </div>
@@ -169,7 +169,8 @@
         public string[] 構成差分=[];
         public string? 成果物案内;
         public bool 成果物エラーか;
-        public bool 未保存か=>this.基準.Hash()!=this.現在.Hash();
+        // 構成と参照は基準と同時に更新する。画面内で独立して変わるのはファイルだけ。
+        public bool 未保存か=>!this.基準.Files.AsSpan().SequenceEqual(this.現在.Files);
         public void 同期結果を反映(SourceProjectDocument 応答,SourceSnapshot 最新){
             this.情報=応答;this.基準=応答.Source!;this.現在=最新;
             this.同期停止か=this.競合ありか=応答.HasConflict;
@@ -285,7 +286,7 @@
             this.処理中か=false;
             try{
                 if(!this.破棄済みか){
-                    await this.未保存変更時.InvokeAsync(this.文書一覧.Values.Any(文書=>文書.未保存か));
+                    await this.未保存を通知Async();
                     await this.型候補を通知Async();
                 }
             }finally{this.操作ゲート.Release();}
@@ -382,11 +383,25 @@
         if(this.ターゲット待ち is not{} 待ち||ターゲット.Length==0){return Task.CompletedTask;}
         return this.実行Async(()=>this.プロジェクトを開くAsync(new(待ち.ProjectPath,ターゲット){Configuration=待ち.Configuration,CompilerOptimization=待ち.CompilerOptimization}));
     }
-    private async Task ソース入力時Async(ソース文書 文書,ChangeEventArgs 引数){
-        if(文書.情報.PreviewOnly){return;}
-        var 入力=引数.Value?.ToString()??"";
-        文書.現在=文書.現在 with{Files=文書.現在.Files.Select(ファイル=>{if(ファイル.Path==文書.ファイル){return ファイル with{Text=入力};}return ファイル;}).ToArray()};
-        await this.未保存変更時.InvokeAsync(true);
+    private Task 未保存を通知Async(){
+        foreach(var 文書 in this.文書一覧.Values){
+            if(文書.未保存か){return this.未保存変更時.InvokeAsync(true);}
+        }
+        return this.未保存変更時.InvokeAsync(false);
+    }
+    private Task ソース入力時Async(ソース文書 文書,string 入力){
+        if(文書.情報.PreviewOnly){return Task.CompletedTask;}
+        var 一覧=文書.現在.Files;
+        for(var i=0;i<一覧.Length;i++){
+            if(一覧[i].Path!=文書.ファイル){continue;}
+            if(一覧[i].Text!=入力){
+                var 更新=一覧.ToArray();
+                更新[i]=一覧[i] with{Text=入力};
+                文書.現在=文書.現在 with{Files=更新};
+            }
+            break;
+        }
+        return this.未保存を通知Async();
     }
     private Task 同期時Async(ソース文書 文書,bool 自動か=false)=>this.実行Async(async()=>{
         await this.同期Async(文書);
