@@ -56,6 +56,10 @@ let browser,page,second;
             await image.decode();
             return image.naturalWidth>0&&image.naturalHeight>0;
         }));
+        if(process.argv[4]==='draft-open'){
+            await verifyDraftConflict(context);
+            return;
+        }
         const verifyModules=async entries=>{
             for(const [name,response] of entries){
                 assert.ok(response,name+' が読み込まれていません');
@@ -1159,6 +1163,25 @@ let browser,page,second;
         console.log('Catalog refresh preserved the active table and its unsaved row');
         await verifyModules(modules);
         console.log('Editor modules match the worktree');
+        await verifyDraftConflict(context);
+        console.log('Manager accepted');
+    }catch(error){
+        if(second&&!second.isClosed())await second.screenshot({path:join(output,'second-failure.png')});
+        if(page){
+            console.log('Plan selection',await page.locator('[data-ノード-id][aria-pressed=true], [data-plan-span-node]').evaluateAll(items=>items.map(item=>[item.getAttribute('data-ノード-id'),item.getAttribute('data-plan-span-node'),item.getAttribute('aria-label')])));
+            console.log((await page.locator('body').innerText()).slice(0,1400));
+            await page.screenshot({path:join(output,'failure.png')});
+        }
+        throw error;
+    }finally{
+        await browser?.close();
+        await writeFile(stop,'stop');
+        let timer;
+        await Promise.race([closed,new Promise(resolve=>{timer=setTimeout(resolve,10000);})]);
+        clearTimeout(timer);
+        if(server.exitCode===null) server.kill();
+    }
+    async function verifyDraftConflict(context){
         const draftName='Review'+require('node:crypto').randomUUID().replaceAll('-','').slice(0,12);
         await page.getByRole('button',{name:'データベースを追加',exact:true}).click();
         const create=page.getByRole('textbox',{name:'新しいデータベース名'});
@@ -1172,12 +1195,43 @@ let browser,page,second;
         const draftId=await created.getAttribute('data-対象-id');
         assert.match(draftId,/^db:db-[0-9a-f]{32}$/);
         await saveDraft(page,1);
+        // 復元済みのタブを選び直すと初回読込の待ち時間を検出できない。
+        const clock='manager-stopwatch[data-clock-key="validate"]';
+        let sequence;
+        if(process.argv[4]==='draft-open')context=await browser.newContext({storageState:{cookies:await context.cookies(),origins:[]}});
         second=await context.newPage();
         second.setDefaultTimeout(20000);
         await second.goto(page.url());
         const row=second.locator('[data-対象-id="'+draftId+'"]');
+        await row.waitFor();
+        if(process.argv[4]==='draft-open'){
+            const {readdir}=require('node:fs/promises');
+            await page.getByText('下書きを検証中…',{exact:true}).waitFor();
+            await second.exposeFunction('sdkBuildActive',async()=>{
+                const folder=join(store,'Temp','sdk-drafts');
+                try{
+                    for(const entry of await readdir(folder)){
+                        if(!/^build-[a-f0-9]{32}$/.test(entry))continue;
+                        const owner=JSON.parse(await readFile(join(folder,entry,'workspace-owner.json'),'utf8'));
+                        if(owner.Sdk)return true;
+                    }
+                }catch(error){if(error.code!=='ENOENT')throw error;}
+                return false;
+            });
+            await second.waitForFunction(()=>window.sdkBuildActive());
+            sequence=await page.locator(clock).getAttribute('data-clock-sequence');
+            assert.match(sequence,/^\d+$/);
+            assert.equal(await second.locator('[data-manager-clock-action="apply:'+draftId.slice(3)+'"]').count(),0);
+        }
+        const started=performance.now();
         await row.locator('.対象名[title="'+draftName+'"]').click();
         await second.getByRole('button',{name:'下書きを保管',exact:true}).waitFor();
+        await second.locator('[data-manager-clock-action="apply:'+draftId.slice(3)+'"]').waitFor();
+        console.log('Draft open ms',performance.now()-started);
+        if(sequence){
+            await page.locator(clock+':not([data-clock-sequence="'+sequence+'"])').waitFor({state:'attached'});
+            console.log('Validation restarted after opening the draft');
+        }
         const renameDraft=async(view,target,suffix)=>{
             const rename=view.getByRole('textbox',{name:'データベース名を変更'});
             // 途中の描画で末尾の文字が消えたり、別の要素にフォーカスが移ったりしないことを調べる。
@@ -1237,21 +1291,5 @@ let browser,page,second;
         await row.waitFor({state:'detached'});
         await second.close();
         console.log('Stale discard required review and only the confirmed draft was removed');
-        console.log('Manager accepted');
-    }catch(error){
-        if(second&&!second.isClosed())await second.screenshot({path:join(output,'second-failure.png')});
-        if(page){
-            console.log('Plan selection',await page.locator('[data-ノード-id][aria-pressed=true], [data-plan-span-node]').evaluateAll(items=>items.map(item=>[item.getAttribute('data-ノード-id'),item.getAttribute('data-plan-span-node'),item.getAttribute('aria-label')])));
-            console.log((await page.locator('body').innerText()).slice(0,1400));
-            await page.screenshot({path:join(output,'failure.png')});
-        }
-        throw error;
-    }finally{
-        await browser?.close();
-        await writeFile(stop,'stop');
-        let timer;
-        await Promise.race([closed,new Promise(resolve=>{timer=setTimeout(resolve,10000);})]);
-        clearTimeout(timer);
-        if(server.exitCode===null) server.kill();
     }
 })().catch(error=>{console.error(error);process.exitCode=1;});

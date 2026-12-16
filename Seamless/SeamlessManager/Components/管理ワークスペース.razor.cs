@@ -384,11 +384,25 @@ public partial class 管理ワークスペース{
         if(!this.ノード選択中か(世代)||!await this.DB選択を照合Async(ID,削除予定を開くか:true)||!this.ノード選択中か(世代)){return;}
         await this.DBまたはシステムビューを開くAsync(ID,システムビュー名);
     },"DB の内容を読み込み中",時計対象:this.DB一覧.FirstOrDefault(DB=>DB.Id==ID)?.Name);
+    // 専用DBスレッドを共有する画面だけで調停する。手動の検証や適用は中断しない。
+    private global::Seamless.Database.Gateway.Hosting.前景クエリの活動? 文書読込と自動検証=>this.管理操作 switch{
+        BrowserManagementOperations ブラウザー=>ブラウザー.文書読込と自動検証,
+        InProcessManagementHost 組込=>組込.文書読込と自動検証,
+        _=>null
+    };
+    private async ValueTask<global::Seamless.Database.Gateway.Hosting.前景クエリの活動.校正リース?> 自動検証の順番を待つAsync(){
+        if(this.文書読込と自動検証 is not{} 活動){return null;}
+        while(true){
+            this.寿命.Token.ThrowIfCancellationRequested();
+            if(活動.校正を開始できるか() is{} 検証){return 検証;}
+            await 活動.前景処理が終わるまで待つ(this.寿命.Token);
+        }
+    }
     private async Task<bool> DB選択を照合Async(string ID,bool 削除予定を開くか=false){
         var DB=this.DB一覧.FirstOrDefault(項目=>項目.Id==ID);
         if(DB is not null&&DB.Version>0&&!DB.IsSystem&&this.カタログ版.Length>0){
             var 定義ID=DB.DefinitionId;
-            // 組込DBでは公開一覧も検証と同じ実行列で待つ。対象文書の照合を先に通す。
+            using var 照合=this.文書読込と自動検証?.前景クエリを始める();
             if(this.文書一覧.TryGetValue(ID,out var 文書)){this.自動検証を中断(文書);}
             await this.公開一覧を更新Async(強制か:false);
             DB=this.DB一覧.FirstOrDefault(項目=>項目.Id==ID&&項目.DefinitionId==定義ID);
@@ -454,6 +468,7 @@ public partial class 管理ワークスペース{
         var ID=DB.Id;
         if(!this.権限があるか(DB.Name,ManagementPermission.Edit)){await this.公開DBを読むAsync(DB,false,取消);return;}
         if(!this.文書一覧.ContainsKey(ID)){
+            using var 読込=this.文書読込と自動検証?.前景クエリを始める();
             var 公開取得=DB.Version>0?this.管理操作.GetDefinitionAsync(DB.DefinitionId,取消):null;
             var 下書き取得=this.管理操作.FindDraftAsync(DB.DefinitionId,取消);
             if(公開取得 is not null){await Task.WhenAll(公開取得,下書き取得);}
@@ -732,6 +747,8 @@ public partial class 管理ワークスペース{
                 await this.管理操作.CancelConfirmationAsync(以前,this.寿命.Token);
                 if(!this.検証を始められるか(文書,状態,入力)){return;}
             }
+            await using var 検証=await this.自動検証の順番を待つAsync();
+            if(!this.検証を始められるか(文書,状態,入力)){return;}
             状態.入力=入力;文書.プレビュー=null;
             var キー=文書.検証キー;
             if(this.未保管の下書きを検証できるか(文書)){
@@ -744,7 +761,7 @@ public partial class 管理ワークスペース{
             状態.受付番号=++this.検証時計番号;
             状態.計時開始=Environment.TickCount64;
             this.StateHasChanged();
-            using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token);
+            using var 取消=CancellationTokenSource.CreateLinkedTokenSource(this.寿命.Token,検証?.中断トークン??default);
             状態.検証取消=取消;
             検証取消=取消.Token;
             ChangePreview 確認;

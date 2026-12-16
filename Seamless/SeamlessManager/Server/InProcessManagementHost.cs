@@ -5,6 +5,7 @@ namespace Seamless.Management.Server;
 
 /// <summary>組み込み試作で管理領域と管理操作を、同じプロセスの専用DB実行スレッドで所有する。</summary>
 public sealed partial class InProcessManagementHost:IDisposable,IManagementOperations,IManagedDatabaseSourceOperations,IRelationalConversionOperations{
+    internal global::Seamless.Database.Gateway.Hosting.前景クエリの活動 文書読込と自動検証{get;}=new();
     bool IRelationalConversionOperations.CanConvertRelations=>true;
     Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
         this.InvokeAsync((service,user)=>service.PreviewRelations(user,id,version,name),cancellationToken).AsTask();
