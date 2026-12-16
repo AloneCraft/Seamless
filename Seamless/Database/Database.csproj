@@ -12,6 +12,11 @@
     <AssemblyName>Database</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Server" />
+    <InternalsVisibleTo Include="Database.Query.Tests" />
+    <InternalsVisibleTo Include="Management.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Rdbms/**;Query/**;Compilation/**;Transfer/**;SqlServer/**;SqlTranslation/**;SqlServer/Functions/**;Client/**;Client/Results/**;Server/**;Gateway/**;Tool/**;Generator/**" />
     <Compile Include="Rdbms/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Query/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
