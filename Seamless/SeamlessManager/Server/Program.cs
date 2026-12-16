@@ -290,12 +290,38 @@ public static partial class Program{
     }
     internal static void CopyLocked(string source,string destination,CancellationToken cancellation=default){
         cancellation.ThrowIfCancellationRequested();
-        source=Path.GetFullPath(source);destination=Path.GetFullPath(destination);
+        source=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+        destination=Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         ManagementStore.RequireStorage(source);
-        if(destination.StartsWith(source+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||source.StartsWith(destination+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)||string.Equals(source,destination,StringComparison.OrdinalIgnoreCase)){throw new ArgumentException("コピー元と先は独立した領域にしてください。");}
-        if(Directory.Exists(destination)&&Directory.EnumerateFileSystemEntries(destination).Any()){throw new IOException("コピー先は空の専用領域にしてください。");}
+        if(ManagementPlacement.Overlaps(source,destination)){throw new ArgumentException("コピー元と先は独立した領域にしてください。");}
         SourceWorkspace.CheckLinks(source);SourceWorkspace.CheckLinks(destination);
-        Directory.CreateDirectory(destination);var directories=new Queue<(string Path,string Relative)>();directories.Enqueue((source,""));var tableGenerations=new List<(string From,string To)>();
+        if(!Directory.Exists(destination)){
+            NativeRuntime.WriteBackupDirectory(destination,cancellation,Copy);
+            return;
+        }
+        if(Directory.EnumerateFileSystemEntries(destination).Any()){throw new IOException("コピー先は空の専用領域にしてください。");}
+        // 指定された空フォルダーとそのアクセス権を保つ。管理DBは最後に移し、途中のコピーを復元元にしない。
+        NativeRuntime.StageBackup(destination,staging=>{
+            Copy(staging);
+            if(Directory.EnumerateFileSystemEntries(destination).Any(entry=>entry!=staging)){throw new IOException("コピー中にコピー先が変更されました。");}
+            var system=Path.Combine(staging,"system");
+            foreach(var entry in Directory.GetFileSystemEntries(staging)){
+                if(Path.GetRelativePath(system,entry)=="."){continue;}
+                var target=Path.Combine(destination,Path.GetFileName(entry));
+                if(Directory.Exists(entry)){NativeRuntime.PublishBackupDirectory(entry,target,cancellation);}
+                else{cancellation.ThrowIfCancellationRequested();File.Move(entry,target);}
+            }
+            NativeRuntime.PublishBackupDirectory(system,Path.Combine(destination,"system"),cancellation);
+        });
+
+        void Copy(string staging)=>CopyTree(source,destination,staging,cancellation);
+    }
+
+    private static void CopyTree(string source,string destination,string staging,CancellationToken cancellation){
+        Directory.CreateDirectory(staging);
+        var directories=new Queue<(string Path,string Relative)>();
+        directories.Enqueue((source,""));
+        var tableGenerations=new List<(string From,string To)>();
         while(directories.TryDequeue(out var directory)){cancellation.ThrowIfCancellationRequested();foreach(var entry in Directory.EnumerateFileSystemEntries(directory.Path)){
             cancellation.ThrowIfCancellationRequested();
             var name=Path.GetFileName(entry);
@@ -313,9 +339,9 @@ public static partial class Program{
             var actual=topPlacement||dataPlacement?ManagementPlacement.DirectoryPath(Path.Combine(directory.Path,name),topPlacement):entry;
             var attributes=File.GetAttributes(actual);
             if((attributes&FileAttributes.ReparsePoint)!=0){throw new IOException("バックアップ対象に未対応のリンクがあります。"+entry);}
-            var target=Path.Combine(destination,relative);
+            var target=Path.Combine(staging,relative);
             if((attributes&FileAttributes.Directory)!=0){
-                if(ManagementPlacement.Overlaps(actual,destination)){throw new IOException("コピー元と先は独立した領域にしてください。"+actual);}
+                if(ManagementPlacement.Overlaps(actual,destination)||ManagementPlacement.Overlaps(actual,staging)){throw new IOException("コピー元と先は独立した領域にしてください。"+actual);}
                 Directory.CreateDirectory(target);directories.Enqueue((actual,relative));
             }else if(relative!="management.lock"){
                 File.Copy(actual,target,overwrite:false);

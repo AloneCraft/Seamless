@@ -591,24 +591,30 @@ internal sealed partial class NativeRuntime:IDisposable{
         SourceWorkspace.CheckLinks(destination);
         if(Path.Exists(destination)){throw new IOException("バックアップ先は未使用の場所を指定してください。");}
         var parent=Path.GetDirectoryName(destination)??throw new IOException("バックアップ先に親フォルダーが必要です。");
-        var staging=Path.Combine(parent,".backup-"+Guid.NewGuid().ToString("N")+".pending");
-        try{
+        StageBackup(parent,staging=>{
             write(staging);
             PublishBackupDirectory(staging,destination,cancellation);
-        }catch{
+        });
+    }
+
+    internal static void StageBackup(string parent,Action<string> prepareAndPublish){
+        var staging=Path.Combine(parent,".backup-"+Guid.NewGuid().ToString("N")+".pending");
+        var completed=false;
+        try{
+            prepareAndPublish(staging);
+            completed=true;
+        }finally{
             try{
                 if(Directory.Exists(staging)){
                     SourceWorkspace.CheckLinks(staging);
-                    Directory.Delete(staging,recursive:true);
+                    Directory.Delete(staging,recursive:!completed);
                 }
-            }catch(IOException){
-                // 一時名を残し、コピーを失敗させた元の例外を呼び出し元へ返す。
-            }catch(UnauthorizedAccessException){
+            }catch(Exception error)when(error is IOException or UnauthorizedAccessException){
+                System.Diagnostics.Trace.TraceWarning("バックアップの一時フォルダーを削除できませんでした。{0} {1}",staging,error.Message);
             }
-            throw;
         }
     }
-    private static void PublishBackupDirectory(string staging,string destination,CancellationToken cancellation){
+    internal static void PublishBackupDirectory(string staging,string destination,CancellationToken cancellation){
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
         var retryWindow=TimeSpan.FromSeconds(4);
         var observed=false;

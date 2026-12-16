@@ -182,6 +182,45 @@ public sealed class ManagementPlacementTests{
         Assert.Throws<IOException>(()=>ManagementPlacement.DirectoryPath(entry,allowShortcut:true));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OfflineCopyFailureLeavesNoRestorableDataAndAllowsRetry(bool existing){
+        var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"offline-"+Guid.NewGuid().ToString("N"));
+        var root=Path.Combine(work,"source");
+        var backup=Path.Combine(work,"backup");
+        if(existing){Directory.CreateDirectory(backup);}
+        Guid instance;
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){instance=store.InstanceId;}
+        // 全ファイルの転記後、外部テーブルをまとめる段階で失敗させる。
+        var generation=Directory.CreateDirectory(Path.Combine(root,"generations","db1","v000001"));
+        var manifest=Path.Combine(generation.FullName,"manifest.json");
+        File.WriteAllText(manifest,"{");
+        Assert.ThrowsAny<System.Text.Json.JsonException>(()=>Seamless.Management.Server.Program.CopyOffline(root,backup));
+        var error=Assert.Throws<Seamless.Management.ManagementException>(()=>ManagementStore.RequireStorage(backup));
+        Assert.Equal("RecoveryRequired",error.Code);
+        Assert.Equal(existing,Directory.Exists(backup));
+        if(existing){Assert.Empty(Directory.EnumerateFileSystemEntries(backup));}
+        File.WriteAllText(manifest,"{}");
+        File.WriteAllText(Path.Combine(root,"notes.txt"),"original");
+        Seamless.Management.Server.Program.CopyOffline(root,backup+Path.DirectorySeparatorChar);
+        File.WriteAllText(Path.Combine(root,"notes.txt"),"changed");
+        Assert.Throws<IOException>(()=>Seamless.Management.Server.Program.CopyOffline(root,backup));
+        Assert.Equal("original",File.ReadAllText(Path.Combine(backup,"notes.txt")));
+        using var restored=new ManagementStore(backup);
+        Assert.Equal(instance,restored.InstanceId);
+        Assert.Equal("{}",File.ReadAllText(Path.Combine(backup,"generations","db1","v000001","manifest.json")));
+    }
+
+    [Fact]
+    public void OfflineCopyRejectsNestedPathsWithTrailingSeparatorsBeforeWriting(){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"offline-"+Guid.NewGuid().ToString("N"));
+        using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){}
+        var nested=Path.Combine(root,"backup");
+        Assert.Throws<ArgumentException>(()=>Seamless.Management.Server.Program.CopyOffline(root+Path.DirectorySeparatorChar,nested));
+        Assert.False(Directory.Exists(nested));
+    }
+
     [Fact]
     public void OfflineBackupCopiesTheContentsOfLinkedDirectories(){
         var work=Path.GetFullPath(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"placement-"+Guid.NewGuid().ToString("N")));
