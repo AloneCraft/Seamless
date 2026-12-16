@@ -146,12 +146,15 @@ public sealed class BrowserDocumentRestoration{
         operations.Delayed=new(TaskCreationOptions.RunContinuationsAsynchronously);
         if(change=="document"){Prepare(workspace,[Reference("b")],0);}
         else{Get<HashSet<string>>(workspace,"表示状態復元待ちDB").Add("db:b");}
+        var history=typeof(管理ワークスペース).GetProperty("外部接続履歴キー",BindingFlags.Instance|BindingFlags.NonPublic)!;
+        Assert.NotNull(history.GetValue(workspace));
         var restore=(Task)Invoke(workspace,"ブラウザー表示状態を反映Async")!;
         Assert.False(restore.IsCompleted);
         if(change=="expired"){Set(workspace,"認証有効か",false);}
         else{SetUser(workspace,new("other",[new("*",ManagementPermission.All)],false));}
         operations.Delayed.SetResult(new(Definition("b"),1,"owner",DateTimeOffset.UtcNow,Hash));
         await restore;
+        Assert.Null(history.GetValue(workspace));
         Assert.Empty(storage.Saved);
         Assert.DoesNotContain("db:b",Get<Dictionary<string,Document>>(workspace,"文書一覧"));
     });

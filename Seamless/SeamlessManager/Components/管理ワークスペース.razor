@@ -650,7 +650,10 @@
         }
         </div>
     </main>
-    @if(外部取り込み表示か&&管理操作 is IManagementTransferOperations 外部操作){<外部DB取り込み @key="外部接続履歴キー" 操作="外部操作" Gatewayへ公開か="@Gateway公開カタログか" 履歴キー="@外部接続履歴キー" 閉じる時="外部取り込み閉じる時Async" 完了時="外部取り込み完了時Async"/>}
+    @if(外部取り込み表示か&&管理操作 is IManagementTransferOperations 外部操作){
+        var 履歴キー=外部接続履歴キー;
+        <外部DB取り込み @key="履歴キー" 操作="外部操作" Gatewayへ公開か="@Gateway公開カタログか" 履歴キー="@履歴キー" 閉じる時="外部取り込み閉じる時Async" 完了時="外部取り込み完了時Async"/>
+    }
     @if(DB管理画面 is{} 管理画面&&DB一覧.FirstOrDefault(DB=>DB.Id==管理画面.DBID) is{} 管理対象DB&&
         (管理画面.設定か?管理対象DB.CanManageCalibrationSettings:選択DBID==管理対象DB.Id&&現在対象文書 is{対象:null,スキーマか:false}&&DBエクスポート可能か(管理対象DB))){
         <div class="生成コード表示" role="dialog" aria-labelledby="database-action-title">
