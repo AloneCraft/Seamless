@@ -43,11 +43,11 @@
                     <h2>@表示文言.取得(宣言分類表示(分類.Key))</h2>
                     @foreach(var 組 in 分類.GroupBy(対象=>対象.Schema)){
                         @if(組.Key.Length>0){<div class="宣言スキーマ">@組.Key</div>}
-                        @foreach(var 対象 in 組){<button class="ソース選択 宣言選択" data-選択中="@((文書.選択型==対象.Type).ToString().ToLowerInvariant())" title="@(対象.Type+" · "+対象.File)" data-ui-sound="select" data-source-sync @onclick="()=>宣言を選ぶ時(文書,対象)"><操作アイコン 種類="型"/> @対象.Name <small>@表示文言.取得("{0} 列",対象.Columns.Length)</small></button>}
+                        @foreach(var 対象 in 組){<button class="ソース選択 宣言選択" data-選択中="@((文書.選択型==対象.Type).ToString().ToLowerInvariant())" title="@(対象.Type+" · "+対象.File)" data-ui-sound="select" data-source-sync @onclick="()=>ファイルを選ぶ時Async(文書,対象.File,対象)"><操作アイコン 種類="型"/> @対象.Name <small>@表示文言.取得("{0} 列",対象.Columns.Length)</small></button>}
                     }
                 }
                 <h2>@(表示文言.取得("ソース"))</h2>
-                @foreach(var ファイル in 文書.現在.Files){<button class="ソース選択 ソースファイル" data-選択中="@((文書.ファイル==ファイル.Path).ToString().ToLowerInvariant())" title="@ファイル.Path" data-ui-sound="select" data-source-sync @onclick="()=>ファイルを選ぶ時(文書,ファイル.Path)"><操作アイコン 種類="ソース"/> @ファイル.Path</button>}
+                @foreach(var ファイル in 文書.現在.Files){<button class="ソース選択 ソースファイル" data-選択中="@((文書.ファイル==ファイル.Path).ToString().ToLowerInvariant())" title="@ファイル.Path" data-ui-sound="select" data-source-sync @onclick="()=>ファイルを選ぶ時Async(文書,ファイル.Path)"><操作アイコン 種類="ソース"/> @ファイル.Path</button>}
             }
         </aside>
         <div class="ソース編集面">
@@ -121,7 +121,7 @@
                 }
                 @if(競合解消可能か&&編集文書.競合ありか){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="open" data-source-sync @onclick="()=>競合を確認時Async(編集文書)"><操作アイコン 種類="C#同期の競合を確認"/>@(表示文言.取得("C#同期の競合を確認"))</button>}
                 @if(編集文書.競合 is{Conflict:{} 比較} 詳細){<ソース競合表示 競合="比較" 追加入力か="詳細.AdditionalEditorChanges" 処理中か="処理中か" 取消時="()=>編集文書.競合=null" 保存時="解決=>競合を保存時Async(編集文書,比較,解決)"/>}
-                <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,値)"/>
+                <コードエディター @key="(編集文書,編集文書.ファイル)" @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,値)"/>
                 @if(!ソリューション参照か){<footer class="ソース保存案内">@(表示文言.取得("ファイル保存と稼働DBへの適用は別の操作です。IDEの未保存バッファは、IDEで保存後に同期します。"))</footer>}
             }else{<div class="ソース空表示"><span>〈〉</span><h2>@(表示文言.取得("プロジェクトを開いて始める"))</h2><p>@(表示文言.取得("名前空間とC#ソースを確認し、IDEからの保存も取り込みます。"))</p></div>}
         </div>
@@ -335,11 +335,21 @@
         var 入力終了=ソース[..(開始+長さ)].Replace("\r\n","\n",StringComparison.Ordinal).Length;
         return(入力開始,入力終了-入力開始);
     }
-    private void 宣言を選ぶ時(ソース文書 文書,SourceObject 宣言){
-        文書.ファイル=宣言.File;文書.選択型=宣言.Type;
-        this.宣言フォーカス待ち=(文書,文書.現在,宣言,++this.宣言選択世代);
+    private bool ファイル移動中か;
+    private async Task ファイルを選ぶ時Async(ソース文書 文書,string パス,SourceObject? 宣言=null){
+        if(this.ファイル移動中か||!ReferenceEquals(this.現在,文書)){return;}
+        if(文書.ファイル!=パス){
+            if(this.コード入力 is not{} 入力){return;}
+            this.ファイル移動中か=true;
+            try{
+                if(!await 入力.移動前に確定Async()||this.破棄済みか||!ReferenceEquals(this.現在,文書)||!ReferenceEquals(this.コード入力,入力)){return;}
+                文書.ファイル=パス;
+            }finally{this.ファイル移動中か=false;}
+        }
+        文書.選択型=宣言?.Type;
+        this.宣言選択世代++;
+        this.宣言フォーカス待ち=宣言 is null?null:(文書,文書.現在,宣言,this.宣言選択世代);
     }
-    private void ファイルを選ぶ時(ソース文書 文書,string パス){文書.ファイル=パス;文書.選択型=null;this.宣言フォーカス待ち=null;this.宣言選択世代++;}
     private void 名前空間を選ぶ時(ソース文書 文書,string 名前空間){文書.名前空間=名前空間;文書.選択型=null;this.宣言フォーカス待ち=null;this.宣言選択世代++;}
     private static string 名前空間表示(string 名前空間){if(名前空間.Length==0){return 表示文言.取得("グローバル");}return 名前空間;}
     private static string 宣言分類表示(string 分類)=>分類 switch{"Tables"=>"テーブル","Views"=>"ビュー","Work"=>"作業辞書",_=>分類};

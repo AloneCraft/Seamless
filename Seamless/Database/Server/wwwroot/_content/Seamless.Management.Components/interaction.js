@@ -1995,7 +1995,18 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     行番号欄.addEventListener('pointermove', 行を移動);
     行番号欄.addEventListener('lostpointercapture', 行選択を終了);
     更新();
-    return { update: 描画値を同期, flush: 同期を送る, replace(元, 開始, 長さ, 挿入) {
+    // 移動要求が届くまでに元の欄へ追加された編集も、元のファイルで受領してから欄を閉じる。
+    const 移動前に確定 = async () => {
+        if (破棄済みか || !入力.isConnected || IME.変換中) return false;
+        if (入力.readOnly) return true;
+        const 送信 = 同期を送る();
+        const 番号 = 送信番号;
+        if (await 送信 === false || 破棄済みか || !入力.isConnected || IME.変換中 ||
+            番号 !== 送信番号 || 入力.value !== 送信済み) return false;
+        入力.readOnly = true;
+        return true;
+    };
+    return { update: 描画値を同期, flush: 同期を送る, finish: 移動前に確定, replace(元, 開始, 長さ, 挿入) {
         if (入力.value !== 元.replace(/\r\n?/g, '\n')) return false;
         const 先頭 = 元.slice(0, 開始).replace(/\r\n?/g, '\n').length;
         const 終了 = 元.slice(0, 開始 + 長さ).replace(/\r\n?/g, '\n').length;

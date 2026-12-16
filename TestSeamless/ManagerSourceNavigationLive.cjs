@@ -161,6 +161,29 @@ async function verifyConcurrent(input,errors){
     await area.locator('.ソース通知').filter({hasText:'ファイル保存済み'}).waitFor();
     assert.equal(await disk(0),edited);
     assert.equal(await disk(1),other);
+    let before=edited;
+    for(const blur of [true,false]){
+        if(!blur){await first.click();await visible(before);}
+        // 移動クリックの送信後、切替応答が届くまでに見えている欄を再編集する。
+        hold=true;
+        await second.click();
+        for(let i=0;i<100&&!pending.length;i++)await wait(50);
+        assert.ok(pending.length,'切替応答なし');
+        assert.equal(await input.inputValue(),before);
+        const late=before+'\n// 移動応答前の入力 '+blur;
+        await input.fill(late);
+        if(blur)await input.blur();
+        hold=false;for(const send of pending.splice(0))send();
+        await page.waitForFunction(()=>document.querySelectorAll('.ソースファイル')[1]?.dataset.選択中==='true');
+        await visible(other);
+        await sync.click();
+        await area.locator('.ソース通知').filter({hasText:'ファイル保存済み'}).waitFor();
+        for(let i=0;i<100&&await disk(0)!==late&&await disk(1)!==late;i++)await wait(50);
+        await step('late edit blur='+blur);
+        assert.equal(await disk(1),other);
+        assert.equal(await disk(0),late);
+        before=late;
+    }
     assert.deepEqual(errors,[]);
     await step('navigation verified');
     }catch(e){

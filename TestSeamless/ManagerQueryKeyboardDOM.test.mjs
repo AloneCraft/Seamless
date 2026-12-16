@@ -527,7 +527,7 @@ test('開発ソースは入力の受領後にだけ移動し、再編集・同�
         const finish=ok=>page.evaluate(async ok=>{window.complete(ok);await Promise.resolve();return window.moves.splice(0);},ok);
         await input.fill('初期化待ち');
         await move.click();
-        assert.deepEqual(await page.evaluate(()=>{window.mount();return window.moves;}),[]);
+        assert.deepEqual(await page.evaluate(()=>{window.engine=window.mount();return window.moves;}),[]);
         assert.deepEqual(await finish(true),['初期化待ち']);
         await input.fill('確定');
         await move.click();
@@ -555,6 +555,16 @@ test('開発ソースは入力の受領後にだけ移動し、再編集・同�
         assert.deepEqual(await finish(true),[]);
         await move.click();
         assert.deepEqual(await page.evaluate(()=>window.moves.splice(0)),['変換前']);
+        await input.fill('移動応答前');
+        await page.evaluate(()=>{window.closing=window.engine.finish();});
+        await input.fill('確定待ちの追記');
+        assert.equal(await page.evaluate(()=>{window.complete(true);return window.closing;}),false);
+        assert.equal(await input.isEditable(),true);
+        await input.dispatchEvent('compositionstart');
+        assert.equal(await page.evaluate(()=>window.engine.finish()),false);
+        await input.dispatchEvent('compositionend');
+        assert.equal(await page.evaluate(()=>{const closing=window.engine.finish();window.complete(false);return closing;}),false);
+        assert.equal(await input.isEditable(),true);
         await input.fill('交換前');
         await move.click();
         await input.evaluate(el=>el.replaceWith(el.cloneNode()));
