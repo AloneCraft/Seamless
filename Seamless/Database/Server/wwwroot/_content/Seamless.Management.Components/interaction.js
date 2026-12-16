@@ -1602,6 +1602,67 @@ export function コード診断を初期化(根) {
     };
 }
 
+function 強調を重ねる(断片, シンボル) {
+    if (!シンボル?.ranges.length) return 断片;
+    const 結果 = [];
+    let 先頭 = 0, 番号 = 0;
+    for (const 語 of 断片) {
+        const 末尾 = 先頭 + 語.text.length;
+        let 位置 = 先頭;
+        while (番号 < シンボル.ranges.length && シンボル.ranges[番号].from < 末尾) {
+            const 範囲 = シンボル.ranges[番号];
+            const 開始 = Math.max(位置, 範囲.from);
+            const 終了 = Math.min(末尾, 範囲.to);
+            if (位置 < 開始) 結果.push({text:語.text.slice(位置 - 先頭, 開始 - 先頭), style:語.style});
+            if (開始 < 終了) {
+                const 種類 = 範囲.from === シンボル.active.from ? 'キャレットのシンボル' : '参照先のシンボル';
+                結果.push({text:語.text.slice(開始 - 先頭, 終了 - 先頭), style: (語.style ? 語.style + ' ' : '') + 'コードシンボル ' + 種類});
+            }
+            位置 = Math.max(位置, 終了);
+            if (範囲.to > 末尾) break;
+            番号++;
+        }
+        if (位置 === 先頭) 結果.push(語);
+        else if (位置 < 末尾) 結果.push({text:語.text.slice(位置 - 先頭), style:語.style});
+        先頭 = 末尾;
+    }
+    return 結果;
+}
+
+function 同じ表示(a,b) {
+    return a === b || (a.style === b.style && a.text === b.text);
+}
+
+// 各断片が子ノード1個に対応し、最後に表示用の改行がある。複数行の字句や参照強調も含めて比較する。
+function 色の差分を反映(欄, 前, 次) {
+    let 開始 = 0, 前末 = 前?.length ?? 0, 次末 = 次.length;
+    while (開始 < 前末 && 開始 < 次末 && 同じ表示(前[開始],次[開始])) 開始++;
+    while (開始 < 前末 && 開始 < 次末 && 同じ表示(前[前末-1],次[次末-1])) { 前末--; 次末--; }
+    if (前 && 開始 === 前末 && 開始 === 次末) return;
+    const 文書 = 欄.ownerDocument;
+    const 追加 = 文書.createDocumentFragment();
+    for (let i = 開始; i < 次末; i++) {
+        const {text,style} = 次[i];
+        if (!style) { 追加.append(text); continue; }
+        const 印 = 文書.createElement('span');
+        印.className = style;
+        印.textContent = text;
+        追加.append(印);
+    }
+    if (!前 || (開始 === 0 && 前末 === 前.length)) {
+        追加.append('\n');
+        欄.replaceChildren(追加);
+        return;
+    }
+    let 位置 = 欄.childNodes[開始];
+    for (let i = 開始; i < 前末; i++) {
+        const 後続 = 位置.nextSibling;
+        位置.remove();
+        位置 = 後続;
+    }
+    欄.insertBefore(追加, 位置);
+}
+
 // 参照: 本文の同期(入力を同期Async)を受け取る .NET 側の参照。色付けと行番号はこの場で行い、本文は入力が止まったときにまとめて送る。
 export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQL = false, シンボル参照 = null) {
     if (!根?.isConnected || ![入力, 色, 番号].every(要素 => 要素?.isConnected && 根.contains(要素))) return null;
@@ -1610,7 +1671,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     let 行番号の始め, 表示行数 = 0;
     const 言語 = SQL ? "sql" : 根.closest("[data-code-language]")?.dataset.codeLanguage ?? "cs";
     let 色付け済み = null;
-    let 色の断片 = [], シンボル = null;
+    let 色の断片 = [], 描画済み = null, シンボル = null;
     let シンボル表示本文 = null, シンボル表示版 = -1;
     let シンボル入力本文 = null, シンボル入力版 = 0;
     const 色本文 = 色.querySelector('code');
@@ -1760,36 +1821,9 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
             シンボル = null;
             色の断片 = 色付け(本文, 言語);
         } else if (!強調が変わった) return;
-        const 文書 = 色.ownerDocument;
-        const 断片 = 文書.createDocumentFragment();
-        const 範囲一覧 = シンボル?.ranges ?? [];
-        let 先頭 = 0, 範囲番号 = 0;
-        for (const {text, style} of 色の断片) {
-            const 末尾 = 先頭 + text.length;
-            const 追加 = (開始, 終了, 範囲) => {
-                if (開始 >= 終了) return;
-                const 内容 = 本文.slice(開始, 終了);
-                if (!style && !範囲) { 断片.append(内容); return; }
-                const 印 = 文書.createElement('span');
-                if (style) 印.className = style;
-                if (範囲) 印.classList.add('コードシンボル', 範囲.from === シンボル.active.from ? 'キャレットのシンボル' : '参照先のシンボル');
-                印.textContent = 内容;
-                断片.append(印);
-            };
-            let 位置 = 先頭;
-            while (範囲番号 < 範囲一覧.length && 範囲一覧[範囲番号].from < 末尾) {
-                const 範囲 = 範囲一覧[範囲番号];
-                追加(位置, 範囲.from);
-                追加(Math.max(位置, 範囲.from), Math.min(末尾, 範囲.to), 範囲);
-                位置 = Math.min(末尾, 範囲.to);
-                if (範囲.to > 末尾) break;
-                範囲番号++;
-            }
-            追加(位置, 末尾);
-            先頭 = 末尾;
-        }
-        断片.append('\n');
-        色本文.replaceChildren(断片);
+        const 次 = 強調を重ねる(色の断片, シンボル);
+        色の差分を反映(色本文, 描画済み, 次);
+        描画済み = 次;
         根.dataset.待機中 = 'false';
     };
     // 本文はキーごとではなく、入力が止まって 250 ミリ秒後(続けて打つときも 1 秒以内)、

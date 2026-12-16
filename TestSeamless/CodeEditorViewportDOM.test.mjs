@@ -208,11 +208,11 @@ test('比較欄・計画・ツリーの操作は対象の左上に集まり、�
         }
     }finally{await page.close();}
 });
-async function editor({ database = true, lines = 200, rows = 18, sync = false, language = "cs" } = {}) {
+async function editor({ database = true, lines = 200, rows = 18, sync = false, language = "cs", symbols = null } = {}) {
     const page = await newPage({ viewport: { width: 1100, height: 900 } });
     await loadEditorPage(page);
     await page.setContent(`<style>${css}</style><div class="管理ワークスペース"><main class="作業領域"><header class="上部バー">Workspace</header><section class="文書領域 コード文書"><div class="文書見出し"><h1>Database</h1></div><nav class="表示切替"><button>C#</button></nav><div class="コード見出し">Database.cs</div><div id="editor" class="色付きコード" style="--コード行数:${rows}"><div class="コード行番号"><pre id="numbers"></pre></div><div class="コード編集枠"><pre id="color" class="コード色表示"><code></code></pre><textarea id="input" wrap="off" spellcheck="false"></textarea></div></div></section></main></div>`);
-    await page.evaluate(async ({ url, database, lines, sync, language }) => {
+    await page.evaluate(async ({ url, database, lines, sync, language, symbols }) => {
         const root = document.querySelector('#editor');
         if (language === "rel") root.parentElement.dataset.codeLanguage = language;
         if (database) root.classList.add('DBコード枠');
@@ -224,8 +224,9 @@ async function editor({ database = true, lines = 200, rows = 18, sync = false, l
         numbers.textContent = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
         window.sent=[];
         const receiver=sync?{invokeMethodAsync:async(method,value)=>{window.sent.push(value);}}:null;
-        window.engine = (await import(url)).コード表示を初期化(root, input, color, numbers, receiver, language === "sql");
-    }, { url: '/interaction.js', database, lines, sync, language });
+        window.engine = (await import(url)).コード表示を初期化(root, input, color, numbers, receiver, language === "sql",
+            symbols && {invokeMethodAsync:async()=>symbols});
+    }, { url: '/interaction.js', database, lines, sync, language, symbols });
     await page.waitForFunction(() => document.querySelector('#color').style.height !== '');
     return page;
 }
@@ -607,3 +608,52 @@ test("比較欄で隣接する補間と深い補間を表示し、その後の�
     assert.equal((await draft.locator(".number").allTextContents()).join(""),"420");
     assert.deepEqual(await page.evaluate(()=>window.lastEdit),[{from:source.length,to:source.length,insert:"0"}]);
 }));
+
+test("中央の語だけを編集しても前後の描画を維持し、複数行コメントの境界を引き直す",async()=>{
+    const page=await editor({lines:0});
+    try {
+        const result=await page.evaluate(()=>{
+            const field=document.querySelector("#input"), code=document.querySelector("#color code");
+            function edit(value){
+                field.value=value;
+                field.dispatchEvent(new InputEvent("input",{bubbles:true}));
+                if(code.textContent!==value+"\n") throw Error("表示と入力が不一致");
+            }
+            edit("int a;\nint b;\nint c;");
+            const [a,,c]=code.querySelectorAll(".variable");
+            edit("int a;\nint 新;\nint c;");
+            const kept=a.isConnected && c.isConnected;
+            edit("int a;\n/*int 新;\nint c;");
+            const comment=code.querySelector(".comment")?.textContent;
+            edit("int a;\n/*int 新;*/\nint c;");
+            const names=Array.from(code.querySelectorAll(".variable"),el=>el.textContent);
+            edit("");
+            edit("int x;");
+            return {kept,comment,names};
+        });
+        assert.deepEqual(result,{kept:true,comment:"/*int 新;\nint c;",names:["a","c"]});
+    }finally{await page.close();}
+});
+
+test("本文が同じでも参照強調を付け外しし、次の編集に古い強調を残さない",async()=>{
+    const ranges=[{from:4,to:6},{from:9,to:11}];
+    const page=await editor({lines:0,symbols:{active:ranges[0],ranges}});
+    try {
+        const input=page.locator("#input");
+        await input.fill("var 合計 = 合計 + 1;");
+        await input.evaluate(field=>field.setSelectionRange(5,5));
+        const mark=page.locator("#color .参照先のシンボル");
+        await mark.waitFor();
+        assert.equal(await mark.textContent(),"合計");
+        assert.equal(await page.locator("#color .キャレットのシンボル").textContent(),"合計");
+        await input.blur();
+        await mark.waitFor({state:"detached"});
+        assert.equal(await page.locator("#color .コードシンボル").count(),0);
+        await input.focus();
+        await mark.waitFor();
+        await input.fill("var 数 = 2;");
+        await input.blur();
+        assert.equal(await page.locator("#color .コードシンボル").count(),0);
+        assert.equal(await page.locator("#color .variable").textContent(),"数");
+    }finally{await page.close();}
+});
