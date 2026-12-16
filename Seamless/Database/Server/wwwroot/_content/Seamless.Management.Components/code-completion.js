@@ -530,7 +530,7 @@ export function 初期化(root, input, receiver, failureMessage) {
             (!sql||名前の一致(sql,prefix.replace(/^@/, ''))===Infinity)) return;
         const suffix = input.value.slice(cursor).match(/^[\p{ID_Continue}]+/u)?.[0] ?? '';
         const 変更=候補の編集(input.value,{開始:cursor-prefix.length,終了:cursor+suffix.length,名前:name,種類:kind,位置:cursor},character,explicitlySelected);
-        if (変更&&対入力.適用(変更,character)) event.preventDefault();
+        if (変更&&対入力.適用(変更,event)) event.preventDefault();
     };
     const compositionStart = () => { compositionEnded = false; hideSignature(); void cancel(); };
     const compositionEnd = event => {

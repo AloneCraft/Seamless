@@ -1,9 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-    候補の編集,名前の一致,対の入力,削除の入力,改行の入力,編集キー
+    入力上限超過か,候補の編集,名前の一致,対の入力,削除の入力,改行の入力,編集キー
 } from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 import {コードをコピー} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/code-operations.js";
+
+test("置換後の通信容量はサロゲートの分割・再結合と改行正規化を含めてJSONと一致する",()=>{
+    for (const value of ['q.表😀x', '\ud83d先\ude00', 'abc\n"\\']) {
+        const input={value,textLength:value.length,maxLength:-1};
+        for (let start=0;start<=value.length;start++) for(let end=start;end<=value.length;end++) {
+            for (const text of ['', '表\r\n', '\ud83d', '\ude00', '\u0001\t"\\']) {
+                const expected=value.slice(0,start)+text.replace(/\r\n?/g,'\n')+value.slice(end);
+                const bytes=Buffer.byteLength(JSON.stringify(expected));
+                assert.equal(入力上限超過か(input,text,bytes,start,end),false);
+                assert.equal(入力上限超過か(input,text,bytes-1,start,end),true);
+            }
+        }
+    }
+});
 
 test("依存宣言を取得する場合もクリック時にクリップボード書き込みを開始する",async()=>{
     let 解決;

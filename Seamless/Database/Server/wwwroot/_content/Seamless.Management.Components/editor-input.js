@@ -323,9 +323,9 @@ export function 入力欄の対(入力,IME,種類='コード') {
     };
     入力.addEventListener('input',更新時,true);
     const 選択=()=>({開始:入力.selectionStart,終了:入力.selectionEnd,向き:入力.selectionDirection});
-    const 適用=(変更,文字,通知か=true)=>{
+    const 適用=(変更,元イベント,通知か=true)=>{
         const 前=入力.value,元選択=選択(),元の対=生成した対;
-        if (!入力欄に適用(入力,変更,文字,通知か)) return false;
+        if (!入力欄に適用(入力,変更,元イベント,通知か)) return false;
         生成した対=変更.対??null;
         if (前!==入力.value&&前.length+入力.value.length<=131072) {
             Undo.push({前,後:入力.value,元選択,次選択:選択(),元の対,次の対:生成した対});
@@ -345,13 +345,13 @@ export function 入力欄の対(入力,IME,種類='コード') {
             変更=削除の入力(入力.value,開始,生成した対?.位置===開始-1?生成した対:null,種類==='コード');
         else if (種類==='コード'&&['insertLineBreak','insertParagraph'].includes(イベント.inputType))
             変更=改行の入力(入力.value,開始,終了);
-        if (変更&&適用(変更,イベント.data)) イベント.preventDefault();
+        if (変更&&適用(変更,イベント)) イベント.preventDefault();
     };
     const キー時=イベント=>{
         if (種類!=='コード'||イベント.defaultPrevented||IME.変換中||イベント.isComposing||イベント.keyCode===229||!イベント.ctrlKey||イベント.metaKey) return;
         const キー='Ctrl+'+(イベント.shiftKey?'Shift+':'')+(イベント.altKey?'Alt+':'')+イベント.key.toUpperCase();
         const 変更=編集キー(入力.value,入力.selectionStart,入力.selectionEnd,キー);
-        if (変更&&適用(変更)) {イベント.preventDefault();イベント.stopPropagation();}
+        if (変更&&適用(変更,イベント)) {イベント.preventDefault();イベント.stopPropagation();}
     };
     入力.addEventListener('beforeinput',入力前時);
     入力.addEventListener('keydown',キー時);
@@ -362,11 +362,58 @@ export function 入力欄の対(入力,IME,種類='コード') {
     }};
 }
 
+// JSON文字列のUTF-8バイト数を、送信用の文字列やバイト配列を作らずに数える。
+export function 文字列容量(値, 残り) {
+    if (値 === null) return 4;
+    let 容量 = 値.length + 2;
+    for (let i = 0; i < 値.length && 容量 <= 残り; i++) {
+        const 符号 = 値.charCodeAt(i);
+        if (符号 === 34 || 符号 === 92) 容量++;
+        else if (符号 < 32) 容量 += [8, 9, 10, 12, 13].includes(符号) ? 1 : 5;
+        else if (符号 >= 0xd800 && 符号 <= 0xdfff) {
+            if (値.codePointAt(i) > 0xffff) { 容量 += 2; i++; }
+            else 容量 += 5;
+        } else if (符号 >= 128) 容量 += 符号 < 2048 ? 1 : 2;
+    }
+    return 容量;
+}
+
+// 呼出名・識別子・イベント情報などの通信枠に1 KiBを確保する。
+export const 本文容量上限 = 最大容量 => 最大容量 == null ? Infinity : Number(最大容量) - 1024;
+
+export function 入力上限超過か(対象, 本文, 上限 = 本文容量上限(対象.dataset.maxBytes), 開始 = 対象.selectionStart, 終了 = 対象.selectionEnd) {
+    const 文字上限 = 対象.maxLength;
+    if (文字上限 < 0 && 上限 === Infinity) return false;
+    const 残る長さ = 対象.textLength - 終了 + 開始;
+    const 最大長 = 残る長さ + 本文.length;
+    if ((文字上限 < 0 || 最大長 <= 文字上限) && 最大長 * 6 + 2 <= 上限) return false;
+    const 挿入 = 本文.includes('\r') ? 本文.replace(/\r\n?/g, '\n') : 本文;
+    const 長さ = 残る長さ + 挿入.length;
+    if (文字上限 >= 0 && 長さ > 文字上限) return true;
+    if (長さ + 2 > 上限) return true;
+    const 元 = 対象.value;
+    const 前 = 元.slice(0, 開始), 後 = 元.slice(終了);
+    // 境界でサロゲートペアが成立し得る場合だけ、連結した文字列で判定する。
+    if (/[\ud800-\udbff]$/.test(前) || /^[\udc00-\udfff]/.test(後))
+        return 文字列容量(前 + 挿入 + 後, 上限) > 上限;
+    // 各区間の容量に含まれる二重引用符を一組だけ数える。
+    let 残り = 上限 - 文字列容量(挿入, 上限);
+    if (残り < 0) return true;
+    残り -= 文字列容量(前, 残り + 2) - 2;
+    return 残り < 0 || 文字列容量(後, 残り + 2) - 2 > 残り;
+}
+
 // ネイティブUndoへ登録し、確定後の選択範囲を持つ入力通知を一度だけ送る。
-export function 入力欄に適用(入力,変更,文字=null,通知か=true) {
+export function 入力欄に適用(入力,変更,元イベント=null,通知か=true) {
     if (入力.disabled||入力.readOnly||入力.ownerDocument.activeElement!==入力) return false;
     const {開始,終了,挿入,アンカー,ヘッド=アンカー}=変更;
     if (開始===終了&&!挿入) { 入力.setSelectionRange(アンカー,ヘッド);return true; }
+    if (入力上限超過か(入力,挿入,本文容量上限(入力.dataset.maxBytes),開始,終了)) {
+        // 変換を断った後に、元のキーだけがブラウザーの既定動作で挿入されないようにする。
+        元イベント?.preventDefault();
+        入力.dispatchEvent(new Event('seamless-input-limit'));
+        return false;
+    }
     const 文書=入力.ownerDocument;
     const 選択開始=入力.selectionStart,選択終了=入力.selectionEnd,向き=入力.selectionDirection;
     const 通知を保留=イベント=>イベント.stopImmediatePropagation();
@@ -381,6 +428,6 @@ export function 入力欄に適用(入力,変更,文字=null,通知か=true) {
         入力.removeEventListener('input',通知を保留,true);
     }
     入力.setSelectionRange(アンカー,ヘッド);
-    if (通知か) 入力.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:文字}));
+    if (通知か) 入力.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertReplacementText',data:元イベント?.data??null}));
     return true;
 }

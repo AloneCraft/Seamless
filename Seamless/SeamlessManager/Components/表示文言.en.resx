@@ -2577,7 +2577,7 @@
   <data name="HTTPS証明書の名前が公開アドレスと一致しません。" xml:space="preserve"><value>The HTTPS certificate does not match the public address.</value></data>
   <data name="行の操作" xml:space="preserve"><value>Row actions</value></data>
   <data name="行を選択" xml:space="preserve"><value>Select row</value></data>
-  <data name="貼り付けると入力上限を超えます。内容を減らしてください。" xml:space="preserve"><value>Pasting would exceed the input limit. Paste less text.</value></data>
+  <data name="入力上限を超えるため変更できません。内容を減らしてください。" xml:space="preserve"><value>This change would exceed the input limit. Shorten the text.</value></data>
   <data name="貼り付けるデータが通信上限を超えます。行数またはセルの内容を減らしてください。" xml:space="preserve"><value>The pasted data exceeds the message size limit. Paste fewer rows or shorten the cell contents.</value></data>
   <data name="貼り付ける値の引用符を確認してください。引用符で囲む場合は末尾で閉じ、値の中の引用符は2つ続けてください。" xml:space="preserve"><value>Check the quotation marks in the pasted text. Close each quoted field and double any quotation marks within it.</value></data>
   <data name="一度に保存できるのは {0} 行までです。この表にはあと {1} 行貼り付けられます。行数を減らすか、先に変更を保存してください。" xml:space="preserve"><value>You can save up to {0} rows at once. This table has room for {1} more rows. Paste fewer rows or save your changes first.</value></data>

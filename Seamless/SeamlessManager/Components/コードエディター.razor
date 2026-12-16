@@ -5,7 +5,7 @@
         <コードコピー操作/>
         @編集操作
     </div>
-    <small role="status" data-code-paste-error hidden>@表示文言.取得("貼り付けると入力上限を超えます。内容を減らしてください。")</small>
+    <small role="status" data-code-input-limit hidden>@表示文言.取得("入力上限を超えるため変更できません。内容を減らしてください。")</small>
 <div @ref="根" class="色付きコード @追加クラス" style="--コード行数:@行数;--入力行数:@入力行数" data-completion-scope="@補完範囲版" data-宣言表示="@this.宣言表示か.ToString().ToLowerInvariant()" data-code-edit-start="@編集を囲む?.Prefix.Length" data-code-edit-suffix="@編集を囲む?.Suffix.Length" data-行番号開始="@((this.開始行番号+this.外側行数).ToString())" data-待機中="true">
     @if(this.外側宣言 is not null){
         <pre class="固定コード番号" aria-hidden="true">@外側番号</pre>

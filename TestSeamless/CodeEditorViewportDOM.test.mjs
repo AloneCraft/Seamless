@@ -237,7 +237,7 @@ for (const language of ['sql','cs','rel']) test(language+' 貼り付けが上限
         const result=await page.evaluate(async language=>{
             const input=document.querySelector('#input');
             const status=document.createElement('small');
-            status.dataset.codePasteError='入力が長すぎます';
+            status.dataset.codeInputLimit='入力が長すぎます';
             status.hidden=true;
             input.closest('#editor').before(status);
             input.dataset.maxBytes=String(16*1024*1024);
@@ -271,7 +271,7 @@ test('SQL貼り付けは改行正規化後の上限ちょうどを許可し、�
         const result=await page.evaluate(()=>{
             const input=document.querySelector('#input');
             const status=document.createElement('small');
-            status.dataset.codePasteError='';
+            status.dataset.codeInputLimit='';
             status.hidden=true;
             input.closest('#editor').before(status);
             input.maxLength=65536;

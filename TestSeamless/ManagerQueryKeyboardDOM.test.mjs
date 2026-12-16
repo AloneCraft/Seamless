@@ -287,6 +287,28 @@ async function withCandidates(language,check){
     }finally{await page.close();}
 }
 
+test('C# 補完が通信上限を超えると成功音や入力通知を出さず、再確定できる',()=>withCandidates('C#',async(page,editor,option)=>{
+    await editor.fill('Sel');
+    await editor.evaluate(input=>{
+        input.dataset.maxBytes='1031';
+        window.historyEvents=[];
+        for(const name of ['input','seamless-input-limit','seamless-ui-sound']){
+            input.addEventListener(name,()=>window.historyEvents.push(name));
+        }
+    });
+    await editor.press('Control+Space');
+    await option.waitFor();
+    await editor.press('Enter');
+    assert.equal(await editor.inputValue(),'Sel');
+    assert.deepEqual(await page.evaluate(()=>window.historyEvents),['seamless-input-limit']);
+    await editor.evaluate(input=>input.dataset.maxBytes='1032');
+    await editor.press('Control+Space');
+    await option.waitFor();
+    await editor.press('Enter');
+    assert.equal(await editor.inputValue(),'Select');
+    assert.deepEqual(await page.evaluate(()=>window.historyEvents),['seamless-input-limit','input','seamless-ui-sound']);
+}));
+
 test('字下げ内でコメントを切り替えた後も同じ位置から入力できる',()=>withCandidates('C#',async(page,editor)=>{
     await editor.fill('    x');
     await editor.evaluate(el=>el.setSelectionRange(1,1));

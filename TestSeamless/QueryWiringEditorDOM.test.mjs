@@ -64,6 +64,68 @@ test("A wiring edit keeps adjacent source and is undone and redone as one editor
     }
 });
 
+for(const limit of ['文字数','通信容量']){
+    test('配線図の置換が'+limit+'を超えたら本文と選択を保ち、上限内で再試行できる',async()=>{
+        const page=await newPage();
+        try{
+            await loadEditorPage(page);
+            await page.setContent('<small data-code-input-limit hidden>入力上限</small><div id="editor"><div><pre id="numbers"></pre></div><pre id="colors"><code></code></pre><textarea>q.Rows</textarea></div>');
+            const actual=await page.evaluate(async limit=>{
+                const {コード表示を初期化}=await import('/interaction.js');
+                const input=document.querySelector('textarea');
+                const status=document.querySelector('small');
+                if(limit==='文字数')input.maxLength=7;
+                input.dataset.maxBytes=String(1024+(limit==='通信容量'?10:100));
+                const editor=コード表示を初期化(input.parentElement,input,document.querySelector('#colors'),document.querySelector('#numbers'));
+                input.focus();
+                input.setSelectionRange(0,1,'backward');
+                let edits=0;
+                input.addEventListener('input',()=>edits++);
+                const apply=text=>[editor.replace('q.Rows',2,4,text),input.value,input.selectionStart,input.selectionEnd,input.selectionDirection,edits,status.hidden];
+                const rejected=apply(limit==='文字数'?'Orders':'表情報');
+                const accepted=apply(limit==='文字数'?'Items':'表名');
+                document.execCommand('undo');
+                editor.dispose();
+                return [rejected,accepted.slice(0,2),accepted.slice(-2),input.value];
+            },limit);
+            assert.deepEqual(actual,[[false,'q.Rows',0,1,'backward',0,false],[true,limit==='文字数'?'q.Items':'q.表名'],[1,true],'q.Rows']);
+        }finally{await page.close();}
+    });
+}
+
+test('上限に届いたコードでは括弧の片側やコメントだけを残さない',async()=>{
+    const page=await newPage();
+    try{
+        await loadEditorPage(page);
+        await page.setContent('<small data-code-input-limit hidden>入力上限</small><div id="editor"><div><pre id="numbers"></pre></div><pre id="colors"><code></code></pre><textarea data-max-bytes="1032">abc </textarea></div>');
+        await page.evaluate(async()=>{
+            const {コード表示を初期化}=await import('/interaction.js');
+            const {初期化}=await import('/code-completion.js');
+            const input=document.querySelector('textarea');
+            window.view=コード表示を初期化(input.parentElement,input,document.querySelector('#colors'),document.querySelector('#numbers'));
+            window.completion=初期化(input.parentElement,input,{async invokeMethodAsync(){return null;}},'error');
+        });
+        const input=page.locator('textarea');
+        await input.press('Control+End');
+        await input.press('Control+/');
+        assert.equal(await input.inputValue(),'abc ');
+        await input.evaluate(el=>el.dataset.maxBytes='1031');
+        await page.keyboard.insertText('(');
+        assert.equal(await input.inputValue(),'abc ');
+        await page.keyboard.insertText('x');
+        assert.equal(await input.inputValue(),'abc x');
+        await page.keyboard.insertText('y');
+        assert.equal(await input.inputValue(),'abc x');
+        await input.press('Enter');
+        assert.equal(await input.inputValue(),'abc x');
+        await input.fill('abc()');
+        await input.evaluate(el=>el.setSelectionRange(4,4));
+        await page.keyboard.insertText(')');
+        assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart]),['abc()',5]);
+        await page.evaluate(()=>{window.completion.dispose();window.view.dispose();});
+    }finally{await page.close();}
+});
+
 for(const state of ['変換中','読み取り専用','破棄済み','フォーカス時の再読込']){
     test('配線図の応答で編集中の本文を上書きしない '+state,async()=>{
         const page=await newPage();

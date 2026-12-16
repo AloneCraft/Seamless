@@ -1,4 +1,4 @@
-import {入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始,行ドラッグを捕捉} from './editor-input.js';
+import {文字列容量,本文容量上限,入力上限超過か,入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始,行ドラッグを捕捉} from './editor-input.js';
 import {色付け} from './csharp-highlight.js';
 import {コードの高さを確保, コード入力操作を初期化, コード位置をスクロール, コード欄を表示, コードのホイール操作, コードシンボルを強調} from './code-operations.js';
 import {診断を結ぶ, 診断位置} from './code-diagnostics.js';
@@ -170,7 +170,7 @@ export function 型入力を初期化(根, 参照) {
         const 接頭辞 = 入力.value.slice(開始, 位置);
         if (!接頭辞 || !候補.dataset.completionDot.replace(/^global::/, '').toLowerCase().startsWith(接頭辞.toLowerCase())) return;
         const 挿入=候補.dataset.completionDot;
-        if (対入力.適用({開始,終了:開始+Number(候補.dataset.completionLength),挿入,アンカー:開始+挿入.length},引数.data))
+        if (対入力.適用({開始,終了:開始+Number(候補.dataset.completionLength),挿入,アンカー:開始+挿入.length},引数))
             引数.preventDefault();
     };
     const 表示監視 = new MutationObserver(() => { if (根.dataset.候補表示 !== 'true') delete 根.dataset.候補操作; });
@@ -231,38 +231,6 @@ export function 型候補を表示(一覧) {
 }
 
 const 元の改行 = { R: '\r', L: '\n', B: '\r\n' };
-
-// JSON文字列のUTF-8バイト数を、送信用の文字列やバイト配列を作らずに数える。
-function 文字列容量(値, 残り) {
-    if (値 === null) return 4;
-    let 容量 = 値.length + 2;
-    for (let i = 0; i < 値.length && 容量 <= 残り; i++) {
-        const 符号 = 値.charCodeAt(i);
-        if (符号 === 34 || 符号 === 92) 容量++;
-        else if (符号 < 32) 容量 += [8, 9, 10, 12, 13].includes(符号) ? 1 : 5;
-        else if (符号 >= 0xd800 && 符号 <= 0xdfff) {
-            if (値.codePointAt(i) > 0xffff) { 容量 += 2; i++; }
-            else 容量 += 5;
-        } else if (符号 >= 128) 容量 += 符号 < 2048 ? 1 : 2;
-    }
-    return 容量;
-}
-
-// 呼出名・識別子・イベント情報などの通信枠に1 KiBを確保する。
-const 本文容量上限 = 最大容量 => Number(最大容量) - 1024;
-
-function 貼付上限超過か(対象, 本文, 上限) {
-    const 元 = 対象.value;
-    const { selectionStart: 開始, selectionEnd: 終了, maxLength: 文字上限 } = 対象;
-    const 残る長さ = 元.length - 終了 + 開始;
-    const 収まる = 長さ => (文字上限 < 0 || 長さ <= 文字上限) && 長さ * 6 + 2 <= 上限;
-    if (収まる(残る長さ + 本文.length)) return false;
-    const 挿入 = 本文.replace(/\r\n?/g, '\n');
-    const 長さ = 残る長さ + 挿入.length;
-    if (文字上限 >= 0 && 長さ > 文字上限) return true;
-    if (長さ + 2 > 上限) return true;
-    return 文字列容量(元.slice(0, 開始) + 挿入 + 元.slice(終了), 上限) > 上限;
-}
 
 function 行容量超過か(行一覧, 残り) {
     残り--; // 外側の括弧と末尾の余分なカンマの差
@@ -531,7 +499,7 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
             else if (行 && 本文.length * 8 + 8 > 上限 && 行容量超過か(行, 上限)) 超過 = 'bytes';
         } else {
             if (!対象.matches('textarea.セル入力:not([readonly])')) return;
-            if (!貼付上限超過か(対象, 本文, 上限)) return;
+            if (!入力上限超過か(対象, 本文, 上限)) return;
             超過 = 'bytes';
         }
         引数.preventDefault();
@@ -2062,20 +2030,29 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         スクロール();
         選択変更();
     };
-    let 貼付案内 = null;
-    const 貼付時 = イベント => {
-        if (イベント.defaultPrevented || !イベント.cancelable || 入力.readOnly || 入力.disabled) return;
-        const 本文 = イベント.clipboardData?.getData('text/plain');
-        if (!本文 || !貼付上限超過か(入力, 本文, 本文容量上限(入力.dataset.maxBytes))) return;
+    let 上限案内 = null;
+    // 自動編集が処理したキー（既存の閉じ括弧を通過する場合など）は二重に判定しない。
+    const 挿入前 = イベント => {
+        if (イベント.target !== 入力 || イベント.defaultPrevented || !イベント.cancelable || 入力.readOnly || 入力.disabled) return;
+        let 本文;
+        if (イベント.type === 'paste') 本文 = イベント.clipboardData?.getData('text/plain');
+        else if (イベント.isComposing || IME.変換中) return;
+        else if (イベント.inputType === 'insertText' || イベント.inputType === 'insertReplacementText') 本文 = イベント.data;
+        else if (イベント.inputType === 'insertLineBreak' || イベント.inputType === 'insertParagraph') 本文 = '\n';
+        else return;
+        if (!本文 || !入力上限超過か(入力, 本文)) return;
         イベント.preventDefault();
-        const 案内 = 根.previousElementSibling;
-        if (案内?.matches('[data-code-paste-error]')) { 貼付案内 = 案内; 案内.hidden = false; }
+        上限を知らせる();
     };
-    const 貼付案内を消す = () => {
-        if (貼付案内) { 貼付案内.hidden = true; 貼付案内 = null; }
+    const 上限を知らせる = () => {
+        const 案内 = 根.previousElementSibling;
+        if (案内?.matches('[data-code-input-limit]')) { 上限案内 = 案内; 案内.hidden = false; }
+    };
+    const 上限案内を消す = () => {
+        if (上限案内) { 上限案内.hidden = true; 上限案内 = null; }
     };
     const ブラウザー入力 = () => {
-        貼付案内を消す();
+        上限案内を消す();
         更新();
         同期を予約();
     };
@@ -2095,7 +2072,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
             if (確認値 === 現在値 && 上書き === 現在値) 同期状態を設定(現在値);
         } else if (上書き !== 現在値) {
             const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = 入力;
-            貼付案内を消す();
+            上限案内を消す();
             入力.value = 上書き;
             入力.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             入力.scrollTop = scrollTop;
@@ -2115,7 +2092,9 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     入力.addEventListener('keydown', 閲覧範囲を移動);
     入力.addEventListener('beforeinput', 入力前, true);
     入力.addEventListener('input', 入力を検査, true);
-    入力.addEventListener('paste', 貼付時);
+    入力.addEventListener('paste', 挿入前);
+    根.addEventListener('beforeinput', 挿入前);
+    入力.addEventListener('seamless-input-limit', 上限を知らせる);
     入力.addEventListener('input', ブラウザー入力);
     コード本文の同期.set(入力, 同期を送る);
     先行入力?.準備完了?.(同期を送る);
@@ -2168,8 +2147,10 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         入力.removeEventListener('keydown', 閲覧範囲を移動);
         入力.removeEventListener('beforeinput', 入力前, true);
         入力.removeEventListener('input', 入力を検査, true);
-        入力.removeEventListener('paste', 貼付時);
-        貼付案内を消す();
+        入力.removeEventListener('paste', 挿入前);
+        根.removeEventListener('beforeinput', 挿入前);
+        入力.removeEventListener('seamless-input-limit', 上限を知らせる);
+        上限案内を消す();
         入力.removeEventListener('input', ブラウザー入力);
         コード本文の同期.delete(入力);
         入力.removeEventListener('blur', 同期を送る);
