@@ -120,7 +120,7 @@
                     <div class="宣言概要" aria-label="@表示文言.取得("選択した宣言の列")"><strong>@選択宣言.Name</strong>@foreach(var 列 in 選択宣言.Columns){<span><b>@列.Name</b><code>@列.Type</code></span>}</div>
                 }
                 @if(競合解消可能か&&編集文書.競合ありか){<button class="控えめボタン" disabled="@処理中か" data-ui-sound="open" @onclick="()=>競合を確認時Async(編集文書)"><操作アイコン 種類="C#同期の競合を確認"/>@(表示文言.取得("C#同期の競合を確認"))</button>}
-                @if(編集文書.競合 is{Conflict:{} 比較} 詳細){<ソース競合表示 競合="比較" 追加入力か="詳細.AdditionalEditorChanges" 処理中か="処理中か" 取消時="()=>編集文書.競合=null" 保存時="解決=>競合を保存時Async(編集文書,解決)"/>}
+                @if(編集文書.競合 is{Conflict:{} 比較} 詳細){<ソース競合表示 競合="比較" 追加入力か="詳細.AdditionalEditorChanges" 処理中か="処理中か" 取消時="()=>編集文書.競合=null" 保存時="解決=>競合を保存時Async(編集文書,比較,解決)"/>}
                 <コードエディター @ref="コード入力" 追加クラス="プロジェクトコード枠" 読み取り専用か="@(ソリューション参照か||構成変更中か||編集文書.競合?.Conflict is not null)" ラベル="プロジェクトのC#ソース" 値="@編集文書.現在.Files.FirstOrDefault(ファイル=>ファイル.Path==編集文書.ファイル)?.Text" 値変更時="値=>ソース入力時Async(編集文書,new ChangeEventArgs{Value=値})"/>
                 @if(!ソリューション参照か){<footer class="ソース保存案内">@(表示文言.取得("ファイル保存と稼働DBへの適用は別の操作です。IDEの未保存バッファは、IDEで保存後に同期します。"))</footer>}
             }else{<div class="ソース空表示"><span>〈〉</span><h2>@(表示文言.取得("プロジェクトを開いて始める"))</h2><p>@(表示文言.取得("名前空間とC#ソースを確認し、IDEからの保存も取り込みます。"))</p></div>}
@@ -170,6 +170,12 @@
         public string? 成果物案内;
         public bool 成果物エラーか;
         public bool 未保存か=>this.基準.Hash()!=this.現在.Hash();
+        public void 同期結果を反映(SourceProjectDocument 応答,SourceSnapshot 最新){
+            this.情報=応答;this.基準=応答.Source!;this.現在=最新;
+            this.同期停止か=this.競合ありか=応答.HasConflict;
+            if(!応答.HasConflict){this.競合=null;}
+            if(!最新.Files.Any(項目=>項目.Path==this.ファイル)){this.ファイル=最新.Files.First().Path;}
+        }
         public string? 選択型;
         private SourceSnapshot? 解析基準;
         private SourceStructure? 解析結果;
@@ -252,22 +258,28 @@
         }
     }
     private static string 保存表示(ソース文書 文書){if(文書.同期停止か){return "同期を停止・編集を保持";}if(文書.未保存か){return "ファイル未保存";}return "ファイル保存済み";}
-    private async Task 実行Async(Func<Task> 処理,bool 同期を止めるか=true,bool 案内を維持するか=false,bool 完了音か=false){
+    private async Task 実行Async(Func<Task> 処理,ソース文書? 対象=null,bool 同期を止めるか=true,bool 案内を維持するか=false,bool 完了音か=false){
         if(this.破棄済みか){return;}
         try{await this.操作ゲート.WaitAsync(this.寿命.Token);}
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){return;}
         if(this.破棄済みか){this.操作ゲート.Release();return;}
-        var 前の案内=this.案内;var 前のエラー=this.エラーか;
-        this.処理中か=true;this.エラーか=false;
+        if(対象 is not null&&!ReferenceEquals(this.現在,対象)){this.操作ゲート.Release();return;}
+        this.処理中か=true;
+        if(!案内を維持するか){this.エラーか=false;}
         try{
             await 処理();
-            if(完了音か){this.完了音を通知("success");}
-            if(案内を維持するか){this.案内=前の案内;this.エラーか=前のエラー;}
+            if(完了音か&&ReferenceEquals(対象,this.現在)){this.完了音を通知("success");}
         }
         catch(OperationCanceledException)when(this.寿命.IsCancellationRequested){}
         catch(Exception 例外){
+            if(対象 is not null){
+                // 成果物検査や下書き反映に先立つ同期でも、競合した文書の自動同期を止める。
+                if(例外 is ManagementException{Code:"SourceConflict"}){対象.競合ありか=true;対象.同期停止か=true;}
+                else if(同期を止めるか){対象.同期停止か=true;}
+                if(!ReferenceEquals(this.現在,対象)){return;}
+            }
             if(完了音か){this.完了音を通知(例外 is OperationCanceledException?"cancel":"error");}
-            this.エラーか=true;this.案内=例外.Message;if(同期を止めるか&&this.現在 is{} 文書){文書.同期停止か=true;if(例外 is ManagementException{Code:"SourceConflict"}){文書.競合ありか=true;}}
+            this.エラーか=true;this.案内=例外.Message;
         }
         finally{
             this.処理中か=false;
@@ -331,8 +343,8 @@
         this.参照中か=true;this.参照へフォーカスか=true;
         this.参照パス=this.場所;
         await this.フォルダーへ移動Async(this.参照パス);
-    },false);
-    private Task フォルダーへ移動時Async(string パス)=>this.実行Async(()=>this.フォルダーへ移動Async(パス),false);
+    });
+    private Task フォルダーへ移動時Async(string パス)=>this.実行Async(()=>this.フォルダーへ移動Async(パス));
     private async Task フォルダーへ移動Async(string パス){
         var 結果=await this.操作.BrowseSourceDirectoryAsync(パス,this.寿命.Token);
         this.参照先=結果;this.参照パス=結果.Path;this.参照検索="";
@@ -344,7 +356,7 @@
     }
     private Task 参照場所を開く時Async(string パス)=>this.実行Async(async()=>{
         this.場所=パス;await this.場所を開くAsync(パス);this.参照を閉じる時();
-    },false);
+    });
     private void 参照を閉じる時(){this.参照中か=false;this.参照へフォーカスか=false;this.参照ボタンへフォーカスか=true;}
     private Task 参照キー時Async(KeyboardEventArgs 引数){
         if(引数.Key=="Escape"){this.参照を閉じる時();}
@@ -376,29 +388,28 @@
         文書.現在=文書.現在 with{Files=文書.現在.Files.Select(ファイル=>{if(ファイル.Path==文書.ファイル){return ファイル with{Text=入力};}return ファイル;}).ToArray()};
         await this.未保存変更時.InvokeAsync(true);
     }
-    private Task 同期時Async(ソース文書 文書,bool 自動か=false)=>this.実行Async(()=>this.同期Async(文書),案内を維持するか:自動か);
+    private Task 同期時Async(ソース文書 文書,bool 自動か=false)=>this.実行Async(async()=>{
+        await this.同期Async(文書);
+        if(!自動か&&ReferenceEquals(this.現在,文書)){this.案内=表示文言.取得("ファイル保存済み · IDEと同期しています。稼働DBへの適用は別操作です。");}
+    },文書,案内を維持するか:自動か);
     private Task 再評価時Async(ソース文書 文書)=>this.実行Async(async()=>{
         var 応答=await this.操作.OpenSourceProjectAsync(new(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,CompilerOptimization=文書.情報.CompilerOptimization,PreviewOnly=文書.情報.PreviewOnly},this.寿命.Token);
         var 統合=SourceWorkspace.Merge(文書.基準,文書.現在,応答.Source!);
-        文書.基準=応答.Source!;文書.現在=応答.Source! with{Files=統合.Files};文書.情報=応答;文書.同期停止か=false;
-        if(!文書.現在.Files.Any(ファイル=>ファイル.Path==文書.ファイル)){文書.ファイル=文書.現在.Files.First().Path;}
-        this.案内=表示文言.取得("プロジェクトを再評価しました。表示中の編集を保持しています。");
-    });
+        文書.同期結果を反映(応答,応答.Source! with{Files=統合.Files});
+        if(ReferenceEquals(this.現在,文書)){this.案内=表示文言.取得("プロジェクトを再評価しました。表示中の編集を保持しています。");}
+    },文書);
     private async Task 同期Async(ソース文書 文書){
         var 送信=文書.現在.Freeze();var 応答=await this.操作.SynchronizeSourceProjectAsync(new(文書.情報.Id,文書.基準,送信),this.寿命.Token);
         // 応答待ちの追加入力を保ち、同じ部分の競合では基準も書き換えない。
         var 統合=SourceWorkspace.Merge(送信,文書.現在,応答.Source!);
-        var 最新=応答.Source! with{Files=統合.Files};
-        文書.基準=応答.Source!;文書.現在=最新;文書.情報=応答;文書.同期停止か=false;
-        if(!最新.Files.Any(ファイル=>ファイル.Path==文書.ファイル)){文書.ファイル=最新.Files.First().Path;}
-        this.案内=表示文言.取得("ファイル保存済み · IDEと同期しています。稼働DBへの適用は別操作です。");
+        文書.同期結果を反映(応答,応答.Source! with{Files=統合.Files});
     }
-    private Task DB下書きへ反映時Async(ソース文書 文書)=>this.実行Async(()=>this.DB下書きへ反映Async(文書),false);
+    private Task DB下書きへ反映時Async(ソース文書 文書)=>this.実行Async(()=>this.DB下書きへ反映Async(文書),文書,同期を止めるか:false);
     private Task ソリューション取り込み時Async(ソース文書 文書)=>this.実行Async(async()=>{
         var request=new SourceProjectOpenRequest(文書.情報.ProjectPath,文書.情報.TargetFramework){Configuration=文書.情報.Configuration,CompilerOptimization=文書.情報.CompilerOptimization,PreviewOnly=true};
         var draft=await this.操作.ImportSolutionDraftAsync(request,文書.現在.Hash(),this.寿命.Token);
         await this.下書き反映後.InvokeAsync(draft);
-    },false);
+    },文書,同期を止めるか:false);
     private async Task DB下書きへ反映Async(ソース文書 文書){
         var DB=文書.情報.Database??throw new InvalidOperationException("作成元DBの同期記録が必要です。");
         await this.下書き反映中変更時.InvokeAsync(true);
@@ -416,7 +427,7 @@
             文書.基準=保存ソース;文書.現在=保存ソース with{Files=統合.Files};
             文書.情報=文書.情報 with{Source=保存ソース,Namespaces=SourceStructure.Read(保存ソース).Namespaces};
             文書.下書き案内=表示文言.取得("{0} · DB下書き r{1}へ反映しました。DB画面に差分と検証結果を表示します。",保管済み.Definition.Database,保管済み.Revision);
-            this.案内=文書.下書き案内;
+            if(ReferenceEquals(this.現在,文書)){this.案内=文書.下書き案内;}
         }catch(Exception 例外){
             文書.下書きエラーか=true;文書.下書き案内=例外.Message;
             if(保管済み is not null){

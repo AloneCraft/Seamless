@@ -31,6 +31,14 @@ public sealed class SourceProjectConflicts{
         Assert.Equal("Conflict",(await Assert.ThrowsAsync<ManagementException>(()=>service.ResolveSourceConflictAsync(new(state.Document.Id,conflict.Id,conflict.DiskHash,hash,state.Editor,new(){{"Db.cs",conflict.Files.Single().PreferManager}})))).Code);
         Assert.Equal(before,File.ReadAllBytes(state.File));Assert.NotNull((await service.InspectSourceConflictAsync(new(state.Document.Id,state.Editor))).Conflict);
     }
+    [Fact]public async Task ExternalDeletionAfterInspectionDoesNotRecreateTheDeletedFile(){
+        using var service=new SourceProjectService();
+        var state=await Conflict(service,CreateProject(Root()));
+        var conflict=state.Conflict;
+        File.Delete(state.File);
+        await Assert.ThrowsAsync<ManagementException>(()=>service.ResolveSourceConflictAsync(new(state.Document.Id,conflict.Id,conflict.DiskHash,conflict.ManagerHash,state.Editor,new(){{"Db.cs",conflict.Files.Single().PreferManager}})));
+        Assert.False(File.Exists(state.File));
+    }
     [Theory][InlineData(true)][InlineData(false)]
     public async Task ManualReplacementIsSavedAndCompileFileDeletionIsRejected(bool delete){
         var root=Root();var project=CreateProject(root);var file=Path.Combine(root,"Extra.cs");

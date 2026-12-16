@@ -38,6 +38,71 @@ public sealed partial class SourceProjectConfigurations{
         await Invoke(component,"再評価時Async",document);Assert.Equal("Debug",Info(document).Configuration);
         Assert.Contains("Value=9",Current(document).Files.Single(file=>file.Path=="Debug.cs").Text);
     }
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LateConflictStopsOnlyTheProjectThatWasEdited(bool inspect){
+        using var service=new SourceProjectService();
+        var project=CreateProject();
+        var opened=await service.OpenSourceProjectAsync(new(project));
+        var other=await service.OpenSourceProjectAsync(new(CreateProject()));
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proxy=new ConfigurationOperations(service){Synchronize=async(request,cancellation)=>{
+            await release.Task;
+            return await service.SynchronizeSourceProjectAsync(request,cancellation);
+        }};
+        await using var component=Component(proxy,opened,out var first);
+        var second=Activator.CreateInstance(first.GetType(),[other])!;
+        ((IDictionary)Get(component,"文書一覧")!).Add(other.Id,second);
+        Edit(first,"Debug.cs","Value=1","Value=9");
+        var path=Path.Combine(Path.GetDirectoryName(project)!,"Debug.cs");
+        var work=inspect?Invoke(component,"成果物検査時Async",first):Invoke(component,"同期時Async",first,true);
+        Assert.False(work.IsCompleted);
+        Set(component,"現在",second);
+        Set(component,"案内","次の文書");
+        var external=File.ReadAllText(path).Replace("Value=1","Value=30");
+        File.WriteAllText(path,external);
+        release.SetResult();
+        await work;
+        Assert.Equal(external,File.ReadAllText(path));
+        Assert.Contains("Value=9",Current(first).Files.Single(file=>file.Path=="Debug.cs").Text);
+        Assert.True((bool)Get(first,"同期停止か")!);
+        Assert.True((bool)Get(first,"競合ありか")!);
+        Assert.False((bool)Get(second,"同期停止か")!);
+        Assert.False((bool)Get(second,"競合ありか")!);
+        Assert.Equal("次の文書",Get(component,"案内"));
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReevaluationReflectsWhetherConflictStillExists(bool pending){
+        using var service=new SourceProjectService();
+        var opened=await service.OpenSourceProjectAsync(new(CreateProject()));
+        var proxy=new ConfigurationOperations(service){Open=(_,_)=>Task.FromResult(opened with{HasConflict=pending})};
+        await using var component=Component(proxy,opened with{HasConflict=!pending},out var document);
+        await Invoke(component,"再評価時Async",document);
+        Assert.Equal(pending,Get(document,"同期停止か"));
+        Assert.Equal(pending,Get(document,"競合ありか"));
+    }
+    [Fact]public async Task QueuedSaveMustNotReuseReplacementsForAnotherConflict(){
+        using var service=new SourceProjectService();
+        var opened=await service.OpenSourceProjectAsync(new(CreateProject()));
+        var proxy=new ConfigurationOperations(service);
+        await using var component=Component(proxy,opened,out var document);
+        var original=new SourceConflict(Guid.NewGuid(),"disk","manager",[]);
+        Set(document,"競合",new SourceProjectConflict(original,false));
+        var gate=(SemaphoreSlim)Get(component,"操作ゲート")!;
+        await gate.WaitAsync();
+        var save=Invoke(component,"競合を保存時Async",document,original,new Dictionary<string,string?>{{"Debug.cs","older"}});
+        Assert.False(save.IsCompleted);
+        var replacement=original with{Id=Guid.NewGuid()};
+        Set(document,"競合",new SourceProjectConflict(replacement,false));
+        gate.Release();
+        await save;
+        Assert.Equal(0,proxy.Resolutions);
+        Assert.Same(replacement,((SourceProjectConflict)Get(document,"競合")!).Conflict);
+        Assert.True((bool)Get(component,"エラーか")!);
+    }
     private static プロジェクト作業領域 Component(IManagementSourceOperations operations,SourceProjectDocument opened,out object document){
         var component=new プロジェクト作業領域();var management=operations as IManagementOperations??new ConfigurationOperations(operations);
         typeof(プロジェクト作業領域).GetProperty("管理操作",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)!.SetValue(component,management);
@@ -52,7 +117,11 @@ public sealed partial class SourceProjectConfigurations{
     private static SourceProjectDocument Info(object document)=>(SourceProjectDocument)Get(document,"情報")!;
     private static void Edit(object document,string path,string before,string after){var source=Current(document);Set(document,"現在",source with{Files=source.Files.Select(file=>{if(file.Path==path){return file with{Text=file.Text.Replace(before,after)};}return file;}).ToArray()});}
     private sealed class ConfigurationOperations(IManagementSourceOperations inner):IManagementSourceOperations,IManagementOperations{
-        internal int Opens;
+        internal int Opens,Resolutions;
+        public Task<SourceProjectConflictResult> ResolveSourceConflictAsync(SourceProjectConflictResolution request,CancellationToken cancellation=default){
+            this.Resolutions++;
+            return inner.ResolveSourceConflictAsync(request,cancellation);
+        }
         internal Func<SourceProjectSynchronization,CancellationToken,Task<SourceProjectDocument>>? Synchronize;
         internal Func<SourceProjectOpenRequest,CancellationToken,Task<SourceProjectDocument>>? Open;
         public Task<SourceDirectory> BrowseSourceDirectoryAsync(string path,CancellationToken cancellation=default)=>inner.BrowseSourceDirectoryAsync(path,cancellation);

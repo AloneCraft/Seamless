@@ -18,14 +18,14 @@ public partial class プロジェクト作業領域{
             var 基準=文書.現在.Freeze();
             var 応答=await this.操作.OpenSourceProjectAsync(選択,this.寿命.Token);
             var 統合=SourceWorkspace.Merge(基準,文書.現在,応答.Source!);
-            文書.情報=応答;文書.基準=応答.Source!;文書.現在=応答.Source! with{Files=統合.Files};
-            文書.同期停止か=応答.HasConflict;文書.競合ありか=応答.HasConflict;文書.競合=null;
+            文書.同期結果を反映(応答,応答.Source! with{Files=統合.Files});
+            文書.競合=null;
             文書.成果物=null;文書.成果物案内=null;文書.成果物エラーか=false;
             文書.構成差分=[];
             if(開発用か(文書)){文書.成果物パス="";}
-            if(!文書.現在.Files.Any(ファイル=>ファイル.Path==文書.ファイル)){文書.ファイル=文書.現在.Files.First().Path;}
+            if(!ReferenceEquals(this.現在,文書)){return;}
             var 表示=開発用か(文書)?応答.Configuration+" / C# "+応答.CompilerOptimization:応答.Configuration;
             this.案内=表示文言.取得("ビルド構成を {0} に変更しました。{1} ファイルを評価しました。下書きへ反映後、この構成でビルドしたDLLを検査してください。",表示,文書.現在.Files.Length);
         }finally{this.構成変更中か=false;}
-    });
+    },文書);
 }
