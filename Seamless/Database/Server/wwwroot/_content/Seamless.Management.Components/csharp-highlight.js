@@ -56,9 +56,20 @@ function 行の終わり(本文, 位置, 終わり) {
     return 改行 < 0 || 改行 > 終わり ? 終わり : 改行;
 }
 
-// 本文[始め..終わり) をコードとして読む。補間の穴の中(穴=true)では、対応しない } か、括弧の外の書式の : で止まり、その位置を返す。
-function 走査(本文, 始め, 終わり, 出す, クエリあり, 穴) {
-    let i = 始め, 行頭 = 始め === 0 || 本文[始め - 1] === '\n', 括弧 = 0, 波 = 0;
+// 補間の穴に入るときだけ文字列と外側の括弧を保存する。貼り付けた本文の深さを呼び出しスタックに持ち込まない。
+function 走査(本文, 出す, クエリあり) {
+    const 終わり = 本文.length;
+    let i = 0, 行頭 = true, 括弧 = 0, 波 = 0, 穴 = null;
+    const 文字列を進める = (文字列, 位置) => {
+        i = 文字列を読む(本文, i, 位置, 文字列, 出す);
+        if (文字列.補間中) {
+            文字列.括弧 = 括弧;
+            文字列.波 = 波;
+            文字列.外側 = 穴;
+            穴 = 文字列;
+            括弧 = 波 = 0;
+        }
+    };
     while (i < 終わり) {
         const c = 本文[i], 次 = 本文[i + 1];
         if (c === '\n') { 行頭 = true; i++; continue; }
@@ -82,17 +93,28 @@ function 走査(本文, 始め, 終わり, 出す, クエリあり, 穴) {
         }
         if (c === '"' || c === '$' || c === '@') {
             const 始まり = 文字列の始まり(本文, i);
-            if (始まり) { i = 文字列を読む(本文, i, 終わり, 始まり, 出す, クエリあり); continue; }
+            if (始まり) { 文字列を進める(始まり, i + 始まり.接頭辞 + 始まり.引用); continue; }
         }
         if (c === "'") {
             文字.lastIndex = i;
-            const 一致 = 文字.exec(本文);
-            if (一致 && i + 一致[0].length <= 終わり) { 出す(i, i + 一致[0].length, 'string'); i += 一致[0].length; continue; }
+            if (文字.test(本文)) { 出す(i, 文字.lastIndex, 'string'); i = 文字.lastIndex; continue; }
             i++; continue;
         }
-        if (穴) {
-            if (c === '}' && 括弧 === 0 && 波 === 0) return i;
-            if (c === ':' && 括弧 === 0 && 波 === 0 && 次 !== ':' && 本文[i - 1] !== ':') return i;
+        if (穴 && 括弧 === 0 && 波 === 0 && (c === '}' || (c === ':' && 次 !== ':' && 本文[i - 1] !== ':'))) {
+            const 文字列 = 穴;
+            if (c === ':') {
+                const 閉じ = 本文.indexOf('}', i + 1);
+                const 末 = 閉じ < 0 ? 終わり : 閉じ;
+                if (i + 1 < 末) 出す(i + 1, 末, 'string');
+                i = 末;
+            }
+            i += 文字列.生 ? 文字列.ドル : 1;
+            if (i >= 終わり) break;
+            括弧 = 穴.括弧;
+            波 = 穴.波;
+            穴 = 穴.外側;
+            文字列を進める(文字列, i);
+            continue;
         }
         if (c === '(' || c === '[') 括弧++;
         else if (c === ')' || c === ']') 括弧--;
@@ -100,13 +122,11 @@ function 走査(本文, 始め, 終わり, 出す, クエリあり, 穴) {
         else if (c === '}') 波--;
         if ((c >= '0' && c <= '9') || (c === '.' && 次 >= '0' && 次 <= '9' && !/[\p{L}\p{N}_)\]]/u.test(本文[i - 1] ?? ''))) {
             数値.lastIndex = i;
-            const 一致 = 数値.exec(本文);
-            if (一致 && i + 一致[0].length <= 終わり) { 出す(i, i + 一致[0].length, 'number'); i += 一致[0].length; continue; }
+            if (数値.test(本文)) { 出す(i, 数値.lastIndex, 'number'); i = 数値.lastIndex; continue; }
         }
         識別子.lastIndex = i;
-        const 一致 = 識別子.exec(本文);
-        if (一致) {
-            const 語 = 一致[0], 末 = Math.min(i + 語.length, 終わり);
+        if (識別子.test(本文)) {
+            const 末 = 識別子.lastIndex, 語 = 本文.slice(i, 末);
             出す(i, 末, 語[0] !== '@' && キーワードか(本文, 語, i, 末, クエリあり) ? 'keyword' : 'identifier');
             i = 末; continue;
         }
@@ -128,56 +148,49 @@ function 文字列の始まり(本文, 位置) {
     let 引用 = 0;
     while (本文[j + 引用] === '"') 引用++;
     const 生 = !逐語 && 引用 >= 3;
-    return { ドル, 逐語, 生, 引用: 生 ? 引用 : 1, 接頭辞: j - 位置 };
+    return { ドル, 逐語, 生, 引用: 生 ? 引用 : 1, 接頭辞: j - 位置, 補間中: false, 括弧: 0, 波: 0, 外側: null };
 }
 
-function 引用符が続く(本文, 位置, 個数) {
-    for (let k = 0; k < 個数; k++) if (本文[位置 + k] !== '"') return false;
-    return 本文[位置 + 個数] !== '"';
-}
-
-// 文字列を読み、終わりの位置を返す。補間の穴の中はコードとして読み、{ } と書式の : は色を付けない。
-function 文字列を読む(本文, 始め, 終わり, 始まり, 出す, クエリあり) {
+// 文字列の終端または次の補間の穴の先頭まで進む。
+function 文字列を読む(本文, 始め, i, 始まり, 出す) {
     const { ドル, 逐語, 生, 引用 } = 始まり;
-    const 補間 = ドル > 0;
-    let i = 始め + 始まり.接頭辞 + 引用;
-    let 区間の始め = 始め;
-    const 閉じる = 末 => { 出す(区間の始め, Math.min(末, 終わり), 'string'); return Math.min(末, 終わり); };
+    const 終わり = 本文.length;
+    始まり.補間中 = false;
     while (i < 終わり) {
         const c = 本文[i];
         if (生) {
-            if (c === '"' && 引用符が続く(本文, i, 引用)) return 閉じる(i + 引用);
+            if (c === '"') {
+                const 頭 = i;
+                do { i++; } while (本文[i] === '"');
+                if (i - 頭 >= 引用) break;
+                continue;
+            }
         } else if (逐語) {
             if (c === '"') {
                 if (本文[i + 1] === '"') { i += 2; continue; }
-                return 閉じる(i + 1);
+                i++; break;
             }
         } else {
             if (c === '\\') { i += 2; continue; }
-            if (c === '"') return 閉じる(i + 1);
-            if (c === '\n') return 閉じる(i);
+            if (c === '"') { i++; break; }
+            if (c === '\n') break;
         }
-        if (補間 && c === '{') {
-            let 個数 = 1;
-            while (本文[i + 個数] === '{') 個数++;
-            if (生 ? 個数 < ドル : 個数 >= 2) { i += 生 ? 個数 : 2; continue; }
-            const 穴の始め = i + 個数;
-            出す(区間の始め, 生 ? 穴の始め - ドル : i, 'string');
-            const 末 = 走査(本文, 穴の始め, 終わり, 出す, クエリあり, true);
-            if (末 >= 終わり) return 終わり;
-            let 閉じ = 末;
-            if (本文[末] === ':') {
-                const 波 = 本文.indexOf('}', 末 + 1);
-                閉じ = 波 < 0 ? 終わり : Math.min(波, 終わり);
-                出す(末 + 1, 閉じ, 'string');
+        if (ドル && c === '{') {
+            if (!生 && 本文[i + 1] === '{') { i += 2; continue; }
+            const 頭 = i++;
+            if (生) {
+                while (本文[i] === '{') i++;
+                if (i - 頭 < ドル) continue;
             }
-            i = Math.min(閉じ + (生 ? ドル : 1), 終わり);
-            区間の始め = i;
-            continue;
+            始まり.補間中 = true;
+            break;
         }
         i++;
     }
-    return 閉じる(終わり);
+    i = Math.min(i, 終わり);
+    const 末 = 始まり.補間中 ? i - (生 ? ドル : 1) : i;
+    if (始め < 末) 出す(始め, 末, 'string');
+    return i;
 }
 
 const REL予約語 = new Set("rec where project rename extend remove as join on matching not union intersect except divide group true false null".split(" "));
@@ -190,21 +203,23 @@ const 組込型 = new Set("bool byte sbyte short ushort int uint long ulong nint
 const 型宣言 = new Set(["class","record","struct","interface","enum","new","is","as","typeof"]);
 const SQL対象 = new Set(["from","join","update","into","table","view","merge","apply","references"]);
 const 宣言名 = /\s+@?[\p{L}_][\p{L}\p{N}_]*\s*(?=[=;,(\){\[])/uy;
-const 次の文字 = /\s*(\S)/uy;
+const 空白 = /\s*/y;
 const 型引数付き呼出 = /<[^<>;{}()\n]{1,256}>\s*\(/uy;
 const SQL識別子 = /(?:@@?|##?)?[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_@$#]*/uy;
 const SQL数値 = /0[xX][\da-fA-F]*|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
 const REL識別子 = /[\p{L}\p{Nl}_][\p{L}\p{N}\p{M}_]*/uy;
 function 次を読む(text, end) {
-    次の文字.lastIndex = end;
-    return 次の文字.exec(text)?.[1] ?? "";
+    空白.lastIndex = end;
+    空白.test(text);
+    const point = text.codePointAt(空白.lastIndex);
+    return point === undefined ? "" : String.fromCodePoint(point);
 }
 
 // 同じ走査結果を通常欄の DOM と比較欄の装飾に供給する。位置はどちらも UTF-16。
 export function 色範囲(text, language, emit) {
     if (language === "sql" || language === "rel") return 問い合わせを読む(text, language === "sql", emit);
     let previous = "", eventDeclaration = false, events;
-    走査(text, 0, text.length, (from, to, style) => {
+    走査(text, (from, to, style) => {
         if (style === "comment" || style === "directive") { emit(from,to,style); return; }
         const word = text.slice(from,to);
         if (style === "keyword" && word === "event") eventDeclaration = true;
@@ -225,7 +240,7 @@ export function 色範囲(text, language, emit) {
         } else if (style === "keyword" && 組込型.has(word)) style = "type";
         emit(from,to,style);
         previous = word;
-    }, クエリ式.test(text), false);
+    }, クエリ式.test(text));
 }
 
 function 引用の末尾(text, i, close, sql) {

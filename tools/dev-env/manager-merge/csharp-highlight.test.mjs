@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { 色付け } from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/csharp-highlight.js";
+import { 色付け, 色範囲 } from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/csharp-highlight.js";
 
 const 色の部分 = 本文 => 色付け(本文).filter(区間 => 区間.style).map(区間 => `${区間.style}:${区間.text}`);
 const つなぐ = (本文,言語) => 色付け(本文,言語).map(区間 => 区間.text).join("");
@@ -17,6 +17,7 @@ test("メンバー名と、前に . が付く語はキーワードにしない",
     assert.deepEqual(色の部分("x.get; x.where(y); q.Orders.record"), ["variable:x","member:get","variable:x","function:where","variable:y","variable:q","member:Orders","member:record"]);
     assert.deepEqual(色の部分("async Task M() { await x; yield return 1; }"),
         ["keyword:async", "type:Task", "function:M", "keyword:await", "variable:x", "keyword:yield", "keyword:return", "number:1"]);
+    assert.deepEqual(色の部分("var 𠮷田 = 1;"), ["keyword:var","variable:𠮷田","number:1"]);
     assert.deepEqual(色の部分("var record = 1; foreach (var group in groups) { }"), ["keyword:var","variable:record","number:1","keyword:foreach","keyword:var","variable:group","keyword:in","variable:groups"]);
 });
 
@@ -76,4 +77,21 @@ test("T-SQL のパラメーター、識別子、関数、エスケープと入�
     const items=色付け(source,"sql");
     assert.equal(items.map(x=>x.text).join(""),source);
     for(const item of ["keyword:SeLeCt","variable:@値","function:COALESCE","function:SUM","member:[金]]額]","string:N'it''s -- 1'","relation:注文","comment:/* 中 /* 1 */ 2 */","comment:-- 最後"])assert.ok(items.some(x=>x.style+":"+x.text===item),item);
+});
+
+test("隣り合う補間や空の書式でも比較欄に空の装飾を渡さない",()=>{
+    for (const source of ['$"{x}{y}"', '$"{x:}"', '$"{x}{']) {
+        let end=0;
+        色範囲(source,"cs",(a,b)=>{assert.ok(end<=a && a<b && b<=source.length,source);end=b;});
+    }
+});
+
+test("深く入れ子になった補間と入力途中の補間のどちらでも最後まで走査する",()=>{
+    const start='$"{'.repeat(8000)+"変数";
+    for (const source of [start,start+'}"'.repeat(8000)+" + 42"]) {
+        const parts=色付け(source);
+        assert.equal(parts.map(x=>x.text).join(""),source);
+        assert.ok(parts.some(x=>x.style==="variable" && x.text==="変数"));
+        if(source!==start) assert.equal(parts.at(-1).style,"number");
+    }
 });

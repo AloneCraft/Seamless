@@ -24,7 +24,7 @@ async function withBuildCopy(check){
             }});
             window.fixture=mount(document.querySelector('section'),document.querySelector('#editor'),{
                 invokeMethodAsync(method,file,version,draft){
-                    if(method==='EditV'&&version!==1)return Promise.resolve(true);
+                    if(method==='EditV'&&version!==1){window.lastEdit=draft;return Promise.resolve(true);}
                     if(method==='EditV')return new Promise(resolve=>{window.accept=resolve;});
                     if(method==='BuildCopyV'){
                         window.request={file,version,draft};
@@ -592,3 +592,18 @@ for (const [language,source,roles] of [
         assert.deepEqual(await colors(page,".cm-merge-b .cm-content"),expected);
     });
 });
+
+test("比較欄で隣接する補間と深い補間を表示し、その後の編集も受け付ける",()=>withBuildCopy(async page=>{
+    const source='$"{x}{y}" + ' + '$"{'.repeat(4000)+'値'+'}"'.repeat(4000)+' + 42';
+    await page.evaluate(source=>show("nested.cs",2,source,source),source);
+    const draft=page.locator(".cm-merge-b .cm-content");
+    // 長い行は表示範囲だけが DOM にある。末尾まで移動して装飾と送信位置を確かめる。
+    assert.equal(await draft.locator(".variable").first().textContent(),"x");
+    await draft.focus();
+    await page.keyboard.press("Control+End");
+    await page.waitForFunction(()=>document.querySelector(".cm-merge-b .number")?.textContent==="42");
+    await page.keyboard.insertText("0");
+    await page.waitForFunction(()=>window.lastEdit);
+    assert.equal((await draft.locator(".number").allTextContents()).join(""),"420");
+    assert.deepEqual(await page.evaluate(()=>window.lastEdit),[{from:source.length,to:source.length,insert:"0"}]);
+}));
