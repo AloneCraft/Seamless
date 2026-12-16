@@ -14,6 +14,49 @@ const server=spawn('dotnet',[process.env.SEAMLESS_TEST_MANAGER_DLL,'ide-standalo
 const closed=new Promise(resolve=>server.once('exit',resolve));
 let browser,page;
 const step=async message=>{console.log(message);await fs.appendFile(join(folder,'steps.log'),message+'\n');};
+async function verifyConcurrent(input,errors){
+    const other=await page.context().newPage();
+    other.setDefaultTimeout(30000);
+    other.on('pageerror',e=>errors.push(e.message));
+    await other.goto(page.url());
+    await other.locator('[data-interactive-ready="true"]').waitFor();
+    await other.locator('.DB一覧 .対象名[title="SourceLive"]').first().click();
+    await other.getByRole('button',{name:'プロジェクトを開く',exact:true}).click();
+    await step('second opened');
+    const second=other.locator('.ソース領域:visible .プロジェクトコード枠 textarea');
+    await second.waitFor();
+    const original=await input.inputValue();
+    assert.equal(await second.inputValue(),original);
+    assert.ok(original.includes('int Id'));
+    const edits=['long','short'].map(type=>original.replace('int Id',type+' Id'));
+    await Promise.all([input.fill(edits[0]),second.fill(edits[1])]);
+    const views=[page,other].map(p=>p.locator('.ソース領域:visible'));
+    const sync=view=>view.getByRole('button',{name:'同期',exact:true});
+    await Promise.all(views.map(view=>sync(view).click()));
+    const pending=views.map(view=>view.locator('button').filter({hasText:'C#同期の競合を確認'}));
+    const index=await Promise.any(pending.map(async(b,i)=>{await b.waitFor();return i;}));
+    await step('conflict found');
+    await pending[index].click();
+    const conflict=views[index].locator('.ソース競合');
+    await conflict.waitFor();
+    const editor=await conflict.locator('.競合比較 textarea').nth(1).inputValue();
+    const disk=await conflict.locator('.競合比較 textarea').nth(2).inputValue();
+    assert.ok(edits.includes(editor)&&edits.includes(disk)&&editor!==disk);
+    await conflict.getByRole('button',{name:'Managerを優先'}).click();
+    await conflict.locator('footer button').click();
+    await conflict.waitFor({state:'hidden'});
+    const file=join(folder,'solution','Server','Database','SourceLive.cs');
+    assert.equal((await fs.readFile(file,'utf8')).replace(/\r\n?/g,'\n'),editor);
+    await step('saved');
+    const remaining=1-index;
+    await sync(views[remaining]).click();
+    await views[remaining].locator('.ソース通知').filter({hasText:'ファイル保存済み'}).waitFor();
+    assert.equal(await [input,second][remaining].inputValue(),editor);
+    assert.equal((await fs.readFile(file,'utf8')).replace(/\r\n?/g,'\n'),editor);
+    assert.deepEqual(errors,[]);
+    await other.close();
+    await step('two editors verified');
+}
 (async()=>{
     try{
     let url;
@@ -23,7 +66,8 @@ const step=async message=>{console.log(message);await fs.appendFile(join(folder,
     }
     assert.ok(url);assert.ok(['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname));
     browser=await chromium.launch({executablePath:process.env.SEAMLESS_TEST_CHROME_EXECUTABLE,headless:true,args:['--disable-background-networking','--disable-extensions','--no-first-run']});
-    page=await browser.newPage({viewport:{width:1750,height:1000},locale:'ja-JP'});
+    const context=await browser.newContext({viewport:{width:1750,height:1000},locale:'ja-JP'});
+    page=await context.newPage();
     page.setDefaultTimeout(25000);
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     // 実通信の応答だけを保留し、入力直後の移動要求が先に処理されないことを調べる。
@@ -53,6 +97,7 @@ const step=async message=>{console.log(message);await fs.appendFile(join(folder,
     const input=area.locator('.プロジェクトコード枠 textarea');
     await input.waitFor();
     assert.equal(await input.isEditable(),true);
+    await verifyConcurrent(input,errors);
     const files=area.locator('.ソースファイル');
     // 作成直後の単一ファイルに、IDEからの追加に相当する二つ目のファイルを加える。
     assert.equal(await files.count(),1);
