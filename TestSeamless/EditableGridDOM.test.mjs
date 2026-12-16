@@ -279,6 +279,7 @@ async function clipboardGrid() {
         const module = await import('/interaction.js');
         window.pasted = [];
         grid.dataset.gridMaxRows = "1000";
+        grid.dataset.gridMaxBytes = String(16 * 1024 * 1024);
         window.grid = module.編集グリッドを初期化(grid, true, {
             async invokeMethodAsync(method, rows, overLimit) {
                 if (method === 'PasteGridRows') {
@@ -310,7 +311,57 @@ test('行貼付の上限超過は本文を送らず、引用内の改行と末�
             };
             return [paste(full + 'x'.repeat(17 * 1024 * 1024)), paste(full), paste('"a'), window.pasted.length];
         });
-        assert.deepEqual(result, [[null, true], [1000, false], [null, false], 3]);
+        assert.deepEqual(result, [[null, 'rows'], [1000, null], [null, null], 3]);
+    } finally { await page.close(); }
+});
+
+test('通信上限を超える行とセルの貼付は本文を渡さず元の入力と選択を保持する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const result = await page.evaluate(() => {
+            const field = document.querySelector('[data-grid-placeholder] textarea');
+            field.value = '先頭と末尾';
+            field.setSelectionRange(2, 3);
+            const paste = text => {
+                const data = new DataTransfer();
+                data.setData('text/plain', text);
+                const prevented = !field.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}));
+                return [prevented, window.pasted.length, window.pasted.at(-1) === null, window.overLimit];
+            };
+            const large = '表'.repeat(6 * 1024 * 1024);
+            return [paste('1\t'+large), paste(large), paste('1\t'+'\\'.repeat(8 * 1024 * 1024)),
+                paste('小'), paste('1\t小'), field.value, field.selectionStart, field.selectionEnd];
+        });
+        assert.deepEqual(result, [[true,1,true,'bytes'], [true,2,true,'bytes'], [true,3,true,'bytes'],
+            [false,3,true,'bytes'], [true,4,false,null], '先頭と末尾', 2, 3]);
+    } finally { await page.close(); }
+});
+
+test('送信枠に収まる境界をJSONのUTF-8容量と照合し、セルは置換後の値で判定する', async () => {
+    const page = await clipboardGrid();
+    try {
+        const result = await page.evaluate(() => {
+            const grid = document.querySelector('table');
+            const field = grid.querySelector('[data-grid-placeholder] textarea');
+            const text = '表💡"\\\u0001'.repeat(20);
+            const limit = value => 1024 + new TextEncoder().encode(JSON.stringify(value)).length;
+            const row = '"'+text.replaceAll('"','""')+'"\t末尾';
+            grid.dataset.gridMaxBytes = String(limit([[text, '末尾']]));
+            window.transfer('paste', row);
+            const accepted = window.pasted.at(-1)?.[0][0] === text;
+            window.transfer('paste', row+'a');
+            const rejected = window.overLimit;
+            field.value = '前置換後';
+            field.setSelectionRange(1, 3);
+            grid.dataset.gridMaxBytes = String(limit('前'+text+'後'));
+            const paste = value => {
+                const data = new DataTransfer();
+                data.setData('text/plain', value);
+                return field.dispatchEvent(new ClipboardEvent('paste', {bubbles:true,cancelable:true,clipboardData:data}));
+            };
+            return [accepted, rejected, paste(text), paste(text+'a'), window.pasted.length];
+        });
+        assert.deepEqual(result, [true,'bytes',true,false,3]);
     } finally { await page.close(); }
 });
 

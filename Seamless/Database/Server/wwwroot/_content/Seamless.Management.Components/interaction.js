@@ -232,6 +232,34 @@ export function 型候補を表示(一覧) {
 
 const 元の改行 = { R: '\r', L: '\n', B: '\r\n' };
 
+// JSON文字列のUTF-8バイト数を、送信用の文字列やバイト配列を作らずに数える。
+function 文字列容量(値, 残り) {
+    if (値 === null) return 4;
+    let 容量 = 値.length + 2;
+    for (let i = 0; i < 値.length && 容量 <= 残り; i++) {
+        const 符号 = 値.charCodeAt(i);
+        if (符号 === 34 || 符号 === 92) 容量++;
+        else if (符号 < 32) 容量 += [8, 9, 10, 12, 13].includes(符号) ? 1 : 5;
+        else if (符号 >= 0xd800 && 符号 <= 0xdfff) {
+            if (値.codePointAt(i) > 0xffff) { 容量 += 2; i++; }
+            else 容量 += 5;
+        } else if (符号 >= 128) 容量 += 符号 < 2048 ? 1 : 2;
+    }
+    return 容量;
+}
+
+function 行容量超過か(行一覧, 残り) {
+    残り--; // 外側の括弧と末尾の余分なカンマの差
+    for (const 行 of 行一覧) {
+        残り -= 2;
+        for (const 値 of 行) {
+            残り -= 文字列容量(値, 残り) + 1;
+            if (残り < 0) return true;
+        }
+    }
+    return false;
+}
+
 const 行数超過 = Symbol();
 
 function 貼付行を読む(本文, 行情報, 上限) {
@@ -476,10 +504,26 @@ function 行クリップボードを初期化(根, 行貼付先, セル編集, �
         if (!本文 || !根.querySelector('[data-grid-placeholder] .セル入力:not([readonly])')) return;
         const 行見出しか = 引数.target.matches('[data-grid-row-select]');
         const 新規セルか = 引数.target.matches('[data-grid-placeholder] .セル入力');
-        if (!行見出しか && !(新規セルか && (引数.clipboardData.types.includes(行形式) || /[\t\r\n]/.test(本文)))) return;
+        const 行貼付か = 行見出しか || (新規セルか && (引数.clipboardData.types.includes(行形式) || /[\t\r\n]/.test(本文)));
+        const 対象 = 引数.target;
+        // 呼出名・識別子・イベント情報などの通信枠に1 KiBを確保する。
+        const 上限 = Number(根.dataset.gridMaxBytes) - 1024;
+        let 行 = null, 超過 = null;
+        if (行貼付か) {
+            行 = 貼付行を読む(本文, 引数.clipboardData.getData(行形式), Number(根.dataset.gridMaxRows));
+            if (行 === 行数超過) 超過 = 'rows';
+            // 通常の入力は区切りと引用符を含めても上限に届かない。
+            else if (行 && 本文.length * 8 + 8 > 上限 && 行容量超過か(行, 上限)) 超過 = 'bytes';
+        } else {
+            if (!対象.matches('textarea.セル入力:not([readonly])')) return;
+            const 元 = 対象.value;
+            const { selectionStart: 開始, selectionEnd: 終了位置 } = 対象;
+            if ((元.length - 終了位置 + 開始 + 本文.length) * 6 + 2 <= 上限) return;
+            const 値 = 元.slice(0, 開始) + 本文.replace(/\r\n?/g, '\n') + 元.slice(終了位置);
+            if (文字列容量(値, 上限) <= 上限) return;
+            超過 = 'bytes';
+        }
         引数.preventDefault();
-        const 行 = 貼付行を読む(本文, 引数.clipboardData.getData(行形式), Number(根.dataset.gridMaxRows));
-        const 超過 = 行 === 行数超過;
         void 行貼付先.invokeMethodAsync('PasteGridRows', 超過 ? null : 行, 超過).catch(console.error);
     }, 設定);
     return {

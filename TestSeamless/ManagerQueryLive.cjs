@@ -339,6 +339,8 @@ let browser,page,second;
                 const warning=table.locator('.状態通知[data-エラー=true]');
                 await warning.waitFor();
                 assert.match(await warning.innerText(),/1000.*1000/);
+                assert.ok(await paste('1\t'+'表'.repeat(6*1024*1024)));
+                await warning.filter({hasText:'通信上限'}).waitFor();
                 assert.equal(await rows.count(),0);
             }
             if(process.argv[4]==='grid-restore'||saveCopies){
