@@ -15,16 +15,16 @@ UPDATE dbo.Stage1Items SET Name=? WHERE Id=?;
 ## ビルドと受け入れの境界
 
 ```powershell
-& tools/Seamless.DataGrip/Build-Plugin.ps1 -DataRoot D:/CodexTemp/datagrip-stage1-example -CacheRoot F:/CodexTemp/datagrip-stage1-example
+& tools/Seamless.DataGrip/Build-Plugin.ps1 -DataRoot F:/Seamless/datagrip-stage1-data-example -CacheRoot F:/Seamless/datagrip-stage1-cache-example
 ```
 
 ローカルDataGripのSDKへ直接コンパイルし、Java 21のリンク、独立したDBMS識別、UPDATE/DELETEの別名設定をCLIで確認する。通常プラグインと、検証コマンドだけを持つ別の試験用JARを生成する。試験用JARは利用者のIDEに導入しない。
 
 ```powershell
-& tools/Seamless.DataGrip/Test-Plugin.ps1 -DataRoot D:/CodexTemp/datagrip-stage1-example -CacheRoot F:/CodexTemp/datagrip-stage1-example-tests
+& tools/Seamless.DataGrip/Test-Plugin.ps1 -DataRoot F:/Seamless/datagrip-stage1-data-example -CacheRoot F:/Seamless/datagrip-stage1-cache-example-tests
 ```
 
-これはD/Fに専用設定・plugins・キャッシュ・ログを作る独立headlessプロセスであり、既存IDEを再起動せず、既存設定・既存プロジェクトを開かない。公開拡張の実登録、JDBC URL検出、実DML生成と束縛順序の検証を行う設計である。現在の実機では専用設定にライセンスがなく `No valid license found` で終了したため、この経路は未受け入れである。既存のライセンス情報はコピーしていない。
+これは F:/Seamless 配下に専用設定・plugins・キャッシュ・ログを作る独立headlessプロセスであり、既存IDEを再起動せず、既存設定・既存プロジェクトを開かない。公開拡張の実登録、JDBC URL検出、実DML生成と束縛順序の検証を行う設計である。現在の実機では専用設定にライセンスがなく `No valid license found` で終了したため、この経路は未受け入れである。既存のライセンス情報はコピーしていない。
 
 確認済みはDataGrip **2026.1.4.1 / 261.27258.144** のSDKでのビルドとリンク・設定だけ。IDEロード、生成SQL、実画面のグリッド更新は別の受け入れである。対応ビルドは `261.*` に限定し、それ以外へ互換性を推定しない。
 

@@ -1,16 +1,16 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Debug','Release')][string]$Configuration='Release',
-    [string]$DataRoot='D:/CodexTemp/Seamless/RoslynRoundtrip',
-    [string]$CacheRoot='F:/CodexTemp/Seamless/RoslynRoundtrip'
+    [string]$DataRoot='F:/Seamless/RoslynRoundtrip/data',
+    [string]$CacheRoot='F:/Seamless/RoslynRoundtrip/cache'
 )
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 foreach($path in @($DataRoot,$CacheRoot)){
-    if(-not [IO.Path]::IsPathFullyQualified($path) -or [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path)) -eq 'C:\'){throw 'Use absolute non-C output directories.'}
+    if(-not [IO.Path]::IsPathFullyQualified($path) -or -not [IO.Path]::GetFullPath($path).StartsWith('F:\Seamless\',[StringComparison]::OrdinalIgnoreCase)){throw 'Use absolute output directories under F:\Seamless.'}
 }
 & "$repository/TestSeamless/Initialize-Storage.ps1" -ArchiveRoot $CacheRoot -TemporaryRoot (Join-Path $DataRoot 'tmp')|Out-Null
-$tool=Join-Path $DataRoot "bin/Seamless/Database/Tool/$Configuration/net10.0/Server.dll"
+$tool=Join-Path $DataRoot "bin/Server/$Configuration/net10.0/Server.dll"
 if(-not (Test-Path -LiteralPath $tool)){throw 'Build the Tool suite first.'}
 $id=[guid]::NewGuid().ToString('N')
 $output=Join-Path $DataRoot "cli-$id";$logs=Join-Path $CacheRoot "cli-$id"

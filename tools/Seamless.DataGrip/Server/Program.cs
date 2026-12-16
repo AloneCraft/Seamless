@@ -20,12 +20,12 @@ internal static class Program{
 
     private static async Task RunAsync(string[]args){
         if(args.Length==1&&args[0]=="--wire-survey"){WireSurvey.Run();return;}
-        if(args.Length<3||args.Length>5){throw new ArgumentException("Usage: DataGrip.Stage1.Server <D: run directory> <F: cache directory> <generator.dll> [port] [--reopen]");}
+        if(args.Length<3||args.Length>5){throw new ArgumentException("Usage: DataGrip.Stage1.Server <F: run directory> <F: cache directory> <generator.dll> [port] [--reopen]");}
         var reopen=args.Length==5&&args[4]=="--reopen";
         if(args.Length==5&&!reopen){throw new ArgumentException("Unknown fixture option.");}
         var data=Path.GetFullPath(args[0]);var cache=Path.GetFullPath(args[1]);
-        if(!data.StartsWith("D:\\CodexTemp\\datagrip-stage1-",StringComparison.OrdinalIgnoreCase)||!cache.StartsWith("F:\\CodexTemp\\datagrip-stage1-",StringComparison.OrdinalIgnoreCase)){
-            throw new ArgumentException("Use isolated DataGrip stage1 roots on D and F.");
+        if(!data.StartsWith("F:\\Seamless\\datagrip-stage1-data-",StringComparison.OrdinalIgnoreCase)||!cache.StartsWith("F:\\Seamless\\datagrip-stage1-cache-",StringComparison.OrdinalIgnoreCase)){
+            throw new ArgumentException("Use isolated DataGrip stage1 roots under F:/Seamless.");
         }
         Directory.CreateDirectory(data);Directory.CreateDirectory(cache);
         using var ownership=new FileStream(Path.Combine(data,".owner.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
@@ -40,7 +40,7 @@ internal static class Program{
             File.Delete(Path.Combine(data,"stop"));
         }else if(reopen){throw new InvalidOperationException("Explicit reopen requires an existing fixture owner.");}
         await File.WriteAllTextAsync(owner,JsonSerializer.Serialize(new{pid=Environment.ProcessId,creationUtc=Process.GetCurrentProcess().StartTime.ToUniversalTime(),data,cache}));
-        var references=Directory.EnumerateFiles(AppContext.BaseDirectory,"*.dll").Where(static path=>Path.GetFileName(path).StartsWith("Seamless.",StringComparison.Ordinal)&&!Path.GetFileName(path).Contains("Generator",StringComparison.Ordinal)||Path.GetFileName(path).StartsWith("MemoryPack",StringComparison.Ordinal)).ToArray();
+        var references=GeneratedAssemblyBuilder.RuntimeReferences();
         var builder=new GeneratedAssemblyBuilder(new(Path.Combine(data,"generated"),Path.Combine(cache,"generated"),Environment.ProcessPath!,Path.GetFullPath(args[2]),references));
         var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(data,"tmp")};
         var catalog=new DatabaseCatalog("DataGripStage1",[new SchemaCatalog("dbo",[])]);
@@ -54,7 +54,11 @@ internal static class Program{
         var port=0;if(args.Length>=4){port=int.Parse(args[3],global::System.Globalization.CultureInfo.InvariantCulture);}
         using var server=new NativeToolsServer(host.Databases,port);server.Start();
         var ready=new{pid=Environment.ProcessId,creationUtc=Process.GetCurrentProcess().StartTime.ToUniversalTime(),port=server.Port,url="jdbc:seamless://127.0.0.1:"+server.Port+"/DataGripStage1"};
-        await File.WriteAllTextAsync(Path.Combine(data,"ready.json"),JsonSerializer.Serialize(ready));Console.WriteLine(JsonSerializer.Serialize(ready));
+        var readyFile=Path.Combine(data,"ready.json");
+        var json=JsonSerializer.Serialize(ready);
+        await File.WriteAllTextAsync(readyFile+".tmp",json);
+        File.Move(readyFile+".tmp",readyFile,true);
+        Console.WriteLine(json);
         while(!File.Exists(Path.Combine(data,"stop"))){await Task.Delay(250);}
         await server.StopAsync();
     }

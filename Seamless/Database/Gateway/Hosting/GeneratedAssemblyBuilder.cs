@@ -18,6 +18,11 @@ public sealed record GeneratedAssemblyBuildOptions(string WorkingDirectory,strin
 
 /// <summary>配布された runtime / generator だけで、世代ごとの隔離プロジェクトをビルドする。</summary>
 public sealed partial class GeneratedAssemblyBuilder{
+    internal static string[] RuntimeReferences()=>Directory.EnumerateFiles(AppContext.BaseDirectory,"*.dll").Where(static path=>{
+        var name=Path.GetFileName(path);
+        return name.StartsWith("MemoryPack",StringComparison.Ordinal)||name is "Runtime.dll" or "Database.dll" or "Client.dll" or "Server.dll" or "Tsavorite.core.dll" or "Garnet.common.dll" or "Tsavorite.devices.AzureStorageDevice.dll";
+    }).ToArray();
+
     private readonly GeneratedAssemblyBuildOptions options;
     public GeneratedAssemblyBuilder(GeneratedAssemblyBuildOptions options){
         ArgumentNullException.ThrowIfNull(options);ArgumentNullException.ThrowIfNull(options.ReferencePaths);this.options=options with{ReferencePaths=Array.AsReadOnly(options.ReferencePaths.ToArray()),NativeAnalyzerPaths=Array.AsReadOnly(options.NativeAnalyzerPaths.ToArray())};

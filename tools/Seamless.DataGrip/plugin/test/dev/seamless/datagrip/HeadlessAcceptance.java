@@ -23,7 +23,7 @@ public final class HeadlessAcceptance implements ApplicationStarter {
         try {
             if (args.size() != 2) throw new IllegalArgumentException("Expected an output SQL path");
             Path output = Path.of(args.get(1)).toAbsolutePath().normalize();
-            if (!output.toString().replace('\\', '/').startsWith("F:/CodexTemp/datagrip-stage1-")) throw new IllegalArgumentException("Dedicated F root required");
+            if (!output.toString().replace('\\', '/').startsWith("F:/Seamless/datagrip-stage1-cache-")) throw new IllegalArgumentException("Dedicated F root required");
             Dbms dbms = Dbms.byName("SEAMLESS");
             if (dbms == null || dbms.isMicrosoft()) throw new AssertionError("Seamless DBMS registration");
             var connection = new RawConnectionConfig() {

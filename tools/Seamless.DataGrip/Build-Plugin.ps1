@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-if(-not $DataRoot.StartsWith('D:/CodexTemp/datagrip-stage1-') -or -not $CacheRoot.StartsWith('F:/CodexTemp/datagrip-stage1-')){throw 'Use dedicated D/F roots.'}
+& "$PSScriptRoot/Assert-Stage1Roots.ps1" $DataRoot $CacheRoot
 & "$repository/TestSeamless/Invoke-LocalProcess.ps1" -InitializeOnly | Out-Null
 [IO.Directory]::CreateDirectory($DataRoot) | Out-Null
 [IO.Directory]::CreateDirectory($CacheRoot) | Out-Null

@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repository=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-if(-not $DataRoot.StartsWith('D:/CodexTemp/datagrip-stage1-') -or -not $CacheRoot.StartsWith('F:/CodexTemp/datagrip-stage1-')){throw 'Use dedicated D/F roots.'}
+& "$PSScriptRoot/Assert-Stage1Roots.ps1" $DataRoot $CacheRoot
 & "$repository/TestSeamless/Invoke-LocalProcess.ps1" -InitializeOnly | Out-Null
 $sandbox=Join-Path $DataRoot $RunName;$artifact=Join-Path $CacheRoot $RunName
 if((Test-Path -LiteralPath $sandbox) -or (Test-Path -LiteralPath $artifact)){throw 'Use a new private IDE run; existing profiles are never replaced.'}
