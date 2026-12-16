@@ -197,6 +197,26 @@ export function 改行数(本文, 先頭 = 0, 末尾 = 本文.length) {
     return 件数;
 }
 
+// 追跡中だけウィンドウを監視する。本文の更新や欄の破棄でも同じ手順で捕捉を解く。
+export function 行ドラッグを捕捉(欄, pointerId, 終了時) {
+    const 窓 = 欄.ownerDocument.defaultView;
+    const 終了 = () => {
+        窓.removeEventListener('blur', 終了);
+        欄.removeEventListener('pointerup', 解放);
+        欄.removeEventListener('pointercancel', 解放);
+        欄.removeEventListener('lostpointercapture', 解放);
+        終了時();
+        if (欄.hasPointerCapture(pointerId)) 欄.releasePointerCapture(pointerId);
+    };
+    const 解放 = イベント => { if (イベント.pointerId === pointerId) 終了(); };
+    欄.setPointerCapture(pointerId);
+    欄.addEventListener('pointerup', 解放);
+    欄.addEventListener('pointercancel', 解放);
+    欄.addEventListener('lostpointercapture', 解放);
+    窓.addEventListener('blur', 終了);
+    return 終了;
+}
+
 export function 行選択を開始(本文, 表示行数, 起点) {
     // 起点は固定し、もう一方の端だけを前回の行から移動する。全行の位置は保持しない。
     let 現在行 = 起点 < 表示行数 / 2 ? 0 : 表示行数 - 1;

@@ -1,4 +1,4 @@
-import {入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始} from './editor-input.js';
+import {入力の変換を監視,入力欄の対,入力欄に適用,改行数,行選択を開始,行ドラッグを捕捉} from './editor-input.js';
 import {色付け} from './csharp-highlight.js';
 import {コードの高さを確保, コード入力操作を初期化, コード位置をスクロール, コード欄を表示, コードのホイール操作, コードシンボルを強調} from './code-operations.js';
 import {診断を結ぶ, 診断位置} from './code-diagnostics.js';
@@ -1754,16 +1754,13 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         if (起点 < 0 || 起点 >= 表示行数) return;
         イベント.preventDefault();
         入力.focus({preventScroll:true});
-        行番号欄.setPointerCapture(イベント.pointerId);
-        行選択 = {範囲:行選択を開始(色付け済み, 表示行数, 起点),pointerId:イベント.pointerId};
+        const 終了 = 行ドラッグを捕捉(行番号欄, イベント.pointerId, () => { 行選択 = null; });
+        行選択 = {終了,範囲:行選択を開始(色付け済み, 表示行数, 起点),pointerId:イベント.pointerId};
         行範囲を選ぶ(起点);
     };
     const 行を移動 = イベント => {
         if (行選択?.pointerId !== イベント.pointerId) return;
         行範囲を選ぶ(Math.max(0, Math.min(行位置(イベント.clientY), 表示行数 - 1)));
-    };
-    const 行選択を終了 = イベント => {
-        if (行選択?.pointerId === イベント.pointerId) 行選択 = null;
     };
     const 編集範囲 = () => 根.hasAttribute('data-code-edit-start')
         ? [Number(根.dataset.codeEditStart), 保持値.length - Number(根.dataset.codeEditSuffix)] : null;
@@ -1841,7 +1838,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         const 本文 = 入力.value;
         const 開始行 = Number(根.dataset.行番号開始 ?? 1);
         if (本文 !== 色付け済み || 開始行 !== 行番号の始め) {
-            行選択 = null;
+            行選択?.終了();
             const 行数 = 改行数(本文) + 1;
             if (行数 !== 表示行数 || 開始行 !== 行番号の始め) {
                 表示行数 = 行数;
@@ -1999,7 +1996,6 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
     const ホイールを解除 = コードのホイール操作(根, () => [入力, 入力]);
     行番号欄.addEventListener('pointerdown', 行を押す);
     行番号欄.addEventListener('pointermove', 行を移動);
-    行番号欄.addEventListener('lostpointercapture', 行選択を終了);
     更新();
     // 移動要求が届くまでに元の欄へ追加された編集も、元のファイルで受領してから欄を閉じる。
     const 移動前に確定 = async () => {
@@ -2040,7 +2036,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         IME.dispose();
         行番号欄.removeEventListener('pointerdown', 行を押す);
         行番号欄.removeEventListener('pointermove', 行を移動);
-        行番号欄.removeEventListener('lostpointercapture', 行選択を終了);
+        行選択?.終了();
     } };
 }
 

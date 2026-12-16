@@ -1,4 +1,4 @@
-import {改行数,行選択を開始} from './editor-input.js';
+import {改行数,行選択を開始,行ドラッグを捕捉} from './editor-input.js';
 import {コードをコピー,全選択キー} from './code-operations.js';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
@@ -174,17 +174,14 @@ export function attach(root, callback) {
         lineAnchors.set(code, first);
         event.preventDefault();
         pane.focus({ preventScroll: true });
-        gutter.setPointerCapture(event.pointerId);
-        lineSelection = { gutter, code, rangeAt: 行選択を開始(text, lines, first), count, pointer: event.pointerId };
+        const end = 行ドラッグを捕捉(gutter, event.pointerId, () => { lineSelection = null; });
+        lineSelection = { end, gutter, code, rangeAt: 行選択を開始(text, lines, first), count, pointer: event.pointerId };
         selectLines(clicked);
     }
     function moveLineSelection(event) {
         if (lineSelection?.pointer !== event.pointerId) return;
         const line = lineAt(lineSelection.gutter, event.clientY);
         selectLines(Math.max(0, Math.min(lineSelection.count - 1, line)));
-    }
-    function endLineSelection(event) {
-        if (lineSelection?.pointer === event.pointerId) lineSelection = null;
     }
     function selectCodeByKey(event) {
         const pane = event.target.closest('.計画コードスクロール');
@@ -219,7 +216,7 @@ export function attach(root, callback) {
     const resize = new ResizeObserver(schedule);
     resize.observe(root);
     const mutation = new MutationObserver(records => {
-        if (lineSelection && (!root.contains(lineSelection.code) || !root.contains(lineSelection.gutter))) lineSelection = null;
+        if (lineSelection && (!root.contains(lineSelection.code) || !root.contains(lineSelection.gutter))) lineSelection.end();
         for (const {target,type} of records) {
             if (overlay.contains(target)) continue;
             schedule();
@@ -229,7 +226,7 @@ export function attach(root, callback) {
             if (!code) continue;
             spans.delete(code);
             lineAnchors.delete(code);
-            if (lineSelection?.code === code) lineSelection = null;
+            if (lineSelection?.code === code) lineSelection.end();
         }
     });
     mutation.observe(root, { childList: true, characterData: true, subtree: true, attributes: true,
@@ -238,23 +235,18 @@ export function attach(root, callback) {
     root.addEventListener('keydown', selectCodeByKey);
     root.addEventListener('pointerdown', startLineSelection);
     root.addEventListener('pointermove', moveLineSelection);
-    root.addEventListener('pointerup', endLineSelection);
-    root.addEventListener('pointercancel', endLineSelection);
-    root.addEventListener('lostpointercapture', endLineSelection);
     root.addEventListener('scroll', schedule, true);
     window.addEventListener('resize', schedule);
     schedule();
     return {
         dispose() {
+            lineSelection?.end();
             resize.disconnect();
             mutation.disconnect();
             root.removeEventListener('click', choose);
             root.removeEventListener('keydown', selectCodeByKey);
             root.removeEventListener('pointerdown', startLineSelection);
             root.removeEventListener('pointermove', moveLineSelection);
-            root.removeEventListener('pointerup', endLineSelection);
-            root.removeEventListener('pointercancel', endLineSelection);
-            root.removeEventListener('lostpointercapture', endLineSelection);
             root.removeEventListener('scroll', schedule, true);
             window.removeEventListener('resize', schedule);
             if (frame) cancelAnimationFrame(frame);

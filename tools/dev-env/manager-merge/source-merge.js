@@ -6,13 +6,13 @@ import {defaultKeymap, history, historyKeymap, isolateHistory} from "@codemirror
 import {acceptCompletion, autocompletion, closeCompletion, completionStatus, moveCompletionSelection, selectedCompletion, startCompletion} from "@codemirror/autocomplete";
 import {色範囲} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/csharp-highlight.js";
 import {getChunks, MergeView, uncollapseUnchanged} from "@codemirror/merge";
-import {候補の編集,対の入力,削除の入力,改行の入力,編集キー,行全体の選択} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
+import {候補の編集,対の入力,削除の入力,改行の入力,編集キー,行全体の選択,行ドラッグを捕捉} from "../../../Seamless/Database/Server/wwwroot/_content/Seamless.Management.Components/editor-input.js";
 
 const editable = new Compartment();
 const leftLines = new Compartment(), rightLines = new Compartment();
 const gutterSelection=new WeakMap();
 const endGutterSelectionOnEdit=EditorView.updateListener.of(update=>{
-    if(update.docChanged)gutterSelection.delete(update.view);
+    if(update.docChanged)gutterSelection.get(update.view)?.end();
 });
 const selectGutterRange=(view,line,origin)=>{
     const doc=view.state.doc;
@@ -29,8 +29,8 @@ const numbered = lines => lineNumbers({
             if(!gutter)return false;
             event.preventDefault();
             const origin=view.state.doc.lineAt(line.from).number;
-            gutter.setPointerCapture(event.pointerId);
-            gutterSelection.set(view,{origin,pointer:event.pointerId});
+            const end=行ドラッグを捕捉(gutter,event.pointerId,()=>gutterSelection.delete(view));
+            gutterSelection.set(view,{end,origin,pointer:event.pointerId});
             view.focus();
             selectGutterRange(view,line,origin);
             return true;
@@ -40,10 +40,6 @@ const numbered = lines => lineNumbers({
             if(selection?.pointer!==event.pointerId)return false;
             selectGutterRange(view,line,selection.origin);
             return true;
-        },
-        lostpointercapture(view,_line,event){
-            if(gutterSelection.get(view)?.pointer===event.pointerId)gutterSelection.delete(view);
-            return false;
         }
     }
 });
@@ -238,6 +234,7 @@ function 比較スクロールを設定(比較,ホスト){
         縦.addEventListener(種類,イベント=>{if(ドラッグ?.ID===イベント.pointerId)終了する();},設定);
     }
     return ()=>{
+        for(const {ビュー} of ペイン)gutterSelection.get(ビュー)?.end();
         ホイールを解除();
         終了する();
         操作.abort();

@@ -237,6 +237,14 @@ test("比較欄の行番号を押したまま下書きが更新されても、�
     await second.hover({timeout:3000});
     await page.mouse.down();
     assert.equal((await selection()).trim(),"two");
+    await page.evaluate(()=>window.dispatchEvent(new Event("blur")));
+    const original=await first.boundingBox();
+    await page.mouse.move(original.x+original.width/2,original.y+original.height/2);
+    await page.mouse.up();
+    assert.equal((await selection()).trim(),"two");
+    await second.hover({timeout:3000});
+    await page.mouse.down();
+    assert.equal((await selection()).trim(),"two");
     await page.evaluate(()=>window.show(4,"first\nnext\nlast",[[0,15]]));
     assert.equal(await draft.locator(".cm-line").first().textContent(),"first");
     const after=await selection();

@@ -466,6 +466,14 @@ test('行番号を逆向きにドラッグでき、本文の差し替え後は�
         assert.deepEqual(await selection(),[5,7,'forward']);
         await page.mouse.move(x,y+h);
         assert.deepEqual(await selection(),[2,7,'backward']);
+        await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+        await page.mouse.move(x,y);
+        await page.mouse.up();
+        assert.deepEqual(await selection(),[2,7,'backward']);
+        await page.mouse.move(x,y+2*h);
+        await page.mouse.down();
+        await page.mouse.move(x,y+h);
+        assert.deepEqual(await selection(),[2,7,'backward']);
         await page.evaluate(()=>window.engine.update('new first line\nnext',null));
         assert.equal(await input.inputValue(),'new first line\nnext');
         const after=await selection();
@@ -580,6 +588,13 @@ test('実行計画では表示順で行を選び、コード差し替えでド�
         assert.equal(await selected(),'一\n二行\n三');
         await page.keyboard.press('Shift+ArrowRight');
         assert.equal(await selected(),'\n二行\n三');
+        await page.mouse.move(x,y+h);
+        await page.mouse.down();
+        assert.equal(await selected(),'二行\n');
+        await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+        await page.mouse.move(x,y);
+        await page.mouse.up();
+        assert.equal(await selected(),'二行\n');
         await page.mouse.move(x,y+h);
         await page.mouse.down();
         assert.equal(await selected(),'二行\n');
