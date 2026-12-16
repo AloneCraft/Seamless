@@ -80,6 +80,15 @@ async function verify(){
         await page.evaluate(()=>window.probe.editor.flush());
         assert.equal(await page.evaluate(()=>window.probe.requests.at(-1).changes.at(-1).insert),literal);
         assert.equal(await input.locator('.cm-line').count(),1);
+        await page.evaluate(()=>window.probe.draw(99,'event Action 完了 /*通知*/; void 処理 /*呼出*/ (int 値) {}'));
+        assert.deepEqual(await input.locator('.event,.function').allTextContents(),['完了','処理']);
+        await page.evaluate(()=>window.probe.draw(100,'    x'));
+        await input.press('Control+Home');
+        await input.press('ArrowRight');
+        await input.press('Control+/');
+        assert.equal(await input.innerText(),'    // x');
+        await page.keyboard.insertText('a');
+        assert.equal(await input.innerText(),' a   // x');
         assert.deepEqual(errors,[]);
         console.log('Manager merge IME passed');
     }finally{

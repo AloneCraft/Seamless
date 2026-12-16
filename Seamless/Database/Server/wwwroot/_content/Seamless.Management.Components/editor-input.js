@@ -108,6 +108,13 @@ export function 削除の入力(本文,位置,生成した対,字下げか) {
     return 編集(位置-数,位置,'',位置-数);
 }
 
+function 行末空白を除く(値) {
+    const 末尾=値.endsWith('\r')?値.length-1:値.length;
+    let 開始=末尾;
+    while (開始>0&&(値[開始-1]===' '||値[開始-1]==='\t')) 開始--;
+    return 開始===末尾?値:値.slice(0,開始)+値.slice(末尾);
+}
+
 export function 行の操作(本文,開始,終了,種類) {
     const 左=行の先頭(本文,開始);
     const 改行位置=本文.indexOf('\n',Math.max(開始,終了-1));
@@ -123,14 +130,16 @@ export function 行の操作(本文,開始,終了,種類) {
                 更新=行.map(値=>値.replace(/^(\s*)\/\/ ?/u,'$1'));
             else 更新=行.map(値=>値.trim()?値.replace(/^(\s*)/u,'$1// '):値);
             break;
-        case '行末空白': 更新=行.map(値=>値.replace(/[\t ]+(?=\r?$)/u,''));break;
+        case '行末空白': 更新=行.map(行末空白を除く);break;
         default:return null;
     }
     const 挿入=更新.join('\n');
     if (挿入===範囲) return null;
     if (開始===終了) {
-        const 移動量=種類==='行末空白'?0:挿入.length-範囲.length;
-        return 編集(左,右,挿入,Math.min(左+挿入.length,Math.max(左,開始+移動量)));
+        const 変更位置=種類==='コメント'?左+範囲.search(/\S/u):左;
+        const 位置=種類==='行末空白'?Math.min(開始,左+挿入.length)
+            :開始<変更位置?開始:Math.max(変更位置,開始+挿入.length-範囲.length);
+        return 編集(左,右,挿入,位置);
     }
     return 編集(左,右,挿入,左,左+挿入.length);
 }

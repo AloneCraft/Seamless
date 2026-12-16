@@ -287,6 +287,16 @@ async function withCandidates(language,check){
     }finally{await page.close();}
 }
 
+test('字下げ内でコメントを切り替えた後も同じ位置から入力できる',()=>withCandidates('C#',async(page,editor)=>{
+    await editor.fill('    x');
+    await editor.evaluate(el=>el.setSelectionRange(1,1));
+    await editor.press('Control+/');
+    assert.deepEqual(await editor.evaluate(el=>[el.value,el.selectionStart]),['    // x',1]);
+    await editor.press('Control+/');
+    await page.keyboard.insertText('a');
+    assert.equal(await editor.inputValue(),' a   x');
+}));
+
 test('変換中のコードには括弧やコメントを自動挿入せず、変換終了後に再開する',()=>withCandidates('C#',async(page,editor)=>{
     await editor.fill('value');
     const state=await editor.evaluate(input=>{

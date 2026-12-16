@@ -114,6 +114,20 @@ test("空欄と通常の文末では一度だけ改行し、字下げを引き�
     assert.deepEqual(結果("a\r\nb",改行の入力("a\r\nb",3,4)),["a\r\n\r\n",5,5]);
     assert.deepEqual(結果("(",改行の入力("(",1,1)),["(\n    ",6,6]);
 });
+test("コメントの前にある字下げの位置を維持し、記号の中なら解除後の本文先頭に置く",()=>{
+    for (const [text,pos,expected,next] of [
+        ["    x",1,"    // x",1],["    // x",1,"    x",1],["    // x",5,"    x",4],
+        ["\t//x",3,"\tx",1],["a\n  x",3,"a\n  // x",3],["    // x",8,"    x",5]
+    ]) assert.deepEqual(結果(text,編集キー(text,pos,pos,"Ctrl+/")),[expected,next,next]);
+});
+test("複数行の行末空白だけを削り、行内の空白・改行形式・全角空白を保つ",()=>{
+    const text="x  \r\n\t \n　 z\t　\t ";
+    const expected="x\r\n\n　 z\t　";
+    assert.deepEqual(結果(text,編集キー(text,0,text.length,"Ctrl+Shift+F")),[expected,0,expected.length]);
+    const unchanged=' '.repeat(8192)+'x';
+    assert.equal(編集キー(unchanged,0,0,"Ctrl+Shift+F"),null);
+});
+
 test("行末空白の削除では本文中のカーソルを維持し、削除範囲内なら行末に置く",()=>{
     assert.deepEqual(結果("abc   ",編集キー("abc   ",2,2,"Ctrl+Shift+F")),["abc",2,2]);
     assert.deepEqual(結果("abc   ",編集キー("abc   ",4,4,"Ctrl+Shift+F")),["abc",3,3]);

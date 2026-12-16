@@ -786,6 +786,16 @@ let browser,page,second;
             const editor=page.locator('section[data-query-run-scope]:visible .コード操作枠 textarea');
             await editor.focus();
             if(!process.argv[4]){
+                if(language!=='SQL'){
+                    await editor.fill('    x  ');
+                    await editor.evaluate(el=>el.setSelectionRange(1,1));
+                    await editor.press('Control+/');
+                    assert.deepEqual(await editor.evaluate(el=>[el.value,el.selectionStart]),['    // x  ',1]);
+                    await editor.press('Control+Shift+f');
+                    assert.deepEqual(await editor.evaluate(el=>[el.value,el.selectionStart]),['    // x',1]);
+                    await editor.press('Control+/');
+                    assert.deepEqual(await editor.evaluate(el=>[el.value,el.selectionStart]),['    x',1]);
+                }
                 const [sample,expected]={
                     SQL:['SELECT COUNT /*全件*/ (@値) FROM 注文',{keyword:'SELECT',function:'COUNT',variable:'@値',relation:'注文',comment:'/*全件*/'}],
                     'C#':['event Action 完了 /*通知*/; void 処理(int 値) {}',{keyword:'event',type:'Action',event:'完了',function:'処理',variable:'値',comment:'/*通知*/'}],
