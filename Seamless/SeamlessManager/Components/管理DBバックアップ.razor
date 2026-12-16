@@ -154,17 +154,9 @@
         await this.読込Async();
     }
 
-    private async Task 作成進捗を追うAsync(Guid ID,CancellationToken 取消){
-        if(this.共通時計 is null){return;}
-        using var 間隔=new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-        try{
-            while(await 間隔.WaitForNextTickAsync(取消)){
-                var 値=await this.管理操作.ReadOperationProgressAsync(ID,取消);
-                if(!取消.IsCancellationRequested&&値?.OperationId==ID){this.共通時計.進捗を設定(値);}
-            }
-        }catch(OperationCanceledException) when(取消.IsCancellationRequested){}
-        catch(Exception error) when(error is IOException or ManagementException or TimeoutException){}
-    }
+    private Task 作成進捗を追うAsync(Guid ID,CancellationToken 取消)=>
+        this.共通時計 is null?Task.CompletedTask:管理作業時計.進捗を追うAsync(ID,TimeSpan.FromMilliseconds(500),取消,
+            ()=>this.管理操作.ReadOperationProgressAsync(ID,取消),this.共通時計.進捗を設定);
 
     private async Task<DatabaseBackupStatus> バックアップ結果を待つAsync(Guid ID,CancellationToken 終了){
         while(true){

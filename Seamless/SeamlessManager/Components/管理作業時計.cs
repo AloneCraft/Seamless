@@ -41,6 +41,33 @@ internal sealed class 管理作業時計{
         this.変更時?.Invoke();
     }
 
+    // 本体の完了後は、接続先が取消に応答しなくても進捗の待機を終える。
+    internal static async Task 進捗を追うAsync(Guid ID,TimeSpan 間隔,CancellationToken 取消,
+        Func<Task<OperationProgress?>> 読む,Action<OperationProgress> 表示,Action? 照会失敗=null){
+        using var 周期=new PeriodicTimer(間隔);
+        try{
+            while(await 周期.WaitForNextTickAsync(取消)){
+                OperationProgress? 値;
+                try{値=await 読む().WaitAsync(取消);}
+                catch(OperationCanceledException)when(取消.IsCancellationRequested){return;}
+                catch(ManagementException 例外)when(例外.Code=="Unsupported"){return;}
+                catch(ManagementException 例外)when(例外.Code=="NotFound"){continue;}
+                catch(Exception 例外)when(例外 is IOException or TimeoutException or OperationCanceledException or
+                    System.Net.Http.HttpRequestException or System.Net.Sockets.SocketException or System.Text.Json.JsonException or ManagementException){
+                    if(取消.IsCancellationRequested){return;}
+                    System.Diagnostics.Trace.TraceInformation("進捗を取得できませんでした。{0} {1}",ID,例外.GetType().Name);
+                    照会失敗?.Invoke();
+                    continue;
+                }
+                if(!取消.IsCancellationRequested&&値?.OperationId==ID){表示(値);}
+            }
+        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
+        catch(Exception 例外){
+            // 進捗表示の例外で本体の結果や、呼び出し元が引き取るファイルを失わない。
+            System.Diagnostics.Trace.TraceError("進捗表示を停止しました。{0} {1}",ID,例外.GetType().FullName);
+        }
+    }
+
     internal void 終了時(OperationState 結果,string? 案内=null){
         if(!this.実行中か||結果==OperationState.Running){return;}
         this.確定時間=this.経過ミリ秒;

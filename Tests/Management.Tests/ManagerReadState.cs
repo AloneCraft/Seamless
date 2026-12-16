@@ -248,8 +248,17 @@ public sealed class ManagerReadState{
     [InlineData("repeat")]
     [InlineData("publishing")]
     [InlineData("replace")]
+    [InlineData("progress-blocked")]
+    [InlineData("progress-network")]
     public async Task ImportRespectsQueuedInputAndOnlyPublishesOnce(string scenario){
         var operations=DispatchProxy.Create<IManagementTransferOperations,ReadOperations>();
+        var polling=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progress=new TaskCompletionSource<ExternalTransferStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<ExternalTransferStatus> Poll(){
+            polling.TrySetResult();
+            if(scenario=="progress-network"){progress.TrySetException(new System.Net.Http.HttpRequestException("status offline"));}
+            return progress.Task;
+        }
         var connection=new TaskCompletionSource<ExternalConnectionInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
         var preview=new TaskCompletionSource<ExternalImportPreview>(TaskCreationOptions.RunContinuationsAsynchronously);
         var starts=new List<ExternalImportRequest>();
@@ -261,6 +270,7 @@ public sealed class ManagerReadState{
         }
         ((ReadOperations)(object)operations).InvokeRead=(method,args)=>method switch{
             nameof(IManagementTransferOperations.ConnectExternalAsync)=>connection.Task,
+            nameof(IManagementTransferOperations.ExternalTransferStatusAsync)=>Poll(),
             nameof(IManagementTransferOperations.PreviewExternalImportAsync)=>preview.Task,
             nameof(IManagementTransferOperations.StartExternalImportAsync)=>Publish((ExternalImportRequest)args[0]!),
             _=>throw new InvalidOperationException(method)
@@ -280,8 +290,10 @@ public sealed class ManagerReadState{
             if(scenario=="preview"){accepted.SetResult();}
             var checking=view.Run("下見Async");
             if(scenario=="preview"){await view.Run("元DB変更時",new ChangeEventArgs{Value="SecondDB"});}
+            if(scenario is "progress-blocked" or "progress-network"){await polling.Task.WaitAsync(TimeSpan.FromSeconds(10));}
             preview.SetResult(new("token","FirstDB","FirstDB",scenario=="replace",[],[],[],0,0));
-            await checking;
+            try{await checking.WaitAsync(TimeSpan.FromSeconds(3));}
+            finally{progress.TrySetCanceled();}
             if(scenario=="preview"){
                 Assert.DoesNotContain("3. 取り込み内容",Screen());
                 await view.Run("取り込みAsync",true,false);
@@ -471,6 +483,9 @@ public sealed class ManagerReadState{
     [InlineData("timeout")]
     [InlineData("closed")]
     [InlineData("registering")]
+    [InlineData("progress-blocked")]
+    [InlineData("progress-network")]
+    [InlineData("progress-disposed")]
     public async Task ExportKeepsPreviewAndDownloadWithTheirOwner(string scenario){
         var operations=DispatchProxy.Create<ExportOperations,ReadOperations>();
         var sessions=DispatchProxy.Create<IManagerBrowserSessions,ReadOperations>();
@@ -486,6 +501,7 @@ public sealed class ManagerReadState{
         var preview=new TaskCompletionSource<DatabaseExportPreview>(TaskCreationOptions.RunContinuationsAsynchronously);
         var result=new TaskCompletionSource<DatabaseExportResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var polled=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var progress=new TaskCompletionSource<OperationProgress?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls=new List<(string Token,bool Confirmed)>();
         ((ReadOperations)(object)operations).InvokeRead=(name,args)=>{
             switch(name){
@@ -495,6 +511,9 @@ public sealed class ManagerReadState{
                     return result.Task;
                 case nameof(IManagementOperations.ReadOperationProgressAsync):
                     polled.TrySetResult();
+                    if(scenario=="progress-blocked"){return progress.Task;}
+                    if(scenario=="progress-disposed"){throw new ObjectDisposedException("progress");}
+                    if(scenario=="progress-network"){return Task.FromException<OperationProgress?>(new System.Net.Http.HttpRequestException("status offline"));}
                     return Task.FromCanceled<OperationProgress?>(new CancellationToken(true));
                 default:throw new InvalidOperationException(name);
             }
@@ -555,7 +574,8 @@ public sealed class ManagerReadState{
             await polled.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.False(exporting.IsCompleted);
             result.SetResult(new(new Dictionary<string,long>{{"Orders",17}},script));
-            await exporting;
+            try{await exporting.WaitAsync(TimeSpan.FromSeconds(3));}
+            finally{progress.TrySetCanceled();}
             Assert.Equal(("token",false),Assert.Single(calls));
             Assert.Contains("/exports/",output.ToHtmlString());
             var url=view.DownloadUrl;

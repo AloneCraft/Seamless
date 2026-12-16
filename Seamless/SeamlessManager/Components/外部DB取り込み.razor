@@ -398,21 +398,13 @@
     }
 
     private OperationProgress? 下見進捗;
-    private async Task 下見進捗を追うAsync(Guid 番号,long 世代,CancellationToken 取消){
-        using var 間隔=new PeriodicTimer(TimeSpan.FromMilliseconds(350));
-        try{
-            while(await 間隔.WaitForNextTickAsync(取消)&&世代==this.入力世代){
-                try{
-                    var 状況=await this.操作.ExternalTransferStatusAsync(番号,取消);
-                    if(世代==this.入力世代&&!取消.IsCancellationRequested&&状況.Timeline is{} 値&&値.OperationId==番号){
-                        this.下見進捗=値;this.StateHasChanged();
-                    }
-                }catch(ManagementException 例外)when(例外.Code=="NotFound"){}
-                catch(ManagementException 例外)when(例外.Code=="Unsupported"){return;}
-                catch(Exception 例外)when(例外 is IOException or System.Net.Sockets.SocketException or TimeoutException){}
-            }
-        }catch(OperationCanceledException)when(取消.IsCancellationRequested){}
-    }
+    private Task 下見進捗を追うAsync(Guid 番号,long 世代,CancellationToken 取消)=>
+        管理作業時計.進捗を追うAsync(番号,TimeSpan.FromMilliseconds(350),取消,
+            async()=>世代==this.入力世代?(await this.操作.ExternalTransferStatusAsync(番号,取消)).Timeline:null,
+            値=>{
+                if(世代!=this.入力世代){return;}
+                this.下見進捗=値;this.StateHasChanged();
+            });
 
     private bool 破棄要求中か;
     private ExternalImportRequest? 取り込み要求;

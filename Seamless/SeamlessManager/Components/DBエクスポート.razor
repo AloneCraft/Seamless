@@ -137,17 +137,22 @@
             var (要求,確認)=表示;
             var ID=Guid.NewGuid();
             var 実行=操作.ExportAsync(要求 with{OperationId=ID},確認.Token,確認.Notices.Length>0,取消);
-            while(!実行.IsCompleted){
-                if(await Task.WhenAny(実行,Task.Delay(500,取消))==実行){break;}
-                if(取消.IsCancellationRequested){break;}
-                try{
-                    var 進み=await this.操作.ReadOperationProgressAsync(ID,取消);
-                    if(進み?.OperationId==ID&&世代==this.入力世代&&!取消.IsCancellationRequested){this.時計案内=null;this.時計進捗=進み;this.StateHasChanged();}
-                }catch(Exception error) when(error is IOException or TimeoutException or ManagementException or OperationCanceledException or System.Net.Sockets.SocketException or System.Text.Json.JsonException){
-                    if(!実行.IsCompleted&&世代==this.入力世代&&!取消.IsCancellationRequested){this.時計案内=表示文言.取得("書き出し状況を確認できません");this.StateHasChanged();}
-                }
+            DatabaseExportResult 結果;
+            if(実行.IsCompleted){結果=await 実行;}
+            else{
+                using var 終了=CancellationTokenSource.CreateLinkedTokenSource(取消);
+                var 照会=管理作業時計.進捗を追うAsync(ID,TimeSpan.FromMilliseconds(500),終了.Token,
+                    ()=>this.操作.ReadOperationProgressAsync(ID,終了.Token),
+                    進み=>{
+                        if(世代!=this.入力世代){return;}
+                        this.時計案内=null;this.時計進捗=進み;this.StateHasChanged();
+                    },()=>{
+                        if(世代!=this.入力世代){return;}
+                        this.時計案内=表示文言.取得("書き出し状況を確認できません");this.StateHasChanged();
+                    });
+                try{結果=await 実行;}
+                finally{終了.Cancel();await 照会;}
             }
-            var 結果=await 実行;
             if(取消.IsCancellationRequested||世代!=this.入力世代){
                 if(結果.Script is{} 旧本文){await 旧本文.DisposeAsync();}
                 return;
