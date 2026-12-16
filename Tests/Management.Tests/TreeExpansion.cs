@@ -238,7 +238,7 @@ public sealed class TreeExpansion{
         Assert.Same(current,Get<CatalogDatabase[]>(workspace,"DB一覧"));
         Assert.Equal("first",Get<string>(workspace,"選択DBID"));
     }
-    [Theory,InlineData("refresh"),InlineData("removed"),InlineData("unsupported")]
+    [Theory,InlineData("refresh"),InlineData("removed"),InlineData("unsupported"),InlineData("timeout"),InlineData("unchanged")]
     public async Task LateRegisteredQueriesCannotReplaceTheCurrentTree(string scenario){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         fake.Read=id=>Task.FromResult(Version(id));
@@ -249,19 +249,28 @@ public sealed class TreeExpansion{
         fake.PendingQueries=pending.Task;
         var previous=(Task)Invoke(workspace,"更新Async")!;
         Assert.False(previous.IsCompleted);
+        if(scenario=="unchanged"){
+            Assert.False(await(Task<bool>)Invoke(workspace,"公開カタログを照合Async")!);
+            pending.SetException(new TimeoutException("現行の要求"));
+            await Assert.ThrowsAsync<TimeoutException>(()=>previous);
+            return;
+        }
         fake.PendingQueries=null;
         fake.Queries=[new(new("current","first",DefinitionKind.Query,"Reports","Run",false),2,"owner",DateTimeOffset.UtcNow,"artifact")];
         if(scenario=="removed"){fake.Databases=new([],0,false,"v2");}
         await(Task)Invoke(workspace,"更新Async")!;
-        if(scenario=="unsupported"){pending.SetException(new ManagementException("Unsupported","登録クエリ未対応"));}
+        Set(workspace,"案内","新しい操作の結果");
+        if(scenario=="timeout"){pending.SetException(new TimeoutException("旧要求"));}
+        else if(scenario=="unsupported"){pending.SetException(new ManagementException("Unsupported","登録クエリ未対応"));}
         else{pending.SetResult(new([],0,false,"old"));}
         await previous;
+        Assert.Equal("新しい操作の結果",Get<string>(workspace,"案内"));
         var queries=Get<Dictionary<string,FunctionSummary[]>>(workspace,"登録関数一覧");
         if(scenario=="removed"){Assert.DoesNotContain("first",queries);}
         else{Assert.Equal("current",Assert.Single(queries["first"]).Target.DefinitionId);}
     }
-    [Theory,InlineData(true),InlineData(false)]
-    public async Task LatePublishedObjectsCannotRestoreAnObsoleteTree(bool removed){
+    [Theory,InlineData(true,false,false),InlineData(false,false,false),InlineData(false,true,false),InlineData(false,true,true),InlineData(false,false,true)]
+    public async Task LatePublishedObjectsCannotRestoreAnObsoleteTree(bool removed,bool failed,bool monitor){
         var operations=DispatchProxy.Create<IManagementOperations,TreeOperations>();var fake=(TreeOperations)(object)operations;
         await using var workspace=Workspace(operations);
         Parameter(workspace,"利用者",new UserInfo("viewer",[new("*",ManagementPermission.View)],false));
@@ -269,14 +278,17 @@ public sealed class TreeExpansion{
         var pending=new TaskCompletionSource<CatalogPage<CatalogObject>>(TaskCreationOptions.RunContinuationsAsynchronously);
         fake.Databases=new(Get<CatalogDatabase[]>(workspace,"DB一覧"),0,false,"v1");
         fake.Objects=pending.Task;
-        var previous=(Task)Invoke(workspace,"更新Async")!;
+        var previous=(Task)Invoke(workspace,monitor?"公開カタログを照合Async":"更新Async")!;
         Assert.False(previous.IsCompleted);
         fake.Databases=new(removed?[]:fake.Databases.Items,0,false,"v2");
         fake.Objects=Task.FromResult(new CatalogPage<CatalogObject>([new("current","current","","Table","")],0,false,"v2"));
         await(Task)Invoke(workspace,"更新Async")!;
         var reads=fake.QueryReads;
-        pending.SetResult(new([],0,false,"v1"));
+        Set(workspace,"公開一覧読込エラー","新しい監視結果");
+        if(failed){pending.SetException(new IOException("旧要求"));}
+        else{pending.SetResult(new([],0,false,"v1"));}
         await previous;
+        Assert.Equal("新しい監視結果",Get<string>(workspace,"公開一覧読込エラー"));
         var published=Get<Dictionary<string,公開DB表示状態>>(workspace,"公開DB一覧");
         if(removed){Assert.DoesNotContain("first",published);}
         else{Assert.Equal("current",Assert.Single(published["first"].オブジェクト).Id);}

@@ -7,6 +7,8 @@ const assert=require('node:assert/strict');
 const [store,output]=process.argv.slice(2);
 assert.match(store,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}[\\/]rel-samples-[0-9a-f]{32}$/i);
 assert.match(output,/^F:[\\/]Seamless[\\/]manager-inline-[0-9a-f]{32}$/i);
+const publishedOpen=process.argv[4]==='published-open';
+const draftOpen=process.argv[4]==='draft-open'||publishedOpen;
 const historyOnly=process.argv[4]==='heat-history';
 const stop=join(output,historyOnly?'history-stop':'stop');
 const launch=join(output,historyOnly?'history-launch':'launch');
@@ -56,7 +58,7 @@ let browser,page,second;
             await image.decode();
             return image.naturalWidth>0&&image.naturalHeight>0;
         }));
-        if(process.argv[4]==='draft-open'){
+        if(draftOpen){
             await verifyDraftConflict(context);
             return;
         }
@@ -1198,13 +1200,13 @@ let browser,page,second;
         // 復元済みのタブを選び直すと初回読込の待ち時間を検出できない。
         const clock='manager-stopwatch[data-clock-key="validate"]';
         let sequence;
-        if(process.argv[4]==='draft-open')context=await browser.newContext({storageState:{cookies:await context.cookies(),origins:[]}});
+        if(draftOpen)context=await browser.newContext({storageState:{cookies:await context.cookies(),origins:[]}});
         second=await context.newPage();
         second.setDefaultTimeout(20000);
         await second.goto(page.url());
         const row=second.locator('[data-対象-id="'+draftId+'"]');
         await row.waitFor();
-        if(process.argv[4]==='draft-open'){
+        if(draftOpen){
             const {readdir}=require('node:fs/promises');
             await page.getByText('下書きを検証中…',{exact:true}).waitFor();
             await second.exposeFunction('sdkBuildActive',async()=>{
@@ -1224,6 +1226,20 @@ let browser,page,second;
             assert.equal(await second.locator('[data-manager-clock-action="apply:'+draftId.slice(3)+'"]').count(),0);
         }
         const started=performance.now();
+        if(publishedOpen){
+            const definition=second.getByRole('tab',{name:'REL定義',exact:true});
+            assert.equal(await definition.count(),0);
+            await second.getByText('RELサンプル',{exact:true}).first().click();
+            await definition.waitFor();
+            console.log('Published open ms',performance.now()-started);
+            const restarted=page.locator(clock+':not([data-clock-sequence="'+sequence+'"])');
+            await restarted.waitFor({state:'attached'});
+            const next=await restarted.getAttribute('data-clock-sequence');
+            console.log('Validation sequence',sequence,next);
+            assert.equal(Number(next),Number(sequence)+1);
+            console.log('Published database opened with one validation restart');
+            return;
+        }
         await row.locator('.対象名[title="'+draftName+'"]').click();
         await second.getByRole('button',{name:'下書きを保管',exact:true}).waitFor();
         await second.locator('[data-manager-clock-action="apply:'+draftId.slice(3)+'"]').waitFor();

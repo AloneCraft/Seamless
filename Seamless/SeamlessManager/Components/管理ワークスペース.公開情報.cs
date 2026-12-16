@@ -14,12 +14,19 @@ public partial class 管理ワークスペース{
         }catch(OperationCanceledException)when(cancellation.IsCancellationRequested){}
     }
     private async Task<bool> 公開カタログを照合Async(){
+        long? 番号=null;
         try{
-            if(!await this.公開一覧を更新Async(強制か:this.公開一覧読込エラー is not null)){return false;}
+            番号=await this.公開一覧を更新Async(強制か:this.公開一覧読込エラー is not null);
+            if(番号 is null){return false;}
             foreach(var db in this.DB一覧){
+                if(!this.一覧が現行か(番号.Value)){return false;}
                 if(this.公開DB一覧.ContainsKey(db.Id)){await this.公開DBを読むAsync(db,true);}
             }
+            if(!this.一覧が現行か(番号.Value)){return false;}
             this.公開一覧読込エラー=null;
+        }catch(Exception error)when(番号 is{} 旧番号&&!this.一覧が現行か(旧番号)&&一覧通信エラーか(error)){
+            旧一覧の通信失敗を記録(error);
+            return false;
         }catch(Exception error)when(error is ManagementException||一覧通信エラーか(error)){
             this.公開一覧読込エラー=error.Message;
             if(error is ManagementException{Code:"Authentication" or "Permission"}){

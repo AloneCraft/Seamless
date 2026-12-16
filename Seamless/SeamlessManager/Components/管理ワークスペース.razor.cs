@@ -304,29 +304,31 @@ public partial class 管理ワークスペース{
         this.次カーソル=ページ.NextCursor;
         this.次ページがあるか=ページ.HasMore;
     }
-    private long 一覧要求番号,反映済み一覧番号;
-    private async Task<bool> 公開一覧を更新Async(bool 強制か){
+    private long 一覧要求番号,反映済み一覧番号,一覧置換番号;
+    // 同じ版を照合しただけの要求では、進行中の項目取得を無効にしない。
+    private bool 一覧が現行か(long 番号)=>番号==this.一覧置換番号&&this.認証有効か&&!this.破棄済みか;
+    private async Task<long?> 公開一覧を更新Async(bool 強制か){
         var 番号=++this.一覧要求番号;
         var 終了=this.寿命.Token;
         CatalogPage<CatalogDatabase> ページ;
         List<CatalogDatabase>? 全件=null;
         try{
             ページ=await this.管理操作.DatabasesAsync(cancellationToken:終了);
-            if(番号<this.反映済み一覧番号){return false;}
+            if(番号<this.反映済み一覧番号){return null;}
             if(!強制か&&ページ.VersionToken==this.カタログ版){
                 // 現在の版を確認した後は、それ以前の要求で届く別の版を採用しない。
                 this.反映済み一覧番号=番号;
-                return false;
+                return null;
             }
             while(ページ.HasMore){
                 全件??=new(ページ.Items);
                 ページ=await this.管理操作.DatabasesAsync(ページ.NextCursor,ページ.VersionToken,終了);
-                if(番号<this.反映済み一覧番号){return false;}
+                if(番号<this.反映済み一覧番号){return null;}
                 全件.AddRange(ページ.Items);
             }
         }catch(Exception 例外)when(番号<this.反映済み一覧番号&&一覧通信エラーか(例外)){
             旧一覧の通信失敗を記録(例外);
-            return false;
+            return null;
         }
         終了.ThrowIfCancellationRequested();
         IEnumerable<CatalogDatabase> 取得済み=全件 is null?ページ.Items:全件;
@@ -341,13 +343,30 @@ public partial class 管理ワークスペース{
         this.反映済み一覧番号=番号;
         this.次ページ読込中=null;
         this.一覧を反映(全件 is null?ページ:ページ with{Items=全件.ToArray()});
-        return true;
+        this.一覧置換番号=番号;
+        return 番号;
     }
     private async Task 更新Async(){
-        if(!await this.公開一覧を更新Async(強制か:true)){return;}
-        if(this.DB一括適用対応か){await (this.初回未公開DB読込??Task.CompletedTask);await this.未公開DBを読むAsync();}
-        foreach(var DB in this.DB一覧.Where(DB=>DB.Version>0)){if(this.公開情報表示か(DB.Id)){await this.公開DBを読むAsync(DB,true);}else if(this.文書一覧.TryGetValue(DB.Id,out var 文書)){文書.DB情報を更新(DB);await this.登録関数を読むAsync(DB);}}
-        this.案内=表示文言.取得("接続済み");
+        if(await this.公開一覧を更新Async(強制か:true) is not{} 番号){return;}
+        try{
+            if(this.DB一括適用対応か){
+                await (this.初回未公開DB読込??Task.CompletedTask);
+                if(!this.一覧が現行か(番号)){return;}
+                await this.未公開DBを読むAsync();
+            }
+            foreach(var DB in this.DB一覧){
+                if(!this.一覧が現行か(番号)){return;}
+                if(DB.Version<=0){continue;}
+                if(this.公開情報表示か(DB.Id)){await this.公開DBを読むAsync(DB,true);}
+                else if(this.文書一覧.TryGetValue(DB.Id,out var 文書)){
+                    文書.DB情報を更新(DB);
+                    await this.登録関数を読むAsync(DB);
+                }
+            }
+            if(this.一覧が現行か(番号)){this.案内=表示文言.取得("接続済み");}
+        }catch(Exception 例外)when(!this.一覧が現行か(番号)&&一覧通信エラーか(例外)){
+            旧一覧の通信失敗を記録(例外);
+        }
     }
     private Task 次ページ時Async()=>this.処理Async(this.DBの次ページを読むAsync,"DB 一覧の続きを読み込み中");
     private Task? 次ページ読込中;
