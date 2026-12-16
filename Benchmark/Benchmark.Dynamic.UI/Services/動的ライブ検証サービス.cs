@@ -194,14 +194,14 @@ public sealed class 動的ライブ検証サービス{
             段階変化時?.Invoke(設定.開始段階);
             var 目標件数=設定.探索件数??ランダム探索の件数;
             var 残り=対象一覧.ToDictionary(static t=>t,_=>目標件数);
-            var オフセット=対象一覧.ToDictionary(static t=>t,_=>設定.開始番号);
+            var オフセット=対象一覧.ToDictionary(static t=>t,_=>(long)設定.開始番号);
             while(残り.Values.Any(static n=>n>0)){
                 取消.ThrowIfCancellationRequested();
                 foreach(var 対象 in 対象一覧){
                     if(残り[対象]<=0){continue;}
                     var 現在オフセット=オフセット[対象];
                     var 区間番号=現在オフセット/ランダム探索の件数;
-                    var 区間内オフセット=現在オフセット%ランダム探索の件数;
+                    var 区間内オフセット=(int)(現在オフセット%ランダム探索の件数);
                     var 区間内残り=ランダム探索の件数-区間内オフセット;
                     var バッチ件数=Math.Min(16,Math.Min(残り[対象],区間内残り));
                     var 現在シード=区間番号==0?設定.基準シード:SeedDerivation.Derive(設定.基準シード,"live-random",区間番号);
@@ -258,14 +258,17 @@ public sealed class 動的ライブ検証サービス{
         }
     }
 
-    public static WorkerRunRequest 段階の要求を作る(動的ライブ設定 設定,動的ライブ段階 段階,int 開始番号,string 実行ID){
+    public static WorkerRunRequest 段階の要求を作る(動的ライブ設定 設定,動的ライブ段階 段階,int 開始番号,string 実行ID)=>
+        段階の要求を作る(設定,段階,開始番号,実行ID,段階の件数(設定,段階));
+
+    private static int 段階の件数(動的ライブ設定 設定,動的ライブ段階 段階)=>
+        段階==動的ライブ段階.ランダム探索?ランダム探索の件数:全組み合わせの件数(設定,段階==動的ライブ段階.ペア全組み合わせ?1:2);
+
+    private static WorkerRunRequest 段階の要求を作る(動的ライブ設定 設定,動的ライブ段階 段階,int 開始番号,string 実行ID,int 件数){
         var 計測=new WorkerMeasurementProfile("Balanced-v1",2,7,25,4096);
         var 全組み合わせか=段階!=動的ライブ段階.ランダム探索;
         var 中間数=段階==動的ライブ段階.ペア全組み合わせ?1:2;
         var 演算子数=全組み合わせか?中間数+1:設定.ランダムN;
-        var 件数=全組み合わせか
-            ?全組み合わせの件数(設定,中間数)
-            :ランダム探索の件数;
         if(全組み合わせか&&開始番号>=件数){
             開始番号=0;
         }
@@ -315,21 +318,18 @@ public sealed class 動的ライブ検証サービス{
         int 開始番号,
         Func<動的ライブ結果,CancellationToken,Task> 結果受信時,
         CancellationToken 取消){
-        var 総件数=ランダム探索の件数;
-        if(段階!=動的ライブ段階.ランダム探索){
-            var 中間数=2;
-            if(段階==動的ライブ段階.ペア全組み合わせ){中間数=1;}
-            総件数=await Task.Run(()=>全組み合わせの件数(設定,中間数),取消).ConfigureAwait(false);
-        }
+        var 総件数=段階==動的ライブ段階.ランダム探索?ランダム探索の件数
+            :await Task.Run(()=>段階の件数(設定,段階),取消).ConfigureAwait(false);
         var 次番号=開始番号;
-        do{
+        while(true){
             取消.ThrowIfCancellationRequested();
             var 実行ID="live-"+Guid.NewGuid().ToString("N");
-            var 要求=await Task.Run(()=>段階の要求を作る(設定,段階,次番号,実行ID),取消).ConfigureAwait(false);
+            var 要求=段階の要求を作る(設定,段階,次番号,実行ID,総件数);
             await this.バッチを実行Async(設定,段階,要求,結果受信時,取消).ConfigureAwait(false);
             取消.ThrowIfCancellationRequested();
-            次番号=checked(要求.QueryIndexOffset+要求.QueryCount);
-        }while(次番号<総件数);
+            if(要求.QueryCount>=総件数-要求.QueryIndexOffset){return;}
+            次番号=要求.QueryIndexOffset+要求.QueryCount;
+        }
     }
 
     private async Task バッチを実行Async(

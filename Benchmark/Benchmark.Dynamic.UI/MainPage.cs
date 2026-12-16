@@ -17,13 +17,11 @@ public sealed class MainPage:ContentPage {
     private readonly DB最適化画面 DB最適化;
     private readonly Grid ルート;
     private readonly Grid 詳細領域;
-    private readonly List<VisualElement> 設定入力一覧=[];
     private readonly List<VisualElement> 実行中無効化一覧=[];
     private readonly CancellationTokenSource 内部制御終了=new();
     private Task? 内部制御タスク;
     private アプリ操作ホスト? 内部制御;
     private bool 内部制御初期化済みか;
-    private SourceTarget? 選択中ソース;
 
     public MainPage(動的ベンチマーク画面モデル 画面モデル,動的ライブ検証サービス ライブ検証サービス) {
         this.画面モデル=画面モデル;
@@ -36,8 +34,6 @@ public sealed class MainPage:ContentPage {
 
         this.ルート=new Grid {
             RowDefinitions={
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
                 new RowDefinition(GridLength.Star),
                 new RowDefinition(6),
                 new RowDefinition(画面モデル.詳細領域高さ),
@@ -46,20 +42,18 @@ public sealed class MainPage:ContentPage {
             Padding=new Thickness(10),
         };
 
-        this.ルート.Add(this.選択進捗ヘッダーを作成(),0,1);
-
         var 結果領域=this.結果領域を作成();
-        this.ルート.Add(結果領域,0,2);
+        this.ルート.Add(結果領域,0,0);
 
         var 詳細分割=new 動的GridSplitter(動的分割方向.水平,差分=>{
             if(!this.画面モデル.詳細領域折畳済みか) {
                 this.画面モデル.詳細領域高さ-=差分;
             }
         });
-        this.ルート.Add(詳細分割,0,3);
+        this.ルート.Add(詳細分割,0,1);
 
         this.詳細領域=this.詳細領域を作成();
-        this.ルート.Add(this.詳細領域,0,4);
+        this.ルート.Add(this.詳細領域,0,2);
 
         this.画面モデル.測定設定を取得=()=>this.ストレージ設定を作る();
         this.ライブ検証.測定設定を取得=()=>this.ストレージ設定を作る();
@@ -147,16 +141,13 @@ public sealed class MainPage:ContentPage {
         ];
         タブ.PropertyChanged+=(_,引数)=>{
             if(引数.PropertyName!=nameof(SfTabView.SelectedIndex)){return;}
-            if(タブ.SelectedIndex!=タブ.Items.IndexOf(結果タブ)){
-                this.選択中ソース=null;
-                return;
-            }
-            var 対象一覧=this.画面モデル.ソース選択一覧.Select(項目=>項目.対象).ToArray();
-            if(ソース結果.Content is not SfTabView ソースタブ){
-                ソースタブ=this.ソース群タブを作成(対象一覧);
-                ソース結果.Content=ソースタブ;
-            }
-            if(ソースタブ.SelectedIndex>=0&&ソースタブ.SelectedIndex<対象一覧.Length){this.選択中ソース=対象一覧[ソースタブ.SelectedIndex];}
+            if(タブ.SelectedIndex!=タブ.Items.IndexOf(結果タブ)||ソース結果.Content is not null){return;}
+            var 対象一覧=this.画面モデル.ソース選択一覧.Select(static 項目=>項目.対象).ToArray();
+            var ソースタブ=this.ソース群タブを作成(対象一覧);
+            var 内容=new Grid{RowDefinitions=[new RowDefinition(GridLength.Auto),new RowDefinition(GridLength.Star)]};
+            内容.Add(this.選択進捗ヘッダーを作成(ソースタブ,対象一覧),0,0);
+            内容.Add(ソースタブ,0,1);
+            ソース結果.Content=内容;
         };
         タブ.SelectedIndex=0;
         return タブ;
@@ -175,21 +166,16 @@ public sealed class MainPage:ContentPage {
         foreach(var 対象 in 対象一覧) {
             var 画面=this.画面モデル.ソース画面一覧[対象];
             項目一覧.Add(new SfTabItem {
-                HeaderContent=this.ソースタブ見出しを作成(画面,対象.GetSourceKind().ToString()),
+                HeaderContent=this.ソースタブ見出しを作成(画面),
                 Content=this.結果グリッドを作成(画面),
             });
         }
         タブ.Items=項目一覧;
         タブ.SelectedIndex=0;
-        タブ.PropertyChanged+=(_,引数)=>{
-            if(引数.PropertyName==nameof(SfTabView.SelectedIndex)&&タブ.SelectedIndex>=0&&タブ.SelectedIndex<対象一覧.Count){
-                this.選択中ソース=対象一覧[タブ.SelectedIndex];
-            }
-        };
         return タブ;
     }
 
-    private View ソースタブ見出しを作成(動的ソース結果画面モデル 画面,string ラベル) {
+    private View ソースタブ見出しを作成(動的ソース結果画面モデル 画面) {
         var 完了アイコン=new Image {
             WidthRequest=13,
             HeightRequest=13,
@@ -220,7 +206,7 @@ public sealed class MainPage:ContentPage {
             Spacing=2,
             VerticalOptions=LayoutOptions.Center,
             BindingContext=画面,
-            Children={進行ホスト,new Label {Text=ラベル,VerticalTextAlignment=TextAlignment.Center}},
+            Children={進行ホスト,new Label {Text=画面.対象.ToString(),VerticalTextAlignment=TextAlignment.Center}},
         };
     }
 
@@ -289,8 +275,8 @@ public sealed class MainPage:ContentPage {
     private View 履歴グリッドを作成(bool ごみ箱か) {
         var レイアウト=new Grid {
             RowDefinitions={
-                new RowDefinition(GridLength.Star),
                 new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Star),
             },
             Padding=new Thickness(8),
             RowSpacing=8,
@@ -307,11 +293,11 @@ public sealed class MainPage:ContentPage {
         this.列を追加(グリッド,"開始",nameof(動的履歴項目.開始日時),180);
         this.列を追加(グリッド,"Status",nameof(動的履歴項目.状態),110);
         this.列を追加(グリッド,"条件",nameof(動的履歴項目.条件),360);
-        レイアウト.Add(グリッド,0,0);
+        レイアウト.Add(グリッド,0,1);
 
         var ボタン列=new HorizontalStackLayout {
             Spacing=8,
-            HorizontalOptions=LayoutOptions.End,
+            HorizontalOptions=LayoutOptions.Start,
         };
         if(ごみ箱か) {
             var 復元=new Button {Text="復元",AutomationId="動的履歴.復元"};
@@ -361,114 +347,14 @@ public sealed class MainPage:ContentPage {
             this.実行中無効化一覧.Add(設定復元);
             this.実行中無効化一覧.Add(削除);
         }
-        レイアウト.Add(ボタン列,0,1);
+        レイアウト.Add(ボタン列,0,0);
         return レイアウト;
     }
 
-    private View 設定ストリップを作成() {
-        var ルート=new Grid {
-            AutomationId="動的設定.領域",
-            BackgroundColor=Colors.White,
-            RowDefinitions={
-                new RowDefinition(GridLength.Auto),
-                new RowDefinition(GridLength.Auto),
-            },
-            Padding=new Thickness(8,4),
-            RowSpacing=4,
-        };
-        AutomationProperties.SetIsInAccessibleTree(ルート,true);
-
-        var Source行=new HorizontalStackLayout {Spacing=12};
-        Source行.Children.Add(new Label {Text="SourceTarget",FontAttributes=FontAttributes.Bold,VerticalTextAlignment=TextAlignment.Center});
-        foreach(var 項目 in this.画面モデル.ソース選択一覧) {
-            var チェック=new CheckBox {
-                AutomationId="動的設定.Source."+項目.対象,
-                BindingContext=項目,
-            };
-            チェック.SetBinding(CheckBox.IsCheckedProperty,nameof(動的ソース選択項目.選択済みか),BindingMode.TwoWay);
-            var 項目行=new HorizontalStackLayout {Spacing=2};
-            項目行.Children.Add(チェック);
-            項目行.Children.Add(new Label {Text=項目.表示名,VerticalTextAlignment=TextAlignment.Center,FontSize=12});
-            Source行.Children.Add(項目行);
-            this.設定入力一覧.Add(チェック);
-        }
-        ルート.Add(Source行,0,0);
-
-        var 設定行=new HorizontalStackLayout {Spacing=14};
-        設定行.Children.Add(this.整数入力欄を作成("Query数",nameof(動的ベンチマーク画面モデル.Query数)));
-        設定行.Children.Add(this.整数入力欄を作成("N",nameof(動的ベンチマーク画面モデル.N)));
-        設定行.Children.Add(this.整数入力欄を作成("入力要素数",nameof(動的ベンチマーク画面モデル.入力要素数)));
-        設定行.Children.Add(this.整数入力欄を作成("最大深度",nameof(動的ベンチマーク画面モデル.最大深度)));
-
-        var Seed行=new HorizontalStackLayout {Spacing=4};
-        Seed行.Children.Add(new Label {Text="Seed",VerticalTextAlignment=TextAlignment.Center,FontSize=12});
-        var Seed入力=new Entry {
-            AutomationId="動的設定.Seed",
-            FontFamily="Consolas",
-            FontSize=12,
-            WidthRequest=180,
-        };
-        Seed入力.SetBinding(Entry.TextProperty,nameof(動的ベンチマーク画面モデル.Seed文字列),BindingMode.TwoWay);
-        Seed行.Children.Add(Seed入力);
-        var Seed生成=new Button {
-            Text="新規",
-            AutomationId="動的設定.Seed新規",
-            Command=this.画面モデル.新規Seedコマンド,
-            Padding=new Thickness(8,2),
-        };
-        Seed行.Children.Add(Seed生成);
-        設定行.Children.Add(Seed行);
-        this.設定入力一覧.Add(Seed入力);
-        this.設定入力一覧.Add(Seed生成);
-
-        var モード行=new HorizontalStackLayout {Spacing=8};
-        var Common=new RadioButton {Content="Common",GroupName="動的演算子集合",AutomationId="動的設定.Common"};
-        Common.SetBinding(RadioButton.IsCheckedProperty,nameof(動的ベンチマーク画面モデル.Common選択か),BindingMode.TwoWay);
-        var Maximum=new RadioButton {Content="Maximum",GroupName="動的演算子集合",AutomationId="動的設定.Maximum"};
-        Maximum.SetBinding(RadioButton.IsCheckedProperty,nameof(動的ベンチマーク画面モデル.Maximum選択か),BindingMode.TwoWay);
-        モード行.Children.Add(Common);
-        モード行.Children.Add(Maximum);
-        設定行.Children.Add(モード行);
-        this.設定入力一覧.Add(Common);
-        this.設定入力一覧.Add(Maximum);
-
-        var 要素型行=new HorizontalStackLayout {Spacing=4};
-        要素型行.Children.Add(new Label {Text="要素型",VerticalTextAlignment=TextAlignment.Center,FontSize=12});
-        var 要素型選択=new Picker {
-            AutomationId="動的設定.要素型",
-            FontSize=12,
-            WidthRequest=150,
-            ItemsSource=this.画面モデル.要素型一覧.ToList(),
-        };
-        要素型選択.SetBinding(Picker.SelectedItemProperty,nameof(動的ベンチマーク画面モデル.要素型),BindingMode.TwoWay);
-        要素型行.Children.Add(要素型選択);
-        設定行.Children.Add(要素型行);
-        this.設定入力一覧.Add(要素型選択);
-
-        var 実行=new Button {
-            Text="実行",
-            AutomationId="動的設定.実行",
-            Command=this.画面モデル.実行コマンド,
-            BackgroundColor=Color.FromArgb("#2563EB"),
-            TextColor=Colors.White,
-            Padding=new Thickness(12,2),
-        };
-        設定行.Children.Add(実行);
-        var キャンセル=new Button {
-            Text="キャンセル",
-            AutomationId="動的設定.キャンセル",
-            Command=this.画面モデル.キャンセルコマンド,
-            Padding=new Thickness(12,2),
-        };
-        設定行.Children.Add(キャンセル);
-        ルート.Add(設定行,0,1);
-
-        return ルート;
-    }
-
-    private View 選択進捗ヘッダーを作成() {
+    private View 選択進捗ヘッダーを作成(SfTabView ソースタブ,SourceTarget[] 対象一覧) {
         var ルート=new Grid {
             AutomationId="動的結果.選択進捗ヘッダー",
+            RowDefinitions=[new RowDefinition(GridLength.Auto),new RowDefinition(GridLength.Auto)],
             BackgroundColor=Colors.White,
             Padding=new Thickness(8,4),
             ColumnDefinitions={
@@ -484,11 +370,12 @@ public sealed class MainPage:ContentPage {
         };
         全選択チェック.SetBinding(CheckBox.IsCheckedProperty,nameof(動的ベンチマーク画面モデル.全選択済みか),BindingMode.OneWay);
         var 全選択ホスト=new Grid {
-            WidthRequest=30,
+            ColumnDefinitions=[new ColumnDefinition(32),new ColumnDefinition(GridLength.Auto)],
             BackgroundColor=Colors.Transparent,
             AutomationId="動的結果.全選択チェックホスト",
             Children={全選択チェック},
         };
+        全選択ホスト.Add(new Label{Text="全選択",VerticalOptions=LayoutOptions.Center,Margin=new Thickness(0,0,12,0)},1,0);
         var 全選択タップ=new TapGestureRecognizer();
         全選択タップ.Tapped+=(_,_)=>this.画面モデル.全選択を切り替える();
         全選択ホスト.GestureRecognizers.Add(全選択タップ);
@@ -509,17 +396,21 @@ public sealed class MainPage:ContentPage {
         var 進捗欄=new VerticalStackLayout{Spacing=2,Children={範囲,タイムライン}};
         ルート.Add(進捗欄,1,1);
         void 更新(){
-            SourceTarget? 対象=範囲.SelectedIndex==1?this.選択中ソース??this.ライブ検証.選択中ソース:null;
-            var (表示,結果,詳細,計測済み)=this.画面モデル.タイムライン(対象);
-            進捗欄.IsVisible=this.画面モデル.タイムライン(null).計測済み;
+            var 全体=this.画面モデル.タイムライン(null);
+            進捗欄.IsVisible=全体.計測済み;
+            if(!全体.計測済み){return;}
+            var 番号=ソースタブ.SelectedIndex;
+            var (表示,結果,詳細,計測済み)=範囲.SelectedIndex==1&&番号>=0&&番号<対象一覧.Length
+                ?this.画面モデル.タイムライン(対象一覧[番号]):全体;
             タイムライン.Show(表示,結果,詳細,計測済み);
         }
         var 周期=this.Dispatcher.CreateTimer();
         周期.Interval=TimeSpan.FromSeconds(1);
         周期.Tick+=(_,_)=>更新();
-        進捗欄.Loaded+=(_,_)=>{更新();周期.Start();};
-        進捗欄.Unloaded+=(_,_)=>周期.Stop();
+        ルート.Loaded+=(_,_)=>{更新();周期.Start();};
+        ルート.Unloaded+=(_,_)=>周期.Stop();
         範囲.SelectedIndexChanged+=(_,_)=>更新();
+        ソースタブ.PropertyChanged+=(_,引数)=>{if(引数.PropertyName==nameof(SfTabView.SelectedIndex)){更新();}};
 
         return ルート;
     }
@@ -533,22 +424,15 @@ public sealed class MainPage:ContentPage {
                 new RowDefinition(GridLength.Star),
             },
         };
-        var 見出し=new Grid {
-            ColumnDefinitions={
-                new ColumnDefinition(GridLength.Star),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto),
-                new ColumnDefinition(GridLength.Auto),
-            },
+        var 見出し=new HorizontalStackLayout {
+            Spacing=6,
             Padding=new Thickness(8,2),
         };
         見出し.Add(new Label {
             Text="Query詳細",
             FontAttributes=FontAttributes.Bold,
             VerticalTextAlignment=TextAlignment.Center,
-        },0,0);
+        });
         var Query再実行=new Button {
             Text="Query再実行",
             AutomationId="動的詳細.Query再実行",
@@ -560,7 +444,7 @@ public sealed class MainPage:ContentPage {
                 this.画面モデル.Query再実行コマンド.Execute(行);
             }
         };
-        見出し.Add(Query再実行,1,0);
+        見出し.Add(Query再実行);
         this.実行中無効化一覧.Add(Query再実行);
         var Query縮小=new Button {
             Text="失敗を縮小",
@@ -573,7 +457,7 @@ public sealed class MainPage:ContentPage {
                 this.画面モデル.Query縮小コマンド.Execute(行);
             }
         };
-        見出し.Add(Query縮小,2,0);
+        見出し.Add(Query縮小);
         this.実行中無効化一覧.Add(Query縮小);
         var 選択Query再実行=new Button {
             Text="選択を再実行",
@@ -586,7 +470,7 @@ public sealed class MainPage:ContentPage {
                 this.画面モデル.選択Query再実行コマンド.Execute(対象一覧);
             }
         };
-        見出し.Add(選択Query再実行,3,0);
+        見出し.Add(選択Query再実行);
         this.実行中無効化一覧.Add(選択Query再実行);
         var コピー=new Button {
             Text="Sourceをコピー",
@@ -598,14 +482,14 @@ public sealed class MainPage:ContentPage {
                 await Clipboard.Default.SetTextAsync(Source);
             }
         };
-        見出し.Add(コピー,4,0);
+        見出し.Add(コピー);
         var 折畳=new Button {
             Text="⌄",
             AutomationId="動的詳細.折畳",
             Command=this.画面モデル.詳細領域折畳コマンド,
             Padding=new Thickness(10,2),
         };
-        見出し.Add(折畳,5,0);
+        見出し.Add(折畳);
         ルート.Add(見出し,0,0);
 
         var タブ=new SfTabView {
@@ -700,7 +584,7 @@ public sealed class MainPage:ContentPage {
         var コピー=new Button {
             Text="コピー",
             AutomationId=AutomationId+".コピー",
-            HorizontalOptions=LayoutOptions.End,
+            HorizontalOptions=LayoutOptions.Start,
             Padding=new Thickness(12,2),
         };
         コピー.Clicked+=async(_,_)=>{
@@ -710,15 +594,15 @@ public sealed class MainPage:ContentPage {
         };
         var 内容=new Grid {
             RowDefinitions={
-                new RowDefinition(GridLength.Star),
                 new RowDefinition(GridLength.Auto),
+                new RowDefinition(GridLength.Star),
             },
             RowSpacing=4,
             Padding=new Thickness(6),
             AutomationId=AutomationId,
         };
-        内容.Add(編集欄,0,0);
-        内容.Add(コピー,0,1);
+        内容.Add(編集欄,0,1);
+        内容.Add(コピー,0,0);
         return new SfTabItem {Header=見出し,Content=内容};
     }
 
@@ -784,24 +668,8 @@ public sealed class MainPage:ContentPage {
         return new SfTabItem {Header="Optimization Trace",Content=一覧};
     }
 
-    private View 整数入力欄を作成(string 見出し,string プロパティ) {
-        var 行=new HorizontalStackLayout {Spacing=4,VerticalOptions=LayoutOptions.Center};
-        行.Children.Add(new Label {Text=見出し,FontSize=12,VerticalTextAlignment=TextAlignment.Center});
-        var 入力=new Entry {
-            AutomationId="動的設定."+見出し,
-            Keyboard=Keyboard.Numeric,
-            WidthRequest=64,
-            FontSize=12,
-            HorizontalTextAlignment=TextAlignment.End,
-        };
-        入力.SetBinding(Entry.TextProperty,new Binding(プロパティ,BindingMode.TwoWay));
-        行.Children.Add(入力);
-        this.設定入力一覧.Add(入力);
-        return 行;
-    }
-
     private View 進捗数行を作成(string 見出し,string プロパティ) {
-        var 行=new HorizontalStackLayout {Spacing=4,VerticalOptions=LayoutOptions.Center};
+        var 行=new HorizontalStackLayout {Spacing=4,Margin=new Thickness(12,0,0,0),VerticalOptions=LayoutOptions.Center};
         行.Children.Add(new Label {Text=見出し+":",FontSize=12,VerticalTextAlignment=TextAlignment.Center});
         var 値=new Label {FontSize=12,FontAttributes=FontAttributes.Bold,VerticalTextAlignment=TextAlignment.Center};
         値.SetBinding(Label.TextProperty,プロパティ);
@@ -871,12 +739,9 @@ public sealed class MainPage:ContentPage {
     }
 
     private void 画面状態を適用() {
-        this.ルート.RowDefinitions[4].Height=this.画面モデル.詳細領域折畳済みか?40:this.画面モデル.詳細領域高さ;
+        this.ルート.RowDefinitions[2].Height=this.画面モデル.詳細領域折畳済みか?40:this.画面モデル.詳細領域高さ;
         if(this.詳細領域.Resources.TryGetValue("タブ",out var 詳細内容)&&詳細内容 is VisualElement 詳細要素) {
             詳細要素.IsVisible=!this.画面モデル.詳細領域折畳済みか;
-        }
-        foreach(var 入力 in this.設定入力一覧) {
-            入力.IsEnabled=this.画面モデル.設定入力可能か;
         }
         foreach(var 操作 in this.実行中無効化一覧) {
             操作.IsEnabled=this.画面モデル.設定入力可能か;

@@ -12,8 +12,7 @@ namespace Benchmark.Dynamic.UI;
 /// 検証の合否は Worker が決めたものをそのまま出す(画面は独自のしきい値を持たない)。
 /// 実行中は CPU を使うので、タブを開いただけでは始めず「開始」を押したときだけ動く。
 /// </summary>
-public sealed partial class 動的ライブ検証画面:ContentView{
-    internal SourceTarget 選択中ソース=>対象一覧[Math.Max(0,this.対象選択.SelectedIndex)];
+public sealed class 動的ライブ検証画面:ContentView{
     private readonly Shared.UI.Widgets.ProgressTimelineView タイムライン=new(){AutomationId="動的ライブ.タイムライン"};
     private int 進捗番号;
     public アプリ操作排他? 実行排他{get;set;}
@@ -38,14 +37,14 @@ public sealed partial class 動的ライブ検証画面:ContentView{
     private static readonly (動的ライブ段階 段階,string 題名,string 副題)[] 段階定義=[
         (動的ライブ段階.ペア全組み合わせ,"ペア全組み合わせ","中間演算子1つ+終端の全並び"),
         (動的ライブ段階.三段全組み合わせ,"3段全組み合わせ","中間演算子2つ+終端の全並び"),
-        (動的ライブ段階.ランダム探索,"ランダム探索","シードを進めながら無限に探索"),
+        (動的ライブ段階.ランダム探索,"ランダム探索","指定した試行番号から順に探索"),
     ];
 
     private readonly 動的ライブ検証サービス サービス;
     private readonly List<(Border 枠,Label 印)> 段階行一覧=[];
     private readonly Dictionary<string,(Label 値,ProgressBar 棒)> メーター一覧=[];
-    private readonly 動的ライブ棒グラフ 時間描画=new();
-    private readonly 動的ライブ棒グラフ 割当描画=new();
+    private readonly 動的ライブ棒グラフ 時間描画=new("実行時間(中央値)","ns",static 項目=>項目.中央値ナノ秒);
+    private readonly 動的ライブ棒グラフ 割当描画=new("メモリ割り当て","B/回",static 項目=>項目.割当バイト);
     private readonly GraphicsView 時間グラフ;
     private readonly GraphicsView 割当グラフ;
 
@@ -66,25 +65,26 @@ public sealed partial class 動的ライブ検証画面:ContentView{
     private readonly Picker 速度選択=new(){WidthRequest=100,AutomationId="動的ライブ.速度"};
     private readonly Entry シード入力=new(){Text="0x1018_2026",WidthRequest=150,FontFamily="Consolas",FontSize=13,AutomationId="動的ライブ.Seed"};
     private readonly Entry 試行番号入力=new(){Text="0",WidthRequest=65,FontFamily="Consolas",FontSize=13,AutomationId="動的ライブ.試行番号"};
-    private readonly CheckBox 特殊値チェック=new(){AutomationId="動的ライブ.特殊値"};
+    private readonly CheckBox 特殊値チェック=new(){WidthRequest=32,AutomationId="動的ライブ.特殊値"};
     private readonly Button 開始ボタン=new(){Text="開始",WidthRequest=80,BackgroundColor=動的ライブ配色.アクセント,TextColor=Colors.White,AutomationId="動的ライブ.開始"};
     private readonly Button 停止ボタン=new(){Text="停止",WidthRequest=80,IsEnabled=false,AutomationId="動的ライブ.停止"};
     private readonly Button 一時停止ボタン=new(){Text="一時停止",WidthRequest=100,IsEnabled=false,AutomationId="動的ライブ.一時停止"};
     private readonly Button シード再現ボタン=new(){Text="シード再現",AutomationId="動的ライブ.シード再現"};
     private readonly Button ai検証フォルダボタン=new(){Text="AI検証フォルダを開く",AutomationId="動的ライブ.AI検証フォルダ"};
-    private readonly Button コピーボタン=new(){Text="テストコードをコピー",FontSize=12,AutomationId="動的ライブ.テストコピー"};
+    private readonly Button コピーボタン=new(){Text="テストコードをコピー",IsEnabled=false,FontSize=12,AutomationId="動的ライブ.テストコピー"};
 
     private CancellationTokenSource? 取消;
     private Task? 実行タスク;
-    private TaskCompletionSource? 再開待ち;
+    private volatile TaskCompletionSource? 再開待ち;
     private 動的ライブ結果? 表示中の結果;
     private int 総数;
     private int 合格数;
     private int 展開済数;
     private int 速度の待ち=300;
-    private bool 一時停止中=false;
-    private bool 実行中=false;
-
+    private bool 一時停止中=>this.再開待ち is not null;
+    private bool 実行中=>this.取消 is not null;
+    private bool 終了中;
+
     public 動的ライブ検証画面(動的ライブ検証サービス サービス){
         this.サービス=サービス;
         this.AutomationId="動的ライブ.領域";
@@ -92,25 +92,18 @@ public sealed partial class 動的ライブ検証画面:ContentView{
         this.割当グラフ=new GraphicsView{Drawable=this.割当描画,HeightRequest=175};
         this.BackgroundColor=動的ライブ配色.背景;
         this.Content=this.画面を作る();
-        this.段階を表示する(動的ライブ段階.ペア全組み合わせ,false);
     }
 
-    /// <summary>画面を閉じるとき。</summary>
-    public void 終了する(){
-        this.取消?.Cancel();
-        this.再開待ち?.TrySetResult();
-        try{
-            this.実行タスク?.Wait(TimeSpan.FromSeconds(5));
-        }catch(AggregateException){
-        }
-    }
-
-    public async Task 終了Async(){
-        this.取消?.Cancel();
-        this.再開待ち?.TrySetResult();
-        if(this.実行タスク is{} 実行){await 実行;}
-    }
-
+    public void 終了する(){
+        this.終了中=true;
+        this.取消?.Cancel();
+    }
+
+    public Task 終了Async(){
+        this.終了する();
+        return this.実行タスク??Task.CompletedTask;
+    }
+
     // ---- 画面を作る ----
 
     private View 画面を作る(){
@@ -154,47 +147,48 @@ public sealed partial class 動的ライブ検証画面:ContentView{
                 this.速度の待ち=速度一覧[this.速度選択.SelectedIndex].待ちミリ秒;
             }
         };
-        this.開始ボタン.Clicked+=(_,_)=>this.開始する(動的ライブ段階.ペア全組み合わせ,0);
+        this.開始ボタン.Clicked+=async(_,_)=>await this.開始Async(動的ライブ段階.ペア全組み合わせ,0);
         this.停止ボタン.Clicked+=(_,_)=>this.停止する();
         this.一時停止ボタン.Clicked+=(_,_)=>this.一時停止を切り替える();
-        this.シード再現ボタン.Clicked+=(_,_)=>this.シードを再現する();
+        this.シード再現ボタン.Clicked+=async(_,_)=>await this.シードを再現Async();
         this.ai検証フォルダボタン.Clicked+=(_,_)=>AiReviewQueryDumpWriter.OpenInExplorer(AiReviewQueryDumpWriter.ResolveDefaultDumpRoot());
         this.コピーボタン.Clicked+=async(_,_)=>{
             if(this.表示中の結果 is { }結果){
                 await Clipboard.Default.SetTextAsync(結果.再現テスト);
-                this.状態表示.Text="再現テストをクリップボードへコピーしました。";
+                if(ReferenceEquals(this.表示中の結果,結果)){this.状態表示.Text="再現テストをクリップボードへコピーしました。";}
             }
         };
 
-        var 左=new HorizontalStackLayout{Spacing=12,VerticalOptions=LayoutOptions.Center};
-        左.Add(new Label{Text="ライブ検証",FontSize=20,FontAttributes=FontAttributes.Bold,TextColor=動的ライブ配色.文字,VerticalOptions=LayoutOptions.Center});
-        左.Add(this.状態表示);
-
-        var 右=new HorizontalStackLayout{Spacing=6,HorizontalOptions=LayoutOptions.End,VerticalOptions=LayoutOptions.Center};
-        右.Add(ラベル("Source"));
-        右.Add(this.対象選択);
-        右.Add(ラベル("要素型"));
-        右.Add(this.要素型選択);
-        右.Add(this.特殊値チェック);
-        右.Add(ラベル("特殊な値"));
-        右.Add(ラベル("Seed"));
-        右.Add(this.シード入力);
-        右.Add(ラベル("試行#"));
-        右.Add(this.試行番号入力);
-        右.Add(this.シード再現ボタン);
-        右.Add(ラベル("速度"));
-        右.Add(this.速度選択);
-        右.Add(this.開始ボタン);
-        右.Add(this.一時停止ボタン);
-        右.Add(this.停止ボタン);
-        右.Add(this.ai検証フォルダボタン);
-
-        var 行=new Grid{ColumnDefinitions=[new ColumnDefinition(GridLength.Star),new ColumnDefinition(GridLength.Auto)]};
-        行.Add(左,0,0);
-        行.Add(new ScrollView{Content=右,Orientation=ScrollOrientation.Horizontal,HorizontalOptions=LayoutOptions.End},1,0);
-        return 行;
-    }
-
+        var 実行列=new HorizontalStackLayout{Spacing=6,VerticalOptions=LayoutOptions.Center};
+        実行列.Add(new Label{Text="ライブ検証",FontSize=20,FontAttributes=FontAttributes.Bold,TextColor=動的ライブ配色.文字,VerticalOptions=LayoutOptions.Center});
+        実行列.Add(this.開始ボタン);
+        実行列.Add(this.一時停止ボタン);
+        実行列.Add(this.停止ボタン);
+        実行列.Add(ラベル("速度"));
+        実行列.Add(this.速度選択);
+        var 見出し行=new Grid{ColumnDefinitions=[new ColumnDefinition(GridLength.Auto),new ColumnDefinition(GridLength.Star)],ColumnSpacing=12};
+        見出し行.Add(実行列,0,0);
+        見出し行.Add(this.状態表示,1,0);
+
+        var 条件列=new HorizontalStackLayout{Spacing=6,VerticalOptions=LayoutOptions.Center};
+        条件列.Add(ラベル("Source"));
+        条件列.Add(this.対象選択);
+        条件列.Add(ラベル("要素型"));
+        条件列.Add(this.要素型選択);
+        条件列.Add(this.特殊値チェック);
+        条件列.Add(ラベル("特殊な値"));
+        条件列.Add(ラベル("Seed"));
+        条件列.Add(this.シード入力);
+        条件列.Add(ラベル("試行番号"));
+        条件列.Add(this.試行番号入力);
+        条件列.Add(this.シード再現ボタン);
+        条件列.Add(this.ai検証フォルダボタン);
+        return new VerticalStackLayout{
+            Spacing=4,
+            Children={見出し行,new ScrollView{Content=条件列,Orientation=ScrollOrientation.Horizontal}},
+        };
+    }
+
     private View 左列を作る(){
         var 並び=new VerticalStackLayout{Spacing=8};
         並び.Add(new Label{Text="検証ステージ",FontSize=16,FontAttributes=FontAttributes.Bold,TextColor=動的ライブ配色.文字});
@@ -218,9 +212,9 @@ public sealed partial class 動的ライブ検証画面:ContentView{
             };
             var 対象段階=定義.段階;
             var タップ=new TapGestureRecognizer();
-            タップ.Tapped+=(_,_)=>{
+            タップ.Tapped+=async(_,_)=>{
                 if(this.実行中){
-                    this.開始する(対象段階,0);
+                    await this.開始Async(対象段階,0);
                 }
             };
             枠.GestureRecognizers.Add(タップ);
@@ -228,7 +222,7 @@ public sealed partial class 動的ライブ検証画面:ContentView{
             並び.Add(枠);
         }
         並び.Add(new Label{
-            Text="実行中にステージを押すと、その段階の最初から始め直します。ランダム探索は終わりません。",
+            Text="実行中にステージを押すと、その段階の最初から始め直します。",
             FontSize=11,
             TextColor=動的ライブ配色.薄い文字,
         });
@@ -275,9 +269,9 @@ public sealed partial class 動的ライブ検証画面:ContentView{
         コード比較.Add(コード枠(this.展開コード表示,動的ライブ配色.展開背景,290),1,1);
         並び.Add(コード比較);
 
-        var テスト見出し=new Grid{ColumnDefinitions=[new ColumnDefinition(GridLength.Star),new ColumnDefinition(GridLength.Auto)]};
-        テスト見出し.Add(見出し("再現用 xUnit テスト"),0,0);
-        テスト見出し.Add(this.コピーボタン,1,0);
+        var テスト見出し=new HorizontalStackLayout{Spacing=10};
+        テスト見出し.Add(見出し("再現用 xUnit テスト"));
+        テスト見出し.Add(this.コピーボタン);
         並び.Add(テスト見出し);
         並び.Add(コード枠(this.再現テスト表示,動的ライブ配色.コード背景,210));
         return 面(new ScrollView{Content=並び});
@@ -324,9 +318,10 @@ public sealed partial class 動的ライブ検証画面:ContentView{
 
     // ---- 操作 ----
 
-    private void 開始する(動的ライブ段階 段階,int 開始番号){
+    private async Task 開始Async(動的ライブ段階 段階,int 開始番号){
+        if(this.終了中||this.取消?.IsCancellationRequested==true){return;}
         if(!Seed256.TryParse((this.シード入力.Text??string.Empty).Trim().Replace("_",string.Empty),out var シード)){
-            this.状態表示.Text="Seedは符号なし64bitの10進または0x付き16進で入力してください。";
+            this.状態表示.Text="Seed は符号なし64ビットの10進数、0x 付き16進数、または64桁の16進数で入力してください。";
             this.状態表示.TextColor=動的ライブ配色.失敗;
             return;
         }
@@ -337,111 +332,114 @@ public sealed partial class 動的ライブ検証画面:ContentView{
             this.状態表示.TextColor=動的ライブ配色.失敗;
             return;
         }
-        this.実行を止めて待つ();
-        this.総数=0;
-        this.合格数=0;
-        this.展開済数=0;
-        this.ログ領域.Clear();
-        this.状態表示.TextColor=動的ライブ配色.薄い文字;
-        this.状態表示.Text="開始しています";
         var 追加設定=this.測定設定を取得?.Invoke();
-        var ai分割=this.ai検証分割Picker.SelectedIndex switch{1=>500,2=>1000,_=>100};
-        var aiフィルタ=this.ai検証フィルタPicker.SelectedIndex switch{1=>AiReviewDumpFilter.AllStages,2=>AiReviewDumpFilter.NeedsImprovementOnly,_=>AiReviewDumpFilter.RandomOnly};
         var 設定=new 動的ライブ設定(
             対象,要素型,シード,特殊な値を混ぜる:this.特殊値チェック.IsChecked,
             開始段階:段階,開始番号:開始番号,最適化フラグ:追加設定?.最適化??15,
-            ストレージ設定:追加設定?.設定,
-            AI検証テキスト出力:this.ai検証出力チェック.IsChecked,
-            AI検証ファイル分割件数:ai分割,
-            AI検証出力フィルタ:aiフィルタ);
-        IDisposable? 予約=null;
-        if(this.実行排他 is{} 排他){
-            予約=排他.予約する();
-            if(予約 is null){this.状態表示.Text="別の操作の実行またはcleanupを待っています。";return;}
-        }
-        var 取消=new CancellationTokenSource();
-        this.取消=取消;
-        this.実行中=true;
-        var 番号=this.進捗番号=this.タイムライン.Start("ライブ検証を準備中");
-        this.一時停止中=false;
-        this.一時停止ボタン.Text="一時停止";
-        this.ボタン状態を更新する();
-        this.実行タスク=Task.Run(async()=>{
-            var 結果=Shared.UI.Core.ProgressOutcome.Succeeded;
-            try{
-                await this.サービス.実行Async(
-                    設定,
-                    this.結果を受け取るAsync,
-                    段階=>MainThread.BeginInvokeOnMainThread(()=>this.段階を表示する(段階,true)),
-                    取消.Token).ConfigureAwait(false);
-            }catch(OperationCanceledException) when(取消.IsCancellationRequested){
+            ストレージ設定:追加設定?.設定);
+        if(this.実行タスク is{} 前回){
+            this.停止する();
+            await 前回;
+            if(this.終了中){return;}
+        }
+        var 予約=this.実行排他?.予約する();
+        if(this.実行排他 is not null&&予約 is null){
+            this.状態表示.Text="別の操作の終了を待ってから、もう一度実行してください。";
+            return;
+        }
+        this.実行タスク=this.実行Async(設定,予約);
+    }
+
+    private async Task 実行Async(動的ライブ設定 設定,IDisposable? 予約){
+        using var 取消=new CancellationTokenSource();
+        this.取消=取消;
+        var 結果=Shared.UI.Core.ProgressOutcome.Succeeded;
+        var 現在=設定.開始段階;
+        try{
+            this.表示を初期化する();
+            this.段階を表示する(設定.開始段階,現在);
+            this.進捗番号=this.タイムライン.Start("ライブ検証を準備中");
+            this.ボタン状態を更新する();
+            await Task.Run(()=>this.サービス.実行Async(
+                設定,this.結果を受け取るAsync,
+                段階=>MainThread.BeginInvokeOnMainThread(()=>{
+                    if(ReferenceEquals(this.取消,取消)&&!取消.IsCancellationRequested){
+                        現在=段階;
+                        this.段階を表示する(設定.開始段階,現在);
+                    }
+                }),取消.Token),取消.Token);
+        }catch(OperationCanceledException) when(取消.IsCancellationRequested){
+            結果=Shared.UI.Core.ProgressOutcome.Cancelled;
+        }catch(Exception 例外){
+            結果=Shared.UI.Core.ProgressOutcome.Failed;
+            this.状態表示.Text="検証エラー: "+例外.Message;
+            this.状態表示.TextColor=動的ライブ配色.失敗;
+        }finally{
+            予約?.Dispose();
+            if(取消.IsCancellationRequested&&結果!=Shared.UI.Core.ProgressOutcome.Failed){
                 結果=Shared.UI.Core.ProgressOutcome.Cancelled;
-            }catch(Exception 例外){
-                結果=Shared.UI.Core.ProgressOutcome.Failed;
-                MainThread.BeginInvokeOnMainThread(()=>{
-                    this.状態表示.Text="検証エラー: "+例外.Message;
-                    this.状態表示.TextColor=動的ライブ配色.失敗;
-                });
-            }finally{
-                予約?.Dispose();
-                MainThread.BeginInvokeOnMainThread(()=>{
-                    if(ReferenceEquals(this.取消,取消)){
-                        this.タイムライン.Finish(番号,結果,this.状態表示.Text??"");
-                        this.実行中=false;
-                        this.ボタン状態を更新する();
-                    }
-                });
-            }
-        });
-    }
-
-    private void 実行を止めて待つ(){
-        if(this.取消 is null){
-            return;
-        }
-        this.取消.Cancel();
-        this.再開待ち?.TrySetResult();
-        try{
-            this.実行タスク?.Wait(TimeSpan.FromSeconds(5));
-        }catch(AggregateException){
-        }
-    }
-
-    private void 停止する(){
-        this.実行を止めて待つ();
-        this.実行中=false;
-        this.一時停止中=false;
-        this.ボタン状態を更新する();
-        this.状態表示.Text="停止しました";
-        this.タイムライン.Finish(this.進捗番号,Shared.UI.Core.ProgressOutcome.Cancelled,this.状態表示.Text);
-    }
-
-    private void 一時停止を切り替える(){
-        if(this.一時停止中){
-            this.一時停止中=false;
-            this.一時停止ボタン.Text="一時停止";
-            this.タイムライン.SetPaused(this.進捗番号,false);
-            this.再開待ち?.TrySetResult();
-        }else{
-            this.一時停止中=true;
-            this.再開待ち=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            this.一時停止ボタン.Text="再開";
-            this.タイムライン.SetPaused(this.進捗番号,true);
-        }
-    }
-
-    private void シードを再現する(){
-        _=int.TryParse((this.試行番号入力.Text??"0").Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out var 番号);
-        // 試行番号は、ランダム探索の何番目か(Worker の QueryIndex)。
-        this.開始する(動的ライブ段階.ランダム探索,Math.Max(0,番号));
+                this.状態表示.Text="停止しました";
+            }
+            this.取消=null;
+            this.実行タスク=null;
+            this.再開待ち=null;
+            this.段階を表示する(設定.開始段階,現在,結果);
+            this.タイムライン.Finish(this.進捗番号,結果,this.状態表示.Text??"");
+            this.ボタン状態を更新する();
+        }
+    }
+
+    private void 表示を初期化する(){
+        this.表示中の結果=null;
+        this.コピーボタン.IsEnabled=false;
+        this.判定枠.IsVisible=false;
+        this.式表示.Text=this.診断表示.Text=string.Empty;
+        this.生成コード表示.Text=this.展開コード表示.Text=this.再現テスト表示.Text=string.Empty;
+        this.総数=this.合格数=this.展開済数=0;
+        this.ログ領域.Clear();
+        this.集計を表示する();
+        this.グラフを更新する([]);
+        this.状態表示.TextColor=動的ライブ配色.薄い文字;
+        this.状態表示.Text="開始しています";
+    }
+
+    private void 停止する(){
+        if(this.取消 is not {IsCancellationRequested:false} 取消){return;}
+        this.状態表示.Text="停止しています";
+        取消.Cancel();
+        this.ボタン状態を更新する();
+    }
+
+    private void 一時停止を切り替える(){
+        if(this.取消 is not {IsCancellationRequested:false}){return;}
+        if(this.再開待ち is{} 待ち){
+            this.再開待ち=null;
+            待ち.TrySetResult();
+        }else{
+            this.再開待ち=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        this.タイムライン.SetPaused(this.進捗番号,this.一時停止中);
+        this.ボタン状態を更新する();
+    }
+
+    private async Task シードを再現Async(){
+        if(!int.TryParse(this.試行番号入力.Text,NumberStyles.Integer,CultureInfo.InvariantCulture,out var 番号)||番号<0){
+            this.状態表示.Text=$"試行番号は 0 から {int.MaxValue} までの整数で入力してください。";
+            this.状態表示.TextColor=動的ライブ配色.失敗;
+            return;
+        }
+        await this.開始Async(動的ライブ段階.ランダム探索,番号);
     }
 
     private void ボタン状態を更新する(){
-        this.開始ボタン.IsEnabled=!this.実行中;
-        this.停止ボタン.IsEnabled=this.実行中;
-        this.一時停止ボタン.IsEnabled=this.実行中;
-    }
-
+        var 停止中=this.取消?.IsCancellationRequested==true;
+        this.開始ボタン.IsEnabled=!this.実行中&&!this.終了中;
+        this.開始ボタン.Opacity=this.開始ボタン.IsEnabled?1:0.5;
+        this.シード再現ボタン.IsEnabled=!停止中&&!this.終了中;
+        this.停止ボタン.IsEnabled=this.一時停止ボタン.IsEnabled=this.実行中&&!停止中;
+        this.一時停止ボタン.Text=this.一時停止中?"再開":"一時停止";
+    }
+
     // ---- 結果の受け取りと表示 ----
 
     private async Task 結果を受け取るAsync(動的ライブ結果 結果,CancellationToken 取消){
@@ -454,20 +452,21 @@ public sealed partial class 動的ライブ検証画面:ContentView{
         if(待ち>0){
             await Task.Delay(待ち,取消).ConfigureAwait(false);
         }
-        while(this.一時停止中&&this.再開待ち is { }ゲート&&!取消.IsCancellationRequested){
+        while(this.再開待ち is{} ゲート){
             await ゲート.Task.WaitAsync(取消).ConfigureAwait(false);
         }
     }
 
-    private void 段階を表示する(動的ライブ段階 段階,bool 実行中か){
-        var 番号=(int)段階;
+    private void 段階を表示する(動的ライブ段階 開始,動的ライブ段階 現在,Shared.UI.Core.ProgressOutcome? 結果=null){
+        var 番号=(int)現在;
+        var 完了直後=結果==Shared.UI.Core.ProgressOutcome.Succeeded?番号+1:番号;
         for(var i=0;i<this.段階行一覧.Count;i++){
             var (枠,印)=this.段階行一覧[i];
-            if(i==番号&&実行中か){
+            if(i==番号&&結果 is null){
                 印.Text="▶";
                 印.TextColor=動的ライブ配色.アクセント;
                 枠.BackgroundColor=動的ライブ配色.実行中の段階;
-            }else if(i<番号){
+            }else if(i>=(int)開始&&i<完了直後){
                 印.Text="✔";
                 印.TextColor=動的ライブ配色.成功;
                 枠.BackgroundColor=動的ライブ配色.面;
@@ -480,7 +479,8 @@ public sealed partial class 動的ライブ検証画面:ContentView{
     }
 
     private void 結果を表示する(動的ライブ結果 結果,bool ログへ追加){
-        this.表示中の結果=結果;
+        this.表示中の結果=結果;
+        this.コピーボタン.IsEnabled=結果.再現テスト.Length!=0;
         this.状態表示.TextColor=動的ライブ配色.薄い文字;
         this.状態表示.Text=$"[{結果.対象} / {結果.要素型}] #{結果.通番} Seed={結果.基準シード}";
         this.式表示.Text=結果.式;
@@ -513,20 +513,21 @@ public sealed partial class 動的ライブ検証画面:ContentView{
             if(展開済){
                 this.展開済数++;
             }
-            this.件数表示.Text=$"検証したクエリ {this.総数} 件(合格 {this.合格数} / 要調査 {this.総数-this.合格数})";
-            this.メーターを更新する("全呼び出しの展開率",this.展開済数,this.総数);
-            this.メーターを更新する("全経路の結果一致率",this.合格数,this.総数);
-            this.ログへ追加する(結果);
-        }
-        this.グラフを更新する(結果);
-    }
-
-    private void グラフを更新する(動的ライブ結果 結果){
-        if(結果.計測一覧.Count==0){
-            return;
-        }
-        this.時間描画.更新する("実行時間(中央値)","ns",結果.計測一覧.Select(static 計測=>new 動的ライブ棒(計測.実装,計測.中央値ナノ秒,動的ライブ配色.実装の色(計測.実装))).ToArray());
-        this.割当描画.更新する("メモリ割り当て","B/回",結果.計測一覧.Select(static 計測=>new 動的ライブ棒(計測.実装,計測.割当バイト,動的ライブ配色.実装の色(計測.実装))).ToArray());
+            this.集計を表示する();
+            this.ログへ追加する(結果);
+        }
+        this.グラフを更新する(結果.計測一覧);
+    }
+
+    private void 集計を表示する(){
+        this.件数表示.Text=$"検証したクエリ {this.総数} 件(合格 {this.合格数} / 要調査 {this.総数-this.合格数})";
+        this.メーターを更新する("全呼び出しの展開率",this.展開済数,this.総数);
+        this.メーターを更新する("全経路の結果一致率",this.合格数,this.総数);
+    }
+
+    private void グラフを更新する(IReadOnlyList<動的ライブ計測> 計測一覧){
+        this.時間描画.更新する(計測一覧);
+        this.割当描画.更新する(計測一覧);
         this.時間グラフ.Invalidate();
         this.割当グラフ.Invalidate();
     }

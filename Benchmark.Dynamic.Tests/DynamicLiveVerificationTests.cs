@@ -55,6 +55,18 @@ public sealed class DynamicLiveVerificationTests:IDisposable{
     }
 
     [Fact,Trait("Category","Unit")]
+    public async Task 最大の試行番号でも最後の結果を受けた後に次の番号を要求しない(){
+        var client=new BatchClient();
+        var service=new 動的ライブ検証サービス(WorkerPath,client,Path.Combine(this.directory,"last.db"));
+        var settings=new 動的ライブ設定(SourceTarget.SystemArray,QueryElementType.Int,Seed256.Parse("0x1"),
+            開始段階:動的ライブ段階.ランダム探索,開始番号:int.MaxValue);
+        await service.実行Async(settings,(_,_)=>Task.CompletedTask,null,CancellationToken.None);
+        var request=Assert.Single(client.Requests);
+        Assert.Equal(int.MaxValue,request.QueryIndexOffset);
+        Assert.Equal(1,request.QueryCount);
+    }
+
+    [Fact,Trait("Category","Unit")]
     public async Task 有限探索は有効な対象を16件ずつ巡回して指定件数で終了する(){
         var all=動的ライブ検証サービス.対応対象(Enum.GetValues<SourceTarget>(),Enum.GetValues<QueryElementType>());
         Assert.Equal(44,all.Length);
@@ -89,6 +101,19 @@ public sealed class DynamicLiveVerificationTests:IDisposable{
         Assert.Equal([999_999,0],client.Requests.Select(static request=>request.QueryIndexOffset));
         Assert.Equal([seed,SeedDerivation.Derive(seed,"live-random",1)],client.Requests.Select(static request=>request.BaseSeed));
         Assert.All(client.Requests,static request=>Assert.Equal(1,request.QueryCount));
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public async Task 複数バッチの通算番号が整数上限を越えても区間内の番号が連続する(){
+        var client=new BatchClient();
+        var service=new 動的ライブ検証サービス(WorkerPath,client,Path.Combine(this.directory,"offset.db"));
+        var seed=Seed256.Parse("0x1");
+        var settings=new 動的ライブ設定(SourceTarget.SystemArray,QueryElementType.Int,seed,
+            開始段階:動的ライブ段階.ランダム探索,開始番号:int.MaxValue,
+            対象集合:[new(SourceTarget.SystemArray,QueryElementType.Int)],探索件数:17);
+        await service.実行Async(settings,(_,_)=>Task.CompletedTask,null,CancellationToken.None);
+        Assert.Equal([483_647,483_663],client.Requests.Select(static request=>request.QueryIndexOffset));
+        Assert.All(client.Requests,request=>Assert.Equal(SeedDerivation.Derive(seed,"live-random",2147),request.BaseSeed));
     }
 
     [Fact,Trait("Category","Unit")]

@@ -656,14 +656,14 @@ public sealed class 動的ベンチマーク画面モデル:ObservableObject {
             .ToHashSet();
         var 初回=有効な保存済み.Count==0;
         return [
-            new(SourceTarget.SystemArray,"System","Array",初回||有効な保存済み.Contains(SourceTarget.SystemArray)),
-            new(SourceTarget.SystemIEnumerable,"System","IEnumerable",有効な保存済み.Contains(SourceTarget.SystemIEnumerable)),
-            new(SourceTarget.SystemRange,"System","Range",有効な保存済み.Contains(SourceTarget.SystemRange)),
-            new(SourceTarget.SystemList,"System","List",有効な保存済み.Contains(SourceTarget.SystemList)),
-            new(SourceTarget.SystemPersisted,"System","Persisted",有効な保存済み.Contains(SourceTarget.SystemPersisted)),
-            new(SourceTarget.SystemTsavorite,"System","Tsavorite",有効な保存済み.Contains(SourceTarget.SystemTsavorite)),
-            new(SourceTarget.SeamlessPersisted,"Seamless","Persisted",有効な保存済み.Contains(SourceTarget.SeamlessPersisted)),
-            new(SourceTarget.SeamlessTsavorite,"Seamless","Tsavorite",有効な保存済み.Contains(SourceTarget.SeamlessTsavorite)),
+            new(SourceTarget.SystemArray,初回||有効な保存済み.Contains(SourceTarget.SystemArray)),
+            new(SourceTarget.SystemIEnumerable,有効な保存済み.Contains(SourceTarget.SystemIEnumerable)),
+            new(SourceTarget.SystemRange,有効な保存済み.Contains(SourceTarget.SystemRange)),
+            new(SourceTarget.SystemList,有効な保存済み.Contains(SourceTarget.SystemList)),
+            new(SourceTarget.SystemPersisted,有効な保存済み.Contains(SourceTarget.SystemPersisted)),
+            new(SourceTarget.SystemTsavorite,有効な保存済み.Contains(SourceTarget.SystemTsavorite)),
+            new(SourceTarget.SeamlessPersisted,有効な保存済み.Contains(SourceTarget.SeamlessPersisted)),
+            new(SourceTarget.SeamlessTsavorite,有効な保存済み.Contains(SourceTarget.SeamlessTsavorite)),
         ];
     }
 }

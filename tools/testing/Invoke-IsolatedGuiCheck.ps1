@@ -280,12 +280,30 @@ try{
         }
         $proof.Details | Set-Content -Encoding utf8 -LiteralPath (Join-Path $OutputDirectory 'flinq-pair-timing.txt')
     }
+    function Read-LiveStageMarks{
+        $conditions=[Windows.Automation.Condition[]]@(foreach($mark in @('○','✔','▶')){
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$mark)
+        })
+        $marks=$root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.OrCondition]::new($conditions))
+        return ($marks | ForEach-Object {$_.Current.Name}) -join ''
+    }
     function Run-SeedReplay([string]$Name){
         Invoke-UI '動的ライブ.シード再現'
         $until=[DateTime]::UtcNow.AddSeconds(15)
-        while(-not (Require-UI '動的ライブ.一時停止').Current.IsEnabled -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 50}
-        if(-not (Require-UI '動的ライブ.一時停止').Current.IsEnabled){throw 'The live replay did not start'}
+        do{
+            $state=Read-UI '動的ライブ.状態'
+            if($state.StartsWith('検証エラー') -or $state.StartsWith('別の操作')){throw $state}
+            if($state -eq '開始しています' -and (Require-UI '動的ライブ.一時停止').Current.IsEnabled){break}
+            Start-Sleep -Milliseconds 50
+        }while([DateTime]::UtcNow -lt $until)
+        if($state -ne '開始しています'){throw "The new live replay did not start. $state"}
         Invoke-UI '動的ライブ.一時停止'
+        $copyEnabled=(Require-UI '動的ライブ.テストコピー').Current.IsEnabled
+        $oldBadge=Find-UI '動的ライブ.判定'
+        if(($copyEnabled -or ($oldBadge -and !$oldBadge.Current.IsOffscreen)) -and (Read-UI '動的ライブ.状態') -eq '開始しています'){
+            throw "$Name before first result: copy=$copyEnabled badge=$([bool]$oldBadge)"
+        }
+        if((Read-LiveStageMarks) -ne '○○▶'){throw 'Seed replay must not mark skipped stages complete'}
         $until=[DateTime]::UtcNow.AddMinutes(3)
         do{
             $state=Read-UI '動的ライブ.状態'
@@ -299,6 +317,7 @@ try{
             Start-Sleep -Milliseconds 50
         }while([DateTime]::UtcNow -lt $until)
         if($judgement -ne '✔ 展開・結果一致'){throw "The seed replay did not pass. $state $judgement"}
+        if(!(Require-UI '動的ライブ.テストコピー').Current.IsEnabled){throw 'The displayed result cannot be copied'}
         $source=Read-CodeText 'RunFLinqUnoptimized'
         $expanded=Read-CodeText 'namespace Intercept'
         if(-not $source.Text.Contains('RunZLinq') -or -not $source.Text.Contains('RunSystem')){throw 'The generated source omits comparison implementations'}
@@ -306,11 +325,20 @@ try{
         if($expanded.Element.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)){$scroll.ScrollIntoView()}
         if($expanded.Element.Current.IsOffscreen){throw 'Expanded source is outside the visible viewport'}
         $snapshots.Add([pscustomobject]@{State=$state;Judgement=$judgement;Diagnostic=(Read-UI '動的ライブ.診断');Source=$source.Text;Expanded=$expanded.Text})
+        if((Require-UI '動的ライブ.開始').Current.BoundingRectangle.Location -ne $liveStart.Location -or
+            (Require-UI '動的ライブ.停止').Current.BoundingRectangle.Location -ne $liveStop.Location){
+            throw 'Live actions moved after a result arrived'
+        }
         Capture-UI $Name
+    }
+    function Stop-LiveReplay{
         Invoke-UI '動的ライブ.停止'
         $until=[DateTime]::UtcNow.AddSeconds(20)
         while(-not (Require-UI '動的ライブ.開始').Current.IsEnabled -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 100}
         if((Require-UI '動的ライブ.停止').Current.IsEnabled -or (Read-UI '動的ライブ.状態') -ne '停止しました'){throw 'The live run did not stop'}
+        if((Read-LiveStageMarks) -ne '○○○'){throw 'Stopped replay still has an active or completed stage'}
+        $pause=(Require-UI '動的ライブ.一時停止').Current
+        if($pause.IsEnabled -or $pause.Name -ne '一時停止'){throw "Unexpected pause control after stop: $($pause.Name)"}
     }
     Capture-UI 'startup'
     if($SingleFLinqOnly){
@@ -460,11 +488,33 @@ try{
         }
     }elseif(-not $ProbeOnly){
         foreach($id in @('動的ライブ.開始','動的ライブ.停止','動的ライブ.一時停止','動的ライブ.Source','動的ライブ.要素型','動的ライブ.Seed','動的ライブ.試行番号','動的ライブ.シード再現','動的ライブ.テストコピー','動的詳細.Query再実行','動的詳細.Query縮小')){[void](Require-UI $id)}
-        foreach($id in @('動的設定.実行','動的結果.タブ.System','動的結果.タブ.Seamless')){
+        foreach($id in @('動的設定.実行','動的結果.全選択チェック','動的結果.タブ.System','動的結果.タブ.Seamless')){
             if(Find-UI $id){throw "Obsolete UI control $id"}
         }
+        $liveStart=(Require-UI '動的ライブ.開始').Current.BoundingRectangle
+        $liveStop=(Require-UI '動的ライブ.停止').Current.BoundingRectangle
+        $liveSource=(Require-UI '動的ライブ.Source').Current.BoundingRectangle
+        $detailReplay=(Require-UI '動的詳細.Query再実行').Current.BoundingRectangle
+        $windowBounds=$root.Current.BoundingRectangle
+        $middle=$windowBounds.Left+$windowBounds.Width/2
+        if($liveStart.Right -gt $liveStop.Left -or $liveStop.Right -gt $middle -or $liveStart.Top -ge $liveSource.Top -or $detailReplay.Right -gt $middle){
+            throw 'The live and query actions must be at the upper left of their panes'
+        }
+        Record-Step 'ActionsOnLeft'
         (Require-UI '動的ライブ.Seed').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('0x10182026')
-        (Require-UI '動的ライブ.試行番号').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('2')
+        $trial=(Require-UI '動的ライブ.試行番号').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+        $trial.SetValue('-1')
+        Invoke-UI '動的ライブ.シード再現'
+        $until=[DateTime]::UtcNow.AddSeconds(5)
+        do{
+            if((Require-UI '動的ライブ.停止').Current.IsEnabled){throw 'Invalid trial number started a run'}
+            $state=Read-UI '動的ライブ.状態'
+            if($state.Contains('試行番号')){break}
+            Start-Sleep -Milliseconds 50
+        }while([DateTime]::UtcNow -lt $until)
+        if(!$state.Contains('試行番号') -or $trial.Current.Value -ne '-1'){throw "Invalid trial feedback or input lost: $state"}
+        Record-Step 'InvalidTrialRejected'
+        $trial.SetValue('2')
         Record-Step 'LiveTabControls'
         $snapshots=[Collections.Generic.List[object]]::new()
         Run-SeedReplay 'first-result'
@@ -473,6 +523,8 @@ try{
             Run-SeedReplay 'repeated-result'
             Record-Step 'RepeatedCasePassedWithoutFallback'
         }
+        Stop-LiveReplay
+        Record-Step 'LiveResultLifetime'
         $snapshots | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'live-results.json') -Encoding utf8
         Record-Step 'SavedExpandedSourceVisible'
     }
