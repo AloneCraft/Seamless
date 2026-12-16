@@ -31,6 +31,12 @@ test("A wiring edit keeps adjacent source and is undone and redone as one editor
         await input.press("Control+y");
         assert.equal(await input.inputValue(),changed);
         assert.deepEqual(await page.evaluate(()=>window.edits),["insertReplacementText","historyUndo","historyRedo"]);
+        const mixed="先頭\r\n😀\r\nold\r\ntext\r末尾";
+        await input.fill(mixed);
+        assert.equal(await page.evaluate(text=>window.queryEditor.replace(text,text.indexOf("old"),"old\r\ntext".length,"新\r\n値"),mixed),true);
+        assert.equal(await input.inputValue(),"先頭\n😀\n新\n値\n末尾");
+        await input.press("Control+z");
+        assert.equal(await input.inputValue(),"先頭\n😀\nold\ntext\n末尾");
         await page.evaluate(async()=>{
             const {初期化}=await import("/code-completion.js");
             const input=document.querySelector("textarea");
@@ -57,3 +63,33 @@ test("A wiring edit keeps adjacent source and is undone and redone as one editor
         await page.close();
     }
 });
+
+for(const state of ['変換中','読み取り専用','破棄済み','フォーカス時の再読込']){
+    test('配線図の応答で編集中の本文を上書きしない '+state,async()=>{
+        const page=await newPage();
+        try{
+            await loadEditorPage(page);
+            await page.setContent('<button>適用</button><div id="editor"><div><pre id="numbers"></pre></div><pre id="colors"><code></code></pre><textarea>q.Rows</textarea></div>');
+            const actual=await page.evaluate(async state=>{
+                const {コード表示を初期化}=await import('/interaction.js');
+                const input=document.querySelector('textarea');
+                const editor=コード表示を初期化(input.parentElement,input,document.querySelector('#colors'),document.querySelector('#numbers'));
+                let edits=0;
+                input.addEventListener('input',()=>edits++);
+                document.querySelector('button').focus();
+                if(state==='変換中'){
+                    input.focus();
+                    input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+                }
+                if(state==='読み取り専用')input.readOnly=true;
+                if(state==='破棄済み')editor.dispose();
+                if(state==='フォーカス時の再読込')input.addEventListener('focus',()=>{input.value='q.Other';},{once:true});
+                const applied=editor.replace('q.Rows',2,4,'Items');
+                if(state!=='破棄済み')editor.dispose();
+                return [applied,input.value,edits,document.activeElement.tagName];
+            },state);
+            const reload=state==='フォーカス時の再読込';
+            assert.deepEqual(actual,[false,reload?'q.Other':'q.Rows',0,state==='変換中'||reload?'TEXTAREA':'BUTTON']);
+        }finally{await page.close();}
+    });
+}

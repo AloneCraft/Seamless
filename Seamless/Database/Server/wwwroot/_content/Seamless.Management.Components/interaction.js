@@ -2009,11 +2009,22 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         return true;
     };
     return { update: 描画値を同期, flush: 同期を送る, finish: 移動前に確定, replace(元, 開始, 長さ, 挿入) {
-        if (入力.value !== 元.replace(/\r\n?/g, '\n')) return false;
-        const 先頭 = 元.slice(0, 開始).replace(/\r\n?/g, '\n').length;
-        const 終了 = 元.slice(0, 開始 + 長さ).replace(/\r\n?/g, '\n').length;
+        const 編集可能 = () => !破棄済みか && 入力.isConnected && !IME.変換中 && !入力.disabled && !入力.readOnly;
+        if (!編集可能()) return false;
+        const 本文 = 入力.value;
+        let 先頭 = 開始, 終了 = 開始 + 長さ;
+        if (本文 !== 元) {
+            if (本文 !== 元.replace(/\r\n?/g, '\n')) return false;
+            // textarea で CRLF が一文字になる分だけ、両端の位置を同じ走査で直す。
+            for (let i = 元.indexOf('\r\n'); i >= 0 && i + 1 < 開始 + 長さ; i = 元.indexOf('\r\n', i + 2)) {
+                if (i + 1 < 開始) 先頭--;
+                終了--;
+            }
+        }
         const 次 = 挿入.replace(/\r\n?/g, '\n');
         入力.focus({preventScroll:true});
+        // focus / blur の処理で別の本文が読み込まれた場合、古い範囲には書き込まない。
+        if (!編集可能() || 入力.value !== 本文) return false;
         return 入力欄に適用(入力,{開始:先頭,終了,挿入:次,アンカー:先頭+次.length});
     }, dispose() {
         破棄済みか = true;
