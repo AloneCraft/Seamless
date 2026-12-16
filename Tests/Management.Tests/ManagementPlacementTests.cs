@@ -222,6 +222,25 @@ public sealed class ManagementPlacementTests{
     }
 
     [Fact]
+    public void RuntimeGenerationCopyPreservesLocksOutsideTheStoreAndWal(){
+        var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"generation-copy-"+Guid.NewGuid().ToString("N"));
+        var source=Path.Combine(work,"source");
+        var backup=Path.Combine(work,"backup");
+        var files=new[]{("store-v2","store.lock"),("wal-v2","wal.lock")};
+        foreach(var (folder,name) in files){
+            var storage=Directory.CreateDirectory(Path.Combine(source,"data",folder)).FullName;
+            var attachment=Directory.CreateDirectory(Path.Combine(source,"attachments",folder)).FullName;
+            File.WriteAllText(Path.Combine(storage,name),"lock");
+            File.WriteAllText(Path.Combine(attachment,name),"data");
+        }
+        NativeRuntime.CopyGenerationDirectory(source,backup,CancellationToken.None,excludeRuntimeDataEntry:static _=>false);
+        foreach(var (folder,name) in files){
+            Assert.False(File.Exists(Path.Combine(backup,"data",folder,name)));
+            Assert.Equal("data",File.ReadAllText(Path.Combine(backup,"attachments",folder,name)));
+        }
+    }
+
+    [Fact]
     public void ExternalTableFilesDoNotHaveGenerationMetadata(){
         var work=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"table-copy-"+Guid.NewGuid().ToString("N"));
         var source=Path.Combine(work,"table");

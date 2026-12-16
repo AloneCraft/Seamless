@@ -993,6 +993,34 @@ public abstract partial class DatabaseContainer{
         },cancellationToken);
     }
 
+    internal Predicate<string> StorageBackupExclusions(string root){
+        var temporary=Path.TrimEndingDirectorySeparator(this.executionResources.TemporaryDirectory);
+        var store=Path.Combine(root,"store-v2");
+        var wal=Path.Combine(root,this.Options.PreparedTransactionWal?"wal-prepared-v1":"wal-v2");
+        var identities=Path.Combine(root,"imported-identities-v1");
+        var comparison=OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal;
+        static bool IsPendingIdentity(ReadOnlySpan<char> name){
+            // WriteImportedIdentityValue は SHA-256 のファイル名に一時識別子を付けてから置き換える。
+            const int hashLength=SHA256.HashSizeInBytes*2;
+            const string separator=".json.";
+            const string suffix=".pending";
+            return name.Length==hashLength+separator.Length+32+suffix.Length&&name.EndsWith(suffix,StringComparison.Ordinal)
+                &&name[hashLength..].StartsWith(separator,StringComparison.Ordinal)
+                &&name[..hashLength].IndexOfAnyExcept("0123456789ABCDEF")<0
+                &&Guid.TryParseExact(name.Slice(hashLength+separator.Length,32),"N",out _);
+        }
+        return path=>{
+            if(path.Equals(temporary,comparison)){return true;}
+            var name=Path.GetFileName(path.AsSpan());
+            var directory=Path.GetDirectoryName(path.AsSpan());
+            return name switch{
+                "store.lock" or ExecutionStore.PreparedPlacementFileName=>directory.SequenceEqual(store),
+                "wal.lock"=>directory.SequenceEqual(wal),
+                _=>directory.SequenceEqual(identities)&&IsPendingIdentity(name)
+            };
+        };
+    }
+
     internal DatabaseBackupSnapshot PinStorageBackup(CancellationToken cancellationToken,
         Action<DatabaseBackupSnapshot>? pinPublishedFiles=null){
         if(this.Options.PreparedTransactionWal||this.Options.RecordSerialization!=DatabaseRecordSerialization.CanonicalV1
@@ -1003,19 +1031,13 @@ public abstract partial class DatabaseContainer{
             var snapshot=new DatabaseBackupSnapshot(position,savedAt);
             try{
                 cancellationToken.ThrowIfCancellationRequested();
-                var root=this.ResolveStorageRoot();
+                var root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(this.ResolveStorageRoot()));
                 var runtime=(this as global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)?.RuntimeSql;
-                var temporaryPath=Path.GetFullPath(this.executionResources.TemporaryDirectory);
-                bool Exclude(string path){
-                    var name=Path.GetFileName(path);
-                    return name is "store.lock" or "wal.lock" or "owner.lock"||path==temporaryPath
-                        ||name.EndsWith(".pending",StringComparison.Ordinal)
-                        ||name==ExecutionStore.PreparedPlacementFileName;
-                }
+                var exclude=this.StorageBackupExclusions(root);
                 if(runtime is null){
-                    snapshot.PinDirectory(root,"",Exclude,cancellationToken);
+                    snapshot.PinDirectory(root,"",exclude,cancellationToken);
                 }else{
-                    runtime.PinStorageFiles(snapshot,root,Exclude,cancellationToken);
+                    runtime.PinStorageFiles(snapshot,root,exclude,cancellationToken);
                 }
                 pinPublishedFiles?.Invoke(snapshot);
                 return snapshot;

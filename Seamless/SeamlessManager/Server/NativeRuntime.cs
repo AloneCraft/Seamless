@@ -655,7 +655,10 @@ internal sealed partial class NativeRuntime:IDisposable{
                 cancellation.ThrowIfCancellationRequested();
                 var name=System.IO.Path.GetFileName(entry.AsSpan());
                 if(ManagementPlacement.IsPreparedPlacement(area,name)){continue;}
-                if(excludeRuntimeDataEntry is not null&&(name is "store.lock" or "wal.lock"||area==GenerationArea.Data&&excludeRuntimeDataEntry(entry))){continue;}
+                if(excludeRuntimeDataEntry is not null&&(
+                    area==GenerationArea.Store&&name is "store.lock"||
+                    area==GenerationArea.Wal&&name is "wal.lock"||
+                    area==GenerationArea.Data&&excludeRuntimeDataEntry(entry))){continue;}
                 var child=ManagementPlacement.ChildArea(area,name);
                 var actual=child!=GenerationArea.Other?ManagementPlacement.DirectoryPath(entry):entry;
                 if(child!=GenerationArea.Other&&ManagementPlacement.Overlaps(actual,destination)){

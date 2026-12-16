@@ -232,7 +232,7 @@ public sealed class RuntimeSqlCatalog{
     internal void PinStorageFiles(DatabaseBackupSnapshot snapshot,string root,Predicate<string> exclude,CancellationToken cancellation){
         var persistent=this.ReadDefinitions().Where(definition=>!definition.Dropped&&definition.Assembly is not null).ToArray();
         var runtimeNames=this.BackupRowAssemblyNames(persistent);
-        var directory=snapshot.PinDirectory(root,"",path=>exclude(path)||Path.GetDirectoryName(path)==root&&ExcludeRuntimeBackupEntry(path,runtimeNames),cancellation);
+        var directory=snapshot.PinDirectory(root,"",path=>exclude(path)||Path.GetDirectoryName(path.AsSpan()).SequenceEqual(root)&&ExcludeRuntimeBackupEntry(path,runtimeNames),cancellation);
         foreach(var definition in persistent){
             cancellation.ThrowIfCancellationRequested();
             var assembly=definition.Assembly!;
@@ -292,10 +292,11 @@ public sealed class RuntimeSqlCatalog{
             try{
                 var persistent=definitions.Where(definition=>definition.Assembly is not null).ToArray();
                 var runtimeNames=this.BackupRowAssemblyNames(persistent);
+                var exclude=this.owner.StorageBackupExclusions(root);
                 foreach(var entry in Directory.EnumerateFileSystemEntries(root)){
                     cancellationToken.ThrowIfCancellationRequested();
                     if(ExcludeRuntimeBackupEntry(entry,runtimeNames)){continue;}
-                    CopyBackupEntry(entry,Path.Combine(pending,Path.GetFileName(entry)),cancellationToken);
+                    CopyBackupEntry(entry,Path.Join(pending,Path.GetFileName(entry.AsSpan())),exclude,cancellationToken);
                 }
                 this.CopyBackupRowAssemblies(persistent,pending,cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -321,16 +322,17 @@ public sealed class RuntimeSqlCatalog{
         }
     }
 
-    private static void CopyBackupEntry(string source,string target,CancellationToken cancellationToken){
+    private static void CopyBackupEntry(string source,string target,Predicate<string> exclude,CancellationToken cancellationToken){
         cancellationToken.ThrowIfCancellationRequested();
+        if(exclude(source)){return;}
         var attributes=File.GetAttributes(source);
         if((attributes&FileAttributes.ReparsePoint)!=0){throw new IOException("Runtime backups do not follow filesystem links: "+source);}
         if((attributes&FileAttributes.Directory)!=0){
             Directory.CreateDirectory(target);
             foreach(var entry in Directory.EnumerateFileSystemEntries(source)){
-                CopyBackupEntry(entry,Path.Combine(target,Path.GetFileName(entry)),cancellationToken);
+                CopyBackupEntry(entry,Path.Join(target,Path.GetFileName(entry.AsSpan())),exclude,cancellationToken);
             }
-        }else if(Path.GetFileName(source) is not ("store.lock" or "wal.lock")){
+        }else{
             using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             CopyAndFlush(target,input);
         }

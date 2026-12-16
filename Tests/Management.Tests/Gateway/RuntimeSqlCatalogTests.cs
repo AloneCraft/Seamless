@@ -36,6 +36,44 @@ public sealed class NativeExecLiveFactAttribute:FactAttribute{
 }
 
 public sealed class RuntimeSqlCatalogTests{
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BackupPreservesDataNamedLikeStorageFiles(bool pinned){
+        var options=Options() with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
+        var source=options.StorageDirectory!;
+        var destination=source+"-backup";
+        using var database=new RuntimeSqlCatalogFixture(options);
+        var catalog=database.RuntimeSql;
+        var attachments=Directory.CreateDirectory(Path.Combine(source,"attachments")).FullName;
+        if(pinned&&Environment.GetEnvironmentVariable("SEAMLESS_MEASURE_PIN")=="1"){
+            for(var i=0;i<128;i++){File.WriteAllText(Path.Combine(attachments,$"item-{i:D4}.txt"),"data");}
+            global::Management.Tests.ThreadMeasurement.Run("Pin",()=>{
+                using var point=catalog.PinStorageBackup(CancellationToken.None);
+            });
+        }
+        var pending=Path.Combine(Directory.CreateDirectory(Path.Combine(source,"imported-identities-v1")).FullName,
+            new string('A',64)+".json."+Guid.NewGuid().ToString("N")+".pending");
+        File.WriteAllText(pending,"incomplete");
+        var temporary=Directory.CreateDirectory(options.TemporaryDirectory!).FullName;
+        File.WriteAllText(Path.Combine(temporary,"work.txt"),"temporary");
+        string[] names=["store.lock","wal.lock","owner.lock","store.json.placement.tmp","notes.pending"];
+        foreach(var name in names){File.WriteAllText(Path.Combine(attachments,name),name);}
+        if(pinned){
+            using var snapshot=catalog.PinStorageBackup(CancellationToken.None);
+            snapshot.CopyTo(destination,CancellationToken.None);
+        }else{
+            catalog.BackupTo(destination);
+        }
+        Assert.False(File.Exists(Path.Combine(destination,"store-v2","store.lock")));
+        Assert.False(File.Exists(Path.Combine(destination,"wal-v2","wal.lock")));
+        var copied=Path.Combine(destination,"attachments");
+        Assert.Equal(names,names.Where(name=>File.Exists(Path.Combine(copied,name))).ToArray());
+        Assert.False(File.Exists(Path.Combine(destination,"imported-identities-v1",Path.GetFileName(pending))));
+        Assert.False(File.Exists(Path.Combine(destination,"scratch","work.txt")));
+        foreach(var name in names){Assert.Equal(name,File.ReadAllText(Path.Combine(copied,name)));}
+    }
+
     [Fact]
     public async Task PinnedBackupRestoresTheStateBeforeLaterWritesAndSchemaChanges(){
         var options=Options() with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1};
