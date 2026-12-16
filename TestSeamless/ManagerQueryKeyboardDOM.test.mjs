@@ -287,6 +287,20 @@ async function withCandidates(language,check){
     }finally{await page.close();}
 }
 
+test('変換中のコードには括弧やコメントを自動挿入せず、変換終了後に再開する',()=>withCandidates('C#',async(page,editor)=>{
+    await editor.fill('value');
+    const state=await editor.evaluate(input=>{
+        input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+        const bracket=input.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:'('}));
+        const comment=input.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'/',ctrlKey:true}));
+        input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+        return [bracket,comment,input.value];
+    });
+    assert.deepEqual(state,[true,true,'value']);
+    await editor.press('(');
+    assert.equal(await editor.inputValue(),'value()');
+}));
+
 for(const language of ['SQL','C#']){
     test(language+' 補完を閉じると同じ入力欄のキーと候補選択を解放する',()=>withCandidates(language,async(page,editor,option)=>{
         await editor.fill('sel');

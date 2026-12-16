@@ -290,7 +290,7 @@ export function 入力の変換を監視(入力, 開始時, 終了時) {
     };
 }
 
-export function 入力欄の対(入力,種類='コード') {
+export function 入力欄の対(入力,IME,種類='コード') {
     let 生成した対=null;
     let 最終値=入力.value;
     const Undo=[],Redo=[];
@@ -327,7 +327,7 @@ export function 入力欄の対(入力,種類='コード') {
         return true;
     };
     const 入力前時=イベント=>{
-        if (イベント.defaultPrevented||!イベント.cancelable||イベント.isComposing) return;
+        if (イベント.defaultPrevented||!イベント.cancelable||IME.変換中||イベント.isComposing) return;
         const 開始=入力.selectionStart,終了=入力.selectionEnd;
         let 変更;
         if (イベント.inputType==='insertText'&&イベント.data?.length===1)
@@ -339,7 +339,7 @@ export function 入力欄の対(入力,種類='コード') {
         if (変更&&適用(変更,イベント.data)) イベント.preventDefault();
     };
     const キー時=イベント=>{
-        if (種類!=='コード'||イベント.defaultPrevented||イベント.isComposing||イベント.keyCode===229||!イベント.ctrlKey||イベント.metaKey) return;
+        if (種類!=='コード'||イベント.defaultPrevented||IME.変換中||イベント.isComposing||イベント.keyCode===229||!イベント.ctrlKey||イベント.metaKey) return;
         const キー='Ctrl+'+(イベント.shiftKey?'Shift+':'')+(イベント.altKey?'Alt+':'')+イベント.key.toUpperCase();
         const 変更=編集キー(入力.value,入力.selectionStart,入力.selectionEnd,キー);
         if (変更&&適用(変更)) {イベント.preventDefault();イベント.stopPropagation();}

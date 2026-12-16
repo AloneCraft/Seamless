@@ -191,10 +191,69 @@ test('A delayed replacement cannot commit a previous list with the same text and
     } finally { await page.close(); }
 });
 
-test('An unchanged focused field accepts the selected type and caret', async () => {
+test('型名の変換中は自動の山括弧を挿入せず、変換終了後に再開する',async()=>{
+    const page=await grid();
+    try{
+        const input=page.locator('#standalone');
+        await input.fill('List');
+        const state=await input.evaluate(field=>{
+            field.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+            const untouched=field.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:'<'}));
+            field.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+            return [untouched,field.value];
+        });
+        assert.deepEqual(state,[true,'List']);
+        await input.press('Shift+Comma');
+        assert.equal(await input.inputValue(),'List<>');
+    }finally{await page.close();}
+});
+
+for(const state of ['変換中','破棄後','フォーカス時の本文変更','フォーカス時の候補更新']){
+    test('遅れた型候補を確定しない '+state,async()=>{
+        const page=await grid();
+        try{
+            await page.locator('#standalone').fill('in');
+            const result=await page.evaluate(state=>{
+                const input=document.querySelector('#standalone');
+                const type=window.types.at(-1);
+                const list=input.parentElement.querySelector('[role=listbox]');
+                const version=Number(list.dataset.completionVersion);
+                if(state==='変換中')input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+                else if(state==='破棄後')type.dispose();
+                else{
+                    list.querySelector('button').focus();
+                    input.addEventListener('focus',()=>{
+                        if(state==='フォーカス時の本文変更')input.value='string';
+                        else list.dataset.completionVersion=version+1;
+                    },{once:true});
+                }
+                const applied=type.replace('in',0,2,'int',3,3,version);
+                return [applied,input.value];
+            },state);
+            assert.deepEqual(result,[false,state==='フォーカス時の本文変更'?'string':'in']);
+        }finally{await page.close();}
+    });
+}
+
+test('型欄の破棄後は予約済みの候補終了を通知しない',async()=>{
+    const page=await grid();
+    try{
+        await page.locator('#standalone').fill('in');
+        const closed=await page.evaluate(async()=>{
+            document.querySelector('#n0').focus();
+            window.types.at(-1).dispose();
+            await Promise.resolve();
+            return window.calls.filter(call=>call.id==='standalone'&&call.method==='閉じるAsync').length;
+        });
+        assert.equal(closed,0);
+    } finally { await page.close(); }
+});
+
+for(const target of ['入力欄','候補行'])test('表示中の候補は本文と位置が同じなら確定できる '+target, async () => {
     const page = await grid();
     try {
         await page.locator('#standalone').fill('in');
+        if(target==='候補行')await page.getByRole('option',{name:'int',exact:true}).focus();
         assert.equal(await page.evaluate(() => window.types.at(-1).replace('in', 0, 2, 'int', 3, 3, 1)), true);
         assert.equal(await page.locator('#standalone').inputValue(), 'int');
         assert.deepEqual(await active(page), { id: 'standalone', start: 3, end: 3 });

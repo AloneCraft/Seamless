@@ -63,6 +63,7 @@ export function IME入力を保護(根) {
     根.addEventListener('keydown', キー, true);
     return {
         変換中か,
+        get 変換中() { return 変換対象 !== null; },
         dispose() { 変換対象 = null; 根.removeEventListener('compositionstart', 変換開始, true); 根.removeEventListener('compositionend', 変換終了, true); 根.removeEventListener('focusout', 変換終了, true); 根.removeEventListener('keydown', キー, true); }
     };
 }
@@ -145,7 +146,12 @@ function 確定する型候補一覧(引数) {
     return 一覧?.querySelector('[role="option"][aria-selected="true"]') ? 一覧 : null;
 }
 
+function 編集を反映できる(入力, IME) {
+    return 入力.isConnected && !入力.disabled && !入力.readOnly && !IME.変換中;
+}
+
 export function 型入力を初期化(根, 参照) {
+    let 破棄済みか = false;
     const 入力 = 根.querySelector('input');
     const IME = IME入力を保護(根);
     const 明示候補 = () => { 根.dataset.候補操作 = 'true'; };
@@ -180,22 +186,43 @@ export function 型入力を初期化(根, 参照) {
                 入力.selectionStart ?? 入力.value.length, 確定一覧 ? Number(確定一覧.dataset.completionVersion) : 0);
         }
     };
-    const フォーカス変更 = () => queueMicrotask(() => { if (!根.contains(document.activeElement)) { delete 根.dataset.候補操作; 参照.invokeMethodAsync('閉じるAsync'); } });
+    const 候補を閉じる = () => {
+        if (破棄済みか || !根.isConnected || 根.contains(document.activeElement)) return;
+        delete 根.dataset.候補操作;
+        参照.invokeMethodAsync('閉じるAsync');
+    };
+    const フォーカス変更 = () => queueMicrotask(候補を閉じる);
+    const 確定できる = (元, 一覧版) => {
+        if (破棄済みか || !編集を反映できる(入力, IME) || 入力.value !== 元) return false;
+        const 一覧 = 現在の型候補一覧(入力);
+        return 一覧 !== null && Number(一覧.dataset.completionVersion) === 一覧版;
+    };
     根.addEventListener('keydown', キー); 根.addEventListener('focusout', フォーカス変更);
     根.addEventListener('click', 候補ボタン, true); 入力.addEventListener('input', 自動候補);
     入力.addEventListener('beforeinput', 確定文字);
-    const 対入力=入力欄の対(入力,'型');
+    const 対入力=入力欄の対(入力,IME,'型');
     return {
         caret() { return 入力.selectionStart ?? 入力.value.length; },
         inputState() { return { caret: 入力.selectionStart ?? 入力.value.length, focused: document.activeElement === 入力 }; },
         replace(元,開始,終了,挿入,アンカー,ヘッド,一覧版) {
             // キー操作からサーバーの応答までに別の欄や別の型引数へ移動していることがある。
-            const 一覧 = 現在の型候補一覧(入力);
-            if (!根.contains(document.activeElement) || 入力.value !== 元 || !一覧 || Number(一覧.dataset.completionVersion) !== 一覧版) return false;
-            入力.focus();
+            if (!根.contains(document.activeElement) || !確定できる(元, 一覧版)) return false;
+            if (document.activeElement !== 入力) {
+                入力.focus();
+                if (!確定できる(元, 一覧版)) return false;
+            }
             return 対入力.適用({開始,終了,挿入,アンカー,ヘッド},null,false);
         },
-        dispose() { 対入力.dispose(); IME.dispose(); 表示監視.disconnect(); delete 根.dataset.候補操作; 根.removeEventListener('keydown', キー); 根.removeEventListener('focusout', フォーカス変更); 根.removeEventListener('click', 候補ボタン, true); 入力.removeEventListener('input', 自動候補); 入力.removeEventListener('beforeinput', 確定文字); }
+        dispose() {
+            破棄済みか = true;
+            対入力.dispose(); IME.dispose(); 表示監視.disconnect();
+            delete 根.dataset.候補操作;
+            根.removeEventListener('keydown', キー);
+            根.removeEventListener('focusout', フォーカス変更);
+            根.removeEventListener('click', 候補ボタン, true);
+            入力.removeEventListener('input', 自動候補);
+            入力.removeEventListener('beforeinput', 確定文字);
+        }
     };
 }
 
@@ -2009,8 +2036,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         return true;
     };
     return { update: 描画値を同期, flush: 同期を送る, finish: 移動前に確定, replace(元, 開始, 長さ, 挿入) {
-        const 編集可能 = () => !破棄済みか && 入力.isConnected && !IME.変換中 && !入力.disabled && !入力.readOnly;
-        if (!編集可能()) return false;
+        if (破棄済みか || !編集を反映できる(入力, IME)) return false;
         const 本文 = 入力.value;
         let 先頭 = 開始, 終了 = 開始 + 長さ;
         if (本文 !== 元) {
@@ -2024,7 +2050,7 @@ export function コード表示を初期化(根, 入力, 色, 番号, 参照, SQ
         const 次 = 挿入.replace(/\r\n?/g, '\n');
         入力.focus({preventScroll:true});
         // focus / blur の処理で別の本文が読み込まれた場合、古い範囲には書き込まない。
-        if (!編集可能() || 入力.value !== 本文) return false;
+        if (破棄済みか || !編集を反映できる(入力, IME) || 入力.value !== 本文) return false;
         return 入力欄に適用(入力,{開始:先頭,終了,挿入:次,アンカー:先頭+次.length});
     }, dispose() {
         破棄済みか = true;

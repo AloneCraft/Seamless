@@ -543,7 +543,8 @@ export function 初期化(root, input, receiver, failureMessage) {
     const listenerOptions = { signal: listeners.signal };
     input.addEventListener('keydown', keydown, listenerOptions);
     input.addEventListener('beforeinput', beforeinput, listenerOptions);
-    const 対入力=入力欄の対(input);
+    const IME = 入力の変換を監視(input, compositionStart, compositionEnd);
+    const 対入力=入力欄の対(input,IME);
     input.addEventListener('input', inputChanged, listenerOptions);
     // 同じ位置へ戻っても、移動前に要求した候補は確定できないようにする。
     const invalidateAssistance = () => {
@@ -562,7 +563,6 @@ export function 初期化(root, input, receiver, failureMessage) {
         if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) updateSignature();
     };
     input.addEventListener('keyup', caretMoved, listenerOptions);
-    const IME = 入力の変換を監視(input, compositionStart, compositionEnd);
     root.addEventListener('pointerdown', pointerdown, listenerOptions);
     input.addEventListener('blur', blur, listenerOptions);
     window.addEventListener('scroll', place, { ...listenerOptions, capture: true });
